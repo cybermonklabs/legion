@@ -356,13 +356,28 @@ async function ownJobs(kube, prefix, repositoryId, engineHash) {
 const nextAttempt = (jobs, stem) =>
   Math.max(0, ...jobs.map((held) => Number(held.metadata.name.slice(stem.length)))) + 1;
 
+// The longest one mark or index read of the withdrawal and build-guard paths may take. A storage read can wait far
+// longer (lib/gcs.mjs), as long as the CronJob's own deadline; a read past this one counts as a read error.
+export const READ_DEADLINE_MS = 60_000;
+
+// read() within ms, or a rejection. The backends take no AbortSignal, so a timer races the read; it is unref'd and
+// cleared, so it never holds the process.
+function bounded(read, ms) {
+  let timer;
+  const expired = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`a storage read took longer than ${ms} ms`)), ms);
+    timer.unref?.();
+  });
+  return Promise.race([Promise.resolve().then(read), expired]).finally(() => clearTimeout(timer));
+}
+
 // One pass over the withdrawal items and the listed repositories and engines. Each item and each (repository,
 // engine) stands alone: an unreadable tip, Job list or create counts one error and creates nothing for it; an
 // unreadable bucket counts one error and reads as one that lacks the tip, since the builder publishes to each bucket
 // on its own. withdrawn.commit(bucket, source, commit) reads whether a bucket holds a commit's mark, and
-// withdrawn.usable(bucket, source, engine) the usable entries of its index of (repository, engine): an unreadable
-// commit mark creates no builder Job, and an unreadable read of an item leaves the item not done there, since
-// withdraw is idempotent.
+// withdrawn.usable(bucket, source, engine) the usable entries of its index of (repository, engine), each within
+// readDeadlineMs: an unreadable commit mark creates no builder Job, and an unreadable read of an item leaves the item
+// not done there, since withdraw is idempotent.
 export function createTrigger({
   sources,
   engines,
@@ -375,6 +390,7 @@ export function createTrigger({
   sourceBrokers = {},
   withdrawals = [],
   withdrawImage,
+  readDeadlineMs = READ_DEADLINE_MS,
 }) {
   const buckets = [productionBuckets.west, productionBuckets.central];
 
@@ -384,12 +400,10 @@ export function createTrigger({
     const at = { repo: source.repo, commit: tip.commit };
     const reads = await Promise.all(
       buckets.map((bucket) =>
-        Promise.resolve()
-          .then(() => withdrawn.commit(bucket, source, tip.commit))
-          .then(
-            (held) => ({ bucket, held }),
-            (error) => ({ bucket, error })
-          )
+        bounded(() => withdrawn.commit(bucket, source, tip.commit), readDeadlineMs).then(
+          (held) => ({ bucket, held }),
+          (error) => ({ bucket, error })
+        )
       )
     );
     let errors = 0;
@@ -422,8 +436,10 @@ export function createTrigger({
   // generation or commit, and for a commit the bucket holds the commit's mark. A read error throws.
   async function doneIn(bucket, source, item) {
     const [entries, marked] = await Promise.all([
-      withdrawn.usable(bucket, source, item.engine),
-      item.commit ? withdrawn.commit(bucket, source, item.commit) : true,
+      bounded(() => withdrawn.usable(bucket, source, item.engine), readDeadlineMs),
+      item.commit
+        ? bounded(() => withdrawn.commit(bucket, source, item.commit), readDeadlineMs)
+        : true,
     ]);
     const listed = item.generation
       ? (entry) => entry.generation === item.generation

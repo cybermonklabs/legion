@@ -122,10 +122,13 @@ function fakeKube({ jobs = [], conflict = false, listError = null } = {}) {
   };
 }
 
+// A storage read that never answers.
+const HANGS = new Promise(() => {});
+
 // newest[bucket][repo][engine] is the commit of the newest usable entry, or an Error the read throws.
-// marks[bucket][repo] lists the commits marked withdrawn there, or is an Error every mark read throws.
+// marks[bucket][repo] lists the commits marked withdrawn there, or is an Error every mark read throws, or HANGS.
 // indexes[bucket][repo][engine] lists the usable entries ({ commit, generation }) of that index, none when absent, or
-// is an Error its read throws. reads, when given, gets [bucket, repo, commit] of each commit mark read.
+// is an Error its read throws, or HANGS. reads, when given, gets [bucket, repo, commit] of each commit mark read.
 function trigger({
   tips,
   newest = {},
@@ -137,6 +140,7 @@ function trigger({
   indexes = {},
   withdrawals = [],
   reads,
+  readDeadlineMs,
 }) {
   const read = (value) => {
     if (value instanceof Error) throw value;
@@ -149,11 +153,13 @@ function trigger({
     withdrawn: {
       commit: async (bucket, source, commit) => {
         reads?.push([bucket, source.repo, commit]);
-        return (read(marks[bucket]?.[source.repo]) ?? []).includes(commit);
+        const held = read(marks[bucket]?.[source.repo]);
+        return held === HANGS ? HANGS : (held ?? []).includes(commit);
       },
       usable: async (bucket, source, engine) =>
         read(indexes[bucket]?.[source.repo]?.[engine]) ?? [],
     },
+    readDeadlineMs,
     withdrawals,
     withdrawImage: WITHDRAW_IMAGE,
     readTip: async (source) => {
@@ -171,6 +177,10 @@ function trigger({
     sourceBrokers,
   });
 }
+
+// tick() of the trigger, or "hung" when it has not answered within ms.
+const within = (ms, pass) =>
+  Promise.race([pass.tick(), new Promise((resolve) => setTimeout(resolve, ms, "hung"))]);
 
 // Both buckets list legion at legion and agent-infra at infra, for each engine named.
 function published(legion, infra, engines = [E1]) {
@@ -753,6 +763,66 @@ describe("withdrawals", () => {
         JSON.stringify(other)
       );
     }
+  });
+
+  test("a mark or index read past its deadline is a read error: no builder Job, and the item not done", async () => {
+    const records = [];
+    const kube = fakeKube();
+    const result = await within(
+      2000,
+      trigger({
+        tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+        newest: published(null, B),
+        marks: { [PAIR.west]: { [LEGION.repo]: HANGS }, [PAIR.central]: { [LEGION.repo]: HANGS } },
+        indexes: { [PAIR.west]: { [LEGION.repo]: { [E1.hash]: HANGS } } },
+        withdrawals: [genItem()],
+        readDeadlineMs: 20,
+        kube,
+        log: (r) => records.push(r),
+      })
+    );
+    assert.deepEqual(result, { created: 1, errors: 3 });
+    assert.deepEqual(
+      kube.state.created.map((job) => job.metadata.name),
+      [withdrawalName({ item: genItem(), attempt: 1 })]
+    );
+    assert.deepEqual(
+      records
+        .filter((r) => r.event === "withdrawn-unreadable")
+        .map((r) => [r.repo, r.bucket, r.generation ?? r.commit]),
+      [
+        [LEGION.repo, PAIR.west, G1],
+        [LEGION.repo, PAIR.west, A],
+        [LEGION.repo, PAIR.central, A],
+      ]
+    );
+  });
+
+  test("each mark and index read has a deadline of 60 seconds", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let answer = null;
+    const pass = trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(A, B),
+      withdrawals: [genItem()],
+      indexes: { [PAIR.west]: { [LEGION.repo]: { [E1.hash]: HANGS } } },
+      kube: fakeKube(),
+    })
+      .tick()
+      .then((result) => {
+        answer = result;
+      });
+    const settle = async () => {
+      for (let i = 0; i < 20; i++) await new Promise(setImmediate);
+    };
+    await settle();
+    t.mock.timers.tick(59_999);
+    await settle();
+    assert.equal(answer, null, "the read still has time at 59.999 s");
+    t.mock.timers.tick(1);
+    await settle();
+    assert.deepEqual(answer, { created: 1, errors: 1 }, "at 60 s the read is an error");
+    await pass;
   });
 
   test("a second engine never stops the first engine's builds (c-r32)", async () => {
