@@ -728,11 +728,12 @@ const replayWaysBackHook = "rollback_replay_ways_back.go"
 // way back goes in as one DO block that runs its blocks through EXECUTE, without their begin and
 // commit lines, only where schema_version records the migration when the block runs. A way back that
 // keeps its schema_version row runs once in a test: after it, the database still records its
-// migration. The memory is kept for the test, not for the database, and is never emptied: a test that
-// runs the chain on a second database the candidate migrated, or rolls such a migration forward again,
+// migration. Text that Grouped collects is not a run, so each group of a test holds that way back. The
+// memory is kept for the test, not for the database, and is never emptied: a test that runs the chain
+// through exec on a second database the candidate migrated, or rolls such a migration forward again,
 // skips that way back there, so its previous chain runs on the candidate's schema. That can fail a test
-// that an operator's rollback would pass, a false refusal. It also leaves a failure of that way back
-// on the second database unseen; its first run in the test still shows such a failure. A project key is
+// that an operator's rollback would pass, a false refusal. It also leaves a failure of that way back on
+// the second database unseen; its first run in the test still shows such a failure. A project key is
 // checked as Run checks it.
 const replayWaysBackSource = `package testrollback
 
@@ -846,7 +847,7 @@ func rollbackReplayWaysBack(t testing.TB, projects []string, exec func(string) e
 				t.Fatalf("rollback replay: run the candidate's way back of %s before the previous release's: %v", wayBack.Name, err)
 			}
 		}
-		if wayBack.KeepsItsRow {
+		if wayBack.KeepsItsRow && !grouped {
 			rollbackReplayRan.Lock()
 			if rollbackReplayRan.versions[t] == nil {
 				rollbackReplayRan.versions[t] = map[int]bool{}

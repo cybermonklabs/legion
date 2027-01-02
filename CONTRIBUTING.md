@@ -410,6 +410,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - On the candidate-migrated run, the replay overlays the previous daemon's `testrollback.Run`, the chain of ways back that its store tests run, so that it first runs the way back of each candidate migration that the previous release lacks, newest first, as an operator rolls back a database that the candidate migrated.
   Before each such way back, it asks the test's database whether `schema_version` records that migration, so it runs none on a database that the candidate never migrated.
   A way back that keeps its migration's `schema_version` row runs once in a test, because the database still records that migration after it.
+  Text that `testrollback.Grouped` gathers is not such a run, so each group in a test holds that way back.
   A previous way back that copies a table by its live column list then runs after the candidate's ways back have run.
   A candidate way back that fails, or a previous way back that still fails after the candidate's, fails the test on the candidate-migrated run only, and the check refuses it.
   Under `testrollback.Grouped`, the chain only gathers its blocks into one transaction, so no database answers the question: the question and each candidate way back join the group, and the group fails on a database that the candidate never migrated.
