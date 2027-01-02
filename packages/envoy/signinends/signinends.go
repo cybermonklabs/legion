@@ -48,8 +48,8 @@ type Step string
 //
 // Current follows on the applied position: its Ends, Position and Signed are stored with Start.Asked, and from then
 // on the list counts as read at that time. It ends the stop of a CaughtUp, and is void during each other one. The
-// stored Seen up to Position are deleted with it. Each of them has to be in Reply.Seen, whose entries the Read has
-// found in the list, and the reply is void where one is not.
+// stored Seen up to Position are deleted with it. Each of them has to be in Reply.Seen, and the reply is void where one
+// is not.
 //
 // Broken says that entries are missing after that position. Nobody may be let in by the list from then on, also
 // after a restart of the caller, so the stop is stored, and somebody has to be told. The next CaughtUp ends it.
@@ -83,7 +83,8 @@ const (
 
 // Reply is one checked reply of the service, whole. Start is that of the Read. History is the one that Ends
 // stand in, and empty where the service did not name it. Position is set for Seen, and with Signed and Seen for
-// Current and CaughtUp, Unknown for Unknown alone, and Why for Broken, Doubted and Unknown.
+// Current and CaughtUp, Unknown for Unknown alone, and Why for Broken, Doubted and Unknown. Seen is each position that
+// the Read has found in the list, so one that another copy has stored meanwhile is in it where the list has it.
 type Reply struct {
 	Step     Step
 	Start    Start
@@ -149,6 +150,7 @@ type turn struct {
 	apply   func(context.Context, Reply) error
 	highest Position
 	seen    []Position
+	found   []Position
 	doubted bool
 }
 
@@ -201,9 +203,17 @@ func (t *turn) fail(ctx context.Context, fault *flaw) error {
 	return fmt.Errorf("signinends: %w: %s", ErrBroken, fault.why)
 }
 
+func (t *turn) find(history string, entries []Entry) {
+	t.found = append(t.found, Position{History: history})
+	for _, entry := range entries {
+		t.found = append(t.found, Position{History: history, Number: entry.Number, EntryID: entry.ID})
+	}
+}
+
 func (t *turn) move(ctx context.Context, step Step, changes Changes) error {
+	t.find(changes.Position.History, changes.Entries)
 	return t.hand(ctx, Reply{
-		Step: step, History: changes.Position.History, Ends: changes.Entries, Position: changes.Position, Signed: changes.Signed, Seen: t.seen,
+		Step: step, History: changes.Position.History, Ends: changes.Entries, Position: changes.Position, Signed: changes.Signed, Seen: t.found,
 	})
 }
 
@@ -457,6 +467,7 @@ func (t *turn) whole(ctx context.Context) (Position, error) {
 	if t.doubted {
 		return Position{}, fmt.Errorf("signinends: %w: it is in doubt until somebody has looked at the service", ErrBroken)
 	}
+	t.find(at.History, ends)
 	return at, nil
 }
 

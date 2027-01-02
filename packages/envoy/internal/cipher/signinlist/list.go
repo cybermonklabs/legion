@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -17,6 +18,13 @@ import (
 const (
 	// readEvery paces the requests where the service answers at once, as it does while it is at fault.
 	readEvery = time.Second
+
+	// longestWait is the most that the service can have the list wait, since an end has ten seconds until the
+	// connections of its record are cut.
+	longestWait = 5 * time.Second
+
+	// voidedInARow is how many recoveries in a row are void before the log tells of it.
+	voidedInARow = 3
 
 	storeLimit           = 10 * time.Second
 	poolSize             = 3
@@ -66,7 +74,10 @@ type List struct {
 	broken  string
 	failed  bool
 
+	// last is where the last read began, and recovering says that the list did not count there.
+	last       signinends.Start
 	recovering bool
+	voided     int
 }
 
 // Open opens the list with a pool of its own for the sign-ins, and asks neither the database nor the service
@@ -118,7 +129,9 @@ func (l *List) Run(ctx context.Context, begun func(context.Context) error) {
 }
 
 // pause is the time until the next request, where the service asks for wait and the last one took took.
-func pause(wait, took time.Duration) time.Duration { return max(wait, readEvery-took) }
+func pause(wait, took time.Duration) time.Duration {
+	return max(min(wait, longestWait), readEvery-took)
+}
 
 func (l *List) read(ctx context.Context) (time.Duration, error) {
 	start, err := l.start(ctx)
@@ -132,6 +145,10 @@ func (l *List) read(ctx context.Context) (time.Duration, error) {
 	if err != nil {
 		return 0, err
 	}
+	if start.Position == l.last.Position && forgotten(l.last.Seen, start.Seen) {
+		l.broken = ""
+	}
+	l.last, l.recovering = start, start.Broken || start.Position == signinends.Position{}
 	wait, err := l.reader.Read(ctx, start, l.apply)
 	if err != nil {
 		if now, failed := l.start(ctx); failed == nil && now.Position != start.Position {
@@ -139,6 +156,11 @@ func (l *List) read(ctx context.Context) (time.Duration, error) {
 		}
 	}
 	return wait, err
+}
+
+// forgotten says that a position of before is gone, as after a ClearDoubt.
+func forgotten(before, now []signinends.Position) bool {
+	return slices.ContainsFunc(before, func(at signinends.Position) bool { return !slices.Contains(now, at) })
 }
 
 func (l *List) start(ctx context.Context) (signinends.Start, error) {
@@ -195,15 +217,26 @@ func (l *List) tell(reply signinends.Reply) {
 	}
 }
 
-// log leaves out what tell has logged, and a reply that is void. A process that finds a stored doubt has logged
-// none.
+// log leaves out what tell has logged, and a reply that is void, but not several recoveries in a row. A process that
+// finds a stored doubt has logged and counted none.
 func (l *List) log(err error) {
+	if errors.Is(err, ErrSuperseded) {
+		if l.recovering {
+			l.voided++
+		}
+		if l.recovering && l.voided == voidedInARow {
+			slog.Warn(voidedMessage)
+		}
+		return
+	}
+	l.voided = 0
 	var unknown *signinends.UnsupportedKindError
 	switch {
-	case errors.Is(err, ErrSuperseded), errors.As(err, &unknown):
+	case errors.As(err, &unknown):
 		return
 	case errors.Is(err, signinends.ErrBroken):
 		if l.broken == "" {
+			l.metrics.breaks.Inc()
 			slog.Error(doubtedMessage, "error", err)
 			l.broken = err.Error()
 		}

@@ -945,6 +945,9 @@ The list does not count for one of these reasons, and the log says which:
 | A signed reply contradicts itself, has one entry ID two times, or has what no database can store: an ID that is empty or has a zero byte, a record's ID of more than 2,048 bytes, or the ID of an entry or of the history of more than 1,024 bytes. No end of that reply is applied, but where its only fault is an entry with such a long ID, each other end is | only by somebody who looks at the service |
 
 For the last two, no good reply, no new history, no restart and no other broker ends the stop.
+Until then the broker applies no new end of a list that has gone back or has begun another history.
+No session gets in meanwhile, but a service signs in without a confirmation, so one whose account the sign-in service ends during the stop still gets in.
+Until you have run the command, end such an account yourself with `POST /v1/nats/ends`, which ends a pod, a Google service account or an AWS role.
 Find out whether the service was restored from a backup.
 If it was, complete the restore first: the former primary no longer answers, the service has begun a new history under a new signing key, and `BROKER_NATS_SIGNIN_LIST_KEYS` names that key alone.
 Where you set the new key, and also where the list is right as it is, run this in a one-off pod of the auth process's image that has its settings:
@@ -969,6 +972,7 @@ Three series tell how the list is read:
   Alert where it is a minute old.
 
 - `broker_nats_signin_list_breaks_total` counts the times that the list did not go on, had gone back, contradicted itself or begun another history.
+  A broker that finds such a stop in the database, as at its start, counts it too.
   Alert on each: the log says why, and whether somebody has to look at the service.
 
 - `broker_nats_signin_list_unknown_ends_total` counts ends of a kind that this release does not know.

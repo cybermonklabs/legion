@@ -6136,6 +6136,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The next request tells the service that the ends so far are applied, so it goes out only once a look has begun to close their connections.
   Each process waits so for the ends that another one stored too, and its next look begins at once.
   A hub of which no server can be reached therefore stops the requests of that process.
+  The service can have a process wait five seconds at most before its next request, since an end is to be cut within ten.
   A list with a gap after the stored position lets no session in until the process has read the whole list from its first entry and what follows on it, and a further reply has confirmed that.
   That stop is stored, so it outlives a restart.
   A reply that also has ends of an unknown kind has the known ones applied and is such a stop, and neither the position nor the time of the last confirmation moves.
@@ -6151,6 +6152,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It is stored before anything else of its reply, so a list that the service restored to an older backup is found also where the login had applied none of the lost entries, and after a restart.
   The transaction that moves the applied position deletes the rows that it passes, and only where the read has found each of them in the list.
   An entry that has another ID than the stored one of its number gets a row of its own, and two entries of one number are a stop for every process until the command, also where one of them is the applied position.
+  Two histories are such a stop too.
   The command deletes those rows too.
   Before the first applied position, a list that contradicts itself in another way, such as with one entry ID two times, leaves no row.
   Nobody gets in by it, and the log and a counter tell of it, but a process that starts again does not know of it and takes the list once it is right.
