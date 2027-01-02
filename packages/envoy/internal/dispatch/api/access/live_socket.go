@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -35,7 +36,7 @@ const (
 )
 
 func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Credential, deadlines clock.Clock) *core.LiveSocket {
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(store.OnLivePool(ctx))
 	return &core.LiveSocket{
 		Conn:       conn,
 		Ctx:        accesslog.EndsWithItsClient(ctx),

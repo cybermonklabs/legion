@@ -165,7 +165,7 @@ func (r *EventStreamRelay) readAheadWhileOwed(ctx context.Context, g *relayGener
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for ctx.Err() == nil && g.committed.SubscriberCount() > 0 && g.ahead.owed {
-		if leavesAConnection(r.deps.Pool) && r.readPageAheadLocked(ctx, g, timers) {
+		if leavesAConnection(ctx, r.deps.Pool) && r.readPageAheadLocked(ctx, g, timers) {
 			wait = 0
 			continue
 		}
@@ -177,8 +177,8 @@ func (r *EventStreamRelay) readAheadWhileOwed(ctx context.Context, g *relayGener
 	r.readingAhead = false
 }
 
-func leavesAConnection(pool *store.Pool) bool {
-	stat := pool.Stat()
+func leavesAConnection(ctx context.Context, pool *store.Pool) bool {
+	stat := pool.StatFor(ctx)
 	return stat.MaxConns()-stat.AcquiredConns()-stat.ConstructingConns() > 1
 }
 

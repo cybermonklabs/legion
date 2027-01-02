@@ -385,7 +385,7 @@ const (
 )
 
 func (h *DeliveryHub) startLocked() *hubGeneration {
-	ctx, stop := context.WithCancel(h.Lifetime)
+	ctx, stop := context.WithCancel(store.OnLivePool(h.Lifetime))
 	g := &hubGeneration{
 		ctx: ctx, stop: stop,
 		ready:    make(chan struct{}),

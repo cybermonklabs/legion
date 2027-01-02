@@ -10,7 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -67,6 +69,24 @@ func TestHorizonLagRisesWhileAnOlderWriterHoldsAndClears(t *testing.T) {
 		awaitHorizonTick(t, horizonClock, start, next.Add(time.Duration(tick+1)*platform.HorizonObserveEveryForTest))
 		if read := lag(); read != 0 {
 			t.Fatalf("at idle observation %d the lag reads %d, want 0", tick+1, read)
+		}
+	}
+}
+
+// TestOnlyAProcessWithALivePagesPoolObservesTwoHorizons: what waits for the safe horizon without that pool,
+// as the observer of a worker process does, reads on the horizon's own pool and not behind the requests.
+func TestOnlyAProcessWithALivePagesPoolObservesTwoHorizons(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	for _, live := range []bool{false, true} {
+		if live {
+			if err := database.Pool.OpenLive(); err != nil {
+				t.Fatalf("open the live pages' pool: %v", err)
+			}
+		}
+		server := &core.Server{Deps: core.Deps{Store: database}}
+		if apart := server.LiveHorizon() != server.Horizon(); apart != live {
+			t.Errorf("with the live pages' pool open %t, their horizon is apart from the requests' %t", live, apart)
 		}
 	}
 }

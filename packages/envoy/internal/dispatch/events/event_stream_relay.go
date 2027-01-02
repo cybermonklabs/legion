@@ -219,7 +219,7 @@ func (r *EventStreamRelay) join(ctx context.Context, subscribeLocked func(g *rel
 		r.starting = starting
 		r.mu.Unlock()
 
-		startCtx, cancel := context.WithCancel(ctx)
+		startCtx, cancel := context.WithCancel(store.OnLivePool(ctx))
 		defer cancel()
 		defer context.AfterFunc(r.lifetime, cancel)()
 		log, cursor, cursorAt, err := r.firstRelayPosition(startCtx, func() {
@@ -261,7 +261,7 @@ func (r *EventStreamRelay) countLocked(g *relayGeneration, unsubscribe func()) (
 }
 
 func (r *EventStreamRelay) startLocked(log string, cursor int64, cursorAt time.Time) *relayGeneration {
-	runCtx, stop := context.WithCancel(r.lifetime)
+	runCtx, stop := context.WithCancel(store.OnLivePool(r.lifetime))
 	g := &relayGeneration{
 		stop:      stop,
 		ended:     runCtx.Done(),

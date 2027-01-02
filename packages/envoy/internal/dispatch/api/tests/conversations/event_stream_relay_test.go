@@ -111,7 +111,7 @@ func TestTheServersHorizonTakesNoSharedConnectionWhileAnEventWriteIsOpen(t *test
 	apitest.HoldEventWrite(t, database)
 	served := testserver.DirectServer(core.Deps{Store: database})
 	before := apitest.Acquires(database)
-	if _, err := served.Horizon().Safe(t.Context()); err != nil {
+	if _, err := served.LiveHorizon().Safe(t.Context()); err != nil {
 		t.Fatalf("observe the horizon while an event write is open: %v", err)
 	}
 	if got := apitest.Acquires(database); got != before {

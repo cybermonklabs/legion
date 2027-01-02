@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const socketAccessRefreshInterval = 5 * time.Second
@@ -38,7 +39,7 @@ func (s *Server) refreshSocketAccess(checks clock.Clock, before bool) (restricte
 	if before {
 		s.SocketAccess.Invalidate()
 	}
-	bounded, cancel := checks.WithTimeout(s.Lifetime, socketAccessRefreshInterval)
+	bounded, cancel := checks.WithTimeout(store.OnLivePool(s.Lifetime), socketAccessRefreshInterval)
 	defer cancel()
 	restricted, err := access.Restricts(bounded, s.Deps.Store.Pool)
 	if err != nil {

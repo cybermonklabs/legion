@@ -643,6 +643,11 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		apiaccess.LiveAgentView:  {Start: (&apiaccess.Server{Server: s.Server}).StartAgentView},
 	}
 	s.EscapeNoticeParties = text.EscapeNoticeParties
+	if deps.Store != nil && deps.Store.Pool != nil && (set.Has(roles.API) || set.Has(roles.Rooms)) {
+		if err := deps.Store.Pool.OpenLive(); err != nil && !errors.Is(err, store.ErrPoolClosed) {
+			s.Log().Error("dispatch: could not open the live pages' pool; open pages and the checks of their sockets read behind the API's requests until the process restarts", "error", err)
+		}
+	}
 	if set.Has(roles.API) {
 		requestkit.Of(s.Server).TakeBootMark()
 	}

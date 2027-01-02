@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -50,7 +51,9 @@ func (s *Server) WriteSocketRefusal(w http.ResponseWriter, r *http.Request, err 
 // own for the pool (poolguard.ForConcurrentWorker), never the request's, which the handler may
 // hold: on the document socket it runs inside TrackTransactions (poolguard.ErrNestedAcquire). It
 // resolves on a context detached from the access-log line, which names the caller the socket was
-// admitted as (accesslog.Detached).
+// admitted as (accesslog.Detached). It reads on the live pages' pool and joins no identity read that a
+// request began (store.OnLivePool), so requests that hold every connection of theirs close no open
+// socket. It shares one thing with requests, the renewal of a sign-in (identity.Membership.Confirm).
 //
 // The check is apart from the live socket's ping, which it sends every defaultStreamHeartbeat,
 // fifteen seconds, so a check each second (defaultCredentialCheck) costs the page no frame. It
@@ -67,7 +70,7 @@ func (s *Server) WriteSocketRefusal(w http.ResponseWriter, r *http.Request, err 
 //
 // A check, and a project read, that has not answered within socketCheckBound on the real clock
 // closes the socket for a reopen (errCheckPastBound), whatever it waits on: a joined identity
-// read, an identity issuer, the broker, the pool. The bound is on the real clock, not the
+// read, an identity issuer, the broker, the live pages' pool. The bound is on the real clock, not the
 // server's, as the identity cache's own read bound is, so a test that moves a fake for the checks
 // fires no bound (DefaultSocketCheckBound says why three seconds). A check whose identity reads
 // both answered too late to hand on (identity.ErrStaleAnswer) closes the socket for a reopen too.
@@ -143,7 +146,7 @@ func (s *Server) WhileCallerResolves(stillResolves, readsRoom func(*http.Request
 		ctx, closeConnection := context.WithCancelCause(r.Context())
 		defer closeConnection(nil)
 		end := &apiaccess.SocketCheckEnd{}
-		check := r.WithContext(WithHeldCaller(poolguard.ForConcurrentWorker(accesslog.EndsWithItsClient(accesslog.Detached(ctx))), nil))
+		check := r.WithContext(store.OnLivePool(WithHeldCaller(poolguard.ForConcurrentWorker(accesslog.EndsWithItsClient(accesslog.Detached(ctx))), nil)))
 		closeFor := func(err error) {
 			// Only a close the loop decides is held: a check the client's own close cut answers
 			// as one with no answer in time would, which is no answer to give that client.

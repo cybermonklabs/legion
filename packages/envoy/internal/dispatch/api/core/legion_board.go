@@ -166,12 +166,7 @@ func (s *Server) ReadLegionBoard(ctx context.Context, content *store.Pool, proje
 		project: project, private: private, issues: map[string]*legionBoardIssue{}, parents: map[string]string{},
 	}
 	setting := time.Since(started)
-	acquiring := func() time.Duration {
-		if content == pool {
-			return pool.Stat().AcquireDuration()
-		}
-		return pool.Stat().AcquireDuration() + content.Stat().AcquireDuration()
-	}
+	acquiring := func() time.Duration { return store.AcquireDuration(ctx, pool, content) }
 	acquired := acquiring()
 	var recorded, listed time.Duration
 	if err := poolguard.ReadSideBySide(ctx,
