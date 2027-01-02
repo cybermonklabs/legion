@@ -16,8 +16,10 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -242,6 +244,62 @@ func TestACatchUpWhoseRootAdvancedAGenerationBeforeItsDeliveryIsStillSuperseded(
 	}
 	if len(published) != 0 {
 		t.Fatalf("the delivery published %+v, want nothing: a newer catch-up supersedes the one queued at generation 1", published)
+	}
+}
+
+func TestASecondReadyOfAChildArchitectsLaunchWhoseCatchUpWasPublishedQueuesNoSecondCatchUp(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	d := newCatchUpDelivery(t)
+	d.runner.handlers = []intake.Handler{d.runner.engine}
+	root, child := "LEGION-1", "LEGION-2"
+	architectClaim(t, d.runner.supervisor, child, supervise.StateWorking)
+	architect := supervise.Claim{Token: mustClaimToken(t, child, claim.RoleArchitect), Project: "legion", Issue: child, Tree: root,
+		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateReady}
+	launch := &workflowRuntime{pool: d.pool, handlers: d.runner.handlers}
+	if err := launch.applyTerminal(ctx, architect, supervise.StateReady); err != nil {
+		t.Fatalf("report the launch of %s ready: %v", child, err)
+	}
+	if queued := catchUpRows(t, d.pool, child); len(queued) != 1 {
+		t.Fatalf("the ready launch of %s queued %d catch-ups, want one", child, len(queued))
+	}
+	leased, queued := leaseCatchUp(t, d.pool, d.records, child, d.now)
+	if err := d.runner.notice(ctx, leased, queued); err != nil {
+		t.Fatalf("deliver the first catch-up: %v", err)
+	}
+	d.write(t, "finish the published catch-up", func(ctx context.Context, tx pgx.Tx) error {
+		return d.records.FinishOutbox(ctx, tx, leased.ID, leased.LeaseToken)
+	})
+	if published := d.publisher.published(); len(published) != 1 {
+		t.Fatalf("the first catch-up was published %d times, want once", len(published))
+	}
+	start := func(row int64) []record.OutboxRow {
+		t.Helper()
+		handout := record.SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleArchitect, Generation: 1}
+		if err := d.runner.catchUpRunningArchitect(ctx, record.OutboxRow{ID: row}, record.Issue{Key: child, Tree: root}, handout, architect); err != nil {
+			t.Fatalf("start row %d finds the architect of %s ready: %v", row, child, err)
+		}
+		return catchUpRows(t, d.pool, child)
+	}
+
+	if again := start(1); len(again) != 0 {
+		t.Fatalf("a start that finds the architect of %s ready after the catch-up of its launch was published queued %d catch-ups, "+
+			"want none: the architect of this launch was told this generation and this tree already", child, len(again))
+	}
+
+	putOutboxIssue(t, d.pool, d.records, record.Issue{Key: "LEGION-4", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: root, Parent: &child, Title: "Joined", Phase: phase.Accepting, Generation: 1, Status: "in_progress"})
+	changed := start(2)
+	if len(changed) != 1 {
+		t.Fatalf("a start that finds the architect of %s ready after its tree gained LEGION-4 queued %d catch-ups, want one: a changed tree is told",
+			child, len(changed))
+	}
+	payload, err := record.DecodeOutboxPayload(changed[0])
+	if err != nil {
+		t.Fatalf("decode the catch-up of the changed tree: %v", err)
+	}
+	if notice := payload.(record.Notice); !slices.ContainsFunc(notice.CatchUp.Issues, func(issue record.CatchUpIssue) bool { return issue.Key == "LEGION-4" }) {
+		t.Fatalf("the catch-up of the changed tree lists %+v, want LEGION-4 in it", notice.CatchUp.Issues)
 	}
 }
 
