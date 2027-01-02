@@ -1167,7 +1167,7 @@ func (p SearchParameters) candidateRead(ctx context.Context, tx pgx.Tx, engine s
 }
 
 func (p SearchParameters) bm25Read(path searchBM25Path, parts searchQueryParts) (read string, names bool) {
-	if p.lists == searchOneKeywordList && parts != searchWordsAlone {
+	if p.lists == searchOneKeywordList && (parts != searchWordsAlone || p.listedTitles > 0) {
 		return p.keywordListRead(path, searchKeywordListProductionDepths, parts)
 	}
 	statements := p.statements()
