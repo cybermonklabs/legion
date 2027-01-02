@@ -11,6 +11,7 @@
 -- The key fill then waits until somebody lets it go on, also if it has not come to such a step: a server of the release before
 -- passes by the row, because its keys look whole, and ends the step. A fill that is paused already keeps its pause as it is.
 -- Both are asked behind the lock of the trigger, so no transaction that wrote a comment is still open.
+-- Each is asked by the ids of a few comments, so neither reads a table whole: the limit keeps PostgreSQL at one id after another.
 set local lock_timeout = '500ms';
 create or replace function public.comment_deliveries_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
@@ -521,22 +522,25 @@ create or replace trigger zz_row_security_stamp before insert or update of "answ
 do $$
 declare
   ids uuid[];
+  replies text[];
   steps text[];
 begin
   perform set_config('enable_seqscan', 'off', true);
   select array_agg(id) into ids from comments where uuid_extract_version(id) is distinct from 4;
+  select array_agg(id::text) into replies from comments where direct_session_id is not null and coalesce(answers, reply_to) is not null;
   if exists (select from comments t where t.id = any (ids) and (t.author ->> 'kind' = 'system' and t.author ->> 'id' = 'dispatch-outbox' and uuid_extract_version(t.id) is distinct from 4) and ('*' = any (t.target_project_keys)) is not true) then
     steps := array['comment_deliveries', 'comments', 'delivery_intents', 'direct_posts', 'going_events', 'going_request_posts', 'going_request_sources', 'post_body_history', 'request_keys'];
   elsif exists (
-    select from comments reply join events t on t.type in ('comment.created', 'comment.answered', 'comment.edited', 'comment.deleted', 'comment.resolved', 'comment.reopened', 'comment.anchor_refreshed', 'suggestion.accepted', 'suggestion.rejected') and t.payload ->> 'id' = reply.id::text
-    where reply.direct_session_id is not null and reply.reply_to is not null and (exists (select from public.comments p where t.type like 'comment.%' and t.issue_key is null and t.artifact_id is null and p.id::text = t.payload ->> 'answers' and p.id = (case when (t.payload ->> 'answers') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'answers')::uuid end) and (((p.project_key is null and p.owner is null) or p.target_project_keys is null) or (not array_remove(array_remove(p.project_key || p.target_project_keys, null), '!') <@ (coalesce(t.copied_project_keys, '{}') || t.subject_project)
+    select from unnest(replies) reply (id) cross join lateral (
+      select from events t where t.type in ('comment.created', 'comment.answered', 'comment.edited', 'comment.deleted', 'comment.resolved', 'comment.reopened', 'comment.anchor_refreshed', 'suggestion.accepted', 'suggestion.rejected') and t.payload ->> 'id' = reply.id and (exists (select from public.comments p where t.type like 'comment.%' and t.issue_key is null and t.artifact_id is null and p.id::text = t.payload ->> 'answers' and p.id = (case when (t.payload ->> 'answers') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'answers')::uuid end) and (((p.project_key is null and p.owner is null) or p.target_project_keys is null) or (not array_remove(array_remove(p.project_key || p.target_project_keys, null), '!') <@ (coalesce(t.copied_project_keys, '{}') || t.subject_project)
 			or '!' = any(p.target_project_keys) and not coalesce('!' = any(t.target_project_keys), false)
 			or p.project_key is null and p.owner is not null and not (coalesce(t.copied_owner_required, false) and t.copied_parties <@ p.parties) and not coalesce(t.subject_project is null and t.parties <@ p.parties, false)
 			or p.target_owner_required and not (coalesce(t.copied_owner_required, false) and t.copied_parties <@ p.target_parties))))
 		or exists (select from public.comments p where t.type like 'comment.%' and t.issue_key is null and t.artifact_id is null and p.id::text = t.payload ->> 'reply_to' and p.id = (case when (t.payload ->> 'reply_to') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (t.payload ->> 'reply_to')::uuid end) and (((p.project_key is null and p.owner is null) or p.target_project_keys is null) or (not array_remove(array_remove(p.project_key || p.target_project_keys, null), '!') <@ (coalesce(t.copied_project_keys, '{}') || t.subject_project)
 			or '!' = any(p.target_project_keys) and not coalesce('!' = any(t.target_project_keys), false)
 			or p.project_key is null and p.owner is not null and not (coalesce(t.copied_owner_required, false) and t.copied_parties <@ p.parties) and not coalesce(t.subject_project is null and t.parties <@ p.parties, false)
-			or p.target_owner_required and not (coalesce(t.copied_owner_required, false) and t.copied_parties <@ p.target_parties)))))
+			or p.target_owner_required and not (coalesce(t.copied_owner_required, false) and t.copied_parties <@ p.target_parties))))) limit 1
+    ) found
   ) then
     steps := array['direct_posts'];
   else

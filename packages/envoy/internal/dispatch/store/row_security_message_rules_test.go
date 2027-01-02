@@ -3,6 +3,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -477,52 +478,154 @@ func TestACopiedMessageHasItsRuleAtOnce(t *testing.T) {
 	requireRowSecurityExpectedKeys(t, database, []string{"comments"})
 }
 
-// TestTheLastStepAddsToWhatAnEventHolds: the event of an answer took a project and a requirement of persons when it was written,
-// and no source of it names them any more. The step finds the event because it lacks the keys of the post that it answers. It
-// adds those and takes nothing away: who did not see the project that the event holds does not read it afterwards either.
+// watchedStep is a step of the key fill that looks at each of its batches, once it has committed.
+func watchedStep(step keyFill, look func()) []keyFill {
+	step.around = func(_ context.Context, batch func() (bool, error)) (bool, error) {
+		done, err := batch()
+		look()
+		return done, err
+	}
+	return []keyFill{step}
+}
+
+// TestTheLastStepAddsToWhatAnEventHolds: the event of an answer took a project, and some a requirement of persons, when it was
+// written, and no source of it names them any more. The step finds the event because it lacks the keys of a post that it
+// answers. It adds those and takes nothing away. Nobody who did not read the event before reads it after any batch, also not
+// where the answered post is closed or has no keys itself.
 func TestTheLastStepAddsToWhatAnEventHolds(t *testing.T) {
 	t.Parallel()
 	database, request := openDirectPostStore(t)
 	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility, owner) values ('DIRGONE', 'direct gone', 'alice', 'private', 'alice')`)
-	acrossProjects, _ := answeredConversation(t, database, request)
 	const answering = `{"kind":"session","id":"direct-unplaced"}`
-	root := agentPost{author: carolWrites, session: agentUnplaced, body: "Is it running?"}.storeAs(t, database.Pool, nil, "comments")
+	rootOf := func(answer string) (root string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `select reply_to::text from comments where id = $1::uuid`, answer).Scan(&root); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	across, _ := answeredConversation(t, database, request)
+	closed, _ := answeredConversation(t, database, request)
+	closedForEvery, _ := answeredConversation(t, database, request)
+	unkeyed, besideUnkeyed := answeredConversation(t, database, request)
+	var roots [2]string
+	for index := range roots {
+		roots[index] = agentPost{author: carolWrites, session: agentUnplaced, body: "Is it running?"}.storeAs(t, database.Pool, nil, "comments")
+	}
 	var admitted []string
-	if err := database.Pool.QueryRow(t.Context(), `select parties from comments where id = $1::uuid and project_key is null`, root).Scan(&admitted); err != nil || len(admitted) < 2 {
+	if err := database.Pool.QueryRow(t.Context(), `select parties from comments where id = $1::uuid and project_key is null`, roots[0]).Scan(&admitted); err != nil || len(admitted) < 2 {
 		t.Fatalf("the post to an agent without a project admits %v (%v), want two persons or more", admitted, err)
 	}
 	changeRow(t, database, `update agent_sessions set project_key = 'DIRPUB', placed_by_broker = true where id = $1`, agentUnplaced)
-	fromPersons := agentPost{author: answering, session: agentUnplaced, body: "It is.", answers: root}.storeAs(t, database.Pool, nil, "comments")
-	events := map[string]string{"the answer to a post of another project": appendAnswer(t, database, "comment.answered", acrossProjects), "the answer to a post of persons": appendAnswer(t, database, "comment.answered", fromPersons)}
-	changeRow(t, database, `update events set copied_project_keys = '{DIRGONE}', copied_owner_required = false, copied_parties = '{}' where id = $1::bigint`, events["the answer to a post of another project"])
-	changeRow(t, database, `update events set copied_project_keys = '{DIRGONE}', copied_owner_required = true, copied_parties = $2 where id = $1::bigint`, events["the answer to a post of persons"], []string{admitted[0], "person:zoe"})
+	var toPersons [2]string
+	for index, root := range roots {
+		toPersons[index] = agentPost{author: answering, session: agentUnplaced, body: "It is.", answers: root}.storeAs(t, database.Pool, nil, "comments")
+	}
+	type keys struct {
+		projects []string
+		required bool
+		persons  []string
+	}
+	gone := keys{projects: []string{"DIRGONE"}}
+	events := map[string]struct {
+		answer     string
+		held, want keys
+		id         string
+	}{
+		"a post of another project":                           {answer: across, held: gone, want: keys{projects: []string{"DIRGONE", directPrivate}}},
+		"a post of persons":                                   {answer: toPersons[0], held: keys{[]string{"DIRGONE"}, true, []string{admitted[0], "person:zoe"}}, want: keys{[]string{"DIRGONE"}, true, admitted[:1]}},
+		"a post of persons, none of them the same":            {answer: toPersons[1], held: keys{[]string{"DIRGONE"}, true, []string{"person:zoe"}}, want: keys{[]string{"DIRGONE"}, true, nil}},
+		"a closed post":                                       {answer: closed, held: gone, want: keys{projects: []string{NobodyTarget, "DIRGONE", directPrivate}}},
+		"a closed post, for readers of every project before":  {answer: closedForEvery, want: keys{projects: []string{NobodyTarget, directPrivate}}},
+		"a post without keys, in a thread of another project": {answer: besideUnkeyed, held: gone, want: keys{projects: []string{"DIRGONE", directPrivate}}},
+	}
+	for name, event := range events {
+		event.id = appendAnswer(t, database, "comment.answered", event.answer)
+		events[name] = event
+		changeRow(t, database, `update events set copied_project_keys = coalesce($2::text[], '{}'), copied_owner_required = $3, copied_parties = coalesce($4::text[], '{}') where id = $1::bigint`,
+			event.id, event.held.projects, event.held.required, event.held.persons)
+	}
+	storeWithoutKeys(t, database, `update events set target_project_keys = '{*}' where id = $1::bigint`, events["a closed post, for readers of every project before"].id)
+	storeWithoutKeys(t, database, `update comments set target_project_keys = array['!', 'DIRPRIV'] where id = any($1::uuid[])`, []string{rootOf(closed), rootOf(closedForEvery)})
+	storeWithoutKeys(t, database, `update comments set project_key = null, owner = null, parties = null, target_project_keys = null where id = $1::uuid`, unkeyed)
+
+	publicAlone, batches := Viewer{Person: "erin", Open: true, Sees: publicProjectAlone}, 0
+	nobodyNew := func() {
+		batches++
+		for name, event := range events {
+			if readsRow(t, request, publicAlone, "events", "id = $1::bigint", event.id) {
+				t.Errorf("after %d batches a full member who sees the public project alone reads the event of the answer to %s, its keys are %s", batches-1, name, keysHeldIn(t, database, "events", "id = $1::bigint", event.id))
+			}
+		}
+	}
+	nobodyNew()
 	copyMovedPostWriters(t, database, 0)
 	setKeyFillSteps(t, database, nil, 0, slices.DeleteFunc(keyFillSteps(), func(step string) bool { return step == directPostsStep }))
 	changeRow(t, database, unpauseKeyFill)
-	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, []keyFill{RowSecurityClasses.directPostsStep()}); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, watchedStep(RowSecurityClasses.directPostsStep(), nobodyNew)); err != nil {
 		t.Fatal(err)
 	}
 	requireDirectPostsStep(t, database, "beside events that lack a source", true)
-	for name, want := range map[string]struct{ projects, persons []string }{
-		"the answer to a post of another project": {[]string{"DIRGONE", directPrivate}, nil},
-		"the answer to a post of persons":         {[]string{"DIRGONE"}, []string{admitted[0]}},
-	} {
-		var projects, persons []string
-		var required bool
-		if err := database.Pool.QueryRow(t.Context(), `select array(select unnest(target_project_keys) except select subject_project order by 1), target_owner_required, array(select unnest(target_parties) order by 1) from events where id = $1::bigint`, events[name]).Scan(&projects, &required, &persons); err != nil {
+	if batches < 2 {
+		t.Errorf("the step was looked at after %d batches, want one or more", batches-1)
+	}
+	for name, event := range events {
+		var held keys
+		if err := database.Pool.QueryRow(t.Context(), `select array(select unnest(target_project_keys) except select subject_project order by 1), target_owner_required, array(select unnest(target_parties) order by 1) from events where id = $1::bigint`, event.id).
+			Scan(&held.projects, &held.required, &held.persons); err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(projects, want.projects) || required != (want.persons != nil) || !slices.Equal(persons, want.persons) {
-			t.Errorf("after the step the event of %s is for the projects %v and, required %t, the persons %v, want %v and %v", name, projects, required, persons, want.projects, want.persons)
+		slices.Sort(held.projects)
+		if !slices.Equal(held.projects, event.want.projects) || held.required != event.want.required || !slices.Equal(held.persons, event.want.persons) {
+			t.Errorf("after the step the event of the answer to %s holds %+v, want %+v", name, held, event.want)
 		}
 	}
-	for _, reader := range []struct {
-		sees  []string
-		reads bool
-	}{{append([]string{"DIRGONE"}, everyDirectProject...), true}, {everyDirectProject, false}} {
-		if reads := readsRow(t, request, Viewer{Person: "dave", Sees: reader.sees}, "events", "id = $1::bigint", events["the answer to a post of another project"]); reads != reader.reads {
-			t.Errorf("who sees the projects %v reads the event that also holds DIRGONE: %t, want %t", reader.sees, reads, reader.reads)
+	if !readsRow(t, request, Viewer{Person: "dave", Sees: append([]string{"DIRGONE"}, everyDirectProject...)}, "events", "id = $1::bigint", events["a post of another project"].id) {
+		t.Error("who sees each project that the event holds does not read it")
+	}
+}
+
+// TestNoStepShowsARowWhoseSourceIsClosed: two other steps give a whole row a further source. The event of an answer to a message
+// takes that message's keys, and the kept answer of a broadcast those of the broadcast, beside what each held. Where the source
+// is closed the row is closed too after the first batch, and it is never without keys.
+func TestNoStepShowsARowWhoseSourceIsClosed(t *testing.T) {
+	t.Parallel()
+	database, _ := openDirectPostStore(t)
+	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility, owner) values ('DIRGONE', 'direct gone', 'alice', 'private', 'alice')`)
+	const asked, answer, sent, copied = "9f000000-0000-4000-8000-0000000000a1", "9f000000-0000-4000-8000-0000000000a2", "9f000000-0000-4000-8000-0000000000a3", "9f000000-0000-4000-8000-0000000000a4"
+	const answers = `{"kind":"session","id":"direct-public"}`
+	changeRow(t, database, `insert into messages (id, author, body, target) values ($1, $2, 'Is it running?', 'session:direct-public')`, asked, carolWrites)
+	changeRow(t, database, `insert into messages (id, author, body, target, in_reply_to) values ($1, $2, 'It is.', 'session:direct-public', $3)`, answer, answers, asked)
+	var event string
+	if err := database.Pool.QueryRow(t.Context(), `insert into events (type, actor, payload, notify, seq) values ('message.answered', $1::jsonb, jsonb_build_object('id', $2::text, 'in_reply_to', $3::text, 'reply_body', 'Is it'), false, 1) returning id::text`, answers, answer, asked).Scan(&event); err != nil {
+		t.Fatal(err)
+	}
+	plant(t, database, "broadcasts", map[string]any{"id": sent, "author": map[string]any{"kind": "user", "id": "carol"}})
+	changeRow(t, database, `insert into comments (id, direct_session_id, author, body, broadcast_id) values ($1, $2, $3, 'To all.', $4)`, copied, agentOfPublic, carolWrites, sent)
+	plant(t, database, "request_keys", map[string]any{"login": "carol", "idempotency_key": "kept", "recovery": map[string]any{"broadcast_id": sent}})
+	changeRow(t, database, `update events set copied_project_keys = '{DIRGONE}', copied_owner_required = false, copied_parties = '{}' where id = $1::bigint`, event)
+	changeRow(t, database, `update request_keys set copied_project_keys = '{DIRGONE}', copied_owner_required = false, copied_parties = '{}'`)
+	storeWithoutKeys(t, database, `update messages set target_project_keys = '{!,DIRPRIV}' where id = $1::uuid`, asked)
+	storeWithoutKeys(t, database, `update broadcasts set target_project_keys = '{!,DIRPRIV}' where id = $1::uuid`, sent)
+	changeRow(t, database, unpauseKeyFill)
+	keptAnswers, found := RowSecurityClasses.directPostStep("request_keys")
+	if !found {
+		t.Fatal("no step gives a kept answer the keys of its broadcast")
+	}
+	for _, step := range []keyFill{RowSecurityClasses.replyPreviews(), keptAnswers} {
+		changeRow(t, database, `insert into key_fills (table_name) values ($1) on conflict (table_name) do update set started_at = null, done_at = null, next_block = 0, stale = 0`, step.progress)
+		batches := 0
+		if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, watchedStep(step, func() {
+			if batches++; batches == 1 {
+				contentWant(t, database, `select target_project_keys::text from `+step.table+` where target_project_keys && '{DIRGONE}' or target_project_keys is null`, "{!,DIRGONE,DIRPRIV}")
+			}
+		})); err != nil {
+			t.Fatalf("the step %s: %v", step.progress, err)
 		}
+		if batches == 0 {
+			t.Errorf("the step %s ran no batch", step.progress)
+		}
+		contentWant(t, database, `select (done_at is not null)::text from key_fills where table_name = '`+step.progress+`'`, "true")
 	}
 }
 

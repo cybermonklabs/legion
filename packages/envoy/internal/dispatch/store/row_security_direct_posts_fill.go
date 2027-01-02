@@ -50,20 +50,25 @@ func (l RowSecurityList) directPostStep(table string) (keyFill, bool) {
 	select (select count(*) from owed), (select count(*) from changed), 0
 `}, true
 	case "request_keys":
-		return keyFill{table: table, over: "comments", progress: directPostRequestKeysStep, statement: `
+		const kept = `select sent.target_parties as parties where sent.target_owner_required union all select kept.copied_parties where kept.copied_owner_required`
+		return keyFill{table: table, over: "comments", progress: directPostRequestKeysStep, twice: true, statement: `
 	with sent as materialized (
-		select distinct sent.id::text as id, sent.target_project_keys, sent.target_owner_required
+		select distinct sent.id::text as id, sent.target_project_keys, sent.target_owner_required, sent.target_parties
 		from public.comments copied
 		join public.broadcasts sent on sent.id = copied.broadcast_id
 		where copied.ctid >= $1::tid and copied.ctid < $2::tid and ` + l.finishedDirectPost("copied") + `
 	), owed as materialized (
-		select kept.ctid as row_place
+		select kept.ctid as row_place, kept.copied_project_keys is not null as whole,
+			array(select distinct held from unnest(kept.copied_project_keys || sent.target_project_keys) held where held is distinct from '` + NobodyTarget + `' order by held)
+				|| case when '` + NobodyTarget + `' = any(sent.target_project_keys) then array[null::text] else '{}' end as projects,
+			exists (` + kept + `) as owner_required, ` + ownerIntersection(kept) + ` as parties
 		from sent
 		join public.request_keys kept on kept.recovery ->> 'broadcast_id' = sent.id
 		where not sent.target_project_keys <@ coalesce(kept.target_project_keys, '{}')
 			or sent.target_owner_required and not coalesce(kept.target_owner_required, false)
 	), changed as (
-		update public.request_keys kept set copied_project_keys = null, copied_owner_required = null
+		update public.request_keys kept set copied_project_keys = case when owed.whole then owed.projects end,
+			copied_owner_required = case when owed.whole then owed.owner_required end, copied_parties = case when owed.whole then owed.parties else kept.copied_parties end
 		from owed
 		where kept.ctid = owed.row_place
 		returning 1
@@ -75,7 +80,7 @@ func (l RowSecurityList) directPostStep(table string) (keyFill, bool) {
 }
 
 func (l RowSecurityList) directPostsStep() keyFill {
-	return keyFill{table: "events", over: "comments", progress: directPostsStep, render: RowSecurityList.eventsOfDirectPostsSQL, waitsFor: (*Store).directPostsWaitFor}
+	return keyFill{table: "events", over: "comments", progress: directPostsStep, twice: true, render: RowSecurityList.eventsOfDirectPostsSQL, waitsFor: (*Store).directPostsWaitFor}
 }
 
 // eventsWithAComment are the types whose event holds a comment, with the post that it answers and the first of its thread.
@@ -87,8 +92,9 @@ const eventsWithAComment = `('comment.created', 'comment.answered', 'comment.edi
 // so the keys of each post stand by then.
 //
 // An event of the last two kinds keeps what it took when it was written, which its sources may no longer name, and the keys of
-// its comments come beside that: every project of both, and of the persons only those that each of them admits. Without copied
-// keys the stamp reads every source itself.
+// its comments come beside that: every project of both, and of the persons only those that each of them admits. A comment
+// without keys has none to give, and the event stays as closed as it was. Without copied keys the stamp reads every source
+// itself.
 func (l RowSecurityList) eventsOfDirectPostsSQL() (string, error) {
 	keys, stale, err := l.staleKeys("events")
 	if err != nil {
@@ -117,7 +123,7 @@ func (l RowSecurityList) eventsOfDirectPostsSQL() (string, error) {
 		select t.id,
 			array(select distinct held from (select unnest(t.copied_project_keys) union all
 				select project from (` + comments + `) p cross join lateral unnest(p.project_key || p.target_project_keys) project where project <> '` + NobodyTarget + `' and project is distinct from t.subject_project) known(held) order by held)
-				|| case when exists (select from (` + comments + `) p where (` + l.unfilledRow("comments", "p") + `) or '` + NobodyTarget + `' = any(p.target_project_keys)) then array[null::text] else '{}' end as projects,
+				|| case when exists (select from (` + comments + `) p where '` + NobodyTarget + `' = any(p.target_project_keys)) then array[null::text] else '{}' end as projects,
 			exists (` + kept + `) as owner_required, ` + ownerIntersection(kept) + ` as parties
 		from owed join public.events t on t.id = owed.id
 		where owed.source and t.copied_project_keys is not null

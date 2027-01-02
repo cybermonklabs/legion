@@ -1426,8 +1426,10 @@ So let the fill go on with `update key_fill_control set paused = false;` once no
 
 A row can also have keys that look whole and lack what only the new release looks for.
 The release before passes by such a row and ends the step, so a migration that finds one pauses the fill even where it has not come to the step (`comments_keep_message_rules`).
-It leaves a pause that stands already as it is: a fill that a migration paused can go on by itself, and one that a person paused must not.
-One that comes to `comments` stops the fill by itself, because it does not know the stamp of direct posts.
+It leaves a pause that stands already as it is, so that nobody takes a person's pause for its own.
+Somebody lets that fill go on with the same update.
+
+A server of a release before the direct posts that comes to `comments` stops the fill by itself, because it does not know the stamp of direct posts.
 Nothing of that batch is written, `stopped_because` names the trigger, and `envoy-dispatch key-fill clear-stop --stop <that text> --repair <what was repaired>` comes before the update.
 
 Before you drop the message tables:

@@ -20,6 +20,7 @@ const messageRulesHead = `-- 20270102060000_comments_keep_message_rules.up.sql: 
 -- The key fill then waits until somebody lets it go on, also if it has not come to such a step: a server of the release before
 -- passes by the row, because its keys look whole, and ends the step. A fill that is paused already keeps its pause as it is.
 -- Both are asked behind the lock of the trigger, so no transaction that wrote a comment is still open.
+-- Each is asked by the ids of a few comments, so neither reads a table whole: the limit keeps PostgreSQL at one id after another.
 set local lock_timeout = '500ms';
 `
 
@@ -48,15 +49,18 @@ func RowSecurityMessageRulesSQL() (string, error) {
 do $$
 declare
   ids uuid[];
+  replies text[];
   steps text[];
 begin
   perform set_config('enable_seqscan', 'off', true);
   select array_agg(id) into ids from comments where uuid_extract_version(id) is distinct from 4;
+  select array_agg(id::text) into replies from comments where direct_session_id is not null and coalesce(answers, reply_to) is not null;
   if exists (select from comments t where t.id = any (ids) and ` + classes.noticeComment("t") + ` and ('` + EveryProjectTarget + `' = any (t.target_project_keys)) is not true) then
     steps := array[` + QuoteLiterals(classes.stepsOfMessageRules()) + `];
   elsif exists (
-    select from comments reply join events t on t.type in ` + eventsWithAComment + ` and t.payload ->> 'id' = reply.id::text
-    where reply.direct_session_id is not null and reply.reply_to is not null and (` + classes.lacksAnsweredCommentSQL(true) + `)
+    select from unnest(replies) reply (id) cross join lateral (
+      select from events t where t.type in ` + eventsWithAComment + ` and t.payload ->> 'id' = reply.id and (` + classes.lacksAnsweredCommentSQL(true) + `) limit 1
+    ) found
   ) then
     steps := array[` + QuoteLiteral(directPostsStep) + `];
   else

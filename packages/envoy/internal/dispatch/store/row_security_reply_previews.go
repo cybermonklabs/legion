@@ -22,7 +22,7 @@ func (l RowSecurityList) replyPreviews() keyFill {
 	const guards = `select guard.parties from (values (p.project_key is null and p.owner is not null, p.parties),
 		(p.target_owner_required, p.target_parties)) guard(required, parties) where guard.required`
 	const kept = guards + ` union all select t.copied_parties where t.copied_owner_required`
-	return keyFill{table: "events", over: "messages", progress: replyPreviewsStep, statement: `
+	return keyFill{table: "events", over: "messages", progress: replyPreviewsStep, twice: true, statement: `
 	with owed as materialized (
 		select t.ctid as row_place, t.id,
 			array(select distinct project from unnest(t.copied_project_keys || answered.projects) project order by project)
@@ -37,7 +37,8 @@ func (l RowSecurityList) replyPreviews() keyFill {
 				not (` + l.unfilledKeys("messages", "p") + `) and not ('` + NobodyTarget + `' = any(p.target_project_keys)) as finished
 		) answered
 		where reply.ctid >= $1::tid and reply.ctid < $2::tid and ` + plannedAsFewRows("reply") + `
-			and t.copied_project_keys is not null and array_position(t.copied_project_keys, null) is null
+			and (t.copied_project_keys is not null and array_position(t.copied_project_keys, null) is null
+				or t.target_project_keys is null and '` + NobodyTarget + `' = any(p.target_project_keys))
 			and (answered.finished is not true or not answered.projects <@ (t.copied_project_keys || t.subject_project)
 				or exists (select from (` + guards + `) required where not (t.copied_owner_required and t.copied_parties <@ required.parties)
 					and not coalesce(t.subject_project is null and t.parties <@ required.parties, false)))
