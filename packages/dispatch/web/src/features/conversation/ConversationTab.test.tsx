@@ -3518,7 +3518,7 @@ test.each([
       }),
     ],
   });
-  const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+  const known = spyOn(api, "getKnownSessions").mockResolvedValue([]);
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
   try {
     await screen.findByText(/Run the checks\./);

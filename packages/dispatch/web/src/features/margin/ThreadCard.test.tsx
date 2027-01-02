@@ -218,7 +218,7 @@ test.each([
   ];
   const createComment = spyOn(api, "createComment").mockReturnValue(new Promise(() => {}));
   const states = spyOn(api, "listAgentStates").mockResolvedValue([]);
-  const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+  const known = spyOn(api, "getKnownSessions").mockResolvedValue([]);
   const view = renderCard(
     thread({
       replies: [{ ...reply, deliveries: delivered("btw", reply.created_at) }],
