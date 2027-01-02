@@ -29,6 +29,9 @@ Envoy carries events between GitHub, Slack, Dispatch, Legion, and agent sessions
   marked delivered only when the session has it, so a session that was down or disconnected gets
   them when it is back ([Messages a session missed](#messages-a-session-missed)).
 
+A program that is no agent gets messages with the command `envoy-follow`
+([Follow Envoy's topics from a program](/legion/dispatch/follow-from-a-program/)).
+
 ## How GitHub events arrive
 
 GitHub sends webhooks to the listener's public route `/webhook/github`, for example
@@ -67,7 +70,7 @@ notifications.github.<owner>.<repo>.pr_workflow.<n>.<file>.<action>  a workflow 
 notifications.github.<owner>.<repo>.job.<run_id>.completed    a finished Actions job on the default branch, of a run with no pull request
 notifications.github.<owner>.<repo>.ci.<event>.<action>       a CI delivery's copy, with the fields Dispatch's CI intake reads
 notifications.github.<owner>.<repo>.stream.<n>.<type>         a watched pull request's GitHub Event Streams event (cipher's)
-notifications.github.<owner>.<repo>.readiness                an event that can change whether a pull request is ready
+notifications.github.<owner>.<repo>.readiness                a changed branch ruleset, which can change whether a pull request is ready
 notifications.github.<owner>.<repo>.body                     a pull request, review or push delivery once more, with its whole github_body
 ```
 
@@ -83,7 +86,7 @@ and `notifications.github.<owner>.<repo>.pr.<n>.>` takes no `pr_workflow` topic.
 To follow one, use `notifications.github.<owner>.<repo>.ci.>`, `….stream.>`, `….readiness`, `….body` or `….pr_workflow.<n>.>`.
 The owner and repository may be wildcards (`notifications.github.*.*.body`), but a wildcard in the kind position does not replace the kind name.
 Dispatch's intake leaves out `ci`, `stream`, `body` and `pr_workflow` and names two specific subjects itself, `….stream.*.merge_conflict` and `….readiness`.
-Of the `readiness` messages it applies a ruleset's alone: it acknowledges those of check runs and commit statuses, which the listener sends while its CI copies are on, and the merge window reads these checks from GitHub and the CI record.
+Of the `readiness` messages it applies a ruleset's alone: it acknowledges those of check runs and commit statuses, which a listener of an older release still sends while its CI copies are on, and the merge window reads these checks from GitHub and the CI record.
 While its NATS grant refuses those filters, Dispatch's intake uses the one filter `notifications.github.>`;
 it then receives the `body` copies and `pr_workflow` topics too and acknowledges each without decoding it, so neither changes a merge window.
 
@@ -671,6 +674,7 @@ All of them are kept in the stream. Some are also delivered straight to an agent
 
 Following an ask or a comment thread returns `400 FOLLOWER_INPUT` if the trimmed session ID has more than 1,024 bytes, or contains a dot, a wildcard (`*` or `>`), whitespace, or a control character.
 Dispatch uses the ID as one UTF-8 token of its NATS address, so a slash is allowed.
+A limited member gets the same code for each session of which Dispatch knows no login that names the project of the question or the thread, or, where that is in no project, one that the member sees.
 Unfollowing an ask or leaving a comment thread can still remove an older entry with an invalid ID.
 Only a person can remove one whose ID has more than 1,024 bytes: Dispatch refuses what a session with such an ID writes in its own name with `400 ACTOR_KIND`.
 Dispatch skips an invalid stored direct destination without dropping the event for its other recipients.
@@ -795,7 +799,7 @@ A `subscription.removed` event without `reported: true` is a request too, and no
 | Topic | What it is |
 | --- | --- |
 | `notifications.agent.<session_id>` | One session's inbox. Direct messages, ask follow-ups, replies in threads it wrote in and has not left, comments on documents it wrote, a person's answers, comments and messages on an issue it has claimed, comments on an issue with no route and no session claim whose spec it wrote, and claim changes arrive here. |
-| `notifications.dispatch.agent.<PROJECT>.<session_id>` | Dispatch's messages to one session, where Dispatch's setting `DISPATCH_SESSION_COPY_FORM` is `on`. `<PROJECT>` is the event's project, or `_` for none. The session gets them as part of its inbox, with no subscription. With the setting unset, they arrive on the session's inbox topic above. |
+| `notifications.dispatch.agent.<PROJECT>.<session_id>` | Dispatch's messages to one session, where Dispatch's setting `DISPATCH_SESSION_COPY_FORM` is `on`. `<PROJECT>` is the event's project, or `_` for none. The session gets them as part of its inbox, with no subscription. With the setting unset, they arrive on the session's inbox topic above, but for what Dispatch sends to one session at `DISPATCH_SESSION_DELIVERY=envoy`, such as a direct message or a mention, which always arrives here. |
 | `notifications.role.<PROJECT>.<role>` | A role, held by one session at a time, under the role's own project, or `_` where its name holds no project. Dispatch writes a role's topic in this form, whichever project the message is about. The listener forwards each publish to the live holder's inbox and answers once the stream stores the forward. If there is no live holder and no successful handoff, the listener can keep an eligible message for one hour. The next live holder in that hour gets it. A message published directly on NATS without a source session can still be kept, but no sender gets a notice if it expires. |
 | `notifications.role.<role>` | The old form, which names no project. The listener reads it as the role under the project that a Legion role's name holds, and as the role under `_` for any other name. |
 | `notifications.dispatch.issue.<PROJECT>.<KEY>.>` | Every event of one Dispatch issue. |
@@ -876,6 +880,9 @@ no identity of its own (`ENVOY_ACCOUNT_TOKEN_FILE` or `ENVOY_ACCOUNT_GOOGLE_AUDI
 Dispatch's settings), sends no direct message through the listener's send route. A message to a
 session that no store of the listener knows still goes where Dispatch has NATS, unless it is `connected_only`, since Dispatch publishes it
 on the session's subject itself (`QueueForUnknownSession`).
+
+With `DISPATCH_SESSION_DELIVERY=envoy`, Dispatch sends no direct message through this route.
+It asks the listener's endpoint `sends_resolve`, which judges the message as this route does, and then stores it on the stream itself, under the message id that this route would use and on the subject that this route uses for a send with a `project`.
 
 On a send with the source `dispatch`, Dispatch's principal can set the optional field `project`: the key of the project that the message's event belongs to, or `_` for an event of no project.
 With it, the listener stores the message on Dispatch's own subject for the session, `notifications.dispatch.agent.<project>.<session_id>`, and the envelope's `topic` is `notifications.agent.<project>.<session_id>`.
@@ -1655,29 +1662,31 @@ Boot creates each of these new Dispatch consumers at the place that the daemon's
 Where the database holds none, the consumer begins at the old Dispatch consumer's (`legion-go-<project>-dispatch`) acknowledgement floor plus one, or at the first message of its own subject where the old consumer already has its scoped filter.
 Where the database holds none and the daemon has no old consumer, it starts them at the next message.
 
-The listener reports three kinds of wake on `notifications.legion.wake`: `role_message` for a
-role with no live holder,
+The listener reports three kinds of wake, on the subjects that the next paragraphs name:
+`role_message` for a role with no live holder,
 `agent_message` for a direct message to a gone session, and `followed_topic` for a message on a
-topic a gone session follows, naming the session and the subject. A shared listener reports a
+topic a gone session follows, naming the session and, unless a private project can be its owner,
+the topic. A shared listener reports a
 followed-topic wake once for a session and a subject in each five minutes, and once more each time
 the session has run and stopped again within them. An edge listener reports none. The listener also
 publishes `listener_ready` to say that it is reporting. The daemon sends its own notices to roles and to the
 controller through the listener's HTTP API, not over NATS.
 
-The listener stores each wake of a known project a second time, on that project's own wake
+The listener stores each wake of a known public project a second time, on that project's own wake
 subject, `notifications.legion.<project>.wake`, where that project's daemon reads its own project's
 wakes. The two copies are one envelope with one event id, but for its topic, which names the
 subject that holds the copy.
-The shared copy's logical publication id is the report's key, and the project copy's is that key, a
-colon and the project's subject. With `ENVOY_MESSAGE_ID_KEY_FILE` set, the bus derives each copy's
+Their event id and dedupe key are a hash of the report's key, since the key can name the issue, the
+role or the repository of another project. The shared copy's logical publication id is that hash, and
+the project copy's is the hash, a colon and the project's subject. With `ENVOY_MESSAGE_ID_KEY_FILE` set, the bus derives each copy's
 opaque storage id from its operation kind and logical id.
-A report counts as stored only when both copies are stored.
+A report counts as stored only when each copy that is due is stored.
 A role wake's project is the token in its role's name, `legion-<project>-…`.
 An agent or followed-topic wake's project is the `legion_project` in the session's `legion_agents`
 entry. One message to a gone session stores one `agent_message` wake on each
 subject, whichever listeners judge it. A wake of no project the listener knows, of a role that is
 not a Legion role or of a session whose entry is missing or could not be read, goes on
-`notifications.legion.wake` alone, and the listener counts it on
+`notifications.legion.wake` alone unless its role names a private project, and the listener counts it on
 `envoy_listener_wakes_without_project_total`, by `kind` and by `cause` (`not_a_legion_role`,
 `no_entry` or `unread`); the five possible series read 0 from the listener's start.
 `unread` includes a failed or timed-out read, a registry that is not open, and an entry that does
@@ -1685,12 +1694,23 @@ not decode.
 Each listener counts each no-project wake it decides, whether or not the publish succeeds.
 `listener_ready` names no project and goes on `notifications.legion.wake` alone at the listener's
 start and every five minutes, except while its last one still waits for NATS.
-The shared subject carries every wake that a listener reports, and `listener_ready`.
+The shared subject carries every wake of a public project that a listener reports, and
+`listener_ready`. It also carries each wake of a session for which the listener knows no project,
+and such a session can be a private project's. That wake names the session's id, and no topic of a
+private project.
+The wake of a private project, by its session's entry or by its role, goes on that project's own wake
+subject alone, `notifications.legion.<project>.wake`, so the daemon of no other project reads it.
+While the listener has no list of the private projects, it stores a project's wake on that subject,
+and cannot tell if the shared copy is due. It tries a wake that a request raised again until it has
+the list, or stops. It tries the wake of a stored message again only at that message's next
+deliveries, and a wake of its sweep of kept role messages at the next sweep.
+While any project is private, a wake names its topic only where that is a topic of the wake's own
+project or of a public one: a topic of a private project, and one that tells no project, such as a
+GitHub repository's, is left out. A daemon resumes the session without the topic too.
 The stream also keeps a private project's own wake subject,
 `private.<project>.notifications.legion.wake`, which `-private-wake` reads. A listener stores nothing
-there: it reports the wakes of a private project on the same subjects as those of a public one. The
-role service, where it holds the project's roles, stores the wake of a private project's role there
-and on no other subject.
+there. The role service, where it holds the project's roles, stores the wake of a private project's
+role there and on no other subject.
 The listener keeps these reports until NATS has them, however long NATS is away: the exceptions of
 messages it could not deliver, `listener_ready`, and the wakes that a send through its HTTP API
 raises.
@@ -1906,6 +1926,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_OIDC_ACCOUNTS` | The service accounts whose tokens the OIDC pair admits, as `system:serviceaccount:<namespace>:<name>` subjects separated by commas or spaces. Unset or empty, every account the issuer signs for is admitted; a value that names no account, only spaces or commas, refuses startup, and so does a stray comma that leaves an entry empty. Any pod of a cluster can get a token for any audience, so set it on a listener that takes no shared token. |
 | `ENVOY_OIDC_GOOGLE_AUDIENCE`, `ENVOY_OIDC_GOOGLE_ACCOUNTS` | Also accept a Google identity token that Google signed for that audience, for a caller that runs on Google Cloud and holds no Kubernetes token, such as a Cloud Run service. The accounts are service account addresses separated by commas or spaces; the token must name one of them, with its address verified, so the caller asks its metadata server for the token with `format=full`. Set both or neither. Google's discovery document is read as the issuer's above: while it cannot be read, such a token is answered `503` and the listener serves everything else, and `/healthz`'s `google` field and the gauge's `issuer="google"` series report it. |
 | `ENVOY_DISPATCH_PRINCIPAL` | Dispatch's own account: a `system:serviceaccount:<namespace>:<name>` subject the OIDC pair admits, or a Google service account address the Google pair admits. A listener Dispatch sends through must name it, and Dispatch must present its own identity to that listener (`ENVOY_ACCOUNT_TOKEN_FILE`, or `ENVOY_ACCOUNT_GOOGLE_AUDIENCE` on Google Cloud), or Dispatch sends no direct message through the listener's send route: every Dispatch send carries the source `dispatch`, which `/v1/messages/send` takes only from a request whose token proves this account. A message to a session that no store of the listener knows still goes where Dispatch has NATS, unless it is `connected_only`, since Dispatch publishes it on the session's subject itself (`QueueForUnknownSession`). Other callers that send source `dispatch` get `403` naming `source`, as do all callers while this value is unset. Only a request whose token proves this account may carry `role` (on a send), `dispatch_post` (on a publish) or `keep_for` (on either); a Legion daemon's own broker token may also carry `keep_for` on a role publish, which makes no publish Dispatch's own. Other callers that send one of these fields get `403`, as do all callers but that daemon's token while this value is unset. If the role moved to another live holder and the send does not set `connected_only`, the listener keeps the message for that holder and answers `202` with `kept`. If the role's claim does not name the send's target, the role has no live holder, no Legion daemon takes the send, and the send names neither a `source_session` nor a keep time (`keep_for`), the listener keeps nothing and answers `404` with `role_not_kept`. The publish route's `404` omits the code. If the send names a `source_session` or a keep time, the listener keeps it and answers `202`. A send that sets `connected_only` gets `409` in each of these cases, and nothing is kept. The start log's `listener role marks:` line names this account as the one caller whose send may carry `role` and source `dispatch`, or no caller while this value is unset. A value no configured identity pair can prove prevents startup. |
+| `ENVOY_DISPATCH_ENDPOINTS` | `on` makes the listener answer the NATS requests that a Dispatch at `DISPATCH_SESSION_DELIVERY=envoy` makes of it; `off`, the default, answers none, and any other value refuses startup. Set it only on the listener beside Dispatch. `dispatch_endpoints` on its `/healthz` says whether it serves them ([the setting's conditions](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md)). |
 | `ENVOY_ALLOWED_HOSTS` | Comma-separated host names or addresses, with no port, that a listener with no bearer serves `/v1` to besides loopback. Set it to each name clients reach such a listener by, such as a forward to it. |
 | `ENVOY_PROOF_ORIGINS` | Comma-separated origins the listener is reached at beside `ENVOY_PUBLIC_URL`, such as a second name while its callers move to it: a broker token's DPoP proof may name any of them, or `ENVOY_PUBLIC_URL`'s origin, in its `htu`, and is spent once whichever it names. Each entry is an absolute http(s) URL with no path, query, fragment or user; any other entry refuses startup, naming it. It is one of the broker-token settings, so it refuses startup without `ENVOY_AGENT_SECRETS_URL`. |
 | `ENVOY_NATS_REPLICAS` | The deployment's replica count, a whole number from 1 to 5; default `1`. The shared listener uses this count when it creates the `ENVOY_NOTIFICATIONS` stream or one of its own buckets (`legion_agents`, `envoy_listener`, `envoy_dpop_proofs`, and `envoy_merge_state` on a listener with the GitHub route). The operator provisions `envoy_interests`, `envoy_roles`, `envoy_sessions`, `envoy_known_sessions` and `envoy_ci_state` with `envoy-infra buckets create`, using this count when the variable is set for the command or `--replicas` says so. The hub's deploy provisions `envoy_last_seen`, and a shared listener raises its copies with the others once it has opened it. The shared listener raises the stream and all these buckets when it finds fewer copies, at start (`envoy_known_sessions` excepted) and every 30 seconds after ([Keeping the stream](#keeping-the-stream)). More than 1 needs a clustered NATS: a single server refuses it. Any other value refuses startup. Give every shared listener and each `envoy-infra buckets create` the same value. Dispatch reads it only for its webhook redelivery bucket. |

@@ -1,4 +1,8 @@
 import type { Actor, MessageDeliveryMode } from "@legion/contracts";
+import {
+  DELIVERY_CAPABILITIES,
+  type DeliveryAttemptState,
+} from "@legion/contracts/dispatch-api-constants";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useId } from "react";
 import { armHeldClick, refusedFor } from "../../components/held-press";
@@ -8,7 +12,7 @@ import { secondaryButtonBorder, textMutedOnSurface } from "../../theme/shell-cla
 import { type AgentPart, AgentParts, Avatar, useAgentText } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
 import type { DwellRef } from "../shell/useDwell";
-import { capabilitiesForTarget, isSafeRetry, MODE_LABELS, resendable } from "./delivery";
+import { capabilitiesForTarget, MODE_LABELS, resendable } from "./delivery";
 import { attemptParts, deliveryHeadline, type TargetedMessageAttempt } from "./delivery-headline";
 import { ReplyButton } from "./ReplyButton";
 import { useTabAgents } from "./tab-values";
@@ -30,16 +34,16 @@ export function takenAsUserTurn(deliveries: readonly TargetedMessageAttempt[]): 
 export function DeliveryStatus({
   answeredBy,
   deliveries,
-  retryRow = false,
+  retryable,
   targetName,
 }: {
   answeredBy?: Actor;
   deliveries: readonly TargetedMessageAttempt[];
-  retryRow?: boolean;
+  retryable: boolean;
   targetName: AgentPart;
 }): ReactNode {
   const delivery = deliveries.at(-1);
-  const headline = deliveryHeadline(answeredBy, delivery, targetName, retryRow);
+  const headline = deliveryHeadline(answeredBy, delivery, targetName, retryable);
   return (
     <>
       <p className={`mt-2 text-sm font-semibold [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}>
@@ -51,7 +55,7 @@ export function DeliveryStatus({
           className={`mt-2 flex flex-col gap-1 text-xs [overflow-wrap:anywhere] ${textMutedOnSurface}`}
         >
           {deliveries.slice(0, -1).map((attempt) => (
-            <span key={attempt.attempt}>
+            <span key={`${attempt.target} ${attempt.attempt}`}>
               Attempt {attempt.attempt}:{" "}
               <AgentParts parts={attemptParts(attempt, attempt.targetName ?? targetName)} />
             </span>
@@ -62,10 +66,32 @@ export function DeliveryStatus({
   );
 }
 
-function otherModeLabel(mode: MessageDeliveryMode, again: boolean): string {
-  if (!again) return `Use ${MODE_LABELS[mode]} instead`;
-  return mode === "steer" ? "Send again" : `Send again as ${MODE_LABELS[mode]}`;
+export function takesMode(
+  capabilities: readonly string[] | undefined,
+  mode: MessageDeliveryMode
+): boolean {
+  return capabilities?.includes(mode) !== false;
 }
+
+function resendLabel(mode: MessageDeliveryMode, used: MessageDeliveryMode, again: boolean): string {
+  if (!again) return `Use ${MODE_LABELS[mode]} instead`;
+  return mode === used ? "Send again" : `Send again as ${MODE_LABELS[mode]}`;
+}
+
+function resendRefusal(
+  capabilities: readonly string[] | undefined,
+  mode: MessageDeliveryMode
+): string | undefined {
+  if (takesMode(capabilities, mode)) return undefined;
+  const other =
+    mode === "steer" && takesMode(capabilities, "btw") ? ` — use ${MODE_LABELS.btw}.` : ".";
+  return `does not support ${MODE_LABELS[mode]}${other}`;
+}
+
+const MODE_BUTTON_BOX = {
+  link: "flex min-h-8 any-pointer-coarse:min-h-11",
+  secondary: "flex items-center max-xl:any-pointer-coarse:min-h-11",
+} as const;
 
 function DeliveryModeRetry({
   children,
@@ -74,6 +100,7 @@ function DeliveryModeRetry({
   refusal,
   retrying,
   targetName,
+  variant,
 }: {
   readonly children: string;
   readonly description?: string | undefined;
@@ -81,6 +108,7 @@ function DeliveryModeRetry({
   readonly refusal: string | undefined;
   readonly retrying: boolean;
   readonly targetName: AgentPart;
+  readonly variant: keyof typeof MODE_BUTTON_BOX;
 }): ReactNode {
   const agentText = useAgentText(targetName);
   const reasonId = useId();
@@ -90,7 +118,7 @@ function DeliveryModeRetry({
       : { id: reasonId, words: `${agentText.part(targetName)} ${refusal}` };
   return (
     <div>
-      <div className="flex items-center max-xl:any-pointer-coarse:min-h-11">
+      <div className={MODE_BUTTON_BOX[variant]}>
         <Button
           aria-description={description}
           onClick={(event) => {
@@ -99,6 +127,7 @@ function DeliveryModeRetry({
           }}
           pending={retrying}
           {...refusedFor(reason)}
+          variant={variant}
           wrap
         >
           {children}
@@ -111,6 +140,47 @@ function DeliveryModeRetry({
       )}
     </div>
   );
+}
+
+/**
+ * A button for each mode but `used`. Once the recipient has the post, another send is a second one,
+ * so the buttons say "Send again" and `used` is offered too, first. An attempt a stop withdrew stays
+ * `sent`, and the recipient never ran it: its own mode has the Retry of a failed one.
+ */
+export function ResendModes({
+  capabilities,
+  onRetry,
+  retrying,
+  state,
+  targetName,
+  used,
+  variant,
+  withdrawn,
+}: {
+  capabilities: readonly string[] | undefined;
+  onRetry: (delivery: MessageDeliveryMode) => void;
+  retrying: boolean;
+  state: DeliveryAttemptState | undefined;
+  targetName: AgentPart;
+  used: MessageDeliveryMode;
+  variant: keyof typeof MODE_BUTTON_BOX;
+  withdrawn: boolean;
+}): ReactNode {
+  const again = state === "sent" && !withdrawn;
+  const others = DELIVERY_CAPABILITIES.filter((mode) => mode !== used);
+  return (again ? [used, ...others] : others).map((mode) => (
+    <DeliveryModeRetry
+      description={again ? "The agent may see this again." : undefined}
+      key={mode}
+      onRetry={() => onRetry(mode)}
+      refusal={resendRefusal(capabilities, mode)}
+      retrying={retrying}
+      targetName={targetName}
+      variant={variant}
+    >
+      {resendLabel(mode, used, again)}
+    </DeliveryModeRetry>
+  ));
 }
 
 export function DeliveryRetry({
@@ -132,52 +202,30 @@ export function DeliveryRetry({
       ? capabilities.judged
       : capabilitiesForTarget(capabilities.tabTarget, tabAgents);
   const mode = latest?.delivery ?? "steer";
-  const sameModeRetry = latest !== undefined && isSafeRetry(latest);
-  const again = latest?.state === "sent" && latest.withdrawnAt == null;
-  const otherModeDescription = again ? "The agent may see this again." : undefined;
-  const supports: Record<MessageDeliveryMode, boolean> = {
-    aside: taken?.includes("aside") !== false,
-    btw: taken?.includes("btw") !== false,
-    steer: taken?.includes("steer") !== false,
-  };
+  const withdrawn = latest?.withdrawnAt != null;
   return (
     <div className="mt-3 flex flex-wrap gap-3 xl:any-pointer-coarse:gap-y-4">
-      {!sameModeRetry ? null : (
+      {latest?.state !== "failed" && !withdrawn ? null : (
         <DeliveryModeRetry
           onRetry={() => onRetry(mode)}
-          refusal={supports[mode] ? undefined : `does not support ${MODE_LABELS[mode]}.`}
+          refusal={takesMode(taken, mode) ? undefined : `does not support ${MODE_LABELS[mode]}.`}
           retrying={retrying}
           targetName={targetName}
+          variant="secondary"
         >
           Retry
         </DeliveryModeRetry>
       )}
-      {mode === "btw" ? null : (
-        <DeliveryModeRetry
-          description={otherModeDescription}
-          onRetry={() => onRetry("btw")}
-          refusal={supports.btw ? undefined : `does not support ${MODE_LABELS.btw}.`}
-          retrying={retrying}
-          targetName={targetName}
-        >
-          {otherModeLabel("btw", again)}
-        </DeliveryModeRetry>
-      )}
-      {mode === "steer" ? null : (
-        <DeliveryModeRetry
-          description={otherModeDescription}
-          onRetry={() => onRetry("steer")}
-          refusal={
-            supports.steer
-              ? undefined
-              : `does not support ${MODE_LABELS.steer}${supports.btw ? ` — use ${MODE_LABELS.btw}.` : "."}`
-          }
-          retrying={retrying}
-          targetName={targetName}
-        >
-          {otherModeLabel("steer", again)}
-        </DeliveryModeRetry>
-      )}
+      <ResendModes
+        capabilities={taken}
+        onRetry={onRetry}
+        retrying={retrying}
+        state={latest?.state}
+        targetName={targetName}
+        used={mode}
+        variant="secondary"
+        withdrawn={withdrawn}
+      />
     </div>
   );
 }
@@ -248,7 +296,7 @@ export function TargetedMessage({
       <DeliveryStatus
         answeredBy={answeredBy}
         deliveries={deliveries}
-        retryRow={retry !== undefined}
+        retryable={retry !== undefined}
         targetName={targetName}
       />
       {retry === undefined ? null : (

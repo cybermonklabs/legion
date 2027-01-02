@@ -484,8 +484,12 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 		why = fmt.Sprintf("its walk holds no step between the implementer's and %s", c.back.workPhase())
 	}
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: AwaitingChildrenNoticeKind, Role: claim.RoleArchitect, Phase: phase.AwaitingChildren,
-		Reason: fmt.Sprintf("%s left awaiting_children: no Dispatch child of it is open now, and %s, so it is back in %s with no forward merge. It waits on your sign_off, as an issue in %s does.",
-			issue.Key, why, c.back.workPhase(), c.back.workPhase())})
+		Reason: leftChildrenWords(issue.Key, why, c.back.workPhase())})
+}
+
+func leftChildrenWords(issue, why string, back phase.Phase) string {
+	return fmt.Sprintf("%s left awaiting_children: no Dispatch child of it is open now, and %s, so it is back in %s with no forward merge. It waits on your sign_off, as an issue in %s does.",
+		issue, why, back, back)
 }
 
 func (e *Engine) endImportedWait(ctx context.Context, tx pgx.Tx, issue record.Issue) error {

@@ -49,6 +49,26 @@ func DevDepsForTest(database *store.Store) Deps {
 	return Deps{Store: database, Embedder: embed.NewDev(), Holder: uuid.New()}
 }
 
+type countedEmbedder struct {
+	embed.Embedder
+	asked map[string]int
+}
+
+func (e countedEmbedder) Embed(ctx context.Context, texts []string, inputType embed.InputType) ([][]float32, error) {
+	for _, text := range texts {
+		e.asked[text]++
+	}
+	return e.Embedder.Embed(ctx, texts, inputType)
+}
+
+// CountedDepsForTest returns the Deps of DevDepsForTest and a count that grows as the queue runs:
+// how often it has asked the embedder for each text.
+func CountedDepsForTest(database *store.Store) (deps Deps, asked map[string]int) {
+	deps, asked = DevDepsForTest(database), map[string]int{}
+	deps.Embedder = countedEmbedder{deps.Embedder, asked}
+	return deps, asked
+}
+
 func ShortenCoverageBoundForTest(timeout time.Duration) (restore func()) {
 	healthy := coverageStatementTimeout
 	coverageStatementTimeout = store.StatementTimeout(timeout)

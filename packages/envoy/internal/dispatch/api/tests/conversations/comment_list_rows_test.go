@@ -482,7 +482,6 @@ var commentListTriggers = []struct{ table, name string }{
 	{"comment_list_marks", "comment_list_marks_guard"},
 	{"comments", "comments_scope_marks"},
 	{"asks", "asks_scope_marks"},
-	{"messages", "messages_scope_marks"},
 	{"artifacts", "artifacts_scope_marks"},
 	{"graph_nodes", "graph_nodes_scope_marks_insert"},
 	{"graph_nodes", "graph_nodes_scope_marks_delete"},

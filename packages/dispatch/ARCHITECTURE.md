@@ -19,6 +19,22 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
   The browser does not load Zod or configure its schema compiler.
   The editor is `@legion/proof-editor`, whose live edits reach the server's document room over Hocuspocus.
 
+- Markdown tables in live and earlier document versions draw inside a scroll box owned by the proof editor's table node view.
+  Text that needs to wrap contributes at most 24 em to a column's minimum width, and header controls add their width separately.
+  Short columns keep their natural width.
+  Wrapping columns use the remaining pane width.
+  The table scrolls sideways in its box when its minimum widths exceed that space.
+  The node views supply slots for the shared search field, column filters, chips and pager.
+  A table of more than 50 rows opens on its first page: the node view marks the frame and a style rule hides the later source rows, so that page needs no row model.
+  A writer can show all rows to edit them, and that choice lasts until Read by page or a page reload.
+  A writer's caret, selection or edit that reaches a hidden row shows all rows the same way, and so does any reader's jump to a mark or block in one.
+  Read by page moves a writer's selection out of the rows that the first page hides.
+  The authenticated app keeps each table's view in memory across editor remounts.
+  The first press on Sort or Search and filter loads its row model.
+  With a sort, a search, a filter or a page the reader chose shown, the editor keeps the source rows in document order, refuses local changes to the table and draws the shown rows in a separate body.
+  A cut or a writer's copy goes to the editor unless such a table is in the selection.
+  A copy of a whole table gives its matching rows in the order shown.
+
 - The edits a browser saved of a document and cannot send are kept until the person discards them: no page deletes such a row.
   A row is kept when its document is gone (the by-id text read answers `404 ARTIFACT_TEXT_NOT_FOUND`, or `404 ARTIFACT_NOT_FOUND` from a server of a build before that code) or deleted (`410 ARTIFACT_DELETED`), when it was stamped below the document's count of deletes, and when it parks on a writable restore.
   `features/kept-edits/` shows them, by artifact id, at `/unsent-edits`, which the Inbox's line, a document's connection dot and a document address's not-found branch open.
@@ -218,9 +234,9 @@ Each concern goes through one module (paths under `web/src/`):
   Two columns can show one card in two versions while the column that it left has not read again, so each version has its own height.
   A project's Documents tab keeps its rows' heights in the same way, although it is one list: Back then finds its place, and a page that loads while the person scrolls moves no row on the screen.
 
-- The reader's own scroll: `features/doc/readers-scroll.ts`, one answer to whether the reader has moved on for the document's, the Inbox answer's and the agent live view's keepers of the reader's place, so none fights a scroll that may still be moving the page, which WebKit's animated wheel scroll ends at the first write; the issue list's anchor (`features/shell/ViewportAnchor.tsx`) is outside it, and so is the focus that a list gives back once it is read again (`features/doc/read-again-focus.ts`), which a press, a key, the wheel or a touch ends too.
+- The reader's own scroll: `lib/readers-scroll.ts`, one answer to whether the reader has moved on for the document's, the Inbox answer's and the agent live view's keepers of the reader's place, so none fights a scroll that may still be moving the page, which WebKit's animated wheel scroll ends at the first write; the issue list's anchor (`components/ViewportAnchor.tsx`) is outside it, and so is the focus that a list gives back once it is read again (`features/doc/read-again-focus.ts`), which a press, a key, the wheel or a touch ends too.
 
-- Keys: `useKeymap` (`features/shell/keymap.ts`), one stack of scopes, so an open dialog's keys win.
+- Keys: `useKeymap` (`hooks/keymap.ts`), one stack of scopes, so an open dialog's keys win.
 
 - Keys typed into a document that stops taking text: `features/shell/typing-hold.ts`, which holds them so that none becomes a command, since the person who types has not seen that the cursor is gone.
   A hold starts where the field that has the cursor stops taking keys without an act of the person: the document's text, an answer box in it or its link address box is taken away, built again or turned read-only, for whatever reason and however long ago.
@@ -364,6 +380,11 @@ Each concern goes through one module (paths under `web/src/`):
   Use `text-xl`, `text-sm` and `text-xs` (20, 14 and 12 px) for type, and space elements in 4px steps.
   Use colour to indicate state.
 
+- A mark that only its colour draws, such as a bar, a line or a dot, also names a system colour for forced colours, in its class list in `web/src/theme/classes.ts`.
+  Use `CanvasText` for an ordinary mark, `Highlight` for one that must stand out, such as a late bar, and `LinkText` for a link.
+  Forced colours replace every colour that is not a system colour, so without one the mark vanishes or looks like the others.
+  `e2e/timeline.e2e.ts` checks the timeline's marks under forced colours.
+
 - Explain how to use the app on a help page, with those explanations kept out of text below controls, placeholders and tooltips.
   When an icon or a control's position communicates its purpose, omit visible text and keep an accessible name (`aria-label`).
 
@@ -413,4 +434,4 @@ The notes in `.dispatch/architecture/` at the repository root that describe this
 
 - `.dispatch/architecture/dispatch-agent-conversations.md`: the live view of an agent, `web/src/features/agent-view/`.
 
-- `.dispatch/architecture/dispatch-broadcast.md`: one person's message to several sessions, sent from the Agents page, `web/src/features/agents/`.
+- `.dispatch/architecture/dispatch-broadcast.md`: one person's post to several sessions, which Dispatch writes as a direct post to each, sent from the Agents page, `web/src/features/agents/`.

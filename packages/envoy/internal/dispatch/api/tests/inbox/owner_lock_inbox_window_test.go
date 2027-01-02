@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -142,7 +143,9 @@ func markOverOneConnection(
 	wrote func(t *testing.T, answer *httptest.ResponseRecorder),
 ) apitest.LockedItemWrite {
 	t.Helper()
-	served, handler, pid := testserver.OneConnectionServerOn(t, deps, deps.Store.Pool.Config())
+	config, trace := deps.Store.Pool.Config(), &apitest.StatementTrace{}
+	config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, trace)
+	served, handler, pid := testserver.OneConnectionServerOn(t, deps, config)
 	(*api.ServerInboxStatementBoundForTest(served)) = apitest.PastTheRun
 	var answer *httptest.ResponseRecorder
 	return apitest.LockedItemWrite{
@@ -154,6 +157,7 @@ func markOverOneConnection(
 			return fmt.Sprintf("status=%d body=%s", answer.Code, answer.Body.String())
 		},
 		Wrote: func(t *testing.T) { wrote(t, answer) },
+		Tried: func(t *testing.T) { apitest.AwaitInboxRowAttempt(t, trace, inbox.InboxReadLockThreadsForTest) },
 	}
 }
 

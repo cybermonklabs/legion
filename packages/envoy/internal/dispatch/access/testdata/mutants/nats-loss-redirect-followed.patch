@@ -1,15 +1,15 @@
 # nats-loss-redirect-followed: a redirect takes the losses and the account token to another address, whose 204 deletes the notes
-# package: ./internal/dispatch/cipher/
+# package: ./ciphercontrol/
 # must fail: TestOnlyA204OfTheBrokerItselfIsAYesToTheLosses
---- a/packages/envoy/internal/dispatch/cipher/client.go
-+++ b/packages/envoy/internal/dispatch/cipher/client.go
-@@ -227,8 +227,7 @@
+--- a/packages/envoy/ciphercontrol/approver.go
++++ b/packages/envoy/ciphercontrol/approver.go
+@@ -172,8 +172,7 @@
  	if err != nil {
- 		return fmt.Errorf("agent-secrets: encode the losses: %w", err)
+ 		return fmt.Errorf("encode the body of POST %s: %w", path, err)
  	}
--	patient := *c.HTTP
+-	patient := *a.http
 -	patient.Timeout = LossesTimeout
-+	patient := http.Client{Transport: c.HTTP.Transport, Timeout: LossesTimeout}
- 	status, _, err := (&Client{URL: c.URL, Account: c.Account, HTTP: &patient}).exchange(ctx, http.MethodPost, "/v1/access-losses", body, false)
++	patient := http.Client{Transport: a.http.Transport, Timeout: LossesTimeout}
+ 	status, _, err := a.exchange(ctx, &patient, http.MethodPost, path, encoded, false)
  	if err == nil && status != http.StatusNoContent {
- 		return &Error{Status: status}
+ 		return &RefusedError{Status: status}
