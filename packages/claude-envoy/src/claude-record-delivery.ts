@@ -181,6 +181,7 @@ export interface ClaudeRecordRuntime {
   readonly records: ConfirmedHostRecords
   readonly now: () => number
   readonly hold: StoreHold
+  readonly held: HeldMessages | undefined
   read(forMessage?: HandledIdentity): Promise<RecordView>
   append(records: readonly HostRecord[]): Promise<DurableReceipt>
   appendIf(records: readonly HostRecord[], may: MayWrite): Promise<boolean>
@@ -578,6 +579,7 @@ export function createClaudeRecordRuntime(
     records,
     now,
     hold,
+    held: options.held,
     read,
     append,
     appendIf,
@@ -1841,10 +1843,12 @@ export function createClaudeRecordDelivery(
       await show({ content, ...(identity === undefined ? { session } : { identity }) })
     },
 
-    async status(content, line) {
+    async status(content, context, _gap) {
       if (input.stopping?.() === true) return
+      const eventId = typeof context === "string" ? context : undefined
+      const line = typeof context === "object" ? context : undefined
       const about = { session: input.identity.id, ...(line === undefined ? {} : { line }) }
-      await show({ content, status: true, ...about })
+      await show({ content, status: true, ...about, ...(eventId === undefined ? {} : { eventId }) })
     },
 
     inbox: () => inbox.deliveries(),

@@ -107,7 +107,12 @@ import {
   codexHostRecordsFile,
   createCodexHostRecords,
 } from "./codex-host-records"
-import { type CodexInboxItem, codexInboxDirectory, discardWaiting } from "./codex-inbox"
+import {
+  type CodexInboxItem,
+  codexInboxDirectory,
+  discardWaiting,
+  gapLineShown,
+} from "./codex-inbox"
 import { type CodexLeftRecords, codexLeftRecords } from "./codex-left-records"
 import { codexMailHarness } from "./codex-mail-harness"
 import { giveMovedMessage } from "./codex-moved-message"
@@ -1826,6 +1831,16 @@ function startCodexThreadRuntime(
     })
     delivery = codexDelivery
     const deliver = codexDelivery.deliver
+    let waitingGap: { thread: string; eventId: string; shown: () => void } | undefined
+    const checkGap = async (thread: string): Promise<void> => {
+      const gap = waitingGap
+      if (gap === undefined || gap.thread !== thread) return
+      const inbox = codexInboxDirectory(stateDirectory, thread)
+      if ((await gapLineShown(inbox, gap.eventId)) && gap === waitingGap) {
+        waitingGap = undefined
+        gap.shown()
+      }
+    }
     if (recordEnded) codexDelivery.sessionEnded()
 
     const transcriptSources = (session: string, held?: string): TranscriptSources => {
@@ -1845,6 +1860,9 @@ function startCodexThreadRuntime(
         inboxDirectory: codexInboxDirectory(stateDirectory, sessionId),
         onEvent: (event) => {
           if (event.kind === "user" || event.kind === "event") recordRuntime?.rowsChanged()
+          if (waitingGap !== undefined) {
+            void checkGap(sessionId).catch((error: unknown) => warn(messageFor(error)))
+          }
           if (event.kind === "turn-started") codexDelivery.turnStarted()
           else if (event.kind === "turn-ended") {
             void codexDelivery.turnEnded().catch((error: unknown) => warn(messageFor(error)))
@@ -2045,6 +2063,12 @@ function startCodexThreadRuntime(
       const notifier = codexCardNotifier((item, session) =>
         deliver(item, podSession === undefined ? session : undefined),
       )
+      notifier.retentionGap = async (sessionId, eventId, content, shown) => {
+        const thread = podSession === undefined ? sessionId : runningSession()
+        waitingGap = { thread, eventId, shown }
+        await deliver({ eventId, content, status: true, retentionGap: true }, thread)
+        await checkGap(thread)
+      }
       const started = await startChannelSession({
         capabilities: () => CODEX_CAPABILITIES,
         client,

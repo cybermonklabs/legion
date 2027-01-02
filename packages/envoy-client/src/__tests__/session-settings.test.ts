@@ -351,6 +351,21 @@ describe("sessionSettings", () => {
     expect(noNats.notice).toBeNull();
   });
 
+  test("inbound messages that Envoy's program receives are no fault to tell of", async () => {
+    const file = writeFile(path.join(tempDir(), "envoy.json"), {
+      dispatch: dispatchOn,
+      envoy: { url: envoyOn.url },
+    });
+    const at = (inbound: string) =>
+      sessionSettings({ path: file, error: null }, { ENVOY_INBOUND: inbound }, { cwd: tempDir() });
+    const off = await at("off");
+    expect(off.envoy).toMatchObject({ enabled: true, inbound: { chosen: true } });
+    expect(off.notice).toBeNull();
+    expect((await at("of")).notice).toBe(
+      "Envoy's inbound messages are off: ENVOY_INBOUND is none of nats, listener and off; the Envoy tools still work"
+    );
+  });
+
   // If this test fails because it is brittle, delete it.
   test("a refused NATS seed turns off inbound messages alone, and the notice says why", async () => {
     const listenerToken = fixtureSecret("listener");

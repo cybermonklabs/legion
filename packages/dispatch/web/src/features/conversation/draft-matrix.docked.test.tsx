@@ -1,8 +1,8 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import type { Actor, Message } from "@legion/contracts";
 import type { MutationKey } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import {
   alice,
   BODY,
@@ -28,7 +28,6 @@ import {
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
-import type { Actor, Message } from "../../api/types";
 import { PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { ReplyTarget } from "./composer-model";

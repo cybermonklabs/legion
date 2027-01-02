@@ -11,6 +11,7 @@ import {
   inboxItemName,
   itemIdentity,
   markPossibleRepeat,
+  putGapLine,
   putInbox,
   retryHookTake,
   returnServerTake,
@@ -427,6 +428,9 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
 
   let linesPlaced: Promise<void> = Promise.resolve()
   const placeStatusLine = async (directory: string, item: CodexInboxItem): Promise<void> => {
+    if (item.retentionGap && item.eventId) {
+      return await putGapLine(directory, item.eventId, fitStatusLine(item.content))
+    }
     const { line } = item
     if (line !== undefined && line.of !== "listener") {
       await withdrawUnreadLines(directory, line)

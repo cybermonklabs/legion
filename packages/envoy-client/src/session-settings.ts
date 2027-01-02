@@ -90,7 +90,7 @@ function startNotice(
   }
   if (dispatch.enabled && dispatch.linkNotice !== undefined) parts.push(dispatch.linkNotice);
   parts.push(...config.warnings);
-  if (envoy.enabled && nats && "off" in envoy.inbound) {
+  if (envoy.enabled && nats && "off" in envoy.inbound && envoy.inbound.chosen !== true) {
     parts.push(
       `Envoy's inbound messages are off: ${envoy.inbound.off}; the Envoy tools still work`
     );

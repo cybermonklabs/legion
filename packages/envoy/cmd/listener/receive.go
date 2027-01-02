@@ -265,10 +265,8 @@ func (r *durableReceiver) Stop(ctx context.Context) {
 	if err := l.Release(ctx); err != nil {
 		r.logger.Warn("listener lease not released; a standby takes it once it expires", slog.String("error", err.Error()))
 	}
-	clearCtx, cancel := context.WithTimeout(ctx, handBackClearWait)
-	defer cancel()
-	if err := l.clearDrained(clearCtx); err != nil {
-		r.logger.Warn("listener lease subscription evidence not cleared after drain", slog.String("error", err.Error()))
+	if l.owesDrainedClear() {
+		r.clearAfterDrain(ctx, l)
 	}
 }
 
