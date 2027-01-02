@@ -88,7 +88,7 @@ This package has no `AGENTS.md`.
   It looks again for two frames and then says that it closes, with `anchorGone` in the details of that change.
   A ref or a function that gives `null` says that the button is missing.
   A place on the page, such as a rectangle, names a button only through its `contextElement`; without one, the popover opens at the place as it is.
-  A menu with `staysInWindow` does the same, but its change says no `anchorGone`, and a submenu does not look for its button.
+  A menu with `staysInWindow` does the same, but its change says no `anchorGone`.
   The rule is `useAnchorWatch` in `src/ui/popup-rules.ts`.
 
 - While a modal is open, the innermost open modal owns the focus, Escape and the page's keys.
