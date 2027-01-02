@@ -254,7 +254,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "comment",
-    route: "POST /api/v1/issues/{key}/comments",
+    route: "POST /api/v2/issues/{key}/comments",
     call: (client) => client.comment("ACME-1", { body: "A comment", actor }),
   },
   {
@@ -269,7 +269,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "suggest",
-    route: "POST /api/v1/issues/{key}/comments",
+    route: "POST /api/v2/issues/{key}/comments",
     call: (client) =>
       client.suggest("ACME-1", {
         anchor: { artifact: "doc-1", quote: "old" },
@@ -334,29 +334,64 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.unfollowAsk("ask-1", "session-1", actor),
   },
   {
+    method: "followCommentThread",
+    route: "PUT /api/v2/comments/{id}/followers/{session_id}",
+    call: (client) => client.followCommentThread("comment-1", "session-1", actor),
+  },
+  {
+    method: "unfollowCommentThread",
+    route: "DELETE /api/v2/comments/{id}/followers/{session_id}",
+    call: (client) => client.unfollowCommentThread("comment-1", "session-1", actor),
+  },
+  {
     method: "resolveComment",
-    route: "POST /api/v1/comments/{id}/resolve",
+    route: "PUT /api/v2/comments/{id}/state",
+    never: {
+      status: 200,
+      branch: 1,
+      why: "the accept's answer, which carries lost, answers the state accepted alone",
+    },
     call: (client) => client.resolveComment("comment-1", actor),
   },
   {
     method: "reopenComment",
-    route: "POST /api/v1/comments/{id}/reopen",
+    route: "PUT /api/v2/comments/{id}/state",
+    never: {
+      status: 200,
+      branch: 1,
+      why: "the accept's answer, which carries lost, answers the state accepted alone",
+    },
     call: (client) => client.reopenComment("comment-1", actor),
   },
   {
     method: "acceptSuggestion",
-    route: "POST /api/v1/comments/{id}/accept",
+    route: "PUT /api/v2/comments/{id}/state",
+    never: {
+      status: 200,
+      branch: 0,
+      why: "every state but accepted answers a comment without lost",
+    },
     call: (client) => client.acceptSuggestion("comment-1", actor),
   },
   {
     method: "rejectSuggestion",
-    route: "POST /api/v1/comments/{id}/reject",
+    route: "PUT /api/v2/comments/{id}/state",
+    never: {
+      status: 200,
+      branch: 1,
+      why: "the accept's answer, which carries lost, answers the state accepted alone",
+    },
     call: (client) => client.rejectSuggestion("comment-1", actor),
   },
   {
     method: "editComment",
-    route: "PATCH /api/v1/comments/{id}",
+    route: "PATCH /api/v2/comments/{id}",
     call: (client) => client.editComment("comment-1", { body: "Corrected.", actor }),
+  },
+  {
+    method: "deleteComment",
+    route: "DELETE /api/v2/comments/{id}",
+    call: (client) => client.deleteComment("comment-1", actor),
   },
   {
     method: "directReply",

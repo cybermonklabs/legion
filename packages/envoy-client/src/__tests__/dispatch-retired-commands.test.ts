@@ -101,6 +101,89 @@ function beforeCall(output: string): string {
   return output.slice(0, output.indexOf("With your own values"));
 }
 
+const ID = "01234567-0000-4000-8000-000000000001";
+const FILLED: Readonly<Record<string, string>> = {
+  "<KEY>": "DSP-1",
+  "<id>": ID,
+  "<login>": "bob@example.com",
+};
+
+interface NamedCommand {
+  readonly tool: string;
+  readonly args: Readonly<Record<string, unknown>>;
+}
+
+function commandsIn(line: string): NamedCommand[] {
+  return [...line.matchAll(/\bdispatch [a-z-]+(?: --[a-z-]+ <\w+>)+/g)].map(([command]) => {
+    const typed = command.replace(/<\w+>/g, (value) => FILLED[value] ?? value);
+    const parsed = parseCommand(shellWords(typed).slice(1), noFiles);
+    if (parsed.kind !== "call") throw new Error(`the line names no command: ${command}`);
+    return { tool: parsed.tool, args: parsed.args };
+  });
+}
+
+const comment = (args: NamedCommand["args"]): NamedCommand => ({ tool: "dispatch_comment", args });
+
+describe("a command of the message", () => {
+  const oldForms: { typed: string[]; use: NamedCommand[] }[] = [
+    {
+      typed: ["message", "--issue", "DSP-1", "--body-file", "-"],
+      use: [
+        comment({ issue: "DSP-1" }),
+        comment({ issue: "DSP-1", mentions: ["person:bob@example.com"] }),
+        comment({ reply_to: ID }),
+      ],
+    },
+    {
+      typed: ["send-to-agent", "--session", "ses-1", "--delivery", "btw", "--body-file", "-"],
+      use: [comment({ session: ID })],
+    },
+    {
+      typed: ["edit-message", "--message", ID, "--body-file", "-"],
+      use: [{ tool: "dispatch_edit_comment", args: { comment: ID } }],
+    },
+    {
+      typed: ["delete-message", "--message", ID],
+      use: [{ tool: "dispatch_delete_comment", args: { comment: ID } }],
+    },
+    { typed: ["read", "--message", ID], use: [{ tool: "dispatch_read", args: { comment: ID } }] },
+    { typed: ["read", `--message=${ID}`], use: [{ tool: "dispatch_read", args: { comment: ID } }] },
+    {
+      typed: ["read", "--message-file", "-"],
+      use: [{ tool: "dispatch_read", args: { comment: ID } }],
+    },
+  ];
+  test.each(oldForms)(
+    "$typed does nothing, and one line names what to use, with no server, login or session too",
+    async ({ typed, use }) => {
+      const [name = ""] = typed;
+      const loggedOut = { DISPATCH_URL: "", DISPATCH_TOKEN: "" };
+      for (const caller of [AGENT, loggedOut, { ...loggedOut, DISPATCH_HOST: "omp" }]) {
+        const { code, output, sent } = await dispatch(typed, caller);
+        const named = output.split("\n").map(commandsIn);
+        expect({ code, sent, named: named.filter((commands) => commands.length > 0) }).toEqual({
+          code: 2,
+          sent: [],
+          named: [use],
+        });
+        expect(cliRefusals(output).map(({ command }) => command)).toContain(name);
+      }
+    }
+  );
+
+  test("no list of commands offers one", async () => {
+    const help = commandsHelp(hostlessTools);
+    const unknown = (await dispatch(["no-such-command"], AGENT)).output;
+    for (const name of ["message", "send-to-agent", "edit-message", "delete-message"]) {
+      expect(help).not.toMatch(new RegExp(`^  ${name}\\b`, "m"));
+      expect(unknown.split(/[,:\s]+/)).not.toContain(name);
+      expect((await dispatch([name, "--help"], AGENT)).output).toBe(
+        (await dispatch([name], AGENT)).output
+      );
+    }
+  });
+});
+
 describe("a command that went", () => {
   test.each(names)("%s is refused with exit 2 and one line, before any request", async (name) => {
     const { output: bare } = await dispatch([name], AGENT);

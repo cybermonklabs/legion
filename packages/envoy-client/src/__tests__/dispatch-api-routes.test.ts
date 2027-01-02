@@ -74,6 +74,16 @@ const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
   "POST /api/v1/asks/{id}/answer": "PUT /api/v2/asks/{id}/state",
   "PUT /api/v1/asks/{id}/followers/{session}": "PUT /api/v2/asks/{id}/followers/{session}",
   "DELETE /api/v1/asks/{id}/followers/{session}": "DELETE /api/v2/asks/{id}/followers/{session}",
+  "POST /api/v1/issues/{key}/comments": "POST /api/v2/issues/{key}/comments",
+  "POST /api/v1/comments/{id}/resolve": "PUT /api/v2/comments/{id}/state",
+  "POST /api/v1/comments/{id}/reopen": "PUT /api/v2/comments/{id}/state",
+  "POST /api/v1/comments/{id}/accept": "PUT /api/v2/comments/{id}/state",
+  "POST /api/v1/comments/{id}/reject": "PUT /api/v2/comments/{id}/state",
+  "PATCH /api/v1/comments/{id}": "PATCH /api/v2/comments/{id}",
+  "DELETE /api/v1/comments/{id}": "DELETE /api/v2/comments/{id}",
+  "PUT /api/v1/comments/{id}/followers/{session}": "PUT /api/v2/comments/{id}/followers/{session}",
+  "DELETE /api/v1/comments/{id}/followers/{session}":
+    "DELETE /api/v2/comments/{id}/followers/{session}",
   "POST /api/v1/projects/{key}/results": "POST /api/v2/projects/{key}/spec-check-results",
 };
 
@@ -206,6 +216,23 @@ test.each(UNSENT_V1_PROJECT_WRITES)(
     expect(writeRoute("POST", path)).toEqual({ method: "POST", pattern, commands: [command] });
   }
 );
+
+test("a comment write at its old address names the command that sends it at /api/v2", () => {
+  for (const [method, path, commands] of [
+    ["POST", "/api/v1/issues/CORE-1/comments", ["comment", "suggest"]],
+    ["PATCH", "/api/v1/comments/c-1", ["edit-comment"]],
+    ["DELETE", "/api/v1/comments/c-1", ["delete-comment"]],
+    ["POST", "/api/v1/comments/c-1/resolve", ["resolve-comment"]],
+    ["POST", "/api/v1/comments/c-1/reopen", ["reopen-comment"]],
+    ["POST", "/api/v1/comments/c-1/accept", ["accept-suggestion"]],
+    ["POST", "/api/v1/comments/c-1/reject", ["reject-suggestion"]],
+    ["PUT", "/api/v1/comments/c-1/followers/ses-1", ["follow"]],
+    ["DELETE", "/api/v1/comments/c-1/followers/ses-1", ["unfollow"]],
+  ] as const) {
+    const named = writeRoute(method, path)?.commands;
+    expect({ method, path, commands: named }).toEqual({ method, path, commands: [...commands] });
+  }
+});
 
 test("a write at a message's address names the command of comments that does it", () => {
   for (const [method, path, commands] of [

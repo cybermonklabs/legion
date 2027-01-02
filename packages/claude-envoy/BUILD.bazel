@@ -351,9 +351,14 @@ _CODEX_DIRECT_POST_TESTS = ["tests/codex-direct-posts.test.ts"]
 
 _CODEX_RECORD_DELIVERY_ROWS = {
     "cards": "a (card|command|run|server|shown) ",
-    "messages": "a (message|person.s|session.s) ",
-    "moves": "(after a kill, |cards |outside a pod|the |words )",
-    "turns": "(a direct |after a kill during a turn)",
+    "counts": "the count of ",
+    "kills": "after a kill during a turn, a message (still|whose turn a kill) ",
+    "messages": "a (message|session.s) ",
+    "moves": "(after a kill, |cards |the (?!count of ))",
+    "persons": "a person.s ",
+    "retries": "a (Retry|second|withdrawn) ",
+    "terminal": "(outside a pod|words )",
+    "turns": "after a kill during a turn, a message whose turn runs ",
 }
 
 _CODEX_POD_SESSION_TESTS = [
