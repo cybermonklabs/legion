@@ -10696,7 +10696,7 @@ function installReconcile(
       forgetWay(host);
       handle.markEstablished(host);
       ensureHeartbeat(context);
-      return true;
+      return;
     }
     const way = brokerServers === undefined ? undefined : await wayFor(context, handle);
     const native = nativeOf(vars);
@@ -10704,7 +10704,7 @@ function installReconcile(
     if (way !== undefined && path === undefined) {
       sessionBack(host);
       ensureHeartbeat(context);
-      return false;
+      return;
     }
     if (inbound && ledger !== undefined && native === undefined && vars.relay?.sessionID !== host) {
       closeRelay();
@@ -10789,7 +10789,7 @@ function installReconcile(
       );
     if (registration !== undefined && stepWasRefused(registration.error)) throw registration.error;
     handle.check();
-    if (vars.shuttingDown) return false;
+    if (vars.shuttingDown) return;
     if (registration === undefined) handle.markEstablished(host);
     ensureHeartbeat(context);
 

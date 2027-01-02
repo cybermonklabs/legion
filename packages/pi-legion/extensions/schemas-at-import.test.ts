@@ -31,16 +31,6 @@ const USED_AT_START: StartDefinitions = {
     "EnvoySectionSchema",
     "EnvoyFileSchema",
   ],
-  "packages/envoy-client/src/transport.ts": [
-    "SessionStateSchema",
-    "WireStateSchema",
-    "InterestWireSchema",
-    "GapKeyWireSchema",
-    "DeliveryAnswerWireSchema",
-    "StringListWireSchema",
-    "RoleSetWireSchema",
-    "RoleWireSchema",
-  ],
 };
 
 test("importing the Legion entry builds the schemas a start uses and no other", async () => {
