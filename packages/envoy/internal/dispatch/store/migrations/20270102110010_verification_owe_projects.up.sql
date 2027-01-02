@@ -10,7 +10,3 @@
 --
 -- The way back is an image rollback alone: the release before reads no owed mark of the writer.
 set local lock_timeout = '3s';
-
-create trigger verification_owe_projects_update after update on projects
-  for each row when ((old.default_repo, old.gated_steps, old.visibility) is distinct from (new.default_repo, new.gated_steps, new.visibility))
-  execute function verification_owe_on_projects();
