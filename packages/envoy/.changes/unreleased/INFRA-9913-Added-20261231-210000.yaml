@@ -12,8 +12,8 @@ body: |-
   `dispatch-listener` before it moves to this release.
   It ends there too, and says so, where its own `ENVOY_EDGE_PROJECTS`, or for a listener of every project its
   `ENVOY_MACHINE_ID`, is not that of its entry in `BROKER_NATS_SERVICES`.
-  On the role service the options `keep_for`, `keep: false` (but for a Legion daemon's own send) and
-  `if_claim_revision` are refused, and the answer names the field.
+  On the role service the options `keep_for`, `if_claim_revision` and, from a session, `keep: false` are
+  refused, and the answer names the field.
   New series: `envoy_listener_role_group_number`, `envoy_listener_role_group_read_age_seconds`,
   `envoy_listener_role_group_store`, `envoy_listener_role_group_stopped`,
   `envoy_listener_role_try_again_total`,

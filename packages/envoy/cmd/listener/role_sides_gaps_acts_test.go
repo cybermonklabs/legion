@@ -297,7 +297,7 @@ func TestACallerWithNoSignInAtAllWorksOnTheServiceWithTheRightsOfNobody(t *testi
 	t.Parallel()
 	rig := onlyService(t)
 	nobody := rig.services(t)["open loopback"]
-	calls := rig.watchCalls(t)
+	calls := rig.watchActs(t)
 	statesNobody := func(what string) {
 		t.Helper()
 		heard := rig.heard(t, calls)

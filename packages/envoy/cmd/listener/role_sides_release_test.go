@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -342,4 +343,35 @@ func TestTheRemovalOfASessionsInterestsNamesNoRoleThatItsCallerMayNotKnowOf(t *t
 		t.Errorf("the removal names the private role: %s", outsider.Body)
 	}
 	requireTryAgain(t, rig.call(t, http.MethodDelete, owner, "/v1/interests/"+sidesHolder, ""), "a removal by a caller who may know of the role", listenerwire.CodeBusUnanswered, "", sidesSecret)
+}
+
+func TestTheRemovalOfASessionsInterestsFreesARoleOfAProjectThatItsRegistrationDoesNotName(t *testing.T) {
+	t.Parallel()
+	const unserved = "PRIV.tester"
+	rig := onlyService(t)
+	nowhere, infra := rig.registerAs(t, sidesHolder, sidesPerson, ""), rig.registerAs(t, sidesOther, sidesPerson, "", "INFRA")
+	epoch := rig.takes(t, nowhere, sidesHolder, sidesSecret)
+	rig.takes(t, infra, sidesOther, unserved)
+	rig.makePrivate(t, "PRIV")
+	rig.stopService(t)
+	rig.startService(t)
+	stranger := roleCaller{Kind: native.RoleCallerSession, Identity: sidesOther, Session: sidesOther, Scope: publicScope(native.RoleUnverified)}
+	if read, err := rig.deps.sides.service.holder(testwait.Context(t), &stranger, contracts.RoleClaimName{Project: "PRIV", Role: "reviewer"}); err != nil || read.Result != native.LeaseResultNotAllowed {
+		t.Fatalf("UNKNOWN: the service answers another session with %+v (%v), want that PRIV is closed to it", read, err)
+	}
+	requireStatus(t, rig.call(t, http.MethodDelete, nowhere, "/v1/interests/"+sidesHolder, ""), http.StatusNoContent, "the removal for a session whose registration names no project")
+	if now := rig.storedHolder(t, sidesSecret); now != (leaseHolder{epoch: epoch}) {
+		t.Errorf("after the removal the lease is %+v, want no holder and the epoch %d", now, epoch)
+	}
+
+	edge, held := rig.edgeBeside(t, "INFRA"), rig.storedHolder(t, unserved)
+	testwait.Eventually(t, "the edge listener to know the session", func() bool {
+		_, err := edge.deps.sessions.Get(sidesOther)
+		return err == nil
+	})
+	refused := edge.call(t, http.MethodDelete, infra, "/v1/interests/"+sidesOther, "")
+	requireStatus(t, refused, http.StatusForbidden, "the removal at a listener that does not serve the role's project")
+	if now := rig.storedHolder(t, unserved); now != held || strings.Contains(refused.Body.String(), "PRIV") {
+		t.Errorf("the refused removal answered %s and moved the lease from %+v to %+v", refused.Body, held, now)
+	}
 }

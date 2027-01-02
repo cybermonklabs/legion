@@ -1,0 +1,45 @@
+kind: Fixed
+body: |-
+  Once a project turns private, a session whose token does not name it also loses its roles of that project where the
+  role service serves them, so the next session of the project gets the role. Such a holder gets no mail. An edge
+  listener gives back each role of a project that the session's token does not list, unless the session has registered
+  at another listener since. The registration that shows it succeeds, or is refused for its topics as before, and the
+  listener gives the role back a moment later, so its answer carries no warning about the role. At an edge listener a
+  registration that is refused for its topics gives no role back. One that a listener answers with `503`, because the
+  session's interest record or an edge listener's list of repositories cannot be read, gives the role back too: it can
+  still renew the session, which would otherwise keep the role for as long as that lasts. The log line `listener
+  released a role claim of a private project the session's token does not name`, or the edge listener's own, names the
+  session and the role. While the role moves or the role service does not answer, the role waits for the session's
+  next registration, and the log says `listener did not finish giving a role back that its session may no longer
+  hold`. Where a newer registration that names the project crosses such a release, the role can be free until the
+  session's client claims it again at its next heartbeat, for about 90 seconds at most. For a role that a listener
+  serves nothing changes.
+
+  A message that a listener passes on to the role service names its sender's title and its roles of both sides, as one
+  that the listener delivers itself does. Before, it named the sender's session id alone. With
+  `ENVOY_LISTENER_FINISHED_BODY_LIMIT=1` the listener measures that message with the sender's names too, and refuses
+  one that is too large with `413` before it passes it on. A listener that took the hub for one without a role service
+  serves no role any more once it reads the record of one of the two groups, until it has read the other, which it
+  then does at once. And a claim that landed at the role service is answered as held, also where the session's interest
+  record was not written. Before, the answer said that nothing was changed.
+
+  Where the role service cannot read who holds a role, the listener's list of roles leaves the role with the session
+  that the last list had for it, so the role does not look free. `DELETE /v1/interests/<session>` also gives back a
+  role at the role service whose project the session's sign-in does not name, and a listener that does not serve that
+  project refuses the deletion with `403`, where it answered as if the role were free. Upgrade the role service before
+  the listeners: an earlier one does not tell a session of its own hold in such a project, and the deletion then frees
+  no such role.
+
+  Where a store of the role service is missing, the listener's log no longer advises to restart the hub's session
+  listener, which does not make it. It points to the role service's guide.
+
+  A send with `keep: false` to a role that the role service serves is answered `200`, without `kept`, once its message
+  is stored. Before, the listener answered `202` where no session was known to have the message, as it can be for a
+  repeat after a lost answer. A Legion daemon does not know that answer to such a send: it repeated the message and
+  held back each later one to the same role.
+
+  A request that Envoy itself sends to JetStream gives the answer that has come also where the server's receipt for it
+  stays away until the caller's time is over. Before, it failed as timed out.
+time: 2026-12-31T23:30:00Z
+custom:
+  Issue: INFRA-9913
