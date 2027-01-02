@@ -50,7 +50,8 @@ func composedPlanReacquire(t *testing.T) {
 	got := f.reacquireAfterOutsideRelease()
 	f.replaysChangeNothing(got)
 	artifact := f.publishPlan("owner-publishes", got.owner, got.child.Key,
-		composedPlanMarkdown("work")+composedCheckMarkdown(got.child.Key, "work-check", "work"))
+		":::plan_task{#work role=\"implementer\" merges=\"false\"}\nPerform the work.\n:::\n\n"+
+			composedCheckMarkdown(got.child.Key, "work-check", "work"))
 	got.oldWrites = f.oldPlanWritesChangeNothing(got, artifact)
 	f.requireDaemonPlanSelection("owner-registers", got.owner, got.child.Key, artifact)
 	registered := f.home.basisWorkflow(got.child.Key)
