@@ -1,0 +1,27 @@
+Fault: an approval on GitHub at the reviewed head stands in for the review's verdict, so the acceptance after it becomes ready with no verdict
+Expect: acceptance slot = \{.*Ready:true.*want ready=false with no verdict yet
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647c..ebc0bba0e458 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -620,3 +620,3 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
+ 		a := w.TaskResultAttempt(slot)
+-		if a == nil || !a.PassStands && !a.Delivered {
++		if a == nil || !a.PassStands && !a.Delivered && !(a.Report == nil && w.TaskForAttempt(a).ReviewsWork() && w.gitHubApprovedReview(a)) {
+ 			return false
+@@ -668,2 +668,15 @@ func (w *TaskWorkflow) visitLocalTaskInputs(task PlanTask, visit func(*PlanTask,
+ 
++func (w *TaskWorkflow) gitHubApprovedReview(a *TaskAttempt) bool {
++	launch := a.LatestLaunch()
++	if launch == nil || launch.Placement == nil {
++		return false
++	}
++	for _, pull := range w.reviewPulls(a, launch.Placement, launch.Placement.Revision) {
++		if pull.GitHubReadiness != nil && pull.GitHubReadiness.State == report.GitHubReadinessYes {
++			return true
++		}
++	}
++	return false
++}
++
+ func (w *TaskWorkflow) ReadyToTake(slot *TaskSlot, task PlanTask) bool {

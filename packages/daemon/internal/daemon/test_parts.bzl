@@ -149,7 +149,11 @@ _ATTESTATION = {
     "daemon_dependency_swap_y_test": "TestDependencySwapKeepsAttestationTargetsWhenYNeedsTheReport",
     "daemon_joined_checks_between_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputBetweenItsParts",
     "daemon_joined_checks_first_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputFirst",
+    "daemon_together_custom_rounds_test": "TestCustomPlanRoundsCountConfirmedCheckersAndReturnEachInputOnce",
+    "daemon_together_default_round_test": "TestTheDefaultRoundReturnsTheWorkOnceAndAcceptanceWaitsForBothNewPasses",
     "daemon_unplanned_default_tasks_test": "TestUnplannedIssueRunsTheDefaultTasksInOrder",
+    "daemon_wait_acceptance_story_test": "TestTheWaitsOfTwoLiveLaunchesEndOnlyAtTheirTimeOrByTheirOwnExactNewsWithOneWakeEach",
+    "daemon_wait_retro_story_test": "TestAParallelRetrosWaitLetsTheMergeAndTheCloseGoAndItsTimeReachesItsStillOpenRun",
 }
 
 # Each of these tests runs a daemon rig for each of its three cases, side by side. As one test of twelve

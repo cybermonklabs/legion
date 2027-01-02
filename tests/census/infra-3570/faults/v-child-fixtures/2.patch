@@ -1,14 +1,16 @@
-Fault: Remove both Go events for TestPauseHoldsAcrossRestart while leaving the expected selection intact.
-Expect: ^required case TestPauseHoldsAcrossRestart: absent
-diff --git a/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log b/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log
---- a/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log
-+++ b/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log
-@@ -654,8 +654,6 @@
- {"Action":"pass","Test":"TestNativeCloseRecoveryUsesPriorAdmissionAndCurrentMembership/issue_row_advanced_beyond_the_workflow_snapshot"}
- {"Action":"run","Test":"TestNativeReconcileStartsUnrelatedWorkWhileProductionIsPending"}
- {"Action":"pass","Test":"TestNativeReconcileStartsUnrelatedWorkWhileProductionIsPending"}
--{"Action":"run","Test":"TestPauseHoldsAcrossRestart"}
--{"Action":"pass","Test":"TestPauseHoldsAcrossRestart"}
- {"Action":"run","Test":"TestPlanVersionCanDeleteOnlyReader"}
- {"Action":"pass","Test":"TestPlanVersionCanDeleteOnlyReader"}
- {"Action":"run","Test":"TestProjectReleaseSettlesTheRecordOfALaunchRefusedAfterRoundPodEnds"}
+Fault: A run omits the original TestPauseHoldsAcrossRestart: its test report has no event for it while every other inventory case passes at the named revision.
+Expect: o42\.1 TestPauseHoldsAcrossRestart is MISSING in \S+, not PASS
+diff --git a/scripts/e2e/testdata/evidence-inventory/run/artifacts/ordinary/testlogs/packages/daemon/internal/daemon/daemon_test_shard_1/test.xml b/scripts/e2e/testdata/evidence-inventory/run/artifacts/ordinary/testlogs/packages/daemon/internal/daemon/daemon_test_shard_1/test.xml
+index ab56a78eba0c..8f8c1b75a205 100644
+--- a/scripts/e2e/testdata/evidence-inventory/run/artifacts/ordinary/testlogs/packages/daemon/internal/daemon/daemon_test_shard_1/test.xml
++++ b/scripts/e2e/testdata/evidence-inventory/run/artifacts/ordinary/testlogs/packages/daemon/internal/daemon/daemon_test_shard_1/test.xml
+@@ -18,9 +18,6 @@
+   <testsuite errors="0" failures="0" skipped="0" tests="1" time="1.000" name="github.com/sjawhar/legion/daemon/internal/daemon.TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest" timestamp="2027-01-02T12:00:00.000Z">
+     <testcase classname="daemon" name="TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest" time="0.410"></testcase>
+   </testsuite>
+-  <testsuite errors="0" failures="0" skipped="0" tests="1" time="1.000" name="github.com/sjawhar/legion/daemon/internal/daemon.TestPauseHoldsAcrossRestart" timestamp="2027-01-02T12:00:00.000Z">
+-    <testcase classname="daemon" name="TestPauseHoldsAcrossRestart" time="0.410"></testcase>
+-  </testsuite>
+   <testsuite errors="0" failures="0" skipped="0" tests="1" time="1.000" name="github.com/sjawhar/legion/daemon/internal/daemon.TestTaskAdmissionGrantWakesCurrentIssueAfterCommit" timestamp="2027-01-02T12:00:00.000Z">
+     <testcase classname="daemon" name="TestTaskAdmissionGrantWakesCurrentIssueAfterCommit" time="0.410"></testcase>
+   </testsuite>

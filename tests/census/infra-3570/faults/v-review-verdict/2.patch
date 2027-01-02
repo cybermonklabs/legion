@@ -1,0 +1,31 @@
+Fault: a differing verdict the daemon forwards for a launch that already holds a verdict is stored as a second verdict in place of the first
+Expect: status=200 body=.*"status":"accepted","summary":"Reviewed the assigned commit","verdict":"fail"
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2ee5b70..3df7061cec98 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -564,2 +564,6 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 	receipt, err := workflowstore.ReportBySubmission(ctx, write.tx, write.Issue, write.Run, launch.Number, afterReceipt)
++	second := false
++	if err == nil && write.writer.ProvesProjectDaemon(project) && !input.Facts.SameAs(receipt.Facts) {
++		afterReceipt, err, second = receipt.ID, pgx.ErrNoRows, true
++	}
+ 	if err == nil {
+@@ -616,3 +620,3 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 	}
+-	if afterReceipt != "" {
++	if afterReceipt != "" && !second {
+ 		prior, err := workflowstore.LatestRunReport(ctx, write.tx, write.Issue, write.Run)
+@@ -640,3 +644,3 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 	historical := taskReport != nil && taskReport.historical
+-	if !historical {
++	if !historical && !second {
+ 		if _, err := workflowstore.StandingRunReportState(ctx, write.tx, write.Issue, write.Run); err == nil {
+@@ -676,2 +680,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 	}
++	if second {
++		if _, err := write.tx.Exec(ctx, `update workflow_run_reports set state = 'returned', reason = 'replaced' where id = $1::uuid`, afterReceipt); err != nil {
++			return nil, err
++		}
++	}
+ 	receipt.ID, err = workflowstore.InsertRunReport(ctx, write.tx, receipt, afterReceipt, identity)

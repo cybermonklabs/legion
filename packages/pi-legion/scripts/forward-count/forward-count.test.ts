@@ -387,6 +387,9 @@ describe("collect and resolve with local readers", () => {
         final: expect.objectContaining({ reader: "resolver", own: true, confirmed: { ci: true } }),
       },
     });
+    expect(
+      Object.fromEntries(resolved.map((row) => [row.session, row.sources.transcript]))
+    ).toEqual(Object.fromEntries(moves.map(({ record }) => [record.session, "read"])));
     expect(summary("ACME")).toEqual(
       expect.arrayContaining([
         "against R23: 2",
