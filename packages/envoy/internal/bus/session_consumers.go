@@ -551,7 +551,7 @@ func (s *SessionConsumers) latestPendingStart(ctx context.Context, sessionID, na
 func (s *SessionConsumers) updateFound(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string) (SessionConsumerStart, error) {
 	landed := s.isPendingPastEnd(name) && s.forgetFormerEnd(sessionID, info.Created)
 	s.setPendingStart(name, 0)
-	s.takeBackRestartRecord(ctx, sessionID, name, info.Created)
+	s.takeBackRestartRecord(ctx, sessionID, name, info)
 	updated, err := s.update(ctx, sessionID, name, info, filters)
 	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: updated.info != nil, Clamped: landed}.withPrior(info), err
 }
@@ -663,35 +663,46 @@ func (s *SessionConsumers) updateFilter(ctx context.Context, sessionID string, s
 // With fixed names, a restart that finds the consumer gone saves the start after its floor before
 // it does anything that can fail: the next restart finds no consumer to read a floor from, and
 // without a saved start it creates one only from a restart's mark (below). Where the stream it
-// reads for its record has another identity than the one at its first read, that start is a
-// sequence of the old stream, so the consumer starts at the new stream's first message instead.
+// reads for its record, or the one its create reads after that, has another identity than the one
+// at its first read, that start is a sequence of the old stream, so the consumer starts at the new
+// stream's first message instead.
 //
 // In the fixed naming mode, a consumer it finds gone it creates at the start that a failed restart
 // of this listener left pending, or, with none pending, at the floor plus 1 of a resume record that
 // any restart marked for this stream and the session's present stay (SessionResumeRecord.Restart).
+// That floor is a sequence of the stream that the restart read beside the mark, so where its create
+// reads a stream of another identity, the consumer starts at that stream's first message instead.
 // The case it serves is a restart cut between its record and its create, on this listener or on
 // another that held the session before, as a pod that stopped or lost its lease leaves it: the pod
 // that holds the lease next then delivers from that floor at once rather than waiting for the
 // session to register again. A mark that another listener's live restart wrote, or that a finished
 // restart left because its put-back failed, names a floor of the same session, so a create from it
-// can repeat messages the session already holds and loses none. A create from a mark that lands
-// takes the record back empty, unless a later record was written, and so does this listener's next
-// keep or create of the session's consumer after such a create failed, where that consumer was made
-// after the mark was stored: an older one can be the consumer the marking restart has yet to delete,
-// so the mark is left to that restart. On a clustered server the stream leader's clock stamps the
-// mark and the meta leader's clock stamps the consumer's creation, so a skew between them larger
-// than the time from that creation to the mark takes the mark back too early; and a consumer made
-// after the mark can still be the one the marking restart deletes where something else removed the
-// consumer that restart read. In both cases, where the marking restart then stops between its
-// delete and its create, the session waits for its next registration. The listener that wrote the
-// mark puts the record back as it found it on its next keep or create of the session's consumer;
-// another listener's next restart that makes the consumer again writes its own mark over it and
-// then takes the record back empty; a deregistration's delete writes its own record over it, or
-// over a later mark it reads once more, and over no later record without a mark. A record that a
-// delete wrote, or none, leaves the consumer to the session's next registration, and the restart
-// answers ErrSessionConsumerNotFound. A read of the record that fails fails the restart, which
-// creates nothing, and its steps then say that it found the consumer gone, as they do where it
-// creates the consumer from a mark.
+// can repeat messages the session already holds and loses none. A create whose start comes from a
+// mark, this restart's or a registration's that read the mark, names that mark in the consumer's
+// metadata (restartMarkMetadataKey). A create from a mark that lands takes the record back empty,
+// unless a later record was written, and so does this listener's next keep or create of the
+// session's consumer after such a create failed, where that consumer names the mark: any other can
+// be the consumer the marking restart has yet to delete, so the mark is left to that restart. A
+// restart whose last read before its delete finds the consumer gone since its first read and
+// another one that names its own mark deletes nothing: it reads the consumer again and goes on as
+// a restart that found that one, so it never deletes a consumer that a listener made from its mark
+// and that listener then took the mark back for, except one made between that last read and the
+// delete. Where the marking restart then stops between its delete and its create, the session
+// waits for its next registration. The listener that wrote the mark puts the record back as it
+// found it on its next keep or create of the session's consumer; another listener's next restart
+// that makes the consumer again writes its own mark over it and then takes the record back empty; a
+// deregistration's delete writes its own record over it, or over a later mark it reads once more,
+// and over no later record without a mark. A record that a delete wrote, or none, leaves the
+// consumer to the session's next registration, and the restart answers ErrSessionConsumerNotFound.
+// A read of the record that fails fails the restart, which creates nothing, and its steps then say
+// that it found the consumer gone, as they do where it creates the consumer from a mark.
+//
+// Two listeners can each send a create of the consumer while the other's has no answer: the guard
+// against a second create (ErrSessionConsumerCreating) is each listener's own, and a listener that
+// takes a session over can find no consumer while the server still makes the create of the one
+// before it. Each such create starts no later than the floor plus 1 of the mark that both go back
+// to, so whichever consumer the server keeps skips no message; one that replaces another after it
+// delivered hands those messages again, and the session drops them by identity.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	return s.steppedRestart(ctx, sessionID, subjects, dropNothing)
 }
@@ -924,6 +935,7 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	pastEnd, landed := s.isPendingPastEnd(name), false
 	if errors.Is(err, ErrSessionConsumerNotFound) {
 		pending, ok := s.pendingStart(name)
+		from := consumerStart{seq: pending, pastEnd: pastEnd, lost: lost}
 		if !ok {
 			record, mark, marked, readErr := s.restartMarkedRecord(ctx, sessionID, stream.wait, back)
 			if readErr != nil {
@@ -939,10 +951,10 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 				handed.last = record.HandedOut
 				s.setHandedOut(name, handed)
 			}
-			pending = record.Floor + 1
+			from.seq, from.streamID, from.mark = record.Floor+1, record.StreamID, mark.mark
 		}
 		takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing, Open: ok})
-		return s.createOwed(ctx, sessionID, name, filters, consumerStart{seq: pending, pastEnd: pastEnd, lost: lost})
+		return s.createOwed(ctx, sessionID, name, filters, from)
 	}
 	if err != nil {
 		return SessionConsumerStart{}, err
@@ -1049,7 +1061,7 @@ func (s *SessionConsumers) makeAgain(ctx context.Context, sessionID, name string
 	case gone:
 	case err != nil:
 		return SessionConsumerStart{}, err
-	case cause != recreateConsumerGone && !standing.Created.Equal(info.Created):
+	case cause != recreateConsumerGone && !standing.Created.Equal(info.Created), cause == recreateConsumerGone && madeFromMark(standing, s.heldRestartMark(name)):
 		return SessionConsumerStart{}, fmt.Errorf("%w: %s", errConsumerReplaced, name)
 	default:
 		before := handed
@@ -1235,7 +1247,7 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 		startSeq, redeliver = ackFloor(info)+1, info.NumAckPending > 0
 	}
 	s.setPendingStart(name, 0)
-	s.takeBackRestartRecord(ctx, sessionID, name, info.Created)
+	s.takeBackRestartRecord(ctx, sessionID, name, info)
 	start := SessionConsumerStart{Name: name, CreatedAt: info.Created, MadeAgain: again, StartSeq: startSeq, Gap: readFloor+1 < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: redeliver, Requeued: requeues, Unsettled: unsettled, HandedOut: handedOutBefore(info), readFloor: readFloor}.withPrior(info)
 	start.Position = position
 	return start, "", nil, nil
@@ -2082,6 +2094,7 @@ type consumerStart struct {
 	judged    *judgedEnd
 	pastEnd   bool
 	streamID  string
+	mark      string
 	unplaced  Unplaced
 	lost      deliveredPositions
 	handed    uint64
@@ -2197,6 +2210,9 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 	} else if state, err = s.streamState(ctx); err != nil {
 		return nil, err
 	}
+	if start.streamID != "" && state.id != "" && state.id != start.streamID {
+		start.pastEnd = true
+	}
 	back := s.returnOf(sessionID)
 	var record SessionResumeRecord
 	var recorded bool
@@ -2262,6 +2278,10 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 		config.Metadata = map[string]string{handedOutMetadataKey: strconv.FormatUint(through, 10)}
 	}
 	config.Metadata = withStay(config.Metadata, back.Stay)
+	if recorded && record.Restart != "" {
+		start.mark = record.Restart
+	}
+	config.Metadata = withRestartMark(config.Metadata, start.mark)
 	made := answer
 	made.Created = true
 	planned := &SessionConsumerCreate{Start: answer, sent: &SentCreate{Plan: made}, s: s, sessionID: sessionID, config: config}
@@ -2446,7 +2466,7 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 		return SessionConsumerStart{}, err
 	}
 	s.forgetEnd(endOf{sessionID: c.sessionID})
-	s.takeBackRestartRecord(ctx, c.sessionID, name, info.Created)
+	s.takeBackRestartRecord(ctx, c.sessionID, name, info)
 	if c.lowered {
 		s.logger.Info("session consumer created at its resume record's floor, below the start the caller asked",
 			slog.String("session_id", c.sessionID),

@@ -827,10 +827,15 @@ Before that delete this build stores where the consumer stopped, marked as a res
 The session's next relay restart, on this pod or on the pod that holds the lease next, finds no consumer and makes it from that marked record at once, so the messages stored meanwhile arrive within the take-over's bounds.
 Once its create lands, the pod that makes it takes the mark back.
 So does the pod that wrote it, on its next restart of the session, and so does another pod's next restart that makes the consumer again; a deregistration replaces the mark, or a later mark it reads once more, but no later record without a mark.
-A pod whose create from the mark failed takes the mark back later only for a consumer made after the mark, since an older one can be the consumer the marking pod has yet to delete.
+A consumer made from the mark, by a restart or by a registration that read it, names the mark in its metadata.
+A pod whose create from the mark failed takes the mark back later only for a consumer that names the mark, since any other can be the consumer the marking pod has yet to delete.
 Until then, or where that write fails, a later create of that session can start there again and repeat messages; the session drops a repeat by id while its delivery ledger still holds that id.
 A registration meanwhile also creates the consumer no later than there, whatever resume point it sends.
-The rule that a consumer be made after the mark can compare two servers' clocks on a clustered server, so a skew between them can take the mark back too early, and a consumer made after the mark can still be deleted by the marking pod where something else removed the one it read; if the marking pod then stops before its create, the session waits for its next registration.
+The marking pod, in turn, deletes no consumer that names its mark: where its last read before the delete finds one, it goes on with that consumer.
+That last read and the delete are two calls, so a consumer made from the mark between them can still be deleted by the marking pod after its maker took the mark back; if the marking pod then stops before its create, the session waits for its next registration.
+The mark's floor is a sequence of the stream read beside it, so a create that reads a stream made again since then starts at that stream's first message.
+The pod that takes over can send its create while the old pod's create still has no answer: each pod holds back only a second create of its own.
+Both creates start no later than the mark's floor plus 1, so whichever consumer the server keeps skips no message, and the session drops by id a message that a replaced consumer had already handed it.
 An older build stores nothing before the delete of a restart, so the session gets no messages until its next registration, up to 90 s, which creates the consumer after the session's resume point: a session that registers without one can lose those messages, and a message below the resume point that never reached the session is lost.
 In the first roll, an old build whose link returns relays beside the active pod until its self-health check finds the durable no longer bound to its own subscription, up to 30 s later.
 Each of its relay restarts deletes a session's consumer and makes it again.

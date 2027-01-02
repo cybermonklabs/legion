@@ -1332,3 +1332,90 @@ func TestADeregistrationReadsTheRecordAgainOnceWhereALaterMarkCameFirst(t *testi
 		})
 	}
 }
+
+func TestARestartThatMakesTheConsumerFromAMarkStartsAStreamMadeAgainAtItsFirstMessage(t *testing.T) {
+	t.Parallel()
+	const session, newStream = "ses_mark_over_a_stream_made_again", "the-stream-made-again"
+	owner, cut, filters, held := finishedRestartSession(t, session)
+	restartWhoseCreateFails(t, cut, session, filters)
+	if mark := lastResumeRecord(t, owner, session); mark.Restart == "" || mark.Floor+1 != held {
+		t.Fatalf("control: the cut restart left the record %+v; want a restart's mark at floor %d", mark, held-1)
+	}
+	next := anotherListener(t)
+	var unseen uint64
+	var madeAgain error
+	var once sync.Once
+	next.SetPromised(func(context.Context, string, ConsumerRead) (uint64, error) {
+		once.Do(func() { unseen, madeAgain = makeStreamAgain(t, owner, newStream, filters[0]) })
+		return 0, nil
+	})
+	start, err := next.RestartAtFloor(testwait.Context(t), session, filters)
+	if madeAgain != nil || unseen == 0 {
+		t.Fatalf("control: the stream made again after the mark was read and before the create was planned, with a message at %d: %v", unseen, madeAgain)
+	}
+	if err != nil || !start.Created || start.StartSeq != unseen {
+		t.Fatalf("the restart from the mark = %+v, %v; want the consumer made at %d, the new stream's first message, and not at %d, the mark's floor plus 1 in the old stream", start, err, unseen, held)
+	}
+	requireNext(t, pullSession(t, next, session), unseen, "the new stream's first message, which the session never saw")
+}
+
+func makeStreamAgain(t *testing.T, owner *Client, streamID, subject string) (uint64, error) {
+	t.Helper()
+	info, err := owner.JS().StreamInfo(Stream)
+	if err != nil {
+		return 0, err
+	}
+	info.Config.Metadata = map[string]string{StreamIDMetadataKey: streamID}
+	if err := owner.JS().DeleteStream(Stream); err != nil {
+		return 0, err
+	}
+	if _, err := owner.JS().AddStream(&info.Config); err != nil {
+		return 0, err
+	}
+	return publishStored(t, owner, subject, "stored in the stream made again"), nil
+}
+
+func TestAMarkingRestartKeepsTheConsumerAnotherListenerMadeFromItsMark(t *testing.T) {
+	t.Parallel()
+	const session = "ses_marking_restart_keeps_the_recovery"
+	owner, marking, filters, held := finishedRestartSession(t, session)
+	name := fixedName(t, session)
+	ctx := testwait.Context(t)
+	waitUntil(t, "no pull request to wait, so that the restart keeps the consumer and puts the held message back", func() (bool, string) {
+		info := consumerInfo(t, marking, session)
+		return info.NumWaiting == 0 && info.NumAckPending == 1, fmt.Sprintf("%d waiting, %d unconfirmed", info.NumWaiting, info.NumAckPending)
+	})
+	var removed sync.Once
+	marking.SetRequeueHold(func(context.Context) error {
+		var err error
+		removed.Do(func() { err = owner.JS().DeleteConsumer(Stream, name) })
+		return err
+	})
+	marking.SetCreateFault(func(string) error { return errors.New("the marking listener stopped before its create") })
+	recovering := anotherListener(t)
+	var recovered SessionConsumerStart
+	var recoveredErr error
+	var recovery sync.Once
+	marking.SetInfoFault(func(string) error {
+		if marking.holdsRestartRecord(name) {
+			recovery.Do(func() { recovered, recoveredErr = recovering.RestartAtFloor(ctx, session, filters) })
+		}
+		return nil
+	})
+	marked, markedErr := marking.RestartAtFloor(ctx, session, filters)
+	if recoveredErr != nil || !recovered.Created || recovered.StartSeq != held {
+		t.Fatalf("control: the other listener's restart between the mark and the marking restart's last read = %+v, %v; want the consumer made from the mark at %d", recovered, recoveredErr, held)
+	}
+	fresh := anotherListener(t)
+	next, err := fresh.RestartAtFloor(ctx, session, filters)
+	if err != nil || next.Created || !next.CreatedAt.Equal(recovered.CreatedAt) {
+		t.Fatalf("the next holder's restart after the marking restart = %+v, %v; want the consumer made from the mark, at %s, kept with no registration", next, err, recovered.CreatedAt)
+	}
+	if markedErr != nil || marked.Created || !marked.CreatedAt.Equal(recovered.CreatedAt) {
+		t.Fatalf("the marking restart whose last read found the consumer made from its mark = %+v, %v; want that consumer kept", marked, markedErr)
+	}
+	if record := lastResumeRecord(t, owner, session); record.Restart != "" {
+		t.Fatalf("the record after both restarts = %+v; want the mark taken back by the listener that made the consumer from it", record)
+	}
+	requireNext(t, pullSession(t, fresh, session), held, "the message the marking restart left unconfirmed")
+}

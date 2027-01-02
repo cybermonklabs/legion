@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/id"
 )
@@ -177,12 +178,12 @@ func (s *SessionConsumers) holdRestartRecord(name string, record restartRecord) 
 	s.restartRecords[name] = record
 }
 
-func (s *SessionConsumers) takeBackRestartRecord(ctx context.Context, sessionID, name string, made time.Time) {
+func (s *SessionConsumers) takeBackRestartRecord(ctx context.Context, sessionID, name string, made *jetstream.ConsumerInfo) {
 	s.pendingMu.Lock()
 	record, ok := s.restartRecords[name]
 	delete(s.restartRecords, name)
 	s.pendingMu.Unlock()
-	if !ok || !record.stored.IsZero() && !made.After(record.stored) {
+	if !ok || !record.stored.IsZero() && !madeFromMark(made, record.mark) {
 		return
 	}
 	if err := s.putBackResumeRecord(ctx, sessionID, record); err != nil {
@@ -232,6 +233,30 @@ func (s *SessionConsumers) holdsRestartRecord(name string) bool {
 	defer s.pendingMu.Unlock()
 	_, ok := s.restartRecords[name]
 	return ok
+}
+
+func (s *SessionConsumers) heldRestartMark(name string) string {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	return s.restartRecords[name].mark
+}
+
+const restartMarkMetadataKey = "envoy.restart_mark"
+
+func withRestartMark(metadata map[string]string, mark string) map[string]string {
+	if mark == "" {
+		return metadata
+	}
+	metadata = maps.Clone(metadata)
+	if metadata == nil {
+		metadata = map[string]string{}
+	}
+	metadata[restartMarkMetadataKey] = mark
+	return metadata
+}
+
+func madeFromMark(info *jetstream.ConsumerInfo, mark string) bool {
+	return mark != "" && info.Config.Metadata[restartMarkMetadataKey] == mark
 }
 
 // resumeFloor is the floor session sessionID's resume record holds (SessionResumeSubject), and
