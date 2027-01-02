@@ -123,26 +123,21 @@ function childrenOf(node: ProseMirrorNode): ProseMirrorNode[] {
   return children;
 }
 
-function evenRows(table: ProseMirrorNode, rows: readonly ProseMirrorNode[]): ProseMirrorNode[] {
-  const width = Math.max(...rows.map((row) => row.childCount));
-  const { table_header, table_cell } = table.type.schema.nodes;
+function evenRows(rows: readonly ProseMirrorNode[]): ProseMirrorNode[] {
   const headings = childrenOf(rows[0] as ProseMirrorNode);
-  return rows.map((row, index) => {
-    if (row.childCount === width && headings.length === width) return row;
-    const cells = Array.from({ length: width }, (_, column) => {
-      const cell = row.maybeChild(column);
-      const alignment = headings[column]?.attrs.alignment ?? null;
-      if (cell !== null) return cell.type.create({ ...cell.attrs, alignment }, cell.content);
-      return (index === 0 ? table_header : table_cell)?.createAndFill({ alignment });
+  return rows.map((row) => {
+    if (row.childCount >= headings.length) return row;
+    const missing = headings.slice(row.childCount).map(({ attrs: { alignment } }) => {
+      return row.type.schema.nodes.table_cell?.createAndFill({ alignment }) as ProseMirrorNode;
     });
-    return row.copy(Fragment.from(cells as ProseMirrorNode[]));
+    return row.copy(row.content.append(Fragment.from(missing)));
   });
 }
 
 function withEvenRows(node: ProseMirrorNode): ProseMirrorNode {
   if (node.isLeaf || node.isTextblock) return node;
   const own = childrenOf(node).map(withEvenRows);
-  const children = node.type.name === "table" ? evenRows(node, own) : own;
+  const children = node.type.name === "table" ? evenRows(own) : own;
   const same = children.every((child, index) => child === node.child(index));
   return same ? node : node.copy(Fragment.from(children));
 }
