@@ -11,8 +11,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -328,6 +330,208 @@ func TestAnUndoWhoseFirstAnswerWasNotKeptIsWhatThatAnswersStatusSays(t *testing.
 					tc.status, field.OK, field.Message, left, tc.reversed)
 			}
 		})
+	}
+}
+
+// Two Undo requests of one run at once keep one reversal of its call row: the second, sent while the
+// first puts the comment back, does not keep the comment's words, which the first put back, as a
+// later edit it must not write over, and both answer the comment's field put back.
+func TestTwoUndoRequestsOfOneCallRowAtOnceKeepTheReversalTheFirstMade(t *testing.T) {
+	t.Parallel()
+	c, comment := startCommentEdit(t)
+	if answer := c.CarryOut(t, c.Step); answer.Status != http.StatusOK {
+		t.Fatalf("the approved comment edit answered %d %s", answer.Status, answer.Body)
+	}
+	if err := c.Client.End(t.Context(), agentwire.EndRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken, State: agentwire.StateDone}); err != nil {
+		t.Fatal(err)
+	}
+	routes, sends, during := testserver.GoingWritesOf(c.W.Server).Handler(), new(atomic.Int32), http.NewServeMux()
+	second := make(chan *httptest.ResponseRecorder, 1)
+	during.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		routes.ServeHTTP(out, r)
+		if sends.Add(1) != 1 {
+			return
+		}
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() { answered <- apitest.ReverseCommand(c.W.Alice, c.Path) }()
+		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
+			select {
+			case res := <-answered:
+				second <- res
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+			var waits bool
+			if err := c.W.Db.Pool.QueryRow(r.Context(), `select exists (select 1 from pg_locks
+				where locktype = 'advisory' and not granted and database = (select oid from pg_database where datname = current_database()))`).Scan(&waits); err != nil {
+				t.Errorf("read the locks the second Undo waits for: %v", err)
+				return
+			}
+			if waits {
+				go func() { second <- <-answered }()
+				return
+			}
+		}
+		t.Errorf("the second Undo neither answered nor waited within 30 seconds")
+	})
+	testserver.GoingWritesOf(c.W.Server).Put(during)
+	first := apitest.ReverseCommand(c.W.Alice, c.Path)
+	var then *httptest.ResponseRecorder
+	select {
+	case then = <-second:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("the second Undo did not answer within 30 seconds of the first, which answered %d %s", first.Code, first.Body)
+	}
+	landings, err := goingplan.Landings(t.Context(), c.W.Db.Pool, c.Id)
+	if err != nil || len(landings) != 1 {
+		t.Fatalf("the run kept %+v (%v), want the landing of its edit", landings, err)
+	}
+	kept, body := landings[0].Reversal, c.CommentBody(t, comment)
+	if body != "Old words." || kept == nil || len(kept.Fields) == 0 || !kept.Fields[0].OK {
+		t.Fatalf("two Undo requests at once left the comment holding %q and the run keeping the reversal %+v; the first answered %d %s and the second %d %s; want the words from before the run, kept as put back",
+			body, kept, first.Code, first.Body, then.Code, then.Body)
+	}
+	for _, res := range []*httptest.ResponseRecorder{first, then} {
+		apitest.RequireCommandStatus(t, "Undo the run", res, http.StatusOK)
+		if lines := apitest.DecodeBody[goingplan.Undo](t, res).Lines; len(lines) != 1 || len(lines[0].Fields) == 0 || !lines[0].Fields[0].OK {
+			t.Fatalf("an Undo answered %s, want the comment's field put back", res.Body)
+		}
+	}
+}
+
+// An Undo whose reversal committed and lost its answer puts the change back when the person asks
+// again: the second Undo sends the reversal again under its key, which answers what the first send
+// wrote, so the comment is put back once and its field is not kept as a later edit.
+func TestAnUndoWhoseReversalCommittedAndLostItsAnswerPutsTheChangeBackOnceWhenAskedAgain(t *testing.T) {
+	t.Parallel()
+	c, comment := startCommentEdit(t)
+	if answer := c.CarryOut(t, c.Step); answer.Status != http.StatusOK {
+		t.Fatalf("the approved comment edit answered %d %s", answer.Status, answer.Body)
+	}
+	if err := c.Client.End(t.Context(), agentwire.EndRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken, State: agentwire.StateDone}); err != nil {
+		t.Fatal(err)
+	}
+	routes, sends, replayed, losing := testserver.GoingWritesOf(c.W.Server).Handler(), new(atomic.Int32), new(atomic.Bool), http.NewServeMux()
+	losing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		if sends.Add(1) == 1 {
+			routes.ServeHTTP(httptest.NewRecorder(), r)
+			core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
+			return
+		}
+		routes.ServeHTTP(out, r)
+		replayed.Store(out.Header().Get(contracts.IdempotencyReplayedHeader) != "")
+	})
+	testserver.GoingWritesOf(c.W.Server).Put(losing)
+	if lost := apitest.ReverseCommand(c.W.Alice, c.Path); lost.Code == http.StatusOK {
+		t.Fatalf("the Undo whose reversal lost its answer answered %s, want it to fail", lost.Body)
+	}
+	if body := c.CommentBody(t, comment); body != "Old words." {
+		t.Fatalf("the reversal whose answer was lost left the comment holding %q, want the words from before the run", body)
+	}
+	res := apitest.ReverseCommand(c.W.Alice, c.Path)
+	landings, err := goingplan.Landings(t.Context(), c.W.Db.Pool, c.Id)
+	if err != nil || len(landings) != 1 {
+		t.Fatalf("the run kept %+v (%v), want the landing of its edit", landings, err)
+	}
+	apitest.RequireCommandStatus(t, "Undo the run again", res, http.StatusOK)
+	lines, kept := apitest.DecodeBody[goingplan.Undo](t, res).Lines, landings[0].Reversal
+	if len(lines) != 1 || len(lines[0].Fields) == 0 || !lines[0].Fields[0].OK || kept == nil || len(kept.Fields) == 0 || !kept.Fields[0].OK {
+		t.Fatalf("the Undo asked again after its reversal committed and lost its answer answered %s, and the run keeps the reversal %+v; want the comment's field put back", res.Body, kept)
+	}
+	if body := c.CommentBody(t, comment); sends.Load() != 2 || !replayed.Load() || body != "Old words." {
+		t.Fatalf("after %d sends the comment holds %q, and the second send was answered from its key: %t; want the reversal written once", sends.Load(), body, replayed.Load())
+	}
+}
+
+// Two Undo requests of one run sent at the same moment put its call row back once: the second, sent
+// while the first's reversal is still being written, answers the reversal the first made or a
+// refusal, never 500, and keeps no field as a later edit.
+func TestAnUndoSentWhileTheReversalOfItsRunIsBeingWrittenAnswersNo500AndKeepsNothing(t *testing.T) {
+	t.Parallel()
+	c, comment := startCommentEdit(t)
+	if answer := c.CarryOut(t, c.Step); answer.Status != http.StatusOK {
+		t.Fatalf("the approved comment edit answered %d %s", answer.Status, answer.Body)
+	}
+	if err := c.Client.End(t.Context(), agentwire.EndRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken, State: agentwire.StateDone}); err != nil {
+		t.Fatal(err)
+	}
+	waiting := func(n int) bool {
+		var waits int
+		if err := c.W.Db.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock'`).Scan(&waits); err != nil {
+			t.Errorf("read the sessions that wait for a lock: %v", err)
+			return true
+		}
+		return waits >= n
+	}
+	routes, sends, during := testserver.GoingWritesOf(c.W.Server).Handler(), new(atomic.Int32), http.NewServeMux()
+	second := make(chan *httptest.ResponseRecorder, 1)
+	during.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+		if sends.Add(1) != 1 {
+			routes.ServeHTTP(out, r)
+			return
+		}
+		hold, err := c.W.Db.Pool.Begin(t.Context())
+		if err != nil {
+			t.Errorf("begin the hold on the comment: %v", err)
+			routes.ServeHTTP(out, r)
+			return
+		}
+		if _, err := hold.Exec(t.Context(), `select 1 from comments where id = $1::uuid for update`, comment); err != nil {
+			t.Errorf("hold the comment: %v", err)
+		}
+		go func() {
+			defer hold.Rollback(t.Context())
+			for deadline := time.Now().Add(30 * time.Second); !waiting(1); time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Errorf("the first Undo's reversal did not wait for the held comment within 30 seconds")
+					break
+				}
+			}
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- apitest.ReverseCommand(c.W.Alice, c.Path) }()
+			for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
+				select {
+				case res := <-answered:
+					second <- res
+					return
+				case <-time.After(20 * time.Millisecond):
+				}
+				if waiting(2) {
+					go func() { second <- <-answered }()
+					return
+				}
+			}
+			t.Errorf("the second Undo neither answered nor waited within 30 seconds")
+			go func() { second <- <-answered }()
+		}()
+		routes.ServeHTTP(out, r)
+	})
+	testserver.GoingWritesOf(c.W.Server).Put(during)
+	first := apitest.ReverseCommand(c.W.Alice, c.Path)
+	var then *httptest.ResponseRecorder
+	select {
+	case then = <-second:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("the second Undo did not answer within 30 seconds of the first, which answered %d %s", first.Code, first.Body)
+	}
+	landings, err := goingplan.Landings(t.Context(), c.W.Db.Pool, c.Id)
+	if err != nil || len(landings) != 1 {
+		t.Fatalf("the run kept %+v (%v), want the landing of its edit", landings, err)
+	}
+	putBack := func(res *httptest.ResponseRecorder) bool {
+		lines := apitest.DecodeBody[goingplan.Undo](t, res).Lines
+		return len(lines) == 1 && len(lines[0].Fields) > 0 && lines[0].Fields[0].OK
+	}
+	kept, body := landings[0].Reversal, c.CommentBody(t, comment)
+	if then.Code >= http.StatusInternalServerError || then.Code == http.StatusOK && !putBack(then) ||
+		body != "Old words." || kept == nil || len(kept.Fields) == 0 || !kept.Fields[0].OK {
+		t.Fatalf("an Undo sent while the first wrote its reversal answered %d %s; the first answered %d %s, the comment holds %q and the run keeps the reversal %+v; want the words from before the run, kept as put back, and the second answering that or a refusal",
+			then.Code, then.Body, first.Code, first.Body, body, kept)
+	}
+	apitest.RequireCommandStatus(t, "Undo the run", first, http.StatusOK)
+	if !putBack(first) {
+		t.Fatalf("the first Undo answered %s, want the comment's field put back", first.Body)
 	}
 }
 
