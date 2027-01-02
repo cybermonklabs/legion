@@ -27,7 +27,6 @@ func (h credentialRequestHandlers) list(ctx context.Context, in *credentialreque
 		return countRequests(ctx, broker, login, in.State)
 	}
 	if in.PageToken.Set && in.PageToken.Value == "" {
-		// The client leaves an empty place out, so the broker would answer the first page again.
 		return nil, apicode.Refuse(apicode.PageTokenInvalid, "%s", brokercall.FixedMessages[apicode.PageTokenInvalid])
 	}
 	page := ciphercontrol.PendingPage{

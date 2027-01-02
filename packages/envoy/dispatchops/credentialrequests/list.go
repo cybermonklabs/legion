@@ -62,8 +62,6 @@ const listedText = "They are those naming the caller or a " +
 	"member the caller is, it holds none of those other rows either, unless the broker kept the caller as a " +
 	"full member. "
 
-// The broker chooses the rows of each page and the place behind it, so no order of Dispatch's own
-// finds the next one.
 func brokersPage(url.Values) bool { return true }
 
 // PageCall and CountCall are what the list asks of the broker. Dispatch names the signed-in person and
