@@ -231,6 +231,7 @@ confirmed() {
   keep turns-after turns && jq -e 'all(.[].ends[]; .confirmed)' "$dir/turns-after.json" >/dev/null
 }
 ended_away() { keep turns-down turns && keep saved-down saved; }
+tried_last() { keep turns-down turns && jq -e 'any(.[].ends[]; .last_try and (.confirmed | not))' "$dir/turns-down.json" >/dev/null; }
 
 read_program='' agents=''
 begin_run "agent-daemon-down-$program-$case"
@@ -258,6 +259,8 @@ else
   staging "do" "$issue" daemon stop || unknown "the daemon did not stop"
   printf '   %s the daemon is down for %s seconds\n' "$(date -u +%FT%TZ)" "$away"
   rests "$away"
+  # The program itself calls the model again before its turn fails: Oh My Pi for about 10 minutes, in each turn.
+  [ "$case" != hour-errors ] || within 3600 "the launcher tries no more" tried_last || unknown "the launcher still tried after the hour"
   within 300 "the turns were read before the daemon came back" ended_away || unknown "nobody can read the turns of the agent"
   if [ -n "$faulty" ]; then
     staging off "$issue" || unknown "the fault did not end"
