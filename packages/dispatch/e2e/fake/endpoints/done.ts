@@ -37,7 +37,9 @@ function pickedLabels(ask: Ask): { readonly refused: Answer } | { readonly picke
     const label = value.trim();
     const most = label.toLowerCase().startsWith(REPO_LABEL) ? REPO_LABEL_MAX : ISSUE_LABEL_MAX;
     if (label.length === 0 || label.length > most) {
-      return { refused: refusal("LABELS_INPUT", `each label must be 1 to ${most} characters`, 400) };
+      return {
+        refused: refusal("LABELS_INPUT", `each label must be 1 to ${most} characters`, 400),
+      };
     }
     if (!picked.some((held) => labelKey(held) === labelKey(label))) picked.push(label);
   }
