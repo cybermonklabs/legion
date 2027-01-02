@@ -4412,6 +4412,13 @@ func TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLack
 	if _, err := os.Lstat(filepath.Join(miscounted, replayWaysBack)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("writeReplayWaysBack with 1 new migration where the check found 2 wrote the ways back: %v", err)
 	}
+	renamed := t.TempDir()
+	writeTree(t, renamed, map[string]string{firstReading: "-- begin;\n-- select 1;\n-- commit;\nselect 1;\n"})
+	// red7, not for merge: the check found one new migration, sandbox, and the directory holds another,
+	// firstReading. The commit before the fix takes only the number, 1, which agrees.
+	if err := writeReplayWaysBack(renamed, previous, 1); err == nil {
+		t.Errorf("writeReplayWaysBack with 1 new migration other than the 1 the check found = %v, want a refusal", err)
+	}
 }
 
 // TestALinkInTheCandidatesTreeLeavesTheIndexListWhole plants in the candidate's migrations directory,
