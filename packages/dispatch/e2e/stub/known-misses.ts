@@ -24,6 +24,7 @@ export function openIssueListMisses(
     `limit=200&open=true&project=${key}&sort=status`,
     `label=legion&limit=200&open=true&project=${key}&sort=rank&status=todo`,
     `limit=250&open=true&project=${key}&sort=created`,
+    `limit=0&open=true&project=${key}&sort=created`,
   ].map((query) => ({ project, request: `GET //stub/api/v2/issues?${query}`, row }));
 }
 
