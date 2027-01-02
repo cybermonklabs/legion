@@ -382,7 +382,7 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 			attempt := testserver.SettledMessageDelivery(t, database, message.ID, 1)
 			switch r.want {
 			case keptForTheRole:
-				envelope := published("the role message", 0, "message", message.ID)
+				envelope := published("the role message", 0, "comment", message.ID)
 				if attempt.State != model.DeliveryStateQueued || attempt.SessionID != "" || attempt.Error != nil ||
 					attempt.EnvelopeID == nil || *attempt.EnvelopeID != envelope {
 					t.Fatalf("the role message's attempt = %#v (error %q), want it queued for the role with no session and the kept copy's envelope %s",
@@ -393,7 +393,7 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 					t.Fatalf("the role message's attempt = %#v (error %q), want it failed %q with no session", attempt, core.DerefForTest(attempt.Error), r.failure)
 				}
 			case handedOffAtThePublish:
-				envelope := published("the role message", 0, "message", message.ID)
+				envelope := published("the role message", 0, "comment", message.ID)
 				if attempt.State != model.DeliveryStateSent || attempt.SessionID != apitest.StoppedNewest || attempt.Error != nil ||
 					attempt.EnvelopeID == nil || *attempt.EnvelopeID != envelope {
 					t.Fatalf("the role message's attempt = %#v (error %q), want it sent to the newest session %s with the publish's envelope %s",

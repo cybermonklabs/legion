@@ -121,7 +121,7 @@ func TestASendToAnUnheldRoleOfAnotherIssueIsKeptForTheRole(t *testing.T) {
 		t.Fatalf("the mention of role:%s is %s (error %q), want it queued for the role with no session and the kept copy's envelope",
 			otherRole, mention.State, core.DerefForTest(mention.Error))
 	}
-	if kept := apitest.RolePublishes(t, listener, otherRole); len(kept) != 2 || kept["message/"+messageID] == "" || kept["comment/"+commentID] == "" {
+	if kept := apitest.RolePublishes(t, listener, otherRole); len(kept) != 2 || kept["comment/"+messageID] == "" || kept["comment/"+commentID] == "" {
 		t.Fatalf("the listener took publishes %v on role:%s, want the message and the comment", kept, otherRole)
 	}
 }
