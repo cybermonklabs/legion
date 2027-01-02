@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
@@ -138,9 +137,6 @@ func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispa
 			return err
 		}
 		if inTurn {
-			if w.taskIssues != nil {
-				w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
-			}
 			return w.dropOverTaskDelivery(ctx, launch)
 		}
 		return w.endReleasedTaskLaunch(ctx, launch)
