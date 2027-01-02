@@ -208,7 +208,7 @@ begin
       perform verification_owe_pull_request_readers(new.repo, new.number);
     end if;
   end if;
-  if tg_op = 'UPDATE' and old.facts_at is distinct from new.facts_at then
+  if false and old.facts_at is distinct from new.facts_at then
     perform verification_owe(l.issue_key)
     from issue_external_links l
     where lower(l.url) = 'https://github.com/' || lower(new.repo) || '/issues/' || new.number
