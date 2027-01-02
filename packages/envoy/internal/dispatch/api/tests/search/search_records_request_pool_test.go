@@ -30,8 +30,8 @@ import (
 // each page. Each read answers as the same route on the tables' owner's pool, which only the server's own rule holds, and
 // each page holds the records of the whole list at its place, with the whole list's total, so no page comes out short.
 // While every project is public, both full members read alice's search in a project that does not exist and the search
-// of an agent recorded after it, as before; with HIDDEN private, neither reads the first, and of the second only alice,
-// who sees every project. At the end, alice's newest record, the opened hits and the issues of SEEN are hidden from the
+// of an agent recorded after it; with HIDDEN private, neither reads the first, and of the second only alice, who sees
+// every project. At the end, alice's newest record, the opened hits and the issues of SEEN are hidden from the
 // role of requests. The route then shows none of them, and a read after that record is refused as one after the newest: it
 // reads each in that role.
 func TestSearchRecordsAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
