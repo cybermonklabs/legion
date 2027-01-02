@@ -478,9 +478,6 @@ func gitHubReviewText(review record.GitHubReviewNotice, head string) string {
 		text += " Dispatch could not verify the current head."
 	} else {
 		text += " Current head " + head + "."
-		if !strings.EqualFold(review.ReviewedCommit, head) {
-			text += " The reviewed head has been superseded."
-		}
 	}
 	if review.BodyTruncated {
 		return text + fmt.Sprintf("\n\nReview body supplied by GitHub, cut after its first part; read the rest of review %d on %s#%d on GitHub:\n",
