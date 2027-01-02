@@ -1742,9 +1742,9 @@ Where a pause of the library can have caused a delay, the judge counts it as one
 By itself the test plays single events, and `bun_test_native_session_events` does so in shares with each change.
 `LEGION_TEST_SESSION_DEPTH=2` plays every order of two.
 The target `bun_test_native_session_orders` does that in shares, together with `bun_test_native_session`, `bun_test_native_session_long` and `bun_test_native_session_search`.
-The number of shares is no multiple of the number of starts: each share would play one start alone then, and those of the slow starts would run out of time.
-No wildcard runs it, because all shares together take about four hours of CPU time.
-`LEGION_TEST_SESSION_DEPTH=3` plays every order of three from five of the starts, about three and a half hours of CPU time.
+It has 601 shares, a prime, so each share plays rows of many starts and the slow starts don't fill one that has to end within the 60 seconds of a target.
+No wildcard runs it, because all shares together take about three and a half hours of CPU time.
+`LEGION_TEST_SESSION_DEPTH=3` plays every order of three from five of the starts, which takes several times as long.
 No target does that, so play it by hand after a change to the library's rules, the judge or the search.
 Divide it by 300 (`LEGION_TEST_SESSION_SHARE=1/300` and so on): then no share gets two parts with the same first event, since the long parts are those of a few first events.
 Every order of five events doesn't end on the whole step, in this library or in the one in Go, so the two search in different ways.
