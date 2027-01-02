@@ -57,10 +57,12 @@ func TestEachStoreAGrantNamesIsAStoreOfTheLayout(t *testing.T) {
 			}
 		}
 	}
-	stores["KV_envoy_ci_evidence"] = true
 	outside := map[string][]string{}
 	for name, grant := range grantTable(t) {
 		for _, entry := range grant.Publish {
+			if name == "Backup()" && strings.HasSuffix(entry, ".KV_envoy_ci_evidence") {
+				continue
+			}
 			tokens := strings.Split(entry, ".")
 			switch tokens[0] {
 			case "$KV":

@@ -108,12 +108,13 @@ delete the durable as a hand-written `permissions` user of the hub whose allow h
 The `backup/-/*=<account>` kind admits the job that copies the stores with exactly `natsgrant.Backup()`.
 Of each store that the job copies, the grant reads the stream's info, its list of consumers and each stored message by its number, and nothing else.
 It makes no consumer, and none of its calls writes, changes or deletes anything.
-NATS does not check the reply address of a request, so the job could still aim an answer at a subject of a store in its own account: on today's servers any store that shares the account, on the servers of the native layout the stores of that one account.
+NATS does not check the reply address of a request, so the job could still aim an answer at any subject that its account reaches: a store's, or the live subject of a session.
 Whoever runs as its account can read every stored message of those stores, those of private projects among them.
 It receives answers under `_INBOX_envoy._backup`, which it sets as its connection's inbox prefix.
 It takes no machine ID and only the scope `*`, and its account must be a Kubernetes ServiceAccount.
 On today's servers the job signs in as `service`, and on servers with `accountLayout: native` as `backup-<account word>`, once for each account with stores.
-At the layout steps `first-hold` and `containment` its account does not reach the stores of the native path.
+At the layout step `first-hold` it reaches each of these stores that the layout declares.
+At `containment` it reaches neither `envoy_fanout` nor `envoy_session_records`; of `ENVOY_MAILBOXES` it reads the messages but neither the info nor the list of consumers, and of `envoy_transfers` it does not get that list.
 
 An older broker refuses the whole of `BROKER_NATS_SERVICES` for this entry and does not start.
 So every auth service runs a release that knows the kind first, then the entry is added, and then the job starts.

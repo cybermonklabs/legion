@@ -101,6 +101,8 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.RoleStorage()
 		case natsgrant.KindSessionMove:
 			grant = natsgrant.SessionMove()
+		case natsgrant.KindBackup:
+			grant = natsgrant.Backup()
 		case natsgrant.KindClickHouse:
 			grant = natsgrant.ClickHouse()
 		case natsgrant.KindFanout:
