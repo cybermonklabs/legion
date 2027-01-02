@@ -613,9 +613,11 @@ func listingReadmits(recorded record.Issue, listed intake.DispatchIssue) bool {
 	if claim.IsTreeRoot(recorded.Key, recorded.Tree) {
 		// A native verifying root that admission re-admits on its listing (the eligibility
 		// admission reads, with the history read the task admission attached) re-admits too, so its
-		// listing must prove the move as well. A running root outside verification re-admits on
+		// listing must prove the move as well. So must the listing of a root parked at its check,
+		// whose run a person's todo resumes. A running root outside verification re-admits on
 		// no listing, so its listing is not held for a move it does not need.
-		return listed.HandedOver && (recorded.Readmittable() || admit.NativeOrdinaryRootAdmission(recorded, listed))
+		return listed.HandedOver && (recorded.Readmittable() || record.VerificationParked(recorded) ||
+			admit.NativeOrdinaryRootAdmission(recorded, listed))
 	}
 	return recorded.Status != "todo" && !workflow.RunsNextChange(recorded)
 }
