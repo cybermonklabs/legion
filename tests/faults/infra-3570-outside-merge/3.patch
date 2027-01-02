@@ -1,0 +1,12 @@
+Fault: Keep the exact qualifying outside-merge failure blocking in the protected merge gate.
+Expect: F did not land through the protected pull request merge route
+
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_results.go b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_results.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+@@ -165,3 +165,4 @@
+ 			defects := workflow.MergeDefectCheckResults(producer, pull, head)
+-			results.Failing = slices.DeleteFunc(results.Failing, func(id string) bool {
++			clear(defects)
++		results.Failing = slices.DeleteFunc(results.Failing, func(id string) bool {
+ 				return len(defects[id]) != 0 && slices.ContainsFunc(atHead, func(check displaymodel.CheckBlock) bool {

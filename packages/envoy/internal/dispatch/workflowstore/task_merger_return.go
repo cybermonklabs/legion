@@ -40,14 +40,31 @@ func (w *TaskWorkflow) ConvertedMerger(a *TaskAttempt) bool {
 	return false
 }
 
-// MergerSource returns the work a generated merger attempt merges: its input of the task the
-// merger serves. It is nil for any other attempt.
+// MergerSource returns the recorded input of the work a named or generated merger serves.
 func (w *TaskWorkflow) MergerSource(a *TaskAttempt) *TaskAttempt {
 	if a == nil {
 		return nil
 	}
 	duty, generated := generatedTaskOf(a.TaskKey)
-	if !generated || duty.role != generatedMerger {
+	if !generated {
+		task := PlanTask(a.Definition)
+		if !task.declaresMergerSource() || len(taskNeeds(task)) != 1 || w.ConvertedMerger(a) {
+			return nil
+		}
+		if selected := w.Plan.TaskByKey(a.TaskKey); selected != nil && selected.PullRequest != 0 {
+			return nil
+		}
+		for _, edge := range a.Inputs {
+			input := w.Attempt(edge.Attempt)
+			if input != nil && (input.Task == taskNeeds(task)[0] || slices.ContainsFunc(task.QualifiedNeeds, func(need TaskNeed) bool {
+				return need.Issue == w.Issue && need.TaskKey == input.TaskKey
+			})) {
+				return input
+			}
+		}
+		return nil
+	}
+	if duty.role != generatedMerger {
 		return nil
 	}
 	for _, edge := range a.Inputs {
@@ -58,10 +75,36 @@ func (w *TaskWorkflow) MergerSource(a *TaskAttempt) *TaskAttempt {
 	return nil
 }
 
-// MergedWork returns the work a merger attempt merges: a generated merger's input of the task it
-// serves (MergerSource), or the producer whose result binds a converted merger's pull request
-// (MergeProducer). It is nil for any other attempt. The rules of a merger's report and return use
-// it; the hold of work from a separate CI fix uses HeldWork.
+// UsesTaskMergeSource reports whether the merger's launch must match a recorded input's pull.
+func (w *TaskWorkflow) UsesTaskMergeSource(a *TaskAttempt) bool {
+	if GeneratedMerger(a.TaskKey) {
+		return true
+	}
+	task := w.Plan.TaskByKey(a.TaskKey)
+	return task != nil && w.Plan.namedMergerSource(*task) != nil && !w.ConvertedMerger(a)
+}
+
+func (w *TaskWorkflow) namedMergerPassStands(a *TaskAttempt) (stands, named bool) {
+	result := a.Report.PullRequest
+	if a.Definition.Role != "merger" || result == nil || result.MergeCommit == "" {
+		return false, false
+	}
+	task := w.Plan.TaskByKey(a.TaskKey)
+	if task == nil {
+		return false, false
+	}
+	selected := w.Plan.namedMergerSource(*task)
+	if selected == nil || w.ConvertedMerger(a) {
+		return false, false
+	}
+	source, pull := w.MergerSource(a), w.DeliveryPull(a)
+	return source != nil && w.TaskResultAttempt(w.Slot(selected.TaskKey())) == source && source.Delivered &&
+		pull != nil && pull.Protected && pull.State == "merged" && pull.Head == a.Report.Commit &&
+		pull.Merge == result.MergeCommit && w.DeliveryPull(source) == pull, true
+}
+
+// MergedWork returns the merger's recorded work input (MergerSource), or the producer whose
+// result binds a converted merger's pull request (MergeProducer).
 func (w *TaskWorkflow) MergedWork(merger *TaskAttempt) *TaskAttempt {
 	if source := w.MergerSource(merger); source != nil || merger == nil || !w.ConvertedMerger(merger) {
 		return source

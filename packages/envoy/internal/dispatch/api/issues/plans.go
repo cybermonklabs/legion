@@ -442,7 +442,8 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 	}
 	checkAttestations := taskForm && holder.Current
 	checkPullBindings := len(tasks) > 1 && len(pullReads.observed) != 0
-	readsPrior := previous.TaskForm() && (checkPullBindings || checkAttestations && !previous.FixedGroup())
+	checkNextChange := slices.ContainsFunc(tasks, func(task workflowstore.PlanTask) bool { return task.FixesDefect != "" })
+	readsPrior := previous.TaskForm() && (checkPullBindings || checkNextChange || checkAttestations && !previous.FixedGroup())
 	carries, err := holdsCarriedHeads(ctx, tx, key, previous)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -664,6 +665,9 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 		if err := workflowstore.ValidateArchitectPlanAttestations(write.previous, selected, write.priorWorkflow, write.reasons); err != nil {
 			return nil, nil, err
 		}
+	}
+	if err := workflowstore.ValidateNextChangeMergeWaits(selected, write.priorWorkflow); err != nil {
+		return nil, nil, err
 	}
 	if err := guardRemovedTasks(ctx, tx, write.issue, write.previous, selected, write.reasons, write.archives, write.pullReads.removed); err != nil {
 		return nil, nil, err

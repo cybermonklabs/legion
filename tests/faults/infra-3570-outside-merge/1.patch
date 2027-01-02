@@ -1,0 +1,27 @@
+Fault: Ignore the qualifying outside integration when deciding whether a failed input returns.
+Expect: K ran again after its qualifying outside integration
+
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -237,2 +237,6 @@
+ 	}
++	if !w.SeparatelyMerges(PlanTask(attempt.Definition)) {
++		attempt.Delivered = false
++		return false, nil
++	}
+ 	_, err := tx.Exec(ctx, `insert into workflow_task_defects (issue_key, attempt, receipt) values ($1, $2, $3) on conflict do nothing`,
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -225,2 +225,10 @@
+ 			}
++		}
++	}
++	for i := range w.Attempts {
++		a := &w.Attempts[i]
++		if a.Delivered && !w.SeparatelyMerges(PlanTask(a.Definition)) && slices.ContainsFunc(w.FailureRounds, func(round TaskFailureRound) bool {
++			return slices.Contains(round.Failed, a.ID)
++		}) {
++			a.Delivered = false
+ 		}

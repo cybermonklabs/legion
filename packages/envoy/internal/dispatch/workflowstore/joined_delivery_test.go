@@ -673,3 +673,85 @@ func TestDuplicateBindingNamesTheCurrentTaskAfterTransfer(t *testing.T) {
 		})
 	}
 }
+
+func TestPullChecksAllowMergeOnlyForTheRecordedOutsideDefect(t *testing.T) {
+	for _, tc := range []struct {
+		name, refusal string
+		want          bool
+	}{
+		{name: "outside_defect", want: true},
+		{name: "own_failure", refusal: "F can merge after a failed check that blames F itself"},
+		{name: "unprotected_input", refusal: "F can merge when K has no protected merge of its own"},
+		{name: "no_defect", refusal: "F can merge after a failed check whose defect was not kept"},
+		{name: "new_failure", refusal: "F can merge after a failure newer than its tester's decision"},
+		{name: "planned_input", refusal: "F can merge after a failure of K's planned delivery"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, pull, input, tester := outsideDefectMergeWorkflow()
+			switch tc.name {
+			case "own_failure":
+				tester.Report.FailedTasks = []string{"top"}
+			case "unprotected_input":
+				input.Protected = false
+			case "no_defect":
+				w.Defects = nil
+			case "new_failure":
+				tester.CheckSerial--
+			case "planned_input":
+				w.Attempt("base-run").Definition.Merges = new(true)
+			}
+			if ready := w.PullChecksAllowMerge(w.Attempt("top-run"), pull); ready != tc.want {
+				if tc.refusal != "" {
+					t.Fatal(tc.refusal)
+				}
+				t.Fatal("F cannot merge with K's protected outside merge and matching recorded defect")
+			}
+		})
+	}
+}
+
+func outsideDefectMergeWorkflow() (*TaskWorkflow, *TaskPull, *TaskPull, *TaskAttempt) {
+	const repo, branch, head = "example-org/source", "main", "2222222222222222222222222222222222222222"
+	w, _ := joinedDeliveryWorkflow(repo, repo, head, head)
+	f, k := w.Attempt("top-run"), w.Attempt("base-run")
+	w.Plan.Tasks[0].Merges = new(false)
+	w.Plan.Tasks[1].Merges, w.Plan.Tasks[1].Needs = new(true), nil
+	k.Definition, f.Definition = report.AttemptPlanTask(w.Plan.Tasks[0]), report.AttemptPlanTask(w.Plan.Tasks[1])
+	f.Inputs, f.Delivered = nil, false
+	k.Delivered = true
+	k.Report.PullRequest = &report.ResultPullRequest{Repository: repo, Number: 18}
+	w.byAttempt[k.ID] = taskAttemptState{index: 0, pullRepositoryID: 501, pullRequestID: 9002, identityChecked: true}
+	kPull := TaskPull{Repository: repo, Number: 18, State: "merged", Head: k.Report.Commit,
+		Merge: w.PullRequests[0].Merge, Base: branch, Protected: true}
+	w.PullRequests = append(w.PullRequests, kPull)
+	w.pullState[taskPullID{repo, 18}] = taskPullState{repositoryID: 501, pullRequestID: 9002, latest: true}
+	pull := &w.PullRequests[0]
+	pull.State, pull.Base, pull.Merge, pull.Protected = "open", branch, "", false
+
+	task := PlanTask{ID: "test", Role: "tester", Attests: []string{"base", "top"}}
+	tester := TaskAttempt{ID: "tester-run", Task: task.ID, TaskKey: task.TaskKey(), Definition: report.AttemptPlanTask(task),
+		Current: true, PassStands: true, Independent: []string{f.TaskKey}, CheckSerial: 4, TestedCommit: head,
+		Decision: report.TaskPass, ChecksNotPassed: []string{"test"},
+		Inputs: []AttemptInput{{Attempt: f.ID, Attests: true}, {Attempt: k.ID, Attests: true}},
+		Report: &report.Receipt{ID: "tester-report", Issue: w.Issue, Run: "tester-run", Launch: 1, Session: "tester-session",
+			Facts: report.Facts{Verdict: "fail", Commit: head, FailedTasks: []string{"base"}}},
+		Launches: []AttemptLaunch{{Number: 1, Session: "tester-session", Agent: "tester",
+			Placement: &report.Placement{Repository: repo, PullRequest: pull.Number, Revision: head}}}}
+	w.byAttempt[tester.ID] = taskAttemptState{index: len(w.Attempts), decision: report.TaskPass}
+	w.Attempts = append(w.Attempts, tester)
+	w.bySlug[task.ID] = len(w.Plan.Tasks)
+	w.Plan.Tasks = append(w.Plan.Tasks, task)
+	w.byTaskKey[task.TaskKey()] = taskSlotState{index: len(w.Tasks), resultAttempt: tester.ID}
+	w.Tasks = append(w.Tasks, TaskSlot{ID: task.ID, Key: task.TaskKey()})
+	w.Defects = []TaskDefect{{Attempt: k.ID, Receipt: tester.Report.ID}}
+	w.verificationArtifact, w.verificationVersion = "verification", 1
+	w.Checks = []TaskCheckSet{{Repository: repo, Head: head, Serial: 5, Current: true,
+		Checks: []TaskCheck{{ID: "test", State: "no", Reason: "fail", Cursor: 12}}}}
+	w.checkState = map[taskCheckHead]taskCheckState{{repo, head}: {
+		checkArtifact: "verification", pullRequests: []int{pull.Number},
+		failed: map[string]taskFailedCheckPublication{"test": {serial: 4, results: []string{"failed-result"}}},
+		pullChecks: &PublishedPullChecks{VerificationVersion: 1,
+			Pulls: []PullCheckScope{{Repository: repo, Number: pull.Number, Checks: []string{"test"}}}},
+	}}
+	return w, pull, &w.PullRequests[1], w.Attempt(tester.ID)
+}
