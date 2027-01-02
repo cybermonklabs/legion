@@ -331,7 +331,7 @@ func startWokenWindowRun(t *testing.T, r *WindowReconcile) (*windowRunLoop, time
 	testwait.Receive(t, "the hub's wake once its LISTEN succeeded", wake)
 	run := startWindowRun(t, r, wake)
 	readAt := func() (time.Time, bool) {
-		read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+		read, err := readWindowOf(t.Context(), r.pool, "acme/widgets")
 		if err != nil {
 			t.Fatal(err)
 		}

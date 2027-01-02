@@ -2088,7 +2088,7 @@ for (const opening of [
     client.setQueryData(["references", "questions", "ask", card.id], map);
     client.setQueryData(["references", "questions", "artifact", artifact.id], map);
     client.setQueryData(["whoami"], { kind: "user", login: "alice" });
-    const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+    const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
     let replies = ["First reply on the card."];
     const reads = spyOn(api, "getReferenceReads").mockImplementation(
       async (paths) =>
@@ -2345,7 +2345,7 @@ test("ProofDocument connects with the schema it was built with and reads none fr
   const schemaReads: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = input.toString();
-    if (path.startsWith("/api/v2/block-schema")) {
+    if (path.startsWith("/api/v2/schema")) {
       schemaReads.push(path);
       return Response.json({ ...manifest, version: manifest.version + 1 });
     }

@@ -174,12 +174,13 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 	createGateProjects(t, handler)
 
 	seeded := map[string]gateSeeded{}
+	kindOf := map[string]string{}
 	var threads []apitest.MarkedV2
 	add := func(seed gateSeed, title, kind string) string {
 		t.Helper()
 		item := seedGateIssue(t, handler, seed, title)
 		key := item.issue.Key
-		seeded[key] = item
+		seeded[key], kindOf[key] = item, kind
 		threads = append(threads, apitest.ThreadV2(seedGateReply(t, handler, key, kind)))
 		return key
 	}
@@ -269,6 +270,26 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 				target, len(small.statements), len(small.trips), len(large.statements), len(large.trips))
 		}
 		t.Logf("GET %s: 3 and 12 rows each took %d statements in %d round trips", target, len(small.statements), len(small.trips))
+	}
+	for key, kind := range kindOf {
+		for _, route := range []string{"/api/v1/me/replies", "/api/v2/me/threads"} {
+			target := route + "?state=inbox&issue=" + key
+			response := apitest.CountedGet(t, handler, target)
+			apitest.RequireGateStatus(t, response, http.StatusOK)
+			body := apitest.DecodeBody[struct {
+				Rows  []apitest.GateReadRow `json:"rows"`
+				Items []apitest.GateReadRow `json:"items"`
+			}](t, response)
+			rows := append(body.Rows, body.Items...)
+			trips, batched := counter.TakeBatched()
+			if len(rows) != 1 || rows[0].Kind != kind {
+				t.Fatalf("GET %s returned %+v, want one %q row", target, rows, kind)
+			}
+			sent := slices.Contains(batched, inboxsql.PageCheckIns) || slices.Contains(trips, inboxsql.PageCheckIns)
+			if want := kind == "comment"; sent != want {
+				t.Fatalf("GET %s, a page of one %s thread, sent the check-in lookup: %v, want %v", target, kind, sent, want)
+			}
+		}
 	}
 }
 
@@ -381,7 +402,8 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 			issue < 0 || len(page.Items[issue].ApprovalGate) == 0 {
 			t.Fatalf("want the titled Agent row %q and an issue row with its gate: %+v", name, page.Items)
 		}
-		return details(trips, batched, []string{inboxsql.MyReplyAnswers, inboxsql.GateReviews, inboxsql.GateOpenAsks, inboxsql.GateVersions})
+		return details(trips, batched, []string{inboxsql.MyReplyAnswers, inboxsql.GateReviews, inboxsql.GateOpenAsks,
+			inboxsql.GateVersions, inboxsql.PageCheckIns})
 	}
 	mixed("s1")
 	const title = "The canary checker"

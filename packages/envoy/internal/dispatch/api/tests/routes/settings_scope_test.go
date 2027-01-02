@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -260,7 +261,7 @@ func TestAStatusOnlyControllerReopensAChildButWritesNoSetting(t *testing.T) {
 func TestASettingsWriteRefusesAControllerReplacedAfterAdmission(t *testing.T) {
 	t.Parallel()
 	writes := controllerSettingsWrites(apitest.BrokerTestProject)
-	routes := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
+	routes := core.RoutesAndEntries(apptest.Table(false))
 	if faults := uncoveredControllerRoutes(routes, writes); len(faults) > 0 {
 		t.Fatalf("the cases do not match the routes that name the controller rule:\n%s", strings.Join(faults, "\n"))
 	}

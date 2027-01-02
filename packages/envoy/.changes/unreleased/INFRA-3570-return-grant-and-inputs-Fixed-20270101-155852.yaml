@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch lets an older Legion daemon recover a current grouped return grant with the original task take request. When a check rejects an input, Dispatch holds tasks that depend on it through another task as well as tasks that depend on it directly.
+time: 2027-01-01T15:58:52Z
+custom:
+  Issue: INFRA-3570

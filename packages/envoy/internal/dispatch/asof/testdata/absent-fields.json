@@ -422,6 +422,7 @@
     "/blocks/*/token",
     "/token"
   ],
+  "GET /api/v2/artifacts/{id}/versions": [],
   "GET /api/v2/issues": [
     "/items/*/claim_liveness",
     "/items/*/components/ids",

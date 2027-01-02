@@ -1,14 +1,11 @@
 import { afterEach, beforeAll, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
-import type { GraphEdge, GraphReferences, IssueDetails, UserState } from "@legion/contracts";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import type { GraphEdge, GraphReferences } from "@legion/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
-import { primarySpec } from "../../api/issue-cache";
-import { issueQuery, userStateQuery } from "../../api/queries";
 import {
   borderDefault,
   linkHoverText,
@@ -16,26 +13,17 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { stateForIssue } from "../issue/pins";
-import { MarginProvider } from "../margin/margin-context";
-import { issue as marginIssue } from "../margin/margin-fixture";
 import type { BlockItemKind } from "../refs/block-reference";
+import { footControl, renderFoot } from "../refs/foot-references-fixture";
 import { IssueReferencedBy } from "../refs/IssueReferencedBy";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { citesFromIssueConversation } from "../refs/referenced-by-keys";
+import { DETAILS } from "../refs/referenced-by-list-fixture";
 import { type ReferencedByPage, referencedByWindow } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { LIST_MORE_WORDS } from "./details-leaves";
-import { referencedByControlName } from "./details-names";
-import { emptyDetailsReads } from "./details-reads-fixture";
-import type { IssueField } from "./IssueFieldForms";
-import { IssueMarginPanel } from "./IssueMargin";
-import { type MarginDrawer, MarginSlotProvider } from "./margin-slot";
-import { NoTooltips } from "./NoTooltips";
-import { FollowingReaderActsProvider } from "./reader-acts";
 import { SHOW_MORE, showMoreName } from "./show-more-fixture";
-import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 
 const REFERENCE = buildDispatchReference({ key: "CORE-1", kind: "issue" });
 const CREATED_AT = "2026-11-16T10:00:00Z";
@@ -52,6 +40,7 @@ function clientWithSummaries(): QueryClient {
   for (const [key, title] of [
     ["CORE-1", "The target issue"],
     ["CORE-2", "The citing issue"],
+    ["CORE-3", "The issue whose notes cite it"],
   ] as const) {
     client.setQueryData(["issue-summary", key], {
       documents: [],
@@ -277,67 +266,6 @@ test("Details' Referenced by Retry pressed by keyboard after the list's first re
   }
 });
 
-const issue: IssueDetails = { ...marginIssue, last_seq: 250, status: "todo" };
-
-function renderDetails(drawer: MarginDrawer) {
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
-  });
-  const view = render(
-    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
-      <QueryClientProvider client={queryClient}>
-        <MarginProvider>
-          <MarginSlotProvider drawer={drawer}>
-            <FollowingReaderActsProvider>
-              <NoTooltips>
-                <CachedIssue>
-                  {(details, state) => <Details issue={details} state={state} />}
-                </CachedIssue>
-              </NoTooltips>
-            </FollowingReaderActsProvider>
-          </MarginSlotProvider>
-        </MarginProvider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  return { queryClient, unmount: view.unmount };
-}
-
-function CachedIssue({
-  children,
-}: {
-  children: (issue: IssueDetails, state: UserState | undefined) => ReactNode;
-}): ReactNode {
-  const details = useQuery(issueQuery("CORE-1")).data;
-  const state = useQuery(userStateQuery()).data;
-  return details === undefined ? null : children(details, state);
-}
-
-function Details({ issue, state }: { issue: IssueDetails; state: UserState | undefined }) {
-  const writes = useIssueHeaderWrites(issue, stateForIssue(state, issue.key));
-  const [editingField, setEditingField] = useState<IssueField | null>(null);
-  return (
-    <IssueMarginPanel
-      documentArtifact={primarySpec(issue)}
-      editingField={editingField}
-      isClosed={issue.closed_at !== null}
-      issue={issue}
-      onEditingField={setEditingField}
-      state={state}
-      writes={writes}
-    />
-  );
-}
-
-function stubDetailsReads(details: IssueDetails): () => void {
-  const getIssue = spyOn(api, "getIssue").mockResolvedValue(details);
-  const reads = emptyDetailsReads();
-  return () => {
-    getIssue.mockRestore();
-    reads.restore();
-  };
-}
-
 test("with pages each excerpt is drawn whole, with no clamp and no Show more, and without pages it is clamped as before", async () => {
   const lines = Array.from({ length: 6 }, (_, index) => `Line ${index + 1} of the citing comment.`);
   const excerpt = lines.join("\n");
@@ -413,9 +341,8 @@ function notesBlock(block: string): GraphEdge {
   };
 }
 
-test("Details' Referenced by draws 20 rows at a time as one list across its sources, and its control counts them all", async () => {
+test("the new page's foot draws Referenced by 20 rows at a time as one list across its sources, and its control counts them all", async () => {
   const user = userEvent.setup();
-  const restore = stubDetailsReads(issue);
   const comments = Array.from({ length: 42 }, (_, index) => otherIssueComment(index + 1));
   const edges = [
     ...comments.slice(0, 19),
@@ -424,22 +351,13 @@ test("Details' Referenced by draws 20 rows at a time as one list across its sour
     notesBlock("b3"),
     ...comments.slice(19),
   ];
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({ edges, node: READ.node });
   const reads = answerPages(edges, 45);
-  const drawer: MarginDrawer = {
-    closedByReader: () => false,
-    open: true,
-    setOpen: () => undefined,
-    setPage: () => undefined,
-  };
-  const { unmount } = renderDetails(drawer);
+  const { unmount } = renderFoot(DETAILS, clientWithSummaries());
 
   try {
-    await user.click(
-      await screen.findByRole("button", { name: referencedByControlName(undefined) })
-    );
+    await user.click(footControl());
     expect(
-      await screen.findByRole("button", { name: referencedByControlName(45) }),
+      await screen.findByRole("button", { name: "Referenced by (45)" }),
       "Referenced by's control does not count every row of the list"
     ).toBeInTheDocument();
     const list = screen.getByRole("region", { name: "Referenced by" });
@@ -476,34 +394,22 @@ test("Details' Referenced by draws 20 rows at a time as one list across its sour
     ).toBe(opened.querySelector("a[href]"));
   } finally {
     unmount();
-    getReferences.mockRestore();
     reads.restore();
-    restore();
   }
 });
 
 test.each(["Retry", "close and reopen"] as const)(
-  "Details' Referenced by recovers a failed next read with %s without skipping rows",
+  "the new page's foot recovers a failed next read with %s without skipping rows",
   async (recovery) => {
     const user = userEvent.setup();
-    const restore = stubDetailsReads({ ...issue, referenced_by_count: 45 });
     const edges = Array.from({ length: 45 }, (_, index) => otherIssueComment(index + 1));
-    const getReferences = spyOn(api, "getReferences").mockResolvedValue({ edges, node: READ.node });
     const reads = answerPages(edges, 45);
-    const drawer: MarginDrawer = {
-      closedByReader: () => false,
-      open: true,
-      setOpen: () => undefined,
-      setPage: () => undefined,
-    };
-    const { queryClient, unmount } = renderDetails(drawer);
+    const { client, unmount } = renderFoot(DETAILS, clientWithSummaries());
     const restoreFocus = emulateChromiumFocusFixup();
 
     try {
-      await user.click(
-        await screen.findByRole("button", { name: referencedByControlName(undefined) })
-      );
-      const toggle = await screen.findByRole("button", { name: referencedByControlName(45) });
+      await user.click(footControl());
+      const toggle = await screen.findByRole("button", { name: "Referenced by (45)" });
       const list = () => screen.getByRole("region", { name: "Referenced by" });
       const rows = () => [...list().querySelectorAll<HTMLElement>("[data-reference-rows]")];
       await waitFor(() => expect(rows()).toHaveLength(20));
@@ -523,7 +429,7 @@ test.each(["Retry", "close and reopen"] as const)(
       expect(rows()).toHaveLength(20);
       expect(within(list()).queryByRole("button", { name: SHOW_MORE })).toBeNull();
 
-      await waitFor(() => expect(queryClient.isFetching({ queryKey: ["referenced-by"] })).toBe(0));
+      await waitFor(() => expect(client.isFetching({ queryKey: ["referenced-by"] })).toBe(0));
       const recoveryReads = reads.page.mock.calls.length;
       const again = Promise.withResolvers<ReferencedByPage>();
       reads.page.mockImplementationOnce(() => again.promise);
@@ -550,7 +456,7 @@ test.each(["Retry", "close and reopen"] as const)(
         await user.keyboard("{Enter}");
       }
       await waitFor(() => expect(rows()).toHaveLength(40));
-      expect(rows()[20]?.textContent).toContain("CORE-2's comment 21 cites CORE-1.");
+      expect(rows()[20]?.textContent).toContain("CORE-2's comment 21 cites");
       expect(document.activeElement).toBe(
         rows()[20]?.closest("[data-reference-card]")?.querySelector("a[href]") ?? null
       );
@@ -560,7 +466,7 @@ test.each(["Retry", "close and reopen"] as const)(
 
       await user.click(last);
       await waitFor(() => expect(rows()).toHaveLength(45));
-      expect(rows()[40]?.textContent).toContain("CORE-2's comment 41 cites CORE-1.");
+      expect(rows()[40]?.textContent).toContain("CORE-2's comment 41 cites");
       expect(within(list()).queryByRole("button", { name: SHOW_MORE })).toBeNull();
       expect(document.activeElement).toBe(
         rows()[40]?.closest("[data-reference-card]")?.querySelector("a[href]") ?? null
@@ -570,10 +476,7 @@ test.each(["Retry", "close and reopen"] as const)(
     } finally {
       restoreFocus();
       unmount();
-      queryClient.clear();
-      getReferences.mockRestore();
       reads.restore();
-      restore();
     }
   }
 );

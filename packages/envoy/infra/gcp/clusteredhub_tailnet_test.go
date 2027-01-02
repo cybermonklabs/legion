@@ -203,8 +203,11 @@ func TestClusteredNatsHubTailnetIdentityServiceAccountAndNoSecret(t *testing.T) 
 func TestClusteredNatsHubWithoutTailnetRegistersNoTailnetHost(t *testing.T) {
 	t.Parallel()
 	m := runClusteredHub(t, withoutTailnet(clusteredArgs()))
+	require.Equal(t, recoverySwitchName, m.One(t, configMapType).Name)
 	for _, typ := range clusteredHubTailnetTypes {
-		require.Zero(t, countRegistrations(m, typ), typ)
+		if typ != configMapType {
+			require.Zero(t, countRegistrations(m, typ), typ)
+		}
 	}
 	require.ElementsMatch(t, clusteredHubBaseTypes, m.Types())
 }

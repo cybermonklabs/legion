@@ -17,6 +17,11 @@ const OwnerRecordsReachedProjects OwnerRule = "record the projects that the sess
 // applies the caller's policy, and the statement answers no score and no weight of a word.
 const OwnerReadsSearchCandidates ownerrule.Rule = "rank the keyword candidates that a search's caller may read"
 
+// OwnerWeighsRelatedTerms counts, in a project that the caller reads, the items that hold each word of the caller's own
+// title and text, for the related-item check and the near-copy check. No request may read search_items or the kept word
+// counts. Only the words of the caller's text go in, and only their counts and the project's number of items come out.
+const OwnerWeighsRelatedTerms ownerrule.Rule = "weigh the words of a caller's own text by their counts in a project the caller reads"
+
 // OwnerAnswersProjectMembership answers membership for a verified broker account that cannot itself see the project.
 const OwnerAnswersProjectMembership ownerrule.Rule = "answer a private project's membership for the broker"
 
@@ -56,3 +61,7 @@ const OwnerFillsCopiedSources ownerrule.Rule = "give the sources of a run's copi
 // OwnerFindsCopiedProjects reads which of the names that a Going run copies are projects. To the caller a hidden project
 // looks like a name that no project has, and the copy would lose its protection.
 const OwnerFindsCopiedProjects ownerrule.Rule = "find which names in a run's copies are projects"
+
+// OwnerReadsSearchCoverage reads the counts that the server keeps over every project for the search's coverage report. No
+// request may read those counts, and the routes answer the report only to a caller that may read every item they count.
+const OwnerReadsSearchCoverage ownerrule.Rule = "read the search coverage counts that the server keeps over every project"
