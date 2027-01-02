@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When a task takes the place of another agent in the issue's pod and the daemon cannot name the commit
+  it starts at, the architect's notice of the refused start names the role of that task. Before, it
+  named the role of the agent that had the place before.
+time: 2027-01-02T08:00:00Z
+custom:
+  Issue: INFRA-8609
