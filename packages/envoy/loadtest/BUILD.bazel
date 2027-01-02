@@ -4755,6 +4755,8 @@ _CLUSTER_PARTS_OF_MINUTES = [
     "named-shape",
     "open-docs",
     "prepare",
+    "prepare-call-again",
+    "prepare-call-fails",
     "prepare-copy-check",
     "prepare-deadlock-stops",
     "prepare-fill-paused",
