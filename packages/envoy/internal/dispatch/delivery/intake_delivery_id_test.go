@@ -506,3 +506,61 @@ func TestThePruneSettlesADeliveryWhoseAnsweredRowItRemoves(t *testing.T) {
 		t.Errorf("after the prune the uncovered receipts are %q, want the unanswered delivery's rows alone", uncovered)
 	}
 }
+
+// A build before this one learns a status version from a second receipt without taking back the mark
+// of a row that named none (cievents.learnReceipt). The trigger ci_receipt_debts_unsettle takes it back
+// for such a writer too: the learned version is owed where no row of the delivery in another
+// incarnation settles it, and stays settled where an answered row proves it or a marked row names it.
+// Mutants: no trigger (newer@2 stays marked; fails); a trigger that takes back every mark (proved@2 or
+// named@2 reads unmarked; fails).
+func TestAVersionAnOldBuildLearnsTakesBackTheMarkItDoesNotProve(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	sha := repairSHA(96)
+	created := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	for _, row := range []struct {
+		delivery         string
+		answered, marked bool
+		at               *time.Time
+		id               *int64
+		answeredID       *int64
+	}{
+		{delivery: "newer", answered: true, at: &created, id: new(int64(5)), answeredID: new(int64(5))},
+		{delivery: "proved", answered: true, at: &created, id: new(int64(5)), answeredID: new(int64(9))},
+		{delivery: "named", marked: true, at: &created, id: new(int64(7))},
+	} {
+		var answeredAt *time.Time
+		through := 0
+		if row.answered {
+			answeredAt, through = &created, 1
+		}
+		if _, err := pool.Exec(ctx, `insert into ci_receipt_debts
+			(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, received_at,
+				answered_through, status_created_at, status_id, answered_status_created_at, answered_status_id, delivery_settled_at)
+			values ($1, 1, $2, 'status', 0, 'ci/x', 0, $3, 1, 1, now(), $4, $5, $6, $7, $8, case when $9 then now() end),
+			       ($1, 1, $2, 'status', 0, 'ci/x', 0, $3, 2, 1, now(), 0, null, null, null, null, now())`,
+			repairRepo, sha, row.delivery, through, row.at, row.id, answeredAt, row.answeredID, row.marked); err != nil {
+			t.Fatal(err)
+		}
+	}
+	learn := func(delivery string, id int64, at time.Time) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `update ci_receipt_debts set status_created_at = coalesce(status_created_at, $3),
+				status_id = coalesce(status_id, $4)
+			where head_sha = $1 and delivery_guid = $2 and stream_epoch = 2`, sha, delivery, at, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	learn("newer", 6, created)
+	learn("proved", 8, created)
+	learn("named", 7, created)
+	var marked string
+	if err := pool.QueryRow(ctx, `select coalesce(string_agg(delivery_guid || '@' || stream_epoch, ' ' order by delivery_guid, stream_epoch), '')
+		from ci_receipt_debts where head_sha = $1 and delivery_settled_at is not null`, sha).Scan(&marked); err != nil {
+		t.Fatal(err)
+	}
+	if marked != "named@1 named@2 proved@2" {
+		t.Errorf("after an old build learned the versions, the marked rows are %q; want newer@2 owed (status 6 above the proved 5), "+
+			"proved@2 kept by the answer that proved 9 and named@2 kept by its marked sibling of the same version", marked)
+	}
+}

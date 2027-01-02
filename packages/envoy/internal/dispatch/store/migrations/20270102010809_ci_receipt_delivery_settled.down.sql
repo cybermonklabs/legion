@@ -1,6 +1,8 @@
 set local lock_timeout = '1s';
 lock table ci_receipt_debts, ci_event_positions, ci_receipt_commits in access exclusive mode nowait;
 
+drop trigger ci_receipt_debts_unsettle on ci_receipt_debts;
+drop function ci_receipt_debts_unsettle();
 drop trigger ci_receipt_debts_settle on ci_receipt_debts;
 drop function ci_receipt_debts_settle();
 

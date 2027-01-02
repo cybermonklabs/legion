@@ -51,6 +51,36 @@ create trigger ci_receipt_debts_settle after delete on ci_receipt_debts
     for each row when (old.raw_seq <= old.answered_through)
     execute function ci_receipt_debts_settle();
 
+-- A build before this one learns a status version from a second receipt (learnReceipt) without
+-- taking back the mark. The trigger ci_receipt_debts_unsettle takes it back for every writer, as this
+-- release's learnReceipt does: where a marked row that named no status version learns one that no row
+-- of its delivery and object in another incarnation settles, by its answer or its own mark.
+create function ci_receipt_debts_unsettle() returns trigger language plpgsql as $$
+begin
+    update ci_receipt_debts d set delivery_settled_at = null
+    where (d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid) =
+            (new.repo, new.head_sha, new.kind, new.object_id, new.context, new.attempt, new.stream_epoch, new.delivery_guid)
+        and d.delivery_settled_at is not null and d.status_created_at is not null
+        and not exists (
+            select from ci_receipt_debts o
+            where (o.repo, o.head_sha, o.kind, o.object_id, o.context, o.attempt, o.delivery_guid) =
+                    (d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.delivery_guid)
+                and o.stream_epoch <> d.stream_epoch
+                and ((o.raw_seq <= o.answered_through
+                        and ((o.status_created_at, coalesce(o.status_id, 0)) is not distinct from (d.status_created_at, coalesce(d.status_id, 0))
+                            or (o.answered_status_created_at is not null and (d.status_created_at < o.answered_status_created_at
+                                or (d.status_created_at = o.answered_status_created_at
+                                    and (d.status_id is null or o.answered_status_id is null or d.status_id <= o.answered_status_id))))))
+                    or (o.delivery_settled_at is not null
+                        and (o.status_created_at, coalesce(o.status_id, 0)) is not distinct from (d.status_created_at, coalesce(d.status_id, 0)))));
+    return null;
+end $$;
+revoke execute on function ci_receipt_debts_unsettle() from public;
+
+create trigger ci_receipt_debts_unsettle after update of status_created_at on ci_receipt_debts
+    for each row when (old.status_created_at is null and new.status_created_at is not null and new.delivery_settled_at is not null)
+    execute function ci_receipt_debts_unsettle();
+
 -- The read role dispatch_reader reads these columns, as it reads the rest of ci_receipt_debts,
 -- ci_event_positions and ci_receipt_commits (20261224052013, 20270101091000); none holds a
 -- credential, a key or a token.
