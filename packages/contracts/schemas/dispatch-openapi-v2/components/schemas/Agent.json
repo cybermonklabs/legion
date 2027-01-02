@@ -1,9 +1,6 @@
 {
   "additionalProperties": false,
   "properties": {
-    "asks": {
-      "$ref": "#/components/schemas/AskCounts"
-    },
     "capabilities": {
       "items": {
         "type": "string"
@@ -43,9 +40,6 @@
     },
     "open_asks": {
       "type": "integer"
-    },
-    "pod": {
-      "$ref": "#/components/schemas/AgentPod"
     },
     "roles": {
       "items": {

@@ -3,7 +3,7 @@
   "properties": {
     "items": {
       "items": {
-        "$ref": "#/components/schemas/AgentRow"
+        "$ref": "#/components/schemas/Agent"
       },
       "type": [
         "array",
@@ -18,18 +18,6 @@
     },
     "total": {
       "type": "integer"
-    },
-    "unread": {
-      "items": {
-        "enum": [
-          "state",
-          "role",
-          "pod",
-          "asks"
-        ],
-        "type": "string"
-      },
-      "type": "array"
     }
   },
   "required": [
