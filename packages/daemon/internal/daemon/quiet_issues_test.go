@@ -13,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -349,7 +350,7 @@ func TestAWakeIsAppliedOnceItsTransactionCommits(t *testing.T) {
 		putOutboxIssue(t, pool, record.NewStore(), record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: testpg.Project, Tree: issue, Title: issue, Phase: phase.Planning, Generation: 1, Status: "in_progress"})
 		name := strings.ToLower(issue) + "-aaaaaaaa"
-		if _, _, err := owners.Reserve(ctx, actors.Owner{Atespace: "legion-test", Name: name, Kind: actors.OwnerIssue, Key: issue, Template: "legion-issue"}); err != nil {
+		if _, _, err := owners.Reserve(ctx, actors.Owner{Atespace: "legion-test", Name: name, RequestID: uuid.NewString(), Kind: actors.OwnerIssue, Key: issue, Template: "legion-issue"}); err != nil {
 			t.Fatal(err)
 		}
 		bound, err := owners.Bind(ctx, "legion-test", name, uid)
