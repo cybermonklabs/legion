@@ -142,9 +142,11 @@ export function timelineTasks(read: {
   readonly issue_key: string;
   readonly tasks: readonly TimelineTask[];
 }): readonly TimelineTask[] {
+  const keys = new Set(read.tasks.map(timelineTaskId));
   const needOf = (task: TimelineTask, need: string): string => {
+    const local = task.issue_key === undefined ? need : `${task.issue_key}/${need}`;
     const cut = need.indexOf("/");
-    if (cut === -1) return task.issue_key === undefined ? need : `${task.issue_key}/${need}`;
+    if (cut === -1 || keys.has(local)) return local;
     return need.slice(0, cut) === read.issue_key ? need.slice(cut + 1) : need;
   };
   return read.tasks.map((task) => ({
@@ -188,9 +190,12 @@ export function countedRuns(read: IssueTimeline, tasks = timelineTasks(read)): C
     issue_key: issue,
     key,
     label: "",
+    large_pull_request: null,
     needs: [],
     outputs: [],
     runs: [run],
+    sent_back: 0,
+    slow_first_run_hours: null,
     under_way: !done && run.role !== "plan" && run.started_at !== null,
   });
   const children = read.child_issues;
@@ -392,6 +397,7 @@ export function idleSince(task: TimelineTask, now: number): number | undefined {
 
 export function taskState(task: TimelineTask, now: number): TaskState {
   if (isDone(task)) return "done";
+  if (task.claim?.state === "under_way") return "under_way";
   return task.runs.some((run) => run.role !== "plan" && (instant(run.started_at) ?? now) <= now)
     ? "under_way"
     : "not_started";
@@ -1149,16 +1155,22 @@ export function firstZoom(
   return "all";
 }
 
+/** The time a chart shows: from the zoom's reach (or its first time) to its ends, which it cuts at
+ *  the zoom's reach past now once one of them is more than two weeks away; `held` are times it
+ *  always reaches, whatever the cut, and `back`, where given, is the reach in place of the zoom's. */
 export function timeWindow(
   times: readonly number[],
   ends: readonly number[],
   now: number,
-  zoom: Zoom
+  zoom: Zoom,
+  held: readonly number[] = [],
+  back: number | undefined = ZOOM_SPANS[zoom]
 ): Span {
-  const reach = ZOOM_SPANS[zoom];
+  const reach = back;
   const from = reach === undefined ? Math.min(now, ...times) - DAY / 3 : now - reach;
   const end = Math.max(now, ...ends);
-  const future = reach === undefined || end - now <= ZOOM_SPANS.two_weeks ? end : now + reach;
+  const cut = reach === undefined || end - now <= ZOOM_SPANS.two_weeks ? end : now + reach;
+  const future = Math.max(cut, ...held);
   return { from, to: future + (future - from) * 0.03 };
 }
 

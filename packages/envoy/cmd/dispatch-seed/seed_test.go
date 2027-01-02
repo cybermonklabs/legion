@@ -450,6 +450,7 @@ func TestSeedOnTheSchemaBeforeTheEndsOfVersions(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(t.Context(), `
+		alter table refs_forms_owed drop column rule;
 		drop trigger search_text_versions_end_kept on search_text_versions;
 		drop function search_text_versions_end_kept();
 		drop trigger search_text_versions_inserted on search_text_versions;
@@ -457,9 +458,12 @@ func TestSeedOnTheSchemaBeforeTheEndsOfVersions(t *testing.T) {
 		drop function search_text_versions_beside(text, text, integer, timestamptz);
 		alter table search_text_versions drop column ended_at;
 		alter table search_text_versions_fill drop column ends_written`); err != nil {
-		t.Fatalf("drop what 20261230191500 and 20270101105524 made: %v", err)
+		t.Fatalf("drop what 20261230191500, 20270101045900 and 20270101105524 made: %v", err)
 	}
-	seedAtOnce(t, pairScale, database)
+	if err := Seed(t.Context(), Options{DatabaseURL: databaseURLOf(t, database), Sizes: newSizes(pairScale)}); err != nil {
+		t.Fatal(err)
+	}
+	requireNoRuleColumn(t, database)
 	var stored int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from search_text_versions`).Scan(&stored); err != nil {
 		t.Fatal(err)
@@ -487,6 +491,18 @@ func TestSeedOnTheSchemaBeforeTheAnswersView(t *testing.T) {
 	}
 	if answered == 0 || left {
 		t.Errorf("the seed on the schema before the view ask_answers put %d answered questions in the search table and left the view: %v; want some, and no view", answered, left)
+	}
+}
+
+func requireNoRuleColumn(t *testing.T, database *store.Store) {
+	t.Helper()
+	var held bool
+	if err := database.Pool.QueryRow(t.Context(), `select exists (select from pg_attribute
+		where attrelid = 'refs_forms_owed'::regclass and attname = 'rule' and not attisdropped)`).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	if held {
+		t.Error("the seed left the column rule in a schema that lacked it")
 	}
 }
 
@@ -857,8 +873,8 @@ var checksums = []struct {
 		notify, published_at, created_at, published_destinations::text`},
 	{"event_recipients", `event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at`},
 	{"embeddings", `kind, id, content_hash, embedded_hash, model, embedded_at, md5(embedding::text)`},
-	{"search_term_stats", `project_key, lexeme, ndoc`},
-	{"search_term_totals", `project_key, items`},
+	{"search_word_counts", `project_key, word, items`},
+	{"search_word_projects", `project_key, items`},
 	{"search_items", `kind, id, project_key, issue_key, author::text, written_at, node_kind, node_id, name,
 		md5(text), md5(search::text)`},
 	{"legion_settings", `project, state_url, created_by::text, updated_at`},

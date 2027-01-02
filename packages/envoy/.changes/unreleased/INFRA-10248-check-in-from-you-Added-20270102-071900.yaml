@@ -1,0 +1,5 @@
+kind: Added
+body: Inbox check-in rows say whether the latest report asks the reader to do something.
+time: 2027-01-02T07:19:00Z
+custom:
+  Issue: INFRA-10248

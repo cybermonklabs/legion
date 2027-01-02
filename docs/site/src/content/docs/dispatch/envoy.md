@@ -261,7 +261,7 @@ If that list exceeds 2,048 characters, `repositories_truncated: "true"` replaces
 On such an event for an action that ends authority, Dispatch invalidates every repository.
 An `added` event also names the added repositories, as `owner/name`, in the comma-separated `added_repositories`.
 The actions `created`, `new_permissions_accepted`, `unsuspend` and `added` grant the App authority: on them Dispatch ends no authority and invalidates nothing.
-On a grant, Dispatch marks each enabled architecture source that the grant reaches, in the transaction that claims the delivery, and asks GitHub nothing.
+On a grant, Dispatch marks each architecture source that the grant reaches, in the transaction that claims the delivery, and asks GitHub nothing.
 For `added`, those are the sources of the repositories that `added_repositories` names; for the other grants, the sources of the installation or of its `account`.
 The mark makes a source whose last read GitHub refused for the App's access due for a read once that refusal is 5 minutes old.
 An authorization revocation carries the sender's numeric `github_user_id`.
@@ -629,6 +629,24 @@ A reader that needs the rest uses `GET /api/v2/events?after=<id - 1>&limit=1` an
 The global event logs and the live and resumed WebSocket feeds show a record only to readers who can see its issue.
 The stored step, plan and milestone records have a null `issue_key` and name the issue in `payload.issue`.
 An agent that wants a run's state reads `GET /api/v2/issues/<KEY>/steps`.
+
+A milestone can wait for a milestone of another issue the writer can read.
+Use `dispatch milestone set --issue ACME-12 --id publish --wait-for-milestone SHIP-9/review`.
+Use a bare milestone ID for a wait within `ACME-12`.
+Dispatch refuses an edit that leaves a circle through milestones the writer can read and names the circle.
+If a circle becomes visible after access changes, remove one of its waits.
+The milestone read shows which visible targets are done, removed, or on closed issues, and counts any waits the reader cannot see.
+`waits_until` is the latest expected delivery time among the visible, unfinished milestone waits whose issues are open.
+It is null if none of those waits has an estimate.
+The writer's `expected_at` remains the time they supplied.
+Member issue details show `started_at`, the time the issue first entered `in_progress`, `testing`, `needs_review`, or `retro`, or null if it never did.
+A replay of an answer saved by an earlier build can have same-issue wait IDs and an empty `milestone_details` array.
+Read the issue with `?include=milestones` for current target details.
+The live feed sends the target issue's existing milestone frame to readers who can see that issue.
+The issue page rereads its milestones when that frame names a visible wait.
+An opened milestone in the timeline names its visible open waits and counts hidden waits.
+A wait on another issue includes a link to that issue.
+
 A check-in reminder, `check_in.reminded`, is also a record of the issue and no event of the issue: its `issue_key` is null and `payload.issue` names the issue, so it moves no unread mark.
 Dispatch publishes it on no subject, so no session gets it; a reader of the issue's project sees it in the global event logs and the live and resumed WebSocket feeds.
 

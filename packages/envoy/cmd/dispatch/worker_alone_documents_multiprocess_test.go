@@ -243,7 +243,7 @@ func (r *workerAloneRig) seedRefsForms() {
 	r.seedUpdates(r.refsForms, text)
 	r.exec(`delete from doc_settlements_pending where artifact_id = $1`, r.refsForms)
 	r.exec(`insert into refs_forms_owed (kind, id) values ('artifact', $1)
-		on conflict (kind, id) do update set enqueued_at = now()`, r.refsForms)
+		on conflict on constraint refs_forms_owed_pkey do update set enqueued_at = now()`, r.refsForms)
 }
 
 func (r *workerAloneRig) checkRefsForms() {
@@ -333,8 +333,8 @@ func (r *workerAloneRig) seedMaintenance() {
 
 func (r *workerAloneRig) seedRegistry() {
 	r.exec(`with stale as (
-			insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
-			values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1)
+			insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol, schema_version)
+			values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1, 25)
 			returning instance
 		), recording as (
 			insert into server_process_session_recording (instance, session_recording) select instance, 1 from stale
@@ -366,8 +366,8 @@ func (r *workerAloneRig) checkSearchIndexReport() {
 func (r *workerAloneRig) seedDisplayTrees() {
 	doc := r.seedDocument("display-tree", "Display tree document.")
 	for _, stmt := range []string{
-		`insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
-			values ('ACME', 'acme/display-tree', 'main', false, 1, ` + workerAloneActor + `)`,
+		`insert into architecture_sources (project_key, repo, branch, installation_id, created_by, last_sync_at, last_commit, succeeded_at, answered_at)
+			values ('ACME', 'acme/display-tree', 'main', 77, ` + workerAloneActor + `, now(), '` + takeoverArchitecture + `', now(), now())`,
 		`insert into architecture_snapshots (project_key, commit, files) values ('ACME', 'deadbeef', '{}')`,
 		`insert into components (project_key, id, title, prose, snapshot_id, source_id)
 			select 'ACME', 'display-tree', 'Display tree', 'Display tree component prose.', snapshot.id, source.id

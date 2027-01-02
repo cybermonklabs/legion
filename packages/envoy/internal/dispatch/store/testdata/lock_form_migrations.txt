@@ -3,6 +3,8 @@
 # a holder of its tables. A new migration adds no line here: it gets an empty file of its name in lock_form_migrations.d/.
 # One that stands in neither place takes ACCESS EXCLUSIVE on no table of the test's held list.
 20261225115754_merge_bot_build_tester.up.sql
+20270102132300_document_words.up.sql
+20270102132301_document_words_removal.up.sql
 20261225151838_merge_bot_target_reports.up.sql
 20261229080307_check_result_supersession_keys.up.sql
 20261229080401_issues_open_role.up.sql
@@ -77,7 +79,9 @@
 20270101140034_direct_post_policy_comment_block_state.up.sql
 20270101153000_graph_tuples_left_out_rows.up.sql
 20270101165000_comment_block_refs_owner.up.sql
+20270101181959_component_time_columns.up.sql
 20270101182000_comment_note.up.sql
+20270101182001_components_hold_their_facts.up.sql
 20270101183000_agreements.up.sql
 20270101183001_agreements_documents.up.sql
 20270101183002_agreements_decisions.up.sql
@@ -101,6 +105,7 @@
 20270102030625_drop_unused_window_repository_columns.up.sql
 20270102030626_drop_unused_window_repair_columns.up.sql
 20270102030627_drop_unused_pull_request_head_columns.up.sql
+20270102031000_architecture_sources_read_without_enabled.up.sql
 20270102040756_search_write_tables_closed.up.sql
 20270102085125_comments_check_in_report.up.sql
 20270102085126_comments_check_in_report_check_in.up.sql

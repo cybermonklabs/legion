@@ -236,14 +236,13 @@ func itemBodySource(kind ItemKind, body string, origins text.Origins, located []
 //     the null text the re-index wrote at this revision does not reach.
 //   - the item's embedding windows. The windows of an item left with no block are none, so the
 //     statement that writes an item's windows (writeWindows) deletes every window the item held,
-//     enqueues none, stamps the empty state the index leaves its blocks in and clears the marker
-//     that listed it (clearItemWindowsOwed), so no meaning search finds the deleted item once
-//     the delete commits. It is the write the window arm makes (WriteItemWindows) with nothing
-//     of the item to read - the cleared body and its blocks are rows this transaction has only
-//     queued - and it is queued after the index, whose record of the item indexed leaves that
-//     marker set (queueRecordIndexed). The keyword arm drops the item with its body, and for a
-//     hit of a deleted item all the same, which no path of this build produces, search stamps
-//     the item's delete mark as the backstop (api's stampSearchPostMarks).
+//     enqueues none and clears the marker that listed it (clearItemWindowsOwed), so no meaning
+//     search finds the deleted item once the delete commits. It is the write the window arm makes
+//     (WriteItemWindows) with nothing of the item to read - the cleared body and its blocks are
+//     rows this transaction has only queued - and it is queued after the index, whose record of
+//     the item indexed leaves that marker set (queueRecordIndexed). The keyword arm drops the item
+//     with its body, and for a hit of a deleted item all the same, which no path of this build
+//     produces, search stamps the item's delete mark as the backstop (api's stampSearchPostMarks).
 //
 // The excerpts and the texts belong to the delete alone: an ordinary edit keeps the excerpt of a
 // block it removed, and the texts it recorded are what a pin to an earlier revision of an item
@@ -450,9 +449,8 @@ type ItemIndexing struct {
 	// carries forward into what it leaves.
 	index ItemIndex
 	// settleForms says the statement that records the item indexed settles what the forms queue
-	// holds for the item too (SettlingForms), and settleGrammar what the whole grammar's queue
-	// holds for it (SettlingGrammar).
-	settleForms, settleGrammar bool
+	// holds for the item too (SettlingForms).
+	settleForms bool
 }
 
 // PlanItemIndex plans the index of body, written at `at` (the created_at of an insert, the
@@ -753,30 +751,17 @@ func (i ItemIndexing) BlockText(blockID string) (text string, found bool) {
 	return "", false
 }
 
-// SettlingForms is the index settling what the forms queues hold for the item (RefsFormsOwed, and
-// RefsOneSourceOwed, RefsResultFormsOwed, RefsStoreFormsOwed and RefsDecisionsFormsOwed, which a
-// delete from it relays into) in the statement that records it indexed (queueRecordIndexed) and
-// the one after it, so the settle costs the write one statement beyond its own. A writer asks for
-// it where this index is the last of the writes that index the item's whole text, queued after the
-// reconciliation of the
-// item's own references: an ask's parts after its question's (Replacement.SettlingForms is the other order).
-// That statement is the index's last, so the settle follows every delete of its block edges and
-// the references' delete before it, each of which owes the first queue the item (migrations
-// 20261117025906-20261117025910).
+// SettlingForms is the index settling what refs_forms_owed holds for the item in the statement that
+// records it indexed (queueRecordIndexed), so the settle adds no statement to the write. A writer asks
+// for it where this index is the last of the writes that index the item's whole text, queued after the
+// reconciliation of the item's own references: an ask's parts after its question's
+// (Replacement.SettlingForms is the other order). A writer that queues no such reconciliation, because
+// it would change none of the references that the write's read of the item found, asks for it too: an
+// answer to an ask whose question still cites what it cited (asks' planAnswer). That statement is the
+// index's last, so the settle follows every delete of its block edges and the references' delete before
+// it, each of which owes the queue the item (migrations 20261117025906-20261117025910).
 func (i ItemIndexing) SettlingForms() ItemIndexing {
 	i.settleForms = true
-	return i
-}
-
-// SettlingGrammar is the index settling what the whole grammar's queue holds for the item
-// (RefsGrammarOwed) in the statement that records it indexed (queueRecordIndexed), as the
-// reconciliation of the item's own references settles it there (queueSettleSourceOwed). A writer
-// asks for it, with SettlingForms, where it queues no such reconciliation because it would change
-// none of the references the write's read of the item found: an answer to an ask whose question
-// still cites what it cited (asks' queueAnswer). The index's settle is then the write's,
-// and a row an older build left in that queue is settled as that reconciliation would settle it.
-func (i ItemIndexing) SettlingGrammar() ItemIndexing {
-	i.settleGrammar = true
 	return i
 }
 
@@ -795,14 +780,12 @@ func (i ItemIndexing) Queue(b *store.WriteBatch) {
 		}
 	}
 	store.QueueAsOwner(b, store.OwnerWritesTextReferences, i.queueBlockRefs)
-	if i.settles() {
+	if i.settleForms {
 		store.QueueAsOwner(b, store.OwnerWritesTextReferences, i.queueRecordIndexed)
 	} else {
 		i.queueRecordIndexed(b)
 	}
 }
-
-func (i ItemIndexing) settles() bool { return i.settleForms || i.settleGrammar }
 
 // replyListsRaise is the key under which every index of a batch names its item for the batch's
 // one mark of the replies naming the items' blocks (store.WriteBatch.QueueLast).
@@ -875,11 +858,7 @@ func replyListsRaiseStatement(values []any) (string, string, []any) {
 // marker and leaves the window arm's standing. With
 // settleForms it also deletes the item's row of refs_forms_owed, in the same statement
 // (SettlingForms): the statement is the index's last, so the delete follows every delete of its
-// block edges. With settleGrammar it deletes the item's row of refs_grammar_owed there too
-// (SettlingGrammar), which relays nothing. The item's rows of refs_one_source_owed,
-// refs_result_forms_owed, refs_store_forms_owed and refs_decisions_forms_owed, which the forms
-// delete relays at the end of its statement, and its rows of the two bootstrap queues are deleted
-// by a statement after it (settleRelayedFormsStatement), never by the one that relays them.
+// block edges.
 //
 // The windows of these blocks are not written by this index. The block-index tick's window arm
 // writes them in a transaction of its own (docs.windowItem, WriteItemWindows), so a write holds
@@ -906,13 +885,7 @@ func replyListsRaiseStatement(values []any) (string, string, []any) {
 //
 // A document's version write does the same, in the same shape: it records the blocks and marks
 // the document owed its windows in the one transaction, for the tick's arm to write
-// (BlockIndexing.Queue, DocumentsOwedWindows). That write is the statement INFRA-988 measured as
-// the write path's blocker - 9.7% of an hour's database time over 31,241 calls at a 114.3 ms
-// mean, holding the issue row while a comment's `select status, closed_at is null from issues
-// where key = $1 for no key update` waited on it - and the two window writes are told apart in
-// pg_stat_statements by their state query: an item's reads `with state as ( update
-// comment_block_state s set …)`, a document's `with state as ( update document_block_versions v
-// set windows_owed_at = null …)`.
+// (BlockIndexing.Queue, DocumentsOwedWindows).
 func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 	const owed = `owed_at = null, windows_owed_at = coalesce(windows_owed_at, now())`
 	what := fmt.Sprintf("record the blocks of %s %s indexed", i.kind, i.itemID)
@@ -921,26 +894,11 @@ func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 		where ` + i.tables.item + ` = $1::uuid
 	`
 	args := []any{i.itemID, i.revision, i.nextBlock, i.bodySHA256}
-	if i.settles() {
+	if i.settleForms {
 		args = append(args, string(i.kind))
-		var settles []string
-		if i.settleGrammar {
-			settles = append(settles, fmt.Sprintf(`grammar as (delete from refs_grammar_owed where kind = $%d and id = $1::uuid)`, len(args)))
-		}
-		if i.settleForms {
-			settles = append(settles, fmt.Sprintf(`settled as (delete from refs_forms_owed where kind = $%d and id = $1::uuid)`, len(args)))
-		}
-		statement = `with ` + strings.Join(settles, ", ") + ` ` + statement
+		statement = fmt.Sprintf(`with settled as (delete from refs_forms_owed where kind = $%d and id = $1::uuid and `+formsRuleKnown+`) `, len(args)) + statement
 	}
 	b.Queue(what, statement, args...)
-	// kept for one release: decisions-ref-repair
-	// kept for one release: store-forms-ref-repair
-	// kept for one release: result-forms-ref-repair
-	// kept for one release: one-source-ref-repair
-	if i.settleForms {
-		b.Queue(fmt.Sprintf("settle the relayed forms index owed by %s %s", i.kind, i.itemID),
-			settleRelayedFormsStatement, string(i.kind), i.itemID)
-	}
 }
 
 // ItemWindows builds an item's windows. Pass one stored id per block, or nil to use
@@ -956,29 +914,13 @@ func ItemWindows(context string, blocks []itemblocks.Block, ids []string) []item
 	return itemblocks.Windows(context, windowed)
 }
 
-// itemBlockState is the state of an item's blocks that its windows are stamped with
-// (clearItemWindowsOwed): the sum of the body they were split from, over the kind's state table
-// as s. An item with no sum recorded - one no block-aware build has indexed - stamps as the
-// empty string.
-//
-// Nothing in the server reads the stamp back: windows_owed_at says which items are owed their
-// windows (ItemsOwedWindows), and that marker replaced the comparison this stamp served. Two
-// readers of it are left, which is why the write still makes it. Migration 20261107203841 reads
-// it once, to mark every item whose windows were already stale when the column arrived, and the
-// release before this one decides owedness from it, so a rollback finds the stamp it has always
-// read (20261107194001.up.sql, "Rolling deploy").
-const itemBlockState = `coalesce(s.body_sha256, '')`
-
-// clearItemWindowsOwed is the query the one write of an item's windows runs for its stamp: it
-// keeps the state the item's state row already holds, which is the state the blocks those
-// windows cover are indexed at, and clears windows_owed_at. It is an update rather than a read
-// so that clearing that marker and writing the windows it stands for are one statement, which
-// is the whole of the marker's rule (ItemsOwedWindows).
-func clearItemWindowsOwed(tables itemTables, itemID string) blockState {
-	return blockState{
-		query: `update ` + tables.state + ` s set windows_owed_at = null
-		        where s.` + tables.item + ` = $5::uuid returning ` + itemBlockState + ` as block_state`,
-		args: []any{itemID},
+// clearItemWindowsOwed is the query with which the one write of an item's windows clears
+// windows_owed_at, so that clearing that marker and writing the windows it stands for are one
+// statement, which is the whole of the marker's rule (ItemsOwedWindows).
+func clearItemWindowsOwed(tables itemTables, itemID string) windowsSettled {
+	return windowsSettled{
+		query: `update ` + tables.state + ` set windows_owed_at = null where ` + tables.item + ` = $5::uuid`,
+		args:  []any{itemID},
 	}
 }
 
@@ -1337,7 +1279,7 @@ func OwedItemBlocks(ctx context.Context, q store.Queryer, limit int) ([]OwedItem
 // (PlanItemIndex) and none otherwise, and no ?since= read lists a row with none until a later
 // write of the item stamps it (Stamp). Its index is the item's whole text - the blocks, then the
 // item's own references, an ask's question's after its parts - so it settles what the forms queue
-// holds for the item after every delete it made (RefsFormsOwed), which rebuild-refs leaves owed
+// holds for the item after every delete it made (refs_forms_owed), which rebuild-refs leaves owed
 // until this index runs.
 func IndexOwedItemBlocks(ctx context.Context, begin func(context.Context) (pgx.Tx, error), item OwedItemBlock, origins text.Origins) (bool, error) {
 	tables, err := item.Kind.tables()
@@ -1429,10 +1371,9 @@ func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string)
 // takes the item's owner lock, the lock every writer of the item takes (LockItemOwner), reads
 // under it the text the item's blocks were split from - its stored body and its issue's title
 // in one statement, or an ask's parts (AskParts, itemWindowText) - pairs it with the item's
-// current block rows, and sends the one statement that writes the windows under those ids,
-// stamping the state the blocks are in beside them and clearing the marker that listed it in
-// that same statement (clearItemWindowsOwed, writeWindows). It writes no block row and no
-// reference: the index of this item's blocks stands, and only its windows are missing, so
+// current block rows, and sends the one statement that writes the windows under those ids and
+// clears the marker that listed it (clearItemWindowsOwed, writeWindows). It writes no block row and
+// no reference: the index of this item's blocks stands, and only its windows are missing, so
 // everything it reads is read before it holds a transaction id. A comment with no issue and no
 // document has no window, since its conversation alone may read its text and a window's text goes to
 // the embedding service: the store lets none owe one (comment_block_state_owner), and this writes it
@@ -1578,13 +1519,12 @@ func markItemBlocksOwed(ctx context.Context, tx pgx.Tx, kind ItemKind, tables it
 //   - rebuild-refs sets it with owed_at (RebuildAll), and migration 20261107203841 set it
 //     once for every item whose windows were already stale when the column arrived, which no
 //     later write would have marked.
-//   - the one statement that writes an item's windows clears it, beside the stamp of the
-//     state those windows were written from (writeWindows, clearItemWindowsOwed), so the clear
-//     and the windows cannot come apart. An index of the item's blocks writes no window and
-//     clears nothing of this arm's (queueRecordIndexed), so every item an index records is
-//     left here for this arm, which windows it one tick behind. That statement's own
-//     `dropped` is the only delete of a window row in the server; a route that removes one
-//     otherwise marks its owner here, or this read will not see it.
+//   - the one statement that writes an item's windows clears it (writeWindows,
+//     clearItemWindowsOwed), so the clear and the windows cannot come apart. An index of the
+//     item's blocks writes no window and clears nothing of this arm's (queueRecordIndexed), so
+//     every item an index records is left here for this arm, which windows it one tick behind.
+//     That statement's own `dropped` is the only delete of a window row in the server; a route
+//     that removes one otherwise marks its owner here, or this read will not see it.
 //
 // owed_at is no answer to this question: it marks the items owed a block index, which is
 // nearly the complement of the items whose windows do not stand for the blocks the index

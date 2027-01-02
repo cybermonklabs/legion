@@ -2114,7 +2114,7 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 			x.h.Pass()
 			run, present := x.h.GitHub.LatestCheckRun(x.p)
 			var stored string
-			if err := x.h.Store.Pool.QueryRow(t.Context(), `select conclusion from merge_window_verdicts where head_sha = $1`, x.p).Scan(&stored); err != nil {
+			if err := x.h.Store.Pool.QueryRow(t.Context(), `select conclusion from check_run_verdicts where head_sha = $1`, x.p).Scan(&stored); err != nil {
 				t.Fatalf("read the journal of the unread head: %v", err)
 			}
 			if !present || stored != run.Conclusion || stored != "action_required" {

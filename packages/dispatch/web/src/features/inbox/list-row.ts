@@ -92,6 +92,15 @@ export function rowApprovalGate(row: InboxListRow): readonly ApprovalGateLine[] 
     : thread.approval_gate;
 }
 
+/** The approval lines a thread's row and its pane draw: none on a check-in thread whose approval
+ *  nobody asked for, which says nothing of how its issue stands. */
+export function drawnThreadGate(thread: MyReplyRow): readonly ApprovalGateLine[] | undefined {
+  const gate = rowApprovalGate({ kind: "thread", thread });
+  const checkIn = thread.check_in !== undefined && thread.kind === "comment";
+  const unasked = gate?.every((line) => (line.approval?.state ?? "draft") === "draft") === true;
+  return checkIn && unasked ? undefined : gate;
+}
+
 export function rowProject(row: InboxListRow): string | null {
   if (row.kind === "ask") return askProject(row.ask);
   if (row.kind === "answered") {

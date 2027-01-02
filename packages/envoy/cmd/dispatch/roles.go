@@ -72,7 +72,6 @@ const (
 	jobSearchIndexReport
 	jobMergeWindowJournalPrune
 	jobSettlementResumption
-	jobTermStatisticsRefresh
 	jobSearchItemLengths
 	jobTaskProgressReconciliation
 	jobReferenceExcerptReconciliation
@@ -178,7 +177,6 @@ var jobs = [...]struct {
 	jobSearchIndexReport:              {"search index report", workerRole, nil, nil},
 	jobMergeWindowJournalPrune:        {"merge window journal prune", workerRole, nil, nil},
 	jobSettlementResumption:           {"settlement resumption", workerRole, []string{"settlement resumption"}, []string{"settlement-resumption"}},
-	jobTermStatisticsRefresh:          {"term statistics refresh", workerRole, []string{"search term statistics"}, []string{"search-term-stats"}},
 	jobSearchItemLengths:              {"search item lengths", workerRole, nil, []string{"search-item-lengths"}},
 	jobTaskProgressReconciliation:     {"task progress reconciliation", workerRole, nil, nil},
 	jobReferenceExcerptReconciliation: {"reference excerpt reconciliation", workerRole, []string{"reference excerpts"}, []string{docs.ReferenceExcerptLease}},
@@ -186,7 +184,7 @@ var jobs = [...]struct {
 	jobDisplayTreeFill:                {"display tree fill", workerRole, []string{"text tree fill"}, []string{"text-tree-fill"}},
 	jobVersionPass:                    {"version pass", workerRole, nil, nil},
 	jobGraphCopy:                      {"graph copy", workerRole, nil, nil},
-	jobVersionWords:                   {"version words", workerRole, nil, []string{"version-words:"}},
+	jobVersionWords:                   {"version words", workerRole, nil, []string{"version-words:", store.DocumentWordsFillLease}},
 	jobHNSWFreeze:                     {"HNSW freeze", workerRole, []string{"HNSW freeze"}, []string{hnswfreeze.Lease}},
 	jobEditNotices:                    {"edit notices", workerRole, []string{"edit notices"}, []string{"edit-notices"}},
 	jobBlockIndexReconciliation:       {"block index reconciliation", workerRole, []string{"block index"}, []string{docs.BlockIndexLease, docs.MovedPostsLease}},

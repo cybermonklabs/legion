@@ -7,19 +7,33 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// RegisterQualifiedNeedFixtureProcess registers a live process at block schema schema. One below 25
+// stands for a process that registered before the reader floor refused each of them, so this turns the
+// floor off for its row.
 func RegisterQualifiedNeedFixtureProcess(t *testing.T, database *store.Store, schema int) string {
 	t.Helper()
 	var instance string
-	if err := database.Pool.QueryRow(t.Context(), `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys,
-			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol, heartbeat_at)
-		values (gen_random_uuid(), 'qualified-need-fixture', '', '{fingerprint}', $1, $1, '', false, $2, clock_timestamp())
-		returning instance::text`, schema, store.OwnerLockProtocol).Scan(&instance); err != nil {
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		const floor = ` trigger server_processes_qualified_need_reader_floor`
+		if _, err := tx.Exec(t.Context(), `alter table public.server_processes disable`+floor); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(t.Context(), `
+			insert into server_processes (instance, commit, dashboard_build, signing_keys,
+				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol, heartbeat_at)
+			values (gen_random_uuid(), 'qualified-need-fixture', '', '{fingerprint}', $1, $1, '', false, $2, clock_timestamp())
+			returning instance::text`, schema, store.OwnerLockProtocol).Scan(&instance); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `alter table public.server_processes enable`+floor)
+		return err
+	}); err != nil {
 		t.Fatalf("register fixture process at block schema %d: %v", schema, err)
 	}
 	return instance

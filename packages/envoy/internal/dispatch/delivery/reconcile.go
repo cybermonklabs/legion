@@ -44,29 +44,30 @@ type PullRequestCloses interface {
 // (RecordDeployedEvents). A worker without an App can replay kept events through its reader,
 // or replay only the pull request heads it can store without one.
 type Reconcile struct {
-	pool            *store.Pool
-	github          *githubapp.Client
-	withoutApp      *githubapp.Client
-	replayPulls     bool
-	pullReplayAfter owedPullPosition
-	events          *events.Broker
-	attributor      *Attributor
-	branches        *Branches
-	prCloses        PullRequestCloses
-	ciRepair        *cievents.RepairStep
-	testHooks       reconcileHooks
-	appCoverage     ProjectAppCoverage
-	interval        time.Duration
-	gitHubReads     githubreads.Recorder
-	pushes          ArchitectureImports
-	outcomes        *EventOutcomes
-	clock           reconcileClock
-	parentReadEvery time.Duration
-	buildCommit     string
-	warnedRuns      map[warnedProductionRun]struct{}
-	log             *slog.Logger
-	readsEveryWord  bool
-	jobConsumer     *jobConsumerRemoval
+	pool              *store.Pool
+	github            *githubapp.Client
+	withoutApp        *githubapp.Client
+	replayPulls       bool
+	pullReplayAfter   owedPullPosition
+	pullSizeRepoAfter string
+	events            *events.Broker
+	attributor        *Attributor
+	branches          *Branches
+	prCloses          PullRequestCloses
+	ciRepair          *cievents.RepairStep
+	testHooks         reconcileHooks
+	appCoverage       ProjectAppCoverage
+	interval          time.Duration
+	gitHubReads       githubreads.Recorder
+	pushes            ArchitectureImports
+	outcomes          *EventOutcomes
+	clock             reconcileClock
+	parentReadEvery   time.Duration
+	buildCommit       string
+	warnedRuns        map[warnedProductionRun]struct{}
+	log               *slog.Logger
+	readsEveryWord    bool
+	jobConsumer       *jobConsumerRemoval
 }
 
 type reconcileClock interface {
@@ -197,6 +198,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		r.passWithoutApp(ctx, r.clock.Now())
 		return
 	}
+	ctx = r.github.TrackMissingInstallations(ctx)
 	caller := ctx
 	ctx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
@@ -221,6 +223,10 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	r.appCoverage.Check(coverageCtx, now, r.pool, r.github, r.logger(), "dispatch delivery")
 	cancelCoverage()
 	_, replayErr := r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsUnused), now, false, nil)
+	if err := r.reconcilePullSizes(ctx); err != nil {
+		r.logger().Warn("dispatch delivery: fill changed-file counts of merged pull requests", "error", err)
+	}
+
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
 			name string
@@ -309,7 +315,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	} else if written > 0 {
 		slog.Info("dispatch delivery: recorded issue.deployed", "events", written, "by", "reconcile")
 	}
-
 	if len(failures) > 0 {
 		r.fail(ctx, errors.New(strings.Join(failures, "; ")))
 		return

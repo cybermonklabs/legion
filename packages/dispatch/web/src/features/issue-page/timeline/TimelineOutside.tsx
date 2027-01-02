@@ -122,10 +122,10 @@ export function outsideParts({
           const id = `outside ${agent.session} ${span.from}`;
           return (
             <RunMark
-              id={id}
               key={id}
               lane={lanes[index] ?? { lane: 0, lanes: 1 }}
               look={OUTSIDE_LOOK}
+              marks={{ "data-timeline-run": id }}
               name={spanWords(span, frame)}
               style={spanStyle(frame.axis, span)}
             />

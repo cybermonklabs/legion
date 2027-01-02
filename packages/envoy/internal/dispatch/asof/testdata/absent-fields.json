@@ -485,6 +485,7 @@
     "/items/*/version"
   ],
   "GET /api/v2/issues/{key}/runs": [
+    "/claim_tasks",
     "/holders",
     "/holders_revision",
     "/runs/*/agent",

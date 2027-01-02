@@ -408,29 +408,35 @@ If two tables hold one thing, merge them ([Merging two tables](#merging-two-tabl
 The head of the file gives the form of a line, and `TestEveryTableStatesWhatItHolds` compares the file with the schema.
 The test compares words, so only a reader can see that two sentences mean one thing.
 A dropped table also leaves `RowSecurityClasses`.
-If the tests of the migrations that are made from that list then find a difference, move its entry to `droppedTables` (`row_security_migrations.go`), because those migrations never change.
+If the tests of the migrations that are made from that list then find a difference, move its entry to `droppedTables` (`row_security_classes.go`), because those migrations never change.
 
 **Before you add a table that keeps a list's answer, write down each input of the list's access rule.**
 Where a row of the table lacks one, such as the session that received a message, the table can answer only while `access.SeesEveryRow` holds.
 That is false for almost every reader as soon as one project is private, also for that project's members.
 So keep the read from the sources for them, with its tests and its time limits.
 
-**A migration drops a table that the key fill walks only while no step of the fill has begun, or once the table's own row in `key_fills` has a `done_at`.**
-A step has begun once its row has a `started_at` that differs from its `done_at`.
-The migration that makes a table can set both to one time, because a new table has no row to fill, and that is no beginning.
+**A migration drops a table that the key fill walks only after a migration before it has ended the table's step: the table's row in `key_fills` then has both `started_at` and `done_at`.**
 `select table_name from key_fills` in production and `keyFills()` (`key_fill.go`) in the release that runs name the tables that it walks; read both again right before the merge.
-Leave the rows of `check_ins`, `embedding_issue_sources` and `search_coverage_issues` out of the first condition, because each has a `started_at` also where the fill has not begun: the migration of `check_ins` writes its row, and [the removal of the older search upkeep](#removing-the-older-search-upkeep) writes the other two.
-In the first case the migration also ends the table's row there: it sets `done_at`, inserts the row where there is none, and leaves `started_at` empty.
-It does not delete the row, because an older server adds a missing one again at each start (`NameKeyFillSteps`), and a row without a `done_at` keeps the fill from being done.
-From the merge until every server runs the new build, start no fill and let no paused one go on: a server of the release before still lists the table, and its fill would stop with SQLSTATE 42P01.
+The migration before the drop sets both to one time, and inserts the row where there is none, as `20270101142001` does for `project_role_holder_marks`.
+Without it, the fill of a server that still lists the table misses it at each try, and stops.
+A server of the release before still lists the table, and its fill passes over a step at once only where the row has both: with `done_at` alone the first try misses the table, and a server that ends in the pause before the next try leaves the fill stopped.
+The migration does not delete the row, because an older server adds a missing one again at each start (`NameKeyFillSteps`), and a row without a `done_at` keeps the fill from being done.
+The table's entry moves from `RowSecurityClasses` to `droppedTables`, because the key fill ends the row of each table there again where a restore has opened it (`endStepsOfLeavingTables`).
+Both migrations may run while the fill runs, except while it is inside the table's own step: there it can miss the table once, and it passes over the step at the next try, a second later.
+If its server ends within that second, the fill stays paused with a stop that names SQLSTATE 42P01.
+No row is lost, and `envoy-dispatch key-fill clear-stop` and then `paused = false` in `key_fill_control` let it go on.
+So right before the merge, and again right before the deploy, read the table's row in production: the row has both `started_at` and `done_at`, or the fill is paused.
+A row with neither time, and no row at all, are not safe: the fill can begin the step between that read and the drop, and its server can end in the second after the miss.
 
 **A table that takes keys from another one leaves the key fill a release before the one that drops it.**
 Its entry in `RowSecurityClasses` names that release's migration in `Leaving`, and the key fill and the propagations then pass it by.
 That migration writes each propagation that named the table again without it, and ends the table's row in `key_fills` with the statement of `endKeyFillStep`.
 The key fill ends such a row again wherever a restore has opened it, and no other step waits for it.
 When the next release drops the table, no function of the database and no server that still runs gives it keys from another table any more.
-The migration that drops it also deletes its row in `key_fills`: no release knows the row after that, so nothing would end it once a restore had opened it again.
-That release moves the table's entry to `droppedTables` with the form that the `init` functions gave it, and keeps `Leaving` in it, so the migration of the release before still renders as it did.
+Its row in `key_fills` stays, as ended, until the rollback floor is a release that walks the table no more, and a later migration deletes it.
+Without the row, a server of an older release adds it again, at its start or when its fill reaches the step, and its fill then tries the dropped table and stops with SQLSTATE 42P01.
+While the row stays, the key fill ends it again wherever a restore has opened it, because `droppedTables` names the table.
+The release that drops the table moves its entry to `droppedTables` with the form that the `init` functions gave it, and keeps `Leaving` in it, so the migration of the release before still renders as it did.
 It also takes the table out of `contentRelations`, and the table's stamp out of `onePlanFunctions`, which leaves it in `firstOnePlanFunctions`.
 Where the table holds direct posts, the files `direct_post_columns_other`, `direct_post_policy_other` and `direct_post_stamps` name it in a list, and `standingContentTables` has to keep it there.
 Two migrations with which tables leave can write one function again, and the later one leaves out the tables of both.
@@ -1579,6 +1585,8 @@ It lists `user_threads_login_thread_project` as it lists `issues_rank_order`: a 
 Its replacement `user_threads_login_thread_part` (`20270101060329`) has the same keys in the same order and also includes `read_through`, so it can serve each read of the old index, also in a process of an earlier build.
 It lists `check_states_unpublished` and `check_state_sets_unpublished` too, which the newest baseline makes and no migration drops.
 No release from the rollback floor on reads them, so they have no replacement, and they do not need that proof either.
+It lists `events_repo_project` too, which the newest baseline makes and no migration drops, so the index goes only through its entry here.
+No release from the rollback floor on reads that index, so it has no replacement and needs no such proof either.
 The two older repeat keys of `graph_tuples` wait in the same way for `graph_tuples_repeat_key`, which a marked build makes, so they stand while that build is owed ([Retire the two older repeat keys of graph_tuples](#retire-the-two-older-repeat-keys-of-graph_tuples)).
 During the roll of a release that retires an owed index, and after a rollback to the release before, that release still owes it: its job builds the index again, and each of its processes can write the overdue line at its start and every hour, until it stops.
 Where the retiring release also drops the index's column or table, that build fails, and the job of the release before writes `dispatch: an index build failed` in place of the build.
@@ -1914,6 +1922,41 @@ Before you drop the message tables:
 - Leave `comment_deliveries_error_author` and `comment_deliveries_error_receipts` as they are, although they read `messages`.
   The second one gives an error's text in `events` the projects of whoever wrote it, and without it people read that text who may not read the delivery.
   The key fill of a server that goes back to this build stops there for the missing table and opens nothing.
+
+## Document words
+
+`document_words` holds a row for each word of a document's newest version, with the places of the word there.
+A search that needs the places of a few words in thousands of documents can then read the rows of those words alone, where `document_search.search` gives it the whole word list of each document.
+No search reads the table yet.
+
+- The rows of a document share a number, `no`, which `document_search.words_no` names.
+  `document_search.words_version` names the version that the rows were made from.
+  They count only while `words_version` is the document's newest version, `number`.
+  So a save needs to change nothing: it moves `number`, and the rows are out of use until the background step has made them those of the new version.
+
+- A document keeps its number, and the step writes only the rows of the words whose places or weights changed (`StoreDocumentWords`).
+  The index is sorted by word and then by number, so a new row takes the room of an old one.
+  With a new number for each version, every new row would go to the end of its word, and the room of the old rows would stay empty.
+
+- The table is closed to requests, because a row does not say whose document it belongs to.
+
+- The step and the triggers find the rows of a version by its stored words (`versions.SearchOf`).
+  A row that they miss stays under the document's number, and a search finds the document by a word that it no longer has.
+  So where the stored words of a version change, the trigger `artifact_versions_changed_words` first deletes the rows by the old words.
+  A migration that makes the words of every stored version anew empties `document_words`, `words_no` and `words_version` first, in the same transaction, because the trigger would delete the rows one document at a time.
+  The first fill then starts again.
+
+- `StoreDocumentWords` and the function of the two triggers, `document_words_remove`, are the two writers.
+  Both hold the document's own advisory lock, `document-words`: the step tries it and stops where another transaction has it, and the trigger waits for it.
+  Without the lock, a step that is still open while the document is removed would leave rows that belong to no document.
+
+- The index `document_words_word` is not unique and holds `places`, because a search is fast only while it reads the index alone.
+  A row holds at most 64 places, and a word with more has several rows, so that an entry stays below the 2,704 bytes that a B-tree takes.
+  PostgreSQL reads the index alone only where the table was vacuumed since its last change, so the table is vacuumed after one row in a hundred was written or removed.
+
+- `words_no` and `words_version` have no index.
+  `words_version` changes with each version, and `words_no` with the first rows of a document.
+  An index would take each of these writes out of its page, and each would then write the document's whole word list into `document_search_vector` again.
 
 ## Meaning vectors
 

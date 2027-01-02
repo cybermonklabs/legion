@@ -218,8 +218,9 @@ func LockAccessGroupName(name string) Take {
 	return TakeOf(&AccessGroupName, Exclusive, Transaction, name)
 }
 
-func LockDeploymentIssueDependencies(mode Mode) Take {
-	return take(&DeploymentIssueDependencies, mode, Transaction, "")
+// LockMilestoneWaits serializes changes to the milestone wait graph.
+func LockMilestoneWaits() Take {
+	return take(&MilestoneWaits, Exclusive, Transaction, "")
 }
 
 // LockDependencyTree takes the lock of the issue tree whose root is the issue root in mode,
@@ -295,6 +296,12 @@ func TryProjectCopies(project string) Take {
 
 func LockDocumentRoom(room string, mode Mode, scope Scope) Take {
 	return TakeOf(&DocumentRoom, mode, scope, room)
+}
+
+// TryDocumentWords tries the lock of a document's rows in document_words until the transaction it
+// is sent in ends. Only the trigger of a removed version waits for that lock.
+func TryDocumentWords(artifactID string) Take {
+	return take(&DocumentWords, Tried, Transaction, artifactID, DocumentWordsNamespace, artifactID)
 }
 
 func LockDutyLease(lease string) Take {
@@ -546,12 +553,6 @@ func TrySessionFirstUses() Take {
 
 // TrySearchUpkeepRecount tries the key of the search upkeep's recount, for its transaction.
 func TrySearchUpkeepRecount() Take { return take(&SearchUpkeepRecount, Tried, Transaction, "") }
-
-// LockLegionFenceActivation takes the Legion fence's activation lock shared, as a raise does before
-// it reads the registry for a process of a build that does not check the fence.
-func LockLegionFenceActivation() Take {
-	return take(&LegionFenceActivation, Shared, Transaction, "", FenceActivationNamespace, FenceActivationKey)
-}
 
 // LockLegionFenceGate takes project's Legion fence gate exclusive, as a raise of its fence does.
 func LockLegionFenceGate(project string) Take {

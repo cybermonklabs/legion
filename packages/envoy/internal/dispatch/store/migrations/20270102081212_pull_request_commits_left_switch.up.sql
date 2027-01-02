@@ -25,6 +25,7 @@ begin
     end if;
 end
 $$;
+-- squawk-ignore ban-drop-function
 drop function public.copy_pull_request_former_heads(integer);
 
 create trigger pull_request_item_heads_same_commit before insert on public.pull_request_item_heads

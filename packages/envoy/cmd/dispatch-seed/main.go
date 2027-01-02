@@ -208,8 +208,9 @@ type Options struct {
 // this tool, and that release's schema may hold none of the indexes this release builds
 // (TestSeedWithoutMigratingBuildsNoSearchIndex). That schema must be the one of
 // legion-envoy-v88.0.0 or a later release: v88.0.0 is the first that holds each table, column and
-// function that this release's writers need, but for the view ask_answers, which the seed makes
-// where the schema lacks it and then drops.
+// function that this release's writers need, but for the view ask_answers and for
+// refs_forms_owed.rule, which the seed makes where the schema lacks them and then drops
+// (withAskAnswers, withRuleColumn).
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this
@@ -246,8 +247,10 @@ func Seed(ctx context.Context, options Options) error {
 			"migrate it to legion-envoy-v88.0.0 or later, or seed it without --no-migrate")
 	}
 	return withAskAnswers(ctx, database, func() error {
-		_, err := seed(ctx, database, options.Sizes, out)
-		return err
+		return withRuleColumn(ctx, database, func() error {
+			_, err := seed(ctx, database, options.Sizes, out)
+			return err
+		})
 	})
 }
 
@@ -284,6 +287,30 @@ func withAskAnswers(ctx context.Context, database *store.Store, fill func() erro
 		defer cancel()
 		if _, dropErr := database.Pool.Exec(dropping, `drop view public.ask_answers`); dropErr != nil {
 			err = errors.Join(err, fmt.Errorf("drop the seed's view ask_answers: %w", dropErr))
+		}
+	}()
+	return fill()
+}
+
+// withRuleColumn runs fill on a schema that holds refs_forms_owed.rule. Where the schema lacks the
+// column, it adds the column before fill and drops it afterwards.
+func withRuleColumn(ctx context.Context, database *store.Store, fill func() error) (err error) {
+	var held bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_attribute
+		where attrelid = to_regclass('public.refs_forms_owed') and attname = 'rule' and not attisdropped)`).Scan(&held); err != nil {
+		return fmt.Errorf("look for the column rule of refs_forms_owed: %w", err)
+	}
+	if held {
+		return fill()
+	}
+	if _, err := database.Pool.Exec(ctx, `alter table public.refs_forms_owed add column rule bigint not null default 1`); err != nil {
+		return fmt.Errorf("add the column rule to refs_forms_owed for the seed: %w", err)
+	}
+	defer func() {
+		dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if _, dropErr := database.Pool.Exec(dropping, `alter table public.refs_forms_owed drop column rule`); dropErr != nil {
+			err = errors.Join(err, fmt.Errorf("drop the seed's column rule of refs_forms_owed: %w", dropErr))
 		}
 	}()
 	return fill()

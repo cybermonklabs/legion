@@ -1365,13 +1365,9 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		var owedQueues []string
 		for _, queue := range []string{
 			"refs_forms_owed",
-			// kept for one release: decisions-ref-repair
 			"refs_decisions_forms_owed",
-			// kept for one release: store-forms-ref-repair
 			"refs_store_forms_owed",
-			// kept for one release: result-forms-ref-repair
 			"refs_result_forms_owed",
-			// kept for one release: one-source-ref-repair
 			"refs_one_source_owed",
 		} {
 			if hasTable(t, side.database, queue) {
@@ -2097,11 +2093,6 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 		if _, err := s.side.database.Pool.Exec(ctx, `delete from block_refs where artifact_id = $1::uuid`, s.docID); err != nil {
 			t.Fatalf("%s: delete version 1's block_refs: %v", s.side.name, err)
 		}
-	}
-
-	if byRow, err := processes.ExcerptsOwedByRow(ctx, builds.database.Pool); err != nil || byRow {
-		t.Fatalf("shared database: a live process owes excerpts by row = %t (%v), want false: the %s serves it alone",
-			byRow, err, builds.currentName())
 	}
 
 	v2MD := "# Owed\n\n" + keepText + "\n\n" + editV2 + "\n\n" + secondV2 + "\n\nUncited large marker two.\n\n" +

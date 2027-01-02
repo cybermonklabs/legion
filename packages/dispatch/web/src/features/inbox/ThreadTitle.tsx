@@ -1,5 +1,5 @@
 import type { MyReplyRow } from "@legion/contracts";
-import type { MouseEvent, ReactNode } from "react";
+import type { ComponentProps, MouseEvent, ReactNode } from "react";
 import { UnreadDot } from "../../components/list/UnreadDot";
 import { isPlainClick } from "../../lib/plain-click";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -13,6 +13,7 @@ import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { type TextSource, textSourceKind, textSourceOf } from "../refs/text-references";
+import type { CheckInRowReport } from "./check-ins/report-line";
 
 export function threadSubjectSource(thread: MyReplyRow): TextSource | undefined {
   return textSourceOf(
@@ -58,15 +59,37 @@ export function ThreadLine({
   );
 }
 
+export function CheckInReportPreview(
+  props: Pick<
+    ComponentProps<typeof MarkdownPreview>,
+    "className" | "fullTitle" | "lines" | "markdown"
+  >
+): ReactNode {
+  return (
+    <MarkdownPreview
+      {...props}
+      fetchProjectKeys
+      linkLook="text"
+      surface="inbox-thread-title"
+      taskComments={EMPTY_CUT}
+    />
+  );
+}
+
 export function ThreadTitle({
   className,
   href,
   onOpen,
+  report,
   thread,
 }: {
   className: string;
   href?: string;
   onOpen?: (event: MouseEvent<HTMLAnchorElement>["nativeEvent"]) => void;
+  /** On a check-in thread, the agent's newest message, whose sentence stands from its first word in
+   *  place of the thread's first message (`checkInReportLine`); its writer's name is its title and
+   *  is read first by a screen reader. */
+  report?: CheckInRowReport | undefined;
   thread: MyReplyRow;
 }): ReactNode {
   const agentText = useAgentText(thread.deleted_at, thread.deleted_by);
@@ -83,8 +106,20 @@ export function ThreadTitle({
   const text = `${className} ${
     thread.unread ? `font-semibold ${textPrimaryOnCanvas}` : textMutedOnCanvas
   }`;
+  // Each form of the line is cut with an ellipsis at the room the row gives it: the text runs
+  // inline in one box that truncates, as a subject's runs in the title's own box.
   const line =
-    deletedWords === undefined ? (
+    deletedWords === undefined && report !== undefined ? (
+      <span className="block min-w-0 truncate" data-inbox-check-in-report="">
+        <span className="sr-only">{`${agentText.author(report.author)}: `}</span>
+        <CheckInReportPreview
+          className="inline"
+          fullTitle={agentText.author(report.author)}
+          lines={1}
+          markdown={report.line}
+        />
+      </span>
+    ) : deletedWords === undefined ? (
       <MarkdownPreview
         taskComments={EMPTY_CUT}
         className="inline min-w-0 truncate"
