@@ -86,6 +86,10 @@ func TestLineLeave(t *testing.T) {
 		{name: "retronosource", stands: "retronosource", forget: "implementer", plan: owner},
 		{name: "ownnamestep", stands: "ownnamestep", plan: []string{"implementer"}},
 		{name: "ownnameboth", stands: "ownnameboth", plan: []string{"implementer"}},
+		{name: "mergedroles", stands: "mergedroles"},
+		{name: "mergedrolespaused", stands: "mergedrolespaused"},
+		{name: "mergedroleshalfpaused", stands: "mergedroleshalfpaused"},
+		{name: "childrolespaused", stands: "childrolespaused"},
 	} {
 		t.Run(row.name, func(t *testing.T) { leaveTheLine(t, row.name, row.stands, row.forget, row.pushed, row.plan) })
 	}
@@ -116,8 +120,9 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	if stands == "reopened" || stands == "reopenedretro" || stands == "reopenedtwice" {
 		proof.cfg.Linger = 3 * time.Second
 	}
+	pausedRuntime(t, stands, &proof.cfg)
 	project := config.Project{}
-	if stands == "verify" {
+	if stands == "verify" || mergedRoles(stands) {
 		project.ProductionCheck = claim.RoleTester
 	}
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
@@ -134,7 +139,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		two.keepSessionFile(two.key, architect.session)
 		r = two.ownerStepsRig
 	} else {
-		r = newOwnerStepsRig(t, proof, board, 1, project)
+		r = newOwnerStepsRig(t, proof, board, 1, project, pausedClock(stands))
 	}
 	artifact := ""
 	if two != nil {
@@ -302,6 +307,8 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			return string(r.d.state().Issues[r.key].Status) == "icebox"
 		})
 		time.Sleep(5 * time.Second)
+	case "childrolespaused":
+		last, subject = leaveChild(t, r, name)
 	case "linger":
 		r.runStep("implementer", answerPass, phase.Testing)
 		idle(claim.RoleTester)
@@ -453,17 +460,29 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			time.Sleep(3 * time.Second)
 		}
 	}
-	if stands == "verify" {
+	if stands == "verify" || mergedRoles(stands) {
 		mergeAs(r, heads[len(heads)-1], lineMergeCommit)
 		tester := r.worker(claim.RoleTester)
 		opened, look := r.lookOpens(tester)
 		wake := time.Now().Add(lineLookWaits)
+		if mergedRoles(stands) {
+			wake = time.Now().Add(mergedLookWaits)
+		}
 		if status, body := r.complete(tester, api.HandoffCompleteRequest{Summary: "production does not carry the merge yet", Verdict: "pending",
 			CheckOpenedAt: &opened, LookID: look, WakeAt: &wake}); status != http.StatusOK {
 			t.Fatalf("the first look's report = %d %s", status, body)
 		}
 		tester.endTurn()
 		last = tester
+	}
+	if stands == "mergedroles" {
+		secondPullRequest(t, r, name)
+	}
+	if stands == "mergedroleshalfpaused" {
+		releaseBeforeThePause(t, r, name, r.worker(claim.RoleReviewer))
+	}
+	if leavesPaused(stands) {
+		pauseForTheMove(t, r, name)
 	}
 	texts := func(query string, args ...any) []string {
 		rows, err := r.st.Pool().Query(ctx, query, args...)
