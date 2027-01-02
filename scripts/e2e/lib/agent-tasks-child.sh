@@ -4,6 +4,7 @@ judge_child() {
   local file files=()
   for file in kill beats seen work published; do files+=(--slurpfile "$file" "$1/$file.json"); done
   jq -rn "${files[@]}" '
+    def time: (capture("^(?<whole>[0-9T:-]+)(?<part>[.][0-9]+)?Z$") // error("not a time: \(.)")) | (.whole + "Z" | fromdateiso8601) + ("0" + (.part // "") | tonumber);
     $kill[0] as $kill |
     [$beats[0][] | select(.last != null)] as $ran |
     (first($ran[] | select(.name | endswith("/live-child.agent"))) // null) as $child |
@@ -12,6 +13,7 @@ judge_child() {
     [$attempts[] | .id as $attempt | .launches[] | {attempt: $attempt, launch: .number} | select(IN($kill.known[]) | not)] as $again |
     [$published[0][] | select(.payload.kind? == "task-waiting" and ({attempt: .payload.attempt, launch: .payload.launch} | IN($again[])))] as $told |
     ([$told[0].at, $seen[0]] | map(values) | min) as $launched |
+    ($again[0] as $new | first($attempts[] | select(.id == $new.attempt) | .launches[] | select(.number == $new.launch - 1) | .ended_at | values | time) // null) as $ended |
     if $child == null then "UNKNOWN nobody saw the child of the agent"
     elif $child.pid != $child.group then "UNKNOWN the child is still in a process group of its agent"
     elif $child.last <= $kill.at then "UNKNOWN the child did not outlive the agent program"
@@ -20,6 +22,8 @@ judge_child() {
     elif $told == [] then "UNKNOWN nobody saw the message about the second launch"
     elif ($again | length) > 1 then "the work got \($again | length) launches after the end of the child"
     elif $attempts[-1].report == null then "the task has no report"
+    elif $ended == null then "UNKNOWN Dispatch does not say when the launch before the second one ended"
+    elif $ended < $end then "UNKNOWN the launch before the second one ended \($end - $ended | . * 100 | round / 100) seconds before the last line of the child, so nobody saw that the second one came after that line"
     else "" end'
 }
 
@@ -39,8 +43,9 @@ beats_in() {
 test_child() {
   ran() { printf '{"name":"%s","pid":"%s","group":"70","first":10,"last":%s}' "$1" "$2" "$3"; }
   sent_again() { sent_at "$1" a | jq -c '.payload.launch = 2'; }
+  ended() { jq -c --arg at "1970-01-01T00:01:$1Z" '.launches[0].ended_at = $at'; }
   one=child
-  files kill '{"at":100,"known":[{"attempt":"a","launch":1}]}' beats "[$(ran one/live-child.agent 70 100.4)]" seen 132 work "$(work_with "$(task a r1 2)")" published "[$(sent_at 0 a),$(sent_again 130),$(sent_again 131)]"
+  files kill '{"at":100,"known":[{"attempt":"a","launch":1}]}' beats "[$(ran one/live-child.agent 70 100.4)]" seen 132 work "$(work_with "$(task a r1 2 | ended 40.500001)")" published "[$(sent_at 0 a),$(sent_again 130),$(sent_again 131)]"
   expect child ""
   expect child "UNKNOWN nobody saw the child of the agent" beats '[]'
   expect child "UNKNOWN nobody saw the child of the agent" beats '[{"name":"one/live-child.agent","pid":"70","group":"70","first":null,"last":null}]'
@@ -56,7 +61,11 @@ test_child() {
   expect child "" seen null
   expect child "the work got 2 launches after the end of the child" work "$(work_with "$(task a r1 3)")"
   expect child "the task has no report" work "$(work_with "$(task a '' 2)")"
-  expect child "" work "$(work_with "$(task a '')" "$(task b r2)")" published "[$(sent_at 0 a),$(sent_at 130 b)]"
+  expect child "UNKNOWN Dispatch does not say when the launch before the second one ended" work "$(work_with "$(task a r1 2)")"
+  expect child "UNKNOWN Dispatch does not say when the launch before the second one ended" work "$(work_with "$(task a '' | ended 42)" "$(task b r2)")" published "[$(sent_at 0 a),$(sent_at 130 b)]"
+  expect child "UNKNOWN the launch before the second one ended 1.5 seconds before the last line of the child, so nobody saw that the second one came after that line" \
+    beats "[$(ran one/live-child.agent 70 102.1)]" work "$(work_with "$(task a r1 2 | ended 40.6)")" seen 102.3 published "[$(sent_at 0 a),$(sent_again 112)]"
+  expect child "" beats "[$(ran one/live-child.agent 70 102)]" work "$(work_with "$(task a r1 2 | ended 42)")"
   same "the beats of two writers" "$(printf 'one/live-child.agent\t70 70\t1.5\t2.5\n/tmp/live-child.X-1\t8 9\t\t8 9\n' | beats_in)" \
     '[{"name":"one/live-child.agent","pid":"70","group":"70","first":1.5,"last":2.5},{"name":"/tmp/live-child.X-1","pid":"8","group":"9","first":null,"last":null}]'
   same "the control, and its launch came too early" "$(judged_unseen 'the second agent got its launch, and a child of the first one still ran 9 seconds later')" ''
@@ -99,7 +108,7 @@ end_stray() { [ -z "$stray" ] || in_pod kill -KILL "$stray" || true; stray=''; }
 run_child() {
   local at
   stray=''
-  trap 'ended=$?; set +e; end_stray; (exit "$ended"); end_run' EXIT
+  trap 'ended=$?; trap "" INT TERM HUP; set +e; end_stray; (exit "$ended"); end_run' EXIT
   at_work
   pod=$(staging read "$issue" pod | jq -er .name) || unknown "nobody can read the pod"
   within 900 "the child of the implementer runs" writes /live-child.agent || unknown "the implementer started no child"

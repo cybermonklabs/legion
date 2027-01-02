@@ -81,11 +81,16 @@ Repeat such a run.
   It first asks each one to end, and it kills those that are left about two seconds later.
   So the process outlives the agent program only for these seconds, and no run shows a launch that waits for minutes.
   The run prints how long the process wrote on, and a run in which it did not outlive the agent program exits 2.
+  The run kills the first process that the launcher started for the agent.
+  For Claude Code that is the ACP adapter and not `claude` itself, which can live on until the launcher ends it.
+  So the run measures how long the process outlives the adapter.
 
 - The second agent of `live-child` is the agent program that starts after the kill, with the same role and the same conversation.
-  Dispatch says no time for a launch.
-  The run takes the time at which it first saw the launch or at which the daemon sent the message about it, whichever is earlier.
-  Both are a few seconds after the launch itself, so a launch that came so little too early is not seen.
+  Dispatch gives no time for the start of a launch, only for its end.
+  The daemon saves the next launch of a task only after it has saved the end of the launch before.
+  So the run exits 0 only when that end is not earlier than the last line of the process, and it exits 2 when the end is earlier or is not there.
+  The end is a time of the daemon's clock, and the last line is a time of the pod's clock.
+  The run exits 1 when it saw the launch, or the daemon sent the message about it, before that last line.
 
 - `live-child-unseen` shows that the judge sees a launch that came too early, and not that the launcher would miss a process of an agent.
 

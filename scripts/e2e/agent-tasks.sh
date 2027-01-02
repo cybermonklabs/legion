@@ -664,9 +664,12 @@ late_answer() { keep reports answered && jq -e --slurpfile disk "$dir/disk.json"
 late_end() { gathered && wrong=$(judge_cancelled "$dir") && [[ $wrong != "the new task has no report" ]]; }
 late_read() { gathered && wrong=$(judge_cancelled "$dir") && [[ $wrong != *"cancelled launch is not in the conversation" && $wrong != *"after the message of the cancelled launch" ]]; }
 
-at_work() {
+agent_runs() {
   within 3600 "Dispatch has the start of an implementer" works_now || unknown "no implementer started"
   within 900 "the implementer runs $program" runs || unknown "the implementer runs ${read_program:-no program that anybody saw}, not $program"
+}
+at_work() {
+  agent_runs
   within 900 "the implementer has its task" began || unknown "the implementer did not get its task"
 }
 
