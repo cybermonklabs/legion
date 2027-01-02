@@ -64,5 +64,5 @@ func (s *stretch) top() int {
 	for s.outer != nil {
 		s = s.outer
 	}
-	return s.in.places[s.from].Start
+	return s.in.base + s.in.places[s.from].Start
 }

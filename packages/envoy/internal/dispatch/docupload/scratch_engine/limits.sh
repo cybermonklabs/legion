@@ -13,4 +13,4 @@ export CGO_ENABLED=1 CC=$work/llvm/bin/clang CXX=$work/llvm/bin/clang++ TMPDIR=$
 export CGO_CXXFLAGS='-O2 -g -nostdinc++' CGO_LDFLAGS='-O2 -g -fuse-ld=lld -nostdlib++'
 grep -m1 'model name' /proc/cpuinfo; echo "processors $(nproc)"
 go test -tags limits,editorengine -c -o /tmp/limits.test ./internal/dispatch/docupload || exit 1
-cd internal/dispatch/docupload && LIMITS_COUNT=${LIMITS_COUNT:-60} /tmp/limits.test -test.timeout 40m -test.run TestLimits 2>&1 | cut -c1-700
+cd internal/dispatch/docupload && LIMITS_ONLY="$(cat scratch_engine/only 2>/dev/null)" LIMITS_COUNT=${LIMITS_COUNT:-60} /tmp/limits.test -test.timeout 40m -test.run TestLimits 2>&1 | cut -c1-700

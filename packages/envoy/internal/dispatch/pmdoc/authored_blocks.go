@@ -44,6 +44,35 @@ func ValidateBlocks(blocks []*Node, parent string) error {
 	return validateWithin(documentOf(blocks), parent)
 }
 
+// Unknown names the first element, mark or attribute in the block that this build does not know. It is
+// empty where the build knows all of them.
+func (n *Node) Unknown() string {
+	schema, unknown := active.Load(), ""
+	Walk(n, func(node *Node) bool {
+		unknown = node.unknownIn(schema)
+		return unknown == ""
+	})
+	return unknown
+}
+
+func (n *Node) unknownIn(schema *compiledManifest) string {
+	if _, typed := schema.types[n.Type]; !typed && !schema.nodes[n.Type] {
+		return fmt.Sprintf("the element %q", n.Type)
+	}
+	for name := range n.Attrs.carried {
+		return fmt.Sprintf("the attribute %q of a %q", name, n.Type)
+	}
+	for _, mark := range n.Marks {
+		if !schema.marks[mark.Type] {
+			return fmt.Sprintf("the mark %q", mark.Type)
+		}
+		for name := range mark.Attrs.carried {
+			return fmt.Sprintf("the attribute %q of a %q", name, mark.Type)
+		}
+	}
+	return ""
+}
+
 // WrittenAttributes are the attributes that BlockOffset holds for a typed block.
 func WrittenAttributes(block *Node) ([]blockwire.BlockAttributeValue, error) {
 	typ, typed := typedBlock(block.Type)

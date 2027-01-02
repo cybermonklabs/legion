@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
@@ -43,9 +44,10 @@ func seedRendering(markdown string, working stillWorking) (seeded renderedTree, 
 	return seeded, read, nil
 }
 
-func (s *Service) seedOfUpload(ctx context.Context, artifactID, markdown string, working stillWorking) (seeded renderedTree, read pmdoc.WrittenReadBack, err error) {
+func (s *Service) seedOfUpload(ctx context.Context, artifactID, markdown string, working stillWorking) (seeded renderedTree, read pmdoc.WrittenReadBack, alike [][]byte, err error) {
 	if _, edits := s.codec.Editor(); !edits {
-		return seedRendering(markdown, working)
+		seeded, read, err = seedRendering(markdown, working)
+		return seeded, read, nil, err
 	}
 	upload, err := s.readUploadOver(ctx, artifactID, nil, nil, markdown)
 	if err == nil {
@@ -56,7 +58,7 @@ func (s *Service) seedOfUpload(ctx context.Context, artifactID, markdown string,
 		if errors.As(err, &refused) {
 			err = refused.error
 		}
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, pmdoc.WrittenReadBack{}, nil, err
 	}
 	seeded, err = seedOf(upload.stored.tree, func() (renderedTree, error) {
 		if err := weigh(renderingOf(""), renderingOf(upload.stored.markdown)); err != nil {
@@ -64,7 +66,7 @@ func (s *Service) seedOfUpload(ctx context.Context, artifactID, markdown string,
 		}
 		return upload.stored, nil
 	})
-	return seeded, upload.read, err
+	return seeded, upload.read, upload.alike, err
 }
 
 func seedOf(tree *pmdoc.Node, rendered func() (renderedTree, error)) (renderedTree, error) {
@@ -122,7 +124,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 			return seedWrite{}, ErrSeedOvertaken
 		}
 		schema := pmdoc.ServedSchema()
-		seeded, read, err := s.seedOfUpload(ctx, artifactID, markdown, working)
+		seeded, read, alike, err := s.seedOfUpload(ctx, artifactID, markdown, working)
 		if err != nil {
 			return seedWrite{}, err
 		}
@@ -134,7 +136,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 			return seedWrite{}, fmt.Errorf("seed live document tree: %w", err)
 		}
 		return seedWrite{
-			rendered: seeded, read: read, update: update, askBlocks: askBlockIDs(seeded.tree),
+			rendered: seeded, read: read, alike: alike, update: update, askBlocks: askBlockIDs(seeded.tree),
 			whole: wholeText{markdown: seeded.markdown, layout: seeded.layout, schemaVersion: pmdoc.DocumentSince(seeded.tree), stamp: renderStampOf(s.logger, artifactID, seeded, schema)},
 		}, nil
 	})
@@ -143,6 +145,9 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	}
 	if _, err := s.persistence.AppendUpdateTx(ctx, tx, artifactID, made.update, true); err != nil {
 		return Stored{}, fmt.Errorf("seed live document: %w", err)
+	}
+	if err := keepAlike(ctx, tx, artifactID, made.alike); err != nil {
+		return Stored{}, err
 	}
 	seeded := made.rendered
 	s.logDroppedImageLinks(artifactID, seeded.droppedLinks)
@@ -166,6 +171,7 @@ func WithSeedSchema(ctx context.Context, schema pmdoc.Schema) context.Context {
 type seedWrite struct {
 	rendered  renderedTree
 	read      pmdoc.WrittenReadBack
+	alike     [][]byte
 	update    []byte
 	askBlocks map[string]struct{}
 	whole     wholeText
@@ -347,13 +353,8 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		}
 		return Stored{}, wrapUnlessTooLarge(err, "replace live document")
 	}
-	if len(alike) > 0 {
-		if err := write(ctx, tx, func(b *store.WriteBatch) error {
-			editortexts.KeepAlike(b, artifactID, alike)
-			return nil
-		}); err != nil {
-			return Stored{}, err
-		}
+	if err := keepAlike(ctx, tx, artifactID, alike); err != nil {
+		return Stored{}, err
 	}
 	ledger := ledgerFrom(ctx)
 	ledger.uploaded(artifactID, orphans)
@@ -363,6 +364,16 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		return Stored{}, err
 	}
 	return Stored{Markdown: canonical, Tree: written.tree}, nil
+}
+
+func keepAlike(ctx context.Context, tx pgx.Tx, artifactID string, sums [][]byte) error {
+	if len(sums) == 0 {
+		return nil
+	}
+	return write(ctx, tx, func(b *store.WriteBatch) error {
+		editortexts.KeepAlike(b, artifactID, sums)
+		return nil
+	})
 }
 
 func markedOnScratch(target *pmdoc.Node, mark func(txn *crdt.Transaction, writer *pmdoc.MarkWriter) error) (*pmdoc.Node, error) {

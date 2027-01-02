@@ -322,9 +322,9 @@ func TestABlockThatTheSchemaRefusesLeavesTheOthersOfAStoredText(t *testing.T) {
 	callout := `{"type":"callout","attrs":{"blockId":"c1","kind":"note"},"content":[` + paragraph + `]}`
 	item := `{"type":"list_item","content":[` + paragraph + `,` + callout + `]}`
 	markdown := "- hi\n\n  :::callout{#c1 kind=\"none\"}\n  hi\n  :::\n\nhi\n"
-	text := `{"kind":"answered","blocks":[{"type":"bullet_list","content":[` + item + `]},` + paragraph + `],"starts":[0,50],"links":false,` + counts +
-		`,"source":[{"path":"0","type":"bullet_list","id":null,"from":0,"to":48},{"path":"0.0","type":"list_item","id":null,"from":0,"to":48},{"path":"0.0.0","type":"paragraph","id":null,"from":2,"to":4},` +
-		`{"path":"0.0.1","type":"callout","id":"c1","from":8,"to":48,"attributes":{"kind":"none"}},{"path":"0.0.1.0","type":"paragraph","id":null,"from":40,"to":42},{"path":"1","type":"paragraph","id":null,"from":50,"to":52}],"broken":[]}`
+	text := `{"kind":"answered","blocks":[{"type":"bullet_list","content":[` + item + `]},` + paragraph + `],"starts":[0,48],"links":false,` + counts +
+		`,"source":[{"path":"0","type":"bullet_list","id":null,"from":0,"to":46},{"path":"0.0","type":"list_item","id":null,"from":0,"to":46},{"path":"0.0.0","type":"paragraph","id":null,"from":2,"to":4},` +
+		`{"path":"0.0.1","type":"callout","id":"c1","from":8,"to":46,"attributes":{"kind":"none"}},{"path":"0.0.1.0","type":"paragraph","id":null,"from":38,"to":40},{"path":"1","type":"paragraph","id":null,"from":48,"to":50}],"broken":[]}`
 	read, err := codecOf(answering(readings(text))).Read(t.Context(), []doctext.Piece{stored(markdown)})
 	if err != nil {
 		t.Fatal(err)
@@ -336,8 +336,8 @@ func TestABlockThatTheSchemaRefusesLeavesTheOthersOfAStoredText(t *testing.T) {
 	if got, want := strings.Count(string(kept), `"hi"`), 3; read[0].Refused == nil || got != want || strings.Contains(string(kept), "callout") {
 		t.Errorf("the text keeps %s and is refused with %v; want its three paragraphs in a list and outside it", kept, read[0].Refused)
 	}
-	if fmt.Sprint(read[0].Starts) != "[0 50]" {
-		t.Errorf("the kept blocks start at %v, want 0 and 50", read[0].Starts)
+	if fmt.Sprint(read[0].Starts) != "[0 48]" {
+		t.Errorf("the kept blocks start at %v, want 0 and 48", read[0].Starts)
 	}
 }
 

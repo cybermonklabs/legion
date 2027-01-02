@@ -61,7 +61,8 @@ func (r *reader) offsetsIn(block *pmdoc.Node, from, to int) []pmdoc.BlockOffset 
 	var inside []pmdoc.BlockOffset
 	for _, offset := range r.stored.Offsets {
 		if path := paths[offset.ID]; path != "" && offset.From >= from && offset.From < to {
-			inside = append(inside, pmdoc.BlockOffset{ID: path, From: offset.From - from, To: min(offset.To, to) - from})
+			offset.ID, offset.From, offset.To = path, offset.From-from, min(offset.To, to)-from
+			inside = append(inside, offset)
 		}
 	}
 	return inside

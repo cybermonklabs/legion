@@ -82,6 +82,20 @@ type sized struct {
 	name, markdown string
 	least          int
 	asSent         bool
+	change         func(w words, text string) string
+	turns          int
+}
+
+// withOtherItem adds an item to a list, or takes one away.
+func withOtherItem(w words, text string) string {
+	list := strings.TrimRight(text, "\n")
+	items := strings.Split(list, "\n")
+	if at := w.IntN(len(items)); w.IntN(3) == 0 {
+		items = slices.Delete(items, at, at+1)
+	} else {
+		items = slices.Insert(items, at, "- "+w.paragraph(60+w.IntN(160)))
+	}
+	return strings.Join(items, "\n") + text[len(list):]
 }
 
 func (w words) withSigns(size int) string {
@@ -106,9 +120,20 @@ func (w words) documents() []sized {
 	const mib = 1<<20 - 4096
 	var out []sized
 	for _, size := range []int{7 << 10, 68 << 10, 308 << 10, mib} {
-		out = append(out, sized{fmt.Sprintf("%d KB", size>>10), w.around(w.paragraph(1000), size), 100, false})
+		out = append(out, sized{name: fmt.Sprintf("%d KB", size>>10), markdown: w.around(w.paragraph(1000), size), least: 100})
 	}
-	out = append(out, sized{"308 KB, a paragraph of 3.9 KB", w.around(w.paragraph(3900), 308<<10), 3800, false}, sized{"308 KB, a paragraph of 15 KB", w.around(w.paragraph(15<<10), 308<<10), 14 << 10, false})
+	out = append(out, sized{name: "308 KB, a paragraph of 3.9 KB", markdown: w.around(w.paragraph(3900), 308<<10), least: 3800}, sized{name: "308 KB, a paragraph of 15 KB", markdown: w.around(w.paragraph(15<<10), 308<<10), least: 14 << 10})
+	for _, size := range []int{68 << 10, 308 << 10} {
+		out = append(out, sized{name: fmt.Sprintf("%d KB with front matter", size>>10), markdown: "---\ntitle: " + w.some(4) + "\nabout: " + w.some(20) + "\nstate: draft\n---\n\n" + w.around(w.paragraph(1000), size), least: 100})
+	}
+	for _, count := range []int{30, 100} {
+		items := make([]string, count)
+		for index := range items {
+			items[index] = "- " + w.paragraph(60+w.IntN(160))
+		}
+		list := strings.Join(items, "\n")
+		out = append(out, sized{name: fmt.Sprintf("68 KB, an item more or less of %d", count), markdown: w.around(list, 68<<10), least: 60 * count, change: withOtherItem})
+	}
 	for _, size := range []int{4, 16, 32} {
 		out = append(out, sized{name: fmt.Sprintf("68 KB, %d KB in the agent's spelling", size), markdown: w.around(w.withSigns(size<<10), 68<<10), least: 100, asSent: true})
 	}
@@ -128,12 +153,12 @@ func (w words) documents() []sized {
 	for size := 50_000; size <= 100_000; size += 10_000 {
 		long = append(long, w.paragraph(size), w.paragraph(400))
 	}
-	out = append(out, sized{"1 MB, paragraphs of 50 to 100 KB", w.around(strings.Join(long, "\n\n"), mib), 50_000, false})
+	out = append(out, sized{name: "1 MB, paragraphs of 50 to 100 KB", markdown: w.around(strings.Join(long, "\n\n"), mib), least: 50_000})
 	rows := []string{"| Name | What it says | Where |", "| --- | --- | --- |"}
 	for range 1000 {
 		rows = append(rows, "| "+w.some(2)+" | "+strings.TrimSuffix(w.paragraph(500), ".")+" | `"+w.some(1)+"` |")
 	}
-	out = append(out, sized{"1 MB, a table of 1,000 rows", w.around(strings.Join(rows, "\n"), mib), 400_000, false})
+	out = append(out, sized{name: "1 MB, a table of 1,000 rows", markdown: w.around(strings.Join(rows, "\n"), mib), least: 400_000})
 	var tasks []string
 	for size := 50_000; size <= 150_000; size += 20_000 {
 		var inner []string
@@ -144,7 +169,7 @@ func (w words) documents() []sized {
 		}
 		tasks = append(tasks, fmt.Sprintf(":::plan_task{#t%d}\n%s\n:::", len(tasks)+1, strings.Join(inner, "\n\n")), w.paragraph(400))
 	}
-	return append(out, sized{"1 MB, typed blocks of 50 to 150 KB", w.around(strings.Join(tasks, "\n\n"), mib), 50_000, false})
+	return append(out, sized{name: "1 MB, typed blocks of 50 to 150 KB", markdown: w.around(strings.Join(tasks, "\n\n"), mib), least: 50_000, turns: 10})
 }
 
 var wordsAlone = regexp.MustCompile(` [a-z]+( [a-z]+){2,}`)
@@ -222,7 +247,15 @@ func TestLimits(t *testing.T) {
 	count = max(count, 20)
 	fmt.Printf("processors %d, uploads of each kind %d\n", runtime.GOMAXPROCS(0), count)
 	w := words{rand.New(rand.NewPCG(8402, 1))}
+	only := regexp.MustCompile(os.Getenv("LIMITS_ONLY"))
 	for _, document := range w.documents() {
+		if !only.MatchString(document.name) {
+			continue
+		}
+		change := document.change
+		if change == nil {
+			change = words.changed
+		}
 		byGo := settled(t, document.markdown)
 		byEditor, ok := respelled(t, editor, document.markdown)
 		if !ok {
@@ -253,7 +286,7 @@ func TestLimits(t *testing.T) {
 			}
 			for range count {
 				block := large[changes.IntN(len(large))]
-				sentOf[arm] = append(sentOf[arm], text[:block.From]+changes.changed(text[block.From:block.To])+text[block.To:])
+				sentOf[arm] = append(sentOf[arm], text[:block.From]+change(changes, text[block.From:block.To])+text[block.To:])
 			}
 		}
 		sumsOf := map[string][][]byte{}
@@ -278,10 +311,15 @@ func TestLimits(t *testing.T) {
 			writers int
 			paced   bool
 		}{{"1 writer", 1, false}, {"32 writers, one a second each", 32, true}, {"32 writers without a pause", 32, false}} {
-			for _, arm := range []struct {
+			type armed struct {
 				name  string
 				codec doctext.Codec
-			}{{"go    ", doctext.Go()}, {"editor", editor}, {"go    ", doctext.Go()}, {"editor", editor}} {
+			}
+			turns := 2
+			if load.paced {
+				turns = max(turns, document.turns)
+			}
+			for _, arm := range slices.Repeat([]armed{{"go    ", doctext.Go()}, {"editor", editor}}, turns) {
 				runtime.GC()
 				timed.calls.Store(0)
 				timed.inside.Store(0)

@@ -220,7 +220,7 @@ func TestAnUploadKeepsAnAnsweredQuestionThatCannotBeRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "Introduction.\n\n" + opener + "\"open\"}\nShould we ship?\n\n```\na line\nand one\n```\n:::\n\nLast.\n"; got.Markdown != want {
+	if want := "Introduction.\n\n" + strings.TrimSuffix(opener, " state=") + "}\nShould we ship?\n\n```\na line\nand one\n```\n:::\n\nLast.\n"; got.Markdown != want {
 		t.Errorf("stores %q, want %q", got.Markdown, want)
 	}
 }
@@ -493,7 +493,7 @@ func TestAPartThatAnEarlierUploadHadIsNotReadAgain(t *testing.T) {
 		}
 		return read
 	}
-	if read := upload("After", "Later", stored.Markdown); read < 2*len(long) || len(kept) != 1 {
+	if read := upload("After", "Later", stored.Markdown); read < len(long) || len(kept) != 1 {
 		t.Errorf("the first upload reads %d bytes and keeps %d sums, want the long paragraph and one sum", read, len(kept))
 	}
 	if read := upload("After", "Last", stored.Markdown); read >= len(long) || len(kept) != 1 {
@@ -508,6 +508,96 @@ func TestAPartThatAnEarlierUploadHadIsNotReadAgain(t *testing.T) {
 	text, stored = "Before.\n\nAfter.\n", storedText(t, "Before.\n\nAfter.\n")
 	if upload("After", "Later", text); recalled != 3 {
 		t.Error("the sums are read for an upload of a few words")
+	}
+}
+
+func TestTheUploadAfterTheCreationOfADocumentReadsItsChangeAlone(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("The _quokka_ sleeps. ", 300) + "End."
+	sent := "Before.\n\n" + long + "\n\n* one\n* two\n\nMiddle[^n].\n\n" + long + "\n\nLast.\n\n[^n]: A note.\n"
+	nothing := &pmdoc.RenderedDocument{Tree: &pmdoc.Node{Type: "doc"}, Schema: pmdoc.ServedSchema()}
+	creation, err := docupload.Read(t.Context(), doctext.Go(), nothing, sent, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := made(t, doctext.Go(), nothing, creation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Markdown == sent {
+		t.Fatal("the document has the spelling of the upload")
+	}
+	for _, test := range []struct{ name, was string }{
+		{"with nothing between them", created.Markdown},
+		{"with an edit between them", strings.Replace(created.Markdown, "Middle", "The middle", 1)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			codec := &counted{Codec: doctext.Go()}
+			stored := storedText(t, test.was)
+			reading, err := docupload.Read(t.Context(), codec, stored, strings.Replace(sent, "Last.", "Last words.", 1), func() ([][]byte, error) { return creation.Alike, nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := made(t, doctext.Go(), stored, reading)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := strings.Replace(created.Markdown, "Last.", "Last words.", 1); got.Markdown != want {
+				t.Errorf("it stores (whole text: %q)\n%.300s\nwant\n%.300s", reading.Why, got.Markdown, want)
+			}
+			if read := codec.bytes(); read > 300 {
+				t.Errorf("it reads %d bytes, want the change alone", read)
+			}
+		})
+	}
+}
+
+func TestAChangeInADocumentWithFrontMatterReadsNothingElse(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("The *quokka* sleeps. ", 300) + "End."
+	front := "---\ntitle: x\n---\n\n"
+	text := front + "First.\n\n" + long + "\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nIn it.\n\n" + long + "\n:::\n\nLast.\n"
+	for _, test := range []struct {
+		name, old, new string
+		whole          bool
+	}{
+		{name: "a value", old: "title: x", new: "title: y"},
+		{name: "a line more in it", old: "title: x", new: "title: x\n\nmore: 1"},
+		{name: "the block behind it", old: "First", new: "The first"},
+		{name: "a block between", old: "First", new: "Before.\n\nFirst"},
+		{name: "no block behind it", old: "First.\n\n"},
+		{name: "a block in a typed block", old: "In it", new: "In the block"},
+		{name: "the last block", old: "Last", new: "The last"},
+		{name: "a dividing line", old: "Last", new: "---\n\nLast"},
+		{name: "its value and the last block", old: text, new: strings.NewReplacer("title: x", "title: y", "Last", "The last").Replace(text)},
+		{name: "it goes", old: front, whole: true},
+		{name: "its last line goes", old: "x\n---", new: "x", whole: true},
+		{name: "a paragraph before it", old: front, new: "Words.\n\n" + front, whole: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			codec, stored := &counted{Codec: doctext.Go()}, storedText(t, text)
+			next := strings.Replace(text, test.old, test.new, 1)
+			reading, err := docupload.Read(t.Context(), codec, stored, next, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if whole := reading.Whole != nil; whole != test.whole || !whole && codec.bytes() > 300 {
+				t.Errorf("it reads %d bytes, the whole text: %t (%s), want that %t", codec.bytes(), whole, reading.Why, test.whole)
+			}
+			got, err := made(t, doctext.Go(), stored, reading)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tree, err := pmdoc.Parse(next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := laidOut(t, tree).Markdown; got.Markdown != want {
+				t.Errorf("it stores\n%.200s\nwant\n%.200s", got.Markdown, want)
+			}
+		})
 	}
 }
 

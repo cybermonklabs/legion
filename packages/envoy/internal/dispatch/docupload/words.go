@@ -58,7 +58,7 @@ func (r *reader) readWords(ctx context.Context, stretches []*stretch) error {
 		if top.to != top.from+1 {
 			continue
 		}
-		byEditor := blocks[top.from].ByEditor
+		byEditor := blocks[top.in.above+top.from].ByEditor
 		top.leaves(func(s *stretch) {
 			stored, next, ok := s.withinOneBlock()
 			if !ok {

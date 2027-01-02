@@ -2,7 +2,6 @@ package docupload
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
@@ -24,6 +23,7 @@ type alike struct {
 	block    int
 	from, to int
 	stored   string
+	links    bool
 }
 
 func (a alike) sent(text string) string { return strings.TrimRight(text[a.from:a.to], " \t\n") }
@@ -62,7 +62,7 @@ func (s *stretch) stays(out []alike, text string) []alike {
 		if block < 0 {
 			continue
 		}
-		one := alike{in: l, block: s.from + block, from: s.begin + s.sent[index], to: s.begin + len(s.text), stored: l.text[l.places[s.from+block].Start:l.places[s.from+block].End]}
+		one := alike{in: l, links: s.links, block: s.from + block, from: s.begin + s.sent[index], to: s.begin + len(s.text), stored: l.text[l.places[s.from+block].Start:l.places[s.from+block].End]}
 		if index+1 < len(s.sent) {
 			one.to = s.begin + s.sent[index+1]
 		}
@@ -153,13 +153,13 @@ const (
 	sentSize  = 4
 )
 
-// sumOf stands for the question whether sent, alone in a document, reads as the stored text in its
-// place, and for the code that answers it. It starts with what finds it: the sum of stored, and the
-// size of sent.
-func sumOf(sent doctext.Piece, size int, stored string) []byte {
-	sum := binary.BigEndian.AppendUint32(sumOfStored(stored), uint32(size))
+// sumOf stands for the question whether sent reads as the stored text in its place, where it stands
+// alone in a document that defines footnotes, and for the code that answers it. It starts with what
+// finds it: the sum of stored, and the size of sent.
+func sumOf(parent string, footnotes []string, sent, stored string) []byte {
+	sum := binary.BigEndian.AppendUint32(sumOfStored(stored), uint32(len(sent)))
 	question := sha256.New()
-	fmt.Fprintf(question, "%d %q %q %d %s%s", doctext.EditorWriter, sent.Parent, sent.Footnotes, len(sent.Markdown), sent.Markdown, stored)
+	fmt.Fprintf(question, "%d %q %q %d %s%s", doctext.EditorWriter, parent, footnotes, len(sent), sent, stored)
 	return append(sum, question.Sum(nil)[:sha256.Size-len(sum)]...)
 }
 
@@ -168,41 +168,59 @@ func sumOfStored(stored string) []byte {
 	return sum[:storedSum:storedSum]
 }
 
-const besideAlone = "\n\nz\n"
-
-func (r *reader) alone(l *level, sent string) doctext.Piece {
-	return doctext.Piece{Markdown: sent + besideAlone, Source: doctext.Sent, Place: doctext.Inside, Parent: l.parent, Footnotes: definedOutside(sent, r.notes)}
+// remember keeps the sum of the bytes from to to of text, a block that the document now has as stored.
+// It keeps none where the block could read otherwise in another text that has those bytes: a link
+// definition that it uses can go, and what it leaves open can take in other lines.
+func (r *reader) remember(text string, from, to int, parent, stored string, notes []string) {
+	sent := strings.TrimRight(text[from:to], " \t\n")
+	switch {
+	case !r.remembers || sent == "" || stored == "" || sent == stored:
+	case strings.ContainsRune(" \t", rune(sent[0])) || from > 0 && text[from-1] != '\n':
+	case strings.Trim(text[to:], " \t\n") == "" && strings.Contains("\n"+sent, "\n<"):
+	case textparts.SameReach(sent, stored):
+		r.sums = append(r.sums, sumOf(parent, definedOutside(sent, notes), sent, stored))
+	}
 }
 
-// remember asks for each of found whether it reads as the stored block alone too. Only then does it say
-// so of every upload that has it.
-func (r *reader) remember(ctx context.Context, text string, found []alike) error {
-	var asked []alike
-	var pieces []doctext.Piece
+func (r *reader) rememberAlike(text string, found []alike) {
 	for _, one := range found {
-		sent, place := one.sent(text), one.in.places[one.block]
-		if one.in.table == nil && sent != "" && !strings.ContainsRune(" \t", rune(sent[0])) && textparts.SameReach(sent, one.in.text[place.Start:place.End]) {
-			asked, pieces = append(asked, one), append(pieces, r.alone(one.in, sent))
+		if place := one.in.places[one.block]; one.in.table == nil && !one.links {
+			r.remember(text, one.from, one.to, one.in.parent, one.in.text[place.Start:place.End], r.notes)
 		}
 	}
-	if len(asked) == 0 {
-		return nil
-	}
-	readings, err := r.codec.Read(ctx, pieces)
-	if err != nil {
-		return err
-	}
-	for index, one := range asked {
-		reading, place := readings[index], one.in.places[one.block]
-		if reading.Refused != nil || len(reading.Broken) > 0 || reading.Open || len(reading.Blocks) != 2 || !readsAs(bare(one.in.read()[one.block]), reading.Blocks[0]) {
-			continue
+}
+
+// rememberWritten keeps the sums of the blocks that the document has as they were written now.
+func (r *reader) rememberWritten(text string, out Reading, stretches []*stretch) {
+	if out.Whole == nil {
+		for _, top := range stretches {
+			top.leaves(func(s *stretch) {
+				if s.in.table == nil && !s.links {
+					r.rememberEach(text, s.begin, s.sent, s.begin+len(s.text), s.written, s.in.parent, r.notes)
+				}
+			})
 		}
-		if last := reading.Blocks[1]; last.Type != "paragraph" || len(last.Children) != 1 || last.Children[0].Text != "z" {
-			continue
-		}
-		r.sums = append(r.sums, sumOf(pieces[index], len(one.sent(text)), one.in.text[place.Start:place.End]))
+		return
 	}
-	return nil
+	if whole := out.Whole; len(out.held) == 0 && !whole.Links {
+		r.rememberEach(text, 0, whole.Starts, len(text), whole.Written, "", pmdoc.FootnoteDefinitionLabels(&pmdoc.Node{Type: "doc", Children: whole.Blocks}))
+	}
+}
+
+func (r *reader) rememberEach(text string, begin int, sent []int, end int, written *doctext.Writing, parent string, notes []string) {
+	if written == nil || !written.Same || len(sent) != len(written.Starts) {
+		return
+	}
+	end = min(end, len(text))
+	for index, start := range written.Starts {
+		from, to, stored := begin+sent[index], end, written.Markdown[start:]
+		if index+1 < len(sent) {
+			to, stored = begin+sent[index+1], written.Markdown[start:written.Starts[index+1]]
+		}
+		if sent[index] >= 0 && from <= to {
+			r.remember(text, from, to, parent, strings.TrimRight(stored, "\n"), notes)
+		}
+	}
 }
 
 // recall answers a with the stored text of each block that an earlier upload had too, and that then
@@ -307,7 +325,7 @@ func (r *reader) recalledAt(s *stretch, text string, starts []int, at, block int
 		if kind := s.in.places[block].Kind; (kind == "bullet_list" || kind == "ordered_list") && textparts.BesideItem(before, after) {
 			continue
 		}
-		if bytes.Equal(sum, sumOf(r.alone(s.in, sent), size, stored)) {
+		if bytes.Equal(sum, sumOf(s.in.parent, definedOutside(sent, r.notes), sent, stored)) {
 			return to
 		}
 	}

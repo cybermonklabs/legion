@@ -68,17 +68,16 @@ const (
 func Read(ctx context.Context, codec doctext.Codec, stored *pmdoc.RenderedDocument, text string, recalled func() ([][]byte, error)) (Reading, error) {
 	text = strings.TrimPrefix(pmdoc.LineFeeds(text), "\ufeff")
 	r := &reader{codec: codec, stored: stored, notes: pmdoc.FootnoteDefinitionLabels(stored.Tree)}
-	if stored.Schema != pmdoc.ServedSchema() || !stored.Layout.Reading().Known() {
-		return r.whole(ctx, text, wholeUnproved)
+	if why := r.document(); why != "" {
+		r.remembers = len(text) >= blockcut.Large
+		out, err := r.whole(ctx, text, why)
+		if err != nil {
+			return Reading{}, err
+		}
+		r.rememberWritten(text, out, nil)
+		out.Alike = r.sums
+		return out, nil
 	}
-	var ok bool
-	if r.top, ok = r.document(); !ok {
-		return r.whole(ctx, text, wholeUnplaced)
-	}
-	if r.kept, ok = pmdoc.BlocksAsRead(stored.Tree); !ok {
-		return r.whole(ctx, text, wholeUnread)
-	}
-	r.top.asRead = r.kept
 	sent := r.asked(text)
 	known, found, err := r.recall(sent, recalled)
 	if err != nil {
@@ -102,11 +101,19 @@ type asked struct {
 }
 
 func (r *reader) asked(text string) asked {
-	parts, why := textparts.Changed(r.top.text, r.top.places, text)
-	a := asked{text: text, why: why}
-	if why == "" {
-		a.stretches = r.top.stretches(parts, text, 0, nil)
+	a := asked{text: text}
+	l, rest := r.top, text
+	if front := frontMatter(text); front > 0 && r.front != nil {
+		l, rest = r.behind, strings.TrimLeft(text[front:], "\n")
+		if stored := r.front.places[0]; strings.TrimRight(text[:front], "\n") != r.front.text[stored.Start:stored.End] {
+			a.stretches = append(a.stretches, &stretch{in: r.front, to: 1, text: text[:front]})
+		}
 	}
+	parts, why := textparts.Changed(l.text, l.places, rest)
+	if a.why = why; why != "" {
+		return a
+	}
+	a.stretches = append(a.stretches, l.stretches(parts, rest, len(text)-len(rest), nil)...)
 	for _, s := range a.stretches {
 		r.cut(s)
 	}
@@ -146,13 +153,9 @@ func (r *reader) settled(ctx context.Context, a asked, recalled []alike) (out Re
 		return Reading{}, false, nil
 	}
 	for len(found) > 0 {
-		if r.remembers {
-			if err := r.remember(ctx, a.text, found); err != nil {
-				return Reading{}, false, err
-			}
-		}
-		a = r.asked(withStored(a.text, found))
-		kept, inside, stays, err := r.read(ctx, a, true)
+		r.rememberAlike(a.text, found)
+		next := r.asked(withStored(a.text, found))
+		kept, inside, stays, err := r.read(ctx, next, true)
 		if err != nil {
 			return Reading{}, false, err
 		}
@@ -160,8 +163,9 @@ func (r *reader) settled(ctx context.Context, a asked, recalled []alike) (out Re
 			break
 		}
 		kept.Why = out.Why
-		out, found = kept, inside
+		a, out, found = next, kept, inside
 	}
+	r.rememberWritten(a.text, out, a.stretches)
 	out.Alike = r.sums
 	return out, true, nil
 }
@@ -240,6 +244,8 @@ type reader struct {
 	top    *level
 	kept   []*pmdoc.Node
 
+	front, behind *level
+
 	remembers bool
 	sums      [][]byte
 }
@@ -274,24 +280,65 @@ type level struct {
 	text   string
 	first  int
 	base   int
+	above  int
 	parent string
 	opens  bool
 	gap    string
 	table  *table
 }
 
-func (r *reader) document() (*level, bool) {
+// document lays out the stored document, or says why only its whole text can be read.
+func (r *reader) document() (why string) {
+	if r.stored.Schema != pmdoc.ServedSchema() || !r.stored.Layout.Reading().Known() {
+		return wholeUnproved
+	}
 	ids := make(map[string]struct{}, len(r.stored.Offsets))
 	for _, offset := range r.stored.Offsets {
 		ids[offset.ID] = struct{}{}
 	}
 	if len(ids) < len(r.stored.Offsets) {
-		return nil, false
+		return wholeUnplaced
 	}
-	top := &level{blocks: r.stored.Tree.Children, text: r.stored.Markdown, opens: true, gap: "\n\n"}
-	places, ok := placesOf(top.blocks, r.stored.Offsets, top.text, 0)
-	top.places = places
-	return top, ok
+	blocks, text := r.stored.Tree.Children, r.stored.Markdown
+	places, ok := placesOf(blocks, r.stored.Offsets, text, 0)
+	if !ok {
+		return wholeUnplaced
+	}
+	if r.kept, ok = pmdoc.BlocksAsRead(r.stored.Tree); !ok {
+		return wholeUnread
+	}
+	r.top = &level{blocks: blocks, asRead: r.kept, places: places, text: text, opens: true, gap: "\n\n"}
+	if len(blocks) > 1 && blocks[0].Type == "frontmatter" && !r.top.empty(1) {
+		r.front, r.behind = r.top.part(0, 1), r.top.part(1, len(blocks))
+	}
+	return ""
+}
+
+// frontMatter is the size of the front matter that text opens with, with the end of its last line.
+func frontMatter(text string) int {
+	at := 0
+	for line := range strings.Lines(text) {
+		if closes := strings.TrimRight(line, " \t\n") == "---"; at == 0 && !closes {
+			return 0
+		} else if at > 0 && closes {
+			return at + len(line)
+		}
+		at += len(line)
+	}
+	return 0
+}
+
+// part is the blocks from to to of a document as a level of their own.
+func (l *level) part(from, to int) *level {
+	start := l.start(from)
+	out := *l
+	out.blocks, out.asRead, out.places = l.blocks[from:to], l.asRead[from:to], slices.Clone(l.places[from:to])
+	out.text, out.first, out.base, out.above, out.opens = l.text[start:l.start(to)], start, start, from, from == 0
+	for index := range out.places {
+		out.places[index].Start -= start
+		out.places[index].End -= start
+	}
+	return &out
 }
 
 func placesOf(blocks []*pmdoc.Node, offsets []pmdoc.BlockOffset, text string, base int) ([]textparts.Block, bool) {
@@ -355,6 +402,7 @@ type stretch struct {
 	at         int
 	blocks     []*pmdoc.Node
 	sent       []int
+	links      bool
 	written    *doctext.Writing
 	words      []doctext.Change
 	grew       doctext.Counts
@@ -452,7 +500,7 @@ func (s *stretch) take(reading, old doctext.Reading) bool {
 			return false
 		}
 	}
-	s.blocks, s.read = blocks[first:last], true
+	s.blocks, s.links, s.read = blocks[first:last], reading.Links, true
 	if s.in.table != nil {
 		s.sent = textparts.Lines(s.text)
 	} else if len(reading.Starts) == len(blocks) {
@@ -555,8 +603,9 @@ func bare(block *pmdoc.Node) *pmdoc.Node {
 }
 
 func (s *stretch) changes() []doctext.Change {
+	from, to := s.in.above+s.from, s.in.above+s.to
 	if s.inner == nil && s.words == nil {
-		return []doctext.Change{{From: s.from, To: s.to, Blocks: s.blocks, Written: s.written, Grew: s.grew}}
+		return []doctext.Change{{From: from, To: to, Blocks: s.blocks, Written: s.written, Grew: s.grew}}
 	}
 	block := s.blocks
 	if s.inner != nil {
@@ -570,7 +619,7 @@ func (s *stretch) changes() []doctext.Change {
 		grew.Cells += leaf.grew.Cells
 	})
 	if unwritten {
-		return []doctext.Change{{From: s.from, To: s.to, Blocks: block, Grew: grew}}
+		return []doctext.Change{{From: from, To: to, Blocks: block, Grew: grew}}
 	}
 	var out []doctext.Change
 	s.leaves(func(leaf *stretch) {
@@ -580,7 +629,7 @@ func (s *stretch) changes() []doctext.Change {
 			changes = []doctext.Change{{Written: &written, Inside: &within, Grew: leaf.grew}}
 		}
 		for _, change := range changes {
-			change.From, change.To, change.Blocks = s.from, s.to, block
+			change.From, change.To, change.Blocks = from, to, block
 			out = append(out, change)
 		}
 	})

@@ -111,8 +111,8 @@ func TestAnUploadDoesNotReadTheBlocksAgainThatAnEarlierOneSpelledAlike(t *testin
 			t.Errorf("%s: %d bytes are read, want the list again: %t", test.name, bytes, test.again)
 		}
 		var kept int
-		if err := rig.database.Pool.QueryRow(t.Context(), `select cardinality(alike) from document_editor_texts where artifact_id = $1`, artifactID).Scan(&kept); err != nil || kept != 1 {
-			t.Errorf("after upload %d, %d blocks are kept (%v), want the list alone", index, kept, err)
+		if err := rig.database.Pool.QueryRow(t.Context(), `select cardinality(alike) from document_editor_texts where artifact_id = $1`, artifactID).Scan(&kept); err != nil || kept != 1+index/2 {
+			t.Errorf("after upload %d, %d blocks are kept (%v), want the list alone, and then as it is now", index, kept, err)
 		}
 	}
 }
