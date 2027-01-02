@@ -9,8 +9,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -84,8 +88,9 @@ func TestASearchFindsTheNearestQuestionsThatANarrowWalkMisses(t *testing.T) {
 		 order by p.n`, project, owners)
 	buildWalkTwinGraphs(t, database, project)
 
+	trace := &widthTrace{}
 	walking, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Store: database, Embedder: embedder, ForceMeaningVectorWalk: true, Clock: clocktest.Held(),
+		Store: database, Embedder: embedder, ForceMeaningVectorWalk: true, Clock: clocktest.Held(), Tracer: trace,
 	})
 	exact, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store: database, Embedder: embedder, MeaningVectorExactWindows: 1 << 30, Clock: clocktest.Held(),
@@ -115,19 +120,101 @@ func TestASearchFindsTheNearestQuestionsThatANarrowWalkMisses(t *testing.T) {
 		}
 		return found
 	}
-	for _, scope := range []string{"", "&project=" + project} {
-		want := list(exact, scope)
-		if len(want) != 100 || !slices.Equal(want[:2], []string{nearest[1], nearest[0]}) {
-			t.Fatalf("with %q the exact read lists the %d questions %v, want 100 with %s and %s first", scope, len(want), want, nearest[1], nearest[0])
+	state := func(what string) {
+		var copies, mine, sources, queued int
+		if err := database.Pool.QueryRow(t.Context(), `select (select count(*) from meaning_vectors where kind = 'ask_part'),
+			(select count(*) from meaning_vectors where kind = 'ask_part' and owner_id = any($1::text[]) and id like '%#w%'),
+			(select count(*) from embeddings where kind = 'ask_part' and id like '%#w%'), (select count(*) from embedding_queue)`, nearest).Scan(&copies, &mine, &sources, &queued); err != nil {
+			t.Fatal(err)
 		}
-		walks.Store(0)
-		got := list(walking, scope)
-		if n := walks.Load(); n != 2 {
-			t.Errorf("with %q the two pages walked %d graphs, want the one of questions for each", scope, n)
-		}
-		if !slices.Equal(got, want) {
-			t.Errorf("with %q the walk lists %d questions, the two nearest among them: %t and %t; want the 100 of the exact read in their order\ngot  %v\nwant %v",
-				scope, len(got), slices.Contains(got, nearest[1]), slices.Contains(got, nearest[0]), got, want)
+		t.Logf("DIAG %s: copies=%d of_the_two=%d sources=%d queued=%d", what, copies, mine, sources, queued)
+	}
+	direct := func(what string) {
+		for _, width := range []string{"1000", "400", "150"} {
+			tx, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, setting := range []string{"hnsw.iterative_scan = off", "enable_sort = off", "enable_seqscan = off", "enable_bitmapscan = off", "hnsw.ef_search = " + width} {
+				if _, err := tx.Exec(t.Context(), "set local "+setting); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rows, err := tx.Query(t.Context(), `select owner_id from meaning_vectors where project_key = $1 and kind = 'ask_part'
+				order by embedding_prefix <=> $2::halfvec(1024) limit 2000`, project, embed.Literal(apitest.QueryVector()[:1024]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			owners, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("DIAG %s: a direct scan %s wide reaches %d, of the two %t %t", what, width, len(owners), slices.Contains(owners, nearest[1]), slices.Contains(owners, nearest[0]))
+			_ = tx.Rollback(t.Context())
 		}
 	}
+	state("before")
+	direct("before")
+	missed := 0
+	for round := range 5 {
+		for _, scope := range []string{"", "&project=" + project} {
+			want := list(exact, scope)
+			trace.take()
+			got := list(walking, scope)
+			settings := trace.take()
+			if slices.Equal(got, want) {
+				t.Logf("DIAG round %d %q: same; %s", round, scope, strings.Join(settings, " | "))
+				continue
+			}
+			missed++
+			t.Logf("DIAG round %d %q: MISS, want has the two %t %t, got %t %t, got[2:] shifted %t; %s", round, scope, slices.Contains(want, nearest[1]), slices.Contains(want, nearest[0]),
+				slices.Contains(got, nearest[1]), slices.Contains(got, nearest[0]), len(got) > 50 && slices.Equal(got[:48], want[2:50]), strings.Join(settings, " | "))
+			state("after the miss")
+			direct("after the miss")
+		}
+	}
+	t.Errorf("DIAG summary: %d of 10 searches missed", missed)
 }
+
+type widthTrace struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (w *widthTrace) take() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	lines := w.lines
+	w.lines = nil
+	return lines
+}
+
+func (w *widthTrace) note(conn *pgx.Conn, sql string, args []any) {
+	line := sql
+	switch {
+	case strings.Contains(sql, "/* meaning walk"):
+		line = "WALK"
+	case strings.Contains(sql, "ef_search"):
+	case len(args) > 0 && args[0] == "hnsw.ef_search":
+		line = fmt.Sprint(args...)
+	default:
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.lines = append(w.lines, fmt.Sprintf("%d %.90s", conn.PgConn().PID(), line))
+}
+
+func (w *widthTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	w.note(conn, data.SQL, data.Args)
+	return ctx
+}
+func (w *widthTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (w *widthTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		w.note(conn, queued.SQL, queued.Arguments)
+	}
+	return ctx
+}
+func (w *widthTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (w *widthTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
