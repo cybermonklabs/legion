@@ -177,3 +177,41 @@ func TestProgramBuiltInSteps(t *testing.T) {
 		t.Errorf("Undeclared step exit %d, calls %d, stderr %q", code, calls.Load(), stderr)
 	}
 }
+
+func TestProgramWritten(t *testing.T) {
+	const written = "Created DSP-7: Fixture\n"
+	const result = `{"key":"DSP-7"}` + "\n"
+	for _, test := range []struct {
+		name  string
+		flags []string
+		early string
+		final string
+	}{
+		{"text", nil, written, written + "Advice\n"},
+		{"json", []string{"--json"}, "", result},
+		{"fields", []string{"--fields", "key"}, "", "DSP-7\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			group := func(r Registrar) {
+				r.Add(r.Group("sample", "Work with samples"), &cobra.Command{Use: "create", Short: "Create a sample"}, Command{
+					Declaration: clikit.Declaration{Kind: clikit.Resource, Right: clikit.NoRight, Fields: []string{"key"}},
+					Run: func(_ context.Context, x Exec, _ []string) error {
+						if writer, ok := x.(interface{ Written(string) }); ok {
+							writer.Written(strings.TrimSuffix(written, "\n"))
+						}
+						if stdout.String() != test.early {
+							t.Errorf("Stdout before the advice read = %q, want %q", stdout.String(), test.early)
+						}
+						return x.Print(clikit.Resource, []byte(result), written+"Advice\n")
+					},
+				})
+			}
+			code := Main(append([]string{"sample", "create"}, test.flags...), func(string) string { return "" },
+				Stdio{Stdout: &stdout, Stderr: &stderr}, nil, group)
+			if code != 0 || stdout.String() != test.final || stderr.Len() != 0 {
+				t.Errorf("Write exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+			}
+		})
+	}
+}
