@@ -139,11 +139,16 @@ Integrate the work.
 
 func newTypedPlanRig(t *testing.T, configure ...func(*tasksRig)) (*tasksRig, *dispatch.HTTPClient) {
 	t.Helper()
+	return newTypedPlanRigOf(t, 1, configure...)
+}
+
+func newTypedPlanRigOf(t *testing.T, issues int, configure ...func(*tasksRig)) (*tasksRig, *dispatch.HTTPClient) {
+	t.Helper()
 	nats := workflowNATS(t)
 	proof := newLiveProofOn(t, nats)
 	r := newTasksPodRig(t, &proof, false)
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL, env: createsStaged})
-	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, issues, config.Project{}, nil)
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""
 	for _, setup := range configure {

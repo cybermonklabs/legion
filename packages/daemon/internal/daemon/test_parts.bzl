@@ -149,6 +149,7 @@ _ATTESTATION = {
     "daemon_dependency_swap_y_test": "TestDependencySwapKeepsAttestationTargetsWhenYNeedsTheReport",
     "daemon_joined_checks_between_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputBetweenItsParts",
     "daemon_joined_checks_first_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputFirst",
+    "daemon_source_obligation_test": "TestAStoppedArchitectsWorkGoesOnAndWhatItIsOwedWaitsForItsNextArchitect",
     "daemon_unplanned_default_tasks_test": "TestUnplannedIssueRunsTheDefaultTasksInOrder",
 }
 
