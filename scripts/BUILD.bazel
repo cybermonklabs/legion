@@ -34,6 +34,24 @@ delivery_rank_tests()
 # keep
 biome_tree_tests()
 
+harness_test(
+    name = "hold_checks_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts",
+        "hold_checks_test",
+    ],
+    data = [
+        "hold-bound-live.sh",
+        "hold-signin-deployed.sh",
+        "hold-zero-dispatch-holds.sh",
+        "hold_checks.py",
+        "hold_checks_test.py",
+    ],
+    tags = ["block-network"],
+)
+
 bun_script_test(
     name = "check_biome_design",
     size = "small",
