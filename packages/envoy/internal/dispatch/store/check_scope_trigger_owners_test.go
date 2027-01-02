@@ -111,20 +111,29 @@ func TestAWriteOwesTheChecksOfAnIssueItsWriterDoesNotSee(t *testing.T) {
 			want:      "SEEN-1",
 		},
 		{
-			function: "check_states_owe_merge_basis",
+			function: "repository_base_changed",
 			seed: mergeWindowOfOne + `; ` + hidePullRequests + `;
 				set local session_replication_role = replica;
 				insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests) values ('HIDDEN-1', gen_random_uuid(), gen_random_uuid(), false)`,
-			statement: `update merge_window_repositories set base_sha = repeat('e', 40) where repo = 'example/one'`,
+			statement: `update workflow_task_readiness_base_tips set sha = repeat('e', 40) where repo = 'example/one'`,
 			want:      "HIDDEN-1",
 			owedIn:    "check_states_owed",
 		},
 		{
-			function: "check_states_owe_merge_basis",
+			function: "repository_base_changed",
 			seed: mergeWindowOfOne + `; ` + hidePullRequests + `;
 				set local session_replication_role = replica;
 				insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests) values ('HIDDEN-1', gen_random_uuid(), gen_random_uuid(), true)`,
-			statement: `update merge_window_repositories set base_sha = repeat('e', 40) where repo = 'example/one'`,
+			statement: `update workflow_task_readiness_base_tips set sha = repeat('e', 40) where repo = 'example/one'`,
+			want:      "HIDDEN-1",
+			owedIn:    "check_states_owed",
+		},
+		{
+			function: "repository_base_changed",
+			seed: mergeWindowOfOne + `; ` + hidePullRequests + `;
+				set local session_replication_role = replica;
+				insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests) values ('HIDDEN-1', gen_random_uuid(), gen_random_uuid(), true)`,
+			statement: `update repository_default_branches set default_branch = 'trunk' where repo = 'example/one'`,
 			want:      "HIDDEN-1",
 			owedIn:    "check_states_owed",
 		},

@@ -36,6 +36,8 @@ var (
 var repositoryFactsTriggers = map[string]string{
 	"github_repository_decision_from_old": "github_repository_visibility",
 	"github_repository_decision_to_old":   "github_repository_generations",
+	"merge_window_followed_pair":          "merge_window_repositories",
+	"repository_base_from_window":         "merge_window_repositories",
 }
 
 const (
@@ -98,7 +100,8 @@ var (
 // repository, and every running build is asked for lines of a file there. The first build asks GitHub
 // and stores what follows from the answer. The second must answer by what the first stored, without a
 // question of its own, whichever of the two comes first. The older form's change of a repository clears
-// its files.
+// its files. Beside them the default branch of another repository moves, and the database must name it and
+// its newest commit whichever build applies a push or reads GitHub.
 func TestBothBuildsShareTheFactsOfARepository(t *testing.T) {
 	t.Parallel()
 	forEachEarlierBuild(t, func(t *testing.T, build previousBuild) {
@@ -114,11 +117,12 @@ func bothBuildsShareTheFactsOfARepository(t *testing.T, build previousBuild) {
 	t.Helper()
 	b := twoBuildsOn(t, build, twoBuildCurrentBeside(t, build), previousOnlyDatabase(t, build))
 	dispatchSlots.reserve(t, 2)
-	facts := openRepositoryFacts(t, b.database)
+	facts := openRepositoryFacts(t, b.database, openRepositoryBranch(t, b.database, b.nats))
 	env := facts.env(t)
 	deadlocks := rollDeadlocks(t, b.database)
 
 	previous := b.startPrevious(t, env)
+	facts.branch.await(t, "the earlier build's first read of the default branch", false)
 	facts.during(t, "the earlier build alone", []*dispatchProcess{previous}, func() {})
 
 	var current *dispatchProcess
@@ -139,18 +143,23 @@ func bothBuildsShareTheFactsOfARepository(t *testing.T, build previousBuild) {
 	facts.during(t, "both builds", both(), together)
 	facts.change(t, previous, current)
 
-	facts.during(t, "this build while the earlier one stops", []*dispatchProcess{current}, func() { stop(t, previous) })
+	facts.during(t, "this build while the earlier one stops", []*dispatchProcess{current}, func() { facts.stop(t, previous) })
 	facts.during(t, "this build while the earlier one comes back", []*dispatchProcess{current}, func() { previous = b.startPrevious(t, env) })
-	facts.during(t, "both builds after the return", both(), together)
+	facts.during(t, "both builds after the return", both(), func() {
+		facts.branch.rename(t, "trunk", false)
+		together()
+	})
 
-	facts.during(t, "the earlier build while this one stops", []*dispatchProcess{previous}, func() { stop(t, current) })
+	facts.during(t, "the earlier build while this one stops", []*dispatchProcess{previous}, func() { facts.stop(t, current) })
+	facts.branch.moveUnseen(t)
+	facts.during(t, "the earlier build alone again", []*dispatchProcess{previous}, func() { facts.branch.rename(t, "main", true) })
 	facts.during(t, "the earlier build while this one comes forward again", []*dispatchProcess{previous}, func() { current = b.startCurrent(t, env) })
-	facts.during(t, "this build while the earlier one stops for good", []*dispatchProcess{current}, func() { stop(t, previous) })
+	facts.during(t, "this build while the earlier one stops for good", []*dispatchProcess{current}, func() { facts.stop(t, previous) })
 	facts.during(t, "this build alone", []*dispatchProcess{current}, func() {})
 	if ended := rollDeadlocks(t, b.database) - deadlocks; ended != 0 {
 		t.Errorf("PostgreSQL ended %d statement(s) on a deadlock, want none", ended)
 	}
-	t.Logf("%d rounds, the slowest answer after %v", facts.rounds, facts.slowest)
+	t.Logf("%d rounds, the slowest answer after %v; %d pushes, the slowest applied after %v", facts.rounds, facts.slowest, facts.branch.pushes, facts.branch.slowest)
 }
 
 type repositoryFactsSchema int
@@ -164,6 +173,7 @@ const (
 type repositoryFacts struct {
 	database *store.Store
 	github   *repositoryFactsGitHub
+	branch   *repositoryBranch
 
 	mu      sync.Mutex
 	schema  repositoryFactsSchema
@@ -174,7 +184,7 @@ type repositoryFacts struct {
 	faults  []error
 }
 
-func openRepositoryFacts(t *testing.T, database *store.Store) *repositoryFacts {
+func openRepositoryFacts(t *testing.T, database *store.Store, branch *repositoryBranch) *repositoryFacts {
 	t.Helper()
 	repositories := slices.AppendSeq(slices.Collect(maps.Keys(repositoryFactsIDs)), maps.Keys(repositoryFactsChanges))
 	slices.Sort(repositories)
@@ -184,8 +194,8 @@ func openRepositoryFacts(t *testing.T, database *store.Store) *repositoryFacts {
 			t.Fatalf("make the project of %s: %v", repository, err)
 		}
 	}
-	return &repositoryFacts{database: database, next: map[string]int{},
-		github: &repositoryFactsGitHub{answers: map[string]repositoryFactsAnswer{}, asked: map[string]int{}}}
+	return &repositoryFacts{database: database, next: map[string]int{}, branch: branch,
+		github: &repositoryFactsGitHub{branch: branch, answers: map[string]repositoryFactsAnswer{}, asked: map[string]int{}}}
 }
 
 func (f *repositoryFacts) env(t *testing.T) map[string]string {
@@ -196,12 +206,19 @@ func (f *repositoryFacts) env(t *testing.T) map[string]string {
 			t.Logf("GitHub requests that the double does not know: %q", f.github.unknownRequests())
 		}
 	})
-	return map[string]string{
+	env := f.branch.env(t)
+	maps.Copy(env, map[string]string{
 		"DISPATCH_GITHUB_API_BASE": githubtest.Server(t, githubtest.Spec{Handle: f.github.serve}),
 		"DISPATCH_APP_CLIENT_ID":   "Iv1.repository-facts",
 		"DISPATCH_APP_PEM_B64":     pemText,
 		"DISPATCH_PPROF_PORT":      "0",
-	}
+	})
+	return env
+}
+
+func (f *repositoryFacts) stop(t *testing.T, build *dispatchProcess) {
+	t.Helper()
+	f.branch.whileEventsMove(func() { stop(t, build) })
 }
 
 func (f *repositoryFacts) reach(schema repositoryFactsSchema) {
@@ -223,12 +240,13 @@ func (f *repositoryFacts) takeOut(t *testing.T, trigger string) {
 
 func (f *repositoryFacts) during(t *testing.T, phase string, builds []*dispatchProcess, act func()) {
 	t.Helper()
+	began := time.Now()
 	ctx, ended := testwait.Context(t), make(chan struct{})
 	var writers sync.WaitGroup
-	for repository := range repositoryFactsIDs {
+	write := func(repository string, once func() error) {
 		writers.Go(func() {
 			for {
-				if err := f.round(ctx, repository, builds); err != nil {
+				if err := once(); err != nil {
 					f.mu.Lock()
 					f.faults = append(f.faults, fmt.Errorf("%s: %s: %w", phase, repository, err))
 					f.mu.Unlock()
@@ -242,6 +260,10 @@ func (f *repositoryFacts) during(t *testing.T, phase string, builds []*dispatchP
 			}
 		})
 	}
+	for repository := range repositoryFactsIDs {
+		write(repository, func() error { return f.round(ctx, repository, builds) })
+	}
+	write(repositoryBranchRepo, func() error { return f.branch.push(ctx) })
 	endWriters := sync.OnceFunc(func() { close(ended); writers.Wait() })
 	defer endWriters()
 	act()
@@ -249,9 +271,11 @@ func (f *repositoryFacts) during(t *testing.T, phase string, builds []*dispatchP
 	if err := errors.Join(f.faults...); err != nil {
 		t.Fatal(err)
 	}
+	f.branch.require(t, phase)
 	if f.schema == repositoryFactsMigrated {
 		f.requireStored(t, phase)
 	}
+	t.Logf("%s: %v", phase, time.Since(began).Round(time.Millisecond))
 }
 
 func (f *repositoryFacts) round(ctx context.Context, repository string, builds []*dispatchProcess) error {
@@ -392,6 +416,8 @@ func (f *repositoryFacts) requireStored(t *testing.T, phase string) {
 }
 
 type repositoryFactsGitHub struct {
+	branch *repositoryBranch
+
 	mu      sync.Mutex
 	answers map[string]repositoryFactsAnswer
 	asked   map[string]int
@@ -430,7 +456,7 @@ func (g *repositoryFactsGitHub) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *repositoryFactsGitHub) answer(r *http.Request) (status int, body any) {
-	permissions := map[string]string{"contents": "read", "metadata": "read"}
+	permissions := map[string]string{"checks": "write", "contents": "read", "metadata": "read", "pull_requests": "read"}
 	unknown := func(what string) (int, any) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -440,26 +466,45 @@ func (g *repositoryFactsGitHub) answer(r *http.Request) (status int, body any) {
 	switch request := r.Method + " " + r.URL.Path; {
 	case request == "GET /app/installations", request == "GET /app/hook/deliveries":
 		return http.StatusOK, []any{}
-	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/installation"):
+	case request == "GET /app":
+		return http.StatusOK, map[string]any{"id": 1, "slug": "repository-facts"}
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/installation"), request == "GET /app/installations/1":
 		return http.StatusOK, map[string]any{"id": 1, "app_slug": "repository-facts", "permissions": permissions}
 	case request == "POST /app/installations/1/access_tokens":
+		var asked struct {
+			Permissions map[string]string `json:"permissions"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&asked); err == nil && len(asked.Permissions) != 0 {
+			permissions = asked.Permissions
+		}
 		return http.StatusCreated, map[string]any{"token": "ghs_repository_facts", "expires_at": time.Now().Add(time.Hour), "permissions": permissions}
 	case request == "POST /graphql":
 		var query struct {
-			Query     string            `json:"query"`
-			Variables map[string]string `json:"variables"`
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&query); err != nil || !strings.HasPrefix(query.Query, "query GitHubSnippet") {
-			return unknown(fmt.Sprintf("%s %.80q (%v)", request, query.Query, err))
+		err := json.NewDecoder(r.Body).Decode(&query)
+		if err == nil && strings.HasPrefix(query.Query, "query GitHubSnippet") {
+			return http.StatusOK, g.repository(query.Variables)
 		}
-		return http.StatusOK, g.repository(query.Variables)
+		if err == nil && query.Variables["owner"] == repositoryBranchOwner && query.Variables["name"] == repositoryBranchName {
+			if body, known := g.branch.answer(r, query.Query); known {
+				return http.StatusOK, body
+			}
+		}
+		return unknown(fmt.Sprintf("%s %.80q (%v)", request, query.Query, err))
+	case strings.HasPrefix(r.URL.Path+"/", "/repos/"+repositoryBranchRepo+"/"):
+		if body, known := g.branch.answer(r, ""); known {
+			return http.StatusOK, body
+		}
+		return unknown(request)
 	default:
 		return unknown(request)
 	}
 }
 
-func (g *repositoryFactsGitHub) repository(variables map[string]string) any {
-	repository := variables["owner"] + "/" + variables["name"]
+func (g *repositoryFactsGitHub) repository(variables map[string]any) any {
+	repository := fmt.Sprintf("%v/%v", variables["owner"], variables["name"])
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.asked[repository]++

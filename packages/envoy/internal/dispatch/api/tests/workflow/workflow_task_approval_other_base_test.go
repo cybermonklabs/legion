@@ -188,7 +188,7 @@ func (r *approvalCommitRig) onRelease(t *testing.T) {
 func (r *approvalCommitRig) moveMain(t *testing.T) string {
 	t.Helper()
 	main := r.h.Origin.Commit(t, r.worktree, r.base, "main moves", map[string]string{"main_moved.txt": "moved\n"})
-	r.h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, main, mergewindowtest.Repo)
+	r.h.RecordBase(main)
 	r.base = main
 	return main
 }
