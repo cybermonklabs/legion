@@ -381,6 +381,7 @@ func runTwo(t *testing.T, client *eventstoreaccess.Client) int {
 // legion_reader reads it.
 var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_records", "project_visibility", "project_visibility_ranked", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
+	"session_project_evidence", "public_session_keys", "public_legion_deployments",
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
 	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings", githubUseEngine, "code_repositories",
 	"issue_facts", "check_results", "pull_request_credit_events", "pull_request_credits", "project_default_assignees",
@@ -497,11 +498,11 @@ func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]strin
 	return arguments, problems
 }
 
-// The reader roles' grants and limits. legion_dispatch_reader reads every table and view of the
-// migrations, a parameterized view with a sample value for each parameter (sampleArguments);
-// legion_reader reads each but readerWithheld, the views among them, and is refused each of
-// readerWithheld (ACCESS_DENIED), each refusal's control being legion_dispatch_reader's answer to
-// the same query. A view with a parameter no sample stands for fails the test, so no view goes
+// The reader roles' grants and limits. Each role reads the tables and views it is granted,
+// with sampleArguments supplying values for parameterized views. Dispatch's reader can also
+// read the public session lookup used by the snapshot views. The admin login confirms the
+// two reader roles are refused the schema-only objects even though each query can run.
+// A view with a parameter no sample stands for fails the test, so no view goes
 // unread: the control is a view of the test's own with such a parameter. The migrations load no
 // row of the repository list. legion_dispatch_reader reads under Dispatch's read limits, which a
 // query can lower, cannot raise, and cannot take away by setting one to 0, which ClickHouse reads
@@ -538,9 +539,17 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	for _, table := range tables {
 		read := "SELECT count() FROM events." + table + arguments[table]
 		count, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), read+" FORMAT TabSeparated")
-		if err != nil {
+		switch {
+		case table == "session_project_evidence" || table == "public_legion_deployments":
+			if !eventstoreaccess.IsCode(err, accessDenied) {
+				t.Errorf("%s as %s = %v, want ACCESS_DENIED", read, telemetrytest.DispatchReader.User, err)
+			}
+			if _, err := store.Client(telemetrytest.Admin).Query(t.Context(), read); err != nil {
+				t.Errorf("control: %s as %s: %v", read, telemetrytest.Admin.User, err)
+			}
+		case err != nil:
 			t.Errorf("%s as %s: %v", read, telemetrytest.DispatchReader.User, err)
-		} else if count = strings.TrimSuffix(count, "\n"); table == "code_repositories" && count != "0" {
+		case table == "code_repositories" && strings.TrimSuffix(count, "\n") != "0":
 			t.Errorf("the migration populated the repository list: %s rows", count)
 		}
 		if !slices.Contains(readerWithheld, table) {
@@ -766,6 +775,839 @@ func dispatchRecordBy(t *testing.T, id int64, project, issue string, actor model
 	return dispatchEventBy(t, id, project, issue, "step.recorded", map[string]any{"issue": issue, "role": "tester", "step": 1}, actor)
 }
 
+func insertDispatchEnvelopes(t *testing.T, store *telemetrytest.Store, publishes ...telemetrytest.Publish) {
+	t.Helper()
+	var rows strings.Builder
+	encoder := json.NewEncoder(&rows)
+	for _, publish := range publishes {
+		messages, err := publish.Messages()
+		if err != nil || len(messages) == 0 {
+			t.Fatalf("build Dispatch envelopes: %v (count %d)", err, len(messages))
+		}
+		for _, frame := range messages {
+			if err := encoder.Encode(map[string]string{"stream": "ENVOY_NOTIFICATIONS", "subject": frame.Subject, "body": string(frame.Data)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+rows.String()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Not parallel: the event store fixture runs one test at a time.
+func TestPublicDispatchRowsShowWritersOfPublicProjects(t *testing.T) {
+	const migration = 20270102024350
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	migrateThrough(t, store, migration-1)
+	store.GrantReaders(t)
+	const destination, public, private, unknown = "WSDEST", "WSPUB", "WSPRIV", "WSUNKNOWN"
+	const publicText = "visible writer fixture"
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: destination, EventID: 1, Visibility: model.ProjectPublic},
+		{Project: public, EventID: 1, Visibility: model.ProjectPublic},
+		{Project: private, EventID: 1, Visibility: model.ProjectPrivate},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	legacy := model.Actor{Kind: "session", ID: "ses_telemetry_legacy", Proven: true}
+	legacyAuthor := legacy
+	legacyAuthor.Owner = new("fixture-legacy-owner")
+	legacyAuthor.Origin = &model.ActorOrigin{Host: "fixture-legacy-origin"}
+	legacyAuthor.Act = &model.ActorAct{TokenID: "fixture-legacy-token"}
+	insertDispatchEnvelopes(t, store,
+		dispatchEventBy(t, 98401, destination, destination+"-1", "handoff.recorded", map[string]any{"phase": "test"}, legacy),
+		dispatchRecordBy(t, 98402, destination, destination+"-1", legacy),
+		dispatchRecord(t, 98403, destination, destination+"-1"),
+		dispatchEventBy(t, 98404, destination, destination+"-1", "comment.created",
+			map[string]any{"author": legacyAuthor, "body": "a stored comment"}, legacyAuthor))
+	const legacyStorage = `SELECT event_id, actor_kind, actor_id, payload FROM (
+		SELECT event_id, actor_kind, actor_id, payload FROM events.dispatch_events WHERE event_id IN (98401, 98404)
+		UNION ALL
+		SELECT event_id, actor_kind, actor_id, payload FROM events.dispatch_records WHERE event_id IN (98402, 98403)
+	) ORDER BY event_id`
+	storedBefore := store.Query(t, telemetrytest.Admin, legacyStorage)
+	migrateThrough(t, store, migration)
+	if got := store.Query(t, telemetrytest.Admin, legacyStorage); got != storedBefore {
+		t.Fatalf("the stored rows changed across the migration:\n got %s\nwant %s", got, storedBefore)
+	}
+	migrations, err := telemetry.EmbeddedSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for len(migrations) > 0 && migrations[len(migrations)-1].Version >= migration {
+		migrations = migrations[:len(migrations)-1]
+	}
+	applied, err := telemetry.MigrateWith(t.Context(), store.Client(telemetrytest.Schema), telemetrytest.Unlocked, migrations)
+	if err != nil || len(applied) != 0 {
+		t.Fatalf("the older schema runner applied %v over the writer projection: %v", applied, err)
+	}
+	const oldRows = `SELECT event_id, actor_kind, actor_id FROM (
+		SELECT event_id, actor_kind, actor_id FROM events.dispatch_events_public WHERE event_id = 98401
+		UNION DISTINCT
+		SELECT event_id, actor_kind, actor_id FROM events.dispatch_records_public WHERE event_id IN (98402, 98403)
+	) ORDER BY event_id`
+	if got := store.Query(t, telemetrytest.Reader, oldRows); got != "98401\tsystem\tdispatch\n98402\tsystem\tdispatch\n98403\tsystem\tdispatch" {
+		t.Errorf("rows with the older writer columns give %q", got)
+	}
+	const oldComment = `SELECT actor_kind, actor_id, payload FROM events.dispatch_events_public WHERE event_id = 98404`
+	if got, want := store.Query(t, telemetrytest.Reader, oldComment), "system\tdispatch\t{}"; got != want {
+		t.Errorf("historical comment attribution = %q, want %q", got, want)
+	}
+	const hiddenID, hiddenOwner, hiddenAct = "ses_telemetry_hidden", "telemetry-hidden-owner", "telemetry-hidden-token"
+	const visibleID = "ses_telemetry_public"
+	const independentRun = "ses_telemetry_independent"
+	hidden := model.Actor{Kind: "session", ID: hiddenID, Project: new(private), Owner: new(hiddenOwner), Proven: true,
+		Act: &model.ActorAct{TokenID: hiddenAct, TokenName: "telemetry-hidden-token-name", Scopes: []string{model.ScopePerson}}}
+	visible := model.Actor{Kind: "session", ID: visibleID, Project: new(public), Proven: true}
+	unknownProject := model.Actor{Kind: "session", ID: "ses_telemetry_unknown_project", Project: new(unknown)}
+	unknownWriter := model.Actor{Kind: "session", ID: "ses_telemetry_unknown"}
+	person := model.Actor{Kind: "user", ID: "reader-test", Origin: &model.ActorOrigin{Host: "acting-origin"},
+		Act: &model.ActorAct{Session: hiddenID, TokenID: hiddenAct, TokenName: hiddenAct + "-name",
+			SessionProven: true, Scopes: []string{model.ScopePerson}}}
+	delegated := model.Actor{Kind: "session", ID: "ses_telemetry_delegated", Proven: true,
+		Act: &model.ActorAct{Session: "legion-daemon:" + public, SessionProven: true}}
+	privateWriter := model.Actor{Kind: "session", ID: "ses_telemetry_project_writer", Project: new(private), Proven: true}
+	unproved := model.Actor{Kind: "session", ID: "ses_telemetry_unproved", Project: new(public)}
+	unattributedDaemon := model.Actor{Kind: "session", ID: "legion-daemon:" + destination, Proven: true}
+	for _, lane := range []struct {
+		kind, table, content, want string
+		first                      int64
+	}{
+		{"comment.created", "dispatch_events", "JSONExtractString(payload, 'body')", publicText, 98501},
+		{"step.recorded", "dispatch_records", "JSONExtractString(payload, 'result')", "failed", 98601},
+	} {
+		t.Run(lane.kind, func(t *testing.T) {
+			hiddenWriter, visibleWriter := hidden, visible
+			rawOwner, rawAct := hiddenOwner, hiddenAct
+			if lane.kind == "step.recorded" {
+				hiddenWriter = model.Actor{Kind: "session", ID: "legion-daemon:" + private, Project: new(private), Proven: true}
+				visibleWriter = model.Actor{Kind: "session", ID: "legion-daemon:" + public, Project: new(public), Proven: true}
+				rawOwner, rawAct = "", ""
+			}
+			actors := []struct {
+				project string
+				actor   model.Actor
+			}{
+				{destination, hiddenWriter}, {destination, visibleWriter}, {private, hiddenWriter},
+				{destination, unknownProject}, {destination, unknownWriter}, {destination, person}, {destination, hidden},
+				{destination, delegated}, {destination, privateWriter}, {destination, unproved}, {destination, unattributedDaemon},
+			}
+			var publishes []telemetrytest.Publish
+			for i, item := range actors {
+				issue := item.project + "-1"
+				var payload any
+				if lane.kind == "comment.created" {
+					payload = model.CommentEventPayload{Comment: model.Comment{
+						ID: fmt.Sprintf("c0000000-0000-4000-8000-%012d", lane.first+int64(i)), IssueKey: &issue,
+						Body: publicText, Author: item.actor, CreatedAt: time.Now().UTC(),
+					}}
+				} else {
+					session := independentRun
+					if item.actor.Kind == "session" && i != 0 && i != 1 {
+						session = item.actor.ID
+					}
+					step := payloadOf(t, model.StepRecordedEventPayload{StepRecord: model.StepRecord{
+						ID: fmt.Sprintf("50000000-0000-4000-8000-%012d", lane.first+int64(i)), Issue: issue,
+						Kind: "step", Role: "tester", Step: 1, Result: "failed", Session: session,
+						Model: "fixture-observed-model", SetModel: "fixture-configured-model",
+						Answers: []model.StepAnswer{{Model: "fixture-answer-model", Calls: 3}},
+					}, Changed: []string{"result"}})
+					if session == independentRun {
+						step["agent_project"] = destination
+					}
+					payload = step
+				}
+				publishes = append(publishes, dispatchEventBy(t, lane.first+int64(i), item.project, issue, lane.kind, payload, item.actor))
+			}
+			insertDispatchEnvelopes(t, store, publishes...)
+
+			const raw = `WITH JSONExtractString(body, 'payload') AS event
+SELECT DISTINCT JSONExtractString(event, 'actor', 'kind'), JSONExtractString(event, 'actor', 'id'),
+    JSONExtractString(event, 'actor', 'owner'), JSONExtractString(event, 'actor', 'act', 'token_id')
+FROM events.bus WHERE JSONExtractString(body, 'source_event_id') = '%d'`
+			if got, want := store.Query(t, telemetrytest.Admin, fmt.Sprintf(raw, lane.first)), strings.Join([]string{"session", hiddenWriter.ID, rawOwner, rawAct}, "\t"); got != want {
+				t.Fatalf("the published envelope carries %q, want the planted writer %q", got, want)
+			}
+			table := "events." + lane.table
+			query := func(selects, from string, event int64) string {
+				return fmt.Sprintf("SELECT DISTINCT %s FROM %s WHERE event_id = %d", selects, from, event)
+			}
+			if got := store.Query(t, telemetrytest.Admin, query("actor_id", table, lane.first+2)); got != hiddenWriter.ID {
+				t.Fatalf("the private-project control was not materialized: got %q, want %q", got, hiddenWriter.ID)
+			}
+			for _, rawTable := range []string{"events.bus", table} {
+				if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM "+rawTable); !eventstoreaccess.IsCode(err, accessDenied) {
+					t.Errorf("legion_reader querying %s gave %v, want ACCESS_DENIED", rawTable, err)
+				}
+			}
+
+			view := table + "_public"
+			if got := store.Query(t, telemetrytest.Reader, query("event_id", view, lane.first+2)); got != "" {
+				t.Errorf("the public view returned private-project event %s", got)
+			}
+			if got, want := store.Query(t, telemetrytest.Reader, query("actor_kind, actor_id, "+lane.content, view, lane.first+1)), "session\t"+visibleWriter.ID+"\t"+lane.want; got != want {
+				t.Errorf("the visible writer control returned %q, want %q", got, want)
+			}
+			if lane.kind == "comment.created" {
+				lane.content, lane.want = "payload", "{}"
+			}
+			for _, offset := range []int64{0, 3, 4, 6, 7, 8, 9, 10} {
+				const fields = "actor_kind, actor_id, type, issue_key, owner, length(parties), "
+				want := "system\tdispatch\t" + lane.kind + "\t" + destination + "-1\t\t0\t" + lane.want
+				if got := store.Query(t, telemetrytest.Reader, query(fields+lane.content, view, lane.first+offset)); got != want {
+					t.Errorf("event %d has %q, want %q", lane.first+offset, got, want)
+				}
+				if lane.kind == "step.recorded" {
+					wantSession := ""
+					if offset == 0 {
+						wantSession = independentRun
+					}
+					if got := store.Query(t, telemetrytest.Reader, query("JSONExtractString(payload, 'session')", view, lane.first+offset)); got != wantSession {
+						t.Errorf("event %d gives run session %q, want %q", lane.first+offset, got, wantSession)
+					}
+				}
+			}
+			if got := store.Query(t, telemetrytest.Reader, query("actor_kind, actor_id", view, lane.first+5)); got != "user\t"+person.ID {
+				t.Errorf("person attribution is %q", got)
+			}
+			if lane.kind == "comment.created" {
+				author := store.Query(t, telemetrytest.Reader, query("JSONExtractRaw(payload, 'author')", view, lane.first))
+				rawAuthor := store.Query(t, telemetrytest.Admin, query("JSONExtractRaw(payload, 'author')", table, lane.first))
+				for _, marker := range []string{hiddenID, hiddenOwner, hiddenAct, private} {
+					if !strings.Contains(rawAuthor, marker) {
+						t.Fatalf("the stored comment author is missing %q in %s", marker, rawAuthor)
+					}
+					if strings.Contains(author, marker) {
+						t.Errorf("the public comment author contains %q in %s", marker, author)
+					}
+				}
+				const nestedPerson = "JSONExtractRaw(payload, 'author')"
+				rawPerson := store.Query(t, telemetrytest.Admin, query(nestedPerson, table, lane.first+5))
+				publicPerson := store.Query(t, telemetrytest.Reader, query(nestedPerson, view, lane.first+5))
+				for _, marker := range []string{hiddenID, hiddenAct, `"token_name"`, `"origin"`, `"session_proven"`, `"scopes"`} {
+					if !strings.Contains(rawPerson, marker) || strings.Contains(publicPerson, marker) {
+						t.Errorf("person author field %q: stored %s, public %s", marker, rawPerson, publicPerson)
+					}
+				}
+				if got := store.Query(t, telemetrytest.Reader, query("payload", view, lane.first+5)); got != "{}" {
+					t.Errorf("the person's projected payload is %q", got)
+				}
+			} else {
+				for _, offset := range []int64{0, 1} {
+					const run = "JSONExtractString(payload, 'session'), JSONExtractString(payload, 'model'), JSONExtractString(payload, 'set_model')"
+					for _, source := range []string{table, view} {
+						login := telemetrytest.Reader
+						if source == table {
+							login = telemetrytest.Admin
+						}
+						if got := store.Query(t, login, query(run, source, lane.first+offset)); got != independentRun+"\tfixture-observed-model\tfixture-configured-model" {
+							t.Errorf("%s gives independent run session %q", source, got)
+						}
+					}
+				}
+				const maskedRun = `JSONExtractString(payload, 'session'), JSONExtractString(payload, 'model'),
+					JSONExtractString(payload, 'set_model'), JSONExtractString(JSONExtractArrayRaw(payload, 'answers')[1], 'model'),
+					JSONExtractUInt(JSONExtractArrayRaw(payload, 'answers')[1], 'calls')`
+				if got := store.Query(t, telemetrytest.Reader, query(maskedRun, view, lane.first+4)); got != "\t\t\t\t3" {
+					t.Errorf("an unproved run's public session and models give %q", got)
+				}
+			}
+		})
+	}
+
+	nested := model.Actor{Kind: "session", ID: visibleID, Project: new(public), Proven: true,
+		Act: &model.ActorAct{Session: visibleID, SessionProven: true}}
+	flatHidden := model.Actor{Kind: "session", ID: hiddenID, Project: new(private)}
+	issue := destination + "-1"
+	insertDispatchEnvelopes(t, store,
+		dispatchEventBy(t, 98701, destination, issue, "comment.created", model.CommentEventPayload{Comment: model.Comment{
+			ID: "c0000000-0000-4000-8000-000000098701", IssueKey: &issue, Body: hiddenID, Author: person, CreatedAt: time.Now().UTC(),
+		}}, person),
+		dispatchEventBy(t, 98702, destination, issue, "artifact.version", map[string]any{
+			"artifact_id": "actor-fixture", "version": map[string]any{"number": 2, "authors": []model.Actor{nested}},
+		}, person),
+		dispatchEventBy(t, 98703, destination, issue, "comment.created", map[string]any{
+			"author": flatHidden, "body": publicText,
+		}, flatHidden),
+		dispatchEventBy(t, 98704, destination, issue, "comment.created", map[string]any{
+			"author": visible, "body": hiddenID, "resolved_by": flatHidden,
+		}, visible))
+	subscription := map[string]any{"session_id": hiddenID, "previous_session": hiddenID}
+	largeDetails := make([]map[string]string, 16_000)
+	for i := range largeDetails {
+		largeDetails[i] = map[string]string{"label": strings.Repeat("a", 54)}
+	}
+	insertDispatchEnvelopes(t, store,
+		dispatchEventBy(t, 98705, destination, issue, "issue.role_holders_changed", map[string]any{
+			"holders": []map[string]string{{"role": "implementer", "session": hiddenID}},
+		}, visible),
+		dispatchEventBy(t, 98706, destination, issue, "issue.role_failed", map[string]any{"session": hiddenID}, visible),
+		dispatchEventBy(t, 98707, destination, issue, "project.controller_changed", map[string]any{"session": hiddenID}, visible),
+		dispatchEventBy(t, 98708, destination, issue, "subscription.removed", subscription, visible),
+		dispatchEventBy(t, 98709, destination, issue, "comment.created", map[string]any{
+			"author": person, "body": "a routed comment", "ask_sessions": []string{hiddenID},
+			"suppressed_route_session_id": hiddenID, "deliveries": []any{subscription}, "mentions": []any{subscription},
+		}, person),
+		dispatchEventBy(t, 98710, destination, destination+"-2", "comment.created", map[string]any{
+			"author": flatHidden, "body": "a large comment\nwith detail", "details": largeDetails,
+		}, flatHidden),
+		dispatchEventBy(t, 98711, destination, issue, "comment.created", map[string]any{
+			"author": visible, "body": "Stage started: testing fixture\nSession:  " + hiddenID + "\nModel: fixture-spaced-model",
+		}, visible),
+		dispatchEventBy(t, 98712, destination, issue, "comment.created", json.RawMessage(
+			`{"author":{"kind":"session","id":"`+hiddenID+`","project":"`+private+`","extra":{"a":{"b":{"c":1}}}}}`), visible),
+		dispatchEventBy(t, 98713, destination, issue, "issue.role_failed", json.RawMessage(
+			`{"session_\u0069d":"`+hiddenID+`"}`), visible),
+		dispatchEventBy(t, 98714, destination, issue, "message.created", map[string]any{
+			"target": "session:" + hiddenID, "thread_target": "person:reader-test",
+			"named_targets": []string{"role:tester", "agent:" + hiddenID},
+		}, visible),
+		dispatchEventBy(t, 98715, destination, issue, "handoff.recorded", map[string]any{
+			"step_session": hiddenID, "topics": []string{"notifications.agent." + private + "." + hiddenID},
+			"references_changed": []map[string]string{{"ref": "dispatch://agent/" + hiddenID + "/artifact/notes"}},
+		}, visible),
+		dispatchEventBy(t, 98716, destination, issue, "message.created", map[string]any{
+			"target": "subagent~c2VzX2ZpeHR1cmU~example",
+		}, person),
+		dispatchEventBy(t, 98717, destination, issue, "comment.created", map[string]any{
+			"body": "Fixture review.", "detail": `{"kind":"session","id":"` + hiddenID + `"}`,
+		}, person),
+		dispatchEventBy(t, 98718, destination, issue, "comment.created", map[string]any{
+			"body": "The fixture mentioned " + hiddenID + " in prose.",
+		}, person))
+	const routed = `SELECT count(), countIf(position(payload, 'ses_telemetry_hidden') > 0), countIf(NOT isValidJSON(payload))
+		FROM events.dispatch_events_public WHERE event_id BETWEEN 98705 AND 98709`
+	if got := store.Query(t, telemetrytest.Reader, routed); got != "5\t0\t0" {
+		t.Errorf("public routed records = %q, want five valid payloads without session IDs", got)
+	}
+	const routes = `SELECT event_id, position(payload, 'ses_telemetry_hidden') = 0, JSONExtractString(payload, 'thread_target')
+		FROM events.dispatch_events_public WHERE event_id IN (98714, 98715) ORDER BY event_id`
+	if got := store.Query(t, telemetrytest.Reader, routes); got != "98714\t1\t\n98715\t1\t" {
+		t.Errorf("public session routes and references = %q", got)
+	}
+	const largeComment = `SELECT isValidJSON(payload), payload = '{}'
+		FROM events.dispatch_events_public WHERE event_id = 98710 SETTINGS max_threads = 4, max_memory_usage = 268435456`
+	largeStarted := time.Now()
+	if got, err := store.Client(telemetrytest.Reader).Query(t.Context(), largeComment); strings.TrimSpace(got) != "1\t1" || err != nil {
+		t.Errorf("the public large payload = %q (%v), want valid JSON with hidden attribution", got, err)
+	}
+	t.Logf("public attribution for a large comment took %s with a 256 MiB query limit", time.Since(largeStarted))
+	const uncertain = `SELECT event_id, payload FROM events.dispatch_events_public
+		WHERE event_id IN (98712, 98713, 98716, 98717) ORDER BY event_id`
+	if got := store.Query(t, telemetrytest.Reader, uncertain); got != "98712\t{}\n98713\t{}\n98716\t{}\n98717\t{}" {
+		t.Errorf("closed attribution projection = %q", got)
+	}
+	const prose = `SELECT JSONExtractString(payload, 'body') FROM events.dispatch_events_public WHERE event_id = 98718`
+	if got := store.Query(t, telemetrytest.Reader, prose); got != "The fixture mentioned "+hiddenID+" in prose." {
+		t.Errorf("the comment body is %q", got)
+	}
+	const spaced = `SELECT payload FROM events.dispatch_events_public WHERE event_id = 98711`
+	if got := store.Query(t, telemetrytest.Reader, spaced); got != "{}" {
+		t.Errorf("the structured comment payload is %q", got)
+	}
+	const preview = "SELECT actor_id, detail FROM events.%s WHERE source = 'dispatch' AND ref = '98701'"
+	if got := store.Query(t, telemetrytest.Admin, fmt.Sprintf(preview, "issue_events")); got != person.ID+"\t"+hiddenID {
+		t.Fatalf("the stored comment preview is %q", got)
+	}
+	if got := store.Query(t, telemetrytest.Reader, fmt.Sprintf(preview, "issue_events_public")); got != person.ID+"\t" {
+		t.Errorf("the public comment preview is %q", got)
+	}
+	const nestedAuthors = `SELECT arrayMap(a -> (JSONExtractString(a, 'id'), JSONExtractString(a, 'act', 'session')),
+		JSONExtractArrayRaw(payload, 'version', 'authors')) FROM events.dispatch_events_public WHERE event_id = 98702`
+	if got := store.Query(t, telemetrytest.Reader, nestedAuthors); got != "[('"+visibleID+"','"+visibleID+"')]" {
+		t.Errorf("the public version's nested author is %q", got)
+	}
+	const comments = `SELECT event_id, payload FROM events.dispatch_events_public WHERE event_id IN (98703, 98704)
+		ORDER BY event_id`
+	if got, want := store.Query(t, telemetrytest.Reader, comments), "98703\t{}\n98704\t{}"; got != want {
+		t.Errorf("the direct and nested comment writers give %q, want %q", got, want)
+	}
+
+	privatePerson := model.Actor{Kind: "user", ID: "fixture-person", Project: new(private), Proven: true}
+	privateService := model.Actor{Kind: "system", ID: "fixture-delivery-service", Project: new(private)}
+	publicService := privateService
+	publicService.Project = new(public)
+	publicService.ID = "fixture-public-delivery-service"
+	insertDispatchEnvelopes(t, store,
+		dispatchEventBy(t, 98719, destination, issue, "comment.created", map[string]any{"author": privatePerson, "body": publicText}, privatePerson),
+		dispatchEventBy(t, 98720, destination, issue, "comment.created", map[string]any{"author": privateService, "body": publicText}, privateService),
+		dispatchEventBy(t, 98721, destination, issue, "comment.created", map[string]any{"author": publicService, "body": publicText}, publicService),
+		dispatchEventBy(t, 98722, destination, issue, "step.recorded", map[string]any{
+			"session": independentRun, "agent_project": private, "model": "fixture-model", "agent": "fixture-agent", "result": "passed",
+		}, visible),
+		dispatchEventBy(t, 98723, destination, issue, "result.recorded", model.CheckResultEventPayload{
+			ResultID: "fixture-result", Issue: private + "-1", CheckIssue: issue, CheckArtifactID: "fixture-check",
+			CheckBlockID: "fixture", CheckVersion: 1, When: "before_merge", Verdict: "pass", Role: "tester", CommitSHA: strings.Repeat("a", 40),
+		}, person))
+	const publicAttribution = `SELECT event_id, actor_kind, actor_id, payload = '{}' FROM events.dispatch_events_public
+		WHERE event_id IN (98719, 98720, 98721) ORDER BY event_id`
+	if got, want := store.Query(t, telemetrytest.Reader, publicAttribution),
+		"98719\tuser\tfixture-person\t1\n98720\tsystem\tdispatch\t1\n98721\tsystem\tfixture-public-delivery-service\t0"; got != want {
+		t.Errorf("the public event attribution is %q, want %q", got, want)
+	}
+	const derivedAttribution = `SELECT ref, actor_kind, actor_id FROM events.issue_events_public
+		WHERE source = 'dispatch' AND ref IN ('98719', '98720', '98721') ORDER BY ref`
+	if got, want := store.Query(t, telemetrytest.Reader, derivedAttribution),
+		"98719\tuser\tfixture-person\n98720\tsystem\tdispatch\n98721\tsystem\tfixture-public-delivery-service"; got != want {
+		t.Errorf("the public issue attribution is %q, want %q", got, want)
+	}
+	const runResult = `SELECT JSONExtractString(payload, 'result'), JSONExtractString(payload, 'session'),
+		JSONExtractString(payload, 'model'), JSONExtractString(payload, 'agent_project'), JSONExtractString(payload, 'agent')
+		FROM events.dispatch_records_public WHERE event_id = 98722`
+	if got, want := store.Query(t, telemetrytest.Reader, runResult), "passed\t\t\t\t"; got != want {
+		t.Errorf("the public step is %q, want %q", got, want)
+	}
+	for _, query := range []string{
+		"SELECT count() FROM events.dispatch_events_public WHERE event_id = 98723",
+		"SELECT count() FROM events.issue_events_public WHERE source = 'dispatch' AND ref = '98723'",
+		"SELECT count() FROM events.issue_check_results_public WHERE result_id = 'fixture-result'",
+	} {
+		if got := store.Query(t, telemetrytest.Reader, query); got != "0" {
+			t.Errorf("%s returns %q, want no rows", query, got)
+		}
+	}
+
+	flip := func(id uint64, visibility string) {
+		t.Helper()
+		if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
+			{Project: public, EventID: id, Visibility: visibility},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const writers = `SELECT event_id, actor_kind, actor_id FROM (
+		SELECT event_id, actor_kind, actor_id FROM events.dispatch_events_public WHERE event_id = 98502
+		UNION DISTINCT
+		SELECT event_id, actor_kind, actor_id FROM events.dispatch_records_public WHERE event_id = 98602
+	) ORDER BY event_id`
+	flip(2, model.ProjectPrivate)
+	if got := store.Query(t, telemetrytest.Reader, writers); got != "98502\tsystem\tdispatch\n98602\tsystem\tdispatch" {
+		t.Errorf("after the writer's project becomes private, attribution is %q", got)
+	}
+	if got := store.Query(t, telemetrytest.Reader, nestedAuthors); got != "[]" {
+		t.Errorf("after the writer's project becomes private, nested authors are %q", got)
+	}
+	flip(3, model.ProjectPublic)
+	if got := store.Query(t, telemetrytest.Reader, writers); got != "98502\tsession\t"+visibleID+"\n98602\tsession\tlegion-daemon:WSPUB" {
+		t.Errorf("after the writer's project becomes public, attribution is %q", got)
+	}
+}
+
+// Not parallel: the event store fixture runs one test at a time.
+func TestPublicAttributionUsesRecordedSessionProjects(t *testing.T) {
+	const migration = 20270102024350
+	const public, other, private = "OWNPUB", "OWNOTHER", "OWNPRIV"
+	const issue = "OWNPUB-1"
+	const publicFirst, privateFirst, independent = "ses_public_first", "ses_private_first", "ses_independent"
+	const firstClaim, secondClaim, crossProject = "ses_claim_first", "ses_claim_second", "ses_cross_project"
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	migrateThrough(t, store, migration-1)
+	store.GrantReaders(t)
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: public, Visibility: model.ProjectPublic, EventID: 1},
+		{Project: other, Visibility: model.ProjectPublic, EventID: 1},
+		{Project: private, Visibility: model.ProjectPrivate, EventID: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writer := func(event int64, id, project string) telemetrytest.Publish {
+		return dispatchEventBy(t, event, public, issue, "handoff.recorded", map[string]any{"phase": "test"},
+			model.Actor{Kind: "session", ID: id, Project: new(project), Proven: true})
+	}
+	insertDispatchEnvelopes(t, store,
+		writer(99101, publicFirst, public), writer(99102, privateFirst, private), writer(99103, independent, public),
+		writer(99107, firstClaim, public), writer(99108, secondClaim, other),
+		dispatchEventBy(t, 99109, other, other+"-1", "handoff.recorded", map[string]any{"phase": "test"},
+			model.Actor{Kind: "session", ID: crossProject, Project: new(public), Proven: true}),
+		dispatchEventBy(t, 99104, public, issue, "step.recorded", map[string]any{
+			"session": publicFirst, "agent_project": public, "agent": "fixture-agent", "model": "fixture-model",
+			"profile": "fixture-profile", "experiment": "fixture-experiment", "variant": "fixture-variant", "rating": 4,
+			"pull_request": 71, "start_commit": strings.Repeat("a", 40), "end_commit": strings.Repeat("b", 40),
+			"answers": []model.StepAnswer{{Model: "fixture-answer", Calls: 3}}, "result": "passed",
+		}, person))
+	migrateThrough(t, store, migration)
+	for _, name := range []string{"session_project_evidence", "public_session_keys"} {
+		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events."+name); !eventstoreaccess.IsCode(err, accessDenied) {
+			t.Errorf("legion_reader read %s with error %v, want ACCESS_DENIED", name, err)
+		}
+	}
+	const readers = `SELECT DISTINCT event_id, actor_id FROM events.dispatch_events_public
+		WHERE event_id IN (99101, 99102, 99103, 99105, 99106) ORDER BY event_id`
+	if got, want := store.Query(t, telemetrytest.Reader, readers),
+		"99101\t"+publicFirst+"\n99102\tdispatch\n99103\t"+independent; got != want {
+		t.Errorf("stored attribution is %q, want %q", got, want)
+	}
+	t.Run("delivery ends follow recorded session projects", func(t *testing.T) {
+		const ends = `INSERT INTO events.envoy_delivery_ends
+			(session_id, stream_id, stream_seq, outcome, dispatch_delivery, event, project_key) VALUES
+			('ses_public_first', 'fixture', 1, 'refused', 'public-delivery', '{"session_id":"ses_public_first"}', 'OWNPUB'),
+			('ses_private_first', 'fixture', 2, 'refused', 'private-delivery', '{"session_id":"ses_private_first"}', 'OWNPUB')`
+		if err := store.Client(telemetrytest.Schema).Exec(t.Context(), ends); err != nil {
+			t.Fatal(err)
+		}
+		const deliveries = `SELECT stream_seq, outcome, session_id, dispatch_delivery, event
+			FROM events.envoy_delivery_ends_public WHERE stream_id = 'fixture' AND project_key = 'OWNPUB' ORDER BY stream_seq`
+		want := "1\trefused\t" + publicFirst + "\tpublic-delivery\t{\"session_id\":\"" + publicFirst + "\"}\n2\trefused\t\t\t{}"
+		if got := store.Query(t, telemetrytest.Reader, deliveries); got != want {
+			t.Errorf("delivery ends = %q, want %q", got, want)
+		}
+	})
+	const run = `SELECT JSONExtractString(payload, 'session'), JSONExtractString(payload, 'model'),
+		JSONExtractString(payload, 'profile'), JSONExtractString(payload, 'experiment'), JSONExtractString(payload, 'variant'),
+		JSONExtractUInt(payload, 'rating'), JSONExtractUInt(payload, 'pull_request'),
+		notEmpty(JSONExtractString(payload, 'start_commit')), notEmpty(JSONExtractString(payload, 'end_commit')),
+		JSONExtractString(JSONExtractArrayRaw(payload, 'answers')[1], 'model'),
+		JSONExtractUInt(JSONExtractArrayRaw(payload, 'answers')[1], 'calls'), JSONExtractString(payload, 'result')
+		FROM events.dispatch_records_public WHERE event_id = 99104`
+	if got, want := store.Query(t, telemetrytest.Reader, run),
+		publicFirst+"\tfixture-model\tfixture-profile\tfixture-experiment\tfixture-variant\t4\t71\t1\t1\tfixture-answer\t3\tpassed"; got != want {
+		t.Errorf("stored run is %q, want %q", got, want)
+	}
+	const claims = `SELECT DISTINCT event_id, actor_id FROM events.dispatch_events_public
+		WHERE event_id IN (99107, 99108, 99109, 99110, 99112) ORDER BY event_id`
+	if got, want := store.Query(t, telemetrytest.Reader, claims),
+		"99107\t"+firstClaim+"\n99108\t"+secondClaim+"\n99109\t"+crossProject; got != want {
+		t.Errorf("recorded claims and cross-project work returned %q, want %q", got, want)
+	}
+	insertDispatchEnvelopes(t, store, writer(99105, publicFirst, private), writer(99106, privateFirst, public))
+	if got, want := store.Query(t, telemetrytest.Reader, readers),
+		"99101\tdispatch\n99102\tdispatch\n99103\t"+independent+"\n99105\tdispatch\n99106\tdispatch"; got != want {
+		t.Errorf("attribution after both writes is %q, want %q", got, want)
+	}
+	if got, want := store.Query(t, telemetrytest.Reader, run), "\t\t\t\t\t0\t0\t0\t0\t\t3\tpassed"; got != want {
+		t.Errorf("run after the write is %q, want %q", got, want)
+	}
+	insertDispatchEnvelopes(t, store,
+		writer(99110, firstClaim, other),
+		dispatchEventBy(t, 99111, public, issue, "step.recorded",
+			map[string]any{"id": "retrying-step", "session": secondClaim, "agent_project": public, "kind": "step", "attempt": 1, "result": "passed"}, person),
+		writer(99112, firstClaim, public),
+		dispatchEventBy(t, 99113, public, issue, "step.recorded",
+			map[string]any{"id": "retrying-step", "session": "ses_restarted", "agent_project": other, "kind": "step", "attempt": 2, "result": "passed"},
+			model.Actor{Kind: "session", ID: crossProject, Project: new(public), Proven: true}))
+	if got, want := store.Query(t, telemetrytest.Reader, claims),
+		"99107\tdispatch\n99108\tdispatch\n99109\t"+crossProject+"\n99110\tdispatch\n99112\tdispatch"; got != want {
+		t.Errorf("conflicting claims returned %q, want %q", got, want)
+	}
+	const restarted = `SELECT DISTINCT event_id, actor_id, JSONExtractString(payload, 'session'), JSONExtractString(payload, 'result')
+		FROM events.dispatch_records_public WHERE event_id IN (99111, 99113) ORDER BY event_id`
+	if got, want := store.Query(t, telemetrytest.Reader, restarted),
+		"99111\t"+person.ID+"\t\tpassed\n99113\t"+crossProject+"\tses_restarted\tpassed"; got != want {
+		t.Errorf("the writer and run of each attempt returned %q, want %q", got, want)
+	}
+}
+
+// Not parallel: the event store fixture runs one test at a time.
+func TestPublicDispatchDerivedRowsShowWritersOfPublicProjects(t *testing.T) {
+	store := migratedStoreNoReader(t)
+	const public, private = "DERPUB", "DERPRIV"
+	const checkIssue = "TL-9"
+	writeVisibilities := func(visibilities ...telemetry.Visibility) {
+		t.Helper()
+		if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), visibilities); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeVisibilities(
+		telemetry.Visibility{Project: timelineProject, EventID: 1, Visibility: model.ProjectPublic},
+		telemetry.Visibility{Project: public, EventID: 1, Visibility: model.ProjectPublic},
+		telemetry.Visibility{Project: private, EventID: 1, Visibility: model.ProjectPrivate},
+	)
+	holdBlockerRefreshes(t, store)
+	holdTimelineRefreshes(t, store)
+	fixture := newTimelineFixture(t)
+	fixture.issue(checkIssue, "issue.created", "2026-12-10T08:00:00Z", "2026-12-10T08:00:00Z", "todo", []string{}, []string{}, "")
+	cases := []struct {
+		actor model.Actor
+		shown bool
+	}{
+		{model.Actor{Kind: "session", ID: "ses_derived_public", Project: new(public), Proven: true}, true},
+		{model.Actor{Kind: "session", ID: "ses_derived_private", Project: new(private), Proven: true}, false},
+		{model.Actor{Kind: "session", ID: "ses_derived_unknown"}, false},
+		{model.Actor{Kind: "user", ID: "writer-fixture"}, true},
+	}
+	stageComments := make([]string, len(cases))
+	for index, specimen := range cases {
+		issue := fmt.Sprintf("TL-%d", index+1)
+		const filed, moved = "2026-12-10T08:00:00Z", "2026-12-10T09:00:00Z"
+		whole := func(blockedBy []string) map[string]any {
+			return map[string]any{"key": issue, "title": issue, "status": "in_progress",
+				"labels": []string{"type:proof"}, "blocked_by": blockedBy, "created_at": filed}
+		}
+		fixture.dispatch(issue, "issue.created", filed, specimen.actor, whole([]string{"TL-9"}))
+		fixture.dispatch(issue, "issue.updated", moved, specimen.actor, whole([]string{}))
+		fixture.dispatch(issue, "artifact.version", moved, specimen.actor, map[string]any{
+			"artifact_id": "spec-" + issue, "name": "spec.md", "version": map[string]any{"number": 2, "authors": []model.Actor{specimen.actor, person}},
+		})
+		result := model.CheckResultEventPayload{
+			ResultID: "check-" + issue, Issue: issue, CheckIssue: checkIssue, CheckArtifactID: "verification-" + checkIssue,
+			CheckBlockID: "fixture", CheckVersion: 1, When: "before_merge", Verdict: "pass", Role: "tester", CommitSHA: strings.Repeat("a", 40),
+		}
+		fixture.dispatch(result.CheckIssue, "result.recorded", moved, specimen.actor, payloadOf(t, result))
+		retractor := specimen.actor
+		if index == 0 {
+			retractor = cases[1].actor
+		}
+		fixture.dispatch(result.CheckIssue, "result.retracted", "2026-12-10T10:00:00Z", retractor,
+			payloadOf(t, model.CheckResultRetractedEventPayload{ResultID: result.ResultID, Issue: issue, CheckIssue: result.CheckIssue, CheckBlockID: result.CheckBlockID}))
+		deploy := model.Deploy{ID: int64(index + 1), Repo: "acme/widgets", Program: "worker", Commit: strings.Repeat("b", 40),
+			Source: "route", DeployedAt: fixture.at(moved), RecordedAt: fixture.at(moved), RecordedBy: specimen.actor}
+		fixture.dispatch(issue, "deploy.recorded", moved, specimen.actor, payloadOf(t, deploy))
+		fixture.dispatch("", "deploy.written", moved, specimen.actor, payloadOf(t, deploy))
+		fixture.dispatch(issue, "handoff.recorded", "2026-12-10T11:00:00Z", specimen.actor, map[string]any{
+			"handoff_id": "handoff-" + issue, "phase": "implement", "version": 1,
+		})
+		if specimen.actor.Kind == "user" {
+			fixture.record(issue, "2026-12-10T11:30:00Z", map[string]any{
+				"id": "step-" + issue, "kind": "step", "role": "implementer", "session": "legion-daemon:" + public,
+				"model": "fixture-public-model", "agent_project": public,
+				"started_at": "2026-12-10T10:30:00Z", "ended_at": "2026-12-10T11:30:00Z", "result": "passed",
+			})
+		}
+		if specimen.actor.Kind == "session" {
+			stageComments[index] = fixture.comment(issue, "2026-12-10T12:15:00Z", specimen.actor,
+				"Stage started: reviewer "+issue+"-reviewer\nSession: "+specimen.actor.ID+"\nModel: fixture-model")
+			fixture.comment(issue, "2026-12-10T12:30:00Z", person, "Stage ended: "+issue+"-reviewer, exit 0")
+		}
+	}
+	independentComment := fixture.comment("TL-4", "2026-12-10T08:15:00Z", person,
+		"Stage started: reviewer tl-4-reviewer\nSession: "+cases[1].actor.ID+"\nModel: fixture-model")
+	spacedSession := fixture.comment("TL-4", "2026-12-10T08:17:00Z", person,
+		"Stage started: reviewer tl-4-spaced\nSession:  "+cases[1].actor.ID+"\nModel: fixture-model-spaced")
+	headCases := []struct {
+		writer model.Actor
+		head   string
+		detail string
+	}{
+		{cases[0].actor, "Session: " + cases[1].actor.ID + " handed over", ""},
+		{person, "Session: " + cases[1].actor.ID, ""},
+		{person, "Model: fixture-model", ""},
+		{person, "Session: session:" + cases[0].actor.ID, "Session: session:" + cases[0].actor.ID},
+		{person, "Fixture comment", "Fixture comment"},
+	}
+	headEvents := make([]int64, len(headCases))
+	for i, row := range headCases {
+		headEvents[i] = fixture.dispatch("TL-4", "comment.created", "2026-12-10T08:19:00Z", row.writer,
+			map[string]any{"id": fixture.newID(), "body": row.head})
+	}
+	largeDetails := make([]map[string]string, 16_000)
+	for i := range largeDetails {
+		largeDetails[i] = map[string]string{"label": strings.Repeat("a", 54)}
+	}
+	fixture.dispatch("TL-4", "comment.created", "2026-12-10T08:18:00Z", cases[1].actor, map[string]any{
+		"author": cases[1].actor, "body": "a large comment\nwith detail", "details": largeDetails,
+	})
+	insertDispatchEnvelopes(t, store, fixture.publish...)
+	runRefreshable(t, store, "tree_fact_rows_refresh")
+	refreshBlockers(t, store)
+	markAllTimelineIssues(t, store)
+	backdateTimelineChanges(t, store)
+	refreshUntilStored(t, store)
+	refreshSegments(t, store)
+
+	// Advancing the timeline preserves each stored segment's source visit.
+	const cut = "SELECT computed_at FROM events.visit_segment_rows FINAL WHERE issue_key = 'TL-1'"
+	initialCut := store.Query(t, telemetrytest.Admin, cut)
+	markAllTimelineIssues(t, store)
+	settleTimeline(t, store)
+	const timeline = "SELECT computed_at FROM events.issue_timeline_rows FINAL WHERE issue_key = 'TL-1'"
+	if got := store.Query(t, telemetrytest.Admin, timeline); got <= initialCut {
+		t.Fatalf("the timeline is %q, want a version after the stored cut %q", got, initialCut)
+	}
+	if got := store.Query(t, telemetrytest.Admin, cut); got == "" || got != initialCut {
+		t.Fatalf("the segment cut is %q, want the stored cut %q", got, initialCut)
+	}
+
+	check := func(index int, shown bool) {
+		t.Helper()
+		specimen := cases[index]
+		issue := fmt.Sprintf("TL-%d", index+1)
+		condition := "issue_key = '" + issue + "'"
+		kind, id, run := "system", "dispatch", ""
+		if shown {
+			kind, id = specimen.actor.Kind, specimen.actor.ID
+			if kind == "session" {
+				run = id
+			}
+		}
+		by := kind + ":" + id
+		retractedBy := by
+		if index == 0 {
+			retractedBy = "system:dispatch"
+		}
+		authors := "['user:" + person.ID + "']"
+		if shown {
+			authors = "['" + by + "','user:" + person.ID + "']"
+		}
+		visit, visitSession := "handoff/handoff-"+issue, run
+		if specimen.actor.Kind == "user" {
+			visit, visitSession = "step/step-"+issue, "legion-daemon:"+public
+		}
+		sessions := "[]"
+		if visitSession != "" {
+			sessions = "['" + visitSession + "']"
+		}
+		stage := condition + " AND vid = '" + visit + "'"
+		result := condition + " AND vid = 'check/check-" + issue + "'"
+		for _, sample := range []struct{ view, fields, where, want string }{
+			{"issue_events_public", "actor_kind, actor_id, session", condition + " AND kind = 'issue.created'", kind + "\t" + id + "\t" + run},
+			{"first_starts_public", "actor_kind, actor_id", condition, kind + "\t" + id},
+			{"document_versions_public", "author, authors", condition + " AND version = 2", by + "\t" + authors},
+			{"issue_check_results_public", "recorded_by, retracted_by", "recorded_on = '" + issue + "'", by + "\t" + retractedBy},
+			{"issue_deploys_public", "recorded_by", condition, by},
+			{"project_deploys_public", "recorded_by", fmt.Sprintf("project = 'TL' AND deploy_id = %d", index+1), by},
+			{"issue_blocked_by_edges_public", "added_by, removed_by", condition + " AND blocker_key = 'TL-9'", by + "\t" + by},
+			{"stage_visits_public", "session, sessions", stage, visitSession + "\t" + sessions},
+			{"stage_visits_public", "session, arrayMap(c -> c.session, checks)", result, run + "\t['" + run + "']"},
+			{"stage_visit_segments_public", "DISTINCT sessions", stage, sessions},
+		} {
+			query := fmt.Sprintf("SELECT %s FROM events.%s WHERE %s", sample.fields, sample.view, sample.where)
+			if got := store.Query(t, telemetrytest.Reader, query); got != sample.want {
+				t.Errorf("%s for %s gives %q, want %q", sample.view, issue, got, sample.want)
+			}
+		}
+		if specimen.actor.Kind == "session" {
+			query := "SELECT 'visit', session FROM events.stage_visits_public WHERE " + condition + " AND vid = 'comment/" + stageComments[index] + "'"
+			if got := store.Query(t, telemetrytest.Reader, query); got != "visit\t"+run {
+				t.Errorf("the comment visit for %s gives %q, want %q", issue, got, "visit\t"+run)
+			}
+			query = `SELECT DISTINCT splitByChar('\n', JSONExtractString(payload, 'body'))[1],
+				extract(JSONExtractString(payload, 'body'), '(?m)^Session: (\\S+)')
+				FROM events.dispatch_events_public WHERE type = 'comment.created' AND JSONExtractString(payload, 'id') = '` + stageComments[index] + "' AND " + condition
+			want := "Stage started: reviewer " + issue + "-reviewer\t" + run
+			if !shown {
+				want = ""
+			}
+			began := time.Now()
+			got, err := store.Client(telemetrytest.Reader).Query(t.Context(), query+" SETTINGS max_threads = 4, max_memory_usage = 268435456")
+			elapsed := time.Since(began)
+			if got = strings.TrimSpace(got); err != nil || got != want {
+				t.Errorf("the stage comment for %s gives %q (%v), want %q", issue, got, err, want)
+			}
+			if index == 0 && shown && elapsed > 100*time.Millisecond {
+				t.Errorf("the stage comment lookup took %s, want at most 100 ms", elapsed)
+			}
+		}
+	}
+	for index, specimen := range cases {
+		check(index, specimen.shown)
+	}
+	const publicModel = `SELECT 'visit', session, model FROM events.stage_visits_public WHERE project = 'TL' AND issue_key = 'TL-4' AND vid = 'step/step-TL-4'`
+	if got := store.Query(t, telemetrytest.Reader, publicModel); got != "visit\tlegion-daemon:"+public+"\tfixture-public-model" {
+		t.Errorf("the independent public run's model gives %q", got)
+	}
+	const independentlyPostedSession = `SELECT 'visit', session FROM events.stage_visits_public WHERE vid = 'comment/`
+	if got := store.Query(t, telemetrytest.Reader, independentlyPostedSession+independentComment+"'"); got != "visit\t" {
+		t.Errorf("the separately posted comment visit gives %q", got)
+	}
+	query := `SELECT 'visit', session, model FROM events.stage_visits_public WHERE issue_key = 'TL-4' AND vid = 'comment/` + spacedSession + "'"
+	if got := store.Query(t, telemetrytest.Reader, query); got != "visit\t\t" {
+		t.Errorf("the stage comment with a spaced session line gives %q", got)
+	}
+	for i, row := range headCases {
+		read := fmt.Sprintf("SELECT actor_id, detail FROM events.issue_events_public WHERE issue_key = 'TL-4' AND ref = '%d'", headEvents[i])
+		if got, want := store.Query(t, telemetrytest.Reader, read), row.writer.ID+"\t"+row.detail; got != want {
+			t.Errorf("public comment detail %d is %q, want %q", i, got, want)
+		}
+	}
+	const otherIssue = `SELECT 'visit', session FROM events.stage_visits_public WHERE project = 'TL'
+		AND issue_key = 'TL-1' AND vid = 'handoff/handoff-TL-1' SETTINGS max_memory_usage = 268435456`
+	if got := store.Query(t, telemetrytest.Reader, otherIssue); got != "visit\t"+cases[0].actor.ID {
+		t.Errorf("the visit on the other issue gives %q", got)
+	}
+	writeVisibilities(telemetry.Visibility{Project: public, EventID: 2, Visibility: model.ProjectPrivate})
+	check(0, false)
+	if got := store.Query(t, telemetrytest.Reader, publicModel); got != "visit\t\t" {
+		t.Errorf("the independent run after its project turns private gives %q", got)
+	}
+	const publicSegments = `SELECT DISTINCT sessions FROM events.stage_visit_segments_public
+		WHERE project = 'TL' AND issue_key = 'TL-4' AND vid = 'step/step-TL-4'`
+	if got := store.Query(t, telemetrytest.Reader, publicSegments); got != "[]" {
+		t.Errorf("the stored cut after the run's project turns private gives %q", got)
+	}
+}
+
+func TestPublicLegionEventsShowIdentityOfPublicDeployments(t *testing.T) {
+	store := migratedStore(t)
+	ctx := t.Context()
+	if err := telemetry.StoreSnapshot(ctx, store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: "DEST", Visibility: model.ProjectPublic, EventID: 1},
+		{Project: "PUB2", Visibility: model.ProjectPublic, EventID: 2},
+		{Project: "PRIV2", Visibility: model.ProjectPrivate, EventID: 3},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	admin := store.Client(telemetrytest.Admin)
+	for _, insert := range []string{
+		`INSERT INTO events.legion_state_events
+			(deployment, project, project_key, issue_key, state_id, run, seq, kind, event) VALUES
+			('priv2', 'DEST', 'DEST', 'DEST-1', 'private-state', 'private-run', 1, 'change',
+				'{"kind":"change","issue":"DEST-1","changes":[{"field":"phase","old":null,"new":"planning"}]}'),
+			('pub2', 'DEST', 'DEST', 'DEST-2', 'public-state', 'public-run', 1, 'change',
+				'{"kind":"change","issue":"DEST-2","changes":[{"field":"phase","old":null,"new":"planning"}]}'),
+			('pub2', 'DEST', 'DEST', 'PRIV2-1', 'public-state', 'public-run', 2, 'change',
+				'{"kind":"change","issue":"PRIV2-1","changes":[{"field":"phase","old":null,"new":"planning"}]}')`,
+		`INSERT INTO events.legion_worker_events
+			(deployment, project, project_key, issue_key, run, outbox_key, kind, role, session, event) VALUES
+			('priv2', 'DEST', 'DEST', 'DEST-1', 'private-run', 'outbox:1', 'launch', 'tester', 'ses_private',
+				'{"kind":"launch","issue":"DEST-1","role":"tester","session":"ses_private","resumes":"ses_private_old","start":"resume","release":"private-release"}'),
+			('pub2', 'DEST', 'DEST', 'DEST-2', 'public-run', 'outbox:2', 'launch', 'tester', 'ses_public',
+				'{"kind":"launch","issue":"DEST-2","role":"tester","session":"ses_public","start":"fresh","release":"public-release"}'),
+			('pub2', 'DEST', 'DEST', 'PRIV2-1', 'public-run', 'outbox:3', 'launch', 'tester', 'ses_foreign',
+				'{"kind":"launch","issue":"PRIV2-1","role":"tester","session":"ses_foreign","start":"fresh","release":"public-release"}'),
+			('priv2', 'DEST', 'DEST', 'DEST-1', 'private-run', 'outbox:4', 'prompt', 'tester', 'ses_private',
+				'{"delivery":"private-delivery","send":"private-send","reason":"handoff"}'),
+			('priv2', 'DEST', 'DEST', 'DEST-1', 'private-run', 'outbox:5', 'prompt_result', 'tester', 'ses_private',
+				'{"delivery":"private-delivery","send":"private-send","outcome":"sent"}'),
+			('pub2', 'DEST', 'DEST', 'DEST-2', 'public-run', 'outbox:6', 'prompt', 'tester', 'ses_public',
+				'{"delivery":"public-delivery","send":"public-send","reason":"handoff"}'),
+			('pub2', 'DEST', 'DEST', 'DEST-2', 'public-run', 'outbox:7', 'prompt_result', 'tester', 'ses_public',
+				'{"delivery":"public-delivery","send":"public-send","outcome":"sent"}')`,
+	} {
+		if err := admin.Exec(ctx, insert); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const launch = `SELECT deployment, session, JSONExtractString(event, 'session')
+		FROM events.legion_worker_events_public WHERE issue_key = 'DEST-2' AND kind = 'launch'`
+	if got, want := store.Query(t, telemetrytest.Reader, launch), "pub2\t\t"; got != want {
+		t.Errorf("the launch before a recorded project claim returned %q, want %q", got, want)
+	}
+	insertDispatchEnvelopes(t, store,
+		dispatchEventBy(t, 99701, "DEST", "DEST-2", "handoff.recorded", map[string]any{"phase": "test"},
+			model.Actor{Kind: "session", ID: "ses_public", Project: new("DEST"), Proven: true}),
+		dispatchEventBy(t, 99702, "DEST", "DEST-1", "handoff.recorded", map[string]any{"phase": "test"},
+			model.Actor{Kind: "session", ID: "ses_private", Project: new("PUB2"), Proven: true}))
+	if got, want := store.Query(t, telemetrytest.Reader,
+		"SELECT DISTINCT actor_id FROM events.dispatch_events_public WHERE event_id IN (99701, 99702) ORDER BY actor_id"), "dispatch\nses_public"; got != want {
+		t.Errorf("the two recorded claims returned %q, want %q", got, want)
+	}
+	for _, check := range []struct {
+		view, fields, tail, want string
+	}{
+		{"legion_state_events_public", `issue_key, deployment, state_id, run, JSONExtractString(JSONExtractArrayRaw(event, 'changes')[1], 'new')`,
+			"", "DEST-1\t\t\t\tplanning\nDEST-2\tpub2\tpublic-state\tpublic-run\tplanning"},
+		{"legion_worker_events_public", `issue_key, deployment, run, outbox_key, session, JSONExtractString(event, 'session'), JSONExtractString(event, 'resumes'), JSONExtractString(event, 'start')`,
+			" AND kind = 'launch'", "DEST-1\t\t\t\t\t\t\tresume\nDEST-2\tpub2\tpublic-run\toutbox:2\tses_public\tses_public\t\tfresh"},
+		{"issue_events_public", "issue_key, source, actor_kind, actor_id, session, ref, detail", " AND (source = 'state' OR (source = 'worker' AND kind = 'launch'))",
+			"DEST-1\tstate\tdaemon\t\t\t\tphase=\"planning\"\nDEST-1\tworker\tdaemon\t\t\t\tresume\nDEST-2\tstate\tdaemon\tpub2\t\tpublic-state:public-run:1\tphase=\"planning\"\nDEST-2\tworker\tdaemon\tpub2\tses_public\tpublic-run:outbox:2:0\tfresh"},
+		{"session_releases_public", "issue_key, session, resumes, start, launch_release, loaded_from", "",
+			"DEST-1\t\t\tresume\t\t\nDEST-2\tses_public\t\tfresh\tpublic-release\tses_public"},
+		{"prompts_public", "issue_key, session, delivery, sends", "", "DEST-1\t\t\t1\nDEST-2\tses_public\tpublic-delivery\t1"},
+		{"prompts_by_session_public", "issue_key, session, prompts", "", "DEST-1\t\t1\nDEST-2\tses_public\t1"},
+	} {
+		query := "SELECT " + check.fields + " FROM events." + check.view +
+			" WHERE project = 'DEST' AND issue_key IN ('DEST-1', 'DEST-2', 'PRIV2-1')" + check.tail + " ORDER BY issue_key"
+		if check.view == "issue_events_public" {
+			query += ", source SETTINGS query_plan_join_swap_table = 0"
+		}
+		if got := store.Query(t, telemetrytest.Reader, query); got != check.want {
+			t.Errorf("events.%s returned %q, want %q", check.view, got, check.want)
+		}
+	}
+}
+
 // privateRowsSeen counts what legion_reader reads of project PV and of the row of no project
 // (event 9301): their rows in the two public views.
 func privateRowsSeen(t *testing.T, store *telemetrytest.Store) int {
@@ -806,12 +1648,13 @@ func TestAPrivateProjectsRowsReachNoViewLegionReaderReads(t *testing.T) {
 		}
 		return payload
 	}
+	writer := model.Actor{Kind: "user", ID: "tester"}
 	for _, publish := range []telemetrytest.Publish{
 		dispatchEvent(t, 9100, "PB", "", "project.access_changed", model.ProjectAccessEventPayload{Project: "PB", Change: model.AccessVisibilityChanged, Visibility: model.ProjectPublic}),
 		dispatchEvent(t, 9101, "PB", "PB-1", "issue.updated", issue),
 		dispatchRecord(t, 9102, "PB", "PB-1"),
-		dispatchEvent(t, 9103, "PB", "PB-1", "issue.closed", reasoned("private words", "status", "PV-1")),
-		dispatchEvent(t, 9104, "PB", "PB-1", "issue.updated", reasoned("private words", "status", "PV-1")),
+		dispatchEventBy(t, 9103, "PB", "PB-1", "issue.closed", reasoned("private words", "status", "PV-1"), writer),
+		dispatchEventBy(t, 9104, "PB", "PB-1", "issue.updated", reasoned("private words", "status", "PV-1"), writer),
 		dispatchEvent(t, 9105, "PB", "PB-1", "issue.closed", reasoned("public words", "status", "PB-2")),
 		dispatchEvent(t, 9106, "PB", "PB-1", "issue.updated", reasoned("own words", "", "")),
 		dispatchEvent(t, 9107, "PB", "PB-1", "issue.updated", reasoned("", "rank", "PV-1")),
@@ -1467,6 +2310,10 @@ var laneViews = []struct{ table, view, lane string }{
 func laneMessages(t *testing.T, project string) string {
 	t.Helper()
 	tag := cmp.Or(project, "none")
+	issue := ""
+	if project != "" {
+		issue = project + "-1"
+	}
 	encode := func(value any) string {
 		data, err := json.Marshal(value)
 		if err != nil {
@@ -1479,12 +2326,12 @@ func laneMessages(t *testing.T, project string) string {
 		{"subject": "notifications.legion.lane.state", "body": encode(map[string]any{
 			"event_id": "state-" + tag, "source": "legion", "dedupe_key": "legion-outbox:state-" + tag,
 			"payload": encode(map[string]any{"project": project, "stateId": "store-" + tag, "run": "run-1", "firstSeq": 1, "seq": 1, "at": at,
-				"more": false, "events": []any{map[string]any{"seq": 1, "kind": "change", "issue": "LANE-1"}}}),
+				"more": false, "events": []any{map[string]any{"seq": 1, "kind": "change", "issue": issue}}}),
 		})},
 		{"subject": "notifications.legion.lane.worker", "body": encode(map[string]any{
 			"event_id": "worker-" + tag, "source": "legion", "dedupe_key": "legion-outbox:worker-" + tag,
 			"payload": encode(map[string]any{"project": project, "run": "run-1", "at": at,
-				"events": []any{map[string]any{"kind": "launch", "issue": "LANE-1", "role": "builder", "session": "ses_lane_" + tag}}}),
+				"events": []any{map[string]any{"kind": "launch", "issue": issue, "role": "builder", "session": "ses_lane_" + tag}}}),
 		})},
 		{"subject": "notifications.envoy.refused_message_end.ses_lane", "body": encode(map[string]any{
 			"session_id": "ses_lane_" + tag, "stream_id": "ENVOY_NOTIFICATIONS", "stream_seq": 7, "end": "done", "classes": []string{},
@@ -1562,6 +2409,16 @@ func TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic(t *testing.T) {
 		}
 		if seen := projectsIn(t, store, telemetrytest.Reader, lane.view); seen != "['','PB']" {
 			t.Errorf("legion_reader reads rows of %s in events.%s, want of '' and PB alone", seen, lane.view)
+		}
+	}
+	for _, check := range []struct{ view, fields, want string }{
+		{"legion_state_events_public", "deployment, state_id, run", "\t\t"},
+		{"legion_worker_events_public", "deployment, session, run, JSONExtractString(event, 'session')", "\t\t\t"},
+		{"envoy_delivery_ends_public", "session_id, dispatch_delivery, event", "\t\t{}"},
+	} {
+		query := "SELECT " + check.fields + " FROM events." + check.view + " WHERE project_key = ''"
+		if got := store.Query(t, telemetrytest.Reader, query); got != check.want {
+			t.Errorf("unscoped attribution in %s = %q, want %q", check.view, got, check.want)
 		}
 	}
 	for _, lane := range []string{"legion", "envoy"} {

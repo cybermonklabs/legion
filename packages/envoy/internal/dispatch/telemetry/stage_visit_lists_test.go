@@ -41,7 +41,7 @@ func TestTheVisitListsGiveTheFormerViewsRows(t *testing.T) {
 		{Project: "NXT", EventID: 1, Visibility: model.ProjectPublic}, {Project: "HID", EventID: 1, Visibility: model.ProjectPrivate}}); err != nil {
 		t.Fatal(err)
 	}
-	for _, statement := range slices.Concat(checkStepsFill, edgeFill) {
+	for _, statement := range slices.Concat(checkStepsFill(false), edgeFill) {
 		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), statement); err != nil {
 			t.Fatalf("fill NXT, HID and EDGE: %v", err)
 		}

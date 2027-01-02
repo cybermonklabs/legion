@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -69,11 +70,12 @@ func MigrateWith(ctx context.Context, client *eventstoreaccess.Client, lock Lock
 	}
 	var applied []int
 	err := lock(ctx, func(ctx context.Context, held func(context.Context) error) error {
+		send := migrationExecutor(client)
 		exec := func(ctx context.Context, statement string) error {
 			if err := held(ctx); err != nil {
 				return fmt.Errorf("the run no longer holds the migration key, so it sends no further statement: %w", err)
 			}
-			return client.Exec(ctx, statement)
+			return send(ctx, statement)
 		}
 		if err := exec(ctx, versionTableDDL); err != nil {
 			return fmt.Errorf("make %s: %w", versionTable, err)
@@ -104,6 +106,51 @@ func MigrateWith(ctx context.Context, client *eventstoreaccess.Client, lock Lock
 		return nil
 	})
 	return applied, err
+}
+
+const replicaQuorumParameter = "{event_store_replica_count:UInt32}"
+
+func migrationExecutor(client *eventstoreaccess.Client) func(context.Context, string) error {
+	quorum := 0
+	return func(ctx context.Context, statement string) error {
+		if strings.HasPrefix(statement, "CREATE OR REPLACE VIEW events.public_session_keys\n") {
+			status, err := client.Query(ctx, statement)
+			if err != nil {
+				return err
+			}
+			quorum, err = evidenceReplicaQuorum(status)
+			if err == nil && quorum > 1 {
+				select {
+				case <-time.After(time.Minute):
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return err
+		}
+		if strings.Contains(statement, replicaQuorumParameter) {
+			if quorum == 0 {
+				return errors.New("the ownership fill needs the replica acknowledgements for its lookup view")
+			}
+			statement = strings.ReplaceAll(statement, replicaQuorumParameter, strconv.Itoa(quorum))
+		}
+		return client.Exec(ctx, statement)
+	}
+}
+
+func evidenceReplicaQuorum(status string) (int, error) {
+	replicas := 0
+	for line := range strings.Lines(strings.TrimSpace(status)) {
+		fields := strings.Split(line, "\t")
+		if len(fields) != 5 || fields[2] != "OK" {
+			return 0, errors.New("ClickHouse did not confirm the ownership lookup on every replica")
+		}
+		replicas++
+	}
+	if replicas == 0 {
+		return 0, errors.New("ClickHouse returned no replica acknowledgements for the ownership lookup")
+	}
+	return replicas, nil
 }
 
 type refusal struct {

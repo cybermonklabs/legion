@@ -528,6 +528,16 @@ CONTAINER_PARTS = {
     "telemetry_containers_public_view_isolation_repository_test": [
         "TestAPublicViewOfARepositorysCIReturnsItsSourcesRows",
     ],
+    "telemetry_containers_public_dispatch_writers_test": [
+        "TestPublicAttributionUsesRecordedSessionProjects",
+        "TestPublicDispatchRowsShowWritersOfPublicProjects",
+    ],
+    "telemetry_containers_derived_dispatch_writers_test": [
+        "TestPublicDispatchDerivedRowsShowWritersOfPublicProjects",
+    ],
+    "telemetry_containers_public_legion_deployments_test": [
+        "TestPublicLegionEventsShowIdentityOfPublicDeployments",
+    ],
     "telemetry_containers_node_changed_audience_test": [
         "TestTheConversationTreesEventsOfAPrivateProjectReachNoViewLegionReaderReads",
     ],
@@ -560,6 +570,9 @@ _PART_BUDGETS = {
     "telemetry_containers_reader_batch_test": ("small", 60),
     "telemetry_containers_reader_settings_test": ("small", 60),
     "telemetry_containers_public_view_isolation_repository_test": ("small", 60),
+    "telemetry_containers_public_dispatch_writers_test": ("small", 60),
+    "telemetry_containers_derived_dispatch_writers_test": ("small", 60),
+    "telemetry_containers_public_legion_deployments_test": ("small", 60),
     "telemetry_containers_node_changed_audience_test": ("small", 60),
     "telemetry_containers_bus_writer_test": ("small", 60),
     "telemetry_containers_check_attempt_request_test": ("small", 60),
@@ -719,6 +732,9 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_reader_batch_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_reader_settings_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_repository_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_public_dispatch_writers_test": ("clickhouse_before_public_views_events_quota", 1500),
+    "telemetry_containers_derived_dispatch_writers_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_public_legion_deployments_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_node_changed_audience_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_bus_writer_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempt_request_test": _EXPANDED_MIGRATED_CLICKHOUSE,

@@ -41,6 +41,18 @@ func TestAPhaseVisitIsTheEarlierVisitOfTheSessionsInIt(t *testing.T) {
 	f.worker(d("09:35"), map[string]any{"kind": "prompt", "issue": "TL-52", "role": "architect", "session": "ses_a52", "delivery": "d52", "send": "s52", "reason": "architect start"})
 	f.comment("TL-53", d("09:05"), session("ses_a53"), "Architect notes.")
 	f.handoff("TL-53", d("09:40"), "ses_a53", "architect")
+	const sharedVisit = "TL-57"
+	const known, unknown = "ses_phase_public", "ses_phase_unknown"
+	f.issue(sharedVisit, "issue.created", d("09:00"), d("09:00"), "todo", []string{"type:proof"}, []string{}, "")
+	f.state(sharedVisit, d("09:01"), change("phase", nil, "admitted"), change("slot", nil, 0))
+	f.state(sharedVisit, d("09:01"), change("claim", nil, "working", "architect"))
+	f.comment(sharedVisit, d("09:05"),
+		model.Actor{Kind: "session", ID: known, Project: new(timelineProject), Proven: true}, "First phase notes.")
+	f.handoff(sharedVisit, d("09:10"), known, "architect")
+	f.comment(sharedVisit, d("09:15"), session(unknown), "Second phase notes.")
+	f.handoff(sharedVisit, d("09:20"), unknown, "architect")
+	f.state(sharedVisit, d("09:30"), change("phase", "admitted", "planning"), change("slot", 0, nil))
+	f.state(sharedVisit, d("09:30"), change("claim", "working", nil, "architect"))
 	f.send(store)
 
 	read := func(keys ...string) map[string]string {
@@ -82,6 +94,23 @@ func TestAPhaseVisitIsTheEarlierVisitOfTheSessionsInIt(t *testing.T) {
 		}
 	}
 	restore()
+
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: timelineProject, EventID: 1, Visibility: model.ProjectPublic},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	refreshTimeline(t, store)
+	const storedSessions = `SELECT arraySort(v.sessions) FROM events.issue_timeline_rows FINAL
+		ARRAY JOIN visits AS v WHERE project = 'TL' AND issue_key = 'TL-57' AND v.start_record = 'phase'`
+	if got, want := timelineRows(t, store, storedSessions), "['"+known+"','"+unknown+"']"; got != want {
+		t.Fatalf("the stored phase has sessions %q, want %q", got, want)
+	}
+	const publicSessions = `SELECT arraySort(sessions) FROM events.stage_visits_public
+		WHERE project = 'TL' AND issue_key = 'TL-57' AND start_record = 'phase'`
+	if got, want := store.Query(t, telemetrytest.Reader, publicSessions), "['"+known+"']"; got != want {
+		t.Errorf("the public phase has sessions %q, want %q", got, want)
+	}
 }
 
 // TestAStoredRecoveredLaunchStartsAtItsPostUntilItsMarkAndRefresh: TL-54 is TL-41's shape. The
@@ -96,7 +125,7 @@ func TestAStoredRecoveredLaunchStartsAtItsPostUntilItsMarkAndRefresh(t *testing.
 	f.comment("TL-54", "2026-12-20T20:00:00Z", farm, "Stage started: architect tl-54-architect\nSession: ses_a54\nModel: model-a\nLaunched at: 2026-12-20T10:00:00Z\n"+recoveredLine)
 	store := upgradedStoreWith(t, f, "TL-54\tarchitect\t1\t\\N\tmissing\t11:30\thandoff\tses_a54\t['ses_a54']\nTL-54\tarchitect\t2\t20:00\tstage_started\t\\N\t\tses_a54\t['ses_a54']")
 	markAndRefresh(t, store, "events.issue_facts FINAL", "TL-54")
-	requireStoredVisits(t, store, "after the recovery posts' mark and a refresh", "TL-54\tarchitect\t1\t10:00\tstage_started\t11:30\thandoff\tses_a54\t['ses_a54']")
+	requireStoredVisits(t, store, "after the recovery posts' mark and a refresh", "TL-54\tarchitect\t1\t10:00\tstage_started\t11:30\thandoff\tses_a54\t['ses_a54']", true)
 }
 
 // TestAStoredVisitAfterAPhaseVisitStartsInsideItUntilItsMarkAndRefresh: TL-55 is TL-51's shape. The
@@ -113,7 +142,7 @@ func TestAStoredVisitAfterAPhaseVisitStartsInsideItUntilItsMarkAndRefresh(t *tes
 	const phase = "TL-55\tarchitect\t1\t09:01\tphase\t09:30\tphase\t\t['ses_a55']\n"
 	store := upgradedStoreWith(t, f, phase+"TL-55\tarchitect\t2\t09:05\tfirst_record\t09:40\thandoff\tses_a55\t['ses_a55']")
 	markAndRefresh(t, store, "events.issue_timeline_rows FINAL", "TL-55")
-	requireStoredVisits(t, store, "after the phase visits' mark and a refresh", phase+"TL-55\tarchitect\t2\t\\N\tmissing\t09:40\thandoff\tses_a55\t['ses_a55']")
+	requireStoredVisits(t, store, "after the phase visits' mark and a refresh", phase+"TL-55\tarchitect\t2\t\\N\tmissing\t09:40\thandoff\tses_a55\t['ses_a55']", true)
 }
 
 // architectPhase publishes issue with an admitted phase, and so an architect's phase visit, from 09:01 to 09:30.
@@ -166,24 +195,39 @@ func upgradedStoreWith(t *testing.T, f *timelineFixture, old string) *telemetryt
 		refreshUntilStored(t, store)
 	}
 
-	requireStoredVisits(t, store, "on the release before 20261227063300_stage_visits_phase_session_end", old)
+	requireStoredVisits(t, store, "on the release before 20261227063300_stage_visits_phase_session_end", old, false)
 	store.MigrateSchema(t)
-	requireStoredVisits(t, store, "after the migrations", old)
+	requireStoredVisits(t, store, "after the migrations", old, true)
 	if marked := markedSinceRefresh(t, store); marked != "[]" {
 		t.Fatalf("the migrations mark %s, want no issue", marked)
 	}
 	return store
 }
 
-// requireStoredVisits requires the stored visits, as legion_reader reads them, to be want, those of the
-// issue that upgradedStoreWith was given, and then TL-56's.
-func requireStoredVisits(t *testing.T, store *telemetrytest.Store, when, want string) {
+// requireStoredVisits checks the visit timing and the session fields as each reader sees them.
+func requireStoredVisits(t *testing.T, store *telemetrytest.Store, when, want string, projectWritersOnly bool) {
 	t.Helper()
 	want += "\nTL-56\tarchitect\t1\t09:01\tphase\t09:30\tphase\t\t[]\nTL-56\tarchitect\t2\t10:00\tstage_started\t11:00\tstage_ended\tses_a56\t['ses_a56']"
-	got := store.Query(t, telemetrytest.Reader, "SELECT issue_key, stage, visit, formatDateTime(started_at, '%H:%i'), start_record, formatDateTime(ended_at, '%H:%i'), "+
-		"end_record, session, sessions FROM events.stage_visits_public WHERE project = 'TL' ORDER BY issue_key, stage, visit")
+	const fields = "SELECT issue_key, stage, visit, formatDateTime(started_at, '%H:%i'), start_record, formatDateTime(ended_at, '%H:%i'), end_record, session, sessions FROM events."
+	const ordering = " WHERE project = 'TL' ORDER BY issue_key, stage, visit"
+	const stored = `SELECT issue_key, v.stage, v.visit, formatDateTime(v.started_at, '%H:%i'), v.start_record,
+		formatDateTime(v.ended_at, '%H:%i'), v.end_record, v.session, v.sessions
+		FROM events.issue_timeline_rows FINAL ARRAY JOIN visits AS v WHERE project = 'TL' ORDER BY issue_key, v.stage, v.visit`
+	got := timelineRows(t, store, stored)
 	if got != want {
 		t.Fatalf("the stored visits %s:\n got %s\nwant %s", when, got, want)
+	}
+	if projectWritersOnly {
+		rows := strings.Split(want, "\n")
+		for i, row := range rows {
+			columns := strings.Split(row, "\t")
+			columns[7], columns[8] = "", "[]"
+			rows[i] = strings.Join(columns, "\t")
+		}
+		want = strings.Join(rows, "\n")
+	}
+	if got := store.Query(t, telemetrytest.Reader, fields+"stage_visits_public"+ordering); got != want {
+		t.Fatalf("the public visits %s:\n got %s\nwant %s", when, got, want)
 	}
 }
 

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Public Dispatch event store views show session and service identities and linked run details when exactly one project has a recorded ownership claim and that project is public at read time.
+  Public rows retain event metadata, including person logins. Step results, timing, and answer counts remain readable.
+  Structured attribution in GitHub comments and reviews follows the same session visibility rule.
+  Deployment identifiers in public Legion state and worker views require a public deployment project. A worker session also needs its own recorded ownership claim.
+time: 2027-01-02T02:54:16Z
+custom:
+    Issue: INFRA-10248

@@ -54,7 +54,7 @@ Every view of the store runs as its definer, the login the migrations ran as (`D
 - `legion_bus_writer`, the reader's role, may insert into `events.bus_in` and select from it, and nothing else.
 - `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, and every lane only through its view: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.envoy_delivery_ends_public`, `events.github_deliveries_public`, `events.ci_jobs_public`, `events.ci_runs_public`, `events.ci_markers_public`, and `events.bus_freshness`; the views of GitHub API use, `events.github_use_hourly`, `events.github_refused_hourly`, `events.github_quota` and `events.github_holds`, which leave out the messages of a project not marked public; `events.github_rate_malformed`, which counts the malformed `github_rate` messages of no project and of a project marked public, and names no project; each issue's timeline only through the `_public` view of each timeline view (see "Each issue's timeline"); the document versions, prompts, sessions' releases and blockers' waits only through the `_public` view of each (see "Document versions, prompts, releases and blockers"); each issue's review rounds only through `events.review_rounds_public` (see "Each issue's review rounds"); and the numbers Dispatch shows only through `events.issue_segment_figures_public`, `events.issue_stage_figures_public`, `events.project_ci_runs_public`, `events.project_ci_jobs_public` and `events.project_lead_times_public` (see "Dispatch's reads"). It reads neither `events.bus`, `events.bus_in`, the tables behind those views, `events.dispatch_events_history`, `events.github_rate`, the timeline's tables (`events.issue_facts`, `events.pull_request_credit_events`, `events.pull_request_credits`, `events.project_default_assignees`, `events.pull_request_facts`, `events.pull_request_deliveries`, `events.timeline_changes`, `events.issue_timeline_rows`), the timeline views themselves, the views those `_public` views read, `events.pull_request_reviews`, `events.review_rounds`, Dispatch's views themselves, `events.project_visibility`, `events.project_visibility_ranked`, `events.public_projects` nor `events.private_repositories`.
 - `legion_reader` also reads the step and repository CI views of "Repository CI" below, only through their `_public` views, which keep a repository out as `events.ci_jobs_public` does. Its role sets no read limit; `legion_dispatch_reader`'s 200 MB and 5 s are less than a week of a large repository's jobs reads.
-- `legion_dispatch_reader` reads every table and view below with Dispatch's read limits: 5 s, 2 threads, 2 GB of memory, 200 MB read and 100,000 result rows a query, and a query past one of them fails. A query of that role may lower a limit; it can neither raise one nor take it away by setting it to 0, which ClickHouse reads as no limit. Dispatch filters each of its reads by the viewer's projects.
+- `legion_dispatch_reader` reads the store with Dispatch's read limits: 5 s, 2 threads, 2 GB of memory, 200 MB read and 100,000 result rows a query. The role rejects a query that exceeds a limit or tries to raise a limit or set it to zero. Dispatch filters each of its reads by the viewer's projects.
 - The delivery ledger's tables and views ("The delivery ledger" below) are `legion_dispatch_reader`'s alone for now; `legion_reader` reads none of them. Each reader is to read its own `events.delivery_coverage_<login>` and insert into `events.authoritative_reads`, once the part that makes the readers' logins grants them.
 
 Both reader roles read with ClickHouse's query condition cache off (`use_query_condition_cache = 0`, migration `20261222131609_reader_query_condition_cache`). On 26.8.34.13 the cache can keep a block as matching no row of an outer `WHERE` above a subquery's `PREWHERE` and `LIMIT`, and the same query then skips a row of that block that a later `INSERT` made match (fixed by ClickHouse#121946 in 26.12.3.7, not in 26.8). A readonly user cannot set it per query, so the roles carry it beside their limits; the schema and admin logins keep ClickHouse's default.
@@ -68,6 +68,18 @@ ALTER ROLE legion_reader ON CLUSTER events DROP SETTINGS readonly, log_comment, 
 The private rule: a row that names a project reaches `legion_reader` only when the project is marked public, in `events.public_projects`: by the project's row of `events.project_visibility_ranked` (read with `FINAL`, which keeps the live row of a key) with the greatest (`event_id`, `is_snapshot`, `written_at`), leaving out each history row of an event that has a live stream row (see `events.public_projects`).
 A project the store holds no visibility of is left out until a row marks it public, so the window before Dispatch's first boot snapshot shows nothing of a private project.
 A Dispatch row of no project is left out of the Dispatch views; its `owner` and `parties` say who may read it. A daemon's or the listener's row of no project is kept.
+Public views show a session or service when exactly one project has a recorded ownership claim and that project is public at query time.
+`events.session_project_evidence` stores claims from proven Dispatch actors, trusted service actors, and explicit step run projects.
+The table also stores deployment projects from daemon worker launch subjects.
+`events.public_session_keys` requires one public claimed project and public visibility for every recorded launch project.
+The two reader roles have no direct access to the evidence table. `legion_dispatch_reader` can read the public session lookup for the parameterized snapshot views.
+Raw Dispatch views use `system` and `dispatch` for a writer with hidden or unknown ownership.
+They keep person logins in the actor columns and can return `{}` for a payload whose structured attribution must be withheld.
+Public step rows retain the run's timing, result, and answer counts. The run's own ownership controls its session, model, agent, and linked run details.
+Derived writer fields use the same evidence. Stage visits and visit segments check each stored session separately and leave out sessions whose ownership is hidden or unknown.
+Public Legion state and worker views check the event project and the project of its issue.
+Deployment identifiers require a public deployment project. Worker sessions also require public session ownership.
+Public prompts and session releases use both session ownership and deployment evidence from the worker events that contribute to the row.
 A check result names two issues: Dispatch appends its `result.recorded` and `result.retracted` on the check's issue, and the payload's `issue` names the issue it was recorded on, whose session recorded it.
 Each view that reads a result keeps it only where both issues' projects are marked public (migration `20261224025000_result_recording_project`), so a private issue's key, session and commit never reach `legion_reader` through a public issue's check.
 A `result.superseded` names the check and the two results. An earlier build of Dispatch stored it with a `commit_sha` too, and `events.dispatch_events_public` leaves out each one whose `commit_sha` is not empty (migration `20270101030000_superseded_result_commit`).
@@ -171,6 +183,7 @@ The table has no version column. Until a merge folds them, it can hold two rows 
 | `artifact_id` | `String` | The document's id for a document's event; empty otherwise. |
 | `actor_kind` | `LowCardinality(String)` | Who wrote it: `session`, `user` or another kind Dispatch records. |
 | `actor_id` | `String` | The session id or the person's login. |
+| `actor_projects` | `Array(String)` | The recorded actor project, when present. A session writer contributes its project when the envelope records the session as proved. |
 | `issued_at` | `DateTime64(3, 'UTC')` | The event's time in Dispatch's log: the start of the transaction that wrote it. |
 | `payload` | `String` | The event's own payload, JSON. |
 | `subject` | `String` | One subject the event arrived on. |
@@ -192,6 +205,7 @@ The workflow records of an issue (`step.recorded`, `plan.recorded`, `milestone.r
 | `issue_key` | `String` | The issue the record describes. |
 | `actor_kind` | `LowCardinality(String)` | Who wrote it. |
 | `actor_id` | `String` | The session id or the person's login. |
+| `actor_projects` | `Array(String)` | As `events.dispatch_events`' `actor_projects`. |
 | `issued_at` | `DateTime64(3, 'UTC')` | The event's time in Dispatch's log. |
 | `payload` | `String` | The step, plan or milestone change in JSON. |
 | `subject` | `String` | The subject it arrived on. |
@@ -199,6 +213,8 @@ The workflow records of an issue (`step.recorded`, `plan.recorded`, `milestone.r
 | `owner` | `String` | As `events.dispatch_events`' `owner`. |
 | `parties` | `Array(String)` | As `events.dispatch_events`' `parties`. |
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
+| `run_session` | `String` | The session named by a step record, with any leading `session:` removed. |
+| `run_project` | `String` | The project explicitly recorded for that step's run, where the record supplies one. |
 
 ### events.legion_state_events
 
@@ -647,10 +663,10 @@ Until ClickHouse merges the table under it, the view can hold an event twice: co
 | `project` | `LowCardinality(String)` | As `events.dispatch_events`. |
 | `issue_key` | `String` | As `events.dispatch_events`. |
 | `artifact_id` | `String` | As `events.dispatch_events`. |
-| `actor_kind` | `LowCardinality(String)` | As `events.dispatch_events`. |
-| `actor_id` | `String` | As `events.dispatch_events`. |
+| `actor_kind` | `LowCardinality(String)` | The writer's kind, or `system` for a hidden session. |
+| `actor_id` | `String` | The visible writer's ID or login, or `dispatch` for a hidden session. |
 | `issued_at` | `DateTime64(3, 'UTC')` | As `events.dispatch_events`. |
-| `payload` | `String` | As `events.dispatch_events`. |
+| `payload` | `String` | The event payload with writer attribution projected for the reader. |
 | `subject` | `String` | As `events.dispatch_events`. |
 | `project_key` | `String` | As `events.dispatch_events`; never empty here. |
 | `owner` | `String` | As `events.dispatch_events`. |
@@ -659,7 +675,7 @@ Until ClickHouse merges the table under it, the view can hold an event twice: co
 
 ### events.dispatch_records_public
 
-`events.dispatch_records`' rows under the private rule. `legion_reader` reads Dispatch's records here.
+`events.dispatch_records`' rows under the private rule. `legion_reader` sees the same writer projection as in `events.dispatch_events_public`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -821,6 +837,7 @@ Until ClickHouse merges the table under it, the view can hold an event twice: co
 ### events.envoy_delivery_ends_public
 
 `events.envoy_delivery_ends`' rows under the private rule: a row that names a project marked public, and a row that names none. `legion_reader` reads the listener's `refused_message_end` here.
+The session ID, delivery reference and event JSON require public ownership of the referenced session.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -2538,7 +2555,7 @@ These numbers need an input that no event or view gives today, so no view gives 
 
 ### events.dispatch_events_history
 
-Dispatch's events from Dispatch's own store, the history load's copy (AT-2): the history load writes here and never to `events.dispatch_events`, which the bus fills. The columns of `events.dispatch_events`, keyed by `event_id` alone. A history twin of each live materialized view of the timeline (`events.issue_facts_history_mv`, `events.pull_request_credit_events_history_mv`, `events.project_default_assignees_history_mv`) and of `events.project_visibility_mv` (`events.project_visibility_history_mv`) takes each insert here into the same table as the live view, so a history-only event counts, and a project made private only in the history is kept out of what `legion_reader` reads. An event is one event by its id, whatever project or issue its two copies name (an issue can move between its publish and the load), and its live copy wins: each twin skips an event the live table already gave its target (the issue facts' and credits' twins also skip one whose live copy names no issue, which the issue facts do not take), and where the live copy arrives later and names another project or issue, a superseding view (`events.issue_facts_superseded_mv`, `events.pull_request_credit_events_superseded_mv`, `events.project_default_assignees_superseded_mv`) writes a deleted row (`is_deleted` 1, ranked live) over the history row's key. `source_rank` decides between the two copies; the time a row was written never does. `legion_dispatch_reader` reads it; `legion_reader` does not.
+The history load copies Dispatch events here. The bus fills `events.dispatch_events`. This table has the columns listed below, keyed by `event_id` alone. A history twin of each live materialized view of the timeline (`events.issue_facts_history_mv`, `events.pull_request_credit_events_history_mv`, `events.project_default_assignees_history_mv`) and of `events.project_visibility_mv` (`events.project_visibility_history_mv`) takes each insert here into the same table as the live view, so a history-only event counts, and a project made private only in the history is kept out of what `legion_reader` reads. An event is one event by its id, whatever project or issue its two copies name (an issue can move between its publish and the load), and its live copy wins: each twin skips an event the live table already gave its target (the issue facts' and credits' twins also skip one whose live copy names no issue, which the issue facts do not take), and where the live copy arrives later and names another project or issue, a superseding view (`events.issue_facts_superseded_mv`, `events.pull_request_credit_events_superseded_mv`, `events.project_default_assignees_superseded_mv`) writes a deleted row (`is_deleted` 1, ranked live) over the history row's key. `source_rank` decides between the two copies; the time a row was written never does. `legion_dispatch_reader` reads it; `legion_reader` does not.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -4183,6 +4200,7 @@ Each review GitHub took on a pull request credited to an issue (`events.pull_req
 ### events.review_rounds_public
 
 `events.review_rounds`' rows of projects marked public, less a review of a repository in `events.private_repositories`, and none at all until Dispatch's first visibility snapshot, whose repositories alone say which are private.
+The reviewer's GitHub login and review text remain readable. The view removes structured Legion footers from `body` and shows their parsed attribution when the footer's session has public ownership.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
