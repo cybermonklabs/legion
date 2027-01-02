@@ -10,6 +10,7 @@
 use crate::filter::ARCH_X86_64;
 use crate::guard::gettid;
 use crate::looks::tests::REFUSED_BELOW;
+use crate::mem::tests::Worker;
 use crate::world::{Call, World};
 use crate::{Ask, Fact, Got, Settings, answer};
 use libc::*;
@@ -739,6 +740,7 @@ fn goes_through(programs: &[Vec<&'static Makes>], step: usize, rule: Rule) -> Su
     static ROOTS: AtomicUsize = AtomicUsize::new(0);
     let (next, [first, step]) = (AtomicUsize::new(0), part().unwrap_or([1, step]));
     let one = || {
+        let _at_work = Worker::starts();
         // Its own directory and its own mask for rights, so that this is no other test's.
         assert_eq!(unsafe { unshare(CLONE_FS) }, 0);
         unsafe { umask(0) };
@@ -765,9 +767,7 @@ fn goes_through(programs: &[Vec<&'static Makes>], step: usize, rule: Rule) -> Su
         sums
     };
     std::thread::scope(|scope| {
-        // A run waits for the clock of the files more than it works.
-        let count = 3 * std::thread::available_parallelism().map_or(1, usize::from);
-        let all: Vec<_> = (0..count).map(|_| scope.spawn(one)).collect();
+        let all: Vec<_> = (0..Worker::count()).map(|_| scope.spawn(one)).collect();
         all.into_iter().map(|one| one.join().unwrap()).fold(Sums::default(), Sums::and)
     })
 }
