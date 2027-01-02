@@ -9,10 +9,12 @@ They are not production source.
 
 - `sign-in-waves-stops.go.txt` stops the commits of the server and has the plans.
 
-- `sign-in-waves-size.go.txt` has what `--copies` and `--processors` ask for: the proxy before the processes of a side, and what each process uses in each second.
+- `sign-in-waves-size.go.txt` has what `--copies`, `--processors` and `--pool-connections` ask for: the turns of the processes of a side, the size of a pool, and what each process uses in each second.
 
-- `sign-in-waves-again.go.txt` has the wave `again`: the token requests, which end no test, and the waits of the client.
-  Its numbers are those of `brokerRedialWaitBounds` in `packages/envoy-client/src/nats-connection.ts`, and the configuration in the evidence names them.
+- `sign-in-waves-again.go.txt` has the wave `again`: what a session does until it is in, and the waits of the client.
+  At the hub they are those of `brokerRedialWaitBounds` in `packages/envoy-client/src/nats-connection.ts`, and for a token those of `packages/cipher-client/src/token-client.ts`.
+  When a session drops its token is `REFUSALS_BEFORE_DROP` in `packages/envoy-client/src/nats-credential.ts`.
+  The configuration in the evidence names the waits.
 
 - `sign-in-waves-judge.py` holds the evidence to the limits.
   Missing evidence fails.

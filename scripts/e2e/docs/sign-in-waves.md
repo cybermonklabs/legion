@@ -37,6 +37,10 @@ bash scripts/e2e/sign-in-waves.sh --baseline <40-character-commit> --evidence-di
 - `--processors` is how many processors each of these processes may use, by `GOMAXPROCS`, from 1 to 99.
   Go takes the same number by itself in a pod with that limit.
 
+- `--pool-connections` is how many connections the pool of each database address holds at most, from 1 to 99, by `pool_max_conns`.
+  With `--processors` the default is 8, which is what a pool takes by itself on a machine with eight processors.
+  A limit on a process's processors does not change that number.
+
 - `--compile-only` builds everything and measures nothing.
 
 - `LEGION_WAVES_MORE="<name>=<commit> ..."` adds sides.
@@ -46,7 +50,7 @@ bash scripts/e2e/sign-in-waves.sh --baseline <40-character-commit> --evidence-di
 
 ## At an installation's size
 
-With `--copies` or `--processors` the run has the size of an installation, such as three processes with two processors each:
+With `--copies`, `--processors` or `--pool-connections` the run has the size of an installation, such as three processes with two processors each:
 
 ```sh
 bash scripts/e2e/sign-in-waves.sh --baseline <40-character-commit> --evidence-dir /work/waves --copies 3 --processors 2
@@ -54,13 +58,13 @@ bash scripts/e2e/sign-in-waves.sh --baseline <40-character-commit> --evidence-di
 
 - Every side gets the same size, so the sides stay comparable.
 
-- A small proxy before the processes of a side takes them in turn for the token requests, as a Service does in a cluster.
-  It shares out connections and not requests.
-  Without the two options every token request goes to the first process.
+- Each new connection for token requests goes to the next process of the side, as a Service shares them out in a cluster.
+  It waits while 256 others wait until that process takes them, so the kernel drops none.
+  Without the three options every token request goes to the first process.
 
 - Each round of the plan `stops` also has a wave `again` on `main`.
 
-Without the two options each side has two processes without a limit.
+Without the three options each side has two processes without a limit.
 
 ## The sides
 
@@ -103,9 +107,15 @@ A wave `again` shows how long a real return takes, where the others compare two 
 - Then the paths are there again, and the wave begins.
   Each session gets a second token from the auth service and signs in.
 
-- A session that is refused waits as the TypeScript client does: 2 to 4 seconds, twice as long each time, and 10 to 20 at most.
+- A session that the hub refuses waits as the TypeScript client does: 2 to 4 seconds, twice as long each time, and 10 to 20 at most.
   The wait counts from the start of its last try.
-  A token request that brings no token is repeated after the same waits, or later where the auth service asks for that.
+
+- At the second "Authorization Violation" a session drops its token, gets another one from the auth service, and dials again at once.
+  It does that once.
+
+- A token request that brings no usable token is repeated after 30 seconds while the session holds a token that still stands.
+  Without one it is repeated after 7.5 to 15 seconds, then twice as long each time, and after 30 to 60 at most.
+  It waits longer where the auth service asks for that.
 
 - The wave may take ten minutes and always leaves its record, also where sessions are still out.
   Any other wave ends the run after five minutes.
@@ -132,7 +142,7 @@ It shows what a hang does to a sign-in that shares its commit with nobody.
 
 - In the plan `alone`, a hang of up to 500 ms refuses no session of the candidate.
 
-- In each wave `again`, all sessions are in after five minutes.
+- In each wave `again`, all sessions are in after five minutes, and no connection is cut after it got in.
   The wave is not measured where the sessions that were in are not as many as the paths that were stored as in use.
 
 The judge takes the number of processes from the record of the run.
@@ -168,10 +178,12 @@ It writes the verdict into the second file, prints the table and each missed lim
 - `events.jsonl` has one line for each wave, with the refusals by what the client was told and by the auth service's own reason.
   `connection_cut` is the state of the cut that each process logged, and `ended_rows` the rows of each table of ended pods and accounts right before the wave.
   `seconds` has one entry for each second from the start of the wave until the last session was in: how many were in, how many were refused in it, and the processor time in ms of each process and of the pod.
-  A wave `again` also says how many sessions were in after five minutes, how many paths were stored as in use (`renewed`), what came of the token requests that brought no token, and when the last token came.
+  A wave `again` also says how many sessions were in after five minutes, how many dropped their token (`refused_twice`), how many paths were stored as in use (`renewed`), what came of the token requests that brought no usable token, and when the last session had its first new token.
+  A line `broken_wave` is a wave whose record is not whole, since the driver ended after it, as where a process died.
+  A line `tokens` says which requests were sent again while the sessions got their tokens between the waves.
   The script prints each of these lines at once, after the word `WAVES`, so the output of a run that was cut off still has its finished waves.
 
-  The first lines are the database's settings and the configuration, with the number of processes, the processors of each and of the pod, and the client's waits.
+  The first lines are the database's settings and the configuration, with the number of processes, the processors of each and of the pod, the connections of a pool, and the client's waits at the hub and for a token.
 
 - `summary.json` is the verdict with its tables.
 

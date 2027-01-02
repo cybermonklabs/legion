@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	randv2 "math/rand/v2"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -26,45 +27,58 @@ const (
 	wavesAgainWorkers = 1000
 )
 
-const (
-	wavesClientFirst = 4 * time.Second
-	wavesClientMost  = 20 * time.Second
+// wavesWaits are the waits of our TypeScript client between two tries: the first lasts from half of first to all of
+// it, and each later one twice as long, up to most.
+type wavesWaits struct{ first, most time.Duration }
+
+// The client dials the hub again after wavesRedials (brokerRedialWaitBounds), and asks for a token again after
+// wavesTrades (RETRY_FIRST_WAIT_MS). While it holds a live token that names no path, it asks wavesPathAskEvery
+// after each answer (PATH_ASK_EVERY_MS).
+var (
+	wavesRedials = wavesWaits{4 * time.Second, 20 * time.Second}
+	wavesTrades  = wavesWaits{15 * time.Second, 60 * time.Second}
 )
 
+const wavesPathAskEvery = 30 * time.Second
+
+// wavesDropsAt is the "Authorization Violation" at which the client drops its token and asks for another
+// (REFUSALS_BEFORE_DROP), once until it is in.
+const wavesDropsAt = 2
+
 const (
-	wavesAskLasts  = 30 * time.Second
-	wavesBusyLasts = 2 * time.Minute
+	wavesAskLasts    = 30 * time.Second
+	wavesRepeatLasts = 2 * time.Minute
 )
 
-func wavesClientWaitBounds(tries int) (least, most time.Duration) {
-	most = min(wavesClientMost, wavesClientFirst<<min(tries-1, 10))
+func (w wavesWaits) bounds(tries int) (least, most time.Duration) {
+	most = min(w.most, w.first<<min(tries-1, 10))
 	return most / 2, most
 }
 
-func wavesClientWaits() (bounds [][]int64) {
-	for tries, most := 1, time.Duration(0); most < wavesClientMost; tries++ {
+func (w wavesWaits) all() (bounds [][]int64) {
+	for tries, most := 1, time.Duration(0); most < w.most; tries++ {
 		var least time.Duration
-		least, most = wavesClientWaitBounds(tries)
+		least, most = w.bounds(tries)
 		bounds = append(bounds, wavesMilliseconds([]time.Duration{least, most}))
 	}
 	return bounds
 }
 
-func wavesClientWait(ctx context.Context, tries int, tried time.Time, asked time.Duration) {
-	least, most := wavesClientWaitBounds(tries)
-	testwait.Within(ctx.Done(), max(asked, time.Until(tried.Add(least+randv2.N(most-least)))))
+func (w wavesWaits) one(tries int) time.Duration {
+	least, most := w.bounds(tries)
+	return least + randv2.N(most-least)
 }
 
-func wavesPastBusy(ctx context.Context, send func() (status int, after time.Duration)) {
-	ctx, cancel := context.WithTimeout(ctx, wavesBusyLasts)
+// wavesRepeat sends until send is done, for wavesRepeatLasts at most.
+func wavesRepeat(ctx context.Context, send func() (done bool, after time.Duration)) {
+	ctx, cancel := context.WithTimeout(ctx, wavesRepeatLasts)
 	defer cancel()
 	for tries := 1; ctx.Err() == nil; tries++ {
-		tried := time.Now()
-		status, after := send()
-		if status != http.StatusServiceUnavailable {
+		done, after := send()
+		if done {
 			return
 		}
-		wavesClientWait(ctx, tries, tried, after)
+		testwait.Within(ctx.Done(), max(after, wavesRedials.one(tries)))
 	}
 }
 
@@ -104,25 +118,62 @@ func (s *wavesSide) ask(ctx context.Context, session wavesSession) (wavesAnswer,
 	return wavesAnswer{response.StatusCode, time.Duration(after) * time.Second, told.Token, told.Path, told.Problem, told.Refusal}, nil
 }
 
-func (s *wavesSide) secondToken(ctx context.Context, i int, tell func(string)) {
+// told is why an answer that came with err is not the token that was wanted.
+func (a wavesAnswer) told(err error) string {
+	switch {
+	case err != nil:
+		return "no_answer"
+	case a.token != "":
+		return cmp.Or(a.problem, "another_path")
+	}
+	return strconv.Itoa(a.status)
+}
+
+// freshToken gets session i a token that names the side's path. live says whether it still holds another one.
+func (s *wavesSide) freshToken(ctx context.Context, i int, live bool, tally *wavesTally) {
 	for tries := 1; ctx.Err() == nil; tries++ {
-		tried := time.Now()
 		answer, err := s.ask(ctx, s.sessions[i])
-		switch {
-		case err == nil && answer.token != "" && answer.path == s.path:
+		if err == nil && answer.token != "" && answer.path == s.path {
 			s.sessions[i].token = answer.token
 			return
-		case ctx.Err() != nil:
-			return
-		case err != nil:
-			tell("no_answer")
-		case answer.token != "":
-			tell(cmp.Or(answer.problem, "another_path"))
-		default:
-			tell(strconv.Itoa(answer.status))
 		}
-		wavesClientWait(ctx, tries, tried, answer.after)
+		if ctx.Err() != nil {
+			return
+		}
+		tally.with(func() { tally.tokens[answer.told(err)]++ })
+		wait := wavesPathAskEvery
+		if live = live || err == nil && answer.token != ""; !live {
+			wait = wavesTrades.one(tries)
+		}
+		testwait.Within(ctx.Done(), max(wait, answer.after))
 	}
+}
+
+// comeBack signs session i in as our TypeScript client does once the paths can be read again: it holds a token
+// that names no path, so it gets another one first.
+func (s *wavesSide) comeBack(ctx context.Context, i int, tally *wavesTally) net.Conn {
+	s.freshToken(ctx, i, true, tally)
+	tally.with(func() { tally.lastToken = max(tally.lastToken, time.Since(tally.began)) })
+	var due time.Time
+	for tries, violations := 0, 0; ctx.Err() == nil; {
+		if now := time.Now(); !now.Before(due) {
+			tries++
+			due = now.Add(wavesRedials.one(tries))
+		}
+		connection, err := s.signIn(ctx, s.sessions[i])
+		if tally.answered(err) {
+			return connection
+		}
+		if wavesTold(err) == wavesViolation {
+			if violations++; violations == wavesDropsAt {
+				tally.with(func() { tally.refusedTwice++ })
+				s.freshToken(ctx, i, false, tally)
+				continue
+			}
+		}
+		testwait.Within(ctx.Done(), time.Until(due))
+	}
+	return nil
 }
 
 func (s *wavesSide) withoutPaths(t *testing.T, do func()) {

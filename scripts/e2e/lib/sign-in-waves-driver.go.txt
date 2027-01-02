@@ -58,7 +58,8 @@ type wavesSession struct {
 
 // wavesSide is one build of the auth service with a hub and databases of its own: the processes of it in the
 // hub's one queue group, which cut the connections of ended rights. A legacy side offers the old path alone
-// and has no database for the login. front is where its sessions ask for their tokens, which name path.
+// and has no database for the login. Its sessions ask for their tokens at front, and each token names path. Where
+// the run has a size, no process listens at front: dialsInTurn takes each connection to one of them.
 type wavesSide struct {
 	name, hub         string
 	mainURL, loginURL string
@@ -147,7 +148,7 @@ func newWavesSide(t *testing.T, name, binary string, count, endedRows int, size 
 		}
 	}
 	writeCutToken()
-	env := append(append(exchangeEnv(t, s.mainURL, cluster, github, int(wavesTokenLasts.Seconds())), calloutSeedEnv(t, keys)...), giveUpLine(t),
+	env := append(append(exchangeEnv(t, size.database(t, s.mainURL), cluster, github, int(wavesTokenLasts.Seconds())), calloutSeedEnv(t, keys)...), giveUpLine(t),
 		"BROKER_NATS_URLS="+hub, "BROKER_NATS_K8S_AUDIENCE=envoy-nats", "BROKER_TRUSTED_PROXY_HEADER=X-Forwarded-For",
 		"BROKER_NATS_SERVICES=operator/-/*=system:serviceaccount:envoy-operator:envoy-operator connection-cut/-/*="+cutBroker,
 		"BROKER_NATS_SERVER_NAMES="+wavesHubName(t, s.hub), natscred.ServiceTokenFileEnvVar+"="+cutToken,
@@ -157,26 +158,19 @@ func newWavesSide(t *testing.T, name, binary string, count, endedRows int, size 
 		s.path = "legacy"
 	} else {
 		s.loginURL = storetest.DatabaseURL(t)
-		env = append(env, offersNative, startsOnNative, "BROKER_NATS_NATIVE_INSTALL="+pathInstall, "BROKER_NATS_LOGIN_DATABASE_URL="+s.loginURL)
+		env = append(env, offersNative, startsOnNative, "BROKER_NATS_NATIVE_INSTALL="+pathInstall, "BROKER_NATS_LOGIN_DATABASE_URL="+size.database(t, s.loginURL))
 	}
 	if size.processors > 0 {
 		env = append(env, "GOMAXPROCS="+strconv.Itoa(size.processors))
 	}
-	var front net.Listener
 	if size.given {
-		if front, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = front.Close() })
-		s.front = "http://" + front.Addr().String()
+		s.front = "http://127.0.0.1:1"
 		env = append(env, "BROKER_PUBLIC_URL="+s.front)
 	}
 	for range size.copies {
 		s.brokers = append(s.brokers, startBroker(t, brokerOptions{Binary: binary, Env: env}))
 	}
-	if size.given {
-		go wavesInTurn(front, s.brokers)
-	} else {
+	if !size.given {
 		s.front = "http://" + s.brokers[0].Addr
 	}
 	s.logged = make([]int, len(s.brokers))
@@ -188,32 +182,44 @@ func newWavesSide(t *testing.T, name, binary string, count, endedRows int, size 
 
 	base := brokerTransport.Clone()
 	base.MaxIdleConns, base.MaxIdleConnsPerHost = 0, wavesAgainWorkers
-	base.DialContext = wavesTokenDial
+	if base.DialContext = wavesTokenDial; size.given {
+		base.DialContext = s.dialsInTurn()
+	}
 	t.Cleanup(base.CloseIdleConnections)
-	token := func(i int, path string) {
+	token := func(i int, path string, tell func(string)) {
 		p, account := s.sessions[i], owners[i%len(owners)]
 		if p.key == nil {
 			p = wavesSession{name: fmt.Sprintf("ses_waves_%05d", i), key: proofKey(t)}
 			from := wavesFrom{base: base, address: fmt.Sprintf("10.%d.%d.%d", i>>16&255, i>>8&255, i&255)}
 			p.client = &http.Client{Transport: cipherclient.NewDPoPTransport(p.key, from)}
 			live := &liveBroker{base: s.front, plain: &http.Client{Transport: from}}
-			wavesPastBusy(t.Context(), func() (status int, after time.Duration) {
-				status, answer := live.registerPodSession(t, mintPodToken(t, cluster, key, account, enrolmentAudience, "pod-of-"+p.name), p.name, "", accountToken(t, cluster, key, registrarAccount))
-				if status != http.StatusOK && status != http.StatusServiceUnavailable {
-					t.Errorf("registering the pod of %s = %d %v, want 200", p.name, status, answer)
+			var status int
+			var said map[string]any
+			wavesRepeat(t.Context(), func() (done bool, after time.Duration) {
+				status, said = live.registerPodSession(t, mintPodToken(t, cluster, key, account, enrolmentAudience, "pod-of-"+p.name), p.name, "", accountToken(t, cluster, key, registrarAccount))
+				if status != http.StatusOK {
+					tell("registration_" + strconv.Itoa(status))
 				}
-				return status, 0
+				return status == http.StatusOK, 0
 			})
+			if status != http.StatusOK {
+				t.Errorf("registering the pod of %s = %d %v, want 200", p.name, status, said)
+				return
+			}
 		}
 		p.form = exchangeForm(mintPodToken(t, cluster, key, account, exchangeAudience, "pod-of-"+p.name), p.name)
 		p.form.Set("envoy_paths", "legacy native")
 		var answer wavesAnswer
 		var err error
-		wavesPastBusy(t.Context(), func() (status int, after time.Duration) {
+		got := false
+		wavesRepeat(t.Context(), func() (done bool, after time.Duration) {
 			answer, err = s.ask(t.Context(), p)
-			return answer.status, answer.after
+			if got = err == nil && answer.token != "" && answer.path == path && (path != "" || answer.problem == wavesTryAgain); !got {
+				tell(answer.told(err))
+			}
+			return got, answer.after
 		})
-		if err != nil || answer.token == "" || answer.path != path || path == "" && answer.problem != wavesTryAgain {
+		if !got {
 			t.Errorf("the token of %s = %d %s (%v) on the path %q with the problem %q, want one on %q", p.name, answer.status, answer.refusal, err, answer.path, answer.problem, path)
 			return
 		}
@@ -224,14 +230,22 @@ func newWavesSide(t *testing.T, name, binary string, count, endedRows int, size 
 		writeCutToken()
 		var next atomic.Int64
 		var working sync.WaitGroup
+		var mu sync.Mutex
+		repeated := map[string]int{}
+		tell := func(what string) {
+			mu.Lock()
+			defer mu.Unlock()
+			repeated[what]++
+		}
 		for range workers {
 			working.Go(func() {
 				for i := int(next.Add(1)) - 1; i < len(s.sessions) && !t.Failed(); i = int(next.Add(1)) - 1 {
-					token(i, path)
+					token(i, path, tell)
 				}
 			})
 		}
 		working.Wait()
+		wavesEmit(t, map[string]any{"kind": "tokens", "side": s.name, "path": path, "repeated": repeated})
 		if t.Failed() {
 			t.FailNow()
 		}
@@ -370,7 +384,8 @@ func TestSignInWaves(t *testing.T) {
 	}
 	wavesEmit(t, map[string]any{
 		"kind": "configuration", "plan": plan, "sides": names, "sessions": count, "rounds": rounds, "hangs_ms": wavesMilliseconds(hangs), "ended_rows": endedRows,
-		"processes": size.copies, "processors": size.processors, "pod_processors": wavesPodProcessors(), "again": again, "client_waits_ms": wavesClientWaits(),
+		"processes": size.copies, "processors": size.processors, "pod_processors": wavesPodProcessors(), "again": again, "pool_connections": size.pool,
+		"client_waits_ms": wavesRedials.all(), "token_waits_ms": wavesTrades.all(), "path_wait_ms": wavesPathAskEvery.Milliseconds(),
 	})
 	defer func() {
 		for _, s := range sides {

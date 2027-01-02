@@ -118,6 +118,7 @@ class Judge(unittest.TestCase):
             ({"in_after_five_minutes": 21699}, "21699 of 21700 sessions were in after five minutes"),
             ({"hub_lost": 1}, "not measured"),
             ({"listen_drops": 1}, "not measured"),
+            ({"cut": 1}, "1 connections cut after they were in"),
             ({"connection_cut": ["on", "off"]}, "not measured"),
             ({"renewed": 21699}, "not measured, since 21700 sessions were in and 21699 stored that their path is in use"),
         ):
@@ -130,6 +131,12 @@ class Judge(unittest.TestCase):
         nobody[-1].update({"in": 0, "in_after_five_minutes": 0, "renewed": 0})
         self.assertEqual(len(self.failures(nobody)), 1)
         self.assertEqual(["main, again: 4 of 5 waves"], self.failures(again[:-1]))
+        broken = copy.deepcopy(again)
+        broken[-1] = {"kind": "broken_wave", "wave": "again", "hang_ms": 0, "side": "main", "turn": 4, "in": 9, "sessions": 21700}
+        self.assertEqual(
+            ["main, again: 4 of 5 waves", "main, again, 0 ms, turn 4: not measured, since the driver ended before its record was whole, with 9 of 21700 sessions in"],
+            self.failures(broken),
+        )
 
     def test_the_use_of_each_process_is_told_and_not_judged(self):
         events = evidence(processes=2, processors=2, pod_processors=20, rounds=1, hangs_ms=[0])

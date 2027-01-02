@@ -61,6 +61,8 @@ def judge_again(configuration, waves):
         for turn, event in sorted(each.items()):
             where = f"{side}, again, turn {turn}"
             failures += unmeasured(where, side, event, configuration)
+            if event["cut"]:
+                failures.append(f"{where}: {event['cut']} connections cut after they were in")
             if event["renewed"] != event["in"]:
                 failures.append(f"{where}: not measured, since {event['in']} sessions were in and {event['renewed']} stored that their path is in use")
             if event["in_after_five_minutes"] != event["sessions"]:
@@ -163,6 +165,10 @@ def judge(events):
     if configuration["plan"] not in limits:
         return {"passed": False, "qualifies": False, "failures": [f"no limits are known for the plan {configuration['plan']}"], "table": []}
     failures, table = limits[configuration["plan"]](configuration, events)
+    failures += [
+        f"{event['side']}, {event['wave']}, {event['hang_ms']} ms, turn {event['turn']}: not measured, since the driver ended before its record was whole, with {event['in']} of {event['sessions']} sessions in"
+        for event in events if event["kind"] == "broken_wave"
+    ]
     full = configuration["plan"] == "stops" and all(configuration[name] >= count for name, count in FULL.items())
     return {"passed": not failures, "qualifies": full and not failures, "failures": failures, "table": table, "use": use(configuration, events), "configuration": configuration}
 
