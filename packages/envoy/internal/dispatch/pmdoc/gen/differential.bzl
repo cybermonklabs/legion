@@ -16,12 +16,15 @@ package the test imports.
 pmdoc_differential_base builds the base, as differential.sh builds one: the files pmdoc_base holds
 (bazel/change_base.bzl, archive = True: the packages pmdoc's test imports, and go.mod and go.sum,
 at LEGION_BASE_SHA, as files.tar), with the head's reading (differential_test.go) in place of the
-base's and no judgment (differential_gate_test.go).
+base's and without differential_gate_test.go: an older base holds that file, which does not compile
+beside the head's reading.
 It reads the head's proxy when both pin files match byte for byte.
 When either file differs, it reads the proxy acquired from pmdoc_base_modules.
 The output directory holds the comparison state and, under base, `pmdoc.test`.
 Under none or unset, the action writes only `state`.
 """
+
+load("//bazel/bun:repositories.bzl", "bun_install_inputs")
 
 _MODULE = "packages/envoy/"
 
@@ -48,6 +51,46 @@ pmdoc_comparison_proxy = repository_rule(
         "base_state": attr.label(mandatory = True, allow_single_file = True),
         "head_pins": attr.label_list(mandatory = True, allow_empty = False, allow_files = True),
     },
+)
+
+def _pmdoc_comparison_install_impl(rctx):
+    state = rctx.path(rctx.attr.base_state)
+    install = "@bun_checkout//:install"
+    if rctx.read(state).strip() == "base":
+        base = state.dirname.get_child("files")
+        head = rctx.path(rctx.attr.package_json).dirname
+        inputs = bun_install_inputs(rctx, base)
+        if inputs != bun_install_inputs(rctx, head) or any([_bytes(rctx, base, path) != _bytes(rctx, head, path) for path in inputs[0]]):
+            install = "@pmdoc_base_checkout//:install"
+
+    rctx.file("BUILD.bazel", """\
+alias(
+    name = "install",
+    actual = {install},
+    visibility = ["//visibility:public"],
+)
+""".format(install = repr(str(Label(install)))), executable = False)
+    return rctx.repo_metadata(reproducible = True)
+
+def _bytes(rctx, root, path):
+    return rctx.read(root.get_child(path))
+
+pmdoc_comparison_install = repository_rule(
+    implementation = _pmdoc_comparison_install_impl,
+    attrs = {
+        "base_state": attr.label(mandatory = True, allow_single_file = True),
+        "package_json": attr.label(mandatory = True, allow_single_file = True),
+    },
+)
+
+def _pmdoc_main_impl(rctx):
+    ref = "main" if rctx.getenv("GITHUB_REF") == "refs/heads/main" else "other"
+    rctx.file("ref", ref + "\n", executable = False)
+    rctx.file("BUILD.bazel", 'exports_files(["ref"], visibility = ["//visibility:public"])\n', executable = False)
+
+pmdoc_main = repository_rule(
+    implementation = _pmdoc_main_impl,
+    doc = "ref: one line, main in a run of a commit on main (GITHUB_REF), and other in each other run.",
 )
 
 def _repository_path(file):
@@ -151,4 +194,46 @@ pmdoc_differential_base = rule(
     },
     toolchains = ["@rules_go//go:toolchain"],
     doc = "The change base's state and, where it has a base, pmdoc's test binary built from the base's files, offline (differential-build.sh).",
+)
+
+def _pmdoc_differential_base_editor_impl(ctx):
+    state, editor = _base_parts(ctx.attr.editor)
+    _, pmdoc = _base_parts(ctx.attr.pmdoc)
+    archives = [files["files.tar"] for files in [editor, pmdoc] if "files.tar" in files]
+    install = ctx.attr.install[DefaultInfo]
+    output = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run(
+        executable = ctx.executable._build,
+        arguments = [
+            state.path,
+            output.path,
+            ctx.file._bun.path,
+            ctx.file._publisher.path,
+            ctx.file.install.path,
+            str(len(archives)),
+        ] + [file.path for file in archives + ctx.files.reading],
+        inputs = depset(
+            [state, ctx.file._bun, ctx.file._publisher] + archives + ctx.files.reading,
+            transitive = [install.files, install.default_runfiles.files],
+        ),
+        outputs = [output],
+        env = {"PATH": "/usr/bin:/bin"},
+        execution_requirements = {"block-network": "1"},
+        mnemonic = "PmdocDifferentialEditor",
+        progress_message = "Bundling the base's editor for %{label}",
+    )
+    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles([output]))]
+
+pmdoc_differential_base_editor = rule(
+    implementation = _pmdoc_differential_base_editor_impl,
+    attrs = {
+        "editor": attr.label(mandatory = True, doc = "The change_base :base, with archive = True, of the editor's sources."),
+        "install": attr.label(mandatory = True, allow_single_file = True, doc = "The install of the base's manifests and lockfile."),
+        "pmdoc": attr.label(mandatory = True, doc = "The change_base :base, with archive = True, that holds the base's own adapter, block schema and texts."),
+        "reading": attr.label_list(mandatory = True, allow_files = True, doc = "The head's program that reads each text, which the base's bundle holds in place of its own."),
+        "_build": attr.label(default = Label("//packages/envoy/internal/dispatch/pmdoc/gen:base-editor-build.sh"), executable = True, cfg = "exec", allow_single_file = True),
+        "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
+        "_publisher": attr.label(default = "//bazel/tools:bun-checkout.sh", allow_single_file = True),
+    },
+    doc = "The base's editor as one file, with its block schema and its texts; nothing but the state where there is no base.",
 )
