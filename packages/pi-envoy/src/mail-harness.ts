@@ -20,11 +20,13 @@ import {
   type PersonMessage,
   type Placed,
   type SessionMailHarness,
+  type TakenBack,
 } from "@legion/envoy-client/host/session-mail-host";
 import type { AcceptedUserTurnDelivery } from "@legion/pi-shared/accept-user-turn";
 import type { AcceptedUserTurn } from "@legion/pi-shared/dispatch-user-turn";
 import type { ContentBlock, SideTurn } from "@legion/pi-shared/pi-types";
 import {
+  attemptShown,
   findAnswer,
   OMP_STOP_NOT_KNOWN,
   STOP_WITHDREW,
@@ -222,7 +224,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
       async () => "seen"
     );
 
-  const typedUnder = new Map<string, { isBack: boolean }>();
+  const typedUnder = new Map<string, { isBack: boolean; sendings: number }>();
   const typeInput = (
     message: PersonMessage,
     mode: AcceptedUserTurn["mode"],
@@ -230,11 +232,19 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
   ): Placed<PersonEnd> => {
     const { delivery, identity, lines } = message;
     const { id, body } = delivery;
-    let queue = { isBack: false };
+    let queue = { isBack: false, sendings: 0 };
     const leaveQueue = (): void => {
       if (typedUnder.get(id) === queue) typedUnder.delete(id);
     };
-    return place<PersonEnd>(
+    const takeQueued = (forStop: boolean): TakenBack => {
+      if (queue.isBack) return "taken";
+      const word = unwritten.takeBackTagged(id, forStop);
+      if (word !== "taken") return word;
+      queue.isBack = true;
+      leaveQueue();
+      return word;
+    };
+    const placed = place<PersonEnd>(
       async (work) => {
         const claim = lineClaim((effect) => {
           leaveQueue();
@@ -251,6 +261,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         host.requireHere();
         records.took(identity);
         queue = typedUnder.get(id) ?? queue;
+        queue.sendings += 1;
         typedUnder.set(id, queue);
         unwritten.awaitTurn(id, {
           sessionID: sessionId,
@@ -278,15 +289,12 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
           throw new NeverShownError(`Oh My Pi handled the input as ${handled ?? "nothing"}`);
         work.end({ kind: "answered-command", result: reply });
       },
-      async (forStop) => {
-        if (queue.isBack) return "taken";
-        const word = unwritten.takeBackTagged(id, forStop);
-        if (word !== "taken") return word;
-        queue.isBack = true;
-        leaveQueue();
-        return word;
-      }
+      async (forStop) => takeQueued(forStop)
     );
+    return {
+      ...placed,
+      takeUnrun: async () => takeQueued(true) === "taken" && queue.sendings === 1,
+    };
   };
 
   const accepted = async (
@@ -340,6 +348,10 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
       findAnswer(host.dispatch, sessionId, delivery, () => records.answered(delivery)),
     post: host.post,
     mayHaveSeen: (identity) => records.mayOwnLine(identity),
+    async mayHaveTaken(delivery, attempts) {
+      const shown = await attemptShown(host.dispatch, sessionId, delivery).catch(() => undefined);
+      return shown === undefined || attempts.some((attempt) => shown.accepted.includes(attempt));
+    },
     isUnread: async ({ row }) => host.isUnread(row),
     stillHandling: host.stillHandling,
   };

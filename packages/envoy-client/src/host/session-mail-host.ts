@@ -40,6 +40,7 @@ import {
   isSameAttempt,
   isSameMessage,
   MAY_BE_A_REPEAT,
+  mayRepeat,
   SHOWN_BEFORE_UPDATE_REFUSAL,
 } from "./identity";
 import { wasTakenBack } from "./legacy-takeover";
@@ -168,6 +169,7 @@ export type TakenBack = "taken" | "seen" | "not-known";
 
 export interface Placed<Effect> extends DeliveryWork<Effect> {
   readonly takeBack: (forStop?: boolean) => Promise<TakenBack>;
+  takeUnrun?(): Promise<boolean>;
 }
 
 export type Acceptance =
@@ -219,6 +221,7 @@ export interface SessionMailHarness {
   ): Promise<void>;
   readonly knowsHandOver?: ((identity: HandledIdentity) => boolean) | undefined;
   mayHaveSeen(identity: HandledIdentity): Promise<boolean>;
+  mayHaveTaken?(delivery: DispatchDelivery, attempts: readonly number[]): Promise<boolean>;
   isUnread?(line: DurableEffect): Promise<boolean>;
   stillHandling(identity: HandledIdentity): Promise<ConfirmedOutcome> | undefined;
 }
@@ -329,6 +332,7 @@ interface OpenMail {
   readonly signal: AbortSignal;
   mayRun: boolean;
   mayHaveBeenSeen: boolean;
+  earlier: EarlierTries;
   lines: readonly string[];
   isLeaving: boolean;
   isKept: boolean;
@@ -352,6 +356,12 @@ interface OpenMail {
   isHandingOn?: boolean;
 }
 
+interface EarlierTries {
+  readonly isBegun: boolean;
+  readonly asked: readonly number[];
+}
+const NO_EARLIER: EarlierTries = { isBegun: false, asked: [] };
+const mayRepeatEarlier = ({ isBegun, asked }: EarlierTries): boolean => isBegun || asked.length > 0;
 type SettledWork = DeliveryWork<ConfirmedOutcome | ImportedOutcome>;
 interface Held {
   readonly by: "row" | "debt" | "outcome" | undefined;
@@ -363,6 +373,7 @@ interface Standing extends Omit<Held, "by"> {
   readonly by: Held["by"] | "name" | "earlier";
   readonly fate: "shown" | "refused" | "not-known" | "not-shown";
   readonly mayHaveBeenSeen: boolean;
+  readonly earlier: EarlierTries;
 }
 interface SavedAnswer {
   readonly promise: Promise<undefined>;
@@ -716,8 +727,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       if (takingBack === undefined) queued.delete(placed);
     };
     const placed: Placed<Effect> = {
-      admitted: given.admitted,
-      effect: given.effect,
+      ...given,
       takeBack: (forStop) => {
         takingBack ??= given.takeBack(forStop).finally(() => {
           takingBack = undefined;
@@ -979,6 +989,14 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     return true;
   };
 
+  const settleEarlier = async (entry: OpenMail, person: DispatchDelivery): Promise<void> => {
+    const { isBegun, asked } = entry.earlier;
+    if (!isBegun && asked.length > 0 && (await harness.mayHaveTaken?.(person, asked)) !== true)
+      entry.earlier = NO_EARLIER;
+    if (entry.mayHaveBeenSeen || !mayRepeatEarlier(entry.earlier)) return;
+    entry.mayHaveBeenSeen = true;
+    if (!harness.isCommand(person.body)) entry.lines = [...entry.lines, MAY_BE_A_REPEAT];
+  };
   const take = async (
     entry: OpenMail,
     person: DispatchDelivery,
@@ -995,6 +1013,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         entry,
         append({ kind: "acceptance-attempt", payload: { identity, acceptedAt: askedAt } })
       );
+    await settleEarlier(entry, person);
     signal.throwIfAborted();
     return harness.accept(person, signal, entry.rendered, () => isNewAttempt(entry));
   };
@@ -1467,6 +1486,24 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     if (owed !== undefined) return { by: "debt", current, owed };
     return { by: kind === "unseen" ? undefined : "outcome", current };
   };
+  const earlierOf = (entry: OpenMail, current: RecordView): EarlierTries => {
+    const { identity, mail, person } = entry;
+    if (person === undefined || person.mode === "btw" || mail.givenAt !== undefined)
+      return NO_EARLIER;
+    const isLeftOpen = (held: HandledIdentity): boolean =>
+      mayRepeat(held, identity) &&
+      decideDelivery(current, held, undefined, now()).kind === "unseen";
+    const isHere = (held: HandledIdentity): boolean =>
+      openBefore(entry).some((other) => isSameAttempt(other.identity, held));
+    return {
+      isBegun: current.handOvers.some((held) => isLeftOpen(held) && !isHere(held)),
+      asked: [...current.attempts.values()].flatMap(({ payload }) =>
+        payload.acceptedAt < openedAt && isLeftOpen(payload.identity)
+          ? (payload.identity.person?.attempt ?? [])
+          : []
+      ),
+    };
+  };
   const standingOf = async (entry: OpenMail): Promise<Standing> => {
     const { identity, mail, person, signal } = entry;
     if (person !== undefined) await counted(entry, view());
@@ -1480,7 +1517,13 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const asksEarlier = !isNamed && (held.by === undefined || mail.givenAt !== undefined);
     const fate = asksEarlier ? await mailBefore(entry) : "not-shown";
     if (isNamed || fate === "shown" || fate === "refused")
-      return { ...held, by: isNamed ? "name" : "earlier", fate, mayHaveBeenSeen: true };
+      return {
+        ...held,
+        by: isNamed ? "name" : "earlier",
+        fate,
+        mayHaveBeenSeen: true,
+        earlier: NO_EARLIER,
+      };
     const mayHaveBeenSeen =
       fate === "not-known" ||
       (mail.givenAt === undefined &&
@@ -1493,7 +1536,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
                 : isSameAttempt(begun, identity)
             )) ||
           (held.by === undefined && (await bound(harness.mayHaveSeen(identity), signal)))));
-    return { ...held, fate, mayHaveBeenSeen };
+    return { ...held, fate, mayHaveBeenSeen, earlier: earlierOf(entry, held.current) };
   };
   const openBefore = (entry: OpenMail): readonly OpenMail[] => {
     const all = [...open];
@@ -1503,7 +1546,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const prepare = async (entry: OpenMail): Promise<HostWord | undefined> => {
     const { identity, mail, person, rendered } = entry;
     const isFirstCopy = !openBefore(entry).some((other) => isSameMessage(other.identity, identity));
-    const { by, current, fate, owed, isUnfinished, mayHaveBeenSeen } = await standingOf(entry);
+    const standing = await standingOf(entry);
+    const { by, current, fate, owed, isUnfinished, mayHaveBeenSeen } = standing;
     if (by === "name") return "handled-before";
     if (by === "earlier") return fate === "refused" ? "never" : known(entry);
     if (person !== undefined && mail.givenAt === undefined)
@@ -1529,6 +1573,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     if (isUnfinished === true && isFirstCopy && isCommand(entry))
       entry.owed = { identity, debt: { kind: "answer", key: newId(), reply: NOT_RUN_NOW } };
     entry.mayHaveBeenSeen = mayHaveBeenSeen;
+    entry.earlier = standing.earlier;
     entry.mayRun =
       mail.givenAt === undefined &&
       !isOutsideRecord(mail) &&
@@ -1600,6 +1645,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       signal: AbortSignal.any([closing.signal, gone.signal]),
       mayRun: false,
       mayHaveBeenSeen: false,
+      earlier: NO_EARLIER,
       lines: [],
       isLeaving: false,
       isKept: false,
@@ -2010,7 +2056,12 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     if (standing?.by !== undefined) return [];
     const word = (await entry.waiting?.takeBack(true)) ?? "taken";
     if (word === "seen") return [{ delivery: person, end: "not-known" }];
-    const mayHaveBeenSeen = word === "not-known" || (standing?.mayHaveBeenSeen ?? true);
+    const mayHaveBeenSeen =
+      word === "not-known" ||
+      entry.mayHaveBeenSeen ||
+      standing === undefined ||
+      standing.mayHaveBeenSeen ||
+      mayRepeatEarlier(entry.asked === undefined ? standing.earlier : entry.earlier);
     const end = mayHaveBeenSeen ? "not-known" : "not-run";
     if (isOfReplaced(entry)) {
       await oweStopEnd(entry, person, end);
@@ -2031,13 +2082,17 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   ): Promise<readonly StoppedMessage[]> => {
     const { end, work } = entry;
     if (end === undefined || work === undefined) return [];
-    if (!mayAskBack(entry, work)) return [{ delivery: person, end: "not-known" }];
-    const word = entry.placed === undefined ? "taken" : await entry.placed.takeBack(true);
+    const isStarted = !mayAskBack(entry, work);
+    if (isStarted && (await entry.placed?.takeUnrun?.()) !== true)
+      return [{ delivery: person, end: "not-known" }];
+    const word =
+      isStarted || entry.placed === undefined ? "taken" : await entry.placed.takeBack(true);
     if (word === "seen") {
       entry.isKept = true;
       return [{ delivery: person, end: "not-known" }];
     }
-    const stopEnd = word === "taken" && !entry.mayHaveBeenSeen ? "not-run" : "not-known";
+    const isUnsure = entry.mayHaveBeenSeen || mayRepeatEarlier(entry.earlier);
+    const stopEnd = word === "taken" && !isUnsure ? "not-run" : "not-known";
     entry.stopped = isOfReplaced(entry)
       ? saveAndSend(entry, person, { error: harness.stopWords[stopEnd] })
       : stoppedAs(stopEnd, person);

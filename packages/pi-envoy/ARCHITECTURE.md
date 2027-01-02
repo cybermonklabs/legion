@@ -345,6 +345,8 @@ claude-envoy is the same design for Claude Code.
   That Stop is saved on the attempt at the press, so a kill before Dispatch's answer leaves the message taken back.
 
 - A person's card goes to Oh My Pi under the message with its attempt (`handledAttemptKey`) as its tag, so a Stop takes that card out of Oh My Pi's queue and leaves a comment, another agent's card and a notice there.
+  On the native path it takes a slash command that Oh My Pi still queues out too, though its start is saved (`takeUnrun` in `src/mail-harness.ts`), since it would run in the next turn.
+  The queue knows the message alone, so where a second sending of the command is under the same name, a Stop says of both that the outcome is not known.
   A card that no Stop and no take-back names goes out under a random tag (`newCardTag` in `src/host-records.ts`), which only the heartbeat asks for.
   An Oh My Pi that keeps no tag on a card drops it without an error, so the plugin asks `withdrawsQueuedCards` on the session's context, and never a version number.
   Without that member a card goes out untagged and stays in Oh My Pi's queue, its person is told nothing of a card that Oh My Pi wrote and no request carried, and an earlier attempt that the Stop withdrew is told at the next start.
