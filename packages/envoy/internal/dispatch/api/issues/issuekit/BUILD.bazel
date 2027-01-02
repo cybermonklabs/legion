@@ -60,7 +60,6 @@ go_library(
         "list_answers.go",
         "named_people_payload.go",
         "opening_pull_request.go",
-        "owner.go",
         "p0_scope.go",
         "parent_status_reopen_authority.go",
         "parent_status_rule.go",
