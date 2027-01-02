@@ -154,7 +154,7 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 		model.Actor{Kind: "session", ID: apitest.SessionActor()["id"].(string)}); err != nil {
 		t.Fatalf("revise the document under review: %v", err)
 	}
-	personRequest(http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions",
+	personRequest(http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions",
 		map[string]any{"summary": "Revised"}, "alice", http.StatusCreated)
 	check("ask.edited from a new approval version", approvalID, "")
 	if got := approval("Adds the rollback budget."); got != approvalID {

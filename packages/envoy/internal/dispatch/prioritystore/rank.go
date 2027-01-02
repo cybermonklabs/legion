@@ -17,7 +17,7 @@ import (
 const rankKey = `attributes->>'` + AttributeRank + `' collate "C"`
 
 func RankAt(ctx context.Context, tx pgx.Tx, id, before, after string) (string, error) {
-	if err := lockRankAllocation(ctx, tx); err != nil {
+	if err := LockRankOrder(ctx, tx); err != nil {
 		return "", err
 	}
 	var (
@@ -64,8 +64,11 @@ func Move(ctx context.Context, tx pgx.Tx, id, before, after string, actor model.
 	return key, nil
 }
 
-func lockRankAllocation(ctx context.Context, tx pgx.Tx) error {
-	if _, err := advisorystore.LockPriorityRank().Exec(ctx, tx); err != nil {
+// LockRankOrder takes the lock of the order in which the priorities are ranked. A write that also
+// takes the row of a priority takes this lock first.
+func LockRankOrder(ctx context.Context, tx pgx.Tx) error {
+	lock := store.AdvisoryLock{Key: "hashtext($1)", Arg: "priority-rank"}
+	if err := store.LockRegistered(ctx, tx, lock, advisorystore.LockPriorityRank(), advisorystore.Exclusive); err != nil {
 		return fmt.Errorf("lock priority rank allocation: %w", err)
 	}
 	return nil

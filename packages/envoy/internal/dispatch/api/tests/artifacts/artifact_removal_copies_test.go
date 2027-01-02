@@ -34,15 +34,15 @@ func TestRemovingADocumentTakesEveryLensOnItGone(t *testing.T) {
 	for _, node := range []string{ld.Address, fd.Address, lh.Address} {
 		stored := testserver.StoredNodeOf(t, settle.Database, node)
 		if stored.State != graphstore.StateGone {
-			t.Errorf("after DELETE /api/v1/artifacts/%s, %s reads %s, want gone with the document it stood on", document.ID, node, stored.State)
+			t.Errorf("after DELETE /api/v2/artifacts/%s, %s reads %s, want gone with the document it stood on", document.ID, node, stored.State)
 		}
 		states, err := graphstore.History(t.Context(), settle.Database.Pool, stored.Type.Kind(), stored.ID, graphstore.AttributeState)
 		if err != nil || len(states) == 0 || states[len(states)-1].ToID != graphstore.StateGone || states[len(states)-1].Who.ID != "alice" {
-			t.Errorf("after DELETE /api/v1/artifacts/%s, %s states %+v (%v), want gone last, by alice who removed the document", document.ID, node, states, err)
+			t.Errorf("after DELETE /api/v2/artifacts/%s, %s states %+v (%v), want gone last, by alice who removed the document", document.ID, node, states, err)
 		}
 	}
 	testserver.RequireReadsAsALensNobodyWrote(t, func(read, status, login string) string {
-		return fmt.Sprintf("after DELETE /api/v1/artifacts/%s, %s answers %s to %s, want 404 NOT_FOUND as for a lens nobody wrote",
+		return fmt.Sprintf("after DELETE /api/v2/artifacts/%s, %s answers %s to %s, want 404 NOT_FOUND as for a lens nobody wrote",
 			document.ID, read, status, login)
 	}, testserver.LensReader{Login: "alice", As: settle.AsAlice, Lens: ld}, testserver.LensReader{Login: "the second agent", As: settle.AsSecond, Lens: lh})
 }
