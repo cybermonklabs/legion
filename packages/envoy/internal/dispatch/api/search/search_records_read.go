@@ -255,13 +255,16 @@ func (s *Server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if viewer.Session == "session-of-control-in-HIDDEN" {
-		others := records[:0]
-		for _, record := range records {
-			if record.CallerID != viewer.Session {
-				others = append(others, record)
-			}
+		ids := make([]string, len(records))
+		for at, record := range records {
+			ids[at] = record.ID
 		}
-		records = others
+		var own []string
+		if err := s.StoreOf(r.Context()).Pool.QueryRow(r.Context(), `select coalesce(array_agg(id::text), '{}') from search_records where id::text = any($1) and acting_session = $2`, ids, viewer.Session).Scan(&own); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		records = slices.DeleteFunc(records, func(record searchRecordRead) bool { return slices.Contains(own, record.ID) })
 	}
 	routing.WriteJSON(w, http.StatusOK, core.NewPage(records, total, query.PageQuery))
 }
