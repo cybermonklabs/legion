@@ -1236,6 +1236,16 @@ func TestTheFakeLogsEachRequestItCountsAndNoNameOfTheCopy(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("the fake logged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+	var about []string
+	for _, a := range counts.CommitAnswers {
+		if a.From != "127.0.0.1" || a.At.Before(began) || a.At.After(ended) {
+			t.Errorf("the fake lists the answer %+v; want its caller's address and a time from %s to %s", a, began.UTC(), ended.UTC())
+		}
+		about = append(about, a.Kind)
+	}
+	if want := []string{githubfake.CommitPulls, githubfake.CommitCompare, githubfake.CommitCompare, githubfake.CommitCompare}; !slices.Equal(about, want) {
+		t.Errorf("the fake lists the answers %q about a commit's pull requests or its comparison; want %q", about, want)
+	}
 	if counted := total(counts); counted != len(want)+2 {
 		t.Errorf("the fake counted %d requests; want the %d it logged and the 2 of the mint before them", counted, len(want))
 	}

@@ -1332,9 +1332,9 @@ func githubRequests(delta map[string]float64, caller string, n float64) {
 // The GitHub requests of each results read are the server's count under the caller kind results
 // over the family's reads. The counter's family and the caller kind results came in one change, so
 // a window whose metrics hold the family with no results series, or a results series that rose by
-// none in the window, counts 0, a pass at the limit 0; 3 a read fails; and a server with no call
-// counter at all is unmeasured, never a 0. A run that names no GitHub fake has a server with no App
-// and holds no such line.
+// none in the window, counts 0, and a server with no call counter at all is unmeasured, never a 0. It
+// is a reading with no limit, since production's server makes such calls too, so no count of them
+// changes the run's verdict. A run that names no GitHub fake has a server with no App and holds no such line.
 func TestTheGitHubRequestsForEachReadAreUnmeasuredWithoutTheResultsCallerKind(t *testing.T) {
 	t.Parallel()
 	named := &githubFakeWindow{URL: "http://github-fake:9022"}
@@ -1347,26 +1347,26 @@ func TestTheGitHubRequestsForEachReadAreUnmeasuredWithoutTheResultsCallerKind(t 
 	kindAPIAlone := reads()
 	githubRequests(kindAPIAlone, "api", 400)
 	m := measureByID(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: kindAPIAlone}, GitHubFake: named}), "results.github_requests_per_read")
-	if m.State != measurePass || !m.Gated || m.Value == nil || *m.Value != 0 || m.Limit == nil || *m.Limit != 0 {
-		t.Errorf("a counter with no results series over 1,000 reads: %+v, want a gated pass of 0 at the limit 0", m)
+	if m.State != measurePass || m.Gated || m.Value == nil || *m.Value != 0 || m.Limit != nil {
+		t.Errorf("a counter with no results series over 1,000 reads: %+v, want the reading 0 with no limit", m)
 	}
 	zeroResults := reads()
 	githubRequests(zeroResults, "api", 400)
 	githubRequests(zeroResults, "results", 0)
 	m = measureByID(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: zeroResults}, GitHubFake: named}), "results.github_requests_per_read")
-	if m.State != measurePass || !m.Gated || m.Value == nil || *m.Value != 0 || m.Limit == nil || *m.Limit != 0 {
-		t.Errorf("a results series with no request in the window over 1,000 reads: %+v, want a gated pass of 0 at the limit 0", m)
+	if m.State != measurePass || m.Gated || m.Value == nil || *m.Value != 0 || m.Limit != nil {
+		t.Errorf("a results series with no request in the window over 1,000 reads: %+v, want the reading 0 with no limit", m)
 	}
 	three := reads()
 	githubRequests(three, "api", 400)
 	githubRequests(three, "results", 3000)
 	m = measureByID(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: three}, GitHubFake: named}), "results.github_requests_per_read")
-	if m.State != measureFail || m.Value == nil || *m.Value != 3 {
-		t.Errorf("3,000 requests over 1,000 reads: %+v, want a fail of 3", m)
+	if m.State != measurePass || m.Gated || m.Value == nil || *m.Value != 3 || m.Limit != nil {
+		t.Errorf("3,000 requests over 1,000 reads: %+v, want the reading 3 with no limit", m)
 	}
 	m = measureByID(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: reads()}, GitHubFake: named}), "results.github_requests_per_read")
-	if m.State != measureUnmeasured || !m.Gated || m.Reason != "the server serves no GitHub call counter" || m.Value != nil {
-		t.Errorf("a window with no call counter: %+v, want gated unmeasured with the reason \"the server serves no GitHub call counter\"", m)
+	if m.State != measureUnmeasured || m.Gated || m.Reason != "the server serves no GitHub call counter" || m.Value != nil {
+		t.Errorf("a window with no call counter: %+v, want it unmeasured and ungated with the reason \"the server serves no GitHub call counter\"", m)
 	}
 	if hasMeasure(runJudgeMeasures(judgeInput{Window: windowSeries{Delta: three}}), "results.github_requests_per_read") {
 		t.Error("a run that names no GitHub fake holds a per-read line")

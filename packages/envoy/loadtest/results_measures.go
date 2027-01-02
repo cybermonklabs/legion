@@ -17,10 +17,17 @@ const (
 	measureResultsP99     = "results.p99"
 	measureResults5xx     = "results.5xx_rate"
 	measureResultsPerRead = "results.github_requests_per_read"
-	resultsRouteIDFormat  = "results.route.%s %s.%s"
-	resultsP95Limit       = 0.3
-	resultsP99Limit       = 1.0
-	resultsFamilyJudged   = 1000
+
+	measureResultsGitHubCommit  = "results.github_requests.commit_without_pull_request"
+	measureResultsGitHubDeploy  = "results.github_requests.after_deploy"
+	measureResultsGitHubOther   = "results.github_requests.other"
+	measureResultsGitHubRefused = "results.github_requests.4xx"
+	measureResultsGitHubUnread  = "results.github_requests.cause_unread"
+
+	resultsRouteIDFormat = "results.route.%s %s.%s"
+	resultsP95Limit      = 0.3
+	resultsP99Limit      = 1.0
+	resultsFamilyJudged  = 1000
 )
 
 const (
@@ -69,7 +76,7 @@ func resultsMeasures(in judgeInput) []measure {
 			}
 		}
 		if in.GitHubFake != nil {
-			out = append(out, unmeasured(measureResultsPerRead, unitCount, 0, in.Window.Reason))
+			out = append(out, unmeasuredDiagnostic(measureResultsPerRead, unitCount, in.Window.Reason))
 		}
 		return out
 	}
@@ -78,7 +85,7 @@ func resultsMeasures(in judgeInput) []measure {
 		out = append(out, resultsFamilyMeasures(in.Window.Delta, family, unmeasured)...)
 	}
 	if in.GitHubFake != nil {
-		out = append(out, githubRequestsPerRead(in.Window.Delta, family.Count))
+		out = append(out, resultsGitHubMeasures(in.Window.Delta, family.Count, in.ResultsGitHub)...)
 	}
 	return out
 }
@@ -115,10 +122,10 @@ func resultsFamilyMeasures(delta map[string]float64, family seriesHist, unmeasur
 	return out
 }
 
-func githubRequestsPerRead(delta map[string]float64, reads float64) measure {
-	limit := 0.0
-	m := measure{ID: measureResultsPerRead, Unit: unitCount, Limit: &limit, Comparison: compareAtMost, Gated: true}
-	var requests float64
+// resultsGitHubMeasures is the results reads' calls to GitHub. They have no limit: production's server asks
+// GitHub on a results read too, so a count above 0 is no fault of the server that the run measures.
+func resultsGitHubMeasures(delta map[string]float64, reads float64, split *resultsGitHubSplit) []measure {
+	var requests, refused, refusedOfAll float64
 	counted := false
 	for key, v := range delta {
 		name, labels := splitMetricKey(key)
@@ -126,26 +133,57 @@ func githubRequestsPerRead(delta map[string]float64, reads float64) measure {
 			continue
 		}
 		counted = true
-		if labels["caller"] == githubResultsCaller {
+		results, is4xx := labels["caller"] == githubResultsCaller, labels["status_class"] == "4xx"
+		if results {
 			requests += v
 		}
+		if is4xx {
+			refusedOfAll += v
+		}
+		if results && is4xx {
+			refused += v
+		}
 	}
+	if !counted {
+		return []measure{unmeasuredDiagnostic(measureResultsPerRead, unitCount, "the server serves no GitHub call counter")}
+	}
+	perRead := unmeasuredDiagnostic(measureResultsPerRead, unitCount, "no results read in the window")
+	if reads > 0 {
+		perRead = diagnostic(measureResultsPerRead, requests/reads, unitCount)
+		perRead.Basis = &measureBasis{AtOrBelow: int64(requests), Total: int64(reads)}
+	}
+	refusals := diagnostic(measureResultsGitHubRefused, refused, unitCount)
+	refusals.Reason = fmt.Sprintf("the server's counter: GitHub answered 4xx to %.0f calls of the results reads, and to %.0f of every caller", refused, refusedOfAll)
+	out := []measure{perRead, refusals}
+	unread := ""
 	switch {
-	case !counted:
-		m.State, m.Reason = measureUnmeasured, "the server serves no GitHub call counter"
-		return m
-	case reads <= 0:
-		m.State, m.Reason = measureUnmeasured, "no results read in the window"
-		return m
+	case split == nil:
+		unread = "the judge's input holds no split of the calls"
+	case split.Unmeasured != "":
+		unread = split.Unmeasured
 	}
-	value := requests / reads
-	m.Value = &value
-	m.State = measurePass
-	if value > limit {
-		m.State = measureFail
+	if unread != "" {
+		for _, id := range []string{measureResultsGitHubCommit, measureResultsGitHubDeploy, measureResultsGitHubOther, measureResultsGitHubUnread} {
+			out = append(out, unmeasuredDiagnostic(id, unitCount, unread))
+		}
+		return out
 	}
-	m.Basis = &measureBasis{AtOrBelow: int64(requests), Total: int64(reads)}
-	return m
+	found := split.CommitPulls + split.Compares + split.Rest
+	for _, line := range []struct {
+		id     string
+		n      float64
+		reason string
+	}{
+		{measureResultsGitHubCommit, float64(split.CommitPulls), "the read holds a result of a commit that heads no stored pull request, and asks for the commit's pull requests"},
+		{measureResultsGitHubDeploy, float64(split.Compares), "the read compares two commits: the first read of an environment after a deploy, or a read of a superseded result"},
+		{measureResultsGitHubOther, float64(split.Rest), "each other call that did not end in 4xx"},
+		{measureResultsGitHubUnread, max(requests-refused-float64(found), 0), fmt.Sprintf("the server's counter holds %.0f calls that did not end in 4xx, and the pods' logs give the cause of %d", requests-refused, found)},
+	} {
+		m := diagnostic(line.id, line.n, unitCount)
+		m.Reason = line.reason
+		out = append(out, m)
+	}
+	return out
 }
 
 func githubBudgetMeasures(fake *githubFakeWindow, window reportWindow) []measure {
