@@ -713,6 +713,7 @@ type Machine struct {
 	section               string
 	launchWritten         chan struct{}
 	answering             *answering
+	leftTreeWaitLogged    string
 }
 
 type answering struct {
@@ -1229,7 +1230,8 @@ func (m *Machine) AdoptTaskProcess(ctx context.Context, generation uint64, loc r
 	m.claim.Locator, m.claim.State = &loc, StateLaunching
 	m.claim.BootRelaunchOwed = false
 	if TaskProcessAdoption(ctx) != nil {
-		if err := m.putClaim(ctx); err != nil {
+		method := m.claimWriteMethod()
+		if err := m.writeFailed(method, m.putClaim(ctx)); err != nil {
 			m.claim = before
 			return err
 		}
@@ -1326,19 +1328,28 @@ const (
 
 func (s TaskStart) refuses(c *Claim) bool { return ClaimOver(c) && s != RetroAfterClose }
 
-// StartTaskProcess starts the process of a queued task claim.
+// StartTaskProcess starts the process of a queued task claim in the role that the claim has.
 func (m *Machine) StartTaskProcess(ctx context.Context, binding string, nativePod bool, start TaskStart, prepare func(context.Context, uint64, string) error) error {
-	return m.startTaskProcess(ctx, binding, nativePod, start, nil, nil, prepare)
+	return m.startTaskProcess(ctx, "", binding, nativePod, start, nil, nil, prepare)
+}
+
+// StartTaskProcessInRole starts the process of a queued task claim in the role of its task.
+// A session keeps the role that it started with, so a session of another role is left.
+func (m *Machine) StartTaskProcessInRole(ctx context.Context, role claim.Role, binding string, nativePod bool, start TaskStart,
+	prepare func(context.Context, uint64, string) error,
+) error {
+	return m.startTaskProcess(ctx, role, binding, nativePod, start, nil, nil, prepare)
 }
 
 // StartTaskProcessWithRecoveryNotice confirms the replacement before clearing its predecessor's process end.
-func (m *Machine) StartTaskProcessWithRecoveryNotice(ctx context.Context, binding string, nativePod bool, start TaskStart, matches func(Claim) bool,
+// A claim with no session takes the role of its task.
+func (m *Machine) StartTaskProcessWithRecoveryNotice(ctx context.Context, role claim.Role, binding string, nativePod bool, start TaskStart, matches func(Claim) bool,
 	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
 ) error {
-	return m.startTaskProcess(ctx, binding, nativePod, start, matches, confirm, prepare)
+	return m.startTaskProcess(ctx, role, binding, nativePod, start, matches, confirm, prepare)
 }
 
-func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePod bool, start TaskStart, matches func(Claim) bool,
+func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding string, nativePod bool, start TaskStart, matches func(Claim) bool,
 	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
 ) error {
 	m.mu.Lock()
@@ -1354,6 +1365,9 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 	}
 	if matches != nil && !matches(m.claim) {
 		return nil
+	}
+	if matches != nil && m.claim.Session != "" {
+		role = ""
 	}
 	if IsGone(m.claim.State) || start.refuses(&m.claim) || m.claim.UnfinishedLaunch() {
 		return fmt.Errorf("the task claim is %s", m.claim.State)
@@ -1391,6 +1405,9 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 		next.State, next.Generation, next.Locator = StateLaunching, next.Generation+1, nil
 		next.ProcessEnded, next.WorkingRepository = EndedProcess{}, nil
 		next.SessionLost = m.lostCause
+		if role != "" && next.Role != role {
+			next.Role, next.AnsweredModel = role, ""
+		}
 		spec, err := m.deps.Specs.SpawnSpec(githubrate.WithCaller(starting, LaunchCaller), next)
 		if err != nil {
 			return fmt.Errorf("build the launch of %s: %w", next.Token, err)
@@ -1418,6 +1435,20 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 	}
 	if loc := m.claim.Locator; loc != nil && loc.Sandbox != nil && loc.Sandbox.TaskRepository != "" {
 		m.forgetSession("the shared slot ended its outside task process")
+	}
+	if role != "" && m.claim.Role != role {
+		if m.claim.Session == "" {
+			m.claim.Role, m.claim.AnsweredModel = role, ""
+		} else {
+			epoch, err := m.mayForget(starting, replaceTaskSession)
+			if err != nil {
+				return err
+			}
+			why := fmt.Sprintf("the task runs as role %s and the previous session ran as %s", role, m.claim.Role)
+			if err := m.leaveForTask(ctx, epoch, role, why); err != nil {
+				return err
+			}
+		}
 	}
 	var startBinding string
 	if nativePod {
@@ -1570,6 +1601,9 @@ func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64) error 
 
 // EndIncompatibleTaskSession leaves the old session's report identity intact.
 // The caller holds Dispatch's confirmation for a new launch without a session.
+// The worker is ready or idle, its process ended, or an end let its process go and kept its session (letGo): that
+// queued worker has no process to stop.
+// A message that the worker holds stays for the new launch, if expected holds it too and no agent was sent it.
 func (m *Machine) EndIncompatibleTaskSession(ctx context.Context, expected Claim, start TaskStart, role claim.Role, why string) error {
 	m.mu.Lock()
 	defer m.unlock()
@@ -1581,19 +1615,21 @@ func (m *Machine) EndIncompatibleTaskSession(ctx context.Context, expected Claim
 	}
 	c := m.claim
 	ended := c.State == StateQueued && !c.ProcessEndedAt().IsZero()
+	kept := c.State == StateQueued && c.Locator == nil && expected.Locator == nil
+	stays := c.Pending == nil || expected.Pending != nil && c.Pending.ID == expected.Pending.ID && !m.sentOut(*c.Pending)
 	if c.Token != expected.Token || c.Generation != expected.Generation || c.Session != expected.Session ||
-		c.Session == "" || c.Locator == nil || expected.Locator == nil ||
-		c.Locator.Claim != c.Token || expected.Locator.Claim != c.Token ||
-		c.Locator.Incarnation != expected.Locator.Incarnation || start.refuses(&c) ||
-		c.Pending != nil || !ended && c.State != StateReady && c.State != StateIdle {
+		c.Session == "" || start.refuses(&c) || !stays ||
+		!kept && (c.Locator == nil || expected.Locator == nil ||
+			c.Locator.Claim != c.Token || expected.Locator.Claim != c.Token ||
+			c.Locator.Incarnation != expected.Locator.Incarnation ||
+			!ended && c.State != StateReady && c.State != StateIdle) {
 		return errors.New("the task worker changed before its incompatible process could be replaced")
 	}
-	const request = "replace an incompatible task session"
-	epoch, err := m.mayForget(ctx, request)
+	epoch, err := m.mayForget(ctx, replaceTaskSession)
 	if err != nil {
 		return err
 	}
-	if !ended {
+	if !ended && !kept {
 		observed, err := m.stopAndProbeTaskProcess(ctx, *c.Locator)
 		if err != nil {
 			return err
@@ -1603,12 +1639,18 @@ func (m *Machine) EndIncompatibleTaskSession(ctx context.Context, expected Claim
 		m.finishTaskProcessEnd()
 		m.markTaskProcessQueued()
 	}
+	return m.leaveForTask(ctx, epoch, role, why)
+}
+
+const replaceTaskSession = "replace an incompatible task session"
+
+func (m *Machine) leaveForTask(ctx context.Context, epoch uint64, role claim.Role, why string) error {
 	m.leaving = &leavingSession{
 		abandoned: m.abandonedSession(why),
 		epoch:     epoch,
 		task:      &taskSessionReplacement{role: role, detail: why},
 	}
-	return m.clearRefused(request, m.persist(ctx))
+	return m.clearRefused(replaceTaskSession, m.persist(ctx))
 }
 
 func (m *Machine) stopAndProbeTaskProcess(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
@@ -2945,6 +2987,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if err == nil {
 			m.previous = nil
 			m.stopUnconfirmed = false
+			m.leftTreeWaitLogged = ""
 			m.credentialSince = time.Time{}
 			m.claim.Locator, m.claim.Start = &loc, StartWork{}
 			m.claim.WorkingRepository = m.workingRepository(starting, loc, specRepository)
@@ -2999,6 +3042,17 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if errors.Is(err, runtime.ErrPreviousTreeInUse) {
 			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits for the Sandbox that another tree holds", err,
 				"generation", m.claim.Generation, "retryAfter", m.deps.Timeouts.Probe)
+			m.relaunchAtProbe(l)
+			return m.persist(starting)
+		}
+		if errors.Is(err, runtime.ErrLaunchOfLeftTree) {
+			level := slog.LevelWarn
+			if m.leftTreeWaitLogged == m.claim.Tree {
+				level = slog.LevelDebug
+			}
+			m.leftTreeWaitLogged = m.claim.Tree
+			m.logFarSideError(ctx, level, "supervise: launch waits: its issue left the tree the launch names", err,
+				"generation", m.claim.Generation, "tree", m.claim.Tree, "retryAfter", m.deps.Timeouts.Probe)
 			m.relaunchAtProbe(l)
 			return m.persist(starting)
 		}

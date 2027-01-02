@@ -1,0 +1,99 @@
+package store
+
+import (
+	"context"
+	"testing"
+
+	"github.com/google/uuid"
+)
+
+// A comment with no issue and no document, a post of a direct conversation, is in no search source
+// of either build. Its insert or edit by SQL,
+// as each build's writer and the bridge write it, stores no vector and queues no search item,
+// while an issue's comment stores its vector and queues its item as before. No drain of a queue row
+// that names it writes its row of search_items, and a direct upsert of that row, as a base build's
+// fill sends, is dropped, so the keyword arm that reads search_items never answers it and its words
+// never enter the index's statistics.
+//
+// The control drops search_items_comment_owner: the upsert a base build's fill or worker sends for
+// the direct post, whose comment source reads every comment, then stores its row, so it is the
+// trigger that keeps that build's row out. This build's own drain leaves the post out by its comment
+// source's filter (searchItemSources) as well, so it cannot show the trigger.
+func TestASessionOwnedCommentStoresNoSearchVectorAndQueuesNoSearchItem(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	seedSearchItemsProject(t, store)
+	issue := seedSearchItemsIssue(t, store, 1, "The comments' issue")
+	drainSearchItems(t, store)
+
+	direct, onIssue := uuid.NewString(), uuid.NewString()
+	for _, row := range []struct {
+		name      string
+		id        string
+		statement string
+		args      []any
+		searched  bool
+	}{
+		{"a session's direct post", direct,
+			`insert into comments (id, direct_session_id, author, body) values ($1, 'sess-1', $2, 'A direct post about tables.')`,
+			[]any{direct, searchItemsAlice}, false},
+		{"the direct post's edit", direct,
+			`update comments set body = 'A direct post about tables, edited.', edited_at = now() where id = $1`, []any{direct}, false},
+		{"an issue's comment", onIssue,
+			`insert into comments (id, issue_key, author, body) values ($1, $2, $3, 'A comment on the issue about tables.')`,
+			[]any{onIssue, issue, searchItemsAlice}, true},
+		{"the issue's comment's edit", onIssue,
+			`update comments set body = 'A comment on the issue about tables, edited.', edited_at = now() where id = $1`, []any{onIssue}, true},
+	} {
+		seedSearchItemsExec(t, store, row.name, row.statement, row.args...)
+		var vector bool
+		if err := store.Pool.QueryRow(ctx, `select search is not null from comments where id = $1`, row.id).Scan(&vector); err != nil {
+			t.Fatalf("%s: read the comment's vector: %v", row.name, err)
+		}
+		if vector != row.searched {
+			t.Errorf("after %s the comment holds a search vector: %v, want %v", row.name, vector, row.searched)
+		}
+		var queued int
+		if err := store.Pool.QueryRow(ctx,
+			`select count(*) from search_items_queue where kind = 'comment' and item_id = $1`, row.id).Scan(&queued); err != nil {
+			t.Fatalf("%s: read the queue: %v", row.name, err)
+		}
+		if want := map[bool]int{true: 1, false: 0}[row.searched]; queued != want {
+			t.Errorf("%s queued %d rows for the comment, want %d", row.name, queued, want)
+		}
+		drainSearchItems(t, store)
+	}
+
+	held := func(when string, want map[string]bool) {
+		t.Helper()
+		stored := storedSearchItems(t, store)
+		for id, wanted := range want {
+			if _, got := stored[SearchItemKey{"comment", id}]; got != wanted {
+				t.Errorf("%s search_items holds a row for comment %s: %v, want %v", when, id, got, wanted)
+			}
+		}
+	}
+	owned := map[string]bool{direct: false, onIssue: true}
+	held("after the worker drained each write", owned)
+
+	seedSearchItemsExec(t, store, "a queue row of the direct post",
+		`insert into search_items_queue (kind, item_id) values ('comment', $1)`, direct)
+	drainSearchItems(t, store)
+	held("after the worker drained a queue row of the direct post", owned)
+
+	const baseUpsert = `
+		insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+		values ('comment', $1, now(), 'comment', $1, 'A direct post about tables.', to_tsvector('simple', 'tables'))
+		on conflict (kind, id) do update set text = excluded.text, search = excluded.search`
+	seedSearchItemsExec(t, store, "a direct upsert of the direct post's row", baseUpsert, direct)
+	held("after a direct upsert of the direct post's row", owned)
+
+	t.Run("control: with search_items_comment_owner dropped, a base build's upsert writes the direct post's row", func(t *testing.T) {
+		seedSearchItemsExec(t, store, "the trigger dropped", `drop trigger search_items_comment_owner on search_items`)
+		seedSearchItemsExec(t, store, "a base build's upsert of the direct post's row", baseUpsert, direct)
+		if _, ok := storedSearchItems(t, store)[SearchItemKey{"comment", direct}]; !ok {
+			t.Errorf("with the trigger dropped a base build's upsert writes no row of the direct post: the test no longer shows that the trigger keeps it out")
+		}
+	})
+}

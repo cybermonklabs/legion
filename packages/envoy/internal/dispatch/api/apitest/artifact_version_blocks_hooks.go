@@ -4,13 +4,13 @@ package apitest
 
 import (
 	"encoding/json"
-	"path/filepath"
 	"reflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
-var VersionBlocksFixtures = filepath.Join("../../..", "..", "..", "..", "contracts", "fixtures", "dispatch-version-blocks")
+var VersionBlocksFixtures = testcheckout.FromRoot("packages/contracts/fixtures/dispatch-version-blocks")
 
 func blocksBesideTheirTokens(blocks []model.ArtifactBlock) []model.ArtifactBlock {
 	stripped := make([]model.ArtifactBlock, len(blocks))

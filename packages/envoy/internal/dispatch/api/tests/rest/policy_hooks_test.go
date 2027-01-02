@@ -31,13 +31,13 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"List": true, "Orders": true, "OwnPage": true, "AdminsReach": true, "AccessAccountsReach": true, "PrivacyStoresReach": true, "FullMembersOnly": true, "OnRequestPool": true, "Authorities": true, "CreatesCredential": true,
 		"CreatesCredentialStates": true, "Scope": true, "ProjectOf": true, "SessionPath": true,
 		"IDs": true, "Read": true, "CallerIntrospection": true, "CLI": true, "NoCommand": true,
-		"DataChecks": true, "BodyLimit": true, "RefusesClosedOwner": true, "NoRequestKey": true, "RequiresRequestKey": true, "SharedKeysOf": true, "NoWriteRecipients": true, "KeptAnswer": true, "NoSession": true,
+		"DataChecks": true, "BodyLimit": true, "RefusesClosedOwner": true, "NoRequestKey": true, "RequiresRequestKey": true, "SharedKeysOf": true, "NoWriteRecipients": true, "KeptAnswer": true, "SessionOwnsKey": true, "NoSession": true,
 		"Resumes": true, "AnswerHoldsSecret": true, "DocumentOwner": true, "StatusChangeForm": true,
 		"RefusesCut": true, "AbsentFields": true, "Freshness": true, "Sight": true, "OwnerRules": true,
 		"Deadline": true, "Version": true, "ResultsScope": true,
 		"ApproveOnly": true, "ApproveStates": true, "ApproveApprovalAsks": true, "Delegation": true, "DelegationState": true,
-		"DelegationRead": true, "Judge": true, "PublisherReads": true, "DeploysScope": true,
-		"TargetsPathIssue": true, "SendsOnLaterPost": true, "OutsideTeam": true, "OwnProjectOnly": true, "CacheControl": true, "HidesRow": true,
+		"DelegationRead": true, "DryRunKey": true, "Judge": true, "PublisherReads": true, "DeploysScope": true,
+		"TargetsPathIssue": true, "OutsideTeam": true, "OwnProjectOnly": true, "CacheControl": true, "HidesRow": true,
 	}
 	excluded := map[string]string{
 		"Description":            "the declaration's prose",
@@ -151,15 +151,15 @@ func routeFromPolicy(method, pattern string, p routing.Policy, query any, body r
 		CreatesCredentialStates: p.CreatesCredentialStates, Scope: p.Scope, ProjectOf: p.ProjectOf,
 		SessionPath: p.SessionPath, IDs: p.IDs, HidesRow: p.HidesRow, Read: p.Read, CallerIntrospection: p.CallerIntrospection,
 		CLI: p.CLI, NoCommand: p.NoCommand, DataChecks: p.DataChecks, BodyLimit: p.BodyLimit,
-		RefusesClosedOwner: p.RefusesClosedOwner, NoRequestKey: p.NoRequestKey, NoSession: p.NoSession, Resumes: p.Resumes,
+		RefusesClosedOwner: p.RefusesClosedOwner, NoRequestKey: p.NoRequestKey, SessionOwnsKey: p.SessionOwnsKey, NoSession: p.NoSession, Resumes: p.Resumes,
 		RequiresRequestKey: p.RequiresRequestKey, SharedKeysOf: p.SharedKeysOf, NoWriteRecipients: p.NoWriteRecipients, KeptAnswer: p.KeptAnswer,
 		AnswerHoldsSecret: p.AnswerHoldsSecret, DocumentOwner: p.DocumentOwner, Freshness: p.Freshness,
 		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm,
 		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields,
 		ApproveOnly: p.ApproveOnly, ApproveStates: p.ApproveStates, ApproveApprovalAsks: p.ApproveApprovalAsks,
-		Delegation: p.Delegation, DelegationState: p.DelegationState, DelegationRead: p.DelegationRead,
+		Delegation: p.Delegation, DelegationState: p.DelegationState, DelegationRead: p.DelegationRead, DryRunKey: p.DryRunKey,
 		Judge: p.Judge, PublisherReads: p.PublisherReads, ResultsScope: p.ResultsScope, DeploysScope: p.DeploysScope,
-		TargetsPathIssue: p.TargetsPathIssue, SendsOnLaterPost: p.SendsOnLaterPost, OutsideTeam: p.OutsideTeam, OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
+		TargetsPathIssue: p.TargetsPathIssue, OutsideTeam: p.OutsideTeam, OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
 	}
 	if out != nil {
 		row.Shape.Response = reflect.New(out).Elem().Interface()

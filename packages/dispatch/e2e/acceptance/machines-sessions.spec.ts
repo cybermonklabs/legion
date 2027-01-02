@@ -285,7 +285,7 @@ async function sendAndAwaitAnswer(
   await expect(page, `${id}'s page must open at ${origin}`).toHaveURL(
     new URL(liveLink(id), origin).href
   );
-  const path = `/api/v1/agents/${encodeURIComponent(id)}/messages`;
+  const path = `/api/v2/agents/${encodeURIComponent(id)}/comments`;
   const nonce = randomUUID();
   const composer = page.getByTestId("agent-composer");
   await composer

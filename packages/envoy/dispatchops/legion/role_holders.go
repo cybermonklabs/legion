@@ -18,7 +18,7 @@ var RoleHolders = routing.Declare(Operations, routing.Operation[RoleHoldersInput
 	},
 	Policy: routing.Policy{
 		Versions:        routing.OnlyInternal,
-		Internal:        routing.InternalAddress{Programs: []routing.Program{routing.LegionDaemon}},
+		Programs:        []routing.Program{routing.LegionDaemon},
 		Caller:          routing.Caller{Kind: routing.CallerRoleHolderDaemon},
 		Sight:           routing.SightPath,
 		FullMembersOnly: true,

@@ -6,7 +6,10 @@ go_library(
     name = "startup",
     srcs = ["started.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/startup",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
@@ -21,6 +24,7 @@ go_library(
 go_test(
     name = "startup_test",
     srcs = [
+        "reads_no_message_table_test.go",
         "session_registry_test.go",
         "started_loop_test.go",
         "started_test.go",

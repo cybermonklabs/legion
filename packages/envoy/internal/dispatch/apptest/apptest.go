@@ -15,7 +15,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
@@ -113,7 +113,7 @@ func StartRefusal(t testing.TB, modules []app.Module, deps core.Deps) (refusal s
 			refusal = words
 		}
 	}()
-	background := app.MountModules(modules)(http.NewServeMux(), t.Context(), deps)
+	background := app.Build(modules, deps).Mount(http.NewServeMux(), t.Context())
 	testcleanup.Add(t, background.Wait)
 	return ""
 }
