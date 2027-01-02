@@ -1,0 +1,31 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "kind": {
+      "description": "session on a machine that its person logged in, or pod.",
+      "type": "string"
+    },
+    "operator": {
+      "description": "The person whom the session acts for now. Empty where it acts for none.",
+      "type": "string"
+    },
+    "runtime_id": {
+      "description": "What names the session on its machine, or the pod's UID.",
+      "type": "string"
+    },
+    "slot": {
+      "description": "The pod slot that it holds, or null.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "kind",
+    "runtime_id",
+    "operator",
+    "slot"
+  ],
+  "type": "object"
+}

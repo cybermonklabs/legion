@@ -1,0 +1,73 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "approved_by": {
+      "description": "The login of the person who approved it. Empty for a token login, which nobody approves.",
+      "type": "string"
+    },
+    "credential_id": {
+      "description": "The broker's own id of the login, which a decision of its request answers too.",
+      "type": "string"
+    },
+    "dispatch_scopes": {
+      "description": "The scopes that a sign-in to Dispatch alone was approved with. Null for every other login.",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "expired": {
+      "description": "True where the login enrolls nothing more and a session that it enrolled still runs.",
+      "type": "boolean"
+    },
+    "expires_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "host": {
+      "description": "The machine's host name, or the account or instance that a token login proved.",
+      "type": "string"
+    },
+    "person": {
+      "description": "The person whom a pod's login acts for. Null for every other login.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reason": {
+      "description": "The reason that the login's request gave, or empty.",
+      "type": "string"
+    },
+    "service": {
+      "description": "The service that the login is for. Null for a person's own machine.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "subject": {
+      "description": "What a token login proved. Null for a login that a person approved.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "credential_id",
+    "host",
+    "service",
+    "subject",
+    "person",
+    "approved_by",
+    "expires_at",
+    "expired",
+    "dispatch_scopes",
+    "reason"
+  ],
+  "type": "object"
+}
