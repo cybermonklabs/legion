@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 const edgeRoleMailRead = 5 * time.Second
@@ -208,8 +209,19 @@ func roleCopyOf(msg bus.SessionMessage, checked copyrules.StoredFrame) (roleCopy
 }
 
 func (m *holderMail) judge(ctx context.Context, sessionID string, copied roleCopy, at uint64) holdermail.Verdict {
-	if m == nil || m.sides.of(contracts.RoleClaimKey(copied.held.Project, copied.held.Role)).side == roles.GroupMoving {
+	if m == nil {
 		return holdermail.Wait
+	}
+	role := contracts.RoleClaimKey(copied.held.Project, copied.held.Role)
+	switch side := m.sides.of(role); {
+	case side.side == roles.GroupMoving:
+		return holdermail.Wait
+	case side.listener() && side.number > 0:
+		if m.sides.stillServes(ctx, rolelease.ActGiveOut, role) != nil {
+			return holdermail.Wait
+		}
+		m.reader.Left(sessionID, copied.held, copied.id, at)
+		return holdermail.PassOver
 	}
 	return m.reader.Judge(ctx, sessionID, copied.held, copied.id, at)
 }
