@@ -253,7 +253,7 @@ func (s *Store) ExtractFileTexts(ctx context.Context, objects FileObjectOpener, 
 		result.Wrote = append(result.Wrote, claim.artifactID)
 		if text != nil {
 			result.Texts = append(result.Texts, claim.artifactID)
-			result.TextBytes += int64(len(*text))
+			result.TextBytes += int64(min(len(*text), filetext.SearchLimit))
 		}
 	}
 	return result, nil
@@ -356,9 +356,9 @@ const (
 // Taking the turn holds it for two minutes, longer than a batch of one file can take
 // (fileReadTimeout, the claim and the write), so no other process's lane runs beside it, and a turn
 // that a stopped process held comes back within minutes. Its end closes the turn for a second for each
-// 250,000 bytes of text that the batch wrote or queued, and writes nothing where the hold has passed
-// and another lane has taken the turn since. pg_textsearch takes files no faster beside other writes:
-// at 1.4 million characters a second a new comment waited two minutes for its search item.
+// 250,000 bytes of TextBytes, and writes nothing where the hold has passed and another lane has taken
+// the turn since. pg_textsearch takes files no faster beside other writes: at 1.4 million characters a
+// second a new comment waited two minutes for its search item.
 func (s *Store) RunFileTextBacklogTurn(ctx context.Context, objects FileObjectOpener, since time.Time) (FileTextBatchResult, error) {
 	heldUntil, took, err := s.takeFileTextBacklogTurn(ctx)
 	if err != nil || !took {

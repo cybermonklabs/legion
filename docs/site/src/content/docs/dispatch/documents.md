@@ -502,7 +502,7 @@ to open it for search alone.
 Search covers issue titles, the latest text of every document, comments, asks and their answers, and
 messages. Where the deployment turns it on, it also covers the text files uploaded to an issue or a
 project, by the first 64 KiB of their latest version. The palette and `dispatch search` then say so
-under the results, and at each hit in a longer file. A query needs at least two characters and can
+above the results, and at each hit in a longer file. A query needs at least two characters and can
 be up to 1,000. You can use quotes for a phrase, `OR` between words, and `-` before a word to leave
 it out: `"merge queue" -draft`.
 

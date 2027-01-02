@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  `dispatch search` says under its results, also under an empty one, that only the first 64 KiB of an
+  `dispatch search` says above its results, and also where it finds none, that only the first 64 KiB of an
   uploaded file is searched, and says it at each hit in a longer file. It does so where the server
   says that the search read uploaded files.
 time: 2027-01-02T04:00:00Z
