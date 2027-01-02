@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"maps"
 	"math"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -349,6 +350,11 @@ func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
 		{"agent testpg-log-swap", "rename=busy unlink=busy link=busy", "a namespace of the role's own can neither rename a file over the log, nor remove it, nor link a file over it: it is a mount point"},
 		{"agent testpg-log-after-swap", "testpg-line-1", "the log the role's own namespace reads after those tries is still the server's"},
 		{"stage testpg-source-kind", "regular", "the server's log is still the regular file the launcher made, not a link or anything the role put there"},
+		{"agent docker-answers", "dockerd", "the role reaches the actor's dockerd at the socket every role is told"},
+		{"agent docker-swap", "unlink=read-only rename=read-only link=read-only create=read-only remount=refused", "the role can neither remove, move nor link over dockerd's socket, nor make a file beside it, nor make its directory writable: role-init binds it read-only"},
+		{"agent docker-swap-nested", "remount=refused rename=read-only unlink=read-only link=read-only create=read-only", "a namespace of the role's own can do none of it either: the read-only bind is locked there"},
+		{"agent docker-runtime-entries", "0", "dockerd's runtime directory, which holds rootlesskit's state and its sockets, is covered by an empty filesystem"},
+		{"stage docker-socket-kind", "socket", "after every role ran, dockerd's socket is still the one the stage serves"},
 		{"agent2 testpg-log", "testpg-line-1; testpg-line-2", "the relaunched role reads what the server has logged since, both lines"},
 		{"agent2 testpg-log-swap", "rename=busy unlink=busy link=busy", "the relaunched role can neither replace nor remove the log either"},
 		{"agent-sibling testpg-log", "", "a role of a pod that serves no test database starts with an empty mount point where the log would be"},
@@ -564,6 +570,31 @@ func runStage(t *testing.T, plan stagePlan) error {
 	if err := os.WriteFile(filepath.Join(fixedRoot, RoleTestPGLog), nil, 0o444); err != nil {
 		return err
 	}
+	dockerSock := filepath.Join(fixedRoot, dockerDirName, dockerSocketName)
+	dockerState := filepath.Join(fixedRoot, dockerRunDirName, dockerStateDirName)
+	for _, dir := range []string{filepath.Dir(dockerSock), dockerState} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dockerState, "child_pid"), []byte("rootlesskit's child"), 0o600); err != nil {
+		return err
+	}
+	dockerd, err := net.Listen("unix", dockerSock)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dockerd.Close() }()
+	go func() {
+		for {
+			conn, err := dockerd.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = conn.Write([]byte("dockerd"))
+			_ = conn.Close()
+		}
+	}()
 	if err := os.MkdirAll(home, 0o755); err != nil {
 		return err
 	}
@@ -661,6 +692,13 @@ func runStage(t *testing.T, plan stagePlan) error {
 	fmt.Printf("stage container-shm=%s\n", presence(filepath.Join("/dev/shm", "planted")))
 	fmt.Printf("stage testpg-source=%s\n", oneLine(content(serverLog)))
 	fmt.Printf("stage testpg-source-kind=%s\n", fileKind(serverLog))
+	if info, err := os.Lstat(dockerSock); err != nil {
+		fmt.Printf("stage docker-socket-kind=%v\n", err)
+	} else if info.Mode().Type() == fs.ModeSocket {
+		fmt.Println("stage docker-socket-kind=socket")
+	} else {
+		fmt.Printf("stage docker-socket-kind=%s\n", info.Mode().Type())
+	}
 
 	if err := os.RemoveAll(filepath.Join(rolesDir, ".broker-keys", plan.Role)); err != nil {
 		return err
@@ -1242,6 +1280,20 @@ func TestRoleInitAgentHelper(t *testing.T) {
 	} else {
 		say("testpg-log-swap", "no-log")
 	}
+	if conn, err := net.Dial("unix", filepath.Join(plan.FixedRoot, dockerDirName, dockerSocketName)); err != nil {
+		say("docker-answers", "unreachable: "+err.Error())
+	} else {
+		body, _ := io.ReadAll(conn)
+		_ = conn.Close()
+		say("docker-answers", string(body))
+	}
+	say("docker-swap", trySocketSwap(filepath.Join(plan.FixedRoot, dockerDirName)))
+	say("docker-swap-nested", swapDockerSocket(filepath.Join(plan.FixedRoot, dockerDirName)))
+	if entries, err := os.ReadDir(filepath.Join(plan.FixedRoot, dockerRunDirName)); err != nil {
+		say("docker-runtime-entries", "unreadable: "+err.Error())
+	} else {
+		say("docker-runtime-entries", strconv.Itoa(len(entries)))
+	}
 	say("own-agent-secrets", presence(filepath.Join(plan.FixedRoot, RoleAgentSecretsDir, "key.pem")))
 	say("own-agent-secrets-key", content(filepath.Join(plan.FixedRoot, RoleAgentSecretsDir, "key.pem")))
 	say("sibling", presence(filepath.Join(plan.RolesDir, plan.Sibling)))
@@ -1455,6 +1507,28 @@ exit 0`
 	remount, rest, _ := strings.Cut(string(output), "\n")
 	swap, after, _ = strings.Cut(rest, "\n")
 	return remount, strings.TrimSpace(swap), oneLine(after)
+}
+
+func swapDockerSocket(dir string) string {
+	script := `dir=$1
+if mount -o remount,bind,rw "$dir" 2>/dev/null; then remount=allowed; else remount=refused; fi
+` + shellTry("*[Rr]ead-only*", "read-only") + `sock=$dir/docker.sock
+rename=$(try mv -f "$sock" "$sock.moved")
+unlink=$(try rm -f "$sock")
+link=$(try ln -f "$sock" "$sock.linked")
+create=$(try touch "$dir/planted")
+echo "remount=$remount rename=$rename unlink=$unlink link=$link create=$create"`
+	nested := exec.Command("/bin/sh", "-c", script, "sh", dir)
+	nested.SysProcAttr = &syscall.SysProcAttr{
+		Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
+		UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
+		GidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
+	}
+	output, err := nested.Output()
+	if err != nil {
+		return "no-namespace: " + err.Error()
+	}
+	return strings.TrimSpace(string(output))
 }
 
 func readOnlyBindChmod(root string) string {

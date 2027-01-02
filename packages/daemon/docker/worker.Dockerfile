@@ -744,9 +744,9 @@ RUN install -d -m 0755 /etc/apt/keyrings \
     && install -d -m 0700 -o 1000 -g 1000 /var/run/legion/watchman
 
 # Rootless Docker for an issue actor's launcher run with --docker (launcher/docker.go): the Docker CE
-# packages of agent-infra's session image, the legion user's 65536 subordinate IDs, and dockerd's
-# runtime directory, where its socket lies for every role. The setuid newuidmap and newgidmap come
-# from the shadow-idmap stage into runtime.
+# packages of agent-infra's session image, the legion user's 65536 subordinate IDs, the directory
+# of dockerd's socket, which every role reaches, and dockerd's runtime directory, which no role sees
+# into. The setuid newuidmap and newgidmap come from the shadow-idmap stage into runtime.
 ARG DOCKER_CE_VERSION
 ARG DOCKER_APT_GPG_SHA256
 # hadolint ignore=DL3008
@@ -762,7 +762,7 @@ RUN set -eu; \
     rm -rf /var/lib/apt/lists/*; \
     printf 'legion:100000:65536\n' > /etc/subuid; \
     printf 'legion:100000:65536\n' > /etc/subgid; \
-    install -d -m 0700 -o 1000 -g 1000 /var/run/legion/docker; \
+    install -d -m 0700 -o 1000 -g 1000 /var/run/legion/docker /var/run/legion/dockerd; \
     install -d -m 0755 /usr/share/legion/docker
 
 # newuidmap and newgidmap from shadow's release, hardened, as agent-infra's session image builds them:
@@ -1436,8 +1436,10 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     test "$testpg_log" = "0:0 444 0"; \
     watchman_dir="$(stat -c '%u:%g %a' /var/run/legion/watchman)"; echo "/var/run/legion/watchman: $watchman_dir"; \
     test "$watchman_dir" = "1000:1000 700"; test -z "$(ls -A /var/run/legion/watchman)"; \
-    docker_dir="$(stat -c '%u:%g %a' /var/run/legion/docker)"; echo "/var/run/legion/docker: $docker_dir"; \
-    test "$docker_dir" = "1000:1000 700"; test -z "$(ls -A /var/run/legion/docker)"; \
+    for dir in /var/run/legion/docker /var/run/legion/dockerd; do \
+      docker_dir="$(stat -c '%u:%g %a' "$dir")"; echo "$dir: $docker_dir"; \
+      test "$docker_dir" = "1000:1000 700"; test -z "$(ls -A "$dir")"; \
+    done; \
     for file in /usr/lib/postgresql/18/lib/pg_textsearch.so \
       /usr/share/postgresql/18/extension/pg_textsearch.control /usr/share/postgresql/18/extension/pg_textsearch--*.sql; do \
       owner="$(stat -c '%u:%g %a' "$file")"; echo "$file: $owner"; test "$owner" = "0:0 644"; \

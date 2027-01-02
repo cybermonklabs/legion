@@ -89,6 +89,7 @@
 ["TestAPauseLineThatPanicsStillSpendsItsReading"]	300
 ["TestAPlantedPathCannotRedirectCredentials"]	300
 ["TestAPrivilegedContainerOfTheActorsDockerdReachesNoRolesFiles"]	300
+["TestAPrivilegedContainerOfTheActorsDockerdReachesNoRolesFilesThroughAnySocket"]	300
 ["TestAProcessHoldsEachRootOnceHoweverManyDescriptorsItHasOnIt"]	300
 ["TestAProcessLivesWhileAnyOfItsThreadsDoes"]	300
 ["TestAProcessReapedBetweenTheOpenAndTheReadOfItsStatIsGone"]	300
@@ -281,8 +282,8 @@
 ["TestControllerPodMemoryGuardTurnsOffOnAnAcknowledgementWithNoSettings"]	300
 ["TestControllerPodMemoryGuardTurnsOffWhereItCannotReadThePod"]	300
 ["TestDirectoriesReadInPartAreBoundedInTheReportAndTheLog"]	300
-["TestDockerdRunsWithNoneOfTheLaunchersRootlesskitSettings"]	300
 ["TestDockerdSeesNothingThatEveryRolesCoverHides"]	300
+["TestDockerdTakesNothingOfTheLaunchersEnvironmentButItsLocaleAndProxy"]	300
 ["TestDockerdsInitStopsWhenWhatStartedItHasEnded"]	300
 ["TestEachRecoveryStartsAChainThatCanRiseAgain"]	300
 ["TestEachSizeCarriesItsTwoAgeSplits"]	300
@@ -345,6 +346,7 @@
 ["TestMicroVMRoleProbeHelper"]	300
 ["TestMicroVMRoleStageHelper"]	300
 ["TestMountOptionsReadsTheTypeAndSuperOptionsOfTheMountAtAPath"]	300
+["TestNoContainerOfTheActorsDockerdCanReplaceItsSocket"]	300
 ["TestNoDockerdStartsUntilWhatTheLastOneLeftIsEnded"]	300
 ["TestNoSecondDockerdStartsWhileAProcessOfTheLastOneLives"]	300
 ["TestNoSecondWalkIsMadeInsideTheHour"]	300

@@ -431,7 +431,7 @@ func TestTheLaunchersCommandLineForItsDockerdIsOneDockerdReads(t *testing.T) {
 		{"a relative reviews directory", "reviews", `dockerd: the reviews directory "reviews" is no absolute path`, cover},
 	} {
 		argv := launcher.DockerdArgv(tc.cover, tc.reviews)
-		dockerd := []string{"--", "--config-file", launcher.DockerConfigFile, "--data-root", launcher.DockerDataRoot}
+		dockerd := []string{"--", "--config-file", launcher.DockerConfigFile, "--data-root", launcher.DockerDataRoot, "--host", "fd://"}
 		if len(argv) < 2+len(dockerd) || argv[0] != "launcher" || argv[1] != launcher.DockerdSubcommand || !slices.Equal(argv[len(argv)-len(dockerd):], dockerd) {
 			t.Fatalf("the launcher runs dockerd-rootless.sh with %q, want this binary's launcher %s, the cover and then %q", argv, launcher.DockerdSubcommand, dockerd)
 		}
