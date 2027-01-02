@@ -162,12 +162,12 @@
               },
               "resources": {
                 "limits": {
-                  "cpu": "700m",
-                  "memory": "1Gi"
+                  "cpu": "2",
+                  "memory": "2Gi"
                 },
                 "requests": {
-                  "cpu": "700m",
-                  "memory": "1Gi"
+                  "cpu": "2",
+                  "memory": "2Gi"
                 }
               },
               "securityContext": {

@@ -191,18 +191,18 @@ func TestALoginSetupRollsOutOneCopyAtATime(t *testing.T) {
 	require.Equal(t, "example-login", w.Name, "the name of the Deployment and of its account")
 	require.Equal(t, loginImage, w.Image)
 	require.Equal(t, 3, w.Replicas, "the copies")
-	require.Equal(t, []string{"700m", "1Gi"}, []string{w.CPU, w.Memory}, "the request and the limit of a copy")
+	require.Equal(t, []string{"2", "2Gi"}, []string{w.CPU, w.Memory}, "the request and the limit of a copy")
 	require.Equal(t, []int{0, 1}, []int{w.MaxUnavailable, w.MaxSurge}, "how many copies a rollout may take away and add")
 	require.Equal(t, []int{13390, 13392}, []int{w.RoutesPort, w.HealthPort}, "the ports of the routes and of the health")
 	require.Equal(t, 30, w.GraceSeconds, "the grace of a pod")
 	require.Equal(t, 30, w.SettleSeconds, "how long a new copy is ready before it counts")
 
 	c := loginWithCipher()
-	c.Replicas, c.CPU, c.Memory = ptr(1), ptr("2"), ptr("4Gi")
+	c.Replicas, c.CPU, c.Memory = ptr(1), ptr("3"), ptr("4Gi")
 	w, err = c.Workload()
 	require.NoError(t, err)
 	require.Equal(t, 1, w.Replicas)
-	require.Equal(t, []string{"2", "4Gi"}, []string{w.CPU, w.Memory})
+	require.Equal(t, []string{"3", "4Gi"}, []string{w.CPU, w.Memory})
 }
 
 func TestALoginSetupHasATokenForEachWhoChecksOne(t *testing.T) {

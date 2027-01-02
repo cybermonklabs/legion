@@ -21,8 +21,8 @@ const (
 	EnvoyLoginSuffix = "-login"
 
 	// EnvoyLoginCPU and EnvoyLoginMemory are what one copy gets where the operator names nothing else.
-	EnvoyLoginCPU    = "700m"
-	EnvoyLoginMemory = "1Gi"
+	EnvoyLoginCPU    = "2"
+	EnvoyLoginMemory = "2Gi"
 
 	envoyLoginProgram       = "envoy-login"
 	envoyLoginReplicas      = 3
