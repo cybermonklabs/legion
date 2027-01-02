@@ -1,0 +1,9 @@
+Fault: the listing's replay of a stopped child's todo credits that earlier move with the listing's later revision, so the person's later status edit is lost
+Expect: left [A-Z]+-[0-9]+ at [a-z_]+/todo generation [0-9]+, Dispatch.s in_progress at [0-9]+, stopped by ""; want it resumed once
+diff --git a/packages/daemon/internal/daemon/listed_writes.go b/packages/daemon/internal/daemon/listed_writes.go
+--- a/packages/daemon/internal/daemon/listed_writes.go
++++ b/packages/daemon/internal/daemon/listed_writes.go
+@@ -543,2 +543,3 @@ func (w *workflowRuntime) applyStoppedTodo(ctx context.Context, recorded *record
+ 		}
++		prepared.Seq = upTo
+ 		handlers := w.handlers

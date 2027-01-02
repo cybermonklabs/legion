@@ -1,9 +1,14 @@
-Fault: the listing's replay of a stopped child's todo credits that earlier move with the listing's later revision, so the person's later status edit is lost
-Expect: left [A-Z]+-[0-9]+ at [a-z_]+/todo generation [0-9]+, Dispatch.s in_progress at [0-9]+, stopped by ""; want it resumed once
-diff --git a/packages/daemon/internal/daemon/listed_writes.go b/packages/daemon/internal/daemon/listed_writes.go
---- a/packages/daemon/internal/daemon/listed_writes.go
-+++ b/packages/daemon/internal/daemon/listed_writes.go
-@@ -543,2 +543,3 @@ func (w *workflowRuntime) applyStoppedTodo(ctx context.Context, recorded *record
- 		}
-+		prepared.Seq = upTo
- 		handlers := w.handlers
+Fault: Remove both Go events for TestTaskAdmissionGrantWakesCurrentIssueAfterCommit while leaving the expected selection intact.
+Expect: ^required case TestTaskAdmissionGrantWakesCurrentIssueAfterCommit: absent$
+diff --git a/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log b/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log
+--- a/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log
++++ b/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log
+@@ -664,8 +664,6 @@
+ {"Action":"pass","Test":"TestProjectReleaseSettlesTheRecordOfARoundCallThatRanOut"}
+ {"Action":"run","Test":"TestProjectReleaseWaitsForAPodUpdateSweepInFlight"}
+ {"Action":"pass","Test":"TestProjectReleaseWaitsForAPodUpdateSweepInFlight"}
+-{"Action":"run","Test":"TestTaskAdmissionGrantWakesCurrentIssueAfterCommit"}
+-{"Action":"pass","Test":"TestTaskAdmissionGrantWakesCurrentIssueAfterCommit"}
+ {"Action":"run","Test":"TestTheBootAppliesAPersonsAnswerThatWaitedInDispatch"}
+ {"Action":"pass","Test":"TestTheBootAppliesAPersonsAnswerThatWaitedInDispatch"}
+ {"Action":"run","Test":"TestTheBootGivesNoSlotToARootItCatchesUpBeforeItsCatchUpEnds"}
