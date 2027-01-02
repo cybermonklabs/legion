@@ -338,8 +338,11 @@ func readCloseJoinProjects(ctx context.Context, q core.Queryer, joins []core.Clo
 	}
 	rows, err := q.Query(ctx, `
 		select named.position, coalesce(i.project_key, '')
-		from unnest($1::text[]) with ordinality as named(pull, position)
-		join pull_request_heads h on h.repo = split_part(named.pull, '#', 1) and h.number = split_part(named.pull, '#', 2)::integer
+		from (
+			select split_part(listed.pull, '#', 1) as repo, split_part(listed.pull, '#', 2)::integer as number, listed.position
+			from unnest($1::text[]) with ordinality as listed(pull, position) offset 0
+		) named
+		join pull_request_heads h on h.repo = named.repo and h.number = named.number
 		left join issues i on i.key = h.issue_key`, names)
 	if err != nil {
 		return fmt.Errorf("read the projects of joining pull requests: %w", err)

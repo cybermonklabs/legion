@@ -198,7 +198,7 @@ func Recipients(comments string) string {
 	followed as (
 		select r.key, f.session_id, f.since
 		from roots r
-		cross join lateral (` + ThreadFollows("r.id::text") + `) f
+		cross join lateral (` + ThreadFollows("(select r.id::text)") + `) f
 		where f.follows
 	)
 	select coalesce(found.key, followed.key)::text,
@@ -234,7 +234,7 @@ func Leaves(comments string) string {
 	left_thread as (
 		select u.key, u.id as root, f.session_id, f.since
 		from up u
-		cross join lateral (` + ThreadFollows("u.id::text") + `) f
+		cross join lateral (` + ThreadFollows("(select u.id::text)") + `) f
 		where u.reply_to is null and not f.follows
 	),
 	below as (

@@ -241,9 +241,9 @@ func QueueFrameTuple(batch *pgx.Batch, tuple Tuple) error {
 // only those owed.
 const FrameHeldSQL = `exists (
 		select 1 from graph_tuples t
-		where t.from_kind = '` + KindInteraction + `' and t.from_id = e.request_id::text
+		where t.from_kind = '` + KindInteraction + `' and t.from_id = (select e.request_id::text)
 		  and t.kind = '` + AttributeFrame + `' and t.to_kind = '` + KindValue + `' and t.asserted
-		  and (t.to_id::jsonb->>'sequence')::integer = e.sequence)`
+		  and (t.to_id::jsonb->>'sequence')::integer = e.sequence offset 0)`
 
 // TerminalFrameNamesSQL is the SQL list of the two frame names that end a run's stream
 // (going.Event.Terminal). The stream (api/going/going.go) and the graph read of a run's own address
