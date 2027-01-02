@@ -158,3 +158,17 @@ func TestInboxViewDryRunSendsNothing(t *testing.T) {
 	readsRequireCalls(t, x)
 	readsRequireText(t, x, "{\n  \"as_of\": \""+readsCut+"\"\n}\n")
 }
+
+func TestInboxViewLeftOutNamesTheAbsentFields(t *testing.T) {
+	x := &cmdtest.Exec{Now: readsInboxNow, Replies: map[string][]cmdtest.Reply{
+		"read-identity": {{Body: readsFixture(t, "me_cut.json")}},
+		"read-inbox":    {{Header: http.Header{"Dispatch-As-Of": {readsCut}, "Dispatch-As-Of-Absent": {"/items/0/ask/snoozed_until, /items/2/thread,/total, /counts/needs_you , /items/1/ask/priority_rank, /unknown/7/pointer, /items/0/ask/snoozed_until, /items/3/ask/options/2/id"}}, Body: readsFixture(t, "inbox_cut.json")}},
+	}}
+	if err := readsRun(t, x, inboxView, "inbox", "--json"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{readsTSText(t, "inbox_cut_left_out")}
+	if !reflect.DeepEqual(x.Warnings, want) {
+		t.Errorf("warnings = %q, want %q", x.Warnings, want)
+	}
+}

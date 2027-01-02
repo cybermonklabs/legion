@@ -72,6 +72,13 @@ dispatch-exit 1 handoff record --issue DSP-1 --phase implement --body '{"head":"
 stderr 'FORBIDDEN'
 fake-fed dispatch stderr GET /api/v2/openapi
 
+# leaf: handoff record old-forms
+fake-mark dispatch
+dispatch-exit 2 handoff-write --issue DSP-1 --phase implement --body '{}'
+! stdout .
+stderr 'dispatch handoff record'
+fake-idle dispatch
+
 -- body.json --
 {"head":"abc123","note":"Ready for review."}
 -- schema.route --

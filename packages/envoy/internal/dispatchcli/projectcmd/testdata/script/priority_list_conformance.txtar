@@ -56,6 +56,13 @@ dispatch-exit 1 priority list --json
 stderr 'FORBIDDEN'
 fake-fed dispatch stderr
 
+# leaf: priority list old-forms
+fake-mark dispatch
+dispatch-exit 2 priorities
+! stdout .
+stderr 'dispatch priority list'
+fake-idle dispatch
+
 -- schema.route --
 [{"body_file": "schema.json"}]
 

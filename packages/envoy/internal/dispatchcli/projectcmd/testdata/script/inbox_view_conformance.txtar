@@ -59,6 +59,13 @@ dispatch-exit 1 inbox view --json
 stderr 'FORBIDDEN'
 fake-fed dispatch stderr GET /api/v2/me GET /api/v2/credential-requests
 
+# leaf: inbox view old-forms
+fake-mark dispatch
+dispatch-exit 2 inbox
+! stdout .
+stderr 'dispatch inbox view'
+fake-idle dispatch
+
 -- schema.route --
 [{"body_file": "schema.json"}]
 
