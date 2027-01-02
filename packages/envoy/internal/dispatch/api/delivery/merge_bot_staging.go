@@ -90,25 +90,29 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 	if err != nil {
 		return mergeBotStagingsV2{}, err
 	}
-	rows, err := mergeBotStagingRows(ctx, q, reads, stagings, left, viewer, repo)
+	rows, err := mergeBotStagingRows(ctx, q, reads, stagings, left, mergeBotStagingMembers(stagings), viewer, repo)
 	if err != nil {
 		return mergeBotStagingsV2{}, err
 	}
 	return mergeBotStagingsV2{Stagings: rows}, nil
 }
 
-func mergeBotStagingRows(ctx context.Context, q store.Queryer, reads core.MergeBotStagingReads, stagings []mergebot.Staging, left []mergebot.StagingLeftTold, viewer model.Viewer, repo string) ([]mergeBotStagingV2, error) {
+func mergeBotStagingMembers(stagings []mergebot.Staging) []mergebot.Member {
+	var members []mergebot.Member
+	for _, staging := range stagings {
+		members = append(members, staging.Members...)
+	}
+	return members
+}
+
+func mergeBotStagingRows(ctx context.Context, q store.Queryer, reads core.MergeBotStagingReads, stagings []mergebot.Staging, left []mergebot.StagingLeftTold, ranked []mergebot.Member, viewer model.Viewer, repo string) ([]mergeBotStagingV2, error) {
 	byStaging := make(map[uuid.UUID][]mergebot.StagingLeftTold)
 	numbers := make([]int, 0, len(left))
 	for _, l := range left {
 		byStaging[l.Staging] = append(byStaging[l.Staging], l)
 		numbers = append(numbers, l.Number)
 	}
-	var members []mergebot.Member
-	for _, staging := range stagings {
-		members = append(members, staging.Members...)
-	}
-	sight, err := readMergeBotBatchSight(ctx, q, viewer, repo, members, numbers)
+	sight, err := readMergeBotBatchSight(ctx, q, viewer, repo, ranked, numbers)
 	if err != nil {
 		return nil, err
 	}

@@ -74,8 +74,12 @@ func (h mergeBotHandlers) stagings(ctx context.Context, in *mergebotops.Stagings
 		if err != nil {
 			return err
 		}
+		ranked, err := records.DayStagingMembers(ctx, repo, day, in.By == "ended")
+		if err != nil {
+			return err
+		}
 		answer.Body.Next, answer.Body.Total = next, total
-		answer.Body.Items, err = mergeBotStagingRows(ctx, tx, records, stagings, left, viewer, repo)
+		answer.Body.Items, err = mergeBotStagingRows(ctx, tx, records, stagings, left, ranked, viewer, repo)
 		return err
 	})
 }

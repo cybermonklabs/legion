@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -542,7 +543,7 @@ func TestMergeBotStagingByEndedReadsTheStagingsThatEndedOnTheDay(t *testing.T) {
 
 func TestLegionPublisherReadsOnlyItsStagingReceipts(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRig(t)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	caller := testserver.NewBrokerCaller(t)
 	const token = "publisher-fixture-token"
 	const general = "ordinary-reader-fixture-token"
@@ -554,9 +555,12 @@ func TestLegionPublisherReadsOnlyItsStagingReceipts(t *testing.T) {
 	at := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	id := stagingDayRow(t, rig.Database, "cybermonklabs/legion", at, nil)
 	const endpoint = "/api/v2/merge-bot/staging?day=2026-12-07&repo="
+	const listed = "/api/internal/merge-bot/staging?day=2026-12-07&repo="
 	const issue = "/api/v2/issues/READER-1"
-	if res := rig.Serve(caller.Presenting(t, http.MethodGet, endpoint+"cybermonklabs%2Flegion", token, nil)); res.Code != http.StatusOK || !strings.Contains(res.Body.String(), id.String()) {
-		t.Fatalf("publisher cannot read its receipt: %d %s", res.Code, res.Body.String())
+	for _, receipts := range []string{endpoint, listed} {
+		if res := rig.Serve(caller.Presenting(t, http.MethodGet, receipts+"cybermonklabs%2Flegion", token, nil)); res.Code != http.StatusOK || !strings.Contains(res.Body.String(), id.String()) {
+			t.Fatalf("publisher cannot read its receipt at %s: %d %s", receipts, res.Code, res.Body.String())
+		}
 	}
 	if res := rig.Serve(caller.Presenting(t, http.MethodGet, issue, general, nil)); res.Code != http.StatusOK {
 		t.Fatalf("control: ordinary reader cannot read the issue: %d %s", res.Code, res.Body.String())
@@ -568,6 +572,8 @@ func TestLegionPublisherReadsOnlyItsStagingReceipts(t *testing.T) {
 		{http.MethodGet, issue},
 		{http.MethodGet, endpoint + "cybermonklabs%2Fother"},
 		{http.MethodGet, endpoint + "cybermonklabs%2Flegion&by=ended"},
+		{http.MethodGet, listed + "cybermonklabs%2Fother"},
+		{http.MethodGet, listed + "cybermonklabs%2Flegion&by=ended"},
 		{http.MethodGet, "/api/v2/merge-bot/%73taging?day=2026-12-07&repo=cybermonklabs%2Flegion"},
 		{http.MethodGet, "/api/v2/merge-bot/%73taging?day=2026-12-07&repo=cybermonklabs%2Flegion&undeclared=1"},
 		{http.MethodGet, "/api/v2/merge%2Dbot/staging?day=2026-12-07&repo=cybermonklabs%2Flegion"},
