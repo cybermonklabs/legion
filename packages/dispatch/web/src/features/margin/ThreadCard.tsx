@@ -267,9 +267,7 @@ function CommentBody({
       ) : null}
       {suggestion !== null && anchor !== null ? (
         <div className="space-y-1 font-mono text-xs">
-          {children ?? (
-            <SuggestionDiff clamp={false} quote={anchor.quote} suggestion={suggestion} />
-          )}
+          {children}
           {comment.body === "Suggested replacement." ? null : (
             <div className={`font-sans ${textSecondaryOnSurface}`}>
               <PostBody
