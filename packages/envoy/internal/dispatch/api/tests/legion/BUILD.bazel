@@ -119,6 +119,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/roundtrip",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",

@@ -72,36 +72,26 @@ func topicUnder(topic string, subjects []EventSubject) bool {
 	})
 }
 
-// OwnerSubscribersForAPI lists the subscribers of own. The context that it returns is another one than that of r where it
-// waited for the pod bindings.
-func (s *Server) OwnerSubscribersForAPI(w http.ResponseWriter, r *http.Request, own core.Owner, subjects ...EventSubject) (context.Context, []Subscriber, bool) {
-	ctx := r.Context()
-	listed, ok := s.SubscribersOf(w, r, subjects...)
-	if !ok {
-		return ctx, nil, false
+func (s *Server) OwnerSubscribersForAPI(w http.ResponseWriter, r *http.Request, own core.Owner, subjects ...EventSubject) ([]Subscriber, bool) {
+	subscribers, unread := s.SubscribersOf(r.Context(), subjects...)
+	if unread == nil {
+		subscribers, unread = s.withUnsubscribeRequests(r.Context(), own, subscribers)
 	}
-	subscribers, err := s.withUnsubscribeRequests(ctx, own, listed)
-	if err == nil {
-		ctx, subscribers, err = s.seenSubscribers(ctx, w, subscribers)
-	}
-	if err != nil {
-		s.WriteEnvoyError(w, r, err)
-		return ctx, nil, false
-	}
-	sortSubscribers(subscribers)
-	return ctx, subscribers, true
-}
-
-func (s *Server) seenSubscribers(ctx context.Context, w http.ResponseWriter, subscribers []Subscriber) (context.Context, []Subscriber, error) {
 	ids := make([]string, len(subscribers))
 	for index, row := range subscribers {
 		ids[index] = row.SessionID
 	}
-	ctx, visibility, err := s.AgentRosterVisibility(ctx, w, ids, nil)
-	if err != nil {
-		return ctx, nil, err
+	_, seen, err := s.SeesAgentsAfterWait(r.Context(), w, ids...)
+	if err == nil {
+		err = unread
 	}
-	return ctx, slices.DeleteFunc(subscribers, func(row Subscriber) bool { return !visibility.Seen[row.SessionID] }), nil
+	if err != nil {
+		s.WriteEnvoyError(w, r, err)
+		return nil, false
+	}
+	subscribers = slices.DeleteFunc(subscribers, func(row Subscriber) bool { return !seen[row.SessionID] })
+	sortSubscribers(subscribers)
+	return subscribers, true
 }
 
 func sortSubscribers(subscribers []Subscriber) {
@@ -117,17 +107,15 @@ func (row *Subscriber) describe(session envoy.Session) {
 	row.LastSeen = session.LastSeen
 }
 
-func (s *Server) SubscribersOf(w http.ResponseWriter, r *http.Request, subjects ...EventSubject) ([]Subscriber, bool) {
+func (s *Server) SubscribersOf(ctx context.Context, subjects ...EventSubject) ([]Subscriber, error) {
 	if s.Deps.Envoy == nil {
-		core.WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
-		return nil, false
+		return nil, core.Errorf(apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 	}
 	interests := make(map[string]listenerwire.InterestRow)
 	for _, subject := range subjects {
-		rows, err := s.Deps.Envoy.ListInterests(r.Context(), subject.anyEvent())
+		rows, err := s.Deps.Envoy.ListInterests(ctx, subject.anyEvent())
 		if err != nil {
-			s.WriteEnvoyError(w, r, err)
-			return nil, false
+			return nil, err
 		}
 		for _, interest := range rows {
 			if previous, found := interests[interest.SessionID]; found {
@@ -147,10 +135,9 @@ func (s *Server) SubscribersOf(w http.ResponseWriter, r *http.Request, subjects 
 		}
 	}
 	slices.Sort(ids)
-	sessions, err := s.Deps.Envoy.SessionsByID(r.Context(), ids)
+	sessions, err := s.Deps.Envoy.SessionsByID(ctx, ids)
 	if err != nil {
-		s.WriteEnvoyError(w, r, err)
-		return nil, false
+		return nil, err
 	}
 	registered := make(map[string]envoy.Session, len(sessions))
 	for _, session := range sessions {
@@ -177,14 +164,24 @@ func (s *Server) SubscribersOf(w http.ResponseWriter, r *http.Request, subjects 
 		}
 		result = append(result, entry)
 	}
-	return result, true
+	return result, nil
 }
 
 var UnsubscribeUnprovenRefusal = apicode.Refusal{
 	Condition: apicode.UnsubscribeUnproven, Code: apicode.OAuthScopeRequired,
 }
 
-func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, named *model.Actor) (model.Actor, bool) {
+// AdmitsSubscriptionRemover is whether the caller may ask for the end of the subscription of the path's session. Where they may
+// not, it writes the refusal.
+func (s *Server) AdmitsSubscriptionRemover(w http.ResponseWriter, r *http.Request) bool {
+	_, ok := s.remover(w, r, func() (seen bool, err error) {
+		_, seen, err = s.SeesAgent(r.Context(), w, r.PathValue("session_id"))
+		return seen, err
+	})
+	return ok
+}
+
+func (s *Server) remover(w http.ResponseWriter, r *http.Request, seesSession func() (bool, error)) (model.Actor, bool) {
 	caller, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return model.Actor{}, false
@@ -192,6 +189,7 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	if human {
 		return s.ActingPerson(w, r)
 	}
+	named := core.V2Body[core.ActorInput](r).Actor
 	asTheSession, noted, sessionErr := s.ResolveBearerSession(r, caller, named)
 	switch {
 	case core.CredentialProvesSession(caller) && sessionErr == nil && asTheSession.ID == r.PathValue("session_id"):
@@ -200,7 +198,7 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	case caller.Credential.Holds(model.ScopePerson):
 		acting, err := s.ActingPersonFrom(r, caller)
 		if err == nil {
-			err = s.refuseSeenSessionOfAnotherPerson(r.Context(), w, acting, r.PathValue("session_id"))
+			err = s.refuseSeenSessionOfAnotherPerson(r, acting, seesSession)
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -213,15 +211,14 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	}
 }
 
-func (s *Server) refuseSeenSessionOfAnotherPerson(ctx context.Context, w http.ResponseWriter, acting model.Actor, sessionID string) error {
+func (s *Server) refuseSeenSessionOfAnotherPerson(r *http.Request, acting model.Actor, seesSession func() (bool, error)) error {
+	sessionID := r.PathValue("session_id")
 	if !core.NamesDaemonSession(sessionID) {
-		after, seen, err := s.SeesAgent(ctx, w, sessionID)
-		if err != nil || !seen {
+		if seen, err := seesSession(); err != nil || !seen {
 			return err
 		}
-		ctx = after
 	}
-	return core.PathSessionPersonRefusal(ctx, s.Database(), acting, sessionID)
+	return core.PathSessionPersonRefusal(r.Context(), s.Database(), acting, sessionID)
 }
 
 var errRemoverNotAdmitted = errors.New("api: a subscriber removal reached its handler with neither a person nor a credential that proves the path's session, which its caller rule refuses")
@@ -262,18 +259,6 @@ func errNotSubscribed() error {
 func namesNoTopicToRemove(err error) bool {
 	refused, ok := errors.AsType[*apicode.Refused](err)
 	return ok && (refused.Code == apicode.SubscriberNotFound || refused.Code == apicode.NotRemovable)
-}
-
-func (s *Server) refuseUnseenSubscriber(ctx context.Context, w http.ResponseWriter, sessionID string, refusal error) error {
-	_, seen, err := s.SeesAgent(ctx, w, sessionID)
-	switch {
-	case err != nil || seen:
-		return err
-	case refusal == nil || namesNoTopicToRemove(refusal):
-		return errNotSubscribed()
-	default:
-		return refusal
-	}
 }
 
 func (s *Server) recordUnsubscribeRequest(
@@ -326,7 +311,6 @@ func (s *Server) recordUnsubscribeRequest(
 func (s *Server) UnsubscribeSession(
 	w http.ResponseWriter,
 	r *http.Request,
-	actor model.Actor,
 	own core.Owner,
 	subjects ...EventSubject,
 ) {
@@ -338,8 +322,26 @@ func (s *Server) UnsubscribeSession(
 	}
 	sessionID := r.PathValue("session_id")
 	listed, refusal := s.listedTopics(r.Context(), sessionID, subjects...)
-	if err := s.refuseUnseenSubscriber(r.Context(), w, sessionID, refusal); err != nil {
+	after, seen, err := s.SeesAgentsAfterWait(r.Context(), w, sessionID)
+	if err != nil {
 		s.WriteEnvoyError(w, r, err)
+		return
+	}
+	r = r.WithContext(after)
+	if asked, carried := after.Value(core.SeenIssueKey{}).(core.SeenIssueRow); carried {
+		if _, ok := s.RequireSeenIssue(w, r, asked.Key); !ok {
+			return
+		}
+	}
+	actor, ok := s.remover(w, r, func() (bool, error) { return seen[sessionID], nil })
+	if !ok {
+		return
+	}
+	if !seen[sessionID] {
+		if refusal == nil || namesNoTopicToRemove(refusal) {
+			refusal = errNotSubscribed()
+		}
+		s.WriteEnvoyError(w, r, refusal)
 		return
 	}
 	request, err := s.recordUnsubscribeRequest(r.Context(), actor, own, sessionID, listed, refusal)
