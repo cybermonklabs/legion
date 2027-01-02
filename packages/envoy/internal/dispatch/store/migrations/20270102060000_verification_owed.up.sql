@@ -29,7 +29,7 @@
 -- drops it all, after the trigger migrations' down files.
 create table verification_owed (
     id bigint generated always as identity primary key,
-    issue_key text not null unique,
+    issue_key text not null,
     gen bigint not null default 1,
     due_at timestamptz not null default now(),
     -- failures counts the writer's failed rounds of the mark, a small number.
@@ -99,8 +99,7 @@ begin
   if p_issue is null or p_issue = '' then
     return;
   end if;
-  insert into verification_owed as owed (issue_key) values (p_issue)
-  on conflict (issue_key) do update set gen = owed.gen + 1, due_at = now(), failures = 0;
+  insert into verification_owed (issue_key) values (p_issue);
   perform pg_notify('dispatch_verification_owed', '');
 end $$;
 
