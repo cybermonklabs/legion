@@ -59,16 +59,17 @@ const KeptKeepForHeader = "Envoy-Keep-For"
 const KeptKeepKeyHeader = "Envoy-Keep-Key"
 
 type Keep struct {
-	For         time.Duration
-	Key         string
-	Since       time.Time
-	Receipts    bool
-	Keyed       bool
-	Receipt     KeptReceipt
-	Origin      string
-	Copy        *KeptCopyIdentity
-	CopyInvalid bool
-	WriterCopy  *KeptCopyIdentity
+	For                 time.Duration
+	Key                 string
+	Since               time.Time
+	Receipts            bool
+	Keyed               bool
+	Receipt             KeptReceipt
+	Origin              string
+	AuthenticatedSender string
+	Copy                *KeptCopyIdentity
+	CopyInvalid         bool
+	WriterCopy          *KeptCopyIdentity
 	// OriginDropped runs before each send of a copy that goes out without Origin, since only that
 	// header took it past the server's max payload, and is given that copy. No header carries it.
 	OriginDropped func(contracts.Envelope)
@@ -82,6 +83,7 @@ const (
 	KeptReceiptKeyHeader     = "Envoy-Receipt-Key"
 	KeptReceiptRoleHeader    = "Envoy-Receipt-Role"
 	KeptReceiptProjectHeader = "Envoy-Receipt-Project"
+	keptSenderHeader         = "Envoy-Keep-Authenticated-Sender"
 )
 
 type KeptReceipt struct {
@@ -110,6 +112,7 @@ func KeepOf(subject string, header nats.Header) Keep {
 	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true", Origin: subject}
 	if _, _, kept := ParseKeptRoleSubject(subject); kept {
 		keep.Keyed = header.Get(KeptKeyedHeader) == "true"
+		keep.AuthenticatedSender = header.Get(keptSenderHeader)
 	}
 	if millis, err := strconv.ParseInt(header.Get(KeptSinceHeader), 10, 64); err == nil && millis > 0 {
 		keep.Since = time.UnixMilli(millis)
@@ -150,7 +153,7 @@ func (k Keep) header() nats.Header {
 			KeptKeepKeyHeader: {k.Key},
 		}
 	}
-	if k.Receipts || k.Keyed || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" {
+	if k.Receipts || k.Keyed || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" || k.AuthenticatedSender != "" {
 		if header == nil {
 			header = make(nats.Header, 7)
 		}
@@ -173,6 +176,9 @@ func (k Keep) header() nats.Header {
 		}
 		if k.Origin != "" {
 			header.Set(native.HeaderOriginSubject, k.Origin)
+		}
+		if k.AuthenticatedSender != "" {
+			header.Set(keptSenderHeader, k.AuthenticatedSender)
 		}
 	}
 	return header

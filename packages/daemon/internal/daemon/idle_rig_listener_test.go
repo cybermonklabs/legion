@@ -42,6 +42,12 @@ func startIdleRigListener(t *testing.T, natsURL, machine string, env ...string) 
 
 func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.File, port int, env ...string) *idleRigListener {
 	t.Helper()
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "ENVOY_AGENT_SECRETS_URL=") {
+			env = append(env, "ENVOY_PUBLIC_URL=http://127.0.0.1:"+fmt.Sprint(port))
+			break
+		}
+	}
 	var seedFile string
 	for _, entry := range env {
 		if file, ok := strings.CutPrefix(entry, "NATS_NKEY_SEED_FILE="); ok {

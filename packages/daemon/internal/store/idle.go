@@ -37,7 +37,7 @@ const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt
 		and c.state not in ('queued', 'failed'))`
 
 var retroHoldsPod = builtSQL(`(exists (select 1 from retro_lifecycles rr where rr.opened_at is not null and rr.ended_at is null and rr.issue = i.key)
-	or (i.key = i.tree and ` + pods.RetroWakeHoldsSQL("i.key", "now()") + `))`)
+	or (i.key = i.tree and ` + pods.NativeRetroPodHoldsSQL("i.key", "now()") + `))`)
 
 const checkHoldsPod = `exists (select 1 from production_checks pc where pc.issue = i.key and pc.closed_at is null)`
 
@@ -221,9 +221,7 @@ type ReleasedClaim struct {
 	Role  claim.Role
 }
 
-var idleIssueSQL = builtSQL(`with claims as materialized (
-		select token, role from claims where issue = $1 and project = $2)
-	select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
+var idleIssueSQL = builtSQL(`select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
 		root.phase, root.status, root.tree_generation, root.linger_until,
 		` + string(retroHoldsPod) + `, ` + checkHoldsPod + `, ` + pods.RunningColumn("i.key", "i.generation") + `
 		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`)

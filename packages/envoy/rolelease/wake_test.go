@@ -55,7 +55,7 @@ func TestWhoIsToldThatMailWaits(t *testing.T) {
 	table(t, []string{"a message of the role's project"}, lines, func(t *testing.T, f rolelease.Facts, _, want string) {
 		wants := map[string]rolelease.Nudge{
 			"push": {Kind: rolelease.NudgePush, Role: architect, Epoch: oldEpoch, Session: "s1", Context: ctxA},
-			"role": {Kind: rolelease.NudgeRole, Role: architect},
+			"role": {Kind: rolelease.NudgeRole, Role: architect, CopyID: "c1"},
 		}
 		var got rolelease.Nudge
 		if n := rolelease.NudgeFor(f, []rolelease.Unread{unread("c1", "ACME")}, private, secret); n != nil {

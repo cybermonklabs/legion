@@ -45,6 +45,7 @@ const (
 type scratchBroker struct {
 	url, accountFile, machineTokenFile string
 	tokens                             sync.Map
+	sessionProjects                    sync.Map
 
 	panesMu sync.Mutex
 	panes   map[scratchPaneKey]scratchPaneRow
@@ -129,7 +130,8 @@ func (b *scratchBroker) trade(w http.ResponseWriter, r *http.Request) {
 	}
 	project, daemon := strings.CutPrefix(session, dispatch.DaemonSession(""))
 	if !daemon {
-		project = ""
+		scope, _ := b.sessionProjects.Load(session)
+		project, _ = scope.(string)
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"access_token": b.mint(session, project, daemon, jkt), "token_type": "DPoP", "expires_in": 3600,

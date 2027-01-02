@@ -34,11 +34,14 @@ func (o StartObligation) Valid() bool {
 }
 
 type StartWork struct {
-	Phase      phase.Phase
-	Generation uint64
-	PlanTask   string
-	Agent      plan.AgentID
-	Obligation StartObligation
+	Phase            phase.Phase
+	Generation       uint64
+	PlanTask         string
+	Agent            plan.AgentID
+	Obligation       StartObligation
+	ResumeSession    string
+	RetroCloseAt     time.Time
+	RetroWakeBinding string
 }
 
 func (start StartWork) kept() StartWork {
@@ -49,6 +52,20 @@ func (start StartWork) kept() StartWork {
 var ErrStartLeft = errors.New("this start's step no longer stands: its run ended, its task is held, or its phase or generation changed")
 
 func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
+	if start.ResumeSession != "" {
+		if m.claim.Session != start.ResumeSession || m.claim.SessionOfAnotherAgent(start.Agent) || m.claim.StopHolds() {
+			return ErrStartLeft
+		}
+		holds, err := m.retroWakeHolds(ctx, Delivery{
+			RetroCloseAt: &start.RetroCloseAt, RetroWakeBinding: start.RetroWakeBinding, Generation: start.Generation,
+		})
+		if err != nil {
+			return err
+		}
+		if !holds {
+			return ErrStartLeft
+		}
+	}
 	holds, err := m.stepStands(ctx, Delivery{Phase: start.Phase, Generation: start.Generation, PlanTask: start.PlanTask})
 	if err != nil {
 		return err

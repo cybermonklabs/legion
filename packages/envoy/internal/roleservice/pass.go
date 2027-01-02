@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/rolemailbox"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/rolelease"
 	"golang.org/x/sync/errgroup"
 )
@@ -153,7 +154,7 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 	if sight.unreadable > 0 {
 		e.logger.ErrorContext(ctx, "copies of a role cannot be read", "role", role.Key(), "copies", sight.unreadable)
 	}
-	mail, err := unread(box)
+	mail, publications, err := unread(box, listenerwire.CanCarryKeptPublication(role.Key()))
 	if err != nil || len(mail) == 0 {
 		return sight, errors.Join(expired, err)
 	}
@@ -174,7 +175,7 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 			sight.seen = c.First
 		}
 	}
-	return sight, errors.Join(expired, e.nudge(ctx, f.Facts, mail))
+	return sight, errors.Join(expired, e.nudge(ctx, f.Facts, mail, publications))
 }
 
 func (e *Engine) mailboxOf(ctx context.Context, role rolelease.Role) (rolemailbox.Mailbox, error) {
@@ -185,15 +186,26 @@ func (e *Engine) mailboxOf(ctx context.Context, role rolelease.Role) (rolemailbo
 	return boxes[0], nil
 }
 
-func unread(box rolemailbox.Mailbox) ([]rolelease.Unread, error) {
+func unread(box rolemailbox.Mailbox, wantsPublications bool) ([]rolelease.Unread, map[string]*listenerwire.KeptRolePublication, error) {
 	mail := make([]rolelease.Unread, len(box.Copies))
+	var publications map[string]*listenerwire.KeptRolePublication
 	for i, c := range box.Copies {
-		mail[i] = rolelease.Unread{ID: string(c.ID)}
-		if err := json.Unmarshal([]byte(c.Note), &mail[i].Mentions); err != nil {
-			return nil, fmt.Errorf("the note of copy %s: %w", c.ID, err)
+		var note waitingRolePublication
+		if err := json.Unmarshal([]byte(c.Note), &note); err != nil {
+			return nil, nil, fmt.Errorf("the note of copy %s: %w", c.ID, err)
+		}
+		id := string(c.ID)
+		mail[i] = rolelease.Unread{ID: id, Mentions: note.Mentions}
+		if wantsPublications {
+			if proof := note.proof(id, c.First); proof != nil {
+				if publications == nil {
+					publications = make(map[string]*listenerwire.KeptRolePublication)
+				}
+				publications[id] = proof
+			}
 		}
 	}
-	return mail, nil
+	return mail, publications, nil
 }
 
 func (e *Engine) serve(ctx context.Context, role rolelease.Role, do func(ctx context.Context, group Group) error) error {

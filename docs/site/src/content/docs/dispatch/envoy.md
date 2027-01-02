@@ -1211,6 +1211,9 @@ only what that process received. To check one message:
 - The sender's session (for a Legion daemon on its own broker token, `notifications.legion.<project>.reports`) holds the dead letter that names that event id when no session took the message, where the publish named that session, that session has not taken the role itself and Dispatch does not answer for the copy.
 - For a missing dead letter, inspect `listener could not send a kept role message's dead letter`; an invalid letter or permanent refusal can leave none.
 
+For a held publication to an issue's architect, a wake can also carry the sender that Envoy authenticated and the publication's original keep window.
+A resend of the wake does not change that window, and a message from an unauthenticated sender carries no such proof.
+
 ## Messages a session missed
 
 Every message a session gets comes from a durable consumer the listener keeps for it on the

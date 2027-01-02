@@ -181,7 +181,7 @@ func (s OutOfWorkflowStart) Starts() bool { return s.RetroRun != 0 || s.RetroWak
 
 func OutOfWorkflowStartOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token,
 	now time.Time) (OutOfWorkflowStart, error) {
-	retro, architect, err := RetroWakeOf(ctx, records, tx, issue, token, now)
+	retro, architect, err := retroWakeOf(ctx, records, tx, issue, token, now)
 	if err != nil {
 		return OutOfWorkflowStart{}, err
 	}

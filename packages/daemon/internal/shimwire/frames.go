@@ -462,10 +462,11 @@ type LauncherChild struct {
 }
 
 type LauncherExit struct {
-	Generation uint64 `json:"generation"`
-	Code       int    `json:"code"`
-	Signal     string `json:"signal,omitempty"`
-	ScopeEnded bool   `json:"scopeEnded,omitempty"`
+	Generation uint64    `json:"generation"`
+	Code       int       `json:"code"`
+	Signal     string    `json:"signal,omitempty"`
+	ScopeEnded bool      `json:"scopeEnded,omitempty"`
+	EndedAt    time.Time `json:"endedAt,omitzero"`
 }
 
 const LauncherExitSetupFailed = -2
@@ -571,10 +572,11 @@ type LauncherStop struct {
 }
 
 type LauncherStopResult struct {
-	ScopeEnded bool   `json:"scopeEnded,omitempty"`
-	ID         string `json:"id"`
-	OK         bool   `json:"ok"`
-	Error      string `json:"error,omitempty"`
+	ScopeEnded bool      `json:"scopeEnded,omitempty"`
+	ID         string    `json:"id"`
+	OK         bool      `json:"ok"`
+	Error      string    `json:"error,omitempty"`
+	EndedAt    time.Time `json:"endedAt,omitzero"`
 }
 
 // HelloAck answers a shim's hello. TurnEndAcks says the daemon acknowledges each numbered

@@ -847,7 +847,7 @@ type child struct {
 	ends         time.Duration // how long the agent program may take to end before it is killed
 	forcedExit   *int
 	beside       *besidePrograms
-	waited       func() error
+	waited       func() (time.Time, error)
 	cmd          *exec.Cmd
 	process      *os.Process
 	dir          string
@@ -1536,12 +1536,14 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	m.mu.Lock()
 	waited := active.waited
 	m.mu.Unlock()
-	waitErr := error(nil)
+	var waitErr error
+	var endedAt time.Time
 	if waited != nil {
-		waitErr = waited()
+		endedAt, waitErr = waited()
 		m.agentProgramEnded(active)
 	} else {
 		waitErr = cmd.Wait()
+		endedAt = time.Now().UTC()
 	}
 	if waitErr != nil && cmd.ProcessState == nil {
 		m.logf("launcher: wait for generation %d: %v", active.generation, waitErr)
@@ -1573,6 +1575,9 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	m.mu.Unlock()
 	if forced != nil {
 		exit = shimwire.LauncherExit{Generation: active.generation, Code: *forced}
+	}
+	if reported != nil || cmd.ProcessState != nil {
+		exit.EndedAt = endedAt
 	}
 	seesScope := active.taskScope && (m.namespaced || m.cfg.ReapOrphans) && cmd.ProcessState != nil
 	exit.ScopeEnded = seesScope && sweepErr == nil
@@ -1652,6 +1657,9 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 	ran := m.lastExit != nil && m.lastExit.Generation == command.Generation
 	proven := m.seesTheEnd() || m.namespaced && !ran || ran && m.lastExit.ScopeEnded
 	result := shimwire.LauncherStopResult{ID: command.ID, OK: true, ScopeEnded: command.ProveScope && proven}
+	if ran {
+		result.EndedAt = m.lastExit.EndedAt
+	}
 	m.lastStop = max(m.lastStop, command.Generation)
 	m.requests[command.ID] = request{body: body, result: result}
 	return result

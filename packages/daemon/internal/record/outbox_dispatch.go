@@ -169,6 +169,10 @@ type TaskLaunchExecution workerevent.TaskLaunchExecution
 
 func (TaskLaunchExecution) OutboxKind() OutboxKind { return OutboxKindTaskLaunchExecution }
 
+type NativeRetroExitCheck workerevent.NativeRetroExitCheck
+
+func (NativeRetroExitCheck) OutboxKind() OutboxKind { return OutboxKindNativeRetroExitCheck }
+
 func answersHold(answers *[]ModelCalls) error {
 	if answers == nil {
 		return nil

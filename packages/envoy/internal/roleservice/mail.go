@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/rolemailbox"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -15,6 +16,18 @@ const (
 	copyHeader = "Envoy-Role-Copy"
 	endLead    = time.Hour
 )
+
+type waitingRolePublication struct {
+	rolelease.Mentions
+	Session string `json:"session,omitempty"`
+}
+
+func (n waitingRolePublication) proof(id string, at time.Time) *listenerwire.KeptRolePublication {
+	if n.Session == "" || at.IsZero() {
+		return nil
+	}
+	return &listenerwire.KeptRolePublication{ID: id, Session: n.Session, At: at.UnixMilli(), Until: at.Add(rolelease.CopyAge).UnixMilli()}
+}
 
 func newMail(stores Stores, options Options) *rolemailbox.Box {
 	return &rolemailbox.Box{
@@ -26,7 +39,11 @@ func newMail(stores Stores, options Options) *rolemailbox.Box {
 				options.Logger.Error("a copy cannot be read", "error", err)
 				return "", err
 			}
-			note, err := json.Marshal(record.Mentions)
+			waiting := waitingRolePublication{Mentions: record.Mentions}
+			if record.From.Kind == rolelease.CallerSession {
+				waiting.Session = record.From.Session
+			}
+			note, err := json.Marshal(waiting)
 			return string(note), err
 		},
 	}

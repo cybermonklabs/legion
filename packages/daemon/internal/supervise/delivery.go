@@ -103,6 +103,8 @@ type Delivery struct {
 	CheckLook               CheckLook
 	LookID                  string
 	RetroRun                RetroRun
+	RetroCloseAt            *time.Time
+	RetroWakeBinding        string
 	PlanTask                string
 	Phase                   phase.Phase
 	QueuedAt                time.Time
@@ -584,7 +586,8 @@ func (r RequestDeliver) delivery(id string, role claim.Role, at time.Time) Deliv
 		Phase: r.Phase, Generation: r.Generation, Kept: r.Kept,
 		Resume: r.Resume, News: r.News, NewsOnly: r.NewsOnly, Entry: r.Entry, Role: role,
 		PhaseAssignment: r.PhaseAssignment, PhaseAssignmentEntry: r.PhaseAssignmentEntry,
-		CheckLook: r.CheckLook, LookID: r.LookID, RetroRun: r.RetroRun, PlanTask: r.PlanTask, WaitID: r.WaitID,
+		CheckLook: r.CheckLook, LookID: r.LookID, RetroRun: r.RetroRun, RetroCloseAt: r.RetroCloseAt, RetroWakeBinding: r.RetroWakeBinding,
+		PlanTask: r.PlanTask, WaitID: r.WaitID,
 		QueuedAt: at, RoundNamed: r.RoundNamed, Branch: r.Branch, Agent: r.Agent, StartAt: r.StartAt}
 }
 
@@ -869,7 +872,7 @@ func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error)
 	}
 	var holds bool
 	if p.RetroWake() {
-		if holds, err = m.retroWakeHolds(ctx); err != nil {
+		if holds, err = m.retroWakeHolds(ctx, p); err != nil {
 			return keepsTask, err
 		}
 		if !holds {
@@ -1330,11 +1333,11 @@ func (m *Machine) lookHolds(ctx context.Context, d Delivery) (bool, error) {
 	return holds, nil
 }
 
-func (m *Machine) retroWakeHolds(ctx context.Context) (bool, error) {
+func (m *Machine) retroWakeHolds(ctx context.Context, d Delivery) (bool, error) {
 	if m.deps.RetroWakeHolds == nil {
 		return true, nil
 	}
-	holds, err := m.deps.RetroWakeHolds(ctx, m.claim.Issue)
+	holds, err := m.deps.RetroWakeHolds(ctx, m.claim, d)
 	if err != nil {
 		return false, fmt.Errorf("read whether the tree of %s takes a retro's wake: %w", m.claim.Token, err)
 	}

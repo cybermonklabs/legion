@@ -1717,7 +1717,7 @@ func (g *rig) initFailed(loc runtime.Locator) bool {
 	if err != nil {
 		g.t.Fatal(err)
 	}
-	return g.r.verdict(g.ctx, loc, v).initFailed
+	return g.r.verdict(g.ctx, loc, v, false).initFailed
 }
 
 func (g *rig) secret(name string) *corev1.Secret {

@@ -281,16 +281,22 @@ func (p *pacedLaunchRig) asChildOf(root string) {
 type closeKind string
 
 const (
-	verifiedClose closeKind = "closed on its checks"
-	personsClose  closeKind = "closed by a person"
-	listedClose   closeKind = "closed by a person and first seen in the list"
-	listedAlone   closeKind = "closed by a person and seen in the list alone"
-	heldClose     closeKind = "closed by an agent before its delivery showed"
+	verifiedClose       closeKind = "closed on its checks"
+	verifiedListedClose closeKind = "closed on its checks and first seen in the list"
+	personsClose        closeKind = "closed by a person"
+	listedClose         closeKind = "closed by a person and first seen in the list"
+	listedAlone         closeKind = "closed by a person and seen in the list alone"
+	heldClose           closeKind = "closed by an agent before its delivery showed"
 )
 
 func (p *pacedLaunchRig) takeTheVerifiedClose() {
 	p.t.Helper()
 	p.takeTheClose(verifiedClose)
+}
+
+func TestAListedVerifiedCloseReadsItsReceiptBeforeTheNotification(t *testing.T) {
+	t.Parallel()
+	newRetroRig(t, "").takeTheClose(verifiedListedClose)
 }
 
 func (p *pacedLaunchRig) takeTheClose(kind closeKind) {
@@ -306,7 +312,7 @@ func (p *pacedLaunchRig) takeTheClose(kind closeKind) {
 		"resolved_repo": pacedLaunchRepo, "closed_at": at,
 		"close": map[string]string{"disposition": "verified", "request_id": "ebdda92b-6eba-4bfc-b08e-890681975db9"}}
 	switch kind {
-	case verifiedClose:
+	case verifiedClose, verifiedListedClose:
 	case heldClose:
 		actor = dispatch.Actor{Kind: "session", ID: "ses-architect"}
 		payload["changed"] = []string{"status", "closed_at"}
@@ -318,6 +324,10 @@ func (p *pacedLaunchRig) takeTheClose(kind closeKind) {
 	p.dispatch.change(func() {
 		s := p.dispatch.snapshot
 		s.Open, s.Status, s.Revision = false, "done", revision
+		if kind == verifiedListedClose {
+			s.Lifecycle = &report.TaskLifecycle{CloseSeq: revision,
+				Readmission: &report.TaskReadmission{CloseWasRoot: true, Close: &report.TaskLifecycleEventRef{ID: event, Seq: revision}}}
+		}
 		s.People = &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{Value: "done", IssueRevision: revision,
 			Changed: &dispatch.WorkflowPeopleSource{EventID: event, Sequence: revision, At: at, Actor: actor}}}
 		if s.Parent != nil {
@@ -332,12 +342,18 @@ func (p *pacedLaunchRig) takeTheClose(kind closeKind) {
 	})
 	engine := workflow.New(p.w.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	p.w.taskIssues.lifecycleHandlers = admit.Handlers(p.w.records, "LEGION", engine, admit.New(p.w.records, engine, 1, "LEGION", quietLogger()))
-	if kind == listedClose || kind == listedAlone {
+	if kind == listedClose || kind == listedAlone || kind == verifiedListedClose {
 		parent, _ := payload["parent"].(string)
 		fact := intake.DispatchIssue{Key: p.issue, Parent: parent, Status: "done", Title: "Build the fixture", Rank: "A", Seq: revision,
 			HandedOver: true, ResolvedRepo: pacedLaunchRepo, Listed: true}
 		if err := p.w.applyUnseenListedStatus(p.ctx, fact); err != nil {
 			p.t.Fatalf("take the listed close: %v", err)
+		}
+		if kind == verifiedListedClose {
+			closed := readIssue(p.t, p.st.Pool(), p.issue)
+			if closed == nil || !closed.VerifiedClosedRoot() || !closed.ClosedOnChecksAt.Equal(at) {
+				p.t.Fatalf("the roster consumed the close revision without its verified receipt: %+v", closed)
+			}
 		}
 	}
 	if kind == listedAlone {
@@ -357,7 +373,7 @@ func (p *pacedLaunchRig) takeTheClose(kind closeKind) {
 	}
 	read(taken)
 	closed := readIssue(p.t, p.st.Pool(), p.issue)
-	if closed == nil || closed.Status != "done" || (closed.ClosedOnChecksAt != nil) != (kind == verifiedClose) {
+	if closed == nil || closed.Status != "done" || (closed.ClosedOnChecksAt != nil) != (kind == verifiedClose || kind == verifiedListedClose) {
 		p.t.Fatalf("%s, the daemon's record is %+v, want it done, and done on its checks only at a verified close", kind, closed)
 	}
 }

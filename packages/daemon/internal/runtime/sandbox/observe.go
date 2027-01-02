@@ -156,10 +156,17 @@ func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Obser
 	if err := r.checkOwnLocator(loc); err != nil {
 		return runtime.Observation{}, err
 	}
-	return r.evaluate(ctx, loc), nil
+	return r.evaluate(ctx, loc, true), nil
 }
 
-func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Observation {
+func (r *Runtime) ObserveProcess(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
+	if err := r.checkOwnLocator(loc); err != nil {
+		return runtime.Observation{}, err
+	}
+	return r.evaluate(ctx, loc, false), nil
+}
+
+func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator, act bool) runtime.Observation {
 	uncertain := func(format string, args ...any) runtime.Observation {
 		return runtime.Observation{Locator: loc, Kind: runtime.Uncertain, At: r.now(), Detail: fmt.Sprintf(format, args...)}
 	}
@@ -168,7 +175,7 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Obs
 	if err != nil {
 		return uncertain("%v", err)
 	}
-	obs := r.verdict(ctx, loc, v)
+	obs := r.verdict(ctx, loc, v, act)
 	stranded := false
 	if ends(obs) && !names(v.sandbox, loc) {
 		held, heldAt := r.strandedPod(name)
@@ -180,7 +187,7 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Obs
 		switch {
 		case names(current, loc), frozenPod(current, loc), obs.PodEnd == "" && endedPod(current, loc) != "":
 			v = r.viewOf(name, current)
-			obs = r.verdict(ctx, loc, v)
+			obs = r.verdict(ctx, loc, v, act)
 		case current == nil:
 			if now, nowAt := r.strandedPod(name); nowAt != heldAt {
 				return uncertain("the stores report %s (%s); the API server holds no sandbox %s, but the daemon's record of the pods its sandbox replacements displaced moved while that read was out (pod %q held for it before, %q now), so whether the daemon replaced pod %s is read again",
@@ -207,7 +214,7 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Obs
 			}
 		}
 	}
-	if obs.running {
+	if act && obs.running {
 		r.observeDispatchToken(loc, obs.dispatchToken)
 	}
 	return obs.Observation
@@ -279,7 +286,7 @@ func displaced(v view, loc runtime.Locator, obs observation) bool {
 	return v.pod == nil || string(v.pod.UID) != loc.Sandbox.PodUID || v.pod.DeletionTimestamp != nil
 }
 
-func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) observation {
+func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view, act bool) observation {
 	observe := func(kind runtime.ObservationKind, format string, args ...any) observation {
 		return observation{Observation: runtime.Observation{Locator: loc, Kind: kind, At: r.now(), Detail: fmt.Sprintf(format, args...)}}
 	}
@@ -307,11 +314,18 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	if endAskedFor(v.sandbox, loc) {
 		return withEndedPod(observe(runtime.Gone, "the daemon asked for the end of pod %s (uid %s)", name, pod.UID), v.sandbox, loc)
 	}
-	if from, stopped := frozenFrom(pod); stopped && r.now().Before(from) {
-		r.lookAgainAfter(from.Sub(r.now()), loc.Claim)
-	} else if stopped {
-		r.endIf(ctx, r.frozen, loc)
-		return observe(runtime.Uncertain, "the launcher of pod %s (uid %s) no longer answers, and the daemon is ending the pod", name, pod.UID)
+	if from, stopped := frozenFrom(pod); stopped {
+		if now := r.now(); now.Before(from) {
+			if act {
+				r.lookAgainAfter(from.Sub(now), loc.Claim)
+			}
+		} else {
+			if act {
+				r.endIf(ctx, r.frozen, loc)
+				return observe(runtime.Uncertain, "the launcher of pod %s (uid %s) no longer answers, and the daemon is ending the pod", name, pod.UID)
+			}
+			return observe(runtime.Uncertain, "the launcher of pod %s (uid %s) no longer answers", name, pod.UID)
+		}
 	}
 	if blocked := r.keptPodBlocked(pod); blocked != "" {
 		return observe(runtime.Uncertain, "%s", blocked)
@@ -387,8 +401,10 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d failed to prepare the role before its agent started; last lines of %s:\n%s",
 			name, pod.UID, role, state.LastExit.Generation, role, r.roleLog(ctx, name, container, role, builtRoles(pod.Spec)))
 	case exited:
-		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d exited (code %d, signal %s)",
+		obs := observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d exited (code %d, signal %s)",
 			name, pod.UID, role, state.LastExit.Generation, state.LastExit.Code, state.LastExit.Signal)
+		obs.ExitedAt = state.LastExit.EndedAt
+		return obs
 	case state.LastExit != nil:
 		return observe(runtime.NotRecordedProcess, "pod %s (uid %s) role %s last exited generation %d, not the recorded %d",
 			name, pod.UID, role, state.LastExit.Generation, loc.Sandbox.Generation)

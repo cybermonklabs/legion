@@ -85,76 +85,77 @@ type outbox struct {
 	releaseOutsideForTeam func(context.Context, record.OutboxRow, bool) error
 	// wakeTaskSlot wakes the task reconcile of each issue whose task the claim holds. An issue close ends the
 	// claim's process with no task observation, and a done issue is read by no roster pass.
-	wakeTaskSlot          func(supervise.Claim)
-	prepareReport         func(supervise.Claim)
-	notices               notify.Roles
-	reportSender          func(context.Context, notify.Message) error
-	readNoticeSession     func(context.Context, string) (notify.SessionRegistration, error)
-	queueWorkerEvent      workerEventQueue
-	owedMu                sync.Mutex
-	owed                  map[int64]roleNotice
-	catchUps              *catchUpPacing
-	readiedMu             sync.Mutex
-	readied               map[int64][]claim.Token
-	launchSettle          launchSettle
-	handoverReadMu        sync.Mutex
-	handoverRead          map[int64]string
-	supervisor            *supervisor
-	trees                 outboxTrees
-	tokens                appauth.Tokens
-	handlers              []intake.Handler
-	putProjectController  func(context.Context, string, dispatch.ProjectControllerPublication) (legion.ProjectControllerRecord, error)
-	requestClose          func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error)
-	closeState            func(context.Context, string) (dispatch.CloseState, error)
-	controllerP0          bool
-	project               string
-	dispatchProject       string
-	stateDir              string
-	gitOrigin             workspace.GitOrigin
-	gatedSteps            []record.DesignStep
-	engine                *workflow.Engine
-	ownerStepWorkingCopy  func(context.Context, record.Issue, supervise.Claim, string) (string, ownerStepPlacement, error)
-	log                   *slog.Logger
-	sendAlerts            *fleetalert.Writer
-	sendFaultsDropped     bool
-	alerts                *alertline.Route
-	owedDelivered         func(ctx context.Context, issue string, id core.EffectID, at time.Time) error
-	corePoint             func(ctx context.Context, issue string, point record.CorePoint) error
-	coreNow               func() time.Time
-	coreClock             supervise.Clock
-	podEnded              func(context.Context, []string)
-	prepareHandover       func(ctx context.Context, handover intake.Handover, stored bool) (intake.Handover, error)
-	now                   func() time.Time
-	refreshSelectedClaims func(context.Context, string, time.Time) error
-	clock                 supervise.Clock
-	sweepEvery            time.Duration
-	acts                  workspaceActs
-	provisions            provisionLocks
-	githubAPI             string
-	repositories          *repositories
-	release               *projectRelease
-	releaseStopped        *releaseStoppedClaims
-	hold                  func(record.OutboxRow) bool
-	beforeStartTask       func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
-	passedStartStop       func(ctx context.Context, row record.OutboxRow)
-	beforeStartRecord     func(ctx context.Context, row record.OutboxRow)
-	beforeStatusWrite     func(record.OutboxRow)
-	failFinish            func(record.OutboxRow) error
-	issueLocks            *issuelock.Locks
-	refreshPause          func(context.Context) error
-	unheldWarned          sync.Map
-	controllerLaunched    bool
-	marks                 runtime.GatewayClassWriter
-	callers               callerNotes
-	agentRuns             *taskwayRuns
-	runs                  func(record.OutboxLane) bool
-	mu                    sync.Mutex
-	running               bool
-	laneCtx               context.Context
-	lanes                 map[record.LaneKey]*outboxLane
-	laneCount             func(int)
-	permits               *lanePermits
-	wg                    sync.WaitGroup
+	wakeTaskSlot           func(supervise.Claim)
+	observeNativeRetroExit func(context.Context, string, record.NativeRetroExitCheck) error
+	prepareReport          func(supervise.Claim)
+	notices                notify.Roles
+	reportSender           func(context.Context, notify.Message) error
+	readNoticeSession      func(context.Context, string) (notify.SessionRegistration, error)
+	queueWorkerEvent       workerEventQueue
+	owedMu                 sync.Mutex
+	owed                   map[int64]roleNotice
+	catchUps               *catchUpPacing
+	readiedMu              sync.Mutex
+	readied                map[int64][]claim.Token
+	launchSettle           launchSettle
+	handoverReadMu         sync.Mutex
+	handoverRead           map[int64]string
+	supervisor             *supervisor
+	trees                  outboxTrees
+	tokens                 appauth.Tokens
+	handlers               []intake.Handler
+	putProjectController   func(context.Context, string, dispatch.ProjectControllerPublication) (legion.ProjectControllerRecord, error)
+	requestClose           func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error)
+	closeState             func(context.Context, string) (dispatch.CloseState, error)
+	controllerP0           bool
+	project                string
+	dispatchProject        string
+	stateDir               string
+	gitOrigin              workspace.GitOrigin
+	gatedSteps             []record.DesignStep
+	engine                 *workflow.Engine
+	ownerStepWorkingCopy   func(context.Context, record.Issue, supervise.Claim, string) (string, ownerStepPlacement, error)
+	log                    *slog.Logger
+	sendAlerts             *fleetalert.Writer
+	sendFaultsDropped      bool
+	alerts                 *alertline.Route
+	owedDelivered          func(ctx context.Context, issue string, id core.EffectID, at time.Time) error
+	corePoint              func(ctx context.Context, issue string, point record.CorePoint) error
+	coreNow                func() time.Time
+	coreClock              supervise.Clock
+	podEnded               func(context.Context, []string)
+	prepareHandover        func(ctx context.Context, handover intake.Handover, stored bool) (intake.Handover, error)
+	now                    func() time.Time
+	refreshSelectedClaims  func(context.Context, string, time.Time) error
+	clock                  supervise.Clock
+	sweepEvery             time.Duration
+	acts                   workspaceActs
+	provisions             provisionLocks
+	githubAPI              string
+	repositories           *repositories
+	release                *projectRelease
+	releaseStopped         *releaseStoppedClaims
+	hold                   func(record.OutboxRow) bool
+	beforeStartTask        func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
+	passedStartStop        func(ctx context.Context, row record.OutboxRow)
+	beforeStartRecord      func(ctx context.Context, row record.OutboxRow)
+	beforeStatusWrite      func(record.OutboxRow)
+	failFinish             func(record.OutboxRow) error
+	issueLocks             *issuelock.Locks
+	refreshPause           func(context.Context) error
+	unheldWarned           sync.Map
+	controllerLaunched     bool
+	marks                  runtime.GatewayClassWriter
+	callers                callerNotes
+	agentRuns              *taskwayRuns
+	runs                   func(record.OutboxLane) bool
+	mu                     sync.Mutex
+	running                bool
+	laneCtx                context.Context
+	lanes                  map[record.LaneKey]*outboxLane
+	laneCount              func(int)
+	permits                *lanePermits
+	wg                     sync.WaitGroup
 }
 
 type outboxTrees interface {
@@ -587,7 +588,7 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 			err = r.retry(ctx, row, err)
 		}
 		if err != nil {
-			r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
+			r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "error", err)
 		}
 		return
 	}
@@ -609,7 +610,7 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 		storetext.LogWhole(r.log, outboxErrorInFull, err.Error(), "row", row.ID, "kind", row.Kind, "issue", row.Issue)
 		if permanent {
 			if finishErr := r.finishRefused(ctx, row, err); finishErr != nil {
-				r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", finishErr, "cause", kept)
+				r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "error", finishErr, "cause", kept)
 			}
 			return
 		}
@@ -618,7 +619,7 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 			return
 		}
 		if err := r.retry(ctx, row, err); err != nil {
-			r.log.Error("outbox row retry not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
+			r.log.Error("outbox row retry not recorded; it runs again when its lease expires", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "error", err)
 		}
 		return
 	}
@@ -626,7 +627,7 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 		return
 	}
 	if err := r.finish(ctx, row, nil); err != nil {
-		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
+		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "error", err)
 	}
 }
 
@@ -1321,6 +1322,11 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.seedReparent(ctx, row, value)
 	case record.LingerClose:
 		return r.linger(ctx, row, value)
+	case record.NativeRetroExitCheck:
+		if r.observeNativeRetroExit == nil {
+			return errors.New("retrospective exit check has no task launch store")
+		}
+		return r.observeNativeRetroExit(ctx, row.Issue, value)
 	case record.SelectedClaimRefresh:
 		return r.selectedClaimRefresh(ctx, row, value)
 	case record.IssueSuspend:
@@ -4447,6 +4453,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent, PlanTask: payload.PlanTask}
+		if payload.RetroCloseAt != nil {
+			if held.Session == "" {
+				return nil
+			}
+			work.ResumeSession, work.RetroCloseAt = held.Session, *payload.RetroCloseAt
+			work.RetroWakeBinding = payload.RetroWakeBinding
+		}
 		if payload.Obligation != nil {
 			work.Obligation = supervise.StartObligation{
 				Project: issue.Project, Issue: issue.Key, Generation: payload.ObligationGeneration,
@@ -4505,6 +4518,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		if r.beforeStartRecord != nil {
 			r.beforeStartRecord(ctx, row)
+		}
+		if payload.RetroCloseAt != nil {
+			if machine.Claim().StopHolds() {
+				return endsStopped(payload, token)
+			}
+			if holds, err := r.retroWakeHolds(ctx, row, payload, issue); err != nil || !holds {
+				return err
+			}
 		}
 		if payload.News && byCommand && machine.Claim().StopHolds() {
 			return r.queueStartWords(row, payload, token)
@@ -4693,6 +4714,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		return r.queueStartWords(row, payload, token)
 	case "end_session", "step_stop":
+		if payload.RetroCloseAt != nil {
+			expired, err := store.ReadOnly(ctx, r.pool, "recheck the generated retro's wake expiry", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+				return workflow.NativeRetroExpiryStands(ctx, tx, issue, r.now(), *payload.RetroCloseAt)
+			})
+			if err != nil || !expired {
+				return err
+			}
+		}
 		if !found {
 			return r.stopWithoutMachine(ctx, row, token)
 		}
@@ -5691,8 +5720,15 @@ func (r *outbox) linger(ctx context.Context, row record.OutboxRow, payload recor
 	if payload.RetrosEnded != nil {
 		id = workflow.LingerAfterRetrosEventID(row.Issue, payload.Generation, *payload.RetrosEnded)
 	}
+	if payload.RetroWakeUntil != nil {
+		id += ":retro-wake-until:" + payload.RetroWakeUntil.UTC().Format(time.RFC3339Nano)
+	}
+	if payload.RetroCloseAt != nil {
+		id += ":verified-close:" + payload.RetroCloseAt.UTC().Format(time.RFC3339Nano)
+	}
 	_, err := intake.ApplyFact(ctx, r.pool, "outbox", id, intake.LingerExpired{
-		Issue: row.Issue, Generation: payload.Generation, RetrosEnded: payload.RetrosEnded,
+		Issue: row.Issue, Generation: payload.Generation, RetrosEnded: payload.RetrosEnded, RetroCloseAt: payload.RetroCloseAt,
+		RetroWakeUntil: payload.RetroWakeUntil,
 	}, r.handlers...)
 	if err != nil {
 		return fmt.Errorf("apply linger expiration for %s: %w", row.Issue, err)
@@ -6049,7 +6085,7 @@ func (r *outbox) retroWakeHolds(ctx context.Context, row record.OutboxRow, paylo
 		why = fmt.Sprintf("the root's architect serves run %d", current)
 	} else if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		why, err = workflow.RetroWakeStands(ctx, r.records, tx, issue, r.now())
+		why, err = workflow.RetroWakeStands(ctx, tx, issue, r.now(), payload.RetroCloseAt, payload.RetroWakeBinding)
 		return err
 	}); err != nil {
 		return false, fmt.Errorf("read whether the wake of row %d of %s stands: %w", row.ID, issue.Key, err)

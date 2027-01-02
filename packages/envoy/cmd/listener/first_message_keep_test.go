@@ -5,16 +5,19 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestARoleWakeNamesAKeptMessageOnlyAfterItsCopyIsStored(t *testing.T) {
@@ -75,6 +78,56 @@ func TestARoleWakeNamesAKeptMessageOnlyAfterItsCopyIsStored(t *testing.T) {
 	awaitNoWakeInFlight(t, d.wakes)
 	if kept, all := roleWakeCounts(t, client.Conn, wakes, role); kept != 1 || all != 1 {
 		t.Fatalf("wake reports after storage = %d, %d of them kept; want one, marked kept", all, kept)
+	}
+}
+
+func TestARoleWakeCarriesOnlyTheStoredAuthenticatedPublication(t *testing.T) {
+	t.Parallel()
+	d, client := keptRoleDeps(t)
+	const sender = "ses_finding_sender"
+	for _, row := range []struct {
+		issue string
+		auth  bool
+	}{{"INFRA-302", false}, {"INFRA-303", true}} {
+		role := legionclaim.RoleToken("infra", row.issue, "architect")
+		payload, err := json.Marshal(map[string]string{
+			"topic": contracts.RoleTopicPrefix + role, "source": "agent",
+			"source_session": sender, "message": "a finding",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(string(payload)))
+		request.Header.Set("Content-Type", "application/json")
+		if row.auth {
+			request = request.WithContext(withBrokerCaller(request.Context(), ciphertoken.Caller{Session: sender, Projects: []string{"INFRA"}}))
+		}
+		answer := httptest.NewRecorder()
+		publishHandler(d, listenerRigLogger(t, "finding")).ServeHTTP(answer, request)
+		if answer.Code != http.StatusAccepted {
+			t.Fatalf("publish to %s = %d %s", role, answer.Code, answer.Body)
+		}
+		awaitNoWakeInFlight(t, d.wakes)
+		stored, err := client.LastStoredMessage(testwait.Context(t), bus.LegionWakeTopic)
+		var envelope contracts.Envelope
+		var report listenerwire.LegionWakeReport
+		if err != nil || json.Unmarshal(stored.Data, &envelope) != nil || json.Unmarshal([]byte(envelope.Payload), &report) != nil || report.Role != role || !report.Kept {
+			t.Fatalf("read the kept role wake for %s: %+v, %v", role, report, err)
+		}
+		if !row.auth {
+			if report.Publication != nil {
+				t.Fatalf("an unauthenticated envelope manufactured publication proof: %+v", report.Publication)
+			}
+			continue
+		}
+		copy, err := client.LastStoredMessage(testwait.Context(t), bus.KeptRoleSubject(role))
+		ref := report.Publication
+		var item contracts.Envelope
+		if err != nil || json.Unmarshal(copy.Data, &item) != nil || ref == nil || ref.ID != item.EventID ||
+			ref.Session != sender || ref.At != bus.KeptCopyStart(copy).UnixMilli() ||
+			ref.Until != bus.KeptCopyDeadline(copy, listenerRoleKeepWindow).UnixMilli() {
+			t.Fatalf("wake proof is not the original stored publication: %+v, %v", ref, err)
+		}
 	}
 }
 

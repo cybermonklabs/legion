@@ -1,14 +1,19 @@
 package workflow
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 func TestARetroAfterACloseThatNobodyReportsEndsWhenItsAgentsClaimFails(t *testing.T) {
@@ -73,4 +78,122 @@ func TestARetroAfterACloseIsNotRunByTheWorkerOfARoleThatLeftTheImplementersPlace
 	mark := lastOutboxID(t, r.pool)
 	r.person(t, "LEGION-209", "done")
 	assertRetroOwed(t, r.pool, "LEGION-209", 3, mark)
+}
+
+func TestNativeRetroExpiryWaitsForAnEarlierExitThatArrivesLate(t *testing.T) {
+	t.Parallel()
+	tx, root, firstExit := retainedRetroExpiryFixture(t)
+	ctx, closedAt := t.Context(), *root.ClosedOnChecksAt
+	due := firstExit.Add(time.Hour)
+	if ended, err := NativeRetroExpiryStands(ctx, tx, root, due, closedAt); ended || !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("at expiry while the other exact exit is unresolved: expired %t, error %v; want the expiry to remain owed", ended, err)
+	}
+	if _, err := tx.Exec(ctx, `update task_agent_launches set ended_at = $1, retro_exited_at = $2 where session = 'second'`, due, closedAt.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if ended, err := NativeRetroExpiryStands(ctx, tx, root, due, closedAt); err != nil || !ended {
+		t.Fatalf("after learning an earlier exit at the same expiry: expired %t, error %v; want the architect to expire now", ended, err)
+	}
+}
+
+func TestAPendingFindingCannotWakeTheArchitectAfterItsLegacyLaunchIsReplaced(t *testing.T) {
+	t.Parallel()
+	tx, root, firstExit := retainedRetroExpiryFixture(t)
+	ctx, closedAt := t.Context(), *root.ClosedOnChecksAt
+	now := firstExit.Add(time.Minute)
+	binding := retainedRetroBinding(t, tx)
+	if _, err := tx.Exec(ctx, `update task_agent_launches set retro_exited_at = $1 where session = 'second'`, now.Add(-2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `update task_agent_launches set retro_exited_at = null, retro_exit_observed_at = ended_at,
+		retro_finding_until = $1, retro_finding_close_at = $2 where session = 'first'`, firstExit.Add(30*time.Minute), closedAt); err != nil {
+		t.Fatal(err)
+	}
+	if why, err := RetroWakeStands(ctx, tx, root, now, &closedAt, binding); why != "" || err != nil {
+		t.Fatalf("the authorized finding must first be able to start the architect: %q, %v", why, err)
+	}
+	if _, err := tx.Exec(ctx, `insert into task_agent_launches (issue, task_key, attempt, launch, claim_token, team_run)
+		select issue, task_key, attempt, launch + 1, claim_token, team_run from task_agent_launches where session = 'first'`); err != nil {
+		t.Fatal(err)
+	}
+	if why, err := RetroWakeStands(ctx, tx, root, now, &closedAt, binding); why == "" || err != nil {
+		t.Fatalf("the previous launch's authorized finding stood after replacement: %q, %v", why, err)
+	}
+}
+
+func TestAPendingFindingCannotWakeTheArchitectAfterItsTimedLaunchIsReplaced(t *testing.T) {
+	t.Parallel()
+	tx, root, firstExit := retainedRetroExpiryFixture(t)
+	ctx, closedAt := t.Context(), *root.ClosedOnChecksAt
+	binding := retainedRetroBinding(t, tx)
+	due := firstExit.Add(time.Hour)
+	if _, err := tx.Exec(ctx, `update task_agent_launches set ended_at = $1, retro_exited_at = $1 where session = 'second'`, closedAt.Add(-2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	justBefore := due.Add(-time.Microsecond)
+	if why, err := RetroWakeStands(ctx, tx, root, justBefore, &closedAt, binding); why != "" || err != nil {
+		t.Fatalf("the timed launch's finding did not stand before expiry: %q, %v", why, err)
+	}
+	if why, err := RetroWakeStands(ctx, tx, root, due, &closedAt, binding); why == "" || err != nil {
+		t.Fatalf("the timed launch's finding stood at expiry: %q, %v", why, err)
+	}
+	if _, err := tx.Exec(ctx, `insert into task_agent_launches (issue, task_key, attempt, launch, claim_token, team_run)
+		select issue, task_key, attempt, launch + 1, claim_token, team_run from task_agent_launches where session = 'first'`); err != nil {
+		t.Fatal(err)
+	}
+	if why, err := RetroWakeStands(ctx, tx, root, justBefore, &closedAt, binding); why == "" || err != nil {
+		t.Fatalf("the replaced launch's historical execution end still authorized its finding: %q, %v", why, err)
+	}
+}
+
+func retainedRetroBinding(t *testing.T, tx pgx.Tx) string {
+	t.Helper()
+	var binding string
+	if err := tx.QueryRow(t.Context(), `select binding_id::text from task_agent_launches where session = 'first'`).Scan(&binding); err != nil {
+		t.Fatal(err)
+	}
+	return binding
+}
+
+func retainedRetroExpiryFixture(t *testing.T) (pgx.Tx, record.Issue, time.Time) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := migratedPool(t).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	const key = "LEGION-208"
+	if _, err := tx.Exec(ctx, `
+		insert into issues (key, tree, project, title, phase, generation, status, dispatch_status, rank, last_dispatch_seq)
+			values ('LEGION-208', 'LEGION-208', 'LEGION', 'Delivered root', 'done', 1, 'done', 'done', 'U', 1);
+		insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
+			('legion-legion-legion-208-architect', 'legion', 'LEGION-208', 'LEGION-208', 'architect', 1, 'architect', '', 'idle', 0, 0, 0, 0);
+		insert into task_issue_custody (issue) values ('LEGION-208');
+		insert into task_agent_launches (issue, task_key, attempt, launch, claim_token, session, team_run, process_generation, process_locator)
+			select issue, 'generated/retro/1/default/' || name, gen_random_uuid(), 1, 'retro-' || name, name, team_run, 2,
+				jsonb_build_object('incarnation', name)
+			from task_issue_custody cross join (values ('first'), ('second')) as retros(name);
+		insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			select 'native_retro_exit_check', issue, jsonb_build_object('bindingID', binding_id::text, 'generation', process_generation), 0, now(), ''
+			from task_agent_launches where session = 'second';`); err != nil {
+		t.Fatal(err)
+	}
+	closedAt := stepClock
+	firstExit := closedAt.Add(2 * time.Minute)
+	for _, stmt := range []struct {
+		sql string
+		at  time.Time
+	}{
+		{`update issues set closed_on_checks_at = $1 where key = 'LEGION-208'`, closedAt},
+		{`insert into native_retros_at_close (issue, closed_at, task_key, attempt, team_run, architect, session)
+			select issue, $1, task_key, attempt, team_run, 'legion-legion-legion-208-architect', 'architect' from task_agent_launches`, closedAt},
+		{`update task_agent_launches set ended_at = $1, retro_exited_at = $1 where session = 'first'`, firstExit},
+	} {
+		if _, err := tx.Exec(ctx, stmt.sql, stmt.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return tx, record.Issue{Key: key, Tree: key, Status: record.DoneStatus, ClosedOnChecksAt: &closedAt}, firstExit
 }

@@ -389,12 +389,15 @@ func sweptRoleWakeID(role string, now time.Time) string {
 	return "legion.wake.role." + role + "." + strconv.FormatInt(now.Truncate(roleWakeInterval).Unix(), 10)
 }
 
-func (s wakeStore) publishSweptRoleWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, withoutProject *metrics.Counter, role string, now time.Time) {
+func (s wakeStore) publishSweptRoleWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, withoutProject *metrics.Counter, role string, now time.Time, publication *listenerwire.KeptRolePublication) {
 	if client == nil {
 		return
 	}
 	key := sweptRoleWakeID(role, now)
-	report := wakeReport{Kind: wakeKindRole, Role: role, At: now.UnixMilli(), Kept: true}
+	if publication != nil {
+		key += ":" + publication.ID
+	}
+	report := wakeReport{Kind: wakeKindRole, Role: role, At: now.UnixMilli(), Kept: true, Publication: publication}
 	project := roleWakeProject(role)
 	project.count(withoutProject, wakeKindRole)
 	if err := s.storeKeyedWake(lifetime, clk, client, logger, report, key, project); err != nil && !errors.Is(err, errWakeReportNotBuilt) {
@@ -457,12 +460,16 @@ func (r *wakeReporter) report(logger *logging.Logger, report wakeReport, key str
 }
 
 func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string, kept bool) {
+	reportRoleWakeWithPublication(d, logger, role, kept, nil)
+}
+
+func reportRoleWakeWithPublication(d *listenerDeps, logger *logging.Logger, role string, kept bool, publication *listenerwire.KeptRolePublication) {
 	if d == nil || role == "" {
 		return
 	}
 	role = strings.Clone(role)
 	project := roleWakeProject(role)
-	d.wakes.report(logger, wakeReport{Kind: wakeKindRole, Role: role, Kept: kept}, freshWakeID(),
+	d.wakes.report(logger, wakeReport{Kind: wakeKindRole, Role: role, Kept: kept, Publication: publication}, freshWakeID(),
 		func(context.Context, clock.Clock) wakeProject { return project }, d.wakesWithoutProject)
 }
 

@@ -158,12 +158,13 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 		return ListenerWake{Kind: ListenerWakeReady, Session: ready.Session, At: wakeReportTime(ready.At), Report: eventID}, nil
 	}
 	var report struct {
-		Kind    string          `json:"kind"`
-		Role    string          `json:"role"`
-		Session string          `json:"session"`
-		Topic   wakeReportTopic `json:"topic"`
-		At      int64           `json:"at"`
-		Kept    bool            `json:"kept"`
+		Kind        string                            `json:"kind"`
+		Role        string                            `json:"role"`
+		Session     string                            `json:"session"`
+		Topic       wakeReportTopic                   `json:"topic"`
+		At          int64                             `json:"at"`
+		Kept        bool                              `json:"kept"`
+		Publication *listenerwire.KeptRolePublication `json:"publication"`
 	}
 	if err := json.Unmarshal([]byte(payload), &report); err != nil {
 		return nil, fmt.Errorf("decode the listener's wake report: %w", err)
@@ -185,7 +186,8 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	if report.At <= 0 {
 		return nil, nil
 	}
-	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Topic: string(report.Topic), At: wakeReportTime(report.At), Kept: report.Kept, Report: eventID}, nil
+	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Topic: string(report.Topic), At: wakeReportTime(report.At),
+		Kept: report.Kept, Publication: report.Publication, Report: eventID}, nil
 }
 
 func wakeReportTime(millis int64) time.Time {

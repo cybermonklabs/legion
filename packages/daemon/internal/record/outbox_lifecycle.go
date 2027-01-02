@@ -87,8 +87,10 @@ type ReparentSeed struct {
 func (ReparentSeed) OutboxKind() OutboxKind { return OutboxKindReparentSeed }
 
 type LingerClose struct {
-	Generation  uint64     `json:"generation"`
-	RetrosEnded *time.Time `json:"retrosEnded,omitempty"`
+	Generation     uint64     `json:"generation"`
+	RetrosEnded    *time.Time `json:"retrosEnded,omitempty"`
+	RetroCloseAt   *time.Time `json:"retroCloseAt,omitempty"`
+	RetroWakeUntil *time.Time `json:"retroWakeUntil,omitempty"`
 }
 
 func (LingerClose) OutboxKind() OutboxKind { return OutboxKindLingerClose }

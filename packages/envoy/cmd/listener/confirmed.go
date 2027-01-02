@@ -283,7 +283,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			return
 		}
 		if kept != nil {
-			reportRoleWake(s.d, s.d.delivery.logger, s.role, true)
+			reportRoleWakeWithPublication(s.d, s.d.delivery.logger, s.role, true, kept.publication)
 			s.kept(result, *kept)
 			return
 		}
@@ -320,7 +320,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			s.refused(err)
 			return
 		}
-		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
+		reportRoleWakeWithPublication(s.d, s.d.delivery.logger, s.role, err == nil, kept.publication)
 		if err == nil {
 			if s.vouched != nil && !handOverKeptCopy(*s.d.delivery, keptLane{role: s.role, keepFor: s.retention.For}, kept.sequence) {
 				s.maybeStored(fmt.Errorf("%w: role %s: event %s is kept, and whether the role's holder has it was not settled within %s",

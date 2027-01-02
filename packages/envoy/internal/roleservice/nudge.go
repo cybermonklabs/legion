@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -75,7 +76,7 @@ func (e *Engine) wakeKey(ctx context.Context) ([]byte, error) {
 	return nil, errContended
 }
 
-func (e *Engine) nudge(ctx context.Context, f rolelease.Facts, mail []rolelease.Unread) error {
+func (e *Engine) nudge(ctx context.Context, f rolelease.Facts, mail []rolelease.Unread, publications map[string]*listenerwire.KeptRolePublication) error {
 	key, err := e.wakeKey(ctx)
 	n := rolelease.NudgeFor(f, mail, e.public(ctx), key)
 	switch {
@@ -86,7 +87,18 @@ func (e *Engine) nudge(ctx context.Context, f rolelease.Facts, mail []rolelease.
 	case err != nil:
 		return err
 	}
-	return e.wakeRole(ctx, *n, f.Now)
+	proof := publications[n.CopyID]
+	err = e.wakeRole(ctx, *n, f.Now, proof)
+	for _, unread := range mail {
+		if unread.ID == n.CopyID || publications[unread.ID] == nil {
+			continue
+		}
+		later := rolelease.NudgeFor(f, []rolelease.Unread{unread}, e.public(ctx), key)
+		if later != nil && later.Kind == rolelease.NudgeRole {
+			err = errors.Join(err, e.wakeRole(ctx, *later, f.Now, publications[unread.ID]))
+		}
+	}
+	return err
 }
 
 func (e *Engine) push(ctx context.Context, n rolelease.Nudge) error {
@@ -119,15 +131,18 @@ func (e *Engine) wakeSubjects(ctx context.Context, role rolelease.Role) ([]strin
 	return []string{legionWakes, lane}, err
 }
 
-func (e *Engine) wakeRole(ctx context.Context, n rolelease.Nudge, now time.Time) error {
+func (e *Engine) wakeRole(ctx context.Context, n rolelease.Nudge, now time.Time, publication *listenerwire.KeptRolePublication) error {
 	subjects, err := e.wakeSubjects(ctx, n.Role)
 	if err != nil {
 		return err
 	}
-	report := listenerwire.LegionWakeReport{Kind: listenerwire.WakeKindRole, Role: n.Role.Key(), At: now.UnixMilli(), Kept: true}
+	report := listenerwire.LegionWakeReport{Kind: listenerwire.WakeKindRole, Role: n.Role.Key(), At: now.UnixMilli(), Kept: true, Publication: publication}
 	payload, err := json.Marshal(report)
 	if err != nil {
 		return err
+	}
+	if publication != nil {
+		n.ID += ":publication"
 	}
 	eventID := id.Keyed(n.ID)
 	for _, subject := range subjects {

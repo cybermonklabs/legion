@@ -190,13 +190,24 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/internal/dispatch/text:testdata/cases/body-parties.json",  # keep
 ] + _DAEMON_TEST_BINARIES
 
+_NATIVE_RETRO_FINDING_TESTS = [
+    "TestAGeneratedRetrosFindingReachesItsRootArchitectAfterVerifiedClose",
+    "TestAQueuedNativeRetroWakeCannotBorrowItsReplacementLaunchProof",
+    "TestAQueuedNativeRetroWakeCannotStartTheArchitectAfterASupersedingVerifiedClose",
+    "TestAReplayCannotRenewTheAuthenticatedFindingOfAnOldLauncher",
+    "TestNativeRetroOnlyHoldsItsOwnRootAndRespectsOperatorStop",
+    "TestNativeRetroExpiryEndsOnlyTheResumedArchitect",
+    "TestTheOriginalArchitectReceivesARetainedRetroFindingAcrossCloseAndRestart",
+    "TestTheRosterTakesVerifiedCloseBeforeTheRetrosFindingReachesTheOriginalArchitect",
+]
+
 go_test(
     name = "daemon_test",
     size = "medium",  # keep
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(PART_TESTS + TASK_LIFECYCLE_TESTS),
+        anchored(PART_TESTS + TASK_LIFECYCLE_TESTS + _NATIVE_RETRO_FINDING_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_test.tsv",
     data = _DAEMON_TEST_DATA,  # keep
@@ -437,6 +448,34 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# keep
+go_test_part(
+    name = "daemon_native_retro_finding_test",
+    size = "small",
+    timeout = "short",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored(_NATIVE_RETRO_FINDING_TESTS),
+        "-test.v",
+    ],
+    data = _DAEMON_TEST_DATA,
+    deadline = 60,
+    env = _DAEMON_TEST_ENV,
+    images = [],
+    services = [
+        "nats_jetstream_pool",
+        "postgres_dispatch",
+    ],
+    shared = True,
+    tags = ["x86_64"],
+    tools = [
+        "git",
+        "jj",
+        "tmux",
+    ],
 )
 
 # keep

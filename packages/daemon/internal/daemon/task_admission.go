@@ -478,6 +478,13 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 	if snapshot.Open || fact.Status != record.DoneStatus {
 		return nil
 	}
+	if snapshotVerifiedRootClose(snapshot) != nil {
+		closed, _, err := intake.ReadTaskReadmissionReceipts(ctx, w.taskIssues.dispatch.IssueEvent, snapshot)
+		if err != nil {
+			return err
+		}
+		return w.taskIssues.applyTaskCloseFact(ctx, snapshot, closed.Event, closed.Fact)
+	}
 	fact.Type = "issue.closed"
 	if fact.TaskCloseWorkers, err = w.heldTaskCloseWorkers(ctx, snapshot, fact.VerifiedCloseAt != nil); err != nil {
 		return err

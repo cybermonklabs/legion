@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/rolemailbox"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -153,7 +154,14 @@ func (e *Engine) finish(ctx context.Context, role rolelease.Role, m message) {
 func (e *Engine) tellOf(ctx context.Context, group Group, role rolelease.Role, m message) {
 	f, err := e.read(ctx, group, role, false)
 	if err == nil {
-		err = e.nudge(ctx, f.Facts, []rolelease.Unread{{ID: m.id, Mentions: m.record.Mentions}})
+		var publications map[string]*listenerwire.KeptRolePublication
+		if listenerwire.CanCarryKeptPublication(role.Key()) && m.record.From.Kind == rolelease.CallerSession {
+			if copy, err := e.mail.Find(ctx, rolemailbox.Name(role.Mailbox()), rolemailbox.ID(m.id)); err == nil {
+				note := waitingRolePublication{Session: m.record.From.Session}
+				publications = map[string]*listenerwire.KeptRolePublication{m.id: note.proof(m.id, copy.First)}
+			}
+		}
+		err = e.nudge(ctx, f.Facts, []rolelease.Unread{{ID: m.id, Mentions: m.record.Mentions}}, publications)
 	}
 	if err != nil {
 		e.logger.WarnContext(ctx, "nobody is told of a message until the next pass", "role", role.Key(), "copy", m.id, "error", err)

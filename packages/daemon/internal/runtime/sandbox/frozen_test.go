@@ -256,6 +256,28 @@ func TestADaemonThatStartsSoonAfterALauncherStoppedEndsThePodAfterOneWholeProbe(
 	}
 }
 
+func TestObservingARecordedProcessDoesNotEndAFrozenPod(t *testing.T) {
+	t.Parallel()
+	labels := claimLabels(claim.RoleTester)
+	name, loc := SandboxName(workerToken), rolesLocator(workerToken, recorded)
+	pod := podObject(name, recorded, sandboxUID, labels, runningStatus())
+	frozenNow(pod)
+	probeEveryTenSeconds(pod)
+	told := make(chan runtime.PodFailure, 1)
+	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels), pod}, withoutController(), withPodFailures(told))
+
+	g.advance(20 * time.Second)
+	obs, err := g.r.ObserveProcess(g.ctx, loc)
+	if err != nil || obs.Kind != runtime.Uncertain || g.sandbox(name).mode() != modeRunning || len(told) != 0 {
+		t.Fatalf("inspection changed the frozen pod: observation %+v, sandbox %s, failures %d, error %v",
+			obs, g.sandbox(name).mode(), len(told), err)
+	}
+	g.observed(loc)
+	g.eventually("the ordinary probe to end the frozen pod after its grace period", func() bool {
+		return g.endedAsFrozen(name)
+	})
+}
+
 func TestAPodIsEndedOnlyForAnUnresponsiveLauncherInARunningSandbox(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

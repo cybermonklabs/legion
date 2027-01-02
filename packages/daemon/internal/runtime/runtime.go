@@ -54,6 +54,11 @@ type PreparedTaskPodReader interface {
 	ReadLegacyTaskStart(context.Context, claim.Token) (absent bool, err error)
 }
 
+// ProcessObserver inspects the recorded process without changing its runtime.
+type ProcessObserver interface {
+	ObserveProcess(context.Context, Locator) (Observation, error)
+}
+
 // RepositoryCacheNotifier passes a GitHub push notice to the repository's cache, which
 // then fetches instead of waiting for its backstop. An empty branch means the repository
 // itself changed: a rename, a transfer or a new default branch.
@@ -1020,6 +1025,7 @@ type Observation struct {
 	Locator     Locator
 	Kind        ObservationKind
 	At          time.Time
+	ExitedAt    time.Time
 	Detail      string
 	Displaced   bool
 	AfterTurn   bool
