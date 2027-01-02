@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
@@ -144,7 +145,7 @@ func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T)
 	}
 	store.GrantReaders(t)
 	admin := store.Client(telemetrytest.Admin)
-	exec := func(client *telemetry.Client, statements ...string) {
+	exec := func(client *eventstoreaccess.Client, statements ...string) {
 		t.Helper()
 		for _, statement := range statements {
 			if err := client.Exec(ctx, statement); err != nil {
@@ -152,12 +153,12 @@ func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T)
 			}
 		}
 	}
-	answer := func(login telemetry.Login, statement string) (string, error) {
+	answer := func(login eventstoreaccess.Login, statement string) (string, error) {
 		answer, err := store.Client(login).Query(ctx, statement+" FORMAT TabSeparated")
 		return strings.TrimSuffix(answer, "\n"), err
 	}
 	refusedOn := func(err error, view string) bool {
-		return telemetry.IsCode(err, accessDenied) && strings.Contains(err.Error(), " ON "+view)
+		return eventstoreaccess.IsCode(err, accessDenied) && strings.Contains(err.Error(), " ON "+view)
 	}
 	made := append(slices.Clone(activityViews), activityUnnamed)
 	var standIns, drops, madeNames []string
@@ -180,7 +181,7 @@ func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T)
 			adminRows[view.name] = got
 		}
 	}
-	viewState := func(login telemetry.Login, view activityView) string {
+	viewState := func(login eventstoreaccess.Login, view activityView) string {
 		t.Helper()
 		got, err := answer(login, view.read())
 		switch {
@@ -196,7 +197,7 @@ func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T)
 			return "fails"
 		}
 	}
-	viewStates := func(login telemetry.Login) string {
+	viewStates := func(login eventstoreaccess.Login) string {
 		t.Helper()
 		states := make([]string, 0, len(activityViews))
 		for _, view := range activityViews {
@@ -218,7 +219,7 @@ func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T)
 		return "`" + strings.NewReplacer(`\`, `\\`, "`", "\\`").Replace(name) + "`"
 	}
 	unescape := strings.NewReplacer(`\\`, `\`, `\'`, `'`, `\t`, "\t", `\n`, "\n", `\r`, "\r", `\b`, "\b", `\f`, "\f", `\0`, "\x00")
-	probes := map[string]telemetry.Login{}
+	probes := map[string]eventstoreaccess.Login{}
 	t.Cleanup(func() {
 		for _, login := range probes {
 			if err := admin.Exec(context.Background(), "DROP USER IF EXISTS "+identifier(login.User)); err != nil {
@@ -226,12 +227,12 @@ func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T)
 			}
 		}
 	})
-	probe := func(role string) telemetry.Login {
+	probe := func(role string) eventstoreaccess.Login {
 		t.Helper()
 		if login, ok := probes[role]; ok {
 			return login
 		}
-		login := telemetry.Login{User: "activity_probe_" + role, Password: "probe"}
+		login := eventstoreaccess.Login{User: "activity_probe_" + role, Password: "probe"}
 		exec(admin, "CREATE USER "+identifier(login.User)+" IDENTIFIED WITH sha256_password BY '"+login.Password+"'")
 		probes[role] = login
 		exec(admin, "GRANT "+identifier(role)+" TO "+identifier(login.User))
@@ -243,7 +244,7 @@ func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T)
 		for i, role := range roles {
 			roles[i] = unescape.Replace(role)
 		}
-		for _, role := range []string{telemetry.RoleReader, telemetry.RoleDispatchReader, telemetry.RoleBusWriter} {
+		for _, role := range []string{eventstoreaccess.RoleReader, eventstoreaccess.RoleDispatchReader, eventstoreaccess.RoleBusWriter} {
 			if !slices.Contains(roles, role) {
 				t.Fatalf("UNKNOWN: system.roles lists %q, without %s, so a user of each role cannot be probed", roles, role)
 			}
@@ -258,7 +259,7 @@ func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T)
 			}
 		}
 	}
-	enabledRoles := func(login telemetry.Login) []string {
+	enabledRoles := func(login eventstoreaccess.Login) []string {
 		t.Helper()
 		got, err := answer(login, "SELECT role_name FROM system.enabled_roles ORDER BY role_name")
 		if err != nil || got == "" {
@@ -267,7 +268,7 @@ func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T)
 		return strings.Split(got, "\n")
 	}
 	type rowsRead struct {
-		login        telemetry.Login
+		login        eventstoreaccess.Login
 		fields, from string
 	}
 	rows := func(reads []rowsRead) []string {
@@ -324,7 +325,7 @@ func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T)
 	if err != nil || len(statements) == 0 {
 		t.Fatalf("migration %d of the embedded schema splits into %d statements (%v)", activityViewsGrantVersion, len(statements), err)
 	}
-	logins := []telemetry.Login{telemetrytest.DispatchReader, telemetrytest.Reader}
+	logins := []eventstoreaccess.Login{telemetrytest.DispatchReader, telemetrytest.Reader}
 
 	exec(admin, standIns...)
 	adminReads("before the grant")
@@ -350,13 +351,13 @@ func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T)
 	for _, view := range activityLegionViews {
 		if !slices.ContainsFunc(accessBefore, func(row string) bool {
 			grant := strings.Split(row, "\t")
-			return len(grant) == 11 && grant[0] == "system.grants" && unescape.Replace(grant[2]) == telemetry.RoleDispatchReader &&
+			return len(grant) == 11 && grant[0] == "system.grants" && unescape.Replace(grant[2]) == eventstoreaccess.RoleDispatchReader &&
 				grant[3] == "SELECT" && grant[5] == "events" && "events."+unescape.Replace(grant[6]) == view && grant[7] == `\N` && grant[8] == "0"
 		}) {
-			t.Errorf("before the grant system.grants holds no SELECT of %s on %s, which an earlier migration grants it", telemetry.RoleDispatchReader, view)
+			t.Errorf("before the grant system.grants holds no SELECT of %s on %s, which an earlier migration grants it", eventstoreaccess.RoleDispatchReader, view)
 		}
 	}
-	readerRoles := []string{telemetry.RoleReader, telemetry.RoleDispatchReader}
+	readerRoles := []string{eventstoreaccess.RoleReader, eventstoreaccess.RoleDispatchReader}
 	for _, login := range logins {
 		if !heldBefore("system.role_grants", 1, login.User) {
 			t.Fatalf("UNKNOWN: system.role_grants holds no row of %s, so a role given to it or taken from it could not be seen", login.User)
@@ -405,9 +406,9 @@ func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T)
 	var grantedViews []string
 	for _, row := range added {
 		grant := strings.Split(row, "\t")
-		if len(grant) != 11 || grant[0] != "system.grants" || grant[1] != `\N` || unescape.Replace(grant[2]) != telemetry.RoleDispatchReader ||
+		if len(grant) != 11 || grant[0] != "system.grants" || grant[1] != `\N` || unescape.Replace(grant[2]) != eventstoreaccess.RoleDispatchReader ||
 			grant[3] != "SELECT" || grant[4] != "" || grant[5] != "events" || grant[7] != `\N` || grant[8] != "0" || grant[9] != "0" || grant[10] != "0" {
-			t.Errorf("after the grant the access tables hold the added row %q, want each added row a system.grants row of %s, SELECT on one view in events, with no column, no partial revoke, no grant option and no wildcard", row, telemetry.RoleDispatchReader)
+			t.Errorf("after the grant the access tables hold the added row %q, want each added row a system.grants row of %s, SELECT on one view in events, with no column, no partial revoke, no grant option and no wildcard", row, eventstoreaccess.RoleDispatchReader)
 			continue
 		}
 		view := "events." + unescape.Replace(grant[6])
@@ -418,7 +419,7 @@ func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T)
 		}
 		grantedViews = append(grantedViews, view)
 		on := "SELECT ON " + identifier("events") + "." + identifier(unescape.Replace(grant[6]))
-		role := identifier(telemetry.RoleDispatchReader)
+		role := identifier(eventstoreaccess.RoleDispatchReader)
 		exec(admin, "REVOKE "+on+" FROM "+role)
 		without := viewState(telemetrytest.DispatchReader, activityViews[index])
 		exec(admin, "GRANT "+on+" TO "+role)
@@ -438,7 +439,7 @@ func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T)
 	if !slices.Equal(grantedViews, wantViews) {
 		t.Errorf("after the grant the added rows grant SELECT on %q, want each of the two views once: %q", grantedViews, wantViews)
 	}
-	rolesRead("after the grant", telemetry.RoleDispatchReader)
+	rolesRead("after the grant", eventstoreaccess.RoleDispatchReader)
 	if got := viewStates(telemetrytest.DispatchReader); got != readsAll {
 		t.Errorf("after the grant legion_dispatch reads the two views as %q, want %q", got, readsAll)
 	}
@@ -457,9 +458,9 @@ func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T)
 				t.Errorf("legion_dispatch running %q: %v, want ACCESS_DENIED", statement, err)
 			}
 		}
-		err := store.Client(telemetrytest.DispatchReader).Exec(ctx, "GRANT SELECT ON "+view.name+" TO "+identifier(telemetry.RoleReader))
-		if !telemetry.IsCode(err, accessDenied) || !strings.Contains(err.Error(), "without grant option") {
-			t.Errorf("legion_dispatch granting %s to %s: %v, want ACCESS_DENIED for want of the grant option", view.name, telemetry.RoleReader, err)
+		err := store.Client(telemetrytest.DispatchReader).Exec(ctx, "GRANT SELECT ON "+view.name+" TO "+identifier(eventstoreaccess.RoleReader))
+		if !eventstoreaccess.IsCode(err, accessDenied) || !strings.Contains(err.Error(), "without grant option") {
+			t.Errorf("legion_dispatch granting %s to %s: %v, want ACCESS_DENIED for want of the grant option", view.name, eventstoreaccess.RoleReader, err)
 		}
 	}
 
@@ -469,7 +470,7 @@ func TestLegionDispatchReaderReadsTheActivityViewsAloneOnceGranted(t *testing.T)
 	}
 	unchanged("after the migration's statements ran again,", definitionsBefore)
 	exec(admin, standIns...)
-	for _, login := range []telemetry.Login{telemetrytest.DispatchReader, probe(telemetry.RoleDispatchReader)} {
+	for _, login := range []eventstoreaccess.Login{telemetrytest.DispatchReader, probe(eventstoreaccess.RoleDispatchReader)} {
 		if got := viewStates(login); got != readsAll {
 			t.Errorf("after each view was made again in place, %s reads the two views as %q, want %q", login.User, got, readsAll)
 		}

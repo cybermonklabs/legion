@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -115,6 +116,88 @@ func TestIssuePullRequestsV2PagesCreditedPullRequests(t *testing.T) {
 				t.Errorf("offset %d: got %v, want acme/widgets#%d", tc.offset, item, tc.want[i])
 			}
 		}
+	}
+}
+
+func TestIssuePullRequestsV2SaysDraftAndFailedChecks(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	apitest.CreateReferenceAPIProject(t, handler, "PULL")
+	issue := apitest.CreateOutcomeIssue(t, handler, "PULL", "Work with drafts and failing checks")
+	apitest.WritePullRequestHeads(t, database,
+		apitest.PullRequestHead{Repo: "acme/widgets", Number: 7, State: "open", Issue: issue},
+		apitest.PullRequestHead{Repo: "acme/widgets", Number: 8, State: "open", Issue: issue},
+		apitest.PullRequestHead{Repo: "acme/widgets", Number: 9, State: "open", Issue: issue},
+		apitest.PullRequestHead{Repo: "acme/widgets", Number: 10, State: "open", Issue: issue},
+		apitest.PullRequestHead{Repo: "acme/widgets", Number: 11, State: "open", Issue: issue},
+		apitest.PullRequestHead{Repo: "acme/widgets", Number: 12, State: "open", Issue: issue},
+		apitest.PullRequestHead{Repo: "acme/widgets", Number: 13, State: "open", Issue: issue},
+	)
+	head := func(number int) string { return fmt.Sprintf("%040d", number) }
+	drafted := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	failed := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for _, statement := range []struct {
+		sql  string
+		args []any
+	}{
+		{`insert into pull_request_window_facts (repo, number, head_sha, draft, queued, queue_head, unread)
+			values ('acme/widgets', 7, $1, true, false, '', '{}'), ('acme/widgets', 8, $2, true, false, '', '{}')`,
+			[]any{head(7), fmt.Sprintf("%040d", 1)}},
+		{`insert into pull_request_window_facts (repo, number, head_sha, draft, queued, queue_head, unread)
+			values ('acme/widgets', 12, $1, true, false, '', '{state}'), ('Acme/Widgets', 13, $2, false, false, '', '{}')`,
+			[]any{head(12), head(13)}},
+		{`insert into merge_window_events (repo, number, head, kind, source, source_id, event_at)
+			values ('acme/widgets', 8, $1, 'convert_to_draft', 'github', 'draft-8', $2),
+				('acme/widgets', 8, $1, 'ready_for_review', 'github', 'ready-8', $3)`,
+			[]any{head(8), drafted, drafted.Add(time.Minute)}},
+	} {
+		if _, err := database.Pool.Exec(t.Context(), statement.sql, statement.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cieventstest.New(t, database.Pool).Head(
+		cieventstest.Run{Repo: "acme/widgets", SHA: head(7), Name: "build", ID: 701, SuiteID: 70, AppID: 9001, Conclusion: "failure", CompletedAt: failed},
+		cieventstest.Run{Repo: "acme/widgets", SHA: head(7), Name: "lint", ID: 702, SuiteID: 70, AppID: 9001, Conclusion: "success", CompletedAt: failed},
+		cieventstest.Run{Repo: "acme/widgets", SHA: head(8), Name: "build", ID: 801, SuiteID: 80, AppID: 9001, Conclusion: "failure", CompletedAt: failed},
+		cieventstest.Run{Repo: "acme/widgets", SHA: head(8), Name: "build", ID: 802, SuiteID: 80, AppID: 9001, Conclusion: "success", CompletedAt: failed.Add(time.Minute)},
+		cieventstest.Run{Repo: "acme/widgets", SHA: head(10), Name: "build", ID: 1001, SuiteID: 100, AppID: 9001, Conclusion: "success", CompletedAt: failed},
+		cieventstest.Run{Repo: "acme/widgets", SHA: head(10), Name: "merge-window", ID: 1002, SuiteID: 100, AppID: 9001, Conclusion: "failure", CompletedAt: failed},
+		cieventstest.Run{Repo: "acme/widgets", SHA: head(11), Name: "build", ID: 1120, SuiteID: 111, AppID: 9002, Conclusion: "failure", CompletedAt: failed.Add(-time.Hour)},
+		cieventstest.Run{Repo: "acme/widgets", SHA: head(11), Name: "build", ID: 1160, SuiteID: 110, AppID: 9001, Conclusion: "failure", CompletedAt: failed.Add(2 * time.Hour)},
+		cieventstest.Run{Repo: "acme/widgets", SHA: head(11), Name: "build", ID: 1170, SuiteID: 110, AppID: 9001, Conclusion: "success", CompletedAt: failed.Add(3 * time.Hour)},
+	)
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/pull-requests", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read: %d %s", response.Code, response.Body.String())
+	}
+	type check struct {
+		Name string     `json:"name"`
+		At   *time.Time `json:"at"`
+	}
+	type item struct {
+		Number       int     `json:"number"`
+		Draft        *bool   `json:"draft"`
+		FailedChecks []check `json:"failed_checks"`
+	}
+	page := apitest.DecodeBody[struct {
+		Items []item `json:"items"`
+	}](t, response)
+	yes, no := true, false
+	deciding := failed.Add(-time.Hour)
+	want := []item{
+		{Number: 7, Draft: &yes, FailedChecks: []check{{Name: "build", At: &failed}}},
+		{Number: 8, Draft: &no, FailedChecks: []check{}},
+		{Number: 9, FailedChecks: []check{}},
+		{Number: 10, FailedChecks: []check{}},
+		{Number: 11, FailedChecks: []check{{Name: "build", At: &deciding}}},
+		{Number: 12, FailedChecks: []check{}},
+		{Number: 13, Draft: &no, FailedChecks: []check{}},
+	}
+	if !reflect.DeepEqual(page.Items, want) {
+		t.Fatalf("got %s, want the window's draft at #7's head, the journal's ready over facts of an older head at #8, no word at #9, "+
+			"#7's failing build alone (#8's build passed on its rerun), no merge-window check at #10, #11's build dated by the "+
+			"other App's newest run that fails it, no draft from facts whose state was not read at #12, and the facts of "+
+			"another spelling of the repository at #13", response.Body.String())
 	}
 }
 

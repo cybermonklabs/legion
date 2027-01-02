@@ -376,6 +376,43 @@ func (h *mailHub) comparesTheLists(r *replica) {
 	})
 }
 
+// TestTheOldMailOfAReplacedSessionComesWithItsName has records from before the handover. The reading session signs in
+// and names nobody after the comparison has begun and before it gives the name back.
+func TestTheOldMailOfAReplacedSessionComesWithItsName(t *testing.T) {
+	const replaced, reader = "ses_old", "ses_new"
+	h := startMailHub(t, replaced, reader)
+	r := h.run(runsAs{old: h.box})
+	h.session(replaced).signIn(ownTopic)
+	s := h.session(reader)
+	again := startOn(baseOf(s.signIn(ownTopic)))
+	again.Replaces = []string{}
+	h.fanoutReads(replaced, reader)
+	unread := h.holds(replaced)
+	older := h.backup(recordsStream)
+	h.handsOver(replaced, reader)
+	require.NoError(t, r.stop(t))
+	h.restores(older, "records-b")
+	h.fanoutReads(replaced, reader)
+	begun, err := stores.DecodeDuty(h.value("duty.lists"))
+	require.NoError(t, err)
+	begun.FirstSeen, err = stores.EncodeCompared(stores.Compared{LogID: h.logName(), RecordsID: h.ids[recordsStream]})
+	require.NoError(t, err)
+	body, err := stores.EncodeDuty(begun)
+	require.NoError(t, err)
+	h.put(t, recordsKey+"duty.lists", body)
+
+	r = h.run(runsAs{old: h.box})
+	s.insists(native.SessionListStatusStored, again, r)
+	h.fanoutReads(reader)
+	require.NoError(t, r.stop(t))
+	r = h.run(runsAs{old: h.box, duties: true})
+	h.comparesTheLists(r)
+	h.comes("the name to come back", r, func() bool { return len(h.openLists()) == 0 })
+	p := s.program(r)
+	p.reads()
+	require.Equal(t, []uint64{unread.Seq}, p.got[replaced])
+}
+
 func theRecordsComeBackFromBelowThePlace(t *testing.T) {
 	for name, named := range map[string]bool{"a receipt names it again": true, "no receipt names it": false} {
 		t.Run(name, func(t *testing.T) {

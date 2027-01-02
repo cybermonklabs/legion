@@ -1,8 +1,8 @@
 diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
 --- a/packages/envoy/internal/fanout/slice/starting.go
 +++ b/packages/envoy/internal/fanout/slice/starting.go
-@@ -132,7 +132,8 @@
- 	if (!known || start+1 < first) && !s.servedIn(st.list.Entry.Change) && c.tellBeforeMark(s, st, at, first-1) {
+@@ -134,7 +134,8 @@
+ 	if (!known || start+1 < first) && !c.servedIn(s, st.list.Entry.Change) && c.tellBeforeMark(s, st, at, first-1) {
  		return
  	}
 -	c.markStart(s, st, at, nil)

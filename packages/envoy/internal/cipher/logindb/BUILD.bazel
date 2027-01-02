@@ -40,6 +40,7 @@ go_test(
         "export_test.go",
         "kept_plan_test.go",
         "logindb_test.go",
+        "old_path_test.go",
         "pool_test.go",
         "silent_test.go",
         "together_test.go",

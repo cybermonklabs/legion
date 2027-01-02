@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/architecture/BUILD.bazel b/packages/envoy/internal/dispatch/architecture/BUILD.bazel
+index 2ad366ed232d72d8c09a8b7602b38f693658ffa1..2c03bd1617c690386d3838d835e43fc2e4435cf5 100644
+--- a/packages/envoy/internal/dispatch/architecture/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/architecture/BUILD.bazel
+@@ -9,6 +9,7 @@ go_library(
+     name = "architecture",
+     srcs = [
+         "ci_checks_map.go",
++        "components.go",
+         "doc.go",
+         "flight.go",
+         "importer.go",

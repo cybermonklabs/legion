@@ -18,7 +18,9 @@ import (
 const filteredBefore = "it said so when this list was made"
 
 var filteredSights = map[string]string{
+	"GET /api/v2/agents/{session_id}/comments":        "it gives the conversation with their own agent, and with another that they may write to the threads they wrote in",
 	"GET /api/v2/agents/{session_id}/messages":        "it gives the conversation with their own agent, and with another that they may write to the threads they wrote in",
+	"POST /api/v2/agents/{session_id}/comments":       "it sends to the agents that they may write to, and answers for every other id as for one that nobody knows",
 	"POST /api/v2/agents/{session_id}/messages":       "it sends to the agents that they may write to, and answers for every other id as for one that nobody knows",
 	"GET /api/v2/agents/{session_id}/stream/history":  "the handler asks who may read the agent's conversation, before it asks the agent and again after",
 	"GET /api/v2/activity":                            "it answers only the issues of the project that the caller may read, and reads that scope again before it answers",
@@ -33,6 +35,7 @@ var filteredSights = map[string]string{
 	"GET /api/v2/search-records":                      filteredBefore,
 	"GET /api/v2/search-results":                      filteredBefore,
 	"GET /api/v2/settings/new-issue":                  filteredBefore,
+	"GET /api/v2/sessions/{id}/activity":              "it answers only from the issues of the project that the caller may read, and reads that scope again before it answers",
 	"GET /api/v2/snippets":                            "it answers what GET /api/v2/repositories/{owner}/{repo}/snippet answers, by the same function",
 	"GET /api/v2/workflow-changes":                    filteredBefore,
 	"POST /api/v2/delivery-rank":                      filteredBefore,

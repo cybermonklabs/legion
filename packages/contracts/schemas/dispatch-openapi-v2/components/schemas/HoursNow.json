@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agents": {
+      "type": "integer"
+    },
+    "roles": {
+      "items": {
+        "$ref": "#/components/schemas/RoleNow"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "agents",
+    "roles"
+  ],
+  "type": "object"
+}

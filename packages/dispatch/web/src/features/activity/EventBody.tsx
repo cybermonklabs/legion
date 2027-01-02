@@ -1,7 +1,7 @@
+import type { DispatchEvent, DisplayTree } from "@legion/contracts";
 import { actorActText } from "@legion/contracts/actor-label";
 import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import type { DispatchEvent, DisplayTree } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { linkText, textMutedOnSurface } from "../../theme/shell-classes";

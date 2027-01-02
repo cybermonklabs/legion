@@ -1,0 +1,17 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent_hours": {
+      "format": "double",
+      "type": "number"
+    },
+    "role": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "role",
+    "agent_hours"
+  ],
+  "type": "object"
+}

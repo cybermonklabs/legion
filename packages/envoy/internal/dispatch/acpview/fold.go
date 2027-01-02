@@ -14,17 +14,16 @@ import (
 )
 
 const (
-	rowBytes       = 64 << 10
-	rowFrameBytes  = contracts.AgentStreamHistoryBytes / 2
-	partBytes      = 64
-	rowsInAReply   = 50
-	stoppedOutput  = "Stopped before it ended."
-	eventPrefix    = "e:"
-	reasoningPart  = "reasoning"
-	textPart       = "text"
-	cannotStopText = "Dispatch cannot stop this agent yet."
-	notShown       = "… (the start of this output is not shown)\n"
-	forgottenText  = contracts.AgentStreamHistoryBytes
+	rowBytes      = 64 << 10
+	rowFrameBytes = contracts.AgentStreamHistoryBytes / 2
+	partBytes     = 64
+	rowsInAReply  = 50
+	stoppedOutput = "Stopped before it ended."
+	eventPrefix   = "e:"
+	reasoningPart = "reasoning"
+	textPart      = "text"
+	notShown      = "… (the start of this output is not shown)\n"
+	forgottenText = contracts.AgentStreamHistoryBytes
 
 	claudeInterrupted = "[Request interrupted by user"
 )
@@ -94,7 +93,7 @@ type row struct {
 	user       bool
 	event      string
 	said       string
-	message    string
+	sent       sending
 	deliveryID string
 	author     *shownAuthor
 	state      *sendState
@@ -310,7 +309,7 @@ func (f *fold) userMessage(l line, saved bool) {
 		return
 	}
 	r := f.writing
-	if r == nil || u.MessageID == "" || r.message != u.MessageID {
+	if r == nil || u.MessageID == "" || r.sent != u.sending() {
 		if saved {
 			f.endPart(l.number - 1)
 		}
@@ -319,7 +318,7 @@ func (f *fold) userMessage(l line, saved bool) {
 			id = cmp.Or(id, u.MessageID)
 		}
 		r = f.sentRow(l, id)
-		r.message = u.MessageID
+		r.sent = u.sending()
 		f.writing = r
 	}
 	r.touch(l)
@@ -602,7 +601,7 @@ func (c *call) result() string {
 func (f *fold) turn(number int64, turn string) {
 	f.turnID = turn
 	number = max(number, f.state["turn"].shown)
-	f.state["turn"] = stateFrame{number, turnFrame{f.head("turn", number), turn != "", turn, false, cannotStopText, f.silent}}
+	f.state["turn"] = stateFrame{number, turnFrame{f.head("turn", number), turn != "", turn, true, f.silent}}
 }
 
 func (f *fold) endTurn(l line, stopped bool) {

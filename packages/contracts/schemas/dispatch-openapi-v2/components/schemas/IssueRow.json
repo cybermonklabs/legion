@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "hours": {
+      "$ref": "#/components/schemas/HoursRow"
+    },
     "key": {
       "type": "string"
     },

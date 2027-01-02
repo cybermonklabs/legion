@@ -30,7 +30,8 @@ type turnMetrics struct {
 }
 
 // RegisterTurnMetrics serves on registry how the writers of p wait for their turn (BeginInTurn),
-// each by writer: a request that has committed no write of its own, a request that has, and the server's own.
+// each by writer: a request that has committed no write of its own, a request that has, and a write
+// without WithTurnRequest's mark.
 func (p *Pool) RegisterTurnMetrics(registry *metrics.Registry) {
 	writers := metrics.Label{Name: "writer", Values: []string{turnOfRequest, turnOfCommitted, turnOfServer}}
 	if p.TurnLimits().Wait > 0 {

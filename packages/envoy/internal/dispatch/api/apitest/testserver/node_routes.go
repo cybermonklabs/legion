@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 )
 
 // ConstraintsOf reads the constraints out of the answer of routes.Constraints.
@@ -19,7 +20,7 @@ func ConstraintsOf(t *testing.T, routes apitest.NodeRoutes, issue string, respon
 		return wholePageOf[issues.ConstraintReadForTest](t, response)
 	}
 	requireListed(t, response)
-	read := apitest.DecodeBody[issues.IssueConstraintsForTest](t, response)
+	read := apitest.DecodeBody[nodes.IssueConstraintsForTest](t, response)
 	if read.Issue != issue {
 		t.Fatalf("the constraints of %s name the issue %q", issue, read.Issue)
 	}

@@ -1,0 +1,54 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "count": {
+      "type": "integer"
+    },
+    "coverage": {
+      "enum": [
+        "listed_sessions"
+      ],
+      "type": "string"
+    },
+    "first_hour": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "hour_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "missing_hours": {
+      "items": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "now_from": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "scope": {
+      "$ref": "#/components/schemas/HoursTotals"
+    },
+    "through": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "hour_ms",
+    "first_hour",
+    "count",
+    "now_from",
+    "through",
+    "missing_hours",
+    "coverage",
+    "scope"
+  ],
+  "type": "object"
+}

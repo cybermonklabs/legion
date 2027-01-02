@@ -87,14 +87,15 @@ func giveMintedIDs(want, settled *pmdoc.Node) {
 func (b *comparedBatch) settle(t *testing.T) (want *pmdoc.Node, read bool) {
 	t.Helper()
 	want = copiedTree(pmdoc.SettleDerived(b.first, b.last, b.whole.of))
-	paired := pmdoc.SettleDerived(b.first, b.last, b.backs.edited(b.first, b.last))
+	distinct := pmdoc.BlockIDRepairCount(b.first) == 0
+	paired := pmdoc.SettleDerived(b.first, b.last, b.backs.edited(b.first, b.last, distinct))
 	read = !slices.ContainsFunc(b.last.Children, func(block *pmdoc.Node) bool {
 		return block.Type == "table" && b.whole.of(block).Block == nil
 	})
 	if read && !paired.EqualWithBlockIDs(want) {
 		t.Errorf("%s: the tables settle otherwise than the whole tables do", b.name)
 	}
-	batch, err := settleBatchTree(editBatch{beforeTree: b.first, tree: b.last, backs: b.backs})
+	batch, err := settleBatchTree(editBatch{beforeTree: b.first, tree: b.last, backs: b.backs, distinctIDs: distinct})
 	if err != nil {
 		t.Fatalf("%s: settle the batch: %v", b.name, err)
 	}

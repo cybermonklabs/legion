@@ -1,0 +1,112 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent_hours": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "agents": {
+      "items": {
+        "type": [
+          "null",
+          "number"
+        ]
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "last_work_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "marks": {
+      "items": {
+        "$ref": "#/components/schemas/HoursMark"
+      },
+      "type": "array"
+    },
+    "now": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/HoursNow"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "peak": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "unknown_agents": {
+      "items": {
+        "type": [
+          "null",
+          "number"
+        ]
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "unknown_hours": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "waiting_agents": {
+      "items": {
+        "type": [
+          "null",
+          "number"
+        ]
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "waiting_hours": {
+      "type": [
+        "null",
+        "number"
+      ]
+    }
+  },
+  "required": [
+    "agents",
+    "waiting_agents",
+    "unknown_agents",
+    "peak",
+    "agent_hours",
+    "waiting_hours",
+    "unknown_hours",
+    "last_work_at",
+    "now",
+    "unknown",
+    "marks"
+  ],
+  "type": "object"
+}

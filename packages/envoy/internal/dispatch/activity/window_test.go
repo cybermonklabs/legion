@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-func TestAWindowIsHalfOpenAndAtMostSevenDays(t *testing.T) {
+func TestAWindowIsHalfOpenAndAtMostEightDays(t *testing.T) {
 	at := func(text string) *time.Time {
 		parsed, err := time.Parse(time.RFC3339Nano, text)
 		if err != nil {
@@ -23,7 +23,7 @@ func TestAWindowIsHalfOpenAndAtMostSevenDays(t *testing.T) {
 		{"no to", at("2027-01-02T00:00:00Z"), nil, "to"},
 		{"to at from", at("2027-01-02T00:00:00Z"), at("2027-01-02T00:00:00Z"), "to"},
 		{"to before from", at("2027-01-02T00:00:00Z"), at("2027-01-01T23:59:59.999999999Z"), "to"},
-		{"a nanosecond past seven days", at("2027-01-02T00:00:00Z"), at("2027-01-09T00:00:00.000000001Z"), "to"},
+		{"a nanosecond past eight days", at("2027-01-02T00:00:00Z"), at("2027-01-10T00:00:00.000000001Z"), "to"},
 	} {
 		_, err := NewWindow(c.from, c.to)
 		var refusal *Refusal
@@ -31,9 +31,9 @@ func TestAWindowIsHalfOpenAndAtMostSevenDays(t *testing.T) {
 			t.Errorf("%s: got %v, want a refusal of %s", c.name, err, c.member)
 		}
 	}
-	window, err := NewWindow(at("2027-01-02T01:00:00+01:00"), at("2027-01-09T00:00:00Z"))
+	window, err := NewWindow(at("2027-01-02T01:00:00+01:00"), at("2027-01-10T00:00:00Z"))
 	if err != nil {
-		t.Fatalf("seven days: %v", err)
+		t.Fatalf("eight days: %v", err)
 	}
 	if window.From.Location() != time.UTC || !window.From.Equal(*at("2027-01-02T00:00:00Z")) {
 		t.Errorf("from is %v, want 2027-01-02T00:00:00Z in UTC", window.From)

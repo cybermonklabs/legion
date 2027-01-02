@@ -3,18 +3,19 @@
 // limit and a window: delivery's commit-pulls reads of one GitHub App installation are the share
 // commit-pulls:<installation>, with 2,000 in 63 minutes (delivery.CommitPullShare).
 //
-// A use is one request of one share. Take adds a use of each share of a set, or of none: where a
-// share has no room for its use, Take answers that share and adds nothing to any share of the set.
-// A refusal is an answer, not an SQL error, so the caller's transaction stays usable. Count adds a
-// use of each share without a limit, and GiveBack takes a use of each share back.
+// A use is one request of one share, or what the share's owner counts in its place: a use of the CI
+// repair's share ci-repair-passes is a pass that sends. Take adds a use of each share of a set, or of
+// none: where a share has no room for its use, Take answers that share and adds nothing to any share
+// of the set. A refusal is an answer, not an SQL error, so the caller's transaction stays usable.
+// Count adds a use of each share without a limit, and GiveBack takes a use of each share back.
 //
 // Each write runs in the caller's own transaction and first takes the advisory lock of each of its
-// shares, held to the end of that transaction, so the writes of one share are ordered across
-// processes. Lock takes the locks of a set in one order in every process, so two transactions that
-// each take all their locks in one call do not wait on each other in a cycle. A caller that writes
-// more than once in a transaction, or reads the database's minute (Minute), first passes Lock every
-// share it will write, in one call: a take that waited then charges the minute it was granted in, and
-// a later write asks no lock the transaction does not hold.
+// shares through the caller's Locker, held to the end of that transaction, so the writes of one share
+// are ordered across processes. A Locker takes the locks of a set in one order in every process, so
+// two transactions that each take all their locks in one call do not wait on each other in a cycle.
+// A caller that writes more than once in a transaction, or reads the database's minute (Minute),
+// first passes Lock every share it will write, in one call: a take that waited then charges the
+// minute it was granted in, and a later write asks no lock the transaction does not hold.
 package githubsend
 
 import (
@@ -26,6 +27,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 )
+
+// Locker takes the advisory locks of the shares keys in tx, held until tx ends, each key once and
+// in one order in every process. The caller passes the take of the github-send-allowances row of
+// Dispatch's lock registry (store/advisorystore), which this package stands below and cannot import.
+type Locker func(ctx context.Context, tx pgx.Tx, keys []string) error
 
 // Share is one allowance of requests to GitHub. Key names it. Take adds a use only where the share's
 // minutes from the first minute of the Window that ends in the use's minute on leave room for it
@@ -68,24 +74,21 @@ func check(shares []Share) error {
 	return nil
 }
 
-// Lock takes the locks of keys in tx, held until tx ends, in the order of their hashes, the same in
-// every process. A transaction that writes more than once passes every key it will write in one call.
-func Lock(ctx context.Context, tx pgx.Tx, keys ...string) error {
-	if _, err := tx.Exec(ctx, `
-		select pg_advisory_xact_lock(hashtext('github_send_allowances'), locks.h)
-		from (select distinct hashtext(k) as h from unnest($1::text[]) as k order by h) as locks
-	`, keys); err != nil {
+// Lock takes the locks of keys in tx through lock. A transaction that writes more than once passes
+// every key it will write in one call.
+func Lock(ctx context.Context, tx pgx.Tx, lock Locker, keys ...string) error {
+	if err := lock(ctx, tx, keys); err != nil {
 		return fmt.Errorf("lock the GitHub send shares %s: %w", strings.Join(keys, ", "), err)
 	}
 	return nil
 }
 
-func lock(ctx context.Context, tx pgx.Tx, shares []Share) error {
+func lockShares(ctx context.Context, tx pgx.Tx, lock Locker, shares []Share) error {
 	keys := make([]string, len(shares))
 	for i, share := range shares {
 		keys[i] = share.Key
 	}
-	return Lock(ctx, tx, keys...)
+	return Lock(ctx, tx, lock, keys...)
 }
 
 // Minute answers the minute of the database's clock.
@@ -103,11 +106,11 @@ func Minute(ctx context.Context, tx pgx.Tx) (time.Time, error) {
 // answers the shares that have none, in the order of shares, and adds nothing to any share of the set;
 // it reads and does not write, so tx stays usable. Each use it adds also deletes its share's minutes
 // before that window. After an error, the caller rolls tx back.
-func Take(ctx context.Context, tx pgx.Tx, minute time.Time, shares ...Share) ([]Share, error) {
+func Take(ctx context.Context, tx pgx.Tx, lock Locker, minute time.Time, shares ...Share) ([]Share, error) {
 	if err := check(shares); err != nil {
 		return nil, err
 	}
-	if err := lock(ctx, tx, shares); err != nil {
+	if err := lockShares(ctx, tx, lock, shares); err != nil {
 		return nil, err
 	}
 	var refused []Share
@@ -132,11 +135,11 @@ func Take(ctx context.Context, tx pgx.Tx, minute time.Time, shares ...Share) ([]
 
 // Count adds a use of each share in minute, however many uses the share's window holds. It also
 // deletes each share's minutes before that window.
-func Count(ctx context.Context, tx pgx.Tx, minute time.Time, shares ...Share) error {
+func Count(ctx context.Context, tx pgx.Tx, lock Locker, minute time.Time, shares ...Share) error {
 	if err := check(shares); err != nil {
 		return err
 	}
-	if err := lock(ctx, tx, shares); err != nil {
+	if err := lockShares(ctx, tx, lock, shares); err != nil {
 		return err
 	}
 	return add(ctx, tx, minute, shares)
@@ -161,11 +164,11 @@ func add(ctx context.Context, tx pgx.Tx, minute time.Time, shares []Share) error
 
 // GiveBack takes back a use of each share, added in minute. Where that minute of a share holds no use,
 // as once it has left the share's window, it takes back nothing.
-func GiveBack(ctx context.Context, tx pgx.Tx, minute time.Time, shares ...Share) error {
+func GiveBack(ctx context.Context, tx pgx.Tx, lock Locker, minute time.Time, shares ...Share) error {
 	if err := check(shares); err != nil {
 		return err
 	}
-	if err := lock(ctx, tx, shares); err != nil {
+	if err := lockShares(ctx, tx, lock, shares); err != nil {
 		return err
 	}
 	for _, share := range shares {

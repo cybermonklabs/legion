@@ -1,0 +1,12 @@
+-- The view below is the store's, and this set does not define it: its name, with the parameters
+-- and columns the store records, is the store's contract with the Activity chart's read. It gives,
+-- per asked issue of a public project, the hour rows of the span sessions tied to the issue.
+--
+-- This migration grants SELECT on that one object alone, to legion_dispatch_reader, whose read
+-- limits each read stays within; legion_reader does not read it. It grants nothing on the tables
+-- and helper views the view reads as its definer. A GRANT names an object and does not require it to
+-- exist yet, so the grant can apply before the store makes the view, and takes effect once it
+-- exists. The statement runs ON CLUSTER events (20261217065554_events_store says why).
+--
+-- Every statement can run again over what it made: a GRANT.
+GRANT ON CLUSTER events SELECT ON events.activity_issue_hours_public TO legion_dispatch_reader;

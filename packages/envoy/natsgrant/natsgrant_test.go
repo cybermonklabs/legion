@@ -157,6 +157,10 @@ func TestSessionMoveIsExactly(t *testing.T) {
 			"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_interests",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions",
+			"$JS.API.STREAM.INFO.KV_envoy_fanout",
+			"$JS.API.STREAM.MSG.GET.KV_envoy_fanout",
+			"$JS.API.STREAM.INFO.KV_envoy_session_records",
+			"$JS.API.STREAM.MSG.GET.KV_envoy_session_records",
 			"envoy.catchup.v1.move_end.tool.*",
 		},
 		Subscribe: []string{"_INBOX_envoy._session_move.>"},
@@ -463,7 +467,7 @@ func TestStepDownPublishesOnlyTheLeaderStepDownsOfItsStores(t *testing.T) {
 		"$JS.API.CONSUMER.LEADER.STEPDOWN.KV_envoy_fanout.>",
 	}
 	for _, stream := range []string{
-		"ENVOY_ROLE_MAILBOXES", "ENVOY_ROLE_MAILBOXES_0", "ENVOY_ROLE_MAILBOXES_1", "ENVOY_ROLE_MAILBOXES_2", "ENVOY_ROLE_MAILBOXES_3",
+		"ENVOY_ROLE_MAILBOXES_0", "ENVOY_ROLE_MAILBOXES_1", "ENVOY_ROLE_MAILBOXES_2", "ENVOY_ROLE_MAILBOXES_3",
 		"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_outcomes", "KV_envoy_session_records",
 		"KV_envoy_fanout", "KV_envoy_fanout_liveness",
 	} {
@@ -1340,7 +1344,14 @@ func operatorHeld() []string {
 	return append(publish,
 		"notifications.envoy.hold.barrier",
 		"notifications.envoy.mailbox.hold.barrier",
-		"notifications.envoy.mailbox.role.hold.barrier",
+		"notifications.envoy.mailbox.role.0.hold.barrier",
+		"notifications.envoy.mailbox.role.1.hold.barrier",
+		"notifications.envoy.mailbox.role.2.hold.barrier",
+		"notifications.envoy.mailbox.role.3.hold.barrier",
+		"$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_0",
+		"$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_1",
+		"$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_2",
+		"$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_3",
 		"notifications.envoy.agentinput.cut",
 		"$KV.envoy_role_leases.accounts.moved",
 	)

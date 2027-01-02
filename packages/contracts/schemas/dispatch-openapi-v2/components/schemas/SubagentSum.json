@@ -1,0 +1,42 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "activity": {
+      "items": {
+        "$ref": "#/components/schemas/SubagentBucket"
+      },
+      "type": "array"
+    },
+    "by_name": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "type": "object"
+    },
+    "compactions": {
+      "type": "integer"
+    },
+    "count": {
+      "type": "integer"
+    },
+    "last_step_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "time_by_part": {
+      "$ref": "#/components/schemas/SpanTime"
+    }
+  },
+  "required": [
+    "count",
+    "by_name",
+    "activity",
+    "compactions",
+    "time_by_part",
+    "last_step_at"
+  ],
+  "type": "object"
+}
