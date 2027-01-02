@@ -728,13 +728,12 @@ const replayWaysBackHook = "rollback_replay_ways_back.go"
 // replayWaysBackSource runs, on the candidate-migrated run, the way back of each candidate migration
 // the database records, newest first, before the chain of the previous release's ways back. It asks
 // the database through exec, so a database that the candidate never migrated runs none of them. A way
-// back that keeps its schema_version row runs once in a test: after it, the database still records its
-// migration. The memory is kept for the test, not for the database, and is never emptied: a test that
-// runs the chain on a second database the candidate migrated, or rolls such a migration forward again,
-// skips that way back there, so its previous chain runs on the candidate's schema. That can fail a test
-// that an operator's rollback would pass, a false refusal. It also leaves a failure of that way back
-// on the second database unseen; its first run in the test still shows such a failure. A project key is
-// checked as Run checks it.
+// back that keeps its schema_version row leaves the database still recording its migration, so after it
+// runs, the hook adds a mark of it to the database's comment, and the question skips a way back whose
+// mark the database holds. The memory is the database's own: a second chain on that database skips the
+// way back, and a second database, in the same test or another, runs it. A clone takes no comment from
+// its template. Under Grouped, exec only gathers the blocks, so a second chain on a database that holds
+// such a mark fails its group rather than skip the way back. A project key is checked as Run checks it.
 const replayWaysBackSource = `package testrollback
 
 import (
@@ -742,15 +741,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
-	"sync"
 	"testing"
 )
 
-var rollbackReplayRan = struct {
-	sync.Mutex
-	versions map[testing.TB]map[int]bool
-}{versions: map[testing.TB]map[int]bool{}}
+// rollbackReplayComment is the comment that the database has now, or null.
+const rollbackReplayComment = "shobj_description((select oid from pg_database where datname = current_database()), 'pg_database')"
 
 func rollbackReplayWaysBack(t testing.TB, projects []string, exec func(string) error) {
 	t.Helper()
@@ -772,17 +769,14 @@ func rollbackReplayWaysBack(t testing.TB, projects []string, exec func(string) e
 		t.Fatalf("rollback replay: read the candidate's ways back: %v", err)
 	}
 	for _, wayBack := range newer {
-		rollbackReplayRan.Lock()
-		ran := rollbackReplayRan.versions[t][wayBack.Version]
-		rollbackReplayRan.Unlock()
-		if ran {
-			continue
-		}
+		ranMark := "legion-rollback-replay-ran-" + strconv.Itoa(wayBack.Version)
 		unrecorded := fmt.Sprintf("rollback replay: version %d is not recorded", wayBack.Version)
+		ran := fmt.Sprintf("rollback replay: the way back of version %d ran on this database", wayBack.Version)
 		probe := fmt.Sprintf("do $rollback_replay$ begin if not exists (select from schema_version where version = %d) then "+
-			"raise exception '%s'; end if; end $rollback_replay$;", wayBack.Version, unrecorded)
+			"raise exception '%s'; end if; if position(' %s ' in ' ' || coalesce(%s, '') || ' ') > 0 then "+
+			"raise exception '%s'; end if; end $rollback_replay$;", wayBack.Version, unrecorded, ranMark, rollbackReplayComment, ran)
 		if err := exec(probe); err != nil {
-			if strings.Contains(err.Error(), unrecorded) {
+			if strings.Contains(err.Error(), unrecorded) || strings.Contains(err.Error(), ran) {
 				continue
 			}
 			t.Fatalf("rollback replay: ask whether the database records %s: %v", wayBack.Name, err)
@@ -806,12 +800,11 @@ func rollbackReplayWaysBack(t testing.TB, projects []string, exec func(string) e
 			}
 		}
 		if wayBack.KeepsItsRow {
-			rollbackReplayRan.Lock()
-			if rollbackReplayRan.versions[t] == nil {
-				rollbackReplayRan.versions[t] = map[int]bool{}
+			mark := "do $rollback_replay$ begin execute format('comment on database %I is %L', current_database(), " +
+				"concat_ws(' ', " + rollbackReplayComment + ", '" + ranMark + "')); end $rollback_replay$;"
+			if err := exec(mark); err != nil {
+				t.Fatalf("rollback replay: mark the candidate's way back of %s as run on the database: %v", wayBack.Name, err)
 			}
-			rollbackReplayRan.versions[t][wayBack.Version] = true
-			rollbackReplayRan.Unlock()
 		}
 	}
 }

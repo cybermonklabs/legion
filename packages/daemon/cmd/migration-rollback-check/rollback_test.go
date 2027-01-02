@@ -4084,10 +4084,15 @@ import (
 	"testing"
 )
 
-var probe = regexp.MustCompile("select from schema_version where version = ([0-9]+)\\) then raise exception '([^']*)'")
+var (
+	probe  = regexp.MustCompile("select from schema_version where version = ([0-9]+)\\) then raise exception '([^']*)'")
+	ranYet = regexp.MustCompile("' legion-rollback-replay-ran-([0-9]+) ' in .*\\) > 0 then raise exception '([^']*)'")
+	mark   = regexp.MustCompile("comment on database %I is %L', current_database\\(\\), concat_ws\\(' ', .*, 'legion-rollback-replay-ran-([0-9]+)'\\)\\); end")
+)
 
 type database struct {
 	recorded map[int]bool
+	marked   map[string]bool
 	outbox   []string
 	kept     []string
 	ran      []string
@@ -4103,6 +4108,14 @@ func (d *database) exec(block string) error {
 		if !d.recorded[version] {
 			return fmt.Errorf("ERROR: %s (SQLSTATE P0001)", match[2])
 		}
+		if match := ranYet.FindStringSubmatch(block); match != nil && d.marked[match[1]] {
+			return fmt.Errorf("ERROR: %s (SQLSTATE P0001)", match[2])
+		}
+		return nil
+	}
+	if match := mark.FindStringSubmatch(block); match != nil {
+		d.ran = append(d.ran, "mark "+match[1])
+		d.marked[match[1]] = true
 		return nil
 	}
 	first, _, _ := strings.Cut(block, "\n")
@@ -4136,7 +4149,7 @@ func (d *database) exec(block string) error {
 }
 
 func newDatabase() *database {
-	d := &database{recorded: map[int]bool{}, outbox: strings.Split(os.Getenv("FIXTURE_OUTBOX"), ","), kept: strings.Split(os.Getenv("FIXTURE_KEPT"), ",")}
+	d := &database{recorded: map[int]bool{}, marked: map[string]bool{}, outbox: strings.Split(os.Getenv("FIXTURE_OUTBOX"), ","), kept: strings.Split(os.Getenv("FIXTURE_KEPT"), ",")}
 	for _, field := range strings.Fields(os.Getenv("FIXTURE_RECORDED")) {
 		version, _ := strconv.Atoi(field)
 		d.recorded[version] = true
@@ -4166,6 +4179,16 @@ func TestChain(t *testing.T) {
 		}
 		return
 	}
+	if databases, _ := strconv.Atoi(os.Getenv("FIXTURE_DATABASES")); databases > 0 {
+		for range databases {
+			func() {
+				other := newDatabase()
+				defer func() { d.ran = append(d.ran, other.ran...) }()
+				Run(t, below, through, projects, other.exec)
+			}()
+		}
+		return
+	}
 	runs, _ := strconv.Atoi(os.Getenv("FIXTURE_RUNS"))
 	for run := range max(runs, 1) {
 		if migration := strings.Fields(os.Getenv("FIXTURE_REMIGRATE")); run > 0 && len(migration) == 2 {
@@ -4185,8 +4208,9 @@ func TestChain(t *testing.T) {
 // live column list runs after the candidate's ways back have run. The chain asks the database whether
 // it records each candidate migration, so a database the candidate never migrated, and the untouched
 // run, run the previous release's chain alone. A candidate way back that keeps its schema_version row
-// runs once in a test, and again in another test on its own database, and one that deletes its row runs
-// again after the migration is rolled forward. A previous way back that still fails after the
+// runs once on each database: the database holds a mark of it, so a second chain on that database skips
+// it, and a second database, in the same test or another, runs it. One that deletes its row runs again
+// after the migration is rolled forward. A previous way back that still fails after the
 // candidate's, a candidate way back that fails, a project key that is no key, and a probe that fails
 // for another reason fail the test.
 func TestTheReplayRunsTheCandidatesWaysBackBeforeThePreviousReleasesChain(t *testing.T) {
@@ -4214,9 +4238,9 @@ func TestTheReplayRunsTheCandidatesWaysBackBeforeThePreviousReleasesChain(t *tes
 	const newColumn = "drop outbox.first_reading;\ndelete from schema_version where version = 20270101045242;"
 	const migratedDatabase = "20261224031636 20261224031758 20270101045242"
 	for _, tc := range []struct {
-		name, wayBack, recorded, outbox, through, projects, runs, tests, remigrate, probeError, wantFailure string
-		migrated                                                                                            bool
-		wantRan                                                                                             []string
+		name, wayBack, recorded, outbox, through, projects, runs, tests, databases, remigrate, probeError, wantFailure string
+		migrated                                                                                                       bool
+		wantRan                                                                                                        []string
 	}{
 		{name: "a clone of the candidate-migrated template", wayBack: newColumn, migrated: true, recorded: migratedDatabase, outbox: "id,kind,first_reading",
 			wantRan: []string{"probe 20270101045242", "drop outbox.first_reading;", "copy outbox from task_branch_rows_removed;", "copy outbox from daemon_task_writes_removed;"}},
@@ -4239,12 +4263,18 @@ func TestTheReplayRunsTheCandidatesWaysBackBeforeThePreviousReleasesChain(t *tes
 			wantFailure: "rollback replay: run the candidate's way back of " + candidate + " before the previous release's: ERROR: the candidate's way back"},
 		{name: "a candidate way back that keeps its schema_version row, with the chain run twice", wayBack: "drop outbox.first_reading;", migrated: true,
 			recorded: migratedDatabase, outbox: "id,kind,first_reading", runs: "2",
-			wantRan: []string{"probe 20270101045242", "drop outbox.first_reading;", "copy outbox from task_branch_rows_removed;",
-				"copy outbox from daemon_task_writes_removed;", "copy outbox from task_branch_rows_removed;", "copy outbox from daemon_task_writes_removed;"}},
+			wantRan: []string{"probe 20270101045242", "drop outbox.first_reading;", "mark 20270101045242", "copy outbox from task_branch_rows_removed;",
+				"copy outbox from daemon_task_writes_removed;", "probe 20270101045242", "copy outbox from task_branch_rows_removed;",
+				"copy outbox from daemon_task_writes_removed;"}},
 		{name: "a candidate way back that keeps its schema_version row, in two tests", wayBack: "drop outbox.first_reading;", migrated: true,
 			recorded: migratedDatabase, outbox: "id,kind,first_reading", tests: "2",
-			wantRan: []string{"probe 20270101045242", "drop outbox.first_reading;", "copy outbox from task_branch_rows_removed;",
-				"copy outbox from daemon_task_writes_removed;", "probe 20270101045242", "drop outbox.first_reading;",
+			wantRan: []string{"probe 20270101045242", "drop outbox.first_reading;", "mark 20270101045242", "copy outbox from task_branch_rows_removed;",
+				"copy outbox from daemon_task_writes_removed;", "probe 20270101045242", "drop outbox.first_reading;", "mark 20270101045242",
+				"copy outbox from task_branch_rows_removed;", "copy outbox from daemon_task_writes_removed;"}},
+		{name: "a candidate way back that keeps its schema_version row, on a second migrated database in the same test", wayBack: "drop outbox.first_reading;",
+			migrated: true, recorded: migratedDatabase, outbox: "id,kind,first_reading", databases: "2",
+			wantRan: []string{"probe 20270101045242", "drop outbox.first_reading;", "mark 20270101045242", "copy outbox from task_branch_rows_removed;",
+				"copy outbox from daemon_task_writes_removed;", "probe 20270101045242", "drop outbox.first_reading;", "mark 20270101045242",
 				"copy outbox from task_branch_rows_removed;", "copy outbox from daemon_task_writes_removed;"}},
 		{name: "a candidate way back that deletes its row, with the migration rolled forward between two chains", wayBack: newColumn, migrated: true,
 			recorded: migratedDatabase, outbox: "id,kind,first_reading", runs: "2", remigrate: "20270101045242 first_reading",
@@ -4274,7 +4304,7 @@ func TestTheReplayRunsTheCandidatesWaysBackBeforeThePreviousReleasesChain(t *tes
 			}
 			variables := []string{"GOWORK=off", "CGO_ENABLED=0", "FIXTURE_RECORDED=" + tc.recorded, "FIXTURE_OUTBOX=" + tc.outbox, "FIXTURE_KEPT=id,kind",
 				"FIXTURE_BELOW=20261224031635", "FIXTURE_THROUGH=" + tc.through, "FIXTURE_PROJECTS=" + tc.projects, "FIXTURE_RUNS=" + tc.runs,
-				"FIXTURE_TESTS=" + tc.tests, "FIXTURE_REMIGRATE=" + tc.remigrate, "FIXTURE_PROBE_ERROR=" + tc.probeError}
+				"FIXTURE_TESTS=" + tc.tests, "FIXTURE_DATABASES=" + tc.databases, "FIXTURE_REMIGRATE=" + tc.remigrate, "FIXTURE_PROBE_ERROR=" + tc.probeError}
 			if tc.migrated {
 				variables = append(variables, "LEGION_ROLLBACK_MIGRATIONS="+migrationsDir)
 			}
