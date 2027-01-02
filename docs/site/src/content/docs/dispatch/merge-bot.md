@@ -367,9 +367,10 @@ the repair in the same transaction, so a read that its sweep cuts short does not
 lose that wake, and the repair's own read sets the time of its next run. The
 repair reads only pull requests whose head Dispatch holds as open. Where a read
 that owes the repair another read, an `UNKNOWN` among them, comes before that
-head, the head write that records the pull request as open wakes the repair. A
-read's write holds the pull request's head lock, so either the head write sees
-what the read owes or the repair sees the open head. An
+head, the head write that records the pull request as open wakes the repair, and
+so does the move of an open head that Dispatch held under a fork's name to its
+parent repository. A read's write holds the pull request's head lock, so either
+the head write sees what the read owes or the repair sees the open head. An
 observation on another head or target branch cannot authorize work. A complete
 read can be of any age. Events keep each pull request’s facts current.
 The readiness sweep reads each repository of the merge window on its own, at
