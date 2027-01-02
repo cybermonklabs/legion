@@ -31,8 +31,8 @@ const (
 	unsentKept = 24 * time.Hour
 )
 
-// Broker is the secrets broker, as cipher.Client calls it. TellLosses answers nil where the broker said
-// yes to each of losses.
+// Broker is the secrets broker, as ciphercontrol.Approver calls it. TellLosses answers nil where the
+// broker said yes to each of losses.
 type Broker interface {
 	TellLosses(ctx context.Context, losses cipherwire.AccessLosses) error
 }
