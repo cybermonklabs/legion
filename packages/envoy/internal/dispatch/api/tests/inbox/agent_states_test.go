@@ -60,6 +60,47 @@ func TestUnreadRepliesAreReadFromThePersonsMarkOn(t *testing.T) {
 	}
 }
 
+func TestTheStateOfAnAgentLooksOnceForEachConversationOfThePerson(t *testing.T) {
+	t.Parallel()
+	const conversations, replies = 3, 400
+	recorder := &storetest.StatementArgsRecorder{}
+	served := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Tracer: recorder})
+	rig := seenRig{handler: served.Handler, database: served.Database, deps: served.Deps, agentOf: served.AgentOf}
+	seed := fmt.Sprintf(` from unnest(array['marked', 'plain']) agent, generate_series(1, %d) n`, conversations)
+	storetest.SeedWithoutTriggers(t, rig.database,
+		`insert into comments (id, direct_session_id, author, body, created_at)
+			select md5(agent || n)::uuid, agent, '{"kind":"user","id":"`+seenReader+`"}', 'Ready?', '2026-02-01'`+seed,
+		`insert into comments (direct_session_id, author, body, created_at, reply_to)
+			select agent, jsonb_build_object('kind', 'session', 'id', agent), 'Yes.', '2026-02-02', md5(agent || n)::uuid`+seed+fmt.Sprintf(`, generate_series(1, %d)`, replies),
+		`insert into comments (id, direct_session_id, author, body, created_at)
+			select md5('other' || n)::uuid, 'marked', '{"kind":"user","id":"bob@example.com"}', 'Ready?', '2026-02-01' from generate_series(1, 200) n`,
+		`insert into comments (direct_session_id, author, body, created_at, reply_to)
+			select 'marked', '{"kind":"session","id":"marked"}', 'Yes.', '2026-02-02', md5('other' || n)::uuid from generate_series(1, 200) n`,
+		`insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at)
+			select '`+seenReader+`', md5(agent || n)::uuid, 'comment', agent, '2026-02-01', case n when 1 then timestamptz '2026-02-03' end`+seed,
+		`insert into user_agents (login, session_id, read_through) values ('`+seenReader+`', 'marked', '2026-01-01')`)
+	for path, read := range agentStateRoutes {
+		before := len(recorder.Matching("user_agent_reply_read"))
+		got := read(t, apitest.WantStatus(t, "GET "+path, rig.send(t, http.MethodGet, path, nil), http.StatusOK))
+		if unread := (conversations - 1) * replies; got["marked"] != unread || got["plain"] != unread {
+			t.Errorf("%s counts the unread replies %v, want %d of each agent", path, got, unread)
+		}
+		looks, text := 0.0, ""
+		for _, statement := range recorder.Matching("user_agent_reply_read")[before:] {
+			plan, raw := apitest.AnalyzePlan(t, rig.database, statement.SQL, statement.Args...)
+			for _, node := range plan.EveryNode() {
+				if node.RelationName == "user_threads" && node.Alias == "held" {
+					looks += node.Loops
+				}
+			}
+			text += raw
+		}
+		if looks != 2*conversations {
+			t.Errorf("%s looks %.0f times for the person's rows of %d conversations with %d replies each, want once for each, and never for those of another person: %s", path, looks, 2*conversations, replies, text)
+		}
+	}
+}
+
 func TestTheStateOfAllAgentsAsksForTheWritersOfFirstPostsAtOnce(t *testing.T) {
 	t.Parallel()
 	const pinned = 20
