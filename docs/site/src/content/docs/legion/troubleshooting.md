@@ -1148,6 +1148,8 @@ What brings a root's architect back depends on where its tree stands:
 `legion claims retry --claim <token>` relaunches a failed architect with fresh budgets.
 It also retries a failed phase worker, or a queued one whose session ended, at its current step entry, if that worker still owns the entry.
 It keeps the recorded session unless you use `--fresh-session` or the session is already gone.
+A worker that runs nothing, and whose step needs an admission slot, starts only when its issue holds one, also with `--fresh-session`.
+While another issue still blocks its issue, the command says so and names that issue.
 Retrying an existing step run does not reset its restart count.
 The daemon's own controller is its keeper's to retry.
 `legion claims retry --failed` asks the same of every failed claim the daemon holds, in turn,
@@ -1233,8 +1235,8 @@ controller's `fresh_session` answers that same sentence as `phaseNotRestarted` r
 empty answer: the claim is running with no work, so clear what the line names and run the
 command again to hand the claim its phase's task. `phaseNotRestarted` carries at most one
 sentence: that one; a start that waits for an admission slot its issue does not hold, naming the
-issues the issue waits on, where the claim stays failed or queued, or runs with its task waiting,
-until the slot comes; a start refused after the recorded session was already left behind, with
+issues the issue waits on, where a failed or queued claim stays so until the slot comes, and a
+claim that was running runs in its new session with its task waiting; a start refused after the recorded session was already left behind, with
 the state that leaves the claim in; or the forget or the start that was refused after the claim
 was stopped. The plain `legion claims retry` prints the wait's sentence the same way, and the
 controller's own `retry` answers it in the `phaseNotRestarted` of its answer.
@@ -1575,11 +1577,14 @@ If the child architect fails on each start, its managing architect can stop the 
 From the managing architect's proven session, run `dispatch issue-update --issue <KEY> --status backlog`.
 The child stays open and its tasks stay in the plan.
 When the work meets the close requirements, request verified close with `close_root`.
-To cancel a task of a task-form plan when another authored task will remain, remove it from the next plan version and call `register_plan` with that version and the removed task's ID and reason in `cancellations`.
-A plan with ordered steps takes no cancellations; stop its work with the move to Backlog above.
-Dispatch requires an archive for cancelled unmerged implementation.
 If the entire unfinished child is no longer needed, the current managing architect can request a reasoned cancellation in Dispatch once the child has no open children.
 A root's architect that fails at its acceptance is started again the same way, and the controller is told with a `worker-died`; where it fails at each start for a cause that stays, the controller asks whether to park the root.
+
+To cancel a task, remove it from the selected task-form plan's next version and call `register_plan` with that version and the removed task's ID and reason in `cancellations`.
+The new version can have no tasks, and the issue still owes its existing verification checks.
+Move an issue with ordered steps to Backlog in Dispatch to pause its work and keep its plan tasks.
+Dispatch requires an archive for cancelled unmerged implementation.
+Use the workflow task key in `archives[].task`.
 
 ## Which role made a commit
 
@@ -2402,17 +2407,15 @@ due first. A stop or later start waits while
 the row it names runs. Most often that row is a start whose pod is still launching
 ([A pod does not come up](/legion/legion/troubleshooting/#a-pod-does-not-come-up)). Other issues
 are not held, and the issue's messages and notices run meanwhile.
+A close also waits for an older `task-finished` notice on the same issue before it ends the architect's session or suspends the issue's pod.
 `legion state` says so on its `held lifecycle rows` line, naming the row that has waited longest:
 
 ```text
 held lifecycle rows: 1; the longest waiting, supervise row 802 of WIDGETS-12, has waited 2m30s behind row 801
 ```
 
-`legion state --json` lists each under `heldOutboxRows`, with its `id`, `kind` and `issue`,
-`waitedSeconds` counted from when the row came due, and `waitsOn`, the id of the running row. Once
-such a wait passes two minutes the daemon logs a warning, `outbox row held behind its issue's
-running lifecycle row`, with `row`, `kind`, `issue`, `waitsOn` and `waited`: search the log for
-it, then look at what the row `waitsOn` names is doing.
+`legion state --json` lists each waiting row under `heldOutboxRows`, with its `id`, `kind`, `issue`, `waitedSeconds` since it became due, and `waitsOn`, the id of the row that holds it.
+For a running lifecycle row that holds another row past two minutes, the daemon also logs `outbox row held behind its issue's running lifecycle row` with `row`, `kind`, `issue`, `waitsOn` and `waited`.
 
 ## Intake events wait
 

@@ -784,7 +784,8 @@ Review the exact tested joined head.
 
 	stale := report.Facts{Summary: "A pre-fix tester result.", Commit: oldHead, Verdict: "pass", Body: "{}"}
 	_, err = fresh.send(t, client, stale)
-	requireAttestationRefusal(t, err, http.StatusConflict, "RUN_REPORT_CONFLICT", "the run or launch is not current")
+	requireAttestationRefusal(t, err, http.StatusConflict, "RUN_REPORT_CONFLICT",
+		"the test report names commit "+oldHead+", and this launch is bound to commit "+corrected)
 	view = readTypedPlan(t, client, r.key)
 	if current := attestationAttempt(t, view, fresh.start.Run); current.Report != nil || current.PassStands {
 		t.Fatalf("the refused stale result changed the fresh attempt: %+v", current)
@@ -1221,6 +1222,7 @@ func TestImplementationDependencySwapKeepsIndependentAttestationTargets(t *testi
 		{name: "y needs the report", onA: "y", onM: "x"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			r, client := newAttestationRig(t, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=1s")
 			base := r.repo.Head(t, "main")
 			link := "dispatch://" + r.key + "/artifact/plan-md#b-"
@@ -1355,14 +1357,15 @@ func TestImplementationDependencySwapKeepsIndependentAttestationTargets(t *testi
 			if err != nil {
 				t.Fatal(err)
 			}
-			deliver := func() {
+			deliver := func() uint64 {
 				t.Helper()
 				published, err := r.js.Publish(t.Context(), subject, event)
 				if err != nil {
 					t.Fatal(err)
 				}
-				dispatchHandled(t, r.js, r.cfg.Project, published.Sequence)
+				return published.Sequence
 			}
+			// A busy issue returns the event to the stream with a growing delay, so only the replay waits for both.
 			deliver()
 			late := firstAssignment(row.onM, protected, merging)
 			if !attestationAttempt(t, view(), merging.Run).Delivered {
@@ -1388,7 +1391,7 @@ func TestImplementationDependencySwapKeepsIndependentAttestationTargets(t *testi
 				confirmed.Placement == nil || confirmed.Placement.Revision != protected {
 				t.Fatalf("confirm %s with current readiness: %+v, %v", row.onM, confirmed, err)
 			}
-			deliver()
+			dispatchHandled(t, r.js, r.cfg.Project, deliver())
 			finishTwin(row.onM, protected, late)
 			attempts := taskAttempts(view(), row.onM)
 			if len(attempts) != 1 || attempts[0].ID != late.start.Run || len(attempts[0].Launches) != 1 {
