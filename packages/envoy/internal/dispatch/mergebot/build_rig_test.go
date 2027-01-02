@@ -861,6 +861,16 @@ func RemoveBuildJobsForTest(t *testing.T, tester *BuildTester) {
 	}
 }
 
+// BuildJobCreatesForTest gives the name of each Job that the manager of tester, which a landing
+// fixture returned, created, in the order of the creates.
+func BuildJobCreatesForTest(t *testing.T, tester *BuildTester) []string {
+	t.Helper()
+	m := tester.Manager.(*fakeManager)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.creates)
+}
+
 func NewBuildLandingRigWithoutTestOutputForTest(t *testing.T, journal BuildJournal, label, output string) (*BuildTester, func(Staging, *FailedTargetsFile)) {
 	t.Helper()
 	return newBuildLandingRig(t, journal, nil, output, label)

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -34,6 +35,7 @@ func testWholeTreeBuildBase(t *testing.T) {
 		otherCommit bool
 		otherBase   bool
 		notParent   bool
+		missing     bool
 		disagree    bool
 		lands       bool
 		compared    bool
@@ -42,7 +44,7 @@ func testWholeTreeBuildBase(t *testing.T) {
 		edit        editFiles
 	}{
 		{name: "base_same_failure_lands", via: viaMain, baseOutcome: "failed", lands: true},
-		{name: "main_full_run_used", via: viaMain, baseOutcome: "failed", lands: true},
+		{name: "main_full_run_used", baseOutcome: "failed", lands: true},
 		{name: "base_reordered_records_same", via: viaMain, baseOutcome: "failed", change: "scripts/e2e/lib/start-settings.test.ts", lands: true, edit: func(group, base *mergebot.FailedTargetsFile) {
 			for _, f := range []*mergebot.FailedTargetsFile{group, base} {
 				target := &f.Targets[0]
@@ -107,6 +109,7 @@ func testWholeTreeBuildBase(t *testing.T) {
 		{name: "base_other_commit_not_used", via: viaMain, baseOutcome: "failed", otherCommit: true},
 		{name: "base_main_other_base_not_used", via: viaMain, baseOutcome: "failed", otherBase: true},
 		{name: "base_main_not_parent_not_used", baseOutcome: "failed", notParent: true},
+		{name: "base_run_missing_none_started", missing: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := markdownWholeTreeRig(t, 1)
@@ -132,6 +135,7 @@ func testWholeTreeBuildBase(t *testing.T) {
 				baseRun = recordTesterBuildBase(t, r, base)
 			case tc.notParent:
 				baseRun = recordTesterBuildBaseOn(t, r, base, "not-the-parent")
+			case tc.missing:
 			case tc.github:
 				const githubRun = 701
 				r.recordBaseStagingRun(t, githubRun)
@@ -177,15 +181,17 @@ func testWholeTreeBuildBase(t *testing.T) {
 					mainRuns[sha] = append(mainRuns[sha], mergebot.BuildRunRef{Staging: otherID, Push: 1})
 				}
 			}
-			tester.MainRunsAt = func(_ context.Context, _, sha string) ([]mergebot.BuildRunRef, error) {
-				return mainRuns[sha], nil
-			}
-			if tc.name == "main_full_run_used" || tc.notParent {
+			if tc.via == viaMain {
+				tester.MainRunsAt = func(_ context.Context, _, sha string) ([]mergebot.BuildRunRef, error) {
+					return mainRuns[sha], nil
+				}
+			} else {
 				tester.MainRunsAt = r.s.MainBuildRunsAt
 			}
 			appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: staging.ID, Push: 1, Kind: mergebot.BuildResult, Result: "failed",
 				TargetReportsDigest: "c4f4cf9ca930cc49fa45fc6b5f3f0c0a65f12ba4d91ece0eaa762287b80126a2",
 				FailedParts:         []mergebot.BuildFailedPart{{Job: currentJob, File: group}}})
+			journaled := lastBuildJournalRow(t, r)
 			r.step(t)
 			switch {
 			case tc.lands:
@@ -194,6 +200,17 @@ func testWholeTreeBuildBase(t *testing.T) {
 				requireLeft(t, r, mergebot.StagingLeaves, mergebot.LeftFailedAlone, "", 1)
 			default:
 				requireLeft(t, r, mergebot.StagingLeaves, mergebot.LeftOwnFailure, group.Targets[0].Label, 1)
+			}
+			starts := []string{mergebot.BuildJobIntent, mergebot.BuildJobCreated, mergebot.BuildJobUnknown, mergebot.BuildMainIntent}
+			for _, row := range buildJournalRowsAfter(t, r, journaled) {
+				if row.Repo != stagingRepo || row.Staging != staging.ID.String() || row.Push != 1 || slices.Contains(starts, row.Kind) {
+					t.Errorf("the step wrote build journal row %+v: a Job or main build start, or a write to a run other than staging %s push 1; want no run started for the base %s",
+						row, staging.ID, staging.BaseSHA)
+				}
+			}
+			if created := mergebot.BuildJobCreatesForTest(t, tester); len(created) != 0 {
+				t.Errorf("the manager created Jobs %v; want none: the staging's run has its result, and the bot starts no run for the base %s",
+					created, staging.BaseSHA)
 			}
 			ended := r.first(t)
 			push := ended.Pushes
@@ -272,4 +289,37 @@ func appendWholeTreeBuildEvent(t *testing.T, r *stagingRig, e mergebot.BuildEven
 	if err := r.s.AppendBuildEvent(t.Context(), e); err != nil {
 		t.Fatal(err)
 	}
+}
+
+type buildJournalRow struct {
+	ID                       int64
+	Repo, Staging, Kind, Job string
+	Push                     int64
+}
+
+func lastBuildJournalRow(t *testing.T, r *stagingRig) int64 {
+	t.Helper()
+	var id int64
+	if err := r.p.QueryRow(t.Context(), `select coalesce(max(id), 0) from merge_bot_build_journal`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func buildJournalRowsAfter(t *testing.T, r *stagingRig, after int64) []buildJournalRow {
+	t.Helper()
+	rows, err := r.p.Query(t.Context(), `select id, repo, coalesce(staging::text, ''), kind, job, coalesce(push, 0)
+		from merge_bot_build_journal where id>$1 order by id`, after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (buildJournalRow, error) {
+		var j buildJournalRow
+		err := row.Scan(&j.ID, &j.Repo, &j.Staging, &j.Kind, &j.Job, &j.Push)
+		return j, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return written
 }
