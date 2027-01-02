@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -199,4 +200,57 @@ func TestUpgradeDoesNotFirstLaunchAnUnstartedLegacyProductionAttempt(t *testing.
 	if !snapshot.Tasks[0].LaunchReady {
 		t.Fatal("the shared roster changed the original Dispatch snapshot")
 	}
+}
+
+func TestUnheldReadyWorkWaitsForTheRunThatHoldsThePlanTask(t *testing.T) {
+	t.Parallel()
+	const (
+		issue = "LEGION-209"
+		team  = "team-run-ours"
+	)
+	snapshot := func(holder string) dispatch.WorkflowSnapshot {
+		return dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Revision: 3, Open: true, Status: "in_progress", Labeled: true,
+			Admission: dispatch.WorkflowAdmission{Eligible: true, BlockedBy: []string{}},
+			PlanTask:  &dispatch.WorkflowTaskSlot{ID: "@plan", Key: "@plan", Attempt: "plan-" + holder, TeamRun: holder, ReadinessRevision: 4},
+			Attempts:  []dispatch.WorkflowAttempt{{ID: "plan-" + holder, Task: "@plan", TaskKey: "@plan", TeamRun: holder, Current: true}},
+			Plan:      &dispatch.WorkflowPlan{ID: "plan-1", Source: "owner"},
+			Tasks:     []dispatch.WorkflowTaskSlot{{ID: "work", Key: "work", Role: "implementer", Ready: true, ReadinessRevision: 2}},
+		}
+	}
+	launchesWork := func(facts taskgraph.Issue) bool {
+		return slices.ContainsFunc(taskgraph.Decide(facts), func(action taskgraph.Action) bool {
+			return action.Kind == taskgraph.Launch && action.Task == "work"
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		holder string
+		team   string
+		want   bool
+	}{
+		{name: "another team's run holds the plan task", holder: "run-outside", team: team},
+		{name: "control: the own team's run holds the plan task", holder: team, team: team, want: true},
+		{name: "control: an issue with no local team run", holder: "run-outside", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			facts, _, _ := taskGraphInputs(snapshot(tc.holder), taskIssueFacts{admitted: true, generation: 1}, tc.team, time.Time{})
+			if got := launchesWork(facts); got != tc.want {
+				t.Fatalf("with the plan task held by %q, the team run %q launches the unheld ready task: %t, want %t (facts %+v)",
+					tc.holder, tc.team, got, tc.want, facts)
+			}
+		})
+	}
+	t.Run("control: a denial is not a custody refusal", func(t *testing.T) {
+		t.Parallel()
+		if taskCustodyRefusal(&dispatch.Error{Status: http.StatusForbidden, Code: "RUN_REPORT_FORBIDDEN"}) {
+			t.Fatal("the daemon takes a 403 denial of a take as a custody refusal")
+		}
+	})
+	t.Run("control: a stale take is still a custody refusal", func(t *testing.T) {
+		t.Parallel()
+		if !taskCustodyRefusal(&dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT"}) {
+			t.Fatal("the daemon no longer takes a 409 answer to a take as a custody refusal")
+		}
+	})
 }
