@@ -401,20 +401,25 @@ func shownRecipient(ctx context.Context, d *listenerDeps, scope *edgeScope, hold
 }
 
 func sessionShown(ctx context.Context, d *listenerDeps, scope *edgeScope, hold *privateHold, id string) (bool, error) {
-	if scope == nil && !hold.mayHide() {
-		return true, nil
+	if _, err := d.sessions.Get(id); err != nil && (scope != nil || hold.mayHide()) {
+		entry, err := leaderHolderSessions{d.sessions, d.clk()}.Holder(ctx, id)
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			entry, err = d.recipientOf(ctx, id, session.SessionEntry{}, err).entry, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if entry.SessionID != "" {
+			hidden, err := hold.hidesHolder(d.sessions, d.known, id, entry)
+			return err == nil && !hidden && scope.shows(entry), err
+		}
 	}
-	entry, listed, err := d.holderEntry(ctx, id)
-	if err != nil {
+	named, err := scope.namesHolderConfirmed(ctx, d.sessions, id)
+	if err != nil || !named {
 		return false, err
 	}
-	if hidden, err := hold.hidesHolder(d.sessions, d.known, id, entry); err != nil || hidden {
-		return false, err
-	}
-	if listed {
-		return scope.shows(entry), nil
-	}
-	return scope.showsConfirmed(ctx, d.sessions, id, entry)
+	hidden, err := hold.hidesSession(d.sessions, d.known, id)
+	return !hidden, err
 }
 
 func holdShowsAgent(ctx context.Context, d *listenerDeps, hold *privateHold, id string) (bool, error) {
