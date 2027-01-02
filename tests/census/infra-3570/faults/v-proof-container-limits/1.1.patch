@@ -1,0 +1,11 @@
+Fault: the six image reads of the preflight run with no CPU and no memory limit
+Expect: FAIL: both: every read is limited, bounded and by image ID
+diff --git a/scripts/e2e/host-records-pod-kind.sh b/scripts/e2e/host-records-pod-kind.sh
+index 33798ffaf99..c4da3a9c87a 100755
+--- a/scripts/e2e/host-records-pod-kind.sh
++++ b/scripts/e2e/host-records-pod-kind.sh
+@@ -76,3 +76,3 @@ image_read() {
+   reading=$reader
+-  if ! kind_sandbox_deadline 120 docker run --rm --name "$reader" --cpus 1 --memory 512m --entrypoint "$entrypoint" "$image_id" "$@" >"$evidence/images/$out"; then
++  if ! kind_sandbox_deadline 120 docker run --rm --name "$reader" --entrypoint "$entrypoint" "$image_id" "$@" >"$evidence/images/$out"; then
+     kind_sandbox_remove_container "$reader" || true

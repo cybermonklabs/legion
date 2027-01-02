@@ -1,6 +1,6 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
 1d9e2d9cb969ca0fed0d671abfa55f7806f0154dbd9a735fd56e76873d50768c	bazel	//packages/daemon/internal/daemon:daemon_test_shard_24	TestNativeTaskLaunchUsesSeparateWorkingCopies	-	treatment	-	-
-1d9e2d9cb969ca0fed0d671abfa55f7806f0154dbd9a735fd56e76873d50768c	bazel	//packages/daemon/internal/supervise:supervise_test	TestATaskGoesAtOnceWhileAnotherClaimOfItsIssueIsInATurnInItsBranch	-	treatment	-	-
+1d9e2d9cb969ca0fed0d671abfa55f7806f0154dbd9a735fd56e76873d50768c	bazel	//packages/daemon/internal/supervise:supervise_test_shard_1	TestATaskGoesAtOnceWhileAnotherClaimOfItsIssueIsInATurnInItsBranch	-	treatment	-	-
 1d9e2d9cb969ca0fed0d671abfa55f7806f0154dbd9a735fd56e76873d50768c	bazel	//packages/daemon/internal/daemon:daemon_test_shard_24	TestANeverPlacedSessionMatchesOnlyItsIssueWorkspace	-	treatment	-	-
 1d9e2d9cb969ca0fed0d671abfa55f7806f0154dbd9a735fd56e76873d50768c	bazel	//packages/daemon/cmd/legion:legion_test_shard_11	TestEveryRoleOfATaskReusesItsOneWorkingCopy	-	treatment	-	-
 1d9e2d9cb969ca0fed0d671abfa55f7806f0154dbd9a735fd56e76873d50768c	bazel	//packages/daemon/internal/daemon:daemon_test_shard_24	TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead	-	treatment	-	-

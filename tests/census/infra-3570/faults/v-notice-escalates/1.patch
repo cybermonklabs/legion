@@ -1,0 +1,11 @@
+Fault: The outbox finishes an issue's notice undelivered when the issue's architect holds no role, so the obligation is dropped at the architect's exit instead of kept for its next session
+Expect: while no architect holds its role: delivered .* with . rows, want nothing delivered and all four obligations kept
+diff --git a/packages/daemon/internal/daemon/notice_exceptions.go b/packages/daemon/internal/daemon/notice_exceptions.go
+index 039186554a9..c9742da1729 100644
+--- a/packages/daemon/internal/daemon/notice_exceptions.go
++++ b/packages/daemon/internal/daemon/notice_exceptions.go
+@@ -192,3 +192,3 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
+ 	}
+-	return fmt.Errorf("%w: %s holds no role for %s: %w", errNoticeWaits, architect, row.Issue, published)
++	return nil
+ }

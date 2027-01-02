@@ -1,0 +1,12 @@
+Fault: The conflict worker does not confirm a hand-resolved merge of the destination branch as a destination-only merge, so the producer's report goes stale and a new report is required before the merge.
+Expect: join's receipt [0-9a-f-]+ is "stale" after the event; want pass
+diff --git a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
+index 6ecfa5067498..407835c0a1f5 100644
+--- a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
++++ b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
+@@ -95,2 +95,5 @@ func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base stri
+ func (g *gitRunner) addsBaseAncestry(ctx context.Context, added map[string]bool, first, second string) (bool, error) {
++	if true {
++		return false, nil
++	}
+ 	for _, parents := range [][2]string{{first, second}, {second, first}} {

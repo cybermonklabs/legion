@@ -1,0 +1,25 @@
+Fault: Use the newest merged pull request for an unscoped check even when that branch has its own check
+Expect: both merged: whole subjects .*want only merged pull request #2 at [0-9a-f]{40}
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_head_bases.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_head_bases.go
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_head_bases.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_head_bases.go
+@@ -80,6 +80,7 @@
+ 			return c.noHeadBases(ctx, issueKey, unread)
+ 		}
+ 	}
++	allHeads := heads
+ 	hadHeads := len(heads) != 0
+ 	if scope == "" {
+ 		heads = slices.Clone(heads)
+@@ -95,6 +96,11 @@
+ 	}
+ 	issueRepo, _ := c.RepositoryOf(ctx, issueKey)
+ 	open := slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return head.Open })
++	if scope == "" && len(check.Branches) == 0 && !slices.ContainsFunc(allHeads, func(head delivery.AttributedHead) bool { return head.Open }) {
++		if newest := newestMergedHead(allHeads); newest >= 0 {
++			heads = allHeads[newest : newest+1]
++		}
++	}
+ 	ordered := open || c.mergedInOrder(ctx, heads)
+ 	bases, subjects := pullRequestBases(heads, issueRepo, open, ordered)
+ 	if len(bases) == 0 {

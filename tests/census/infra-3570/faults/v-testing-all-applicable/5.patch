@@ -1,0 +1,11 @@
+Fault: after a later push to H3, the settled report that omitted its commit is judged again at the pull head H3 instead of its tested H2
+Expect: has stored decision "fail" at cursor [0-9]+, want "pass"
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_checks.go
+index 1996c64cdac..e3ff11ce632 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_checks.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_checks.go
+@@ -298,3 +298,3 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
+ 		repository := placement.Repository
+-		head := testedHead(a, placement)
++		head := w.CompletionHead(placement, a.Report.Commit)
+ 		if pull := w.Pull(repository, placement.PullRequest); pull != nil {

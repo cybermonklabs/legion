@@ -519,8 +519,25 @@ harness_test(
         "//packages/daemon/internal/runtime/sandbox:all_files",
         "//packages/daemon/internal/runtime/tmux:all_files",
         "//packages/envoy/cmd/dispatch:all_files",
+        "//packages/envoy/internal/dispatch/pmdoc:all_files",
         "//scripts/e2e/lib:all_files",
     ],
+)
+
+harness_test(
+    name = "evidence_test",
+    size = "small",
+    timeout = "short",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e",
+        "evidence_test",
+    ],
+    data = [
+        "e2e/evidence-compare.py",
+        "e2e/evidence-subjects.py",
+        "e2e/evidence_test.py",
+    ] + glob(["e2e/testdata/evidence/**"]),
 )
 
 test_suite(

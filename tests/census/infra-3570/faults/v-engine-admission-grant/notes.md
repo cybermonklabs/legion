@@ -1,0 +1,1 @@
+- A later ledger line for a fault replaces its earlier 'open' line (the first run stopped before these faults).

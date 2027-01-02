@@ -1,0 +1,13 @@
+Fault: Plan registration answers success but never has Dispatch record the custom plan
+Expect: Dispatch did not select the exact two-task plan
+diff --git a/packages/daemon/internal/api/task_plan.go b/packages/daemon/internal/api/task_plan.go
+index eacb33d9701..8122a5be5ec 100644
+--- a/packages/daemon/internal/api/task_plan.go
++++ b/packages/daemon/internal/api/task_plan.go
+@@ -68,2 +68,6 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req Pl
+ 	}
++	if len(tasks) != 0 {
++		s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registeredPlan(given, nil, []string{})})
++		return
++	}
+ 	selected, ok := s.putRegisteredTaskPlan(w, r, client, issue, id, dispatch.TaskPlanWrite{

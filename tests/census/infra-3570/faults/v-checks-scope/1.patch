@@ -1,0 +1,14 @@
+Fault: Ignore the branches attribute during check applicability
+Expect: both open: part has an out-of-scope subject at [0-9a-f]{40} with no/no_result
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/check_apply.go b/packages/envoy/internal/dispatch/api/core/checkkit/check_apply.go
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/check_apply.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/check_apply.go
+@@ -9,7 +9,7 @@
+ 	checks := make([]checkapply.Check, len(blocks))
+ 	for i, block := range blocks {
+ 		checks[i] = checkapply.Check{
+-			ID: block.BlockID, When: block.When, CIRepo: block.CIRepo, Branches: block.Branches,
++			ID: block.BlockID, When: block.When, CIRepo: block.CIRepo, Branches: nil,
+ 			RequiredWords: block.RequiredWords,
+ 		}
+ 	}

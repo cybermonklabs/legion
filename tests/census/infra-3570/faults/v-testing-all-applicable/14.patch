@@ -1,0 +1,12 @@
+Fault: the failure of a test ignores the failed_tasks its report names and fails every attested input whose pull holds the failed checks
+Expect: the report must open one round failing only (left|right): .* Failed:\[[0-9a-f-]+ [0-9a-f-]+\]
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86aa..1b89d58c1386 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -74,5 +74,2 @@ type TestingResult struct {
+ func TestingFailureTargets(w *TaskWorkflow, a *TaskAttempt, named []string, tested TestingResult) ([]string, bool) {
+-	if len(named) != 0 {
+-		return TaskFailureTargets(w, a, named)
+-	}
+ 	if !tested.Traced {

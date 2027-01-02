@@ -1,5 +1,5 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
 0098929230bb5dc03cdb62f8c74a0baa9e8d866bf0feb956c04d0cc685f985bf	bazel	//packages/daemon/internal/daemon:daemon_test_shard_15	TestBacklogStopTheGapsRosterReadTakesALostBacklog	-	treatment	-	-
 0098929230bb5dc03cdb62f8c74a0baa9e8d866bf0feb956c04d0cc685f985bf	bazel	//packages/daemon/internal/daemon:daemon_test_shard_15	TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet	-	treatment	-	-
-0098929230bb5dc03cdb62f8c74a0baa9e8d866bf0feb956c04d0cc685f985bf	bazel	//packages/daemon/internal/runtime/tmux:tmux_test	TestRealTmuxReleaseStopsDetachedWriter	-	treatment	-	-
+0098929230bb5dc03cdb62f8c74a0baa9e8d866bf0feb956c04d0cc685f985bf	bazel	//packages/daemon/internal/runtime/tmux:tmux_test_shard_1	TestRealTmuxReleaseStopsDetachedWriter	-	treatment	-	-
 0098929230bb5dc03cdb62f8c74a0baa9e8d866bf0feb956c04d0cc685f985bf	bazel	//packages/daemon/internal/daemon:daemon_held_shutdown_test	TestAPersonsBacklogMoveDeliveredAgainWhileItsReleaseIsHeldEndsTheAgentOnce	-	treatment	-	-

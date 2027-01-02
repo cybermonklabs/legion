@@ -1,0 +1,11 @@
+Fault: D's agent key is dropped at launch, so D does not take its turn on the keyed session and starts on an agent of its own
+Expect: the review reserved launch .*Claim:[^ ]*-task-[0-9a-f]{24} .*on the key
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f8042..d594b32efe4 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -755,3 +755,3 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
+ 	}
+-	key := taskAgentIdentity(attempt.Definition.Agent)
++	key := ""
+ 	for prior := attempt.Previous; prior != ""; {

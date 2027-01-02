@@ -1,0 +1,14 @@
+Fault: any writer that names the current plan attempt may select the plan, so a team that does not hold the plan task selects it
+Expect: select plan with contributor: status=200 
+diff --git a/packages/envoy/internal/dispatch/api/core/task_take_authority.go b/packages/envoy/internal/dispatch/api/core/task_take_authority.go
+index 4c28ec2f1fb..11d77e3909b 100644
+--- a/packages/envoy/internal/dispatch/api/core/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/core/task_take_authority.go
+@@ -50,4 +50,7 @@ func RequireTaskPlanSelection(ctx context.Context, q Queryer, writer IssueWriter
+ 		return err
+ 	}
++	if planAttempt != "" {
++		return nil
++	}
+ 	architect, err := CurrentTaskArchitect(ctx, q, held.TeamIssue)
+ 	if err != nil {

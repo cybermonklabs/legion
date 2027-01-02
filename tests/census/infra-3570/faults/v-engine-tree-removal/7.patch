@@ -1,0 +1,11 @@
+Fault: The stop of the former parent P also queues the shutdown of the moved child that Dispatch places under Q, so the moved child's original process ends
+Expect: the moved LEGION-560's original agent took 1 ends and is alive=false, want it running untouched
+diff --git a/packages/daemon/internal/workflow/linger.go b/packages/daemon/internal/workflow/linger.go
+index 6ede36e68d85..1c98747850c4 100644
+--- a/packages/daemon/internal/workflow/linger.go
++++ b/packages/daemon/internal/workflow/linger.go
+@@ -840,3 +840,3 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue,
+ 		}
+-		if holding && (member.Key != root.Key && member.StoppedBy != "" || member.Key == root.Key && !stopNeedsRelease(ctx, root)) || fenced[member.Key] {
++		if holding && (member.Key != root.Key && member.StoppedBy != "" || member.Key == root.Key && !stopNeedsRelease(ctx, root)) {
+ 			continue

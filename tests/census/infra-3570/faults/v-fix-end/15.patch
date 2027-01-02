@@ -1,0 +1,23 @@
+Fault: a required CI failure at the head of work a checker delivers cancels that checker's task (F is cancelled).
+Expect: cancelled or replaced the delivering tester: \{ID:deliver .*State:left
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go b/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go
+index 1b275a42540f..e2801fafed33 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go
+@@ -19,4 +19,16 @@ import (
+ // leaves the fix to the next take, as the open of a task whose team held the fix does.
+ func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *TaskAttempt) error {
++	if pull := w.ReportedPull(source); pull != nil && w.checkerDelivers(source) {
++		if set, _, known := w.producerCIChecks(pull); known && set != nil && slices.ContainsFunc(set.Checks, failedTaskCI) {
++			for _, carrier := range w.Plan.Tasks {
++				if slices.Contains(carrier.Attests, source.Task) {
++					if _, err := tx.Exec(ctx, `update workflow_task_slots set cancelled = true, readiness_revision = readiness_revision + 1
++						where issue_key = $1 and task_key = $2 and not cancelled`, w.Issue, carrier.TaskKey()); err != nil {
++						return err
++					}
++				}
++			}
++		}
++	}
+ 	if !w.TaskForAttempt(source).ProducesWork() || source.Report == nil || source.Decision != report.TaskPass || !w.Open || source.Delivered ||
+ 		w.mergerHolds(source) {

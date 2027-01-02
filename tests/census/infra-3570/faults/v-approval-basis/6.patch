@@ -1,0 +1,13 @@
+Fault: On a person's approval the daemon drops the selected owner plan and registers and relays a new plan version to Dispatch
+Expect: after the person approved version .* the daemon wrote plan versions .* to Dispatch, want none: the approval alone asks for no plan version
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f84..10fe9c70637 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -443,5 +443,5 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
+ 			}
+ 		case hint.Kind == "artifact.approved" && snapshot.Open && snapshot.Plan != nil:
+-			err = q.noticeVerificationBranchEntries(ctx, snapshot, hint, readEvent)
++			err, snapshot.Plan = q.noticeVerificationBranchEntries(ctx, snapshot, hint, readEvent), nil
+ 		case closesAsRoot && (exactHeldClose || hint.Kind == "result.retracted" || snapshot.Status == record.DoneStatus &&
+ 			(hint.Kind == "issue.closed" || hint.Kind == "result.recorded")):

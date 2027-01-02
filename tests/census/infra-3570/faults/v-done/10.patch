@@ -1,0 +1,13 @@
+Fault: When an issue requires no post-merge check, Dispatch invents one and holds the close until that check has a pass.
+Expect: the close answered 409 .*VCLA-1 stays open: its checks after-merge have no standing pass
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index c7d044c19ae..3da7e2ededc 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -247,2 +247,6 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
+ 	}
++	if !slices.ContainsFunc(read.checks, judgedAtDelivery) {
++		pending.keys = append(pending.keys, "after-merge")
++		pending.named = append(pending.named, "after-merge")
++	}
+ 	if len(failed.keys) > 0 {

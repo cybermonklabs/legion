@@ -1,0 +1,11 @@
+Fault: A stop of the source issue ends the launches of every team that works on its tasks, so the outside team's original launch is refused.
+Expect: the original outside launch remains eligible while its source is parked: status=409
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+index ed5f7e23092..f3ccb4592ea 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+@@ -154,3 +154,3 @@ func RequireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target core.RunR
+ 		with lifecycle_input(issue, cancelled_after) as (
+-			select $4::text, coalesce((select (task->>'team_seq')::bigint from workflow_task_attempts where issue_key = $1 and id = $2), 0)
++			select $1::text, coalesce((select (task->>'team_seq')::bigint from workflow_task_attempts where issue_key = $1 and id = $2), 0)
+ 		), lifecycle as (`+workflowstore.TaskLaunchLifecycleSQL+`)

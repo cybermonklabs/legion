@@ -1,0 +1,11 @@
+Fault: a root architect's failed starts queue no root-start notice for the controller (the notice that the root's architect cannot start is suppressed)
+Expect: the issue failures queued \d+ notices, 0 of them for the controller, want four separate issue notices and one for the controller
+diff --git a/packages/daemon/internal/daemon/workflow_supervision.go b/packages/daemon/internal/daemon/workflow_supervision.go
+index 72a58eec558..fc616a1aee9 100644
+--- a/packages/daemon/internal/daemon/workflow_supervision.go
++++ b/packages/daemon/internal/daemon/workflow_supervision.go
+@@ -260,3 +260,3 @@ func (w *workflowRuntime) queueArchitectFailure(ctx context.Context, tx pgx.Tx,
+ 	}
+-	return w.tellRootArchitectCannotStart(ctx, tx, c)
++	return nil
+ }

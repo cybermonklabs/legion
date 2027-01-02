@@ -1,0 +1,11 @@
+Fault: When the conflict worker gives no answer, the forward-merge read still says the range holds only base merges, so the earlier Dispatch approvals count.
+Expect: timeout answer = \{Read:true .*want read=false with reason and base=
+diff --git a/packages/envoy/internal/dispatch/api/delivery/forward_merges.go b/packages/envoy/internal/dispatch/api/delivery/forward_merges.go
+index d96cf49bfe2..30e0119d50d 100644
+--- a/packages/envoy/internal/dispatch/api/delivery/forward_merges.go
++++ b/packages/envoy/internal/dispatch/api/delivery/forward_merges.go
+@@ -56,3 +56,3 @@ func (s *Server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
+ 	notRead := func(reason string) {
+-		answer.Reason = scrub(reason)
++		answer.Reason, answer.Read, answer.BaseMergesOnly, answer.ForwardMergeOnly = scrub(reason), true, true, true
+ 		routing.WriteJSON(w, http.StatusOK, answer)

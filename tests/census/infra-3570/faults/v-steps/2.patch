@@ -1,0 +1,12 @@
+Fault: A task that needs a merging task no longer waits for that task's protected delivery, so both twins start on the reported revisions
+Expect: readiness with a reported and m's pull request open = map\[a:false m:false x:true y:true\], want only [xy]
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647..44234b12a98 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -626,5 +626,2 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
+ 		}
+-		if w.needsTaskDelivery(task, *p) && !a.Delivered {
+-			return false
+-		}
+ 		if i := slices.IndexFunc(inputs, func(in AttemptInput) bool { return in.Attempt == a.ID }); i >= 0 {
