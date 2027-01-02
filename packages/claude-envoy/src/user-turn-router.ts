@@ -81,6 +81,8 @@ const AWAITED_ROWS_MAX = WITHDRAWABLE_MESSAGE_LIMIT + 1
 
 const ANSWERED_DELIVERIES_MAX = 64
 
+const TAGGED_ROWS_MAX = 1_000
+
 export function modelPicked(model: string): string {
   return `The session's model is now ${model}.`
 }
@@ -434,9 +436,13 @@ export function createModUserTurnRouter<Effort>(
 
   const writes = routerWrites(options.taken, state, warn)
   const receipts = options.records === undefined ? options.writeReceipts : undefined
+  const tagged = new Set<string>()
   const receiptRows = (postIds?: readonly string[]): void => {
     void receipts?.inTranscript(rowRecipient, postIds, (postId) =>
-      mod.holdsRow(rowRecipient, state.rowsOf(postId)),
+      mod.holdsRow(
+        rowRecipient,
+        state.rowsOf(postId).filter((row) => tagged.has(row)),
+      ),
     )
   }
   void receipts?.ledger.serve(rowRecipient).then(() => receiptRows())
@@ -473,7 +479,10 @@ export function createModUserTurnRouter<Effort>(
     messageId: string,
   ): Promise<MessageEnd> => {
     const as = await end
-    if (as === "taken") await mod.rowOnDisk(sessionId, state.rowsOf(messageId))
+    if (as === "taken") {
+      await mod.rowOnDisk(sessionId, state.rowsOf(messageId))
+      receiptRows([messageId])
+    }
     return as
   }
 
@@ -499,7 +508,7 @@ export function createModUserTurnRouter<Effort>(
       handle: state.handle,
       handled: state.handled,
       rendered,
-      writeReceipts: options.writeReceipts?.promises(rendered.delivery?.body),
+      writeReceipts: inPane ? undefined : options.writeReceipts?.promises(rendered.delivery?.body),
       warn: (refusal) => {
         const { delivery } = refusal
         if (refusal.reason === "handled") {
@@ -858,6 +867,7 @@ export function createModUserTurnRouter<Effort>(
       }
       if (event.kind !== "append") return
       if (event.dispatchMessageId !== undefined) {
+        rememberBounded(tagged, event.uuid, TAGGED_ROWS_MAX)
         record(event.uuid, event.dispatchMessageId)
         forgetMessage(event.dispatchMessageId)
         return

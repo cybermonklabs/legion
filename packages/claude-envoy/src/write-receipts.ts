@@ -1,9 +1,9 @@
 import { join } from "node:path"
+import { shellCommandFrom } from "@legion/contracts/agent-stream"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import type { Binding, ConfirmedHostRecords } from "@legion/envoy-client/host/records"
-import { isCommandBody } from "@legion/envoy-client/shell-host"
 import {
   createWriteReceipts,
   promiseFileStore,
@@ -67,7 +67,10 @@ export function hostWriteReceipts(options: {
 
   return {
     ledger,
-    promises: (body) => (body === undefined || isCommandBody(body) ? undefined : ledger),
+    promises: (body) =>
+      body === undefined || body.startsWith("/") || shellCommandFrom(body) !== undefined
+        ? undefined
+        : ledger,
     async open(session) {
       await ledger.serve(session.binding.sessionId)
       await inRecords(session)

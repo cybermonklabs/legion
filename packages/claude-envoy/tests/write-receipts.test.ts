@@ -7,9 +7,10 @@ import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import type { DurableEffect } from "@legion/envoy-client/host/records"
+import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
-import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod-protocol"
+import { settled, until } from "@legion/test-fixtures/wait"
+import type { ModCallName, ModCallResults, ModEvent } from "../hooks/mod-protocol"
 import { createClaudeHostRecords } from "../src/claude-host-records"
 import { type ClaudeRecordRuntime, createClaudeRecordRuntime } from "../src/claude-record-delivery"
 import { createCodexHostRecords } from "../src/codex/codex-host-records"
@@ -276,30 +277,44 @@ test("the native harness asks for the receipt at its take and sends it only for 
 })
 
 describe("Claude Code without records", () => {
-  async function routed() {
-    const configDir = scratch()
-    const project = join(configDir, "projects", "work")
+  async function routed(
+    how: {
+      readonly pane?: boolean
+      readonly handing?: Promise<void>
+      readonly late?: boolean
+      readonly dirs?: { readonly configDir: string; readonly stateDirectory: string }
+    } = {},
+  ) {
+    const dirs = how.dirs ?? { configDir: scratch(), stateDirectory: scratch() }
+    const project = join(dirs.configDir, "projects", "work")
     mkdirSync(project, { recursive: true })
     const transcript = join(project, `${SESSION}.jsonl`)
-    await writeFile(transcript, "")
-    const stateDirectory = scratch()
-    const at = receiptsAt(stateDirectory)
-    const stateFile = userTurnStateFile(stateDirectory, SESSION)
+    if (how.dirs === undefined) await writeFile(transcript, "")
+    const at = receiptsAt(dirs.stateDirectory)
+    const stateFile = userTurnStateFile(dirs.stateDirectory, SESSION)
     const state = userTurnState(stateFile, await readUserTurnState(stateFile))
-    const answers: { [N in ModCallName]?: (args: ModCallArguments[N]) => ModCallResults[N] } = {
-      "session.message": () => ({ as: "prompt" }) as ModCallResults["session.message"],
+    const entered = Promise.withResolvers<void>()
+    const handed = async () => {
+      entered.resolve()
+      await how.handing
     }
     const session = modSession({
       link: {
         connected: () => true,
-        request: async <N extends ModCallName>(call: N, args: ModCallArguments[N]) => {
-          const answer = answers[call]
-          if (answer === undefined) throw new Error(`no answer for ${call}`)
-          return answer(args)
+        request: async <N extends ModCallName>(call: N) => {
+          if (call !== "session.message") throw new Error(`no answer for ${call}`)
+          await handed()
+          return { as: "prompt", waits: true } as ModCallResults[N]
         },
       },
       warn: () => undefined,
     })
+    const write = () =>
+      appendFile(
+        transcript,
+        `${JSON.stringify({ type: "user", sessionId: SESSION, uuid: "row-post", parentUuid: null, message: { role: "user", content: BODY } })}\n`,
+      )
+    let reading = 0
     const router = createUserTurnRouter({
       tell: () => undefined,
       taken: async () => undefined,
@@ -311,29 +326,60 @@ describe("Claude Code without records", () => {
       sessionId: () => SESSION,
       state,
       warn: () => undefined,
-      holdsRow: (sessionId, rows) => claudeConversationHolds(configDir, sessionId, rows),
-      rowOnDisk: async () => undefined,
+      ...(how.pane === true
+        ? {
+            inbox: async () => {
+              await handed()
+              return "taken" as const
+            },
+          }
+        : {}),
+      holdsRow: async (sessionId, rows) => {
+        reading += 1
+        try {
+          return await claudeConversationHolds(dirs.configDir, sessionId, rows)
+        } finally {
+          reading -= 1
+        }
+      },
+      rowOnDisk: async () => {
+        if (how.late === true) await write()
+      },
       writeReceipts: at.receipts,
     })
-    const write = () =>
-      appendFile(
-        transcript,
-        `${JSON.stringify({ type: "user", sessionId: SESSION, uuid: "row-post", parentUuid: null, message: { role: "user", content: BODY } })}\n`,
-      )
-    const hostSaysTaken = () => {
-      const event = {
+    const arrives = (origin: "tagged" | "text-matched" | "composer") => {
+      const event: ModEvent = {
         door: "prompt",
         kind: "append",
         message: { content: [{ text: BODY, type: "text" }], role: "user", type: "user" },
-        origin: { kind: "engine" },
+        origin: { kind: origin === "composer" ? "composer" : "engine" },
         uuid: "row-post",
-        dispatchMessageId: POST,
-      } as const
+        ...(origin === "tagged" ? { dispatchMessageId: POST } : {}),
+      }
       session.observe(event)
       router.observe(event)
     }
+    const hostSaysTaken = () => arrives("tagged")
+    const rowsRead = () => session.observe({ kind: "rows-read", uuids: ["row-post"] })
     const turnEnds = () => router.observe({ kind: "turn-complete" } as never)
-    return { ...at, router, state, write, hostSaysTaken, turnEnds }
+    const receiptsSettle = async () => {
+      await router.idle()
+      await until("no transcript read in flight", () => reading === 0)
+      await at.receipts.ledger.idle()
+    }
+    return {
+      ...at,
+      arrives,
+      dirs,
+      entered: entered.promise,
+      hostSaysTaken,
+      receiptsSettle,
+      router,
+      rowsRead,
+      state,
+      turnEnds,
+      write,
+    }
   }
 
   test("a post the host says it took, whose row the transcript does not hold, keeps its receipt pending until the row is there", async () => {
@@ -359,6 +405,86 @@ describe("Claude Code without records", () => {
     await until("the written receipt", () => sent.length === 1)
     expect(sent).toEqual([SENT])
   })
+
+  const BEFORE = "before the handoff"
+  const DURING = "during the handoff"
+  const AFTER = "after the handoff"
+  const LATE = "to the file as the handoff's wait ends"
+  const RESTART = "before a restart"
+  test.each([
+    ["directly", "tagged", BEFORE, "written"],
+    ["directly", "tagged", DURING, "written"],
+    ["directly", "tagged", AFTER, "written"],
+    ["directly", "tagged", LATE, "written"],
+    ["directly", "tagged", RESTART, "pending"],
+    ["directly", "text-matched", BEFORE, "pending"],
+    ["directly", "text-matched", DURING, "pending"],
+    ["directly", "text-matched", AFTER, "pending"],
+    ["directly", "text-matched", RESTART, "pending"],
+    ["directly", "composer", BEFORE, "pending"],
+    ["directly", "composer", DURING, "pending"],
+    ["directly", "composer", AFTER, "pending"],
+    ["directly", "composer", RESTART, "pending"],
+    ["in a pane", "tagged", BEFORE, "unasked"],
+    ["in a pane", "tagged", DURING, "unasked"],
+    ["in a pane", "tagged", AFTER, "unasked"],
+    ["in a pane", "text-matched", BEFORE, "unasked"],
+    ["in a pane", "text-matched", DURING, "unasked"],
+    ["in a pane", "text-matched", AFTER, "unasked"],
+    ["in a pane", "composer", BEFORE, "unasked"],
+    ["in a pane", "composer", DURING, "unasked"],
+    ["in a pane", "composer", AFTER, "unasked"],
+  ] as const)(
+    "a post handed %s, with a %s row that comes %s, leaves its receipt %s",
+    async (mode, origin, when, receipt) => {
+      const handing = Promise.withResolvers<void>()
+      const site = await routed({
+        pane: mode === "in a pane",
+        handing: handing.promise,
+        late: when === LATE,
+      })
+      const comes = async () => {
+        if (when !== LATE && when !== RESTART) await site.write()
+        site.arrives(origin)
+        await site.receiptsSettle()
+      }
+      if (when === BEFORE) await comes()
+      const prepared = await site.router.prepare(
+        postFrame(),
+        () => undefined,
+        () => undefined,
+      )
+      expect(prepared?.acceptedKind).toBe("plain")
+      expect(site.takes).toEqual([
+        receipt === "unasked"
+          ? expect.not.objectContaining({ writeReceipt: expect.anything() })
+          : expect.objectContaining({ writeReceipt: "required" }),
+      ])
+      const handoff = prepared?.handoff()
+      await settled("the handoff to reach the host", site.entered)
+      if (when === DURING || when === LATE || when === RESTART) await comes()
+      handing.resolve()
+      await settled("the handoff", Promise.resolve(handoff))
+      if (when === AFTER) await comes()
+      site.turnEnds()
+      await site.receiptsSettle()
+      let at = site
+      if (when === LATE) {
+        expect(site.sent).toEqual([])
+        site.rowsRead()
+      }
+      if (when === RESTART) {
+        at = await routed({ dirs: site.dirs })
+        await until("the kept promise", () => at.receipts.ledger.owed(SESSION).length === 1)
+        await at.write()
+        at.turnEnds()
+      }
+      if (receipt === "written") await until("the written receipt", () => at.sent.length === 1)
+      await at.receiptsSettle()
+      expect(at.sent).toEqual(receipt === "written" ? [SENT] : [])
+      expect(at.receipts.ledger.owed(SESSION)).toHaveLength(receipt === "pending" ? 1 : 0)
+    },
+  )
 
   test.each([
     ["a slash command", "/compact"],
@@ -390,12 +516,17 @@ const quietSession = () =>
     warn: () => undefined,
   })
 
+restoreEnvironment(["LEGION_CODEX_THREAD_FILE"])
+
 test.each([
-  ["Claude Code's router", claudeSite],
-  ["Codex's router", codexSite],
+  ["Claude Code's router", BODY, true, claudeSite],
+  ["Codex's router", BODY, true, codexSite],
+  ["Codex's router in a managed worker", "!pwd", false, codexSite],
 ] as const)(
-  "%s with records asks for the receipt at its take and owes it",
-  async (host, siteAt) => {
+  "%s with records, for the post %p, asks for a receipt at its take: %p",
+  async (host, body, asked, siteAt) => {
+    if (host.endsWith("managed worker"))
+      process.env["LEGION_CODEX_THREAD_FILE"] = join(scratch(), "thread")
     const stateDirectory = scratch()
     const { client, receipts, takes } = receiptsAt(stateDirectory)
     const site = await siteAt(stateDirectory, () => receipts)
@@ -431,7 +562,11 @@ test.each([
           rowOnDisk: async () => undefined,
         })
     const prepared = await router.prepareRecorded?.({
-      rendered: postFrame(),
+      rendered: renderInbound(
+        personPostFrame({ session: SESSION, eventId: "evt-post", postId: POST, body }),
+        SESSION,
+        `notifications.agent.${SESSION}`,
+      ),
       identity: site.post,
       view: await site.runtime.read(),
       check: () => undefined,
@@ -440,10 +575,14 @@ test.each([
       stopped: new Promise(() => undefined),
     })
     expect(prepared?.kind).toBe("plain")
-    expect(takes).toEqual([expect.objectContaining({ writeReceipt: "required" })])
-    await receipts.ledger.idle()
-    expect(receipts.ledger.owed(SESSION)).toEqual([
-      { sessionId: SESSION, commentId: POST, attempt: 1 },
+    expect(takes).toEqual([
+      asked
+        ? expect.objectContaining({ writeReceipt: "required" })
+        : expect.not.objectContaining({ writeReceipt: expect.anything() }),
     ])
+    await receipts.ledger.idle()
+    expect(receipts.ledger.owed(SESSION)).toEqual(
+      asked ? [{ sessionId: SESSION, commentId: POST, attempt: 1 }] : [],
+    )
   },
 )

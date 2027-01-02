@@ -1564,7 +1564,7 @@ export default async function envoyExtension(
     pi,
     manager: () => vars.activeSessionContext?.sessionManager,
     dispatch: (session, timeoutMs) => timedDispatchClient(timeoutMs, () => session),
-    isCommand: (body) => later.commandKind(body) !== undefined,
+    isCommand: (body) => body.startsWith("/") || shellCommandFrom(body) !== undefined,
     warn: (text) => logger.warn(text),
   });
   const dispatchTurnsAndAsksPart = installDispatchTurnsAndAsks(setup, vars);

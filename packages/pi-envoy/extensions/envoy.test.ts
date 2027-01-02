@@ -30431,6 +30431,8 @@ describe("a direct post's write receipt", () => {
     ["a host that cannot confirm a save", { storeConfirms: false }, DIRECT_MESSAGE_BODY],
     ["a host that cannot type a person's input", { sendUserInput: false }, DIRECT_MESSAGE_BODY],
     ["a post that starts with a slash, which the host takes as a prompt", {}, SLASH_BODY],
+    ["a post that starts with a slash and a space, which the host takes as text", {}, "/ why?"],
+    ["a post shaped as a shell command", {}, "!pwd"],
   ] as const) {
     test(`${what} asks for no receipt and sends none`, async () => {
       const slug = `comment-receipt-unasked-${what.replaceAll(" ", "-").replaceAll(",", "")}`;
