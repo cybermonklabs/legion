@@ -415,52 +415,73 @@ func TestAnArchitectChangesNoTaskOfAnIssueThatRunsItsOwnArchitect(t *testing.T) 
 	}
 }
 
-func TestAPlanOfAnUnrecordedIssueBelongsToTheNearestRunningArchitect(t *testing.T) {
+func TestDispatchsRefusalOfTheRelayedArchitectAnswersAsA403(t *testing.T) {
 	t.Parallel()
-	const root, parent, grandchild = "LEGION-208", "LEGION-210", "LEGION-214"
-	const quietRoot, parkedParent, quietGrandchild = "LEGION-211", "LEGION-212", "LEGION-215"
-	const quietDoc = "0b6e4d2a-7c51-4f3e-8a9d-2e1f0c4b5a67"
-	h, documents, writes := newPlanWireHarness(t, map[string]dispatch.WorkflowSnapshot{
-		grandchild:      {Issue: grandchild, Project: "LEGION", Open: true},
-		quietGrandchild: {Issue: quietGrandchild, Project: "LEGION", Open: true},
-	}, "")
-	seedTree(t, h, root, parent)
-	seedTree(t, h, quietRoot, parkedParent)
-	rootArchitect := newLiveClaim(t, h, root, claim.RoleArchitect)
-	parentArchitect := newLiveClaimIn(t, h, root, parent, claim.RoleArchitect)
-	quietArchitect := newLiveClaim(t, h, quietRoot, claim.RoleArchitect)
-	for _, link := range []struct{ key, status, parent string }{
-		{parent, "in_progress", root}, {grandchild, "backlog", parent},
-		{parkedParent, "todo", quietRoot}, {quietGrandchild, "backlog", parkedParent},
-	} {
-		above := link.parent
-		documents.issues[link.key] = dispatch.Issue{Key: link.key, Status: link.status, Parent: &above}
+	const root, refused, scoped = "LEGION-208", "LEGION-209", "LEGION-210"
+	const scopedDoc = "0b6e4d2a-7c51-4f3e-8a9d-2e1f0c4b5a67"
+	refusals := map[string]Failure{
+		refused: {Code: "RUN_REPORT_FORBIDDEN", Error: "only the plan holder's current architect can write the plan"},
+		scoped:  {Code: "PROJECT_SCOPE", Error: "this request's credential names LEGION, and this write resolves to no project that it may write"},
 	}
-	for doc, issue := range map[string]string{planDoc: grandchild, quietDoc: quietGrandchild} {
-		documents.documents[doc] = issue
-		documents.approvals[doc] = dispatch.Approval{LatestVersion: 1}
+	writes := make(chan taskPlanWireWrite, len(refusals))
+	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, _ := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+		issue, tail, _ := strings.Cut(path, "/")
+		refusal, found := refusals[issue]
+		switch {
+		case found && r.Method == http.MethodGet && tail == "workflow":
+			_ = json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true})
+		case found && r.Method == http.MethodPut && strings.HasPrefix(tail, "plans/"):
+			writes <- taskPlanWireWrite{path: r.URL.Path, relayArchitect: r.Header.Get("Legion-Plan-Relay-Architect")}
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(refusal)
+		default:
+			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(board.Close)
+	client := dispatch.New(board.URL, DaemonAPIVersion(), board.Client().Transport,
+		dispatch.WritesAs(dispatch.DaemonSession(testDispatchProject)))
+	h, _, documents := newArchitectHarnessGating(t, nil, nil, nil, func(opts *Options) {
+		opts.Dispatch = taskPlanRelayFixture{Client: opts.Dispatch, TaskPlanClient: client}
+	})
+	seedTree(t, h, root)
+	parent := root
+	documents.documents = map[string]string{planDoc: refused, scopedDoc: scoped}
+	documents.approvals = map[string]dispatch.Approval{planDoc: {LatestVersion: 1}, scopedDoc: {LatestVersion: 1}}
+	documents.plans = map[string]dispatch.DocumentVersion{}
+	for doc, issue := range documents.documents {
+		documents.issues[issue] = dispatch.Issue{Key: issue, Status: "backlog", Parent: &parent}
 		documents.givePlan(doc, 1, dispatch.DocumentBlock{
 			ID: "work", BlockID: "54471dd0-900d-47c9-8d1b-ce4b9233a9cc", Type: plan.TaskBlockType, Text: "Do the work.",
 			Attributes: map[string]string{"role": "implementer"},
 		})
 	}
-	refusedSaying(t, registerPlan(h, rootArchitect.grant(t), grandchild, planDoc, 1), http.StatusForbidden, "ISSUE_NOT_OWNED",
-		"plan registration of "+grandchild+" belongs to the architect of "+parent+", not the architect of "+root+
-			", so nothing changed: an architect changes the tasks of its own issue and of a child that runs no architect of its own.")
-	requireNoTaskPlanWrite(t, writes)
+	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
+	recordedPlans := func() int {
+		t.Helper()
+		var plans int
+		if err := h.store.Pool().QueryRow(t.Context(), "select count(*) from issue_plans").Scan(&plans); err != nil {
+			t.Fatalf("count the recorded plans: %v", err)
+		}
+		return plans
+	}
+	before := recordedPlans()
 	for _, tc := range []struct {
-		architect  liveClaim
-		issue, doc string
+		issue, doc, code, message string
+		status                    int
 	}{
-		{architect: parentArchitect, issue: grandchild, doc: planDoc},
-		{architect: quietArchitect, issue: quietGrandchild, doc: quietDoc},
+		{issue: refused, doc: planDoc, status: http.StatusForbidden, code: refusals[refused].Code, message: refusals[refused].Error},
+		{issue: scoped, doc: scopedDoc, status: http.StatusBadGateway, code: "DISPATCH_UNAVAILABLE", message: "Dispatch did not confirm the task plan selection"},
 	} {
-		if answer := registerPlan(h, tc.architect.grant(t), tc.issue, tc.doc, 1); answer.Code != http.StatusOK {
-			t.Fatalf("the architect of %s registers the plan of %s: HTTP %d %s", tc.architect.issue, tc.issue, answer.Code, answer.Body)
+		refusedSaying(t, registerPlan(h, architect.grant(t), tc.issue, tc.doc, 1), tc.status, tc.code, tc.message)
+		if got := requireTaskPlanWrite(t, writes); !strings.HasPrefix(got.path, "/api/v2/issues/"+tc.issue+"/plans/") || got.relayArchitect != architect.session {
+			t.Fatalf("Dispatch got %s relaying %q, want the plan of %s relaying %s", got.path, got.relayArchitect, tc.issue, architect.session)
 		}
-		if got := requireTaskPlanWrite(t, writes); !strings.HasPrefix(got.path, "/api/v2/issues/"+tc.issue+"/plans/") || got.relayArchitect != tc.architect.session {
-			t.Fatalf("Dispatch got %s relaying %q, want the plan of %s relaying %s", got.path, got.relayArchitect, tc.issue, tc.architect.session)
-		}
+	}
+	if after := recordedPlans(); after != before {
+		t.Fatalf("the refused registrations recorded %d plans", after-before)
 	}
 }
 

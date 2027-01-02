@@ -615,52 +615,24 @@ func (n planNotOwned) refuse(s *server, w http.ResponseWriter, r *http.Request, 
 // not, it answers ISSUE_NOT_OWNED naming the issue alone and returns the refusal, which the caller
 // may answer again naming the tasks it changes.
 func (s *server) ownsPlanOf(w http.ResponseWriter, r *http.Request, grant credential.Grant, recorded record.Issue, op string) (*planNotOwned, bool) {
-	return s.ownsPlanFrom(w, r, grant, recorded.Key, recorded.Tree, op, func(context.Context, pgx.Tx) (*record.Issue, error) {
-		return &recorded, nil
-	})
-}
-
-func (s *server) ownsUnrecordedPlanOf(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue string, above []string, op string) (*planNotOwned, bool) {
-	return s.ownsPlanFrom(w, r, grant, issue, grant.Tree, op, func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
-		for _, key := range slices.Concat(above, []string{grant.Tree}) {
-			recorded, err := s.records.Issue(ctx, tx, key)
-			if err != nil || recorded != nil && recorded.Tree == grant.Tree {
-				return recorded, err
-			}
-		}
-		return nil, nil
-	})
-}
-
-func (s *server) ownsPlanFrom(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue, tree, op string,
-	start func(context.Context, pgx.Tx) (*record.Issue, error)) (*planNotOwned, bool) {
 	var owner string
 	var architect claim.Token
 	err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		from, err := start(ctx, tx)
+		walk, err := record.ReadOwnerWalk(ctx, s.records, tx, s.project, recorded.Tree)
 		if err != nil {
 			return err
 		}
-		if from == nil {
-			owner = tree
-			architect, err = claim.NewToken(s.project, tree, claim.RoleArchitect)
-			return err
-		}
-		walk, err := record.ReadOwnerWalk(ctx, s.records, tx, s.project, from.Tree)
-		if err != nil {
-			return err
-		}
-		owner = walk.Owner(*from, false)
-		architect, err = walk.Architect(*from, false)
+		owner = walk.Owner(recorded, false)
+		architect, err = walk.Architect(recorded, false)
 		return err
 	})
 	if err != nil {
-		s.logRequestFailure(r, err, "api: read the architect that owns the issue's plan", "issue", issue)
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf("could not read the architect that owns the plan of %s", issue))
+		s.logRequestFailure(r, err, "api: read the architect that owns the issue's plan", "issue", recorded.Key)
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf("could not read the architect that owns the plan of %s", recorded.Key))
 		return nil, false
 	}
 	if architect != grant.Claim {
-		refusal := &planNotOwned{op: op, issue: issue, owner: owner, caller: grant.Issue}
+		refusal := &planNotOwned{op: op, issue: recorded.Key, owner: owner, caller: grant.Issue}
 		refusal.refuse(s, w, r, nil)
 		return refusal, false
 	}
