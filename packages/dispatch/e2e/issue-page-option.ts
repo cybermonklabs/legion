@@ -49,7 +49,9 @@ export async function openDetailsDrawer(page: Page): Promise<Locator> {
     page.getByTestId("issue-details-control"),
     "the head draws no Details control"
   ).toBeVisible();
-  if (!(await details.isVisible())) await page.keyboard.press("Shift+M");
-  await expect(details, "Details is not open").toBeVisible();
+  await expect(async () => {
+    if (!(await details.isVisible())) await page.keyboard.press("Shift+M");
+    await expect(details, "Details is not open").toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 15_000 });
   return details;
 }

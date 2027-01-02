@@ -678,7 +678,7 @@ const REVIEW_HEADING = "#issue-property-group-review h2";
 
 const REVIEW_PARTS = {
   approve: { css: REVIEW_BUTTONS, words: "^Approve" },
-  body: '[data-testid="issue-column"]',
+  body: '[data-testid="issue-body"]',
   changes: { css: REVIEW_BUTTONS, words: "^Request changes" },
   chip: "#issue-property-group-review [data-approval-artifact]",
 };
