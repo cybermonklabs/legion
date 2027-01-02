@@ -3,7 +3,10 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -18,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -60,6 +64,22 @@ func TestAPersonCanIceboxAReopenedRootDuringItsArchitectsTurn(t *testing.T) {
 func TestAReopenedRootStillRetriesWhenItsArchitectCannotReturn(t *testing.T) {
 	t.Parallel()
 	exerciseBoardReopen(t, true, false, "architect-died")
+}
+
+// TestAReopenedRootArchitectThatDiesInReviewStartsAgain moves the reopened root to needs_review
+// as its architect's own session does, then ends that architect's process during its turn. The
+// daemon starts the architect again, the architect finishes its turn, and only then does Dispatch
+// verify the close.
+func TestAReopenedRootArchitectThatDiesInReviewStartsAgain(t *testing.T) {
+	t.Parallel()
+	exerciseBoardReopen(t, true, false, "architect-died-in-needs_review")
+}
+
+// TestAReopenedRootArchitectThatDiesInProgressStartsAgain is the control of the test above: the
+// root stays in_progress, and the same death brings the same new start.
+func TestAReopenedRootArchitectThatDiesInProgressStartsAgain(t *testing.T) {
+	t.Parallel()
+	exerciseBoardReopen(t, true, false, "architect-died-in-in_progress")
 }
 
 func exerciseBoardReopen(t *testing.T, endRetro, viaBacklog bool, exit string) {
@@ -283,6 +303,10 @@ Review the change.
 		wantReopenedArchitectRetry(r, reopened, assertNoClose)
 		return
 	}
+	if status, died := strings.CutPrefix(exit, "architect-died-in-"); died {
+		wantReopenedArchitectRelaunch(r, client, reopened, status, touched.LastSeq, assertNoClose)
+		return
+	}
 	if exit != "" {
 		var stopped scratchIssue
 		r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"status": exit}, http.StatusOK, &stopped)
@@ -420,6 +444,101 @@ func wantReopenedArchitectRetry(r *tasksRig, architect *stepClaimant, assertNoCl
 	}
 	assertNoClose()
 	t.Log("the root architect died, its launch was retried and refused, its notice waited for it, and the controller was told once")
+}
+
+func wantReopenedArchitectRelaunch(r *tasksRig, client *dispatch.HTTPClient, architect *stepClaimant, status string, touched int64, assertNoClose func()) {
+	t := r.t
+	t.Helper()
+	issue := r.key
+	if status != "in_progress" {
+		before := scratchIssueOf(t, r.dispatch.base, issue)
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token := sharedScratchBroker().mint(architect.session, r.cfg.Project, false, keyThumbprint(t, key))
+		writer := &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
+		code, body := dispatchAnswerWithClient(t, writer, r.dispatch.base, http.MethodPatch, "/api/v1/issues/"+issue,
+			map[string]any{"status": status, "expected_sequence": before.LastSeq}, func(req *http.Request) {
+				req.Header.Set("Authorization", "DPoP "+token)
+			})
+		var moved scratchIssue
+		if code != http.StatusOK || json.Unmarshal(body, &moved) != nil || moved.Status != status {
+			t.Fatalf("the reopened architect's session moved %s to %s = %d %s", issue, status, code, body)
+		}
+		testwait.WithinPolling(t, 8*time.Second, testwait.Poll, "the daemon to read the architect's move to "+status, func() bool {
+			assertNoClose()
+			local := recordOf(t, r.st.Pool(), r.records, issue)
+			return local.DispatchStatus == status && local.LastDispatchSeq >= moved.LastSeq
+		})
+		touched = moved.LastSeq
+		t.Logf("the reopened architect's session %s moved %s to %s at revision %d", architect.session, issue, status, moved.LastSeq)
+	}
+	process := r.d.claim(architect.token)
+	if process.Locator == nil {
+		t.Fatal("the reopened architect has no process to lose")
+	}
+	local := recordOf(t, r.st.Pool(), r.records, issue)
+	stored, found, err := r.st.ReadClaim(t.Context(), architect.token)
+	if err != nil || !found {
+		t.Fatalf("read the reopened architect's claim: found=%t, %v", found, err)
+	}
+	t.Logf("the architect dies at Dispatch status %s, issue generation %d, claim generation %d, serving generation %d",
+		local.DispatchStatus, local.Generation, stored.Generation, stored.ServingGeneration)
+	mark := r.logs.Len()
+	r.rt.Emit(runtime.Observation{Locator: *process.Locator, Kind: runtime.Gone, Detail: "the architect process ended"})
+	architect.closeConn()
+	r.ended[architect.token] = true
+	relaunchedAt := func() uint64 {
+		for _, call := range r.rt.Calls() {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == architect.token && call.Spec.Generation > process.Generation {
+				return call.Spec.Generation
+			}
+		}
+		return 0
+	}
+	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+		assertNoClose()
+		return relaunchedAt() != 0
+	}) {
+		var waits []string
+		for line := range strings.Lines(r.logs.String()[mark:]) {
+			if strings.Contains(line, "readmission") || strings.Contains(line, "launch waits") {
+				waits = append(waits, strings.TrimSpace(line))
+			}
+		}
+		held := r.d.claim(architect.token)
+		t.Fatalf("the daemon did not start the reopened architect again after its death at %s: state %s, last start failure %q; launch waits logged: %s",
+			status, held.State, held.LastStartFailure, strings.Join(waits, "\n"))
+	}
+	t.Logf("the daemon started the reopened architect again at generation %d", relaunchedAt())
+	var relaunched *stepClaimant
+	testwait.WithinPolling(t, 8*time.Second, testwait.Poll, "the relaunched architect to join the rig", func() bool {
+		assertNoClose()
+		r.attach(claim.RoleArchitect)
+		relaunched = r.claims[architect.token]
+		return relaunched != nil && relaunched != architect
+	})
+	var after dispatch.CloseState
+	testwait.WithinPolling(t, 12*time.Second, testwait.Poll, "the relaunched architect to finish its turn and Dispatch to verify the close", func() bool {
+		select {
+		case seen := <-relaunched.prompts:
+			if begun, ok := relaunched.begunAt(seen); ok {
+				relaunched.awaitTurn(seen, begun)
+			} else {
+				relaunched.startTurn(seen)
+			}
+			relaunched.endTurn()
+		default:
+		}
+		var err error
+		after, err = client.ReadCloseState(t.Context(), issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return after.State == "closed" && after.Disposition == "verified" && after.Request != nil && after.Request.ExpectedRevision >= touched
+	})
+	t.Logf("the relaunched architect finished its turn, and Dispatch verified the close at revision %d", after.Request.ExpectedRevision)
 }
 
 const reopenMergeSecret = "reopen-merge-fixture"
