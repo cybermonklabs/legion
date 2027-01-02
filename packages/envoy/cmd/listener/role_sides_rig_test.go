@@ -234,7 +234,7 @@ func (r *sidesRig) endWaitingCalls(t *testing.T, sides *roleSides) {
 			}
 			sides.mu.Unlock()
 			if fresh {
-				held.Advance(listenerSendRequestBudget)
+				held.Advance(max(listenerSendRequestBudget, publishDeliveryWindow))
 			}
 		}
 	})

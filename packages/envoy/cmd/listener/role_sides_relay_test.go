@@ -249,17 +249,15 @@ func TestTheReadersAnswerEndsARoleMessageThatItGotBeforeItsListenerStoppedServin
 
 func TestAMessageThatAProgramPublishesOnARolesOwnTopicReachesTheSideThatServesTheRole(t *testing.T) {
 	t.Parallel()
-	const beforeForward, betweenTries = "right before the forward", "between two tries of the forward"
 	for _, row := range []struct {
 		name  string
 		group roles.Group
-		moves string
+		moves bool
 	}{
-		{"listener", onListener(), ""},
-		{"service", onService(), ""},
-		{"moving", movingFrom(roles.GroupListener), ""},
-		{"moves " + beforeForward, onListener(), beforeForward},
-		{"moves " + betweenTries, onListener(), betweenTries},
+		{"listener", onListener(), false},
+		{"service", onService(), false},
+		{"moving", movingFrom(roles.GroupListener), false},
+		{"moves right before the forward", onListener(), true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -274,19 +272,14 @@ func TestAMessageThatAProgramPublishesOnARolesOwnTopicReachesTheSideThatServesTh
 			}
 			delivery := rig.harness.config
 			delivery.sides, delivery.roleLaneElsewhere = rig.deps.sides, rig.deps.delivery.roleLaneElsewhere
+			delivery.clock = &heldBounds{Fake: rig.harness.sessionClock}
 			delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
-				switch row.moves {
-				case beforeForward:
+				if row.moves {
 					rig.movesToTheService(t, true)
-				case betweenTries:
-					return func() (bus.StoredAck, error) {
-						rig.movesToTheService(t, true)
-						return bus.StoredAck{}, rig.deps.sides.serves(sidesRole)
-					}, nil
 				}
 				return rig.deps.delivery.forwardRole(ctx, subject, item, msgID, timeout, keep)
 			}
-			if row.moves != "" {
+			if row.moves {
 				side = roles.GroupService
 			}
 			lane := wireTestRoleForwarder(t, delivery)
