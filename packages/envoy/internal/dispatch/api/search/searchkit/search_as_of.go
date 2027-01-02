@@ -509,7 +509,7 @@ func searchAsOfDocumentsThen(cut, columns, issue, issueOfChanged, filters string
 }
 
 func searchAsOfByNumberAndTime(version string) string {
-	return "(" + version + ".number, " + version + ".created_at) <= (2147483647, 'infinity')"
+	return version + ".number is not null"
 }
 
 var searchAsOfReadableVersionsWithoutWords = `
