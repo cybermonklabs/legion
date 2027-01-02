@@ -19,7 +19,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -41,6 +43,7 @@ func TestPlanRefusalsNameTheirCauseAndKeepTheSelectedPlanOnBothRoutes(t *testing
 	var reads atomic.Int32
 	r, client := newObservedAttestationRig(t, func(r *tasksRig) {
 		r.cfg.Models = []string{modelA, modelB}
+		r.cfg.Projects[r.cfg.Project] = config.Project{DefaultSteps: []planwords.Step{{Role: "implementer"}}}
 	}, func(req *http.Request) {
 		if req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/repos/"+liveRepo+"/contents/"+repositoryRolesDir) {
 			reads.Add(1)
@@ -48,11 +51,16 @@ func TestPlanRefusalsNameTheirCauseAndKeepTheSelectedPlanOnBothRoutes(t *testing
 	})
 	takeRefusalPlanGrant(r, client)
 	s := newPlanRefusals(r, client, &reads)
-	testwait.Eventually(t, "the daemon to start the planner of the generated default plan", func() bool {
-		return taskRoleRuntimeStarts(r, claim.RolePlanner) == 1
+	testwait.Eventually(t, "the daemon to refuse its unchecked default plan for the issue", func() bool {
+		var refused int
+		if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from processed_events
+			where source = 'task-default-plan-refused' and event_id like $1`, r.key+" %").Scan(&refused); err != nil {
+			t.Fatal(err)
+		}
+		return refused == 1
 	})
-	if empty := s.state(t); empty.selected() || !maps.Equal(empty.starts, map[claim.Role]int{claim.RolePlanner: 1}) {
-		t.Fatalf("the issue already holds a selected plan or a task start besides the default planner: %s", empty)
+	if empty := s.state(t); empty.view.Plan != nil || len(empty.starts) != 0 || empty.records != 0 {
+		t.Fatalf("the issue already holds a plan, a task start or a plan record: %s", empty)
 	}
 
 	work := refusalTask{id: "work", role: "implementer", agent: "writer", merges: "false", workspace: "worktree"}
@@ -154,8 +162,8 @@ func TestPlanRefusalsNameTheirCauseAndKeepTheSelectedPlanOnBothRoutes(t *testing
 		t.FailNow()
 	}
 	takeAttestationTask(r, client, "extra", claim.RoleImplementer, base, 0)
-	if started := s.state(t).starts; !maps.Equal(started, map[claim.Role]int{claim.RolePlanner: 1, claim.RoleImplementer: 2}) {
-		t.Fatalf("after the refusals the daemon started %v, want the default planner, the running work and the added implementation alone", started)
+	if started := s.state(t).starts; !maps.Equal(started, map[claim.Role]int{claim.RoleImplementer: 2}) {
+		t.Fatalf("after the refusals the daemon started %v, want the running work and the added implementation alone", started)
 	}
 
 	s.refuse(t, "dropping the last check of running work", []refusalTask{work, needsOnly, extra, secondReview}, uncheckedCause("work"))
@@ -235,8 +243,8 @@ func TestPlanRefusalsNameTheirCauseAndKeepTheSelectedPlanOnBothRoutes(t *testing
 	running.worker.endTurn()
 	contextReview := takeAttestationTask(r, client, "review", claim.RoleReviewer, "", 0, pull)
 	requireAttestationInputs(t, readTypedPlan(t, client, r.key), contextReview.start.Run, []dispatch.WorkflowInput{{Attempt: receipt.Run}})
-	if started := s.state(t).starts; !maps.Equal(started, map[claim.Role]int{claim.RolePlanner: 1, claim.RoleImplementer: 2, claim.RoleReviewer: 1}) {
-		t.Fatalf("after the report the daemon started %v, want the default planner, the two implementations and the context reviewer alone", started)
+	if started := s.state(t).starts; !maps.Equal(started, map[claim.Role]int{claim.RoleImplementer: 2, claim.RoleReviewer: 1}) {
+		t.Fatalf("after the report the daemon started %v, want the two implementations and the context reviewer alone", started)
 	}
 	s.refuse(t, "dropping the last check of reported work", []refusalTask{work, needsOnly, extra, secondReview}, uncheckedCause("work"))
 	t.Run("the reported work keeps its receipt and pull request", func(t *testing.T) {
@@ -431,10 +439,6 @@ func (st planRefusalState) version() int {
 		return 0
 	}
 	return *st.view.Plan.Version
-}
-
-func (st planRefusalState) selected() bool {
-	return st.view.Plan != nil && (st.view.Plan.Version != nil || st.view.Plan.Source != "default")
 }
 
 func (st planRefusalState) work() []dispatch.WorkflowAttempt {
