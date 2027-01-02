@@ -1,6 +1,14 @@
-import { closeSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
+import {
+  closeSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import * as path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { goOutput } from "@legion/test-fixtures/go-command";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
@@ -24,6 +32,7 @@ export interface EnvoyStack {
   readonly natsUrl: string;
   readonly natsHostPort: string;
   readonly monitorUrl: string;
+  readonly seedFile?: string;
   exited(): string | undefined;
   stop(): Promise<void>;
 }
@@ -42,6 +51,7 @@ export interface EnvoyStackOptions {
   readonly natsConfig?: string;
   readonly portChosen?: PortChosen;
   readonly privateProjectsSynced?: boolean;
+  readonly native?: { readonly introspect: string };
   readonly signal?: AbortSignal;
 }
 
@@ -53,6 +63,9 @@ const STACK_COMMANDS: Readonly<Record<string, string>> = {
   natsd: "./internal/testnats/cmd/natsd",
   fixturebuckets: "./internal/testnats/cmd/fixturebuckets",
   listener: "./cmd/listener",
+  catchup: "./cmd/catchup",
+  fanout: "./cmd/fanout",
+  "role-service": "./cmd/role-service",
   dispatch: "./cmd/dispatch",
   calloutd: "./internal/testnats/cmd/calloutd",
   cipherd: "./cmd/cipherd",
@@ -404,6 +417,165 @@ export async function stopProcess(child: Subprocess, signal: "SIGTERM" | "SIGINT
   clearTimeout(timer);
 }
 
+interface NativeKeys {
+  readonly callout: string;
+  readonly seedFile: string;
+  readonly tokens: string;
+  readonly grants: string;
+}
+
+interface NativeStart {
+  readonly bin: string;
+  readonly work: string;
+  readonly natsUrl: string;
+  readonly signal: AbortSignal | undefined;
+  readonly started: (child: Subprocess) => void;
+}
+
+const EVERY_RIGHT = { Publish: [">"], Subscribe: [">"] };
+const NATIVE_ACCOUNT = "system:serviceaccount:example-ns:example";
+const NATIVE_SIGN_INS = {
+  catchup: ["catchup-store", "catchup-answer"],
+  fanout: ["fanout", "fanout-answer"],
+  "role-service": ["role-service", "role-storage"],
+} as const;
+type NativeService = keyof typeof NATIVE_SIGN_INS;
+
+function serviceToken(account: string): string {
+  const now = Math.floor(Date.now() / 1_000);
+  const parts = [
+    { alg: "RS256", typ: "JWT" },
+    { sub: account, iat: now, exp: now + 3_600 },
+  ].map((part) => Buffer.from(JSON.stringify(part)).toString("base64url"));
+  return [...parts, fixtureSecret("service")].join(".");
+}
+
+function makeNativeKeys(work: string): NativeKeys {
+  const [callout, tokens, grants] = ["callout", "service-tokens", "service-grants"].map((name) =>
+    path.join(work, name)
+  ) as [string, string, string];
+  for (const directory of [callout, tokens, grants]) mkdirSync(directory, { mode: 0o700 });
+  for (const service of Object.keys(NATIVE_SIGN_INS)) {
+    const account = `${NATIVE_ACCOUNT}-${service}`;
+    writeFileSync(path.join(tokens, account), `${serviceToken(account)}\n`, { mode: 0o600 });
+  }
+  writeFileSync(path.join(grants, "session.json"), JSON.stringify(EVERY_RIGHT));
+  return { callout, seedFile: path.join(work, "static-user.seed"), tokens, grants };
+}
+
+async function startCallout(
+  start: NativeStart,
+  keys: NativeKeys,
+  introspect: string
+): Promise<void> {
+  const services = Object.entries(NATIVE_SIGN_INS).flatMap(([service, users]) =>
+    users.map((user) => `${user}/-/*=${NATIVE_ACCOUNT}-${service}`)
+  );
+  const log = path.join(start.work, "calloutd.log");
+  const calloutd = startServer({
+    command: [
+      path.join(start.bin, "calloutd"),
+      ...["-keys", keys.callout],
+      ...["-nats", start.natsUrl],
+      ...["-introspect", introspect],
+      ...["-services", services.join(" ")],
+      ...["-service-tokens", keys.tokens],
+      ...["-service-grants", keys.grants],
+    ],
+    env: {},
+    log,
+  });
+  start.started(calloutd);
+  await until(
+    "calloutd to admit the stack's clients",
+    serving("calloutd", calloutd, log, start.signal, async () =>
+      readFileSync(log, "utf8").includes("calloutd: ready")
+    )
+  );
+}
+
+function nativeSettings(
+  service: NativeService,
+  natsUrl: string,
+  tokenFile: string,
+  port: number
+): Readonly<Record<string, string>> {
+  switch (service) {
+    case "catchup":
+      return {
+        ENVOY_CATCHUP_NATS_URLS: natsUrl,
+        ENVOY_CATCHUP_NATS_TOKEN_FILE: tokenFile,
+        ENVOY_CATCHUP_HEALTH_PORT: String(port),
+      };
+    case "fanout":
+      return {
+        NATS_URLS: natsUrl,
+        ENVOY_FANOUT_NATS_TOKEN_FILE: tokenFile,
+        ENVOY_FANOUT_HEALTH_PORT: String(port),
+      };
+    case "role-service":
+      return {
+        NATS_URLS: natsUrl,
+        NATS_SERVICE_TOKEN_FILE: tokenFile,
+        ENVOY_ROLE_LISTEN_ADDR: `127.0.0.1:${port}`,
+      };
+  }
+}
+
+function freePort(): number {
+  const held = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  held.stop(true);
+  return held.port;
+}
+
+async function startNativeService(
+  service: NativeService,
+  start: NativeStart,
+  keys: NativeKeys
+): Promise<() => string | undefined> {
+  const tokenFile = path.join(keys.tokens, `${NATIVE_ACCOUNT}-${service}`);
+  for (;;) {
+    const port = freePort();
+    const log = path.join(start.work, `${service}-${port}.log`);
+    const child = startServer({
+      command: [path.join(start.bin, service)],
+      env: nativeSettings(service, start.natsUrl, tokenFile, port),
+      log,
+    });
+    start.started(child);
+    try {
+      await until(
+        `${service} to answer ready`,
+        serving(service, child, log, start.signal, async (signal) => {
+          const answer = await fetch(`http://127.0.0.1:${port}/readyz`, {
+            signal: AbortSignal.any([signal, AbortSignal.timeout(2_000)]),
+          });
+          return answer.ok;
+        })
+      );
+      return () => exitOf(service, child, log, TAIL_LINES);
+    } catch (error) {
+      const isPortTaken =
+        error instanceof PartNotReady && error.logTail.includes("address already in use");
+      if (!isPortTaken) throw error;
+    }
+  }
+}
+
+async function startNativeServices(
+  start: NativeStart,
+  keys: NativeKeys
+): Promise<(() => string | undefined)[]> {
+  const fanout = await startNativeService("fanout", start, keys);
+  return [
+    fanout,
+    ...(await Promise.all([
+      startNativeService("catchup", start, keys),
+      startNativeService("role-service", start, keys),
+    ])),
+  ];
+}
+
 export async function startEnvoyStack(options: EnvoyStackOptions): Promise<EnvoyStack> {
   const { PATH = "" } = process.env;
   const work = options.work;
@@ -419,9 +591,17 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
         "./internal/testnats/cmd/natsd",
         "./internal/testnats/cmd/fixturebuckets",
         "./cmd/listener",
+        ...(options.native === undefined
+          ? []
+          : [
+              "./internal/testnats/cmd/calloutd",
+              "./cmd/fanout",
+              "./cmd/catchup",
+              "./cmd/role-service",
+            ]),
       ],
       stack: "Envoy",
-      binaries: "natsd, fixturebuckets and the listener",
+      binaries: "natsd, fixturebuckets, the listener and the services the stack starts",
       ...stopping,
     });
     const natsHome = path.join(work, "nats-home");
@@ -431,6 +611,10 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     const natsLog = path.join(work, "natsd.log");
     const natsArgs = ["-p", "-1", "-m", "-1", "-store_dir", path.join(work, "nats-store")];
     if (options.natsConfig !== undefined) natsArgs.push("-c", options.natsConfig);
+    const keys = options.native === undefined ? undefined : makeNativeKeys(work);
+    if (keys !== undefined) {
+      natsArgs.push("-callout-keys", keys.callout, "-callout-static-seed", keys.seedFile);
+    }
     const natsd = startServer({
       command: [path.join(bin, "natsd"), ...natsArgs],
       env: { ...bunCacheOff, PATH, HOME: natsHome },
@@ -454,13 +638,20 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     const natsUrl = `nats://${natsHostPort}`;
     const monitor = `http://${addresses.monitor}`;
     options.signal?.throwIfAborted();
-    const seedFile = options.listenerEnv?.["NATS_NKEY_SEED_FILE"];
+    const seedFile = keys?.seedFile ?? options.listenerEnv?.["NATS_NKEY_SEED_FILE"];
     const ciEvidence =
       options.listenerEnv?.["ENVOY_GITHUB_CI_COPIES"] === "on" ? ["-ci-evidence"] : [];
     const privateProjects =
       options.privateProjectsSynced === true ? ["-private-projects-synced"] : [];
+    const nativeStores = keys === undefined ? [] : ["-native-stores", "-role-stores"];
     const provision = Bun.spawn(
-      [path.join(bin, "fixturebuckets"), "-url", natsUrl, ...ciEvidence, ...privateProjects],
+      [
+        path.join(bin, "fixturebuckets"),
+        ...["-url", natsUrl],
+        ...ciEvidence,
+        ...privateProjects,
+        ...nativeStores,
+      ],
       {
         env: {
           PATH,
@@ -482,6 +673,14 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
       );
     }
 
+    const services: (() => string | undefined)[] = [];
+    if (options.native !== undefined && keys !== undefined) {
+      const started = (child: Subprocess): void => void processes.push(child);
+      const start = { bin, work, natsUrl, signal: options.signal, started };
+      await startCallout(start, keys, options.native.introspect);
+      services.push(...(await startNativeServices(start, keys)));
+    }
+
     const listenerLog = path.join(work, "listener.log");
     const { child: listener, port: listenerPort } = await startOnHeldPort(
       "listener",
@@ -497,6 +696,7 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
           ENVOY_MACHINE_ID: `envoy-stack-${process.pid}`,
           NATS_URLS: natsUrl,
           ...options.listenerEnv,
+          ...(keys === undefined ? {} : { NATS_NKEY_SEED_FILE: keys.seedFile }),
         },
         log: listenerLog,
       })
@@ -525,9 +725,18 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     );
     const exited = () =>
       exitOf("natsd", natsd, natsLog, TAIL_LINES) ??
-      exitOf("the listener", listener, listenerLog, TAIL_LINES);
+      exitOf("the listener", listener, listenerLog, TAIL_LINES) ??
+      services.map((exit) => exit()).find((exit) => exit !== undefined);
     if (options.signal?.aborted === true) throw new Error("the Envoy stack's start was stopped");
-    return { envoyUrl, natsUrl, natsHostPort, monitorUrl: monitor, exited, stop };
+    return {
+      envoyUrl,
+      natsUrl,
+      natsHostPort,
+      monitorUrl: monitor,
+      ...(keys === undefined ? {} : { seedFile: keys.seedFile }),
+      exited,
+      stop,
+    };
   } catch (error) {
     await stop();
     throw error;

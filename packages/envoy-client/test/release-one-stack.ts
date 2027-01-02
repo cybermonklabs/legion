@@ -1,9 +1,10 @@
 /// <reference lib="es2023" />
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { cp, mkdir, readFile, rm } from "node:fs/promises";
 import { createConnection, createServer, type Socket } from "node:net";
 import * as path from "node:path";
+import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
 import {
   AGENT_STREAM_PROTOCOL,
   agentStreamControlSubject,
@@ -14,7 +15,7 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { groupLeader, groupOf, killGroupOf, runs } from "@legion/test-fixtures/process-end";
 import { until } from "@legion/test-fixtures/wait";
-import type { NatsConnection } from "@nats-io/nats-core";
+import { type NatsConnection, nkeyAuthenticator } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import { decode } from "@toon-format/toon";
 import type { Server, Subprocess } from "bun";
@@ -33,6 +34,8 @@ import {
 } from "../../pi-shared/test/omp-harness";
 import { hasErrnoCode } from "../src/errors";
 import { SESSION_ANSWERS_MARKER } from "../src/session-answers";
+import type { EnvoyStack } from "./envoy-stack";
+import { pathGrant } from "./native/native-modules";
 
 const CHECKOUT = path.resolve(import.meta.dir, "../../..");
 
@@ -148,6 +151,73 @@ export function startHostBroker(directory: string): HostBroker {
       DISPATCH_TOKEN_BROKER: "1",
     },
     calls,
+    stop: async () => {
+      await server.stop(true);
+    },
+  };
+}
+
+export interface SessionBroker {
+  readonly introspect: string;
+  readonly env: Readonly<Record<string, string>>;
+  stop(): Promise<void>;
+}
+
+const SESSION_TOKEN_LASTS_MS = 900_000;
+const INTROSPECTION_HOLDS_S = 6;
+
+export function startSessionBroker(
+  directory: string,
+  projects: readonly [string, ...string[]]
+): SessionBroker {
+  const minted = new Map<string, { session: string; jkt: string; expiresAt: number }>();
+  const granted = { ...pathGrant("", {}).authority, projects };
+  const introspected = (token: string): object => {
+    const held = minted.get(token);
+    if (held === undefined) return { active: false };
+    return {
+      active: true,
+      session: held.session,
+      person: "ada@example.com",
+      client_id: "dispatch-token-exchange",
+      project_scope: "person",
+      jkt: held.jkt,
+      exp: Math.floor(held.expiresAt / 1_000),
+      valid_for: INTROSPECTION_HOLDS_S,
+      authority: granted,
+    };
+  };
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const form = new URLSearchParams(await request.text());
+      if (new URL(request.url).pathname === "/v1/oauth/introspect") {
+        return Response.json(introspected(form.get("token") ?? ""));
+      }
+      const [header = ""] = (request.headers.get("DPoP") ?? "").split(".");
+      const { jwk } = JSON.parse(Buffer.from(header, "base64url").toString()) as {
+        readonly jwk: JsonWebKey;
+      };
+      const token = fixtureSecret("access");
+      minted.set(token, {
+        session: form.get("session") ?? "",
+        jkt: await thumbprintOf(jwk),
+        expiresAt: Date.now() + SESSION_TOKEN_LASTS_MS,
+      });
+      return Response.json(pathGrant(token, { envoy_path: "native", authority: granted }));
+    },
+  });
+  const machineTokenFile = path.join(directory, "session-machine-token");
+  writeFileSync(machineTokenFile, `${fixtureSecret("machine")}\n`, { mode: 0o600 });
+  return {
+    introspect: `${server.url.origin}/v1/oauth/introspect`,
+    env: {
+      NATS_AUTH: "broker",
+      AGENT_SECRETS_URL: server.url.origin,
+      AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+      AGENT_SECRETS_MACHINE_TOKEN_FILE: machineTokenFile,
+    },
     stop: async () => {
       await server.stop(true);
     },
@@ -591,7 +661,7 @@ export function dispatchCommandBin(directory: string): string {
 export interface SessionStack {
   readonly envoyUrl: string;
   readonly envoyToken: string;
-  readonly natsUrl: string;
+  readonly nativeEnv: Readonly<Record<string, string>>;
   readonly dispatchUrl: string;
   readonly token: string;
   readonly model: StubModel;
@@ -653,7 +723,7 @@ export async function startOmpSession(
       env: {
         ENVOY_URL: stack.envoyUrl,
         ENVOY_TOKEN: stack.envoyToken,
-        ENVOY_NATS_URL: stack.natsUrl,
+        ...stack.nativeEnv,
         DISPATCH_URL: stack.dispatchUrl,
         DISPATCH_TOKEN: stack.token,
       },
@@ -785,7 +855,7 @@ export async function startClaudeSession(
         DISPATCH_STATE_DIR: state,
         ENVOY_URL: stack.envoyUrl,
         ENVOY_TOKEN: stack.envoyToken,
-        ENVOY_NATS_URL: stack.natsUrl,
+        ...stack.nativeEnv,
         CLAUDE_ENVOY_MOD_POLL_HOLD_MS: "250",
       },
       stdin: "pipe",
@@ -918,7 +988,7 @@ export async function startCodexSession(
     DISPATCH_STATE_DIR: state,
     ENVOY_URL: stack.envoyUrl,
     ENVOY_TOKEN: stack.envoyToken,
-    ENVOY_NATS_URL: stack.natsUrl,
+    ...stack.nativeEnv,
   };
   const codex = async (...args: string[]): Promise<void> => {
     const child = Bun.spawn([binary, ...args], {
@@ -1020,11 +1090,16 @@ export interface FrameCapture {
   stop(): Promise<void>;
 }
 
-export async function captureFrames(natsUrl: string): Promise<FrameCapture> {
-  const connection: NatsConnection = await connect({
-    servers: natsUrl,
-    name: "release-one-frames",
-  });
+type StackHub = Pick<EnvoyStack, "natsUrl" | "seedFile">;
+
+function connectToHub({ natsUrl, seedFile }: StackHub, name: string): Promise<NatsConnection> {
+  if (seedFile === undefined) throw new Error("the Envoy stack has no user of its own");
+  const seed = new TextEncoder().encode(readFileSync(seedFile, "utf8").trim());
+  return connect({ servers: natsUrl, name, authenticator: nkeyAuthenticator(seed) });
+}
+
+export async function captureFrames(hub: StackHub): Promise<FrameCapture> {
+  const connection = await connectToHub(hub, "release-one-frames");
   const frames: StoredFrame[] = [];
   connection.subscribe("notifications.agent.>", {
     callback: (error, message) => {
@@ -1064,15 +1139,15 @@ export function framesOf(capture: FrameCapture, session: string, post: string): 
   );
 }
 
-export interface RelayFrameHold {
+export interface SessionFrameHold {
   readonly url: string;
   stop(): Promise<void>;
 }
 
-export async function startRelayFrameHold(
+export async function startSessionFrameHold(
   upstream: string,
   held: ReadonlySet<string>
-): Promise<RelayFrameHold> {
+): Promise<SessionFrameHold> {
   const separator = upstream.lastIndexOf(":");
   const host = upstream.slice(0, separator);
   const port = Number(upstream.slice(separator + 1));
@@ -1121,7 +1196,7 @@ export async function startRelayFrameHold(
   const address = server.address();
   if (address === null || typeof address === "string") {
     server.close();
-    throw new Error("the relay frame hold has no TCP address");
+    throw new Error("the session frame hold has no TCP address");
   }
   return {
     url: `nats://127.0.0.1:${address.port}`,
@@ -1135,12 +1210,12 @@ export async function startRelayFrameHold(
 }
 
 export async function publishForgedPost(
-  natsUrl: string,
+  hub: StackHub,
   session: string,
   post: string,
   body: string
 ): Promise<void> {
-  const connection = await connect({ servers: natsUrl, name: "release-one-forger" });
+  const connection = await connectToHub(hub, "release-one-forger");
   try {
     const actor = { id: "alice", kind: "user" };
     const target = `session:${session}`;
@@ -1203,8 +1278,8 @@ export interface AgentStream {
   stop(): Promise<void>;
 }
 
-export async function watchAgentStream(natsUrl: string, session: string): Promise<AgentStream> {
-  const connection = await connect({ servers: natsUrl, name: "release-one-live-view" });
+export async function watchAgentStream(hub: StackHub, session: string): Promise<AgentStream> {
+  const connection = await connectToHub(hub, "release-one-live-view");
   let running: string | undefined;
   connection.subscribe(agentStreamFramesSubject(session), {
     callback: (error, message) => {

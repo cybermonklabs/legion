@@ -73,7 +73,9 @@ function silentHub(): Hub {
           host,
           port: 0,
           headers: true,
+          auth_required: true,
           max_payload: 1_048_576,
+          nonce: "silent-hub-nonce",
         }
         socket.write(`INFO ${JSON.stringify(info)}\r\n`)
       },
