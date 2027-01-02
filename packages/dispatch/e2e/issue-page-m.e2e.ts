@@ -4991,6 +4991,7 @@ test("on a phone, a reply sent from a turn of the daemon's thread in the history
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await openDetails(page);
+    await showWholeHistory(page);
     const turn = historyItem(page, seeded.daemon.id);
     await expect(turn, "the panel's history draws no turn of the daemon's thread").toHaveCount(1);
     await turn.locator(`[data-history-reply="${seeded.daemon.id}"]`).click();

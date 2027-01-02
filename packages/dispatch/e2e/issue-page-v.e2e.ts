@@ -485,7 +485,7 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
       "the legend does not count the check whose results the page cannot read in its own state"
     ).toEqual(legendOf(await drawnChecksNow()));
     await page.unroute(RESULTS_ROUTE);
-  });
+  }, { details: "shut" });
 });
 
 // SLOW(>=2s): a new issue's view loaded and waited out to a 1.5 s quiet window before it is read.
