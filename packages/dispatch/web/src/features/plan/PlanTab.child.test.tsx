@@ -49,14 +49,19 @@ const parentPlan: Artifact = {
   ],
 };
 
-const blocks: ArtifactBlock[] = ["parser-workflow", "docs"].map((id, index) => ({
-  from: index * 10,
-  id,
-  references: { asks: 0, comments: 0 },
-  to: index * 10 + 5,
-  token: `sha256:${id}`,
-  type: "plan_task",
-}));
+function planBlocks(bound: boolean): ArtifactBlock[] {
+  return ["parser-workflow", "docs"].map((id, index) => ({
+    ...(bound && id === "parser-workflow"
+      ? { attributes: [{ kind: "issue", name: "issue", value: "dispatch://CORE-2" }] }
+      : {}),
+    from: index * 10,
+    id,
+    references: { asks: 0, comments: 0 },
+    to: index * 10 + 5,
+    token: `sha256:${id}`,
+    type: "plan_task",
+  }));
+}
 
 type StepsTask = NonNullable<IssueSteps["tasks"]>[number];
 
@@ -168,12 +173,16 @@ afterEach(() => {
 });
 
 function renderPlan({
+  bound = true,
   child,
+  childSeen = true,
   close,
   parent,
   path = "/issues/CORE-1/plan?task=parser-workflow",
 }: {
+  bound?: boolean;
   child: () => IssueSteps;
+  childSeen?: boolean;
   close: () => unknown;
   parent: () => IssueSteps;
   path?: string;
@@ -190,12 +199,16 @@ function renderPlan({
     if (pattern === "/api/v2/issues/{key}/close" && params.key === "CORE-2") return close();
     throw new Error(`no read of ${pattern} is expected`);
   }) as typeof api.get);
-  const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([...blocks]);
+  const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue(planBlocks(bound));
   const getReferences = spyOn(api, "getReferences").mockImplementation(async (ref: string) => {
     throw new Error(`no graph read of ${ref} is expected`);
   });
   const names = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
-    targets: refs.map((ref) => ({ gone: false, kind: "block", name: "", ref })),
+    targets: refs.map((ref) =>
+      ref === "dispatch://CORE-2"
+        ? { gone: !childSeen, kind: "issue", name: childSeen ? "Build the parser" : "", ref }
+        : { gone: false, kind: "block", name: "", ref }
+    ),
   }));
   const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -232,6 +245,12 @@ function cardNow(task: string): HTMLElement {
   return found;
 }
 
+function childLinks(element: HTMLElement): string[] {
+  return [...element.querySelectorAll('a[href^="/issues/CORE-2"]')].map(
+    (link) => link.getAttribute("href") ?? ""
+  );
+}
+
 function runsOf(table: HTMLElement): (string | null)[] {
   return within(table)
     .getAllByRole("row")
@@ -247,11 +266,15 @@ test("a task bound to a child issue shows the child's attempts, a failed one and
     parent: () => parentSteps({ child_issue: "CORE-2" }),
     path: "/issues/CORE-1/plan",
   });
-  const bound = within(await card("parser-workflow"));
+  const shown = await card("parser-workflow");
+  const bound = within(shown);
+  expect(await bound.findByRole("link", { name: "CORE-2" }, settled)).toHaveAttribute(
+    "href",
+    "/issues/CORE-2"
+  );
   await user.click(bound.getByRole("button", { name: "Steps and runs" }));
 
   const child = within(await bound.findByTestId("plan-task-child", {}, settled));
-  expect(child.getByRole("link", { name: "CORE-2" })).toHaveAttribute("href", "/issues/CORE-2");
   const table = await child.findByRole("table", { name: "Steps of task parser" }, settled);
   expect(runsOf(table)).toEqual(["parser-attempt-1", "parser-attempt-2"]);
   const [first, second] = within(table).getAllByRole("row").slice(1);
@@ -260,6 +283,42 @@ test("a task bound to a child issue shows the child's attempts, a failed one and
   expect(bound.queryByRole("table", { name: "Steps of task parser-workflow" })).toBeNull();
   expect(bound.queryByText("No step of task parser-workflow has run yet.")).toBeNull();
   expect(listSteps.mock.calls.map(([key]) => key).sort()).toEqual(["CORE-1", "CORE-2"]);
+  expect(childLinks(shown)).toEqual(["/issues/CORE-2"]);
+});
+
+test("a closed card links once to its bound child and reads no steps", async () => {
+  const { get, listSteps } = renderPlan({
+    child: () => childSteps(failedAttempt),
+    close: () => pendingVerification,
+    parent: () => parentSteps({ child_issue: "CORE-2" }),
+    path: "/issues/CORE-1/plan",
+  });
+  const shown = await card("parser-workflow");
+  expect(await within(shown).findByRole("link", { name: "CORE-2" }, settled)).toHaveAttribute(
+    "href",
+    "/issues/CORE-2"
+  );
+  expect(childLinks(shown)).toEqual(["/issues/CORE-2"]);
+  expect(childLinks(await card("docs"))).toEqual([]);
+  expect(within(shown).queryByTestId("plan-task-child")).toBeNull();
+  expect(listSteps).not.toHaveBeenCalled();
+  expect(get).not.toHaveBeenCalled();
+});
+
+test("a bound child with no attempt yet is linked once and says no step has run", async () => {
+  const shownRuns = renderPlan({
+    child: () => ({ issue: "CORE-2", tasks: [] }),
+    close: () => undelivered,
+    parent: () => parentSteps({ child_issue: "CORE-2" }),
+  });
+  const shown = await card("parser-workflow");
+  const child = within(await within(shown).findByTestId("plan-task-child", {}, settled));
+  expect(await child.findByText("No step of CORE-2 has run yet.", {}, settled)).toBeDefined();
+  expect(child.getByTestId("plan-task-child-state").dataset.planChildState).toBe("not-delivered");
+  expect(child.queryByRole("table")).toBeNull();
+  expect(within(shown).queryByText("No step of task parser-workflow has run yet.")).toBeNull();
+  expect(childLinks(shown)).toEqual(["/issues/CORE-2"]);
+  expect(shownRuns.listSteps).toHaveBeenCalledWith("CORE-2");
 });
 
 test.each([
@@ -306,6 +365,7 @@ test("a reader whom the child's reads refuse sees nothing of the child", async (
     close: () => {
       throw refused();
     },
+    childSeen: false,
     parent: () => parentSteps({ child_issue: "CORE-2" }),
   });
   const bound = await card("parser-workflow");
@@ -316,11 +376,13 @@ test("a reader whom the child's reads refuse sees nothing of the child", async (
   expect(get).toHaveBeenCalled();
   expect(within(bound).queryByTestId("plan-task-child")).toBeNull();
   expect(bound.textContent).not.toMatch(/CORE-2|verif|parser-attempt/i);
+  expect(childLinks(bound)).toEqual([]);
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
 test("a task with no bound child keeps its own runs and reads no other issue", async () => {
   const { get, listSteps } = renderPlan({
+    bound: false,
     child: () => childSteps(failedAttempt),
     close: () => pendingVerification,
     parent: () =>
@@ -339,6 +401,7 @@ test("a task with no bound child keeps its own runs and reads no other issue", a
   const table = await bound.findByRole("table", { name: "Steps of task parser-workflow" }, settled);
   expect(within(table).getByRole("cell", { name: "ownAgent" })).toBeDefined();
   expect(bound.queryByTestId("plan-task-child")).toBeNull();
+  expect(bound.queryByRole("link", { name: "CORE-2" })).toBeNull();
   expect(listSteps.mock.calls.map(([key]) => key)).not.toContain("CORE-2");
   expect(get).not.toHaveBeenCalled();
 });
