@@ -354,7 +354,7 @@ func (f *heldWriteFixture) startFailingEdit(t *testing.T) <-chan *httptest.Respo
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		responses <- apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+f.issue.PrimaryArtifactID+"/edits", map[string]any{
+		responses <- apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v2/artifacts/"+f.issue.PrimaryArtifactID+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "replace", "find": "before", "with": "after"}}, "actor": apitest.SessionActor(),
 		})
 	}()
