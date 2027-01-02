@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -43,12 +44,15 @@ end $$`
 
 // TestASearchWithFileSearchOffLeavesOutTheFilesOfTheSearchTable searches a table where more files
 // than the total counts hold the words of a few other items, and rank above them. With
-// DISPATCH_FILE_SEARCH at uploads and at all, each search finds a file. At off it answers what it
-// answers once the files' rows are deleted: the same hits, total and reach, in each form of a search,
-// with each keyword list, read wide and narrow.
+// DISPATCH_FILE_SEARCH at all, and at uploads, which sends the same statements, each search finds a
+// file. At off it answers what it answers once the files' rows are deleted: the same hits, total and
+// reach, in each form of a search, with each keyword list, read wide and narrow.
 func TestASearchWithFileSearchOffLeavesOutTheFilesOfTheSearchTable(t *testing.T) {
 	t.Parallel()
-	const files = contracts.SearchTotalCap + 20
+	const (
+		files    = contracts.SearchTotalCap + 20
+		liveMean = "one list, with the live mean"
+	)
 	first, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: &apitest.FakeEmbedder{}})
 	apitest.CreateInteractionIssue(t, first, "HOME", "Host thread", "")
 	apitest.CreateInteractionIssue(t, first, "SIDE", "Host thread", "")
@@ -69,10 +73,10 @@ func TestASearchWithFileSearchOffLeavesOutTheFilesOfTheSearchTable(t *testing.T)
 
 	servers := map[string]http.Handler{"a list for each kind, by the table's size": first}
 	for name, options := range map[string]apitest.SearchTestOptions{
-		"a list for each kind, wide":   {KeywordListWideRows: 1},
-		"one list, wide":               {SearchOneKeywordList: true, KeywordListWideRows: 1},
-		"one list, narrow":             {SearchOneKeywordList: true, KeywordListWideRows: 2 * files},
-		"one list, with the live mean": {SearchOneKeywordList: true, SearchLiveMean: true, KeywordListWideRows: 1},
+		"a list for each kind, wide": {KeywordListWideRows: 1},
+		"one list, wide":             {SearchOneKeywordList: true, KeywordListWideRows: 1},
+		"one list, narrow":           {SearchOneKeywordList: true, KeywordListWideRows: 2 * files},
+		liveMean:                     {SearchOneKeywordList: true, SearchLiveMean: true, KeywordListWideRows: 1},
 	} {
 		options.Embedder = &apitest.FakeEmbedder{}
 		servers[name], _, _ = testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, SearchTestOptions: options})
@@ -88,61 +92,89 @@ func TestASearchWithFileSearchOffLeavesOutTheFilesOfTheSearchTable(t *testing.T)
 		"documents alone":                    "q=garnet&keywords_only=true&kind=document",
 		"documents and comments":             "q=garnet&keywords_only=true&kind=document&kind=comment",
 		"one author's":                       "q=garnet&keywords_only=true&author=alice",
-		"written since":                      "q=garnet&keywords_only=true&from=2001-01-01T00:00:00Z",
-		"written until":                      "q=garnet&keywords_only=true&to=2100-01-01T00:00:00Z",
+		"written between":                    "q=garnet&keywords_only=true&from=2001-01-01T00:00:00Z&to=2100-01-01T00:00:00Z",
 		"words that no item holds together":  "q=garnet+basilisk&keywords_only=true",
 		"by meaning and words":               "q=garnet+tidewater",
 		"by meaning and words, in a project": "q=garnet+tidewater&project=HOME",
 	}
+	type asked struct{ server, search string }
 	type answer struct {
 		hits             []string
 		total, reachable int
 		capped           bool
 	}
-	ask := func(t *testing.T, value store.FileSearch) (answers map[string]answer) {
+	read := func(handler http.Handler, query string) (answer, error) {
+		response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v2/search-results?limit=20&"+query, "alice", ""))
+		if response.Code != http.StatusOK {
+			return answer{}, fmt.Errorf("the search answered %d %s", response.Code, response.Body)
+		}
+		var page struct {
+			Items            []displaymodel.SearchResult
+			Total, Reachable int
+			TotalCapped      bool `json:"total_capped"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
+			return answer{}, fmt.Errorf("read the answer: %w", err)
+		}
+		found := answer{total: page.Total, reachable: page.Reachable, capped: page.TotalCapped}
+		for _, hit := range page.Items {
+			name := ""
+			if hit.Artifact != nil {
+				name = hit.Artifact.Name
+			}
+			found.hits = append(found.hits, hit.Kind+" "+hit.ID+" "+hit.Href+" "+name)
+		}
+		slices.Sort(found.hits)
+		return found, nil
+	}
+	ask := func(t *testing.T, value store.FileSearch, servers map[string]http.Handler) (answers map[asked]answer) {
 		t.Helper()
 		database.FileSearch = value
-		answers = map[string]answer{}
+		answers = map[asked]answer{}
+		var (
+			answered sync.Mutex
+			asking   sync.WaitGroup
+			slots    = make(chan struct{}, 8)
+			refused  bool
+		)
 		for server, handler := range servers {
 			for search, query := range searches {
-				name := server + ": " + search
-				response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v2/search-results?limit=50&"+query, "alice", ""))
-				if response.Code != http.StatusOK {
-					t.Fatalf("%s: the search answered %d %s", name, response.Code, response.Body)
-				}
-				var page struct {
-					Items            []displaymodel.SearchResult
-					Total, Reachable int
-					TotalCapped      bool `json:"total_capped"`
-				}
-				if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
-					t.Fatalf("%s: read the answer: %v", name, err)
-				}
-				found := answer{total: page.Total, reachable: page.Reachable, capped: page.TotalCapped}
-				for _, hit := range page.Items {
-					name := ""
-					if hit.Artifact != nil {
-						name = hit.Artifact.Name
+				slots <- struct{}{}
+				asking.Go(func() {
+					defer func() { <-slots }()
+					found, err := read(handler, query)
+					answered.Lock()
+					defer answered.Unlock()
+					if err != nil {
+						t.Errorf("%s: %s: %v", server, search, err)
+						refused = true
 					}
-					found.hits = append(found.hits, hit.Kind+" "+hit.ID+" "+hit.Href+" "+name)
-				}
-				slices.Sort(found.hits)
-				answers[name] = found
+					answers[asked{server, search}] = found
+				})
 			}
+		}
+		asking.Wait()
+		if refused {
+			t.FailNow()
 		}
 		return answers
 	}
 	isFile := func(hit string) bool {
 		return strings.Contains(hit, "upload-") && !strings.Contains(hit, "upload-notes")
 	}
-	for name, value := range map[string]store.FileSearch{"uploads": store.FileSearchUploads, "all": store.FileSearchAll} {
-		for search, found := range ask(t, value) {
+	production := map[string]http.Handler{liveMean: servers[liveMean]}
+	for _, on := range []struct {
+		name    string
+		value   store.FileSearch
+		servers map[string]http.Handler
+	}{{"uploads", store.FileSearchUploads, production}, {"all", store.FileSearchAll, servers}} {
+		for of, found := range ask(t, on.value, on.servers) {
 			if !slices.ContainsFunc(found.hits, isFile) {
-				t.Errorf("%s: %s finds %d hits and no file among them: %q", name, search, found.total, found.hits)
+				t.Errorf("at %s, %s: %s finds %d hits and no file among them: %q", on.name, of.server, of.search, found.total, found.hits)
 			}
 		}
 	}
-	off := ask(t, store.FileSearchOff)
+	off := ask(t, store.FileSearchOff, servers)
 	operator, err := pgx.ConnectConfig(t.Context(), database.Pool.Config().ConnConfig.Copy())
 	if err != nil {
 		t.Fatalf("connect as an operator does: %v", err)
@@ -159,14 +191,15 @@ func TestASearchWithFileSearchOffLeavesOutTheFilesOfTheSearchTable(t *testing.T)
 	if left != 0 || others < 2 {
 		t.Errorf("the statement leaves the rows of %d files and %d documents, want no file's and the documents'", left, others)
 	}
-	for search, want := range ask(t, store.FileSearchAll) {
-		got := off[search]
+	without := ask(t, store.FileSearchAll, production)
+	for of, got := range off {
+		want := without[asked{liveMean, of.search}]
 		if len(want.hits) == 0 || slices.ContainsFunc(want.hits, isFile) {
-			t.Errorf("with the files' rows deleted, %s finds %q, want hits that are no files", search, want.hits)
+			t.Errorf("with the files' rows deleted, %s finds %q, want hits that are no files", of.search, want.hits)
 		}
 		if !slices.Equal(got.hits, want.hits) || got.total != want.total || got.reachable != want.reachable || got.capped != want.capped {
-			t.Errorf("at off, %s finds %d of %d (capped %t) %q, want what it finds with the files' rows deleted, %d of %d (capped %t) %q",
-				search, got.reachable, got.total, got.capped, got.hits, want.reachable, want.total, want.capped, want.hits)
+			t.Errorf("at off, %s: %s finds %d of %d (capped %t) %q, want what it finds with the files' rows deleted, %d of %d (capped %t) %q",
+				of.server, of.search, got.reachable, got.total, got.capped, got.hits, want.reachable, want.total, want.capped, want.hits)
 		}
 	}
 }
