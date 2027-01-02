@@ -1,0 +1,3 @@
+test(dispatch): the reply cases of the typing hold wait until the thread can be answered (INFRA-7364)
+
+The reading pane shows the reply's box before it has read the thread, and until then a press on Control+Enter sends nothing. Three browser cases pressed once without waiting for that, and one of them ran out of its time when the read was slow. The helper that opens the box now waits until the page offers to send.
