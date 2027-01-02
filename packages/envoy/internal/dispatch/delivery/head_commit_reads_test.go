@@ -291,7 +291,8 @@ func TestARequestAnswersAndStoresTheOwnersAttribution(t *testing.T) {
 			pool, ctx := database.Pool, t.Context()
 			requests := storetest.Request(t, database).Pool
 			viewerCtx := store.WithViewer(ctx, store.Viewer{Session: "head-inputs-reader", Sees: row.sees})
-			readCtx := store.WithOwnerRules(viewerCtx, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests})
+			attributeCtx := store.WithOwnerRules(viewerCtx, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests})
+			readCtx := store.WithOwnerRules(viewerCtx, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads})
 			storeCtx := store.WithOwnerRules(viewerCtx, t.Name(), []store.OwnerRule{store.OwnerStoresPullRequestHeads})
 			seedGadgetsIssue(t, ctx, pool, 1)
 			seedHeadIssue(t, ctx, pool, 10)
@@ -321,7 +322,7 @@ func TestARequestAnswersAndStoresTheOwnersAttribution(t *testing.T) {
 			if head := pulls.Heads[0]; creditedTo(head.IssueKey) != row.issue || head.AttributionSource != string(row.source) || head.AttributionComplete != row.complete {
 				t.Fatalf("the head the request answers with = %+v; want issue %q by %s, complete %v", head, row.issue, row.source, row.complete)
 			}
-			if written, err := StoreCommitPulls(readCtx, requests, events.NewBroker(), pulls, StoredCommitPulls{}); !errors.Is(err, store.ErrOwnerRuleNotDeclared) || written != 0 {
+			if written, err := StoreCommitPulls(attributeCtx, requests, events.NewBroker(), pulls, StoredCommitPulls{}); !errors.Is(err, store.ErrOwnerRuleNotDeclared) || written != 0 {
 				t.Fatalf("store the head under the attribution read's rule alone: %d rows, %v; want none and %v", written, err, store.ErrOwnerRuleNotDeclared)
 			}
 			if written, err := StoreCommitPulls(storeCtx, requests, events.NewBroker(), pulls, StoredCommitPulls{}); err != nil || written != 1 {

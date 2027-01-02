@@ -360,6 +360,10 @@ func (q *itemUseQueryCounter) QueryRow(ctx context.Context, sql string, args ...
 	return q.Queryer.QueryRow(ctx, sql, args...)
 }
 
+func (q *itemUseQueryCounter) WithOwnerReads(_ context.Context, _ store.OwnerRule, read func(store.Queryer) error) error {
+	return read(q)
+}
+
 func TestPullRequestItemAnswersUseCanonicalClaimsWithoutStoringThem(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -517,7 +521,7 @@ func TestItemClaimsFollowChangedAnswerWordsWithoutChangingTheHeadFold(t *testing
 	})
 	client := fake.newTestClient()
 	attributor := NewAttributor()
-	requestCtx := store.WithOwnerRules(rig.outsider, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests})
+	requestCtx := store.WithOwnerRules(rig.outsider, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads})
 	var answers HeadAnswers
 	for index, body := range []string{"", "", "Closes https://github.com/acme/gadgets/issues/60.", "", "Closes https://github.com/acme/gadgets/issues/60."} {
 		pull.body = body
@@ -584,7 +588,7 @@ func TestAnAnswerWithACutListTakesBackNoStoredKey(t *testing.T) {
 			fake.handle("GET /repos/acme/gadgets/pulls/894/commits", func(w http.ResponseWriter, _ *http.Request) {
 				mustEncode(t, w, firstSourceCommitsJSON(number, pull))
 			})
-			requestCtx := store.WithOwnerRules(rig.everyone, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests})
+			requestCtx := store.WithOwnerRules(rig.everyone, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads})
 			pulls, err := NewAttributor().ReadPullRequestHead(requestCtx, rig.requests, fake.newTestClient(), &CommitMessageReads{},
 				gadgetsRepo, number, firstSourceMerged.Add(time.Hour), HeadAnswers{})
 			if err != nil || len(pulls.Heads) != 1 || pulls.Heads[0].itemEvidence == nil {
@@ -729,7 +733,7 @@ func TestItemClaimAnswerStampsPreserveStoredWordsAndUncertainty(t *testing.T) {
 			}
 			before := readHead(t, rig.ctx, rig.pool, gadgetsRepo, number)
 			missing = true
-			requestCtx := store.WithOwnerRules(rig.everyone, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests})
+			requestCtx := store.WithOwnerRules(rig.everyone, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads})
 			pulls, err := attributor.ReadPullRequestHead(requestCtx, rig.requests, client, &CommitMessageReads{},
 				gadgetsRepo, number, firstSourceMerged.Add(2*time.Hour), HeadAnswers{})
 			if err != nil || len(pulls.Heads) != 1 {
@@ -992,7 +996,7 @@ func readAnswerItemUseIn(t *testing.T, rig *itemProtectionRig, repo string, numb
 	t.Helper()
 	ctx := store.WithOwnerRules(store.WithViewer(rig.ctx, store.Viewer{
 		Person: "reader@example.com", Sees: projects, Open: true,
-	}), t.Name(), []store.OwnerRule{store.OwnerReadsRepositoryReferences})
+	}), t.Name(), []store.OwnerRule{store.OwnerReadsRepositoryReferences, store.OwnerStoresPullRequestHeads})
 	tx, err := rig.requests.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatal(err)
