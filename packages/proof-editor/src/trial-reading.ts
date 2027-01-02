@@ -1,4 +1,5 @@
 import type { defaultHandlers, Info, State } from "mdast-util-to-markdown";
+import type { LinkedImageData } from "./editor/schema/linked-image.js";
 import { engineReader } from "./engine-reader.js";
 
 interface TreeNode {
@@ -111,11 +112,6 @@ export function asHeld(node: TreeNode, parent: TreeNode | undefined): TreeNode {
   return { type: "list", children: [{ type: "listItem", checked, children: [node] }] };
 }
 
-interface LinkAround {
-  readonly link?: string;
-  readonly linkTitle?: string | null;
-}
-
 interface Run {
   readonly marks: string;
   readonly words: string;
@@ -133,7 +129,7 @@ function runsOf(nodes: readonly TreeNode[], marks: ReadonlySet<string>): Run[] {
     if (children !== undefined) {
       return runsOf(children, new Set(marks).add(type === "link" ? linkMark(url, title) : type));
     }
-    const { link, linkTitle } = (node.data ?? {}) as LinkAround;
+    const { link, linkTitle } = (node.data ?? {}) as LinkedImageData;
     const around = link === undefined ? marks : new Set(marks).add(linkMark(link, linkTitle));
     const words =
       type === "text"

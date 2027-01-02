@@ -1,6 +1,10 @@
 import type { defaultHandlers, Handle, State } from "mdast-util-to-markdown";
 import { autolinkHandlers } from "./autolink-address.js";
-import { codedNeighbourHandlers, withCodedNeighboursSettled } from "./coded-neighbours.js";
+import {
+  codedNeighbourHandlers,
+  withCodedNeighboursSettled,
+  withEdgesHeld,
+} from "./coded-neighbours.js";
 import { directiveLikeLineHandlers } from "./directive-like-lines.js";
 import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
@@ -14,9 +18,11 @@ type Root = Parameters<typeof defaultHandlers.root>[0];
 type Attention = "strong" | "emphasis";
 
 const plainText: Handle = (node, _parent, state, info) =>
-  /\s$/.test(node.value) && !/[*_\\\r]/.test(node.value)
-    ? node.value
-    : state.safe(node.value, info);
+  withEdgesHeld(
+    /\s$/.test(node.value) && !/[*_\\\r]/.test(node.value)
+      ? node.value
+      : state.safe(node.value, info)
+  );
 
 function plainAttention(construct: Attention, width: number): Handle {
   const markerOf = (node: { marker?: string }) => node.marker || "*";
