@@ -3,11 +3,11 @@ package core
 import (
 	"cmp"
 	"context"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -80,28 +80,37 @@ func taskPlanSelector(ctx context.Context, q Queryer, writer IssueWriter, issue,
 	return "", errNotPlanArchitect
 }
 
-var treeArchitectsSQL = `with recursive tree as (
-		select c.key, c.parent_key, c.project_key, 0 as depth from issues c where c.key = $1
+var planOwningArchitectSQL = `with recursive tree as (
+		select c.key, c.parent_key, c.project_key, 0 as depth,
+			c.closed_at is null and c.status = any($2::text[])
+				and exists (select 1 from unnest(c.labels) label where lower(label) = 'legion') as credits,
+			c.closed_at is null as issue_open
+		from issues c where c.key = $1
 		union all
-		select p.key, p.parent_key, p.project_key, c.depth + 1
+		select p.key, p.parent_key, p.project_key, c.depth + 1, c.issue_open, c.issue_open
 		from tree c join issues p on p.key = c.parent_key and ` + refs.IssueParentInProject + `
 		where c.depth < ` + ParentDepthCapSQL + `
 	)
-	select coalesce(array_agg(holder.session), '{}') from tree c cross join lateral (
+	select coalesce((array_agg(holder.session order by c.depth) filter (where c.credits))[1], ''), count(*) <> 0
+	from tree c cross join lateral (
 		select session, daemon_proven from issue_role_session_holders
 		where issue_key = c.key and role = 'architect'
 		order by works_step desc, recorded_at desc, session collate "C" desc limit 1
 	) holder where holder.daemon_proven`
 
+func planOwningArchitect(ctx context.Context, q Queryer, issue string) (owner string, proven bool, err error) {
+	err = q.QueryRow(ctx, planOwningArchitectSQL, issue, model.IssueStatusesInFlight).Scan(&owner, &proven)
+	return owner, proven, err
+}
+
 func relayedTreeArchitect(ctx context.Context, q Queryer, issue, relayed string) (string, error) {
-	var architects []string
-	if err := q.QueryRow(ctx, treeArchitectsSQL, issue).Scan(&architects); err != nil {
-		return "", err
-	}
+	owner, proven, err := planOwningArchitect(ctx, q, issue)
 	switch {
-	case slices.Contains(architects, relayed):
+	case err != nil:
+		return "", err
+	case owner == relayed:
 		return relayed, nil
-	case len(architects) != 0:
+	case proven:
 		return "", errNotPlanArchitect
 	}
 	return "", nil
