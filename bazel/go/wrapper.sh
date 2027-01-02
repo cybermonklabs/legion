@@ -31,12 +31,13 @@
 # LEGION_GO_TARGET_ARG_COUNT is the count of the target's own arguments after <inner>; those after
 # them are the caller's (bazel test --test_arg). Go keeps the last value of a flag, so a caller's
 # -test.run or -test.skip would replace the target's own, and a part would run other targets' tests
-# under its own deadline. Where the target's own arguments (or --tagged) select tests by name, the
-# caller's selection narrows that selection instead: the inner also skips the tests that the
-# caller's -test.run selects and the target's own -test.run leaves out, and the target's own
-# -test.skip, the caller's and the exclusions of Bazel's --test_filter stay in force. Where the
-# target's own selection holds none of the tests that the caller's -test.run selects, and the
-# binary declares one of them, no test runs and the target passes.
+# under its own deadline; a flag of the target's own would replace Bazel's --test_filter in turn.
+# Where the target's own arguments (or --tagged) select tests by name, the caller's selection (its
+# -test.run, else the names of --test_filter) narrows that selection instead: the inner also skips
+# the tests that the caller selects and the target's own -test.run leaves out, and the target's own
+# -test.skip, the caller's and the exclusions of --test_filter stay in force. Where the target's own
+# selection holds none of the tests that the caller selects, and the binary declares one of them, no
+# test runs and the target passes.
 #
 # deadline.sh's TERM reaches this script and tee as well as the inner, which ignores it (rules_go's
 # test main does when TEST_TIMEOUT is set) and writes its own failure, or Go's goroutine dump at
@@ -295,12 +296,35 @@ skip_union() {
   fi
 }
 
+# Bazel's --test_filter (TESTBRIDGE_TEST_ONLY): rules_go's test main joins its names into -test.run
+# and its exclusions (each after a -) into -test.skip before it reads the flags, so a flag replaces
+# them.
+bazel_run='' bazel_skip=''
+set -f
+old_ifs=$IFS IFS=,
+for entry in ${TESTBRIDGE_TEST_ONLY:-}; do
+  case $entry in
+    -?*) bazel_skip=${bazel_skip:+$bazel_skip|}${entry#-} ;;
+    ?*) bazel_run=${bazel_run:+$bazel_run|}$entry ;;
+  esac
+done
+IFS=$old_ifs
+set +f
+
 own_run='' own_run_flag=0 own_skip=''
 run_filter='' run_flag=0 skip_filter=''
 find_run_filter 0 "$own_count" "$@"
 own_run=$run_filter own_run_flag=$run_flag own_skip=$skip_filter
 run_filter='' run_flag=0 skip_filter=''
 find_run_filter "$own_count" -1 "$@"
+selected_by="-test.run $run_filter"
+# Without a -test.run of the caller's, the names of Bazel's filter are the caller's selection. The
+# target's own -test.run would replace them, so they go after it as a flag.
+add_run=''
+if [ "$run_flag" = 0 ] && [ -n "$bazel_run" ]; then
+  run_filter=$bazel_run run_flag=1 selected_by="--test_filter $TESTBRIDGE_TEST_ONLY"
+  [ "$own_run_flag" = 0 ] || add_run=$bazel_run
+fi
 narrow=''
 if [ "$run_flag" = 1 ] && { [ "$own_run_flag" = 1 ] || [ -n "$own_skip" ]; }; then
   selection=$(mktemp -d "${TEST_TMPDIR:-$outputs}/wrapper-selection.XXXXXX")
@@ -319,38 +343,42 @@ if [ "$run_flag" = 1 ] && { [ "$own_run_flag" = 1 ] || [ -n "$own_skip" ]; }; th
     mv "$selection/kept-unskipped" "$selection/kept"
   fi
   if [ -s "$selection/caller" ] && [ ! -s "$selection/kept" ]; then
-    echo "wrapper.sh: $target: the target's own selection holds none of the tests that -test.run $run_filter selects, so no test ran" >&2
+    echo "wrapper.sh: $target: the target's own selection holds none of the tests that $selected_by selects, so no test ran" >&2
     exit 0
   fi
   while IFS= read -r name; do
     narrow=${narrow:+$narrow|}$name
   done < "$selection/others"
   if [ -n "$narrow" ]; then
-    echo "wrapper.sh: $target: of the tests that -test.run $run_filter selects, the target's own -test.run $own_run leaves out $(wc -l < "$selection/others"), which -test.skip leaves out too" >&2
+    echo "wrapper.sh: $target: of the tests that $selected_by selects, the target's own -test.run $own_run leaves out $(wc -l < "$selection/others"), which -test.skip leaves out too" >&2
     narrow="^($narrow)\$"
   fi
 fi
-if [ -n "$narrow" ] || { [ -n "$own_skip" ] && [ -n "$skip_filter" ]; }; then
-  bazel_skip=''
-  set -f
-  old_ifs=$IFS IFS=,
-  for entry in ${TESTBRIDGE_TEST_ONLY:-}; do
-    case $entry in -?*) bazel_skip=${bazel_skip:+$bazel_skip|}${entry#-} ;; esac
-  done
-  IFS=$old_ifs
-  set +f
-  narrow=$(skip_union "$narrow" "$own_skip" "$skip_filter" "$bazel_skip")
-  # Go stops reading flags at -- or -, so the skip goes before the first of them that the caller gives.
+skip_flag=''
+if [ -n "$narrow" ] || { [ -n "$own_skip" ] && { [ -n "$skip_filter" ] || [ -n "$bazel_skip" ]; }; }; then
+  skip_flag=$(skip_union "$narrow" "$own_skip" "$skip_filter" "$bazel_skip")
+fi
+if [ -n "$add_run" ] || [ -n "$skip_flag" ]; then
+  [ -z "$add_run" ] || [ -z "$zero_case" ] || zero_case="no tests matched filter $add_run${skipped:+ and $skipped}"
+  # Go stops reading flags at -- or -, so the flags go before the first of them that the caller gives.
   count=$# index=0 added=''
   for arg do
     if [ -z "$added" ] && [ "$index" -ge "$own_count" ]; then
-      case $arg in --|-) set -- "$@" -test.skip "$narrow"; added=1 ;; esac
+      case $arg in
+        --|-)
+          [ -z "$add_run" ] || set -- "$@" -test.run "$add_run"
+          [ -z "$skip_flag" ] || set -- "$@" -test.skip "$skip_flag"
+          added=1 ;;
+      esac
     fi
     set -- "$@" "$arg"
     index=$((index + 1))
   done
   shift "$count"
-  [ -n "$added" ] || set -- "$@" -test.skip "$narrow"
+  if [ -z "$added" ]; then
+    [ -z "$add_run" ] || set -- "$@" -test.run "$add_run"
+    [ -z "$skip_flag" ] || set -- "$@" -test.skip "$skip_flag"
+  fi
 fi
 
 if [ -z "$native" ] && [ -n "${LEGION_DEADLINE_END:-}" ]; then

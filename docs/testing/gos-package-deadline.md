@@ -65,7 +65,7 @@ The target still applies its configured exclusions and starts its own PostgreSQL
 It can leave out a test that has a file of its name in the package's `no_database_tests/` or `test_membership/<group>/`:
 send the label of that group's target instead, which `packages/envoy/internal/dispatch/api/tests/parts.bzl` names.
 Bazel's `--test_filter` selects the same test when you run Bazel directly on the target.
-A name filter narrows the tests that a target's own arguments select and never widens them (`bazel/go/wrapper.sh`): a group's target runs only the filtered tests of its group, and a shard still leaves out the tests that its arguments leave to the groups.
+Either name filter narrows the tests that a target's own arguments select and never widens them (`bazel/go/wrapper.sh`): a group's target runs only the filtered tests of its group, and a shard still leaves out the tests that its arguments leave to the groups.
 So a filter sent to the suite `<subject>_test` runs each filtered test only in the targets that hold it, and each other target runs none and passes with a note that says so.
 A name filter that matches no test of the package fails rather than returning a pass.
 
