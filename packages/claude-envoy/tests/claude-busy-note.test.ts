@@ -1779,7 +1779,7 @@ test.each([
   ["once its note may be written, and before the line is there", true, "notes", false],
   ["once the name of its line is saved, and before the line is there", true, "names", false],
   [
-    "once the name of its line is saved, and before the line is there, and its store then answers slowly",
+    "once the name of its line is saved, and before the line is there, and its clock jumps a minute as it is given up",
     true,
     "names",
     true,
@@ -1787,7 +1787,7 @@ test.each([
   ["once its line is there", false, "stores", false],
 ] as const)(
   "a message whose terminal is killed %s is in the conversation once, and says there that it may be a repeat: %p",
-  async (_, isRepeat, point, isSlow) => {
+  async (_, isRepeat, point, jumpsAMinute) => {
     useRowGuard(30_000)
     const { clock, passes, timers } = heldClock({ holdsLooks: true })
     const at = await conversation()
@@ -1817,19 +1817,9 @@ test.each([
       attribute: (row) => running.session.attributeRow(row),
     })
     const { server } = first
-    let isHeld = false
     const running: ReturnType<typeof busyProcess> = busyProcess(at, {
       holdsRequests: true,
       now: () => Math.trunc(performance.timeOrigin + performance.now()),
-      records: (records) => ({
-        async findChangedRow(identity) {
-          if (isSlow && killed.signal.aborted && !isHeld) {
-            isHeld = true
-            passes(A_MINUTE_MS)
-          }
-          return await records.findChangedRow(identity)
-        },
-      }),
       link: {
         connected: server.connected,
         request: (...call) => {
@@ -1842,7 +1832,12 @@ test.each([
       },
     })
     let isGivenUp = false
+    let hasJumped = false
     server.onGivenUp(() => {
+      if (jumpsAMinute && !isGivenUp) {
+        hasJumped = true
+        passes(A_MINUTE_MS)
+      }
       isGivenUp = true
       running.session.modGivenUp()
     })
@@ -1884,10 +1879,10 @@ test.each([
     await second.request("next")
     await untilItComes(passes, () => isOver(last), isHandedOver)
     const rows = await at.showing(WORDS)
-    expect({ isDone: last.state.done, repeats: rows.map(saysRepeat), isHeld }).toEqual({
+    expect({ isDone: last.state.done, repeats: rows.map(saysRepeat), hasJumped }).toEqual({
       isDone: true,
       repeats: [isRepeat],
-      isHeld: isSlow,
+      hasJumped: jumpsAMinute,
     })
   },
 )
