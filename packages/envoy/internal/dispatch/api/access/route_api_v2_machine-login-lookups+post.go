@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/brokercall"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -17,14 +18,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a direct link can never approve a machine login. Writes nothing. Answers 200 the request as the secrets " +
 			"broker records it. The broker answers a missing code " +
 			"400 CODE_REQUIRED and a code no machine login has 404 NO_SUCH_CODE, relayed. Needs the person and " +
-			"approve scopes; a credential scoped to one project is refused. " + BrokerRelayText + ".",
+			"approve scopes; a credential scoped to one project is refused. " + brokercall.RelayText + ".",
 		Handler:  (&Server{Server: s}).lookupMachineLoginV2,
 		Resource: "machine-login-lookups", Kind: routing.KindComputation,
 		Body:              routing.RequestBody{Kind: routing.BodyJSON, Type: cipherwire.MachineLookupRequest{}},
-		Shape:             core.RouteShape{Status: http.StatusOK, Response: cipherwire.RecordResponse{}, Refusals: BrokerRefusalAnswers(BrokerLookupCall)},
+		Shape:             core.RouteShape{Status: http.StatusOK, Response: cipherwire.RecordResponse{}, Refusals: brokercall.RefusalAnswers(brokercall.MachineLookup)},
 		CreatesCredential: true,
 		ApproveOnly:       true,
 		Scope:             routing.ScopeDeployment,
-		Refusals:          BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, BrokerLookupCall),
+		Refusals:          brokercall.Refusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokercall.MachineLookup),
 	}
 })

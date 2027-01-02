@@ -8,6 +8,7 @@ var _ = shotReadPathsByModule.Add("shotReadPathsByModule", map[string]func(c sho
 			"/api/v2/credential-grants":          "/api/v2/credential-grants?limit=200&offset=0",
 			"/api/v2/me":                         "/api/v2/me",
 			"/api/v2/me/agent-tokens":            "/api/v2/me/agent-tokens?limit=200&offset=0",
+			"/api/v2/me/credential-requests":     "/api/v2/me/credential-requests?limit=50",
 			"/api/v2/me/signins":                 "/api/v2/me/signins",
 			"/api/v2/settings/credential-broker": "/api/v2/settings/credential-broker",
 		}

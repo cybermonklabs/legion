@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/brokercall"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -33,11 +34,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"is, the list holds no other grant either, unless the broker kept the caller as a full member. " +
 			"The list is not the set of grants the caller may revoke: the revoke route decides that by its " +
 			"own rule. Needs the person scope. " + BrokerPageText + ". " +
-			BrokerRelayText + ".",
+			brokercall.RelayText + ".",
 		Handler:  (&Server{Server: s}).listCredentialGrantsV2,
 		Resource: "credential-grants", Kind: routing.KindCollection, Key: "{id}",
 		Query:    BrokerListV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.ApproverGrantResp]{}, Refusals: BrokerRefusalAnswers(brokerGrantsCall)},
-		Refusals: core.ListRefusals(BrokerRefusals(nil, brokerGrantsCall)...),
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.ApproverGrantResp]{}, Refusals: brokercall.RefusalAnswers(brokercall.Grants)},
+		Refusals: core.ListRefusals(brokercall.Refusals(nil, brokercall.Grants)...),
 	}
 })

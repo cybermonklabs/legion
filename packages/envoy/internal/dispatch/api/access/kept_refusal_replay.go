@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/brokercall"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
@@ -42,7 +43,7 @@ func replayedBrokerBody(form refusalform.Form, codes []apicode.Code, status int,
 
 var upstreamRefusalMessages = map[apicode.Code]string{
 	apicode.AgentSecretsRefusalUndeclared: "",
-	apicode.AgentSecretsUnavailable:       BrokerUnreachableMessage,
+	apicode.AgentSecretsUnavailable:       brokercall.UnreachableMessage,
 }
 
 var unmarkedOwnWords = ownWordsPatterns(map[apicode.Code][]string{
@@ -129,11 +130,11 @@ var brokerUndeclaredAnswerNoCode = regexp.MustCompile(`^the secrets broker answe
 func replayedUndeclaredMessage(text string) string {
 	if found := brokerUndeclaredAnswer.FindStringSubmatch(text); found != nil && apicode.IsValidCodeShape(found[2]) {
 		status, _ := strconv.Atoi(found[1])
-		return BrokerUndeclaredMessage(status, found[2])
+		return brokercall.UndeclaredMessage(status, found[2])
 	}
 	if found := brokerUndeclaredAnswerNoCode.FindStringSubmatch(text); found != nil {
 		status, _ := strconv.Atoi(found[1])
-		return BrokerUndeclaredMessage(status, "")
+		return brokercall.UndeclaredMessage(status, "")
 	}
 	return "the secrets broker answered a refusal that no call of Dispatch declares"
 }
@@ -150,13 +151,13 @@ func replayedBrokerRefusal(form refusalform.Form, codes []apicode.Code, status i
 		if !declared {
 			return nil, false
 		}
-		kept := KeptBrokerMembers(stored)
+		kept := brokercall.KeptMembers(stored)
 		apirefusal.WriteBody(answer, nil, form, code, 0, func(name string) any {
 			return kept.Refusal(name, message)
 		})
 		return answer.Body.Bytes(), true
 	}
-	if _, brokers := BrokerMessageOnWire(status, parsed.Code); parsed.AnswerID == "" && !brokers && answersItself(form, codes, status, parsed.Code) {
+	if _, brokers := brokercall.MessageOnWire(status, parsed.Code); parsed.AnswerID == "" && !brokers && answersItself(form, codes, status, parsed.Code) {
 		return nil, false
 	}
 	code, refusal := BrokerRefusalOnV1(&ciphercontrol.RefusedError{Status: status, Refusal: cipherwire.Refusal{Code: parsed.Code}, Body: stored})
@@ -174,7 +175,7 @@ func answersItself(form refusalform.Form, codes []apicode.Code, status int, name
 }
 
 func replayedDeclaredBrokerRefusal(status int, name, text string) (apicode.Code, string, bool) {
-	code, message, declared := BrokerFixedCode(status, name)
+	code, message, declared := brokercall.FixedCode(status, name)
 	if !declared {
 		if undeclared := apicode.AgentSecretsRefusalUndeclared; name == undeclared.Name() && status == undeclared.Status() {
 			return undeclared, replayedUndeclaredMessage(text), true
