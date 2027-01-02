@@ -1,5 +1,4 @@
 import { PATH_ASK_EVERY_MS, sleep } from "@legion/cipher-client/token-client";
-import type { OnPath } from "./path-loss";
 import { PATH_ANOTHER_LIST } from "@legion/cipher-client/wire";
 import type { DeliveryCapability } from "@legion/contracts";
 import { inboundTimestamp } from "../delivery";
@@ -12,6 +11,7 @@ import {
   tokenNotReady,
   untilReplaced,
 } from "../nats-credential";
+import type { OnPath } from "./path-loss";
 import type { TakeOrder } from "./session-mail";
 
 export type TransportPath = "relay" | "native";

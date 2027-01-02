@@ -99,7 +99,8 @@ export function createRelayLosses(): RelayLosses {
         view: setup.view,
         save,
         noticed: lines.showLosses,
-        failed: (error) => setup.log(`envoy: the sign-in's number was not saved: ${messageFor(error)}`),
+        failed: (error) =>
+          setup.log(`envoy: the sign-in's number was not saved: ${messageFor(error)}`),
       });
       current = { session, lines, take: (_session, path, place) => saves(path, place) };
       lines.show();
