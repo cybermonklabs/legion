@@ -81,9 +81,9 @@ var releasePasses = [...]releasePass{
 		},
 	},
 	personNodesReleasePass: {
-		Name: readiness.PassPersonNodesFill,
+		Name: readiness.PassPersonNodesFromRecords,
 		Run: func(ctx context.Context, env releasePassEnv) error {
-			ended, err := readiness.PassEnded(ctx, env.Database.Pool, readiness.PassPersonNodesFill)
+			ended, err := readiness.PassEnded(ctx, env.Database.Pool, readiness.PassPersonNodesFromRecords)
 			if err != nil {
 				return err
 			}
@@ -92,11 +92,18 @@ var releasePasses = [...]releasePass{
 				if err != nil {
 					return err
 				}
-				if filled > 0 {
-					slog.Info("dispatch: filled person_nodes for the ties stored before this release", "rows", filled)
+				slog.Info("dispatch: gave the older attempts the time at which they reached their sessions", "pass", readiness.PassPersonNodesFromRecords, "attempts", filled.Attempts)
+				for rank, person := range filled.People {
+					level := slog.LevelInfo
+					if person.Left > 0 {
+						level = slog.LevelWarn
+					}
+					slog.Log(ctx, level, "dispatch: compared the person_nodes of one person with what says whom each comment reached",
+						"pass", readiness.PassPersonNodesFromRecords, "rank", rank+1, "rows", person.Rows, "added", person.Added, "changed", person.Changed,
+						"removed", person.Removed, "removed_direct_posts", person.Direct, "still_differ", person.Left)
 				}
 			}
-			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassPersonNodesFill, env.Build)
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassPersonNodesFromRecords, env.Build)
 		},
 	},
 	parentStatusReleasePass: {

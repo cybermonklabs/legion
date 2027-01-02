@@ -42,14 +42,14 @@ func newTiedPerson(t *testing.T, sessions, deliveries, written int) tiedPerson {
 	apitest.SeedExec(t, database, "the comments", `
 		insert into comments (id, issue_key, author, body)
 		select `+tiedComment+`, $1, '{"kind":"user","id":"alice"}', 'Remark ' || n from generate_series(1, $2::int) n`, open.Key, person.comments)
-	apitest.SeedExec(t, database, "their ties", `
+	apitest.SeedExec(t, database, "what reached a session of his", `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+		select `+tiedComment+`, 'session:tied-' || (1 + n % $1::int), 1, 'btw', 'tied-' || (1 + n % $1::int), 'sent'
+		from generate_series(1, $1::int * $2::int) n`, sessions, deliveries)
+	apitest.SeedExec(t, database, "what he wrote", `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		select 'comment', (`+tiedComment+`)::text,
-		       case when n <= $1::int * $2::int then 'delivered_to' else 'authored_by' end,
-		       case when n <= $1::int * $2::int then 'session' else 'person' end,
-		       case when n <= $1::int * $2::int then 'tied-' || (1 + n % $1::int) else 'bob' end,
-		       now(), '{"kind":"user","id":"alice"}', 0, true
-		from generate_series(1, $3::int) n`, sessions, deliveries, person.comments)
+		select 'comment', (`+tiedComment+`)::text, 'authored_by', 'person', 'bob', now(), '{"kind":"user","id":"alice"}', 0, true
+		from generate_series($1::int + 1, $2::int) n`, sessions*deliveries, person.comments)
 	apitest.SeedExec(t, database, "the owner of each session", `
 		insert into session_owners (session_id, login) select 'tied-' || n, 'bob' from generate_series(1, $1::int) n`, sessions)
 	person.tieEachSession(t, sessions, 1)
@@ -107,7 +107,7 @@ func TestThePersonNodesVisitNoRepeatedTie(t *testing.T) {
 		return most
 	}
 
-	standing := float64(sessions + person.comments)
+	const standing = float64(sessions)
 	once := map[string]float64{}
 	for _, reader := range readers {
 		once[reader] = tiesRead(reader)
@@ -121,8 +121,8 @@ func TestThePersonNodesVisitNoRepeatedTie(t *testing.T) {
 	}
 }
 
-// TestThePersonNodesReadTheirTiesFromOneIndex holds a person's sessions, the deliveries to them and
-// what the person wrote to graph_tuples_person_nodes_in alone, with no visit to the table, in the plan
+// TestThePersonNodesReadTheirTiesFromOneIndex holds a person's sessions and what the person wrote to
+// graph_tuples_person_nodes_in alone, with no visit to the table, in the plan
 // that PostgreSQL makes under the server's own settings: a visit for each of them is most of what the
 // longest list costs from disk. Without the index each is visited, which is the test's control.
 func TestThePersonNodesReadTheirTiesFromOneIndex(t *testing.T) {
@@ -132,8 +132,8 @@ func TestThePersonNodesReadTheirTiesFromOneIndex(t *testing.T) {
 	person := newTiedPerson(t, sessions, deliveries, written)
 	apitest.SeedExec(t, person.database, "the ties of other people", `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		select 'comment', gen_random_uuid()::text, (array['delivered_to', 'authored_by', 'mentions', 'anchored_to'])[1 + n % 4],
-		       (array['session', 'person', 'issue', 'issue'])[1 + n % 4], 'other-' || n, now(), '{"kind":"user","id":"alice"}', 0, true
+		select 'comment', gen_random_uuid()::text, (array['authored_by', 'mentions', 'anchored_to'])[1 + n % 3],
+		       (array['person', 'issue', 'issue'])[1 + n % 3], 'other-' || n, now(), '{"kind":"user","id":"alice"}', 0, true
 		from generate_series(1, $1::int) n`, others)
 	read := func(reader string) (indexed, visited float64, outlines string) {
 		t.Helper()
@@ -155,16 +155,16 @@ func TestThePersonNodesReadTheirTiesFromOneIndex(t *testing.T) {
 
 	readers := []string{"alice", "carol"}
 	for _, reader := range readers {
-		if indexed, visited, plans := read(reader); indexed < float64(person.comments+sessions) || visited > 0 {
-			t.Errorf("%s's list reads %.0f ties from %s and visits %.0f in the table, want each of the %d deliveries and comments and the newest tie of each of the %d sessions from the index alone:%s",
-				reader, indexed, index, visited, person.comments, sessions, plans)
+		if indexed, visited, plans := read(reader); indexed < written+sessions || visited > 0 {
+			t.Errorf("%s's list reads %.0f ties from %s and visits %.0f in the table, want each of the %d comments that he wrote and the newest tie of each of the %d sessions from the index alone:%s",
+				reader, indexed, index, visited, written, sessions, plans)
 		}
 	}
 	apitest.SeedExec(t, person.database, "no index", `drop index `+index)
 	for _, reader := range readers {
-		if _, visited, plans := read(reader); visited < float64(person.comments) {
+		if _, visited, plans := read(reader); visited < written {
 			t.Errorf("without %s %s's list visits %.0f ties in the table, want at least %d, so the test would not notice a lost index:%s",
-				index, reader, visited, person.comments, plans)
+				index, reader, visited, written, plans)
 		}
 	}
 }

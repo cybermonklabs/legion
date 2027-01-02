@@ -401,7 +401,8 @@ func commentDeliveriesShadow(cut string) string {
 		d.target_project_keys, d.target_owner_required, d.target_parties,
 		d.copied_project_keys, d.copied_owner_required, d.copied_parties,
 		d.error_author,
-		d.owner, d.parties
+		d.owner, d.parties,
+		case when d.reached_at <= ` + cut + ` then d.reached_at end as reached_at
 	from public.comment_deliveries d
 	left join lateral (
 		select receipt.id, receipt.payload

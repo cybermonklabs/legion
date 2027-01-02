@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -17,8 +19,8 @@ import (
 )
 
 const (
-	personNodesTableVersion     = 20261231213000
-	personNodesDocumentsVersion = 20261231213003
+	reachedAtVersion       = 20270102034101
+	noDeliveryNotesVersion = 20270102034109
 )
 
 const personNodesListed = `
@@ -30,10 +32,14 @@ const personNodesListed = `
 		select to_id as login, from_kind as kind, from_id as id, true as wrote from newest
 		where kind = 'authored_by' and to_kind = 'person' and asserted
 		union all
-		select owner.to_id, reached.from_kind, reached.from_id, false
-		from newest reached
-		join newest owner on owner.from_kind = 'session' and owner.from_id = reached.to_id and owner.kind = 'alias_of' and owner.to_kind = 'person' and owner.asserted
-		where reached.kind = 'delivered_to' and reached.to_kind = 'session' and reached.asserted
+		select owner.to_id, 'comment', reached.comment_id::text, false
+		from (
+			select r.comment_id, r.addressee as session_id from event_recipients r join event_delivery_state d on d.id = r.event_id
+			where r.addressee_kind = 'session' and r.comment_id is not null and 'notifications.agent.' || r.addressee = any(d.published_destinations)
+			union all
+			select comment_id, session_id from comment_deliveries where session_id is not null and (reached_at is not null or state in ('sent', 'queued'))
+		) reached
+		join newest owner on owner.from_kind = 'session' and owner.from_id = reached.session_id and owner.kind = 'alias_of' and owner.to_kind = 'person' and owner.asserted
 	)
 	select ties.kind, ties.id, ties.login, bool_or(ties.wrote) as wrote, bool_or(not ties.wrote) as received, place.project_key, place.at,
 	       ties.kind in ('comment', 'interaction', 'lens', 'risk', 'constraint') or ties.kind = 'block' and ties.id like 'lens/%' as listed
@@ -43,6 +49,7 @@ const personNodesListed = `
 		from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id
 		where coalesce(i.project_key, a.project_key) is not null
 	) place on ties.kind = 'comment' and place.id = ties.id
+	where not exists (select from comments c where ties.kind = 'comment' and c.id::text = ties.id and c.issue_key is null and c.artifact_id is null)
 	group by ties.kind, ties.id, ties.login, place.project_key, place.at`
 
 func requirePersonNodesKept(t *testing.T, s *Store, what string, want int) {
@@ -64,14 +71,14 @@ func requirePersonNodesKept(t *testing.T, s *Store, what string, want int) {
 		union all
 		select 'listed ' || count(*) from listed`)
 	if err != nil {
-		t.Fatalf("%s: compare person_nodes with the graph: %v", what, err)
+		t.Fatalf("%s: compare person_nodes with its sources: %v", what, err)
 	}
 	differ, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("%s: compare person_nodes with the graph: %v", what, err)
+		t.Fatalf("%s: compare person_nodes with its sources: %v", what, err)
 	}
 	if want := fmt.Sprintf("listed %d", want); !slices.Equal(differ, []string{want}) {
-		t.Fatalf("%s: person_nodes differs from the graph: %s; want only %q", what, strings.Join(differ, "\n"), want)
+		t.Fatalf("%s: person_nodes differs from its sources: %s; want only %q", what, strings.Join(differ, "\n"), want)
 	}
 }
 
@@ -80,6 +87,8 @@ const (
 	nodeOnDocument = "7292c000-0000-4000-8000-000000000002"
 	nodeOfSession  = "7292c000-0000-4000-8000-000000000003"
 	nodeLater      = "7292c000-0000-4000-8000-000000000004"
+	nodeGone       = "7292c000-0000-4000-8000-000000000005"
+	nodeDirect     = "7292c000-0000-4000-8000-000000000006"
 	nodesDocument  = "7292c000-0000-4000-8000-0000000000d1"
 	sessionsFile   = "7292c000-0000-4000-8000-0000000000d2"
 )
@@ -104,6 +113,31 @@ const insertTie = `
 	insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 	values ($1, $2, $3, case $3 when 'delivered_to' then 'session' else 'person' end, $4, now(), '{"kind":"system","id":"test"}', 0, $5)`
 
+const eventJustWritten = `currval(pg_get_serial_sequence('events', 'id'))`
+
+func copyReaches(comment, session string) string {
+	return eventAbout(comment) + `; ` + recipientOf(eventJustWritten, session) + `; ` + sendingTo(eventJustWritten, session)
+}
+
+func eventAbout(comment string) string {
+	return `insert into events (seq, type, actor, payload, notify)
+		values (0, 'comment.created', '{"kind":"session","id":"ses_writer"}', jsonb_build_object('id', '` + comment + `'), false)`
+}
+
+func recipientOf(event, session string) string {
+	return `insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		values (` + event + `, 'session', '` + session + `', 'route', 1, false, false, now())`
+}
+
+func sendingTo(event, session string) string {
+	return `update event_delivery_state set published_destinations = array_append(published_destinations, 'notifications.agent.` + session + `') where id = ` + event
+}
+
+func attemptReaches(comment, session string) string {
+	return `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+		values ('` + comment + `', 'session:` + session + `', 1, 'btw', '` + session + `', 'sent')`
+}
+
 func TestPersonNodesHoldWhatEachWriteLeavesListed(t *testing.T) {
 	t.Parallel()
 	s := openTestStore(t)
@@ -121,16 +155,16 @@ func TestPersonNodesHoldWhatEachWriteLeavesListed(t *testing.T) {
 		{"a comment that a session wrote", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			values ('comment', '` + nodeOnDocument + `', 'authored_by', 'session', 'ses_a', now(), '{}', 0, true)`, nil, 1},
-		{"a delivery to a session of nobody", insertTie, tie("comment", nodeOnIssue, "delivered_to", "ses_a", true), 1},
+		{"a mention that reached a session of nobody", attemptReaches(nodeOnIssue, "ses_a"), nil, 1},
 		{"the session's first tie, to another person", insertTie, tie("session", "ses_a", "alias_of", "bob", true), 2},
 		{"that tie again", insertTie, tie("session", "ses_a", "alias_of", "bob", true), 2},
 		{"the session tied to a second person beside the first", insertTie, tie("session", "ses_a", "alias_of", "alice", true), 2},
-		{"a delivery to a session of two persons", insertTie, tie("comment", nodeOnDocument, "delivered_to", "ses_a", true), 4},
-		{"a comment on a session's file", insertTie, tie("comment", nodeOfSession, "delivered_to", "ses_a", true), 6},
+		{"a copy to a session of two persons", copyReaches(nodeOnDocument, "ses_a"), nil, 4},
+		{"a comment on a session's file", attemptReaches(nodeOfSession, "ses_a"), nil, 6},
 		{"a second session of one of them", insertTie, tie("session", "ses_b", "alias_of", "bob", true), 6},
-		{"a delivery that reached both sessions", insertTie, tie("comment", nodeOnDocument, "delivered_to", "ses_b", true), 6},
-		{"one of the two taken back", insertTie, tie("comment", nodeOnDocument, "delivered_to", "ses_a", false), 5},
-		{"and stated again", insertTie, tie("comment", nodeOnDocument, "delivered_to", "ses_a", true), 6},
+		{"a comment that reached both sessions", copyReaches(nodeOnDocument, "ses_b"), nil, 6},
+		{"the same copy sent again", copyReaches(nodeOnDocument, "ses_b"), nil, 6},
+		{"an attempt that failed after it reached its session", `update comment_deliveries set state = 'failed', error = 'not taken' where comment_id = '` + nodeOnIssue + `'`, nil, 6},
 		{"a tie of the session to a person ended", insertTie, tie("session", "ses_a", "alias_of", "bob", false), 4},
 		{"the ended tie ended again", insertTie, tie("session", "ses_a", "alias_of", "bob", false), 4},
 		{"and stated again", insertTie, tie("session", "ses_a", "alias_of", "bob", true), 6},
@@ -146,13 +180,20 @@ func TestPersonNodesHoldWhatEachWriteLeavesListed(t *testing.T) {
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select kind, id, 'authored_by', 'person', 'carol', now(), '{}', 0, true
 			from (values ('ask', 'a1'), ('message', 'm1'), ('issue', 'PNODE-1'), ('artifact', 'x'), ('block', 'spec#b1')) node(kind, id)`, nil, 16},
-		{"a risk that reached a session", insertTie, tie("risk", "r1", "delivered_to", "ses_b", true), 17},
-		{"a tie of a comment that no row holds", insertTie, tie("comment", "no-uuid", "authored_by", "carol", true), 18},
-		{"a tie of a comment written later", insertTie, tie("comment", nodeLater, "authored_by", "carol", true), 19},
+		{"a link of a delivery with no record of it", insertTie, tie("comment", nodeOfSession, "delivered_to", "ses_b", true), 16},
+		{"a tie of a comment that no row holds", insertTie, tie("comment", "no-uuid", "authored_by", "carol", true), 17},
+		{"a tie of a comment written later", insertTie, tie("comment", nodeLater, "authored_by", "carol", true), 18},
 		{"a session tied to a third person after many deliveries, with one of its own in the same save", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			values ('comment', '` + nodeOnIssue + `', 'delivered_to', 'session', 'ses_b', now(), '{}', 0, true),
-			       ('session', 'ses_b', 'alias_of', 'person', 'dora', now(), '{}', 0, true)`, nil, 22},
+			values ('session', 'ses_b', 'alias_of', 'person', 'dora', now(), '{}', 0, true);
+			` + attemptReaches(nodeOnIssue, "ses_b"), nil, 20},
+		{"a copy of a comment that no row holds", copyReaches(nodeGone, "ses_b"), nil, 22},
+		{"a direct post that reached a session, and that a person wrote", `
+			insert into comments (id, direct_session_id, author, body) values ('` + nodeDirect + `', 'ses_b', '{"kind":"user","id":"alice"}', 'To an agent');
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ('comment', '` + nodeDirect + `', 'authored_by', 'person', 'alice', now(), '{}', 0, true);
+			` + attemptReaches(nodeDirect, "ses_b") + `;
+			` + copyReaches(nodeDirect, "ses_b"), nil, 22},
 
 		{"a comment edited", `update comments set body = 'Edited', edited_at = now() where id = '` + nodeOnIssue + `'`, nil, 22},
 		{"a comment's time moved to another day", `update comments set created_at = created_at - interval '1 day' where id = '` + nodeOnIssue + `'`, nil, 22},
@@ -190,18 +231,24 @@ func TestThePersonNodesFunctionsRunAsTheirOwnerForTheirTriggersAlone(t *testing.
 	}
 	const owners = " definer=true search_path=pg_catalog, public, pg_temp public=false"
 	if want := []string{
-		"person_nodes_bring" + owners, "person_nodes_lists definer=false  public=true", "person_nodes_lock" + owners, "person_nodes_note_comment" + owners,
-		"person_nodes_note_document" + owners, "person_nodes_note_tie" + owners, "person_nodes_settle" + owners,
+		"person_nodes_bring" + owners, "person_nodes_lists definer=false  public=true", "person_nodes_lock" + owners, "person_nodes_note_attempt" + owners,
+		"person_nodes_note_comment" + owners, "person_nodes_note_document" + owners, "person_nodes_note_published" + owners,
+		"person_nodes_note_reached" + owners, "person_nodes_note_recipient" + owners, "person_nodes_note_tie" + owners, "person_nodes_settle" + owners,
 	}; !slices.Equal(functions, want) {
 		t.Errorf("the functions of person_nodes are\n%s\nwant\n%s", strings.Join(functions, "\n"), strings.Join(want, "\n"))
 	}
 }
 
-func beginTies(t *testing.T, s *Store, what string, ties ...[]any) (pgx.Tx, int32) {
+func tieOf(kind, id, relation, login string, asserted bool) string {
+	return fmt.Sprintf(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ('%s', '%s', '%s', 'person', '%s', now(), '{"kind":"system","id":"test"}', 0, %t)`, kind, id, relation, login, asserted)
+}
+
+func beginSave(t *testing.T, s *Store, what string, statements ...string) (pgx.Tx, int32) {
 	t.Helper()
 	tx, pid := beginTitlesWrite(t, s, what)
-	for _, tie := range ties {
-		if _, err := tx.Exec(t.Context(), insertTie, tie...); err != nil {
+	for _, statement := range statements {
+		if _, err := tx.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
@@ -224,40 +271,83 @@ func commitBehind(t *testing.T, s *Store, what string, first pgx.Tx, second pgx.
 	}
 }
 
-func TestTwoSavesThatMeetLeavePersonNodesAsTheGraph(t *testing.T) {
+func TestTwoSavesThatMeetLeavePersonNodesAsTheirSources(t *testing.T) {
 	t.Parallel()
 	s := openTestStore(t)
 	seedPersonNodeOwners(t, s)
-	delivery := func(session string) []any { return []any{"comment", nodeOnIssue, "delivered_to", session, true} }
-	owner := func(session, login string, asserted bool) []any {
-		return []any{"session", session, "alias_of", login, asserted}
+	owner := func(session, login string, asserted bool) string {
+		return tieOf("session", session, "alias_of", login, asserted)
 	}
 
-	first, _ := beginTies(t, s, "a delivery to a session of nobody", delivery("ses_one"))
-	second, pid := beginTies(t, s, "that session's first tie", owner("ses_one", "alice", true))
-	commitBehind(t, s, "a delivery, then the session's first tie", first, second, pid)
-	requirePersonNodesKept(t, s, "a delivery, then the session's first tie", 1)
+	first, _ := beginSave(t, s, "a mention that reached a session of nobody", attemptReaches(nodeOnIssue, "ses_one"))
+	second, pid := beginSave(t, s, "that session's first tie", owner("ses_one", "alice", true))
+	commitBehind(t, s, "a mention, then the session's first tie", first, second, pid)
+	requirePersonNodesKept(t, s, "a mention, then the session's first tie", 1)
 
-	first, _ = beginTies(t, s, "a session's first tie", owner("ses_two", "bob", true))
-	second, pid = beginTies(t, s, "a delivery to that session", delivery("ses_two"))
-	commitBehind(t, s, "a session's first tie, then a delivery", first, second, pid)
-	requirePersonNodesKept(t, s, "a session's first tie, then a delivery", 2)
+	first, _ = beginSave(t, s, "a session's first tie", owner("ses_two", "bob", true))
+	second, pid = beginSave(t, s, "a copy to that session", copyReaches(nodeOnIssue, "ses_two"))
+	commitBehind(t, s, "a session's first tie, then a copy", first, second, pid)
+	requirePersonNodesKept(t, s, "a session's first tie, then a copy", 2)
 
-	first, _ = beginTies(t, s, "the tie ended", owner("ses_two", "bob", false))
-	second, pid = beginTies(t, s, "the tie stated again meanwhile", owner("ses_two", "bob", true))
+	first, _ = beginSave(t, s, "the tie ended", owner("ses_two", "bob", false))
+	second, pid = beginSave(t, s, "the tie stated again meanwhile", owner("ses_two", "bob", true))
 	commitBehind(t, s, "a tie ended beside a save that states it again", first, second, pid)
 	requirePersonNodesKept(t, s, "a tie ended beside a save that states it again", 2)
 
+	more := func(n int) string { return fmt.Sprintf("7292c000-0000-4000-8000-0000000001%02d", n) }
 	execFixture(t, t.Context(), s, "more comments", `
 		insert into comments (id, issue_key, author, body, created_at)
-		select ('7292c000-0000-4000-8000-0000000001' || lpad(n::text, 2, '0'))::uuid, 'PNODE-1', '{"kind":"user","id":"alice"}', 'More', '2026-12-01T10:30:00Z' from generate_series(1, 4) n`)
-	more := func(n int, session string) []any {
-		return []any{"comment", fmt.Sprintf("7292c000-0000-4000-8000-0000000001%02d", n), "delivered_to", session, true}
-	}
-	first, _ = beginTies(t, s, "deliveries to alice, then bob", more(1, "ses_one"), more(2, "ses_two"))
-	second, pid = beginTies(t, s, "deliveries to bob, then alice", more(3, "ses_two"), more(4, "ses_one"))
+		select ('7292c000-0000-4000-8000-0000000001' || lpad(n::text, 2, '0'))::uuid, 'PNODE-1', '{"kind":"user","id":"alice"}', 'More', '2026-12-01T10:30:00Z' from generate_series(1, 8) n`)
+	first, _ = beginSave(t, s, "mentions to alice, then bob", attemptReaches(more(1), "ses_one"), attemptReaches(more(2), "ses_two"))
+	second, pid = beginSave(t, s, "mentions to bob, then alice", attemptReaches(more(3), "ses_two"), attemptReaches(more(4), "ses_one"))
 	commitBehind(t, s, "two persons in opposite order", first, second, pid)
 	requirePersonNodesKept(t, s, "two persons in opposite order", 6)
+
+	for n, order := range []string{"the row of the recipient, then the sending", "the sending, then the row of the recipient"} {
+		var event string
+		if err := s.Pool.QueryRow(t.Context(), eventAbout(more(5+n))+` returning id::text`).Scan(&event); err != nil {
+			t.Fatalf("append an event about a comment: %v", err)
+		}
+		halves := []string{recipientOf(event, "ses_one"), sendingTo(event, "ses_one")}
+		if n == 1 {
+			slices.Reverse(halves)
+		}
+		first, _ = beginSave(t, s, order, halves[0])
+		second, pid = beginSave(t, s, order, halves[1])
+		commitBehind(t, s, order, first, second, pid)
+		requirePersonNodesKept(t, s, order, 7+n)
+	}
+}
+
+// One save writes the two records of a copy, each first once, and the outbox writes the sending alone where the event's
+// own save wrote the row.
+func TestAListShowsACommentWhicheverRecordOfItsCopyComesFirst(t *testing.T) {
+	t.Parallel()
+	s := openTestStore(t)
+	seedPersonNodeOwners(t, s)
+	execFixture(t, t.Context(), s, "a session of alice", tieOf("session", "ses_a", "alias_of", "alice", true))
+	atCommit := func(event string) string {
+		return strings.Replace(recipientOf(event, "ses_a"), "1, false, false", "1, false, true", 1)
+	}
+	for n, copied := range []struct {
+		what  string
+		saves func(event string) []string
+	}{
+		{"the row, then the sending", func(event string) []string { return []string{recipientOf(event, "ses_a"), sendingTo(event, "ses_a")} }},
+		{"the sending, then the row", func(event string) []string { return []string{sendingTo(event, "ses_a"), recipientOf(event, "ses_a")} }},
+		{"the row with its event, then the sending", func(event string) []string { return []string{atCommit(event), sendingTo(event, "ses_a")} }},
+	} {
+		comment := []string{nodeOnIssue, nodeOnDocument, nodeGone}[n]
+		var event string
+		if err := s.Pool.QueryRow(t.Context(), eventAbout(comment)+` returning id::text`).Scan(&event); err != nil {
+			t.Fatalf("%s: append the event: %v", copied.what, err)
+		}
+		for half, save := range copied.saves(event) {
+			requirePersonNodesKept(t, s, fmt.Sprintf("%s, %d of its 2 records written", copied.what, half), n)
+			execFixture(t, t.Context(), s, copied.what, save)
+		}
+		requirePersonNodesKept(t, s, copied.what, n+1)
+	}
 }
 
 func TestARepairBesideACommentsFirstTieIsBroughtRightByHand(t *testing.T) {
@@ -306,48 +396,70 @@ func TestASaveReadsNoTieThatItDoesNotChange(t *testing.T) {
 	s := openTestStore(t)
 	seedPersonNodeOwners(t, s)
 	const others = 300
-	execFixture(t, t.Context(), s, "deliveries of one comment to the sessions of others", `
+	execFixture(t, t.Context(), s, "one comment that reached the sessions of others, and others that reached alice's", `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+		select '`+nodeOnIssue+`', 'session:other-' || n, 1, 'btw', 'other-' || n, 'sent' from generate_series(1, $1::int) n`, others)
+	execFixture(t, t.Context(), s, "the persons of these sessions", `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		select 'comment', $1, 'delivered_to', 'session', 'other-' || n, now(), '{}'::jsonb, 0, true from generate_series(1, $2::int) n
+		select 'session', 'other-' || n, 'alias_of', 'person', 'other-' || n % 7, now(), '{}'::jsonb, 0, true from generate_series(1, $1::int) n
 		union all
-		select 'session', 'other-' || n, 'alias_of', 'person', 'other-' || n % 7, now(), '{}'::jsonb, 0, true from generate_series(1, $2::int) n
-		union all
-		select 'comment', 'gone-' || n, 'delivered_to', 'session', 'ses_a', now(), '{}'::jsonb, 0, true from generate_series(1, $2::int) n
-		union all
-		select 'session', 'ses_a', 'alias_of', 'person', 'alice', now(), '{}'::jsonb, 0, true`, nodeOnIssue, others)
-	if err := testdb.ExecSetupMaintenance(t.Context(), s.Pool, `vacuum (analyze) graph_tuples`); err != nil {
-		t.Fatalf("vacuum graph_tuples: %v", err)
+		select 'session', 'ses_a', 'alias_of', 'person', 'alice', now(), '{}'::jsonb, 0, true`, others)
+	execFixture(t, t.Context(), s, "the events of the others", `
+		insert into events (seq, type, actor, payload, notify)
+		select n, 'comment.created', '{"kind":"session","id":"ses_writer"}', jsonb_build_object('id', md5('gone-' || n)::uuid), false from generate_series(1, $1::int) n`, others)
+	execFixture(t, t.Context(), s, "their copies to alice's session", `
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		select id, 'session', 'ses_a', 'route', 1, false, true, created_at from events where actor ->> 'id' = 'ses_writer';
+		update event_delivery_state set published_destinations = '{notifications.agent.ses_a}'`)
+	if err := testdb.ExecSetupMaintenance(t.Context(), s.Pool, `vacuum (analyze) graph_tuples, comment_deliveries, event_recipients, event_delivery_state`); err != nil {
+		t.Fatalf("vacuum what person_nodes reads: %v", err)
 	}
-	visited := func(what, statement string, args ...any) (rows int) {
+	visited := func(what, statement string, args ...any) int {
 		t.Helper()
 		tx, _ := beginTitlesWrite(t, s, what)
-		for _, step := range []string{statement, `set constraints all immediate`} {
-			if _, err := tx.Exec(t.Context(), step, args...); err != nil {
+		read := func() (rows int) {
+			t.Helper()
+			if err := tx.QueryRow(t.Context(), `
+				select sum(pg_stat_get_xact_tuples_returned(relation)) from (
+					select unnest(array['graph_tuples', 'comment_deliveries', 'event_recipients', 'event_delivery_state']::regclass[])::oid as relation
+					union all
+					select indexrelid from pg_index where indrelid = any(array['graph_tuples', 'comment_deliveries', 'event_recipients', 'event_delivery_state']::regclass[])) read`).Scan(&rows); err != nil {
+				t.Fatalf("%s: read how many rows it visited: %v", what, err)
+			}
+			return rows
+		}
+		before := read()
+		if _, err := tx.Exec(t.Context(), statement, args...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if !strings.HasPrefix(statement, "select") {
+			before = read()
+			if _, err := tx.Exec(t.Context(), `set constraints all immediate`); err != nil {
 				t.Fatalf("%s: %v", what, err)
 			}
-			args = nil
 		}
-		if err := tx.QueryRow(t.Context(), `
-			select sum(pg_stat_get_xact_tuples_returned(relation)) from (
-				select 'graph_tuples'::regclass::oid as relation union all select indexrelid from pg_index where indrelid = 'graph_tuples'::regclass) read`).Scan(&rows); err != nil {
-			t.Fatalf("%s: read how many ties it visited: %v", what, err)
-		}
+		rows := read() - before
 		if err := tx.Rollback(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		return rows
 	}
-	if rows := visited("a delivery to a session of alice", insertTie, "comment", nodeOnIssue, "delivered_to", "ses_a", true); rows > 20 {
-		t.Errorf("a delivery visits %d ties at its commit, want the few that it and its session hold, not the %d that the comment has", rows, others)
+	for _, delivery := range []struct{ what, statement string }{
+		{"a mention that reached a session of alice", attemptReaches(nodeOnIssue, "ses_a")},
+		{"a copy that reached it", copyReaches(nodeOnIssue, "ses_a")},
+	} {
+		if rows := visited(delivery.what, delivery.statement); rows > 40 {
+			t.Errorf("%s: its commit visits %d rows, want the few of this session and comment, not the %d that the comment has", delivery.what, rows, others)
+		}
 	}
 	if rows := visited("the tie of a session to its person stated again", insertTie, "session", "ses_a", "alias_of", "alice", true); rows > 20 {
-		t.Errorf("a repeated tie of a session visits %d ties at its commit, want the session's newest few, not its %d deliveries", rows, others)
+		t.Errorf("a repeated tie of a session visits %d rows at its commit, want the session's newest few, not its %d deliveries", rows, others)
 	}
 	if rows := visited("the first tie of the session to another person", insertTie, "session", "ses_a", "alias_of", "bob", true); rows < others {
-		t.Errorf("the first tie of a session visits %d ties, want its %d deliveries, so the count would not notice a repeated tie that reads them", rows, others)
+		t.Errorf("the first tie of a session visits %d rows, want its %d deliveries, so the count would not notice a repeated tie that reads them", rows, others)
 	}
 	if rows := visited("the same entry with no session named", `select person_nodes_bring(array['alice'], array['comment'], array[$1::text], array[null::text])`, nodeOnIssue); rows < others {
-		t.Errorf("without a session named the function visits %d ties, want the comment's %d, so the count would not notice a save that reads them", rows, others)
+		t.Errorf("without a session named the function visits %d rows, want the comment's %d, so the count would not notice a save that reads them", rows, others)
 	}
 }
 
@@ -373,7 +485,7 @@ func TestACommitWaitsForAPersonAfterItsEveryOtherLock(t *testing.T) {
 	if _, err := holder.Exec(t.Context(), `select person_nodes_lock('person-nodes-person', array['alice'])`); err != nil {
 		t.Fatalf("hold the person: %v", err)
 	}
-	save, pid := beginTies(t, s, "a tie before an issue's parent changes", []any{"comment", nodeOnIssue, "authored_by", "alice", true})
+	save, pid := beginSave(t, s, "a tie before an issue's parent changes", tieOf("comment", nodeOnIssue, "authored_by", "alice", true))
 	if _, err := save.Exec(t.Context(), `insert into issues (key, project_key, number, title, created_by, rank, parent_key)
 		values ('PNODE-2', 'PNODE', 2, 'A child', '{"kind":"user","id":"alice"}', 'V', 'PNODE-1')`); err != nil {
 		t.Fatalf("write a child issue after the tie: %v", err)
@@ -414,7 +526,18 @@ func eventTriggersThatPassOver(t *testing.T, s *Store, appends string) []string 
 	if _, err := tx.Exec(t.Context(), appends); err != nil {
 		t.Fatalf("append an event: %v", err)
 	}
-	idle := insertTriggersThatPassOver(t, tx, "events", `select * from events order by id desc limit 1`)
+	idle := append(insertTriggersThatPassOver(t, tx, "events", `select * from events order by id desc limit 1`),
+		insertTriggersThatPassOver(t, tx, "event_delivery_state", `select * from event_delivery_state order by id desc limit 1`)...)
+	var updated int
+	var onUpdate []string
+	if err := tx.QueryRow(t.Context(), `
+		select pg_stat_get_xact_tuples_updated(tgrelid), array_agg(tgrelid::regclass || '.' || tgname) from pg_trigger
+		where not tgisinternal and tgrelid = 'event_delivery_state'::regclass and tgtype & (4 | 16) = 16 group by tgrelid`).Scan(&updated, &onUpdate); err != nil {
+		t.Fatalf("read how many rows of event_delivery_state the append changed: %v", err)
+	}
+	if updated == 0 {
+		idle = append(idle, onUpdate...)
+	}
 	if err := tx.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -571,11 +694,17 @@ func TestNoOtherCommitTimeTriggerRunsBesideOrBehindPersonNodes(t *testing.T) {
 	seedPersonNodeOwners(t, s)
 	settle := []string{"person_node_notes.person_nodes_settle"}
 	want := map[string][]string{
-		"artifacts.person_nodes_note_document":         settle,
-		"comments.person_nodes_note_comment_deleted":   settle,
-		"comments.person_nodes_note_comment_updated":   settle,
-		"graph_tuples.person_nodes_note_tie":           settle,
-		"decision_keeps.decision_keeps_make_agreement": {"agreements.agreements_state_old_decision_written"},
+		"artifacts.person_nodes_note_document":       settle,
+		"comments.person_nodes_note_comment_deleted": settle,
+		"comments.person_nodes_note_comment_updated": settle,
+		"graph_tuples.person_nodes_note_tie":         settle,
+
+		"event_recipients.person_nodes_note_recipient":              settle,
+		"event_delivery_state.person_nodes_note_published_inserted": settle,
+		"event_delivery_state.person_nodes_note_published_updated":  settle,
+		"comment_deliveries.person_nodes_note_attempt_inserted":     settle,
+		"comment_deliveries.person_nodes_note_attempt_updated":      settle,
+		"decision_keeps.decision_keeps_make_agreement":              {"agreements.agreements_state_old_decision_written"},
 	}
 	const feedEvent = `select append_controller_feed('PNODE', 1, 'issue.created', '{"kind":"user","id":"alice"}', '[]', 'Created')`
 	const followLink = "comment_thread_follows.comment_thread_follows_link"
@@ -608,89 +737,160 @@ func TestNoOtherCommitTimeTriggerRunsBesideOrBehindPersonNodes(t *testing.T) {
 	}
 }
 
-func TestThePersonNodesFillWritesWhatWasStoredBeforeTheTriggers(t *testing.T) {
+// Each older build left the deliveries of its time in another shape, and the link delivered_to alone stood for all of
+// them. The migrations give each its record before the functions read it, so no comment leaves a list.
+func TestEachDeliveryOfThePastKeepsItsCommentOnTheList(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	s := openMigratedTestStore(t, migrationBefore(t, personNodesTableVersion))
+	s := openMigratedTestStore(t, migrationBefore(t, reachedAtVersion))
 	seedPersonNodeOwners(t, s)
-	const stored = 2*PersonNodesFillBatch + 1
-	execFixture(t, ctx, s, "comments stored before the triggers", `
+	past := func(n int) string { return fmt.Sprintf("7292c000-0000-4000-8000-0000000002%02d", n) }
+	execFixture(t, ctx, s, "the comments and the session of alice", `
 		insert into comments (id, issue_key, author, body, created_at)
-		select md5('stored-' || n)::uuid, 'PNODE-1', '{"kind":"user","id":"alice"}', 'Stored ' || n, timestamptz '2026-11-01T00:00:00Z' + n * interval '7 minutes'
-		from generate_series(1, $1::int) n`, stored)
-	execFixture(t, ctx, s, "their deliveries, and what the person wrote", `
-		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		select 'comment', md5('stored-' || n)::uuid::text, 'delivered_to', 'session', 'ses_' || n % 3, now(), '{}'::jsonb, 0, true from generate_series(1, $1::int) n
-		union all
-		select 'comment', '`+nodeOfSession+`', 'authored_by', 'person', 'bob', now(), '{}', 0, true
-		union all
-		select 'session', 'ses_' || n % 3, 'alias_of', 'person', 'alice', now(), '{}', 0, true from generate_series(1, 30) n`, stored)
-	const ofOthers = stored/3 + 1 + 8
-	for _, tie := range []struct{ what, rows string }{
-		{"a session of alice that is carol's too, and one that was dave's", `('session', 'ses_0', 'alias_of', 'person', 'carol', true), ('session', 'ses_1', 'alias_of', 'person', 'dave', true)`},
-		{"the end of dave's", `('session', 'ses_1', 'alias_of', 'person', 'dave', false)`},
-		{"a session of carol alone, with a delivery stated two times and one that ends", `('session', 'ses_c', 'alias_of', 'person', 'carol', true),
-			('comment', md5('stored-1')::uuid::text, 'delivered_to', 'session', 'ses_c', true), ('comment', md5('stored-2')::uuid::text, 'delivered_to', 'session', 'ses_c', true)`},
-		{"the second statement and the end", `('comment', md5('stored-1')::uuid::text, 'delivered_to', 'session', 'ses_c', true), ('comment', md5('stored-2')::uuid::text, 'delivered_to', 'session', 'ses_c', false)`},
-		{"what erin, who has no session, wrote", `('comment', md5('stored-3')::uuid::text, 'authored_by', 'person', 'erin', true), ('comment', md5('stored-4')::uuid::text, 'authored_by', 'person', 'erin', true),
-			('comment', md5('stored-5')::uuid::text, 'authored_by', 'person', 'erin', true), ('comment', md5('stored-6')::uuid::text, 'authored_by', 'person', 'erin', true),
-			('risk', 'r-erins', 'authored_by', 'person', 'erin', true), ('block', 'lens/l-erins#f1', 'authored_by', 'person', 'erin', true)`},
-		{"one that she wrote no more", `('comment', md5('stored-6')::uuid::text, 'authored_by', 'person', 'erin', false)`},
-		{"a delivery to alice's session of a comment that she writes later", `('comment', '` + nodeOnIssue + `', 'delivered_to', 'session', 'ses_2', true)`},
-		{"nodes of kinds that no list shows, and a delivery to a session of nobody", `('issue', 'PNODE-1', 'authored_by', 'person', 'erin', true), ('block', 'PNODE-1/spec#b1', 'authored_by', 'person', 'erin', true),
-			('ask', 'ask-1', 'delivered_to', 'session', 'ses_c', true), ('comment', md5('stored-7')::uuid::text, 'delivered_to', 'session', 'ses_nobodys', true)`},
+		select ('7292c000-0000-4000-8000-0000000002' || lpad(n::text, 2, '0'))::uuid, 'PNODE-1', '{"kind":"user","id":"alice"}', 'Past', '2026-12-01T10:30:00Z' from generate_series(1, 9) n;
+		`+tieOf("session", "ses_a", "alias_of", "alice", true))
+	link := func(comment string) string {
+		return `; insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ('comment', '` + comment + `', 'delivered_to', 'session', 'ses_a', '2026-12-01T10:30:03Z', '{}', 0)`
+	}
+	attempt := func(comment, target, session, state string) string {
+		return `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
+			values ('` + comment + `', '` + target + `', 1, 'btw', ` + session + `, '` + state + `', '2026-12-01T10:30:00Z')`
+	}
+	const row, copied, sent, failed, refused, kept, answer, sentThenFailed, unnamed = 1, 2, 3, 4, 5, 6, 7, 8, 9
+	published := func(kind, comment, session string) string {
+		return `insert into events (seq, type, actor, payload, notify)
+			values (0, '` + kind + `', '{"kind":"session","id":"ses_writer"}', jsonb_build_object('id', '` + comment + `'), false);
+			` + sendingTo(eventJustWritten, session)
+	}
+	for _, stored := range []struct{ what, sql string }{
+		{"a copy whose row has no comment_id", copyReaches(past(row), "ses_a") + `; update event_recipients set comment_id = null` + link(past(row))},
+		{"an agent's comment whose copy has no row", published("comment.created", past(copied), "ses_a") + link(past(copied))},
+		{"an attempt that is sent", attempt(past(sent), "session:ses_a", "'ses_a'", "sent") + link(past(sent))},
+		{"an attempt that failed after it reached its session", attempt(past(failed), "session:ses_a", "'ses_a'", "failed") + link(past(failed))},
+		{"an attempt that failed before", attempt(past(refused), "session:ses_a", "'ses_a'", "failed")},
+		{"an attempt that waits for a role", attempt(past(kept), "role:tester", "null", "queued")},
+		{"an answer sent to the session", published("ask.answered", past(answer), "ses_a")},
+		{"an attempt that is sent and fails later", attempt(past(sentThenFailed), "session:ses_a", "'ses_a'", "sent") + link(past(sentThenFailed))},
+		{"a copy to a session of nobody", published("comment.edited", past(unnamed), "ses_nobodys")},
 	} {
-		execFixture(t, ctx, s, tie.what, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, asserted, at, who, source_event)
-			select held.*, now(), '{}'::jsonb, 0 from (values `+tie.rows+`) held`)
+		execFixture(t, ctx, s, stored.what, stored.sql)
+	}
+	const listed = `select count(*) from person_nodes where login = 'alice' and received`
+	var before int
+	if err := s.Pool.QueryRow(ctx, listed).Scan(&before); err != nil || before != 5 {
+		t.Fatalf("the build before lists %d comments that alice received (error %v), want 5", before, err)
 	}
 
-	migrateAbove(t, s, migrationBefore(t, personNodesTableVersion), personNodesDocumentsVersion)
-	execFixture(t, ctx, s, "after the triggers, that alice wrote what had reached her", insertTie, "comment", nodeOnIssue, "authored_by", "alice", true)
-	execFixture(t, ctx, s, "erin's first session", insertTie, "session", "ses_e", "alias_of", "erin", true)
-	execFixture(t, ctx, s, "after the triggers, a delivery to erin of what she had written", `
+	migrateAbove(t, s, migrationBefore(t, reachedAtVersion), noDeliveryNotesVersion)
+	requirePersonNodesKept(t, s, "after the migrations, before the fill", 5)
+	execFixture(t, ctx, s, "the later failure", `update comment_deliveries set state = 'failed', error = 'not taken' where comment_id = '`+past(sentThenFailed)+`'`)
+	execFixture(t, ctx, s, "the tie of alice stated by a repair", `select person_nodes_bring(array_agg(login), array_agg(kind), array_agg(id), array_agg(null::text)) from person_nodes`)
+	requirePersonNodesKept(t, s, "after each row was asked for again", 5)
+
+	read := func(what, query string) []string {
+		t.Helper()
+		rows, err := s.Pool.Query(ctx, query)
+		if err != nil {
+			t.Fatalf("read %s: %v", what, err)
+		}
+		found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read %s: %v", what, err)
+		}
+		return found
+	}
+	const recipients = `select concat_ws(' ', right(comment_id::text, 1), addressee, reason, place, person_words, at_commit) from event_recipients order by event_id`
+	if got, want := read("the recipients", recipients), []string{"1 ses_a route 1 f f", "2 ses_a published 1 f f", "9 ses_nobodys published 1 f f"}; !slices.Equal(got, want) {
+		t.Errorf("the recipients are %q, want %q", got, want)
+	}
+
+	filled, err := FillPersonNodes(ctx, s.Pool)
+	if err != nil {
+		t.Fatalf("FillPersonNodes: %v", err)
+	}
+	if want := (PersonNodesFilled{Attempts: 1, People: []PersonNodesOfPerson{{Rows: 5}}}); !reflect.DeepEqual(filled, want) {
+		t.Errorf("the fill did %+v, want %+v", filled, want)
+	}
+	const reached = `select right(comment_id::text, 1) || coalesce(to_char(reached_at at time zone 'UTC', ' HH24:MI:SS'), '') from comment_deliveries order by comment_id`
+	if got, want := read("the attempts", reached), []string{"3 10:30:00", "4 10:30:03", "5", "6", "8 10:30:00"}; !slices.Equal(got, want) {
+		t.Errorf("the attempts reached their sessions at %q, want %q", got, want)
+	}
+}
+
+func TestThePersonNodesFillPutsEachRowThatDiffersRightAndCountsIt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := openTestStore(t)
+	seedPersonNodeOwners(t, s)
+	const stored = 2*PersonNodesFillBatch + 1
+	execFixture(t, ctx, s, "the comments", `
+		insert into comments (id, issue_key, author, body, created_at)
+		select md5('stored-' || n)::uuid, 'PNODE-1', '{"kind":"user","id":"alice"}', 'Stored ' || n, timestamptz '2026-11-01T00:00:00Z' + n * interval '7 minutes'
+		from generate_series(1, `+strconv.Itoa(stored)+`) n;
+		insert into comments (id, direct_session_id, author, body) values ('`+nodeDirect+`', 'ses_0', '{"kind":"user","id":"alice"}', 'To an agent');
+		alter table comment_deliveries disable trigger comment_deliveries_reached`)
+	execFixture(t, ctx, s, "the attempts from before the mark", `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+		select md5('stored-' || n)::uuid, 'session:ses_' || n % 3, 1, 'btw', 'ses_' || n % 3, 'sent' from generate_series(1, `+strconv.Itoa(stored)+`) n;
+		`+attemptReaches(nodeDirect, "ses_0"))
+	execFixture(t, ctx, s, "the persons of their sessions", `
+		alter table comment_deliveries enable trigger comment_deliveries_reached;
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		values ('comment', md5('stored-3')::uuid::text, 'delivered_to', 'session', 'ses_e', now(), '{}', 0, true)`)
-	var both int
-	const wroteAndReceived = `select count(*) from person_nodes where wrote and received and (id, login) in (('` + nodeOnIssue + `', 'alice'), (md5('stored-3')::uuid::text, 'erin'))`
-	if err := s.Pool.QueryRow(ctx, wroteAndReceived).Scan(&both); err != nil {
-		t.Fatalf("read the rows that a save wrote before the fill: %v", err)
-	}
-	if both != 2 {
-		t.Errorf("%d of the 2 rows that a save wrote before the fill say both that the person wrote the comment and that it reached them, want both: the fill does not look at them again", both)
-	}
+		select 'session', 'ses_' || n % 3, 'alias_of', 'person', 'alice', now(), '{}'::jsonb, 0, true from generate_series(1, 30) n
+		union all
+		select 'session', 'ses_0', 'alias_of', 'person', 'carol', now(), '{}'::jsonb, 0, true
+		union all
+		select 'session', 'ses_1', 'alias_of', 'person', 'dave', now(), '{}'::jsonb, 0, asserted from unnest(array[true, false]) asserted`)
+	execFixture(t, ctx, s, "comments that erin wrote and received, wrote, and wrote no more", tieOf("session", "ses_e", "alias_of", "erin", true)+`;
+		`+tieOf("comment", nodeOfSession, "authored_by", "erin", true)+`;
+		`+tieOf("comment", nodeOnDocument, "authored_by", "erin", true)+`;
+		`+tieOf("comment", nodeOnIssue, "authored_by", "erin", true)+`;
+		`+tieOf("comment", nodeOnIssue, "authored_by", "erin", false)+`;
+		`+attemptReaches(nodeOfSession, "ses_e"))
+	const ofCarol = stored / 3
+	requirePersonNodesKept(t, s, "before the rows go wrong", stored+ofCarol+2)
+
+	execFixture(t, ctx, s, "the rows lost, and three that are wrong", `
+		truncate person_nodes, person_node_hours;
+		insert into person_nodes (kind, id, login, wrote, received) values
+		('comment', '`+nodeOfSession+`', 'erin', true, false), ('comment', '`+nodeGone+`', 'erin', true, false), ('comment', '`+nodeDirect+`', 'alice', true, true)`)
 	execFixture(t, ctx, s, "a fill that stopped after one batch", `
 		select person_nodes_bring(array_agg('alice'::text), array_agg('comment'::text), array_agg(id::text), array_agg(null::text))
 		from (select id from comments where body like 'Stored %' order by created_at limit $1) c`, PersonNodesFillBatch)
 
-	beside, besidePID := beginTies(t, s, "a delivery beside the fill", []any{"comment", nodeOnDocument, "delivered_to", "ses_1", true})
-	if _, err := beside.Exec(ctx, `set constraints all immediate`); err != nil {
-		t.Fatalf("run the save's work of the commit: %v", err)
-	}
-	var wrote int64
-	filled := make(chan error, 1)
+	beside, _ := beginSave(t, s, "a mention that reached alice, and a send that holds an attempt", attemptReaches(nodeOnDocument, "ses_1"),
+		`update comment_deliveries set claimed_at = now() where comment_id = md5('stored-1')::uuid`, `set constraints all immediate`)
+	var filled PersonNodesFilled
+	ended := make(chan error, 1)
 	go func() {
 		var err error
-		wrote, err = FillPersonNodes(ctx, s.Pool)
-		filled <- err
+		filled, err = FillPersonNodes(ctx, s.Pool)
+		ended <- err
 	}()
-	testwait.Eventually(t, "the fill to wait for the person that the save holds", func() bool {
-		var waits bool
-		if err := s.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
-			where datname = current_database() and $1::integer = any(pg_blocking_pids(pid)))`, besidePID).Scan(&waits); err != nil {
-			t.Fatalf("read who waits for the save beside the fill: %v", err)
+	testwait.Eventually(t, "the fill to mark each attempt but the one that the send holds", func() bool {
+		var unmarked int
+		if err := s.Pool.QueryRow(ctx, `select count(*) from comment_deliveries where reached_at is null`).Scan(&unmarked); err != nil {
+			t.Fatalf("count the attempts with no mark: %v", err)
 		}
-		return waits
+		return unmarked == 1
 	})
 	if err := beside.Commit(ctx); err != nil {
-		t.Fatalf("commit the delivery beside the fill: %v", err)
+		t.Fatalf("commit the save beside the fill: %v", err)
 	}
-	if err := testwait.Receive(t, "the fill", filled); err != nil {
+	if err := testwait.Receive(t, "the fill", ended); err != nil {
 		t.Fatalf("FillPersonNodes: %v", err)
 	}
-	if want := int64(stored - PersonNodesFillBatch + 1 + ofOthers - 1); wrote != want {
-		t.Errorf("the fill wrote %d rows, want the %d that no batch and no trigger had written", wrote, want)
+	want := PersonNodesFilled{Attempts: stored + 1, People: []PersonNodesOfPerson{
+		{Rows: stored + 1, Added: stored - PersonNodesFillBatch, Removed: 1, Direct: 1},
+		{Rows: ofCarol, Added: ofCarol},
+		{Rows: 2, Added: 1, Changed: 1, Removed: 1},
+		{},
+	}}
+	if !reflect.DeepEqual(filled, want) {
+		t.Errorf("the fill did %+v, want %+v", filled, want)
 	}
-	requirePersonNodesKept(t, s, "after the fill", stored+3+ofOthers)
+	requirePersonNodesKept(t, s, "after the fill", stored+ofCarol+3)
 
 	var vacuums int
 	if err := s.Pool.QueryRow(ctx, `select vacuum_count from pg_stat_user_tables where relid = 'person_nodes'::regclass`).Scan(&vacuums); err != nil {
@@ -699,7 +899,11 @@ func TestThePersonNodesFillWritesWhatWasStoredBeforeTheTriggers(t *testing.T) {
 	if vacuums != 1 {
 		t.Errorf("the fill vacuumed the table %d times, want once, so that a page can read its index alone", vacuums)
 	}
-	if again, err := FillPersonNodes(ctx, s.Pool); err != nil || again != 0 {
-		t.Errorf("a second fill wrote %d rows (error %v), want none", again, err)
+	for n := range want.People {
+		want.People[n] = PersonNodesOfPerson{Rows: want.People[n].Rows}
+	}
+	want.Attempts = 0
+	if again, err := FillPersonNodes(ctx, s.Pool); err != nil || !reflect.DeepEqual(again, want) {
+		t.Errorf("a second fill did %+v (error %v), want %+v", again, err, want)
 	}
 }

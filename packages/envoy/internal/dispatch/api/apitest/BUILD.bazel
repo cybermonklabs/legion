@@ -429,6 +429,7 @@ go_library(
         "queued_delivery_store.go",
         "rank_across_projects.go",
         "rank_across_projects_rig.go",
+        "reached_session.go",
         "read_class_drive.go",
         "read_class_drive_rig.go",
         "read_class_drive_seed.go",

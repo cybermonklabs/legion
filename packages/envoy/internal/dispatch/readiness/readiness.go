@@ -18,7 +18,7 @@ const (
 	PassMovedPostWritersCopy        = "moved-post-writers-copy"
 	PassWorkflowStepOrderFill       = "workflow-step-order-fill"
 	PassWorkflowTaskAttemptKeysFill = "workflow-task-attempt-keys-fill"
-	PassPersonNodesFill             = "person-nodes-fill"
+	PassPersonNodesFromRecords      = "person-nodes-from-records"
 	PassParentStatusRepair          = "parent-status-repair"
 	PassProjectOwners               = "project-owners"
 	PassDashboardAssets             = "dashboard-assets"
@@ -141,9 +141,9 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 			query: `select exists (select 1 from public.workflow_step_fill where singleton and done)`},
 		{name: PassWorkflowTaskAttemptKeysFill, table: "workflow_task_attempt_keys_fill",
 			query: store.WorkflowTaskAttemptKeysReadySQL},
-		{name: PassPersonNodesFill, table: "release_pass_receipts",
+		{name: PassPersonNodesFromRecords, table: "release_pass_receipts",
 			query: releasePassReceiptQuery,
-			args:  []any{PassPersonNodesFill, build.ReleaseBuild}},
+			args:  []any{PassPersonNodesFromRecords, build.ReleaseBuild}},
 		{name: PassParentStatusRepair, table: "release_pass_receipts",
 			query: releasePassReceiptQuery,
 			args:  []any{PassParentStatusRepair, build.ReleaseBuild}, skip: !build.ParentStatusRepair},

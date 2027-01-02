@@ -130,7 +130,7 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 	}
 	onDocument := apitest.DecodeBody[model.Comment](t, written).ID
 	takenBack, gone, former := remark("dave", "Its tie is taken back."), remark("dave", "Its node is gone."), remark("bob", "It reached a former session.")
-	undelivered := remark("bob", "Its delivery is taken back.")
+	undelivered := remark("bob", "Its delivery failed.")
 	apitest.SeedExec(t, database, "the readers", `insert into people (email, member_kind) values ('alice', 'full'), ('carol', 'full')
 		on conflict (email) do update set member_kind = excluded.member_kind`)
 	apitest.SeedExec(t, database, "the private project", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'`)
@@ -146,6 +146,12 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 
 	apitest.SeedExec(t, database, "the owner of dave's sessions", `
 		insert into session_owners (session_id, login) select session, 'dave' from unnest(array['dave-now', 'dave-too', 'dave-former']) session`)
+	apitest.SeedReached(t, database, "dave-now", both, received)
+	apitest.SeedReached(t, database, "dave-too", both)
+	apitest.SeedReached(t, database, "dave-former", former)
+	apitest.SeedExec(t, database, "an attempt that failed", `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+		values ($1, 'session:dave-now', 1, 'btw', 'dave-now', 'failed')`, undelivered)
 	type tie struct {
 		fromKind, from, relation, toKind, to string
 		asserted                             bool
@@ -156,12 +162,6 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 		{"session", "dave-too", "alias_of", "person", "dave", true},
 		{"session", "dave-former", "alias_of", "person", "dave", true},
 		{"session", "dave-former", "alias_of", "person", "dave", false},
-		{"comment", both, "delivered_to", "session", "dave-now", true},
-		{"comment", both, "delivered_to", "session", "dave-too", true},
-		{"comment", received, "delivered_to", "session", "dave-now", true},
-		{"comment", former, "delivered_to", "session", "dave-former", true},
-		{"comment", undelivered, "delivered_to", "session", "dave-now", true},
-		{"comment", undelivered, "delivered_to", "session", "dave-now", false},
 		{"lens", lens, "part_of", "result", result, true},
 		{"block", finding, "part_of", "lens", lens, true},
 		{"risk", risk, "part_of", "lens", lens, true},

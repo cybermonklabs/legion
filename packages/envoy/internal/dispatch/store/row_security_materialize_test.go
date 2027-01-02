@@ -24,10 +24,11 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	}
 	requireNoOtherContentFile(t, rendered)
 	for name, render := range map[string]func() (string, error){
-		"20270101140020_direct_post_stamps":  RowSecurityDirectPostStampsSQL,
-		"20270101140050_direct_post_lookups": RowSecurityDirectPostLookupsSQL,
-		"20270101160000_going_rows_closed":   RowSecurityClosedRowsSQL,
-		replyPreviewKeysMigration:            RowSecurityReplyPreviewsSQL,
+		"20270101140020_direct_post_stamps":                   RowSecurityDirectPostStampsSQL,
+		"20270101140050_direct_post_lookups":                  RowSecurityDirectPostLookupsSQL,
+		"20270102034102_comment_deliveries_watermark_reached": RowSecurityReachedMarkSQL,
+		"20270101160000_going_rows_closed":                    RowSecurityClosedRowsSQL,
+		replyPreviewKeysMigration:                             RowSecurityReplyPreviewsSQL,
 	} {
 		sql, err := render()
 		if err != nil {

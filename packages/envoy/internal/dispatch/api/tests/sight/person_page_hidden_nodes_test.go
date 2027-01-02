@@ -54,7 +54,7 @@ func TestAPersonPageSaysNothingOfAPersonWhoseEveryNodeIsClosedToTheReader(t *tes
 	testserver.SeedAuthorOnlyComment(t, database, open.Key, model.Actor{Kind: "user", ID: "grace"}, "A remark grace keeps.")
 	node("person", "nora", "", "")
 	tie("session", "ses_nora", "alias_of", "person", "nora")
-	tie("comment", inPrivate.ID, "delivered_to", "session", "ses_nora")
+	apitest.SeedReached(t, database, "ses_nora", inPrivate.ID)
 	apitest.CreateThreadComment(t, handler, hidden.Key, map[string]any{"body": "Written there as well."}, "oscar")
 	gone := apitest.CreateThreadComment(t, handler, open.Key, map[string]any{"body": "Written for everyone, and gone."}, "oscar")
 	only := apitest.CreateThreadComment(t, handler, open.Key, map[string]any{"body": "All that mona wrote, and gone."}, "mona")

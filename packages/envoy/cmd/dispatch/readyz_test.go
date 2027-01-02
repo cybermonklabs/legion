@@ -170,7 +170,7 @@ func TestReadyzNamesAMiddleMigrationBelowTheHighest(t *testing.T) {
 
 func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	t.Parallel()
-	for _, pass := range []string{"moved-post-writers-copy", "workflow-step-order-fill", "workflow-task-attempt-keys-fill", "person-nodes-fill", "dashboard-assets"} {
+	for _, pass := range []string{"moved-post-writers-copy", "workflow-step-order-fill", "workflow-task-attempt-keys-fill", "person-nodes-from-records", "dashboard-assets"} {
 		t.Run(pass, func(t *testing.T) {
 			db := storetest.Open(t)
 			env := stepEnvironment(t, db)
@@ -209,9 +209,9 @@ func TestAStepOnServerListsWhatTheReleasePassFilledForAPerson(t *testing.T) {
 		set constraints all immediate;
 		delete from person_nodes;
 		delete from person_node_hours;
-		delete from release_pass_receipts where pass = 'person-nodes-fill';`)
+		delete from release_pass_receipts where pass = 'person-nodes-from-records';`)
 	p := stepProcess(t, db, env)
-	waitReadyz(t, p, "pass person-nodes-fill")
+	waitReadyz(t, p, "pass person-nodes-from-records")
 	releaseResult(t, env, 0, "", "migrate")
 	waitReadyz(t, p)
 	answer := p.send(t, http.MethodGet, "/api/v1/people/operator@example.com/nodes", "", asUser("operator@example.com"))
@@ -231,10 +231,10 @@ func TestAStepOnServerListsWhatTheReleasePassFilledForAPerson(t *testing.T) {
 	migrateSQL(t, db, `
 		delete from person_nodes;
 		delete from person_node_hours;
-		update release_pass_receipts set build = 'the-release-before' where pass = 'person-nodes-fill';`)
+		update release_pass_receipts set build = 'the-release-before' where pass = 'person-nodes-from-records';`)
 	releaseResult(t, env, 0, "", "migrate")
-	if receipts := migrateRead[int](t, db, `select count(*) from release_pass_receipts where pass = 'person-nodes-fill'`); receipts != 2 {
-		t.Errorf("migrate left %d receipts of person-nodes-fill, want the earlier release's and its own", receipts)
+	if receipts := migrateRead[int](t, db, `select count(*) from release_pass_receipts where pass = 'person-nodes-from-records'`); receipts != 2 {
+		t.Errorf("migrate left %d receipts of person-nodes-from-records, want the earlier release's and its own", receipts)
 	}
 	if written := migrateRead[int](t, db, `select count(*) from person_nodes`); written != 0 {
 		t.Errorf("migrate wrote %d rows of person_nodes after an earlier release had filled the table, want none: the triggers alone write it from then on", written)
