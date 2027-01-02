@@ -33,7 +33,7 @@ const project = "ANS";
 const issue = "ANS-1";
 const seededComments = 400;
 const seedWriters = 8;
-const outboxWaitMs = 60_000;
+const outboxWaitMs = 120_000;
 const changeWaitMs = 30_000;
 const logWaitMs = 5_000;
 const pollMs = 250;
@@ -156,13 +156,15 @@ async function awaitOutbox(what: string): Promise<void> {
   const waiting = `from event_delivery e
          where e.actor ->> 'kind' = 'user' and e.type in ${personWordsTypes}
            and (e.payload ->> 'pending') is distinct from 'true'
-           and e.published_at is null`;
+           and (e.published_at is null or (e.published_at > now() - interval '60 seconds' and exists (
+             select from event_recipients r where r.event_id = e.id and not r.at_commit
+           )))`;
   const started = Date.now();
   for (;;) {
     const left = Number(await psql(databaseUrl, `select count(*) ${waiting}`));
     if (left === 0) {
       note(
-        `the outbox published every person's event after ${what} (${Date.now() - started} ms)`
+        `the outbox published every person's event after ${what}, and no row that it wrote then is of the last minute (${Date.now() - started} ms)`
       );
       return;
     }
@@ -175,7 +177,7 @@ async function awaitOutbox(what: string): Promise<void> {
          ${waiting} order by e.id limit 5`
       );
       throw new Error(
-        `${left} person's event(s) still unpublished ${outboxWaitMs / 1_000} s after ${what}, the first: ${rows.replaceAll("\n", "; ")}`
+        `${left} person's event(s) still unpublished, or with an outbox's row of the last minute, ${outboxWaitMs / 1_000} s after ${what}, the first: ${rows.replaceAll("\n", "; ")}`
       );
     }
     await Bun.sleep(pollMs);
