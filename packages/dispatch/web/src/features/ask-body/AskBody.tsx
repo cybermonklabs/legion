@@ -108,7 +108,7 @@ import {
 import type { AskPalette, AskTextRenderer, TextMarks } from "./ask-text";
 import { BlockQuestionSlot, useBlockQuestionPlacement } from "./block-question";
 import { EarlierApproval } from "./EarlierApproval";
-import { HeldFoot, HeldFootBox, ReplySent, useReplySent } from "./held-foot";
+import { HeldFoot, HeldFootBox, ReplySent, usePaneHoldsFoot, useReplySent } from "./held-foot";
 import { useQuestionHeading } from "./question-heading";
 import { BlockInstructionsSlot, RewriteInstructionsBox } from "./RewriteInstructionsBox";
 import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
@@ -276,6 +276,7 @@ export interface AskBodyProps {
   approvalFoot?: (foot: ApprovalFootPress) => ReactNode;
   // biome-ignore lint/plugin/free-element-prop: the card's own last lines (a stale read, the edit history, the references), which stand under the question wherever the body draws it
   blockEnd?: ReactNode;
+  awaitsBlock?: boolean;
   blockSlots?: AskBlockSlots;
   holdsFoot?: boolean;
   framed?: boolean;
@@ -306,6 +307,7 @@ export function AskBody({
   documents,
   approvalFoot,
   blockEnd,
+  awaitsBlock = false,
   blockSlots,
   holdsFoot = false,
 
@@ -387,6 +389,8 @@ export function AskBody({
     kind: isApproval ? "request" : "question",
   });
   const inFoot = framed && holdsFoot;
+  const paneHoldsFoot = usePaneHoldsFoot();
+  const footApart = inFoot && paneHoldsFoot;
   const answerWords = useAnswerDraft(displayedAsk.id);
   const replySent = useReplySent(
     useSyncExternalStore(answerWords.subscribe, answerWords.read),
@@ -971,7 +975,6 @@ export function AskBody({
   ) : null;
   const inQuestionBlock = (slots: AskBlockSlots, block: ReactNode, foot: ReactNode) => (
     <>
-      {decisionQuestion}
       {createPortal(
         <div className="@container/ask-body">
           {byline}
@@ -1034,7 +1037,14 @@ export function AskBody({
         {keptClarification === null ? null : <div className="mt-3">{keptClarification}</div>}
       </>
     );
-    if (blockSlots !== undefined) return inQuestionBlock(blockSlots, record, thread);
+    if (blockSlots !== undefined) {
+      return (
+        <>
+          {decisionQuestion}
+          {inQuestionBlock(blockSlots, record, thread)}
+        </>
+      );
+    }
     return (
       <>
         {byline}
@@ -1320,25 +1330,11 @@ export function AskBody({
       {ASK_FORM_WORDS.changed}
     </p>
   ) : null;
+  const inlineForm = footApart ? null : heldForm;
   const foot =
     answerFirst && !inFoot
-      ? [heldForm, threadBlock]
-      : [threadBlock, inFoot ? turnRegion : null, heldForm];
-  if (blockSlots !== undefined) {
-    return inQuestionBlock(
-      blockSlots,
-      <>
-        {framedQuestion}
-        {choices}
-        {inFoot ? null : turnRegion}
-        {changedLine}
-      </>,
-      <>
-        {foot}
-        <AskMenuOverlays {...menu.overlays} />
-      </>
-    );
-  }
+      ? [inlineForm, threadBlock]
+      : [threadBlock, inFoot ? turnRegion : null, inlineForm];
   const rest = (
     <>
       {framed ? (
@@ -1391,7 +1387,7 @@ export function AskBody({
               {documents}
             </div>,
             inFoot ? turnRegion : null,
-            heldForm,
+            inlineForm,
           ]
         : foot}
       <AskMenuOverlays {...menu.overlays} />
@@ -1420,7 +1416,24 @@ export function AskBody({
   return (
     <>
       {decisionQuestion}
-      {controls}
+      {awaitsBlock
+        ? null
+        : blockSlots === undefined
+          ? controls
+          : inQuestionBlock(
+              blockSlots,
+              <>
+                {framedQuestion}
+                {choices}
+                {inFoot ? null : turnRegion}
+                {changedLine}
+              </>,
+              <>
+                {foot}
+                <AskMenuOverlays {...menu.overlays} />
+              </>
+            )}
+      {footApart ? heldForm : null}
     </>
   );
 }

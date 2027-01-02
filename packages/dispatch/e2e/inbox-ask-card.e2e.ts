@@ -3328,13 +3328,30 @@ for (const width of [1440, 1024, 390]) {
     const box = heldFoot(card).getByRole("textbox");
     await box.fill("Only for the slow region.");
     await page.unroute(text);
+    const lands = Promise.withResolvers<void>();
+    await page.route(text, async (route) => {
+      await lands.promise;
+      await route.continue().catch(() => undefined);
+    });
     await refusal.getByRole("button", { exact: true, name: "Retry" }).click();
+    await box.click();
+    await box.press("End");
+    const typing = await box.elementHandle();
+    lands.resolve();
     const block = decisionBlock(card);
     await expect(block.getByText(LEASE_QUESTION, { exact: true })).toBeInViewport({ ratio: 1 });
     await expect(refusal).toHaveCount(0);
     expect((await copiesOf(card, LEASE_QUESTION)).all, "the question's copies").toBe(1);
     await expect(block.getByRole("radio", { exact: true, name: "One hour" })).toBeChecked();
     await expect(box).toHaveValue("Only for the slow region.");
+    expect(
+      await typing?.evaluate((field) =>
+        field instanceof HTMLTextAreaElement
+          ? [field.isConnected, field === document.activeElement, field.selectionStart]
+          : []
+      ),
+      "the box typed in before the document landed: still drawn, focused, its caret at the end"
+    ).toEqual([true, true, "Only for the slow region.".length]);
     await heldFoot(card).getByRole("button", { exact: true, name: "Answer" }).click();
     await expect
       .poll(() => savedAnswer(seeded.row), { message: "the answer the server holds" })
