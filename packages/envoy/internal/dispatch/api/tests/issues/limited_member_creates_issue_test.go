@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -427,8 +428,11 @@ func TestALimitedMembersRelatedItemsAreOfTheirProject(t *testing.T) {
 			f.inEachRowSecurityState(t, []string{caller}, func(call limitedCreatorCall) {
 				_, answer := call.created("a create like many issues", map[string]any{"title": nearCopyTitle, "spec": apitest.DuplicateSpecAstrolabe})
 				suggestions := testserver.CreatedSuggestions(call.T, answer)
-				if suggestions.Outcome != "found" || !strings.Contains(answer.Body.String(), call.twin) {
-					call.Errorf("the create's advice: %+v, want %s found", suggestions, call.twin)
+				elsewhere := slices.ContainsFunc(suggestions.Related, func(related displaymodel.WriteSuggestion) bool {
+					return related.Owner.Title != nearCopyTitle || !strings.HasPrefix(related.Owner.Key, apitest.BrokerTestProject+"-")
+				})
+				if suggestions.Outcome != "found" || len(suggestions.Related) == 0 || elsewhere {
+					call.Errorf("the create's advice: %+v, want related items, each a near copy in %s", suggestions, apitest.BrokerTestProject)
 				}
 			})
 		})
