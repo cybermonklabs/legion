@@ -546,10 +546,14 @@ func (r *StoppedMoveRegistration) UnmarshalJSON(data []byte) error {
 const StoppedAnswerRegistrationView = "stopped-answer-registration"
 
 // StoppedAnswerRegistration is visible only to Dispatch. Principal is the broker principal that
-// registered the session, from its known-session record.
+// registered the session, from its known-session record. Capabilities are the answering agent's
+// capabilities from its Legion agent registry entry (LegionAgentEntry.Capabilities, which the Legion
+// daemon's registry mirror writes); Dispatch reads them beside Principal before it hands an answer
+// to a stopped agent (INFRA-204). They are absent when the entry names none.
 type StoppedAnswerRegistration struct {
-	SessionID string `json:"session_id"`
-	Principal string `json:"principal"`
+	SessionID    string   `json:"session_id"`
+	Principal    string   `json:"principal"`
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 type SessionRegistration struct {

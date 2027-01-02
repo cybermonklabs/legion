@@ -1655,6 +1655,7 @@ func liveMoveRegistration(ctx context.Context, d *listenerDeps, hold *privateHol
 	return listenerwire.LiveMoveRegistration{
 		SessionID: sessionID, KeyThumbprint: known.KeyThumbprint,
 		ProofHash: known.ProofHash, RegistrationPrincipal: known.Principal,
+		Capabilities: currentCapabilities(known.Capabilities, entry.Capabilities),
 	}, nil, nil
 }
 
@@ -1794,7 +1795,14 @@ func stoppedAnswerRegistration(ctx context.Context, d *listenerDeps, target legi
 		const text = "the stopped answer worker has no authenticated registration"
 		return none, &moveReadMissing{text: text, body: listenerwire.APIError{Error: text}, status: http.StatusConflict}, nil
 	}
-	return listenerwire.StoppedAnswerRegistration{SessionID: agent.SessionID, Principal: known.Principal}, nil, nil
+	capabilities, current, err := stoppedAnswerCapabilities(ctx, d, target, *agent)
+	switch {
+	case err != nil:
+		return none, nil, err
+	case !current:
+		return none, missingMoveRead(noStoppedAnswerWorker), nil
+	}
+	return listenerwire.StoppedAnswerRegistration{SessionID: agent.SessionID, Principal: known.Principal, Capabilities: capabilities}, nil, nil
 }
 
 func writeUnshownSession(ctx context.Context, w http.ResponseWriter, scope *edgeScope, sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry) (written bool) {

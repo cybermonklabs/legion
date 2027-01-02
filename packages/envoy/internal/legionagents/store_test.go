@@ -130,27 +130,28 @@ func TestAnEntryRoundTripsThroughEveryRead(t *testing.T) {
 	r := openRegistry(t)
 	want := agent("infra", "INFRA-448", "tester", "ses-tester", "2026-10-26T03:15:00Z")
 	want.RecordedAt = "1999-01-01T00:00:00Z"
+	want.Capabilities = []string{"send", "subscribe"}
 	stored, err := r.store.Put(ctx(t), want)
 	if err != nil {
 		t.Fatalf("put: %v", err)
 	}
 	want.RecordedAt = "2026-10-26T04:00:00Z"
-	if stored != want {
+	if !reflect.DeepEqual(stored, want) {
 		t.Fatalf("stored = %#v, want %#v", stored, want)
 	}
 	got, err := r.store.Get(ctx(t), "ses-tester")
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	if got.LegionAgentEntry != want || got.ReplacedBy != nil || got.ReplacedAt != nil {
+	if !reflect.DeepEqual(got.LegionAgentEntry, want) || got.ReplacedBy != nil || got.ReplacedAt != nil {
 		t.Fatalf("get = %#v, want %#v with no replacement", got, want)
 	}
 	byRole, err := r.store.ByRoleToken(ctx(t), "legion-infra-infra-448-tester")
-	if err != nil || len(byRole) != 1 || byRole[0].LegionAgentEntry != want {
+	if err != nil || len(byRole) != 1 || !reflect.DeepEqual(byRole[0].LegionAgentEntry, want) {
 		t.Fatalf("by role token = %#v, %v; want the one entry", byRole, err)
 	}
 	byIssue, err := r.store.ByIssue(ctx(t), "INFRA-448")
-	if err != nil || len(byIssue) != 1 || byIssue[0].LegionAgentEntry != want {
+	if err != nil || len(byIssue) != 1 || !reflect.DeepEqual(byIssue[0].LegionAgentEntry, want) {
 		t.Fatalf("by issue = %#v, %v; want the one entry", byIssue, err)
 	}
 	held := r.contents(t)
@@ -176,7 +177,7 @@ func TestAKnownHarnessRoundTripsUnderItsIssueAndClaim(t *testing.T) {
 		}
 		entry.RecordedAt = "2026-10-26T04:00:00Z"
 		byClaim, err := r.store.ByRoleToken(ctx(t), entry.RoleToken)
-		if err != nil || len(byClaim) != 1 || byClaim[0].LegionAgentEntry != entry {
+		if err != nil || len(byClaim) != 1 || !reflect.DeepEqual(byClaim[0].LegionAgentEntry, entry) {
 			t.Fatalf("claim %s holds %#v, %v; want %#v", entry.RoleToken, byClaim, err, entry)
 		}
 	}
@@ -206,13 +207,13 @@ func TestAControllerEntryIsReadByItsSessionAndItsRoleToken(t *testing.T) {
 		t.Fatalf("put the controller: %v", err)
 	}
 	want.RecordedAt = "2026-10-26T04:00:00Z"
-	if stored != want {
+	if !reflect.DeepEqual(stored, want) {
 		t.Fatalf("stored = %#v, want %#v", stored, want)
 	}
-	if got, err := r.store.Get(ctx(t), "ses-controller"); err != nil || got.LegionAgentEntry != want {
+	if got, err := r.store.Get(ctx(t), "ses-controller"); err != nil || !reflect.DeepEqual(got.LegionAgentEntry, want) {
 		t.Fatalf("get = %#v, %v; want the controller's entry", got, err)
 	}
-	if byRole, err := r.store.ByRoleToken(ctx(t), "legion-infra-controller"); err != nil || len(byRole) != 1 || byRole[0].LegionAgentEntry != want {
+	if byRole, err := r.store.ByRoleToken(ctx(t), "legion-infra-controller"); err != nil || len(byRole) != 1 || !reflect.DeepEqual(byRole[0].LegionAgentEntry, want) {
 		t.Fatalf("by role token = %#v, %v; want the controller's entry", byRole, err)
 	}
 	held := r.contents(t)
@@ -237,11 +238,11 @@ func TestABatchRoundTripsInOrder(t *testing.T) {
 	}
 	for i := range entries {
 		entries[i].RecordedAt = "2026-10-26T04:00:00Z"
-		if stored[i] != entries[i] {
+		if !reflect.DeepEqual(stored[i], entries[i]) {
 			t.Fatalf("stored[%d] = %#v, want %#v", i, stored[i], entries[i])
 		}
 		got, err := r.store.Get(ctx(t), entries[i].SessionID)
-		if err != nil || got.LegionAgentEntry != entries[i] {
+		if err != nil || !reflect.DeepEqual(got.LegionAgentEntry, entries[i]) {
 			t.Fatalf("get %s = %#v, %v", entries[i].SessionID, got, err)
 		}
 	}
@@ -373,6 +374,25 @@ func TestEveryInvalidEntryIsRefusedByBothWrites(t *testing.T) {
 		{"a started_at with an offset", func(e *legionagents.Entry) { e.StartedAt = "2026-10-26T05:15:00+02:00" }, "started_at"},
 		{"a started_at that is not RFC 3339", func(e *legionagents.Entry) { e.StartedAt = "2026-10-26 03:15:00" }, "started_at"},
 		{"a title too long", func(e *legionagents.Entry) { e.Title = strings.Repeat("t", 1025) }, "title"},
+		{"more capabilities than the bound", func(e *legionagents.Entry) {
+			e.Capabilities = numberedCapabilities(legionagents.MaxCapabilities + 1)
+		}, "capabilities"},
+		{"an empty capability", func(e *legionagents.Entry) { e.Capabilities = []string{"send", ""} }, "capabilities[1]"},
+		{"a capability too long", func(e *legionagents.Entry) {
+			e.Capabilities = []string{strings.Repeat("c", legionagents.MaxCapabilityBytes+1)}
+		}, "capabilities[0]"},
+		{"a capability too long in bytes though short in runes", func(e *legionagents.Entry) {
+			e.Capabilities = []string{strings.Repeat("é", legionagents.MaxCapabilityBytes/2+1)}
+		}, "capabilities[0]"},
+		{"a capability holding a space", func(e *legionagents.Entry) { e.Capabilities = []string{"answer key"} }, "capabilities[0]"},
+		{"a capability holding a tab", func(e *legionagents.Entry) { e.Capabilities = []string{"answer\tkey"} }, "capabilities[0]"},
+		{"a capability holding a no-break space", func(e *legionagents.Entry) { e.Capabilities = []string{"answer\u00a0key"} }, "capabilities[0]"},
+		{"a capability holding a control character", func(e *legionagents.Entry) { e.Capabilities = []string{"answer\x07key"} }, "capabilities[0]"},
+		{"a capability that is not UTF-8", func(e *legionagents.Entry) { e.Capabilities = []string{"answer\xffkey"} }, "capabilities[0]"},
+		{"a capability named twice", func(e *legionagents.Entry) { e.Capabilities = []string{"send", "subscribe", "send"} }, "capabilities[2]"},
+		{"a controller's capability holding a space", func(e *legionagents.Entry) {
+			e.Issue, e.Role, e.RoleToken, e.Capabilities = "", "controller", "legion-infra-controller", []string{"answer key"}
+		}, "capabilities[0]"},
 	} {
 		entry := valid()
 		tc.edit(&entry)
@@ -388,6 +408,45 @@ func TestEveryInvalidEntryIsRefusedByBothWrites(t *testing.T) {
 		}
 		if held := r.contents(t); len(held) != 0 {
 			t.Fatalf("%s: a refused write left %v", tc.name, held)
+		}
+	}
+}
+
+func numberedCapabilities(n int) []string {
+	capabilities := make([]string, n)
+	for i := range capabilities {
+		capabilities[i] = "capability-" + strconv.Itoa(i)
+	}
+	return capabilities
+}
+
+// An entry may name up to MaxCapabilities capabilities of up to MaxCapabilityBytes bytes each, UTF-8
+// past ASCII among them, on an agent of an issue and on a controller, and every read answers them as
+// written. It catches a bound set one short, a byte bound counted in runes or off by one, a refusal
+// of non-ASCII letters that are neither whitespace nor control characters, and a controller path
+// that drops or refuses its capabilities.
+func TestCapabilitiesAtTheirBoundsAreTakenAndReadBack(t *testing.T) {
+	r := openRegistry(t)
+	full := numberedCapabilities(legionagents.MaxCapabilities)
+	full[0] = strings.Repeat("c", legionagents.MaxCapabilityBytes)
+	full[1] = "réponse-clé"
+	tester := agent("infra", "INFRA-448", "tester", "ses-tester", "2026-10-26T03:15:00Z")
+	tester.Capabilities = full
+	controller := legionagents.Entry{
+		SessionID: "ses-controller", LegionProject: "infra", Role: "controller", RoleToken: "legion-infra-controller",
+		Title: "Legion controller", Harness: "omp", StartedAt: "2026-10-26T03:15:00Z", Capabilities: []string{"send"},
+	}
+	for _, entry := range []legionagents.Entry{tester, controller} {
+		if _, err := r.store.Put(ctx(t), entry); err != nil {
+			t.Fatalf("put %s with capabilities %q: %v", entry.SessionID, entry.Capabilities, err)
+		}
+		got, err := r.store.Entry(ctx(t), entry.SessionID)
+		if err != nil || !slices.Equal(got.Capabilities, entry.Capabilities) {
+			t.Fatalf("entry %s = %+v, %v; want capabilities %q", entry.SessionID, got, err, entry.Capabilities)
+		}
+		byRole, err := r.store.ByRoleToken(ctx(t), entry.RoleToken)
+		if err != nil || len(byRole) != 1 || !slices.Equal(byRole[0].Capabilities, entry.Capabilities) {
+			t.Fatalf("by role token %s = %+v, %v; want capabilities %q", entry.RoleToken, byRole, err, entry.Capabilities)
 		}
 	}
 }
@@ -717,7 +776,7 @@ func TestEntriesSurviveANATSRestart(t *testing.T) {
 	server.Start(t)
 	reopened := openRegistryAt(t, uri)
 	got, err := reopened.store.Get(ctx(t), "ses-tester")
-	if err != nil || got.LegionAgentEntry != want {
+	if err != nil || !reflect.DeepEqual(got.LegionAgentEntry, want) {
 		t.Fatalf("get after the restart = %#v, %v; want %#v", got, err, want)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/legionagents"
@@ -26,10 +27,10 @@ func stoppedAnswerRead(t *testing.T, mux *http.ServeMux, principal, route string
 
 // The stopped answer view names, to Dispatch alone, the stopped Legion agent that a send to the
 // session or to the role is handed to while its project answers, with the principal that registered
-// it: the send the test makes then reaches that agent, with its payload as sent, and once the project
-// stops answering both routes answer 404. A route with no such agent is a 404, a worker whose session
-// is still live or a role with a live holder a 409, a worker with no recorded principal a 409, and
-// any caller but Dispatch a 403.
+// it and the capabilities its registry entry lists: the send the test makes then reaches that agent,
+// with its payload as sent, and once the project stops answering both routes answer 404. A route
+// with no such agent is a 404, a worker whose session is still live or a role with a live holder a
+// 409, a worker with no recorded principal a 409, and any caller but Dispatch a 403.
 func TestTheStoppedAnswerViewNamesTheAgentASendIsHandedTo(t *testing.T) {
 	t.Parallel()
 	const (
@@ -41,6 +42,7 @@ func TestTheStoppedAnswerViewNamesTheAgentASendIsHandedTo(t *testing.T) {
 	rig := newKnownSessionRig(t)
 	useDispatchPrincipal(rig.deps, testDispatchPrincipal)
 	worker := legionAgentEntry(stopped, "INFRA-401", "implementer")
+	worker.Capabilities = []string{answerKeyV1}
 	liveWorker := legionAgentEntry(live, "INFRA-403", "implementer")
 	heldWorker := legionAgentEntry(holder, "INFRA-404", "reviewer")
 	agents := withLegionAgent(t, rig.deps, worker)
@@ -67,8 +69,8 @@ func TestTheStoppedAnswerViewNamesTheAgentASendIsHandedTo(t *testing.T) {
 		recorder := stoppedAnswerRead(t, rig.mux, testDispatchPrincipal, route)
 		var got listenerwire.StoppedAnswerRegistration
 		if err := json.Unmarshal(recorder.Body.Bytes(), &got); recorder.Code != http.StatusOK || err != nil ||
-			got != (listenerwire.StoppedAnswerRegistration{SessionID: stopped, Principal: principal}) {
-			t.Fatalf("%s as Dispatch: status %d, body %s; want 200 naming %s and its principal %s", route, recorder.Code, recorder.Body.String(), stopped, principal)
+			!reflect.DeepEqual(got, listenerwire.StoppedAnswerRegistration{SessionID: stopped, Principal: principal, Capabilities: worker.Capabilities}) {
+			t.Fatalf("%s as Dispatch: status %d, body %s; want 200 naming %s, its principal %s and its capabilities %q", route, recorder.Code, recorder.Body.String(), stopped, principal, worker.Capabilities)
 		}
 		if cache := recorder.Header().Get("Cache-Control"); cache != "no-store" {
 			t.Errorf("%s as Dispatch answers Cache-Control %q, want no-store", route, cache)

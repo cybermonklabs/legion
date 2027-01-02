@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -196,6 +198,33 @@ func validateDescription(entry Entry) error {
 	}
 	if !isUTCTimestamp(entry.StartedAt) {
 		return invalid("started_at %q is not an RFC 3339 UTC time (2026-10-26T03:15:00Z)", entry.StartedAt)
+	}
+	return validateCapabilities(entry.Capabilities)
+}
+
+// MaxCapabilities and MaxCapabilityBytes bound an entry's Capabilities, the open list the Legion
+// daemon's registry mirror writes and Dispatch reads in the stopped answer view (INFRA-204).
+const (
+	MaxCapabilities    = 16
+	MaxCapabilityBytes = 64
+)
+
+// validateCapabilities takes at most MaxCapabilities capabilities, each 1 to MaxCapabilityBytes bytes
+// of UTF-8 with no whitespace or control character, and none named twice. An entry with none is valid.
+func validateCapabilities(capabilities []string) error {
+	if len(capabilities) > MaxCapabilities {
+		return invalid("capabilities name %d entries, past %d", len(capabilities), MaxCapabilities)
+	}
+	for i, capability := range capabilities {
+		if capability == "" || len(capability) > MaxCapabilityBytes {
+			return invalid("capabilities[%d] is %d bytes, not 1 to %d", i, len(capability), MaxCapabilityBytes)
+		}
+		if !utf8.ValidString(capability) || strings.ContainsFunc(capability, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+			return invalid("capabilities[%d] %q holds whitespace, a control character or bytes that are not UTF-8", i, capability)
+		}
+		if slices.Contains(capabilities[:i], capability) {
+			return invalid("capabilities[%d] %q names a capability twice", i, capability)
+		}
 	}
 	return nil
 }

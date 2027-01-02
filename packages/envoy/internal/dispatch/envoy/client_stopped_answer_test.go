@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire"
@@ -48,12 +49,12 @@ func TestAStoppedAnswerRegistrationReadIsNotFoundForA404Alone(t *testing.T) {
 			defer listener.Close()
 			got, err := New(listener.URL).StoppedAnswerRegistration(context.Background(), row.session, row.role)
 			if !row.notFound && !row.unavailable {
-				if err != nil || got != named {
+				if err != nil || !reflect.DeepEqual(got, named) {
 					t.Fatalf("the read answered %d %s gave %+v, %v; want %+v", row.status, row.body, got, err, named)
 				}
 				return
 			}
-			if err == nil || got != (listenerwire.StoppedAnswerRegistration{}) {
+			if err == nil || !reflect.DeepEqual(got, listenerwire.StoppedAnswerRegistration{}) {
 				t.Fatalf("the read answered %d %s gave %+v, %v; want an error and no registration", row.status, row.body, got, err)
 			}
 			if errors.Is(err, ErrNotFound) != row.notFound || errors.Is(err, ErrUnavailable) != row.unavailable {
