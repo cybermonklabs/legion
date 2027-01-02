@@ -29,6 +29,9 @@
       "times": 4
     },
     {
+      "say": "The first part is done."
+    },
+    {
       "bash": "dispatch task start >/dev/null && dispatch declare-wait --waiting-on 'the time' --wake-at \"$(date -u -d '+9 minutes' +%FT%TZ)\" --no-own-job"
     },
     {
