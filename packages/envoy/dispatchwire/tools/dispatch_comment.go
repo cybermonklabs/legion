@@ -59,14 +59,14 @@ func dispatchComment() Declaration {
 				Name:      "list-issue-comment",
 				Role:      Support,
 				Route:     Route{Method: "GET", Path: "/api/v2/issues/{key}/comments", Document: Public, QueryKeys: []string{"limit", "offset"}},
-				Final:     []Route{{Method: "GET", Path: "/api/v2/comments", Document: Public, QueryKeys: []string{"issue", "limit", "offset"}}},
+				Final:     []Route{{Method: "GET", Path: "/api/v2/comments", Document: Public, QueryKeys: []string{"issue", "limit", "next"}}},
 				Condition: "when a short comment ID is looked up on an issue",
 			},
 			{
 				Name:      "list-document-comment",
 				Role:      Support,
 				Route:     Route{Method: "GET", Path: "/api/v2/artifacts/{id}/comments", Document: Public, QueryKeys: []string{"limit", "offset"}},
-				Final:     []Route{{Method: "GET", Path: "/api/v2/comments", Document: Public, QueryKeys: []string{"document", "limit", "offset"}}},
+				Final:     []Route{{Method: "GET", Path: "/api/v2/comments", Document: Public, QueryKeys: []string{"document", "limit", "next"}}},
 				Condition: "when a short comment ID is looked up on a project document",
 			},
 			{

@@ -8,7 +8,7 @@ func dispatchEditMessage() Declaration {
 				Name:      "list-issue-message",
 				Role:      Support,
 				Route:     Route{Method: "GET", Path: "/api/v2/issues/{key}/messages", Document: Public, QueryKeys: []string{"limit", "offset"}},
-				Final:     []Route{{Method: "GET", Path: "/api/v2/comments", Document: Public, QueryKeys: []string{"issue", "limit", "offset"}}},
+				Final:     []Route{{Method: "GET", Path: "/api/v2/comments", Document: Public, QueryKeys: []string{"issue", "limit", "next"}}},
 				Condition: "when a short ID occurs in a message reference on an issue",
 			},
 			{
