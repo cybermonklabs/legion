@@ -255,8 +255,8 @@ func runServingJudgeIssue(t *testing.T) bool {
 				return
 			}
 			_, _ = w.Write([]byte(servingJudgeIssueAnswer))
-		case "GET /api/v2/issues/" + issue + "/artifacts":
-			_, _ = w.Write([]byte(`{"items":[{"slug":"spec","kind":"doc","markdown":"# Public spec"}],"total":1,"limit":50,"offset":0}`))
+		case "GET /api/v2/artifacts":
+			_, _ = w.Write([]byte(`{"items":[{"issue_key":"EX-42","slug":"spec","kind":"doc","markdown":"# Public spec"}],"total":1,"next":null}`))
 		case "GET /api/v2/asks/" + ask:
 			_, err := w.Write([]byte(`{"id":"0ca0c519-0940-43a0-8d2d-ea8e99a2a34a","issue_key":"EX-42","state":"answered","question":"May the judge read this?","answer":{"user":"ada@example.com"}}`))
 			held.answeredAsk(err)

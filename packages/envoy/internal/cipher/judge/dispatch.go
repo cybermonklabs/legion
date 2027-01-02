@@ -48,6 +48,7 @@ func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
 
 	var documents struct {
 		Items []struct {
+			IssueKey string  `json:"issue_key"`
 			Slug     string  `json:"slug"`
 			Kind     string  `json:"kind"`
 			Markdown *string `json:"markdown"`
@@ -56,16 +57,21 @@ func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
 	if err := d.readIssue(ctx, d.at(SpecPath(key)), key, &documents); err != nil {
 		return Issue{}, fmt.Errorf("read the spec: %w", err)
 	}
-	if documents.Items == nil {
+	switch {
+	case documents.Items == nil:
 		return Issue{}, errors.New("dispatch's spec answer contains no list of documents")
+	case len(documents.Items) == 0:
+		return issue, nil
+	case len(documents.Items) > 1:
+		return Issue{}, fmt.Errorf("dispatch's spec answer contains %d documents, and an issue has one spec", len(documents.Items))
 	}
-	for _, document := range documents.Items {
-		if document.Slug != specSlug || document.Kind != documentKind {
-			continue
-		}
-		if document.Markdown == nil {
-			return Issue{}, errors.New("dispatch's spec answer contains no markdown")
-		}
+	switch document := documents.Items[0]; {
+	case document.IssueKey != key || document.Slug != specSlug:
+		return Issue{}, errors.New("dispatch's spec answer contains a document of another issue or slug")
+	case document.Kind != documentKind:
+	case document.Markdown == nil:
+		return Issue{}, errors.New("dispatch's spec answer contains no markdown")
+	default:
 		issue.Spec, issue.HasSpec = *document.Markdown, true
 	}
 	return issue, nil
@@ -88,7 +94,7 @@ func IssuePath(key string) string {
 
 // SpecPath is the path and query of the judge's read of the text of an issue's spec.
 func SpecPath(key string) string {
-	return "/api/v2/issues/" + url.PathEscape(key) + "/artifacts?slug=" + specSlug + "&include=text"
+	return "/api/v2/artifacts?issue=" + url.QueryEscape(key) + "&slug=" + specSlug + "&include=text"
 }
 
 // AskPath is the path of the judge's read of an ask.
