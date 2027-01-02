@@ -25,6 +25,7 @@ go_test(
     name = "eventstore_test",
     srcs = [
         "backup_live_test.go",
+        "backup_script_live_test.go",
         "backup_test.go",
         "bucket_live_test.go",
         "ensemble_test.go",
