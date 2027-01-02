@@ -47,12 +47,10 @@ func newFakeManager() *fakeManager {
 	return &fakeManager{fakeWatch: newFakeWatch(), jobs: map[string]*fakeBuildJob{}}
 }
 
-// changed sends the Job's new version to the manager's watch.
 func (m *fakeManager) changed(job BuildJob, deleted bool) {
 	m.send(BuildWatchJobs, BuildWatchObject{Token: job.Labels[rigLabel], Job: &job}, deleted)
 }
 
-// remove deletes a Job as a person or another controller would, outside Dispatch.
 func (m *fakeManager) remove(name string) {
 	m.mu.Lock()
 	j, ok := m.jobs[name]
@@ -867,22 +865,16 @@ func BuildPlanCheckoutForTest(t *testing.T, tester *BuildTester, name string) (r
 	if recorded == nil {
 		t.Fatalf("no captured manager request for %q", name)
 	}
-	var job map[string]any
-	if err := json.Unmarshal(recorded.raw, &job); err != nil {
-		t.Fatal(err)
-	}
-	container, err := testContainer(job)
+	_, container, err := decodeBuildJob(recorded.raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	env, _ := container["env"].([]any)
-	for _, e := range env {
-		entry := e.(map[string]any)
-		switch entry["name"] {
+	for _, entry := range container.Env {
+		switch entry.Name {
 		case "RT_REF":
-			ref, _ = entry["value"].(string)
+			ref = *entry.Value
 		case "RT_CMD":
-			command, _ = entry["value"].(string)
+			command = *entry.Value
 		}
 	}
 	return ref, command
@@ -1098,7 +1090,6 @@ func (r *buildRig) publishForJob(name, jobName string, run jobRun) {
 	}
 }
 
-// rigTestEnd is the termination message that the launcher gives a test container that exited 0.
 const rigTestEnd = "LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_DISPATCHED=1\n"
 
 func (r *buildRig) requireWorkerWitness(run string) {

@@ -29,12 +29,11 @@ type Endpoint struct {
 
 // Kube calls one cluster's API server as the Google identity of its token source.
 type Kube struct {
-	endpoint  Endpoint
-	namespace string
-	client    *http.Client
-	stream    *http.Client
-	limit     time.Duration
-	// WorkloadAPIVersion is the served version of Kueue's Workload API, v1beta2 where unset.
+	endpoint           Endpoint
+	namespace          string
+	client             *http.Client
+	stream             *http.Client
+	limit              time.Duration
 	WorkloadAPIVersion string
 }
 
@@ -138,6 +137,17 @@ type kubeObjectMetadata struct {
 	Labels          map[string]string `json:"labels"`
 }
 
+type kubeDeleteOptions struct {
+	APIVersion        string            `json:"apiVersion"`
+	Kind              string            `json:"kind"`
+	Preconditions     kubePreconditions `json:"preconditions"`
+	PropagationPolicy string            `json:"propagationPolicy"`
+}
+
+type kubePreconditions struct {
+	UID string `json:"uid"`
+}
+
 type kubeJob struct {
 	Metadata struct {
 		kubeObjectMetadata
@@ -230,8 +240,7 @@ func (k *Kube) DeleteJob(ctx context.Context, name, uid string) error {
 	if uid == "" {
 		return errors.New("mergebotbuild: a delete needs the UID of its precondition")
 	}
-	opts := map[string]any{"kind": "DeleteOptions", "apiVersion": "v1", "propagationPolicy": "Background",
-		"preconditions": map[string]string{"uid": uid}}
+	opts := kubeDeleteOptions{APIVersion: "v1", Kind: "DeleteOptions", Preconditions: kubePreconditions{UID: uid}, PropagationPolicy: "Background"}
 	err := k.do(ctx, http.MethodDelete, k.jobsPath()+"/"+url.PathEscape(name), opts, nil)
 	var s statusError
 	if errors.As(err, &s) && s.code == http.StatusConflict {

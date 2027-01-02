@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/url"
@@ -270,77 +271,50 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	if len(template) == 0 {
 		return nil, fmt.Errorf("build-service tester: the deployment gives no %s Job template", runner)
 	}
-	var job map[string]any
-	if err := json.Unmarshal(template, &job); err != nil {
-		return nil, errors.New("build-service tester: the Job template does not decode as a JSON object")
-	}
-	test, err := testContainer(job)
+	job, test, err := decodeBuildJob(template)
 	if err != nil {
 		return nil, err
 	}
-	env, _ := test["env"].([]any)
 	old := map[string]string{}
-	for _, e := range env {
-		entry, _ := e.(map[string]any)
-		name, _ := entry["name"].(string)
-		value, _ := entry["value"].(string)
-		old[name] = value
+	for _, entry := range test.Env {
+		old[entry.Name] = ""
+		if entry.Value != nil {
+			old[entry.Name] = *entry.Value
+		}
 	}
 	if old["RT_RUN"] == "" || old["RT_REF"] == "" {
 		return nil, errors.New("build-service tester: the Job template's test container has no RT_RUN or RT_REF")
 	}
-	replacer := strings.NewReplacer(old["RT_RUN"], req.Name, old["RT_REF"], req.Commit)
-	job = replaceStrings(job, replacer).(map[string]any)
-	meta, _ := job["metadata"].(map[string]any)
-	if meta == nil {
-		meta = map[string]any{}
-		job["metadata"] = meta
-	}
-	delete(meta, "name")
-	delete(meta, "uid")
-	delete(meta, "resourceVersion")
-	meta["generateName"] = req.Name + "-"
-	meta["namespace"] = s.Namespace
-	setBuildLabel(job, s.TokenLabel, req.Token)
-	spec, _ := job["spec"].(map[string]any)
-	if spec == nil {
-		return nil, errors.New("build-service tester: the Job template has no spec")
-	}
-	deadline := int64(s.Deadline / time.Second)
-	spec["activeDeadlineSeconds"] = deadline
-	podTemplate, _ := spec["template"].(map[string]any)
-	podSpec, _ := podTemplate["spec"].(map[string]any)
-	if podSpec == nil {
-		return nil, errors.New("build-service tester: the Job template has no pod spec")
-	}
-	setBuildLabel(podTemplate, s.TokenLabel, req.Token)
-	if current, ok := podSpec["activeDeadlineSeconds"].(float64); !ok || int64(current) > deadline {
-		podSpec["activeDeadlineSeconds"] = deadline
-	}
-	test, err = testContainer(job)
+	named, err := replaceStrings(template, strings.NewReplacer(old["RT_RUN"], req.Name, old["RT_REF"], req.Commit))
 	if err != nil {
 		return nil, err
+	}
+	if job, test, err = decodeBuildJob(named); err != nil {
+		return nil, err
+	}
+	meta, pod, deadline := &job.Metadata, &job.Spec.Template, int64(s.Deadline/time.Second)
+	meta.Name, meta.UID, meta.ResourceVersion = nil, nil, nil
+	meta.GenerateName, meta.Namespace = req.Name+"-", s.Namespace
+	meta.Labels = withLabel(meta.Labels, s.TokenLabel, req.Token)
+	pod.Metadata.Labels = withLabel(pod.Metadata.Labels, s.TokenLabel, req.Token)
+	job.Spec.ActiveDeadlineSeconds = deadline
+	if current := pod.Spec.ActiveDeadlineSeconds; current == nil || *current > deadline {
+		pod.Spec.ActiveDeadlineSeconds = &deadline
 	}
 	set := map[string]string{"RT_REF": req.Commit, "RT_RUN": req.Name}
 	if _, ok := old["RT_STORE_KEY"]; ok {
 		set["RT_STORE_KEY"] = req.Name
 	}
 	if req.Arch == BuildArchKata {
-		args := []any{req.Ref, req.Commit, req.Base, req.Name, req.TargetsSHA256, fmt.Sprint(req.Part)}
-		for _, label := range req.Labels {
-			args = append(args, label)
-		}
-		test["args"] = args
+		test.Args = append([]string{req.Ref, req.Commit, req.Base, req.Name, req.TargetsSHA256, fmt.Sprint(req.Part)}, req.Labels...)
 		set["MB_REMOTE_CACHE"] = s.RemoteCache
 		set["MB_CACHE_CREDENTIAL_HELPER"] = s.CacheCredentialHelper
 	} else {
 		set["RT_CMD"] = s.command(req)
 	}
-	env, _ = test["env"].([]any)
-	kept := env[:0]
-	for _, e := range env {
-		entry, _ := e.(map[string]any)
-		name, _ := entry["name"].(string)
+	kept := test.Env[:0]
+	for _, entry := range test.Env {
+		name := entry.Name
 		if req.Arch == BuildArchKata && name == "RT_CMD" {
 			continue
 		}
@@ -348,19 +322,18 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 			continue
 		}
 		if v, ok := set[name]; ok {
-			entry["value"] = strings.ReplaceAll(v, "$", "$$")
-			delete(entry, "valueFrom")
+			entry.Value, entry.ValueFrom = new(strings.ReplaceAll(v, "$", "$$")), nil
 			delete(set, name)
 		}
-		kept = append(kept, e)
+		kept = append(kept, entry)
 	}
 	for _, name := range []string{"RT_REF", "RT_RUN", "RT_CMD", "MB_REMOTE_CACHE", "MB_CACHE_CREDENTIAL_HELPER"} {
 		if v, ok := set[name]; ok {
-			kept = append(kept, map[string]any{"name": name, "value": strings.ReplaceAll(v, "$", "$$")})
+			kept = append(kept, buildEnvVar{Name: name, Value: new(strings.ReplaceAll(v, "$", "$$"))})
 		}
 	}
-	test["env"] = kept
-	return json.Marshal(job)
+	test.Env = kept
+	return jsonv2.Marshal(job, jsonv2.Deterministic(true))
 }
 
 func (s BuildSettings) jobTemplate(arch string) (json.RawMessage, string) {
@@ -372,50 +345,4 @@ func (s BuildSettings) jobTemplate(arch string) (json.RawMessage, string) {
 	default:
 		return s.NativeJob, "native"
 	}
-}
-
-func setBuildLabel(object map[string]any, key, value string) {
-	meta, _ := object["metadata"].(map[string]any)
-	if meta == nil {
-		meta = map[string]any{}
-		object["metadata"] = meta
-	}
-	labels, _ := meta["labels"].(map[string]any)
-	if labels == nil {
-		labels = map[string]any{}
-		meta["labels"] = labels
-	}
-	labels[key] = value
-}
-
-func testContainer(job map[string]any) (map[string]any, error) {
-	spec, _ := job["spec"].(map[string]any)
-	podTemplate, _ := spec["template"].(map[string]any)
-	podSpec, _ := podTemplate["spec"].(map[string]any)
-	containers, _ := podSpec["containers"].([]any)
-	for _, c := range containers {
-		if container, _ := c.(map[string]any); container["name"] == buildTestContainer {
-			return container, nil
-		}
-	}
-	return nil, fmt.Errorf("build-service tester: the Job template has no container %q", buildTestContainer)
-}
-
-func replaceStrings(v any, r *strings.Replacer) any {
-	switch v := v.(type) {
-	case string:
-		return r.Replace(v)
-	case []any:
-		for i := range v {
-			v[i] = replaceStrings(v[i], r)
-		}
-		return v
-	case map[string]any:
-		out := make(map[string]any, len(v))
-		for k, e := range v {
-			out[r.Replace(k)] = replaceStrings(e, r)
-		}
-		return out
-	}
-	return v
 }
