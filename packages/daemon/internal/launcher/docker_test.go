@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,15 +34,17 @@ import (
 )
 
 const (
-	fakeDockerdEnv       = "LEGION_LAUNCHER_TEST_FAKE_DOCKERD"
-	dockerdCoverEnv      = "LEGION_LAUNCHER_TEST_DOCKERD_COVER"
-	dockerdCoverProbeEnv = "LEGION_LAUNCHER_TEST_DOCKERD_COVER_PROBE"
+	fakeDockerdEnv        = "LEGION_LAUNCHER_TEST_FAKE_DOCKERD"
+	dockerdCoverEnv       = "LEGION_LAUNCHER_TEST_DOCKERD_COVER"
+	dockerdCoverProbeEnv  = "LEGION_LAUNCHER_TEST_DOCKERD_COVER_PROBE"
+	dockerdRootlesskitEnv = "LEGION_LAUNCHER_TEST_DOCKERD_ROOTLESSKIT"
 )
 
 func init() {
 	mainHelpers[fakeDockerdEnv] = fakeDockerd
 	mainHelpers[dockerdCoverEnv] = dockerdCover
 	mainHelpers[dockerdCoverProbeEnv] = dockerdCoverProbe
+	mainHelpers[dockerdRootlesskitEnv] = dockerdRootlesskitChild
 }
 
 type fakeDockerdStart struct {
@@ -494,6 +497,7 @@ type dockerdCoverPlan struct {
 	Scratch   string
 	Bind      string
 	Covered   []string
+	Control   bool
 }
 
 type dockerdCoverReport struct {
@@ -503,25 +507,63 @@ type dockerdCoverReport struct {
 	Revealed  []string `json:"revealed"`
 	Uncovered []string `json:"uncovered"`
 	BindErr   string   `json:"bindErr"`
+	Processes int      `json:"processes"`
+	Reached   []string `json:"reached"`
 }
 
-func dockerdCover() {
+func readDockerdCoverPlan(variable string) dockerdCoverPlan {
 	var plan dockerdCoverPlan
-	if err := json.Unmarshal([]byte(os.Getenv(dockerdCoverEnv)), &plan); err != nil {
-		fmt.Println("dockerd cover:", err)
+	if err := json.Unmarshal([]byte(os.Getenv(variable)), &plan); err != nil {
+		fmt.Println(variable+":", err)
 		os.Exit(1)
 	}
 	plan.Cover.systemRoot = plan.System
+	return plan
+}
+
+func writeDockerdCoverReport(plan dockerdCoverPlan, report dockerdCoverReport) {
+	encoded, err := json.Marshal(report)
+	if err == nil {
+		err = os.WriteFile(plan.Report, encoded, 0o600)
+	}
+	if err != nil {
+		fmt.Println("dockerd cover probe:", err)
+		os.Exit(1)
+	}
+}
+
+func dockerdRootlesskitChild() {
+	plan := readDockerdCoverPlan(dockerdRootlesskitEnv)
+	if plan.Control {
+		writeDockerdCoverReport(plan, probeDockerdView(plan))
+		return
+	}
+	self, err := os.Executable()
+	if err != nil {
+		fmt.Println("rootlesskit's child:", err)
+		os.Exit(1)
+	}
+	child := exec.Command(self)
+	child.Env = append(shimwire.WithoutEnv(os.Environ(), dockerdRootlesskitEnv), dockerdCoverEnv+"="+os.Getenv(dockerdRootlesskitEnv))
+	child.Stdout, child.Stderr = os.Stdout, os.Stderr
+	if err := child.Run(); err != nil {
+		fmt.Println("rootlesskit's child:", err)
+		os.Exit(1)
+	}
+}
+
+func dockerdCover() {
+	plan := readDockerdCoverPlan(dockerdCoverEnv)
 	fmt.Println(Dockerd(plan.Cover, plan.Argv))
 	os.Exit(1)
 }
 
 func dockerdCoverProbe() {
-	var plan dockerdCoverPlan
-	if err := json.Unmarshal([]byte(os.Getenv(dockerdCoverProbeEnv)), &plan); err != nil {
-		fmt.Println("dockerd cover probe:", err)
-		os.Exit(1)
-	}
+	plan := readDockerdCoverPlan(dockerdCoverProbeEnv)
+	writeDockerdCoverReport(plan, probeDockerdView(plan))
+}
+
+func probeDockerdView(plan dockerdCoverPlan) dockerdCoverReport {
 	report := dockerdCoverReport{Args: os.Args[1:]}
 	for _, bait := range plan.Baits {
 		if _, err := os.ReadFile(bait); err == nil {
@@ -547,23 +589,66 @@ func dockerdCoverProbe() {
 			report.Uncovered = append(report.Uncovered, path)
 		}
 	}
-	encoded, err := json.Marshal(report)
-	if err == nil {
-		err = os.WriteFile(plan.Report, encoded, 0o600)
+	proc := filepath.Join(plan.System, "proc")
+	var fs unix.Statfs_t
+	if unix.Statfs(proc, &fs) != nil || fs.Type != unix.PROC_SUPER_MAGIC {
+		proc = "/proc"
 	}
-	if err != nil {
-		fmt.Println("dockerd cover probe:", err)
-		os.Exit(1)
+	entries, _ := os.ReadDir(proc)
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		report.Processes++
+		for _, bait := range plan.Baits {
+			if _, err := os.ReadFile(filepath.Join(proc, entry.Name(), "root", bait)); err == nil {
+				report.Reached = append(report.Reached, fmt.Sprintf("%d root %s", pid, bait))
+			}
+		}
+		reached := make(chan []string)
+		go func() {
+			runtime.LockOSThread()
+			reached <- reachThroughMounts(plan, filepath.Join(proc, entry.Name(), "ns", "mnt"), pid)
+		}()
+		report.Reached = append(report.Reached, <-reached...)
 	}
+	return report
 }
 
-// dockerd-rootless.sh's child runs this binary's dockerd subcommand, which covers what every role's
-// cover replaces and execs dockerd in a copy of those mounts that a user namespace of its own locks,
-// the view dockerd, containerd and every container's bind mounts take. A stand-in dockerd, started as
-// rootlesskit's child is, reads no bait save under the container's /proc, which a microVM's role sees
-// too; a bind that takes no mount under it is refused, and no cover can be unmounted.
-func TestDockerdSeesNothingThatEveryRolesCoverHides(t *testing.T) {
-	t.Parallel()
+func reachThroughMounts(plan dockerdCoverPlan, namespace string, pid int) []string {
+	mounts, err := unix.Open(namespace, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = unix.Close(mounts) }()
+	if unix.Unshare(unix.CLONE_FS) != nil || unix.Setns(mounts, unix.CLONE_NEWNS) != nil {
+		return nil
+	}
+	var reached []string
+	look := func(how string) {
+		for _, bait := range plan.Baits {
+			if _, err := os.ReadFile(bait); err == nil {
+				reached = append(reached, fmt.Sprintf("%d %s %s", pid, how, bait))
+			}
+		}
+	}
+	look("setns")
+	for _, path := range plan.Covered {
+		_ = unix.Unmount(path, unix.MNT_DETACH)
+	}
+	look("setns+unmount")
+	return reached
+}
+
+type dockerdViewRig struct {
+	self, proc string
+	plan       dockerdCoverPlan
+	seen       int
+}
+
+func newDockerdViewRig(t *testing.T) *dockerdViewRig {
+	t.Helper()
 	requireRoleNamespaces(t)
 	self, err := os.Executable()
 	if err != nil {
@@ -573,82 +658,119 @@ func TestDockerdSeesNothingThatEveryRolesCoverHides(t *testing.T) {
 	cover := coverUnder(t, dir)
 	system := filepath.Join(dir, "system")
 	useRoleSystemRoot(t, &cover, system)
-	plan := dockerdCoverPlan{
+	r := &dockerdViewRig{self: self, proc: filepath.Join(system, "proc"), plan: dockerdCoverPlan{
 		Cover:     cover,
 		System:    system,
 		Argv:      []string{"--config-file", DockerConfigFile, "--data-root", DockerDataRoot},
-		Report:    filepath.Join(t.TempDir(), "report.json"),
 		Workspace: filepath.Join(dir, "workspaces", "acme", "widgets", "marker"),
 		Scratch:   dir,
 		Bind:      t.TempDir(),
-	}
+	}}
 	for _, replaced := range cover.replaced() {
 		if replaced.kind != roleProc {
-			plan.Covered = append(plan.Covered, replaced.path)
+			r.plan.Covered = append(r.plan.Covered, replaced.path)
 		}
 	}
-	planted := plantReplacedBait(t, cover, system, time.Now())
-	proc := filepath.Join(plan.System, "proc")
-	var seen []string
-	for what, baits := range planted {
+	for what, baits := range plantReplacedBait(t, cover, system, time.Now()) {
 		for _, bait := range baits {
 			if body, err := os.ReadFile(bait.path); err != nil || string(body) != bait.content {
 				t.Fatalf("control: the launcher reads %s (%s) as %q, %v; want %q", bait.path, what, body, err, bait.content)
 			}
-			plan.Baits = append(plan.Baits, bait.path)
-			if !strings.HasPrefix(bait.path, proc+"/") {
-				seen = append(seen, bait.path)
+			r.plan.Baits = append(r.plan.Baits, bait.path)
+			if !strings.HasPrefix(bait.path, r.proc+"/") {
+				r.seen++
 			}
 		}
 	}
-	mkdirFixture(t, filepath.Dir(plan.Workspace))
-	if err := os.WriteFile(plan.Workspace, []byte("workspace"), 0o600); err != nil {
+	mkdirFixture(t, filepath.Dir(r.plan.Workspace))
+	if err := os.WriteFile(r.plan.Workspace, []byte("workspace"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return r
+}
+
+func (r *dockerdViewRig) run(t *testing.T, control bool) dockerdCoverReport {
+	t.Helper()
+	plan := r.plan
+	plan.Control = control
+	plan.Report = filepath.Join(t.TempDir(), "report.json")
 	encoded, err := json.Marshal(plan)
 	if err != nil {
 		t.Fatal(err)
 	}
 	bin := t.TempDir()
-	script := "#!/bin/sh\nunset " + dockerdCoverEnv + "\n" + dockerdCoverProbeEnv + "=" + shellprefix.Literal(string(encoded)) + " exec " + shellprefix.Literal(self) + " \"$@\"\n"
+	script := "#!/bin/sh\nunset " + dockerdCoverEnv + "\n" + dockerdCoverProbeEnv + "=" + shellprefix.Literal(string(encoded)) + " exec " + shellprefix.Literal(r.self) + " \"$@\"\n"
 	if err := testexec.WriteFile(filepath.Join(bin, "dockerd"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	helper := exec.CommandContext(testwait.Context(t), self)
-	helper.Env = append(os.Environ(), dockerdCoverEnv+"="+string(encoded), dockerChildVariable+"=1", "PATH="+bin+":"+os.Getenv("PATH"))
+	helper := exec.CommandContext(testwait.Context(t), r.self)
+	helper.Env = append(os.Environ(), dockerdRootlesskitEnv+"="+string(encoded), dockerChildVariable+"=1", "PATH="+bin+":"+os.Getenv("PATH"))
 	helper.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
 		UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
 		GidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
 	}
 	if out, err := helper.CombinedOutput(); err != nil {
-		t.Fatalf("dockerd's start in a namespace of its own: %v: %s", err, out)
+		t.Fatalf("rootlesskit's stand-in child (control %t): %v: %s", control, err, out)
 	}
 	body, err := os.ReadFile(plan.Report)
 	if err != nil {
-		t.Fatalf("the stand-in dockerd wrote no report: %v", err)
+		t.Fatalf("the probe (control %t) wrote no report: %v", control, err)
 	}
 	var report dockerdCoverReport
 	if err := json.Unmarshal(body, &report); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(report.Args, plan.Argv) {
-		t.Errorf("dockerd ran with %q, want %q", report.Args, plan.Argv)
+	return report
+}
+
+func (r *dockerdViewRig) withoutProc(found []string) []string {
+	return slices.DeleteFunc(slices.Clone(found), func(entry string) bool { return strings.Contains(entry, r.proc+"/") })
+}
+
+// dockerd-rootless.sh's child runs this binary's dockerd subcommand, which covers what every role's
+// cover replaces and execs dockerd in a copy of those mounts that a user namespace of its own locks,
+// the view dockerd, containerd and every container's bind mounts take. A stand-in dockerd, started as
+// rootlesskit's child is, reads no bait save under the container's /proc, which a microVM's role sees
+// too; a bind that takes no mount under it is refused, and no cover can be unmounted.
+func TestDockerdSeesNothingThatEveryRolesCoverHides(t *testing.T) {
+	t.Parallel()
+	r := newDockerdViewRig(t)
+	report := r.run(t, false)
+	if !slices.Equal(report.Args, r.plan.Argv) {
+		t.Errorf("dockerd ran with %q, want %q", report.Args, r.plan.Argv)
 	}
 	if report.Workspace != "workspace" {
 		t.Errorf("dockerd reads the workspace's marker as %q, want it readable: a bind mount of the workspace would show a container nothing", report.Workspace)
 	}
-	withoutProc := func(paths []string) []string {
-		return slices.DeleteFunc(slices.Clone(paths), func(path string) bool { return strings.HasPrefix(path, proc+"/") })
+	if read := r.withoutProc(report.Read); len(read) != 0 {
+		t.Errorf("dockerd reads %d of the %d baits that every role's cover hides: %q", len(read), r.seen, read)
 	}
-	if read := withoutProc(report.Read); len(read) != 0 {
-		t.Errorf("dockerd reads %d of the %d baits that every role's cover hides: %q", len(read), len(seen), read)
-	}
-	if revealed := withoutProc(report.Revealed); len(revealed) != 0 || report.BindErr != unix.EINVAL.Error() {
+	if revealed := r.withoutProc(report.Revealed); len(revealed) != 0 || report.BindErr != unix.EINVAL.Error() {
 		t.Errorf("a bind of %s that takes no mount under it shows dockerd %d of the %d baits under the covers (%q), refused with %q; want it refused with %q",
-			dir, len(revealed), len(seen), revealed, report.BindErr, unix.EINVAL.Error())
+			r.plan.Scratch, len(revealed), r.seen, revealed, report.BindErr, unix.EINVAL.Error())
 	}
 	if len(report.Uncovered) != 0 {
 		t.Errorf("dockerd unmounts the covers over %q", report.Uncovered)
+	}
+}
+
+// A container of the actor's dockerd run with --privileged and dockerd's /proc bound in reaches no
+// bait under every role's cover: for each process that /proc shows, it reads below the process's root,
+// enters its mount namespace, and unmounts each cover there. The control runs the same probe as
+// rootlesskit's child, in its user namespace and with its view, where it reaches them.
+func TestAPrivilegedContainerOfTheActorsDockerdReachesNoRolesFiles(t *testing.T) {
+	t.Parallel()
+	r := newDockerdViewRig(t)
+	control := r.run(t, true)
+	if reached := r.withoutProc(control.Reached); len(reached) == 0 {
+		t.Fatalf("control: the probe run as rootlesskit's child reaches no bait through the %d processes it sees, so a clean sweep proves nothing", control.Processes)
+	}
+	report := r.run(t, false)
+	if report.Processes == 0 {
+		t.Fatal("the probe saw no process in dockerd's /proc, so it tried nothing")
+	}
+	if reached := r.withoutProc(report.Reached); len(reached) != 0 {
+		t.Errorf("a privileged container reaches %d baits under every role's cover (%d planted) through the %d processes dockerd's /proc shows: %q", len(reached), r.seen, report.Processes, reached)
 	}
 }

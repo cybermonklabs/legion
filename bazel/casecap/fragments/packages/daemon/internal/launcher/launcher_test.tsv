@@ -88,6 +88,7 @@
 ["TestAPauseIsSpentByAnIntervalWhoseReadingFailsOrPanics"]	300
 ["TestAPauseLineThatPanicsStillSpendsItsReading"]	300
 ["TestAPlantedPathCannotRedirectCredentials"]	300
+["TestAPrivilegedContainerOfTheActorsDockerdReachesNoRolesFiles"]	300
 ["TestAProcessHoldsEachRootOnceHoweverManyDescriptorsItHasOnIt"]	300
 ["TestAProcessLivesWhileAnyOfItsThreadsDoes"]	300
 ["TestAProcessReapedBetweenTheOpenAndTheReadOfItsStatIsGone"]	300
