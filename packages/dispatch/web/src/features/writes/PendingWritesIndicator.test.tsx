@@ -1541,6 +1541,18 @@ test("nothing went out: a write a reload interrupted before its request went out
   }
 });
 
+async function pathOfAccept(): Promise<string> {
+  const send = spyOn(api, "send").mockResolvedValue(undefined as never);
+  try {
+    await api.acceptComment("comment-1", { key: keyMinted(Date.now()) });
+    const request = send.mock.calls[0]?.[0];
+    if (request === undefined) throw new Error("the accept sent no request");
+    return request.path;
+  } finally {
+    send.mockRestore();
+  }
+}
+
 test.each([
   ["went out", "POST", "Not confirmed: Suggestion accepted — it may have been saved."],
   [
@@ -1551,6 +1563,7 @@ test.each([
 ] as const)(
   "the accept of a suggestion that %s before a reload offers Discard and no Retry, and says nothing of one",
   async (_when, carried, line) => {
+    const path = await pathOfAccept();
     const { client, unmount } = mountIndicator();
     try {
       keptLongAgo(
@@ -1559,7 +1572,7 @@ test.each([
         "saved",
         carried,
         { status: carried === null ? "queued" : "sending" },
-        "/api/v1/comments/comment-1/accept"
+        path
       );
       act(() => writesOf(client).resume("alice"));
       const indicator = await screen.findByTestId("pending-writes");
