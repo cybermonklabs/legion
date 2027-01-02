@@ -167,7 +167,7 @@ func (s *Service) copyOpen(ctx context.Context, edit *preloadedEdit, live *crdt.
 	loaded := LoadedDocument{Stamp: DocumentStamp{Version: room.cursor.heldInDocument()}, Generation: room.cursor.historyGeneration()}
 	var laid *layoutRendering
 	live.View(func(view *crdt.ApplyView) {
-		seq, laid = rendering.seq, rendering.rendering
+		seq, laid = rendering.seq, rendering.withSettledReading()
 		loaded.Doc = view.Clone(forkOptions(crdt.NewClientID())...)
 	})
 	if parks(loaded.Doc) {
@@ -241,7 +241,8 @@ func (e *preloadedEdit) bringForward(apply func(doc *crdt.Doc) (bool, error)) (b
 	if rendered == nil {
 		return true, nil
 	}
-	if after, _, err := renderedAfter(rendered, read.schema, read.tree); err == nil {
+	if after, runs, err := renderedAfter(rendered, read.schema, read.tree); err == nil {
+		after.Layout = after.Layout.WithReading(rendered.ReadChanges(after, runs, nil))
 		e.rendered = after
 	}
 	return true, nil
