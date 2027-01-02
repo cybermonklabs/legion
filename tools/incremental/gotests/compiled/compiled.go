@@ -10,6 +10,7 @@ package compiled
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -136,6 +137,10 @@ type Program struct {
 	strangers []string
 	// others are, for a copy that the program can have, the other ones that it can have as well.
 	others map[int][]int32
+	// Counters are the variables that the compiler took for counters, by their names. They outlive Release.
+	Counters map[string]Counter
+	// uncounted says why nobody knows where they all are.
+	uncounted error
 	// mapped are the files that the kernel maps into memory, until Release.
 	mapped [][]byte
 }
@@ -155,6 +160,53 @@ type Function struct {
 	label string
 	// declared says that a declaration has it. The names of others can have numbers that differ from copy to copy.
 	declared bool
+}
+
+// Counter is where a program has a variable of the compiler's own kind for counters. The linker leaves their names out of the program
+// (cmd/link/internal/ld/symtab.go, symtab), so the code that stores into one is what says where it is. At is 0 where no function of the program
+// leads to it: then none of those that would is in the program.
+type Counter struct{ At, Size uint64 }
+
+// countersOf finds them in the project's own files. It is an error if a function of the project was not found as the compiler made it: that one can lead
+// to a counter that stands nowhere else.
+func (p *Program) countersOf() (map[string]Counter, error) {
+	all := map[string]Counter{}
+	type place struct {
+		name string
+		Counter
+	}
+	var places []place
+	unsure := len(p.strangers) > 0
+	for n := range p.proof.against {
+		unsure = unsure || p.of[n] > 0
+	}
+	for _, o := range p.objects {
+		if !o.own {
+			continue
+		}
+		for i := range o.defined() {
+			if o.kind(i) != counterKind {
+				continue
+			}
+			name, one := o.name(i), Counter{p.proof.at[o.first+i], uint64(o.size(i))}
+			if _, twice := all[name]; twice {
+				return nil, fmt.Errorf("two files have %s", name)
+			}
+			all[name] = one
+			if one.At != 0 {
+				places = append(places, place{name, one})
+			} else if unsure {
+				return nil, fmt.Errorf("no proven function leads to %s, and the program has functions that are not proven", name)
+			}
+		}
+	}
+	slices.SortFunc(places, func(x, y place) int { return cmp.Compare(x.At, y.At) })
+	for i, one := range places[:max(0, len(places)-1)] {
+		if next := places[i+1]; one.At+one.Size > next.At {
+			return nil, fmt.Errorf("%s and %s stand at one place", one.name, next.name)
+		}
+	}
+	return all, nil
 }
 
 // Left reads the files of a built program's packages, and holds them against the program itself. own says which packages are the project's. dir is where the
@@ -195,6 +247,7 @@ func (p *Program) hold(l *linked, own func(pkg string) bool, whole bool) (err er
 	p.proof = p.prove(l, whole)
 	p.proof.several()
 	p.strangers = p.proof.strangers(own)
+	p.Counters, p.uncounted = p.countersOf()
 	return nil
 }
 
