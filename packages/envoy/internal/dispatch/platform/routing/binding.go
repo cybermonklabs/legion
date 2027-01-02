@@ -153,12 +153,29 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // before the server answers it from what it stored under the key. The first runs before the key is
 // looked up. The second gets the body of the stored success, before it is answered again, and answers what this
 // caller gets: that body, or a cut of it. An error of either refuses the request, and a nil hook checks nothing.
+//
+// KeyedFor selects the rule for a repeat by what one request asks. It runs for each request, with a key or
+// without, after AuthorizeRequestKey and before the key is looked up. Where selected is false, the other hooks are
+// the rule. At an address that the server's decoder reads (ReadByDecoder), the hook finds the body in request.Body
+// and request.Members. At one that Huma reads (ReadByHuma), only request.Raw is there, for ReadJSON. A body that it
+// cannot read there selects nothing, since Huma refuses the request next.
 type Hooks struct {
 	Project                func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	DocumentOwner          func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	ID                     func(ctx context.Context, viewer any, path PathValues, hole, prefix string) (id string, err error)
 	AuthorizeRequestKey    func(ctx context.Context, request *Request) error
 	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
+	KeyedFor               func(ctx context.Context, request *Request) (rule KeyedRule, selected bool)
+}
+
+// KeyedRule is the rule for a repeat that KeyedFor selects for one request, in the place of the binding's own hooks.
+//
+// Unkeyed is a request that takes no Idempotency-Key: one that it brings is not looked up and keeps nothing, so the
+// write runs each time it is sent. That holds for a step of an invocation too, unless KeyedInInvocation is set: such
+// a step takes its key, and the binding's own hooks are its rule.
+type KeyedRule struct {
+	Unkeyed           bool
+	KeyedInInvocation bool
 }
 
 // PathValues is the values of a route pattern's wildcards, as an *http.Request holds them.
