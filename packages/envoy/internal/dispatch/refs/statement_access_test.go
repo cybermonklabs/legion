@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
+const accessCitingComment = "acce5500-0000-4000-8000-000000000105"
+
 var (
 	openOutsider = model.Actor{Kind: "user", ID: "bob", Viewer: &model.Viewer{Open: true}}
 	openInsider  = model.Actor{Kind: "user", ID: "alice", Viewer: &model.Viewer{Person: "alice", Open: true}}
@@ -31,10 +33,10 @@ func seedStatementAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 	seedNodeAccess(t, ctx, pool)
 	const alice = `'{"kind":"user","id":"alice"}'`
 	seedInOneTransaction(t, ctx, pool, "statement access fixture", []struct{ what, statement string }{
-		{"link X and its comment", `insert into refs (from_kind, from_id, to_kind, to_id, kind) values
-			('issue', '` + accessIssue + `', 'issue', 'PRIV-1', 'mentions'),
+		{"comment on PUB-2", `insert into comments (id, issue_key, author, body) values ('` + accessCitingComment + `', 'PUB-2', ` + alice + `, 'A comment of PUB that cites PUB-1')`},
+		{"link X's comment and PUB-2's", `insert into refs (from_kind, from_id, to_kind, to_id, kind) values
 			('comment', '` + accessPublicComment + `', 'issue', 'PRIV-2', 'mentions'),
-			('issue', 'PUB-2', 'issue', '` + accessIssue + `', 'mentions')`},
+			('comment', '` + accessCitingComment + `', 'issue', '` + accessIssue + `', 'mentions')`},
 		{"link X's document's block", `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version) values
 			('` + accessPublicDocument + `', 'b1', 'PUB-1/open#b1', 'block', 'PRIV-1/secret#b1', 'mentions', 1)`},
 		{"place X under PRIV-1", `update issues set parent_key = 'PRIV-1' where key = '` + accessIssue + `'`},
@@ -157,7 +159,7 @@ func closureStatementLines(t *testing.T, ctx context.Context, pool *store.Pool, 
 		slices.Sort(lines)
 		return lines
 	}
-	return lines("sources (kind, id)"), lines("targets (kind, id)")
+	return lines("sources (kind, id, address)"), lines("targets (kind, id)")
 }
 
 // TestTheReferencesStatementsWithholdARowBeforeTheyFoldIt reads the rows the edge statement and
@@ -187,14 +189,17 @@ func TestTheReferencesStatementsWithholdARowBeforeTheyFoldIt(t *testing.T) {
 			every: []string{
 				"attached_to artifact " + accessPublicChecks, "attached_to artifact " + accessPublicDocument, "attached_to artifact " + accessPublicOwed,
 				"blocked_by issue PRIV-1", "child_of issue PRIV-2",
-				"mentions block PRIV-1/secret#b1", "mentions comment " + accessPrivateComment, "mentions issue PUB-2"},
+				"mentions block PRIV-1/secret#b1", "mentions comment " + accessPrivateComment, "mentions comment " + accessCitingComment},
 			bobHeld: []string{
 				"attached_to artifact " + accessPublicChecks, "attached_to artifact " + accessPublicDocument, "attached_to artifact " + accessPublicOwed,
-				"mentions issue PUB-2"},
+				"mentions comment " + accessCitingComment},
 		}},
 		{"the edge statement out of X", Query{Direction: "out", Kind: "issue", ID: accessIssue}, rows{
-			every:   []string{"blocked_by issue PRIV-2", "child_of issue PRIV-1", "mentions issue PRIV-1"},
-			bobHeld: []string{"mentions issue PRIV-1"},
+			every: []string{"blocked_by issue PRIV-2", "child_of issue PRIV-1"},
+		}},
+		{"the edge statement out of X's comment", Query{Direction: "out", Kind: "comment", ID: accessPublicComment}, rows{
+			every:   []string{"mentions issue PRIV-2"},
+			bobHeld: []string{"mentions issue PRIV-2"},
 		}},
 		{"the edge statement out of the lens of PUB", Query{Direction: "out", Kind: graphstore.KindLens, ID: accessPublicLens}, rows{
 			every: []string{"part_of result " + accessResultOnPrivate},
@@ -205,9 +210,9 @@ func TestTheReferencesStatementsWithholdARowBeforeTheyFoldIt(t *testing.T) {
 		bobHeld: []string{"artifact PRIV-1/secret [mentions]", "issue PRIV-2 [mentions]"},
 	}
 	linksIn := rows{
-		every: slices.Concat([]string{"artifact PRIV-1/secret [mentions]", "comment " + accessPrivateComment + " [mentions]", "issue PUB-2 [mentions]"},
+		every: slices.Concat([]string{"artifact PRIV-1/secret [mentions]", "comment " + accessPrivateComment + " [mentions]", "comment " + accessCitingComment + " [mentions]"},
 			hidden.rows, readable.rows),
-		bobHeld: slices.Concat([]string{"issue PUB-2 [mentions]"}, readable.rows),
+		bobHeld: slices.Concat([]string{"comment " + accessCitingComment + " [mentions]"}, readable.rows),
 	}
 
 	for _, reader := range statementReaders {
@@ -254,7 +259,7 @@ func TestTheReferencesStatementsWithholdARowBeforeTheyFoldIt(t *testing.T) {
 			linkedFrom = append(linkedFrom, link.Node.Kind+" "+link.Node.ID)
 		}
 		slices.Sort(linkedFrom)
-		if want := slices.Sorted(slices.Values(append(readable.nodes, "issue PUB-2"))); !slices.Equal(linkedFrom, want) {
+		if want := slices.Sorted(slices.Values(append(readable.nodes, "comment "+accessCitingComment))); !slices.Equal(linkedFrom, want) {
 			t.Errorf("the references of X list linked_from %q for bob, want %q", linkedFrom, want)
 		}
 	})
@@ -301,6 +306,7 @@ func requireRuleReadsKeyed(tb testing.TB, keys *explaintest.IndexKeys, name stri
 			if node.Index != storedUnlikeAbsentIndex || !condNamesID.MatchString(node.IndexCond) {
 				faults = append(faults, read+" under `"+node.IndexCond+"`: a loader reads its list's stored rows other than by (kind, id) of "+storedUnlikeAbsentIndex)
 			}
+		case alias == "block_of_text" && node.Index == "graph_nodes_block_owner_key":
 		case alias != "hidden_node" && node.Index != "graph_nodes_pkey":
 			faults = append(faults, read+": reads other than graph_nodes' primary key")
 		case slices.Contains(ownRowRuleAliases, alias) && !(condNamesKind.MatchString(node.IndexCond) && condNamesID.MatchString(node.IndexCond)):

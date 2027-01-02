@@ -322,8 +322,7 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 	})
 
 	t.Run("rebuild-refs inserts with no source_seq and next version stamps source_seq alone", func(t *testing.T) {
-		handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Clock: clocktest.Held()})
-		service := deps.Docs.(*docs.Service)
+		handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Clock: clocktest.Held()})
 
 		apitest.CreateReferenceAPIProject(t, handler, "CORE")
 		apitest.CreateReferenceAPIProject(t, handler, "OPS")

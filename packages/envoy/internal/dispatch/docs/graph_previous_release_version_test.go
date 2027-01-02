@@ -262,9 +262,6 @@ func requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t *testin
 	if blocks, links := rowsNamingNoNode(t, database, document); blocks+links == 0 {
 		t.Fatalf("every row of the previous release's version names its node, so this test proves nothing")
 	}
-	if before := takeStoreCensus(t, database); !before.Refused() {
-		t.Fatalf("the census passes over the version the previous release indexed, so this test proves nothing")
-	}
 	previousStops()
 	process := blockIndexProcess(t, database, started)
 	registerProcess(t, database, started)
@@ -654,7 +651,8 @@ func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *t
 	}
 	drainBlockIndex(t, service, "after the previous release left")
 
-	requireDroppedBlockGone(t, database, droppedAddress, dropped)
+	requireDroppedBlockGone(t, database, droppedAddress)
+	requireDroppedLinkRetracted(t, database, droppedAddress, dropped)
 	if marked := markedDocuments(t, database); marked != 0 {
 		t.Errorf("%d document(s) still hold this build's mark after its drain, want none", marked)
 	}

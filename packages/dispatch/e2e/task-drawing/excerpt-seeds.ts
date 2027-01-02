@@ -1,4 +1,3 @@
-import { MAX_BLOCK_ID_BYTES } from "@legion/contracts";
 import {
   answerAsk,
   baseUrl,
@@ -19,7 +18,6 @@ import { expect, type Locator } from "../test";
 import { processHook } from "../witness/surfaces";
 import {
   answerHeadCutFixture,
-  type CalloutIndexing,
   calloutMentionFixtures,
   codeFormFixture,
   type DrawingFixture,
@@ -65,7 +63,6 @@ export interface SeededExcerpt {
   readonly name: string;
   readonly source:
     | "document block"
-    | "document mention"
     | "comment block"
     | "ask part"
     | "item head";
@@ -516,8 +513,7 @@ export async function seedKeptExcerpts(): Promise<KeptExcerpts> {
   });
   const [mention, ...callouts] = await Promise.all([
     seedFormMention(target),
-    seedCalloutMention(target, "unindexed"),
-    seedCalloutMention(target, "indexed"),
+    seedCalloutMention(target),
   ]);
   const host = await createIssue({ force: true, project: PROJECT, title: "Picker host" });
   return {
@@ -568,69 +564,53 @@ async function seedFormMention(target: ExcerptTarget): Promise<SeededMention> {
 }
 
 export interface CalloutMention extends SeededExcerpt {
-  readonly indexing: CalloutIndexing;
   readonly artifactId: string;
   readonly version: number;
   readonly calloutId: string;
   readonly cut: string;
 }
 
-async function seedCalloutMention(
-  target: ExcerptTarget,
-  indexing: CalloutIndexing
-): Promise<CalloutMention> {
-  const { stamped, live } = calloutMentionFixtures(indexing);
-  expect(stamped.markdown, `${stamped.name} cites the target`).toContain(target.address);
+async function seedCalloutMention(target: ExcerptTarget): Promise<CalloutMention> {
+  const { cutAtComment, live } = calloutMentionFixtures();
+  expect(cutAtComment.markdown, `${cutAtComment.name} cites the target`).toContain(target.address);
   expect(
-    stamped.occurrences.map(({ qualifies }) => qualifies),
-    `${stamped.name}: the comment is alone in its task's first paragraph`
+    cutAtComment.occurrences.map(({ qualifies }) => qualifies),
+    `${cutAtComment.name}: the comment is alone in its task's first paragraph`
   ).toEqual([true]);
   expect(
     live.occurrences.map(({ qualifies }) => qualifies),
     `${live.name}: the comment has words after it`
   ).toEqual([false]);
-  const cut = stamped.markdown.slice(0, BLOCK_EXCERPT_RUNES);
-  expect(cut.endsWith(COMMENT), `${stamped.name}: the cut ends right after the comment`).toBe(true);
+  const cut = cutAtComment.markdown.slice(0, BLOCK_EXCERPT_RUNES);
+  expect(cut.endsWith(COMMENT), `${cutAtComment.name}: the cut ends right after the comment`).toBe(true);
   expect(
     live.markdown.slice(0, BLOCK_EXCERPT_RUNES),
-    `${live.name}: the text with words after the comment differs from the stamped text only past the cut`
+    `${live.name}: the text with words after the comment differs from the one without them only past the cut`
   ).toBe(cut);
   expect(
     live.markdown.slice(BLOCK_EXCERPT_RUNES).split("\n")[0]?.trim(),
     `${live.name}: the words after the comment stand past the cut`
   ).not.toBe("");
-  const saved = indexing === "unindexed" ? stamped : live;
-  const [callout] = saved.tree.content ?? [];
-  expect(callout?.type, `${saved.name} opens with a callout`).toBe("callout");
+  const [callout] = live.tree.content ?? [];
+  expect(callout?.type, `${live.name} opens with a callout`).toBe("callout");
   const calloutId = callout?.attrs?.blockId;
-  if (typeof calloutId !== "string") throw new Error(`${saved.name}'s callout carries no id`);
-  expect(
-    Buffer.byteLength(calloutId) > MAX_BLOCK_ID_BYTES,
-    `${saved.name}: the callout's id is past a graph node's bound only where it is unindexed`
-  ).toBe(indexing === "unindexed");
-  const written = await publishedWrite(
-    PROJECT,
-    `Mention in an ${indexing} callout`,
-    saved.markdown
-  );
+  if (typeof calloutId !== "string") throw new Error(`${live.name}'s callout carries no id`);
+  const written = await publishedWrite(PROJECT, "Mention in a callout", live.markdown);
   if (!written.accepted) {
-    throw new Error(`${saved.name}: the real save was refused: ${written.refusal}`);
+    throw new Error(`${live.name}: the real save was refused: ${written.refusal}`);
   }
   const { artifactId, issueKey } = written;
   const version = 1;
   expect(
     (await storedVersion(artifactId, version)).markdown,
-    `${saved.name}: the saved version holds the text byte for byte`
-  ).toBe(saved.markdown);
+    `${live.name}: the saved version holds the text byte for byte`
+  ).toBe(live.markdown);
   expect(
     (await latestText(artifactId)).markdown,
-    `${saved.name}: the live text equals the saved version`
-  ).toBe(saved.markdown);
-  const is =
-    indexing === "unindexed"
-      ? (node: ReadNode): boolean => node.kind === "artifact" && node.id === artifactId
-      : (node: ReadNode): boolean => node.kind === "block" && node.block_id === calloutId;
-  const what = `the real save lists the mention in the ${indexing} callout`;
+    `${live.name}: the live text equals the saved version`
+  ).toBe(live.markdown);
+  const is = (node: ReadNode): boolean => node.kind === "block" && node.block_id === calloutId;
+  const what = "the real save lists the mention in the callout";
   let served: unknown = "no edge of the node";
   try {
     await awaitListed(target, what, (node, excerpt) => {
@@ -645,20 +625,19 @@ async function seedCalloutMention(
   return {
     artifactId,
     calloutId,
-    cause: indexing === "unindexed" ? "no proven whole text" : null,
+    cause: null,
     clamped: true,
     cut,
-    fixture: stamped,
-    form: formWith(stamped, false),
+    fixture: cutAtComment,
+    form: formWith(cutAtComment, false),
     hidden: false,
-    indexing,
     is,
-    name: `a mention in an ${indexing} callout's title, cut from its saved version`,
+    name: "a mention in a callout's title, cut from its saved version",
     rows: (panel) => {
       const link = panel.page().locator(`a[href^="/issues/${issueKey}/"]`);
       return rowsOf(cards(panel).filter({ has: link }));
     },
-    source: indexing === "unindexed" ? "document mention" : "document block",
+    source: "document block",
     text: (text) => text === cut,
     version,
   };

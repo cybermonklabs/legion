@@ -37,26 +37,6 @@ var largeWrites = []largeWrite{
 	{"a document version", func(t *testing.T, rig largeWriteRig) {
 		testserver.UploadIssueDocument(t, rig.handler, rig.issueKey, "large-notes.md", largeMarkdown("A paragraph of the large document."))
 	}},
-	{"a document version citing issues, with its mentions' excerpts", func(t *testing.T, rig largeWriteRig) {
-		project, _, _ := strings.Cut(rig.issueKey, "-")
-		var markdown strings.Builder
-		padding := strings.Repeat("字", 470)
-		for index := range 68 {
-			fmt.Fprintf(&markdown, "dispatch://%s-%d %s\n\n", project, 1001+index, padding)
-		}
-		document := testserver.UploadIssueDocument(t, rig.handler, rig.issueKey, "large-citations.md", markdown.String())
-		var excerptBytes int64
-		if err := rig.database.Pool.QueryRow(context.Background(), `
-			select coalesce(sum(octet_length(excerpt_text)), 0) from refs
-			where from_kind = 'artifact' and from_id = $1
-		`, document.ID).Scan(&excerptBytes); err != nil {
-			t.Fatalf("sum the citing document's stored excerpts: %v", err)
-		}
-		if excerptBytes <= 90<<10 {
-			t.Fatalf("the citing document's stored excerpts hold %d bytes, want more than %d: this row no longer passes the ready insertion's excerpts past the bound",
-				excerptBytes, 90<<10)
-		}
-	}},
 	{"an upload's text", func(t *testing.T, rig largeWriteRig) {
 		testserver.UploadVersions(t, rig.handler, "/api/v1/issues/"+rig.issueKey, "large-log.txt", "text/plain",
 			[]byte(largeMarkdown("A line of the uploaded log.")))

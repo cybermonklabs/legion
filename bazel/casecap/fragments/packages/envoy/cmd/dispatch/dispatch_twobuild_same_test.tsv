@@ -12,7 +12,6 @@
 ["TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt"]	120
 ["TestATokenThePreviousBuildMintedExpiresNinetyDaysAfterItsMint"]	120
 ["TestBothBuildsWriteOneDatabaseAtOnce"]	120
-["TestEachBuildAloneAnswersTheReferencesRoutesAlike"]	120
 ["TestEachBuildReadsEveryVersionTheOtherWrites"]	120
 ["TestEveryVersionThePreviousReleaseWroteReadsBackTheSame"]	120
 ["TestForwardRepairDeniesDispatchPublishWithListenerGrant"]	120
@@ -28,9 +27,7 @@
 ["TestThePreviousReleasesDocReadReadsWhichAsksAreDecided"]	120
 ["TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile"]	120
 ["TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration"]	120
-["TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole"]	120
 ["TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives"]	120
-["TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll"]	120
 ["TestTwoBuildsAnswerEachOthersCLI"]	120
 ["TestTwoBuildsKeepADependencyBothWays"]	120
 ["TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk"]	120

@@ -47,7 +47,6 @@
 ["TestAnExcerptLogsOneEventAndOneMissEventForEachCause"]	300
 ["TestAnIndexedExcerptIsTheBlockTheRouteServedForEachBlockKind"]	300
 ["TestAnOpenedAskPublishesWhatItsQuestionCites"]	300
-["TestAnOwedEditedExcerptFallsBackToTheDocumentNameUntilReconciled"]	300
 ["TestArtifactReferencesCutAnExcerptAroundADashboardURL"]	300
 ["TestArtifactReferencesListOutgoingAndReferencedBy"]	300
 ["TestArtifactReferencesSkipANodeKindThisBuildCannotAddress"]	300
@@ -108,7 +107,6 @@
 ["TestTheLensReadAnswersEveryLensInInvocationOrder"]	300
 ["TestTheProposedReadTakesTheProposedIndex"]	300
 ["TestTheReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettled"]	300
-["TestTheReconciliationStoresTheExcerptOfAMentionIndexedWithout"]	300
 ["TestTheReferenceTargetsETagAnswers304UntilAMemberChanges"]	300
 ["TestTheReferenceTargetsETagCoversTheAuthorThePartAndTheDocumentsName"]	300
 ["TestTheReferenceTargetsReadCostsNoStatementForAnAuthorOrADocumentsName"]	300

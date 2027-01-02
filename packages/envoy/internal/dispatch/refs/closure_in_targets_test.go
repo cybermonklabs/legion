@@ -20,11 +20,11 @@ const (
 
 func withTargetsReadPerRow(t *testing.T, statement string) string {
 	t.Helper()
-	once := declaredPointerTargets("r")
+	once := declaredPointerTargets("r", citingBlock)
 	if count := strings.Count(statement, once); count != 2 {
 		t.Fatalf("the in statement reads a pointer's declared targets at %d places, want its reads by key and by range of text_links", count)
 	}
-	return strings.ReplaceAll(statement, once, `block_pointer_targets(holder.ref_key || '#' || r.block_id, r.kind)`)
+	return strings.ReplaceAll(statement, once, `block_pointer_targets(`+citingBlock+`, r.kind)`)
 }
 
 func TestTheInStatementListsAPointerByTheTargetsItsBlockTypeDeclares(t *testing.T) {

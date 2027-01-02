@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
+const textLinksMigration = 20270101220000
+
 func openWindowUpgradeDatabase(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.OpenThrough(t, storetest.MigrationBefore(t, 20261230225000))
@@ -33,6 +35,9 @@ func openWindowUpgradeDatabase(t *testing.T) *store.Store {
 			t.Fatal(err)
 		}
 		mustExec(t, database.Pool, later)
+	}
+	if _, err := storetest.MigrateVersions(t.Context(), database, []int{textLinksMigration}); err != nil {
+		t.Fatalf("add the links that this build's block index reads: %v", err)
 	}
 	return database
 }

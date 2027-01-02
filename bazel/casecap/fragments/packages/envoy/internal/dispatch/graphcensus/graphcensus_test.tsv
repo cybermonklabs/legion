@@ -44,7 +44,6 @@
 ["TestTheBackfillRetractsThePreventedByOfChecksNobodyRuns"]	300
 ["TestTheBackfillRunsEveryPassPastARowWhoseNodeStandsInAnotherProject"]	300
 ["TestTheBackfillSkipsARowBetweenARefusedPartyAndWritesTheRest"]	300
-["TestTheBackfillStatesNoMentionAVersionDeletedWhileItWaited"]	300
 ["TestTheBackfillStatesWhatAuthoredStatesOfEveryCommentAuthor"]	300
 ["TestTheBackfillWritesNoNodeForABlockAVersionDeletedWhileItWaited"]	300
 ["TestTheBackfillsEventReadsProbeTheirIndexes"]	300
@@ -52,8 +51,6 @@
 ["TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot"]	300
 ["TestTheBlockBatchTakesEveryOwnerRowBeforeAnyFenceRow"]	300
 ["TestTheBlockCensusReadsNoFindingAndNoTupleTheBlockIndexDoesNotProject"]	300
-["TestTheBlockRefBackfillTakesAPublishedRowsCauseFromItsEvent"]	300
-["TestTheCensusCountsATieEdgePastTheBoundApart"]	300
 ["TestTheCensusHoldsEachNodesVisibilityAndStateToItsNewestTuples"]	300
 ["TestTheCensusHoldsEachReasoningNodesAuthorToANode"]	300
 ["TestTheCensusHoldsNoAuthorOfACommentPastTheBound"]	300
@@ -69,7 +66,6 @@
 ["TestTheCensusResolvesADocumentsMoveToItsLens"]	300
 ["TestTheCensusResolvesAMovedToIntoAnAskOnlyToAnAskNodeNotGone"]	300
 ["TestTheCommentBatchLeavesTheCallersBatch"]	300
-["TestTheHeldBlockRefReadProbesEachRowsBlockNode"]	300
 ["TestTheObjectBackfillWritesNoNodeForARowRemovedWhileItRead"]	300
 ["TestTheObjectBackfillWritesNoNodeForARowReplacedWhileItRead"]	300
 ["TestTheObjectBatchDistinguishesReplacedRowsWithTheSameCreationTime"]	300
@@ -77,7 +73,6 @@
 ["TestTheObjectPassStopsAtItsBatchBound"]	300
 ["TestTheOrphanSweepLosesNothingOfACreateItRacesWith"]	300
 ["TestTheOrphanSweepTakesTheStoreLockOrder"]	300
-["TestThePointerGuardRefusesAPairWhoseBlockNodeIsGone"]	300
 ["TestTheProjectCensusCountsADocumentPastTheBoundAsAClassOfItsOwn"]	300
 ["TestTheProjectCensusNamesALiveNodeWhoseRowIsGone"]	300
 ["TestTheRoleCensusReadsEveryRoleTheLogEverAddressed"]	300

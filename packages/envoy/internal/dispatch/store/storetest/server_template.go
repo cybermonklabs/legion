@@ -541,7 +541,7 @@ func connectionAndDigest(digestOf func() (string, error), end time.Time, bounded
 		return nil, "", "", errors.New(DatabaseURLEnv + " is unset")
 	}
 	server, _ := url.Parse(raw)
-	if c, err = templateConnection(*server, end, bounded); err != nil {
+	if c, err = templateConnection(withAnHourToCopy(*server), end, bounded); err != nil {
 		return nil, "", server.Host, err
 	}
 	digest, err = digestOf()

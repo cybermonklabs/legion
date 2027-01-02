@@ -62,7 +62,7 @@ func TestACancelByRequestIsNoEndAtAUnitsBound(t *testing.T) {
 func TestTheWorkerWaitsAfterAUnitThatStoresNothing(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
-	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'a-marking-writer', 'ask', $1, 'mentions')`, w.ids.ask)
+	w.write(keptCitation("a-marking-writer", "ask", w.ids.ask))
 	clk := clocktest.New(time.Now())
 	worker := &KeptCounts{Pool: w.pools[0], Clock: clk, manifest: "another build's", fillAfter: clk.Now().Add(-time.Minute)}
 	ctx, cancel := context.WithCancel(w.ctx)
@@ -141,7 +141,7 @@ func TestAMarkedAskIsCountedOnItsNotification(t *testing.T) {
 	})
 	clk.AwaitArmedAt(t, "the idle worker's wait", idleUntil)
 
-	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'ask', $2, 'mentions')`, w.ids.comment, w.ids.bare)
+	w.write(keptLinks(`('comment', $1, '', 'mentions', 'ask', $2)`), w.ids.comment, w.ids.bare)
 	testwait.Until(t, "the worker to count the ask's new link", func() (int, bool) {
 		count := stored()
 		return count, count == before+1
@@ -161,15 +161,15 @@ const keptIndexBuildLockTimeout = 8 * time.Second
 // A concurrent index build, as Dispatch's migrations run one (20261221100612's on user_threads),
 // waits for each transaction whose snapshot is older than the build, a unit of the worker's among
 // them, and gives up at its lock_timeout. Under the unit's bounds the build completes while the
-// worker counts an ask whose statement cannot end: a session of the test holds refs, which the
-// count reads, in access exclusive mode, so the unit's statement waits until its statement_timeout
+// worker counts an ask whose statement cannot end: a session of the test holds text_links, which
+// the count reads, in access exclusive mode, so the unit's statement waits until its statement_timeout
 // ends the unit, and the build completes once it has. Once the holder lets go the worker counts the
 // ask, and every read of the world's asks answers as the live count does. Control: with no bound
 // the unit waits until keptUnitGuard, and the build gives up at its lock_timeout (55P03) first.
 func TestAConcurrentIndexBuildCompletesWhileTheWorkerCountsASlowAsk(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
-	w.write(`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values ('message', gen_random_uuid(), '', 'mentions', 'ask', $1, now())`, w.ids.ask)
+	w.write(keptCitation("a-slow-citer", "ask", w.ids.ask))
 	holder, err := w.pools[1].Begin(w.ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -223,13 +223,13 @@ func TestAConcurrentIndexBuildCompletesWhileTheWorkerCountsASlowAsk(t *testing.T
 	t.Logf("the concurrent index build completed after %s while the worker counted the held ask", took)
 	err = testwait.Receive(t, "the worker's unit to end", unit)
 	if !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
-		t.Fatalf("the unit that waited on refs ended with %v, want its statement_timeout (%s)", err, pgerrcode.QueryCanceled)
+		t.Fatalf("the unit that waited on text_links ended with %v, want its statement_timeout (%s)", err, pgerrcode.QueryCanceled)
 	}
 	w.requireMarked("after the unit its statement_timeout ended")
 	if err := holder.Rollback(w.ctx); err != nil {
 		t.Fatal(err)
 	}
-	w.countOnward(worker, "once refs was free")
+	w.countOnward(worker, "once text_links was free")
 }
 
 // keptKeysUnrelatedTuples is how many graph_tuples rows from blocks that name none of the world's

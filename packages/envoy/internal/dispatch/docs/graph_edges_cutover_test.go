@@ -132,14 +132,15 @@ const projectedCountedEdges = "projected_counted_graph_edges"
 //
 // The readings, in order. Before the backfill, one document's rows and the comments name no node
 // beside documents the index wrote, and each of the four arms answers rows of its own. After the
-// backfill every row is stamped, the four arms answer nothing and the two other arms answer every
-// row, and the whole view is the reading before it. A comment and a block reference then written as
+// backfill every block row and comment is stamped and their arms answer nothing, the arm over
+// block_refs answers what it answered before, since the backfill stamps no link of a block, and the
+// whole view is the reading before it. A comment and a block reference then written as
 // the previous release writes them, naming no node, come from their old arms. Then the rollback:
 // a stamped block row, a stamped block reference and a stamped comment deleted with no
 // retraction, as a build of the previous release deletes them, answer from no arm; a second
 // stamped block row and block reference deleted and written again naming no node answer once
-// each, from the old arm. The store census then reports a difference for each of the three
-// deleted rows, which is what the release that deletes an old arm reads first.
+// each, from the old arm. The store census then reports a difference for the deleted block row and
+// the deleted comment, and holds no link of a block.
 //
 // Last, the announcement: a build of the previous release announced itself naming only its
 // commit, and once every live process serves this build its announcement lists the kinds the
@@ -193,6 +194,11 @@ func TestGraphEdgesLosesEveryArmOverAMovedKind(t *testing.T) {
 	after := readEachArm(t, database, "after the backfill", moved, membership, tuple, fixture.stored)
 	stored := after.view
 	for index, arm := range moved {
+		if arm.projects == "block_ref" {
+			requireSameEdges(t, "the backfill, the arm over block_refs", "the arm answers it before the backfill", before.arms[index],
+				"the arm answers it after the backfill", after.arms[index])
+			continue
+		}
 		if rows := after.arms[index]; len(rows) != 0 {
 			t.Errorf("arm %d (%s, %s) answers %d rows once every row of its table names a node, want none: the store's arm answers them now",
 				arm.place, arm.relation, arm.fate, len(rows))
@@ -732,7 +738,7 @@ func requireTheCensusReportsEachDeletedRow(t *testing.T, census *graphcensus.Sto
 		case edge.kind == "part_of" && edge.fromKind == refs.BlockNodeKind:
 			at, cause = refs.BlockNodeKind+": block "+edge.fromID, "a live node no row projects"
 		case edge.fromKind == refs.BlockNodeKind:
-			at, cause = "block_ref: block_ref "+edge.fromID+" ", "the row and its node disagree"
+			continue
 		default:
 			at, cause = "comment: comment "+edge.fromID, "a live node no row projects"
 		}

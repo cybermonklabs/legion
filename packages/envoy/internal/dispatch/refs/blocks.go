@@ -57,8 +57,7 @@ const (
 // installed by none, while the block_refs rows of its kind stand until a version re-indexes their
 // documents. So an attribute node is read at any state. A tuple of any other kind out of a block -
 // its placement, in_document and part_of, or one another writer states of it - is no part of that
-// projection, and the store census holds the block_refs rows to the tuples of these kinds alone
-// (graphcensus).
+// projection.
 const BlockRefKindsSQL = `select 'mentions'
 		union select attribute.attributes->>'name' from graph_nodes attribute
 		where attribute.kind = 'attribute' and attribute.attributes->>'kind' = '` + string(pmdoc.BlockAttributeBlockList) + `'`

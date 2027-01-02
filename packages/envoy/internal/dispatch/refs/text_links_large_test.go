@@ -89,6 +89,7 @@ func TestTheTextsOfOneCommitShareHalfASecond(t *testing.T) {
 	w.save(t, `create trigger slow_link before insert on text_links for each row execute function slow_link()`)
 	for _, target := range []string{"LNK-1", "LNK-2"} {
 		tx := w.begin(t)
+		w.exec(t, tx, `select set_config('dispatch.table_copies_spent', '0', true)`)
 		for _, text := range w.texts {
 			w.exec(t, tx, `insert into refs (from_kind, from_id, to_kind, to_id) values ($1, $2, 'issue', $3)`, text.Kind, text.ID, target)
 		}
@@ -113,17 +114,15 @@ func TestTheCopiesOfOneCommitAddUpTheirTime(t *testing.T) {
 	for _, c := range []struct {
 		spent  string
 		copied bool
-	}{{"500.125", false}, {"499.125", true}, {"", true}} {
+	}{{"500.125", false}, {"499.125", true}, {"0", true}} {
 		w.save(t, `delete from refs`)
 		w.mustRun(t)
 		tx := w.begin(t)
-		if c.spent != "" {
-			w.exec(t, tx, `select set_config('dispatch.table_copies_spent', $1, true)`, c.spent)
-		}
+		w.exec(t, tx, `select set_config('dispatch.table_copies_spent', $1, true)`, c.spent)
 		w.exec(t, tx, `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'issue', 'LNK-1')`, comment.ID)
 		w.exec(t, tx, `set constraints all immediate`)
 		var more bool
-		if err := tx.QueryRow(t.Context(), `select current_setting('dispatch.table_copies_spent')::numeric > coalesce(nullif($1, ''), '0')::numeric`, c.spent).Scan(&more); err != nil {
+		if err := tx.QueryRow(t.Context(), `select current_setting('dispatch.table_copies_spent')::numeric > $1::numeric`, c.spent).Scan(&more); err != nil {
 			t.Fatal(err)
 		}
 		w.commit(t, tx)

@@ -53,7 +53,6 @@ import (
 //   - search-coverage-report: the search coverage report (embedqueue.RunReport).
 //
 // The two leased woken loops bring those loops' names to eighteen:
-//   - reference-excerpts: the reference-excerpt reconciliation.
 //   - edit-notices: the edit-notice sweep.
 //
 // The other leased names are:

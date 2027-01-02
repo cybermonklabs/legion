@@ -86,7 +86,7 @@
       "source_seq": 14
     },
     {
-      "kind": "mentions",
+      "kind": "prevented_by",
       "direction": "in",
       "node": {
         "kind": "risk",
@@ -194,7 +194,7 @@
       "source_seq": null
     },
     {
-      "kind": "mentions",
+      "kind": "prevented_by",
       "direction": "in",
       "node": {
         "kind": "risk",
@@ -242,7 +242,7 @@
       "source_seq": null
     },
     {
-      "kind": "mentions",
+      "kind": "prevented_by",
       "direction": "in",
       "node": {
         "kind": "risk",
@@ -294,7 +294,7 @@
       "source_seq": null
     },
     {
-      "kind": "mentions",
+      "kind": "prevented_by",
       "direction": "in",
       "node": {
         "kind": "lens",
@@ -661,8 +661,7 @@
         "question_document": "<uuid-15>"
       },
       "excerpt": {
-        "block_id": "old-notes-2",
-        "text": "The first draft named dispatch://ACME-1 alone.[^draft]",
+        "text": "Old notes",
         "text_tree": {
           "type": "doc",
           "content": [
@@ -671,13 +670,7 @@
               "content": [
                 {
                   "type": "text",
-                  "text": "The first draft named dispatch://ACME-1 alone."
-                },
-                {
-                  "type": "footnote_reference",
-                  "attrs": {
-                    "label": "draft"
-                  }
+                  "text": "Old notes"
                 }
               ]
             }

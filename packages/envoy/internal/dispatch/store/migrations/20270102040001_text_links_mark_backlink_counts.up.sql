@@ -2,8 +2,10 @@
 -- question or a part of one marks that question, as the triggers backlink_mark_block_refs_* do for block_refs,
 -- which stay for the build before. text_links names a part of a question a block, and backlink_marks an ask_block. A
 -- new name of the same target marks nothing.
+--
+-- It runs as its owner, so that a writer who may not see a link's target still marks it.
 create function public.backlink_mark_text_links() returns trigger
-language plpgsql as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   kinds text[];
   ids text[];
@@ -42,3 +44,10 @@ create trigger backlink_mark_text_links_delete after delete on public.text_links
   referencing old table as old_rows for each statement execute function public.backlink_mark_text_links();
 create trigger backlink_mark_text_links_truncate before truncate on public.text_links
   for each statement execute function public.backlink_mark_truncate();
+
+-- A count is trusted only while every write marks it, those of a session that replays another database's writes too.
+alter table public.text_links
+  enable always trigger backlink_mark_text_links_insert,
+  enable always trigger backlink_mark_text_links_update,
+  enable always trigger backlink_mark_text_links_delete,
+  enable always trigger backlink_mark_text_links_truncate;

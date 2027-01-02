@@ -126,6 +126,7 @@ func TestWindowMembershipRepairResumesAllKindsAndKeepsHeldOwnerDebt(t *testing.T
 const (
 	eventsCausedByMigration         = 20270101082900
 	graphTuplesLeftOutRowsMigration = 20270101153000
+	textLinksMigration              = 20270101220000
 )
 
 // TestWindowMembershipRepairEndsAfterTheOlderTriggersStop: a deployment may stop the older triggers while
@@ -137,8 +138,8 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.OpenThrough(t, 20261230225300)
-	if _, err := storetest.MigrateVersions(ctx, database, []int{eventsCausedByMigration, graphTuplesLeftOutRowsMigration}); err != nil {
-		t.Fatalf("add what this build's append of an event and its writers of graph_tuples ask for: %v", err)
+	if _, err := storetest.MigrateVersions(ctx, database, []int{eventsCausedByMigration, graphTuplesLeftOutRowsMigration, textLinksMigration}); err != nil {
+		t.Fatalf("add what this build's append of an event, its writers of graph_tuples and its block index ask for: %v", err)
 	}
 	for _, later := range []int{20261231131700, 20270101132051} {
 		migration, err := store.MigrationText(later)

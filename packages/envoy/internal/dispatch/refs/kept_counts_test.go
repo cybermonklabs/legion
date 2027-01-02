@@ -71,35 +71,25 @@ func newKeptWorld(t *testing.T) *keptWorld {
 		insert into artifacts (id, slug, name, kind, created_by, ref_key, project_key) values ($8::uuid, 'doc', 'Doc', 'doc', '{}', 'KEPT/doc', 'KEPT');
 		insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
 			values ($5::uuid, 'b1', 'comment/' || $5 || '#b1', 1, 'paragraph', 's', 'e', 1, now());
-		insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
-			values ($5::uuid, 'b1', 'comment/' || $5 || '#b1', 'ask', $1, 'mentions');
-		insert into refs (from_kind, from_id, to_kind, to_id, kind) values
-			('comment', $5, 'ask', $1, 'mentions'), ('comment', $5, 'ask', $2, 'mentions'), ('comment', $7, 'ask', $1, 'mentions');
 		insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
 			values ($6::uuid, 'b1', 'message/' || $6 || '#b1', 1, 'paragraph', 's', 'e', now(), now());
-		insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
-			values ($6::uuid, 'b1', 'message/' || $6 || '#b1', 'ask_block', 'ask/' || $1 || '#p2', 'mentions');
 		insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at) values
 			($1::uuid, 'p1', 'ask/' || $1 || '#p1', 1, 'question', 's', 'e', 1, now()),
 			($1::uuid, 'p2', 'ask/' || $1 || '#p2', 2, 'option', 's', 'e', 1, now()),
 			($4::uuid, 'b1', 'ask/' || $4 || '#b1', 1, 'question', 's', 'e', 1, now());
-		insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
-			values ($4::uuid, 'b1', 'ask/' || $4 || '#b1', 'ask', $1, 'mentions');
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-			values ($8::uuid, 'b1', 'KEPT/doc#b1', 'ask', $1, 'mentions', 1);
 		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event) values
 			('block', 'KEPT/doc#b2', 'paragraph', 'project', 'live', '{}', now(), '{}', 0),
 			('comment', $7, 'comment', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0);
-		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			values ('block', 'KEPT/doc#b2', 'mentions', 'ask', $1, now(), '{}', 0, true);
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
-			values ($8::uuid, 'b2', 'KEPT/doc#b2', 'ask', $1, 'mentions', 1, 'block', 'KEPT/doc#b2');
-	`, id.ask, id.other, id.bare, id.source, id.comment, id.message, id.private, id.artifact)
+		`+keptLinks(
+		`('comment', $5, 'b1', 'mentions', 'ask', $1)`, `('comment', $5, '', 'mentions', 'ask', $2)`, `('comment', $7, '', 'mentions', 'ask', $1)`,
+		`('comment', $6, 'b1', 'mentions', 'ask_block', 'ask/' || $1 || '#p2')`, `('ask', $4, 'b1', 'mentions', 'ask', $1)`,
+		`('artifact', $8, 'b1', 'mentions', 'ask', $1)`, `('artifact', $8, 'b2', 'mentions', 'ask', $1)`),
+		id.ask, id.other, id.bare, id.source, id.comment, id.message, id.private, id.artifact)
 	w.settle()
 	w.requireAsLive("after the world's first counts")
 	w.requireStored(id.ask, "after the world's first counts")
 	if live := w.live(w.pools[0], model.Actor{}, []string{id.ask}); live[id.ask] < 5 {
-		t.Fatalf("the world's ask counts %d links for a reader who proves no author, want its 5 arms' links: %v", live[id.ask], live)
+		t.Fatalf("the world's ask counts %d links for a reader who proves no author, want the 5 links that no author keeps to itself: %v", live[id.ask], live)
 	}
 	w.asWorker(`update backlink_counts set count = count + 100 where target_id = $1`, id.ask)
 	if kept, live := w.kept(w.pools[1], model.Actor{}, []string{id.ask}, keptChecks{}), w.live(w.pools[1], model.Actor{}, []string{id.ask}); kept[id.ask] != live[id.ask]+100 {
@@ -114,6 +104,20 @@ func keptSQL(text string, args ...string) string {
 		text = strings.ReplaceAll(text, "$"+strconv.Itoa(n), store.QuoteLiteral(args[n-1]))
 	}
 	return text
+}
+
+// keptLinks is the statement that writes rows of text_links, each the source, the block, the kind and the
+// target of one link.
+func keptLinks(rows ...string) string {
+	return `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		select link.from_kind, link.from_id::uuid, link.block_id, link.kind, link.to_kind, link.to_id, now()
+		from (values ` + strings.Join(rows, ", ") + `) link (from_kind, from_id, block_id, kind, to_kind, to_id)`
+}
+
+func keptCiter(name string) string { return uuid.NewSHA1(uuid.Nil, []byte(name)).String() }
+
+func keptCitation(citer, toKind, toID string) string {
+	return keptSQL(keptLinks(`('comment', $1, '', 'mentions', $2, $3)`), keptCiter(citer), toKind, toID)
 }
 
 func (w *keptWorld) replica(text string, args ...string) {
@@ -305,15 +309,6 @@ func (w *keptWorld) requireReached(ask, when string) {
 	if !reached {
 		w.t.Fatalf("%s, no mark of ask %s stands and no pending row reaches it: %s", when, ask, w.state())
 	}
-}
-
-func (w *keptWorld) liveOfEach(ask string) []int {
-	w.t.Helper()
-	counts := make([]int, len(w.readers))
-	for i, who := range w.readers {
-		counts[i] = w.live(w.pools[0], who, []string{ask})[ask]
-	}
-	return counts
 }
 
 func (w *keptWorld) narrowTrigger(table, name string, narrow func(definition string) string) {

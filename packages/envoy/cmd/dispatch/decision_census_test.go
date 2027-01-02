@@ -18,19 +18,18 @@ import (
 )
 
 var decisionCensusKinds = []string{
-	graphstore.TupleShaped, graphstore.TupleFromAsk, graphstore.TupleDecidedBy, graphstore.TupleFollowedBy,
-	"reading_parent", "ask_parent", "ask_anchor", "ask_answer",
+	graphstore.TupleFollowedBy, "reading_parent", "ask_parent", "ask_anchor", "ask_answer",
 }
 
 var decisionEdgeCensusKinds = []string{
-	graphstore.TupleShaped + "_edge", graphstore.TupleFromAsk + "_edge", graphstore.TupleDecidedBy + "_edge",
-	graphstore.TupleFollowedBy + "_edge", "ask_parent_edge", "ask_anchor_edge",
+	graphstore.TupleDecidedBy + "_edge", graphstore.TupleFollowedBy + "_edge", "ask_parent_edge", "ask_anchor_edge",
 }
 
 const (
-	decisionCensusSession  = "ses_decision_census_agent"
-	decisionCensusFollower = "ses_decision_census_follower"
-	decisionCensusRole     = "decision-census-reader"
+	decisionCensusSession       = "ses_decision_census_agent"
+	decisionCensusFollower      = "ses_decision_census_follower"
+	decisionCensusOtherFollower = "ses_decision_census_other_follower"
+	decisionCensusRole          = "decision-census-reader"
 )
 
 func agentBearer() http.Header {
@@ -97,9 +96,11 @@ func TestTheStoreCensusHoldsThisChildsKindsToAServerSeededDatabase(t *testing.T)
 		`{"selected":["REST"],"text":"Plain HTTP for now.","expected_edited_at":null}`, asUser("bob")); answer.status != http.StatusOK {
 		t.Fatalf("bob answers the ask: %s", answer)
 	}
-	if answer := process.send(t, http.MethodPut, "/api/v1/asks/"+askID+"/followers/"+decisionCensusFollower,
-		censusBody(t, map[string]any{"actor": map[string]any{"kind": "session", "id": decisionCensusFollower}}), agentBearer()); answer.status != http.StatusNoContent {
-		t.Fatalf("a session follows the ask: %s", answer)
+	for _, follower := range []string{decisionCensusFollower, decisionCensusOtherFollower} {
+		if answer := process.send(t, http.MethodPut, "/api/v1/asks/"+askID+"/followers/"+follower,
+			censusBody(t, map[string]any{"actor": map[string]any{"kind": "session", "id": follower}}), agentBearer()); answer.status != http.StatusNoContent {
+			t.Fatalf("the session %s follows the ask: %s", follower, answer)
+		}
 	}
 	upload(asUser(dispatchTestLogin), "asks.md", askBlock+"\n:::reading{#g1}\nThe agent reads it as REST for every service.\n:::\n::::\n", nil)
 	upload(asUser(dispatchTestLogin), "copy.md", "::::ask{#a1 urgency=\"med\" multiple=\"false\"}\n"+question+
@@ -117,7 +118,6 @@ func TestTheStoreCensusHoldsThisChildsKindsToAServerSeededDatabase(t *testing.T)
 	if code != 0 {
 		t.Fatalf("census --store over the seeded database exited %d, want 0", code)
 	}
-	requireCensusLine(t, printed, "block_ref", true)
 	for _, name := range decisionCensusKinds {
 		requireCensusLine(t, printed, name, true)
 	}
@@ -131,39 +131,39 @@ func TestTheStoreCensusHoldsThisChildsKindsToAServerSeededDatabase(t *testing.T)
 		"census: store-only kind=moved_to tuples=0 unresolved=0 left_out=0\n",
 		"census: store kind=ask_parent unmarked_rows=0 ",
 		"census: store kind=followed_by unmarked_rows=0 ",
-		"census: store kind=shaped tuples=3 rows=3 table=block_refs rows_without_a_tuple=0 tuples_without_a_row=0 ",
+		"census: store kind=followed_by tuples=2 rows=2 table=ask_followers rows_without_a_tuple=0 tuples_without_a_row=0 ",
 	} {
 		if !strings.Contains(printed, line) {
 			t.Errorf("census --store over the seeded database printed no line %q", line)
 		}
 	}
 
-	decision := issue + "/choices-md#d1"
 	tag, err := database.Pool.Exec(ctx, `
 		update graph_tuples set to_id = $3
-		where from_kind = 'block' and from_id = $1 and kind = 'shaped' and to_kind = 'block' and to_id = $2
-	`, decision, issue+"/spec#r2", issue+"/spec#r3")
+		where from_kind = 'ask' and from_id = $1 and kind = 'followed_by' and to_kind = 'session' and to_id = $2
+	`, askID, decisionCensusFollower, decisionCensusSession)
 	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("move the decision's shaped tuple to the third requirement: %d rows, %v", tag.RowsAffected(), err)
+		t.Fatalf("move the follower's followed_by tuple to the deciding session: %d rows, %v", tag.RowsAffected(), err)
 	}
-	code, printed = storeCensusOf(t, databaseURL, "once a shaped tuple reaches the wrong node")
+	code, printed = storeCensusOf(t, databaseURL, "once a followed_by tuple reaches the wrong node")
 	if code != 1 {
-		t.Fatalf("census --store once a shaped tuple reaches the wrong node exited %d, want 1", code)
+		t.Fatalf("census --store once a followed_by tuple reaches the wrong node exited %d, want 1", code)
 	}
-	requireCensusLine(t, printed, graphstore.TupleShaped, false)
+	requireCensusLine(t, printed, graphstore.TupleFollowedBy, false)
+	row := " difference at ask_follower " + askID + " "
 	for _, want := range []string{
-		"census: store kind=shaped tuples=3 rows=3 table=block_refs rows_without_a_tuple=1 tuples_without_a_row=1 ",
-		"census: store kind=shaped difference at block_ref " + decision + " shaped -> block " + issue + "/spec#r2: a row no tuple states\n",
-		"census: store kind=shaped difference at block:" + decision + " shaped -> block:" + issue + "/spec#r3: a tuple no row projects\n",
-		"census: store kind=shaped_edge difference at block:" + decision + " shaped -> block:" + issue + "/spec#r3: a tuple no row projects\n",
+		"census: store kind=followed_by tuples=2 rows=2 table=ask_followers rows_without_a_tuple=1 tuples_without_a_row=1 ",
+		"census: store kind=followed_by" + row + decisionCensusFollower + " followed_by -> session " + decisionCensusFollower + ": a row no tuple states\n",
+		"census: store kind=followed_by difference at ask:" + askID + " followed_by -> session:" + decisionCensusSession + ": a tuple no row projects\n",
+		"census: store kind=followed_by_edge difference at ask:" + askID + " followed_by -> session:" + decisionCensusSession + ": a tuple no row projects\n",
 		"census: store REFUSED (3 difference(s))\n",
 	} {
 		if !strings.Contains(printed, want) {
-			t.Errorf("census --store once a shaped tuple reaches the wrong node printed no line holding %q", want)
+			t.Errorf("census --store once a followed_by tuple reaches the wrong node printed no line holding %q", want)
 		}
 	}
-	if unchanged := " difference at block_ref " + decision + " shaped -> block " + issue + "/spec#r1"; strings.Contains(printed, unchanged) {
-		t.Errorf("census --store once a shaped tuple reaches the wrong node printed a line holding %q, whose row and tuple agree", unchanged)
+	if unchanged := row + decisionCensusOtherFollower; strings.Contains(printed, unchanged) {
+		t.Errorf("census --store once a followed_by tuple reaches the wrong node printed a line holding %q, whose row and tuple agree", unchanged)
 	}
 }
 
