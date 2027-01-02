@@ -57,8 +57,8 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 	if !ValidGroupName(name) {
 		return model.AccessGroup{}, model.Event{}, fmt.Errorf("%w: %q is no group name", ErrPrincipalInput, name)
 	}
-	if IsWorkspaceGroup(name) {
-		return model.AccessGroup{}, model.Event{}, fmt.Errorf("%w: %q begins with %s, which only the group set from Google Workspace writes", ErrPrincipalInput, name, WorkspaceGroupPrefix)
+	if err := rejectWorkspaceGroupWrite(name); err != nil {
+		return model.AccessGroup{}, model.Event{}, err
 	}
 	if err := LockGroupName(ctx, tx, name); err != nil {
 		return model.AccessGroup{}, model.Event{}, err
@@ -124,6 +124,13 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 	return group, event, nil
 }
 
+func rejectWorkspaceGroupWrite(name string) error {
+	if IsWorkspaceGroup(name) {
+		return fmt.Errorf("%w: %q begins with %s, which only the group set from Google Workspace writes", ErrPrincipalInput, name, WorkspaceGroupPrefix)
+	}
+	return nil
+}
+
 func roomForAGroup(ctx context.Context, tx pgx.Tx, owner string) error {
 	if _, err := advisorystore.TakeOf(&advisorystore.GroupOwner, advisorystore.Exclusive, advisorystore.Transaction, owner).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the groups of the owner: %w", err)
@@ -146,7 +153,11 @@ func roomForAGroup(ctx context.Context, tx pgx.Tx, owner string) error {
 // access_group.changed, all in tx. Who may delete the group is the caller's to decide first. Each
 // member the group admitted to those projects who no longer sees one loses it (loseProjects); the
 // members are read before the delete, which takes them with the group.
+// It refuses names reserved for the Workspace group set with ErrPrincipalInput.
 func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string, by model.Actor) ([]model.Event, error) {
+	if err := rejectWorkspaceGroupWrite(name); err != nil {
+		return nil, err
+	}
 	if err := LockGroupName(ctx, tx, name); err != nil {
 		return nil, err
 	}

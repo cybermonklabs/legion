@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -17,8 +18,8 @@ import (
 )
 
 // WorkspaceGroupPrefix begins the name of each group that Dispatch keeps from the group set that the
-// role front's feed reads from Google Workspace (PutWorkspaceGroups), and of no other group: PutGroup
-// refuses such a name.
+// role front's feed reads from Google Workspace (PutWorkspaceGroups). PutGroup and DeleteGroup
+// refuse such a name.
 const WorkspaceGroupPrefix = "workspace."
 
 // WorkspaceGroupOwner is the owner of every workspace group. It names nobody, since no person writes
@@ -71,7 +72,8 @@ func WorkspaceGroupName(address, domain string) (string, error) {
 
 // WorkspaceGroupSet is a group set as Dispatch keeps it: when Google Workspace was read for it, and
 // the members of each group by the name WorkspaceGroupName gives it, in their stored form
-// (PersonPrincipal).
+// (PersonPrincipal). PutWorkspaceGroups keeps AsOf to the microsecond, as Postgres keeps a time, and
+// compares it and answers it so.
 type WorkspaceGroupSet struct {
 	AsOf   time.Time
 	Groups map[string][]string
@@ -85,6 +87,8 @@ type WorkspaceGroupsWritten struct {
 	Events  []model.Event
 }
 
+const workspaceGroupSetLockName = "workspace-group-set:"
+
 // PutWorkspaceGroups makes set the members of the workspace groups, as by told it at now. It refuses,
 // as *GroupSetOutdatedError, a set whose AsOf is not after that of the set Dispatch holds, and then
 // writes nothing. Each group of set gets exactly its members; each workspace group that set does not
@@ -92,25 +96,29 @@ type WorkspaceGroupsWritten struct {
 // than WorkspaceGroupSetMaxAge before now gives no member either: its AsOf is stored, and every group
 // is emptied, as ExpireWorkspaceGroups would empty it. It writes only the groups whose members change,
 // appends access_group.changed for each, announces the change of access once when one changed, and
-// each member it takes out of a group who no longer sees a project whose list names the group loses
-// that project (loseProjects).
+// each member it takes out of a group loses projects they no longer see once all groups reflect set
+// (loseProjects).
 //
-// It takes the row of the set first, so the writers of the set are ordered, then the name of every
-// group it may write, in name order (LockGroupName), before any write.
+// It takes the transaction's advisory lock for the whole set first, using a key that cannot name a
+// group. It then takes the name lock of every group it may write, in name order (LockGroupName).
 func PutWorkspaceGroups(ctx context.Context, tx pgx.Tx, ev *events.Broker, set WorkspaceGroupSet, now time.Time, by model.Actor) (WorkspaceGroupsWritten, error) {
+	if err := LockGroupName(ctx, tx, workspaceGroupSetLockName); err != nil {
+		return WorkspaceGroupsWritten{}, err
+	}
+	asOf := set.AsOf.Truncate(time.Microsecond)
 	var stored time.Time
 	err := tx.QueryRow(ctx, `
 		insert into workspace_group_set as held (as_of, told_at, told_by) values ($1, $2, $3)
 		on conflict (one) do update set as_of = excluded.as_of, told_at = excluded.told_at, told_by = excluded.told_by
 		where held.as_of < excluded.as_of
 		returning as_of
-	`, set.AsOf, now, by.Recorded().ID).Scan(&stored)
+	`, asOf, now, by.Recorded().ID).Scan(&stored)
 	if errors.Is(err, pgx.ErrNoRows) {
 		var held time.Time
 		if err := tx.QueryRow(ctx, `select as_of from workspace_group_set`).Scan(&held); err != nil {
 			return WorkspaceGroupsWritten{}, fmt.Errorf("read the group set held: %w", err)
 		}
-		return WorkspaceGroupsWritten{}, &GroupSetOutdatedError{Held: held, Told: set.AsOf}
+		return WorkspaceGroupsWritten{}, &GroupSetOutdatedError{Held: held, Told: asOf}
 	}
 	if err != nil {
 		return WorkspaceGroupsWritten{}, fmt.Errorf("store the group set's read time: %w", err)
@@ -119,18 +127,21 @@ func PutWorkspaceGroups(ctx context.Context, tx pgx.Tx, ev *events.Broker, set W
 	if now.Sub(stored) > WorkspaceGroupSetMaxAge {
 		want = nil
 	}
-	written, err := fillWorkspaceGroups(ctx, tx, ev, want, true, by)
+	written, err := fillWorkspaceGroups(ctx, tx, ev, want, by)
 	written.AsOf = stored
 	return written, err
 }
 
 // ExpireWorkspaceGroups empties every workspace group that has a member while the group set Dispatch
 // holds was read more than WorkspaceGroupSetMaxAge before now, or no set is held, as the server's
-// own actor. It changes nothing while the set is younger. It takes the row of the set first, as
-// PutWorkspaceGroups does.
+// own actor. It takes the same advisory lock as PutWorkspaceGroups before reading the set. It
+// changes nothing while the set is younger.
 func ExpireWorkspaceGroups(ctx context.Context, tx pgx.Tx, ev *events.Broker, now time.Time) (WorkspaceGroupsWritten, error) {
+	if err := LockGroupName(ctx, tx, workspaceGroupSetLockName); err != nil {
+		return WorkspaceGroupsWritten{}, err
+	}
 	var asOf time.Time
-	switch err := tx.QueryRow(ctx, `select as_of from workspace_group_set for update`).Scan(&asOf); {
+	switch err := tx.QueryRow(ctx, `select as_of from workspace_group_set`).Scan(&asOf); {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
 		return WorkspaceGroupsWritten{}, fmt.Errorf("read the group set held: %w", err)
@@ -144,7 +155,7 @@ func ExpireWorkspaceGroups(ctx context.Context, tx pgx.Tx, ev *events.Broker, no
 	if !anyMember {
 		return WorkspaceGroupsWritten{AsOf: asOf}, nil
 	}
-	written, err := fillWorkspaceGroups(ctx, tx, ev, nil, false, workspaceGroupExpiry)
+	written, err := fillWorkspaceGroups(ctx, tx, ev, nil, workspaceGroupExpiry)
 	written.AsOf = asOf
 	return written, err
 }
@@ -198,7 +209,7 @@ func Admins(ctx context.Context, q store.Queryer, front rolefront.Front, listed 
 	return WorkspaceGroupMembers(ctx, q, name, now)
 }
 
-func fillWorkspaceGroups(ctx context.Context, tx pgx.Tx, ev *events.Broker, want map[string][]string, create bool, by model.Actor) (WorkspaceGroupsWritten, error) {
+func fillWorkspaceGroups(ctx context.Context, tx pgx.Tx, ev *events.Broker, want map[string][]string, by model.Actor) (WorkspaceGroupsWritten, error) {
 	rows, err := tx.Query(ctx, `select name from access_groups where starts_with(name, $1)`, WorkspaceGroupPrefix)
 	if err != nil {
 		return WorkspaceGroupsWritten{}, fmt.Errorf("read the workspace groups: %w", err)
@@ -207,12 +218,7 @@ func fillWorkspaceGroups(ctx context.Context, tx pgx.Tx, ev *events.Broker, want
 	if err != nil {
 		return WorkspaceGroupsWritten{}, fmt.Errorf("read the workspace groups: %w", err)
 	}
-	names := slices.Clone(held)
-	if create {
-		for name := range want {
-			names = append(names, name)
-		}
-	}
+	names := slices.AppendSeq(held, maps.Keys(want))
 	slices.Sort(names)
 	names = slices.Compact(names)
 	for _, name := range names {
@@ -237,6 +243,11 @@ func fillWorkspaceGroups(ctx context.Context, tx pgx.Tx, ev *events.Broker, want
 		return WorkspaceGroupsWritten{}, fmt.Errorf("read the members of the workspace groups: %w", err)
 	}
 	var written WorkspaceGroupsWritten
+	type lossCheck struct {
+		projects []string
+		people   []string
+	}
+	var lossChecks []lossCheck
 	for _, name := range names {
 		people := sortedPeople(want[name])
 		had, exists := current[name]
@@ -258,11 +269,14 @@ func fillWorkspaceGroups(ctx context.Context, tx pgx.Tx, ev *events.Broker, want
 		if err != nil {
 			return WorkspaceGroupsWritten{}, fmt.Errorf("append access_group.changed: %w", err)
 		}
-		if err := loseProjects(ctx, tx, listing, gone); err != nil {
-			return WorkspaceGroupsWritten{}, err
-		}
+		lossChecks = append(lossChecks, lossCheck{projects: listing, people: gone})
 		written.Changed = append(written.Changed, name)
 		written.Events = append(written.Events, event)
+	}
+	for _, check := range lossChecks {
+		if err := loseProjects(ctx, tx, check.projects, check.people); err != nil {
+			return WorkspaceGroupsWritten{}, err
+		}
 	}
 	if len(written.Changed) == 0 {
 		return written, nil

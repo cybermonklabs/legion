@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/rolefront"
 )
 
@@ -126,6 +128,57 @@ func TestTheGroupSetGivesItsMembersForFifteenMinutes(t *testing.T) {
 	}
 }
 
+// TestWorkspaceGroupExpiryWaitsForTheFirstSet holds the first PUT open until expiry queues behind
+// it. Expiry then sees the fresh set and leaves its members. Without the set lock, expiry returns
+// while the first PUT is still open.
+func TestWorkspaceGroupExpiryWaitsForTheFirstSet(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r := newWorkspaceRig(t)
+	read := time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC)
+	put, err := r.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the first PUT: %v", err)
+	}
+	defer put.Rollback(context.Background())
+	set := WorkspaceGroupSet{AsOf: read, Groups: map[string][]string{workspaceReaders: {carol}}}
+	if _, err := PutWorkspaceGroups(ctx, put, r.broker, set, read, workspaceFeed); err != nil {
+		t.Fatalf("write the first set: %v", err)
+	}
+
+	expiry, err := r.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin expiry: %v", err)
+	}
+	expiryPID := store.ConnForTest(expiry).PgConn().PID()
+	type outcome struct {
+		written WorkspaceGroupsWritten
+		err     error
+	}
+	expired := make(chan outcome, 1)
+	go func() {
+		defer expiry.Rollback(context.Background())
+		written, err := ExpireWorkspaceGroups(ctx, expiry, r.broker, read.Add(time.Minute))
+		if err == nil {
+			err = expiry.Commit(ctx)
+		}
+		expired <- outcome{written, err}
+	}()
+	if got, early := storetest.WaitForQueuedBehind(t, put, expiryPID, expired); early {
+		t.Fatalf("expiry returned before the first PUT committed: %+v, %v", got.written, got.err)
+	}
+	if err := put.Commit(ctx); err != nil {
+		t.Fatalf("commit the first PUT: %v", err)
+	}
+	got := testwait.Receive(t, "expiry after the first PUT committed", expired)
+	if got.err != nil || !got.written.AsOf.Equal(read) || len(got.written.Changed) != 0 || len(got.written.Events) != 0 {
+		t.Fatalf("expiry returned %+v, %v; want the first set held at %s and no changes", got.written, got.err, read)
+	}
+	if members := r.stored(workspaceReaders); !slices.Equal(members, []string{carol}) {
+		t.Fatalf("the workspace readers hold %v after expiry, want [%s]", members, carol)
+	}
+}
+
 // TestAGroupTheSetNoLongerNamesKeepsItsNameAndLosesItsMembers: a workspace group missing from a
 // newer set stays, with no member, so the access lists that name it keep the entry; a member taken
 // out loses the project the group gave (access_losses); a set that changes nothing appends nothing.
@@ -154,6 +207,51 @@ func TestAGroupTheSetNoLongerNamesKeepsItsNameAndLosesItsMembers(t *testing.T) {
 	}
 	if !kept || len(r.stored(workspaceReaders)) != 0 || !lost {
 		t.Fatalf("after the set dropped the group: group kept %v, members %v, carol's loss of OTHER noted %v; want kept, none, noted", kept, r.stored(workspaceReaders), lost)
+	}
+}
+
+// TestMovingBetweenWorkspaceGroupsKeepsProjectAccess moves a person between two groups on the
+// same private project's list. Recording losses as each group changes would record a loss during
+// the move. The next set drops the person from both groups and must record the loss.
+func TestMovingBetweenWorkspaceGroupsKeepsProjectAccess(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r := newWorkspaceRig(t)
+	read := time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC)
+	if _, err := r.put(read, read, map[string][]string{workspaceAdmins: {carol}, workspaceReaders: nil}); err != nil {
+		t.Fatalf("put the first set: %v", err)
+	}
+	if _, err := r.database.Pool.Exec(ctx, `
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('OTHER', 'group', $1, '{"kind":"user","id":"olga@example.com"}'),
+		       ('OTHER', 'group', $2, '{"kind":"user","id":"olga@example.com"}')
+	`, workspaceAdmins, workspaceReaders); err != nil {
+		t.Fatalf("name both groups on OTHER's list: %v", err)
+	}
+	for _, step := range []struct {
+		name      string
+		read      time.Time
+		groups    map[string][]string
+		wantNotes int
+	}{
+		{"move to the readers", read.Add(time.Minute), map[string][]string{workspaceReaders: {carol}}, 0},
+		{"leave both groups", read.Add(2 * time.Minute), nil, 1},
+	} {
+		if _, err := r.put(step.read, step.read, step.groups); err != nil {
+			t.Fatalf("%s: put the next set: %v", step.name, err)
+		}
+		if admins, readers := r.stored(workspaceAdmins), r.stored(workspaceReaders); len(admins) != 0 || !slices.Equal(readers, step.groups[workspaceReaders]) {
+			t.Fatalf("%s: the admin group holds %v and the readers hold %v, want no admins and readers %v", step.name, admins, readers, step.groups[workspaceReaders])
+		}
+		var notes int
+		if err := r.database.Pool.QueryRow(ctx, `
+			select count(*) from access_losses where person = $1 and project = 'OTHER'
+		`, carol).Scan(&notes); err != nil {
+			t.Fatalf("%s: read %s's losses of OTHER: %v", step.name, carol, err)
+		}
+		if notes != step.wantNotes {
+			t.Errorf("%s: found %d loss notes for %s on OTHER, want %d", step.name, notes, carol, step.wantNotes)
+		}
 	}
 }
 
