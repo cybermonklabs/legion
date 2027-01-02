@@ -10,7 +10,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -28,13 +27,6 @@ func requireWriteUnknown(t *testing.T, err error) {
 	if !errors.Is(err, ErrWriteUnknown) || errors.Is(err, ErrSubjectExists) || errors.Is(err, ErrUnreadableSubject) || errors.Is(err, ErrNoLeaderAnswer) || IsCASConflict(err) {
 		t.Fatalf("answered %v, want ErrWriteUnknown alone: neither success, nor the subject held, nor another writer's win", err)
 	}
-}
-
-func guardedAPI(requests Requester, prefix, stream string) (JetStreamAPI, *metrics.Registry) {
-	registry := metrics.New()
-	api := JetStreamAPI{Requests: requests, Prefix: prefix, Unreadable: RegisterUnreadableSubjects(registry)}
-	api.Unreadable.Declare(unreadableLabels(stream, guardWriter)...)
-	return api, registry
 }
 
 func lonelyStream(t *testing.T, config nats.StreamConfig) (*testnats.Server, string, nats.JetStreamContext) {
@@ -146,11 +138,11 @@ func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 		stream, subject := "KV_"+bucket, "$KV."+bucket+".k1"
 		server, url, js, kv := lonelyGuardBucket(t, bucket)
 		requests := &prefixedRequests{conn: testnats.Connect(t, url)}
-		api, registry := guardedAPI(requests, guardPrefix, stream)
+		api := JetStreamAPI{Requests: requests, Prefix: guardPrefix}
 		var wrote []uint64
 		var stored uint64
 		var block string
-		_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, guardWriter, func(ctx context.Context, expected uint64) (*nats.PubAck, error) {
+		_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, func(ctx context.Context, expected uint64) (*nats.PubAck, error) {
 			stored = put(t, kv, "k1")
 			rollPastFirstBlock(t, kv)
 			ack, err := publishAt(js, subject, "v2", &wrote)(ctx, expected)
@@ -169,9 +161,6 @@ func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 		if !slices.Equal(wrote, []uint64{0}) {
 			t.Fatalf("wrote at expected sequences %v, want [0] and no write after the refusal", wrote)
 		}
-		if got := unreadableCount(t, registry, stream, guardWriter); got != 1 {
-			t.Fatalf("envoy_unreadable_subject_total{stream=%q,writer=%q} is %d, want 1", stream, guardWriter, got)
-		}
 		if want := guardSent(guardPrefix, stream, "STREAM.INFO", "STREAM.INFO", "STREAM.MSG.GET", "STREAM.INFO", "STREAM.MSG.GET"); !slices.Equal(requests.sent(), want) {
 			t.Fatalf("the guard sent %v, want %v", requests.sent(), want)
 		}
@@ -185,10 +174,10 @@ func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 		stream, subject := "KV_"+bucket, "$KV."+bucket+".k1"
 		_, url, js, kv := lonelyGuardBucket(t, bucket)
 		requests := &hookedRequests{conn: testnats.Connect(t, url)}
-		api, registry := guardedAPI(requests, "", stream)
+		api := JetStreamAPI{Requests: requests}
 		var wrote []uint64
 		var stored uint64
-		_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, guardWriter, func(ctx context.Context, expected uint64) (*nats.PubAck, error) {
+		_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, func(ctx context.Context, expected uint64) (*nats.PubAck, error) {
 			stored = put(t, kv, "k1")
 			ack, err := publishAt(js, subject, "v2", &wrote)(ctx, expected)
 			requireRefused(t, err, nats.JSErrCodeStreamWrongLastSequence, false)
@@ -200,9 +189,6 @@ func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 		if !slices.Equal(wrote, []uint64{0}) {
 			t.Fatalf("wrote at expected sequences %v, want [0] and no write after the refusal", wrote)
 		}
-		if got := unreadableCount(t, registry, stream, guardWriter); got != 0 {
-			t.Fatalf("envoy_unreadable_subject_total{stream=%q,writer=%q} is %d, want 0", stream, guardWriter, got)
-		}
 		requests.requireSent(t, stream, "STREAM.INFO", "STREAM.INFO", "STREAM.MSG.GET")
 		requireHeld(t, js, stream, subject, "v1", stored)
 	})
@@ -212,9 +198,9 @@ func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 		const stream, subject = "GUARD_REFUSED_GONE", "guard.refused.gone.k1"
 		_, url, js := lonelyStream(t, nats.StreamConfig{Name: stream, Subjects: []string{subject}, Storage: nats.FileStorage})
 		requests := &hookedRequests{conn: testnats.Connect(t, url)}
-		api, registry := guardedAPI(requests, "", stream)
+		api := JetStreamAPI{Requests: requests}
 		var wrote []uint64
-		_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, guardWriter, func(ctx context.Context, expected uint64) (*nats.PubAck, error) {
+		_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, func(ctx context.Context, expected uint64) (*nats.PubAck, error) {
 			stored, err := js.Publish(subject, []byte("v1"))
 			if err != nil {
 				t.Fatalf("store v1: %v", err)
@@ -230,9 +216,6 @@ func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 		if !slices.Equal(wrote, []uint64{0}) {
 			t.Fatalf("wrote at expected sequences %v, want [0] and no write after the refusal", wrote)
 		}
-		if got := unreadableCount(t, registry, stream, guardWriter); got != 0 {
-			t.Fatalf("envoy_unreadable_subject_total{stream=%q,writer=%q} is %d, want 0", stream, guardWriter, got)
-		}
 		requests.requireSent(t, stream, "STREAM.INFO", "STREAM.INFO")
 		requireEmpty(t, js, stream, subject)
 	})
@@ -241,18 +224,15 @@ func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 		t.Parallel()
 		const stream, subject = "GUARD_REFUSED_IN_FLIGHT", "guard.refused.flight.k1"
 		cluster, js, requests := replicatedGuardStream(t, stream, subject)
-		api, registry := guardedAPI(requests, "", stream)
+		api := JetStreamAPI{Requests: requests}
 		var wrote []uint64
 		write, landed := refusedBehindAnInFlightWrite(t, cluster, js, subject, &wrote)
-		_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, guardWriter, write)
+		_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, write)
 		if !errors.Is(err, ErrSubjectExists) || IsCASConflict(err) {
 			t.Fatalf("answered %v, want ErrSubjectExists", err)
 		}
 		if !slices.Equal(wrote, []uint64{0}) {
 			t.Fatalf("wrote at expected sequences %v, want [0] and no write after the refusal", wrote)
-		}
-		if got := unreadableCount(t, registry, stream, guardWriter); got != 0 {
-			t.Fatalf("envoy_unreadable_subject_total{stream=%q,writer=%q} is %d, want 0", stream, guardWriter, got)
 		}
 		requests.requireSent(t, stream, "STREAM.INFO", "STREAM.INFO", "STREAM.MSG.GET")
 		requireHeld(t, js, stream, subject, "v1", *landed)
@@ -262,10 +242,10 @@ func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 		t.Parallel()
 		const stream, subject = "GUARD_REFUSED_IN_FLIGHT_GONE", "guard.refused.flightgone.k1"
 		cluster, js, requests := replicatedGuardStream(t, stream, subject)
-		api, registry := guardedAPI(requests, "", stream)
+		api := JetStreamAPI{Requests: requests}
 		var wrote []uint64
 		write, landed := refusedBehindAnInFlightWrite(t, cluster, js, subject, &wrote)
-		_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, guardWriter, func(ctx context.Context, expected uint64) (*nats.PubAck, error) {
+		_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, func(ctx context.Context, expected uint64) (*nats.PubAck, error) {
 			ack, err := write(ctx, expected)
 			if err := js.DeleteMsg(stream, *landed); err != nil {
 				t.Fatalf("delete the landed write with STREAM.MSG.DELETE: %v", err)
@@ -275,9 +255,6 @@ func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 		requireWriteUnknown(t, err)
 		if !slices.Equal(wrote, []uint64{0}) {
 			t.Fatalf("wrote at expected sequences %v, want [0] and no write after the refusal", wrote)
-		}
-		if got := unreadableCount(t, registry, stream, guardWriter); got != 0 {
-			t.Fatalf("envoy_unreadable_subject_total{stream=%q,writer=%q} is %d, want 0", stream, guardWriter, got)
 		}
 		requests.requireSent(t, stream, "STREAM.INFO", "STREAM.INFO")
 		requireEmpty(t, js, stream, subject)
@@ -295,9 +272,9 @@ func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 			t.Fatalf("store a delete marker with a TTL: %v", err)
 		}
 		requests := &hookedRequests{conn: testnats.Connect(t, url)}
-		api, registry := guardedAPI(requests, "", stream)
+		api := JetStreamAPI{Requests: requests}
 		var wrote []uint64
-		_, err = CreateIfAbsent(testwait.Context(t), api, stream, subject, guardWriter, func(ctx context.Context, expected uint64) (*nats.PubAck, error) {
+		_, err = CreateIfAbsent(testwait.Context(t), api, stream, subject, func(ctx context.Context, expected uint64) (*nats.PubAck, error) {
 			testwait.Until(t, "the delete marker's TTL to remove it", func() (string, bool) {
 				info, err := js.StreamInfo(stream, &nats.StreamInfoRequest{SubjectsFilter: subject})
 				if err != nil {
@@ -315,9 +292,6 @@ func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 		}
 		if !slices.Equal(wrote, []uint64{placed.Sequence}) {
 			t.Fatalf("wrote at expected sequences %v, want [%d], the marker's", wrote, placed.Sequence)
-		}
-		if got := unreadableCount(t, registry, stream, guardWriter); got != 0 {
-			t.Fatalf("envoy_unreadable_subject_total{stream=%q,writer=%q} is %d, want 0: the re-read found the key absent", stream, guardWriter, got)
 		}
 		requests.requireSent(t, stream, "STREAM.INFO", "STREAM.MSG.GET", "STREAM.INFO")
 		requireEmpty(t, js, stream, subject)
@@ -337,9 +311,9 @@ func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 		rollPastFirstBlock(t, kv)
 		block := firstBlock(t, server, stream)
 		requests := &prefixedRequests{conn: testnats.Connect(t, url)}
-		api, registry := guardedAPI(requests, guardPrefix, stream)
+		api := JetStreamAPI{Requests: requests, Prefix: guardPrefix}
 		var wrote []uint64
-		_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, guardWriter, func(ctx context.Context, expected uint64) (*nats.PubAck, error) {
+		_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, func(ctx context.Context, expected uint64) (*nats.PubAck, error) {
 			server.Stop(t)
 			makeUnopenable(t, block)
 			server.Start(t)
@@ -354,9 +328,6 @@ func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 		}
 		if !slices.Equal(wrote, []uint64{marker}) {
 			t.Fatalf("wrote at expected sequences %v, want [%d], the marker's", wrote, marker)
-		}
-		if got := unreadableCount(t, registry, stream, guardWriter); got != 1 {
-			t.Fatalf("envoy_unreadable_subject_total{stream=%q,writer=%q} is %d, want 1: the re-read found the block unreadable", stream, guardWriter, got)
 		}
 		if want := guardSent(guardPrefix, stream, "STREAM.INFO", "STREAM.MSG.GET", "STREAM.INFO", "STREAM.MSG.GET", "STREAM.INFO", "STREAM.MSG.GET"); !slices.Equal(requests.sent(), want) {
 			t.Fatalf("the guard sent %v, want %v", requests.sent(), want)
@@ -395,7 +366,7 @@ func TestExpectEmptyGuardKeepsItsAttemptDispositionWhenAReadFails(t *testing.T) 
 			t.Parallel()
 			requests := &scriptedRequests{answers: row.answers}
 			writes := 0
-			_, err := CreateIfAbsent(t.Context(), JetStreamAPI{Requests: requests}, stream, subject, guardWriter, func(context.Context, uint64) (uint64, error) {
+			_, err := CreateIfAbsent(t.Context(), JetStreamAPI{Requests: requests}, stream, subject, func(context.Context, uint64) (uint64, error) {
 				writes++
 				return 0, row.refusal
 			})
@@ -414,7 +385,7 @@ func TestExpectEmptyGuardKeepsItsAttemptDispositionWhenAReadFails(t *testing.T) 
 	t.Run("an unanswered write may still apply", func(t *testing.T) {
 		requests := &scriptedRequests{answers: []string{absent}}
 		unanswered := errors.New("the write's acknowledgement was lost")
-		_, err := CreateIfAbsent(t.Context(), JetStreamAPI{Requests: requests}, stream, subject, guardWriter, func(context.Context, uint64) (uint64, error) {
+		_, err := CreateIfAbsent(t.Context(), JetStreamAPI{Requests: requests}, stream, subject, func(context.Context, uint64) (uint64, error) {
 			return 0, unanswered
 		})
 		var notApplied *GuardedWriteNotAppliedError

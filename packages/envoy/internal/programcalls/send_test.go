@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -162,6 +163,60 @@ func TestASessionOfAPrivateProjectLooksLikeNone(t *testing.T) {
 	h.send(agent("ses_a", "VAULT"), to("ses_hidden")).says(t, http.StatusOK)
 	h.send(agent("ses_hidden", "VAULT"), fields{"source_session": "ses_hidden", "target_session": "ses_hidden", "message": "a note to myself"}).says(t, http.StatusOK)
 	require.Len(t, h.mailOf("ses_hidden"), 2)
+}
+
+// TestAFaultTellsNoSessionOfAPrivateProjectFromNone asks for such a session and for one that never was, in the
+// lookup, in the list by id and with a send, while a read fails that only one of the two needs.
+func TestAFaultTellsNoSessionOfAPrivateProjectFromNone(t *testing.T) {
+	for name, row := range map[string]struct {
+		breaks func(t *testing.T, h *hub) []func(*Config)
+		looked int
+		listed int
+	}{
+		"the log gives a message and does not say which subjects it holds": {func(t *testing.T, h *hub) []func(*Config) {
+			h.privateProjects("VAULT")
+			h.follows("ses_hidden", []string{"VAULT"})
+			relay := testnats.StartPublishRewriteRelayOn(t, h.url, "$JS.API.STREAM.INFO."+bus.Stream, func([]byte) ([]byte, error) { return []byte("{"), nil })
+			client := bustest.Client(t, relay.URL())
+			return []func(*Config){func(config *Config) { config.Client = client }}
+		}, http.StatusServiceUnavailable, http.StatusOK},
+		"the last list of the session cannot be understood": {func(t *testing.T, h *hub) []func(*Config) {
+			h.privateProjects("VAULT")
+			_, err := h.js.Publish(native.SessionListPrefix+"ses_hidden", []byte("no list"))
+			require.NoError(t, err)
+			return nil
+		}, http.StatusNotFound, http.StatusOK},
+		"nobody has read which projects are private": {func(_ *testing.T, h *hub) []func(*Config) {
+			h.unfinishedPrivateProjects()
+			h.follows("ses_hidden", []string{"VAULT"})
+			return nil
+		}, http.StatusServiceUnavailable, http.StatusServiceUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHub(t)
+			h.heard()
+			changes := row.breaks(t, h)
+			h.runs("ses_hidden", "secret work")
+			h.open(changes...)
+			for what, ask := range map[string]struct {
+				status int
+				of     func(session string) answer
+			}{
+				"the lookup":              {row.looked, func(session string) answer { return h.get(script, registryRoute+session) }},
+				"the lookup of a stopped": {row.looked, func(session string) answer { return h.get(script, registryRoute+session+"?include=stopped") }},
+				"the list":                {row.listed, func(session string) answer { return h.get(script, sessionsRoute+"?ids="+session) }},
+				"the send": {row.looked, func(session string) answer {
+					return h.send(script, fields{"target_session": session, "message": "hello"})
+				}},
+			} {
+				hidden, unknown := ask.of("ses_hidden"), ask.of("ses_absent")
+				require.Equal(t, ask.status, unknown.status, "%s: %s", what, unknown.body)
+				unknown.body = strings.ReplaceAll(unknown.body, "ses_absent", "ses_hidden")
+				require.Equal(t, unknown, hidden, what)
+			}
+			require.Empty(t, h.messages())
+		})
+	}
 }
 
 func TestASendersTitleStaysHiddenFromAReaderOutsideItsProject(t *testing.T) {

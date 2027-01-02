@@ -24,10 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const (
-	unopenableGuardWriter = "unreadable_block_test"
-	unopenableSendSession = "ses_direct_unopenable"
-)
+const unopenableSendSession = "ses_direct_unopenable"
 
 type unopenableBlock struct {
 	path               string
@@ -130,15 +127,14 @@ func TestAMessageInABlockTheServerCannotOpenIsUnreadableAndCountsOnce(t *testing
 	block.requireUnreadAnswers(t)
 	reads := bustest.StartUnreadableReads(t, block.url)
 	registry := metrics.New()
-	counter := bus.RegisterUnreadableSubjects(registry)
-	client, err := bus.Connect([]string{reads.URL()}, bus.WithUnreadableSubjects(counter, unreadableReadsWriter))
+	client, err := bus.Connect([]string{reads.URL()}, bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry), unreadableReadsWriter))
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
-	guard := bus.JetStreamAPI{Requests: testnats.Connect(t, reads.URL()), Unreadable: counter}
+	guard := bus.JetStreamAPI{Requests: testnats.Connect(t, reads.URL())}
 	counted := func() int64 {
-		return bus.UnreadableCount(t, registry, bus.Stream, unreadableReadsWriter) + bus.UnreadableCount(t, registry, bus.Stream, unopenableGuardWriter)
+		return bus.UnreadableCount(t, registry, bus.Stream, unreadableReadsWriter)
 	}
 	since := time.Now().Add(-time.Hour)
 
@@ -152,11 +148,11 @@ func TestAMessageInABlockTheServerCannotOpenIsUnreadableAndCountsOnce(t *testing
 			return stored.Sequence, err
 		}},
 		storedRead{"ReadSubject", bustest.LastRead, true, func(ctx context.Context, _ *bus.Client, subject string, _ uint64, _ time.Time) (uint64, error) {
-			read, err := bus.ReadSubject(ctx, guard, bus.Stream, subject, unopenableGuardWriter)
+			read, err := bus.ReadSubject(ctx, guard, bus.Stream, subject)
 			return read.Seq, err
 		}},
 		storedRead{"LastValue", bustest.LastRead, true, func(ctx context.Context, _ *bus.Client, subject string, _ uint64, _ time.Time) (uint64, error) {
-			value, err := bus.LastValue(ctx, guard, bus.Stream, subject, unopenableGuardWriter)
+			value, err := bus.LastValue(ctx, guard, bus.Stream, subject)
 			return value.Seq, err
 		}})
 	for _, reader := range readers {
@@ -195,7 +191,8 @@ func TestAMessageInABlockTheServerCannotOpenIsUnreadableAndCountsOnce(t *testing
 				}
 				before := counted()
 				seq, err := reader.read(testwait.Context(t), client, subject, block.first, since)
-				if got := counted() - before; got != 1 {
+				ofClient := reader.name != "ReadSubject" && reader.name != "LastValue"
+				if got := counted() - before; ofClient && got != 1 {
 					t.Errorf("%s counted %d unreadable subjects and answered %v; want one counted", reader.name, got, err)
 				}
 				requireUnreadable(t, reader.name, seq, err, subject)

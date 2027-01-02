@@ -424,7 +424,7 @@ func (f *ListFollowers) reach(ctx context.Context, reading *listReading) (newest
 	var seen, brought uint64
 	f.change(func() { seen, brought = max(reading.seen, reading.reached), reading.reached })
 	newest, err := bus.AskLeader(ctx, func(ctx context.Context) (bus.StreamValue, error) {
-		return bus.LastValue(ctx, f.reads(), bus.Stream, everySessionList, "")
+		return bus.LastValue(ctx, f.reads(), bus.Stream, everySessionList)
 	})
 	unread := errors.Is(err, bus.ErrUnreadableSubject)
 	if err != nil && newest.Seq == 0 && !unread {

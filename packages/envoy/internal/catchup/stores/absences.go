@@ -81,7 +81,7 @@ func (s *Store) lastRecord(ctx context.Context, api bus.JetStreamAPI, key, store
 		s.absences.disprove(key)
 		asked = &index
 	}
-	got.value, err = bus.LastValue(ctx, api, recordsStream, subject, "catchup")
+	got.value, err = bus.LastValue(ctx, api, recordsStream, subject)
 	got.last = got.value.Seq
 	return got, asked, err
 }

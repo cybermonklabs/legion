@@ -2,15 +2,18 @@ package programcalls
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	reasons "github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const roleNotInProject = "role_not_in_project"
@@ -147,10 +150,23 @@ func (c *call) hides(ctx context.Context, sessionID string) (bool, error) {
 		return false, nil
 	}
 	last, err := c.listOf(ctx, sessionID)
-	if err != nil {
+	if err != nil && !errors.Is(err, errMalformedList) {
 		return false, err
 	}
 	return judge.hides(last.rights())
+}
+
+func (c *call) looksLikeNone(ctx context.Context, sessionID string) (bool, error) {
+	hidden, err := c.hides(ctx, sessionID)
+	if err != nil || !hidden {
+		return false, err
+	}
+	ctx, cancel := clock.WithShownTimeout(c.clock, ctx, sessionReadTimeout)
+	defer cancel()
+	if _, err := c.client.LastStoredSequence(ctx, native.SessionListPrefix+sessionID); err != nil {
+		return false, c.listUnread(sessionID, err)
+	}
+	return true, nil
 }
 
 func (c *call) sees(ctx context.Context, sessionID string) bool {

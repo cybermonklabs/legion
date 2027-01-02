@@ -72,7 +72,7 @@ func (s *Store) ReadList(ctx context.Context, session string) (MessageReading, e
 
 func (s *Store) readNewest(ctx context.Context, stream, subject string) (MessageReading, error) {
 	value, after, err := settledRead(ctx, s, stream, func(api bus.JetStreamAPI, _ bus.StreamInfo) (readFacts[bus.StreamValue], error) {
-		value, err := bus.LastValue(ctx, api, stream, subject, "catchup")
+		value, err := bus.LastValue(ctx, api, stream, subject)
 		return readFacts[bus.StreamValue]{value: value, last: value.Seq}, err
 	})
 	if err != nil {
@@ -106,7 +106,7 @@ func (s *Store) WriteList(ctx context.Context, publishTimeout time.Duration, ses
 	}
 	subject := native.SessionListPrefix + session
 	if after == 0 {
-		found, err := bus.ReadSubject(ctx, s.api, bus.Stream, subject, "catchup")
+		found, err := bus.ReadSubject(ctx, s.api, bus.Stream, subject)
 		if err != nil {
 			if errors.Is(err, bus.ErrUnreadableSubject) {
 				if _, settled := s.settledInfo(ctx, bus.Stream); settled != nil {

@@ -122,7 +122,7 @@ func (c *call) session(ctx context.Context, sessionID string, query url.Values) 
 	case !native.ValidNativeSessionID(sessionID):
 		return nil, unknownSession(sessionID)
 	}
-	hidden, err := c.hides(ctx, sessionID)
+	hidden, err := c.looksLikeNone(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}

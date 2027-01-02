@@ -50,8 +50,9 @@ func (e *UnreadableSubjectError) Is(target error) bool { return target == ErrUnr
 // the stream's leader has answered each read it needs. A filtered STREAM.INFO answer counts as the
 // leader's only where it names a leader, its replicas list leaves that leader out, and, on a
 // stream of more than one copy, it carries leader_since. That answer, or a message, which belongs to
-// another request (ErrOtherAnswer) counts no more. Either is asked again and spends one request. The guard has written nothing, read the subject neither absent nor present
-// and counted nothing, so the writer answers unavailable and a later attempt reads again.
+// another request (ErrOtherAnswer) counts no more. Either is asked again and spends one request. The
+// guard has written nothing and read the subject neither absent nor present, so the writer answers
+// unavailable and a later attempt reads again.
 var ErrNoLeaderAnswer = errors.New("the stream's leader did not answer within the guard's four requests")
 
 // ErrWriteUnknown is the guarded write's answer when the stream refused it as wrong last sequence
@@ -70,7 +71,7 @@ func (e *GuardedWriteNotAppliedError) Error() string { return e.Cause.Error() }
 func (e *GuardedWriteNotAppliedError) Unwrap() error { return e.Cause }
 
 // UnreadableSeries is one series of envoy_unreadable_subject_total: the stream whose subject a
-// stored-message read or a writer's guard reads, and the writer's label.
+// client's stored-message read reads, and the writer's label.
 type UnreadableSeries struct {
 	Stream, Writer string
 }
@@ -97,15 +98,14 @@ type Requester interface {
 	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
 }
 
-// JetStreamAPI supplies the leader reads and counter of the expected-empty guard. Indexed, where set,
+// JetStreamAPI supplies the leader reads of the expected-empty guard. Indexed, where set,
 // is given the store and last number of each index in which LastValue, ReadSubject or ReadSubjectIndex
 // looks a subject up, since their answer that the subject holds nothing is true of that store at that
 // number alone. The ID is empty where the stream names none.
 type JetStreamAPI struct {
-	Requests   Requester
-	Prefix     string
-	Unreadable *metrics.Counter
-	Indexed    func(StreamInfo)
+	Requests Requester
+	Prefix   string
+	Indexed  func(StreamInfo)
 }
 
 func (api JetStreamAPI) subject(kind, stream string) string {
@@ -161,19 +161,19 @@ func WithUnreadableSubjects(counter *metrics.Counter, writer string) ConnectOpti
 }
 
 type SubjectRead struct {
-	Listed bool
-	Seq    uint64
-	Marker bool
+	Listed     bool
+	Seq        uint64
+	Marker     bool
 	FromServer bool
 	Value      string
 }
 
-func ReadSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (SubjectRead, error) {
-	stored, err := listedValue(ctx, api, stream, subject, writer)
+func ReadSubject(ctx context.Context, api JetStreamAPI, stream, subject string) (SubjectRead, error) {
+	stored, err := listedValue(ctx, api, stream, subject)
 	return SubjectRead{Listed: stored.Seq > 0, Seq: stored.Seq, Marker: stored.Marker, FromServer: stored.FromServer, Value: string(stored.Data)}, err
 }
 
-func listedValue(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (StreamValue, error) {
+func listedValue(ctx context.Context, api JetStreamAPI, stream, subject string) (StreamValue, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, RequestTimeout)
@@ -186,7 +186,6 @@ func listedValue(ctx context.Context, api JetStreamAPI, stream, subject, writer 
 	}
 	stored, err = reads.once(ctx)
 	if LeaderReturnedNoMessage(err) {
-		api.Unreadable.Inc(unreadableLabels(stream, writer)...)
 		return StreamValue{}, &UnreadableSubjectError{Stream: stream, Subject: subject}
 	}
 	return stored, err
@@ -267,10 +266,10 @@ func (r *subjectReads) noLeaderAnswer() error {
 // wrong last sequence is never sent again: the guard reads the subject again, and a value then
 // answers ErrSubjectExists, an unreadable record ErrUnreadableSubject, and no value
 // ErrWriteUnknown. A refusal naming sequence 0 (WrongLastSequenceAtZero) answers
-// ErrUnreadableSubject, which the read after it counts only where it finds the record unreadable.
-func CreateIfAbsent[A any](ctx context.Context, api JetStreamAPI, stream, subject, writer string, write func(ctx context.Context, expectedLastSubjectSeq uint64) (A, error)) (A, error) {
+// ErrUnreadableSubject.
+func CreateIfAbsent[A any](ctx context.Context, api JetStreamAPI, stream, subject string, write func(ctx context.Context, expectedLastSubjectSeq uint64) (A, error)) (A, error) {
 	var none A
-	read, err := ReadSubject(ctx, api, stream, subject, writer)
+	read, err := ReadSubject(ctx, api, stream, subject)
 	if err != nil {
 		return none, &GuardedWriteNotAppliedError{Cause: err}
 	}
@@ -281,15 +280,15 @@ func CreateIfAbsent[A any](ctx context.Context, api JetStreamAPI, stream, subjec
 	if !isWrongLastSequence(err) {
 		return written, err
 	}
-	return none, &GuardedWriteNotAppliedError{Cause: readAfterRefusal(ctx, api, stream, subject, writer, err)}
+	return none, &GuardedWriteNotAppliedError{Cause: readAfterRefusal(ctx, api, stream, subject, err)}
 }
 
 func valueHeld(stream, subject string, seq uint64) error {
 	return fmt.Errorf("bus: stream %s, subject %s holds a value at sequence %d: %w", stream, subject, seq, ErrSubjectExists)
 }
 
-func readAfterRefusal(ctx context.Context, api JetStreamAPI, stream, subject, writer string, refused error) error {
-	read, err := ReadSubject(ctx, api, stream, subject, writer)
+func readAfterRefusal(ctx context.Context, api JetStreamAPI, stream, subject string, refused error) error {
+	read, err := ReadSubject(ctx, api, stream, subject)
 	switch {
 	case errors.Is(err, ErrUnreadableSubject):
 		return err

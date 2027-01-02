@@ -55,7 +55,7 @@ func read(ctx context.Context, api bus.JetStreamAPI, now func() time.Time, store
 		if !ok {
 			return reading{}, fmt.Errorf("privatelist: the index returned %q", subject)
 		}
-		value, err := bus.LastValue(ctx, api, stream, subject, "privatelist")
+		value, err := bus.LastValue(ctx, api, stream, subject)
 		if err != nil {
 			return reading{}, err
 		}

@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const guardWriter = "subject_guard_test"
-
 const guardCalls = 12
 
 func guardBucket(bucket string, replicas int) *nats.KeyValueConfig {
@@ -131,12 +129,10 @@ func TestExpectEmptyGuardRefusesAnUnreadableLeaderBlock(t *testing.T) {
 	cluster.AwaitStreamStored(t, "$G", stream, 3, last)
 	cluster.MoveStreamLeader(t, stream, damaged)
 
-	registry := metrics.New()
-	api := JetStreamAPI{Requests: conn, Unreadable: RegisterUnreadableSubjects(registry)}
-	api.Unreadable.Declare(unreadableLabels(stream, guardWriter)...)
-	for call := int64(1); call <= guardCalls; call++ {
+	api := JetStreamAPI{Requests: conn}
+	for call := 1; call <= guardCalls; call++ {
 		var wrote []uint64
-		_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, guardWriter, publishAt(js, subject, "v2", &wrote))
+		_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, publishAt(js, subject, "v2", &wrote))
 		if len(wrote) > 0 {
 			t.Fatalf("call %d wrote at expected sequence %v over a record its leader cannot open (answer: %v)", call, wrote, err)
 		}
@@ -146,9 +142,6 @@ func TestExpectEmptyGuardRefusesAnUnreadableLeaderBlock(t *testing.T) {
 		}
 		if unreadable.Stream != stream || unreadable.Subject != subject {
 			t.Fatalf("call %d named stream %q and subject %q, want %q and %q", call, unreadable.Stream, unreadable.Subject, stream, subject)
-		}
-		if got := unreadableCount(t, registry, stream, guardWriter); got != call {
-			t.Fatalf("after call %d envoy_unreadable_subject_total{stream=%q,writer=%q} is %d, want %d", call, stream, guardWriter, got, call)
 		}
 	}
 
@@ -187,7 +180,7 @@ func lonelyBucket(t *testing.T, bucket string) (nats.JetStreamContext, nats.KeyV
 func requireCreatedAt(t *testing.T, js nats.JetStreamContext, api JetStreamAPI, stream, subject string, expected uint64) {
 	t.Helper()
 	var wrote []uint64
-	ack, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, guardWriter, publishAt(js, subject, "created", &wrote))
+	ack, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, publishAt(js, subject, "created", &wrote))
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -236,7 +229,7 @@ func TestExpectEmptyGuardAnswersKeyExistsForAStoredKey(t *testing.T) {
 	js, kv, api := lonelyBucket(t, bucket)
 	held := put(t, kv, "held")
 	var wrote []uint64
-	_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, guardWriter, publishAt(js, subject, "created", &wrote))
+	_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, publishAt(js, subject, "created", &wrote))
 	if !errors.Is(err, ErrSubjectExists) || len(wrote) > 0 {
 		t.Fatalf("answered %v having written at %v, want ErrSubjectExists and no write", err, wrote)
 	}
@@ -274,9 +267,8 @@ func TestExpectEmptyGuardReadSubjectAnswersEachState(t *testing.T) {
 	purged := lastSequence(t, js, stream, subject("purged"))
 	rollPastFirstBlock(t, kv)
 
-	registry := metrics.New()
 	recorder := &prefixedRequests{conn: conn}
-	api := JetStreamAPI{Requests: recorder, Prefix: guardPrefix, Unreadable: RegisterUnreadableSubjects(registry)}
+	api := JetStreamAPI{Requests: recorder, Prefix: guardPrefix}
 	for _, row := range []struct {
 		key  string
 		want SubjectRead
@@ -286,16 +278,13 @@ func TestExpectEmptyGuardReadSubjectAnswersEachState(t *testing.T) {
 		{"deleted", SubjectRead{Listed: true, Seq: deleted, Marker: true}},
 		{"purged", SubjectRead{Listed: true, Seq: purged, Marker: true}},
 	} {
-		got, err := ReadSubject(testwait.Context(t), api, stream, subject(row.key), guardWriter)
+		got, err := ReadSubject(testwait.Context(t), api, stream, subject(row.key))
 		if err != nil || got != row.want {
 			t.Errorf("ReadSubject(%s) = %+v, %v; want %+v", row.key, got, err, row.want)
 		}
 	}
-	if _, err := ReadSubject(testwait.Context(t), api, "KV_absent", subject("value"), guardWriter); !errors.Is(err, nats.ErrStreamNotFound) || errors.Is(err, ErrUnreadableSubject) {
+	if _, err := ReadSubject(testwait.Context(t), api, "KV_absent", subject("value")); !errors.Is(err, nats.ErrStreamNotFound) || errors.Is(err, ErrUnreadableSubject) {
 		t.Errorf("ReadSubject of a stream that is not there answered %v, want nats.ErrStreamNotFound", err)
-	}
-	if got := unreadableCount(t, registry, "KV_absent", guardWriter) + unreadableCount(t, registry, stream, guardWriter); got != 0 {
-		t.Errorf("reads of readable subjects counted %d unreadable, want 0", got)
 	}
 
 	block := firstBlock(t, server, stream)
@@ -303,13 +292,10 @@ func TestExpectEmptyGuardReadSubjectAnswersEachState(t *testing.T) {
 	makeUnopenable(t, block)
 	server.Start(t)
 	recorder.reconnect(t, url)
-	_, err = ReadSubject(testwait.Context(t), api, stream, subject("value"), guardWriter)
+	_, err = ReadSubject(testwait.Context(t), api, stream, subject("value"))
 	var unreadable *UnreadableSubjectError
 	if !errors.Is(err, ErrUnreadableSubject) || !errors.As(err, &unreadable) || unreadable.Stream != stream || unreadable.Subject != subject("value") {
 		t.Errorf("ReadSubject of a record its server cannot open answered %v, want ErrUnreadableSubject naming %s and %s", err, stream, subject("value"))
-	}
-	if got := unreadableCount(t, registry, stream, guardWriter); got != 1 {
-		t.Errorf("envoy_unreadable_subject_total{stream=%q,writer=%q} is %d, want 1", stream, guardWriter, got)
 	}
 
 	for _, sent := range recorder.sent() {
@@ -348,22 +334,17 @@ func TestExpectEmptyGuardWritesAtZeroWhenTheLastMessageLeavesBetweenReads(t *tes
 	t.Parallel()
 	const stream, subject = "GUARD_LEFT", "guard.left.k1"
 	conn, js, stored := replicatedStream(t, stream, subject)
-	registry := metrics.New()
 	requests := &hookedRequests{conn: conn, after: map[int]func() error{
 		1: func() error { return js.DeleteMsg(stream, stored) },
 	}}
-	api := JetStreamAPI{Requests: requests, Unreadable: RegisterUnreadableSubjects(registry)}
-	api.Unreadable.Declare(unreadableLabels(stream, guardWriter)...)
+	api := JetStreamAPI{Requests: requests}
 	var wrote []uint64
-	created, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, guardWriter, publishAt(js, subject, "v2", &wrote))
+	created, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, publishAt(js, subject, "v2", &wrote))
 	if err != nil {
 		t.Fatalf("create over a subject that left between the guard's reads: %v", err)
 	}
 	if !slices.Equal(wrote, []uint64{0}) {
 		t.Fatalf("wrote at expected sequences %v, want [0]", wrote)
-	}
-	if got := unreadableCount(t, registry, stream, guardWriter); got != 0 {
-		t.Fatalf("envoy_unreadable_subject_total{stream=%q,writer=%q} is %d, want 0", stream, guardWriter, got)
 	}
 	if held, err := js.GetLastMsg(stream, subject); err != nil || string(held.Data) != "v2" || held.Sequence != created.Sequence {
 		t.Fatalf("the subject holds %v (read error %v), want the create's v2 at %d", held, err, created.Sequence)
@@ -375,7 +356,6 @@ func TestExpectEmptyGuardAnswersKeyExistsWhenAWriteRacesTheThirdRead(t *testing.
 	t.Parallel()
 	const stream, subject = "GUARD_RACED", "guard.raced.k1"
 	conn, js, stored := replicatedStream(t, stream, subject)
-	registry := metrics.New()
 	var raced uint64
 	requests := &hookedRequests{conn: conn, after: map[int]func() error{
 		1: func() error { return js.DeleteMsg(stream, stored) },
@@ -387,15 +367,11 @@ func TestExpectEmptyGuardAnswersKeyExistsWhenAWriteRacesTheThirdRead(t *testing.
 			return err
 		},
 	}}
-	api := JetStreamAPI{Requests: requests, Unreadable: RegisterUnreadableSubjects(registry)}
-	api.Unreadable.Declare(unreadableLabels(stream, guardWriter)...)
+	api := JetStreamAPI{Requests: requests}
 	var wrote []uint64
-	_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, guardWriter, publishAt(js, subject, "v2", &wrote))
+	_, err := CreateIfAbsent(testwait.Context(t), api, stream, subject, publishAt(js, subject, "v2", &wrote))
 	if !errors.Is(err, ErrSubjectExists) || len(wrote) > 0 {
 		t.Fatalf("answered %v having written at %v, want ErrSubjectExists and no write", err, wrote)
-	}
-	if got := unreadableCount(t, registry, stream, guardWriter); got != 0 {
-		t.Fatalf("envoy_unreadable_subject_total{stream=%q,writer=%q} is %d, want 0", stream, guardWriter, got)
 	}
 	if got := lastSequence(t, js, stream, subject); got != raced {
 		t.Fatalf("the subject's last sequence is %d, want %d, the racing write's", got, raced)
@@ -409,17 +385,13 @@ func TestExpectEmptyGuardAnswersAnotherNotFoundAsItIs(t *testing.T) {
 	stream, subject := "KV_"+bucket, "$KV."+bucket+".k1"
 	js, kv, api := lonelyBucket(t, bucket)
 	put(t, kv, "k1")
-	registry := metrics.New()
 	requests := &hookedRequests{conn: api.Requests.(*nats.Conn), after: map[int]func() error{
 		1: func() error { return js.DeleteStream(stream) },
 	}}
-	api = JetStreamAPI{Requests: requests, Unreadable: RegisterUnreadableSubjects(registry)}
-	_, err := ReadSubject(testwait.Context(t), api, stream, subject, guardWriter)
+	api = JetStreamAPI{Requests: requests}
+	_, err := ReadSubject(testwait.Context(t), api, stream, subject)
 	if !errors.Is(err, jetstream.ErrStreamNotFound) || errors.Is(err, ErrUnreadableSubject) {
 		t.Errorf("ReadSubject of a stream that left before its message was read = %v, want jetstream.ErrStreamNotFound", err)
-	}
-	if got := unreadableCount(t, registry, stream, guardWriter); got != 0 {
-		t.Errorf("envoy_unreadable_subject_total{stream=%q,writer=%q} is %d, want 0", stream, guardWriter, got)
 	}
 	requests.requireSent(t, stream, "STREAM.INFO", "STREAM.MSG.GET")
 }
@@ -493,22 +465,20 @@ func TestExpectEmptyGuardReadsAgainWhenTheLeaderFindsNoMessage(t *testing.T) {
 			[]string{other, listed, message("")}, []string{info, info, get}, SubjectRead{Listed: true, Seq: 9}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			registry := metrics.New()
 			requests := &scriptedRequests{answers: row.answers}
-			api := JetStreamAPI{Requests: requests, Unreadable: RegisterUnreadableSubjects(registry)}
-			got, err := ReadSubject(testwait.Context(t), api, stream, subject, guardWriter)
+			api := JetStreamAPI{Requests: requests}
+			got, err := ReadSubject(testwait.Context(t), api, stream, subject)
 			if !slices.Equal(requests.sent, row.sent) {
 				t.Fatalf("ReadSubject sent %v, want %v", requests.sent, row.sent)
 			}
-			count := unreadableCount(t, registry, stream, guardWriter)
 			if row.unreadable {
-				if !errors.Is(err, ErrUnreadableSubject) || count != 1 {
-					t.Fatalf("ReadSubject = %+v, %v with %d counted; want ErrUnreadableSubject counted once", got, err, count)
+				if !errors.Is(err, ErrUnreadableSubject) {
+					t.Fatalf("ReadSubject = %+v, %v; want ErrUnreadableSubject", got, err)
 				}
 				return
 			}
-			if err != nil || got != row.want || count != 0 {
-				t.Fatalf("ReadSubject = %+v, %v with %d counted; want %+v, uncounted", got, err, count, row.want)
+			if err != nil || got != row.want {
+				t.Fatalf("ReadSubject = %+v, %v; want %+v", got, err, row.want)
 			}
 		})
 	}
@@ -543,7 +513,7 @@ func TestReadSubjectRefusesACrossedAnswer(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			requests := &scriptedRequests{answers: row.answers}
-			got, err := ReadSubject(testwait.Context(t), JetStreamAPI{Requests: requests}, "S", "s.a", guardWriter)
+			got, err := ReadSubject(testwait.Context(t), JetStreamAPI{Requests: requests}, "S", "s.a")
 			if !errors.Is(err, row.err) || got != row.want || len(requests.answers) > 0 {
 				t.Fatalf("ReadSubject = %+v, %v with %d answers unread; want %+v, %v", got, err, len(requests.answers), row.want, row.err)
 			}

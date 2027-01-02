@@ -25,7 +25,7 @@ func TestAReadOfAStreamWithoutALeaderEnds(t *testing.T) {
 	api := bus.JetStreamAPI{Requests: unanswered{}}
 	for name, read := range map[string]func(context.Context) error{
 		"the last value": func(ctx context.Context) error {
-			_, err := bus.LastValue(ctx, api, "S", "s.a", "test")
+			_, err := bus.LastValue(ctx, api, "S", "s.a")
 			return err
 		},
 		"the next value": func(ctx context.Context) error {
@@ -68,7 +68,7 @@ var readsOfAStream = map[string]struct {
 	read       func(ctx context.Context, api bus.JetStreamAPI) (any, error)
 }{
 	"the last value": {ownValue, otherValue, bus.StreamValue{Subject: "s.a", Seq: 7, Data: []byte("x")}, func(ctx context.Context, api bus.JetStreamAPI) (any, error) {
-		return bus.LastValue(ctx, api, "S", "s.a", "test")
+		return bus.LastValue(ctx, api, "S", "s.a")
 	}},
 	"the next value": {ownValue, otherValue, bus.StreamValue{Subject: "s.a", Seq: 7, Data: []byte("x")}, func(ctx context.Context, api bus.JetStreamAPI) (any, error) {
 		return bus.NextValue(ctx, api, "S", "s.>", 1)
@@ -147,7 +147,7 @@ func TestAValueThatTheFirstReadMissesIsJudgedByTheIndex(t *testing.T) {
 		"one under a wildcard":         {"s.>", answers{missing, listed, missing, listed, missing}, bus.StreamValue{}, bus.ErrUnreadableSubject},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := bus.LastValue(t.Context(), bus.JetStreamAPI{Requests: &row.answers}, "S", row.subject, "test")
+			got, err := bus.LastValue(t.Context(), bus.JetStreamAPI{Requests: &row.answers}, "S", row.subject)
 			require.ErrorIs(t, err, row.err)
 			require.Equal(t, row.want, got)
 			require.Empty(t, row.answers)
@@ -166,7 +166,7 @@ func TestAnAnswerToAnotherRequestIsRefused(t *testing.T) {
 	listed := bus.InfoOf("S", `"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}`)
 	index := bus.InfoOf("S", `"state":{"subjects":{"x.\n":3}},"cluster":{"leader":"n1"}`)
 	last := func(subject string) func(bus.JetStreamAPI) (any, error) {
-		return func(api bus.JetStreamAPI) (any, error) { return bus.LastValue(t.Context(), api, "S", subject, "test") }
+		return func(api bus.JetStreamAPI) (any, error) { return bus.LastValue(t.Context(), api, "S", subject) }
 	}
 	next := func(filter string, seq uint64) func(bus.JetStreamAPI) (any, error) {
 		return func(api bus.JetStreamAPI) (any, error) { return bus.NextValue(t.Context(), api, "S", filter, seq) }

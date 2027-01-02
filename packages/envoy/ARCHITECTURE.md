@@ -3501,6 +3501,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The listener holds requests to the private projects their broker token names on `/v1/roles/{role}`, `/v1/messages/publish`, `/v1/sessions`, `/v1/registry/{session_id}` (stopped sessions included) and `/v1/messages/send`.
   Whether a list, a send or a role check shows a session goes by the rights in that session's last list entry, and its caller is judged by the projects Dispatch still allows the caller's token; neither reads a check time.
   A public send or publish names a hidden source with its session id alone, including a stored duplicate, and returns no older text on that source's authority alone.
+  A session that the caller may not see gets the answer of an id that never was, in the lookup, by `ids` and on a send, also while a read fails: to say that an id has no list takes the log's count of its subjects, so `looksLikeNone` asks for it for a hidden session too.
 
 - The listener filters automatic sender metadata before storage by the destination's allowed private projects.
   A project topic or role allows its project; a direct agent destination allows the projects whose mail the target may receive then; public and team topics and public roles allow none.

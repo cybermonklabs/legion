@@ -107,16 +107,20 @@ func (c *call) listOf(ctx context.Context, sessionID string) (*listEntry, error)
 	defer cancel()
 	last, err := readList(ctx, c.client, sessionID)
 	if err != nil {
-		c.logger.Warn("listener could not read the last list of a session", slog.String("session_id", sessionID), slog.String("error", err.Error()))
-		if errors.Is(err, errMalformedList) {
-			return nil, errMalformedList
-		}
-		return nil, errListUnread
+		return nil, c.listUnread(sessionID, err)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.lists[sessionID] = last
 	return last, nil
+}
+
+func (c *call) listUnread(sessionID string, err error) error {
+	c.logger.Warn("listener could not read the last list of a session", slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	if errors.Is(err, errMalformedList) {
+		return errMalformedList
+	}
+	return errListUnread
 }
 
 func readList(ctx context.Context, client *bus.Client, sessionID string) (*listEntry, error) {

@@ -62,7 +62,7 @@ func TestOnlyTheReadsOfAKeyDropTheBodyUnderADeletionsHeader(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, got.Value.Marker)
 	require.Equal(t, body, string(got.Value.Data))
-	key, err := bus.LastValue(t.Context(), api, "S", "s.a", "test")
+	key, err := bus.LastValue(t.Context(), api, "S", "s.a")
 	require.NoError(t, err)
 	require.True(t, key.Marker)
 	require.Nil(t, key.Data)
@@ -111,7 +111,7 @@ func TestAStoredMessageWithABrokenHeaderComesWithAnErrorOfItsOwn(t *testing.T) {
 			require.Nil(t, got.Header)
 			require.Equal(t, stored.LastTime, got.Value.StoredAt)
 
-			record, err := bus.LastValue(ctx, api, stream, row.subject, "test")
+			record, err := bus.LastValue(ctx, api, stream, row.subject)
 			require.ErrorIs(t, err, bus.ErrBrokenHeader)
 			require.Equal(t, got.Value, record)
 			record, err = bus.NextValue(ctx, api, stream, row.subject, stored.LastSeq)
@@ -148,7 +148,7 @@ func TestAnAnswerAboutAnotherStreamIsAnUnavailableRead(t *testing.T) {
 
 func TestANewestReadingCannotReturnAnotherSubject(t *testing.T) {
 	answers := &streamAnswers{t: t, replies: []string{`{"message":{"subject":"s.other","seq":7,"data":"eA=="}}`, `{"message":{"subject":"s.other","seq":7,"data":"eA=="}}`}}
-	got, err := bus.LastValue(t.Context(), bus.JetStreamAPI{Requests: answers}, "S", "s.a", "test")
+	got, err := bus.LastValue(t.Context(), bus.JetStreamAPI{Requests: answers}, "S", "s.a")
 	require.ErrorIs(t, err, bus.ErrOtherAnswer)
 	require.Zero(t, got)
 }
@@ -241,7 +241,7 @@ func TestAnIndexedAnswerNamesTheStoreOfEachIndexItRestsOn(t *testing.T) {
 			api := bus.JetStreamAPI{Requests: &streamAnswers{t: t, replies: row.replies}, Indexed: func(info bus.StreamInfo) {
 				indexes = append(indexes, index{info.ID, info.State.LastSeq})
 			}}
-			got, err := bus.LastValue(t.Context(), api, "S", "s.a", "test")
+			got, err := bus.LastValue(t.Context(), api, "S", "s.a")
 			require.NoError(t, err)
 			require.Equal(t, row.seq, got.Seq)
 			require.Equal(t, row.indexes, indexes)

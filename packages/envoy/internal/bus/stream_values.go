@@ -121,10 +121,10 @@ type StreamValue struct {
 // the one it asked for. A message with a broken header comes together with ErrBrokenHeader, as from NextValue.
 // Under the header of a deleted key it gives Marker and no Data. Any client can set that header, also on a
 // message of a stream that holds no keys.
-func LastValue(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (StreamValue, error) {
+func LastValue(ctx context.Context, api JetStreamAPI, stream, subject string) (StreamValue, error) {
 	stored, err := askTwiceWithin(ctx, func(ctx context.Context) (StreamValue, error) { return lastStored(ctx, api, stream, subject) })
 	if LeaderReturnedNoMessage(err) {
-		return listedValue(ctx, api, stream, subject, writer)
+		return listedValue(ctx, api, stream, subject)
 	}
 	return stored, err
 }
