@@ -157,7 +157,8 @@ type Bot struct {
 	rulesFailures    map[string]rulesFailure
 	staleBaseNoticed map[string]string
 
-	stagingLogs stagingLogState
+	stagingLogs     stagingLogState
+	buildPassFailed sync.Map
 
 	once           sync.Once
 	unleased       sync.Once

@@ -131,6 +131,20 @@ func TestAStagingStepWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
 			e.Repo, e.Staging = g.Repo, g.ID
 			return s.AppendBuildEvent(ctx, e)
 		}},
+		{write: "AppendBuildEvent of a Job's start", fixture: pushStaging, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
+			return s.AppendBuildEvent(ctx, mergebot.BuildEvent{Kind: mergebot.BuildJobAdmitted, Repo: g.Repo, Staging: g.ID, Push: 1, Job: "a-job"})
+		}},
+		{write: "AppendBuildEvent of a Job's intent", fixture: pushStaging, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
+			return s.AppendBuildEvent(ctx, mergebot.BuildEvent{Kind: mergebot.BuildJobIntent, Repo: g.Repo, Staging: g.ID, Push: 1, Job: "a-job",
+				Role: mergebot.BuildRolePlan, Token: "a-token"})
+		}},
+		{write: "ObserveUnendedTest", fixture: pushStaging, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
+			ok, err := s.ObserveUnendedTest(ctx, g.Repo, g.ID, 1, 101, "a-work", mergebot.PushRunsAgain, nil)
+			return refused(ok, err, "the lost work was not stored")
+		}},
+		{write: "RecordBuildRead", fixture: pushStaging, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
+			return s.RecordBuildRead(ctx, g.Repo, g.ID, 1)
+		}},
 		{write: "RecordBuildResult", fixture: pushStaging, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
 			e := failed
 			e.Repo, e.Staging = g.Repo, g.ID
