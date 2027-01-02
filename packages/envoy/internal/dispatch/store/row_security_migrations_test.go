@@ -74,7 +74,7 @@ func TestTheFunctionOfDocumentWordsIsTheRenderedOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const path = "migrations/20270101230000_document_words.up.sql"
+	const path = "migrations/20270102021200_document_words.up.sql"
 	held, err := migrationFiles.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
