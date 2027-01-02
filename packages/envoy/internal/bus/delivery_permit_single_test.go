@@ -2,8 +2,11 @@ package bus
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -126,5 +129,105 @@ func TestAnEffectTheStreamRefusesComesBackAsTheRefusal(t *testing.T) {
 	}
 	if stored, err := client.LastStoredMessage(ctx, target); !errors.Is(err, nats.ErrMsgNotFound) {
 		t.Fatalf("the effect's subject holds %+v, %v; want nothing", stored, err)
+	}
+}
+
+// TestAnEffectWithItsOwnConditionHoldsToItsSealAndToThatCondition commits, with no frontier, an
+// effect that carries its own sequence condition, as the listener's guarded cursor end does, and
+// writes between the seal and the effect. The commit passes over an unrelated write; a write that
+// moves the condition's subject, or a close of the seal, leaves the effect unstored and the permit
+// canceled.
+func TestAnEffectWithItsOwnConditionHoldsToItsSealAndToThatCondition(t *testing.T) {
+	t.Parallel()
+	type between func(t *testing.T, ctx context.Context, js jetstream.JetStream, target, permitSubject string, first uint64) uint64
+	for _, row := range []struct {
+		name    string
+		between between
+		stored  bool
+	}{
+		{name: "no write between", stored: true},
+		{name: "an unrelated write between", stored: true, between: func(t *testing.T, ctx context.Context, js jetstream.JetStream, _, _ string, _ uint64) uint64 {
+			ack, err := js.Publish(ctx, contracts.LegacyAgentSubject("ses_own_condition_other"), []byte("other"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ack.Sequence
+		}},
+		{name: "a write that moves the condition between", between: func(t *testing.T, ctx context.Context, js jetstream.JetStream, target, _ string, first uint64) uint64 {
+			ack, err := js.Publish(ctx, target, []byte("moved"), jetstream.WithExpectLastSequencePerSubject(first))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ack.Sequence
+		}},
+		{name: "a close of the seal between", between: func(t *testing.T, ctx context.Context, js jetstream.JetStream, _, permitSubject string, _ uint64) uint64 {
+			stream, err := js.Stream(ctx, Stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seal, err := stream.GetLastMsgForSubject(ctx, permitSubject)
+			if err != nil || string(seal.Data) != string(deliveryPermitSealed) {
+				t.Fatalf("the permit's last record before the effect = %+v, %v; want its seal", seal, err)
+			}
+			ack, err := js.Publish(ctx, permitSubject, []byte(deliveryPermitClosed), jetstream.WithExpectLastSequencePerSubject(seal.Sequence))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ack.Sequence
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			client := singleWritePermitClient(t)
+			js, err := jetstream.New(client.Connection())
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := contracts.LegacyAgentSubject("ses_own_condition")
+			first, err := client.publishStoredRaw(ctx, target, []byte("first"), expectLastSubjectSequence(0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			permit, err := client.PrepareDeliveryPermit(ctx, "own-condition")
+			if err != nil {
+				t.Fatal(err)
+			}
+			permitSubject := ControllerDeliveryPermits + permit.ID
+			var published int
+			var written uint64
+			ack, err := client.commitDeliveryPermit(ctx, permit, nats.Msg{
+				Subject: target, Data: []byte("guarded"),
+				Header: nats.Header{nats.ExpectedLastSubjSeqHdr: {strconv.FormatUint(first.Sequence, 10)}},
+			}, "", nil, time.Time{}, func() error {
+				// The first publish is the seal, the second the effect's first write.
+				if published++; published == 2 && row.between != nil {
+					written = row.between(t, ctx, js, target, permitSubject, first.Sequence)
+				}
+				return nil
+			})
+			want := DeliveryPermitCanceled
+			if row.stored {
+				want = DeliveryPermitCommitted
+				if err != nil || ack.Sequence <= max(first.Sequence, written) {
+					t.Fatalf("the commit = %+v, %v; want the effect stored after %d and %d", ack, err, first.Sequence, written)
+				}
+			} else if ack != (StoredAck{}) || !errors.Is(err, ErrDeliveryPermitLost) || errors.Is(err, ErrUnacknowledged) {
+				t.Fatalf("the commit = %+v, %v; want ErrDeliveryPermitLost with no doubt", ack, err)
+			}
+			if result, err := client.ResolveDeliveryPermit(ctx, permit); err != nil || result != want {
+				t.Fatalf("resolve the permit = %s, %v; want %s", result, err, want)
+			}
+			last, err := client.LastStoredMessage(ctx, target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case row.stored && (last.Sequence != ack.Sequence || string(last.Data) != "guarded"):
+				t.Fatalf("the effect's subject ends at %d %q; want the effect at %d", last.Sequence, last.Data, ack.Sequence)
+			case !row.stored && string(last.Data) == "guarded":
+				t.Fatalf("the effect's subject ends at the effect %d; want no effect", last.Sequence)
+			}
+		})
 	}
 }
