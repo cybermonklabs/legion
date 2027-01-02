@@ -141,6 +141,9 @@ func (s Settings) configOf(kind identity.Kind) identity.ProviderConfig {
 		if shares, ok := cfg.(identity.SharingConfig); ok {
 			cfg = shares.WithShared(s.shared)
 		}
+		if fronted, ok := cfg.(identity.FrontedConfig); ok {
+			cfg = fronted.WithRoleFront(s.shared.RoleFront.Front)
+		}
 		if armed, ok := cfg.(identity.ArmedConfig); ok {
 			cfg = armed.WithWaitArm(s.arm)
 		}

@@ -73,17 +73,17 @@ type Config struct {
 	Accounts []AccountEntry
 	WaitArm  oidc.WaitArm
 	Clock    clock.Clock
-	// RoleFront is the broker's role front (identity.Shared.RoleFront, which WithShared stores):
+	// RoleFront is the broker's role front (identity.Shared.RoleFront, which WithRoleFront stores):
 	// under enforce a token whose account claim names a workload principal is refused
 	// (identity.RefuseWorkloadCredential), as Google's own paths refuse it. It is no setting.
 	RoleFront rolefront.Front
 }
 
-var _ identity.SharingConfig = Config{}
+var _ identity.FrontedConfig = Config{}
 
-// WithShared is this configuration carrying the broker's role front (identity.Shared.RoleFront).
-func (c Config) WithShared(shared identity.Shared) identity.ProviderConfig {
-	c.RoleFront = shared.RoleFront.Front
+// WithRoleFront is this configuration carrying the broker's role front (identity.Shared.RoleFront).
+func (c Config) WithRoleFront(front rolefront.Front) identity.ProviderConfig {
+	c.RoleFront = front
 	return c
 }
 

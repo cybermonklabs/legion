@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 type Shared struct {
@@ -79,6 +80,13 @@ type ProviderConfig interface {
 
 type SharingConfig interface {
 	WithShared(shared Shared) ProviderConfig
+}
+
+// FrontedConfig is a provider configuration that takes the broker's role front alone
+// (Shared.RoleFront), and nothing else the broker shares, so it reaches no person roster and no
+// directory.
+type FrontedConfig interface {
+	WithRoleFront(front rolefront.Front) ProviderConfig
 }
 
 type ArmedConfig interface {
