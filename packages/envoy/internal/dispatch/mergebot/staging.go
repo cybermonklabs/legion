@@ -605,6 +605,9 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	if push.CompletedAt.IsZero() || state == RunIncomplete {
 		return false, nil
 	}
+	if state == RunRed && push.CauseVerdict == string(CauseLands) {
+		return b.endWhenReady(ctx, s, push, StagingLands)
+	}
 	cause := Cause{Complete: true}
 	if state == RunRed {
 		members := make([]QueueEntry, len(s.Members))
@@ -627,24 +630,16 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		}
 	}
 	if state == RunGreen {
-		if held, moved, err := b.holdsForReadiness(ctx, s, push); held {
-			return moved, err
-		}
-		return b.endStaging(ctx, s, push.N, push.Run, StagingPassed, nil, nil)
+		return b.endWhenReady(ctx, s, push, StagingPassed)
 	}
 	record, verdict := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: 1, GroupSHA: s.SHA, At: dbNow}, cause)
-	if verdict == CauseLands {
-		if held, moved, err := b.holdsForReadiness(ctx, s, push); held {
-			return moved, err
-		}
-	}
 	named := record.Named
 	if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
 		return false, err
 	}
 	switch verdict {
 	case CauseLands:
-		return b.endStaging(ctx, s, push.N, push.Run, StagingLands, nil, nil)
+		return b.endWhenReady(ctx, s, push, StagingLands)
 	case CauseRunsAgain:
 		works := slices.Clone(cause.NoResult)
 		for _, job := range jobs {

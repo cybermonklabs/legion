@@ -35,6 +35,13 @@ func (b *Bot) evaluatedDepartureIssue(s Staging, member Member, head string) str
 	return member.Rank.IssueKey
 }
 
+func (b *Bot) endWhenReady(ctx context.Context, s Staging, push StagingPush, verdict StagingVerdict) (bool, error) {
+	if held, moved, err := b.holdsForReadiness(ctx, s, push); held {
+		return moved, err
+	}
+	return b.endStaging(ctx, s, push.N, push.Run, verdict, nil, nil)
+}
+
 func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, push StagingPush) (notReady []StagingLeft, ready, judged, pending bool) {
 	seen, found := b.latest[s.Repo]
 	if !found || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() ||

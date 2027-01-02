@@ -433,6 +433,9 @@ type StagingPush struct {
 	TimedOut     []string
 	Cancelled    []string
 	CancelReason string
+	// CauseVerdict is the verdict of the cause the bot recorded for the push's run
+	// (merge_bot_run_causes, attempt 1, at the staging's commit), empty where it recorded none.
+	CauseVerdict string
 	// CancelNamed is merge_bot_staging_pushes.cancel_named_pull_requests as stored: nil where it is
 	// null (an earlier build stored the lost work), empty where the bot stored no names.
 	CancelNamed []int
