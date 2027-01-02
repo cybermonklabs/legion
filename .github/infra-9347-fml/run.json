@@ -8,8 +8,8 @@
   "second_ref": "675c7b75e01d05903536ece0a3b0ff1798a47974",
   "client": {"cpus": 4, "memory_gib": 16, "shm": "1G"},
   "inputs": [
-    {"artifact": "cache-only-measure.py", "file": "action-digests-measure.py", "as": "measure.py", "sha256": "55d1f2489c10195df1ad5602075735fc4d082790533319f5d31ed8de9f17656b"},
-    {"artifact": "shardlabel-action-digests-ci-sandbox-pyz@1", "file": "action-digests.pyz", "as": "action-digests.pyz", "sha256": "a645fa2617e214076100a51ba6a9063880e42118da406c3043b60c1271648fe3"},
+    {"artifact": "cache-only-measure.py", "file": "action-digests-measure.py", "as": "measure.py", "sha256": "6db9f913b3394c20c59a010d2de28c2cdce15076def3c35708ab3deef8e836cd"},
+    {"artifact": "shardlabel-action-digests-ci-env-pyz@1", "file": "action-digests.pyz", "as": "action-digests.pyz", "sha256": "b777b0696cf8641f86b33823d4bf12f9128dde30a29f29120582b013b23c1966"},
     {"artifact": "shardlabel-20470-hosted-canary-request-json@1", "file": "action-digests-canary-request.json", "as": "request.json", "sha256": "4920a975fb0b19768d274c8d0c399fd38c945464e81088b5f656819fa5103a1c"},
     {"artifact": "realhub-1481-packed-driver-compression-py@1", "file": "realhub-1481-packed-driver-compression-py", "as": "packed-reader.py", "sha256": "29fcd126d177884cbf2dc4ae0eedb10ddac684c4d320de69512463d2cafedce4"}
   ],
