@@ -134,6 +134,7 @@ var retiredSettings = []struct{ Name, Replacement string }{
 	{"DISPATCH_CHAT_MODEL", commandBarModelReplacesTheAnswerer},
 	{"DISPATCH_CHAT_TOKEN_FILE", commandBarModelReplacesTheAnswerer},
 	{"DISPATCH_REVIEWER_APP_ID", "the verdict App is DISPATCH_VERDICT_APP_ID alone"},
+	{"DISPATCH_RECIPIENTS_AT_COMMIT", "each write records who its event reaches, and no setting leaves that to the outbox"},
 	{"DISPATCH_SEARCH_HEDGE_AFTER", "one keyword read follows a meaning statement that runs out of time, and with DISPATCH_MEANING_VECTOR_ARMS=on, once the fill of meaning_vectors is done, the keyword read runs beside the meaning arms"},
 }
 
