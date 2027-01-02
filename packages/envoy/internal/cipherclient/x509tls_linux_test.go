@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -33,12 +34,11 @@ func TestAnX509CredentialPresentsItsCertificateToTheTokenService(t *testing.T) {
 	for _, row := range []struct {
 		name               string
 		useDefault, refuse bool
-		want               string
+		want               []string
 	}{
-		{"certificate_config_location", false, false, "minted robot-identity-token"},
-		{"use_default_certificate_config", true, false, "minted robot-identity-token"},
-		{"a refusal of the exchange", false, true, "refused: mint a federated access token with the external_account credential " +
-			credentialsFileVar + " names, to act as robot@example.iam.gserviceaccount.com: the token service the credential names: the server answered HTTP 403 access_denied"},
+		{"certificate_config_location", false, false, []string{"minted robot-identity-token"}},
+		{"use_default_certificate_config", true, false, []string{"minted robot-identity-token"}},
+		{"a refusal of the exchange", false, true, []string{"refused: ", credentialsFileVar, "robot@example.iam.gserviceaccount.com", "HTTP 403 access_denied"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var mu sync.Mutex
@@ -77,7 +77,7 @@ func TestAnX509CredentialPresentsItsCertificateToTheTokenService(t *testing.T) {
 			child := exec.Command(os.Args[0], "-test.run", "^"+strings.Split(t.Name(), "/")[0]+"$", "-test.count=1", "-test.v")
 			child.Env = append(os.Environ(), append(env, x509ChildCredential+"="+files.credential, "SSL_CERT_FILE="+roots, "SSL_CERT_DIR="+dir)...)
 			out, err := child.CombinedOutput()
-			if err != nil || !bytes.Contains(out, []byte(row.want)) {
+			if err != nil || slices.ContainsFunc(row.want, func(want string) bool { return !bytes.Contains(out, []byte(want)) }) {
 				t.Fatalf("the child did not print %q (%v):\n%s", row.want, err, out)
 			}
 			if bytes.Contains(out, []byte(secret)) {

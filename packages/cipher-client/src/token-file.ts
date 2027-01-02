@@ -1,9 +1,12 @@
-import { readFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { holdSecret } from "@legion/contracts/held-secrets";
+import {
+  fileReadCause,
+  fileReadReason,
+  readBoundedFile,
+  readBoundedFileSync,
+} from "./bounded-file";
 import type { DpopKey } from "./dpop";
-import { readErrorCode } from "./error-text";
 import type { BrokerToken } from "./token-client";
 import { isPathPlace, knownListParts, TOKEN_TYPE_DPOP } from "./wire";
 
@@ -49,18 +52,19 @@ export class TokenFileClient {
     signal?.throwIfAborted();
     let text: string;
     try {
-      text = await readFile(this.#path, { encoding: "utf8", signal });
+      text = (await readBoundedFile(this.#path)).toString("utf8");
     } catch (error) {
       signal?.throwIfAborted();
       throw this.#readError(error);
     }
+    signal?.throwIfAborted();
     return this.#parse(text);
   }
 
   tokenSync(): BrokerToken {
     let text: string;
     try {
-      text = readFileSync(this.#path, "utf8");
+      text = readBoundedFileSync(this.#path).toString("utf8");
     } catch (error) {
       throw this.#readError(error);
     }
@@ -68,7 +72,10 @@ export class TokenFileClient {
   }
 
   #readError(error: unknown): Error {
-    return new Error(`read token file ${this.#name}: ${readErrorCode(error)}`);
+    return new Error(
+      `read token file ${this.#name}: ${fileReadReason(error)}`,
+      fileReadCause(error)
+    );
   }
 
   #parse(text: string): BrokerToken {

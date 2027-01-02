@@ -43,6 +43,7 @@ exports_files(
     ["testdata/refusals.json"],
     visibility = [
         "//docs/site:__pkg__",
+        "//packages/envoy/internal/cipherclient:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )

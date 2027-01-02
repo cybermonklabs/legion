@@ -15,10 +15,10 @@ func TestATLSAlertIsTheTLSClass(t *testing.T) {
 		err  error
 		want string
 	}{
-		{"the server's TLS alert", tlsalerttest.Get(t, tlsalerttest.Remote(t)), "TLS failed"},
-		{"the client's TLS alert on a record it could not take", tlsalerttest.Get(t, tlsalerttest.Local(t)), "TLS failed"},
-		{"control: QUIC's tls.AlertError", fmt.Errorf("handshake: %w", tls.AlertError(40)), "TLS failed"},
-		{"control: a refused dial", tlsalerttest.Get(t, testport.Refused(t)), "connection refused"},
+		{"the server's TLS alert", tlsalerttest.Get(t, tlsalerttest.Remote(t)), ClassTLS},
+		{"the client's TLS alert on a record it could not take", tlsalerttest.Get(t, tlsalerttest.Local(t)), ClassTLS},
+		{"control: QUIC's tls.AlertError", fmt.Errorf("handshake: %w", tls.AlertError(40)), ClassTLS},
+		{"control: a refused dial", tlsalerttest.Get(t, testport.Refused(t)), ClassRefused},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := Class(row.err).Error(); got != row.want {

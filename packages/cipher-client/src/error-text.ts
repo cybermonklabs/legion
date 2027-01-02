@@ -3,8 +3,8 @@
  * settings without quoting raw values, paths, file contents or underlying error messages.
  */
 export class SettingError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "SettingError";
   }
 }

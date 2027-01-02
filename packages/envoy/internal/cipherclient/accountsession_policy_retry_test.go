@@ -33,7 +33,7 @@ func TestPolicyStaleAccountGrant(t *testing.T) {
 	}{
 		{"create recovers", "/v1/requests", 503, "POLICY_STALE", 130 * time.Second, 0, "75", ""},
 		{"release recovers", "/v1/grants/grant/values", 503, "POLICY_STALE", 130 * time.Second, 0, "date", ""},
-		{"budget exhausted", "/v1/requests", 503, "POLICY_STALE", 300 * time.Second, 0, "", "policy-stale retry budget"},
+		{"budget exhausted", "/v1/requests", 503, "POLICY_STALE", 300 * time.Second, 0, "", errPolicyRetryBudget.Error()},
 		{"caller deadline", "/v1/requests", 503, "POLICY_STALE", 300 * time.Second, 2 * time.Second, "", "context deadline exceeded"},
 		{"different 503", "/v1/requests", 503, "REQUEST_ENDED", 300 * time.Second, 0, "1", "REQUEST_ENDED"},
 		{"different status", "/v1/requests", 400, "POLICY_STALE", 300 * time.Second, 0, "1", "HTTP 400"},
@@ -106,7 +106,7 @@ func TestPolicyStaleAccountGrant(t *testing.T) {
 					require.ErrorIs(t, err, context.DeadlineExceeded)
 					require.LessOrEqual(t, time.Since(began), row.timeout)
 				case row.code == "POLICY_STALE" && row.status == http.StatusServiceUnavailable:
-					require.ErrorContains(t, err, row.wantError)
+					require.ErrorIs(t, err, errPolicyRetryBudget)
 					require.ErrorContains(t, err, row.code)
 					require.Greater(t, time.Since(began), 160*time.Second)
 					require.LessOrEqual(t, time.Since(began), 180*time.Second)
@@ -114,7 +114,13 @@ func TestPolicyStaleAccountGrant(t *testing.T) {
 					require.ErrorContains(t, err, row.wantError)
 					require.Equal(t, []time.Duration{0}, attempts)
 				}
-				require.Equal(t, len(attempts)-1, strings.Count(logs.String(), "retrying after HTTP 503 POLICY_STALE"), "one log per retry sent")
+				retries := 0
+				for _, line := range strings.Split(logs.String(), "\n") {
+					if strings.Contains(line, "503 POLICY_STALE") && strings.Contains(line, " retry=") {
+						retries++
+					}
+				}
+				require.Equal(t, len(attempts)-1, retries, "one log per retry sent")
 			})
 		})
 	}
