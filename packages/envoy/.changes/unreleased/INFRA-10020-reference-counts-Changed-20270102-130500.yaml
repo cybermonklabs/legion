@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The number of things that refer to a question or to an issue is the total of the "Referenced by" list that the same reader gets: on the question and the issue, in lists, in the Inbox and in the events of a question.
+time: 2027-01-02T13:05:00Z
+custom:
+    Issue: INFRA-10020
