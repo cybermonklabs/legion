@@ -322,6 +322,7 @@ go_test(
         "refusal_log_test.go",
         "report_test.go",
         "request_size_test.go",
+        "role_move_test.go",
         "role_test.go",
         "room_grant_test.go",
         "scrape_test.go",

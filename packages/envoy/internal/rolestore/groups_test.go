@@ -511,7 +511,7 @@ func newestRecordIsLost(t *testing.T, r *rig) {
 const (
 	noNumber     = `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null}`
 	unknownField = `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"number":9,"note":"x"}`
-	laterRelease = `{"v":2,"side":"listener"}`
+	laterRelease = `{"v":3,"side":"listener"}`
 )
 
 func newestRecordIsCovered(t *testing.T, r *rig) {
@@ -675,7 +675,7 @@ func nobodyMayServe(t *testing.T, r *rig) {
 		"one side under one number with two stories": {first: text(t, key, onService(3)), second: text(t, key, restored)},
 		"a move began under one number":              {first: text(t, key, started), second: text(t, key, onService(3))},
 		"a later release wrote the first store":      {first: laterRelease, second: text(t, key, onService(3)), later: true},
-		"a later release wrote the copy":             {first: text(t, key, onService(3)), second: `{"v":2,"side":"listener","what":"else"}`, later: true},
+		"a later release wrote the copy":             {first: text(t, key, onService(3)), second: `{"v":3,"side":"listener","what":"else"}`, later: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newGroupScene(t, r)

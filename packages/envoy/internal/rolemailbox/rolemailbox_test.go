@@ -321,6 +321,36 @@ func TestTheFirstEndOfACopyStandsAndAPageHidesACopyItsAgeMayEnd(t *testing.T) {
 	}
 }
 
+func TestFinishEndsEndsNothingForItsAge(t *testing.T) {
+	t.Parallel()
+	f := newFixture()
+	store := f.watch()
+	o := &owner{decided: map[rolemailbox.ID]rolemailbox.End{}}
+	for id, stands := range map[rolemailbox.ID]rolemailbox.End{"old": {Expired: true}, "refused": {Reason: "no form for it"}, "taken": {Confirmed: true}} {
+		stands.Sequence = f.put(t, inbox, id, "x").Sequence
+		o.decided[id] = stands
+	}
+	o.still = func(id rolemailbox.ID) bool { return slices.Contains(strings.Fields(f.ids(t)), string(id)) }
+	f.put(t, inbox, "broken", "x")
+	f.breakCopy(inbox, "broken")
+	f.put(t, inbox, "due", "x")
+	f.now = f.now.Add(maxAge)
+	store.reads()
+
+	for _, read := range []string{"broken due old refused taken", "broken due"} {
+		unreadable, err := f.FinishEnds(t.Context(), inbox, o)
+		if got, left := store.reads(), f.ids(t); got != read || left != "broken due" || unreadable != 1 || err != nil {
+			t.Errorf("it read %q and left %q, unreadable %d, %v; want %q, %q and 1", got, left, unreadable, err, read, "broken due")
+		}
+	}
+	if want := []string{"told expired old", "gap old", "told no form for it refused"}; !slices.Equal(o.log, want) {
+		t.Errorf("the owner heard %q\nwant %q", o.log, want)
+	}
+	if _, err := f.Expire(t.Context(), inbox, o); err != nil || f.ids(t) != "broken" || !o.decided["due"].Expired {
+		t.Errorf("once its age counts, a copy whose end could have stood leaves %q, %v", f.ids(t), err)
+	}
+}
+
 type watched struct {
 	rolemailbox.Store
 	before func(id string)
