@@ -1,14 +1,14 @@
 # The pages of INFRA-9354: where they stand
 
-- **The merge to use:** `92f60707e9b0d8dcbfcc80646d856ebc6cadfc21`, on `legion/INFRA-9354.scratch-absence-pages-10`. Its parents are `e59dc7ec` and `3a5ce03c`.
-- **The pull request's text:** `absence-pages.body.md` on this branch. `UNIT`, `BROWSER`, `REPLAY` and `READS` in it each wait for a result. `PICTURE` waits for the address of `agents-unknown-joined-1440.png`.
+- **The merge to use:** `409d0eb55b39a990920b7ae227c423206993b6e4`, on `legion/INFRA-9354.scratch-absence-pages-11`. Its parents are `e59dc7ec` and `3a5ce03c`.
+- **Do not use `92f60707` or `119b240b`:** the type check of the tests fails on both.
+- **The pull request's text:** `absence-pages.body.md` on this branch. `REPAIR`, `REPLAY` and `READS` in it each wait for a result. `PICTURE` waits for the address of `agents-unknown-joined-1440.png`.
 
-Three runs had no result when this note was written:
+|List|Commit|Run|What it holds|Result|
+|---|---|---|---|---|
+|`ap2m`|`4ef2423d4a99`|`20270102T072920Z-4ef2423d4a99-05fb`|153 unit tests, types, lint, checks|152 pass; the red type check is repaired in `409d0eb5`|
+|`ap2n`|`4ef2423d4a99`|`20270102T073100Z-4ef2423d4a99-7a2d`|20 browser parts|20 pass|
+|`ap2q`|`92f60707e9b0`|started at 07:49 UTC|21: what replays the recordings, lint, and the browser parts that count reads|none when this note was written|
+|`ap2s`|`409d0eb55b39`|started at 08:07 UTC|4: the type check of the tests, the composer's tests, lint, format|none when this note was written|
 
-|List|Commit|Run|What it holds|
-|---|---|---|---|
-|`ap2m`|`4ef2423d4a99`|`20270102T072920Z-4ef2423d4a99-05fb`|153 unit tests, types, lint, checks|
-|`ap2n`|`4ef2423d4a99`|`20270102T073100Z-4ef2423d4a99-7a2d`|20 browser parts|
-|`ap2q`|`92f60707e9b0`|started at 07:49 UTC|21: what replays the recordings, lint, and the browser parts that count reads|
-
-`4ef2423d4a99` has the same files as the merge, apart from the five recordings.
+`409d0eb5` differs from `4ef2423d` only in the five recordings and in one line of `MentionComposer.test.tsx`.
