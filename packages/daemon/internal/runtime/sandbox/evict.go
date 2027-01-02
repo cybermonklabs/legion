@@ -24,7 +24,7 @@ func (r *Runtime) evictRoundPod(ctx context.Context, name string, uid types.UID)
 	displacement{uid: uid, kind: roundReplacement}.meanToEnd(ctx, r, nil)
 	err := r.kube.CoreV1().Pods(r.namespace).EvictV1(ctx, &policyv1.Eviction{
 		ObjectMeta:    metav1.ObjectMeta{Name: name, Namespace: r.namespace},
-		DeleteOptions: &metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}},
+		DeleteOptions: &metav1.DeleteOptions{},
 	})
 	switch {
 	case err == nil:
