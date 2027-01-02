@@ -868,7 +868,7 @@ const CHANGED_DECISION_WORDS = "One read names every node the rows draw.";
 
 const ONE_LINE_WORDS = "The page draws one row per node.";
 
-interface RowSeed {
+export interface RowSeed {
   readonly key: string;
   readonly slugs: {
     readonly notes: string;
