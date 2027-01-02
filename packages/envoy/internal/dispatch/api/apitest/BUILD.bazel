@@ -612,6 +612,7 @@ go_library(
         "thread_page_walk.go",
         "typed_block_trees.go",
         "typed_nodes_catch_up.go",
+        "unanswered_requests.go",
         "undelivered_post.go",
         "unreadable_rows_requests.go",
         "unreadable_rows_seeds.go",

@@ -461,7 +461,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	if register == nil {
 		register = app.MountForTest
 	}
-	served := register(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
+	unanswered := apitest.NewUnansweredRequests(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests})
+	served := register(unanswered, lifetime, registered)
+	unanswered.Log(t, mux)
 	failOnConflict(t, served)
 	noteMountedWrites(served)
 	maps.Copy(api.ServerLiveKindsForTest(served), options.LiveKinds)
