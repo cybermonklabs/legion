@@ -61,17 +61,16 @@ export function Segments({
           />
         </span>
       ) : (
-        Array.from({ length: total }, (_, index) => (
+        Array.from({ length: total }, (_, index) => index + 1).map((place) => (
           <span
             className={`block h-2 flex-1 rounded-full ${
-              index < done
+              place <= done
                 ? pageSegmentDoneBg
-                : index < done + moving
+                : place <= done + moving
                   ? pageSegmentProgressBg
                   : pageSegmentBg
             }`}
-            // biome-ignore lint/suspicious/noArrayIndexKey: a segment is its place in the bar
-            key={index}
+            key={place}
           />
         ))
       )}

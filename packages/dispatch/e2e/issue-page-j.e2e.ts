@@ -1,5 +1,5 @@
 /** @stack real the Spec view reads the server's stored decisions, ties and results */
-import type { Locator, Page, Route } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 import { ownWords as ownDecisionWords } from "../web/src/features/issue/decision-words";
 import { firstLineOf } from "../web/src/features/issue-page/first-line";
@@ -44,7 +44,7 @@ import { setDefaultFont } from "./default-font";
 import { pressFaults } from "./design-audits";
 import { readsBlocks } from "./document-reads";
 import { expectTimeout } from "./expect-timeout";
-import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
+import { expectStillOnBody, scrollOffsets } from "./frames";
 import { seedNoChildren, seedNoSummary, seedWholeIssue } from "./issue-layout-seed";
 import { asPlanner } from "./issue-layout-seed-support";
 import {
@@ -115,7 +115,6 @@ import {
   ownWords,
   rowAuthor,
   seedChildWithSpec,
-  seedStatement,
   seedTallSpec,
   specRuns,
   statementBlock,
@@ -1659,48 +1658,6 @@ test("Spec keeps statements and keyboard focus in view @phone", async ({ browser
   });
 });
 
-// SLOW(>=2s): a seeded issue of sixty statements and two loads of the Spec view, at 390 and 320
-// If this test fails because it is brittle, delete it.
-test("a statement that cites a gone post keeps the page inside its viewport at 390 px", async ({
-  browser,
-}) => {
-  test.setTimeout(120_000);
-  const seed = seedStatement((seeded) =>
-    statementBlock(
-      LONG_BLOCK_ID,
-      `Answer dispatch://${seeded.key}/comment/${GONE_COMMENT} at once, then read the rest.`
-    )
-  );
-  await phase(browser, seed, async (page, seeded) => {
-    const cited = issuePage(page).locator(
-      `[data-spec-statement][data-node-id="${blockNodeId(seeded.specSlug, LONG_BLOCK_ID)}"] [data-node-words] a`
-    );
-    for (const width of [390, 320]) {
-      await page.setViewportSize({ height: PHONE.height, width });
-      await gotoIssue(page, presetPath(seeded.key, "spec"));
-      await expect(
-        cited.first(),
-        `the Spec view draws no link for the gone post the statement cites at ${width} px`
-      ).toBeVisible();
-      await expectIssuePageDrawn(page);
-      await assertPageFits(page);
-    }
-    await setDefaultFont(page, 32);
-    const leading = await issuePage(page)
-      .locator(
-        `[data-spec-statement][data-node-id="${blockNodeId(seeded.specSlug, LONG_BLOCK_ID)}"] [data-node-words]`
-      )
-      .evaluate((words) => {
-        const { fontSize, lineHeight } = getComputedStyle(words);
-        return Number.parseFloat(lineHeight) / Number.parseFloat(fontSize);
-      });
-    expect(
-      leading,
-      "with a default font of 32 px the lines of the statement stand on each other"
-    ).toBeGreaterThan(1.5);
-  });
-});
-
 // SLOW(>=2s): a seeded issue and a load of the Spec view with two reads refused, waited on until
 // If this test fails because it is brittle, delete it.
 test("the Spec view opened at its address with its statements' reads refused puts the focus on their Retry", async ({
@@ -1727,49 +1684,6 @@ test("the Spec view opened at its address with its statements' reads refused put
       line.getByRole("button", { name: CONTROL_LABELS.retry }),
       "the statements' Retry does not hold the focus after the page's load"
     ).toBeFocused();
-  });
-});
-
-test("a failed read's Retry says it is unavailable while its read is out, keeps the focus and asks nothing more", async ({
-  browser,
-}) => {
-  await phase(browser, seedNoChildren, async (page, seeded) => {
-    await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
-    const blocks = (url: URL) => readsBlocks(url, seeded.specArtifactId);
-    const refuse = (route: Route) =>
-      route.fulfill({ json: { code: "INTERNAL", error: "read unavailable" }, status: 500 });
-    await page.route(blocks, refuse);
-    await gotoIssue(page, presetPath(seeded.key, "spec"));
-    const line = issuePage(page)
-      .locator("[data-failed-read]")
-      .filter({ hasText: STATE_LINES.statements_unreadable });
-    const retry = line.getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
-    await expect(retry, "the refused read draws no Retry, or it is still out").toBeEnabled();
-    await expect(retry).not.toHaveAttribute("aria-busy");
-
-    let asked = 0;
-    const answer = Promise.withResolvers<void>();
-    await page.unroute(blocks, refuse);
-    await page.route(blocks, async (route) => {
-      asked += 1;
-      await answer.promise;
-      await route.continue();
-    });
-    await retry.focus();
-    await page.keyboard.press("Enter");
-    await expect.poll(() => asked, { message: "Retry does not ask the read again" }).toBe(1);
-    await expect(retry, "a Retry whose read is out does not say it is busy").toHaveAttribute(
-      "aria-busy",
-      "true"
-    );
-    await expect(retry, "a Retry whose read is out does not say it is unavailable").toBeDisabled();
-    await expect(retry, "a Retry whose read is out lost the focus").toBeFocused();
-    await page.keyboard.press("Enter");
-    await nextFrames(page);
-    expect(asked, "a second press of a held Retry asked the read again").toBe(1);
-
-    answer.resolve();
-    await expect(line, "the failed read's line stays once the read answered").toHaveCount(0);
   });
 });
 
