@@ -1,0 +1,94 @@
+//go:build testhooks
+
+package docs
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/encoding"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+)
+
+func waitingWithRemoval(client, at uint64) []byte {
+	return encoding.EncodeBytes(func(e *encoding.Encoder) {
+		e.WriteVarUint(1)
+		e.WriteVarUint(1)
+		e.WriteVarUint(client)
+		e.WriteVarUint(0)
+		e.WriteUint8(stringContent | 0x80)
+		e.WriteVarUint(5)
+		e.WriteVarUint(at)
+		e.WriteVarString("x")
+		e.WriteVarUint(1)
+		e.WriteVarUint(6)
+		e.WriteVarUint(1)
+		e.WriteVarUint(2 * at)
+		e.WriteVarUint(1)
+	})
+}
+
+func TestMeasureAKeystrokeBesideWaitingEdits(t *testing.T) {
+	for _, removes := range []bool{false, true} {
+		for _, waiting := range []int{0, 100, 1000, 4000, 16000} {
+			if removes && waiting > 8000 {
+				waiting = 8000
+			}
+			t.Run(fmt.Sprintf("removes=%v/%d", removes, waiting), func(t *testing.T) {
+				r := openSizeRoom(t, textOfBytes("", 100_000), nil)
+				if err := r.service.warmLiveDocument(t.Context(), r.room); err != nil {
+					t.Fatal(err)
+				}
+				live := r.service.srv.GetDoc(r.room)
+				origin := &struct{ page bool }{true}
+				apply := func(update []byte) time.Duration {
+					r.service.pageApplies.Store(origin, update)
+					start := time.Now()
+					if err := crdt.ApplyUpdateV1(live, update, origin); err != nil {
+						t.Fatal(err)
+					}
+					return time.Since(start)
+				}
+				peer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(live, nil), 901)
+				var arrive []time.Duration
+				for at := range uint64(waiting) {
+					update := craftedItemAfter(20_000+at, 0, crdt.ID{Client: 5, Clock: at}, stringContent, func(e *encoding.Encoder) { e.WriteVarString("x") })
+					if removes {
+						update = waitingWithRemoval(20_000+at, at)
+					}
+					arrive = append(arrive, apply(update))
+				}
+				var text *crdt.YXmlText
+				peer.Transact(func(*crdt.Transaction) {
+					peer.GetXmlFragment(fragmentName).EachChild(func(_ int, child crdt.XMLNode) bool {
+						if element, ok := child.(*crdt.YXmlElement); ok {
+							element.EachChild(func(_ int, child crdt.XMLNode) bool { text, _ = child.(*crdt.YXmlText); return text == nil })
+						}
+						return text == nil
+					})
+				})
+				median := func(edit func(txn *crdt.Transaction)) time.Duration {
+					var took []time.Duration
+					for range 101 {
+						took = append(took, apply(docspeer.Transact(peer, edit)))
+					}
+					slices.Sort(took)
+					return took[50]
+				}
+				typed := median(func(txn *crdt.Transaction) { text.Insert(txn, text.Len(), "y", nil) })
+				removed := median(func(txn *crdt.Transaction) { text.Delete(txn, text.Len()-1, 1) })
+				last := time.Duration(0)
+				if len(arrive) > 100 {
+					tail := slices.Clone(arrive[len(arrive)-100:])
+					slices.Sort(tail)
+					last = tail[50]
+				}
+				t.Logf("MEASURE removes=%v waiting=%d of %+v: letter %v, backspace %v, one more waiting edit %v", removes, waiting, live.PendingStats(), typed, removed, last)
+			})
+		}
+	}
+}

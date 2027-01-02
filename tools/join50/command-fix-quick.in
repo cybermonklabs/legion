@@ -1,0 +1,89 @@
+set -uo pipefail
+[[ -n ${DISPATCH_TEST_DATABASE_URL:-} ]] || { echo 'no database'; exit 1; }
+export BROKER_TEST_DATABASE_URL=$DISPATCH_TEST_DATABASE_URL GOFLAGS=-p=3
+root=$(git rev-parse --show-toplevel) || exit 1
+cd "$root" || exit 1
+summary=() status=0
+stage() {
+	local name=$1 rc; shift
+	printf '\n===== %s\n' "$name"
+	"$@"; rc=$?
+	summary+=("STAGE $name EXIT $rc")
+	((rc == 0)) || status=1
+	return "$rc"
+}
+finish() { printf '\n===== summary\n'; printf '%s\n' "${summary[@]}"; echo "MERGED CHECK STATUS $status"; exit "$status"; }
+[[ $(git rev-parse HEAD) == @HEAD@ ]] || { echo "HEAD is $(git rev-parse HEAD)"; exit 1; }
+cd "$root/packages/envoy" || exit 1
+work=$(mktemp -d "${TMPDIR:-/tmp}/merged.XXXXXX") || exit 1
+export GOWORK=off GOTOOLCHAIN=go1.27.5
+formatted() { local names; names=$(gofmt -l internal/dispatch/docs internal/dispatch/pmdoc internal/dispatch/store cmd/dispatch internal/contracts) || return 1; [[ -z $names ]] || { echo "$names"; return 1; }; }
+stage gofmt formatted
+suite() {
+	local name=$1 rc log="$work/$1.txt"; shift
+	go test -tags testhooks -count=1 -v "$@" >"$log" 2>&1; rc=$?
+	grep -a -E '^ *--- (FAIL|SKIP)|^(ok|FAIL|panic|fatal error)' "$log"; echo "passed: $(grep -a -cE '^ *--- PASS' "$log")"
+	((rc == 0)) && return 0
+	awk '/^ *--- FAIL: / && NR == FNR { f[$3] = 1 } NR == FNR { next } /^ *(===|---) / { t = $3; next } (t in f) && /_test\.go:[0-9]+: / && !/storetest: / && n[t]++ < 25 { print t " | " $0 }' "$log" "$log" | cut -c1-700
+	grep -a -nE -m1 -A60 '^(panic|fatal error): ' "$log" | cut -c1-300
+	return "$rc"
+}
+stage build go build -gcflags=-e ./internal/dispatch/docs || finish
+echo "BUILT"
+stage tests-with-hooks go test -vet=off -tags testhooks -count=1 -run '^$' -gcflags=-e ./internal/dispatch/docs || finish
+stage vet-docs go vet -tags testhooks ./internal/dispatch/docs || finish
+echo "TESTS COMPILE"
+control() {
+	local name=$1 tests=$2 file=$3 from=$4 to=$5 log="$work/control-$1.txt" got
+	python3 -I - "internal/dispatch/docs/$file" "$from" "$to" <<'PY' || return 1
+import sys
+p,a,b=sys.argv[1:]; t=open(p).read()
+for x,y in zip(a.split('@@'),b.split('@@')):
+    assert t.count(x)==1,(x,t.count(x)); t=t.replace(x,y)
+open(p,'w').write(t)
+PY
+	go test -tags testhooks -count=1 -v -timeout 4m -run "$tests" ./internal/dispatch/docs >"$log" 2>&1
+	git checkout -q -- internal/dispatch/docs
+	grep -a -E '^ *--- FAIL|^(ok|panic)|\.go:[0-9]+:[0-9]+:' "$log" | cut -c1-200
+	got=$(grep -a -cE '^ *--- FAIL' "$log")
+	echo "control $name: $got failed, want at least 1"
+	((got > 0))
+}
+diagnose() {
+	local name=$1 change=$2
+	python3 -I - internal/dispatch/docs/two_process_measure_test.go "$change" <<'PY' || return 1
+import sys
+p,c=sys.argv[1:]; t=open(p).read()
+def r(a,b):
+    global t
+    assert t.count(a)==1,(t.count(a),a); t=t.replace(a,b)
+r("""		if len(state.parked) == 0 {
+			t.Fatal("the page's removal does not wait")
+		}
+""","""		t.Logf("DIAG parked %d classes %d pending %+v log %d appending %v", len(state.parked), len(state.updateClasses), room.PendingStats(), service.renderingOf(room).log.Pending(), state.appendingParked)
+		if len(state.parked) == 0 {
+			return false
+		}
+""")
+if c=="off": r("""	missing := documentOf(t, "Second.\\n")
+	removal""","""	service.recordsMessageFacts = false
+	missing := documentOf(t, "Second.\\n")
+	removal""")
+if c=="bytes": r("""		if err := crdt.ApplyUpdateV1(room, update, origin); err != nil {
+			t.Fatalf("the page's removal""","""		service.pageApplies.Store(origin, update)
+		if err := crdt.ApplyUpdateV1(room, update, origin); err != nil {
+			t.Fatalf("the page's removal""")
+open(p,'w').write(t)
+PY
+	go test -tags testhooks -count=3 -v -timeout 4m -run '^TestARemovalThatWaitsInTheStoreNamesNobodyWhenAPageSendsItAgain$' ./internal/dispatch/docs 2>&1 | tr -d '\026' | grep -aE 'DIAG|_test.go:|^ *--- |^(ok|FAIL|panic)|\.go:[0-9]+:[0-9]+:' | cut -c1-260
+	git checkout -q -- internal/dispatch/docs
+}
+stage diag-as-is diagnose as-is ''
+stage diag-off diagnose off off
+stage diag-bytes diagnose bytes bytes
+stage changed suite changed -timeout 12m -run '^(TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment|TestAWaitingTextThatIsStoredWithAnIdNamesItsWriter|TestAFlushReadsNoUpdateToNameItsWriter|TestARemovalThatWaitsInTheStore|TestAnUpdateIsAPersonsWhere|TestARepairMeasured|TestALandingTakesWhat)' ./internal/dispatch/docs
+stage control-shared control shared '^(TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment)$' websocket.go 'case sharesRow && wrote:' 'case sharesRow && !wrote && wrote:'
+stage control-refused control refused '^(TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment)$' guarded_markers.go 'update.Credit == update.guardedCredit {' 'update.Credit != update.Credit {'
+stage control-kept control kept '^(TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment)$' websocket.go $'if len(logged.Parked) == 0 {\n\t\t\t\tclass.guardedCredit' $'if len(logged.Parked) >= 0 {\n\t\t\t\tclass.guardedCredit'
+stage vet-plain go vet ./internal/dispatch/docs ./cmd/dispatch
+finish

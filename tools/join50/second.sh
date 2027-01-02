@@ -14,7 +14,7 @@ s=(I/'two_process_measure_test.go').read_text()
 hs=re.findall(r'<<<<<<< [0-9a-f]{40}\n(.*?)=======\n(.*?)>>>>>>> [0-9a-f]{40}\n',s,re.S); assert len(hs)==4,len(hs)
 ans=['',
 '''			parks := slices.Contains([]string{awaited, awaitedBold, awaitedRemoval}, c.pageRetypes)
-			waits := parks || c.pageRetypes == idAndAwaited
+			waits := parks || c.pageRetypes == idAndAwaited || c.pageRetypes == idAndReplaced
 			ontoCopy := c.order == ontoOpenCopy || c.order == ontoStoredCopy
 			agentsEdit := model.EditOp{Op: "replace", Find: c.agentReplaces, With: agentsText}
 ''','',hs[3][0][:hs[3][0].index('			parts := int64(1)\n')]]
@@ -36,18 +36,19 @@ s=sub(s,
 					t.Fatalf("the page's edit: %v", err)
 				}
 '''),
- ('''			case idAndAwaited, twoIDs:
-				id := transactedEdit(t, room, setHeadingID("plan"))
-				edit := replaceRun(agentsText, strings.TrimSuffix(agentsText, ".")+", bob.")
-				if c.pageRetypes == twoIDs {
+ ("""			case idAndAwaited, idAndReplaced, twoIDs:
+""","""			case idAndAwaited, idAndReplaced:
+"""),
+ ("""				switch c.pageRetypes {
+				case idAndReplaced:
+					edit = replaceRun(agentsText, "Second, bob.")
+				case twoIDs:
 					edit = setLastHeadingID("agents-plan")
 				}
-				merged, err := crdt.MergeUpdatesV1(id, transactedEdit(t, agent.srv.GetDoc(document), edit))
-''','''			case idAndAwaited:
-				id := transactedEdit(t, room, setHeadingID("plan"))
-				text := transactedEdit(t, agent.srv.GetDoc(document), replaceRun(agentsText, strings.TrimSuffix(agentsText, ".")+", bob."))
-				merged, err := crdt.MergeUpdatesV1(id, text)
-'''),
+""","""				if c.pageRetypes == idAndReplaced {
+					edit = replaceRun(agentsText, "Second, bob.")
+				}
+"""),
  ('		return state.parked[len(state.parked)-1].update.unmeasuredCredit != nil\n','		return state.parked[len(state.parked)-1].class.unmeasuredCredit != nil\n'))
 assert not re.search(r'awaitedID|replacedID|resentID|twoIDs|<<<<|>>>>',s)
 (O/'two_process_measure_test.go').write_text(s)

@@ -1,0 +1,60 @@
+set -uo pipefail
+[[ -n ${DISPATCH_TEST_DATABASE_URL:-} ]] || { echo 'no database'; exit 1; }
+export BROKER_TEST_DATABASE_URL=$DISPATCH_TEST_DATABASE_URL GOFLAGS=-p=3
+root=$(git rev-parse --show-toplevel) || exit 1
+cd "$root" || exit 1
+summary=() status=0
+stage() {
+	local name=$1 rc; shift
+	printf '\n===== %s\n' "$name"
+	"$@"; rc=$?
+	summary+=("STAGE $name EXIT $rc")
+	((rc == 0)) || status=1
+	return "$rc"
+}
+finish() { printf '\n===== summary\n'; printf '%s\n' "${summary[@]}"; echo "MERGED CHECK STATUS $status"; exit "$status"; }
+[[ $(git rev-parse HEAD) == @HEAD@ ]] || { echo "HEAD is $(git rev-parse HEAD)"; exit 1; }
+cd "$root/packages/envoy" || exit 1
+work=$(mktemp -d "${TMPDIR:-/tmp}/merged.XXXXXX") || exit 1
+export GOWORK=off GOTOOLCHAIN=go1.27.5
+formatted() { local names; names=$(gofmt -l internal/dispatch/docs internal/dispatch/pmdoc internal/dispatch/store cmd/dispatch internal/contracts) || return 1; [[ -z $names ]] || { echo "$names"; return 1; }; }
+stage gofmt formatted
+suite() {
+	local name=$1 rc log="$work/$1.txt"; shift
+	go test -tags testhooks -count=1 -v "$@" >"$log" 2>&1; rc=$?
+	grep -a -E '^ *--- (FAIL|SKIP)|^(ok|FAIL|panic|fatal error)' "$log"; echo "passed: $(grep -a -cE '^ *--- PASS' "$log")"
+	((rc == 0)) && return 0
+	awk '/^ *--- FAIL: / && NR == FNR { f[$3] = 1 } NR == FNR { next } /^ *(===|---) / { t = $3; next } (t in f) && /_test\.go:[0-9]+: / && !/storetest: / && n[t]++ < 25 { print t " | " $0 }' "$log" "$log" | cut -c1-700
+	grep -a -nE -m1 -A60 '^(panic|fatal error): ' "$log" | cut -c1-300
+	return "$rc"
+}
+stage build go build -gcflags=-e ./internal/dispatch/docs || finish
+echo "BUILT"
+stage tests-with-hooks go test -vet=off -tags testhooks -count=1 -run '^$' -gcflags=-e ./internal/dispatch/docs || finish
+stage vet-docs go vet -tags testhooks ./internal/dispatch/docs || finish
+echo "TESTS COMPILE"
+control() {
+	local name=$1 tests=$2 file=$3 from=$4 to=$5 log="$work/control-$1.txt" got
+	python3 -I - "internal/dispatch/docs/$file" "$from" "$to" <<'PY' || return 1
+import sys
+p,a,b=sys.argv[1:]; t=open(p).read()
+for x,y in zip(a.split('@@'),b.split('@@')):
+    assert t.count(x)==1,(x,t.count(x)); t=t.replace(x,y)
+open(p,'w').write(t)
+PY
+	go test -tags testhooks -count=1 -v -timeout 4m -run "$tests" ./internal/dispatch/docs >"$log" 2>&1
+	git checkout -q -- internal/dispatch/docs
+	grep -a -E '^ *--- FAIL|^(ok|panic)|\.go:[0-9]+:[0-9]+:' "$log" | cut -c1-200
+	got=$(grep -a -cE '^ *--- FAIL' "$log")
+	echo "control $name: $got failed, want at least 1"
+	((got > 0))
+}
+stage changed suite changed -timeout 15m -run '^(TestAPagesDeletionsKeepTheirLimitWhileAnotherProcessesRowIsRead|TestADocumentPastTheLimitOfWaitingDeletionsTakesWhatAddsNone|TestADeletionWithNoRoomToWaitComesAgainOnceItHasRoom|TestAMessageWithTooManyRowsForItsDeletionsComesAgainOnceTheyLand|TestARemovalThatWaits.*|TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment|.*Refus.*|.*CatchUp.*|.*CatchesUp.*|.*Behind.*|.*Waiting.*|.*Waits.*)$' ./internal/dispatch/docs
+python3 -I - <<'PY'
+p='internal/dispatch/docs/websocket.go'; t=open(p).read(); x='err := instance.withinDeletionLimit(apply)'; assert t.count(x)==1; open(p,'w').write(t.replace(x,'err := apply()'))
+PY
+echo control-limit; go test -tags testhooks -count=1 -v -run '^TestAPagesDeletionsKeepTheirLimitWhileAnotherProcessesRowIsRead$' ./internal/dispatch/docs 2>&1 | tr -d '\026' | grep -aE '^ *--- |_test.go:|^(ok|FAIL)'
+git checkout -q -- internal/dispatch/docs
+echo Ly9nbzpidWlsZCB0ZXN0aG9va3MKCnBhY2thZ2UgZG9jcwoKaW1wb3J0ICgKCSJmbXQiCgkic2xpY2VzIgoJInRlc3RpbmciCgkidGltZSIKCgkiZ2l0aHViLmNvbS9yZWVhcnRoL3lnby9jcmR0IgoJImdpdGh1Yi5jb20vcmVlYXJ0aC95Z28vZW5jb2RpbmciCgoJImdpdGh1Yi5jb20vc2phd2hhci9lbnZveS9pbnRlcm5hbC9kaXNwYXRjaC9kb2NzL2RvY3NwZWVyIgopCgpmdW5jIHdhaXRpbmdXaXRoUmVtb3ZhbChjbGllbnQsIGF0IHVpbnQ2NCkgW11ieXRlIHsKCXJldHVybiBlbmNvZGluZy5FbmNvZGVCeXRlcyhmdW5jKGUgKmVuY29kaW5nLkVuY29kZXIpIHsKCQllLldyaXRlVmFyVWludCgxKQoJCWUuV3JpdGVWYXJVaW50KDEpCgkJZS5Xcml0ZVZhclVpbnQoY2xpZW50KQoJCWUuV3JpdGVWYXJVaW50KDApCgkJZS5Xcml0ZVVpbnQ4KHN0cmluZ0NvbnRlbnQgfCAweDgwKQoJCWUuV3JpdGVWYXJVaW50KDUpCgkJZS5Xcml0ZVZhclVpbnQoYXQpCgkJZS5Xcml0ZVZhclN0cmluZygieCIpCgkJZS5Xcml0ZVZhclVpbnQoMSkKCQllLldyaXRlVmFyVWludCg2KQoJCWUuV3JpdGVWYXJVaW50KDEpCgkJZS5Xcml0ZVZhclVpbnQoMiAqIGF0KQoJCWUuV3JpdGVWYXJVaW50KDEpCgl9KQp9CgpmdW5jIFRlc3RNZWFzdXJlQUtleXN0cm9rZUJlc2lkZVdhaXRpbmdFZGl0cyh0ICp0ZXN0aW5nLlQpIHsKCWZvciBfLCByZW1vdmVzIDo9IHJhbmdlIFtdYm9vbHtmYWxzZSwgdHJ1ZX0gewoJCWZvciBfLCB3YWl0aW5nIDo9IHJhbmdlIFtdaW50ezAsIDEwMCwgMTAwMCwgNDAwMCwgMTYwMDB9IHsKCQkJaWYgcmVtb3ZlcyAmJiB3YWl0aW5nID4gODAwMCB7CgkJCQl3YWl0aW5nID0gODAwMAoJCQl9CgkJCXQuUnVuKGZtdC5TcHJpbnRmKCJyZW1vdmVzPSV2LyVkIiwgcmVtb3Zlcywgd2FpdGluZyksIGZ1bmModCAqdGVzdGluZy5UKSB7CgkJCQlyIDo9IG9wZW5TaXplUm9vbSh0LCB0ZXh0T2ZCeXRlcygiIiwgMTAwXzAwMCksIG5pbCkKCQkJCWlmIGVyciA6PSByLnNlcnZpY2Uud2FybUxpdmVEb2N1bWVudCh0LkNvbnRleHQoKSwgci5yb29tKTsgZXJyICE9IG5pbCB7CgkJCQkJdC5GYXRhbChlcnIpCgkJCQl9CgkJCQlsaXZlIDo9IHIuc2VydmljZS5zcnYuR2V0RG9jKHIucm9vbSkKCQkJCW9yaWdpbiA6PSAmc3RydWN0eyBwYWdlIGJvb2wgfXt0cnVlfQoJCQkJYXBwbHkgOj0gZnVuYyh1cGRhdGUgW11ieXRlKSB0aW1lLkR1cmF0aW9uIHsKCQkJCQlyLnNlcnZpY2UucGFnZUFwcGxpZXMuU3RvcmUob3JpZ2luLCB1cGRhdGUpCgkJCQkJc3RhcnQgOj0gdGltZS5Ob3coKQoJCQkJCWlmIGVyciA6PSBjcmR0LkFwcGx5VXBkYXRlVjEobGl2ZSwgdXBkYXRlLCBvcmlnaW4pOyBlcnIgIT0gbmlsIHsKCQkJCQkJdC5GYXRhbChlcnIpCgkJCQkJfQoJCQkJCXJldHVybiB0aW1lLlNpbmNlKHN0YXJ0KQoJCQkJfQoJCQkJcGVlciA6PSBjb3B5UGFnZURvY3VtZW50KHQsIGNyZHQuRW5jb2RlU3RhdGVBc1VwZGF0ZVYxKGxpdmUsIG5pbCksIDkwMSkKCQkJCXZhciBhcnJpdmUgW110aW1lLkR1cmF0aW9uCgkJCQlmb3IgYXQgOj0gcmFuZ2UgdWludDY0KHdhaXRpbmcpIHsKCQkJCQl1cGRhdGUgOj0gY3JhZnRlZEl0ZW1BZnRlcigyMF8wMDArYXQsIDAsIGNyZHQuSUR7Q2xpZW50OiA1LCBDbG9jazogYXR9LCBzdHJpbmdDb250ZW50LCBmdW5jKGUgKmVuY29kaW5nLkVuY29kZXIpIHsgZS5Xcml0ZVZhclN0cmluZygieCIpIH0pCgkJCQkJaWYgcmVtb3ZlcyB7CgkJCQkJCXVwZGF0ZSA9IHdhaXRpbmdXaXRoUmVtb3ZhbCgyMF8wMDArYXQsIGF0KQoJCQkJCX0KCQkJCQlhcnJpdmUgPSBhcHBlbmQoYXJyaXZlLCBhcHBseSh1cGRhdGUpKQoJCQkJfQoJCQkJdmFyIHRleHQgKmNyZHQuWVhtbFRleHQKCQkJCXBlZXIuVHJhbnNhY3QoZnVuYygqY3JkdC5UcmFuc2FjdGlvbikgewoJCQkJCXBlZXIuR2V0WG1sRnJhZ21lbnQoZnJhZ21lbnROYW1lKS5FYWNoQ2hpbGQoZnVuYyhfIGludCwgY2hpbGQgY3JkdC5YTUxOb2RlKSBib29sIHsKCQkJCQkJaWYgZWxlbWVudCwgb2sgOj0gY2hpbGQuKCpjcmR0LllYbWxFbGVtZW50KTsgb2sgewoJCQkJCQkJZWxlbWVudC5FYWNoQ2hpbGQoZnVuYyhfIGludCwgY2hpbGQgY3JkdC5YTUxOb2RlKSBib29sIHsgdGV4dCwgXyA9IGNoaWxkLigqY3JkdC5ZWG1sVGV4dCk7IHJldHVybiB0ZXh0ID09IG5pbCB9KQoJCQkJCQl9CgkJCQkJCXJldHVybiB0ZXh0ID09IG5pbAoJCQkJCX0pCgkJCQl9KQoJCQkJbWVkaWFuIDo9IGZ1bmMoZWRpdCBmdW5jKHR4biAqY3JkdC5UcmFuc2FjdGlvbikpIHRpbWUuRHVyYXRpb24gewoJCQkJCXZhciB0b29rIFtddGltZS5EdXJhdGlvbgoJCQkJCWZvciByYW5nZSAxMDEgewoJCQkJCQl0b29rID0gYXBwZW5kKHRvb2ssIGFwcGx5KGRvY3NwZWVyLlRyYW5zYWN0KHBlZXIsIGVkaXQpKSkKCQkJCQl9CgkJCQkJc2xpY2VzLlNvcnQodG9vaykKCQkJCQlyZXR1cm4gdG9va1s1MF0KCQkJCX0KCQkJCXR5cGVkIDo9IG1lZGlhbihmdW5jKHR4biAqY3JkdC5UcmFuc2FjdGlvbikgeyB0ZXh0Lkluc2VydCh0eG4sIHRleHQuTGVuKCksICJ5IiwgbmlsKSB9KQoJCQkJcmVtb3ZlZCA6PSBtZWRpYW4oZnVuYyh0eG4gKmNyZHQuVHJhbnNhY3Rpb24pIHsgdGV4dC5EZWxldGUodHhuLCB0ZXh0LkxlbigpLTEsIDEpIH0pCgkJCQlsYXN0IDo9IHRpbWUuRHVyYXRpb24oMCkKCQkJCWlmIGxlbihhcnJpdmUpID4gMTAwIHsKCQkJCQl0YWlsIDo9IHNsaWNlcy5DbG9uZShhcnJpdmVbbGVuKGFycml2ZSktMTAwOl0pCgkJCQkJc2xpY2VzLlNvcnQodGFpbCkKCQkJCQlsYXN0ID0gdGFpbFs1MF0KCQkJCX0KCQkJCXQuTG9nZigiTUVBU1VSRSByZW1vdmVzPSV2IHdhaXRpbmc9JWQgb2YgJSt2OiBsZXR0ZXIgJXYsIGJhY2tzcGFjZSAldiwgb25lIG1vcmUgd2FpdGluZyBlZGl0ICV2IiwgcmVtb3Zlcywgd2FpdGluZywgbGl2ZS5QZW5kaW5nU3RhdHMoKSwgdHlwZWQsIHJlbW92ZWQsIGxhc3QpCgkJCX0pCgkJfQoJfQp9Cg== | base64 -d > internal/dispatch/docs/measure_waiting_test.go
+stage measure go test -tags testhooks -count=1 -v -timeout 25m -run '^TestMeasureAKeystrokeBesideWaitingEdits$' ./internal/dispatch/docs
+finish
