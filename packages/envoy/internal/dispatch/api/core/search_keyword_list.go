@@ -399,7 +399,11 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 		}
 		if readsTitles && searchBM25Named(kind) {
 			named = append(named, kind)
-			titles = append(titles, searchBM25RankedTitleScan(kind, label, kindFilters, nameQuery, ranked))
+			if depths.titles > 0 {
+				titles = append(titles, searchKeywordListRankedTitles(kind, label, kindFilters, nameQuery, ranked))
+			} else {
+				titles = append(titles, searchBM25RankedTitleScan(kind, label, kindFilters, nameQuery, ranked))
+			}
 		}
 	}
 	if filters := searchBM25FiltersOf(projects, p, "s.search", named...); len(named) > 0 && depths.titles > 0 {

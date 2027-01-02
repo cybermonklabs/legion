@@ -32,3 +32,16 @@ func searchKeywordListListedTitles(named []string, label, filters, nameQuery, li
   where s.place <= %[2]d)`,
 		searchKeywordListTitlesHeld, contracts.SearchKindDepth, scores, searchKeywordListTitlesCTE, listed, searchBM25TitleKinds(named), label, filters)
 }
+
+func searchKeywordListRankedTitles(kind, label, filters, nameQuery, ranked string) string {
+	score := "s.name <@> to_bm25query(" + nameQuery + " || '', " + store.QuoteLiteral(searchBM25KindNameIndex(kind)) + ")"
+	return fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.item, s.name, false as body, null::float8 as score
+   from (select s.*, row_number() over (order by s.score, s.written_at desc, s.id) as place
+           from (select s.kind, s.id, s.written_at, s.ctid as item, s.name, %[1]s as score, rank() over (order by %[1]s) as better
+                   from search_items s
+                  where s.kind = %[2]s and %[3]s and s.name <> ''
+                    and %[4]s
+                    and to_tsvector('english', s.name) @@ plainto_tsquery('english', %[5]s)%[6]s) s
+          where s.better <= %[7]d) s
+  where s.place <= %[7]d)`, score, store.QuoteLiteral(kind), label, ranked, nameQuery, filters, contracts.SearchKindDepth)
+}
