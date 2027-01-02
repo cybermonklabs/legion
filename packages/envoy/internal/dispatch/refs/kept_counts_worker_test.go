@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,18 +38,6 @@ func TestKeptCountUnitBoundsItsWholeTransaction(t *testing.T) {
 	if transaction != keptCountTransactionBound.Milliseconds() || statement != keptCountStatementBound.Milliseconds() {
 		t.Fatalf("the worker's transaction runs under transaction_timeout %d ms and statement_timeout %d ms, want %d and %d",
 			transaction, statement, keptCountTransactionBound.Milliseconds(), keptCountStatementBound.Milliseconds())
-	}
-}
-
-func TestACancelByRequestIsNoEndAtAUnitsBound(t *testing.T) {
-	t.Parallel()
-	for message, want := range map[string]bool{
-		"canceling statement due to statement timeout": true,
-		"canceling statement due to user request":      false,
-	} {
-		if got := keptCountTimedOut(&pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: message}); got != want {
-			t.Errorf("keptCountTimedOut(%s %q) = %v, want %v", pgerrcode.QueryCanceled, message, got, want)
-		}
 	}
 }
 

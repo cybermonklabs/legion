@@ -295,7 +295,7 @@ func (w *KeptCounts) recount(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	err = w.finishCount(ctx, tx, asks)
-	if err != nil && batch == 1 && keptCountTimedOut(err) {
+	if err != nil && batch == 1 && store.ReadSQLState(err).HitTimeLimit() {
 		w.recountAfter = asks[0]
 	}
 	return err == nil, err
@@ -372,19 +372,10 @@ func (w *KeptCounts) finishCount(ctx context.Context, tx pgx.Tx, asks []string) 
 	if err == nil {
 		err = tx.Commit(ctx)
 	}
-	if err != nil && keptCountTimedOut(err) {
+	if err != nil && store.ReadSQLState(err).HitTimeLimit() {
 		w.singleCount = true
 	}
 	return err
-}
-
-// keptCountTimedOut says whether err is the end of a unit at one of keptCountSettings' bounds: its
-// transaction_timeout (25P04) or its statement_timeout (57014, which a cancel by request also
-// raises, so its message tells the two apart).
-func keptCountTimedOut(err error) bool {
-	state := store.ReadSQLState(err)
-	return state.Is(store.TransactionTimeout) ||
-		state.Is(pgerrcode.QueryCanceled) && strings.Contains(state.PgError().Message, "statement timeout")
 }
 
 // readFill reads, in one transaction of the worker's, up to keptCountFillList asks that have no

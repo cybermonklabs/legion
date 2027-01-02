@@ -14,8 +14,6 @@ import (
 // BlockTextCompactionLease keeps one process scanning past block texts at a time.
 const BlockTextCompactionLease = "block-text-compaction"
 
-const wholeTableTurn = time.Hour
-
 const leastCompactionDuty = 0.05
 
 // RunBlockTextCompaction shortens past block texts at pacing's time and WAL bounds, in two kinds of
@@ -26,9 +24,8 @@ const leastCompactionDuty = 0.05
 // The WAL bound counts every writer, and more writes also bring more texts to shorten, so that bound
 // leaves the pass leastCompactionDuty of the time.
 // A paused pass gives its lease back until it looks again, retry later: a lease kept for as long as
-// the pause would take one connection of the lease pool from the callers that share it.
-// After a pass over the changed documents ends, the next one waits for wholeTableTurn at least: where
-// each takes longer than its period, the next is due at once, and the whole table would get no batch.
+// the pause would take one connection of the lease pool from the callers that share it. So a rest
+// between two batches that is longer than retry looks for the pause each retry.
 // A list of changed documents that fails is asked for again retry after the pause that follows it, so
 // the pass over the whole table goes on in between, however long the failed list took.
 func (s *Service) RunBlockTextCompaction(ctx context.Context, leases duty.Leases, pacing duty.FillPacing, retry time.Duration) {
@@ -68,7 +65,15 @@ func (r *blockTextCompactionRun) untilIdle(ctx context.Context) time.Duration {
 		if idle {
 			return wait
 		}
-		if err := r.clock.Sleep(ctx, wait); err != nil {
+		for ; wait > r.retry; wait -= r.retry {
+			if r.clock.Sleep(ctx, r.retry) != nil {
+				return r.retry
+			}
+			if state, err := refs.ReadBlockTextCompactionState(ctx, r.service.store.Pool); err == nil && state.Paused {
+				return r.paused()
+			}
+		}
+		if r.clock.Sleep(ctx, wait) != nil {
 			break
 		}
 	}
@@ -104,11 +109,7 @@ func (r *blockTextCompactionRun) step(ctx context.Context) (wait time.Duration, 
 		}
 		return pause, false
 	case changedDue:
-		wait, idle = r.batch(ctx, &r.changed)
-		if r.changed == nil {
-			r.listAgain = r.clock.Now().Add(wholeTableTurn)
-		}
-		return wait, idle
+		return r.batch(ctx, &r.changed)
 	}
 	return min(nextChanged.Sub(now), state.WholeDue.Sub(now)), true
 }
@@ -116,6 +117,7 @@ func (r *blockTextCompactionRun) step(ctx context.Context) (wait time.Duration, 
 func (r *blockTextCompactionRun) batch(ctx context.Context, at **blockTextCompactionProgress) (wait time.Duration, idle bool) {
 	progress := *at
 	began := r.clock.Now()
+	progress.cursor.Now = began
 	batch, err := refs.CompactBlockTextsBatch(ctx, r.service.store.Pool, progress.cursor)
 	now := r.clock.Now()
 	switch {
@@ -139,6 +141,9 @@ func (r *blockTextCompactionRun) batch(ctx context.Context, at **blockTextCompac
 	case now.Sub(progress.logged) >= 30*time.Second:
 		r.service.log().Info("dispatch: block text compaction progress", progress.fields()...)
 		progress.logged = now
+	}
+	if batch.Unmeasured != nil {
+		return r.failed(ctx, batch.Unmeasured, progress.fields()...), false
 	}
 	return r.pacing.Pause(now.Sub(began), batch.WALBytes), false
 }

@@ -646,7 +646,10 @@ func TestAWholeTablePassEndsWhileEachShortPassTakesLongerThanItsPeriod(t *testin
 	unpauseCompaction(t, database)
 	logs, logger := testLogger(slog.LevelInfo)
 	c := clocktest.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	run := blockTextCompactionRun{service: &Service{store: database, logger: logger}, clock: c, pacing: steppedPacing, retry: time.Minute}
+	newProcess := func() blockTextCompactionRun {
+		return blockTextCompactionRun{service: &Service{store: database, logger: logger}, clock: c, pacing: steppedPacing, retry: time.Minute}
+	}
+	run := newProcess()
 	finished := func(pass string) int {
 		return strings.Count(linesHolding(logs.String(), "block text compaction pass finished"), "pass=\""+pass+"\"")
 	}
@@ -657,9 +660,13 @@ func TestAWholeTablePassEndsWhileEachShortPassTakesLongerThanItsPeriod(t *testin
 		}
 		c.Advance(6 * time.Hour)
 		for range 30 {
+			ended := finished("changed documents")
 			wait, _ := run.step(ctx)
 			if finished("whole table") == 1 {
 				return
+			}
+			if finished("changed documents") > ended {
+				run = newProcess()
 			}
 			if run.changed != nil {
 				wait = 3 * time.Hour
@@ -670,6 +677,31 @@ func TestAWholeTablePassEndsWhileEachShortPassTakesLongerThanItsPeriod(t *testin
 	if short := finished("changed documents"); finished("whole table") != 1 || short == 0 {
 		t.Fatalf("%d short passes of over six hours each ended, and the whole-table pass %d times, want it to end between them:\n%s",
 			short, finished("whole table"), logs.String())
+	}
+}
+
+func TestALongRestBetweenTwoBatchesLooksForThePause(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	twoBatchCompactionDocument(t, database)
+	unpauseCompaction(t, database)
+	loop := startPacedCompactionLoop(t, database, duty.FillPacing{Duty: 1, WALBytesPerSecond: 1})
+	for range 2 {
+		armed := loop.c.AwaitArmed(t, "a rest of more than a minute", 1)
+		if rest := armed[0].Sub(loop.c.Now()); rest != time.Minute || !compactionLeased(t, database) {
+			t.Fatalf("the loop looks again in %s, leased=%v, want a minute with its lease", rest, compactionLeased(t, database))
+		}
+		loop.c.Set(armed[0])
+	}
+	loop.c.AwaitArmed(t, "the rest to go on", 1)
+	if count := compactionMarks(t, database); count != 1 {
+		t.Fatalf("%d texts are shortened in the rest after the first batch, want 1", count)
+	}
+	compactionExec(t, database, `update document_block_text_compaction set paused = true`)
+	loop.c.Advance(time.Minute)
+	loop.c.AwaitArmed(t, "the paused loop", 1)
+	if compactionLeased(t, database) {
+		t.Error("the loop keeps its lease a minute after the pause")
 	}
 }
 

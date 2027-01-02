@@ -132,8 +132,8 @@ func (s *Store) pausedAndPaced(c clock.Clock, wait KeyFillWait) aroundBatch {
 			return false, batchErr
 		}
 		elapsed := c.Now().Sub(began)
-		var walBytes int64
-		if err := s.Pool.QueryRow(ctx, `select pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint`, start).Scan(&walBytes); err != nil {
+		walBytes, err := WALSince(ctx, s.Pool, start)
+		if err != nil {
 			return false, errors.Join(batchErr, fmt.Errorf("read the write-ahead log after a key fill batch: %w", err))
 		}
 		pause := restAfter(elapsed, wait(duty, walBytesPerSecond, elapsed, walBytes))

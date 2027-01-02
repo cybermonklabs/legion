@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Rare cases of the pass that stores a past block text only in its document version, and of the read of such a text. No text was lost or wrong.
+  - Where a person cancels a statement of the pass, it tries the same version again. Before, it left that version's texts as they were for up to seven days.
+  - The pass names a damaged version in its log although the server cannot say how much log the batch wrote.
+  - A pause takes effect while the pass rests, however long the rest is. A process that stands still while it writes its place no longer holds a pause back for ten seconds.
+  - After a restart, a pass over the changed documents still waits an hour after the one before it.
+  - The refusal of the migration's way back, `20261229071434_document_block_text_ranges.down.sql`, now gives the statement that restores every shortened text.
+  - A stored change whose range is not in whole bytes is refused as damage. Before, its numbers were rounded.
+time: 2027-01-02T13:30:00Z
+custom:
+  Issue: INFRA-7288

@@ -13,18 +13,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const blockTextCompactionVersionAge = 12 * time.Hour
 
-const blockTextCompactionAdvisoryKey int64 = 728803
-
 const blockTextCompactionIdle = 200 * time.Millisecond
 
 const (
 	changedBlockTextsPeriod = 6 * time.Hour
+	changedBlockTextsRest   = time.Hour
 	wholeBlockTextsPeriod   = 7 * 24 * time.Hour
 )
 
@@ -43,7 +41,10 @@ var blockTextCompactionDefaults = blockTextCompactionLimits{
 
 // BlockTextCompactionCursor is what a process keeps of a pass between two batches: the last row the
 // pass judged, and when it Began on the caller's clock, from which the time of the next pass of its
-// kind counts. ChangedBlockTexts starts a pass over the changed documents. Every other cursor, the
+// kind counts. Where a pass over the changed documents takes longer than its period, the next one
+// waits for changedBlockTextsRest after Now, the caller's clock at the batch that ends the pass: it
+// would be due at once otherwise, and the pass over the whole table would get no batch.
+// ChangedBlockTexts starts a pass over the changed documents. Every other cursor, the
 // zero value included, is a pass over the whole table, whose batches go on after the row that
 // document_block_text_compaction names and not after this one. A pass over the changed documents goes
 // on after this cursor in its process, and in another one after the last document that it finished,
@@ -51,11 +52,11 @@ var blockTextCompactionDefaults = blockTextCompactionLimits{
 // Artifact that could not be rebuilt: a version's rows lie apart in the table's key order, so the
 // rebuild would fail again for each of its blocks.
 type BlockTextCompactionCursor struct {
-	Began    time.Time
-	Artifact string
-	Block    string
-	Version  int
-	unbuilt  []int
+	Began, Now time.Time
+	Artifact   string
+	Block      string
+	Version    int
+	unbuilt    []int
 
 	since     time.Time
 	documents []string
@@ -139,7 +140,8 @@ type SkippedBlockTexts struct {
 	Damage error
 }
 
-// BlockTextCompactionBatch is what one batch did.
+// BlockTextCompactionBatch is what one batch did. Unmeasured is why WALBytes is not known of a batch
+// that is committed.
 type BlockTextCompactionBatch struct {
 	Next         BlockTextCompactionCursor
 	Scanned      int
@@ -148,6 +150,7 @@ type BlockTextCompactionBatch struct {
 	SkippedRows  int
 	VersionBytes int64
 	WALBytes     int64
+	Unmeasured   error
 	Done         bool
 	Paused       bool
 	Busy         bool
@@ -167,7 +170,8 @@ const (
 )
 
 func (batch *BlockTextCompactionBatch) goesPast(err error) bool {
-	return store.ReadSQLState(err).Is(pgerrcode.QueryCanceled, pgerrcode.IdleInTransactionSessionTimeout, sqlstate.TransactionTimeout) ||
+	state := store.ReadSQLState(err)
+	return state.HitTimeLimit() || state.Is(pgerrcode.IdleInTransactionSessionTimeout) ||
 		batch.step == rebuildsVersions && isDamage(err)
 }
 
@@ -209,7 +213,8 @@ type blockTextCompactionPool interface {
 //
 // A version that cannot be rebuilt in that time, or whose stored form is damaged, keeps its texts
 // whole and the pass goes on after it. Where the update of a single text runs out of time, another
-// transaction holds its row, and the pass goes past that text alone. An idle transaction that the
+// transaction holds its row, and the pass goes past that text alone. A cancel by a person says nothing
+// about the version, so it goes back to the caller. An idle transaction that the
 // server ended says that this process stood still, and nothing about the version, so a batch of one
 // version is tried once more before the pass goes past it. Every other error goes back to the caller,
 // and the next call starts at the same place.
@@ -222,8 +227,8 @@ func CompactBlockTextsBatch(ctx context.Context, pool blockTextCompactionPool, a
 }
 
 func compactBlockTextsWithin(ctx context.Context, pool blockTextCompactionPool, after BlockTextCompactionCursor, limits blockTextCompactionLimits) (BlockTextCompactionBatch, error) {
-	var walStart string
-	if err := pool.QueryRow(ctx, `select pg_current_wal_insert_lsn()::text`).Scan(&walStart); err != nil {
+	walStart, err := store.WALPosition(ctx, pool)
+	if err != nil {
 		return BlockTextCompactionBatch{Next: after}, fmt.Errorf("read WAL before block text compaction: %w", err)
 	}
 	batch, err := tryCompactBlockTexts(ctx, pool, after, limits)
@@ -253,8 +258,8 @@ func compactBlockTextsWithin(ctx context.Context, pool blockTextCompactionPool, 
 	if err != nil {
 		return BlockTextCompactionBatch{Next: after}, err
 	}
-	if err := pool.QueryRow(ctx, `select pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint`, walStart).Scan(&batch.WALBytes); err != nil {
-		return batch, fmt.Errorf("read WAL after block text compaction: %w", err)
+	if batch.WALBytes, err = store.WALSince(ctx, pool, walStart); err != nil {
+		batch.Unmeasured = fmt.Errorf("read WAL after block text compaction: %w", err)
 	}
 	return batch, nil
 }
@@ -266,18 +271,8 @@ func tryCompactBlockTexts(ctx context.Context, pool blockTextCompactionPool, aft
 		return batch, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', $1, true), set_config('transaction_timeout', $2, true),
-		set_config('idle_in_transaction_session_timeout', $3, true), set_config('plan_cache_mode', 'force_custom_plan', true)`,
-		milliseconds(limits.rebuild), milliseconds(limits.transaction), milliseconds(blockTextCompactionIdle)); err != nil {
-		return batch, fmt.Errorf("bound block text compaction: %w", err)
-	}
-	var held bool
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, blockTextCompactionAdvisoryKey).Scan(&held); err != nil {
-		return batch, fmt.Errorf("try for block text compaction's key: %w", err)
-	}
-	if !held {
-		batch.Busy = true
-		return batch, nil
+	if err := limits.bound(ctx, tx, limits.rebuild); err != nil {
+		return batch, err
 	}
 	var artifact, block string
 	var version int
@@ -329,14 +324,27 @@ func tryCompactBlockTexts(ctx context.Context, pool blockTextCompactionPool, aft
 	return batch, nil
 }
 
+func (limits blockTextCompactionLimits) bound(ctx context.Context, tx pgx.Tx, statement time.Duration) error {
+	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', $1, true), set_config('transaction_timeout', $2, true),
+		set_config('idle_in_transaction_session_timeout', $3, true), set_config('plan_cache_mode', 'force_custom_plan', true)`,
+		milliseconds(statement), milliseconds(limits.transaction), milliseconds(blockTextCompactionIdle)); err != nil {
+		return fmt.Errorf("bound block text compaction: %w", err)
+	}
+	return nil
+}
+
 func (batch *BlockTextCompactionBatch) keepPlace(ctx context.Context, tx pgx.Tx) error {
 	next := batch.Next
 	var err error
 	switch {
 	case !next.whole() && batch.Done:
+		due, rested := next.Began.Add(changedBlockTextsPeriod), next.Now.Add(changedBlockTextsRest)
+		if due.Before(rested) {
+			due = rested
+		}
 		_, err = tx.Exec(ctx, `update document_block_text_compaction set changed_since = $1, changed_due_at = $2,
 			changed_began = null, changed_artifact = null where singleton`,
-			next.since, next.Began.Add(changedBlockTextsPeriod))
+			next.since, due)
 	case !next.whole() && next.finished == "":
 		return nil
 	case !next.whole():
@@ -368,8 +376,8 @@ func (batch *BlockTextCompactionBatch) keepPastSkipped(ctx context.Context, pool
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(limits.update)); err != nil {
-		return fmt.Errorf("bound the place past a skipped version: %w", err)
+	if err := limits.bound(ctx, tx, limits.update); err != nil {
+		return err
 	}
 	if err := batch.keepPlace(ctx, tx); err != nil {
 		return err
