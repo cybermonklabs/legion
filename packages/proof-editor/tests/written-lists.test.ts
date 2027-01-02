@@ -59,7 +59,7 @@ const LISTS = {
     "[^f]: > - a\n    >\n    > - b",
     "[^f]: > - a\n    >   - b\n    >\n    >\n    > - c",
   ],
-  "at the end of its quote": [
+  "at the end of its container": [
     "> - a\n>\n>",
     "> - a\n>   - b\n>\n>",
     "> - a\n>\n> - b\n>   - c\n>\n>",
@@ -68,8 +68,18 @@ const LISTS = {
     "> :::callout{}\n> - a\n>\n>\n> :::",
     "> :::callout{}\n> - a\n>   > q\n>\n>\n>\n> :::",
     "> :::callout{}\n> > - a\n> >\n> >\n> :::",
+    "> [^f]: - a\n>\n>",
+    "> [^f]: :::callout{}\n>     - a\n>\n>\n>     :::",
+    "> - a\n>   [^n]: - k\n>\n>\n> - z",
+    "[^f]: > - a\n    >\n    >",
+    "[^f]: :::callout{}\n    > - a\n    >\n    >\n    :::",
   ],
 };
+
+test("a spaced item that ends in a list asks for no blank line of its own", () => {
+  const held = engine.parseMarkdown("> - a\n>\n> - b\n>   - c\n>\n> - d").toJSON() as DocumentJSON;
+  expect(write(held)).toBe("> * a\n>\n> * b\n>   * c\n>\n> * d\n");
+});
 
 describe.each(Object.entries(LISTS))("a list %s", (_place, texts) => {
   test.each(texts)("%j keeps its spacing and its words", (text) => {
