@@ -294,11 +294,22 @@ func TestAnApprovedRowReadsItsRecordOnceItHoldsItsRunsWriteLock(t *testing.T) {
 // TestAQuestionThatOpensAfterTheApprovalOfACloseMakesTheCloseWaitAgain: the person approves the close
 // of an issue, which withdraws its one open question, and a second question opens before the close is
 // written. The write withdraws nothing: the row says what the close does now and waits for approval
-// again. Where an earlier row of the plan landed first, the close is written as approved, since that
-// row may change what the close does.
+// again, also where an earlier row of the plan that cannot change what the close does, a comment,
+// landed first. Where an earlier row that can change it landed, a question the plan itself asks, the
+// close is written as approved.
 func TestAQuestionThatOpensAfterTheApprovalOfACloseMakesTheCloseWaitAgain(t *testing.T) {
 	t.Parallel()
-	for name, earlier := range map[string]bool{"alone": false, "after_an_earlier_row": true} {
+	for name, before := range map[string]struct {
+		path    string
+		body    map[string]any
+		changes bool
+	}{
+		"alone":           {},
+		"after_a_comment": {path: "/comments", body: map[string]any{"body": "The ferry work is finished."}},
+		"after_a_question_of_the_plan": {path: "/asks", body: map[string]any{"question": "Is the gate locked?",
+			"options": []map[string]string{{"label": "Yes"}, {"label": "No"}}}, changes: true},
+	} {
+		earlier := before.path != ""
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			w := testserver.NewCommandWitness(t)
@@ -310,8 +321,7 @@ func TestAQuestionThatOpensAfterTheApprovalOfACloseMakesTheCloseWaitAgain(t *tes
 			ask("Is the pier open?")
 			changes := []agentwire.PlanChange{apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "done"})}
 			if earlier {
-				changes = append([]agentwire.PlanChange{apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments",
-					map[string]any{"body": "The ferry work is finished."})}, changes...)
+				changes = append([]agentwire.PlanChange{apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+issue+before.path, before.body)}, changes...)
 			}
 			closing := len(changes) - 1
 			path, client := w.Propose(t, "close the ferry work", changes...)
@@ -342,7 +352,7 @@ func TestAQuestionThatOpensAfterTheApprovalOfACloseMakesTheCloseWaitAgain(t *tes
 			if err := json.Unmarshal(changedSinceWrite(t, w, "read the issue", http.MethodGet, "/api/v2/issues/"+issue, nil, http.StatusOK), &read); err != nil {
 				t.Fatal(err)
 			}
-			if earlier {
+			if before.changes {
 				if err != nil || answer.Status != http.StatusOK || read.Status != "done" {
 					t.Fatalf("the close after an earlier row answered %d %s, %v, and the issue is %q, want it closed as approved", answer.Status, answer.Body, err, read.Status)
 				}
@@ -352,8 +362,8 @@ func TestAQuestionThatOpensAfterTheApprovalOfACloseMakesTheCloseWaitAgain(t *tes
 			if read.Status == "done" {
 				t.Fatalf("the issue is closed, want the close that would withdraw a question the person never saw left unwritten")
 			}
-			if fresh := w.ReadPlan(t, path); fresh.State != "waiting" || fresh.Rows[0].State != "waiting" || fresh.Rows[0].Also != "Also withdraws 2 open questions." {
-				t.Fatalf("the plan is %s with its row %s saying %q, want it waiting again and saying that the close withdraws both questions", fresh.State, fresh.Rows[0].State, fresh.Rows[0].Also)
+			if fresh := w.ReadPlan(t, path); fresh.State != "waiting" || fresh.Rows[closing].State != "waiting" || fresh.Rows[closing].Also != "Also withdraws 2 open questions." {
+				t.Fatalf("the plan is %s with its row %s saying %q, want it waiting again and saying that the close withdraws both questions", fresh.State, fresh.Rows[closing].State, fresh.Rows[closing].Also)
 			}
 		})
 	}
