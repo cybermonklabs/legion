@@ -120,12 +120,46 @@ func lostMigrations(ctx context.Context, repo string, main *trunk) ([]string, er
 		if err != nil {
 			return nil, err
 		}
-		if !pgmigrate.IsBaselineText(text) {
+		if pgmigrate.IsBaselineText(text) {
+			continue
+		}
+		beside, err := alwaysBesideAnother(ctx, repo, main, version, file)
+		if err != nil {
+			return nil, err
+		}
+		if !beside {
 			lost = append(lost, file)
 		}
 	}
 	slices.Sort(lost)
 	return slices.Compact(lost), nil
+}
+
+func alwaysBesideAnother(ctx context.Context, repo string, main *trunk, version int, file string) (bool, error) {
+	at := slices.IndexFunc(main.set, func(m pgmigrate.Migration) bool { return m.Version == version })
+	if at < 0 {
+		return false, nil
+	}
+	from, keeper := main.newest.Baseline.From, migrationsPath+"/"+main.set[at].Name
+	touched, err := gitLines(ctx, repo, "log", "--first-parent", "--no-renames", "--format=%H", from+".."+main.commit, "--", file, keeper)
+	if err != nil {
+		return false, err
+	}
+	stood := false
+	for _, commit := range append(touched, from) {
+		held, err := gitLines(ctx, repo, "ls-tree", "--name-only", commit, "--", file, keeper)
+		if err != nil {
+			return false, err
+		}
+		if !slices.Contains(held, file) {
+			continue
+		}
+		if commit == from || !slices.Contains(held, keeper) {
+			return false, nil
+		}
+		stood = true
+	}
+	return stood, nil
 }
 
 func (c *nextCut) refuseLostMigrations(ctx context.Context, main *trunk) error {

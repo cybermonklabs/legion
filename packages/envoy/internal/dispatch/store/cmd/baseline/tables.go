@@ -54,6 +54,7 @@ type tableInfo struct {
 
 type columnInfo struct {
 	name, sql, typ string
+	zoned          bool
 }
 
 func (t tableInfo) column(name string) (columnInfo, bool) {
@@ -111,6 +112,7 @@ func describeTable(ctx context.Context, q pgmigrate.Querier, schema, name string
 		return tableInfo{}, fmt.Errorf("read the table %s.%s: %w", schema, name, err)
 	}
 	rows, err := q.Query(ctx, `select a.attname, quote_ident(a.attname), format_type(a.atttypid, a.atttypmod),
+			pg_basetype(a.atttypid) = 'timestamptz'::regtype,
 			coalesce((select k.place from unnest(i.indkey) with ordinality k(attnum, place) where k.attnum = a.attnum), 0)
 		from pg_attribute a
 		left join pg_index i on i.indrelid = a.attrelid and i.indisprimary
@@ -123,7 +125,7 @@ func describeTable(ctx context.Context, q pgmigrate.Querier, schema, name string
 	for rows.Next() {
 		var c columnInfo
 		var position int
-		if err := rows.Scan(&c.name, &c.sql, &c.typ, &position); err != nil {
+		if err := rows.Scan(&c.name, &c.sql, &c.typ, &c.zoned, &position); err != nil {
 			rows.Close()
 			return tableInfo{}, fmt.Errorf("read the columns of %s: %w", table.sql, err)
 		}
@@ -398,7 +400,20 @@ func atPlace(cell cellDifference) key { return cell.place }
 
 func atKeyOfFirst(cell cellDifference) key { return cell.key }
 
-func varyingColumns(ctx context.Context, first, second string, at func(cellDifference) key) (varying map[column][]key, problem string, err error) {
+func varyingColumns(ctx context.Context, first, second string) (varying map[column][]key, problem string, err error) {
+	cells, problem, err := varyingCellsOf(ctx, first, second)
+	return byColumn(cells, atPlace), problem, err
+}
+
+func byColumn(cells []cellDifference, at func(cellDifference) key) map[column][]key {
+	keys := map[column][]key{}
+	for _, cell := range cells {
+		keys[cell.column] = append(keys[cell.column], at(cell))
+	}
+	return keys
+}
+
+func varyingCellsOf(ctx context.Context, first, second string) (cells []cellDifference, problem string, err error) {
 	a, err := readPlacedTables(ctx, first)
 	if err != nil {
 		return nil, "", err
@@ -411,11 +426,7 @@ func varyingColumns(ctx context.Context, first, second string, at func(cellDiffe
 	if len(problems) > 0 {
 		return nil, "two databases migrated from empty by one runner differ in more than cells: " + strings.Join(problems, "; "), nil
 	}
-	varying = map[column][]key{}
-	for _, cell := range cells {
-		varying[cell.column] = append(varying[cell.column], at(cell))
-	}
-	return varying, "", nil
+	return cells, "", nil
 }
 
 func skipVarying(varying map[column][]key) func(column, key) bool {

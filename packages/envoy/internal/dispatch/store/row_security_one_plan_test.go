@@ -130,8 +130,7 @@ type onePlanTable struct {
 	follows bool
 }
 
-// onePlanTables are every second table that has a stamp with onePlanSettings, from the first or the second on.
-func onePlanTables(t *testing.T, database *Store, part int) []onePlanTable {
+func onePlanTables(t *testing.T, database *Store, part, parts int) []onePlanTable {
 	t.Helper()
 	sources := map[string]map[string]string{}
 	for _, source := range onePlanSources() {
@@ -140,7 +139,7 @@ func onePlanTables(t *testing.T, database *Store, part int) []onePlanTable {
 	fills := scheduledKeyFills(t)
 	var tables []onePlanTable
 	for place, name := range stampedTables() {
-		if place%2 != part || !slices.Contains(onePlanFunctions, name+"_row_security_stamp()") {
+		if place%parts != part || !slices.Contains(onePlanFunctions, name+"_row_security_stamp()") {
 			continue
 		}
 		table := onePlanTable{name: name, common: map[string]string{}}
@@ -512,7 +511,7 @@ func dearerWrites(t *testing.T, state, table string, owner, fixed pgx.Tx, writes
 
 // openOnePlanStore leaves each table no trigger but its stamp, so that whatever a write reads is read by the stamp and the
 // functions that it calls.
-func openOnePlanStore(t *testing.T, part int) (*Store, []onePlanTable) {
+func openOnePlanStore(t *testing.T, part, parts int) (*Store, []onePlanTable) {
 	t.Helper()
 	database := openTestStore(t)
 	seedStampSources(t, database)
@@ -524,7 +523,7 @@ func openOnePlanStore(t *testing.T, part int) (*Store, []onePlanTable) {
 		for held in select g.tgrelid from pg_trigger g where g.tgname = 'zz_row_security_stamp' loop
 			execute format('alter table %s enable trigger zz_row_security_stamp', held);
 		end loop; end $$`)
-	return database, onePlanTables(t, database, part)
+	return database, onePlanTables(t, database, part, parts)
 }
 
 func eachTable(rows int) func(string) int { return func(string) int { return rows } }
@@ -537,9 +536,17 @@ func TestOnePlanForEveryRowReadsNoMoreThanARowsOwnPart2(t *testing.T) {
 	judgeOnePlanOfAnalyzedTables(t, 1)
 }
 
+func TestOnePlanForEveryRowReadsNoMoreThanARowsOwnPart3(t *testing.T) {
+	judgeOnePlanOfAnalyzedTables(t, 2)
+}
+
+func TestOnePlanForEveryRowReadsNoMoreThanARowsOwnPart4(t *testing.T) {
+	judgeOnePlanOfAnalyzedTables(t, 3)
+}
+
 func judgeOnePlanOfAnalyzedTables(t *testing.T, part int) {
 	t.Parallel()
-	database, tables := openOnePlanStore(t, part)
+	database, tables := openOnePlanStore(t, part, 4)
 	growForOnePlan(t, database, tables, 0, eachTable(onePlanRows))
 	changeRow(t, database, `analyze`)
 	judgeOnePlan(t, "SKEWED", database, onePlanSession(t, database), tables)
@@ -600,7 +607,7 @@ func TestOnePlanMadeOnATableNeverAnalyzedStaysGoodWhileItGrowsPart2(t *testing.T
 func judgeOnePlanOfGrowingTables(t *testing.T, state string, analyzed bool, part int) {
 	t.Parallel()
 	const few = 4
-	database, tables := openOnePlanStore(t, part)
+	database, tables := openOnePlanStore(t, part, 2)
 	growForOnePlan(t, database, tables, 0, eachTable(few))
 	if analyzed {
 		changeRow(t, database, `analyze`)
