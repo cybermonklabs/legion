@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -79,7 +80,7 @@ func zzWrite(draw *rand.Rand) (string, string, string, string) {
 	v1, v2 := "/api/v1/issues/"+key, "/api/v2/issues/"+key
 	project := key[:4]
 	peer := fmt.Sprintf("%s-%d", project, 1+draw.IntN(zzEach))
-	switch draw.IntN(32) {
+	switch draw.IntN(36) {
 	case 0, 1:
 		return "status v1", http.MethodPatch, v1, fmt.Sprintf(`{"status":%q}`, status())
 	case 2:
@@ -90,6 +91,10 @@ func zzWrite(draw *rand.Rand) (string, string, string, string) {
 		return "state with children", http.MethodPut, v2 + "/state", fmt.Sprintf(`{"state":%q,"include_children":true}`, status())
 	case 26, 27, 28, 29, 30, 31:
 		return "state that frees its children", http.MethodPut, v2 + "/state", fmt.Sprintf(`{"state":%q,"unlink_children":true}`, status())
+	case 32, 33:
+		return zzReasonedClose, http.MethodPost, v2 + "/close", ""
+	case 34, 35:
+		return zzVerifiedClose, http.MethodPost, v2 + "/close", ""
 	case 5, 6:
 		return "rank", http.MethodPatch, v1, fmt.Sprintf(`{"rank":{%q:%q}}`, []string{"before", "after"}[draw.IntN(2)], peer)
 	case 7:
@@ -119,7 +124,27 @@ func zzWrite(draw *rand.Rand) (string, string, string, string) {
 	}
 }
 
-const zzSameList = "the same blockers"
+const (
+	zzSameList      = "the same blockers"
+	zzReasonedClose = "close with a reason"
+	zzVerifiedClose = "verified close with a comment"
+)
+
+func zzCloseBody(t *testing.T, rig *orderRig, target, kind string) string {
+	t.Helper()
+	key := strings.TrimSuffix(strings.TrimPrefix(target, "/api/v2/issues/"), "/close")
+	body := map[string]any{"request_id": uuid.NewString(), "expected_revision": apitest.IssueLastSeq(t, rig.db, key)}
+	if kind == zzReasonedClose {
+		body["reason"] = "No longer needed."
+	} else {
+		body["comment"] = "Every check passed."
+	}
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
+}
 
 func zzBlockersOf(t *testing.T, rig *orderRig, target string) string {
 	t.Helper()
@@ -201,6 +226,9 @@ func TestZZEachSaveBringsItsOrder(t *testing.T) {
 				kind, method, target, body := zzWrite(draw)
 				if kind == zzSameList {
 					body = zzBlockersOf(t, rig, target)
+				}
+				if kind == zzReasonedClose || kind == zzVerifiedClose {
+					body = zzCloseBody(t, rig, target, kind)
 				}
 				response := send(t, rig.handler, method, target, json.RawMessage(body), false)
 				name := fmt.Sprintf("seed %d step %d %s: %s %s %s -> %d", seed, step, kind, method, target, body, response.Code)
@@ -296,6 +324,9 @@ func TestZZWritersTogether(t *testing.T) {
 						kind, method, target, body := zzWrite(draw)
 						if kind == zzSameList {
 							body = `{"blocked_by":[]}`
+						}
+						if kind == zzReasonedClose || kind == zzVerifiedClose {
+							body = zzCloseBody(t, rig, target, kind)
 						}
 						response := send(t, rig.handler, method, target, json.RawMessage(body), false)
 						var refusal struct{ Code string }
