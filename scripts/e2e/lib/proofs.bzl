@@ -279,7 +279,7 @@ def live_proofs():
             # clones the service's migrated daemon template. Under postgres, each run booted
             # Dispatch to make the one (6 s idle, 13 s in a loaded CI job) and migrated the other
             # (1.6 s idle, 7.3 s under load), of the 60 s deadline.
-            services = ["postgres_dispatch_daemon"],
+            services = ["postgres_dispatch"],
         )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",
