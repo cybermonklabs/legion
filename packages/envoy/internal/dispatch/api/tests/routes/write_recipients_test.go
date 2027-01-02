@@ -1132,6 +1132,61 @@ func TestWriteRecipientsKeepInboxPeopleAfterANewerReply(t *testing.T) {
 	}
 }
 
+func TestWriteRecipientsNameAPersonWhoDismissedAReplyThreadAndLeaveOutOneWhoMutedIt(t *testing.T) {
+	t.Parallel()
+	f := newRecipientFixture(t)
+	if answer := f.request(t, http.MethodPatch, "/api/v1/issues/"+f.issue,
+		map[string]any{"assignee": "bob"}, false, "", false); answer.Code != http.StatusOK {
+		t.Fatalf("assign issue: %d %s", answer.Code, answer.Body.String())
+	}
+	messages := "/api/v1/issues/" + f.issue + "/messages"
+	issueMessage := f.write(t, messages, map[string]any{"body": "What time is the deploy?"}, false)["id"].(string)
+	comments := "/api/v1/issues/" + f.issue + "/comments"
+	for _, thread := range []struct {
+		name, root, path, parent string
+	}{
+		{"comment", f.comment, comments, "reply_to"},
+		{"ask", f.ask, comments, "ask_id"},
+		{"issue message", issueMessage, messages, "in_reply_to"},
+	} {
+		t.Run(thread.name, func(t *testing.T) {
+			row := "reply:" + thread.root
+			write := func(body string, wantInbox bool) {
+				t.Helper()
+				input := map[string]any{"body": body, thread.parent: thread.root}
+				answer := audienceOf(t, f.request(t, http.MethodPost, thread.path, input, false, uuid.NewString(), false, "bob"))
+				hasAlice := slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool {
+					return item.Kind == "person" && item.ID == "alice" && item.State == "inbox"
+				})
+				if hasAlice != wantInbox {
+					t.Fatalf("%s gave audience %+v, want Alice in the Inbox audience: %t", body, answer.Items, wantInbox)
+				}
+			}
+			takeOut := func(member string) {
+				t.Helper()
+				page := recipientInbox(t, f, "alice")
+				index := slices.IndexFunc(page.Rows, func(candidate displaymodel.MyReplyRow) bool {
+					return candidate.ThreadID == thread.root
+				})
+				if index < 0 {
+					t.Fatalf("%s: the Inbox does not show %s", member, row)
+				}
+				response := f.request(t, http.MethodPatch, "/api/v2/me/marks/thread/"+thread.root, map[string]any{
+					member: true, "version": page.Rows[index].Version,
+				}, false, uuid.NewString(), false)
+				if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"`+member+`":true`) {
+					t.Fatalf("%s of %s: %d %s, want the thread taken out", member, row, response.Code, response.Body.String())
+				}
+			}
+			write("First reply.", true)
+			takeOut("dismissed")
+			write("Reply after Dismiss.", true)
+			takeOut("muted")
+			write("Reply after Mute.", false)
+		})
+	}
+}
+
 // A role mention and a mention of the session that holds the role are two recipients of the
 // create's answer, each with its first attempt pending and no session named: the request resolves
 // no role holder (dispatch://INFRA-7343's summary, R1 and R2; R5 for the answer), so it cannot

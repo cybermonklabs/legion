@@ -746,6 +746,36 @@ test("in an issue's Threads tab a window that narrows until Pin moves into More 
   ).toBeVisible();
 });
 
+// SLOW(>=2s): one comment thread seeded and opened at 1146 px, then the window narrowed under its focused Mute.
+test("a window that narrows the card's head under 32.25 rem until Mute moves into More gives More the focus, and the next key opens it with Mute as a row", async ({
+  page,
+}) => {
+  const thread = await seedThread("comment", SUBJECT, [SPARE_FIRST]);
+  await holdReadMarks(page);
+  await page.setViewportSize({ height: 900, width: 1146 });
+  await page.goto(INBOX);
+  await selectRow(page, thread.row);
+  const head = inboxPane(page).locator("[data-ask-card-head]").first();
+  const mute = head.locator("[data-head-mute]").getByRole("button", { name: /^Mute: / });
+  const more = head.locator("[data-ask-more]");
+  await expect(mute, "Mute in a head of 32.25 rem or more").toBeVisible();
+  await mute.focus();
+  await expect(mute, "Mute in the head").toBeFocused();
+  await page.setViewportSize({ height: 900, width: 1024 });
+  await expect
+    .poll(() => head.evaluate((band) => band.getBoundingClientRect().width), {
+      message: "the head narrowed under 516 px",
+    })
+    .toBeLessThan(516);
+  await expect(mute, "a head under 32.25 rem has no room for Mute").toBeHidden();
+  await expect(more, "the focus follows Mute to More").toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("menuitem", { name: /^Mute: / }),
+    "Mute is a row of More"
+  ).toBeVisible();
+});
+
 // SLOW(>=2s): one question opened at 390 px three times: not snoozed, snoozed until a time, and snoozed until cleared.
 test("at 390 px the question stands where it stood when its ask is snoozed, and the head says when it is back", async ({
   page,
