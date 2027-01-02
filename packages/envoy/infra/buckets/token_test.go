@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -290,22 +291,36 @@ func (p *countingProxy) relay(t *testing.T, client net.Conn, address string) {
 	}
 }
 
+type createResult struct {
+	code           int
+	stdout, stderr string
+}
+
 func TestAConnectErrorNamesTheHubWithoutTheURLsPathOrQuery(t *testing.T) {
 	t.Parallel()
-	host := strings.TrimPrefix(heldListener(t), "nats://")
+	host := testport.Refused(t)
 	secret := "query-secret-" + rand.Text()
 	file := filepath.Join(t.TempDir(), "token")
 	writeToken(t, file, "buckets-token-"+rand.Text())
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	run, client := noProof(t)
-	var stdout, stderr strings.Builder
-	code := command(ctx, clock.Real(), noCredential, []string{"create", "--nats", "ws://" + host + "/hub/" + secret + "?auth=" + secret, "--token-file", file, "--bucket", bus.KnownSessionBucket}, &stdout, &stderr, run, client)
-	if strings.Contains(stderr.String(), secret) || strings.Contains(stdout.String(), secret) {
+	ended := make(chan createResult, 1)
+	go func() {
+		var stdout, stderr strings.Builder
+		code := command(ctx, clock.Real(), noCredential, []string{"create", "--nats", "ws://" + host + "/hub/" + secret + "?auth=" + secret, "--token-file", file, "--bucket", bus.KnownSessionBucket}, &stdout, &stderr, run, client)
+		ended <- createResult{code, stdout.String(), stderr.String()}
+	}()
+	const bound = 20 * time.Second
+	got, ok := testwait.Within(ended, bound)
+	if !ok {
+		t.Fatalf("create against a port that refuses every dial ran on past %s", bound)
+	}
+	if strings.Contains(got.stderr, secret) || strings.Contains(got.stdout, secret) {
 		t.Fatal("the connect error holds the --nats URL's path or query (output not shown)")
 	}
-	if code != 1 || !strings.Contains(stderr.String(), "envoy-infra buckets: connect to ws://"+host+": ") {
-		t.Fatalf("create against a hub that never answers = %d, want 1 and an error that names ws://%s alone\nstdout: %s\nstderr: %s", code, host, stdout.String(), stderr.String())
+	if got.code != 1 || !strings.Contains(got.stderr, "envoy-infra buckets: connect to ws://"+host+": ") {
+		t.Fatalf("create against a port that refuses every dial = %d, want 1 and an error that names ws://%s alone\nstdout: %s\nstderr: %s", got.code, host, got.stdout, got.stderr)
 	}
 }
 
@@ -653,16 +668,12 @@ func TestACreateAgainstAHubThatNeverAnswersEndsWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), bound)
 	defer cancel()
 	run, client := noProof(t)
-	type result struct {
-		code           int
-		stdout, stderr string
-	}
-	ended := make(chan result, 1)
+	ended := make(chan createResult, 1)
 	started := time.Now()
 	go func() {
 		var stdout, stderr strings.Builder
 		code := command(ctx, clock.Real(), noCredential, []string{"create", "--nats", url, "--token-file", file, "--bucket", bus.KnownSessionBucket}, &stdout, &stderr, run, client)
-		ended <- result{code, stdout.String(), stderr.String()}
+		ended <- createResult{code, stdout.String(), stderr.String()}
 	}()
 	const slack = 5 * time.Second
 	got, ok := testwait.Within(ended, bound+slack)
