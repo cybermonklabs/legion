@@ -216,6 +216,8 @@ type bearer string
 
 func (b bearer) Read() (string, error) { return string(b), nil }
 
+func (b bearer) ReadContext(context.Context) (string, error) { return b.Read() }
+
 func (r *appOpsRig) client(t *testing.T, account string) *cipherappops.Client {
 	t.Helper()
 	client := cipherappops.New(r.url, bearer(r.token(t, account)))

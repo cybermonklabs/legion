@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-func newLoginReader(t *testing.T, clock *clocktest.Fake, account ciphertoken.Account, answer http.HandlerFunc) *ciphertoken.LoginReader {
+func newLoginReader(t *testing.T, clock *clocktest.Fake, account ciphertoken.ContextAccount, answer http.HandlerFunc) *ciphertoken.LoginReader {
 	t.Helper()
 	broker := httptest.NewServer(answer)
 	t.Cleanup(broker.Close)

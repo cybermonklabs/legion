@@ -105,9 +105,13 @@ func TestTheHubsLoginReadsWhatCiphersOwnLoginReads(t *testing.T) {
 
 func TestTheHubsLoginReadsWhyItIsRefused(t *testing.T) {
 	t.Parallel()
+	const elsewhereAccount = "system:serviceaccount:example-ns:example-elsewhere"
 	uncheckable := &oauth.HoldUncheckableError{Verdict: hold.Verdict{Kind: hold.Uncheckable, Person: "ada@example.com", Err: errors.New("example cause")}}
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		d.APIAccounts[inCluster(hubsLoginAccount)] = api.NATSLoginAccount()
+		elsewhere := api.NATSLoginAccount()
+		elsewhere.Issuers = []string{"example-other-issuer"}
+		d.APIAccounts[inCluster(elsewhereAccount)] = elsewhere
 		d.NATSLogin.Introspect = func(context.Context, string) (oauthwire.Introspection, error) {
 			return oauthwire.Introspection{}, uncheckable
 		}
@@ -118,7 +122,8 @@ func TestTheHubsLoginReadsWhyItIsRefused(t *testing.T) {
 		ends          string
 	}{
 		{"a hold that cannot be checked", hubsLoginAccount, oauthwire.ErrHoldUncheckable, ": the broker answered 503 HOLD_UNCHECKABLE: " + uncheckable.Error()},
-		{"an account that no setting names", "system:serviceaccount:example-ns:example-other", ciphertoken.ErrNotTheLoginsAccount, "BROKER_NATS_LOGIN_ACCOUNT: the broker answered 403 ACCOUNT_NOT_LISTED"},
+		{"an account that no setting names", "system:serviceaccount:example-ns:example-other", ciphertoken.ErrNotTheLoginsAccount, ": the broker answered 403 ACCOUNT_NOT_LISTED: this account is not in BROKER_NATS_LOGIN_ACCOUNT"},
+		{"an account of another issuer", elsewhereAccount, ciphertoken.ErrNotTheLoginsAccount, ": the broker answered 403 ACCOUNT_NOT_LISTED: this account's BROKER_NATS_LOGIN_ACCOUNT entry does not name the issuer that signed its token"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			_, _, err := ts.hubsLoginReader(t, row.account).Read(testwait.Context(t), "example-token")
