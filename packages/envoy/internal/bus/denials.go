@@ -792,9 +792,6 @@ func definiteVerdict[T any](ctx context.Context, owner *Client, nc *nats.Conn, r
 		}
 		return a.value, a.err
 	}
-	if owner != nil {
-		owner.beforeDefiniteSelectForTest(ctx, func() bool { return len(answered) > 0 })
-	}
 	wake := func(by refusedWake) {
 		if publishRefused && owner != nil {
 			owner.definiteRefusedWakeForTest(by)
