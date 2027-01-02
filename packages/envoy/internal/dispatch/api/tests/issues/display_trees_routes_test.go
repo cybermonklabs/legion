@@ -139,7 +139,7 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: model.AskEditPrevious{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "an ask's recorded rewordings", Only: nil},
 	{Row: displaymodel.RewriteWordingRead{}, Field: "Body", Form: apitest.TreeSibling, Mode: nil, Reads: "an ask rewrite's original question", Only: nil},
 	{Row: askroutes.OpenAsk{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/asks/open", Only: nil},
-	{Row: displaymodel.MyAnswerItem{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "the caller's answer history, the item that the rows of /api/v1 and /api/v2 embed", Only: nil},
+	{Row: displaymodel.MyAnswerAsk{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "the caller's answer history, the row of /api/v1 and each item of /api/v2, answer or reply", Only: nil},
 	{Row: answers.GivenAnswer{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/answers", Only: nil},
 	{Row: answers.GivenAnswer{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "GET /api/v2/answers", Only: nil},
 	{Row: answers.AnsweredAsk{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/answers", Only: nil},
@@ -562,6 +562,9 @@ func walkStoredTexts(row reflect.Type, steps []string, index map[reflect.Type]ma
 		}
 		walkStoredTexts(field.Type, at, index, walking, found)
 	}
+	for _, arm := range api.ItemUnionArmsForTest(row) {
+		walkStoredTexts(arm, steps, index, walking, found)
+	}
 }
 
 func storedTextPathsOf(route core.ApiRouteForTest, index map[reflect.Type]map[string]apitest.StoredTextField) []apitest.StoredTextPath {
@@ -643,10 +646,10 @@ var storedTextReads = map[string]storedTextRead{
 
 // TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader walks every GET route of the
 // table, and the two reads served over POST, for the paths at which a stored text of the registry
-// stands in the Go type the route answers. It walks a route of two addresses at the public one. For
-// each such path, on each variant of the read: the emitted document of that version declares the tree
-// beside it, a request carrying `Dispatch-Trees: 1` is answered the tree pmdoc.DisplayJSONWithout
-// makes of exactly the text beside it, and a request without the header is answered no tree at all.
+// stands in the Go type the route answers, including each arm of an item union. It walks a route of
+// two addresses at the public one. For each such path, on each variant of the read, that version's
+// emitted document declares the tree beside it. A request carrying `Dispatch-Trees: 1` receives the
+// tree pmdoc.DisplayJSONWithout makes from that text. A request without the header receives no tree.
 // A route that answers a past time is read there too, in a form it serves then.
 //
 // It fails naming a route and a path that no variant's answer holds as a non-empty text, and an

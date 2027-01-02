@@ -26,7 +26,7 @@ func (s *Server) listAnswers(ctx context.Context, in *answers.ListInput) (*answe
 	if in.Sort == "-event_seq" {
 		pages = answers.Newest
 	}
-	page, err := pages.Open(in.Address(), in.Limit)
+	page, err := pages.Open(in.Page())
 	if err != nil {
 		return nil, err
 	}

@@ -161,7 +161,7 @@ func (h priorityHandlers) delete(ctx context.Context, in *priorities.DeleteInput
 	if err != nil {
 		return nil, err
 	}
-	tx, err := s.Begin(ctx)
+	tx, err := s.beginPriorityWrite(ctx, in.ID, false)
 	if err != nil {
 		return nil, err
 	}

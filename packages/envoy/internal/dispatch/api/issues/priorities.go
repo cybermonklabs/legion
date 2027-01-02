@@ -13,6 +13,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/dispatchops/priorities"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -280,7 +282,7 @@ func (s *Server) changePriority(ctx context.Context, actor model.Actor, id strin
 			return none, apicode.Refuse(apicode.RankInput, "rank names the priority this one lands above in before, the one it lands below in after, or both")
 		}
 	}
-	tx, err := s.Begin(ctx)
+	tx, err := s.beginPriorityWrite(ctx, id, input.Rank != nil)
 	if err != nil {
 		return none, err
 	}
@@ -322,6 +324,24 @@ func (s *Server) changePriority(ctx context.Context, actor model.Actor, id strin
 		graphkit.Of(s.Server).StoreDisplayTrees(ctx, id, *input.Description)
 	}
 	return priorityAnswer(priorityFrom(node), trees), nil
+}
+
+func (s *Server) beginPriorityWrite(ctx context.Context, id string, isMoved bool) (pgx.Tx, error) {
+	return s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if isMoved {
+			if err := prioritystore.LockRankOrder(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if err := core.LockOwnersServing(ctx, tx, id); err != nil {
+			return err
+		}
+		if _, err := store.LockRows(ctx, tx, `select 1 from priority_nodes where kind = $1 and id = $2 for update`,
+			prioritystore.KindPriority, id); err != nil {
+			return err
+		}
+		return core.LockProjectsServing(ctx, tx, id)
+	})
 }
 
 func patchExpected(input priorities.PatchPriorityInput) (map[string][]string, string) {

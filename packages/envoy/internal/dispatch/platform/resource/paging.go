@@ -3,8 +3,6 @@ package resource
 import (
 	"errors"
 	"fmt"
-	"net/url"
-	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
@@ -14,7 +12,7 @@ import (
 // Bounds is how many things a page of a list holds, for its policy.
 var Bounds = routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true}
 
-// ListRefusals are those of every list, for the policy of a list that has no Paging.
+// ListRefusals are those of every list, for its policy.
 var ListRefusals = []apicode.Refusal{{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown}}
 
 // Paging finds the pages of a list by the place of a row in the list's one order. PagedBy makes it.
@@ -37,13 +35,14 @@ func PagedBy(order keyset.Order) Paging {
 // Orders is the order of the list, for its policy.
 func (paging Paging) Orders() []keyset.Order { return []keyset.Order{paging.order} }
 
-// Refusals are ListRefusals and those of a TokenPage, for the policy of a list that embeds one.
+// Refusals are those of a TokenPage, for the policy of a list that embeds one. routing.Declare adds the
+// refusal of an undeclared query key.
 func (Paging) Refusals() []apicode.Refusal {
-	return slices.Concat(ListRefusals, []apicode.Refusal{
+	return []apicode.Refusal{
 		{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 		{Condition: apicode.PageTokenUnreadable, Code: apicode.PageTokenInvalid},
 		{Condition: apicode.ContinuationOfOtherFilters, Code: apicode.PageTokenFilters},
-	})
+	}
 }
 
 // TokenPage is the part of a list's input that names a page of it: the one behind the place that
@@ -63,36 +62,27 @@ type PlacePage struct {
 	Order keyset.Order
 }
 
-// Open is the page that the request to address asks for, behind the place that its page_token holds. The
-// address of the next page is that one with another place. members are only those of the request's include that
-// each row renders. With one of them a page holds at most routing.IncludedPageMax rows, also where the request
-// names no limit, so a list that passes its whole include bounds its pages for the others too.
-func (paging Paging) Open(address *url.URL, limit int, members ...string) (PlacePage, error) {
+// Open is page, which the server opened for the request before the handler (routing.Chain.Page), in the order
+// of the list. members are only those of the request's include that each row renders. With one of them a page
+// holds at most routing.IncludedPageMax rows, also where the request names no limit, so a list that passes its
+// whole include bounds its pages for the others too.
+func (paging Paging) Open(page *keyset.Page, members ...string) (PlacePage, error) {
 	switch {
 	case paging.order.Name == "":
 		return PlacePage{}, errors.New("the list names no order: PagedBy makes its paging")
-	case address == nil:
-		return PlacePage{}, errors.New("the page has no address to make next from")
+	case page == nil:
+		return PlacePage{}, errors.New("the server opened no page for the request: the policy of the list states the Orders of its paging")
 	}
-	sent := address.Query()
+	opened := *page
 	switch {
 	case len(members) == 0:
-	case !sent.Has("limit"):
-		limit = routing.IncludedPageDefault(Bounds)
-	case limit > routing.IncludedPageMax:
+	case !opened.NamesLimit():
+		opened.Limit = routing.IncludedPageDefault(Bounds)
+	case opened.Limit > routing.IncludedPageMax:
 		return PlacePage{}, apicode.RefuseInput("limit", apicode.InvalidInput, "limit must be one integer from %s%s",
 			routing.IncludedPageText(Bounds, members), routing.RendersEachRowText(members))
 	}
-	page, err := keyset.Open(paging.order, address.EscapedPath(), sent, limit)
-	switch {
-	case errors.Is(err, keyset.ErrToken):
-		err = apicode.RefuseInput("page_token", apicode.PageTokenInvalid,
-			"page_token is no token of this list: send the address in the next of the page before it as it stands, or read the list from its first page")
-	case errors.Is(err, keyset.ErrFilters):
-		err = apicode.RefuseInput("page_token", apicode.PageTokenFilters,
-			"page_token was made with other filters or other options: send the address in the next of the page before it as it stands, or read the list with these from its first page")
-	}
-	return PlacePage{Page: page, Order: paging.order}, err
+	return PlacePage{Page: opened, Order: paging.order}, nil
 }
 
 // Behind is the condition of the rows of the page and of all later ones, with its parameters, of which

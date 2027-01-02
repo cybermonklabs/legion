@@ -45,7 +45,7 @@ func TestTheRegistryKeepsTodaysSchemas(t *testing.T) {
 			operations = append(operations, binding.Facts())
 		}
 	}
-	for _, difference := range differencesFromEmitted(t, operations) {
+	for _, difference := range differencesFromEmitted(t, api.OpenAPIRoutesForTest(core.ApiV2, apptest.Composed(false)), operations) {
 		t.Error(difference)
 	}
 }
@@ -76,12 +76,14 @@ func TestAListedModuleNeedsNoRow(t *testing.T) {
 	for index, facts := range operations {
 		operations[index].ServedBefore = facts.Ref != scratchops.CreateTint.Ref()
 	}
-	for _, difference := range differencesFromEmitted(t, operations) {
+	for _, difference := range differencesFromEmitted(t, api.OpenAPIRoutesForTest(core.ApiV2, apptest.Composed(false)), operations) {
 		t.Error(difference)
 	}
 }
 
-func differencesFromEmitted(t *testing.T, moved []routing.OperationFacts) []string {
+// differencesFromEmitted holds the schemas of moved, and of each row of table that no operation of moved takes, to
+// those that the table's emitter writes for these rows.
+func differencesFromEmitted(t *testing.T, table []core.ApiRoute, moved []routing.OperationFacts) []string {
 	t.Helper()
 	var facts []routing.OperationFacts
 	var operations []humaserve.StampedOperation
@@ -95,7 +97,7 @@ func differencesFromEmitted(t *testing.T, moved []routing.OperationFacts) []stri
 		}
 	}
 	var values []any
-	for _, route := range api.OpenAPIRoutesForTest(core.ApiV2, apptest.Composed(false)) {
+	for _, route := range table {
 		if taken[route.Method+" "+route.Pattern] {
 			continue
 		}
@@ -107,7 +109,7 @@ func differencesFromEmitted(t *testing.T, moved []routing.OperationFacts) []stri
 	if len(values) == 0 {
 		t.Fatal("the table holds no /api/v2 row")
 	}
-	sets, err := api.SchemaSets(2, apptest.Composed(false), operations)
+	sets, err := api.SchemaSets(api.OpenAPIFile{Version: 2}, apptest.Composed(false), operations)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,22 +339,27 @@ func (controllerInput[Revision]) SchemaName() (string, reflect.Type) {
 }
 
 // TestAMemberThatItsTypeStatesIsHeldToTheBase moves a row whose body has members that
-// rawFieldSchemas states, once with the form that the table's emitter writes and once with another.
+// rawFieldSchemas states, once with the form that the table's emitter writes and once with another. Its table is the
+// project's rows alone: each form is rendered several times, and the whole table takes too long for that.
 func TestAMemberThatItsTypeStatesIsHeldToTheBase(t *testing.T) {
 	t.Parallel()
 	var row core.ApiRoute
-	var rest []core.ApiRoute
+	var table, rest []core.ApiRoute
 	for _, route := range api.OpenAPIRoutesForTest(core.ApiV2, apptest.Composed(false)) {
-		if route.Method+" "+route.Pattern == "PUT /api/v2/projects/{key}/controller" {
+		switch {
+		case !strings.HasPrefix(route.Pattern, "/api/v2/projects/{key}"):
+			continue
+		case route.Method+" "+route.Pattern == "PUT /api/v2/projects/{key}/controller":
 			row = route
-		} else {
+		default:
 			rest = append(rest, route)
 		}
+		table = append(table, route)
 	}
 	if reflect.TypeOf(row.Body.Type) != reflect.TypeFor[core.ProjectControllerInput]() {
 		t.Fatalf("the row's body is a %T", row.Body.Type)
 	}
-	base, err := api.RenderV2OpenAPIDocumentForTest(api.OpenAPIRoutesForTest(core.ApiV2, apptest.Composed(false)), false)
+	base, err := api.RenderV2OpenAPIDocumentForTest(table, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +387,7 @@ func TestAMemberThatItsTypeStatesIsHeldToTheBase(t *testing.T) {
 		if err != nil || !slices.Equal(got, test.want) {
 			t.Errorf("a row moved with its stated members in %s differs from the base in\n%q, %v\nwant\n%q", test.why, got, err, test.want)
 		}
-		if left := differencesFromEmitted(t, []routing.OperationFacts{operation.Facts}); len(left) > 0 {
+		if left := differencesFromEmitted(t, table, []routing.OperationFacts{operation.Facts}); len(left) > 0 {
 			t.Errorf("a row moved with its stated members in %s is held to the table's emitter, which cannot know them: %q", test.why, left)
 		}
 	}
