@@ -1,4 +1,4 @@
-# INFRA-10507, reviewer: state at 2027-01-02 06:55Z
+# INFRA-10507, reviewer: state at 2027-01-02 07:45Z
 
 Side pull requests: `submit_review` with `pull_request` and the full `head`, and no `handoff_complete`. Only #20148 gets `handoff_complete`.
 Where `submit_review` answers REVIEW_HEAD_MOVED with an older head, the daemon's record is behind: ask the architect for `assign_review` at GitHub's head.
@@ -7,14 +7,14 @@ The pod is replaced on 2 January; a pause can begin at 09:30Z. Push by 08:45Z.
 ## #22176, the lock rule (implementer-7)
 - Merged as ee2d660d2869a0db98708004ea91bf9b11ad43c1 (06:16Z).
 
-## #22521, the test that events_write_id turned red (implementer-8, written by the architect)
-- APPROVED at c429b9dfe33feb7a7fd49793fd9e02e9863a526a, review 6588473358. The merge needs its green `ci`.
+## #22521, the test that events_write_id turned red
+- Merged.
 
 ## #22573, the follow-up of #22176 (implementer-7)
 - Changes requested at e52c84b20ac3eebefd44387c7fbefbbf0f35228f, review 6588499740. Both audits ran (LockListDeep, LockListShape).
 - Blocking: `dropsWhatPointsTo` must use the tables whose OID is gone, not those whose name is gone; the name lookup of `droppedRelations` needs the current schema.
 - Smaller: README.md:302 on a replaced table; `fs.Glob` hides a directory that cannot be read; the refusal of a migration in both places is not needed.
-- Next: it conflicts with main since #22176 landed; it gets a merge of main and these fixes. Read only the new lines, then decide.
+- APPROVED at 773ba731a868f3d936465c6276dc8173bde5f702, review 6588718078. Both points are fixed. The merge needs its green `ci`.
 
 ## #22156, the unique index events_write_id
 - Merged as 83305f0b489ea24d596f65600379a6d60cab9d6b.
@@ -32,9 +32,19 @@ The pod is replaced on 2 January; a pause can begin at 09:30Z. Push by 08:45Z.
 - Repaired there: docs/moved_window_marks.go asked embedding_window_states, which we stop writing; it asks embeddings and embedding_queue (indexes embeddings_window_owner, embedding_queue_owner), with a new test. Its delete test plants the row of the older release. Calls of our removed helpers are gone.
 - For the drop wave: 20261230200104_message_bridge and the functions of the project keys still write to embedding_window_states.
 - At this head the implementer runs the same two test lists again, and the tester runs c-values-kept (v102.0.0, v102.3.0) and store_test and carries nothing. `ci` is its first build.
+- `ci` at c5aef536659d (run 53261559503, main 378f70814524): 1314 pass with both vets; 4 red, none of ours: release_paths_test (repaired by #22683), one_list_settings_test (#22697), dispatch_settings_readers_test (no space left on the machine), TestTheBaseAnswersNoRouteAtEachNewPath (timing: a fenced lease writes duty_lease_generations; no repair found; told the implementer).
+- 07:16Z runs at c5aef536659d (ci 53265037308, larger 53265037265) tested the old main 378f70814524 again: draft and back did not refresh GitHub's test merge. ci: release_paths_test and one_list_settings_test again. Larger: one failure of ours, store_test_shard_28, TestAWriteQueuesNoSearchTermChangeOnceTheQueueIsOff (since #11493 a message is a comment too; the fault is in the test).
+- #20148 was closed at 07:41Z by a deletion of its branch (the implementer's App) and reopened at 07:42Z at the same head. Asked the implementer why; no answer yet.
+- It conflicts with main (test files, two BUILD files, bazel/test-case-exceptions.tsv). The next head must merge main and repair that one test. main to a81f3478b34d adds no migration and uses nothing that we removed.
+- Told the tester: I accept a carry of c-values-kept from c5aef536659d to a head that changes only that test; the repaired test must run there. With a merge of main, judge the carry by what the merge brings.
+- Implementer's run of both lists at c5aef536659d: 20270102T064551Z-c5aef536659d-1193, not ended at 07:17Z.
 - Approve only after the tester's handoff. Then `submit_review` and `handoff_complete`.
 - No defect, or smaller, to name in the review: the new seed fills no search_term_stats; leftover names wait for the wave that drops the tables (kept-edits.ts, issue_close_passes_test.go:654, object_node_address.go:26, sidebyside/comparison/fields.go:140, clock_test.go); the later drop of embedding_window_states is planned for second-wave.
 - Agreed departure: no column mergeable_read_since.
 
 ## #22239
 Closed: #22171 had landed the same file on main.
+
+## #22835, the lease tables of TestTheBaseAnswersNoRouteAtEachNewPath (implementer; repair of main)
+- Read at a7067b18516ef9d831c0b650cfe0ab62d5341fe6 (only two comment lines fewer than 2982c30df6ed). No finding. Not approved yet.
+- Approve once its `ci` (run 53266615897) shows both vets and that test green. Told the implementer and the architect so. The red larger run at 2982c30df6ed is a slow test (dispatch_twobuild_same_test) and not of this change.
