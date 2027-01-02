@@ -72,6 +72,11 @@ func bootAndSeedReleaseOneBase(t *testing.T, url string, build previousBuild) {
 	t.Logf("phase=base shutdown elapsed=%s", time.Since(phaseStarted))
 }
 
+func addTheColumnsThatTheBaseReads(t *testing.T, database *store.Store) {
+	t.Helper()
+	migrateSQL(t, database, `alter table issue_external_links add column kind text not null default 'url'`)
+}
+
 func runReleaseOneMigrateStep(t *testing.T, url string, current twoBuildExecutable) {
 	t.Helper()
 	started := time.Now()
@@ -82,6 +87,7 @@ func runReleaseOneMigrateStep(t *testing.T, url string, current twoBuildExecutab
 	defer database.Pool.Close()
 	page := lanePage(t)
 	commit := requireLaneMigrate(t, database, page, startLaneMigrate(t, current, url, page, nil))
+	addTheColumnsThatTheBaseReads(t, database)
 	migrateSQL(t, database, `insert into twobuild_harness.lane_steps values (2, $1, 'migrate')`, commit)
 	t.Logf("phase=head migration elapsed=%s", time.Since(started))
 }
@@ -294,6 +300,7 @@ func (r *releaseOneRoll) startHead(t *testing.T, more ...map[string]string) *dis
 	if !r.migrated {
 		started := time.Now()
 		r.migrateLane(t, r.executable)
+		addTheColumnsThatTheBaseReads(t, r.database)
 		r.migrated = true
 		t.Logf("phase=head migration elapsed=%s", time.Since(started))
 	}

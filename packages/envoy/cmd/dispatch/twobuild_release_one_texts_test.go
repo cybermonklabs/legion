@@ -66,6 +66,7 @@ func TestTheBaseReadsACopiedPostsBlocksAfterTheMigrateStep(t *testing.T) {
 	roll.logActions(t)
 	started := time.Now()
 	roll.migrateLane(t, roll.executable)
+	addTheColumnsThatTheBaseReads(t, roll.database)
 	t.Logf("phase=head migration elapsed=%s", time.Since(started))
 	roll.actionsAt = time.Now()
 
