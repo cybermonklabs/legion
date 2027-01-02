@@ -1,6 +1,9 @@
 package pmdoc
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 type blockLabels struct {
 	block  int32
@@ -48,6 +51,34 @@ func footnoteLabelsOf(labels []string) footnoteLabelSet {
 		set.add(label)
 	}
 	return set
+}
+
+type footnoteMarks struct {
+	labels []string
+	keys   FootnoteLabelKeys
+	keyed  bool
+}
+
+func (m *footnoteMarks) beside(parts []changedPart) (next []documentText, standIns int) {
+	next = make([]documentText, len(parts))
+	for index, part := range parts {
+		next[index] = part.next
+		if named := m.named(part); len(named) > 0 {
+			next[index] = part.next.beside(labelsBut(named, FootnoteDefinitionLabels(part.next.doc)))
+			standIns += len(next[index].markdown) - len(part.next.markdown)
+		}
+	}
+	return next, standIns
+}
+
+func (m *footnoteMarks) named(part changedPart) []string {
+	if len(m.labels) == 0 || !strings.Contains(part.old.markdown, "[^") && !strings.Contains(part.next.markdown, "[^") {
+		return nil
+	}
+	if !m.keyed {
+		m.keys, m.keyed = KeyFootnoteLabels(m.labels), true
+	}
+	return m.keys.Written(part.old.markdown, part.next.markdown)
 }
 
 func sameLabels(before, after []string) bool {
