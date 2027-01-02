@@ -238,12 +238,21 @@ func vspParkedChanges(base, now vspParkedState) []string {
 
 func vspRetitleParkedMove(c *vspCopy, ev *vspEvidence, signed *provenSessionsRun, parker, root, child, grandchild string) {
 	keys := []string{root, child, grandchild}
+	settledAfter, settled := vspWait(30*time.Second, func() bool {
+		return c.stopRow(root).StoppedBy != "" && c.stopRow(child).StoppedBy != ""
+	})
 	base := vspParked(c, keys...)
+	if !settled {
+		ev.part("retitle-parked-move", vspVerdictError, fmt.Sprintf("the daemon's stop records of %s and %s were not in place %s after the park, before the retitles: %+v, %+v",
+			root, child, settledAfter, base.Rows[root], base.Rows[child]), map[string]any{"base": base})
+		return
+	}
 	retitler := c.r.newSession("retitler")
 	type step struct {
 		name  string
 		issue string
 		write func() (int, string)
+		taken bool
 	}
 	sessionWrite := func(key, title string) func() (int, string) {
 		return func() (int, string) {
@@ -259,13 +268,13 @@ func vspRetitleParkedMove(c *vspCopy, ev *vspEvidence, signed *provenSessionsRun
 		{"a person's retitle of " + root, root, func() (int, string) {
 			c.r.person(http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"title": "The parked root, retitled by a person"}, http.StatusOK, nil)
 			return http.StatusOK, "as a person"
-		}},
-		{"a session's retitle of " + root, root, sessionWrite(root, "The parked root, retitled by a session")},
-		{"a session's retitle of " + child, child, sessionWrite(child, "The held child, retitled by a session")},
+		}, false},
+		{"a session's retitle of " + root, root, sessionWrite(root, "The parked root, retitled by a session"), false},
+		{"a session's retitle of " + child, child, sessionWrite(child, "The held child, retitled by a session"), false},
 		{"a person's move of " + root + " from backlog to icebox", root, func() (int, string) {
 			c.r.person(http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"status": "icebox"}, http.StatusOK, nil)
 			return http.StatusOK, "as a person"
-		}},
+		}, true},
 	}
 	var lines, changes []string
 	records := []map[string]any{}
@@ -281,11 +290,11 @@ func vspRetitleParkedMove(c *vspCopy, ev *vspEvidence, signed *provenSessionsRun
 		now := vspParked(c, keys...)
 		changed := vspParkedChanges(base, now)
 		records = append(records, map[string]any{"step": s.name, "status": status, "note": note, "seq": seq, "applied": applied, "applied_after": took.String(), "state": now, "changes": changed})
-		lines = append(lines, fmt.Sprintf("%s (%d, sequence %d, taken by the daemon %t)", s.name, status, seq, applied))
+		lines = append(lines, fmt.Sprintf("%s (%d, sequence %d, a fact the daemon applied %t)", s.name, status, seq, applied))
 		for _, change := range changed {
 			changes = append(changes, s.name+" changed "+change)
 		}
-		if status == http.StatusOK && !applied && verdict == vspVerdictOK {
+		if s.taken && status == http.StatusOK && !applied && verdict == vspVerdictOK {
 			verdict = vspVerdictError
 		}
 		base = now

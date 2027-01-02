@@ -27,6 +27,8 @@ env:
   WAIT_WAKE_TEST: '^TestTheEndOfAWaitReachesAnArchitectThatAPersonStoppedOnceItIsRetried$'
   FIRST_ASSIGNMENT_TEST: '^TestFirstTaskLaunchRespectsTheClaimStop$'
   OUTSIDE_TEAM_TEST: '^TestAnInheritedStopKeepsAnotherTeamsExactTaskLaunch$'
+  BACKLOG_END_TEST: '^TestABacklogsEndCutsTheRunningTurnOff$'
+  STOP_CUT_TESTS: '^(TestAReceivedStopCutsEachTurnItReachesFromItsCommitNotFromTheOutboxSweep|TestAStopTheDaemonMissedCutsEachTurnAtItsFirstSuccessfulRead)$'
   TRIAL: tests/census/infra-3570/v-session-park/trial.sh
 
 jobs:
@@ -197,16 +199,14 @@ jobs:
           bash "$TRIAL" run b-fault-10 b-fault-10 b-dispatch 'fault:controller-event-withheld:rechecked against the new controller' "$CONTROLLER_PARTS" '^TestVSessionParkTrialController$'
           bash "$TRIAL" dispatch b-dispatch-11 "$GITHUB_SHA" "$RT/b-fault-11" "$faults/11.patch"
           bash "$TRIAL" run b-fault-11 b-head b-dispatch-11 'fault:former-controller-write:former controller was taken' "$CONTROLLER_PARTS" '^TestVSessionParkTrialController$'
-      - name: Run planted faults 2, 3, 6, 7 and 9 and the late detached writer at the job's commit
+      - name: Run planted faults 6, 7 and 9, the late detached writers and fault 3 on the live daemon at the job's commit
         run: |
           set -euo pipefail
           faults=$PWD/tests/census/infra-3570/v-session-park/faults
           late='fault:write-cutoff-connected:more than 10s after commitment'
           PARK_TRIAL_PLANT_LATE_WRITE=1 bash "$TRIAL" run b-late-writer b-head b-dispatch "$late" "$CORE_PARTS,write-cutoff-connected" '^TestVSessionParkTrial$'
-          bash "$TRIAL" daemon b-fault-2 "$GITHUB_SHA" "$RT/b-fault-2" common "$faults/2.patch"
-          bash "$TRIAL" run b-fault-2 b-fault-2 b-dispatch 'fault:agents-exit:original process survives' "$CORE_PARTS,agents-exit" '^TestVSessionParkTrial$'
-          bash "$TRIAL" daemon b-fault-3 "$GITHUB_SHA" "$RT/b-fault-3" common "$faults/3.patch"
-          bash "$TRIAL" run b-fault-3 b-fault-3 b-dispatch "$late" "$CORE_PARTS,write-cutoff-connected" '^TestVSessionParkTrial$'
+          bash "$TRIAL" daemon b-fault-3-live "$GITHUB_SHA" "$RT/b-fault-3-live" common "$faults/3.patch"
+          bash "$TRIAL" run b-fault-3-live b-fault-3-live b-dispatch record "$CORE_PARTS,write-cutoff-connected" '^TestVSessionParkTrial$'
           for n in 6 7; do
             bash "$TRIAL" daemon "b-fault-$n" "$GITHUB_SHA" "$RT/b-fault-$n" common "$faults/$n.patch"
             bash "$TRIAL" run "b-fault-$n" "b-fault-$n" b-dispatch 'fault:retitle-parked-move:changed the stop' "$CORE_PARTS,retitle-parked-move" '^TestVSessionParkTrial$'
@@ -227,11 +227,15 @@ jobs:
           bash "$TRIAL" fixture b-fault-4.3 "$GITHUB_SHA" "$RT/b-fault-4.3" final-authority-wait-wake fault daemon internal/daemon "$WAIT_WAKE_TEST" "$faults/4.3.patch"
           bash "$TRIAL" fixture b-final-first-assignment "$GITHUB_SHA" "$RT/b-head" final-authority-first-assignment ok daemon internal/daemon "$FIRST_ASSIGNMENT_TEST"
           bash "$TRIAL" fixture b-fault-4.4 "$GITHUB_SHA" "$RT/b-fault-4.4" final-authority-first-assignment fault daemon internal/daemon "$FIRST_ASSIGNMENT_TEST" "$faults/4.4.patch"
+          bash "$TRIAL" fixture b-backlog-end-cut "$GITHUB_SHA" "$RT/b-head" backlog-end-stops-the-process ok daemon internal/supervise "$BACKLOG_END_TEST"
+          bash "$TRIAL" fixture b-fault-2 "$GITHUB_SHA" "$RT/b-fault-2" backlog-end-stops-the-process fault daemon internal/supervise "$BACKLOG_END_TEST" "$faults/2.patch"
+          bash "$TRIAL" fixture b-stop-cut "$GITHUB_SHA" "$RT/b-head" stop-cuts-each-turn-from-its-commit ok daemon internal/daemon "$STOP_CUT_TESTS"
+          bash "$TRIAL" fixture b-fault-3 "$GITHUB_SHA" "$RT/b-fault-3" stop-cuts-each-turn-from-its-commit fault daemon internal/daemon "$STOP_CUT_TESTS" "$faults/3.patch"
           FIXTURE_TAGS=testhooks bash "$TRIAL" fixture b-outside-team "$GITHUB_SHA" "$RT/b-head" outside-team-launch ok envoy internal/dispatch/api/tests/closes "$OUTSIDE_TEAM_TEST"
           FIXTURE_TAGS=testhooks bash "$TRIAL" fixture b-fault-5 "$GITHUB_SHA" "$RT/b-fault-5" outside-team-launch fault envoy internal/dispatch/api/tests/closes "$OUTSIDE_TEAM_TEST" "$faults/5.patch"
       - name: Judge
         if: always()
-        run: bash "$TRIAL" verdict b-treatment c-head-vs-aae4 b-fault-1 b-fault-10 b-fault-11 b-late-writer b-fault-2 b-fault-3 b-fault-6 b-fault-7 b-fault-9 b-late-disconnected b-final-queued-start b-fault-4.1 b-final-retry b-fault-4.2 b-final-wait-wake b-fault-4.3 b-final-first-assignment b-fault-4.4 b-outside-team b-fault-5
+        run: bash "$TRIAL" verdict b-treatment c-head-vs-aae4 b-fault-1 b-fault-10 b-fault-11 b-late-writer b-fault-3-live b-fault-6 b-fault-7 b-fault-9 b-late-disconnected b-final-queued-start b-fault-4.1 b-final-retry b-fault-4.2 b-final-wait-wake b-fault-4.3 b-final-first-assignment b-fault-4.4 b-outside-team b-fault-5 b-backlog-end-cut b-fault-2 b-stop-cut b-fault-3
       - name: Upload the evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
