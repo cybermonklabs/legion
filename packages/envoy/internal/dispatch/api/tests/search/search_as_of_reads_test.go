@@ -886,10 +886,19 @@ func TestASearchAtACutBuildsNoIssueOfAChangedDocumentWithoutItsWords(t *testing.
 	})
 }
 
+const unchangedDocuments = `
+	with document as (
+		insert into artifacts (project_key, slug, name, kind, created_by, created_at)
+		select $1, 'unchanged-' || n, 'notes.md', 'doc', '{"kind":"user","id":"alice"}', $3 from generate_series(1, $2::int) n returning id
+	)
+	insert into artifact_versions (artifact_id, number, markdown, created_at)
+	select document.id, 1, 'The capstan lies aft.', $3 from document`
+
 // TestASearchAtACutOpensNoDocumentThatChangedSinceByItsKey: a search at a cut, by keywords and by meaning,
 // over 1,000 documents that changed since reads the table of documents in one pass to know which of them
 // stood, and opens by its key only the one that held its words. Opened one by one, they are most of the
-// time of a search some weeks back, where nearly every document has changed.
+// time of a search some weeks back. Three times as many documents did not change: PostgreSQL opens the
+// changed ones by their keys only while they are the smaller part.
 func TestASearchAtACutOpensNoDocumentThatChangedSinceByItsKey(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.StatementCounter{}
@@ -900,6 +909,7 @@ func TestASearchAtACutOpensNoDocumentThatChangedSinceByItsKey(t *testing.T) {
 	apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "rigging.md", "The belaying pin lies aft.\n")
 	w.Fill(t, cut)
 	apitest.SeedExec(t, w.database, "changed documents", changedDocuments, "ASDO", 1000, cut.Time().Add(-10*time.Minute), cut.Time().Add(time.Millisecond))
+	apitest.SeedExec(t, w.database, "unchanged documents", unchangedDocuments, "ASDO", 3000, cut.Time().Add(-10*time.Minute))
 	if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
 		t.Fatal(err)
 	}
