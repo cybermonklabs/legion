@@ -116,6 +116,9 @@ func TestBothBuildsWriteOneDatabaseAtOnce(t *testing.T) {
 	want := rollTuple{Done: 1, Total: 3, Version: seeded.Version.Number, Stamped: seeded.Version.Number, Rule: docs.TaskProgressRule}
 	testwait.Until(t, "the fixture's uncounted version to be counted", func() (rollTuple, bool) {
 		got := rollReadTuple(t, database, fixtureKey)
+		if got != want && got.Version == want.Version {
+			t.Fatalf("PROBE: the fixture was counted, and as %+v, want %+v", got, want)
+		}
 		return got, got == want
 	})
 	ended := testwait.Until(t, "the current build's task progress loop to end a round after the fixture with no drift", func() (docs.TaskProgressWorkerState, bool) {
