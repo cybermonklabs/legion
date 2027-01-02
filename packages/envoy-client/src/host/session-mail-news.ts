@@ -93,7 +93,10 @@ const isOwnSubagent = (sessionId: string, topic: string): boolean =>
 const newestChanges = ({ native }: RecordView): Map<string, TopicChange> =>
   new Map([...native.changes.values()].map((change) => [change.topic, change]));
 
-function followed(topics: Iterable<string>, changes: Iterable<TopicChange>): ReadonlySet<string> {
+export function followed(
+  topics: Iterable<string>,
+  changes: Iterable<TopicChange>
+): ReadonlySet<string> {
   const next = new Set(topics);
   for (const { topic, kind } of changes) {
     if (kind === "follow") next.add(topic);
@@ -285,7 +288,7 @@ export function savedListOf({
   };
 }
 
-function recordOf({
+export function nativeListOf({
   at: { listSeq, cameBy, ...at },
   topics,
   leavesOut,
@@ -301,7 +304,7 @@ function recordOf({
   };
 }
 
-function listWithout(
+export function listWithout(
   list: NativeList | undefined,
   isGone: (topic: string) => boolean
 ): NativeList | undefined {
@@ -378,7 +381,7 @@ export function stepOfNews(
     .filter(({ topic, wasFollowed }) => wasFollowed === true && told.has(topic))
     .map(({ wasFollowed: _, ...change }) => change);
   const isGone = (topic: string): boolean => news.followsGone === true || closed.has(topic);
-  const given = list && recordOf(list);
+  const given = list && nativeListOf(list);
   const listToSave = listWithout(given ?? native.list, isGone) ?? given;
   const payload: NativeSessionPayload = {
     ...(made.length === 0 ? {} : { libraryChanges: made }),

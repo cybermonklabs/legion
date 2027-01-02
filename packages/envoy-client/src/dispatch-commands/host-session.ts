@@ -149,6 +149,10 @@ export async function unhostedDispatch(
   };
 }
 
+export function programWithoutPlugin(program: string | undefined): boolean {
+  return !HOSTS.some((host) => program === host);
+}
+
 export type CallSession =
   | (Exclude<HostSessionDirectory, { readonly problem: string }> & {
       readonly dispatchSessionId: string;

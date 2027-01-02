@@ -28,6 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/testnats/calloutinventory"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -45,6 +47,7 @@ func run(args []string) error {
 	keys := flags.String("keys", "", "the directory natsd -callout-keys keeps service.seed, issuer.seed and xkey.seed in")
 	server := flags.String("nats", "", "the servers' client URLs, comma separated")
 	introspect := flags.String("introspect", "", "the broker's introspection route, which every session's token is asked of; without it every session is refused")
+	sessionsNative := flags.Bool("sessions-native", false, "admit every session on the path native, with the rights that the broker gives a session there; no session's path or list of projects is stored, so none is refused for another one")
 	listed := flags.String("services", "", "the services admitted by their token, as BROKER_NATS_SERVICES lists them")
 	tokenDir := flags.String("service-tokens", "", "the directory of the services' tokens: each file is named by an account and holds that account's token")
 	daemonProjects := flags.String("daemon-projects", "", "the verified daemon account's exchange row, account=PROJECT[,PROJECT]")
@@ -120,6 +123,18 @@ func run(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	deps := natscallout.Deps{
+		Introspect:          sessions,
+		ServiceToken:        tokens.caller,
+		Log:                 slog.New(slog.NewTextHandler(os.Stdout, nil)),
+		StreamsOperatorMade: *operatorMade,
+		ClickHouseIssuer:    clickHouseIssuer,
+		DaemonProjects:      projectLookup,
+		Hold:                hold,
+	}
+	if *sessionsNative {
+		deps.Paths, deps.NativeGrant, deps.Lists = onNative, natsgrant.NativeSession, anyList
+	}
 	service, err := natscallout.StartDeciding(ctx, natscallout.Settings{
 		URLs:           strings.Split(*server, ","),
 		SeedFile:       filepath.Join(*keys, "service.seed"),
@@ -129,15 +144,7 @@ func run(args []string) error {
 		Account:        *account,
 		Protected:      protected,
 		WakeReaders:    readers,
-	}, natscallout.Deps{
-		Introspect:          sessions,
-		ServiceToken:        tokens.caller,
-		Log:                 slog.New(slog.NewTextHandler(os.Stdout, nil)),
-		StreamsOperatorMade: *operatorMade,
-		ClickHouseIssuer:    clickHouseIssuer,
-		DaemonProjects:      projectLookup,
-		Hold:                hold,
-	}, decide)
+	}, deps, decide)
 	if err != nil {
 		return err
 	}
@@ -148,6 +155,14 @@ func run(args []string) error {
 	fmt.Println("calloutd: ready")
 	<-ctx.Done()
 	return nil
+}
+
+func onNative(context.Context, sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
+	return sessionpath.Admission{Path: sessionpath.Native}, nil, nil
+}
+
+func anyList(context.Context, string, sessionlist.List, time.Duration) (string, []string, error) {
+	return "calloutd", nil, nil
 }
 
 const holdID = "calloutd"

@@ -364,7 +364,7 @@ export function dispatchToolDefinition() {
       "Run allowed Dispatch commands as this session, outside Codex's sandbox. Read the command output and exit code. " +
       'Use `args: ["--help"]` to list CLI commands, including some this tool refuses. ' +
       "Use `dispatch proxy` and `dispatch login` only in a terminal outside this tool. " +
-      "This tool refuses commands that start a process you name, change shared sign-in, write to a host path you name or print a credential. " +
+      "This tool refuses commands that start a process you name, run until they are stopped, change shared sign-in, write to a host path you name or print a credential. " +
       "`dispatch api` accepts only GET here. Omit `--method` and `--method-file`. " +
       "`dispatch result` records this session's issue check, not a project job. Omit `--project` and `--project-file`. " +
       "Dispatch exits 0 on success, 1 on refusal or failure, and 2 for invalid usage, session or configuration. " +
@@ -479,6 +479,10 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "issue-update": SESSION_COMMAND,
   issues: SESSION_COMMAND,
   limits: SESSION_COMMAND,
+  listen: {
+    ...SESSION_COMMAND,
+    process: "runs until it is stopped, and this tool waits for a command's end",
+  },
   login: {
     hostFile:
       "replaces the shared device-login file (AGENT_SECRETS_DEVICE_LOGIN_FILE or ~/.config/legion/device-login.json) with a new sign-in",

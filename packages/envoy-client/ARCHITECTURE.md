@@ -23,6 +23,14 @@ This package has no `AGENTS.md`.
   `openSessionMail` (`@legion/envoy-client/session-mail`) opens all of it over one connection, and "Role mail" and "Session mail" below say how it is divided.
   A plugin opens it once a sign-in names the native path, and session mail's host side also uses its types, its clock and its sign-in.
 
+- `dispatch listen` (`src/dispatch-listen.ts`): a small host of session mail for an agent outside, in any program.
+  It has no conversation to record in, so it does not use the host side below: it writes a message to a file in the session's state directory (`src/listen-inbox.ts`), notes that it has it (`src/listen-record.ts`), and then confirms it.
+  A person's message is taken with Dispatch as soon as it comes, because Dispatch takes one only within a minute.
+  `dispatch listen --next` (`src/listen-next.ts`) is a process of its own: it prints the files, deletes each once it is written out, and waits where there is none.
+  A lock of the operating system (`src/listen-place.ts`) gives a session one of each at a time, and tells `--next` whether a listener runs.
+  Its tokens come from Dispatch's route for an agent token (`src/agent-hub-token.ts`), which gives no refresh token: each next token takes the same request with a new proof by the same key.
+  The key is saved with the record, because the broker refuses the session another key while a token for the first one lives.
+
 - Session mail's host side (`openSessionMailHost` in `src/host/session-mail-host.ts`): what the native library calls, over a session's durable host records.
   "Session mail host" below has the rules that a plugin keeps.
   `src/host/session-mail.ts` holds the types between the two: the library's own, and the fields that the host reads and the library does not give yet.

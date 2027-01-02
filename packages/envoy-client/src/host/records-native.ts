@@ -117,7 +117,7 @@ const answerFields = /* @__PURE__ */ lazySchema("answerFields", () => ({
   by: text.optional(),
   since: time.optional(),
 }));
-const TopicChangesSchema = /* @__PURE__ */ lazySchema("TopicChangesSchema", () =>
+export const TopicChangesSchema = /* @__PURE__ */ lazySchema("TopicChangesSchema", () =>
   z.array(
     z
       .object({
@@ -129,7 +129,7 @@ const TopicChangesSchema = /* @__PURE__ */ lazySchema("TopicChangesSchema", () =
       .passthrough()
   )
 );
-const NativeListSchema = /* @__PURE__ */ lazySchema("NativeListSchema", () =>
+export const NativeListSchema = /* @__PURE__ */ lazySchema("NativeListSchema", () =>
   z
     .object({
       topics: z.array(text),

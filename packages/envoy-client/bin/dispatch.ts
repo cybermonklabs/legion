@@ -6,6 +6,16 @@ const code = await runDispatchCli(Bun.argv.slice(2), process.env, {
   stdout: (text) => {
     process.stdout.write(text);
   },
+  stdoutWritten: (text) => {
+    const { promise, reject, resolve } = Promise.withResolvers<void>();
+    process.stdout.once("error", reject);
+    process.stdout.write(text, (error) => {
+      process.stdout.off("error", reject);
+      if (error) reject(error);
+      else resolve();
+    });
+    return promise;
+  },
   stdoutBytes: (bytes) => {
     process.stdout.write(bytes);
   },

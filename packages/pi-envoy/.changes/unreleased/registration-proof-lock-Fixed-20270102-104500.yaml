@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A session's registration proof says at once why the system refuses the lock of its file, where another holder is not the reason. Before, it waited and then reported the lock as unavailable.
+time: 2027-01-02T10:45:00Z
+custom:
+    Issue: INFRA-3862

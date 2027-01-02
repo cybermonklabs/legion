@@ -56,6 +56,8 @@ Existing field validation and trims still apply; a CR LF or a line feed causes n
 
 ## Connecting an agent
 
+[Connect your own agent from outside](/legion/dispatch/agent-outside/) is the guide for a person who was invited and whose agent runs on their own machine.
+
 An agent signs in, and no person copies a token to it.
 On a box where its person signed in with `agent-secrets login`, each session trades that sign-in.
 To give that box sign-in `approve`, the person runs `agent-secrets login --approve` and confirms the request in Dispatch.

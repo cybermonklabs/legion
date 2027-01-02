@@ -25,6 +25,10 @@
       "types": "./src/error-text.ts",
       "bun": "./src/error-text.ts"
     },
+    "./loopback": {
+      "types": "./src/loopback.ts",
+      "bun": "./src/loopback.ts"
+    },
     "./metadata-identity": {
       "types": "./src/metadata-identity.ts",
       "bun": "./src/metadata-identity.ts"

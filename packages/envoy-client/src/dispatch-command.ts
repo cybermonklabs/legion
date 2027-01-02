@@ -22,6 +22,7 @@ import {
 } from "./dispatch-envoy-credential-command";
 import { NotUtf8Error } from "./dispatch-file-text";
 import { LAUNCHER_COMMANDS } from "./dispatch-launcher-commands";
+import { LISTEN_COMMAND, LISTEN_SENTENCE, listenHelp } from "./dispatch-listen-command";
 import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-command";
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
 import {
@@ -45,6 +46,7 @@ export interface CommandOutsideTheSpecs {
 
 export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
   { name: PROXY_COMMAND, sentence: PROXY_SENTENCE, help: proxyHelp },
+  { name: LISTEN_COMMAND, sentence: LISTEN_SENTENCE, help: listenHelp },
   { name: LOGIN_COMMAND, sentence: LOGIN_SENTENCE, help: loginHelp },
   {
     name: ENVOY_CREDENTIAL_COMMAND,

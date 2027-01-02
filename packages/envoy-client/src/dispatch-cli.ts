@@ -17,6 +17,7 @@ import {
 } from "./dispatch-command";
 import { sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
+import { commandSession, managedDispatchSession } from "./dispatch-commands/command-session";
 import {
   askOnceWithin,
   type DispatchText,
@@ -31,10 +32,11 @@ import {
   callDispatch,
   callSession,
   dryRunDispatch,
-  HOSTS,
+  programWithoutPlugin,
   unhostedDispatch,
 } from "./dispatch-commands/host-session";
 import { isJobResult, jobResultCommand, type ResultBound } from "./dispatch-commands/job-result";
+import { listenCommand } from "./dispatch-commands/listen";
 import { loginCommand } from "./dispatch-commands/login";
 import {
   documentBytesRefusal,
@@ -72,6 +74,7 @@ import {
   runStartTaskCommand,
 } from "./dispatch-launcher-cli";
 import { runTaskStartCommand as runNewTaskStartCommand } from "./dispatch-launcher-task-start-command";
+import { LISTEN_COMMAND } from "./dispatch-listen-command";
 import { LOGIN_COMMAND } from "./dispatch-login-command";
 import { runDispatchProxy, socketPathTaken } from "./dispatch-proxy";
 import { PROXY_COMMAND, parseProxyArgv, proxyExitLine, proxyHelp } from "./dispatch-proxy-command";
@@ -103,6 +106,8 @@ import { createEnvoyClient, EnvoyApiError } from "./transport";
 
 export interface DispatchCliIo {
   stdout(text: string): void;
+  /** Ends once the text has left this process, and fails where it cannot. */
+  stdoutWritten?(text: string): Promise<void>;
   stdoutBytes?(bytes: Uint8Array): void;
   stderr(text: string): void;
   readonly terminal?: boolean;
@@ -261,25 +266,6 @@ function commandHost(
   return env["CLAUDE_CODE_CHILD_SESSION"] === "1" ? "claude" : undefined;
 }
 
-async function managedDispatchSession(
-  rawEnv: Readonly<Record<string, string | undefined>>
-): Promise<{ session: string | undefined } | { problem: string }> {
-  if (!isLauncherManaged(rawEnv)) return { session: undefined };
-  try {
-    const identity = await launcherIdentity(rawEnv);
-    if (identity === undefined || goTrimSpace(identity.session) === "") {
-      return { problem: "dispatch: launcher socket set but identity unavailable" };
-    }
-    return { session: identity.session };
-  } catch (error) {
-    return { problem: `dispatch: launcher identity failed: ${messageFor(error)}` };
-  }
-}
-
-function programWithoutPlugin(program: string | undefined): boolean {
-  return !HOSTS.some((host) => program === host);
-}
-
 async function runProxyCommand(
   rest: readonly string[],
   env: Record<string, string>,
@@ -304,11 +290,7 @@ async function runProxyCommand(
     return USAGE;
   };
 
-  const managed = await managedDispatchSession(rawEnv);
-  if ("problem" in managed) return cannotStart(managed.problem);
-  const program = hostName();
-  const hostless = managed.session !== undefined && programWithoutPlugin(program);
-  const hosted = callSession(hostless, program, env, managed.session);
+  const hosted = await commandSession(rawEnv, env, hostName(), "refuse");
   if ("problem" in hosted) return cannotStart(hosted.problem);
   const sessionId = hosted.dispatchSessionId;
   if (sessionId === undefined) return cannotStart("dispatch proxy: no session");
@@ -448,6 +430,16 @@ export async function runDispatchCli(
 
   if (argv[0] === PROXY_COMMAND) {
     return await runProxyCommand(argv.slice(1), env, rawEnv, io, ledgerHost);
+  }
+
+  if (argv[0] === LISTEN_COMMAND) {
+    return await listenCommand(argv.slice(1), env, rawEnv, {
+      ...io,
+      userAgent: io.userAgent ?? DISPATCH_COMMAND_SOURCE_USER_AGENT,
+      hostName: ledgerHost,
+      dispatchFetch,
+      write: async (text) => await (raw.stdoutWritten ?? raw.stdout)(visibleControls(text)),
+    });
   }
 
   if (argv[0] === ENVOY_CREDENTIAL_COMMAND) {

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `dispatch listen --server <wss://host/path>` receives a session's messages from Envoy with a Dispatch agent token, on a machine outside Dispatch's network.
+  It runs in the background, keeps each message on the machine as soon as it comes, asks for its next token by itself and ends with the reason where Dispatch refuses the session for good.
+  `dispatch listen --next` prints the messages that the agent has not read, or waits for the next one, and then ends.
+time: 2027-01-02T08:30:00Z
+custom:
+    Issue: INFRA-3862

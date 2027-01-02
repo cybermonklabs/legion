@@ -1,10 +1,10 @@
-import { dlopen, FFIType, read as ffiRead } from "bun:ffi"
 import { createHash, type Hash, randomBytes, randomUUID } from "node:crypto"
 import { constants, type Stats } from "node:fs"
 import { type FileHandle, mkdir, open, stat } from "node:fs/promises"
 import { dirname, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
+import { tryFileLock } from "@legion/envoy-client/file-lock"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import {
   type Binding,
@@ -53,35 +53,6 @@ export interface HostFileRecords extends ConfirmedHostRecords {
 }
 
 const OPEN = constants.O_NONBLOCK | constants.O_NOFOLLOW
-let calls: { flock(fd: number, operation: number): number; errno(): number } | undefined
-
-function lockCalls(): NonNullable<typeof calls> {
-  if (calls !== undefined) return calls
-  const symbols = { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } } as const
-  const readErrno = (locate: () => Parameters<typeof ffiRead.i32>[0] | null): number => {
-    const pointer = locate()
-    if (pointer === null) throw new Error("Could not locate errno pointer")
-    return ffiRead.i32(pointer)
-  }
-  if (process.platform === "linux") {
-    const libc = dlopen("libc.so.6", {
-      ...symbols,
-      __errno_location: { args: [], returns: FFIType.ptr },
-    })
-    calls = {
-      flock: libc.symbols.flock,
-      errno: () => readErrno(() => libc.symbols.__errno_location()),
-    }
-  } else if (process.platform === "darwin") {
-    const libc = dlopen("/usr/lib/libSystem.B.dylib", {
-      ...symbols,
-      __error: { args: [], returns: FFIType.ptr },
-    })
-    calls = { flock: libc.symbols.flock, errno: () => readErrno(() => libc.symbols.__error()) }
-  } else throw new Error("Host record advisory locking requires Linux or macOS")
-  return calls
-}
-
 async function syncDirectory(path: string): Promise<void> {
   const directory = await open(path, constants.O_RDONLY | OPEN)
   try {
@@ -161,13 +132,9 @@ async function lockedStep<T>(
   const lock = await open(`${path}.lock`, constants.O_RDWR | constants.O_CREAT | OPEN, 0o600)
   try {
     if (!(await lock.stat()).isFile()) throw new Error("Host record lock is not a regular file")
-    const system = lockCalls()
     for (;;) {
       check()
-      if (system.flock(lock.fd, 2 | 4) === 0) break
-      const errno = system.errno()
-      if (errno !== 4 && errno !== 11 && !(process.platform === "darwin" && errno === 35))
-        throw new Error(`Host record advisory lock failed with errno ${errno}`)
+      if (tryFileLock(lock.fd)) break
       await delay(5)
     }
     check()
