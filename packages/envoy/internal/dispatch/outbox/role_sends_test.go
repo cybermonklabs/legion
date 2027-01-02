@@ -105,3 +105,7 @@ func (nobodyTold) UnderSchema(ctx context.Context, write func(context.Context) e
 }
 
 func (nobodyTold) Fence(_ context.Context, tx pgx.Tx) pgx.Tx { return tx }
+
+func servedForward(role string) *roleForward {
+	return &roleForward{holder: roleHolder, resolvedAt: time.Now(), service: &serviceSend{role: role}}
+}

@@ -3,7 +3,6 @@ package outbox
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -29,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func metricValue(t testing.TB, registry *metrics.Registry, series string) float64 {
@@ -185,7 +183,7 @@ func TestOutboxCountsEachReachedDestinationByKind(t *testing.T) {
 		oneSend(event, destination{subject: second}),
 		oneSend(event, destination{subject: failing}),
 		oneSend(event, destination{subject: wake}),
-		oneSend(event, destination{subject: roleTopic, role: "reviewer", forward: &roleForward{holder: roleHolder, resolvedAt: rig.clock.Now()}}),
+		oneSend(event, destination{subject: roleTopic, role: "reviewer", forward: servedForward("reviewer")}),
 	}
 	for _, form := range forms {
 		chains = append(chains, oneSend(event, destination{subject: form}))
@@ -609,7 +607,7 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 		count, sum          float64
 	}{
 		{"a topic send", topic, sendOwnerTopic, destination{subject: topic}, 2, 9},
-		{"a role's kept copy", envoybustest.KeptRoleSubject("reviewer"), sendRoleKept, destination{subject: roleTopic, role: "reviewer", forward: &roleForward{keptFor: "reviewer"}}, 1, 8},
+		{"a role's copy", contracts.LegacyAgentSubject(roleHolder), sendRoleForward, destination{subject: roleTopic, role: "reviewer", forward: servedForward("reviewer")}, 1, 8},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -634,24 +632,6 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a stored forward rejected by its application fence", func(t *testing.T) {
-		t.Parallel()
-		fake := clocktest.New(begin)
-		rig := newTimedRig(fake)
-		event := eventCreated(1, begin)
-		sender := newHeldSender()
-		forward := &roleForward{holder: roleHolder, resolvedAt: begin}
-		answer := forward.forward(rig.deps, sender, event.item)
-		subject := testwait.Receive(t, "the holder's forward to be sent", sender.sent)
-		fake.StepWall(roleresolution.ForwardFenceAge + roleForwardAckTimeout + time.Minute)
-		sender.answer(t, subject, nil)
-		if err := testwait.Receive(t, "the late forward's refusal", answer); !errors.Is(err, roleresolution.ErrForwardStoredTooLate) {
-			t.Fatalf("the forward answered %v, want the application fence refusal", err)
-		}
-		if count, _, _ := sendSeries(t, rig.registry, sendRoleForward, "1"); count != 1 {
-			t.Fatalf("the stored forward observed %v sends, want one", count)
-		}
-	})
 	for outcome, kind := range map[rolesend.Outcome]string{
 		rolesend.Delivered: sendRoleForward, rolesend.Stored: sendRoleKept, rolesend.Unavailable: "", rolesend.Refused: "",
 	} {
@@ -666,7 +646,7 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 				return rolesend.Answer{Outcome: outcome}
 			})
 			forward := &roleForward{holder: roleHolder, resolvedAt: begin, service: &serviceSend{role: "reviewer"}}
-			testwait.Receive(t, "the role service's answer", forward.send(t.Context(), rig.deps, nil, eventCreated(1, begin).item, nil))
+			testwait.Receive(t, "the role service's answer", forward.send(t.Context(), rig.deps, eventCreated(1, begin).item))
 			for _, series := range sendKinds {
 				want := 0.0
 				if series == kind {

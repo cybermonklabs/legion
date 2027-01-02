@@ -48,14 +48,14 @@ func TestARetryThatAloneReachedTheRoleKeysItsCopyByTheStoredAttempt(t *testing.T
 	copied := &batchEvent{pendingEvent: pendingEvent{event: event}, item: item}
 	send := &chainSend{event: copied, dest: destination{
 		subject: contracts.RoleTopicPrefix + role, role: role, postIntentComment: comment, postIntentTargets: []string{target},
-		forward: eventRoleForward(deps, copied, role, roleResolution{
+		forward: eventRoleForward(copied, role, roleResolution{
 			resolution: roleresolution.Resolution{State: roleresolution.Live, Holder: holder}, at: time.Now(),
 		}),
 	}}
 	if state, err := decideIntentCopy(t.Context(), deps, send); err != nil || state != unsent {
 		t.Fatalf("decide the copy after the Retry reached the holder but its answer was lost: %v (%v), want a send carrying its key", state, err)
 	}
-	if err := awaitAnswer(t.Context(), send.dest.forward.send(t.Context(), deps, rig.client.WindowUntil(nil), item, newKeptHandovers())); err != nil {
+	if err := awaitAnswer(t.Context(), send.dest.forward.send(t.Context(), deps, item)); err != nil {
 		t.Fatalf("send the event's copy through the role service: %v", err)
 	}
 	want := "envoy.role.forward.publish." + retryKey

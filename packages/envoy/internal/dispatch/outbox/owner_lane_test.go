@@ -102,7 +102,7 @@ func TestAnOwnersSecondEventDoesNotOvertakeItsFirstWhileItsForwardIsUnacknowledg
 		t.Fatalf("the stalled holder received event %s first, want event %d", forward.SourceEventID, first.ID)
 	}
 
-	ack.AwaitArmedAt(t, "the stalled forward waiting for the stream's acknowledgement", ack.Now().Add(roleForwardAckTimeout))
+	ack.AwaitArmedAt(t, "the stalled forward waiting for the stream's acknowledgement", ack.Now().Add(forwardAnswerBound))
 	seedSecondIssue(t, rig.database, "T-2")
 	message := func(key string) model.Event {
 		return model.Event{IssueKey: new(key), Type: "message.created", Actor: alice,
@@ -169,7 +169,7 @@ func TestAnEventCommittedWhileItsOwnerIsInFlightIsReadWhenThatOwnerIsBack(t *tes
 	testwait.Receive(t, "the stalled holder's forward of the first issue", silent.arrived)
 	awaitTopicAck(t, topicAck, contracts.DispatchIssueSubject("TT", "T-1", first.Type))
 	dueNow(t, rig.database, other.ID)
-	firstForward := ack.Now().Add(roleForwardAckTimeout)
+	firstForward := ack.Now().Add(forwardAnswerBound)
 	second := rig.laterEvent(t, "T-1", alice)
 
 	otherForward := testwait.Receive(t, "the stalled holder's forward of the second issue", silent.arrived)
@@ -560,5 +560,65 @@ func TestAnOwnerSettledEarlyOnAReleasedOutcomeBlocksItsBatch(t *testing.T) {
 	}
 	if released != 1 {
 		t.Fatalf("the one batch logged %d released lines, want one: a settle that released reports it once", released)
+	}
+}
+
+type reportTopicAck struct {
+	Publisher
+	result chan<- topicAnswer
+}
+
+type topicAnswer struct {
+	topic string
+	err   error
+}
+
+func (p reportTopicAck) WindowUntil(deadline func() time.Time) envoybustest.Sender {
+	return reportedTopicWindow{Sender: p.Publisher.WindowUntil(deadline), result: p.result}
+}
+
+type reportedTopicWindow struct {
+	envoybustest.Sender
+	result chan<- topicAnswer
+}
+
+func (w reportedTopicWindow) PublishAsync(item contracts.Envelope) <-chan error {
+	answer := w.Sender.PublishAsync(item)
+	relayed := make(chan error, 1)
+	go func() {
+		err := <-answer
+		relayed <- err
+		select {
+		case w.result <- topicAnswer{topic: item.Topic, err: err}:
+		default:
+		}
+	}()
+	return relayed
+}
+
+func (w reportedTopicWindow) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
+	sends := w.Sender.PublishBatchAsync(ctx, items)
+	relayed := make(chan envoybustest.BatchOutcome, 1)
+	go func() {
+		answered := <-sends.Outcome
+		relayed <- answered
+		for i, item := range items {
+			select {
+			case w.result <- topicAnswer{topic: item.Subject, err: envoybustest.BatchItemAnswer(i, answered)}:
+			default:
+			}
+		}
+	}()
+	return envoybustest.BatchSends{Answers: sends.Answers, Outcome: relayed}
+}
+
+func awaitTopicAck(t *testing.T, result <-chan topicAnswer, topic string) {
+	t.Helper()
+	answer := testwait.Receive(t, "the stream acknowledging the issue subject before the forward's deadline", result)
+	if answer.topic != topic {
+		t.Fatalf("the wait ended on the stream's answer to %s, want its answer to %s", answer.topic, topic)
+	}
+	if answer.err != nil {
+		t.Fatalf("publish to the issue subject: %v", answer.err)
 	}
 }

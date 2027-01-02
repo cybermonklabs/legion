@@ -8,15 +8,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -25,13 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleresolution"
-	"github.com/sjawhar/envoy/sessiontiming"
-	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // keptCopies is every copy the stream holds on role's kept lane, in the order the drain walks
@@ -68,35 +60,6 @@ func (r *roleRig) publisherOn(publisher Publisher) Deps {
 	return deps
 }
 
-// takenKeeps is a publisher whose first kept publishes are the test's own and whose every other
-// send is the publisher's it wraps: the nth kept publish the outbox makes is handed to the nth
-// taker, to make or to leave unmade, and that taker answers the outbox in its place, which is how
-// one wrapper drives each of the ways a keep can go. A keep past the takers is made as the wrapped
-// publisher makes it. keeps counts the kept publishes the outbox has made.
-type takenKeeps struct {
-	Publisher
-	keeps  atomic.Int32
-	takers []func(publish func() <-chan error) <-chan error
-}
-
-func (p *takenKeeps) WindowUntil(deadline func() time.Time) envoybustest.Sender {
-	return takenKeepsWindow{Sender: p.Publisher.WindowUntil(deadline), publisher: p}
-}
-
-type takenKeepsWindow struct {
-	envoybustest.Sender
-	publisher *takenKeeps
-}
-
-func (w takenKeepsWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *envoybustest.KeptCopyIdentity) <-chan error {
-	publish := func() <-chan error { return w.Sender.PublishStoredAsync(subject, item, msgID, identity) }
-	nth := int(w.publisher.keeps.Add(1))
-	if nth > len(w.publisher.takers) {
-		return publish()
-	}
-	return w.publisher.takers[nth-1](publish)
-}
-
 // lostKeepAck is a publisher whose first kept publish is made and then answered as a lost
 // acknowledgement: the stream stores the copy and the outbox is told nothing came back, which is
 // what a connection lost between the publish and its acknowledgement leaves behind
@@ -112,65 +75,12 @@ func lostKeepAck(publisher Publisher) *takenKeeps {
 	}}
 }
 
-// failedKeep is a publisher whose first kept publish sends nothing and fails: the keep that failed
-// left the stream holding nothing of the copy.
-func failedKeep(publisher Publisher) *takenKeeps {
-	return &takenKeeps{Publisher: publisher, takers: []func(func() <-chan error) <-chan error{
-		func(func() <-chan error) <-chan error {
-			return answered(fmt.Errorf("the kept copy was not stored: %w", envoybustest.ErrNotAcknowledged))
-		},
-	}}
-}
-
-// claimedUnderTheKeep is a publisher that runs the nth of claims before its nth kept publish, so
-// each claim lands inside the window that keep's own race leaves open: after the batch resolved
-// the role unheld and before the copy is on its lane (handOverKept). A batch whose keeps of one
-// role sit on one chain makes them in turn, each after the handover behind the one before it, so
-// a second claim named here is one that lands between two handovers.
-func claimedUnderTheKeep(publisher Publisher, claims ...func()) *takenKeeps {
-	takers := make([]func(func() <-chan error) <-chan error, 0, len(claims))
-	for _, claim := range claims {
-		takers = append(takers, func(publish func() <-chan error) <-chan error {
-			claim()
-			return publish()
-		})
-	}
-	return &takenKeeps{Publisher: publisher, takers: takers}
-}
-
 // keptPublish is one stored publish a test publisher took, with the subject and the Nats-Msg-Id it
 // was made under.
 type keptPublish struct {
 	subject string
 	msgID   string
 	item    contracts.Envelope
-}
-
-// keepRecorder is a test publisher with no NATS that takes every publish and records the kept
-// publishes among them, so a test can hold what the outbox kept against what it should have.
-type keepRecorder struct {
-	publishOnly
-	mu   sync.Mutex
-	kept []keptPublish
-}
-
-func (p *keepRecorder) WindowUntil(deadline func() time.Time) envoybustest.Sender {
-	return deadlineWindow{Sender: p, deadline: deadline}
-}
-
-func (p *keepRecorder) PublishAsync(contracts.Envelope) <-chan error { return answered(nil) }
-
-func (p *keepRecorder) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, _ *envoybustest.KeptCopyIdentity) <-chan error {
-	p.mu.Lock()
-	p.kept = append(p.kept, keptPublish{subject: subject, msgID: msgID, item: item})
-	p.mu.Unlock()
-	return answered(nil)
-}
-
-func (p *keepRecorder) keeps() []keptPublish {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return append([]keptPublish(nil), p.kept...)
 }
 
 // roleClaimStub is a role-claim store and session reader with one claim and no session at all,
@@ -185,8 +95,6 @@ type roleClaimStub struct {
 	seenAgo time.Duration
 	windows roleresolution.Windows
 }
-
-const retainedHolder = "ses_restored"
 
 func liveClaim(holder string) roleClaimStub {
 	return roleClaimStub{holder: holder, seenAgo: time.Millisecond, windows: roleresolution.Windows{Now: roleRigNow}}
@@ -238,29 +146,34 @@ func keptRoleEvent(t *testing.T, key, role string) (*store.Store, *events.Broker
 // bucket does not show, so there the service is asked.
 func TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept(t *testing.T) {
 	t.Parallel()
-	tooLong := strings.Repeat("r", 256)
-	t.Run("at listener", func(t *testing.T) {
+	t.Run("a name that no claim takes", func(t *testing.T) {
 		t.Parallel()
-		requireNothingKeptForNoRole(t, "-reviewer", nil)
-	})
-	t.Run("at listener, too long to claim", func(t *testing.T) {
-		t.Parallel()
-		requireNothingKeptForNoRole(t, tooLong, nil)
-	})
-	t.Run("at service", func(t *testing.T) {
-		t.Parallel()
-		// Stored settles the event, so that only the list of requests tells one from none.
-		served := &toldRoles{rest: rolesend.Answer{Outcome: rolesend.Stored}}
-		requireNothingKeptForNoRole(t, "-reviewer", served)
+		database, broker, event := keptRoleEvent(t, "T-1", "-reviewer")
+		publisher, served := &recordingPublisher{}, &toldRoles{rest: rolesend.Answer{Outcome: rolesend.Stored}}
+		deps := Deps{Store: database, Publisher: publisher, Broker: broker, RoleClaims: unclaimedRoles, Sessions: unclaimedRoles, RoleSender: served}
+
+		holding(t, deps).scan(context.Background(), unfenced{})
+
+		if publishedAt(t, database, event.ID) == nil {
+			_, failure, _ := eventState(t, database, event.ID)
+			t.Fatalf("the event of a role token no claim can name was not published: publish_error %v", failure)
+		}
+		if _, _, destinations := eventState(t, database, event.ID); !slices.Contains(destinations, subjectnamestest.RoleTopic("-reviewer")) {
+			t.Fatalf("published_destinations %v, want the skipped role route recorded reached", destinations)
+		}
+		if got, want := topicsOf(publisher.all()), []string{contracts.DispatchIssueSubject("TT", "T-1", event.Type)}; !slices.Equal(got, want) {
+			t.Fatalf("the batch published on %q, want %q alone", got, want)
+		}
 		if asked := served.requests(); len(asked) != 0 {
 			t.Fatalf("the role service got %+v, want nothing for a role that no session can hold", asked)
 		}
 	})
-	t.Run("at service, too long to claim", func(t *testing.T) {
+	t.Run("a name longer than the role bucket shows", func(t *testing.T) {
 		t.Parallel()
+		tooLong := strings.Repeat("r", 256)
 		database, broker, event := keptRoleEvent(t, "T-1", tooLong)
 		served := &toldRoles{rest: rolesend.Answer{Outcome: rolesend.Delivered}}
-		deps := Deps{Store: database, Publisher: &keepRecorder{}, Broker: broker, RoleClaims: unclaimedRoles, Sessions: unclaimedRoles, RoleSender: served}
+		deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker, RoleClaims: unclaimedRoles, Sessions: unclaimedRoles, RoleSender: served}
 
 		holding(t, deps).scan(context.Background(), unfenced{})
 
@@ -268,40 +181,6 @@ func TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept(t *testing.T) {
 			t.Fatalf("the role service got %d requests for event %d, want one for the role, whose holder it can know", len(asked), event.ID)
 		}
 	})
-}
-
-func requireNothingKeptForNoRole(t *testing.T, role string, sender rolesend.Sender) {
-	t.Helper()
-	database, broker, event := keptRoleEvent(t, "T-1", role)
-	publisher := &keepRecorder{}
-	deps := Deps{Store: database, Publisher: publisher, Broker: broker, RoleClaims: unclaimedRoles, Sessions: unclaimedRoles, RoleSender: sender}
-	instance := holding(t, deps).instance
-	// The first batch has no role reader, so it reaches the issue's topic and leaves the role
-	// route pending; the batch under test is the one whose only route left is that role, as
-	// TestABatchWhoseOnlyRouteLeftIsAnUnclaimedRoleKeepsItForTheNextHolder reads its own.
-	if _, err := scanBatch(context.Background(), Deps{Store: database, Publisher: publisher, Broker: broker}, unfenced{}, instance); err != nil {
-		t.Fatalf("scan the first batch: %v", err)
-	}
-	dueNow(t, database, event.ID)
-
-	batch, err := scanBatch(context.Background(), deps, unfenced{}, instance)
-	if err != nil {
-		t.Fatalf("scan the batch of the skipped role route: %v", err)
-	}
-
-	if publishedAt(t, database, event.ID) == nil {
-		_, failure, _ := eventState(t, database, event.ID)
-		t.Fatalf("the event of a role token no claim can name was not published: publish_error %v", failure)
-	}
-	if _, _, destinations := eventState(t, database, event.ID); !slices.Contains(destinations, subjectnamestest.RoleTopic(role)) {
-		t.Fatalf("published_destinations %v, want the skipped role route recorded reached", destinations)
-	}
-	if batch.published != 1 || batch.sent != 0 {
-		t.Fatalf("the batch = %+v, want it to publish the event with nothing sent", batch)
-	}
-	if kept := publisher.keeps(); len(kept) != 0 {
-		t.Fatalf("the outbox kept %d copies under a role token no claim can name, want none: %+v", len(kept), kept)
-	}
 }
 
 // claimUnder makes holder role's holder, registered with entry, as a session plugin's
@@ -331,21 +210,6 @@ func (r *roleRig) claimUnder(role, holder string, entry roleresolution.SessionEn
 func handedNow(t *testing.T, recv *receiver, what string) contracts.Envelope {
 	t.Helper()
 	return testwait.Receive(t, what+": the holder takes the forward the scan sent", recv.arrived)
-}
-
-type endlessLane struct {
-	KeptLaneReader
-	subject string
-	began   func()
-}
-
-func (l endlessLane) NextKeptMessage(ctx context.Context, subject string, after uint64, searched envoybustest.KeptSearch) (envoybustest.StoredMessage, envoybustest.KeptSearch, error) {
-	if subject != l.subject {
-		return l.KeptLaneReader.NextKeptMessage(ctx, subject, after, searched)
-	}
-	l.began()
-	<-ctx.Done()
-	return envoybustest.StoredMessage{}, searched, ctx.Err()
 }
 
 // eventIDs is the event id of each envelope, for a failure that reports what a holder received.

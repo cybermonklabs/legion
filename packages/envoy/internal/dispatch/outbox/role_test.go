@@ -21,14 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
@@ -121,7 +119,7 @@ func newRoleRigWithAckClock(t *testing.T, acknowledgement *clocktest.Fake) *role
 // expireForwardAck advances the bus's acknowledgement clock, leaving the flush on its own clock.
 func expireForwardAck(t *testing.T, ack *clocktest.Fake) {
 	t.Helper()
-	deadline := ack.Now().Add(roleForwardAckTimeout)
+	deadline := ack.Now().Add(forwardAnswerBound)
 	ack.AwaitArmedAt(t, "the forward's acknowledgement deadline", deadline)
 	crossDeadline(ack, deadline, func() {
 		ack.AwaitArmedAt(t, "the forward still waiting one tick before its acknowledgement deadline", deadline)
@@ -199,16 +197,6 @@ func (r *roleRig) registeredAt(t *testing.T, holder string, age time.Duration) {
 	if _, err := kv.Put(holder, record); err != nil {
 		t.Fatalf("register %s as last seen %s ago: %v", holder, age, err)
 	}
-}
-
-func (r *roleRig) registerThenClaim(holder, role string) error {
-	if err := r.sessions.Put(holder, roleresolution.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
-		return fmt.Errorf("register %s: %w", holder, err)
-	}
-	if _, _, err := r.registry.SetRole(holder, "test-machine", role, false); err != nil {
-		return fmt.Errorf("claim %s for %s: %w", role, holder, err)
-	}
-	return nil
 }
 
 // sessionBucket is the session bucket on the test's own connection, which these tests read and
@@ -421,7 +409,7 @@ func (m *markers) await(t *testing.T, client *envoybustest.Client, subject strin
 // agent subject, and lets it capture them all again when the returned func is called or the test
 // ends. A forward to any other holder is then stored nowhere, so nothing acknowledges it and
 // nothing else answers one: that is the shape a role forward goes unanswered in, and the batch
-// that sent it waits roleForwardAckTimeout. The holder's own subscription is handed the forward
+// that sent it waits forwardAnswerBound. The holder's own subscription is handed the forward
 // all the same, over core NATS. No client of the rig changes the narrowed list back.
 func (r *roleRig) narrowAgentCapture(t *testing.T, holders ...string) func() {
 	t.Helper()

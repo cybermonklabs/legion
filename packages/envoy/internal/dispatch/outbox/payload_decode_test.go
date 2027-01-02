@@ -392,7 +392,8 @@ func TestAChildEventThatDoesNotDecodeAsksForTheChildsProjectToo(t *testing.T) {
 		`{"child_key":7,"to":7}`:        {"TEST"},
 	} {
 		event := model.Event{ID: 42, Type: "child.status", IssueKey: new("TEST-1"), Project: "TEST", Payload: model.UndecodedEventPayload(raw)}
-		send := throughRoleService(event, "legion-test-test-1-architect", &roleForward{})
+		send := eventRoleForward(&batchEvent{pendingEvent: pendingEvent{event: event}}, "legion-test-test-1-architect",
+			roleResolution{resolution: roleresolution.Resolution{State: roleresolution.Unclaimed}})
 		if !slices.Equal(send.service.projects, want) {
 			t.Errorf("%s: the role service is asked for a holder who sees %v, want %v", raw, send.service.projects, want)
 		}

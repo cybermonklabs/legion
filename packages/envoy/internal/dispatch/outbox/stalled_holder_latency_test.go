@@ -32,7 +32,7 @@ func TestAForwardTheStreamDoesNotAcknowledgeDoesNotDelayAnotherIssuesEvents(t *t
 	held := rig.routedEvent(t, "T-1", stalledRole, model.Actor{Kind: "user", ID: "alice"})
 	testwait.Receive(t, "the stalled holder's forward", stalled.arrived)
 
-	ack.AwaitArmedAt(t, "the stalled forward waiting for the stream's acknowledgement", ack.Now().Add(roleForwardAckTimeout))
+	ack.AwaitArmedAt(t, "the stalled forward waiting for the stream's acknowledgement", ack.Now().Add(forwardAnswerBound))
 	rig.routedEvent(t, "T-2", liveRole, model.Actor{Kind: "user", ID: "alice"})
 	testwait.Receive(t, "T-2's forward while the stalled forward still waits for its acknowledgement", live.arrived)
 	if settled, state := settledState(t, rig.database, held.ID); settled {

@@ -192,7 +192,7 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 		case dest.forward.err != nil:
 			answer = failedAnswer(dest.forward.err)
 		default:
-			answer = dest.forward.send(ctx, deps, sender, routed, newKeptHandovers())
+			answer = dest.forward.send(ctx, deps, routed)
 		}
 		answerErr, err := testwait.ReceiveInHelper("publish", "the answer to "+dest.subject, answer)
 		if err != nil {

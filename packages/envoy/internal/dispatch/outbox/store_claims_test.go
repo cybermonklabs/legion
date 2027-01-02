@@ -8,7 +8,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -200,7 +199,7 @@ func resolvedRoleWrite(t *testing.T, deps Deps, role string, event int64, holder
 		pendingEvent: pendingEvent{event: model.Event{ID: event}},
 		destinationsOf: []destination{{
 			subject: subjectnamestest.RoleTopic(role), role: role,
-			forward: forwardOf("", role, contracts.Envelope{}, resolution, nil, resolvedAt),
+			forward: eventRoleForward(&batchEvent{}, role, roleResolution{resolution: resolution, at: resolvedAt}),
 		}},
 	}
 	reads, err := readGraphFacts(context.Background(), deps, []*batchEvent{routed})

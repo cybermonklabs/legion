@@ -50,24 +50,6 @@ func keyedClient(t *testing.T, url string) *envoybustest.Client {
 	return client
 }
 
-func holdKeptID(t *testing.T, client *envoybustest.Client, subject string, item contracts.Envelope, keyed bool) uint64 {
-	t.Helper()
-	msgID := envoybustest.KeptMsgID(envoybustest.MsgIDKey(item).String(), strings.TrimPrefix(item.Topic, contracts.RoleTopicPrefix))
-	if keyed {
-		msgID = envoybustest.StorageMsgID(msgID)
-	}
-	data, err := json.Marshal(item)
-	if err != nil {
-		t.Fatal(err)
-	}
-	planted := &natsgo.Msg{Subject: subject, Data: data, Header: natsgo.Header{natsgo.MsgIdHdr: {msgID}}}
-	ack, err := client.JS().PublishMsg(planted, natsgo.Context(testwait.Context(t)))
-	if err != nil || ack.Duplicate {
-		t.Fatalf("plant a message on %s: %+v, %v; want it stored", subject, ack, err)
-	}
-	return ack.Sequence
-}
-
 func keptLane(t *testing.T, client *envoybustest.Client, role string) []envoybustest.StoredMessage {
 	t.Helper()
 	return storedOn(t, client, envoybustest.KeptRoleSubject(role))

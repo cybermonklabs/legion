@@ -1,20 +1,16 @@
 package outbox
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -210,15 +206,6 @@ func (w *slowWalk) NextKeptMessage(_ context.Context, _ string, _ uint64, search
 	w.walks++
 	w.take()
 	return envoybustest.StoredMessage{}, searched, natsgo.ErrMsgNotFound
-}
-
-func storedKeep(t *testing.T, role, event string, seq uint64) envoybustest.StoredMessage {
-	t.Helper()
-	data, err := json.Marshal(keptItem(role, event))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return envoybustest.StoredMessage{Sequence: seq, Data: data}
 }
 
 type leadingCopies struct {
