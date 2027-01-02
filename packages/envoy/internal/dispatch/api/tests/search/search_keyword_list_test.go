@@ -684,11 +684,17 @@ func TestATitleThatHoldsEveryWordStandsInTheFirstPageBesideAFullKeywordList(t *t
 // word, the newest first in the keyword list. Only those past the hundredth place have a window, as
 // many as the walk over own windows reads. A hundred comments without the word are nearer to the
 // query. With the vector arms off, each comment past the hundredth place adds its place among the
-// windows of the comments that words find. With the arms on, the arm can find those comments, and its
-// list holds the hundred nearer ones, so each keeps its place in the keyword list alone.
+// windows of the comments that words find. With the arms on, the arm reaches the project and its
+// list of comments holds the hundred nearer ones alone, so each comment past the hundredth place,
+// which that list does not hold, adds its place by its own window after them: the list by meaning
+// is one list by similarity, and a row that words find and that list does not hold yet goes into it
+// by its own similarity (searchOwnWindowLegs). A second project holds two documents that hold another
+// word, each with one window farther from the query than a hundred documents without the word: with
+// the arms off each adds its place among the documents that words find, with the arms on its place
+// after the hundred that the arm lists.
 func TestARowPastTheHundredthPlaceOfItsKindTakesItsPlaceByItsOwnWindow(t *testing.T) {
 	t.Parallel()
-	const project, first, comments = "OWNL", contracts.SearchKindDepth, contracts.SearchKindDepth + searchkit.SearchOwnWindowCommentWindows
+	const project, pages, first, comments = "OWNL", "OWND", contracts.SearchKindDepth, contracts.SearchKindDepth + searchkit.SearchOwnWindowCommentWindows
 	for _, arms := range []bool{true, false} {
 		t.Run(fmt.Sprintf("vector arms %t", arms), func(t *testing.T) {
 			t.Parallel()
@@ -706,14 +712,26 @@ func TestARowPastTheHundredthPlaceOfItsKindTakesItsPlaceByItsOwnWindow(t *testin
 			for place := comments; place > 0; place-- {
 				keyword[place-1] = write("A farplace note", 600-place)
 			}
+			if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": pages, "name": pages + " project"}, "alice"); response.Code != http.StatusCreated {
+				t.Fatalf("create the project %s: status=%d body=%s", pages, response.Code, response.Body.String())
+			}
+			for n := range contracts.SearchKindDepth {
+				testserver.CreateProjectDocument(t, handler, pages, fmt.Sprintf("near-%03d.md", n), "A near page "+filteredMarker(n+1, 900-n)+".\n")
+			}
+			farther := map[string]int{
+				testserver.CreateProjectDocument(t, handler, pages, "far-one.md", "Farpage farpage farpage notes "+filteredMarker(1, 500)+".\n").ID: 1,
+				testserver.CreateProjectDocument(t, handler, pages, "far-two.md", "Farpage notes "+filteredMarker(2, 450)+".\n").ID:                 2,
+			}
 			testserver.AwaitBackgroundWrites(t, served)
 			testserver.WindowOwedOwners(t, deps)
 			apitest.ProcessAllPending(t, database, filteredEmbedder{})
 			apitest.DrainSearchItems(t, t.Context(), database)
 			apitest.SeedExec(t, database, "the windows of the first hundred comments with the word gone",
 				`delete from embeddings where kind = 'comment_block' and split_part(id, '#', 1) in (select 'comment/' || n from unnest($1::text[]) n)`, keyword[:first])
+			listed := 0
 			if arms {
-				buildWalkTwinGraphs(t, database, project)
+				buildWalkTwinGraphs(t, database, project, pages)
+				listed = contracts.SearchKindDepth
 			}
 			hits := map[string]displaymodel.SearchResult{}
 			for offset, limit := 0, 50; offset == len(hits); offset += limit {
@@ -728,9 +746,9 @@ func TestARowPastTheHundredthPlaceOfItsKindTakesItsPlaceByItsOwnWindow(t *testin
 			}
 			var wrong []string
 			for at, id := range keyword {
-				want, walked := 1/float64(searchkit.SearchFusionKForTest+at+1), !arms && at >= first
+				want, walked := 1/float64(searchkit.SearchFusionKForTest+at+1), at >= first
 				if walked {
-					want += 1 / float64(searchkit.SearchFusionKForTest+at-first+1)
+					want += 1 / float64(searchkit.SearchFusionKForTest+listed+at-first+1)
 				}
 				hit, answered := hits[id]
 				if !answered || math.Abs(hit.Rank-want) > 1e-12 || walked != (hit.BlockID != nil) {
@@ -739,6 +757,18 @@ func TestARowPastTheHundredthPlaceOfItsKindTakesItsPlaceByItsOwnWindow(t *testin
 			}
 			if len(wrong) > 0 {
 				t.Errorf("%d of %d comments hold another rank than their places give, or another block: %v", len(wrong), comments, wrong[max(0, len(wrong)-3):])
+			}
+			byWords := apitest.SearchResponseOn(t, handler, "/api/v1/search/results", url.Values{"q": {"farpage"}, "project": {pages}, "keywords_only": {"true"}}.Encode()).Results
+			found := apitest.SearchResponseOn(t, handler, "/api/v1/search/results", url.Values{"q": {"farpage"}, "project": {pages}, "limit": {"50"}}.Encode())
+			if len(byWords) != len(farther) || found.Degraded != "" {
+				t.Fatalf("the documents' words find %d documents, and their search is degraded %q, want the %d farther documents and no mark", len(byWords), found.Degraded, len(farther))
+			}
+			for at, byWord := range byWords {
+				want := 1/float64(searchkit.SearchFusionKForTest+at+1) + 1/float64(searchkit.SearchFusionKForTest+listed+farther[byWord.ID])
+				hit := apitest.SearchResultOf(found, "document", byWord.ID)
+				if hit == nil || math.Abs(hit.Rank-want) > 1e-12 || hit.BlockID == nil {
+					t.Errorf("the document at keyword place %d, %d of the farther ones by meaning, answers %+v, want rank %v and its window's block", at+1, farther[byWord.ID], hit, want)
+				}
 			}
 		})
 	}
