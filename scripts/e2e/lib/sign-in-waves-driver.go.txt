@@ -138,7 +138,11 @@ func newWavesSide(t *testing.T, name, binary string, count, endedRows int, size 
 		human := fmt.Sprintf("ada-%d@example.com", i)
 		accounts[i], registrars[i], kinds[human] = owners[i]+"="+project+"="+human, registrarAccount+"="+owners[i], projectaccess.MemberFull
 	}
-	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{project: {Visibility: "public"}}, kinds)
+	newDispatch := projectaccesstest.NewReleasedServer
+	if name == "candidate" {
+		newDispatch = projectaccesstest.NewServer
+	}
+	dispatch := newDispatch(t, map[string]projectaccesstest.Row{project: {Visibility: "public"}}, kinds)
 	cutToken := filepath.Join(t.TempDir(), "nats-token")
 	writeCutToken := func() {
 		claims := cluster.Claims(cutBroker, "envoy-nats")
