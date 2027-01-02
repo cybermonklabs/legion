@@ -49,6 +49,7 @@ test("a tab that can carry a count holds a place of two small figures from its f
     expect(classes(held)).toEqual(expect.arrayContaining(FIGURE));
     expect(classes(held).some((name) => name.startsWith("before:"))).toBe(false);
     expect(held?.childNodes).toHaveLength(0);
+    expect(held).not.toHaveAttribute("data-kept");
     expect(documents.textContent).toBe("Documents");
     expect(screen.getByRole("tab", { name: "Issues" }).children).toHaveLength(0);
 
