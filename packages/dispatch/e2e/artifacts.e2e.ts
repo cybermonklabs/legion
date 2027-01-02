@@ -1308,6 +1308,14 @@ test("an existing image whose artifact read fails can be retried", async ({ page
   await expect(page.getByRole("img", { name: "diagram.png version 1" })).toBeVisible();
 });
 
+async function scrollToLastOption(options: Locator): Promise<void> {
+  await options.evaluate((list) => {
+    const panel = list.parentElement;
+    if (panel === null) throw new Error("The option list has no scrolling panel.");
+    panel.scrollTop = panel.scrollHeight;
+  });
+}
+
 test("the Spec version picker fetches its history only on open and as it scrolls", async ({
   page,
 }) => {
@@ -1360,11 +1368,7 @@ test("the Spec version picker fetches its history only on open and as it scrolls
   await expect(options.getByRole("option", { name: "Version 1, Approved" })).toBeVisible();
   await expect(options.getByRole("option", { name: "Version 3 — Draft 3" })).toHaveCount(0);
   expect(pages).toEqual(["0"]);
-  await options.evaluate((list) => {
-    const panel = list.parentElement;
-    if (panel === null) throw new Error("The option list has no scrolling panel.");
-    panel.scrollTop = panel.scrollHeight;
-  });
+  await scrollToLastOption(options);
   const older = options.getByRole("option", { name: "Version 3 — Draft 3" });
   await expect(older).toBeVisible();
   expect(pages).toEqual(["0", "50"]);
@@ -1376,6 +1380,42 @@ test("the Spec version picker fetches its history only on open and as it scrolls
       name: "Version Version 3 — Draft 3",
     })
   ).toBeVisible();
+});
+
+test("a version that was sent back for changes is reached by scrolling past the newest 50", async ({
+  page,
+}) => {
+  await createProject({ key: "OPS", name: "Ops" });
+  const issue = await createIssue({
+    project: "OPS",
+    spec: "# Spec\n\nReviewed text.\n",
+    title: "A document with an old review",
+  });
+  const id = issue.primary_artifact_id;
+  const review = await reviewArtifact(id, {
+    reason: "Name the rollback path.",
+    state: "changes_requested",
+  });
+  expect(review.version).toBe(1);
+  await editArtifact(
+    id,
+    { ops: [{ op: "replace", find: "Reviewed text.", with: "Revised text." }] },
+    { as: "agent" }
+  );
+  for (let number = 3; number <= 52; number++) {
+    expect((await createNamedVersion(id, `Draft ${number}`)).number).toBe(number);
+  }
+
+  await page.goto(`/issues/${issue.key}/spec`);
+  await viewPanel(page, "Spec").getByLabel("Version", { exact: true }).click();
+  const options = page.getByRole("listbox", { name: "Version options" });
+  const reviewed = options.getByRole("option", { exact: true, name: "Version 1" });
+  await expect(options.getByRole("option", { name: "Version 3 — Draft 3" })).toBeVisible();
+  await expect(reviewed).toHaveCount(0);
+  await scrollToLastOption(options);
+  await reviewed.click();
+  await expect(page).toHaveURL(/\?v=1$/u);
+  await expect(viewPanel(page, "Spec")).toContainText("Reviewed text.");
 });
 
 test("an out-of-schema document names its repair and uploads replacement markdown", async ({
