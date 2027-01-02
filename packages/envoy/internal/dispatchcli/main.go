@@ -53,7 +53,9 @@ func newProgram(getenv func(string) string, stdio Stdio, decls []tools.Declarati
 		Environment: environmentHelp, OutputHelp: outputHelp,
 	}
 	if len(decls) > 0 {
-		program.Tools = decls
+		lossy := append([]tools.Declaration(nil), decls...)
+		lossy[0].Guards, lossy[0].Right = nil, ""
+		program.Tools = lossy
 	}
 	frame := &runtimeFrame{
 		getenv: func(name string) string {
