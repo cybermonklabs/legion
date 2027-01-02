@@ -350,6 +350,7 @@ Do these steps in this order:
 2. Update the auth service to the release of this plugin or a later one, and then the read service, as on Google.
 3. Make the stores with the hub's `topology` input, which needs a hub of three servers.
    In `topology.stores`, list `ENVOY_MAILBOXES`, `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_private_projects` and `KV_envoy_session_records`.
+   They count for 109 GiB of the hub's `maxFileStoreGb`, whose default is 9, so raise that input first and leave room for the log.
    The listener makes the log, `ENVOY_NOTIFICATIONS`.
 4. Run the topology job once more when the log stands, [as for a new hub](#start-the-message-server-listener-and-dispatch-in-one-update).
    It then makes fan-out's readers of the log and [turns on `deny_delete` and `deny_purge`](docs/nats-hub.md#the-auth-service), for which fan-out waits.
@@ -357,6 +358,7 @@ Do these steps in this order:
 
 The container `fanout` of a task starts once the container `fanout-nats-token` has written the first token.
 Where it does not start, the log of `fanout-nats-token` says why.
+
 The inputs `image`, `natsUrls`, `natsAudience`, `instructionsFrom`, `quietCopies` and `replicas` are those of `gcp:Fanout`.
 One hub holds the log and the mailboxes, so there is no `nativeNatsUrls`.
 `cpu` and `memory` are in the units of an ECS task, `2048` and `8192` by default.
