@@ -77,7 +77,7 @@ exec)
   fi
   [ "$pod" = runner-0 ] && exec "$@"
   up || { echo "Error from server (NotFound): pods" >&2; exit 1; }
-  if [ "$2" = server-log-read ]; then exec cat "$F/root/log"; fi
+  if [ "$2" = server-log-read ]; then exec jq -c --arg since "${*: -1}" 'select(.time >= $since)' "$F/root/log"; fi
   args=("$@")
   args=("${args[@]//\/usr\/local\/bin\//"$F/root/usr/local/bin/"}")
   args=("${args[@]//\/proc\/1\//"$F/root/"}")
@@ -94,8 +94,10 @@ echo "$*" >>"$F/verbs"
 case $1 in
 start | rollout)
   touch "$F/up"
-  echo '{"message":"dispatch: built an owed index","index":"public.an_index","table":"public.graph_tuples","took":"2s"}' >>"$F/root/log"
-  [ -e "$F/silent" ] || echo '{"message":"dispatch: version pass deferred"}' >>"$F/root/log" ;;
+  [ ! -e "$F/runs-it-already" ] || exit 0
+  now=$(date -u +%FT%TZ)
+  echo '{"time":"'"$now"'","message":"dispatch: built an owed index","index":"public.an_index","table":"public.graph_tuples","took":"2s"}' >"$F/root/log"
+  [ -e "$F/silent" ] || echo '{"time":"'"$now"'","message":"dispatch: version pass deferred"}' >>"$F/root/log" ;;
 up) echo '{"data": {"run": "a-run"}}' >"$F/configmap/lock" ;;
 replay-mix) rm -f "$F/up"; [ ! -e "$F/no-load" ] || { echo "a-planted-word" >&2; exit 7; } ;;
 down) rm -f "$F/up" "$F/configmap/lock" ;;
@@ -567,6 +569,33 @@ func TestABuildInTheClusterThatRefusesAMigrationOfTheCopyEndsTheRun(t *testing.T
 	c.write(t, "root/usr/local/bin/envoy-dispatch", "#!/bin/sh\necho 'versions: schema_migrations records 3 versions'\necho 'versions: REFUSED'\n")
 	if _, err := c.Roll(ctx, onesource.Original, onesource.Fill); err == nil || !strings.Contains(err.Error(), "refuses a migration of the database") {
 		t.Errorf("a build that refuses a migration gives %v", err)
+	}
+}
+
+func TestARollWaitsForTheWordOfTheWorkerThatRunsAfterIt(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, file string
+		there      bool
+	}{
+		{"the image runs already, so the worker stays and has said it before", "runs-it-already", true},
+		{"another worker comes and is silent", "silent", false},
+	} {
+		in := inCluster(t)
+		if _, err := in.Clone(t.Context(), 1, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := in.Serve(t.Context(), onesource.Original); err != nil {
+			t.Fatal(err)
+		}
+		in.write(t, c.file, "")
+		for began := time.Now().Unix(); time.Now().Unix() == began; {
+			time.Sleep(time.Millisecond)
+		}
+		_, err := in.Roll(t.Context(), onesource.Original, onesource.Fill)
+		if (err == nil) != c.there || err != nil && (!strings.Contains(err.Error(), "did not say that it leaves the old versions") || strings.Contains(err.Error(), "no such pod")) {
+			t.Errorf("%s: the roll says %v", c.name, err)
+		}
 	}
 }
 

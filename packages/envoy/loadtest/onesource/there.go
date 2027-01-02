@@ -114,6 +114,7 @@ type There struct {
 	started bool
 	serving bool
 	build   Build
+	since   time.Time
 	ended   map[Build][]string
 	carried map[Build]bool
 	learnt  map[Build]bool
@@ -415,15 +416,15 @@ func (t *There) serve(ctx context.Context, build Build) error {
 	if err := t.public(ctx, verbTakes); err != nil {
 		return err
 	}
-	since := time.Now()
+	t.since = time.Now()
 	if err := t.call(ctx, "start", t.filled(t.Start, build)); err != nil {
 		return Fail("starting the servers", err)
 	}
 	t.serving, t.build = true, build
-	if err := t.deferred(ctx, since); err != nil {
+	if err := t.deferred(ctx); err != nil {
 		return err
 	}
-	if err := t.searched(ctx, since); err != nil {
+	if err := t.searched(ctx); err != nil {
 		return err
 	}
 	if t.distant == nil {
@@ -551,11 +552,11 @@ func (t *There) pods(ctx context.Context, which string) ([]string, error) {
 	return names, nil
 }
 
-func (t *There) searched(ctx context.Context, since time.Time) error {
+func (t *There) searched(ctx context.Context) error {
 	looked := time.Now().Add(t.Looks)
 	if err := t.on(ctx, func(db *pgx.Conn) error {
 		keys, err := settling{
-			Range: t.Range, Whole: t.Whole, Upkept: t.Upkept, Dropped: t.dropped, Owing: func(ctx context.Context) ([]string, error) { return t.owing(ctx, since, looked) },
+			Range: t.Range, Whole: t.Whole, Upkept: t.Upkept, Dropped: t.dropped, Owing: func(ctx context.Context) ([]string, error) { return t.owing(ctx, looked) },
 			Wait: IndexWait{Still: indexedStill, Most: indexedMost, Repair: t.Indexed, Every: searchedEvery, Close: t.CloseRepair},
 		}.end(ctx, t.Log, db)
 		t.ended = endedBy(t.ended, t.build, keys)
@@ -568,7 +569,7 @@ func (t *There) searched(ctx context.Context, since time.Time) error {
 		return err
 	}
 	for _, worker := range workers {
-		said, err := t.said(ctx, worker, since)
+		said, err := t.said(ctx, worker)
 		if err != nil {
 			return err
 		}
@@ -577,14 +578,14 @@ func (t *There) searched(ctx context.Context, since time.Time) error {
 	return nil
 }
 
-func (t *There) owing(ctx context.Context, since, looked time.Time) ([]string, error) {
+func (t *There) owing(ctx context.Context, looked time.Time) ([]string, error) {
 	workers, err := t.pods(ctx, serverPods+t.Worker)
 	if err != nil {
 		return nil, err
 	}
 	var logs [][][]byte
 	for _, worker := range workers {
-		said, err := t.said(ctx, worker, since)
+		said, err := t.said(ctx, worker)
 		if err != nil {
 			return nil, err
 		}
@@ -593,22 +594,22 @@ func (t *There) owing(ctx context.Context, since, looked time.Time) ([]string, e
 	return SearchesOwed(logs, looked, time.Now()), nil
 }
 
-func (t *There) said(ctx context.Context, worker string, since time.Time) ([]byte, error) {
-	said, err := t.got(ctx, "exec", worker, "-c", "envoy-dispatch", "--", "/opt/loadgen/loadgen", "server-log-read", "-dir", "/var/run/server-log", "-since-time", since.UTC().Format(time.RFC3339))
+func (t *There) said(ctx context.Context, worker string) ([]byte, error) {
+	said, err := t.got(ctx, "exec", worker, "-c", "envoy-dispatch", "--", "/opt/loadgen/loadgen", "server-log-read", "-dir", "/var/run/server-log", "-since-time", t.since.UTC().Format(time.RFC3339))
 	if err != nil {
 		return nil, Fail("the log of a worker", err)
 	}
 	return said, nil
 }
 
-func (t *There) deferred(ctx context.Context, since time.Time) error {
+func (t *There) deferred(ctx context.Context) error {
 	workers, err := t.pods(ctx, serverPods+t.Worker)
 	if err != nil {
 		return err
 	}
 	for _, worker := range workers {
 		for end := time.Now().Add(t.Deferred); ; {
-			said, err := t.said(ctx, worker, since)
+			said, err := t.said(ctx, worker)
 			if err != nil {
 				return err
 			}
@@ -1102,7 +1103,6 @@ func (t *There) Roll(ctx context.Context, from, to Build) (Waits, error) {
 	if err := t.public(ctx, verbTakes); err != nil {
 		return Waits{}, err
 	}
-	since := time.Now()
 	answer, err := t.distant.Ask(ctx, Asking{Do: DoBeside, Server: t.Server}, func(ctx context.Context) error {
 		return t.call(ctx, "roll-"+Word(to), t.filled(t.Cluster.Roll, to))
 	})
@@ -1114,7 +1114,10 @@ func (t *There) Roll(ctx context.Context, from, to Build) (Waits, error) {
 		return waits, Fail("moving the servers to a later build", err)
 	}
 	t.build = to
-	if err := errors.Join(t.deferred(ctx, since), t.searched(ctx, since), t.carry(ctx, to)); err != nil {
+	if err := t.deferred(ctx); err != nil {
+		return waits, err
+	}
+	if err := errors.Join(t.searched(ctx), t.carry(ctx, to)); err != nil {
 		return waits, err
 	}
 	return waits, t.knows(ctx)
