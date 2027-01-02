@@ -15,7 +15,7 @@ import (
 // names has a package of its own.
 
 func LiveCloseChecksForTest(ctx context.Context, q core.Queryer, documents docs.API, artifactID string) ([]displaymodel.CheckBlock, error) {
-	projection, err := liveVerification(ctx, documents, artifactID)
+	projection, err := checkkit.LiveVerification(ctx, documents, artifactID)
 	if err != nil {
 		return nil, err
 	}

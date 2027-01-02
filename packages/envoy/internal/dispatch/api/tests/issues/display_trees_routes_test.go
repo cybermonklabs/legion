@@ -161,6 +161,8 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: issues.DecisionEntryForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the decisions read", Only: nil},
 	{Row: issues.DecisionEntryForTest{}, Field: "Answer", Form: apitest.TreeSibling, Mode: nil, Reads: "the decisions read", Only: nil},
 	{Row: displaymodel.CheckBlock{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the results reads", Only: nil},
+	{Row: displaymodel.CheckLine{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "include=checks of GET /api/v2/issues/{key}", Only: nil},
+	{Row: displaymodel.CheckWithHeads{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "include=check_heads of GET /api/v2/issues/{key}", Only: nil},
 	{Row: displaymodel.CheckResult{}, Field: "Observed", Form: apitest.TreeSibling, Mode: nil, Reads: "the results reads", Only: nil},
 	{
 		Row: displaymodel.IssueTreeNode{}, Field: "Text", Form: apitest.TreeSibling, Mode: kindMode, Reads: "GET /api/v2/issues/{key}/tree", Only: nil},

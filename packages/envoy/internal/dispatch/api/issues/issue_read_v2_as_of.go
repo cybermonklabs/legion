@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -16,9 +17,10 @@ import (
 // IssueReadAtACutText says what the /api/v2 read of one issue answers at a past time and what it refuses there.
 const IssueReadAtACutText = "At a cut the route reads the issue from its newest state event at or before the cut, with the documents " +
 	"that existed then and have not been removed since, and an issue made after the cut is 404 ISSUE_NOT_FOUND. include= answers blocks, " +
-	"comment_count, open_asks, children, progress and approval_gate from the same time: progress.tasks counts the " +
+	"comment_count, open_asks, children, progress, approval_gate, checks and check_heads from the same time: progress.tasks counts the " +
 	"task items of the primary document's newest version at the cut, and plan_needed_by and a child's plan_needs are " +
-	"absent. include= with design_gates, reach, referenced_by_count, legion, blocker_evidence, plan_needs, " +
+	"absent. checks and check_heads hold the checks of the document then with the results recorded by then, and compare nothing, " +
+	"so at= is 400 AS_OF_NOT_SERVED. include= with design_gates, reach, referenced_by_count, legion, blocker_evidence, plan_needs, " +
 	"pull_request, conversation_nodes, check_in, check_in_reminders, timeline or milestones is 400 AS_OF_NOT_SERVED at a cut, and the refusal names the member: no " +
 	"record gives it at a past time."
 
@@ -39,13 +41,14 @@ var issueMembersNotReadAtACut = []struct{ name, reason string }{
 
 const checkInAtTheCut = "A check-in keeps only its newest state, and its reminders are read with it."
 
-// RefuseIssueReadAtCut refuses the members of the /api/v2 read of one issue that no record gives at a
-// past time. The handler calls it before it reads anything.
-func RefuseIssueReadAtCut(w http.ResponseWriter, r *http.Request, include []string) bool {
+// RefuseIssueReadAtCut refuses what the query of the /api/v2 read of one issue asks that no record gives
+// at a past time. The handler calls it before it reads anything.
+func RefuseIssueReadAtCut(w http.ResponseWriter, r *http.Request, query IssueReadV2Query) bool {
 	refusals := make([]error, len(issueMembersNotReadAtACut))
 	for index, member := range issueMembersNotReadAtACut {
-		refusals[index] = apiform.RefuseFormAtCut(r.Context(), slices.Contains(include, member.name), "include="+member.name, strings.TrimSuffix(member.reason, "."))
+		refusals[index] = apiform.RefuseFormAtCut(r.Context(), slices.Contains(query.Include, member.name), "include="+member.name, strings.TrimSuffix(member.reason, "."))
 	}
+	refusals = append(refusals, apiform.RefuseFormAtCut(r.Context(), query.At != checkkit.NoCommitNamed, "at", "where a commit stands is a GitHub read now"))
 	return core.RefuseAtCut(w, r, refusals...)
 }
 
@@ -56,9 +59,25 @@ func IssueReadAbsentFields() []asof.AbsentField {
 		{Pointer: "/components/unknown", Reason: asof.ReasonComponents, StillRequired: requiredByComponentsLine},
 		{Pointer: "/plan_needed_by", Reason: selectedPlanNeedsAtTheCut},
 		{Pointer: "/children/*/plan_needs", Reason: selectedPlanNeedsAtTheCut},
-	}, asof.StillRequiring(sharedWithInboxRow, asof.AskFields("/open_asks/*"),
+		{Pointer: "/checks/*/deciding_results/*/commit_answer", Reason: asof.ReasonGitHub},
+		{Pointer: "/checks/*/deciding_results/*/check_words_moved", Reason: asof.ReasonUndatedBlockIndex},
+		{Pointer: "/checks/*/deciding_results/*/not_counted", Reason: asof.ReasonResultQualification},
+		{Pointer: "/check_heads/*/compared_with", Reason: asof.ReasonGitHub},
+		{Pointer: "/check_heads/*/compared_nothing", Reason: asof.ReasonGitHub},
+		{Pointer: "/check_heads/*/ci", Reason: asof.ReasonGitHub},
+		{Pointer: "/check_heads/*/sha256", Reason: asof.ReasonUndatedBlockIndex},
+	}, checkFieldsAtACut("/checks/*"), checkFieldsAtACut("/check_heads/*"), asof.StillRequiring(sharedWithInboxRow, asof.AskFields("/open_asks/*"),
 		"/open_asks/*/anchor/block_id", "/open_asks/*/approval/documents",
 	), asof.DocumentFields("/artifacts/*"), asof.DocumentFields("/approval_gate/*"))
+}
+
+func checkFieldsAtACut(check string) []asof.AbsentField {
+	return []asof.AbsentField{
+		{Pointer: check + "/pass_stands", Reason: asof.ReasonGitHub},
+		{Pointer: check + "/ci_unread", Reason: asof.ReasonGitHub},
+		{Pointer: check + "/version", Reason: asof.ReasonUndatedBlockIndex},
+		{Pointer: check + "/repo", Reason: asof.ReasonCheckRepository},
+	}
 }
 
 const sharedWithInboxRow = "GET /api/v2/me/inbox answers this same schema, and packages/envoy-client reads each ask of the Inbox as an InboxRow of packages/contracts, whose type requires this member."

@@ -1,8 +1,6 @@
 package checks
 
 import (
-	"context"
-
 	"fmt"
 	"net/http"
 
@@ -23,11 +21,6 @@ import (
 )
 
 var resultMissingRefusal = apicode.Refusal{Condition: apicode.ResultMissing, Code: apicode.ResultNotFound}
-
-const (
-	reasonNoPullRequest = "no_pull_request"
-	reasonNoRepository  = "no_repository"
-)
 
 type issueChecksV2Query struct {
 	core.PageQuery `dispatch:"private"`
@@ -90,21 +83,11 @@ func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	trees.Resolve()
 	checks := make([]checkV2, len(read.Checks))
 	for index, check := range read.Checks {
-		checks[index] = checkV2{CheckBlock: check, ComparedNothing: comparedNothingV2(r.Context(), reader, check)}
+		checks[index] = checkV2{CheckBlock: check, ComparedNothing: reader.NothingComparedV2(r.Context(), check)}
 	}
 	routing.WriteJSON(w, http.StatusOK, issueChecksV2{
 		Page: core.PageOf(checks, query.PageQuery), Issue: read.Issue, VerificationArtifactID: read.VerificationArtifactID,
 	})
-}
-
-func comparedNothingV2(ctx context.Context, reader *checkkit.ComparisonReader, check displaymodel.CheckBlock) string {
-	if check.ComparedNothing != model.ReasonNoPullRequestOrBranch {
-		return check.ComparedNothing
-	}
-	if repo, answered := reader.RepositoryOf(ctx, check.IssueKey); answered && repo == nil {
-		return reasonNoRepository
-	}
-	return reasonNoPullRequest
 }
 
 func (s *Server) putResultStateV2(w http.ResponseWriter, r *http.Request) {

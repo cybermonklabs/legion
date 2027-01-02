@@ -227,6 +227,8 @@ const (
 		"(searchkit's suggestionFromResult)"
 	noTextOnTheIssuesDocuments = "the issue read builds its document rows with no include " +
 		"(ArtifactRowsV2 with an empty ArtifactV2Include), and a markdown and its asks are include=text's"
+	noRunOfTheWalksChecks = "ci_results holds what Dispatch reads from the CI runs of a check, and the walk's checks " +
+		"name no CI run"
 	noBlockAboveABroadcastCopy = "each recipient's message is the copy the broadcast sent, which replies to " +
 		"nothing (broadcasts.go, which writes every copy with no in_reply_to)"
 	noBlockAboveAThreadRead = "the read answers the thread's root whatever message its path names " +

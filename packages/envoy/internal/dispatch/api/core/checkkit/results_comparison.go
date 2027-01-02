@@ -109,6 +109,7 @@ type ComparisonReader struct {
 	storedPulls       delivery.StoredCommitPulls
 	recordedAnswer    bool
 	mergesCompared    bool
+	storedAnswersAhead
 }
 
 type applyKey struct {
@@ -247,6 +248,7 @@ func (c *ComparisonReader) Answer(ctx context.Context, check *displaymodel.Check
 // learn that one merge of the issue holds another, and a later choice depends on that.
 func (c *ComparisonReader) PrepareAnswers(ctx context.Context, issueKey string, checks []displaymodel.CheckBlock, gate *CiGate) error {
 	c.settleComparisons(ctx, checks)
+	c.branchesAhead(ctx, checks)
 	c.prefetchBranchComparisons(ctx, checks)
 	c.forgetMergeChoices()
 	headCI, err := Of(c.server).DeriveCIResults(ctx, c, issueKey, checks, gate)

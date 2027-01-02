@@ -4,8 +4,10 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
@@ -19,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/issues/{key}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight:      routing.SightPath,
 		OwnerRules: []ownerrule.Rule{store.OwnerCountsIssueRuns},
-		Read:       core.AnswersAtACut(core.ReadNoHistory, apiissues.IssueReadAtACutText),
+		Read:       core.AnswersAtACut(core.ReadNoHistoryNoted("With include=checks or include=check_heads: "+checkkit.IssueResultsWriteNote), apiissues.IssueReadAtACutText),
 		Judge:      &routing.JudgeAdmission{Queries: []url.Values{{}, {"exclude": {"artifacts"}}}},
 		Description: "Read one issue: its own fields, and artifacts, its documents, files and images in " +
 			"creation order as GET /api/v2/issues/{key}/artifacts lists them. exclude=artifacts leaves artifacts " +
@@ -90,7 +92,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"omitted_asks for unreadable waits. ask_details gives the current title, state, recipient and issue for " +
 			"each readable ask wait. expected_at, expected_first_at, expected_set_at and expected_set_by give " +
 			"the current delivery estimate, first estimate, recording time and writer. Dispatch reads these " +
-			"members only when include= names them. 404 ISSUE_NOT_FOUND for an issue " +
+			"members only when include= names them. checks gives the checks of its Verification document in the order of the " +
+			"document, each as one short line: its words, when and branches it applies to, whether a pass stands and why, " +
+			"deciding_results, the few results that its state comes from, and result_count. check_heads gives the same checks with " +
+			"every member that GET /api/v2/issues/{key}/checks gives them but results: what each was compared with, pass_stands " +
+			"with its subjects, and ci; and ci_results, the results that Dispatch reads from CI runs. Both are [] where the issue has no " +
+			"Verification document. at=<commit>, " + commitid.Words + ", compares the checks with that one commit in place of the heads and " +
+			"the merges of the issue's pull requests; any other value, and an at= with neither of the two, is 400 INVALID_QUERY. " +
+			"404 ISSUE_NOT_FOUND for an issue " +
 			"that does not exist. include=blocker_evidence adds the facts needed to check when a code dependency merged. " +
 			"It includes the issue's creation time and each move out of done through the returned last_seq. " +
 			"It lists generation starts in generation order, using the earlier of Dispatch's first observation " +
@@ -123,6 +132,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:        apiissues.IssueReadV2Query{},
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueReadV2{}},
 		AbsentFields: apiissues.IssueReadAbsentFields(),
-		Refusals:     []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.FormNotServedAtACutRefusal},
+		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.FormNotServedAtACutRefusal,
+			apicode.Refusal{Condition: apicode.IssueChecksAtNotCommit, Code: apicode.InvalidQuery}),
 	}
 })
