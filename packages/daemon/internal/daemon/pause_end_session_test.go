@@ -3,17 +3,21 @@ package daemon
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -110,30 +114,139 @@ func TestProjectPauseKeepsTheRunningWorkerAndController(t *testing.T) {
 	}
 }
 
-func TestProjectPauseStartsNothingAndKeepsBacklogStoppedOnResume(t *testing.T) {
-	t.Parallel()
-	t.Run("operator", func(t *testing.T) { checkPauseAndBacklog(t, false) })
-	t.Run("controller", func(t *testing.T) { checkPauseAndBacklog(t, true) })
+type commandPauseRuntime struct {
+	*pauseRuntime
+	taskway.Launcher
 }
 
-func checkPauseAndBacklog(t *testing.T, controllerActs bool) {
+func TestProjectPauseHoldsCommandTaskAndKeepsBacklogStoppedOnResume(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"unpaused", "operator", "controller"} {
+		t.Run(mode, func(t *testing.T) { checkPauseAndBacklog(t, mode) })
+	}
+}
+
+func checkPauseAndBacklog(t *testing.T, mode string) {
 	t.Helper()
-	r := newPauseDaemonRig(t, nil)
+	const taskText = "Update the issue's deployment manifest."
+	r := newPauseDaemonRig(t, func(cfg *config.Config) {
+		cfg.ACPRoles = []claim.Role{claim.RoleImplementer}
+		cfg.WorkerWakesPerMinute = 0
+		cfg.AdmissionCap = 8
+	})
+	rt := commandPauseRuntime{pauseRuntime: r.rt, Launcher: agentProgramRuntime{Runtime: r.rt}}
+	r.o.runtime = fakeRuntime(rt, r.built).runtime
 	active, parked, queued := r.issue(1), r.issue(2), r.issue(3)
+	work := r.taskWorkForBacklog(parked)
+	var tasks *taskIssueQueue
+	r.o.taskQueue = func(q *taskIssueQueue) { tasks = q }
 	worker := r.running(active, claim.RoleImplementer, supervise.StateIdle)
-	backlog := r.running(parked, claim.RoleImplementer, supervise.StateIdle)
+	backlog := inIssueWorkspace(r.running(parked, claim.RoleImplementer, supervise.StateIdle))
 	r.seed(r.root(active, phase.Implementing), worker)
-	r.seed(r.root(parked, phase.Implementing), backlog)
+	r.seed(r.taskRoot(parked), backlog)
+	r.seed(r.taskRoot(queued))
+	waiting := r.token(queued, claim.RoleImplementer)
+	parkedAttempt := work.giveTask(parked, claim.RoleImplementer, "")
 	r.boot()
+	work.awaitGiven(claim.RoleImplementer, parked)
+	parkedLaunches, err := r.st.TaskClaimLaunches(r.ctx, backlog.Token)
+	if err != nil || len(parkedLaunches) != 1 || parkedLaunches[0].Attempt != parkedAttempt ||
+		parkedLaunches[0].ProcessGeneration != backlog.Generation || parkedLaunches[0].Session != backlog.Session {
+		t.Fatalf("before Pause, the Backlog control holds %+v (%v), want its one task launch for attempt %s on %s", parkedLaunches, err, parkedAttempt, backlog.Session)
+	}
+	parkedLaunch := parkedLaunches[0]
 	_, secret := r.controllerUpWithSecret()
 	controller := r.claim(r.controller())
 
-	w := &workflowRuntime{bootStore: r.st, dispatchProject: r.cfg.Project, projectID: r.project}
+	reconcile := func(issue string) {
+		t.Helper()
+		if err := tasks.work.readAffectedTaskIssue(t.Context(), issue); err != nil {
+			t.Fatalf("reconcile %s: %v", issue, err)
+		}
+	}
+	assertLive := func(when string) {
+		t.Helper()
+		for _, before := range []supervise.Claim{worker, controller} {
+			r.settled(before.Token)
+			after := r.claim(before.Token)
+			if before.Locator == nil {
+				t.Fatalf("the live %s has no initial process", before.Role)
+			}
+			observation, err := r.rt.Probe(r.ctx, *before.Locator)
+			if after.Locator == nil || after.Locator.Incarnation != before.Locator.Incarnation ||
+				after.Generation != before.Generation || after.Session != before.Session || r.rt.suspendedOf(before.Token) != 0 ||
+				err != nil || observation.Kind != runtime.Alive {
+				t.Errorf("%s changed the live %s: before %+v, after %+v, original process probe %+v (%v)", when, before.Role, before, after, observation, err)
+			}
+		}
+	}
+	launchesFor := func(issue string, token claim.Token) []runtime.SpawnSpec {
+		var starts []runtime.SpawnSpec
+		for _, method := range []string{"Spawn", "Resume"} {
+			for _, call := range r.rt.CallsOf(method) {
+				if call.Spec.Issue == issue || call.Spec.Claim == token {
+					starts = append(starts, call.Spec)
+				}
+			}
+		}
+		return starts
+	}
+	announceTask := func() string {
+		attempt := work.giveTask(queued, claim.RoleImplementer, taskText)
+		work.notifyTaskChanged(queued)
+		return attempt
+	}
+	assertOneCommandStart := func(attempt string) {
+		t.Helper()
+		r.awaitLaunch(waiting, 1)
+		reconcile(queued)
+		r.settled(waiting)
+		starts := launchesFor(queued, waiting)
+		if len(starts) != 1 {
+			t.Fatalf("the eligible task produced %d process starts, want exactly one", len(starts))
+		}
+		start := starts[0]
+		if start.Claim != waiting || start.AgentProgram != shimwire.AgentProgramOhMyPi {
+			t.Fatalf("the eligible task started claim %s with program %q, want %s with %q", start.Claim, start.AgentProgram, waiting, shimwire.AgentProgramOhMyPi)
+		}
+		rows, err := r.st.TaskClaimLaunches(r.ctx, waiting)
+		if err != nil || len(rows) != 1 || rows[0].Task != "build" || rows[0].Attempt != attempt ||
+			rows[0].Launch != 1 || rows[0].ProcessGeneration != start.Generation {
+			t.Fatalf("launches for the eligible task = %+v, %v, want the first launch of attempt %s bound to process generation %d", rows, err, attempt, start.Generation)
+		}
+		launch := rows[0]
+		bindings := work.bindingsFor(queued)
+		if len(bindings) == 0 || launch.BindingID == "" {
+			t.Fatalf("Dispatch received %d binding requests for the command-task launch %q, want one binding identity", len(bindings), launch.BindingID)
+		}
+		var text string
+		for _, binding := range bindings {
+			if binding.launch.Attempt != attempt || binding.launch.Number != 1 ||
+				binding.BindingID != launch.BindingID || binding.TeamRun != launch.TeamRun {
+				t.Fatalf("Dispatch received a binding request for attempt %s launch %d binding %s on team %s, want only attempt %s launch 1 binding %s on team %s",
+					binding.launch.Attempt, binding.launch.Number, binding.BindingID, binding.TeamRun, attempt, launch.BindingID, launch.TeamRun)
+			}
+			if binding.TaskText != nil {
+				text = binding.TaskText.Text
+			}
+		}
+		if !strings.Contains(text, taskText) {
+			t.Fatalf("Dispatch has command text %q for binding %s, want the eligible task's text %q", text, launch.BindingID, taskText)
+		}
+		if got := r.claim(waiting).Pending; got != nil {
+			t.Fatalf("the command-task process has a typed delivery %+v", got)
+		}
+		t.Logf("attempt %s bound command text and made one %s start in generation %d", attempt, start.AgentProgram, start.Generation)
+	}
+	if mode == "unpaused" {
+		assertOneCommandStart(announceTask())
+		return
+	}
 
 	beforePause := len(r.rt.launches())
 	pauseProject, resumeProject := r.pauseProject, r.resumeProject
 	actor := api.PauseActorView{Kind: "operator"}
-	if controllerActs {
+	if mode == "controller" {
 		status, body := r.d.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{
 			SessionID: controller.Session, Secret: secret,
 		}, false)
@@ -165,23 +278,34 @@ func checkPauseAndBacklog(t *testing.T, controllerActs bool) {
 	if held.ID == 0 || held.By != actor {
 		t.Fatalf("Pause = %+v, want an active Pause by %+v", held, actor)
 	}
-	r.board.show(queued, "todo")
-	r.applyFact("dispatch", "queue-during-pause", intake.DispatchIssue{
-		Key: queued, Seq: 1, Type: "task", Status: "todo", Title: queued, Rank: "U", HandedOver: true, ResolvedRepo: liveRepo,
-	})
-	r.settled(worker.Token)
-	r.settled(controller.Token)
-	for _, before := range []supervise.Claim{worker, controller} {
-		after := r.claim(before.Token)
-		if before.Locator == nil || after.Locator == nil || after.Locator.Incarnation != before.Locator.Incarnation ||
-			after.Generation != before.Generation || after.Session != before.Session || r.rt.suspendedOf(before.Token) != 0 {
-			t.Errorf("project Pause changed the live %s from generation %d on %q to %s at generation %d on %q",
-				before.Role, before.Generation, before.Session, after.State, after.Generation, after.Session)
-		}
+	attempt := announceTask()
+	reconcile(queued)
+	if n := r.count(`select count(*) from project_pause_task_starts where pause_id = $1 and issue = $2`, held.ID, queued); n != 1 {
+		t.Fatalf("the pause persisted %d held starts for %s, want one", n, queued)
 	}
-	if allowed, err := w.taskLaunchAllowed(r.ctx, queued); allowed || err != nil {
-		t.Errorf("the task launch before Resume = %t, %v, want held", allowed, err)
+	var heldID int64
+	var heldAttempt string
+	var heldClaim claim.Token
+	err = r.pool.QueryRow(r.ctx, `select id, attempt, claim from project_pause_task_starts
+		where pause_id = $1 and issue = $2 and task = 'build'`, held.ID, queued).Scan(&heldID, &heldAttempt, &heldClaim)
+	if err != nil || heldID <= 0 || heldAttempt != attempt || heldClaim != waiting {
+		t.Fatalf("the completed reconcile persisted held start %d for attempt %q and claim %q (%v), want attempt %s and claim %s", heldID, heldAttempt, heldClaim, err, attempt, waiting)
 	}
+	t.Logf("pause %d durably held one start, %d, for attempt %s", held.ID, heldID, attempt)
+	state := r.state()
+	if state.Paused == nil || state.Paused.ID != held.ID {
+		t.Fatalf("project state reports pause %+v, want pause %d", state.Paused, held.ID)
+	}
+	if rows := heldIn(state.Paused.Held, "supervise", queued); len(rows) != 1 || rows[0].ID != heldID || rows[0].Claim != waiting {
+		t.Fatalf("project state lists held rows %+v, want the persisted start %d for %s", rows, heldID, waiting)
+	}
+	if rows, err := r.st.TaskClaimLaunches(r.ctx, waiting); err != nil || len(rows) != 0 {
+		t.Fatalf("during pause, the held task has launches %+v, %v, want none", rows, err)
+	}
+	if bindings := work.bindingsFor(queued); len(bindings) != 0 {
+		t.Fatalf("during pause, Dispatch received %d binding requests for the held task, want zero", len(bindings))
+	}
+	assertLive("project Pause")
 	if got := len(r.rt.launches()); got != beforePause {
 		t.Errorf("the project launched %d processes during Pause, want zero", got-beforePause)
 	}
@@ -192,8 +316,8 @@ func checkPauseAndBacklog(t *testing.T, controllerActs bool) {
 	}
 	r.board.show(parked, "backlog")
 	r.applyFact("dispatch", "backlog-during-pause", asTheIssueWorkerReads(t, r.pool, intake.DispatchIssue{
-		Key: parked, Seq: 2, Type: "issue.updated", Status: "backlog", Title: parked, Rank: "U",
-		HandedOver: true, ResolvedRepo: liveRepo, PersonActor: "a-person", StatusMoveSeq: 2,
+		Key: parked, Seq: pauseTaskWorkRevision + 1, Type: "issue.updated", Status: "backlog", Title: parked, Rank: "U",
+		HandedOver: true, ResolvedRepo: liveRepo, PersonActor: "a-person", StatusMoveSeq: pauseTaskWorkRevision + 1,
 	}))
 	testwait.Eventually(t, "Backlog to end its original process and release its pod", func() bool {
 		deleted, _ := r.rt.podReads()
@@ -208,17 +332,39 @@ func checkPauseAndBacklog(t *testing.T, controllerActs bool) {
 	if stoppedBy, err := r.st.IssueStopSource(r.ctx, parked); err != nil || stoppedBy != parked {
 		t.Fatalf("Backlog persisted stop source %q, %v, want %s before Resume", stoppedBy, err, parked)
 	}
-	afterBacklog := len(r.rt.launches())
-	if resumed := resumeProject().Pause; resumed.ID != held.ID || resumed.EndedAt == nil ||
-		resumed.EndedBy == nil || *resumed.EndedBy != actor {
-		t.Fatalf("Resume = %+v, want Pause %d ended by %+v", resumed, held.ID, actor)
+	testwait.Eventually(t, "Backlog to end the exact original task launch", func() bool {
+		launch, err := r.st.ReadTaskLaunch(r.ctx, parkedLaunch.TaskLaunch, parkedLaunch.TeamRun)
+		return err == nil && launch.BindingID == parkedLaunch.BindingID && launch.EndedAt != nil
+	})
+	parkedStarts := len(launchesFor(parked, backlog.Token))
+	resumed := resumeProject()
+	if ended := resumed.Pause; ended.ID != held.ID || ended.EndedAt == nil || ended.EndedBy == nil || *ended.EndedBy != actor {
+		t.Fatalf("Resume = %+v, want Pause %d ended by %+v", ended, held.ID, actor)
 	}
-	if allowed, err := w.taskLaunchAllowed(r.ctx, parked); allowed || err != nil {
-		t.Errorf("the Backlog task launch after Resume = %t, %v, want stopped", allowed, err)
+	if resumed.Released != 1 {
+		t.Errorf("Resume released %d held starts, want one", resumed.Released)
 	}
-	for _, started := range r.rt.launches()[afterBacklog:] {
-		if started.claim == backlog.Token {
-			t.Errorf("Resume revived the Backlog worker: %+v", started)
-		}
+	assertOneCommandStart(attempt)
+	reconcile(parked)
+	r.settled(backlog.Token)
+	assertLive("project Resume")
+	if allowed, err := tasks.work.taskLaunchAllowed(r.ctx, parked); allowed || err != nil {
+		t.Errorf("the daemon allowed a Backlog task launch after Resume: %t, %v, want stopped", allowed, err)
 	}
+	if starts := launchesFor(parked, backlog.Token); len(starts) != parkedStarts {
+		t.Fatalf("Resume launched the Backlog issue %d times, want none", len(starts)-parkedStarts)
+	}
+	if observed, err := r.rt.Probe(r.ctx, original); err != nil || observed.Kind != runtime.Gone {
+		t.Errorf("the Backlog worker's original process after Resume is %+v, %v, want gone", observed, err)
+	}
+	if stoppedBy, err := r.st.IssueStopSource(r.ctx, parked); err != nil || stoppedBy != parked {
+		t.Errorf("Backlog persisted stop source %q, %v, want %s after Resume", stoppedBy, err, parked)
+	}
+	if launches, err := r.st.TaskClaimLaunches(r.ctx, backlog.Token); err != nil || len(launches) != 0 {
+		t.Errorf("after Resume the Backlog task holds launches %+v, %v, want none open", launches, err)
+	}
+	if n := r.count(`select count(*) from project_pause_task_starts where pause_id = $1 and issue = $2`, held.ID, queued); n != 0 {
+		t.Errorf("the ended pause still has %d held starts for %s, want none", n, queued)
+	}
+	t.Logf("resume released pause %d and left Backlog issue %s stopped with no new starts", held.ID, parked)
 }
