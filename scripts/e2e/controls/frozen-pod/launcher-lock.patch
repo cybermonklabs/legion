@@ -1,0 +1,23 @@
+diff --git a/packages/daemon/internal/launcher/launcher.go b/packages/daemon/internal/launcher/launcher.go
+index d6590f8efa5d..a5ec7413fca2 100644
+--- a/packages/daemon/internal/launcher/launcher.go
++++ b/packages/daemon/internal/launcher/launcher.go
+@@ -253,6 +253,18 @@ func Run(ctx context.Context, cfg Config) error {
+ 		return err
+ 	}
+ 	probe.managers.Store(&managers)
++	go func() {
++		for ctx.Err() == nil {
++			if _, err := os.Stat("/tmp/launcher-lock"); err == nil {
++				for _, m := range managers {
++					m.mu.Lock()
++				}
++				_ = os.WriteFile("/tmp/launcher-lock-held", nil, 0o600)
++				return
++			}
++			time.Sleep(time.Second)
++		}
++	}()
+ 	if drain != nil {
+ 		drain.setManagers(managers)
+ 	}

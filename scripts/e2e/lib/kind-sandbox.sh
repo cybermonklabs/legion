@@ -5,6 +5,7 @@ kind_cluster=
 kind_context=
 kind_kubeconfig=
 kind_node=
+kind_agents_node=
 kind_node_image=
 
 kind_busybox=ghcr.io/cybermonklabs/legion/ci@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
@@ -151,8 +152,9 @@ kind_sandbox_install_kind() {
 }
 
 kind_sandbox_create() {
-  kind_cluster=$1 kind_context=kind-$1 kind_kubeconfig=$2/kubeconfig kind_node=$1-control-plane
-  local host_kmsg mounts=
+  kind_cluster=$1 kind_context=kind-$1 kind_kubeconfig=$2/kubeconfig kind_node=$1-control-plane kind_agents_node=
+  local host_kmsg mounts='' config='' roles=control-plane role
+  if [ -n "${4:-}" ]; then roles+=' worker' kind_agents_node=$1-worker; fi
   if [ -n "${3:-}" ]; then
     mounts+="
       - hostPath: $3
@@ -172,16 +174,19 @@ kind_sandbox_create() {
       ;;
     *) fail "a container that reads the Docker host's /dev printed '$host_kmsg', not present or absent" ;;
   esac
-  if [ -n "$mounts" ]; then
-    cat >"$2/kind-config.yaml" <<EOF
-kind: Cluster
-apiVersion: kind.x-k8s.io/v1alpha4
-nodes:
-  - role: control-plane
-    extraMounts:$mounts
-EOF
+  if [ -n "$mounts$kind_agents_node" ]; then
+    config=$2/kind-config.yaml
+    printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n' >"$config"
+    for role in $roles; do
+      printf '  - role: %s\n' "$role" >>"$config"
+      [ -z "$mounts" ] || printf '    extraMounts:%s\n' "$mounts" >>"$config"
+    done
   fi
-  kind_sandbox_deadline 1200 "$kind_bin" create cluster --name "$kind_cluster" --kubeconfig "$kind_kubeconfig" --wait 180s ${kind_node_image:+--image "$kind_node_image"} ${mounts:+--config "$2/kind-config.yaml"}
+  kind_sandbox_deadline 1200 "$kind_bin" create cluster --name "$kind_cluster" --kubeconfig "$kind_kubeconfig" --wait 180s ${kind_node_image:+--image "$kind_node_image"} ${config:+--config "$config"}
+  if [ -n "$kind_agents_node" ]; then
+    kind_k_within 60 taint node "$kind_node" node-role.kubernetes.io/control-plane- >/dev/null
+    kind_k_within 60 taint node "$kind_agents_node" legion.dev/agents=only:NoSchedule >/dev/null
+  fi
   kind_k_within 120 create namespace legion
   kind_k_within 120 get storageclass standard -o name
   local kind_version node_info
@@ -200,24 +205,28 @@ kind_sandbox_install_agent_sandbox() {
 }
 
 kind_sandbox_install_gvisor() {
+  local node=${kind_agents_node:-$kind_node}
   kind_sandbox_deadline 600 curl -fsSLo "$1/gvisor.tar.zstd" "$kind_gvisor_url"
   echo "$kind_gvisor_sha512  $1/gvisor.tar.zstd" | sha512sum -c -
   mkdir -p "$1/gvisor"
   tar --zstd -xf "$1/gvisor.tar.zstd" -C "$1/gvisor"
   local part
   for part in runsc containerd-shim-runsc-v1 gvisor-bin; do
-    kind_sandbox_deadline 300 docker cp "$1/gvisor/$part" "$kind_node:/usr/local/bin/$part"
+    kind_sandbox_deadline 300 docker cp "$1/gvisor/$part" "$node:/usr/local/bin/$part"
   done
-  kind_sandbox_deadline 300 docker exec "$kind_node" sh -c 'chown -R root:root /usr/local/bin/gvisor-bin &&
-    printf "\n[plugins.\"io.containerd.grpc.v1.cri\".containerd.runtimes.runsc]\n  runtime_type = \"io.containerd.runsc.v1\"\n" >>/etc/containerd/config.toml &&
+  kind_sandbox_deadline 300 docker exec "$node" sh -c 'chown -R root:root /usr/local/bin/gvisor-bin &&
+    printf "\n[plugins.\"io.containerd.grpc.v1.cri\".containerd.runtimes.runsc]\n  runtime_type = \"io.containerd.runsc.v1\"\n  pod_annotations = [\"dev.gvisor.*\"]\n" >>/etc/containerd/config.toml &&
     systemctl restart containerd'
-  kind_k_within 180 wait --for=condition=Ready "node/$kind_node" --timeout=120s
-  kind_k_within 120 apply -f - <<'EOF'
+  kind_k_within 180 wait --for=condition=Ready "node/$node" --timeout=120s
+  kind_k_within 120 apply -f - <<EOF
 apiVersion: node.k8s.io/v1
 kind: RuntimeClass
 metadata:
   name: gvisor
 handler: runsc
+scheduling:
+  nodeSelector: {kubernetes.io/hostname: $node}
+  tolerations: [{key: legion.dev/agents, operator: Exists}]
 EOF
   kind_k_within 120 run gvisor-check --image="$kind_busybox" --restart=Never \
     --overrides='{"spec":{"runtimeClassName":"gvisor"}}' -- dmesg
@@ -226,14 +235,70 @@ EOF
   kind_k_capture 120 logs gvisor-check
   kernel=$kind_sandbox_captured
   [[ $kernel == *'Starting gVisor'* ]] || fail "a gvisor pod's kernel is not gVisor's: $kernel"
-  kind_sandbox_capture 60 docker exec "$kind_node" /usr/local/bin/runsc --version || true
+  kind_sandbox_capture 60 docker exec "$node" /usr/local/bin/runsc --version || true
   note "a runtimeClassName: gvisor pod runs under ${kind_sandbox_captured%%$'\n'*}"
   kind_k_within 120 delete pod gvisor-check --wait=false
 }
 
+kind_sandbox_memory_volumes_as_gke() {
+  kind_k_within 120 apply -f - <<'EOF'
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: gvisor-empty-dirs
+spec:
+  failurePolicy: Fail
+  reinvocationPolicy: Never
+  matchConstraints:
+    resourceRules:
+      - {apiGroups: [""], apiVersions: [v1], operations: [CREATE], resources: [pods]}
+  matchConditions:
+    - name: gvisor
+      expression: object.spec.?runtimeClassName.orValue("") == "gvisor" && has(object.metadata.annotations)
+  variables:
+    - name: empty
+      expression: object.spec.?volumes.orValue([]).filter(v, has(v.emptyDir))
+  mutations:
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: |
+          variables.empty.map(v, JSONPatch{op: "add",
+            path: "/metadata/annotations/dev.gvisor.spec.mount." + v.name + ".type",
+            value: v.emptyDir.?medium.orValue("") == "Memory" ? "tmpfs" : "bind"}) +
+          variables.empty.map(v, JSONPatch{op: "add",
+            path: "/metadata/annotations/dev.gvisor.spec.mount." + v.name + ".share", value: "pod"}) +
+          variables.empty.map(v, JSONPatch{op: "add",
+            path: "/metadata/annotations/dev.gvisor.spec.mount." + v.name + ".options", value: "rw,rprivate"})
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: gvisor-empty-dirs
+spec:
+  policyName: gvisor-empty-dirs
+EOF
+  local check=(run gvisor-memory --image="$kind_busybox" --restart=Never --annotations=legion.dev/check=memory --overrides='{"spec":{"runtimeClassName":"gvisor",
+    "containers":[{"name":"gvisor-memory","image":"'"$kind_busybox"'","command":["mount"],"volumeMounts":[{"name":"memory","mountPath":"/memory"}]}],
+    "volumes":[{"name":"memory","emptyDir":{"medium":"Memory"}}]}}')
+  for _ in $(seq 60); do
+    kind_k_capture 30 "${check[@]}" --dry-run=server -o jsonpath='{.metadata.annotations}'
+    [[ $kind_sandbox_captured != *dev.gvisor.spec.mount.memory* ]] || break
+    sleep 1
+  done
+  kind_k_within 120 "${check[@]}"
+  kind_k_within 240 wait --for=jsonpath='{.status.phase}'=Succeeded pod/gvisor-memory --timeout=180s
+  kind_k_capture 120 logs gvisor-memory
+  [[ $kind_sandbox_captured == *' on /memory type tmpfs '* ]] ||
+    fail "a memory volume of a gvisor pod is no tmpfs inside it, so a socket in it has two links and Claude Code refuses it: $kind_sandbox_captured"
+  kind_k_within 120 delete pod gvisor-memory --wait=false
+}
+
 kind_sandbox_load_image() {
+  local node
   [[ $1 == *@sha256:* ]] || fail "the image to load must be named by digest (<image>@sha256:<64 hex>), got $1"
-  kind_sandbox_deadline 1800 docker exec "$kind_node" crictl pull "$1" >/dev/null
+  for node in "$kind_node" $kind_agents_node; do
+    kind_sandbox_deadline 1800 docker exec "$node" crictl pull "$1" >/dev/null
+  done
   kind_sandbox_capture 120 docker exec "$kind_node" crictl inspecti -o go-template --template '{{.status.size}}' "$1" || true
   note "the node's containerd holds $1: $kind_sandbox_captured bytes"
 }

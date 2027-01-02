@@ -1,0 +1,21 @@
+diff --git a/packages/daemon/internal/daemon/pod_cannot_start.go b/packages/daemon/internal/daemon/pod_cannot_start.go
+index 5a28a02bb325..651e5fe05c6c 100644
+--- a/packages/daemon/internal/daemon/pod_cannot_start.go
++++ b/packages/daemon/internal/daemon/pod_cannot_start.go
+@@ -164,14 +164,8 @@ func (w *workflowRuntime) tellRootArchitectCannotStart(ctx context.Context, tx p
+ }
+ 
+ func (w *workflowRuntime) tellController(ctx context.Context, tx pgx.Tx, issue string, at time.Time, unlessAfter *time.Time, role claim.Role, reason string) error {
+-	if first, err := record.PodTroubleTold(ctx, tx, issue, at, unlessAfter); err != nil || !first {
+-		return err
+-	}
+-	row, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: "worker-died", Role: role, Reason: reason}, w.clockNow())
+-	if err != nil {
+-		return err
+-	}
+-	return w.records.Enqueue(ctx, tx, row)
++	_, err := record.PodTroubleTold(ctx, tx, issue, at, unlessAfter)
++	return err
+ }
+ 
+ func countPodFailures(ctx context.Context, tx pgx.Tx, issue string, inRow, updates, freezes time.Time) (count podCount, err error) {

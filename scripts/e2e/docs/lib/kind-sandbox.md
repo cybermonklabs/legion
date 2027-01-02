@@ -1,7 +1,7 @@
 # lib/kind-sandbox.sh
 
 A throwaway kind cluster running Agent Sandbox's controller under gVisor, for a live proof of the Sandbox runtime on an amd64 Linux host.
-`burstable-kind.sh`, `controller-exec-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `shared-review-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh`, `host-records-pod-kind.sh`, `hub-file-restart-kind.sh` and `issue-create-production-kind.sh` source it.
+`burstable-kind.sh`, `controller-exec-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `shared-review-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh`, `host-records-pod-kind.sh`, `hub-file-restart-kind.sh`, `issue-create-production-kind.sh` and `kind-case.sh` source it.
 
 ```sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"     # sourced, never run
@@ -42,7 +42,7 @@ Each item below names a function, then what it does.
   downloads kind v0.33.0 into `WORK` and verifies its SHA-256.
   It sets `kind_bin` and the digest-pinned `kind_node_image` that `kind_sandbox_create` uses.
 
-- `kind_sandbox_create NAME WORK [VOLUMES]`
+- `kind_sandbox_create NAME WORK [VOLUMES] [AGENTS]`
 
   creates the cluster `NAME`, its kubeconfig a file of `WORK` (`kind_kubeconfig`) and its context `kind-NAME` (`kind_context`);
   creates the `legion` namespace and checks kind's `standard` storage class.
@@ -54,7 +54,9 @@ Each item below names a function, then what it does.
   kind's node is privileged, so it gets the host's devices, and its kubelet does not start without `/dev/kmsg`, which kind v0.33.0 leaves to the host ([kind#662](https://github.com/kubernetes-sigs/kind/issues/662)).
   On every host where `/dev/kmsg` is absent, whatever the reason (the Docker daemon beside an engineering microVM pod has none), an `extraMounts` entry puts the host's `/dev/null` at the node's `/dev/kmsg`, and a note says so;
   the kubelet then starts, and kind's node reads no out-of-memory message from the kernel, so its kubelet reports no node OOM event; a container the kernel kills for memory still ends `OOMKilled`.
-  Where the host has it, the node reads the host's own, and without `VOLUMES` the cluster is made with no configuration file
+  Where the host has it, the node reads the host's own, and without `VOLUMES` and `AGENTS` the cluster is made with no configuration file.
+  `AGENTS`, when it is not empty, gives the cluster a second node, `kind_agents_node`, which takes only pods that run under gVisor;
+  a proof can then stop that node, and every other pod keeps running
 
 - `kind_k ARGS…`
 
@@ -134,6 +136,11 @@ Each item below names a function, then what it does.
   installs gVisor's dated release, pinned by sha512, into the node's containerd as the `runsc` handler with a `gvisor` RuntimeClass, and fails unless a `runtimeClassName: gvisor` pod's `dmesg` says `Starting gVisor`.
   The pod's whole log is read before it is matched: kubectl writes a log in several writes, so under the caller's `pipefail` a `grep -q` that exits at its first match lets kubectl die of `SIGPIPE` and fails the check on a log that holds the line
 
+- `kind_sandbox_memory_volumes_as_gke`
+
+  gives each later gVisor pod that has annotations gVisor's own mount annotations for its `emptyDir` volumes, as GKE's admission does, and fails unless such a pod's memory volume is a tmpfs inside it.
+  Without them gVisor serves these volumes over its file server, which reports two links for every socket, and Claude Code then loads no mod, so no message reaches its model.
+
 - `kind_sandbox_load_image IMAGE`
 
   pulls `IMAGE`, which must be named by digest, into the node's containerd, so a pod's start never waits on a registry
@@ -200,6 +207,8 @@ Each Docker, kind, kubectl and curl command of the functions above runs under `k
   300 for each `docker cp` and for the `docker exec` that restarts containerd;
   180 for the node's readiness wait and 240 for the check pod's, whose own timeouts are 120 and 180;
   60 for `runsc --version`, and 120 for each other `kubectl` call.
+
+- `kind_sandbox_memory_volumes_as_gke`: 30 for each of up to 60 questions whether the policy is in force, 240 for the check pod's wait, whose own timeout is 180, and 120 for each other `kubectl` call.
 
 - `kind_sandbox_load_image`: 1800 for `crictl pull`, and 120 for `crictl inspecti`.
 
