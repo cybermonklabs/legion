@@ -35,6 +35,7 @@ import { conversationTurn, expandedComment, expectIssueReference } from "./refer
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, touchDrag } from "./touch";
+import { assertPageFits } from "./unclipped";
 
 function cellsOf(markdown: string): string {
   return markdown
@@ -1033,6 +1034,10 @@ test("a reader resizes a column with mouse, pen and touch @phone", async ({
         await expect(sibling).toContainText("Recommendation");
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         await peer.evaluate(() => document.fonts.ready.then(() => undefined));
+        if (phone) {
+          await assertPageFits(page);
+          expect(await page.evaluate(() => window.visualViewport?.scale)).toBe(1);
+        }
         const initial = await settledValue("starting width", () => headerWidth(header));
         const otherInitial = await settledValue("other reader's width", () =>
           headerWidth(peerHeader)
