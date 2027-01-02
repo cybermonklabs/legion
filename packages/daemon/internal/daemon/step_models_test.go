@@ -794,6 +794,9 @@ func TestOnlyALiveAgentInATurnThatIsNotBeingStoppedHasItsReadCutAtTheReplyBound(
 		{name: "an earlier process ended", view: working(func(v *supervise.ClaimView) { v.ProcessEnded = supervise.EndedProcess{Generation: 1} }), cuts: true},
 		{name: "its process is being stopped", view: working(func(v *supervise.ClaimView) { v.Stopping = true })},
 		{name: "a stop is owed", view: working(func(v *supervise.ClaimView) { v.OwedStops = []supervise.PauseStop{{Pause: 1}} })},
+		{name: "its pod is being replaced", view: working(func(v *supervise.ClaimView) {
+			v.PodReplacement = supervise.PodReplacementHold{Operation: "update", Incarnation: "4242:2", PodUID: "pod-1"}
+		})},
 		{name: "its process is gone", view: working(func(v *supervise.ClaimView) { v.ProcessGone = true })},
 		{name: "its process ended", view: working(func(v *supervise.ClaimView) { v.ProcessEnded = supervise.EndedProcess{Generation: 2} })},
 		{name: "ready", view: working(func(v *supervise.ClaimView) { v.State = supervise.StateReady })},

@@ -84,7 +84,7 @@ var errTotalsReplyBound = errors.New("the read of an agent's calls had no answer
 
 func replyBoundCuts(v supervise.ClaimView) bool {
 	return v.State == supervise.StateWorking && !v.Stopping && len(v.OwedStops) == 0 &&
-		!v.ProcessGone && v.ProcessEnded.Generation != v.Generation
+		v.PodReplacement.Operation == "" && !v.ProcessGone && v.ProcessEnded.Generation != v.Generation
 }
 
 func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) (workflow.FactReads, workflow.FactPendingFinals) {

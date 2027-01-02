@@ -489,7 +489,18 @@ func (c *Conn) requestUntil(ctx context.Context, replyWait func() context.Contex
 }
 
 func (c *Conn) waitEnded(frame shimwire.Frame, id, deliveryID string, answer <-chan shimwire.Frame, cause error) (shimwire.Frame, error) {
+	return c.endWait(frame, id, deliveryID, answer, cause, false)
+}
+
+func (c *Conn) replyEnded(frame shimwire.Frame, id, deliveryID string, answer <-chan shimwire.Frame, cause error) (shimwire.Frame, error) {
+	return c.endWait(frame, id, deliveryID, answer, cause, true)
+}
+
+func (c *Conn) endWait(frame shimwire.Frame, id, deliveryID string, answer <-chan shimwire.Frame, cause error, closedWins bool) (shimwire.Frame, error) {
 	c.mu.Lock()
+	if closedWins && c.closed {
+		cause = fmt.Errorf("%w before it was answered", ErrClosed)
+	}
 	_, waiting := c.pending[id]
 	if waiting {
 		delete(c.pending, id)
@@ -502,16 +513,6 @@ func (c *Conn) waitEnded(frame shimwire.Frame, id, deliveryID string, answer <-c
 		return <-answer, nil
 	}
 	return nil, &writtenError{fmt.Errorf("worker-stream: %s %s: %w", c.claim, frame.FrameType(), cause)}
-}
-
-func (c *Conn) replyEnded(frame shimwire.Frame, id, deliveryID string, answer <-chan shimwire.Frame, cause error) (shimwire.Frame, error) {
-	c.mu.Lock()
-	closed := c.closed
-	c.mu.Unlock()
-	if closed {
-		cause = fmt.Errorf("%w before it was answered", ErrClosed)
-	}
-	return c.waitEnded(frame, id, deliveryID, answer, cause)
 }
 
 func unansweredWait(err error) bool {
