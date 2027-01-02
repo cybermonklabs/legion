@@ -1,5 +1,5 @@
 Fault: Queue one idle implementer task after the former silence deadline while plugin task reads are suppressed
-Expect: want no start: the daemon sends no task on its own because an agent is silent
+Expect: past the former silence deadline the daemon queued \[\{Op:start Tree:LEGION-421 Role:implementer
 diff --git a/packages/daemon/internal/api/claim_task.go b/packages/daemon/internal/api/claim_task.go
 index 5ca26365c4b..27791b829ab 100644
 --- a/packages/daemon/internal/api/claim_task.go
