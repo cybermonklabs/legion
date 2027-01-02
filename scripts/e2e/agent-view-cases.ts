@@ -1396,9 +1396,9 @@ const command: Case = {
       () => called(view, "sleep 30"),
       turnWait
     );
-    const first = await stage.say("during", `!sleep 8; ${sum(2)}`);
+    const first = await stage.say("during", `!sleep 8; ${sum(2)}; date +ended-%s%3N`);
     await Bun.sleep(1000);
-    await ran("second", `!${sum(3)}`);
+    await ran("second", `!date +began-%s%3N; ${sum(3)}`);
     await stage.reply("during", first, 30_000);
     stage.count("during, before the next request", output(2));
     await stage.idle(view);
@@ -1437,10 +1437,11 @@ const command: Case = {
       else if (before.count > 0) found.push(`the command ${name} starts a model request`);
       else if (after.count === 0) found.push(`the next turn does not contain the command ${name}`);
     }
-    const second = replied(tape, "second");
-    if (second === "") found.push("a second command gets no answer while the first one runs");
-    else if (second.includes(`${product + 3}`))
-      found.push("a second command runs beside the first one");
+    output("second", 3);
+    const clock = (name: string, mark: RegExp) => Number(mark.exec(replied(tape, name))?.[1]);
+    const ahead = clock("during", /ended-(\d+)/) - clock("second", /began-(\d+)/);
+    if (ahead > 0) found.push("a second command runs beside the first one");
+    else if (Number.isNaN(ahead)) found.push("UNKNOWN nobody knows when the two commands ran");
     const sent = sentAs(tape, "limit")?.at ?? 0;
     const ended = said(tape, "replied").find(({ name }) => name === "limit");
     if (!ended || ended.replies.length === 0) found.push("a command without an end is not ended");
@@ -1476,8 +1477,18 @@ const command: Case = {
     },
     {
       name: "two at a time",
-      sees: /second command runs/,
-      plant: (tape) => retold(tape, "second", `${Number(tape.values.product) + 3}`),
+      sees: /second command runs beside/,
+      plant: (tape) =>
+        retold(
+          tape,
+          "second",
+          `began-${Number(tape.values.product)}\n${Number(tape.values.product) + 3}`
+        ),
+    },
+    {
+      name: "the second command never runs",
+      sees: /the command second is answered with: nothing/,
+      plant: (tape) => silent(tape, "second"),
     },
   ],
 };
@@ -2061,9 +2072,9 @@ function pretend(name: string): Tape {
     on.row("a1", "assistant", [bash("c1", 30)]);
     play.entries.push({ at: play.at, what: "sent", name: "during", id: "m-during", text: "!" });
     on.wait(1000);
-    reply("second", "another command runs");
     on.wait(7000);
-    reply("during", "4713");
+    reply("during", "4713\nended-9000");
+    reply("second", "began-9001\n4714");
     on.wait(22_000);
     on.result("c1", "4711\n");
     on.turn(false);
