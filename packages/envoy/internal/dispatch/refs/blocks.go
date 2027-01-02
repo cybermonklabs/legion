@@ -2147,9 +2147,10 @@ func WritingAncestors(ctx context.Context, q store.Queryer, address DocumentAddr
 // BlockTargets reads the introduced pointers as the document index would hold them after the
 // write. A target in another document that stands carries that document's place, and no Types
 // where the index lists no such block: an owed index can still give it one. A target whose
-// document does not stand is absent, and so is a qualified need's target in a document the
-// writer may not read. The resolver reads the writer's ancestors only for a target outside the
-// writing document, and walks only named issues to check membership in the same tree.
+// document does not stand is absent, and so is one in a document that the writer may not read.
+// A write of the server itself carries no credential: every document answers it, but for a
+// qualified need's target. The resolver reads the writer's ancestors only for a target outside
+// the writing document, and walks only named issues to check membership in the same tree.
 func BlockTargets(
 	ctx context.Context,
 	q store.Queryer,
@@ -2166,7 +2167,8 @@ func BlockTargets(
 		own[node.ID] = node.Type
 	}
 	found := make(map[string]pmdoc.BlockTarget, len(pointers))
-	var elsewhere, qualified, issues []string
+	var elsewhere, issues []string
+	qualified := []string{}
 	for _, pointer := range pointers {
 		target := pointer.Target
 		nodeID := text.TargetID(target)
@@ -2198,34 +2200,31 @@ func BlockTargets(
 	}
 	writing.Ancestors = ancestors
 
-	const ordinaryTargets = `
+	statement, args := `
 		select pointed.node_id, coalesce(d.type, ''), a.ref_key, coalesce(a.issue_key, ''), false
 		from (select distinct unnest($1::text[]) as node_id) pointed
 		join artifacts a on a.ref_key = split_part(pointed.node_id, '#', 1)
-		left join document_blocks d on d.node_id = pointed.node_id`
-	statement, args := ordinaryTargets, []any{elsewhere}
-	switch {
-	case len(qualified) > 0 && actor.Credential == nil:
-		statement, args = ordinaryTargets+` where not (pointed.node_id = any($2))`, []any{elsewhere, qualified}
-	case len(qualified) > 0:
-		viewer, err := access.Resolve(ctx, q, actor)
+		left join document_blocks d on d.node_id = pointed.node_id
+		where not (pointed.node_id = any($2))`, []any{elsewhere, qualified}
+	if actor.Credential != nil {
+		credential, err := access.CredentialArgument(actor)
 		if err != nil {
 			return pmdoc.BlockWriting{}, nil, err
 		}
+		const viewer = `(select arg from writer_visibility)`
 		statement = `
-			with targets as materialized (
+			with writer_visibility as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg),
+			targets as materialized (
 				select pointed.node_id, coalesce(d.type, '') as type, a.ref_key, a.issue_key, i.parent_key
 				from (select distinct unnest($1::text[]) as node_id) pointed
 				join artifacts a on a.ref_key = split_part(pointed.node_id, '#', 1)
 				left join issues i on i.key = a.issue_key
 				left join document_blocks d on d.node_id = pointed.node_id
-					and (not (pointed.node_id = any($2)) or ` + VisibleKind("block", "d.node_id", "$4") + `)
-				where not (pointed.node_id = any($2)) or (` +
-			access.DocumentClause("a", "$3") + ` and ` +
-			VisibleKind("issue", "i.key", "$4") + ` and ` +
-			VisibleKind("artifact", "a.ref_key", "$4") + `
-					and not exists (select from artifact_deletions where artifact_id = a.id and deleted_at is not null)
-					and not ` + DocumentRetired("a.id") + `)
+					and (not (pointed.node_id = any($2)) and ` + access.EveryRowSeen(viewer) + ` or ` + VisibleKind("block", "d.node_id", "$4") + `)
+				where not (pointed.node_id = any($2)) and ` + access.EveryRowSeen(viewer) + ` or (` +
+			targetDocumentReadable(viewer, "$4") + ` and (not (pointed.node_id = any($2)) or
+					not exists (select from artifact_deletions where artifact_id = a.id and deleted_at is not null)
+					and not ` + DocumentRetired("a.id") + `))
 			), membership as materialized (
 				select k.issue_key, k.issue_key = any($5) or ` + IssueAncestorsTerm("k.parent_key") + ` && $5::text[] as in_tree
 				from (select distinct issue_key, parent_key from targets
@@ -2233,7 +2232,7 @@ func BlockTargets(
 			)
 			select t.node_id, t.type, t.ref_key, coalesce(t.issue_key, ''), coalesce(m.in_tree, false)
 			from targets t left join membership m on m.issue_key = t.issue_key and t.node_id = any($2)`
-		args = []any{elsewhere, qualified, access.VisibilityArgument(viewer), VisibilityArg(actor), slices.Concat([]string{writing.Issue}, writing.Ancestors)}
+		args = append(args, credential, VisibilityArg(actor), slices.Concat([]string{writing.Issue}, writing.Ancestors))
 	}
 	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
@@ -2258,6 +2257,11 @@ func BlockTargets(
 		return pmdoc.BlockWriting{}, nil, err
 	}
 	return writing, found, nil
+}
+
+func targetDocumentReadable(viewer, credential string) string {
+	return access.DocumentClause("a", viewer) + ` and ` +
+		VisibleKind("issue", "a.issue_key", credential) + ` and ` + VisibleKind("artifact", "a.ref_key", credential)
 }
 
 func issueNeedTargets(ctx context.Context, q store.Queryer, actor model.Actor, issues []string, found map[string]pmdoc.BlockTarget) error {
