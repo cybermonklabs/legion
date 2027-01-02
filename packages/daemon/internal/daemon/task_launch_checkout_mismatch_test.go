@@ -35,21 +35,16 @@ func TestTaskLaunchReportsCheckoutMismatchWithoutStartingAProcess(t *testing.T) 
 	var mismatchEnds atomic.Int32
 	var confirmedBinding atomic.Value
 	const repo = "acme/widgets"
-	const launchPath = "/api/v2/issues/" + custodyTestIssue + "/runs/" + custodyTestAttempt + "/launches/1"
+	const launchPath = "/api/internal/issues/" + custodyTestIssue + "/runs/" + custodyTestAttempt + "/launches/1"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method == http.MethodGet && req.URL.Path == "/api/internal/openapi" {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"paths":{"/api/internal/issues/{key}/runs/{run}/reports":{"post":{}}}}`))
 			return
 		}
-		confirms := req.Method == http.MethodPut && req.URL.Path == internalPath(launchPath)
-		if !confirms && (req.Method != http.MethodDelete || req.URL.Path != launchPath) {
-			http.NotFound(w, req)
-			return
-		}
 		w.Header().Set("Content-Type", "application/json")
-		switch req.Method {
-		case http.MethodPut:
+		switch req.Method + " " + req.URL.Path {
+		case "PUT " + launchPath:
 			if req.URL.RawQuery != "report_write_route=reports" {
 				http.Error(w, "confirmation lacked the durable report route", http.StatusBadRequest)
 				return
@@ -66,14 +61,16 @@ func TestTaskLaunchReportsCheckoutMismatchWithoutStartingAProcess(t *testing.T) 
 					Repository: binding.Repository, Revision: binding.Revision, PullRequest: binding.PullRequest},
 				ReportWriteRoute: "reports",
 			})
-		case http.MethodDelete:
+		case "POST " + launchPath + "/end":
 			binding, _ := confirmedBinding.Load().(string)
-			if req.URL.Query().Get("result") != "checkout_mismatch" || binding == "" || req.Header.Get("X-Dispatch-Task-Binding") != binding {
+			var stop report.LaunchStop
+			if err := json.NewDecoder(req.Body).Decode(&stop); err != nil || stop.State != report.CheckoutMismatch ||
+				binding == "" || stop.BindingID != binding {
 				http.Error(w, "launch end lacked the checkout mismatch result", http.StatusConflict)
 				return
 			}
 			mismatchEnds.Add(1)
-			_ = json.NewEncoder(w).Encode(map[string]string{"result": "checkout_mismatch"})
+			_ = json.NewEncoder(w).Encode(report.Retirement{Result: report.CheckoutMismatch})
 		default:
 			http.NotFound(w, req)
 		}

@@ -187,7 +187,7 @@ func (m *taskModelRig) assertCountedOnce(w taskModelWorker, model string) {
 }
 
 func (m *taskModelRig) executionPath(key claim.TaskLaunch) string {
-	return fmt.Sprintf("/api/v2/issues/%s/runs/%s/launches/%d/execution", key.Issue, key.Attempt, key.Launch)
+	return fmt.Sprintf("/api/internal/issues/%s/runs/%s/launches/%d/execution", key.Issue, key.Attempt, key.Launch)
 }
 
 func (m *taskModelRig) sender(url string, now time.Time) *outbox {

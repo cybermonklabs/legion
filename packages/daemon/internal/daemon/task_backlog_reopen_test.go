@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -113,7 +114,7 @@ func TestReplacementTaskStartsAfterARecordedWorkerExit(t *testing.T) {
 					}
 					if _, err := r.client.OpenTaskRelease(r.ctx, r.issue, slot.Key,
 						dispatch.TaskReleaseOpen{TeamRun: old.TeamRun, ReleaseID: closed.ReleaseID,
-							Ended: []dispatch.TaskLaunchEnd{{Attempt: old.Attempt, Number: old.Launch, BindingID: old.BindingID}}}); err != nil {
+							Ended: []dispatch.TaskLaunchEnd{{Attempt: old.Attempt, Number: int64(old.Launch), BindingID: old.BindingID}}}); err != nil {
 						t.Fatal(err)
 					}
 					r.reconcile("to take the reopened task")
@@ -1194,17 +1195,23 @@ func TestAClosedIssuesReleaseLeavesItsTaskClosed(t *testing.T) {
 	refusal.Store("ISSUE_CLOSED")
 	var opens atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/v2/issues/" + issue + "/tasks/" + task + "/release/close":
+		var input report.TaskReleaseInput
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || r.URL.Path != "/api/internal/issues/"+issue+"/tasks/"+task+"/release" {
+			t.Errorf("unexpected request %s %s: %v", r.Method, r.URL.Path, err)
+			http.NotFound(w, r)
+			return
+		}
+		switch input.State {
+		case report.TaskClosed:
 			writeOutsideTaskTestJSON(t, w, map[string]any{"task": task, "release_id": custodyTestRelease, "closed_at": time.Now(), "launches": []any{}})
-		case "/api/v2/issues/" + issue + "/tasks/" + task + "/release/open":
+		case report.TaskOpened:
 			opens.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusConflict)
 			_ = json.NewEncoder(w).Encode(map[string]string{"code": refusal.Load().(string), "error": "refused"})
 		default:
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-			http.NotFound(w, r)
+			t.Errorf("unexpected release %+v", input)
+			w.WriteHeader(http.StatusBadRequest)
 		}
 	}))
 	t.Cleanup(server.Close)

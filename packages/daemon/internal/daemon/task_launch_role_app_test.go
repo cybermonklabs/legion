@@ -244,7 +244,7 @@ func TestOutsideTaskCredentialAuthoritySurvivesAnAdoptedLegacyProcess(t *testing
 			t.Error(err)
 		}
 	})
-	mux.HandleFunc("GET /api/v2/issues/"+source+"/runs/"+custodyTestAttempt+"/launches/1", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/internal/issues/"+source+"/runs/"+custodyTestAttempt+"/launches/1", func(w http.ResponseWriter, r *http.Request) {
 		eligibility.Add(1)
 		if r.Header.Get("X-Dispatch-Task-Session") != held.Session || r.Header.Get("X-Dispatch-Task-Team") != team.TeamRun ||
 			r.Header.Get("X-Dispatch-Task-Binding") != saved.BindingID || r.URL.Query().Get("task") != task {

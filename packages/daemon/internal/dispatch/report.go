@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 )
@@ -28,10 +27,6 @@ type RunReports interface {
 
 func workflowRunPath(issue, run string) string {
 	return "/api/v2/issues/" + url.PathEscape(issue) + "/runs/" + url.PathEscape(run)
-}
-
-func workflowLaunchPath(issue, run string, launch uint64) string {
-	return workflowRunPath(issue, run) + "/launches/" + strconv.FormatUint(launch, 10)
 }
 
 const durableReportRoute = internalPrefix + "/issues/{key}/runs/{run}/reports"
@@ -66,7 +61,7 @@ func (c *HTTPClient) BindReportLaunch(ctx context.Context, issue, run string, la
 
 func (c *HTTPClient) RetireReportLaunch(ctx context.Context, issue, run string, launch uint64) (report.Retirement, error) {
 	var retired report.Retirement
-	err := c.request(ctx, http.MethodDelete, workflowLaunchPath(issue, run, launch), nil, &retired)
+	err := c.endLaunch(ctx, issue, run, launch, report.LaunchStop{State: report.LaunchRetired}, &retired)
 	return retired, err
 }
 
@@ -74,12 +69,16 @@ func (c *HTTPClient) RetireReportLaunch(ctx context.Context, issue, run string, 
 // Dispatch retires a launch that it does hold here, even over an applied report: call RetireReportLaunch first.
 func (c *HTTPClient) SealReportLaunch(ctx context.Context, issue, run string, launch uint64) (report.Retirement, error) {
 	var sealed report.Retirement
-	err := c.request(ctx, http.MethodDelete, workflowLaunchPath(issue, run, launch)+"?downgrade=true", nil, &sealed)
+	err := c.endLaunch(ctx, issue, run, launch, report.LaunchStop{State: report.LaunchSealed}, &sealed)
 	return sealed, err
 }
 
 func (c *HTTPClient) CancelReportLaunch(ctx context.Context, issue, run string, launch uint64) error {
-	return c.request(ctx, http.MethodDelete, workflowLaunchPath(issue, run, launch)+"?cancel=true", nil, nil)
+	return c.endLaunch(ctx, issue, run, launch, report.LaunchStop{State: report.LaunchCancelled}, nil)
+}
+
+func (c *HTTPClient) endLaunch(ctx context.Context, issue, run string, launch uint64, stop report.LaunchStop, into any) error {
+	return c.request(ctx, http.MethodPost, internalLaunchPath(issue, run, launch)+"/end", stop, into)
 }
 
 func (c *HTTPClient) RunReport(ctx context.Context, issue, run string) (report.Receipt, error) {
@@ -146,12 +145,13 @@ func ForwardReportKey(issue, run string, write report.Submission) (string, error
 }
 
 func (c *HTTPClient) ApplyRunReport(ctx context.Context, issue, run, receipt string) error {
-	return c.request(ctx, http.MethodPut, workflowRunPath(issue, run)+"/report-applications/"+url.PathEscape(receipt), nil, nil)
+	return c.settleReport(ctx, issue, run, receipt, report.Settlement{State: report.Applied})
 }
 
 func (c *HTTPClient) ReturnRunReport(ctx context.Context, issue, run, receipt, reason string) error {
-	body := struct {
-		Reason string `json:"reason"`
-	}{Reason: reason}
-	return c.request(ctx, http.MethodPut, workflowRunPath(issue, run)+"/report-returns/"+url.PathEscape(receipt), body, nil)
+	return c.settleReport(ctx, issue, run, receipt, report.Settlement{State: report.Returned, Reason: reason})
+}
+
+func (c *HTTPClient) settleReport(ctx context.Context, issue, run, receipt string, settlement report.Settlement) error {
+	return c.request(ctx, http.MethodPost, internalRunPath(issue, run)+"/reports/"+url.PathEscape(receipt)+"/settle", settlement, nil)
 }

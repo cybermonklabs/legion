@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -245,7 +246,7 @@ func TestTheArchitectOfADefaultIssueLearnsOnceWhatBecameOfItsOwnerPlan(t *testin
 	t.Parallel()
 	for _, arm := range []struct {
 		name      string
-		answer    func(w http.ResponseWriter, write dispatch.TaskPlanWrite)
+		answer    func(w http.ResponseWriter, write report.PlanSelection)
 		failFirst bool
 		after     func(dispatch.WorkflowSnapshot) dispatch.WorkflowSnapshot
 		want      string
@@ -253,7 +254,7 @@ func TestTheArchitectOfADefaultIssueLearnsOnceWhatBecameOfItsOwnerPlan(t *testin
 	}{
 		{
 			name: "reply lost",
-			answer: func(w http.ResponseWriter, _ dispatch.TaskPlanWrite) {
+			answer: func(w http.ResponseWriter, _ report.PlanSelection) {
 				http.Error(w, "the reply was lost", http.StatusInternalServerError)
 			},
 			failFirst: true,
@@ -267,7 +268,7 @@ func TestTheArchitectOfADefaultIssueLearnsOnceWhatBecameOfItsOwnerPlan(t *testin
 		},
 		{
 			name: "reply lost, then a later generation",
-			answer: func(w http.ResponseWriter, _ dispatch.TaskPlanWrite) {
+			answer: func(w http.ResponseWriter, _ report.PlanSelection) {
 				http.Error(w, "the reply was lost", http.StatusInternalServerError)
 			},
 			failFirst: true,
@@ -279,9 +280,9 @@ func TestTheArchitectOfADefaultIssueLearnsOnceWhatBecameOfItsOwnerPlan(t *testin
 		},
 		{
 			name: "kept by Dispatch",
-			answer: func(w http.ResponseWriter, write dispatch.TaskPlanWrite) {
+			answer: func(w http.ResponseWriter, write report.PlanSelection) {
 				document, version := ownerPlanDocument, ownerPlanVersion
-				_ = json.NewEncoder(w).Encode(dispatch.WorkflowPlan{ID: ownerPlanID, Generation: int64(write.Generation), Source: record.PlanSourceOwner,
+				_ = json.NewEncoder(w).Encode(dispatch.WorkflowPlan{ID: ownerPlanID, Generation: *write.Generation, Source: record.PlanSourceOwner,
 					Group: string(config.PlanGroupOwner), ArtifactID: &document, Version: &version, Tasks: []dispatch.WorkflowTask{{ID: "build", Role: "implementer"}}})
 			},
 			after: func(held dispatch.WorkflowSnapshot) dispatch.WorkflowSnapshot { return held },
@@ -294,16 +295,19 @@ func TestTheArchitectOfADefaultIssueLearnsOnceWhatBecameOfItsOwnerPlan(t *testin
 			t.Parallel()
 			var writes atomic.Int64
 			work, client, snapshot := defaultIssueWithOwnerPlan(t, string(config.PlanGroupDefault), func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPut || !strings.HasSuffix(r.URL.Path, "/plans/"+workflow.PlanID(custodyTestIssue, 1)) {
+				if r.Method != http.MethodPut || r.URL.Path != "/api/internal/issues/"+custodyTestIssue+"/plan" {
 					t.Errorf("the default steps of %s made %s %s", custodyTestIssue, r.Method, r.URL.Path)
 					http.NotFound(w, r)
 					return
 				}
-				var write dispatch.TaskPlanWrite
-				if err := json.NewDecoder(r.Body).Decode(&write); err != nil || write.Source != record.PlanSourceDefault || write.Group != string(config.PlanGroupDefault) ||
+				var write report.PlanSelection
+				if err := json.NewDecoder(r.Body).Decode(&write); err != nil || write.ID != workflow.PlanID(custodyTestIssue, 1) || write.Generation == nil ||
+					write.Source == nil || *write.Source != record.PlanSourceDefault || write.PlanGroup != string(config.PlanGroupDefault) ||
 					write.PassesOverVersion == nil || *write.PassesOverVersion != ownerPlanVersion {
-					t.Errorf("the default steps of %s wrote %+v (%v); want the source default, the group default and passes_over_version %d",
-						custodyTestIssue, write, err, ownerPlanVersion)
+					t.Errorf("the default steps of %s wrote %+v (%v); want the plan %s, the source default, the group default and passes_over_version %d",
+						custodyTestIssue, write, err, workflow.PlanID(custodyTestIssue, 1), ownerPlanVersion)
+					w.WriteHeader(http.StatusBadRequest)
+					return
 				}
 				writes.Add(1)
 				arm.answer(w, write)
@@ -350,7 +354,7 @@ func TestAnOwnerPlanEditedWhileLegionPassesItOverIsDecidedAgainFromItsNewVersion
 	var named []int
 	edited := ownerPlanVersion + 1
 	work, client, snapshot := defaultIssueWithOwnerPlan(t, string(config.PlanGroupDefault), func(w http.ResponseWriter, r *http.Request) {
-		var write dispatch.TaskPlanWrite
+		var write report.PlanSelection
 		if err := json.NewDecoder(r.Body).Decode(&write); err != nil || r.Method != http.MethodPut || write.PassesOverVersion == nil {
 			t.Errorf("the default steps of %s made %s %s with %+v (%v); want a plan write that names the owner plan's version",
 				custodyTestIssue, r.Method, r.URL.Path, write, err)
