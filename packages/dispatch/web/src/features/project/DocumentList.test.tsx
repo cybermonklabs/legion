@@ -9,6 +9,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { disarm, pressArms } from "../../__tests__/armed-press";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { heldNotDisabled } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
 import { untilUploadRefused, uploadLostThenRefused } from "../../__tests__/refused-before-key";
@@ -20,6 +21,7 @@ import { refreshQueries } from "../../api/query-refresh";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { DocumentList } from "./DocumentList";
+import { DocumentsHeadEnd } from "./ProjectPage";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -105,6 +107,7 @@ function renderList(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         <main>
+          <DocumentsHeadEnd blockedOnYou={undefined} project="CORE" />
           <DocumentList project="CORE" />
         </main>
         <Location />
@@ -325,6 +328,35 @@ test("a next page that fails keeps the documents, and Retry reads it", async () 
   }
 });
 
+test.each([
+  { offers: true, page: 503, refresh: 403 },
+  { offers: false, page: 403, refresh: 503 },
+])(
+  "a next page that fails with $page offers Retry by its own answer after a refresh of the list fails with $refresh: $offers",
+  async ({ offers, page, refresh }) => {
+    layOutRows();
+    const { listProjectArtifacts, queryClient, view } = renderList(others(120));
+    const failure = (status: number) => new ApiError(status, { code: "TEST", error: "no" });
+
+    try {
+      await screen.findByRole("list", { name: "120 project documents" });
+      listProjectArtifacts.mockRejectedValueOnce(failure(page));
+      act(() => scrollToRow(40));
+      await screen.findByText("Could not load more documents.");
+      listProjectArtifacts.mockRejectedValue(failure(refresh));
+      await act(() => queryClient.refetchQueries({ type: "active" }));
+      await screen.findByText("Could not load documents.");
+      const line = screen.getByText("Could not load more documents.").parentElement;
+      expect(within(line as HTMLElement).queryAllByRole("button", { name: "Retry" })).toHaveLength(
+        offers ? 1 : 0
+      );
+    } finally {
+      view.unmount();
+      listProjectArtifacts.mockRestore();
+    }
+  }
+);
+
 test("when the last page takes Retry away, the focus goes to that page's first document", async () => {
   layOutRows();
   const user = userEvent.setup();
@@ -409,7 +441,7 @@ test("New document makes an empty document and opens its document page", async (
   }
 });
 
-test("New document by the keyboard: Enter puts the focus in Title, and Cancel gives it back", async () => {
+test("New document by the keyboard: Enter puts the focus in Title, Cancel gives it back, and Enter on the button closes the open form and drops its title", async () => {
   const user = userEvent.setup();
   const { listProjectArtifacts, view } = renderList([]);
   try {
@@ -417,15 +449,54 @@ test("New document by the keyboard: Enter puts the focus in Title, and Cancel gi
     act(() => opener.focus());
     expect(await pressArms(() => user.keyboard("{Enter}"))).toBe(true);
     expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
-    expect(opener).not.toBeInTheDocument();
     act(() => screen.getByRole("button", { name: "Cancel" }).focus());
     await user.keyboard("{Enter}");
     await afterFrameAndTasks();
-    expect(screen.getByRole("button", { name: "New document" })).toHaveFocus();
+    expect(opener).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
+    await user.paste("Design notes");
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(screen.queryByRole("form", { name: "New document" })).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("");
   } finally {
     disarm();
     view.unmount();
     listProjectArtifacts.mockRestore();
+  }
+});
+
+test("New document is held while its document is being made, and a press on it leaves the form and its title", async () => {
+  const user = userEvent.setup();
+  const { listProjectArtifacts, view } = renderList([]);
+  const answer = Promise.withResolvers<ArtifactUploadResponse>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockReturnValue(answer.promise);
+  try {
+    const opener = await screen.findByRole<HTMLButtonElement>("button", { name: "New document" });
+    await user.click(opener);
+    await user.paste("Design notes");
+    expect(heldNotDisabled(opener, "New document")).toBe(false);
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
+    expect(heldNotDisabled(opener, "New document")).toBe(true);
+    expect(opener).toHaveAttribute("aria-busy", "true");
+    await user.click(opener);
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Design notes");
+    answer.resolve(uploadResponse());
+    await waitFor(() =>
+      expect(screen.getByTestId("location").textContent).toBe(
+        "/projects/CORE/documents/design-notes"
+      )
+    );
+    expect(heldNotDisabled(opener, "New document")).toBe(false);
+  } finally {
+    view.unmount();
+    listProjectArtifacts.mockRestore();
+    uploadArtifact.mockRestore();
   }
 });
 

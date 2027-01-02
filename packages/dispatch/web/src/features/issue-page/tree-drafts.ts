@@ -359,12 +359,12 @@ function addTurns(
   asks: ReadonlyMap<string, string>,
   changeOf: ReadonlyMap<string, string>
 ): void {
-  const history = historyIds(reads.comments, reads.messages, [
+  const history = historyIds(reads.comments, [
     ...(reads.issue.open_asks ?? []),
     ...(reads.asks ?? []),
   ]);
-  const turns: Turn[] = [
-    ...(reads.comments ?? []).map((comment) => ({
+  const turns: Turn[] = (reads.comments ?? [])
+    .map((comment) => ({
       at: comment.created_at,
       author: comment.author,
       body: comment.body,
@@ -380,24 +380,10 @@ function addTurns(
         (comment.ask_id === null
           ? (context.nodeIdOf(changeOf.get(comment.id) ?? "") ?? null)
           : (asks.get(comment.ask_id) ?? comment.ask_id)),
-    })),
-    ...(reads.messages ?? [])
-      .flatMap((thread) => [thread.message, ...(thread.replies ?? [])])
-      .map((message) => ({
-        at: message.created_at,
-        author: message.author,
-        body: message.body,
-        bodyTree: message.body_tree,
-        deleted: postDeletion(message),
-        editedAt: message.edited_at,
-        id: message.id,
-        kind: "message" as const,
-        questionDocument: message.question_document,
-        replyTo: message.in_reply_to,
-      })),
-  ].filter((turn) => !history.has(turn.id));
+    }))
+    .filter((turn) => !history.has(turn.id));
   for (const turn of turns) {
-    const draft = add(drafts, blank(turn.id, turn.kind, ROOT_ORDER.conversation));
+    const draft = add(drafts, blank(turn.id, "comment", ROOT_ORDER.conversation));
     draft.at = turn.at;
     draft.author = turn.author;
     draft.parents = turn.replyTo === null ? [] : [turn.replyTo];
