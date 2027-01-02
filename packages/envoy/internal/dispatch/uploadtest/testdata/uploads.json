@@ -224,6 +224,13 @@
     "needs": "more"
   },
   {
+    "name": "table: a row gets an empty cell beyond the heading",
+    "stored": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "uploaded": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 | |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "document": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "needs": "nothing"
+  },
+  {
     "name": "table: a mark in one row names a far definition",
     "stored": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.[^n]\n\n[^n]: A note.\n",
     "uploaded": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five[^n] | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.[^n]\n\n[^n]: A note.\n",

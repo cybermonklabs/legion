@@ -53,16 +53,18 @@ func Read(ctx context.Context, codec doctext.Codec, stored *pmdoc.RenderedDocume
 		if len(unread) == 0 {
 			break
 		}
-		pieces := make([]doctext.Piece, len(unread))
-		for index, s := range unread {
-			pieces[index] = s.piece(r.notes)
+		pieces := make([]doctext.Piece, 0, 2*len(unread))
+		for _, s := range unread {
+			pieces = append(pieces, s.piece(s.text, r.notes), s.piece(s.in.text[s.in.start(s.from):s.in.start(s.to)], r.notes))
+			old := &pieces[len(pieces)-1]
+			old.Source, old.WriteBack = doctext.Stored, false
 		}
 		readings, err := codec.Read(ctx, pieces)
 		if err != nil {
 			return Reading{}, err
 		}
 		for index, s := range unread {
-			if s.take(readings[index]) {
+			if s.take(readings[2*index], readings[2*index+1]) {
 				continue
 			}
 			if s.outer == nil {
@@ -169,6 +171,7 @@ type stretch struct {
 	read       bool
 	blocks     []*pmdoc.Node
 	written    doctext.Writing
+	grew       doctext.Counts
 }
 
 func (s *stretch) unread(out []*stretch) []*stretch {
@@ -184,7 +187,7 @@ func (s *stretch) unread(out []*stretch) []*stretch {
 	return out
 }
 
-func (s *stretch) piece(notes []string) doctext.Piece {
+func (s *stretch) piece(text string, notes []string) doctext.Piece {
 	l := s.in
 	s.lead, s.tail = l.filledBefore(s.from), l.filledFrom(s.to)
 	first, before, after := s.from, "", ""
@@ -197,7 +200,7 @@ func (s *stretch) piece(notes []string) doctext.Piece {
 	if s.tail >= 0 {
 		after = l.text[l.start(s.to):l.places[s.tail].Start] + l.beside(s.tail)
 	}
-	piece := doctext.Piece{Markdown: before + s.text + after, Source: doctext.Sent, Place: doctext.Inside, Parent: l.parent, WriteBack: true}
+	piece := doctext.Piece{Markdown: before + text + after, Source: doctext.Sent, Place: doctext.Inside, Parent: l.parent, WriteBack: true}
 	if l.opens && (first == 0 || s.lead < 0) {
 		piece.Place = doctext.Opening
 	}
@@ -215,8 +218,8 @@ func (s *stretch) piece(notes []string) doctext.Piece {
 	return piece
 }
 
-func (s *stretch) take(reading doctext.Reading) bool {
-	if reading.Refused != nil || reading.Open {
+func (s *stretch) take(reading, old doctext.Reading) bool {
+	if reading.Refused != nil || reading.Open || old.Refused != nil {
 		return false
 	}
 	blocks := reading.Blocks
@@ -231,17 +234,32 @@ func (s *stretch) take(reading doctext.Reading) bool {
 			return false
 		}
 	}
+	line := func(block int) string {
+		if block >= len(starts) {
+			return ""
+		}
+		end := len(text)
+		if block+1 < len(starts) {
+			end = starts[block+1]
+		}
+		return strings.TrimRight(text[starts[block]:end], "\n")
+	}
 	first, last := 0, len(blocks)
 	if s.lead >= 0 {
-		if last == 0 || !s.in.stands(blocks[0], s.lead) {
+		if last == 0 || !s.in.stands(blocks[0], line(0), s.lead) {
 			return false
 		}
 		first++
 	}
 	if s.tail >= 0 {
-		if last--; last < first || !s.in.stands(blocks[last], s.tail) {
+		if last--; last < first || !s.in.stands(blocks[last], line(last), s.tail) {
 			return false
 		}
+	}
+	s.grew = doctext.Counts{
+		Elements: reading.Counts.Elements - old.Counts.Elements,
+		Nodes:    reading.Counts.Nodes - old.Counts.Nodes,
+		Cells:    reading.Counts.Cells - old.Counts.Cells,
 	}
 	s.blocks, s.read, s.written = blocks[first:last], true, doctext.Writing{Same: reading.Written != nil}
 	if first == last || reading.Written == nil {
@@ -296,9 +314,13 @@ func (l *level) beside(block int) string {
 	return marker + " z"
 }
 
-func (l *level) stands(read *pmdoc.Node, block int) bool {
+// stands says whether a block read beside a part is the stored one. Its text tells, since the nodes of
+// a live document hold things that no Markdown holds. Its node tells where the part gives a list that
+// stays another marker.
+func (l *level) stands(read *pmdoc.Node, written string, block int) bool {
 	if !l.lettered(block) {
-		return bare(read).Equal(bare(l.blocks[block]))
+		place := l.places[block]
+		return read.Type == place.Kind && (written == l.text[place.Start:place.End] || bare(read).Equal(bare(l.blocks[block])))
 	}
 	kind := "paragraph"
 	if stored := l.places[block].Kind; stored == "bullet_list" || stored == "ordered_list" {
@@ -321,18 +343,23 @@ func bare(block *pmdoc.Node) *pmdoc.Node {
 
 func (s *stretch) changes() []doctext.Change {
 	if s.inner == nil {
-		return []doctext.Change{{From: s.from, To: s.to, Blocks: s.blocks, Written: s.written}}
+		return []doctext.Change{{From: s.from, To: s.to, Blocks: s.blocks, Written: s.written, Grew: s.grew}}
 	}
 	block := []*pmdoc.Node{s.block()}
-	unwritten := false
-	s.leaves(func(leaf *stretch) { unwritten = unwritten || !leaf.written.Same })
+	unwritten, grew := false, doctext.Counts{}
+	s.leaves(func(leaf *stretch) {
+		unwritten = unwritten || !leaf.written.Same
+		grew.Elements += leaf.grew.Elements
+		grew.Nodes += leaf.grew.Nodes
+		grew.Cells += leaf.grew.Cells
+	})
 	if unwritten {
-		return []doctext.Change{{From: s.from, To: s.to, Blocks: block}}
+		return []doctext.Change{{From: s.from, To: s.to, Blocks: block, Grew: grew}}
 	}
 	var out []doctext.Change
 	s.leaves(func(leaf *stretch) {
 		within, written := leaf.replacement()
-		out = append(out, doctext.Change{From: s.from, To: s.to, Blocks: block, Written: written, Inside: &within})
+		out = append(out, doctext.Change{From: s.from, To: s.to, Blocks: block, Written: written, Inside: &within, Grew: leaf.grew})
 	})
 	return out
 }

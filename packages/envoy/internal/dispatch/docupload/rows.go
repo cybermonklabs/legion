@@ -113,7 +113,7 @@ func (t *table) rowsOf(reading doctext.Reading) (rows []*pmdoc.Node, text string
 	}
 	read := reading.Blocks[0]
 	head, lines, ok := tableLines(strings.Trim(reading.Written.Markdown, "\n"))
-	if !ok || head != t.head || len(lines) != len(read.Children)-1 || !bare(read.Children[0]).Equal(bare(t.heading)) {
+	if !ok || head != t.head || len(lines) != len(read.Children)-1 {
 		return nil, "", nil, false
 	}
 	at := 0

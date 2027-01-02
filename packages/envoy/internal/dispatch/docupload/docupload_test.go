@@ -141,8 +141,8 @@ func TestAChangeInsideATypedBlockReadsTheBlocksBesideItAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := codec.bytes(); len(codec.pieces) != 2 || got > 600 {
-		t.Errorf("read %d pieces with %d bytes for two changed places (the whole text: %q)", len(codec.pieces), got, reading.Why)
+	if got := codec.bytes(); len(codec.pieces) != 4 || got > 1200 {
+		t.Errorf("read %d pieces with %d bytes for two changed places, each before and after (the whole text: %q)", len(codec.pieces), got, reading.Why)
 	}
 	if _, got := assemble(stored, reading); got != text {
 		t.Error("the text put together is not the uploaded text")
