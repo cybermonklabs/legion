@@ -27,6 +27,7 @@ declare
   next_froms bigint[];
   next_sizes bigint[];
 begin
+  return null;
   for step in
     with recursive chain (hop, number, markdown, delta, delta_base) as (
       select 0, v.number, v.markdown, f.delta, f.delta_base

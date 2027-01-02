@@ -376,7 +376,7 @@ func (batch *BlockTextCompactionBatch) keepPastSkipped(ctx context.Context, pool
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if err := limits.bound(ctx, tx, limits.update); err != nil {
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(limits.update)); err != nil {
 		return err
 	}
 	if err := batch.keepPlace(ctx, tx); err != nil {
