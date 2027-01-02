@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
@@ -11,14 +12,63 @@ import (
 )
 
 var migrationOperand = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
+var migrationWord = regexp.MustCompile(`[A-Za-z0-9_]+`)
 var printableOperand = regexp.MustCompile(`^[A-Za-z0-9_./@:%+=,-]+$`)
 
+type migrationToken struct {
+	literal  []string
+	pattern  *regexp.Regexp
+	operands []string
+}
+
+func parseMigrationToken(word string) migrationToken {
+	word = strings.TrimSuffix(word, "...")
+	var token migrationToken
+	var pattern strings.Builder
+	pattern.WriteByte('^')
+	end := 0
+	for _, match := range migrationWord.FindAllStringIndex(word, -1) {
+		name := word[match[0]:match[1]]
+		if !migrationOperand.MatchString(name) {
+			continue
+		}
+		pattern.WriteString(regexp.QuoteMeta(word[end:match[0]]))
+		pattern.WriteString("(.+?)")
+		token.operands = append(token.operands, name)
+		end = match[1]
+	}
+	if len(token.operands) == 0 {
+		token.literal = strings.Split(word, "|")
+		return token
+	}
+	pattern.WriteString(regexp.QuoteMeta(word[end:]))
+	pattern.WriteByte('$')
+	token.pattern = regexp.MustCompile(pattern.String())
+	return token
+}
+
+func (token migrationToken) match(word string, bindings map[string]string) bool {
+	if token.pattern == nil {
+		return len(token.literal) == 0 || slices.Contains(token.literal, word)
+	}
+	values := token.pattern.FindStringSubmatch(word)
+	if values == nil {
+		return false
+	}
+	for i, name := range token.operands {
+		if earlier, ok := bindings[name]; ok && earlier != values[i+1] {
+			return false
+		}
+		bindings[name] = values[i+1]
+	}
+	return true
+}
+
 type oldForm struct {
-	path         []string
-	selectors    []string
-	flags        map[string]string
-	needsOperand bool
-	row          clikit.MigrationRow
+	words []migrationToken
+	flags map[string]migrationToken
+	rank  int
+	row   clikit.MigrationRow
 }
 
 func parseOldForm(row clikit.MigrationRow) (oldForm, bool) {
@@ -27,53 +77,53 @@ func parseOldForm(row clikit.MigrationRow) (oldForm, bool) {
 	if len(words) < 2 || words[0] != "dispatch" || row.Class == clikit.MigrationRetiredName {
 		return form, false
 	}
-	words = words[1:]
-	for len(words) > 0 {
-		word := words[0]
-		if strings.HasPrefix(word, "-") || strings.HasPrefix(word, "[") || word == "with" || migrationOperand.MatchString(strings.TrimSuffix(strings.TrimSuffix(word, "..."), "@vN")) {
+	for rest := words[1:]; len(rest) > 0; {
+		word := rest[0]
+		rest = rest[1:]
+		if word == "with" || strings.HasPrefix(word, "[") {
 			break
 		}
-		if strings.Contains(word, "|") {
-			form.selectors = strings.Split(word, "|")
-			words = words[1:]
-			break
-		}
-		form.path = append(form.path, word)
-		words = words[1:]
-	}
-	for len(words) > 0 {
-		word := words[0]
-		words = words[1:]
 		if strings.HasPrefix(word, "--") {
 			name, value, inline := strings.Cut(word[2:], "=")
-			if !inline && len(words) > 0 && !strings.HasPrefix(words[0], "-") {
-				value, words = words[0], words[1:]
+			if !inline && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+				value, rest = rest[0], rest[1:]
 			}
 			if form.flags == nil {
-				form.flags = make(map[string]string)
+				form.flags = make(map[string]migrationToken)
 			}
-			form.flags[name] = value
-		} else if migrationOperand.MatchString(strings.TrimSuffix(word, "...")) {
-			form.needsOperand = true
+			form.rank++
+			var token migrationToken
+			if value != "" {
+				token = parseMigrationToken(value)
+				if token.pattern == nil {
+					form.rank++
+				}
+			}
+			form.flags[name] = token
+			continue
 		}
+		token := parseMigrationToken(word)
+		if token.pattern == nil {
+			form.rank++
+		}
+		form.words = append(form.words, token)
 	}
-	return form, len(form.path) > 0
+	return form, len(form.words) > 0
 }
 
-func migrationArgs(cmd *cobra.Command, rest []string, wanted map[string]string) (flags map[string]string, words []string, help bool) {
+func migrationArgs(cmd *cobra.Command, rest []string, wanted map[string]migrationToken) (flags map[string]string, words []string) {
 	flags = make(map[string]string)
 	for i := 0; i < len(rest); i++ {
 		arg := rest[i]
 		switch {
 		case arg == "--":
-			return flags, append(words, rest[i+1:]...), help
-		case arg == "-h" || arg == "--help" || arg == "--help=true":
-			help = true
+			return flags, append(words, rest[i+1:]...)
 		case strings.HasPrefix(arg, "--"):
 			name, value, inline := strings.Cut(arg[2:], "=")
-			if !inline {
+			if !inline && i+1 < len(rest) && rest[i+1] != "--" {
 				known := cmd.Flag(name)
-				if i+1 < len(rest) && (known != nil && known.NoOptDefVal == "" || wanted[name] != "" && rest[i+1] != "--") {
+				pattern := wanted[name]
+				if known != nil && known.NoOptDefVal == "" || pattern.pattern != nil || len(pattern.literal) != 0 {
 					i++
 					value = rest[i]
 				}
@@ -96,51 +146,27 @@ func migrationArgs(cmd *cobra.Command, rest []string, wanted map[string]string) 
 			words = append(words, arg)
 		}
 	}
-	return flags, words, help
+	return flags, words
 }
 
-func (form oldForm) match(args []string, cmd *cobra.Command) (bindings map[string]string, matched bool) {
-	if len(args) < len(form.path) || !slices.Equal(form.path, args[:len(form.path)]) {
+func (form oldForm) match(args []string, cmd *cobra.Command) (map[string]string, bool) {
+	flags, words := migrationArgs(cmd, args, form.flags)
+	if len(words) < len(form.words) {
 		return nil, false
 	}
-	if cmd.Hidden && cmd.DisableFlagParsing {
-		return nil, false
-	}
-	path := strings.Fields(cmd.CommandPath())
-	if len(path)-1 > len(form.path) && len(form.flags) == 0 {
-		return nil, false
-	}
-	flags, words, help := migrationArgs(cmd, args[len(form.path):], form.flags)
-	if help && cmd != cmd.Root() && len(form.flags) == 0 {
-		return nil, false
-	}
-	if len(form.selectors) != 0 && (len(words) == 0 || !slices.Contains(form.selectors, words[0])) {
-		return nil, false
-	}
-	if form.needsOperand && len(words) == 0 {
-		return nil, false
-	}
-	for flag, operand := range form.flags {
-		value, present := flags[flag]
-		if !present || operand != "" && !migrationOperand.MatchString(operand) && value != operand {
+	bindings := make(map[string]string)
+	for i, word := range form.words {
+		if !word.match(words[i], bindings) {
 			return nil, false
 		}
-		if value != "" && migrationOperand.MatchString(operand) {
-			if bindings == nil {
-				bindings = make(map[string]string)
-			}
-			bindings[operand] = value
+	}
+	for flag, token := range form.flags {
+		value, present := flags[flag]
+		if !present || !token.match(value, bindings) {
+			return nil, false
 		}
 	}
 	return bindings, true
-}
-
-func migrationRank(form oldForm) int {
-	rank := 4*len(form.path) + 2*len(form.flags)
-	if len(form.selectors) != 0 || form.needsOperand {
-		rank++
-	}
-	return rank
 }
 
 func migrationBefore(program *clikit.Program) func([]string) (*cobra.Command, error) {
@@ -155,11 +181,14 @@ func migrationBefore(program *clikit.Program) func([]string) (*cobra.Command, er
 		if cmd == nil {
 			cmd = program.Root
 		}
+		if cmd != program.Root && cmd.Runnable() && !cmd.HasSubCommands() {
+			return nil, nil
+		}
 		var picked *oldForm
 		var bindings map[string]string
 		for i := range forms {
 			form := &forms[i]
-			if values, matches := form.match(args, cmd); matches && (picked == nil || migrationRank(*form) > migrationRank(*picked)) {
+			if values, matches := form.match(args, cmd); matches && (picked == nil || form.rank > picked.rank) {
 				picked, bindings = form, values
 			}
 		}
@@ -176,7 +205,7 @@ func migrationBefore(program *clikit.Program) func([]string) (*cobra.Command, er
 			refusal.Problem.Hint += "\n" + bindReplacement(replacement, bindings)
 		}
 		if row.Note != "" {
-			refusal.Problem.Hint += "\n" + row.Note
+			refusal.Problem.Hint += "\n" + bindReplacement(row.Note, bindings)
 		}
 		refusal.Problem.Hint = strings.TrimPrefix(refusal.Problem.Hint, "\n")
 		return cmd, refusal
@@ -184,14 +213,17 @@ func migrationBefore(program *clikit.Program) func([]string) (*cobra.Command, er
 }
 
 func bindReplacement(form string, bindings map[string]string) string {
-	words := strings.Fields(form)
-	for i, word := range words {
-		if value, ok := bindings[word]; ok {
-			if !printableOperand.MatchString(value) {
-				value = "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
-			}
-			words[i] = value
+	return migrationWord.ReplaceAllStringFunc(form, func(word string) string {
+		value, ok := bindings[word]
+		if !ok {
+			return word
 		}
-	}
-	return strings.Join(words, " ")
+		if strings.ContainsAny(value, "\r\n\x00") {
+			return strconv.Quote(value)
+		}
+		if !printableOperand.MatchString(value) {
+			return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+		}
+		return value
+	})
 }

@@ -19,6 +19,7 @@ func TestMigrationRefusals(t *testing.T) {
 		{Old: "dispatch result", Class: clikit.MigrationSplit, New: []string{"dispatch result record", "dispatch result retract ID"}},
 		{Old: "dispatch result --project KEY", Class: clikit.MigrationRetired, New: []string{"dispatch result record --project KEY"}},
 		{Old: "dispatch start-state", Class: clikit.MigrationRetired, Note: "Read the issue to see why it waits."},
+		{Old: "dispatch older REF", Class: clikit.MigrationUnchanged},
 	}
 	type scenario struct {
 		args  []string
@@ -27,7 +28,7 @@ func TestMigrationRefusals(t *testing.T) {
 	}
 	cases := []scenario{
 		{args: []string{"read", "DSP-7"}, code: 0},
-		{args: []string{"read", "--issue=DSP-7"}, code: 2, forms: []string{"dispatch read DSP-7"}},
+		{args: []string{"read", "--issue=DSP-7"}, code: 2, forms: []string{"dispatch read REF"}},
 		{args: []string{"read", "--output", "--issue", "DSP-7"}, code: 0},
 		{args: []string{"read", "--", "--issue"}, code: 0},
 		{args: []string{"issue", "create"}, code: 0},
@@ -43,7 +44,10 @@ func TestMigrationRefusals(t *testing.T) {
 			r.Migrate(rows...)
 			read := &cobra.Command{Use: "read REF", RunE: func(*cobra.Command, []string) error { calls++; return nil }}
 			read.Flags().String("output", "", "Output path")
-			r.Add(r.Root(), read, Command{Declaration: clikit.Declaration{Right: clikit.NoRight, Arguments: []clikit.Argument{{Name: "REF", Required: true}}}})
+			r.Add(r.Root(), read, Command{Declaration: clikit.Declaration{
+				Right: clikit.NoRight, Arguments: []clikit.Argument{{Name: "REF", Required: true}},
+				RefusedFlags: map[string]string{"issue": "read REF"},
+			}})
 			issue := r.Group("issue", "Work with issues")
 			create := &cobra.Command{Use: "create", RunE: func(*cobra.Command, []string) error { calls++; return nil }}
 			r.Add(issue, create, Command{Declaration: clikit.Declaration{Right: clikit.NoRight}})
@@ -70,12 +74,46 @@ func TestMigrationRefusals(t *testing.T) {
 	}
 	wrongClass := append([]clikit.MigrationRow(nil), rows...)
 	wrongClass[0].Class = clikit.MigrationRetired
-	if mismatch := check(wrongClass, cases[0]); mismatch != "unexpected exit" {
-		t.Errorf("Refused unchanged form: control produced %q", mismatch)
+	if mismatch := check(wrongClass, cases[0]); mismatch != "" {
+		t.Errorf("Registered leaf lost precedence: %s", mismatch)
+	}
+	program := NewProgram(nil, Stdio{}, nil, func(r Registrar) { r.Migrate(rows...) })
+	if _, refusal := program.Before([]string{"older", "DSP-7"}); refusal != nil {
+		t.Errorf("The unchanged old form was refused: %v", refusal)
+	}
+	wrongClass[len(wrongClass)-1].Class = clikit.MigrationRetired
+	program = NewProgram(nil, Stdio{}, nil, func(r Registrar) { r.Migrate(wrongClass...) })
+	_, refusal := program.Before([]string{"older", "DSP-7"})
+	if refusal == nil {
+		t.Error("The planted retired row did not refuse the unregistered form")
 	}
 	missingForm := append([]clikit.MigrationRow(nil), rows...)
 	missingForm[4].New = []string{"dispatch result record"}
 	if mismatch := check(missingForm, cases[6]); mismatch != "missing form: dispatch result retract ID" {
 		t.Errorf("Incomplete split: control produced %q", mismatch)
+	}
+}
+
+func TestMigrationBindsPositionalAndFlagOperands(t *testing.T) {
+	rows := []clikit.MigrationRow{
+		{Old: "dispatch older REF", Class: clikit.MigrationRetired, New: []string{"dispatch read REF"}},
+		{Old: "dispatch older REF --project KEY", Class: clikit.MigrationRetired, New: []string{"dispatch artifact view KEY/artifact/REF"}},
+		{Old: "dispatch older KEY/artifact/SLUG --format short", Class: clikit.MigrationRetired, New: []string{"dispatch artifact view KEY/artifact/SLUG"}, Note: "Read SLUG in KEY before REF."},
+		{Old: "dispatch older KEY/artifact/SLUG --format short", Class: clikit.MigrationRetired, New: []string{"dispatch issue view KEY"}},
+	}
+	for _, test := range []struct {
+		args []string
+		want string
+		note string
+	}{
+		{[]string{"older", "notes", "--project", "DSP"}, "dispatch artifact view DSP/artifact/notes", ""},
+		{[]string{"older", "DSP-1/artifact/notes", "--format=short", "--project", "DSP"}, "dispatch artifact view DSP-1/artifact/notes", "Read notes in DSP-1 before REF."},
+		{[]string{"older", "DSP-1/spec/notes", "--format=short"}, "dispatch read DSP-1/spec/notes", ""},
+	} {
+		var stderr bytes.Buffer
+		code := Main(test.args, nil, Stdio{Stdout: io.Discard, Stderr: &stderr}, nil, func(r Registrar) { r.Migrate(rows...) })
+		if code != 2 || !strings.Contains(stderr.String(), test.want) || !strings.Contains(stderr.String(), test.note) || strings.Contains(stderr.String(), "dispatch issue view DSP-1") {
+			t.Errorf("dispatch %v exit %d, stderr %q", test.args, code, stderr.String())
+		}
 	}
 }
