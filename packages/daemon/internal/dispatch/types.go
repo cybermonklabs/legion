@@ -643,11 +643,6 @@ func NoRouteAtV2(err error) bool {
 	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == noRouteCode
 }
 
-func routeEnded(err error) bool {
-	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Status == http.StatusGone
-}
-
 const (
 	noRouteCode          = "NO_ROUTE"
 	noRouteMessagePrefix = "no route for "

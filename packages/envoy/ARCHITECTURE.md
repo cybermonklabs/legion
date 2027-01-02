@@ -1003,12 +1003,12 @@ The six share one module, which pins their dependency versions, and one image; t
 - What Dispatch answers about one agent (`/agents/{session_id}`, in `internal/dispatch/api`) to a reader who may not see it is what it answers about an agent that it does not know, so that no answer tells the two apart.
   While no project is private, these routes run for each full member the statements that know nothing of this rule.
   A limited member is held to it then too.
-  An agent's messages and files ask whether the reader may read the agent's conversation (`access.SessionClause` with `access.SessionContentClause`, which `access.PartyClause` holds for a file), and the message list also asks for each message (`access.MessageClause`).
+  An agent's messages and files ask whether the reader may read the agent's conversation (`access.SessionClause` with `access.SessionContentClause`, which `access.PartyClause` holds for a file), and the message list also asks for each message (`access.PostClause`).
   An agent reads what it wrote itself, also to an agent whose answers it may not read, so each list, count and mark of a person's conversations with agents asks for the answers of the agent that is addressed (`access.ConversationClause`) and not for the first message.
   Each reply in it then follows the rule for messages (`inboxsql.ReplyRead`), with two exceptions.
   A new reply ends a dismissal for the person whether they may read it or not, because a trigger does that (`user_agent_thread_dismissed_clear`).
   An answer that the daemon writes in the name of the addressed agent is in the lists, and `GET /messages/{id}` holds it back while a project is private, because it goes by the session of the daemon's credential.
-  A message to an agent that its sender may not see, or that nobody knows, is stored and tried as every other, but the answer and each later read show its attempt as it was at the commit (`access.AttemptClause`) and name no recipient, because the result of the attempt can hold the agent's title.
+  A message to an agent that its sender may not see, or that nobody knows, is stored and tried as every other, but the answer and each later read show its attempt as it was at the commit (`access.ConversationClause`) and name no recipient, because the result of the attempt can hold the agent's title.
   A stop for such an agent is not sent.
   The answer kept for a stop's idempotency key goes back only to a caller who still sees the agent.
   Another agent can answer or report a failure in the place of the one that was asked.
@@ -1020,7 +1020,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Where the request's person may not name the session because it is a Legion daemon's, the refusal comes before that rule: the session's name holds a project's key, so every such name gets one refusal (`core.NamesDaemonSession`).
   The unsubscribe requests of a session close by that rule too, to each caller whose credential proves no session, but not for a session that now acts for the caller's own person: its program has to end what it follows in a project that this person no longer sees.
   For the same callers the list of any other session leaves out a request about an issue or a document of a project that is hidden from them.
-  Each direct message in the answers goes by its parties (`access.DirectMessageClause`), as in the conversation itself.
+  Each direct message in the answers goes by its parties (`access.DirectPostClause`), as in the conversation itself.
   While a project is private, the answers of a session of which Dispatch has no record close as well, to every caller but the session itself and a personal token (`sessionanswers.Unfound`).
 
 - Of somebody else's agent, a limited member sees its id, its kind and whom it works for, and no more, while every project is public too (`access.SessionClause`, `access.HiddenSessionClause`).
@@ -1163,17 +1163,22 @@ The six share one module, which pins their dependency versions, and one image; t
   A hold whose write to Postgres failed lives only in that client until it ends, which is safe because it stops that client's own requests alone.
   Another process then learns of that limit only when GitHub refuses a request of its own.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
-  At the present, the `ETag` of a comment list or of an issue's page of events is made for one reader or from the answer's bytes, because the document that a `#id` names can differ by reader, and a visibility change can write no event.
-  The store's triggers move a comment list's watermark with every write that decides a listed document, so for a list at the present the validator reads no comment and a `304` to a reader who sees every row costs the same at any length.
+
+- At the present, the `ETag` of a comment list or of an issue's page of events is made for one reader or from the answer's bytes, because the document that a `#id` names can differ by reader, and a visibility change can write no event.
+  The store's triggers move a comment list's watermark with every write that decides a listed document.
+  The first index of a comment's blocks moves no watermark, so for a list at the present the validator also names each comment of the list that owes that index: a reply shows the paragraph it names once the index has written it.
+  While no comment owes that index, the validator reads no comment and a `304` to a reader who sees every row costs the same at any length.
+  While more comments of the database owe it than one read takes whole (`owedIndexesReadWhole`), as right after the copy of the moved posts, the validator reads the list's own comments, so its cost grows with the list and not with the database.
   `GET /api/v2/issues/{key}/comment-threads` with `after` is the exception: it finds the issue's newest thread among all its comments before it compares the `ETag`, because an `after` above that thread is refused and never answered `304`.
   Where a process keeps the rows of a comment list for several readers, a build for another reader first reads again each kept row whose documents can differ by reader: without that read, the row would show one reader the documents of another.
-  One exception is `ReceivingBodies` (`internal/dispatch/api/core/wirekit/request_key_received.go`), state a later request reads from one process's memory alone: the count of each keyed request body that process is reading, which `GET /api/v2/request-keys/{key}/received` answers to the caller the key belongs to.
+
+- One exception to the caches is `ReceivingBodies` (`internal/dispatch/api/core/wirekit/request_key_received.go`), state a later request reads from one process's memory alone: the count of each keyed request body that process is reading, which `GET /api/v2/request-keys/{key}/received` answers to the caller the key belongs to.
   It is safe there because only the process reading a body can answer how much of it has arrived, no request needs that answer, and every other process answers 404, which tells a client nothing, so the client keeps the silence bound it had.
   A process also keeps its boot's keyword ranking in memory, so a process that started before its database held `pg_textsearch` ranks differently from one that started after.
   Each process reads the database's state again at boot, so a restart loses no state another request needs.
   An ask's inbound count is kept in Postgres across requests (`internal/dispatch/refs`'s kept counts): a read answers the stored count only where the database holds no mark of a write the count has not seen, under the storage identity and the build's definition it was counted with, and otherwise counts it live.
   Its marking triggers and the guards of its own tables fire in every session, and each process whose roles include `worker` runs the worker that counts the marked asks again.
-  A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked: after one, the operator runs `insert into public.backlink_pending (kind, key) values ('everything', '')`.
+  A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to eight of the eleven counted tables unmarked: after one, the operator runs `insert into public.backlink_pending (kind, key) values ('everything', '')`.
 
 - At its start the server gives the Go runtime a memory limit of three quarters of its container's (`memorybudget.SetGoLimit`), and `GOMEMLIMIT` wins over it.
   Without it, the runtime does not know the container's limit, and lets the heap grow to twice what is live even past that.
@@ -1323,8 +1328,9 @@ The six share one module, which pins their dependency versions, and one image; t
   Nothing that every reader may see stands under a node its author reserved.
   A file of an agent's conversation takes no comment and no ask.
   A read that loads a node tests a reservation on it, whatever its kind, and holds a comment or an ask on a conversation's file to that conversation's parties.
-  The reads guard two other states alone that break one of these rules.
-  A comment with no issue and no document, which a later build writes, resolves to no node, block, block text or short id (`ItemKind.andOwned`).
+  A direct post, a comment that one session owns rather than an issue or document, breaks one of these rules: each read by its id, and the list of its session's conversations, holds it to the rule of its conversation (`access.CommentClause`), and its blocks resolve to no node and no text (`ItemKind.andOwned`).
+  It counts as no reference of what it names, for any reader: each statement that lists or counts the sources of a target asks `refs.DirectPostSource` or drops the post after the load.
+  The reads guard one other state that breaks one of these rules.
   A constraint, a lens, a finding or a risk that names no project and no parties and still stands on a node is shown only to a reader who sees every project (`storeSourceReadable`).
   A change that breaks one first gives each read of `internal/dispatch/refs` a rule for the state it adds.
   The first write of a document's block leaves out the block's `project` row and its `visibility` row in `graph_tuples` where the document's node already holds the same value.
@@ -2478,7 +2484,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The reranker only orders the first 50 hits (`SearchRerankDepth`), and the issues that the query names by key stay first; a reranker that fails, answers no result, answers a position twice or one that is no hit of the page, or is out of time, leaves the fused order (`rerank_fallback`).
   A search whose every word is a key of a project its caller can read is never reranked: the statement that reads the query tests the keys' projects, the answering transaction tests them again where the first test failed, and both reads count in the request's access time.
 
-- A kept attempt to deliver a message goes back to a caller who may not read what became of it (`access.AttemptClause`) as the message's first attempt, as that was committed: the agent that wrote the message still reads it after the one that it wrote to is hidden.
+- A kept attempt to deliver a message goes back to a caller who may not read what became of it (`access.ConversationClause`) as the message's first attempt, as that was committed: the agent that wrote the message still reads it after the one that it wrote to is hidden.
   A new attempt gets the same answer, because its number and its time tell whether the first was still open; for the same reason a route that names a later attempt answers such a caller as if there were none.
   A kept broadcast names no recipient once one of its copies went to such an agent.
 
@@ -2623,7 +2629,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The trigger `issues_key_has_project_prefix` guards it in the database: an update of either column of `issues` that leaves a key outside its project's key fails with `check_violation`, whatever the statement's form.
   The `/api/v2` list's `roots=`, its cut of inherited `advances` (`v2_cut_roots`), the index `issues_cross_parents` and the parents and priority sources that the `/api/v1` issue list hides from a reader read an issue's project from its key and read no row of it, so each rests on that invariant.
   So do the v1 list's `parent=` and the blockers it names, the priority listing, `/api/v1/issues/resolve` and the issue map.
-  So do two access clauses, `access.MessageClause` for a message and `access.ItemClause` for a comment or an ask of a references read: each reads the project of the item's issue from the item's `issue_key`, a foreign key to `issues` (`access.KeyProjectSQL`).
+  So does the access clause `access.ItemClause` for a comment or an ask of a references read: it reads the project of the item's issue from the item's `issue_key`, a foreign key to `issues` (`access.KeyProjectSQL`).
   `GET /handoffs/{id}` reads a handoff's project from `handoffs.issue_key` in the same way.
   A references read decides in the same way whether its reader may be told an issue's parent: it reads the parent's project from `parent_key`, also a foreign key to `issues`.
   So do the lists of a person's answers and reviews for each parent on the way up to the `root` that an item names (`refs.IssueWalks`).
@@ -3031,6 +3037,21 @@ The six share one module, which pins their dependency versions, and one image; t
   The listener client asks each relay whether its send limit has passed after authorization before every HTTP try; the relay judges the limit on the clock that set it.
   A try stopped there follows the unsent-delivery cleanup; a request already started keeps its answer window, since ending it early would leave delivery uncertain.
   Calls that carry no send limit keep the client's ordinary request window.
+
+- A post is a comment whose owner is an issue, a document or one session (`comments_one_owner_or_session`); a post owned by a session is a direct post of that session's conversation (`comments.direct_session_id`).
+  Every stored message is the comment of the same id, and the message routes are adapters over comments, so an older caller loses no write.
+  A post sent as a message is has that stored on its attempts (`comment_deliveries.queues_unknown_session`): every post of a message route, and a person's comment on an issue, with no ask and no anchor, whose request gave one recipient in `mentions` and a `delivery`.
+  The mark decides three things: the attempt waits for a session that the listener does not know yet, the message lists hold the post, and a reply that names nobody goes to its recipient (`addressed_to`), but not one written under it in the issue's tree.
+  The request decides it, not the text, since the text of a post to one agent can name another.
+  While the build before this one, which writes messages, may still serve on the database, triggers carry each act of it from a message to the comment.
+  Only a delete and an attempt at the message's own target go from the comment to the message.
+  An attempt has one number, whichever build opened it.
+  The copy of the moved posts (`store.CopyMovedPosts`) is the first release pass after the migrations: it makes the comment of every message in batches that each commit, and this build serves only once it is done.
+  No Go code of this build reads or writes a message table, but that copy and the key fill; the store's README, "Every stored message is a comment with the same id", has the bridge's rules and the copy's.
+  The message tables go once each step of the key fill that reads a message table is done.
+  An attempt can hold a message-kind intent and a comment-kind intent while the two builds serve; only the first-committed intent sends, under its own key, and the other settles with its outcome.
+  Both the event batch and the intent pass use the outbox's one relay guard, including a relay that reaches the first intent through its twin, rather than relying on the listener's duplicate response, which carries no stored envelope.
+  When the pass reads both intents of a pair, it relays only the first-committed intent and settles the other on the following pass, since a refused relay takes no back-off and can otherwise stop the lane without arming a retry.
 
 - Each Dispatch event type has one Go payload type, which its writers and its readers share.
   An append takes a value of a payload type that is declared for the event's type, so no writer stores a member that the type does not name.
@@ -4454,7 +4475,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `step.recorded`, `plan.recorded`, `check_in.reminded` and `milestone.recorded` need a statement even while everything is public, because the issue in their payload supplies their project.
   A step goes also by the projects that its writers name.
   An event of a direct conversation goes by all parties of its post, a message or a comment, as the stored post does (`access.PartyClause`), so a post whose parties are not stored reaches nobody while a project is private.
-  Only `message.created`, `message.answered`, `message.edited` and `message.deleted` say what the message is; every other event of a message says what became of it and also has to pass by the parties of its conversation (`access.DirectEventClause`), so an agent that wrote to an agent it may not see learns nothing of what became of its message.
+  Only `comment.created`, `comment.answered`, `comment.edited` and `comment.deleted`, and the four `message.*` events of the same names from an older build, say what a post is; every other event of a post says what became of it and also has to pass by the parties of its conversation (`access.DirectEventClause`), so an agent that wrote to an agent it may not see learns nothing of what became of its message.
   One that says what became of a delivery to a role (`contracts.DispatchReceiptEventTypes`) needs a reader who sees each project that the role's name gives (`access.ReadsDelivery`), because it tells whether anybody holds the role; the session that the delivery reached reads its own.
   A read that answers with something visible because of a message goes by the same rule: `GET /agents/{session_id}/answers?after=` names an item only for an event that the reader may read, and an agent's conversations stand in the order of the newest answer that they may read.
   A person's mark on an agent goes, for a full member, by whether the reader sees the agent (`access.SessionClause`), and a limited member gets only their own, because the row policies give an event without a project to full members.
@@ -4673,9 +4694,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - While a project is private or being prepared to be private (`store.HiddenProjectSQL`), each copy of an item that Dispatch sends to one agent or one role names the hidden projects that protect the item, in the event's member `protected_projects` (`contracts.ProtectedProjectsField`, `access.ProtectedProjectsSQL`).
   The list is sorted and holds the event's own project too where that one is hidden.
-  The projects are those that the database stored for the item: of the `events` row for a copy of an event and for a mention, of the `messages` row for a message, without what its attempts add for the author of an error, and of the `definitions` row for the question that a Define asks the agent that wrote the ask.
-  A mention in a comment that has no stored `comment.created` event goes by the comment's own project alone.
-  A row for readers of every project (`store.EveryProjectTarget`), such as a reply that quotes Dispatch's own note about an undelivered event, names each hidden project.
+  The projects are those that the database stored for the item: of the `events` row for a copy of an event and for a mention, without what the attempts add for the author of an error, and of the `definitions` row for the question that a Define asks the agent that wrote the ask.
+  A moved message takes them from its own `message.created` or `message.answered` event, which holds a copy of its message's projects, and never from `messages`, which a later release drops; and a mention in any other comment without a stored `comment.created` event goes by the comment's own project alone.
+  A direct post is of no project, and the second projects of its own event do not count: they name every project, because Dispatch decides none for an event without an owner.
+  Its projects are those in which a broker's token placed the agents that wrote it and get it, the one that its writer's credential gave, those of each post that it quotes, and that of the ask that Dispatch asks its author to write again (`directPostProjectsSQL`, `internal/dispatch/api/conversations/relay_comment_intent.go`).
+  A row for readers of every project (`store.EveryProjectTarget`) names each hidden project.
   A row whose projects are not all decided goes out with those that are known.
   The list is of the moment of the send, so a retry and a role copy that is kept again read it anew: the outbox reads it with its events, the relay with the claim of the attempt (`agentFrame`), and a Define with the claim of its question (`ClaimSideQuestion`).
   A copy on the topic of an issue, a document or a project names no hidden project, because the topic's own project decides who reads it.
@@ -6028,7 +6051,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A listener's calls to the role service and the answers cross no account, since both sign in to `CLIENTS`.
 
 - The search word counts the term picker reads (`search_word_counts` and `search_word_projects`, migration `20261219040000`) are kept per project, and rest on three facts.
-  A row of a project is readable by exactly the readers of the project, apart from a node reserved for its author, which no kind of `search_items` takes: `internal/dispatch/access/items.go` reduces each owned row, document and message to the project test, and no access is per document.
+  A row of a project is readable by exactly the readers of the project, apart from a node reserved for its author, which no kind of `search_items` takes: `internal/dispatch/access/items.go` reduces each owned row and document to the project test, and no access is per document.
   For each project that is not on the counts' not-filled list, the counts equal an aggregate of its `search_items` rows at every commit, since statement triggers on `search_items` keep them in the transaction of each statement that writes it, whichever build or step runs it.
   The counts follow a write when the search items worker takes it, and lag it until then: they weigh the words a check searches by, and the number of a project's items chooses how a search reads its one keyword list (`keywordListPath`), and a word that stands in enough of them gives that list's search its total (`searchTotalFilledSQL`), so no answer names or returns an item from them.
   Every writer of an item's text or `project_key` takes `lockSearchItemsQuery`, and none runs in a person's or an agent's write.
@@ -6047,7 +6070,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A search at a past time walks no graph, whatever the setting or its header says: it compares every embedded text, because a walk can miss one.
   It compares issues, asks and messages first by the half-precision vectors in the rows of `meaning_vectors` (`search_texts_copied`), each text by the copy under its own project.
 
-- With the arms off, or before that fill is done, they send the statements of `internal/dispatch/api/search/searchkit/search_meaning_before_arms.go`, which walk `embeddings_cosine_issue`, `embeddings_cosine_ask_part` and `embeddings_cosine_message_block`, or read a small project's vectors exactly through `embeddings_kind_project`.
+- With the arms off, or before that fill is done, they send the statements of `internal/dispatch/api/search/searchkit/search_meaning_before_arms.go`, which walk `embeddings_cosine_issue` and `embeddings_cosine_ask_part`, or read a small project's vectors exactly through `embeddings_kind_project`.
   Each graph holds every project's vectors of its kind, so on a walk a row the reader may not read is never returned or counted, and can still change which readable items a search finds by meaning.
   So with the arms on, a process that cannot read the fill's record does not fall back to those statements: a search of the present answers without its meaning half, marked, the related-item check answers by keywords, and the cross-project leg is dropped.
 

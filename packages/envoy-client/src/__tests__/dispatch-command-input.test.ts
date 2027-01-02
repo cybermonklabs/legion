@@ -442,7 +442,6 @@ describe("stdin read by two flags", () => {
     const textFileFlags = [
       { command: "ask", flag: "--question-file" },
       { command: "comment", flag: "--body-file" },
-      { command: "message", flag: "--body-file" },
     ];
     for (const { command, flag } of textFileFlags) {
       expect(

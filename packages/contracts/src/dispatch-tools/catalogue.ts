@@ -16,7 +16,6 @@ import { dispatch_check_in } from "./dispatch_check_in";
 import { dispatch_comment } from "./dispatch_comment";
 import { dispatch_config } from "./dispatch_config";
 import { dispatch_delete_comment } from "./dispatch_delete_comment";
-import { dispatch_delete_message } from "./dispatch_delete_message";
 import { dispatch_delivery_rank } from "./dispatch_delivery_rank";
 import { dispatch_deploy } from "./dispatch_deploy";
 import { dispatch_deploys } from "./dispatch_deploys";
@@ -24,7 +23,6 @@ import { dispatch_doc_edit } from "./dispatch_doc_edit";
 import { dispatch_doc_read } from "./dispatch_doc_read";
 import { dispatch_edit_ask } from "./dispatch_edit_ask";
 import { dispatch_edit_comment } from "./dispatch_edit_comment";
-import { dispatch_edit_message } from "./dispatch_edit_message";
 import { dispatch_followers } from "./dispatch_followers";
 import { dispatch_handoff_read } from "./dispatch_handoff_read";
 import { dispatch_handoff_write } from "./dispatch_handoff_write";
@@ -33,7 +31,6 @@ import { dispatch_issues } from "./dispatch_issues";
 import { dispatch_limits } from "./dispatch_limits";
 import { dispatch_merge_bot_shadow } from "./dispatch_merge_bot_shadow";
 import { dispatch_merge_bot_staging } from "./dispatch_merge_bot_staging";
-import { dispatch_message } from "./dispatch_message";
 import { dispatch_milestone } from "./dispatch_milestone";
 import { dispatch_next_issue } from "./dispatch_next_issue";
 import { dispatch_open_asks } from "./dispatch_open_asks";
@@ -55,7 +52,6 @@ import { dispatch_result } from "./dispatch_result";
 import { dispatch_results } from "./dispatch_results";
 import { dispatch_review } from "./dispatch_review";
 import { dispatch_search } from "./dispatch_search";
-import { dispatch_send_to_agent } from "./dispatch_send_to_agent";
 import { dispatch_spec_form } from "./dispatch_spec_form";
 import { dispatch_spec_source } from "./dispatch_spec_source";
 import { dispatch_steps } from "./dispatch_steps";
@@ -110,10 +106,6 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(
       dispatch_reject_suggestion(),
       dispatch_edit_comment(),
       dispatch_delete_comment(),
-      dispatch_message(),
-      dispatch_edit_message(),
-      dispatch_delete_message(),
-      dispatch_send_to_agent(),
       dispatch_doc_edit(),
       dispatch_doc_read(),
       dispatch_spec_form(),

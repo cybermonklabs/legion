@@ -25,7 +25,6 @@ import {
   type DispatchEvent,
   DispatchEventSchema,
   DispatchServerStartedPayloadSchema,
-  DispatchTargetedMessagePayloadSchema,
   everyBuildReadsSearch,
   type Handoff,
   HandoffRecordedPayloadSchema,
@@ -813,24 +812,6 @@ test("a reply names the block it answers, and an event recorded before reads no 
     MessageEventPayloadSchema.parse({ id: "message-3", author: actor, in_reply_to: "message-1" })
       .reply_block
   ).toBeUndefined();
-});
-
-test("accepts complete targeted-message payloads while ignoring future fields", () => {
-  const payload = {
-    id: "11111111-1111-4111-8111-111111111111",
-    issue_key: null,
-    author: { id: "alice", kind: "user" },
-    body: "Can this ship?",
-    target: "session:ses_target",
-    in_reply_to: null,
-    deliveries: [],
-    created_at: "2026-09-12T00:00:00Z",
-  };
-
-  expect(DispatchTargetedMessagePayloadSchema.parse(payload)).toEqual(payload);
-  expect(DispatchTargetedMessagePayloadSchema.parse({ ...payload, future_field: true })).toEqual(
-    payload
-  );
 });
 
 test("a Kubernetes service subject renders as namespace/name, and anything else renders whole", () => {

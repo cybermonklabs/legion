@@ -121,6 +121,9 @@ func longValueOf(pattern string, path PathValues, body any, human bool) *longVal
 	if pattern == http.MethodPost+" /api/v2/agents/{session_id}/messages" && len(path.PathValue("session_id")) > recipientBytes {
 		return &longValue{Name: "the session id", Code: apicode.MessageInput}
 	}
+	if pattern == http.MethodPost+" /api/v2/agents/{session_id}/comments" && len(path.PathValue("session_id")) > recipientBytes {
+		return &longValue{Name: "the session id", Code: apicode.MentionInput}
+	}
 	if message, ok := body.(CreateMessageInput); ok && message.Target != nil && len(*message.Target) > indexedBytes {
 		return &longValue{Name: "target", Code: apicode.MessageInput}
 	}

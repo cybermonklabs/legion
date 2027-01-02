@@ -516,7 +516,7 @@ func TestEachAgentThatGivesUpAMessageTellsItsSender(t *testing.T) {
 }
 
 func forHub(e listenerwire.Envelope) listenerwire.Envelope {
-	e.Payload = strings.ReplaceAll(e.Payload, "session:"+ownSession, "session:"+hubSession)
+	e.Payload = strings.ReplaceAll(e.Payload, ownSession, hubSession)
 	return e
 }
 

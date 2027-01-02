@@ -115,7 +115,7 @@ Check the starting revision before generating the package.
 			database := attestationProvider(r)
 			architect := r.worker(claim.RoleArchitect).session
 			var noticeID string
-			testwait.Eventually(t, "Dispatch to record the missing-assignment message for the architect", func() bool {
+			testwait.Eventually(t, "Dispatch to record the missing-assignment notice for the architect", func() bool {
 				if starts := taskRoleRuntimeStarts(r, role); starts != 0 {
 					t.Fatalf("the unchecked repository task started %d processes", starts)
 				}
@@ -148,14 +148,16 @@ Check the starting revision before generating the package.
 				noticeID = notices[0]
 				return true
 			})
-			status, body := direct(http.MethodGet, "/api/v2/messages/"+noticeID, nil)
+			status, body := direct(http.MethodGet, "/api/v2/comments/"+noticeID, nil)
 			var notice struct {
-				Target string `json:"target"`
-				Body   string `json:"body"`
+				Body     string `json:"body"`
+				Mentions []struct {
+					Target string `json:"target"`
+				} `json:"mentions"`
 			}
-			if status != http.StatusOK || json.Unmarshal(body, &notice) != nil ||
-				notice.Target != "session:"+architect || notice.Body != missingAssignment {
-				t.Fatalf("read the missing-assignment message as the plan holder's architect: HTTP %d %s", status, body)
+			if status != http.StatusOK || json.Unmarshal(body, &notice) != nil || notice.Body != missingAssignment ||
+				len(notice.Mentions) != 1 || notice.Mentions[0].Target != "session:"+architect {
+				t.Fatalf("read the missing-assignment notice as the plan holder's architect: HTTP %d %s", status, body)
 			}
 
 			upload(2, planText(true))

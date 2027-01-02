@@ -168,7 +168,7 @@ So each of the five also reads the role service's own count, `envoy_role_service
 
   the same copies
 
-- `role-held` — `dintents-a` holds the role and the role service is stopped; the person comments mentioning the role, sends a message to it, and comments on an issue that is routed to it; after 10 seconds the driver starts the role service
+- `role-held` — `dintents-a` holds the role and the role service is stopped; the person comments mentioning the role, does so again with the delivery `aside`, and comments on an issue that is routed to it; after 10 seconds the driver starts the role service
 
   no copy in those 10 seconds, for either session or in the stream, though the waiting event's `attempt_count` shows that the outbox tried it; then one copy of each for `dintents-a`, as Dispatch's, one of each in the stream, and Dispatch takes the reply of `dintents-a` to the comment
 

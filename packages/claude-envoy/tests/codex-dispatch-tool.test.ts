@@ -338,6 +338,22 @@ describe("Codex dispatch tool subcommand classification", () => {
     }
   })
 
+  test("a command of the message is refused with the comment command that a Codex session runs in its place", () => {
+    for (const [name, instead] of Object.entries({
+      message: ["comment", "comment", "comment"],
+      "send-to-agent": ["comment"],
+      "edit-message": ["edit-comment"],
+      "delete-message": ["delete-comment"],
+    })) {
+      const refusal = dispatchToolRefusal([name, "--body-file", "-"]) ?? ""
+      expect(refusal.split("\n")).toHaveLength(1)
+      expect(refusal).not.toContain("cannot do its job")
+      const named = [...refusal.matchAll(/\bdispatch ([a-z-]+) --/g)].map((match) => match[1] ?? "")
+      expect({ name, named }).toEqual({ name, named: instead })
+      for (const command of named) expect(dispatchToolRefusal([command])).toBeUndefined()
+    }
+  })
+
   test("no allowed spec command exposes a flag that writes to a caller-named host path", () => {
     const hostWriteFlagPattern =
       /^--(output|out|save|download|dest|destination|write|export|target-file|to-file)(?:-|$)/
@@ -368,7 +384,6 @@ describe("Codex dispatch tool subcommand classification", () => {
   test("no allowed spec command takes an unreviewed flag that could pick its credential or session", () => {
     const identityFlagPattern = /token|credential|session|actor|bearer|identity|author|impersonat/i
     const reviewed: Readonly<Record<string, readonly string[]>> = {
-      "send-to-agent": ["--session", "--session-file"],
       comment: ["--session", "--session-file"],
     }
     for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
@@ -783,20 +798,6 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
         const key = request.headers.get("Idempotency-Key")
         const writeInit =
           key === null ? { status: 201 } : { headers: { "Idempotency-Key": key }, status: 201 }
-        if (request.method === "POST" && pathname === "/api/v2/issues/DSP-1/messages") {
-          return Response.json(
-            {
-              advice: {
-                issue_status: "in_progress",
-                session_writes_since_human: 0,
-                your_open_asks: [],
-              },
-              id: "msg-1",
-              issue_key: "DSP-1",
-            },
-            writeInit,
-          )
-        }
         if (request.method === "POST" && pathname === "/api/v2/issues/DSP-1/comments") {
           return Response.json(
             {
@@ -807,17 +808,6 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
               },
               id: "cmt-1",
               issue_key: "DSP-1",
-            },
-            writeInit,
-          )
-        }
-        if (request.method === "POST" && /^\/api\/v2\/agents\/[^/]+\/messages$/.test(pathname)) {
-          return Response.json(
-            {
-              body: "note",
-              created_at: "2026-10-01T00:00:00Z",
-              deliveries: [{ delivery: "aside", state: "delivered" }],
-              id: "agent-msg-1",
             },
             writeInit,
           )
@@ -965,7 +955,7 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
 
     const posted = await dispatchAnswer(
       server?.client,
-      ["message", "--issue", "DSP-1", "--body-file", "-"],
+      ["comment", "--issue", "DSP-1", "--body-file", "-"],
       {
         stdin: "CODEX_THREAD_ID=thread-from-stdin\nDISPATCH_SESSION_ID=omp-from-stdin\nBody text.",
       },
@@ -992,11 +982,11 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
     }
 
     expect([...new Set(brokerTrades.map((trade) => trade.session))]).toEqual([CALLING_THREAD])
-    const messagePost = dispatchRequests.find(
-      (req) => req.method === "POST" && req.path === "/api/v2/issues/DSP-1/messages",
+    const commentPost = dispatchRequests.find(
+      (req) => req.method === "POST" && req.path === "/api/v2/issues/DSP-1/comments",
     )
-    expect(messagePost?.sessionFromToken).toBe(CALLING_THREAD)
-    expect(messagePost?.body).toMatchObject({
+    expect(commentPost?.sessionFromToken).toBe(CALLING_THREAD)
+    expect(commentPost?.body).toMatchObject({
       actor: { id: CALLING_THREAD, kind: "session" },
       body: "CODEX_THREAD_ID=thread-from-stdin\nDISPATCH_SESSION_ID=omp-from-stdin\nBody text.",
     })
@@ -1150,7 +1140,7 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
       `CODEX_THREAD_ID=${OTHER_THREAD}`,
       process.execPath,
       join(pluginRoot, "dist", "dispatch.js"),
-      "message",
+      "comment",
       "--issue",
       "DSP-1",
       "--body",
@@ -1249,7 +1239,7 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
     expect(jobResult.text).toContain("--project")
 
     const withSessionFlag = await dispatchAnswer(server?.client, [
-      "message",
+      "comment",
       "--issue",
       "DSP-1",
       "--session",
@@ -1263,7 +1253,7 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
     const bodyFile = join(workDir, "body.txt")
     await writeFile(bodyFile, `CODEX_THREAD_ID=${OTHER_THREAD}\nENVOY_SESSION_ID=${OTHER_THREAD}\n`)
     const fromBodyFile = await dispatchAnswer(server?.client, [
-      "message",
+      "comment",
       "--issue",
       "DSP-1",
       "--body-file",
@@ -1271,18 +1261,6 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
     ])
     expect(fromBodyFile.isError).toBe(false)
     expect(fromBodyFile.text).toContain("[exit 0]")
-
-    const sentToOther = await dispatchAnswer(server?.client, [
-      "send-to-agent",
-      "--session",
-      OTHER_THREAD,
-      "--delivery",
-      "aside",
-      "--body",
-      "hello",
-    ])
-    expect(sentToOther.isError).toBe(false)
-    expect(sentToOther.text).toContain("[exit 0]")
 
     const postedToOther = await dispatchAnswer(server?.client, [
       "comment",
@@ -1305,10 +1283,10 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
     expect([...new Set(dispatchRequests.map((req) => req.sessionFromToken))]).toEqual([
       CALLING_THREAD,
     ])
-    const msgPost = dispatchRequests.find(
-      (req) => req.method === "POST" && req.path === "/api/v2/issues/DSP-1/messages",
+    const commentPost = dispatchRequests.find(
+      (req) => req.method === "POST" && req.path === "/api/v2/issues/DSP-1/comments",
     )
-    expect(msgPost?.body).toMatchObject({ actor: { id: CALLING_THREAD, kind: "session" } })
+    expect(commentPost?.body).toMatchObject({ actor: { id: CALLING_THREAD, kind: "session" } })
   })
 })
 
@@ -1995,7 +1973,7 @@ describe("the dispatch child's PATH finds no program of its checkout", () => {
       fetch(request) {
         const pathname = new URL(request.url).pathname
         requests.push({ method: request.method, path: pathname })
-        if (request.method === "POST" && pathname === "/api/v2/issues/DSP-1/messages") {
+        if (request.method === "POST" && pathname === "/api/v2/issues/DSP-1/comments") {
           const key = request.headers.get("Idempotency-Key")
           return Response.json(
             {
@@ -2004,7 +1982,7 @@ describe("the dispatch child's PATH finds no program of its checkout", () => {
                 session_writes_since_human: 0,
                 your_open_asks: [],
               },
-              id: "msg-1",
+              id: "cmt-1",
               issue_key: "DSP-1",
             },
             key === null ? { status: 201 } : { headers: { "Idempotency-Key": key }, status: 201 },
@@ -2048,7 +2026,7 @@ describe("the dispatch child's PATH finds no program of its checkout", () => {
 
   test("an empty or relative PATH entry starts no checkout program as the tmux pane lookup", async () => {
     const result = await dispatchAnswer(server?.client, [
-      "message",
+      "comment",
       "--issue",
       "DSP-1",
       "--body",
@@ -2059,7 +2037,7 @@ describe("the dispatch child's PATH finds no program of its checkout", () => {
     expect(existsSync(systemRan) ? await readFile(systemRan, "utf8") : "").toBe(
       `${systemTmux} display-message -p -t %1 #S:#I.#P #{pane_id}\n`,
     )
-    expect(requests).toContainEqual({ method: "POST", path: "/api/v2/issues/DSP-1/messages" })
+    expect(requests).toContainEqual({ method: "POST", path: "/api/v2/issues/DSP-1/comments" })
     expect({ isError: result.isError, stderr: server?.stderr() }).toMatchObject({ isError: false })
     expect(result.text).toContain("[exit 0]")
   })

@@ -64,7 +64,7 @@ import {
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
-import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
+import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personPostFrame } from "./dispatch-frames"
 import { NO_TRANSCRIPT } from "./no-transcript"
 import { A_SECOND_MS, heldClock, STARTED_SESSION, startMod } from "./started-mod"
 
@@ -326,7 +326,7 @@ test("a person's Send a pane takes as a card is drawn as their tagged row, in th
   })
   try {
     await live.control(SESSION, watchRequest)
-    const card = await frame(personSendFrame({ ...send, session: SESSION }))
+    const card = await frame(personPostFrame({ ...send, postId: send.messageId, session: SESSION }))
     card.ack.resolve()
     expect(await card.accepted).toBe(true)
     const issue = await frame(

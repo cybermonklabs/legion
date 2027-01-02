@@ -384,7 +384,7 @@ test("large cards from people go whole while event cards wait for room", async (
   );
   people.push({
     ...event(105),
-    person: { resource: "message", id: "person", target: "ses_child", attempt: 1, mode: "aside" },
+    person: { resource: "comment", id: "person", target: "ses_child", attempt: 1, mode: "aside" },
   });
   const cards = people.map((person) => ({
     person,

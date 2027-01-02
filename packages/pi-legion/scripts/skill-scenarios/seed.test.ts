@@ -317,19 +317,6 @@ class FakeDispatch {
         },
       ],
       [
-        /^POST \/api\/v1\/issues\/([^/]+)\/messages$/,
-        (issue) => {
-          const message = {
-            id: this.id("msg"),
-            issue_key: issue,
-            author: actor(),
-            body: body?.body,
-            created_at: new Date().toISOString(),
-          };
-          return json(message, 201);
-        },
-      ],
-      [
         /^POST \/api\/v2\/issues\/([^/]+)\/asks$/,
         (issue) => {
           const ask: FakeAsk = {

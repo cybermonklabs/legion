@@ -51,6 +51,7 @@ import type { NativeSettings } from "./codex-native-entry"
 import { NativeLink } from "./codex-native-link"
 import { queueAppServer, queuedCalls } from "./codex-queue-standin"
 import type { TokenRequest } from "./codex-record-fixture"
+import { personPostFrame } from "./dispatch-frames"
 import { FakeNatsServer } from "./fake-nats-server"
 import { type Collected, collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -326,10 +327,10 @@ async function startSharedAppServer(
           delivery: consumerDelivery(body.session_id),
         })
       }
-      const acceptRoute = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/(\d+)\/accept$/.exec(
+      const acceptRoute = /^\/api\/v2\/comments\/([^/]+)\/deliveries\/(\d+)\/state$/.exec(
         url.pathname,
       )
-      if (options.dispatchTurns && request.method === "POST" && acceptRoute !== null) {
+      if (options.dispatchTurns && request.method === "PUT" && acceptRoute !== null) {
         const messageId = decodeURIComponent(acceptRoute[1] ?? "")
         const body = sentBodies.get(messageId) ?? ""
         const attempt = Number(acceptRoute[2])
@@ -337,12 +338,11 @@ async function startSharedAppServer(
         acceptances.push({ messageId, attempt, hasBody: body !== "" })
         const headers: Record<string, string> = key !== null ? { "Idempotency-Key": key } : {}
         return Response.json(
-          { message_id: messageId, attempt, body, delivery: "steer", accepted_as: "user_turn" },
+          { comment_id: messageId, attempt, body, delivery: "steer", accepted_as: "user_turn" },
           { headers },
         )
       }
-      const replyRoute =
-        /^\/api\/v1\/(?:messages|comments)\/([^/]+)\/(?:reply|direct-replies)$/.exec(url.pathname)
+      const replyRoute = /^\/api\/v1\/comments\/([^/]+)\/direct-replies$/.exec(url.pathname)
       if (options.dispatchTurns && request.method === "POST" && replyRoute !== null) {
         const replyBody = (await request.json()) as Record<string, unknown>
         const key = request.headers.get("Idempotency-Key")
@@ -450,38 +450,16 @@ async function startSharedAppServer(
     const issued = sentAt.get(messageId) ?? Date.now()
     sentAt.set(messageId, issued)
     sentBodies.set(messageId, body)
-    const topic = legacyAgentSubject(thread)
     hub.deliverRelay(thread, {
       delivered,
-      subject: topic,
+      subject: legacyAgentSubject(thread),
       seq,
-      payload: JSON.stringify({
-        event_id: `evt-${reply}`,
-        source: "dispatch",
-        source_event_id: `src-${reply}`,
-        topic,
-        dedupe_key: `agent.${thread}.${messageId}:steer`,
-        issued_at: issued,
-        payload_summary: body,
-        payload: JSON.stringify({
-          event: {
-            actor: { id: "alice", kind: "user" },
-            issue_key: null,
-            payload: {
-              author: { id: "alice", kind: "user" },
-              body,
-              created_at: new Date(issued).toISOString(),
-              deliveries: [],
-              id: messageId,
-              in_reply_to: null,
-              issue_key: null,
-              target: `session:${thread}`,
-            },
-            type: "message.created",
-          },
-          delivery: { attempt: 1, mode: "steer" },
-        }),
-        trace_id: `trace-${reply}`,
+      payload: personPostFrame({
+        session: thread,
+        eventId: `evt-${reply}`,
+        postId: messageId,
+        body,
+        issuedAt: issued,
       }),
       reply,
     })

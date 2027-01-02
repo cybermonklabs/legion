@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
+import type { DispatchDelivery } from "../delivery";
 import type { LedgerState } from "../delivery-ledger";
 import {
   attemptKey,
@@ -34,6 +35,40 @@ import {
   T0,
 } from "./records-test-fixtures";
 import { followChange, relayPosition, savedFollows } from "./saved-follows";
+
+describe("a record that an older build wrote of a message", () => {
+  const replaced = (record: HostRecord, change: (post: object) => object): HostRecord =>
+    JSON.parse(
+      JSON.stringify(record, (_key, value) =>
+        typeof value === "object" && value !== null && "resource" in value ? change(value) : value
+      )
+    );
+  const delivery: DispatchDelivery = {
+    resource: "comment",
+    id: PERSON.person.id,
+    attempt: 1,
+    mode: "steer",
+    replyFields: {},
+    issueKey: "CORE-1",
+    body: "Look at the build.",
+  };
+  const debt: Debt = { kind: "answer", key: "key-1", reply: { body: "Done." }, delivery };
+
+  test.each([
+    [
+      "the row it took",
+      hostRecord(BINDING, "person-row", { identity: PERSON, attribution: ROW.person }, T0),
+    ],
+    ["its answer", completion(PERSON, { kind: "answered-command", shown: false, answer: ANSWER })],
+    ["its owed answer on an issue", hostRecord(BINDING, "owed", { identity: PERSON, debt }, T0)],
+  ])("reads as one of its comment in %s", (_, record) => {
+    const saved = replaced(record, (post) => ({ ...post, resource: "message" }));
+    const read = replaced(record, (post) =>
+      "issueKey" in post ? post : { ...post, direct: true }
+    );
+    expect(found(decodeHostRecord(JSON.stringify(saved))).record).toEqual(read);
+  });
+});
 
 describe("a new record", () => {
   const outcome = { kind: "passed-over", shown: false, reason: "late" } as const;

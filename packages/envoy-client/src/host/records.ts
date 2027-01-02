@@ -14,6 +14,7 @@ import {
   namesOf,
   PersonIdentitySchema,
   repeats,
+  savedPost,
   wordsKey,
 } from "./identity";
 import {
@@ -95,7 +96,7 @@ export type DurableEffect = {
 };
 export type DispatchAnswer = {
   readonly kind: "dispatch-answer";
-  readonly resource: "message" | "comment";
+  readonly resource: "comment";
   readonly id: string;
   readonly attempt: number;
   readonly confirmedAt: number;
@@ -443,16 +444,18 @@ export const RowLocationSchema = /* @__PURE__ */ lazySchema("RowLocationSchema",
 export const PersonRowAttributionSchema = /* @__PURE__ */ lazySchema(
   "PersonRowAttributionSchema",
   () =>
-    PersonIdentitySchema.extend({
-      recipient: text,
-      uuid: text,
-      runId: text.optional(),
-      takeId: text.optional(),
-      contentDigest: digest.optional(),
-      queueAt: time.optional(),
-      queueOutcome: z.enum(["queued", "refused", "not-known"]).optional(),
-      clientId: text.optional(),
-    })
+    savedPost(
+      PersonIdentitySchema.extend({
+        recipient: text,
+        uuid: text,
+        runId: text.optional(),
+        takeId: text.optional(),
+        contentDigest: digest.optional(),
+        queueAt: time.optional(),
+        queueOutcome: z.enum(["queued", "refused", "not-known"]).optional(),
+        clientId: text.optional(),
+      })
+    )
 );
 export const RowReferenceSchema = /* @__PURE__ */ lazySchema("RowReferenceSchema", () =>
   z
@@ -525,20 +528,22 @@ export const DurableEffectSchema = /* @__PURE__ */ lazySchema("DurableEffectSche
     .refine((effect) => receiptCoversRow(effect.receipt, effect.row))
 );
 export const DispatchAnswerSchema = /* @__PURE__ */ lazySchema("DispatchAnswerSchema", () =>
-  z
-    .object({
-      kind: z.literal("dispatch-answer"),
-      resource: z.enum(["message", "comment"]),
-      id: text,
-      attempt: z.number().int().positive(),
-      confirmedAt: time,
-      target: text.optional(),
-      mode: z.enum(["aside", "btw", "steer"]).optional(),
-      answerId: text.optional(),
-      body: z.string().optional(),
-      commandOutcome: z.enum(["completed", "failed", "not-known"]).optional(),
-    })
-    .passthrough()
+  savedPost(
+    z
+      .object({
+        kind: z.literal("dispatch-answer"),
+        resource: z.literal("comment"),
+        id: text,
+        attempt: z.number().int().positive(),
+        confirmedAt: time,
+        target: text.optional(),
+        mode: z.enum(["aside", "btw", "steer"]).optional(),
+        answerId: text.optional(),
+        body: z.string().optional(),
+        commandOutcome: z.enum(["completed", "failed", "not-known"]).optional(),
+      })
+      .passthrough()
+  )
 );
 const SessionRefusalSchema = /* @__PURE__ */ lazySchema("SessionRefusalSchema", () =>
   z
@@ -755,20 +760,22 @@ export const FollowPayloadSchema = /* @__PURE__ */ lazySchema("FollowPayloadSche
   ])
 );
 const DispatchDeliverySchema = /* @__PURE__ */ lazySchema("DispatchDeliverySchema", () =>
-  z
-    .object({
-      resource: z.enum(["message", "comment"]),
-      id: text,
-      attempt: z.number().int().positive(),
-      mode: z.enum(["aside", "btw", "steer"]),
-      replyFields: z.record(z.string(), z.string()),
-      issueKey: z.string().nullable(),
-      body: z.string(),
-      bodyTruncated: z.boolean().optional(),
-      broadcastId: z.string().optional(),
-      direct: z.literal(true).optional(),
-    })
-    .passthrough()
+  savedPost(
+    z
+      .object({
+        resource: z.literal("comment"),
+        id: text,
+        attempt: z.number().int().positive(),
+        mode: z.enum(["aside", "btw", "steer"]),
+        replyFields: z.record(z.string(), z.string()),
+        issueKey: z.string().nullable(),
+        body: z.string(),
+        bodyTruncated: z.boolean().optional(),
+        broadcastId: z.string().optional(),
+        direct: z.literal(true).optional(),
+      })
+      .passthrough()
+  )
 );
 const DebtSchema = /* @__PURE__ */ lazySchema("DebtSchema", () =>
   z.discriminatedUnion("kind", [

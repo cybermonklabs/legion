@@ -17,6 +17,7 @@ import {
   sideCodex,
   threadWhoami,
 } from "./codex-shared-fixture"
+import { personPostFrame } from "./dispatch-frames"
 
 const { makeDirectory, makePreloadDirectory, startSharedAppServer } = sharedCodexFixture()
 
@@ -215,33 +216,12 @@ test("a pod side question forks the Codex thread, not the recorded session", asy
     subject: topic,
     seq: 1,
     reply: "_INBOX.side_question",
-    payload: JSON.stringify({
-      event_id: "evt-side-question",
-      source: "dispatch",
-      source_event_id: "src-side-question",
-      topic,
-      dedupe_key: `agent.${POD_SESSION}.${messageId}:btw`,
-      issued_at: 1_760_000_000_000,
-      payload_summary: "what changed?",
-      payload: JSON.stringify({
-        event: {
-          actor: { id: "alice", kind: "user" },
-          issue_key: null,
-          payload: {
-            author: { id: "alice", kind: "user" },
-            body: "what changed?",
-            created_at: "2026-09-30T00:00:00Z",
-            deliveries: [],
-            id: messageId,
-            in_reply_to: null,
-            issue_key: null,
-            target: `session:${POD_SESSION}`,
-          },
-          type: "message.created",
-        },
-        delivery: { attempt: 1, mode: "btw" },
-      }),
-      trace_id: "trace-side-question",
+    payload: personPostFrame({
+      session: POD_SESSION,
+      eventId: "evt-side-question",
+      postId: messageId,
+      body: "what changed?",
+      mode: "btw",
     }),
   })
   await run.until("the child Codex to receive thread/fork", () => existsSync(fork))

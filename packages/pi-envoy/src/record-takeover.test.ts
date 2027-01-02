@@ -12,6 +12,7 @@ import { hostRecord, type RecordView } from "@legion/envoy-client/host/records";
 import { savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { HANDLED_ATTEMPT_ENTRY, HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
+import { asLateMessage } from "@legion/test-fixtures/late-message";
 import {
   ConfirmedJournal,
   earlierRow,
@@ -94,13 +95,20 @@ const post = (attempt: number) => ({
   eventId: `event-${attempt}`,
   dedupeKey: `agent.${RECORDED_SESSION}.${RECORDED_MESSAGE}:steer`,
   person: {
-    resource: "message",
+    resource: "comment",
+    direct: true,
     id: RECORDED_MESSAGE,
     target: `session:${RECORDED_SESSION}`,
     mode: "steer",
     attempt,
   } as const,
 });
+
+const lateCopy = (attempt: number): HandledIdentity => {
+  const envelope = JSON.parse(personMail({ attempt }));
+  const raw = JSON.stringify({ ...envelope, payload: asLateMessage(envelope.payload) });
+  return frameIdentity(RECORDED_SESSION, renderInbound(raw, RECORDED_SESSION, envelope.topic));
+};
 
 const decision = async (runtime: RecordRuntime, next: HandledIdentity) =>
   decideDelivery(await runtime.view(), next, undefined, Date.now()).kind;
@@ -124,8 +132,10 @@ test("a message that a Stop withdrew under an older plugin stays away after the 
     ])
   );
   expect((await runtime.open()).kind).toBe("found");
-  expect(await decision(runtime, post(1))).toBe("handled");
-  expect(await decision(runtime, post(2))).toBe("unseen");
+  for (const copy of [post, lateCopy]) {
+    expect(await decision(runtime, copy(1))).toBe("handled");
+    expect(await decision(runtime, copy(2))).toBe("unseen");
+  }
 });
 
 test.each([

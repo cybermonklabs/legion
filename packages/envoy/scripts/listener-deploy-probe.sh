@@ -25,14 +25,14 @@ Options:
   --send-to SESSION          Also POST /v1/messages/send to this session at every target each
                              tick, under one idempotency key per tick.
   --dispatch-url URL         Dispatch's base URL; with --dispatch-token-file, --dispatch-issue and
-                             --dispatch-session, post an issue message targeting the session every
+                             --dispatch-session, post an issue comment that mentions the session every
                              --dispatch-every ticks and record its delivery attempt's state; the
-                             run fails unless every message records state sent.
+                             run fails unless every comment records state sent.
   --dispatch-token-file PATH File holding a Dispatch bearer.
-  --dispatch-issue KEY       The open issue the messages are posted on.
-  --dispatch-session SESSION The live session the messages target.
+  --dispatch-issue KEY       The open issue the comments are posted on.
+  --dispatch-session SESSION The live session the comments mention.
   --dispatch-mode MODE       btw or steer (default btw).
-  --dispatch-every N         Ticks between Dispatch messages (default 10).
+  --dispatch-every N         Ticks between Dispatch comments (default 10).
   --help                     Show this help.
 
 Output: one line per target per tick,
@@ -329,7 +329,7 @@ finish() {
     printf '\n'
   fi
   if ((dispatching)); then
-    printf 'dispatch messages to %s:' "$dispatch_session"
+    printf 'dispatch comments to %s:' "$dispatch_session"
     for bucket in "${!dispatch_outcomes[@]}"; do
       printf ' %s=%d' "$bucket" "${dispatch_outcomes[$bucket]}"
       posted=$((posted + ${dispatch_outcomes[$bucket]}))
@@ -348,7 +348,7 @@ finish() {
     exit 1
   fi
   ((failing == 0)) || reasons+=("${failing} target(s) refused /v1 while in service")
-  ((unsent == 0)) || reasons+=("${unsent} of ${posted} Dispatch message(s) did not record state sent: ${unsent_outcomes}")
+  ((unsent == 0)) || reasons+=("${unsent} of ${posted} Dispatch comment(s) did not record state sent: ${unsent_outcomes}")
   if ((${#reasons[@]} > 0)); then
     verdict="${reasons[0]}"
     for why in "${reasons[@]:1}"; do verdict+="; ${why}"; done
@@ -356,7 +356,7 @@ finish() {
     exit 1
   fi
   printf 'verdict: pass - %d target(s) served /v1 at every tick /healthz answered 200' "$reached"
-  ((!dispatching)) || printf '; %d Dispatch message(s) recorded state sent' "$posted"
+  ((!dispatching)) || printf '; %d Dispatch comment(s) recorded state sent' "$posted"
   printf '\n'
   exit 0
 }

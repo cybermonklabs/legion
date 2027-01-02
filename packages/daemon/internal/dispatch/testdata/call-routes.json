@@ -28,10 +28,6 @@
   "ListChildren": ["GET /api/v2/issues"],
   "ListIssues": ["GET /api/v2/issues"],
   "NoticeBodiesSince": ["GET /api/v2/comments/{id}", "GET /api/v2/issues/{key}/events"],
-  "NoticeBodiesSince of a message": [
-    "GET /api/v2/issues/{key}/events",
-    "GET /api/v2/messages/{id}"
-  ],
   "NoticeBodiesSince of a full page": ["GET /api/v2/issues/{key}/events"],
   "ParkedLabelled": ["GET /api/v2/issues"],
   "PlanDocument": ["GET /api/v2/artifacts/{id}", "GET /api/v2/artifacts/{id}/versions/{number}"],
@@ -101,7 +97,6 @@
   "ReplyInThread": ["POST /api/v2/issues/{key}/comments"],
   "ReplyOnAsk": ["POST /api/v2/issues/{key}/comments"],
   "ReplyToComment": ["POST /api/v2/comments/{id}/replies"],
-  "ReplyToMessage": ["POST /api/v2/messages/{id}/replies"],
   "tree-waits issue": ["GET /api/v2/issues/{key}"],
   "tree-waits comment": ["GET /api/v2/comments/{id}"]
 }

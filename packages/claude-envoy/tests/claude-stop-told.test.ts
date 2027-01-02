@@ -46,8 +46,8 @@ async function comeBack(way: Return, host: Host, machine: Machine, process: Clau
   return process
 }
 
-const notice = (error: string, post = false) => ({
-  path: post ? `/api/v1/comments/${MESSAGE}/direct-replies` : `/api/v1/messages/${MESSAGE}/reply`,
+const notice = (error: string) => ({
+  path: `/api/v1/comments/${MESSAGE}/direct-replies`,
   body: expect.objectContaining({ attempt: 1, error }),
 })
 
@@ -63,23 +63,19 @@ async function staysAway(
   expect(await machine.outcome()).toBe(outcome)
 }
 
-async function retryReachesOnce(
-  machine: Machine,
-  process: ClaudeProcess,
-  post = false,
-): Promise<void> {
-  const retry = personMail({ attempt: 2, post })
+async function retryReachesOnce(machine: Machine, process: ClaudeProcess): Promise<void> {
+  const retry = personMail({ attempt: 2 })
   machine.dispatch.stores(retry)
   expect(await process.settled(process.relay(retry, 20))).toBe("done")
   expect(await machine.shown()).toBe(1)
 }
 
-async function told(process: ClaudeProcess, error: string, post = false): Promise<void> {
+async function told(process: ClaudeProcess, error: string): Promise<void> {
   await until("the person to be told", () => process.dispatch.replies.length > 0)
-  expect(process.dispatch.replies).toEqual([notice(error, post)])
+  expect(process.dispatch.replies).toEqual([notice(error)])
 }
 
-async function withdrawn(host: Host, raw: string, store: "up" | "down", post = false) {
+async function withdrawn(host: Host, raw: string, store: "up" | "down") {
   const machine = await new Machine().create()
   machine.dispatch.stores(raw)
   const process = await claudeProcess(host, machine)
@@ -94,7 +90,7 @@ async function withdrawn(host: Host, raw: string, store: "up" | "down", post = f
     expect(await machine.outcome()).toBe("withdrawn")
   } else {
     expect(named).toEqual([])
-    await told(process, STOP_NOT_SAVED, post)
+    await told(process, STOP_NOT_SAVED)
     expect(await machine.outcome()).toBeUndefined()
   }
   return { machine, process }
@@ -486,31 +482,25 @@ describe("a message whose person was told of a Stop does not come back", () => {
   )
 
   test.each(EACH_RETURN)(
-    "on %s, a direct post that was told as not known stays away after %s with no second accept, and a Retry shows once",
+    "on %s, a message that was told as not known stays away after %s with no second accept, and a Retry shows once",
     async (host, way) => {
-      const raw = personMail({ post: true })
-      const { machine, process } = await withdrawn(host, raw, "down", true)
+      const raw = personMail()
+      const { machine, process } = await withdrawn(host, raw, "down")
       const accepted = [`${MESSAGE}#1`]
       expect(process.dispatch.accepts).toEqual(accepted)
       const back = await comeBack(way, host, machine, process)
       await staysAway(machine, back, raw, "stop-not-known")
       expect(back.dispatch.accepts).toEqual(back === process ? accepted : [])
-      await retryReachesOnce(machine, back, true)
-      expect(process.dispatch.replies).toEqual([notice(STOP_NOT_SAVED, true)])
+      await retryReachesOnce(machine, back)
+      expect(process.dispatch.replies).toEqual([notice(STOP_NOT_SAVED)])
     },
   )
 
-  test.each(
-    HOSTS.flatMap((host) =>
-      (["message", "direct post"] as const).map((kind) => [host, kind] as const),
-    ),
-  )(
-    "on %s, a %s whose accept Dispatch refuses as withdrawn ends in the records, and the next start asks nothing",
-    async (host, kind) => {
-      const post = kind === "direct post"
-      const raw = personMail({ post })
+  test.each(HOSTS)(
+    "on %s, a message whose accept Dispatch refuses as withdrawn ends in the records, and the next start asks nothing",
+    async (host) => {
+      const raw = personMail()
       const machine = await new Machine().create()
-      machine.dispatch.refusesWithdrawn = true
       machine.dispatch.stores(raw)
       machine.dispatch.takesStop([MESSAGE])
       const process = await claudeProcess(host, machine)
@@ -522,7 +512,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
       expect(back.dispatch.accepts).toEqual([])
       expect(back.dispatch.reads).toEqual([])
       expect([...process.dispatch.replies, ...back.dispatch.replies]).toEqual([])
-      await retryReachesOnce(machine, back, post)
+      await retryReachesOnce(machine, back)
     },
   )
 
@@ -1357,11 +1347,11 @@ describe("a withdrawal that was saved and never told is told at the next start",
   })
 
   test.each(HOSTS)("on %s, at the comment that a direct post is", async (host) => {
-    const raw = personMail({ post: true })
-    const { machine, process } = await withdrawn(host, raw, "up", true)
+    const raw = personMail()
+    const { machine, process } = await withdrawn(host, raw, "up")
     const back = await restart(host, machine, process)
     await toldAndSaved(machine)
-    expect(back.dispatch.replies).toEqual([notice(STOP_NOT_SAVED, true)])
+    expect(back.dispatch.replies).toEqual([notice(STOP_NOT_SAVED)])
     await staysAway(machine, back, raw, "stop-not-known")
   })
 

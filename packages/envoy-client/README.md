@@ -337,6 +337,10 @@ in at the secrets broker (`dispatch-commands/login.ts`; its help is
 
 Run `dispatch issue-update --issue EXAMPLE-123 --status done --reason "Work completed."` with a credential authorized to close the issue.
 Add `--include-children` to close its open descendants when the credential can close those issues too.
+The command writes the call's other changes first, then sends the close and its reason in one `PUT /api/v2/issues/{key}/state`.
+So a refused close stores no reason, and the refusal names the changes that are already written.
+The answer names the comment that holds the reason.
+A Dispatch without that route leaves the issue open, and the command says so.
 The command sends your session actor with the status write and with the cascade preview.
 
 If a direct `PATCH /api/v2/issues/{key}` that sends `include_children` or `unlink_children` with a personal bearer returns `400 ACTOR_KIND`, supply an `actor` with `kind: "session"` and your nonblank session `id`.

@@ -45,7 +45,7 @@ import {
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
-import { personPostFrame, personSendFrame } from "./dispatch-frames"
+import { personPostFrame } from "./dispatch-frames"
 import { isolatePaneEnvironment } from "./pane-environment"
 import {
   type ClaudeProcess,
@@ -1061,10 +1061,10 @@ test("a person's message that comes before the terminal's mod connects waits for
     nats.emitRelay(FIRST, {
       subject: legacyAgentSubject(FIRST),
       seq: 1,
-      raw: personSendFrame({
+      raw: personPostFrame({
         session: FIRST,
         eventId: "evt-early",
-        messageId: SECOND,
+        postId: SECOND,
         body: "sent while the session starts",
       }),
       reply: "_INBOX.early",
@@ -1363,13 +1363,13 @@ test.each(HOSTS)(
   async (host) => {
     const machine = await new Machine().create()
     const process = await claudeProcess(host, machine)
-    const raw = personMail({ post: true })
+    const raw = personMail()
     machine.dispatch.stores(raw)
     expect(await process.settled(process.relay(raw))).toBe("done")
     expect(await machine.texts()).toEqual([WORDS])
 
     const body = "Look at the tests."
-    const corrected = personMail({ post: true, body, editedAt: "2026-09-30T00:01:00Z" })
+    const corrected = personMail({ body, editedAt: "2026-09-30T00:01:00Z" })
     machine.dispatch.stores(corrected)
     expect(await process.settled(process.relay(corrected, 2))).toBe("done")
     expect(await machine.texts()).toEqual([WORDS, expect.stringContaining(body)])
@@ -1451,7 +1451,6 @@ const ANSWERED: readonly [(typeof HOSTS)[number], string, () => string, Effects]
   ...HOSTS.flatMap((host): typeof ANSWERED => [
     [host, "a session's message", () => peerMail("evt-answered", WORDS).raw, SHOWN_ONCE],
     [host, "a person's message", () => personMail(), SHOWN_ONCE],
-    [host, "a direct post", () => personMail({ post: true }), SHOWN_ONCE],
   ]),
   ["a terminal", "a command", command, { rows: 0, ran: 1, told: ["ran"] }],
   ["the bridge of a pod", "a refused command", command, { rows: 0, ran: 0, told: ["refused"] }],

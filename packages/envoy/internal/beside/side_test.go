@@ -84,7 +84,6 @@ func TestASideQuestionIsAnsweredByACopy(t *testing.T) {
 		e           listenerwire.Envelope
 		want        string
 	}{
-		{"a person's message", "Which branch is this?", fromPerson(t, "d1", "ana@example.com", "Which branch is this?"), "/api/v2/messages/d1/replies {" + self + `,"attempt":2,` + answer + "}"},
 		{"a comment", "PRIV's comment", comment, "/api/v2/comments/" + commentID + "/replies {" + self + `,"attempt":2,"target":"session:` + hubSession + `",` + answer + "}"},
 		{"a post to the session", "Look at the build.", post, "/api/v2/comments/" + postID + "/direct-replies {" + self + `,"attempt":2,` + answer + "}"},
 	} {
@@ -125,14 +124,14 @@ func TestTheTimeOfASideQuestionHoldsForAllItsTries(t *testing.T) {
 			},
 		}
 		asked := time.Now()
-		require.True(t, l.run(t.Context(), Errand{Text: "Which branch is this?", Reply: "messages/d1/replies", Attempt: 1}))
+		require.True(t, l.run(t.Context(), Errand{Text: "Which branch is this?", Reply: "comments/d1/direct-replies", Attempt: 1}))
 		require.Equal(t, questionMost, time.Since(asked))
 		require.Greater(t, len(tries), 10)
 		for i, try := range tries[1:] {
 			require.LessOrEqual(t, try.Sub(tries[i]), longestWait, "no line says that the launcher takes errands again")
 		}
 		require.Len(t, dispatch.wrote(), 1)
-		requireWrite(t, "/api/v2/messages/d1/replies {"+self+`,"attempt":1,"error":"the side question had no answer after 5m0s"}`, dispatch.wrote()[0])
+		requireWrite(t, "/api/v2/comments/d1/direct-replies {"+self+`,"attempt":1,"error":"the side question had no answer after 5m0s"}`, dispatch.wrote()[0])
 	})
 }
 
@@ -151,7 +150,7 @@ func TestTheAskerHearsWhyDispatchDoesNotTakeAnAnswer(t *testing.T) {
 	p.sendEvent(t, fromPerson(t, "d1", "ana@example.com", "Which branch is this?"), asDelivery("btw"))
 	p.awaitConfirmed(t)
 	require.Len(t, dispatch.wrote(), 2)
-	requireWrite(t, "/api/v2/messages/d1/replies {"+self+`,"attempt":2,"error":"Dispatch does not take the answer: status 400: {\"code\":\"CAP_EXCEEDED\"}"}`, dispatch.wrote()[1])
+	requireWrite(t, "/api/v2/comments/d1/direct-replies {"+self+`,"attempt":2,"error":"Dispatch does not take the answer: status 400: {\"code\":\"CAP_EXCEEDED\"}"}`, dispatch.wrote()[1])
 }
 
 func TestAnErrandWaitsWhileAdmissionIsClosed(t *testing.T) {
@@ -218,7 +217,7 @@ func TestAPersonsCommandRunsOnce(t *testing.T) {
 	p.startProgram(t)
 	p.awaitConfirmed(t)
 	require.Len(t, dispatch.wrote(), 1)
-	requireWrite(t, "/api/v2/messages/d1/replies {"+self+`,"attempt":2,"body":"!git status\n\n`+"```\\nOn branch main\\n```"+`\n\nThe command ended with exit status 1."}`, dispatch.wrote()[0])
+	requireWrite(t, "/api/v2/comments/d1/direct-replies {"+self+`,"attempt":2,"body":"!git status\n\n`+"```\\nOn branch main\\n```"+`\n\nThe command ended with exit status 1."}`, dispatch.wrote()[0])
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	require.Equal(t, []string{"d1 person:ana@example.com git status"}, p.runs)
@@ -235,8 +234,8 @@ func TestWhatRunsNoCommandGoesInAsWords(t *testing.T) {
 		name, frame string
 		change      func(*hub)
 	}{
-		{"a message to many sessions", "a broadcast's copy to the session", shell},
-		{"a program with the person's login", "a message that an agent wrote with a person's login", shell},
+		{"a post to many sessions", "a direct post: a broadcast's copy to the session", shell},
+		{"a program with the person's login", "a comment that an agent wrote with a person's login", shell},
 		{"a launcher that runs no commands", personsMessage, func(*hub) {}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -254,6 +253,22 @@ func TestWhatRunsNoCommandGoesInAsWords(t *testing.T) {
 			require.Contains(t, p.hub.texts[p.waiting[0]], "!git status")
 		})
 	}
+}
+
+func TestASideQuestionOfBeforeThePostsWereCommentsGoesInAsWords(t *testing.T) {
+	t.Parallel()
+	p := startErrandPod(t, http.NotFoundHandler(), copies)
+	p.begin()
+	p.sendEvent(t, dispatchFrame(t, "a person's message in the session's own conversation"), asDelivery("btw"))
+	testwait.Eventually(t, "the question to wait in the launcher", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return len(p.waiting) == 1
+	})
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	require.Empty(t, p.questions)
+	require.Contains(t, p.hub.texts[p.waiting[0]], "dispatch: message.created by alice")
 }
 
 func TestTheCommandOfAText(t *testing.T) {

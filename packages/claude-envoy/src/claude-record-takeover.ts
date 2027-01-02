@@ -3,7 +3,12 @@ import { constants } from "node:fs"
 import { open, readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
-import { decideDelivery, type HandledIdentity, namesOf } from "@legion/envoy-client/host/identity"
+import {
+  decideDelivery,
+  type HandledIdentity,
+  namesOf,
+  postOf,
+} from "@legion/envoy-client/host/identity"
 import {
   computeLegacyTakeover,
   legacyCardIdentity,
@@ -92,7 +97,14 @@ export function personIdentity(
     sessionId,
     source: "dispatch",
     dedupeKey: `agent.${sessionId}.${id}:${mode}`,
-    person: { resource: "message", id, attempt, mode, target: `session:${sessionId}` },
+    person: {
+      resource: "comment",
+      id,
+      attempt,
+      mode,
+      target: `session:${sessionId}`,
+      direct: true,
+    },
   }
 }
 
@@ -113,7 +125,7 @@ function isPostUnnamed(view: RecordView, identity: HandledIdentity): boolean {
   return (
     identity.postId !== undefined &&
     ends.length > 0 &&
-    ends.every(({ identity: { person, postId } }) => person === undefined && postId === undefined)
+    ends.every(({ identity: end }) => postOf(end) === undefined && end.postId === undefined)
   )
 }
 
@@ -363,7 +375,7 @@ export async function takeOverClaudeRecords(options: {
                   state,
                   answer: {
                     kind: "dispatch-answer",
-                    resource: "message",
+                    resource: "comment",
                     id,
                     attempt,
                     mode,

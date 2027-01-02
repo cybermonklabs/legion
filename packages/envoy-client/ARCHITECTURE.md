@@ -507,6 +507,7 @@ Each host supplies the session identity, working directory and shell environment
   The names of a session's message leave its source out, since its card does not print one.
   A session can have the name of a source, so a card that prints such a name and wants no reply fits both, and it is read as the session's: that identity also holds the words' digest, and so hides no event of the source.
   An attempt is named as Dispatch's own key names it, by the message, its recipient and the number, so a copy in another mode is the same attempt.
+  The late frame of a message that an older server sent is no person's turn, but it names its attempt in the same way (`lateMessage`), so what the records hold of that attempt counts for it: its end, its saved answer and its command.
   The mode counts in one case: an attempt that was passed over, such as a late side question, hides only copies in its own mode, since nobody saw it and it started nothing.
   A copy that was passed over because another session of the same program had it (`heldElsewhere`) hides no other copy that would show, since this session never saw it.
   A corrected text of an attempt is a message of its own, also under the same key, and what a host keeps of the words, such as their row and input, stands under that text (`wordsKey`).
@@ -2185,6 +2186,8 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
   The parser answers the name with one line that holds the whole `dispatch api` call, so an agent that learned the command from an older text can still do the job.
   Where the caller's shell names no usable session, or a host that the program does not know, the line first says what to set right.
   A test looks each such call up in the server's OpenAPI documents, so the change that removes a route also changes the line that names it.
+  Where another command does the same work, the data holds that command alone, and the line names it, in a Codex session too.
+  A removed flag is a row of `RETIRED_FLAGS` in `src/dispatch-command.ts`, which says what to use in its place.
 
 - A client never leaves a topic out of a registration for being outside the stream subjects it was built with; the listener judges each topic against the deployed stream.
   During a roll that stream can capture subjects a newer build added, and a topic left out would drop out of the session's consumer filter.
