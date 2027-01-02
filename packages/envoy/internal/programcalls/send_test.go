@@ -168,6 +168,56 @@ func TestASessionOfAPrivateProjectLooksLikeNone(t *testing.T) {
 
 // TestAFaultTellsNoSessionOfAPrivateProjectFromNone asks for such a session and for one that never was, in the
 // lookup, in the list by id and with a send, while a read fails that only one of the two needs.
+func TestTheSourceCheckRefusesAMessageUnderAPublishersName(t *testing.T) {
+	for name, on := range map[string]bool{"off": false, "on": true} {
+		t.Run(name, func(t *testing.T) {
+			h := newHub(t)
+			h.heard()
+			h.privateProjects()
+			h.follows("ses_b", []string{"CORE"})
+			h.legionAgents(map[string]string{"ses_asleep": "CORE-1"})
+			client := bustest.Client(t, h.url, bus.WithSourceCheck(on))
+			h.open(func(config *Config) { config.Client = client })
+			judged := http.StatusOK
+			if on {
+				judged = http.StatusBadRequest
+			}
+			for _, target := range []string{"ses_b", "ses_asleep"} {
+				for _, row := range []struct {
+					source, session string
+					status          int
+				}{{"agent", "ses_a", http.StatusOK}, {"envoy", "", judged}, {"slack", "", judged}, {"agent", "dispatch", judged}, {"agent", "Slack ", judged}} {
+					before := len(h.messages())
+					h.send(script, fields{"source": row.source, "source_session": row.session, "target_session": target, "message": "hello"}).says(t, row.status)
+					require.Equal(t, row.status == http.StatusOK, len(h.messages()) > before, "%s: %+v", target, row)
+				}
+				under := func(source string) fields {
+					return toSend(target, contracts.AgentSendEnvelope(target, "k1", contracts.Message{Source: source, Text: "look"}))
+				}
+				h.dispatchIsRefused(native.DispatchEndpointSendsResolve, under("github"), "", "source")
+				if on {
+					h.dispatchIsRefused(native.DispatchEndpointSendsResolve, under("slack"), "", "source")
+				} else {
+					require.Equal(t, "stopped", h.resolves(under("slack")).Outcome, target)
+				}
+				own := dispatchPost(target, "")
+				subject, topic, err := contracts.DispatchSessionCopyNames("CORE", target)
+				require.NoError(t, err)
+				own.Topic = topic
+				require.Equal(t, "stopped", h.resolves(toSend(target, own, fields{"subject": subject, "project": "CORE"})).Outcome, target)
+			}
+			for _, row := range []struct {
+				source string
+				status int
+			}{{"agent", http.StatusOK}, {"slack", judged}, {"envoy", judged}, {"github", http.StatusBadRequest}} {
+				before := len(h.onTopic(widgets))
+				h.publish(script, fields{"topic": widgets, "source": row.source, "message": "hello"}).says(t, row.status)
+				require.Equal(t, row.status == http.StatusOK, len(h.onTopic(widgets)) > before, "a publish under %s", row.source)
+			}
+		})
+	}
+}
+
 func TestAFaultTellsNoSessionOfAPrivateProjectFromNone(t *testing.T) {
 	for name, row := range map[string]struct {
 		breaks func(t *testing.T, h *hub) []func(*Config)
