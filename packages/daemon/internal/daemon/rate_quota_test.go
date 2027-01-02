@@ -169,6 +169,11 @@ func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
 	}
 
 	d.stop()
+	taken, err := net.Listen("tcp", address)
+	if err != nil {
+		t.Fatalf("take the freed quota port %s as another process could: %v", address, err)
+	}
+	t.Cleanup(func() { taken.Close() })
 	conn, err := net.DialTimeout("tcp", address, time.Second)
 	if err == nil {
 		conn.Close()
