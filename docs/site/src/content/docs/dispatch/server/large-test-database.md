@@ -42,7 +42,7 @@ It finishes with `vacuum (analyze)`: `ANALYZE` alone collects statistics but doe
 Choose the term-statistics build from the schema catalogue, not by catching a failed build: a missing column and a genuine build failure need different actions.
 
 The seeded year is fixed, not relative to the run.
-Read `answerswindow.StartQuery` from the seeded database and bind its answer as `since`; `now()` less the window length measures the wrong year.
+Read the window with `answerswindow.Read` from the seeded database and bind the `Since` of its answer as `since`; `now()` less the window length measures the wrong year.
 
 The seed prints subjects that a measurement can bind (`reportSubjects`), such as the largest project and the row whose embedding is the query vector: read them from the report or the database, not from the code.
 

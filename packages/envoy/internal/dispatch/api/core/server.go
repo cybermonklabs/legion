@@ -227,8 +227,9 @@ type Deps struct {
 	// neither Clock nor LiveSocketClock, so a test that holds a socket's reads or moves the
 	// server's clock still has its sockets pinged on the wall clock.
 	LiveSocketPingClock clock.Clock
-	// SocketAccessClock is what the check of what open sockets may see runs on, and the limit of
-	// an agent view's question whether its reader may see the agent. Nil is clock.Real(), as a
+	// SocketAccessClock is what the check of what open sockets may see runs on, the limit of an
+	// agent view's question whether its reader may see the agent, and that of the read of the
+	// restrictions which the events views share. Nil is clock.Real(), as a
 	// deployment leaves it; only a test sets another. It is not Clock, so a test that moves the
 	// server's clock from one timer to the next meets none of the check's and cuts no question.
 	SocketAccessClock clock.Clock

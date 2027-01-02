@@ -21,17 +21,20 @@ type laterAnswer[T any] struct {
 }
 
 // Get returns the answer of a read that begins after the call. A caller whose ctx ends stops waiting, and the read goes on
-// for the others. So read holds no context of its caller's, and bounds itself.
-func (l *LaterRead[T]) Get(ctx context.Context, read func() (T, error)) (T, error) {
+// for the others. So read holds no context of its caller's, and bounds itself. start runs the reads on a goroutine that a
+// shutdown joins, and reports false once it admits none: then Get returns ErrShuttingDown, and a later call asks start again.
+func (l *LaterRead[T]) Get(ctx context.Context, start func(work func()) bool, read func() (T, error)) (T, error) {
 	l.mu.Lock()
+	if !l.running && !start(func() { l.run(read) }) {
+		l.mu.Unlock()
+		var none T
+		return none, ErrShuttingDown
+	}
+	l.running = true
 	if l.next == nil {
 		l.next = &laterAnswer[T]{done: make(chan struct{})}
 	}
 	answer := l.next
-	if !l.running {
-		l.running = true
-		go l.run(read)
-	}
 	l.mu.Unlock()
 	select {
 	case <-answer.done:

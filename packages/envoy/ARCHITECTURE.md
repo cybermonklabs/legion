@@ -4259,6 +4259,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   What the events name is still cut to what that reader sees when they go out, because an access change can come before its notice.
   So the view reads whether a project is private and who is a limited member (`access.ReadRestrictions`), and reads its reader again only where one of the two can hide a row from them.
   All views of a process share that read (`core.LaterRead`): a view that asks while it runs waits for the next one, so no answer is older than its question, and at most one runs and one more waits, however many pages are open.
+  Where that read fails, or gets no answer in two seconds, the server logs one warning, and each view that waited for it reads its own reader.
   For every reader, the events that wait for a view go out as one page, which takes these reads once.
   On the system pool an event without an answer ends the view.
   The replay and the catch-up take the positions of their events, and the events that change access, as the server, so a hidden event leaves no gap and a hidden newest event costs a reader none of the older ones.

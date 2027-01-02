@@ -4,6 +4,7 @@ package conversations_test
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -14,12 +15,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -200,22 +204,80 @@ func TestAProjectThatTurnsPrivateAmongTheEventsThatWaitStaysHidden(t *testing.T)
 	}
 }
 
-// Fault: a page that ends because the read that all pages share failed.
+func readsTheSharedRestrictions(query pgx.TraceQueryStartData) bool {
+	return strings.Contains(query.SQL, access.Marker+"Restrictions")
+}
+
+// Faults: a page that ends because the read that all pages share failed, and a warning from each page that waited, or none.
 func TestAFailedSharedReadEndsNoPage(t *testing.T) {
+	t.Parallel()
+	statements, gate, logs := &apitest.PoolStatements{}, storetest.NewStatementGate(), &logtest.Recorder{}
+	rig := newPublicRigWith(t, multitracer.New(statements, gate), true, testserver.TestServerOptions{Logger: slog.New(logs)})
+	var pages []*feedPage
+	for range 3 {
+		page := rig.open(t, carol)
+		page.subscribe(t, nil)
+		pages = append(pages, page)
+	}
+	resume := make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(resume) })
+	testcleanup.Add(t, letGo)
+	var fail func(context.Context, *pgx.Conn)
+	fail = func(ctx context.Context, conn *pgx.Conn) {
+		gate.Arm(readsTheSharedRestrictions, fail)
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+		_ = conn.Close(ctx)
+	}
+	gate.Arm(readsTheSharedRestrictions, fail)
+	from := statements.Count()
+	event := rig.comment(t, rig.public)
+	testwait.Until(t, "every page to wait for a shared read", func() (int, bool) {
+		waiting := len(goroutinetest.ParkedIn("select", "core.(*LaterRead[", "]).Get("))
+		return waiting, waiting >= len(pages)
+	})
+	letGo()
+	for _, page := range pages {
+		if got := page.through(t, event); !slices.Equal(got, []int64{event}) || page.ends != 0 {
+			t.Errorf("a page got the events %v and %d ends, want %d and none", got, page.ends, event)
+		}
+	}
+	ofOneReader, shared := readerReads(statements.Since(from))
+	if ofOneReader != len(pages) || shared == 0 {
+		t.Errorf("the event took %d reads of one page's reader and %d shared ones, want one for each of %d pages and at least one that failed", ofOneReader, shared, len(pages))
+	}
+	warned := 0
+	for _, record := range logs.Records() {
+		if record.Level == slog.LevelWarn && strings.HasPrefix(record.Message, "dispatch: could not read the restrictions that open views share") {
+			warned++
+		}
+	}
+	if warned != shared {
+		t.Errorf("%d shared reads that failed left %d warnings for %d pages, want one for each read", shared, warned, len(pages))
+	}
+}
+
+// Faults: a shared read that no limit ends, one that the page waits for past it, and one on a goroutine that no shutdown joins.
+func TestASharedReadThatHangsHoldsNoPagePastItsLimit(t *testing.T) {
 	t.Parallel()
 	statements, gate := &apitest.PoolStatements{}, storetest.NewStatementGate()
 	rig := newPublicRig(t, multitracer.New(statements, gate), true)
 	page := rig.open(t, carol)
 	page.subscribe(t, nil)
-	gate.Arm(func(query pgx.TraceQueryStartData) bool {
-		return strings.Contains(query.SQL, access.Marker+"Restrictions")
-	}, func(ctx context.Context, conn *pgx.Conn) { _ = conn.Close(ctx) })
-	from := statements.Count()
+	gate.Arm(readsTheSharedRestrictions, func(ctx context.Context, _ *pgx.Conn) { <-ctx.Done() })
+	from, due := statements.Count(), rig.fake.Now().Add(apiaccess.RestrictionsReadLimitForTest)
 	event := rig.comment(t, rig.public)
+	rig.fake.AwaitArmedAt(t, "the limit of the shared read", due)
+	if !apitest.WorkRunning(api.ServerReadWorkersForTest(rig.Served)) {
+		t.Error("the shared read is no part of the work that a shutdown waits for")
+	}
+	rig.fake.Set(due)
 	if got := page.through(t, event); !slices.Equal(got, []int64{event}) || page.ends != 0 {
 		t.Errorf("the page got the events %v and %d ends, want %d and none", got, page.ends, event)
 	}
 	if ofOneReader, shared := readerReads(statements.Since(from)); ofOneReader != 1 || shared != 1 {
-		t.Errorf("the event took %d reads of the page's reader and %d shared ones, want the shared one that failed and one of its own", ofOneReader, shared)
+		t.Errorf("the event took %d reads of the page's reader and %d shared ones, want the shared one that hung and one of its own", ofOneReader, shared)
 	}
 }

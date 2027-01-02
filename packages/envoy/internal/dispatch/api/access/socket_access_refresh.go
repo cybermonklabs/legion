@@ -11,8 +11,8 @@ import (
 
 const socketAccessRefreshInterval = 5 * time.Second
 
-// Every open page waits for restrictionsFromNow, so a short limit would send all of them to reads of their own while the database is slow.
-const restrictionsReadLimit = 30 * time.Second
+// A page waits for at most two shared reads, so where both hang it falls back before the next socketAccessRefreshInterval.
+const restrictionsReadLimit = 2 * time.Second
 
 func (s *Server) StartSocketAccessRefresh() {
 	s.SocketAccessRefresh.Go(s.keepSocketAccessFresh)
@@ -57,11 +57,14 @@ func (s *Server) refreshSocketAccess(checks clock.Clock, before bool) (restricte
 	return restricted
 }
 
-// restrictionsFromNow is access.ReadRestrictions, read after the call and shared by every live view that asks meanwhile.
 func (s *Server) restrictionsFromNow(ctx context.Context) (access.Restrictions, error) {
-	return s.Restrictions.Get(ctx, func() (access.Restrictions, error) {
-		bounded, cancel := context.WithTimeout(s.Lifetime, restrictionsReadLimit)
+	return s.Restrictions.Get(ctx, func(work func()) bool { return s.GoReadWorker(s.Lifetime, work) }, func() (access.Restrictions, error) {
+		bounded, cancel := cmp.Or[clock.Clock](s.Deps.SocketAccessClock, clock.Real()).WithTimeout(s.Lifetime, restrictionsReadLimit)
 		defer cancel()
-		return access.ReadRestrictions(bounded, s.Database())
+		restrictions, err := access.ReadRestrictions(bounded, s.Database())
+		if err != nil && s.Lifetime.Err() == nil {
+			s.Log().Warn("dispatch: could not read the restrictions that open views share, so each view that waited reads its own reader", "error", err)
+		}
+		return restrictions, err
 	})
 }

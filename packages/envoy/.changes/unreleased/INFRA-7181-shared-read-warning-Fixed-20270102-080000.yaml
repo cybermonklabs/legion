@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch logs a warning when the read that its open pages share fails: whether a project is private, and who is a limited member.
+  Until now each page read for itself with no sign, so a read that kept failing could load the database unseen.
+  A read that hangs now holds an event back from the open pages for two seconds in place of 30.
+time: 2027-01-02T08:00:00Z
+custom:
+  Issue: INFRA-7181

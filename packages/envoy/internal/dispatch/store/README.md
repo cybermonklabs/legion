@@ -1872,7 +1872,8 @@ The publisher's `event_delivery_record` function keeps settlement, recipients an
 The outbox adds a late copy's session to an event that is published already, so it locks the state rows through `event_delivery_lock`, in the same order, and writes the destinations itself.
 
 A build from before `legion-envoy-v102.0.0` does not run on this schema, because it reads or writes delivery columns of `events` that migration `20270101230812` dropped, and going back to one needs a backup from before that migration.
-Migration `20270101185000` refuses a database that holds an event without a state row, with SQLSTATE `55000`: [Running Dispatch](../../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) says how to finish the copy first.
+While `event_delivery_rollout.seeded` is false, migration `20270101185000` refuses a database where an event up to `through_id` has no state row, with SQLSTATE `55000`: [Running Dispatch](../../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) says how to finish the copy first.
+Where `seeded` is true, the copy has ended, and the migration looks at no event.
 Its `.down.sql` cannot run on this schema, because it reads the columns and the table that `20270101230812` and `20270101230813` drop: going back past `legion-envoy-v102.0.0` needs a backup.
 
 The physical-write harness in `outbox/delivery_write_cost_test.go` runs the actual product entry points with 1,000 and 10,000 completed history events, twenty owners and forty foreground events.
@@ -1921,5 +1922,5 @@ The idle fixture never advances its fake hold clock, so lease renewal activity a
 It proves that a retry stores a lost copy once and in order, that a resend after the stream's duplicate window keeps its event id and sequence, and that an event past the dead-letter threshold is still published.
 It requires each committed event row unchanged after each fault.
 `outbox/delivery_state_faults_test.go` covers failed records, takeovers and a death between acknowledgement and record.
-`store/delivery_state_only_migration_test.go` holds migration `20270101185000` to its refusal of an event without state.
+`store/delivery_state_only_migration_test.go` holds migration `20270101185000` to its refusal of an event without state while `seeded` is false, and to none once it is true.
 `store/delivery_columns_gone_test.go` holds the two triggers, and the schema to the absence of what the two migrations after it drop.

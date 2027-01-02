@@ -106,3 +106,5 @@ var SightNotFoundForTest = SightNotFound
 // names has a package of its own.
 
 const SocketAccessRefreshIntervalForTest = socketAccessRefreshInterval
+
+const RestrictionsReadLimitForTest = restrictionsReadLimit

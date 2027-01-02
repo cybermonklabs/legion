@@ -12,11 +12,15 @@ type laterOutcome struct {
 	err   error
 }
 
-// askLater returns once the call waits for its answer.
+func startAtOnce(work func()) bool {
+	go work()
+	return true
+}
+
 func askLater(ctx context.Context, shared *LaterRead[int], read func() (int, error)) <-chan laterOutcome {
 	got := make(chan laterOutcome, 1)
 	go func() {
-		value, err := shared.Get(ctx, read)
+		value, err := shared.Get(ctx, startAtOnce, read)
 		got <- laterOutcome{value, err}
 	}()
 	synctest.Wait()
@@ -75,12 +79,35 @@ func TestAFailedSharedReadFailsOnlyThoseWhoWaitedForIt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var shared LaterRead[int]
 		broken := errors.New("no connection")
-		if _, err := shared.Get(t.Context(), func() (int, error) { return 0, broken }); !errors.Is(err, broken) {
+		if _, err := shared.Get(t.Context(), startAtOnce, func() (int, error) { return 0, broken }); !errors.Is(err, broken) {
 			t.Errorf("the caller of a read that failed got %v, want %v", err, broken)
 		}
 		synctest.Wait()
-		if value, err := shared.Get(t.Context(), func() (int, error) { return 7, nil }); value != 7 || err != nil {
+		if value, err := shared.Get(t.Context(), startAtOnce, func() (int, error) { return 7, nil }); value != 7 || err != nil {
 			t.Errorf("the next caller got %d, %v, want 7", value, err)
+		}
+	})
+}
+
+// Faults: a refused start that leaves its caller, or the next one, to wait for a read that nobody runs, and a refused read that
+// runs all the same.
+func TestASharedReadThatMayNotStartAnswersAtOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var shared LaterRead[int]
+		reads := 0
+		read := func() (int, error) {
+			reads++
+			return reads, nil
+		}
+		refuse := func(func()) bool { return false }
+		for range 2 {
+			if value, err := shared.Get(t.Context(), refuse, read); value != 0 || !errors.Is(err, ErrShuttingDown) {
+				t.Errorf("a caller whose read may not start got %d, %v, want %v", value, err, ErrShuttingDown)
+			}
+		}
+		if value, err := shared.Get(t.Context(), startAtOnce, read); value != 1 || err != nil {
+			t.Errorf("the caller after the refused ones got %d, %v, want the first read's answer", value, err)
 		}
 	})
 }
