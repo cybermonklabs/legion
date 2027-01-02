@@ -136,7 +136,7 @@ func answersRefresh(ctx context.Context, run *Run, session, cwd string) error {
 	if read.snapshot != nil {
 		outcome[4].Value = read.snapshot.value()
 	}
-	return refreshWriteAtomically(filepath.Join(directory, readerOutcomeFile), hookkit.StringifyValue(outcome))
+	return answersWriteAtomically(filepath.Join(directory, readerOutcomeFile), hookkit.StringifyValue(outcome))
 }
 
 func refreshNullable(text *string) any {
@@ -157,19 +157,6 @@ func refreshOpenAsks(ctx context.Context, run *Run, dispatch dispatchsettings.Se
 		asOf = *read.AsOf
 	}
 	return hookkit.Object{{Key: "snapshot", Value: read.Snapshot}, {Key: "as_of", Value: asOf}, {Key: "started_at", Value: startedAt}}
-}
-
-func refreshWriteAtomically(path, text string) error {
-	temporary := path + "." + strconv.Itoa(os.Getpid()) + "." + hookkit.RandomUUID() + ".tmp"
-	if err := os.WriteFile(temporary, []byte(text), 0o600); err != nil {
-		_ = os.Remove(temporary)
-		return hookkit.NodeError(err, "open", temporary, "")
-	}
-	if err := os.Rename(temporary, path); err != nil {
-		_ = os.Remove(temporary)
-		return hookkit.NodeError(err, "rename", temporary, path)
-	}
-	return nil
 }
 
 func refreshHoldsLoginLock(run *Run) bool {

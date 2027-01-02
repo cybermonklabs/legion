@@ -29,6 +29,9 @@ func answersDateParse(text string) (float64, bool) {
 		}
 		return math.NaN(), false
 	}
+	if parts[1] == "-000000" {
+		return math.NaN(), false
+	}
 	year, _ := strconv.Atoi(strings.TrimPrefix(parts[1], "+"))
 	month, day := 1, 1
 	if parts[2] != "" {
@@ -65,6 +68,9 @@ func answersDateParse(text string) (float64, bool) {
 		digits := strings.ReplaceAll(zone[1:], ":", "")
 		hours, _ := strconv.Atoi(digits[:2])
 		minutes, _ := strconv.Atoi(digits[2:])
+		if hours > 23 || minutes > 59 {
+			return math.NaN(), false
+		}
 		offset := hours*3600 + minutes*60
 		if zone[0] == '-' {
 			offset = -offset

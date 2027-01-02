@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -363,11 +364,16 @@ func readerNumber(text string) float64 {
 	lower := strings.ToLower(trimmed)
 	for prefix, base := range map[string]int{"0x": 16, "0o": 8, "0b": 2} {
 		if strings.HasPrefix(lower, prefix) {
-			n, err := strconv.ParseUint(trimmed[2:], base, 64)
-			if err != nil {
+			digits := trimmed[2:]
+			if digits == "" || strings.ContainsAny(digits, "+-_") {
 				return math.NaN()
 			}
-			return float64(n)
+			n, ok := new(big.Int).SetString(digits, base)
+			if !ok {
+				return math.NaN()
+			}
+			f, _ := new(big.Float).SetInt(n).Float64()
+			return f
 		}
 	}
 	switch trimmed {
@@ -382,7 +388,7 @@ func readerNumber(text string) float64 {
 		}
 	}
 	n, err := strconv.ParseFloat(trimmed, 64)
-	if err != nil {
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
 		return math.NaN()
 	}
 	return n

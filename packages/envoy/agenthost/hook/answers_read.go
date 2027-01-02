@@ -3,6 +3,7 @@ package hook
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/agenthost/dispatchhttp"
 	"github.com/sjawhar/envoy/agenthost/dispatchsettings"
 	"github.com/sjawhar/envoy/agenthost/hookkit"
+	"golang.org/x/net/idna"
 )
 
 const (
@@ -101,11 +103,11 @@ func answersWriteAtomically(path, text string) error {
 	temporary := path + "." + strconv.Itoa(os.Getpid()) + "." + hookkit.RandomUUID() + ".tmp"
 	if err := os.WriteFile(temporary, []byte(text), 0o600); err != nil {
 		_ = os.Remove(temporary)
-		return err
+		return hookkit.NodeError(err, "open", temporary, "")
 	}
 	if err := os.Rename(temporary, path); err != nil {
 		_ = os.Remove(temporary)
-		return err
+		return hookkit.NodeError(err, "rename", temporary, path)
 	}
 	return nil
 }
@@ -442,14 +444,14 @@ func answersCleanHostPort(hostPort string) bool {
 			}
 			port, hasPort = after[1:], true
 		}
-		if host == "" || strings.Trim(host, "0123456789abcdefABCDEF:.") != "" || !strings.Contains(host, ":") {
+		if host == "" || strings.Trim(host, "0123456789abcdefABCDEF:.") != "" || !strings.Contains(host, ":") || net.ParseIP(host) == nil {
 			return false
 		}
 	} else {
 		if colon := strings.IndexByte(hostPort, ':'); colon >= 0 {
 			host, port, hasPort = hostPort[:colon], hostPort[colon+1:], true
 		}
-		if !answersDNSName(host) {
+		if !answersDNSName(host) || !answersIPv4Valid(host) || !answersPunycodeValid(host) {
 			return false
 		}
 	}
@@ -459,12 +461,92 @@ func answersCleanHostPort(hostPort string) bool {
 	if len(port) < 1 || len(port) > 5 {
 		return false
 	}
+	value := 0
 	for i := range len(port) {
 		if port[i] < '0' || port[i] > '9' {
 			return false
 		}
+		value = value*10 + int(port[i]-'0')
+	}
+	return value <= 65535
+}
+
+var answersUTS46 = idna.New(
+	idna.MapForLookup(),
+	idna.Transitional(false),
+	idna.CheckHyphens(false),
+	idna.BidiRule(),
+	idna.CheckJoiners(true),
+	idna.StrictDomainName(false),
+	idna.VerifyDNSLength(false),
+)
+
+func answersPunycodeValid(host string) bool {
+	if !strings.Contains(strings.ToLower(host), "xn--") {
+		return true
+	}
+	ascii, err := answersUTS46.ToASCII(host)
+	return err == nil && ascii != ""
+}
+
+func answersIPv4Valid(host string) bool {
+	parts := strings.Split(host, ".")
+	last := parts[len(parts)-1]
+	if _, ok := answersIPv4Number(last); !ok && strings.Trim(last, "0123456789") != "" {
+		return true
+	}
+	if len(parts) > 4 {
+		return false
+	}
+	for i, part := range parts {
+		n, ok := answersIPv4Number(part)
+		if !ok {
+			return false
+		}
+		if i < len(parts)-1 && n > 255 {
+			return false
+		}
+		if i == len(parts)-1 && n >= 1<<(8*(5-len(parts))) {
+			return false
+		}
 	}
 	return true
+}
+
+func answersIPv4Number(part string) (uint64, bool) {
+	base := 10
+	switch {
+	case len(part) >= 2 && (part[:2] == "0x" || part[:2] == "0X"):
+		part, base = part[2:], 16
+	case len(part) >= 2 && part[0] == '0':
+		part, base = part[1:], 8
+	}
+	if part == "" {
+		return 0, true
+	}
+	var n uint64
+	for i := range len(part) {
+		c := part[i]
+		var digit uint64
+		switch {
+		case c >= '0' && c <= '9':
+			digit = uint64(c - '0')
+		case c >= 'a' && c <= 'f':
+			digit = uint64(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			digit = uint64(c-'A') + 10
+		default:
+			return 0, false
+		}
+		if digit >= uint64(base) {
+			return 0, false
+		}
+		n = n*uint64(base) + digit
+		if n > 1<<40 {
+			n = 1 << 40
+		}
+	}
+	return n, true
 }
 
 func answersDNSName(name string) bool {
