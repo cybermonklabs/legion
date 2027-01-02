@@ -157,7 +157,7 @@ func (b *builder) register(document huma.API, operation Operation) error {
 		stated.Parameters = append(stated.Parameters, routing.KeyedWriteParameters(facts.Policy.RequiresRequestKey)...)
 	}
 	if !facts.Policy.NoSession {
-		stated.Parameters = append(stated.Parameters, routing.SessionParameter())
+		stated.Parameters = append(stated.Parameters, routing.SessionParameter(operation.Extensions))
 	}
 
 	b.hold(facts.Body.Type)

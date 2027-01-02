@@ -67,7 +67,11 @@ func TestTheParametersStateWhatTheDecoderReads(t *testing.T) {
 			`{"name":"limit","in":"query","description":"The most paints on the page.","schema":{"type":"integer","minimum":1}}`,
 			`{"name":"offset","in":"query","schema":{"type":"integer","minimum":0,"default":0}}`,
 		}},
-		{"the session", []*huma.Param{SessionParameter()}, []string{session}},
+		{"the session of an operation that lists no codes", []*huma.Param{SessionParameter(map[string]any{"x-auth": "any"})}, []string{session}},
+		{"the session where another is refused", []*huma.Param{SessionParameter(map[string]any{"x-refusal-codes": map[string]any{"ACTOR_SESSION_MISMATCH": 403}})}, []string{session}},
+		{"the session where another is not refused", []*huma.Param{SessionParameter(map[string]any{"x-refusal-codes": map[string]any{"NOT_FOUND": 404}})}, []string{
+			`{"name":"session","in":"query","description":"the session the caller's credential acts for, where that credential proved none","schema":{"type":"string"}}`,
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			requireParameters(t, test.parameters, test.want)
