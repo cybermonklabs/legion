@@ -388,7 +388,9 @@ export function AskDrawer({
               <DialogClose ref={close}>Close</DialogClose>
             </div>
           </div>
-          <DialogDescription>Ask a question about the selected activity.</DialogDescription>
+          <DialogDescription className="sr-only">
+            Questions about the selected activity
+          </DialogDescription>
           <AskSelection selection={selection} />
         </header>
 

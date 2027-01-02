@@ -12,12 +12,6 @@ import { type Selection, selectionParams } from "../../../../shared/contract";
 import { CoverageNotice, LoadError } from "../../receipt";
 import { readTranscript } from "./api";
 
-const linkKinds: Record<AskLink["kind"], string> = {
-  issue: "Timeline",
-  transcript: "Transcript",
-  dispatch: "Dispatch",
-  pull: "Pull request",
-};
 const sourceGroups = [
   { kind: "issue", title: "Issues" },
   { kind: "transcript", title: "Sessions" },
@@ -172,7 +166,7 @@ function TranscriptLink({ link }: { link: AskHrefLink }) {
         className={`text-left ${linkLook}`}
         onClick={() => setOpen(!open)}
       >
-        {linkKinds[link.kind]}: {link.label}
+        {link.label}
       </button>
       {open && (
         <div id={panel} className="mt-2 space-y-2">
@@ -219,7 +213,7 @@ function SourceLink({
           onNavigate(href);
         }}
       >
-        {linkKinds.issue}: {link.label}
+        {link.label}
       </a>
     );
   }
@@ -227,7 +221,7 @@ function SourceLink({
     return <TranscriptLink link={link} />;
   return (
     <a className={linkLook} href={link.href} target="_blank" rel="noreferrer">
-      {linkKinds[link.kind]}: {link.label}
+      {link.label}
       <span className="sr-only"> (opens in a new tab)</span>
     </a>
   );
@@ -251,9 +245,12 @@ function SourceGroup({
       <h4 id={heading} className="text-xs font-medium text-text-muted">
         {title} ({links.length})
       </h4>
-      <ul aria-labelledby={heading} className="space-y-1 text-sm wrap-anywhere">
+      <ul aria-labelledby={heading} className="text-sm wrap-anywhere">
         {(all ? links : links.slice(0, groupLimit)).map((link) => (
-          <li key={link.kind === "issue" ? link.issue : link.href}>
+          <li
+            key={link.kind === "issue" ? link.issue : link.href}
+            className="flex min-h-11 flex-col justify-center sm:min-h-6"
+          >
             <SourceLink link={link} window={window} onNavigate={onNavigate} />
           </li>
         ))}
@@ -302,9 +299,15 @@ export function Answer({
         </p>
       )}
       <div className="space-y-2 text-sm wrap-anywhere whitespace-pre-wrap">
-        {answer.text.split(/\n{2,}/).map((paragraph, index) => (
-          <p key={index}>{paragraph}</p>
-        ))}
+        {answer.text.split(/\n{2,}/).map((paragraph, index) =>
+          index === 0 && paragraph.startsWith("Window: ") ? (
+            <p key={index} className="text-xs text-text-muted">
+              {paragraph}
+            </p>
+          ) : (
+            <p key={index}>{paragraph}</p>
+          )
+        )}
       </div>
       <section aria-label="Sources" className="space-y-2 border-t border-border pt-2">
         <h3 className="text-sm font-medium">Sources</h3>

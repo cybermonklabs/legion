@@ -512,10 +512,10 @@ test("a transcript link shows the transcript entries in the answer", async () =>
       { kind: "dispatch", label: "DEMO-3", href: "https://dispatch.example/DEMO-3" },
     ],
   });
-  expect(page.getByRole("link", { name: /Dispatch: DEMO-3/ }).getAttribute("href")).toBe(
+  expect(page.getByRole("link", { name: /^DEMO-3/ }).getAttribute("href")).toBe(
     "https://dispatch.example/DEMO-3"
   );
-  const toggle = page.getByRole("button", { name: "Transcript: host-a · session-1" });
+  const toggle = page.getByRole("button", { name: "host-a · session-1" });
   expect(sent).toEqual([]);
   fireEvent.click(toggle);
   await page.findByText("Fix the parser.");
@@ -549,7 +549,7 @@ test("a malformed transcript response shows an error", async () => {
     ...answer,
     links: [{ kind: "transcript", label: "host-a · session-1", href: transcriptHref }],
   });
-  fireEvent.click(page.getByRole("button", { name: "Transcript: host-a · session-1" }));
+  fireEvent.click(page.getByRole("button", { name: "host-a · session-1" }));
   expect((await page.findByRole("alert")).textContent).toContain(
     "The server returned an invalid transcript response."
   );
@@ -621,7 +621,7 @@ test("a busy transcript read is sent again", async () => {
     ...answer,
     links: [{ kind: "transcript", label: "host-a · session-1", href: transcriptHref }],
   });
-  fireEvent.click(page.getByRole("button", { name: "Transcript: host-a · session-1" }));
+  fireEvent.click(page.getByRole("button", { name: "host-a · session-1" }));
   await page.findByText("Fix the parser.", undefined, { timeout: 3_000 });
   expect(sent).toHaveLength(2);
   expect(page.queryByRole("alert")).toBeNull();

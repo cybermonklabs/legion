@@ -29,6 +29,7 @@ import {
   issueSessionTimeTableName,
   issuesEvidence,
   keysOf,
+  leadText,
   linksInWindow,
   linksUnknown,
   missingExperimentNote,
@@ -48,7 +49,6 @@ import {
   sessionTimeTableName,
   shown,
   statements,
-  statusSinceText,
   timeTables,
   transcriptEvidence,
   transcriptOrUnknown,
@@ -471,7 +471,14 @@ export function createQuery({
         evidence = [await pullsEvidence(ctx, pullFilter())];
         break;
       case "dispatch":
-        evidence = [dispatchEvidence(built.dispatch, at("dispatch"), run.deps.dispatchOrigin)];
+        evidence = [
+          dispatchEvidence(
+            built.dispatch,
+            at("dispatch"),
+            run.deps.dispatchOrigin,
+            read.receipt.window
+          ),
+        ];
         break;
       case "transcript":
         evidence = [
@@ -479,32 +486,49 @@ export function createQuery({
           await transcriptEvidence(ctx, session(), hostCoverage(run, read)),
         ];
         break;
-      case "investigate":
+      case "investigate": {
+        const lead = leadText(at("issues"), at("dispatch"), named, read.receipt.window);
         evidence = [
-          issuesEvidence(built.issues, at("issues")),
-          { text: statusSinceText(at("dispatch"), named, read.receipt.window) },
+          { text: lead.text },
+          issuesEvidence(built.issues, at("issues"), named.length > 0),
           sessionsEvidence(built.sessions, at("sessions"), read.receipt.window),
-          dispatchEvidence(built.dispatch, at("dispatch"), run.deps.dispatchOrigin),
+          dispatchEvidence(
+            built.dispatch,
+            at("dispatch"),
+            run.deps.dispatchOrigin,
+            read.receipt.window,
+            { quote: 1, skip: lead.used }
+          ),
           await pullsEvidence(ctx, pullFilter()),
         ];
         break;
+      }
       case "evidence":
         evidence = [
-          dispatchEvidence(built.dispatch, at("dispatch"), run.deps.dispatchOrigin),
+          dispatchEvidence(
+            built.dispatch,
+            at("dispatch"),
+            run.deps.dispatchOrigin,
+            read.receipt.window
+          ),
           sessionsEvidence(built.sessions, at("sessions"), read.receipt.window),
           await transcriptOrUnknown(ctx, session(), hostCoverage(run, read)),
         ];
         break;
     }
     const parts = evidence.filter(
-      (item): item is Evidence => item !== undefined && (item.text !== "" || item.query !== undefined)
+      (item): item is Evidence =>
+        item !== undefined && (item.text !== "" || item.query !== undefined)
     );
     return answer(
       run,
       read,
       countOf(at("count")),
       "verified",
-      parts.map((item) => item.text).join("\n\n"),
+      parts
+        .map((item) => item.text)
+        .filter(Boolean)
+        .join("\n\n"),
       parts
     );
   }
