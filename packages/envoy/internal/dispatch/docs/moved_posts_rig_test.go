@@ -42,12 +42,21 @@ func openMovedPostsBase(t *testing.T) *store.Store {
 	return database
 }
 
+// migrateMovedPosts has the release before end its copies over the base's rows, and then applies this release's
+// migrations, which refuse a database whose copies have not ended.
 func migrateMovedPosts(t *testing.T, database *store.Store) {
 	t.Helper()
-	if err := storetest.MigrateToMovedPostsCopy(context.Background(), database); err != nil {
-		t.Fatalf("apply this release's migrations over the base's rows: %v", err)
+	ctx := context.Background()
+	if err := storetest.MigrateToMovedPostsCopy(ctx, database); err != nil {
+		t.Fatalf("apply the migrations of the release before over the base's rows: %v", err)
 	}
 	storetest.CopyMovedPosts(t, database)
+	if err := storetest.CopiesCompared(ctx, database); err != nil {
+		t.Fatalf("compare the copies as the release before does: %v", err)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply this release's migrations: %v", err)
+	}
 }
 
 type movedExecer interface {
