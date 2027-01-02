@@ -2678,6 +2678,7 @@
           "answered_by": null,
           "changed_at": "<time 4>",
           "changed_version": 1,
+          "cited": [],
           "decided_by": null,
           "declined": false,
           "declined_note": null,

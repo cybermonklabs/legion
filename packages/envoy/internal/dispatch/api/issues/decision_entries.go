@@ -64,6 +64,7 @@ type decisionEntry struct {
 	ChangedVersion int                         `json:"changed_version"`
 	ChangedAt      *time.Time                  `json:"changed_at"`
 	Shaped         []displaymodel.DecisionLink `json:"shaped"`
+	Cited          []displaymodel.DecisionLink `json:"cited"`
 	FromAsk        []string                    `json:"from_ask"`
 	Readings       []decisionReading           `json:"readings"`
 	model.NamedDocument
@@ -116,6 +117,11 @@ var decisionEntriesOnSpec = `
 	`t.from_kind = m.kind and t.from_id = m.id and t.kind = '`+graphstore.TupleShaped+`'
 				and t.to_kind = '`+refs.BlockNodeKind+`' and split_part(t.to_id, '#', 1) = $5`,
 ) + `) links where links.asserted
+	) or m.kind = '` + graphstore.KindAsk + `' and exists (
+		select 1 from block_refs r
+		join document_blocks b on b.node_kind = r.node_kind and b.node_address = r.node_address and b.type = '` + decisionread.RequirementType + `'
+		where r.to_kind = '` + graphstore.KindAsk + `' and r.to_id = m.id and r.kind = '` + graphstore.LinkMentions.String() + `'
+		  and r.node_kind = '` + refs.BlockNodeKind + `' and split_part(r.node_address, '#', 1) = $5
 	)`
 
 func decisionEntriesSQL(scope string) string {
@@ -321,6 +327,9 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 	if err := s.decisionDeciderTitles(ctx, tx, entries); err != nil {
 		return nil, nil, fmt.Errorf("name the deciders of the decisions of %s: %w", key, err)
 	}
+	if err := citeEntries(ctx, tx, who, entries); err != nil {
+		return nil, nil, fmt.Errorf("read the requirements that cite the asks of %s: %w", key, err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, nil, fmt.Errorf("close the read of the decisions of %s: %w", key, err)
 	}
@@ -387,6 +396,12 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 				source.Piece = true
 				core.RegisterBlockTree(cuts, pmdoc.DisplayLatest, &to.TextTree, to.Text, source)
 			}
+			for at := range entry.Cited {
+				to := &entry.Cited[at].To
+				source := called[linkedNode(entry.Cited[at])]
+				source.Piece = true
+				core.RegisterBlockTree(cuts, pmdoc.DisplayLatest, &to.TextTree, to.Text, source)
+			}
 		}
 	})
 	// kept for one release: compat-objects
@@ -400,9 +415,28 @@ func (entry decisionEntry) shapedSpec(refKey string) bool {
 	if entry.Kind != "agent" && (entry.AnswerState == nil || *entry.AnswerState != asks.StateAnswered) {
 		return false
 	}
-	return slices.ContainsFunc(entry.Shaped, func(link displaymodel.DecisionLink) bool {
-		return strings.HasPrefix(link.To.ID, refKey+"#")
-	})
+	onSpec := func(link displaymodel.DecisionLink) bool { return strings.HasPrefix(link.To.ID, refKey+"#") }
+	return slices.ContainsFunc(entry.Shaped, onSpec) || slices.ContainsFunc(entry.Cited, onSpec)
+}
+
+func citeEntries(ctx context.Context, tx pgx.Tx, who model.Actor, entries []decisionEntry) error {
+	var asked []string
+	for _, entry := range entries {
+		if entry.Node.Kind == graphstore.KindAsk {
+			asked = append(asked, entry.Node.ID)
+		}
+	}
+	cited, err := decisionread.Citations(ctx, tx, who, asked)
+	if err != nil {
+		return err
+	}
+	for index := range entries {
+		entries[index].Cited = cited[entries[index].Node.ID]
+		if entries[index].Cited == nil || entries[index].Node.Kind != graphstore.KindAsk {
+			entries[index].Cited = []displaymodel.DecisionLink{}
+		}
+	}
+	return nil
 }
 
 func linkedNode(link displaymodel.DecisionLink) decisionEntryNode {
@@ -459,7 +493,7 @@ func (s *Server) entryBlockSources(
 		hold(node, graphkit.DrawnText{Block: blocks[at], Text: wholes[at], Ambiguous: placement.Ambiguous, Unplaced: placement.Unplaced})
 	}
 	for _, entry := range entries {
-		for _, link := range entry.Shaped {
+		for _, link := range slices.Concat(entry.Shaped, entry.Cited) {
 			if link.ToArtifactID != "" {
 				hold(linkedNode(link), graphkit.DrawnText{
 					Block: refs.DocumentBlock{ArtifactID: link.ToArtifactID, BlockID: link.To.BlockID},

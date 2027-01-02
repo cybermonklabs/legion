@@ -103,6 +103,7 @@ function entryOf(row: Decision): DecisionEntry {
     answered_by: null,
     changed_at: row.changed_at,
     changed_version: row.changed_version,
+    cited: [],
     decided_by: { id: "planner", kind: "session" },
     declined: false,
     declined_note: null,

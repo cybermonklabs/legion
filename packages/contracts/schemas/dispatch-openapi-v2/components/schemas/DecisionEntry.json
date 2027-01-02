@@ -55,6 +55,15 @@
     "changed_version": {
       "type": "integer"
     },
+    "cited": {
+      "items": {
+        "$ref": "#/components/schemas/DecisionLink"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "decided_by": {
       "anyOf": [
         {
@@ -295,6 +304,7 @@
     "changed_version",
     "changed_at",
     "shaped",
+    "cited",
     "from_ask",
     "readings"
   ],
