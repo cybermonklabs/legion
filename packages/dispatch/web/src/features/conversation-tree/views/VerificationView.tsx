@@ -135,8 +135,11 @@ function useLanding(only: Only, setOnly: (only: Only) => void): Landing {
 
 export function VerificationView(): ReactNode {
   const { tree } = useView();
-  const { checks: blocks, unread } = useVerificationHands();
-  const reading = useMemo(() => verificationEntries(tree, blocks ?? NO_BLOCKS), [tree, blocks]);
+  const { checks: blocks, childChecks, unread } = useVerificationHands();
+  const reading = useMemo(
+    () => verificationEntries(tree, blocks ?? NO_BLOCKS, childChecks),
+    [tree, blocks, childChecks]
+  );
   const [only, setOnly] = useState<Only>("all");
   const landing = useLanding(only, setOnly);
   const told = unread !== true;

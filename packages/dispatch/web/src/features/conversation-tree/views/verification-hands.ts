@@ -1,5 +1,6 @@
 import type { CheckBlock } from "@legion/contracts";
 import { createContext, useContext } from "react";
+import type { ChildChecks } from "./tree-views";
 
 export interface ViewTarget {
   readonly statement: string;
@@ -8,6 +9,7 @@ export interface ViewTarget {
 
 export interface VerificationHands {
   readonly checks?: readonly CheckBlock[];
+  readonly childChecks?: ChildChecks;
   readonly loading?: boolean;
   readonly unread?: boolean;
   readonly target?: ViewTarget;

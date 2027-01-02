@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Verification and Spec read the standing of a check of a child issue from that issue, once for each such issue
+  and only while one of them is open. The check reads its state and results at its own issue's commit, counts for
+  each statement it serves, and opens its earlier results from its own issue. A read of a child issue that fails
+  shows the results line with Retry, and its checks read "Could not read", never "Passed".
+time: 2027-01-02T12:19:44Z
+custom:
+  Issue: INFRA-4066

@@ -2,17 +2,20 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { CheckBlock, CheckResult, DispatchEvent, IssueCheckResults } from "@legion/contracts";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { ApiError, api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { conversationTreeKey } from "./conversation-tree-key";
+import type { ConversationNode } from "./conversation-wire";
+import { rowIdOf } from "./row-id";
 import TreeViewTab from "./TreeViewTab";
-import { conversationPage, KEY } from "./tree-fixtures";
+import { conversationPage, KEY, treeNode } from "./tree-fixtures";
 import { TREE_WORDS } from "./tree-words";
 import type { TreeViewName } from "./views/TreeView";
-import { VIEW_IDS, VIEW_ROWS, viewNodes } from "./views/view-fixtures";
+import { stepHref, VIEW_IDS, VIEW_ROWS, viewNodes, viewStep } from "./views/view-fixtures";
 import { VIEW_WORDS } from "./views/view-words";
 
 beforeAll(async () => {
@@ -20,16 +23,17 @@ beforeAll(async () => {
 });
 
 function drawTab(
-  results: () => Promise<IssueCheckResults>,
+  results: (key: string) => Promise<IssueCheckResults>,
   queries: object = { retry: false, staleTime: Number.POSITIVE_INFINITY },
-  view: TreeViewName = "verification"
+  view: TreeViewName = "verification",
+  nodes: readonly ConversationNode[] = viewNodes()
 ) {
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const read = spyOn(api, "getIssueResults").mockImplementation(results as never);
   const client = new DispatchQueryClient({ defaultOptions: { queries } });
   client.setQueryData(conversationTreeKey(KEY), {
     pageParams: [null],
-    pages: [conversationPage(viewNodes())],
+    pages: [conversationPage(nodes)],
   });
   const page = render(
     <QueryClientProvider client={client}>
@@ -237,5 +241,236 @@ test("a results read that fails again after a retraction says so over the cached
     } finally {
       drawn.restore();
     }
+  }
+});
+
+const CHILD = "CORE-2";
+
+const CHILD_CHECK = "6b1e4d27-9c35-4a80-b2f6-3d8e1c5a7f94";
+
+const CHILD_ROW = rowIdOf("check", CHILD_CHECK);
+
+function withChildCheck(): ConversationNode[] {
+  const nodes = viewNodes();
+  const served = nodes.find((node) => node.id === VIEW_IDS.r3) ?? null;
+  return [
+    ...nodes,
+    treeNode(
+      {
+        attributes: { negative_control: "the rows stand at the root.", when: "before_merge" },
+        id: CHILD_CHECK,
+        issue: CHILD,
+        kind: "check",
+        made_at: "2026-12-22T11:00:00Z",
+        serves: [`dispatch://requirement/${VIEW_IDS.r3}`],
+        state: "settled",
+        text: "The child issue's row test reads the outline at 800 px.",
+      },
+      served
+    ),
+  ];
+}
+
+function childAnswer(results: readonly CheckResult[]): IssueCheckResults {
+  const ref = `dispatch://check/${CHILD_CHECK}`;
+  return {
+    checks: [{ ...checkBlock(results), block_id: ref, issue_key: CHILD, ref }],
+    issue: CHILD,
+    verification_artifact_id: "",
+  };
+}
+
+function answers(child: () => Promise<IssueCheckResults>) {
+  return async (key: string): Promise<IssueCheckResults> =>
+    key === CHILD
+      ? child()
+      : { checks: [checkBlock([PASSED])], issue: KEY, verification_artifact_id: "" };
+}
+
+function keysRead(read: { readonly mock: { readonly calls: readonly unknown[][] } }): unknown[] {
+  return read.mock.calls.map((call) => call[0]).sort();
+}
+
+function checkStateIn(view: HTMLElement | null, row: string): string | null | undefined {
+  return view
+    ?.querySelector(`[data-view-check="${row}"] [data-view-check-state]`)
+    ?.getAttribute("data-view-check-state");
+}
+
+test("Verification draws nothing until the standing of a child issue's check is read from that issue, once, and then draws the check's state and result from it", async () => {
+  const { promise, resolve: answer } = Promise.withResolvers<IssueCheckResults>();
+  const drawn = drawTab(
+    answers(() => promise),
+    undefined,
+    "verification",
+    withChildCheck()
+  );
+  try {
+    await waitFor(() => expect(keysRead(drawn.read)).toEqual([KEY, CHILD].sort()));
+    expect(
+      drawn.view(),
+      "the view was drawn before the child issue's results were read"
+    ).toBeNull();
+    await act(async () => {
+      answer(childAnswer([PASSED]));
+    });
+    await waitFor(() => expect(checkStateIn(drawn.view(), CHILD_ROW)).toBe("passed"));
+    expect(
+      drawn.view()?.querySelector(`[data-view-check="${CHILD_ROW}"] [data-view-result="r1"]`)
+    ).not.toBeNull();
+    expect(
+      drawn
+        .view()
+        ?.querySelector(`[data-view-requirement="${VIEW_ROWS.r3}"]`)
+        ?.getAttribute("data-view-statement-state")
+    ).toBe("met");
+    expect(keysRead(drawn.read)).toEqual([KEY, CHILD].sort());
+  } finally {
+    drawn.restore();
+  }
+});
+
+test("Spec reads the standing of a child issue's check too, and the statement it serves counts it", async () => {
+  const drawn = drawTab(
+    answers(async () => childAnswer([PASSED])),
+    undefined,
+    "spec",
+    withChildCheck()
+  );
+  try {
+    await waitFor(() =>
+      expect(
+        drawn
+          .view()
+          ?.querySelector(`[data-view-requirement="${VIEW_ROWS.r3}"] [data-view-state]`)
+          ?.getAttribute("data-view-state")
+      ).toBe("met")
+    );
+    expect(keysRead(drawn.read)).toEqual([KEY, CHILD].sort());
+  } finally {
+    drawn.restore();
+  }
+});
+
+test("a tree whose checks are all this issue's own reads no other issue's standing", async () => {
+  const nodes = viewNodes().map((node) =>
+    node.id === VIEW_IDS.c1 ? { ...node, issue: KEY } : node
+  );
+  for (const view of ["verification", "spec"] as const) {
+    const drawn = drawTab(
+      answers(async () => childAnswer([PASSED])),
+      undefined,
+      view,
+      nodes
+    );
+    try {
+      await waitFor(() => expect(drawn.view()?.querySelector("[data-view-state]")).not.toBeNull());
+      expect(keysRead(drawn.read), view).toEqual([KEY]);
+    } finally {
+      drawn.restore();
+    }
+  }
+});
+
+test("while another view is open no child issue's standing is read, and opening Verification reads it once", async () => {
+  const asks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
+  const read = spyOn(api, "getIssueResults").mockImplementation(
+    answers(async () => childAnswer([PASSED])) as never
+  );
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(conversationTreeKey(KEY), {
+    pageParams: [null],
+    pages: [conversationPage(withChildCheck())],
+  });
+  const plan = {
+    hrefOf: stepHref,
+    onOpen: () => {},
+    steps: [viewStep("t1", "Draw.", [VIEW_IDS.r3])],
+  };
+  const draw = (shown: TreeViewName) => (
+    <QueryClientProvider client={client}>
+      {(["decisions", "plan", "verification"] as const).map((view) => (
+        <TreeViewTab
+          hrefOf={(id) => `#${id}`}
+          isClosed={false}
+          issueKey={KEY}
+          key={view}
+          onOpen={() => {}}
+          plan={view === "plan" ? plan : undefined}
+          view={view}
+          visible={view === shown}
+        />
+      ))}
+    </QueryClientProvider>
+  );
+  const page = render(draw("decisions"));
+  try {
+    await act(async () => {
+      await new Promise((settle) => setTimeout(settle, 50));
+    });
+    page.rerender(draw("plan"));
+    await act(async () => {
+      await new Promise((settle) => setTimeout(settle, 50));
+    });
+    expect(keysRead(read), "reads while Decisions and Plan were open").toEqual([]);
+    page.rerender(draw("verification"));
+    await waitFor(() =>
+      expect(
+        checkStateIn(
+          page.container.querySelector<HTMLElement>('[data-tree-view="verification"]'),
+          CHILD_ROW
+        )
+      ).toBe("passed")
+    );
+    expect(keysRead(read)).toEqual([KEY, CHILD].sort());
+  } finally {
+    page.unmount();
+    read.mockRestore();
+    asks.mockRestore();
+  }
+});
+
+test("a child issue's standing read that fails says so in the results line with Retry, its check reads Could not read and never Passed, this issue's checks keep their states, and Retry reads it again", async () => {
+  let fail = true;
+  const drawn = drawTab(
+    answers(async () => {
+      if (fail) throw new Error("the child issue's results read failed");
+      return childAnswer([PASSED]);
+    }),
+    { ...APP_QUERY_DEFAULTS, retry: false },
+    "verification",
+    withChildCheck()
+  );
+  const failedLine = () => drawn.view()?.querySelector("[data-view-results-failed]") ?? null;
+  const statementState = () =>
+    drawn
+      .view()
+      ?.querySelector(`[data-view-requirement="${VIEW_ROWS.r3}"]`)
+      ?.getAttribute("data-view-statement-state");
+  try {
+    await waitFor(() => expect(failedLine()?.textContent).toContain(VIEW_WORDS.resultsFailed));
+    expect(checkStateIn(drawn.view(), CHILD_ROW)).toBe("unreadable");
+    expect(checkStateIn(drawn.view(), VIEW_ROWS.c1), "this issue's check lost its state").toBe(
+      "passed"
+    );
+    expect(statementState()).not.toBe("met");
+    fail = false;
+    await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(checkStateIn(drawn.view(), CHILD_ROW)).toBe("passed"));
+    expect(failedLine(), "the line stayed after the read").toBeNull();
+    expect(statementState()).toBe("met");
+    fail = true;
+    await act(async () => {
+      await drawn.client.refetchQueries({ queryKey: ["issue", CHILD] });
+    });
+    await waitFor(() => expect(failedLine()).not.toBeNull());
+    expect(checkStateIn(drawn.view(), CHILD_ROW), "the cached pass stands over a failed read").toBe(
+      "unreadable"
+    );
+    expect(statementState()).not.toBe("met");
+  } finally {
+    drawn.restore();
   }
 });
