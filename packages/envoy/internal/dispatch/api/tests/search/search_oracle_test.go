@@ -165,6 +165,8 @@ func mainKindsWithoutMessages(set searchkit.SearchKinds) uint8 {
 
 const searchResultsItems = 1500
 
+const searchResultsWriters = 4
+
 var searchResultsKinds = []struct{ kind, word string }{
 	{"issue", "wombat"}, {"document", "ibex"}, {"comment", "okapi"}, {"ask", "quokka"}, {"message", "tapir"},
 }
@@ -179,19 +181,13 @@ type searchResultsFixture struct {
 	oldest   map[string]string
 }
 
-var searchResultsItem = searchResultsItemWith("")
-
-func searchResultsItemWith(join string) string {
-	return `
-			from generate_series(1, $4::int) n
+const searchResultsItem = `
+			from generate_series($5::int, $4::int, $6::int) n
 			cross join lateral (
 			  select case when n % 2 = 1 then $1::text else $2::text end as key,
 			         jsonb_build_object('kind', 'user', 'id', case when n % 4 = 0 then 'bob' else 'alice' end) as author,
 			         $3::timestamptz + make_interval(mins => n) as at
-			) item
-			` + join + `
-			where item.key = $5`
-}
+			) item`
 
 func searchResultsVectorSQL(dimension, n string) string {
 	return apitest.PairVectorSQL("("+dimension+") + 1",
@@ -247,9 +243,6 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	defer stop()
 	apitest.CreateTestProject(t, handler, searchResultsProjects[:]...)
 	ctx := context.Background()
-	itemsOf := func(project string) []any {
-		return []any{searchResultsProjects[0], searchResultsProjects[1], searchResultsBase, searchResultsItems, project}
-	}
 	type corpusStep struct {
 		what, statement string
 		arguments       []any
@@ -276,53 +269,61 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 		})
 		return written.RowsAffected(), err
 	}
-	const each = searchResultsItems / int64(len(searchResultsProjects))
-	written := make(chan error)
-	beside := func(steps ...corpusStep) {
-		go func() { written <- write(steps, rows) }()
-	}
-	for _, project := range searchResultsProjects {
-		beside(corpusStep{"the issues", `
+	// Each writer writes its own issues and all that stands on them: a comment and a message both write
+	// their issue's comment watermark at commit, so two writers on the same issues can deadlock.
+	writeItemsFrom := func(first int) error {
+		const each = searchResultsItems / searchResultsWriters
+		items := []any{searchResultsProjects[0], searchResultsProjects[1], searchResultsBase, searchResultsItems, first, searchResultsWriters}
+		return write([]corpusStep{
+			{"the issues", `
 			insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at)
 			select item.key || '-' || n, item.key, n,
 			       case when n = 1 then 'Wombat wombat wombat census' else 'Wombat census ' || n end,
 			       case when n % 3 = 0 then 'done' else 'todo' end, item.author, lpad(n::text, 20, '0'), item.at, item.at` +
-			searchResultsItem, itemsOf(project), each})
-	}
-	if err := errors.Join(<-written, <-written); err != nil {
-		t.Fatal(err)
-	}
-	for _, project := range searchResultsProjects {
-		items := itemsOf(project)
-		beside(corpusStep{"the messages", `
-			insert into messages (issue_key, author, body, created_at)
-			select item.key || '-' || n, item.author,
-			       case when n = 1 then 'Tapir tapir tapir.' else 'A tapir sighting, ' || n || '.' end, item.at` +
-			searchResultsItem, items, each})
-		beside(corpusStep{"the documents", `
+				searchResultsItem, items, each},
+			{"the documents", `
 			insert into artifacts (project_key, issue_key, slug, name, kind, created_by, created_at)
 			select item.key, case when n % 4 in (1, 2) then item.key || '-' || n end,
 			       'ibex-notes-' || n, 'Ibex notes ' || n || '.md', 'doc', item.author, item.at` +
-			searchResultsItem, items, each},
-			corpusStep{"their versions", `
+				searchResultsItem, items, each},
+			{"their versions", `
 			insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
 			select a.id, 1, case when a.slug = 'ibex-notes-1' then E'# Ibex notes\n\nIbex ibex ibex.\n'
 			                     else '# Notes ' || split_part(a.slug, '-', 3) || E'\n\nAn ibex sighting.\n' end,
 			       '[]', a.created_at
-			from artifacts a where a.slug like 'ibex-notes-%' and a.project_key = $1
-		`, []any{project}, each},
-			corpusStep{"the comments", `
+			from generate_series($2::int, $1::int, $3::int) n
+			join artifacts a on a.slug = 'ibex-notes-' || n
+		`, []any{searchResultsItems, first, searchResultsWriters}, each},
+			{"the comments", `
 			insert into comments (issue_key, artifact_id, author, body, created_at)
 			select case when n % 4 <> 3 then item.key || '-' || n end, a.id, item.author,
 			       case when n = 1 then 'Okapi okapi okapi.' else 'An okapi sighting, ' || n || '.' end, item.at` +
-				searchResultsItemWith(`left join artifacts a on n % 4 = 3 and a.slug = 'ibex-notes-' || n`), items, each},
-			corpusStep{"the asks", `
+				searchResultsItem + `
+			left join artifacts a on n % 4 = 3 and a.slug = 'ibex-notes-' || n
+		`, items, each},
+			{"the asks", `
 			insert into asks (issue_key, artifact_id, author, question, created_at)
 			select case when n % 4 <> 3 then item.key || '-' || n end, a.id, item.author,
 			       case when n = 1 then 'Quokka quokka quokka?' else 'A quokka count, ' || n || '?' end, item.at` +
-				searchResultsItemWith(`left join artifacts a on n % 4 = 3 and a.slug = 'ibex-notes-' || n`), items, each})
+				searchResultsItem + `
+			left join artifacts a on n % 4 = 3 and a.slug = 'ibex-notes-' || n
+		`, items, each},
+			{"the messages", `
+			insert into messages (issue_key, author, body, created_at)
+			select item.key || '-' || n, item.author,
+			       case when n = 1 then 'Tapir tapir tapir.' else 'A tapir sighting, ' || n || '.' end, item.at` +
+				searchResultsItem, items, each},
+		}, rows)
 	}
-	if err := errors.Join(<-written, <-written, <-written, <-written); err != nil {
+	written := make(chan error)
+	for first := range searchResultsWriters {
+		go func() { written <- writeItemsFrom(first + 1) }()
+	}
+	var err error
+	for range searchResultsWriters {
+		err = errors.Join(err, <-written)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
