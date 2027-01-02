@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  When the launcher cancels a call of a worker that took longer than its limit, the notice to the architect
+  now also has the arguments of the call and the processes of the agent just before the cancel. Each process
+  has its number, its parent, its command line, its start, its state, its processor time and the tool call that
+  its environment names. Before, the architect got only the name of the tool, and could not see whether a
+  command had hung or still worked.
+
+  The arguments and each command line are cut at 512 characters, and credentials in a URL are removed. Other
+  secrets on a command line are not. They stand only in this notice: the daemon writes them to no log and not
+  to its record of the turn. A daemon of an earlier release ignores them.
+time: 2027-01-02T13:59:00Z
+custom:
+  Issue: INFRA-8609

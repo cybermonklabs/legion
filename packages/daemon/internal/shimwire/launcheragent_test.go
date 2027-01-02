@@ -100,6 +100,13 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 			`"overdue":{"name":"Bash","since":"2026-12-29T07:00:00Z","limitSeconds":3600}}}`,
 			LauncherTurnEnded{ID: "end-4", Generation: 9, Session: "ses_1", End: LauncherTurnEnd{Turn: "turn-4", Number: 4, Reason: launcherwire.EndReasonInterrupted, At: at,
 				Overdue: &LauncherOverdueCall{Name: "Bash", Since: at, LimitSeconds: 3600}}}},
+		{"the end of a turn with what the launcher saw of the call", `{"type":"launcher_turn_ended","id":"end-4","generation":9,"session":"ses_1","end":{"turn":"turn-4","number":4,"reason":"interrupted","at":"2026-12-29T07:00:00Z",` +
+			`"overdue":{"name":"Bash","since":"2026-12-29T07:00:00Z","limitSeconds":3600}},"evidence":{"arguments":"command=\"make\"","processes":[` +
+			`{"pid":41,"parent":40,"command":"make","since":"2026-12-29T07:00:00Z","state":"S","cpuMillis":30,"call":"toolu_1"}],"more":2}}`,
+			LauncherTurnEnded{ID: "end-4", Generation: 9, Session: "ses_1", End: LauncherTurnEnd{Turn: "turn-4", Number: 4, Reason: launcherwire.EndReasonInterrupted, At: at,
+				Overdue: &LauncherOverdueCall{Name: "Bash", Since: at, LimitSeconds: 3600}},
+				Evidence: &LauncherOverdueEvidence{Arguments: `command="make"`, More: 2,
+					Processes: []LauncherProcess{{PID: 41, Parent: 40, Command: "make", Since: at, State: "S", CPUMillis: 30, Call: "toolu_1"}}}}},
 		{"the end of a turn that saved a report", `{"type":"launcher_turn_ended","id":"end-2","generation":9,"session":"ses_1","end":{"turn":"turn-2","number":2,"reason":"failed","at":"2026-12-29T07:00:00Z",` +
 			`"launches":[{"issue":"ACME-945","task":"implement","attempt":"run-1","launch":3,"bindingId":"bind-1"}],"saved":["key-1"],"model":"claude-opus-5-6","costUsd":0.25,` +
 			`"error":{"code":"","message":"529 Overloaded"}}}`,
@@ -167,6 +174,7 @@ func TestAFieldOfALaterLauncherChangesNothingInItsLine(t *testing.T) {
 		{`{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","turn":"turn-5","later":true}}}`,
 			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", Turn: "turn-5"}}}},
 		{`{"type":"launcher_turn_ended","id":"end-1","generation":9,"session":"ses_1","end":{"turn":"turn-1","number":1,"reason":"completed","at":"2026-12-29T07:00:00Z","later":true}}`, turnEnded()},
+		{`{"type":"launcher_turn_ended","id":"end-1","generation":9,"session":"ses_1","end":{"turn":"turn-1","number":1,"reason":"completed","at":"2026-12-29T07:00:00Z"},"later":{"processes":[{"pid":1}]}}`, turnEnded()},
 	} {
 		if got, err := Decode([]byte(tc.line)); err != nil || !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("Decode(%s) = %#v, %v, want %#v", tc.line, got, err, tc.want)

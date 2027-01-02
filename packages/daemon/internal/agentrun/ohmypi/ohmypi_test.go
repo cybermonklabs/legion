@@ -970,6 +970,8 @@ func (p *process) End(context.Context) error {
 	return nil
 }
 
+func (p *process) Tree() (journal.ProcessTree, error) { return journal.ProcessTree{}, nil }
+
 // Oh My Pi answers end_turn to a command of its own, such as /usage, and writes no row for it. So the conversation
 // never shows the message, and only the end of its turn says that the command ran.
 func TestACommandOfOhMyPiIsSavedOnceAndRunsOnce(t *testing.T) {

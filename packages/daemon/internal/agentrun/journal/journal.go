@@ -149,11 +149,32 @@ const ModelCall = "model"
 // Name is the name of its tool. A call of the model has ModelCall for both, and no title. Limit is the
 // one that the call had.
 type Overdue struct {
-	ID    string        `json:"id,omitempty"`
-	Name  string        `json:"name"`
-	Title string        `json:"title,omitempty"`
-	Since time.Time     `json:"since"`
-	Limit time.Duration `json:"limit"`
+	ID        string        `json:"id,omitempty"`
+	Name      string        `json:"name"`
+	Title     string        `json:"title,omitempty"`
+	Since     time.Time     `json:"since"`
+	Limit     time.Duration `json:"limit"`
+	Arguments string        `json:"arguments,omitempty"`
+	Tree      *ProcessTree  `json:"tree,omitempty"`
+}
+
+// ProcessTree has the agent's processes, the agent first, as they were before the launcher cancelled a call. More counts
+// those that Processes leaves out, and Unread says why nobody knows them. Nothing changes a tree after it is read.
+type ProcessTree struct {
+	Processes []Process `json:"processes,omitempty"`
+	More      int       `json:"more,omitempty"`
+	Unread    string    `json:"unread,omitempty"`
+}
+
+// Process is one process of a ProcessTree. Call is the tool call that its environment names.
+type Process struct {
+	PID     int           `json:"pid"`
+	Parent  int           `json:"parent"`
+	Command string        `json:"command"`
+	Since   time.Time     `json:"since"`
+	State   string        `json:"state"`
+	CPU     time.Duration `json:"cpu"`
+	Call    string        `json:"call,omitempty"`
 }
 
 // TurnError is the error of a failed turn. Retryable is nil when the program did not say whether a

@@ -529,6 +529,7 @@ type host struct {
 	last     chan struct{}
 	stops    chan struct{}
 	holds    chan struct{}
+	tree     func() (journal.ProcessTree, error)
 }
 
 func (h *host) Start(_ context.Context, command agentrun.Command) (agentrun.Process, error) {
@@ -670,6 +671,13 @@ func (p *process) End(ctx context.Context) error {
 	}
 	<-p.exited
 	return nil
+}
+
+func (p *process) Tree() (journal.ProcessTree, error) {
+	if p.host.tree == nil {
+		return journal.ProcessTree{}, nil
+	}
+	return p.host.tree()
 }
 
 var _ io.ReadWriteCloser = (*process)(nil)

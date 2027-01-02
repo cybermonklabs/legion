@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -107,6 +109,78 @@ func TestTheArchitectHearsOnceOfEachCancelledCallOfAWorkerAndNobodyElseDoes(t *t
 	}
 	if other := publisher.triedOutside(t, issue); len(other) != 0 {
 		t.Errorf("the daemon also tried to send the notices to %v", other)
+	}
+}
+
+func TestOnlyTheNoticeOfACancelledCallHasItsArgumentsAndTheProcesses(t *testing.T) {
+	t.Parallel()
+	began := time.Date(2027, 1, 1, 2, 0, 0, 0, time.UTC)
+	tree := []shimwire.LauncherProcess{
+		{PID: 40, Parent: 1, Command: "claude --verbose", Since: began, State: "S", CPUMillis: 61500},
+		{PID: 41, Parent: 40, Command: "psql postgres://user:hunter2@db/legion", Since: began.Add(time.Minute), State: "D", CPUMillis: 30, Call: "toolu_1"},
+	}
+	for name, tc := range map[string]struct {
+		evidence *shimwire.LauncherOverdueEvidence
+		want     []string
+		without  []string
+	}{
+		"the arguments and the processes": {
+			evidence: &shimwire.LauncherOverdueEvidence{Arguments: `command="make deploy"`, Processes: tree, More: 2},
+			want: []string{
+				"The arguments of the call: command=\"make deploy\"",
+				"- process 40 (parent 1): claude --verbose; started 2027-01-01T02:00:00Z, state S, processor time 1m1.5s\n",
+				"- process 41 (parent 40): psql postgres://", "started 2027-01-01T02:01:00Z, state D, processor time 30ms, tool call toolu_1\n",
+				"- and 2 more",
+			},
+			without: []string{"hunter2"},
+		},
+		"processes that the launcher could not read": {
+			evidence: &shimwire.LauncherOverdueEvidence{Unread: "no process has the number 40"},
+			want:     []string{"The launcher did not read the processes of the agent: no process has the number 40"},
+			without:  []string{"The arguments", "- process"},
+		},
+		"a launcher of an earlier release": {without: []string{"The arguments", "processes"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			st := taskCustodyTestStore(t)
+			issue := noticeTree(t, st.Pool(), record.NewStore(), false).Key
+			worker := mustClaimToken(t, issue, claim.RoleImplementer)
+			logged := &bytes.Buffer{}
+			log := slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			runs, registry := newTaskwayRuns(), taskway.NewRegistry()
+			registry.Ordered(worker, taskway.Run{Generation: 8, PodUID: "pod-8"})
+			runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true }, &endRecorder{}, time.Now, log)
+			runs.tellsCancelledCalls((&workflowRuntime{life: t.Context(), log: log}).cancelledCalls(st))
+			ended := cancelledEnd("turn-1", shimwire.LauncherOverdueCall{Name: "Bash", Since: began, LimitSeconds: 3600})
+			ended.Evidence = tc.evidence
+			if err := runs.TurnEnded(t.Context(), worker, "pod-8", ended); err != nil {
+				t.Fatal(err)
+			}
+			notices := noticesOfKind(t, st.Pool(), issue, record.MessageRefusedNotice)
+			if len(notices) != 1 {
+				t.Fatalf("the architect has the notices %+v, want one", notices)
+			}
+			said := notices[0].Reason + "\n"
+			for _, want := range append(tc.want, "a call of its tool Bash", "you need not do anything.") {
+				if !strings.Contains(said, want) {
+					t.Errorf("the architect hears %q, want it to say %q", said, want)
+				}
+			}
+			for _, without := range tc.without {
+				if strings.Contains(said, without) {
+					t.Errorf("the architect hears %q, want it not to say %q", said, without)
+				}
+			}
+			for _, secret := range []string{"make deploy", "psql", "--verbose"} {
+				if strings.Contains(logged.String(), secret) {
+					t.Errorf("the log says %q of the processes: %s", secret, logged)
+				}
+			}
+			if !strings.Contains(logged.String(), "turn-1") {
+				t.Errorf("the log is %q, want the end of the turn in it: otherwise it proves nothing", logged)
+			}
+		})
 	}
 }
 
