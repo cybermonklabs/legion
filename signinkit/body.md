@@ -22,14 +22,14 @@
 
 | What | Where | Result |
 | --- | --- | --- |
-| The name from the token's own issuer, both spellings of Google's, the 10 minutes, both labels of an ended pod and account | `TestAProgramSignsInUnderTheNameThatItsOwnTokenGives` | @@R1@@ |
-| 16 refusals: agents' accounts, other projects, shared accounts, an ended pod, an end that nobody can read, a server of the old set and more | `TestWhoeverIsNoProgramOfOursGetsNoProgramsName` | @@R1@@ |
-| No start without the accounts of agents' pods | `TestProgramsSignInOnlyWhereTheAccountsOfAgentsAreNamed` | @@R1@@ |
-| A session id that begins with `program_` | `TestRefusals` | @@R1@@ |
-| `cipherd` refuses a program on the new servers | `cmd/cipherd`, `TestAKindWithoutAnAccountIsRefusedOnTheNewServersAlone` | @@R2@@ |
-| The command on real servers | `cmd/envoy-follow:follow_live_test` | @@R3@@ |
-| Nine stored faults, each against the tests it names | `scripts/airlock-mutants.sh` | @@R4@@ |
-| Vets and `//:gazelle_test` | build cluster | @@R5@@ |
+| The name from the token's own issuer, both spellings of Google's, the 10 minutes, both labels of an ended pod and account | `TestAProgramSignsInUnderTheNameThatItsOwnTokenGives` | pass, run `20270102T043613Z-b587fb91f336-6f27` |
+| 16 refusals: agents' accounts, other projects, shared accounts, an ended pod, an end that nobody can read, a server of the old set and more | `TestWhoeverIsNoProgramOfOursGetsNoProgramsName` | pass, run `20270102T043613Z-b587fb91f336-6f27` |
+| No start without the accounts of agents' pods | `TestProgramsSignInOnlyWhereTheAccountsOfAgentsAreNamed` | pass, run `20270102T043613Z-b587fb91f336-6f27` |
+| A session id that begins with `program_` | `TestRefusals` | pass, run `20270102T043613Z-b587fb91f336-6f27` |
+| `cipherd` refuses a program on the new servers | `cmd/cipherd`, `TestAKindWithoutAnAccountIsRefusedOnTheNewServersAlone` | pass, run `20270102T043613Z-b587fb91f336-6f27` |
+| The command on real servers | `cmd/envoy-follow:follow_live_test` | pass, run `20270102T043613Z-b587fb91f336-6f27` |
+| Nine stored faults, each against the tests it names | `scripts/airlock-mutants.sh` | each caught, run `20270102T041329Z-43adc9021de3-63b4`. Since then only tests outside that package changed, and the head of #22109 was merged |
+| Vets and `//:gazelle_test` | build cluster | 8 of 8 at `c575fa2b0984`, run `20270102T042315Z-c575fa2b0984-b84d`; `//:gazelle_test` at the head too |
 
 ## Contract change census
 
@@ -46,4 +46,4 @@
 
 **Not proven:** a program that signs in at a deployment's own login, since nothing switches it on yet.
 
-Checks: `dispatch results --issue INFRA-7057`, head `@@HEAD@@`.
+Checks: `dispatch results --issue INFRA-7057`, head `b587fb91f3369b533dd46ee78dce5d128a686313`.

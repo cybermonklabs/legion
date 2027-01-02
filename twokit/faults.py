@@ -1,0 +1,53 @@
+import os
+import subprocess
+import sys
+
+root = sys.argv[1]
+only = sys.argv[2:]
+base = root + "/packages/envoy/"
+F = "cmd/envoy-follow/follow/"
+faults = [
+    ("own-message-though-a-newer-one-runs", F + "newer.go", "		return !isNewer\n	}\n	return n.isAbsent(ctx)", "		return !isNewer || true\n	}\n	return n.isAbsent(ctx)", F),
+    ("foreign-message-without-a-word", F + "newer.go", "return isFresh && !isNewer", "return (isFresh || true) && !isNewer", F),
+    ("own-message-asks-anew", F + "newer.go", "n.runs(ctx, wordCountsFor)\n		return !isNewer", "n.runs(ctx, 0)\n		return !isNewer", F),
+    ("each-message-waits-for-its-own-question", F + "newer.go", "if !n.unheardAt.IsZero() && ", "if false && !n.unheardAt.IsZero() && ", F),
+    ("never-ends", F + "newer.go", "		n.fails(errNewerCopy)\n", "", F),
+    ("ends-though-the-newer-one-has-ended", F + "newer.go", "		n.since = time.Time{}\n		n.say", "		n.say", F),
+    ("no-word-is-not-said", F + "newer.go", "	case !now.Before(n.lackAt):", "	case false && !now.Before(n.lackAt):", F),
+    ("every-topic-is-an-own-one", F + "topics.go", "return contracts.FilterCovers(topic, subject) })", "return contracts.FilterCovers(topic, subject) || subject != \"\" })", F),
+    ("changes-the-list-without-asking", F + "host.go", "} else if h.newer.isAbsent(ctx) {", "} else {", F),
+    ("no-watch-while-no-message-comes", F + "host.go", "			h.newer.watches(ctx)\n", "			_ = ctx\n", F),
+    ("a-newer-copys-change-bars-a-topic", F + "topics.go", "if off.Reason != changedElsewhere {", "if off.Reason != \"\" {", F),
+    ("an-end-is-asked-for-again-and-again", F + "topics.go", "			l.stays[c.Topic] = true\n", "", F),
+    ("a-later-change-is-not-waited-for", F + "topics.go", "		l.open[c.ID] = c\n	}\n	var answered", "		_ = c\n	}\n	var answered", F),
+    ("a-gap-of-a-list-is-handed-on", F + "handover.go", "for !h.mayPost(ctx, i.isOwn) {", "for !h.mayPost(ctx, i.isOwn || i.isAlone) {", F),
+    ("asked-once-for-a-message-and-not-for-each-try", F + "handover.go", "for !h.mayPost(ctx, i.isOwn) {", "for tries == 1 && !h.mayPost(ctx, i.isOwn) {", F),
+    ("another-build-to-envoy", F + "follow.go", "cmp.Or(buildversion.ConnectionBuild(), buildversion.String())", "cmp.Or(buildversion.String())", F),
+    ("an-expired-record-is-an-outage", "presence/newer.go", "if slices.Contains(subjects, unread) {", "if unread != \"\" {", "presence"),
+    ("an-unread-record-is-passed-over", "presence/newer.go", "				return \"\", some[i], nil\n", "				continue\n", "presence"),
+]
+env = dict(os.environ, GOWORK="off")
+missed = 0
+for name, path, old, new, package in faults:
+    if only and name not in only:
+        continue
+    with open(base + path) as f:
+        was = f.read()
+    assert was.count(old) == 1, (name, was.count(old))
+    with open(base + path, "w") as f:
+        f.write(was.replace(old, new))
+    try:
+        more = ["-tags", "natslive", "-run", "NewerProcess"] if package == "presence" else []
+        done = subprocess.run(["go", "test", *more, "-count=1", "-timeout", "90s", "./" + package.rstrip("/")], cwd=base, env=env, capture_output=True, text=True)
+        out = done.stdout + done.stderr
+        fails = sorted({line.split()[2] for line in out.splitlines() if line.lstrip().startswith("--- FAIL")})
+        word = "caught" if done.returncode and fails else "DOES NOT BUILD" if "build failed" in out else "TIMEOUT" if "test timed out" in out else "NOT CAUGHT"
+        missed += word != "caught"
+        print("FAULT", name, word, fails[:3], flush=True)
+        if word not in ("caught", "NOT CAUGHT"):
+            print(out[:1500])
+    finally:
+        with open(base + path, "w") as f:
+            f.write(was)
+print("FAULTS missed:", missed)
+sys.exit(missed != 0)
