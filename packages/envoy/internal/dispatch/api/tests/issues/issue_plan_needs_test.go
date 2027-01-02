@@ -332,7 +332,16 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 		hidden := target.Issue.Key
 		testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(hidden))
 		v1 := "/api/v1/issues/" + parent.Key
-		requireNoPlanNeedMembers(t, "GET "+v1+" as bob, who cannot see "+hidden, readV1Issue(t, tour, v1, "bob"))
+		viaV1 := readV1Issue(t, tour, v1, "bob")
+		requireNoPlanNeedMembers(t, "GET "+v1+" as bob, who cannot see "+hidden, viaV1)
+		rows, _ := viaV1["children"].([]any)
+		var child map[string]any
+		if len(rows) == 1 {
+			child, _ = rows[0].(map[string]any)
+		}
+		if child["key"] != waiter.Issue.Key {
+			t.Fatalf("GET %s as bob, who cannot see %s: children = %+v, want sole child %s", v1, hidden, viaV1["children"], waiter.Issue.Key)
+		}
 		v2 := "/api/v2/issues/" + parent.Key + "?exclude=artifacts&include=children"
 		read, body := readPlanNeedsBody(t, tour, v2, "bob")
 		if len(read.Children) != 1 || read.Children[0].Key != waiter.Issue.Key || len(read.Children[0].PlanNeeds) != 0 {
