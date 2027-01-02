@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -20,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
@@ -365,15 +367,57 @@ func describeRequests(requests []recordedDispatchRequest) string {
 }
 
 type acceptedDependencyReload struct {
-	notices  []dependencyNotice
-	foreign  []dependencyNotice
-	sourceID int64
-	done     time.Time
+	notices   []dependencyNotice
+	foreign   []dependencyNotice
+	sourceIDs map[int64]bool
+	mark      uint64
+	done      time.Time
+}
+
+func (r *dependencyWakeRig) prepareTheSourcesClose() {
+	t := r.t
+	t.Helper()
+	setDispatchStatus(t, r.board.base, r.source, "in_progress")
+	fixture := &personHandoverRig{t: t, baseURL: r.board.base}
+	fixture.approve(fixture.uploadDocument(r.source, "verification.md",
+		":::check{#delivery when=\"default_branch\"}\nThe default branch contains the agreed document.\n:::\n"))
+	dispatchCallAs(t, r.board.base, http.MethodPost, "/api/v1/issues/"+r.source+"/results", map[string]any{
+		"check": "delivery", "verdict": "pass", "commit": blockersDefaultHead,
+		"observed":         "The default branch at the reported revision contains the agreed document.",
+		"negative_control": "Remove handover.md from the default branch tree. The document check must fail.",
+	}, nil, asPerson)
+}
+
+func (r *dependencyWakeRig) closeTheSource() {
+	t := r.t
+	t.Helper()
+	testwait.Eventually(t, r.publisher.name+" to verify the close of "+r.source, func() bool {
+		current, err := r.reader.ReadCloseState(t.Context(), r.source)
+		if err != nil {
+			t.Fatalf("%s: read the close of %s: %v", r.publisher.name, r.source, err)
+		}
+		if current.State == "closed" {
+			t.Fatalf("%s: %s closed before its verified-close request: %+v", r.publisher.name, r.source, current)
+		}
+		_, err = r.reader.RequestClose(t.Context(), r.source, dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: current.Revision})
+		var refusal *dispatch.Error
+		if errors.As(err, &refusal) && refusal.Code == dispatch.CloseRevisionStale {
+			return false
+		}
+		if err != nil {
+			t.Fatalf("%s: request the verified close of %s: %v", r.publisher.name, r.source, err)
+		}
+		return true
+	})
+	if current, err := r.reader.ReadCloseState(t.Context(), r.source); err != nil || current.State != "closed" || current.Disposition != "verified" {
+		t.Fatalf("%s: the close of %s is %+v (%v), want verified", r.publisher.name, r.source, current, err)
+	}
 }
 
 func (r *dependencyWakeRig) releaseTheWaitingTask() acceptedDependencyReload {
 	t := r.t
 	t.Helper()
+	r.prepareTheSourcesClose()
 	state, body := settled(t, r.d, "take in "+r.waiting+" as waiting on "+r.source, func(s api.State) bool {
 		waits, blocked := blockedOn(s, r.waiting)
 		return blocked && slices.Equal(waits, []string{r.source}) && slices.Contains(s.Admission.Waiting, r.waiting)
@@ -384,7 +428,7 @@ func (r *dependencyWakeRig) releaseTheWaitingTask() acceptedDependencyReload {
 	}
 	mark := r.lastSeq()
 	done := time.Now()
-	setDispatchStatus(t, r.board.base, r.source, "done")
+	r.closeTheSource()
 	if !testwait.Holds(max(time.Second, testwait.Remaining(t)-3*time.Second), 20*time.Millisecond, func() bool {
 		return slices.Contains(r.launches(r.waiting), claim.RolePlanner)
 	}) {
@@ -475,7 +519,7 @@ func (r *dependencyWakeRig) releaseTheWaitingTask() acceptedDependencyReload {
 	}
 	awaitDispatchStatus(t, r.board.base, r.waiting, "in_progress")
 
-	var sourceID int64
+	sourceIDs := map[int64]bool{}
 	for _, notice := range notices {
 		id := notice.payloadID(t)
 		if notice.eventID != intake.DispatchEventID(id) || notice.source != "dispatch" || notice.sourceEventID != strconv.FormatInt(id, 10) {
@@ -499,25 +543,30 @@ func (r *dependencyWakeRig) releaseTheWaitingTask() acceptedDependencyReload {
 		var event struct {
 			Type string `json:"type"`
 		}
-		if err := json.Unmarshal(stored, &event); err != nil || event.Type != "issue.updated" {
-			t.Fatalf("%s: source event %d of %s is %s (%v), want the issue.updated that made it done", r.publisher.name, id, r.source, stored, err)
+		if err := json.Unmarshal(stored, &event); err != nil || event.Type != "issue.closed" && event.Type != "issue.updated" {
+			t.Fatalf("%s: source event %d of %s is %s (%v), want the issue.closed or issue.updated of its verified close", r.publisher.name, id, r.source, stored, err)
 		}
 		if _, onAffected, err := r.reader.IssueEvent(t.Context(), r.waiting, id); err != nil || onAffected {
 			t.Fatalf("%s: Dispatch stores source event %d on the affected issue %s too (found %t, %v): the test cannot tell a lookup of it there apart",
 				r.publisher.name, id, r.waiting, onAffected, err)
 		}
-		sourceID = id
+		sourceIDs[id] = true
 	}
-	return acceptedDependencyReload{notices: notices, foreign: foreign, sourceID: sourceID, done: done}
+	return acceptedDependencyReload{notices: notices, foreign: foreign, sourceIDs: sourceIDs, mark: mark, done: done}
 }
 
 func (r *dependencyWakeRig) foreignWakeReleasesNoWork(accepted acceptedDependencyReload) {
 	t := r.t
 	t.Helper()
+	waiting := r.notices(dependencySubject(r.cfg.Project, r.waiting), accepted.mark)
+	for _, notice := range waiting {
+		accepted.sourceIDs[notice.payloadID(t)] = true
+	}
+	accepted.foreign = r.notices(dependencySubject(r.other, r.foreign), accepted.mark)
 	for _, notice := range accepted.foreign {
-		if notice.sourceEventID != strconv.FormatInt(accepted.sourceID, 10) || notice.payloadID(t) != accepted.sourceID {
-			t.Fatalf("%s: the dependency notice for %s at stream message %d names source %q and payload id %d, want %d, the source of %s's notice",
-				r.publisher.name, r.foreign, notice.seq, notice.sourceEventID, notice.payloadID(t), accepted.sourceID, r.waiting)
+		if id := notice.payloadID(t); notice.sourceEventID != strconv.FormatInt(id, 10) || !accepted.sourceIDs[id] {
+			t.Fatalf("%s: the dependency notice for %s at stream message %d names source %q and payload id %d, want one of the sources %v of %s's notices",
+				r.publisher.name, r.foreign, notice.seq, notice.sourceEventID, id, slices.Sorted(maps.Keys(accepted.sourceIDs)), r.waiting)
 		}
 	}
 	if hints := r.trace.hintsOf(r.foreign, accepted.done); len(hints) != 0 {
