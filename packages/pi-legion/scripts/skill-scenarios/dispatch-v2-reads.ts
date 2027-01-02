@@ -66,7 +66,7 @@ export const MOVED_READS: Readonly<Partial<Record<string, Move>>> = {
   "/known-sessions": { v1: "/agents/known", under: "sessions" },
   "/limit-set": { v1: "/limits" },
   "/machine-logins": { under: "credentials" },
-  "/me/answers": { under: "rows", query: PERSON_HISTORY, row: noLabelsOfNoIssue },
+  "/me/answers": { under: "rows", query: PERSON_HISTORY, row: answerOrReply },
   "/me/reviews": { under: "rows", query: PERSON_HISTORY },
   "/me/signins": { v1: "/signins", under: "signins" },
   "/me/threads": { v1: "/me/replies", under: "rows", row: noLabelsOfNoIssue },
@@ -865,6 +865,15 @@ function noLabelsOfNoIssue(row: Json): Json {
   const ofOwner = isJson(row.owner) ? row.owner.issue : undefined;
   const ofNoIssue = [row.issue, ofOwner, row.root].every((held) => held === undefined);
   return ofNoIssue ? { labels: [], ...row } : row;
+}
+
+function answerOrReply(row: Json): Json {
+  const ofAnswer = { agreement: STAND_INS.agreementOfAnswer, through_token: null };
+  return {
+    waiting_on_person: null,
+    ...(row.kind === "answer" ? ofAnswer : {}),
+    ...noLabelsOfNoIssue(row),
+  };
 }
 
 function checkList(read: Read, template: string): Json {
