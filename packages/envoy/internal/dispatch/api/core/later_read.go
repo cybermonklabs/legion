@@ -46,12 +46,15 @@ func (l *LaterRead[T]) run(read func() (T, error)) {
 	for {
 		l.mu.Lock()
 		answer := l.next
-		l.next, l.running = nil, answer != nil
+		l.running = answer != nil
 		l.mu.Unlock()
 		if answer == nil {
 			return
 		}
 		answer.value, answer.err = read()
+		l.mu.Lock()
+		l.next = nil
+		l.mu.Unlock()
 		close(answer.done)
 	}
 }

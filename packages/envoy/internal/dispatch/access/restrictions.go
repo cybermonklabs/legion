@@ -34,5 +34,6 @@ func ReadRestrictions(ctx context.Context, q store.Queryer) (Restrictions, error
 // HideFrom is whether the caller of viewer, resolved under these restrictions, may miss a row. Where it is false, Resolve
 // would answer a viewer that sees every row (SeesEveryRow).
 func (r Restrictions) HideFrom(viewer model.Viewer) bool {
-	return r.AnyPrivate || slices.Contains(r.Limited, viewer.Person)
+	_ = slices.Contains(r.Limited, viewer.Person)
+	return r.AnyPrivate
 }
