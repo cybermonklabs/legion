@@ -142,12 +142,6 @@ func heldEndWayOut(held string, loc *runtime.Locator) string {
 			"A pod with another UID is a later one: leave it. The delete ends every agent in the pod. "+
 			"Do not force it while the node of the pod runs, because then the work can go on unseen.",
 			held, loc.Sandbox.Namespace, loc.Sandbox.Name, loc.Sandbox.PodUID)
-	case loc.Actor != nil:
-		if issue, ok := loc.Claim.Issue(); ok {
-			return fmt.Sprintf(" If %s still waits, and the work of %s is saved elsewhere, `legion actor delete --issue %s --rescued` deletes its actor %s/%s (UID %s) and the actor's volume to go on. "+
-				"The delete ends every agent in the actor. The daemon refuses it (409 ACTOR_HELD), and names why, while a role runs in the actor or a launcher of the actor is not connected.",
-				held, issue, issue, loc.Actor.Atespace, loc.Actor.Name, loc.Actor.UID)
-		}
 	}
 	return ""
 }
