@@ -31,6 +31,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"its words last changed in and their digest, and results, the results recorded against it from any issue, " +
 			"newest first by insertion time, or created_at for older rows. The result and its recorded event share created_at. " +
 			"A read leaves out the results of the issues that its caller does not see; pass_stands is judged on every result, and names its evidence among the results shown. " +
+			"It also leaves out the pull requests that its caller does not see and what CI said at their heads; pass_stands is judged on those too. " +
+			"Where only projects hidden from the caller name a check's ci_repo, the check is compared with nothing, as in a repository of no pull request. " +
 			"Each check carries compared_with, the commits and " +
 			"branches its results are compared with: for a before_merge check the pull request heads Dispatch holds " +
 			"for the check's issue on a branch the check applies to, with merged true " +

@@ -32,6 +32,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"Each serves reference appears as the block writes it, in the block's order. The field is absent where the block names none. " +
 		"The check carries the version its words last changed in, their digest, and every result recorded against it from any issue. " +
 		"A read leaves out the results of the issues that its caller does not see; pass_stands is judged on every result, and names its evidence among the results shown. " +
+		"It also leaves out the pull requests that its caller does not see and what CI said at their heads; pass_stands is judged on those too. " +
+		"Where only projects hidden from the caller name a check's ci_repo, the check is compared with nothing, as in a repository of no pull request. " +
 		"Each check carries repo, the repository of its own issue as the read resolves it (the issue's own repository, the nearest one above it, or its project's default), which a basis of that repository does not name, so a client reads it here in place of a read of the issue. " +
 		"A result that another issue records against the check does not change it. repo is absent where the issue resolves to no repository, where that resolve did not answer, and at a cut. " +
 		"exclude=results returns empty result lists and keeps the check verdicts, deciding result IDs and comparison bases. Use it without results or check. " +

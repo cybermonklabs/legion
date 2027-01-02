@@ -125,9 +125,9 @@ func TestTheAnswersAboutChecksNameNoHiddenPullRequest(t *testing.T) {
 	}
 	linkOnHidden(shownPull)
 	for _, reader := range []string{apitest.SightOutsider, agentNamingSeen, apitest.SightRestricted} {
-		seen, body := rows.checks(t, checks, reader)
+		seen, body := rows.checks(t, list, reader)
 		if got := seen["ci"]; len(got.ComparedWith) != 0 || got.ComparedNothing != model.ReasonNoPullRequestOrBranch || got.CI != nil || got.PassStands.Answer != model.PassStandsNo || strings.Contains(body, "ci-run:") {
-			t.Errorf("with both pull requests hidden, GET %s answers %s %+v, want no pull request, no CI, and that no pass stands", checks, reader, got)
+			t.Errorf("with both pull requests hidden, GET %s answers %s %+v, want no pull request, no CI, and that no pass stands", list, reader, got)
 		}
 	}
 	rows.HiddenNoLonger(t)
