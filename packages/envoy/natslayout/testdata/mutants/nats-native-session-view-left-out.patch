@@ -1,6 +1,6 @@
 # nats-native-session-view-left-out: what a session shows in Dispatch's live view does not leave its account.
 # package: ./natslayout/
-# must fail: TestEachRightOfASessionHasAWayAtNative
+# must fail: TestEachRightOfASessionAndOfAProgramHasAWayAtNative/session
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
 @@ -149,7 +149,7 @@
