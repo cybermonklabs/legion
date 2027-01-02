@@ -11,10 +11,11 @@
 -- A build of the older form stores the id 0 where GitHub names no repository. The trigger keeps the id that stands, as this
 -- release does: with 0 the next answer would count as one of another repository, and the stored files would go.
 --
--- The older form's change of a repository clears its files and ends its evidence, as this release's does. The evidence ends
--- at the write, and the files go at the commit: a publisher takes the lock of the files last, after the proofs of its reader.
--- A trigger that took it at the write would make two publishers wait for each other. Inside a trigger only the older form's
--- change of a repository moves a generation, so that move tells the trigger at the commit whose files go.
+-- A change of a repository that an earlier release stores clears its files and ends its evidence, as this release's does.
+-- The evidence ends at the write, and the files go at the commit, also the one that came with that answer: a publisher takes
+-- the lock of the files last, after the proofs of its reader. A trigger that took it at the write would make two publishers
+-- wait for each other. Inside a trigger only such a change moves a generation, so that move tells the trigger at the commit
+-- whose files go.
 --
 -- A table and not a view keeps the old name: the release before writes with `on conflict ... where v.generation <
 -- excluded.generation`, and for a repository with no decision yet a view would show null there and drop the write.
