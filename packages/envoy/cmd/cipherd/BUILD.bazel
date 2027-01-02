@@ -1368,6 +1368,10 @@ go_test(
     deps = _SESSION_REACH_DEPS,
 )
 
+_ENVOY_ADMIN = "//packages/envoy/cmd/envoy-admin"
+
+_LISTENER = "//packages/envoy/cmd/listener:listener_test_plain"
+
 _MAIL_PROGRAMS = {
     "catchup": "//packages/envoy/cmd/catchup",
     "envoy-admin": _ENVOY_ADMIN,
@@ -1572,10 +1576,6 @@ exports_files(
     ["testdata/judge-dispatch-check-answers.json"],
     visibility = ["//packages/envoy/internal/dispatch/api/tests/writes:__pkg__"],
 )
-
-_ENVOY_ADMIN = "//packages/envoy/cmd/envoy-admin"
-
-_LISTENER = "//packages/envoy/cmd/listener:listener_test_plain"
 
 # keep
 [
