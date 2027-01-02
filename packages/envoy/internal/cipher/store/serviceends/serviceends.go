@@ -1,9 +1,9 @@
-// Package serviceends holds the pods and the Google accounts that the operator ended, in the broker's own
+// Package serviceends holds the pods and the accounts that the operator ended, in the broker's own
 // database, and is the one place that says whether an authority has ended with them. The hub's ends are in
 // the login's database (internal/cipher/ends), which the broker's HTTP routes do not need.
 //
 // A pod ends for ever, since Kubernetes goes on giving it new tokens. An account ends for the tokens that
-// Google issued by then. No row is ever deleted, and no process keeps an end in its memory.
+// its issuer made by then. No row is ever deleted, and no process keeps an end in its memory.
 //
 // An end is stored first, and waits for no write that gives a right: the one that ends can keep such a write open.
 // After that the two meet at an advisory lock on the pod or the account. The writer's transaction begins with Admit,
@@ -26,7 +26,8 @@ import (
 const (
 	// KindPod is the kind of an end whose record is a pod's uid.
 	KindPod = "pod"
-	// KindAccount is the kind of an end whose record is the address of a Google account.
+	// KindAccount is the kind of an end whose record is the address of a Google account or the ARN of
+	// an AWS role. No route takes a role, so that one counts at the hub alone.
 	KindAccount = "service"
 
 	// GoogleTokenLife is how long an identity token of Google lives at most.

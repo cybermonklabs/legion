@@ -892,7 +892,7 @@ func TestASendHeldToThePrivateRuleIsRetriedWhileTheTargetsLegionEntryCannotBeRea
 		{"the registry is not open", listenerwire.CodeLegionRegistryUnavailable, func(*testing.T, *privateRig) *legionAgentRegistry { return newLegionAgentRegistry(nil) }},
 		{"the registry's read fails", listenerwire.CodeBusUnanswered, func(t *testing.T, rig *privateRig) *legionAgentRegistry {
 			conn := testnats.Connect(t, rig.url)
-			store, err := legionagents.Open(t.Context(), conn, legionagents.WithReplicas(1))
+			store, err := legionagents.Open(t.Context(), conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
 			if err != nil {
 				t.Fatalf("open the legion agent registry: %v", err)
 			}
@@ -914,7 +914,7 @@ func TestASendHeldToThePrivateRuleIsRetriedWhileTheTargetsLegionEntryCannotBeRea
 				t.Cleanup(client.Close)
 				return client.Connection()
 			}
-			if _, err := legionagents.Open(t.Context(), connect(adminSeed), legionagents.WithReplicas(1)); err != nil {
+			if _, err := legionagents.Open(t.Context(), connect(adminSeed), legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t))); err != nil {
 				t.Fatalf("create the legion agent registry: %v", err)
 			}
 			store, err := legionagents.Open(t.Context(), connect(readerSeed), legionagents.WithReplicas(1))

@@ -8,6 +8,7 @@ import { Timestamp } from "../../components/list/age";
 import { PriorityControl } from "../../components/list/priority";
 import { StatusGlyph } from "../../components/list/status";
 import { UrgencyHeadWord } from "../../components/list/urgency";
+import { PinButton } from "../../components/PinButton";
 import { RefusalHost } from "../../components/refusal-host";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { pageHairBorder, pagePaperBg, textMutedOnCanvas } from "../../theme/classes";
@@ -19,7 +20,7 @@ import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
 import { DismissControl, RowDismissContext } from "./DismissControl";
-import { HeadActsContext } from "./head-acts";
+import { useHeadPin } from "./head-acts";
 import { AskMoreMenu } from "./head-more";
 import type { InboxListRow } from "./list-row";
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
@@ -324,14 +325,8 @@ function Mark({ mark, moved }: { mark: HeadMark; moved: RefObject<MovedPart | nu
 }
 
 const GIVES_WAY = {
-  assign: {
-    inHead: "md:not-empty:@min-card-head-assign/askhead:flex",
-    inMenu: "md:@min-card-head-assign/askhead:hidden",
-  },
-  pin: {
-    inHead: "md:not-empty:not-ask-tight:flex",
-    inMenu: "md:not-ask-tight:hidden",
-  },
+  assign: "md:not-empty:@min-card-head-assign/askhead:flex",
+  pin: "md:not-empty:not-ask-tight:flex",
 } as const;
 
 function GivesWay({
@@ -344,7 +339,7 @@ function GivesWay({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the head's place of a control that gives way to More in a narrower head: when a narrower window moves the focused control into More, More takes the focus; the control inside is the interactive element
     <span
-      className={`hidden shrink-0 items-center pointer-coarse:[&_button]:h-9 ${GIVES_WAY[place].inHead}`}
+      className={`hidden shrink-0 items-center pointer-coarse:[&_button]:h-9 ${GIVES_WAY[place]}`}
       data-head-assign={place === "assign" ? "" : undefined}
       data-head-pin={place === "pin" ? "" : undefined}
       onBlur={({ currentTarget, relatedTarget, target }) => {
@@ -460,10 +455,9 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const { actions, mark, replied, status, urgency } = head;
   const { assign, more, snooze } = actions;
   const dismiss = useContext(RowDismissContext) === undefined ? undefined : actions.dismiss;
-  const headActs = useContext(HeadActsContext);
   const phone = drawn.phone;
   const actsOf = actions.dismiss?.thread_id;
-  const pin = actsOf === undefined || phone ? null : headActs(actsOf);
+  const pin = useHeadPin(phone ? undefined : actsOf);
   const inLine = head.issue !== undefined && !stacked && head.issueHeld !== true;
   const wrap = head.flow === "wrap";
   const ofThread =
@@ -544,19 +538,17 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
         )}
         {snooze === undefined ? null : <Snooze refusalHost={refusalHost} snooze={snooze} />}
         {dismiss === undefined ? null : <DismissControl inHead thread={dismiss} />}
-        {pin === null ? null : <GivesWay place="pin">{pin}</GivesWay>}
-        <AskMoreMenu
-          {...more}
-          acts={
-            actsOf === undefined
-              ? undefined
-              : { className: phone ? "" : GIVES_WAY.pin.inMenu, of: actsOf }
-          }
-          assign={
-            assign === undefined ? undefined : { className: GIVES_WAY.assign.inMenu, facts: assign }
-          }
-          refusalIn={refusalHost}
-        />
+        {pin === null ? null : (
+          <GivesWay place="pin">
+            <PinButton
+              inCard
+              label={pin.pinned ? "Unpin" : "Pin"}
+              onClick={pin.toggle}
+              pinned={pin.pinned}
+            />
+          </GivesWay>
+        )}
+        <AskMoreMenu {...more} acts={actsOf} assign={assign} refusalIn={refusalHost} />
       </span>
       {head.steps === undefined || stacked ? null : (
         <span className="flex shrink-0 items-center gap-2" data-ask-head-steps="" />
@@ -589,7 +581,7 @@ export function HeadKindPlace({
 export function HeadRefusalPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   return (
     <span
-      // biome-ignore lint/plugin/literal-style: the head's lasting notes hang from the head band's issue line (useHeadNote places them) and take the lines their words need over the card, never in flow, so nothing moves and no head row appears or hides with them; z-20 keeps them over the head's words and under the head's More menu (z-30), so the open menu paints over them and takes the presses
+      // biome-ignore lint/plugin/literal-style: the head's lasting notes hang from the head band's issue line (useHeadNote places them) and take the lines their words need over the card, never in flow, so nothing moves and no head row appears or hides with them; z-20 keeps them over the head's words and under the notes of its controls (z-30); the open More menu stands in the popup layer, over both
       className={`absolute z-20 flex flex-col overflow-y-auto rounded-md border px-2 py-1 *:my-auto empty:hidden ${pageHairBorder} ${pagePaperBg}`}
       data-ask-head-refusal=""
       ref={drawn.onRefusalHost}

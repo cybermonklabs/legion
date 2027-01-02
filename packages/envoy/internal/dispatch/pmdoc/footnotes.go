@@ -57,20 +57,34 @@ func CalledFootnoteLabels(block *Node) []string {
 }
 
 func FootnoteDefinitionLabels(doc *Node) []string {
-	var defined []string
-	seen := map[string]struct{}{}
-	Walk(doc, func(node *Node) bool {
-		if node.Type != "footnote_definition" {
-			return true
-		}
-		label, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get()
-		if _, repeated := seen[label]; ok && !repeated {
+	labels := definitionLabels(doc)
+	defined := labels[:0]
+	seen := make(map[string]struct{}, len(labels))
+	for _, label := range labels {
+		if _, repeated := seen[label]; !repeated {
 			seen[label] = struct{}{}
 			defined = append(defined, label)
 		}
+	}
+	return defined
+}
+
+func definitionLabels(doc *Node) []string {
+	var labels []string
+	Walk(doc, func(node *Node) bool {
+		if label, ok := definitionLabel(node); ok {
+			labels = append(labels, label)
+		}
 		return true
 	})
-	return defined
+	return labels
+}
+
+func definitionLabel(node *Node) (string, bool) {
+	if node.Type != "footnote_definition" {
+		return "", false
+	}
+	return attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get()
 }
 
 type FootnoteLabelKeys struct {
@@ -142,13 +156,27 @@ func KeyFootnoteLabels(labels []string) FootnoteLabelKeys {
 	return keys
 }
 
-func (keys FootnoteLabelKeys) Written(markdown string) []string {
-	first := strings.Index(markdown, "[^")
-	if len(keys.labels) == 0 || first < 0 {
+func (keys FootnoteLabelKeys) Written(texts ...string) []string {
+	calls := footnoteCalls{keys: &keys}
+	for _, markdown := range texts {
+		if first := strings.Index(markdown, "[^"); first >= 0 && len(keys.labels) > 0 {
+			calls.read(markdown, first)
+		}
+	}
+	if len(calls.called) == 0 {
 		return nil
 	}
-	bound := 4 * keys.longest
-	calls := footnoteCalls{keys: &keys, folded: make([]byte, 0, min(bound, len(markdown)-first))}
+	slices.Sort(calls.called)
+	labels := make([]string, len(calls.called))
+	for each, index := range calls.called {
+		labels[each] = keys.labels[index]
+	}
+	return labels
+}
+
+func (calls *footnoteCalls) read(markdown string, first int) {
+	bound := 4 * calls.keys.longest
+	calls.folded = slices.Grow(calls.folded[:0], min(bound, len(markdown)-first))
 	var open []int
 	for index := first; index < len(markdown); index++ {
 		if markdown[index] == '\\' {
@@ -172,15 +200,6 @@ func (keys FootnoteLabelKeys) Written(markdown string) []string {
 			open = open[:0]
 		}
 	}
-	if len(calls.called) == 0 {
-		return nil
-	}
-	slices.Sort(calls.called)
-	labels := make([]string, len(calls.called))
-	for each, index := range calls.called {
-		labels[each] = keys.labels[index]
-	}
-	return labels
 }
 
 type footnoteCalls struct {

@@ -121,12 +121,12 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 		{"index the asks' blocks", `insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
 			select id, 'b1', 'ask/' || id || '#b1', 0, 'paragraph', 'sha', 'Block of an ask', 1, now() from asks
 			where id in ('` + accessPrivateAsk + `', '` + accessPublicAsk + `', '` + accessPrivateDocAsk + `', '` + accessPublicDocAsk + `')`},
-		{"create the messages", `insert into messages (id, issue_key, target, author, body) values
-			('` + accessPrivateMessage + `', 'PRIV-1', null, ` + alice + `, 'A message of PRIV'),
-			('` + accessPublicMessage + `', 'PUB-1', null, ` + alice + `, 'A message of PUB'),
-			('` + accessDirectMessage + `', null, 'session:` + accessPrivateSession + `', ` + alice + `, 'A direct message to the session of PRIV')`},
-		{"index the messages' blocks", `insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
-			select id, 'b1', 'message/' || id || '#b1', 0, 'paragraph', 'sha', 'Block of a message', now(), now() from messages
+		{"create the messages", `insert into comments (id, issue_key, direct_session_id, author, body, moved) values
+			('` + accessPrivateMessage + `', 'PRIV-1', null, ` + alice + `, 'A message of PRIV', true),
+			('` + accessPublicMessage + `', 'PUB-1', null, ` + alice + `, 'A message of PUB', true),
+			('` + accessDirectMessage + `', null, '` + accessPrivateSession + `', ` + alice + `, 'A direct message to the session of PRIV', true)`},
+		{"index the blocks of the messages' comments", `insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
+			select id, 'b1', 'comment/' || id || '#b1', 0, 'paragraph', 'sha', 'Block of a message', 1, now() from comments
 			where id in ('` + accessPrivateMessage + `', '` + accessPublicMessage + `')`},
 		{"store the architecture sources", `insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by) values
 			('PRIV', 1, 'example/priv', 'main', 1, '{"kind":"system","id":"node-access"}'),
@@ -150,8 +150,8 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 			('page', 'role/` + accessPublicRole + `', 'page', 'project', 'live', now(), ` + alice + `, 0, null, null),
 			('lens', '` + accessPrivateLens + `', 'lens', 'project', 'live', now(), ` + alice + `, 0, 'PRIV', null),
 			('lens', '` + accessPublicLens + `', 'lens', 'project', 'live', now(), ` + alice + `, 0, 'PUB', null),
-			('block', 'lens/` + accessPrivateLens + `#finding', 'finding', 'project', 'live', now(), ` + alice + `, 0, 'PRIV', null),
-			('block', 'lens/` + accessPublicLens + `#finding', 'finding', 'project', 'live', now(), ` + alice + `, 0, 'PUB', null),
+			('block', 'lens/` + accessPrivateLens + `#finding', 'block', 'project', 'live', now(), ` + alice + `, 0, 'PRIV', null),
+			('block', 'lens/` + accessPublicLens + `#finding', 'block', 'project', 'live', now(), ` + alice + `, 0, 'PUB', null),
 			('risk', '` + accessPrivateRisk + `', 'risk', 'project', 'live', now(), ` + alice + `, 0, 'PRIV', null),
 			('risk', '` + accessPublicRisk + `', 'risk', 'project', 'live', now(), ` + alice + `, 0, 'PUB', null),
 			('constraint', '` + accessPrivateConstraint + `', 'constraint', 'project', 'live', now(), ` + alice + `, 0, 'PRIV', null),
@@ -159,9 +159,7 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 			('interaction', '` + accessPrivateInteraction + `', 'interaction', 'project', 'live', now(), ` + alice + `, 0, 'PRIV', null),
 			('interaction', '` + accessPublicInteraction + `', 'interaction', 'project', 'live', now(), ` + alice + `, 0, 'PUB', null),
 			('interaction', '` + accessUnownedInteraction + `', 'interaction', 'project', 'live', now(), ` + alice + `, 0, null, null),
-			('interaction', '` + accessReservedInteraction + `', 'interaction', 'author', 'live', now(), ` + alice + `, 0, null, null),
-			('message', '` + accessDirectMessage + `', 'message', 'project', 'live', now(), ` + alice + `, 0, null,
-				array['person:alice', 'session:` + accessPrivateSession + `'])`},
+			('interaction', '` + accessReservedInteraction + `', 'interaction', 'author', 'live', now(), ` + alice + `, 0, null, null)`},
 		{"place the sessions in their projects", `insert into session_projects (session_id, project_key) values
 			('` + accessPrivateSession + `', 'PRIV'), ('` + accessPublicSession + `', 'PUB')`},
 		{"tie the session of PRIV to alice", `insert into session_owners (session_id, login) values ('` + accessPrivateSession + `', 'alice')`},
@@ -187,7 +185,8 @@ func nodeAccessCases() []nodeAccessCase {
 		{kind: "ask", hidden: []string{accessPrivateAsk, accessPrivateDocAsk}, readable: []string{accessPublicAsk, accessPublicDocAsk}},
 		{kind: "ask_block", hidden: []string{itemBlock("ask", accessPrivateAsk), itemBlock("ask", accessPrivateDocAsk)},
 			readable: []string{itemBlock("ask", accessPublicAsk), itemBlock("ask", accessPublicDocAsk)}},
-		{kind: "comment", hidden: []string{accessPrivateComment, accessPrivateDocComment}, readable: []string{accessPublicComment, accessPublicDocComment}},
+		{kind: "comment", hidden: []string{accessPrivateComment, accessPrivateDocComment, accessPrivateMessage, accessDirectMessage},
+			readable: []string{accessPublicComment, accessPublicDocComment}},
 		{kind: "comment_block", hidden: []string{itemBlock("comment", accessPrivateComment), itemBlock("comment", accessPrivateDocComment)},
 			readable: []string{itemBlock("comment", accessPublicComment), itemBlock("comment", accessPublicDocComment)}},
 		{kind: "message", hidden: []string{accessPrivateMessage, accessDirectMessage}, readable: []string{accessPublicMessage}},

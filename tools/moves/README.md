@@ -75,6 +75,11 @@ A carry or a move that reads TypeScript or JavaScript files needs Bun on `PATH`.
 
 - `kind` is `file_rename`, `file_split`, `go_decl_extract` or `module_merge`; anything else is refused.
 
+- `moves` is accepted by `module_merge` alone.
+  It names folders that move with the merge, each old path with its new one: `{"packages/envoy/internal/testwait": "internal/testwait"}`.
+  The carry moves them as a `file_rename` moves its sources, before `go mod tidy`, so each import and each path in `non_go_targets` follows, on `main` and on each branch that it carries.
+  `writes` names both paths of each folder.
+
 ### Patches after a kind transform
 
 To recover, resolve any other conflicted paths, and reconcile the choices and the clean hunks of the companion's conflict (and the real path's conflict, if it was not settled) into the real file.
@@ -190,6 +195,7 @@ The native clock proof carries a whole tree of this repository with `bazel_forma
 ## Make a move
 
 1. Write the map, with a split's splitter and the joiner it names beside it, and commit them alone.
+   Biome leaves `manifest.json` in the layout you write so the merged map can retain its exact bytes.
 
 2. Make the moved files with the map: `legion-carry apply <id>`, then commit what it left (`git commit`, or `jj describe` and `jj new`).
 

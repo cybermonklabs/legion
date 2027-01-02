@@ -29,6 +29,8 @@ import type { NodePlace } from "./conversation-wire";
 import { ROW_ATTRIBUTE } from "./row-name";
 import { ANSWER_ACTIONS, TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
+import { TreeDecided } from "./TreeDecided";
+import { TreeFarWords } from "./TreeFarWords";
 import { TreeMentionFailures } from "./TreeMentionFailures";
 import { ACT_BOX, closedKind, TreeRowLabel } from "./TreeRowLabel";
 import { kindsUnder } from "./tree-lines";
@@ -45,6 +47,7 @@ export interface RowHands {
   menuAct(id: string, act: BulletAct): void;
   closeMenu(id: string): void;
   draft(id: string, text: string): void;
+  holdDatePicker(id: string, open: boolean): void;
   leave(id: string): void;
   stopAnswer(id: string): void;
 }
@@ -307,10 +310,11 @@ function Editor({
         look=""
         onBlur={() => hands.leave(id)}
         onChange={(change) => hands.draft(id, change.body)}
+        onDatePickerOpenChange={(open) => hands.holdDatePicker(id, open)}
         pickerFloats
         textarea={RowTextarea}
         textareaDataAttributes={{ "data-tree-editor": id }}
-        writing={dispatchWritingBox("conversation-composer", "message-reply")}
+        writing={dispatchWritingBox("conversation-composer", "comment")}
       />
     </span>
   );
@@ -328,13 +332,7 @@ export function TreeRowMarkdown({
       ? undefined
       : textSourceOf(textSourceKind(row.node.kind), row.node.id, issueKey, null, row.by?.kind);
   return (
-    <MarkdownBody
-      localizeAgentTimestamps={source?.kind === "comment" && source.authorKind === "session"}
-      markdown={row.text}
-      source={source}
-      taskComments={WHOLE_TEXT}
-      tree={row.tree}
-    />
+    <MarkdownBody markdown={row.text} source={source} taskComments={WHOLE_TEXT} tree={row.tree} />
   );
 }
 
@@ -369,7 +367,7 @@ function Words({
         {near ? (
           <TreeRowMarkdown issueKey={issueKey} row={row} />
         ) : (
-          <span className="whitespace-pre-wrap">{row.text}</span>
+          <TreeFarWords text={row.text} />
         )}
       </div>
     </QuotableText>
@@ -699,6 +697,7 @@ function TreeRowView({
             </div>
           )}
           {row.kind === "check" ? <CheckLines row={row} serves={serves} /> : null}
+          <TreeDecided row={row} />
         </div>
       </div>
       <span className="sr-only" data-tree-note={row.id} role="status">

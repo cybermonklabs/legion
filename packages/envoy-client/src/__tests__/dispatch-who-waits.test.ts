@@ -85,7 +85,7 @@ const server = Bun.serve({
       return Response.json({ blocks: [{ id: "p-1", type: "paragraph", from: 0, to: 12 }] });
     }
     if (
-      pathname === "/api/v1/artifacts/artifact-1/approval-requests" &&
+      pathname === "/api/v2/artifacts/artifact-1/approval-requests" &&
       request.method === "POST"
     ) {
       const sent = body as { summary: string };

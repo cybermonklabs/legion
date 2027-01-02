@@ -65,12 +65,19 @@ func legacySessionsDir(env map[string]string, stateDir, workDir string) (string,
 
 func newestSession(sessions, name string) (found string, skipped []string, err error) {
 	names := []wantedName{exactly(name)}
-	if stem, ok := strings.CutSuffix(name, ".jsonl"); ok {
-		if _, id, ok := strings.Cut(stem, "_"); ok && id != "" {
-			names = append(names, endingIn("_"+id+".jsonl"))
-		}
+	if id := sessionFileID(name); id != "" {
+		names = append(names, endingIn("_"+id+".jsonl"))
 	}
 	return newestOneFolderDown(sessions, names...)
+}
+
+func sessionFileID(name string) string {
+	stem, ok := strings.CutSuffix(name, ".jsonl")
+	if !ok {
+		return ""
+	}
+	_, id, _ := strings.Cut(stem, "_")
+	return id
 }
 
 func sessionFileByID(sessions []paneuser.SearchedDir, id string) (found string, skipped []string, err error) {

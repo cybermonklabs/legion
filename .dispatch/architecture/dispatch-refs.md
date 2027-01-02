@@ -4,6 +4,7 @@ parent: dispatch-graph
 depends_on:
   clock: build
   contracts: build
+  dispatch-duty: build
   dispatch-graph: build
   dispatch-lib: build
   dispatch-model: build

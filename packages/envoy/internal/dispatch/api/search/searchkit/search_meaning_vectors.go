@@ -33,13 +33,13 @@ var (
                    limit 1) live on true`,
 	}
 	meaningVectorCommentArm = meaningVectorArmKind{
-		name: "meaning_comment", kind: refs.ItemComment.WindowKind(), search: searchCommentKind,
+		name: "meaning_comment", kind: refs.ItemComment.WindowKind(), search: SearchCommentKind,
 		graph: meaningGraphKind("comment"), relations: []string{"comments", "issues", "artifacts", "projects", "session_projects_filled"},
 		selection: `c.issue_key, c.artifact_id, c.anchor, c.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
          coalesce(i.updated_at, c.created_at) as updated_at`,
 		reads:    meaningVectorCommentReads,
 		live:     meaningVectorCommentLive,
-		readable: searchOwnedReadable(searchMeaningCommentProject, "a.session_id"),
+		readable: core.SearchCommentOwned("c") + ` and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id"),
 		filters: func(window searchWindow) string {
 			return searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window)
 		},
@@ -96,20 +96,6 @@ func meaningVectorCommentLive(seen string) string {
      and ` + searchOwnWindowComment.blocksSeen("e", "c", seen)
 }
 
-func meaningVectorArmFinds(own searchOwnWindowKind, arm *meaningVectorArmKind, p meaningVectorParams, credential string) string {
-	reached := searchParam(p.walked(arm)) + "::text[] || " + searchParam(p.exact(arm)) + "::text[]"
-	notStatus := ""
-	if own.kind == searchCommentKind {
-		notStatus = `
-                              and not (v.author_kind = 'system' and ` + refs.StatusCommentAuthorSQL(searchStatusStoredAuthorSQL("l.id")) + `)`
-	}
-	return `select from meaning_vectors v` + meaningVectorSourceRead(own.windowKind, "$11") + `
-                            where v.project_key = ` + own.project + ` and v.project_key = any(` + reached + `)
-                              and v.kind = '` + own.windowKind + `'
-                              and v.owner_id = l.id and v.model = $11` + notStatus + `
-                              and ` + own.blocksSeen("e", own.blockRow, credential)
-}
-
 func meaningVectorRowsSQL(arm *meaningVectorArmKind) string {
 	return `with v as materialized (
   select v.project_key, v.kind, v.id, v.owner_id, v.model from meaning_vectors v
@@ -121,7 +107,8 @@ select (select count(*) from v), (select max(v.id) from v), (select ` + arm.rows
 }
 
 func (s *Server) meaningVectorFormArmsRun(ctx context.Context, q store.Queryer, parameters SearchParameters) bool {
-	return parameters.Versions == nil && parameters.Kinds.hasVectorFormArm() && s.meaningVectorArmsFill(ctx, q, parameters.VectorArms) != core.FillNotDone
+	return parameters.Versions == nil && parameters.Kinds.hasVectorFormArm() && s.meaningVectorArms(parameters.VectorArms) == core.MeaningVectorArmsAll &&
+		s.meaningVectorArmsFill(ctx, q, parameters.VectorArms) != core.FillNotDone
 }
 
 func meaningVectorReachColumns(p meaningVectorParams) []string {

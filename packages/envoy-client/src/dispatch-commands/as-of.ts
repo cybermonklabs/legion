@@ -139,9 +139,11 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   currency: "the GitHub currency of each result",
   not_counted: "why a result counts for nothing against the current deploy or workflow",
   "checks/*/version": "the document version of each check",
+  "items/*/version": "the document version of each check",
   sha256: "the digest of the words of each check",
   check_words_moved: "whether the words of a check moved after each result",
   "checks/*/repo": "the repository of each check's issue",
+  "items/*/repo": "the repository of each check's issue",
   href: "the link of each ask hit whose document changed since",
   snippet: "the snippet of each ask hit whose wording a restore changed",
   snippet_tree: "the snippet tree of each ask hit whose wording a restore changed",
@@ -203,16 +205,24 @@ export class ReadCut implements AsOfRead {
 }
 
 export interface Reading {
-  readonly identity: WhoamiResponse;
+  readonly whoami: () => Promise<WhoamiResponse>;
   readonly cut: ReadCut | undefined;
+}
+
+async function cutOfToken(
+  session: SessionContext,
+  whoami: () => Promise<WhoamiResponse>
+): Promise<string | null> {
+  if (session.input.config.credential.mayReadPastTime === false) return null;
+  const identity = await whoami();
+  return identity.kind === "agent" ? (identity.cut ?? null) : null;
 }
 
 export async function readAtCut(
   session: SessionContext,
   whoami: () => Promise<WhoamiResponse>
 ): Promise<Reading> {
-  const identity = await whoami();
-  const tokenCut = identity.kind === "agent" ? (identity.cut ?? null) : null;
+  const tokenCut = await cutOfToken(session, whoami);
   const { tool } = session.input;
   if (
     tokenCut !== null &&
@@ -222,7 +232,7 @@ export async function readAtCut(
     throw new ToolInputError(tool, [resultsAtACutProblem(tokenCut)]);
   }
   const asOf = tokenCut ?? optionalString(session.args, "as_of");
-  return { identity, cut: asOf === undefined ? undefined : new ReadCut(asOf) };
+  return { whoami, cut: asOf === undefined ? undefined : new ReadCut(asOf) };
 }
 
 export function printsJson(args: Readonly<Record<string, unknown>>): boolean {

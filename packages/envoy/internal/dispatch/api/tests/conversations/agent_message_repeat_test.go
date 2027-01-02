@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -41,7 +42,7 @@ func commitKeyedMessage(t *testing.T, database *store.Store, key, body, delivery
 	}
 	var id string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into messages (issue_key, author, body, target) values (null, $1, $2, 'session:s1')
+		insert into comments (direct_session_id, author, body, moved) values ('s1', $1, $2, true)
 		returning id::text
 	`, author, body).Scan(&id); err != nil {
 		t.Fatalf("commit the message: %v", err)
@@ -58,10 +59,13 @@ func commitKeyedMessage(t *testing.T, database *store.Store, key, body, delivery
 
 func strandAttempt(t *testing.T, database *store.Store, messageID, delivery, sessionID string, claimedAgo time.Duration) {
 	t.Helper()
+	apitest.SeedExec(t, database, "the mention of the session by "+messageID, `
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, 'session:s1', $2, 's1')
+	`, messageID, delivery)
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
-		values ($1, 1, $2, $3, 'pending', now() - make_interval(secs => $4),
-		        now() - `+model.DeliveryClaimLapseInterval+` - interval '1 second', '{"kind":"user","id":"alice"}')
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at, requested_by, queues_unknown_session)
+		values ($1, 'session:s1', 1, $2, nullif($3, ''), 'pending', now() - make_interval(secs => $4),
+		        now() - `+model.DeliveryClaimLapseInterval+` - interval '1 second', '{"kind":"user","id":"alice"}', true)
 	`, messageID, delivery, sessionID, claimedAgo.Seconds()); err != nil {
 		t.Fatalf("strand the attempt of %s: %v", messageID, err)
 	}
@@ -112,10 +116,10 @@ func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns
 
 	var id string
 	if err := database.Pool.QueryRow(context.Background(), `
-		update messages m set author = jsonb_set(m.author, '{id}', '"Alice"')
-		from message_send_request_keys k
-		where k.message_id = m.id and m.target = 'session:s1' and k.send_request_key = 'press-1'
-		returning m.id::text
+		update comments c set author = jsonb_set(c.author, '{id}', '"Alice"')
+		from comment_send_request_keys k
+		where k.comment_id = c.id and c.direct_session_id = 's1' and k.send_request_key = 'press-1'
+		returning c.id::text
 	`).Scan(&id); err != nil {
 		t.Fatalf("restated the committed send's author: %v", err)
 	}
@@ -300,7 +304,7 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 
 	var messageID string
 	if err := database.Pool.QueryRow(context.Background(),
-		`select id::text from messages where body = $1`, body,
+		`select id::text from comments where body = $1`, body,
 	).Scan(&messageID); err != nil {
 		t.Fatalf("read the send's message: %v", err)
 	}
@@ -436,7 +440,7 @@ func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 
 	var id string
 	if err := database.Pool.QueryRow(context.Background(),
-		`select id::text from messages where body = 'Deploy now.'`).Scan(&id); err != nil {
+		`select id::text from comments where body = 'Deploy now.'`).Scan(&id); err != nil {
 		t.Fatalf("find the message: %v", err)
 	}
 	if attempts := testserver.MessageAttempts(t, database, id); len(attempts) != 1 || attempts[0].State != "sent" {
@@ -519,8 +523,8 @@ func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 // A sender that claimed a send's attempt and never came back leaves it pending, though the send
 // itself was answered. While its claim is live it may still be sending, and a retry under the key
 // leaves it to that sender; once the claim has lapsed the retry resumes the attempt under its own
-// number, and so its own delivery key, as a same-mode retry from the agent card does - an attempt
-// stranded before anything was resolved included, which takes the message's session.
+// number, and so its own delivery key - an attempt stranded before anything was resolved included,
+// which takes the message's session.
 //
 // The database judges a claim on a lease of the row's own that outlasts the row (lapsedStore), so
 // the claim, written at the database's now(), is live whenever the first retry reads it however
@@ -557,7 +561,7 @@ func TestARetryOfAStrandedSendResumesItsAttempt(t *testing.T) {
 			}
 
 			if _, err := database.Pool.Exec(context.Background(),
-				`update message_deliveries set claimed_at = now() - make_interval(secs => $2) where message_id = $1`,
+				`update comment_deliveries set claimed_at = now() - make_interval(secs => $2) where comment_id = $1`,
 				id, (lapse + time.Second).Seconds(),
 			); err != nil {
 				t.Fatalf("lapse the claim: %v", err)
@@ -639,7 +643,7 @@ func TestARetryIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 	}
 }
 
-// A send whose key a repeat took over while it was slow commits nothing: its message and its
+// A send whose key a repeat took over while it was slow commits nothing: its post and its
 // recovery point roll back together, and the repeat that holds the key makes the send instead.
 func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 	t.Parallel()
@@ -653,18 +657,19 @@ func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), `update request_keys set attempt = 2`); err != nil {
 		t.Fatalf("take the key over: %v", err)
 	}
-	slow := context.WithValue(poolguard.WithTransactionTracking(context.Background()), core.RequestKeyClaimKeyForTest{},
+	alice := model.BrowserActor("alice")
+	slow := context.WithValue(core.WithRequestViewerForTest(poolguard.WithTransactionTracking(context.Background()), alice), core.RequestKeyClaimKeyForTest{},
 		testserver.ReadSeededRequestKeyClaim(t, database, "alice", "slow", 1))
-	target := "session:s1"
-	delivery := "btw"
-	_, _, err := api.ServerCreateStoredMessageForTest(testserver.DirectServer(deps), slow, "", nil,
-		core.CreateMessageInputForTest{Body: "Status?", Target: &target, Delivery: &delivery}, "btw", false,
-		model.Actor{Kind: "user", ID: "alice"}, &core.RecoveryHandle[core.MessageRecoveryForTest]{})
-	if err != core.ErrRequestKeyTakenOverForTest {
-		t.Fatalf("the slow holder's write = %v, want %v", err, core.ErrRequestKeyTakenOverForTest)
+	request := httptest.NewRequestWithContext(slow, http.MethodPost, "/api/v1/agents/s1/messages", nil)
+	request.SetPathValue("session_id", "s1")
+	response := httptest.NewRecorder()
+	api.ServerSendAgentMessageForTest(testserver.DirectServer(deps), response, request, alice,
+		conversations.CreateAgentMessageInputForTest{Body: "Status?", Delivery: "btw"})
+	if response.Code != http.StatusConflict || apitest.RefusalCode(response.Body.Bytes()) != apicode.KeyInFlight.V1Name() {
+		t.Fatalf("the slow holder's write: status=%d body=%s, want 409 %s", response.Code, response.Body.String(), apicode.KeyInFlight.V1Name())
 	}
-	if messages := apitest.CountMessages(t, database); messages != 0 {
-		t.Fatalf("the database holds %d messages, want none", messages)
+	if posts := apitest.CountMessages(t, database); posts != 0 {
+		t.Fatalf("the database holds %d posts, want none", posts)
 	}
 	if got := sends.Targets(); len(got) != 0 {
 		t.Fatalf("listener sends = %v, want none", got)

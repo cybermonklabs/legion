@@ -5,12 +5,7 @@ import { type MarkdownNode, markdownFiles, markdownTree } from "./markdown-tree.
 
 const SCRIPT = resolve(import.meta.dir, "semantic-line-breaks.ts");
 const REPO_ROOT = resolve(import.meta.dir, "..");
-const GUIDES = [
-  "AGENTS.md",
-  "CONTRIBUTING.md",
-  "scripts/e2e/README.md",
-  "docs/testing.md",
-];
+const GUIDES = ["AGENTS.md", "CONTRIBUTING.md", "scripts/e2e/README.md", "docs/testing.md"];
 const TESTING = "docs/testing";
 const KUBERNETES = "docs/kubernetes";
 const DISPATCH_GUIDES = "docs/site/src/content/docs/dispatch/server";

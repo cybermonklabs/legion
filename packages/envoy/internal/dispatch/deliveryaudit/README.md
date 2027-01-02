@@ -11,6 +11,9 @@ sessions they were owed to (sjawhar/legion#2366):
   `transaction_events` rows give each event's `published_destinations`, the destinations recorded as
   reached when the outbox published it, and `refused_destinations`, the subjects it could not send
   to, each with its reason.
+  For a direct post, which belongs to one agent session and to no issue or document, `error` and
+  `resolve_error` are empty: a session's error report is a text of that conversation. `comments.sql`
+  lists no direct post.
 
 Delivery values come from the view `event_delivery`, which reads them from `event_delivery_state`.
 

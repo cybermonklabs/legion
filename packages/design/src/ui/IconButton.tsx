@@ -8,7 +8,11 @@ interface IconCount {
   readonly unit: string;
 }
 
-export type IconButtonProps = Omit<PressProps, "aria-label" | "aria-labelledby"> & {
+export type IconButtonProps = Omit<
+  PressProps,
+  "aria-label" | "aria-labelledby" | "aria-pressed"
+> & {
+  readonly "aria-pressed"?: never;
   readonly label: string;
   readonly icon: IconName;
   readonly filled?: boolean;

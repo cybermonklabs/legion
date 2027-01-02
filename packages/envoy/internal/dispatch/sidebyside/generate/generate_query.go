@@ -1,10 +1,13 @@
 package generate
 
 import (
+	"cmp"
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
@@ -13,8 +16,6 @@ func (g *generator) query() {
 	g.add(sidebyside.KindSession, "", setKey("session", generatedSession))
 	g.addAs(sidebyside.KindSession, "another session's", sidebyside.CallerSession, setKey("session", generatedSession))
 	g.add(sidebyside.KindUnknownKey, "", unknownKey)
-	g.add(sidebyside.KindUnstorable, "a NUL character", setKey("session", "\x00"))
-	g.add(sidebyside.KindUnstorable, "text that is no UTF-8", setKey("session", "\xff"))
 	_, raw, _ := strings.Cut(g.valid.Target, "?")
 	held, _ := url.ParseQuery(raw)
 	optional, sorts := g.of.Session, false
@@ -48,6 +49,7 @@ func (g *generator) query() {
 	if !sorts {
 		g.cannot(sidebyside.KindSort, "", "it declares no sort")
 	}
+	g.wrongValues(held)
 	g.repeatedKeys(held)
 	g.noItem()
 	switch {
@@ -55,6 +57,59 @@ func (g *generator) query() {
 		g.cannot(sidebyside.KindPastTime, "", "it answers no as_of")
 	default:
 		g.add(sidebyside.KindPastTime, "", setKey("as_of", g.sample(QueryKey{Name: "as_of", Type: "time"})))
+	}
+}
+
+var (
+	wrongIntegers = []string{"x", "-1", "0", "1.5", "+1", "01", " 1", "1e2", "0x1", "99999999999999999999", "10000"}
+	wrongBooleans = []string{"TRUE", "1", "0", "yes", "x"}
+	wrongTimes    = []string{"x", "2026-12-01", "2026-12-01 00:00:00", "2026-12-01T00:00:00", "2026-12-01T01:00:00+01:00", "2026-02-30T00:00:00Z"}
+	wrongDates    = []string{"x", "2026-2-1", "20260201", "2026-02-30", "2026-02-01T00:00:00Z"}
+	longValue     = strings.Repeat("x", sidebyside.LongText)
+	wrongTexts    = []string{"\x00", "\xff", longValue}
+)
+
+func wrongValuesOf(key QueryKey, sample string) []string {
+	if len(key.Enum) > 0 {
+		return []string{missingName, strings.ToUpper(key.Enum[0]), key.Enum[0] + " "}
+	}
+	switch key.Type {
+	case "integer":
+		return wrongIntegers
+	case "boolean":
+		return wrongBooleans
+	case "time":
+		return wrongTimes
+	}
+	if _, err := time.Parse(time.RFC3339, sample); err == nil {
+		return slices.Concat(wrongTimes, wrongTexts)
+	}
+	if _, err := time.Parse(time.DateOnly, sample); err == nil {
+		return slices.Concat(wrongDates, wrongTexts)
+	}
+	return wrongTexts
+}
+
+func (g *generator) wrongValues(held url.Values) {
+	const kind = sidebyside.KindWrongValue
+	send := func(name, value string) {
+		said := strconv.Quote(value)
+		if value == longValue {
+			said = "of " + strconv.Itoa(len(value)) + " characters"
+		}
+		g.add(kind, name+" "+said, setKey(name, value))
+	}
+	for _, key := range g.of.Query {
+		sample := cmp.Or(held.Get(key.Name), g.of.Samples[key.Name])
+		for _, value := range wrongValuesOf(key, sample) {
+			send(key.Name, value)
+		}
+		if key.Type == "string" && len(key.Enum) == 0 && sample == "" {
+			g.cannot(kind, key.Name, "a gap: it is declared as text and the run holds no value that it takes, so if it takes a time or a date it got no wrong one")
+		}
+	}
+	for _, value := range wrongTexts {
+		send("session", value)
 	}
 }
 
@@ -195,6 +250,33 @@ func (g *generator) path() {
 	}
 	if len(named) == 0 {
 		g.cannot(sidebyside.KindMissingRecord, "", "its path names no record")
+		g.cannot(sidebyside.KindPathForm, "", "its path names no record")
+	}
+	for _, name := range named {
+		g.pathForms(name)
+	}
+}
+
+func (g *generator) pathForms(name string) {
+	path, _, _ := strings.Cut(g.valid.Target, "?")
+	segments, of := strings.Split(path, "/"), strings.Split(g.of.Pattern, "/")
+	at := slices.Index(of, "{"+name+"}")
+	if at < 0 {
+		at = len(segments) - 1
+	}
+	value, _ := url.PathUnescape(segments[at])
+	sort := sidebyside.PathText
+	switch {
+	case uuidShape.MatchString(value):
+		sort = sidebyside.PathID
+	case digitShape.MatchString(value):
+		sort = sidebyside.PathNumber
+	}
+	for _, form := range sidebyside.PathForms(sort) {
+		g.add(sidebyside.KindPathForm, "{"+name+"} "+form, func(valid Template) Template {
+			valid.Form = &sidebyside.PathForm{Segment: at, Form: form}
+			return valid
+		})
 	}
 }
 

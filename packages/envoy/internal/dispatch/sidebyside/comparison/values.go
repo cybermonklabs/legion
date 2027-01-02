@@ -222,9 +222,9 @@ func (c *Context) sameSegment(left, right Segment) bool {
 	case pageKind:
 		return c.samePage(left.Text, right.Text)
 	case idKind:
-		return formOf(left.Text) == formOf(right.Text) && c.match(left.Text, right.Text) && (left == right || c.take(aGeneratedID))
+		return left.SameForm(right) && c.match(left.Text, right.Text) && (left == right || c.take(aGeneratedID))
 	}
-	return left == right
+	return left == right || c.withHeadsPathValue(left.Text) == right.Text && c.take(aPathValue)
 }
 
 func (c *Context) sameBytes(left, right []byte) bool {
@@ -237,7 +237,7 @@ func (c *Context) sameBytes(left, right []byte) bool {
 		return false
 	}
 	alike := true
-	writing("", left, right, nil, func(string, string, string) { alike = false })
+	c.writing("", left, right, nil, func(string, string, string) { alike = false })
 	return alike
 }
 
@@ -246,7 +246,13 @@ func formOf(id string) string {
 		return prefix
 	}
 	if strings.Contains(id, "-") {
-		return "UUID"
+		switch id {
+		case strings.ToLower(id):
+			return "UUID"
+		case strings.ToUpper(id):
+			return "UUID in upper case"
+		}
+		return "UUID in mixed case"
 	}
 	return strconv.Itoa(len(id)) + " hex digits"
 }
@@ -306,9 +312,12 @@ func epochOf(value any) (time.Time, bool) {
 	return time.UnixMilli(n), true
 }
 
+// objectInBase64 starts each JSON object that holds a member and is written in base64: it is `{"`.
+const objectInBase64 = "eyJ"
+
 // cursorObject decodes a text that is a JSON object in base64, as a list's cursor is.
 func cursorObject(text string) ([]byte, bool) {
-	if !strings.HasPrefix(text, "eyJ") {
+	if !strings.HasPrefix(text, objectInBase64) {
 		return nil, false
 	}
 	decoded, err := base64.RawURLEncoding.DecodeString(text)

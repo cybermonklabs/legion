@@ -519,6 +519,31 @@ class DriverTest(ProofFixture):
         self.assertEqual((receipt["outcome"], receipt["counts"]["cached"], receipt["counts"]["pass"]), ("absent", 1, 0))
         self.assertEqual([target["reason"] for target in receipt["red_targets"]], ["CACHED_RESULT"])
 
+    def test_main_pack_runs_treatments_once_and_requires_all_controls(self):
+        self.proof()
+        self.map(self.row(), check="unfinished")
+        self.map(self.row(runner="none"), check="unavailable")
+        out = self.root / "out"
+        run = self.invoke("pack", "--checks", "example,unfinished,unavailable", "--part", "1", "--parts", "1",
+                          "--out", str(out))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        receipt = json.loads((out / "pack-1.json").read_text())
+        self.assertEqual(len(receipt["commands"]), 2)
+        self.assertEqual(receipt["checks"]["example"]["outcome"], "passed")
+        self.assertEqual(receipt["checks"]["unfinished"]["outcome"], "absent")
+        self.assertEqual(receipt["checks"]["unavailable"]["reason"], "NOT_RUNNABLE_HERE")
+        self.assertEqual([row["end"] for row in receipt["checks"]["example"]["cases"]], ["pass", "fail"])
+
+    def test_main_pack_keeps_target_failure_even_when_its_named_case_passes(self):
+        self.proof()
+        self.output("base", "FAILED", PASS + "TestMain: SQL change was rejected\n", 3)
+        out = self.root / "out"
+        run = self.invoke("pack", "--checks", "example", "--part", "1", "--parts", "1", "--out", str(out))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        receipt = json.loads((out / "pack-1.json").read_text())
+        self.assertEqual(receipt["checks"]["example"]["outcome"], "failed")
+        self.assertEqual(receipt["checks"]["example"]["first_failing_line"], "TestMain: SQL change was rejected")
+
 
 class ParserTest(ProofFixture):
     def observe(self, log="", *, xml="", finished=3, go=True):
@@ -769,31 +794,6 @@ def driver_tests():
 
 def parser_tests():
     return sharded_cases(ParserTest)
-
-    def test_main_pack_runs_treatments_once_and_requires_all_controls(self):
-        self.proof()
-        self.map(self.row(), check="unfinished")
-        self.map(self.row(runner="none"), check="unavailable")
-        out = self.root / "out"
-        run = self.invoke("pack", "--checks", "example,unfinished,unavailable", "--part", "1", "--parts", "1",
-                          "--out", str(out))
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        receipt = json.loads((out / "pack-1.json").read_text())
-        self.assertEqual(len(receipt["commands"]), 2)
-        self.assertEqual(receipt["checks"]["example"]["outcome"], "passed")
-        self.assertEqual(receipt["checks"]["unfinished"]["outcome"], "absent")
-        self.assertEqual(receipt["checks"]["unavailable"]["reason"], "NOT_RUNNABLE_HERE")
-        self.assertEqual([row["end"] for row in receipt["checks"]["example"]["cases"]], ["pass", "fail"])
-
-    def test_main_pack_keeps_target_failure_even_when_its_named_case_passes(self):
-        self.proof()
-        self.output("base", "FAILED", PASS + "TestMain: SQL change was rejected\n", 3)
-        out = self.root / "out"
-        run = self.invoke("pack", "--checks", "example", "--part", "1", "--parts", "1", "--out", str(out))
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        receipt = json.loads((out / "pack-1.json").read_text())
-        self.assertEqual(receipt["checks"]["example"]["outcome"], "failed")
-        self.assertEqual(receipt["checks"]["example"]["first_failing_line"], "TestMain: SQL change was rejected")
 
 
 if __name__ == "__main__":

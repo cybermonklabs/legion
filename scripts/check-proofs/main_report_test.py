@@ -34,6 +34,26 @@ class MainReportTest(unittest.TestCase):
         self.assertEqual(result['checks']['proof']['outcome'], 'failed')
         self.assertEqual(result['checks']['proof']['first_failing_line'], 'TestMain: schema mismatch')
 
+    def test_main_push_skips_unpublished_map_lookup(self):
+        workflow = actions.load('check-proofs.yaml')
+        step = next(step for step in workflow['jobs']['plan']['steps'] if step.get('id') == 'fallback')
+        source = 'git() { printf "proof-head\\trefs/heads/proofs\\n"; }\n' + step['run']
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'output'
+            env = os.environ | {
+                'GITHUB_OUTPUT': str(output),
+                'CHECK_PROOFS_MAP': 'missing-map',
+                'CHECK_PROOFS_MAP_BRANCH': 'proofs',
+                'TOOL_TRIAL': 'false',
+            }
+            output.touch()
+            subprocess.run(['bash', '-c', source], cwd=directory, check=True,
+                           env=env | {'GITHUB_EVENT_NAME': 'push'})
+            self.assertEqual(output.read_text(), '')
+            subprocess.run(['bash', '-c', source], cwd=directory, check=True,
+                           env=env | {'GITHUB_EVENT_NAME': 'pull_request'})
+            self.assertEqual(output.read_text(), 'head=proof-head\n')
+
     def test_three_main_pushes_keep_explicit_protected_middle_revision(self):
         workflow = actions.load('check-proofs.yaml')
         workflow['jobs'] = {'plan': {}}

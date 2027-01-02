@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy-follow <topic> ... --to http://localhost:<port>/<path>` follows topics of Envoy for a program in any language that runs beside it, and hands the program each message by a POST. It is in the Envoy image, and each release has it as `envoy-follow-<arch>.tar.gz`. A 2xx answer says that a message is handled, and any other answer brings it again. A program gets what was sent while it was away for up to 72 hours, and a POST of the kind `gap` where messages may be missing.
+time: 2027-01-02T02:15:00Z
+custom:
+    Issue: INFRA-7057

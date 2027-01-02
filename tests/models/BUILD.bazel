@@ -125,6 +125,7 @@ with_tools_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "$${TEST_SRCDIR}/_main/$(rootpath :quint_pin_row)",
     ] + AGENTSESSION_PART_IDS + _ROLE_SERVICE_LEGS + list(WAY_A_LEGS) + list(WAY_A_TLC_LEGS),
+    command_case = True,
     data = _CATALOG_VALIDATION_READS + [
         "matrix-leg.sh",
         ":quint_pin_row",
@@ -154,6 +155,7 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
             "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
             leg,
         ],
+        command_case = True,
         data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
         deadline = 59,
         env = {"MODELS_JOB_LIMIT": tags[0].removeprefix("cpu:")},
@@ -186,6 +188,7 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
             "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
             model,
         ],
+        command_case = True,
         data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
         deadline = 59,
         env = {"MODELS_JOB_LIMIT": tags[0].removeprefix("cpu:")},
@@ -217,6 +220,7 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
             "tests/models/compile-tlc-mains.sh",
             "tests/models/way-a",
         ] + which + simulated,
+        command_case = True,
         data = [
             "compile-tlc-mains.sh",
             "//:bazel_pins",
@@ -295,6 +299,7 @@ exports_files(
                 model.replace("-", "_"),
             ),
         ],
+        command_case = True,
         data = ["//:bazel_pins"] + glob([model + "/*.qnt"]),
         deadline = 60,
         tags = ["block-network"],
@@ -359,6 +364,7 @@ with_tools_test(
         "--report=$${TEST_UNDECLARED_OUTPUTS_DIR}/formal-models.jsonl",
         "--summary=$${TEST_UNDECLARED_OUTPUTS_DIR}/formal-models-summary.md",
     ],
+    command_case = True,
     data = _CATALOG_VALIDATION_READS + [
         ":notice_delivery_inputs",
     ],
@@ -374,6 +380,43 @@ with_tools_test(
         "quint",
         "source_tree",
     ],
+)
+
+# keep
+with_tools_test(
+    name = "formal_model_lock_order",
+    size = "small",
+    args = [
+        "--",
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "lock-order",
+    ],
+    command_case = True,
+    data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+    deadline = 59,
+    env = {"MODELS_JOB_LIMIT": "4"},
+    tags = [
+        "block-network",
+        "cpu:4",
+        "exclusive-if-local",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "git",
+        "go",
+        "jq",
+        "model_tools",
+        "source_tree",
+    ],
+)
+
+# keep
+exports_files(
+    ["lock-order/lock_order.qnt"],
+    visibility = ["//packages/daemon/internal/platform/pg/lockorder:__pkg__"],
 )
 
 # keep
@@ -407,8 +450,13 @@ filegroup(
     srcs = [
         "way-a/way_a.qnt",
         "way-a/way_a_fault.qnt",
+        "way-a/way_a_recovery.qnt",
+        "way-a/way_a_stays.qnt",
     ],
-    visibility = ["//packages/envoy/internal/catchup/calls:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/catchup/calls:__pkg__",
+        "//packages/envoy/modelreplay/waya:__pkg__",
+    ],
 )
 
 # keep
@@ -457,6 +505,7 @@ filegroup(
         "agentsession/**",
         "agentsession-liveness/**",
         "dispatch-intake/**",
+        "lock-order/**",
         "notice-delivery/**",
         "role-epoch/**",
         "role-service/**",

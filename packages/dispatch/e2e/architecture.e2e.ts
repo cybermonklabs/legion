@@ -727,7 +727,7 @@ test("a components write that settles after a live update took away the control 
 });
 
 // SLOW(>=2s): two sources imported before the page draws, one of them twice, then a refresh of each, one after the other
-test("on a touch screen 1440 px wide, a tap inside one source's Refresh touch area refreshes that source, not the one on the next line; at 1440 px and at 820 px, no tap on a total or a Refresh lands on the chip under it", async ({
+test("on a touch screen 1440 px wide, a tap inside one source's Refresh touch area refreshes that source, not the one on the next line; at 1440 px and at 820 px, no tap on a total or a Refresh lands on the chip under it, nor one on the chip on Clear filter under it", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -840,6 +840,19 @@ test("on a touch screen 1440 px wide, a tap inside one source's Refresh touch ar
       expect(
         await designFindings(page, '[data-testid="architecture-scope"]', "presses"),
         `at ${width} px each total and the chip take every press on their own 44 px square`
+      ).toEqual([]);
+      await totals.evaluate((line) => {
+        line.style.width = "";
+      });
+      await totals.getByRole("button", { name: /with no tracked work$/ }).click();
+      await expect(page.getByRole("button", { exact: true, name: "Clear filter" })).toBeVisible();
+      expect(
+        await designFindings(
+          page,
+          '[data-testid="architecture-scope"], nav[aria-label="Component level"]',
+          "presses"
+        ),
+        `at ${width} px the chips and Clear filter under them take every press on their own 44 px square`
       ).toEqual([]);
     } finally {
       await context.close();

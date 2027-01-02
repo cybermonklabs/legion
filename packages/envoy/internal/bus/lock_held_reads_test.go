@@ -367,7 +367,7 @@ func TestACreateWhoseSubscribeIsLeftAtNatsLockWasNotSent(t *testing.T) {
 		create.Answers(nil, err)
 		return err
 	})
-	awaitLeftIn(t, call, ".SubscribeSync(", "sync.(*RWMutex).")
+	awaitLeftIn(t, call, ".ChanSubscribe(", "sync.(*RWMutex).")
 	cancel()
 	err := answeredWhileHeld(t, conn, "a create whose subscribe waits for nats.go's lock as its caller cancels it", call)
 	var unsent notSent
@@ -583,8 +583,8 @@ func TestALockHeldCallOnAClosedUnownedConnectionAnswersNatsClose(t *testing.T) {
 
 func TestALockHeldCallOnAReplacedConnectionAnswersItsClientsLoss(t *testing.T) {
 	t.Parallel()
-	relay := testnats.StartReplyHold(t, testnats.URL(t))
-	client, err := ConnectOwningStream([]string{relay.URL()}, WithReplicas(1))
+	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
+	client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}
@@ -597,12 +597,23 @@ func TestALockHeldCallOnAReplacedConnectionAnswersItsClientsLoss(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), heldCallWindow)
 	defer cancel()
-	_, answeredCall, err := BoundedOn(WithLockHeld(ctx), kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
-	if answeredCall || !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) || errors.Is(err, nats.ErrConnectionClosed) {
-		t.Fatalf("a marked call on the handle of the replaced connection answered %v (answered %t), want the loss, unsent, and not nats.ErrConnectionClosed", err, answeredCall)
-	}
-	if !Reconnected(ctx, err) {
-		t.Fatalf("Reconnected did not match %v, so the loss names no client and its caller reads it as lasting", err)
+	for _, row := range []struct {
+		name   string
+		before func(t *testing.T)
+	}{
+		{"its state read at once", func(*testing.T) {}},
+		{"its state unread within ConnLockWait", func(t *testing.T) { hold.HoldWriteLockUnfrozen(t, replaced) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			row.before(t)
+			_, answeredCall, err := BoundedOn(WithLockHeld(ctx), kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
+			if answeredCall || !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) || errors.Is(err, nats.ErrConnectionClosed) {
+				t.Fatalf("a marked call on the handle of the replaced connection answered %v (answered %t), want the loss, unsent, and not nats.ErrConnectionClosed", err, answeredCall)
+			}
+			if !Reconnected(ctx, err) {
+				t.Fatalf("Reconnected did not match %v, so the loss names no client and its caller reads it as lasting", err)
+			}
+		})
 	}
 	fresh := lostReplyBucket(t, client)
 	if _, _, err := BoundedOn(WithLockHeld(ctx), fresh, func() (nats.KeyValueEntry, error) { return fresh.Get("key") }); !errors.Is(err, nats.ErrKeyNotFound) {

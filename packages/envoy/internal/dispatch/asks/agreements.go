@@ -69,14 +69,47 @@ func HoldMarked(ctx context.Context, tx pgx.Tx, owner store.Owner, askID string,
 
 // Agreements are the marks that a person put on the answers of asks that viewer reads, the newest
 // first, on the asks with the ids or, where ids is nil, on any, with how many there are beside the page.
+// A viewer that does not see every row reads a mark while both rules of its ask pass (agreementSeen).
 func (r *Reads) Agreements(ctx context.Context, login string, viewer model.Viewer, ids []string, page Page) (marks []model.MyAgreementRow, total int, err error) {
-	marks = []model.MyAgreementRow{}
-	statement, args := agreementsOf(""), []any{login, ids, page.Limit, page.Offset}
-	if !access.SeesEveryRow(viewer) {
-		statement = agreementsOf(` and exists (select from ` + rows.Sight("$5") + ` seen where seen.id = g.ask_id and seen.sees)`)
-		args = append(args, access.VisibilityArgument(viewer))
+	if access.SeesEveryRow(viewer) {
+		return r.readAgreements(ctx, "", agreementsPage(""), login, ids, page.Limit, page.Offset)
 	}
-	found, err := r.db.Query(ctx, statement, args...)
+	return r.readAgreements(ctx, "", agreementsPage(agreementSeen("$5")), login, ids, page.Limit, page.Offset, access.VisibilityArgument(viewer))
+}
+
+// markViewer is the visibility argument of a read of marks for a credential, which its mark_visibility holds.
+const markViewer = `(select arg from mark_visibility)`
+
+// agreementsOn are the marks that a person put on the answer events, by event, that the credential
+// (access.CredentialArgument) reads, resolved in the read's own snapshot: both rules of each mark's
+// ask hold it (agreementSeen).
+func (r *Reads) agreementsOn(ctx context.Context, login string, events []int64, credential []byte) (map[int64]model.MyAgreementRow, error) {
+	if len(events) == 0 {
+		return nil, nil
+	}
+	listed, _, err := r.readAgreements(ctx, `mark_visibility as materialized (select `+access.ResolveArgumentSQL("$3")+` as arg), `,
+		agreementsByEvent(agreementSeen(markViewer)), login, events, credential)
+	if err != nil {
+		return nil, err
+	}
+	marks := make(map[int64]model.MyAgreementRow, len(listed))
+	for _, mark := range listed {
+		marks[mark.AnswerEventID] = mark
+	}
+	return marks, nil
+}
+
+// agreementSeen holds a mark, the agreements.OnAnswers row g, to two rules of its ask, so that it is never
+// wider than either: the ask's sight (rows.Sight) and its owner (access.ItemClause), for the viewer
+// that viewer binds.
+func agreementSeen(viewer string) string {
+	return ` and exists (select from ` + rows.Sight(viewer) + ` seen where seen.id = g.ask_id and seen.sees)` +
+		` and exists (select from asks owner_ask where owner_ask.id = g.ask_id and ` + access.ItemClause("owner_ask", viewer) + `)`
+}
+
+func (r *Reads) readAgreements(ctx context.Context, visibility, page, login string, args ...any) (marks []model.MyAgreementRow, total int, err error) {
+	marks = []model.MyAgreementRow{}
+	found, err := r.db.Query(ctx, `with `+visibility+`page as (`+page+`)`+agreementsRead, append([]any{login}, args...)...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list my agreements: %w", err)
 	}
@@ -139,15 +172,23 @@ func (r *Reads) nameTokens(ctx context.Context, login string, marks []model.MyAg
 	return nil
 }
 
-func agreementsOf(seen string) string {
+func agreementsPage(seen string) string {
 	return `
-	with page as (
-		select g.ask_id, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session, count(*) over () as total
-		from ` + agreements.OnAnswers + ` g
-		where g.login = $1 and ($2::uuid[] is null or g.ask_id = any($2::uuid[]))` + seen + `
-		order by g.agreed_at desc, g.answer_event_id desc
-		limit $3 offset $4
-	)
+	select g.ask_id, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session, count(*) over () as total
+	from ` + agreements.OnAnswers + ` g
+	where g.login = $1 and ($2::uuid[] is null or g.ask_id = any($2::uuid[]))` + seen + `
+	order by g.agreed_at desc, g.answer_event_id desc
+	limit $3 offset $4`
+}
+
+func agreementsByEvent(seen string) string {
+	return `
+	select g.ask_id, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session, 0::bigint as total
+	from ` + agreements.OnAnswers + ` g
+	where g.login = $1 and g.answer_event_id = any($2::bigint[])` + seen
+}
+
+var agreementsRead = `
 	select g.ask_id::text, g.answer_event_id, g.answer_at, g.agreed_at, marked.payload->'answer',
 	       a.state, a.answer, ` + rows.NodeAnswerColumn("a") + `,
 	       change.event_id, change.at, change.actor, g.token_id, g.session, g.total
@@ -158,11 +199,10 @@ func agreementsOf(seen string) string {
 		select x.event_id, x.at, x.actor
 		from (
 			` + rows.AnswerEvents(`e.id as event_id, (e.payload->'answer'->>'at')::timestamptz as at, e.actor as actor`,
-		`events e`, `e.payload->>'id' = g.ask_id::text`) + `
+	`events e`, `e.payload->>'id' = g.ask_id::text`) + `
 		) x
 		where x.at > g.answer_at
 		order by x.at, x.event_id
 		limit 1
 	) change on true
 	order by g.agreed_at desc, g.answer_event_id desc`
-}

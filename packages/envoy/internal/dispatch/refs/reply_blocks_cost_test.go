@@ -21,7 +21,7 @@ const replyBlockPosts = `
 
 const replyBlockReplies = `
 	with post as (
-		select case owner when 'message' then 'message' else 'comment' end as kind, md5('reply' || owner || g)::uuid as id,
+		select 'comment' as kind, md5('reply' || owner || g)::uuid as id,
 		       case when owner <> 'ask' then md5(owner || '1')::uuid end as parent, case when owner = 'ask' then md5('ask1')::uuid end as ask,
 		       owner || '/' || md5(owner || g)::uuid || '#b1' as quoted, now() - interval '50 days' as at
 		from unnest($1::text[]) owner cross join generate_series(1, $2::int) g
@@ -35,18 +35,12 @@ const replyBlockWrites = `, author(actor) as (
 	), asked as (
 		insert into asks (id, issue_key, author, question, created_at)
 		select id, 'RBLOCK-1', actor, 'A question?', at from post, author where kind = 'ask'
-	), sent as (
-		insert into messages (id, issue_key, author, body, created_at, in_reply_to, replies_to_block)
-		select id, 'RBLOCK-1', actor, 'A post.', at, parent, quoted from post, author where kind = 'message'
 	), comment_parts as (
 		insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
 		select id, 'b1', kind || '/' || id || '#b1', 1, 'paragraph', 'sha', 'A post.', 1, at from post where kind = 'comment'
 	), ask_parts as (
 		insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
 		select id, 'b1', kind || '/' || id || '#b1', 1, 'question', 'sha', 'A question?', 1, at from post where kind = 'ask'
-	), message_parts as (
-		insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
-		select id, 'b1', kind || '/' || id || '#b1', 1, 'paragraph', 'sha', 'A post.', at, at from post where kind = 'message'
 	), nodes as (
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 		select kind, id::text, kind, 'project', 'live', at, actor, 0 from post, author
@@ -68,8 +62,8 @@ func TestReplyBlocksAtACutReadTheRepliesNamedAndNotTheTable(t *testing.T) {
 	)
 	ctx := context.Background()
 	database := storetest.Open(t)
-	kinds := []string{string(ItemComment), string(ItemAsk), string(ItemMessage)}
-	for _, table := range []string{"comments", "asks", "messages", "comment_blocks", "ask_blocks", "message_blocks", "graph_nodes", "events"} {
+	kinds := []string{string(ItemComment), string(ItemAsk)}
+	for _, table := range []string{"comments", "asks", "comment_blocks", "ask_blocks", "graph_nodes", "events"} {
 		storetest.PastTheTriggersWithoutTimeout(t, database, `alter table `+table+` set (autovacuum_enabled = false)`)
 	}
 	storetest.PastTheTriggersWithoutTimeout(t, database, `insert into projects (key, name, default_assignee) values ('RBLOCK', 'RBLOCK', 'alice')`)
@@ -84,7 +78,7 @@ func TestReplyBlocksAtACutReadTheRepliesNamedAndNotTheTable(t *testing.T) {
 
 	cut := asof.CutAt(time.Now().Add(-30 * 24 * time.Hour))
 	reader := VisibilityArg(model.Actor{Kind: "user", ID: "alice"})
-	for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
+	for _, kind := range []ItemKind{ItemComment, ItemAsk} {
 		statement, err := ReplyBlocksStatement(kind)
 		if err != nil {
 			t.Fatal(err)

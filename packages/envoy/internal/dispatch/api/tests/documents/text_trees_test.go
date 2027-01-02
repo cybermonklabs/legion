@@ -147,7 +147,7 @@ func TestDocumentWritesLeaveTheirDisplayTreeToTheFirstRead(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "DTREES", "Document display trees", apitest.UnshownText("# Spec\n\nThe **plan** is written here.\n"))
-	target := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text"
+	target := "/api/v2/artifacts/" + issue.PrimaryArtifactID + "?include=text"
 	firstReadStores := func(t *testing.T, what, target, markdown string) {
 		t.Helper()
 		if _, held := testserver.StoredTreeIn(t, database, pmdoc.DisplayLatest, markdown); held {
@@ -376,7 +376,7 @@ func TestNoReadOfADeletedPostServesTheTreeOfItsOldText(t *testing.T) {
 		{"the comment's thread", "/api/v1/comments/" + comment.ID, "comment.body_tree"},
 		{"the issue's comment list", "/api/v1/issues/" + issue.Key + "/comments", "0.body_tree"},
 		{"the message's thread", "/api/v1/messages/" + message.ID, "message.body_tree"},
-		{"the issue's message list", "/api/v1/issues/" + issue.Key + "/messages", "0.message.body_tree"},
+		{"the message in the issue's comment list", "/api/v1/issues/" + issue.Key + "/comments", "1.body_tree"},
 	}
 	for _, read := range reads {
 		if _, held := apitest.ValueAt(t, apitest.TreesRequest(t, handler, read.target, true), read.treePath); !held {

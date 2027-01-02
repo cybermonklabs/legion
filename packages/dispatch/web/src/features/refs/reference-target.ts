@@ -5,13 +5,13 @@ import type {
   DisplayTree,
   GraphReferences,
   IssueReferenceSummary,
-  MessageRead,
 } from "@legion/contracts";
 import type { ArchitectureComponentRead } from "@legion/contracts/dispatch-api-v2";
 import {
   type QueryClient,
   type QueryKey,
   QueryObserver,
+  type QueryObserverBaseResult,
   type QueryObserverOptions,
   type QueryObserverResult,
   queryOptions,
@@ -27,11 +27,12 @@ import {
   referenceTargetsQuery,
   usersQuery,
 } from "../../api/queries";
+import { useFailedRead } from "../../api/query-client";
 import { artifactVersionUrl } from "../artifacts/version-address";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { useAgentText } from "./AgentName";
 import { EMPTY_AGENTS, registeredAgent, registeredTitle, useAgentRegistry } from "./agent-registry";
-import { isDocumentBlock, itemOfBlock } from "./block-reference";
+import { blockExcerpt, blockHeadline, isDocumentBlock, itemOfBlock } from "./block-reference";
 import { knownSessionQuery } from "./known-sessions";
 import {
   type MarkdownHeadline,
@@ -42,7 +43,7 @@ import {
 import type { IssueRoute } from "./page-routes";
 import { type AskPartType, type CitedPost, citedPostName, citesPost } from "./post-citation";
 import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./post-marks";
-import { linkTitleMax } from "./reference-names";
+import { linkTitleMax, useKnownPost } from "./reference-names";
 import {
   agentArtifactQuery,
   agentReferenceArtifact,
@@ -78,7 +79,7 @@ import {
 } from "./routes";
 import { referenceTargetKind } from "./target-id";
 import { WHOLE_TEXT } from "./task-comments";
-import { excerptSource, isSessionMessage, type TextSource, textSourceOf } from "./text-references";
+import { excerptSource, isSessionPost, type TextSource, textSourceOf } from "./text-references";
 import { useTreeRowWords } from "./tree-row-words";
 
 export function useNewIssuePageFreshness(): typeof EVENT_FRESH | undefined {
@@ -90,6 +91,15 @@ export function standsFailed(state: {
   readonly errorUpdateCount: number;
 }): boolean {
   return state.data === undefined && state.errorUpdateCount > 0;
+}
+
+export function useReadFailure(
+  queryKey: QueryKey,
+  read: Pick<QueryObserverBaseResult, "data" | "error" | "errorUpdateCount" | "isError">
+): { readonly error: Error | null } | undefined {
+  const failed = useFailedRead(queryKey);
+  if (!read.isError && !standsFailed(read)) return undefined;
+  return { error: failed?.error ?? read.error };
 }
 
 export interface ReferenceTarget {
@@ -125,13 +135,6 @@ type ShownTarget = Omit<
 
 const TITLE_NAMING: ReferenceNaming = { names: new Map(), readsNone: true };
 
-export const messageQuery = (key: string | undefined, id: string | undefined) =>
-  queryOptions({
-    queryKey: ["issue-message", key, id],
-    queryFn: () => api.getMessage(key ?? "", id ?? ""),
-    ...singleRead("/api/v1/issues/{key}/messages/{id}", { id, key }),
-  });
-
 export const askQuery = (id: string | undefined) =>
   queryOptions({
     queryKey: [ASK_LOOKUP_KEY, id],
@@ -152,9 +155,6 @@ const askReferenceQuery = (id: string | undefined) =>
 const commentReferenceQuery = (id: string | undefined) =>
   queryOptions({ ...commentQuery(id), ...EVENT_FRESH });
 
-const messageReferenceQuery = (key: string | undefined, id: string | undefined) =>
-  queryOptions({ ...messageQuery(key, id), ...EVENT_FRESH });
-
 export interface ReferenceData {
   readonly issue: IssueReferenceSummary | undefined;
   readonly artifact: ReferenceArtifact | undefined;
@@ -162,7 +162,7 @@ export interface ReferenceData {
   readonly markdownTree: DisplayTree | undefined;
   readonly ask: AskRead | undefined;
   readonly comment: CommentRead | undefined;
-  readonly message: MessageRead | undefined;
+  readonly message: CommentRead | undefined;
   readonly block: GraphReferences | undefined;
   readonly component: ArchitectureComponentRead | undefined;
   readonly sessionTitle: string | undefined;
@@ -215,7 +215,7 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
       return;
     }
     case "message":
-      void queryClient.prefetchQuery(messageReferenceQuery(route.key, route.id));
+      void queryClient.prefetchQuery(commentReferenceQuery(route.id));
       return;
     case "ask":
       void queryClient.prefetchQuery(askReferenceQuery(route.id));
@@ -344,7 +344,7 @@ export function useReferenceData(
       : message !== undefined
         ? {
             slot: "messageQueryResult",
-            options: messageReferenceQuery(message.key, message.id),
+            options: commentReferenceQuery(message.id),
           }
         : documentSummary !== undefined
           ? { slot: "projectDocument", options: documentSummary }
@@ -456,7 +456,7 @@ export function useReferenceData(
       ? undefined
       : goneBlockPost.kind === "comment"
         ? comment?.data?.comment
-        : messageQueryResult?.data?.message;
+        : messageQueryResult?.data?.comment;
   const blockDeletion =
     documentBlockDeletion ??
     (goneBlockPost === undefined ? postDeletion(blockData?.node) : postDeletion(post));
@@ -512,11 +512,11 @@ export function useReferenceData(
 }
 
 export function blockText(node: GraphReferences["node"]): string | undefined {
-  return node.pin === undefined ? node.text : node.pin.text;
+  return blockExcerpt(node.pin ?? node).markdown;
 }
 
 export function blockTextTree(node: GraphReferences["node"]): DisplayTree | undefined {
-  return node.pin === undefined ? node.text_tree : node.pin.text_tree;
+  return blockExcerpt(node.pin ?? node).tree;
 }
 
 export function useReferenceHeadline(
@@ -526,13 +526,13 @@ export function useReferenceHeadline(
   source?: TextSource
 ) {
   return useMarkdownHeadline(
-    tree,
+    blockHeadline(route, tree, markdown).tree,
     linkTitleMax(route),
     WHOLE_TEXT,
-    markdown,
+    blockHeadline(route, tree, markdown).markdown,
     TITLE_NAMING,
     false,
-    isSessionMessage(source)
+    isSessionPost(source)
   );
 }
 
@@ -595,12 +595,12 @@ export function useReferenceTarget(
       authoredTree = block === undefined ? undefined : blockTextTree(block.node);
       break;
     case "message":
-      authored = message?.message.body;
-      authoredTree = message?.message.body_tree;
+      authored = message?.comment.body;
+      authoredTree = message?.comment.body_tree;
       break;
   }
   const post =
-    kind === "comment" ? comment?.comment : kind === "message" ? message?.message : undefined;
+    kind === "comment" ? comment?.comment : kind === "message" ? message?.comment : undefined;
   const deleted =
     kind === "block" ? blockDeletion : kind === "document" ? documentDeletion : postDeletion(post);
   const edited = (kind === "block" ? block?.node.edited_at : post?.edited_at) ?? null;
@@ -632,8 +632,8 @@ export function useReferenceTarget(
   if (kind === "message") {
     shown = {
       title: plainHeadlineText(headline),
-      description: message?.message.body,
-      descriptionTree: message?.message.body_tree,
+      description: message?.comment.body,
+      descriptionTree: message?.comment.body_tree,
       picture: undefined,
     };
   } else if (kind === "session") {
@@ -749,28 +749,31 @@ export function useReferenceLabel(
   address: boolean
 ): ReferenceLabel {
   const cites = address && citesPost(route);
-  const cited = useCitedPost(
+  const known = useKnownPost(cites ? route : undefined);
+  const read = useCitedPost(
     useWholeRouteRead(cites ? route : undefined, REFERENCE_READ).route,
     target.cited
   );
+  const cited = known === undefined ? read : { ...known.cited, ...read };
+  const deleted = target.deleted ?? known?.deleted ?? null;
   const kind = route === undefined ? undefined : referenceTargetKind(route);
   const agentText = useAgentText(
     cited.author,
-    target.deleted?.by,
+    deleted?.by,
     target.missing,
     target.refused,
     cites,
     kind
   );
   if (route !== undefined && cites) {
-    if (target.missing || target.refused || (target.deleted !== null && kind === "block")) {
+    if (target.missing || target.refused || (deleted !== null && kind === "block")) {
       return { deleted: false, text: undefined };
     }
     return {
-      deleted: target.deleted !== null,
+      deleted: deleted !== null,
       text: citedPostName(route, cited, agentText, {
-        deleted: target.deleted,
-        edited: target.edited !== null,
+        deleted,
+        edited: target.edited !== null || known?.edited === true,
       }),
     };
   }

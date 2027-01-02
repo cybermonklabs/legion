@@ -60,6 +60,7 @@ go_library(
         "outbox_notice_kinds.go",
         "outbox_notice_task_finished.go",
         "outbox_notices.go",
+        "outbox_one_stop.go",
         "outbox_role_failure.go",
         "outbox_role_messages.go",
         "outbox_supervise.go",
@@ -280,6 +281,7 @@ go_test(
         "outbox_key_fixture_test.go",
         "outbox_key_test.go",
         "outbox_lifecycle_index_test.go",
+        "outbox_one_stop_test.go",
         "outbox_pause_index_test.go",
         "outbox_plugin_floor_test.go",
         "outbox_production_profile_test.go",
@@ -454,6 +456,11 @@ go_test_part(
 
 # keep
 exports_files(
-    ["store_outbox_leases.go"],
+    [
+        "intake_failures.go",
+        "selected_claims.go",
+        "store_outbox_catchups.go",
+        "store_outbox_leases.go",
+    ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )

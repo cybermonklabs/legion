@@ -144,17 +144,14 @@ func (c Config) roleStateHomes() string {
 	return RoleStateHomeRoot
 }
 
-const (
-	reconnectDelay = time.Second
-	reconnectCap   = 30 * time.Second
-)
+const reconnectDelay = time.Second
 
 func reconnectPause(n int) time.Duration {
 	pause := reconnectDelay
-	for i := 1; i < n && pause < reconnectCap; i++ {
+	for i := 1; i < n && pause < shimwire.LauncherReconnectCap; i++ {
 		pause *= 2
 	}
-	return min(pause, reconnectCap)
+	return min(pause, shimwire.LauncherReconnectCap)
 }
 
 const WorkspaceFlag = "workspace"
@@ -475,7 +472,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	hello := shimwire.LauncherHello{
 		Token: token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, NestedFiles: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
-		TaskWorktrees: m.namespaced, SendsReports: true, DispatchTaskStart: true, EnvoyProgram: m.runsEnvoyProgram(),
+		TaskWorktrees: m.namespaced, SendsReports: true, DispatchTaskStart: true, EnvoyProgram: m.runsEnvoyProgram(), EnvoyCommand: m.hasEnvoyCommand(),
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -558,7 +555,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 		case shimwire.WorkspaceWork:
 			go m.readWorkspace(ctx, writer, command)
 			continue
-		case shimwire.LauncherCancelTurn, shimwire.LauncherCompact:
+		case shimwire.LauncherCancelTurn, shimwire.LauncherCompact, shimwire.LauncherTaskWaits:
 			go m.controllerOrder(ctx, writer, command)
 			continue
 		case shimwire.LauncherAdmission:
@@ -1160,6 +1157,11 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		if err := m.agentFilesOfTheImage(*command.Agent, command.Argv); err != nil {
 			return refuse(err)
 		}
+		var missing []string
+		if command, missing = withoutMissingPlugins(command, imageFiles); len(missing) > 0 {
+			m.logf("launcher: generation %d of role %s: the image of this pod does not have %s, so the agent starts without it",
+				command.Generation, m.role, strings.Join(missing, ", "))
+		}
 	}
 	if err := CheckLaunchRules(command, m.roleGenerationDir(command.Generation)); err != nil {
 		err = fmt.Errorf("%w; the launcher wrote no file of generation %d and started no process", err, command.Generation)
@@ -1288,7 +1290,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		if err != nil {
 			return abandon(err)
 		}
-		made, err := keeper.newWorkspace(ctx, env, m.stderr)
+		made, err := newWorkspaceOf(ctx, command, env, clientURL, m.cfg.resumeLookup, keeper, m.stderr)
 		if err != nil {
 			return abandon(err)
 		}
@@ -2001,6 +2003,35 @@ func workspaceMadeAfter(written time.Time, env []string, file string, log io.Wri
 		return time.Time{}
 	}
 	return created
+}
+
+// newWorkspaceOf is when the workspace was made, if that was after the last line of the conversation that the agent goes on
+// with, and zero otherwise. Oh My Pi keeps its conversations itself, so no keeper knows when that line was written.
+func newWorkspaceOf(ctx context.Context, command shimwire.LauncherStart, env []string, clientURL string, lookup resumeLookup,
+	keeper *claudeKeeper, log io.Writer) (time.Time, error) {
+	conversation := command.Agent.Conversation
+	if command.Agent.Program != shimwire.AgentProgramOhMyPi {
+		return keeper.newWorkspace(ctx, env, log)
+	}
+	if conversation == "" || shimwire.EnvValue(env, ompsessions.StorageVariable) != ompsessions.SQLStorage {
+		return time.Time{}, nil
+	}
+	file, err := sessionByID(ctx, env, conversation, clientURL, lookup, log)
+	if err == nil {
+		var sessions sessionDial
+		if sessions, err = newSessionDial(env, clientURL, lookup); err == nil {
+			var written time.Time
+			var conn *ompsessions.Conn
+			if written, conn, err = sessionWritten(ctx, sessions, file); err == nil {
+				closeSessions(conn)
+				return workspaceMadeAfter(written, env, file, log), nil
+			}
+		}
+	}
+	if errors.Is(err, shimwire.SessionGone) {
+		return time.Time{}, nil
+	}
+	return time.Time{}, err
 }
 
 func sessionWritten(parent context.Context, sessions sessionDial, file string) (time.Time, *ompsessions.Conn, error) {
