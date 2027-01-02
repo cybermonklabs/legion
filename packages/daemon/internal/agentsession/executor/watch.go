@@ -100,6 +100,7 @@ func (e *Executor) tryFollow(sid uuid.UUID, call string, exited <-chan struct{},
 }
 
 func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}, unreadable error) error {
+	diagT, diagExit := time.Now(), time.Time{}
 	out := &output{e: e, sid: sid, call: call, unreadable: unreadable, resumed: exited == nil}
 	defer out.close()
 	tick := time.NewTicker(e.cfg.Poll)
@@ -141,6 +142,10 @@ func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}
 		}
 		switch next {
 		case lookDone:
+			diagPhase("follow.toresult", diagT)
+			if !diagExit.IsZero() {
+				diagPhase("follow.exittoresult", diagExit)
+			}
 			return nil
 		case lookAgain:
 			continue
@@ -150,6 +155,7 @@ func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}
 			return nil
 		case <-exited:
 			exited = nil
+			diagExit = time.Now()
 		case <-tick.C:
 		}
 	}

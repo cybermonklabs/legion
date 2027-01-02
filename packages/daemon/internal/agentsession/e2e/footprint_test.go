@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -881,6 +883,7 @@ const idlePreloadPrompt = "e2e-idle: print 64 KiB."
 
 func (r *rig) idleSessions(n int, prompt string, share float64) {
 	r.t.Helper()
+	report := r.diagPreload(n)
 	s := r.setup(fmt.Sprintf("open %d idle sessions", n), share)
 	const workers = 8
 	errs := make(chan error, workers)
@@ -896,6 +899,7 @@ func (r *rig) idleSessions(n int, prompt string, share float64) {
 		})
 	}
 	wg.Wait()
+	report()
 	close(errs)
 	for err := range errs {
 		s.fatalf("an idle session's turn: %v", err)
@@ -903,23 +907,163 @@ func (r *rig) idleSessions(n int, prompt string, share float64) {
 	s.end()
 }
 
+// diagTurns holds the preload's client-side phase samples. DIAGNOSTIC ONLY, never merge.
+var diagTurns struct {
+	mu      sync.Mutex
+	on      bool
+	samples map[string][]time.Duration
+}
+
+func diagTurn(name string, began time.Time) {
+	d := time.Since(began)
+	diagTurns.mu.Lock()
+	defer diagTurns.mu.Unlock()
+	if diagTurns.on {
+		diagTurns.samples[name] = append(diagTurns.samples[name], d)
+	}
+}
+
+func diagCPU() []uint64 {
+	raw, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return nil
+	}
+	line, _, _ := strings.Cut(string(raw), "\n")
+	var out []uint64
+	for _, f := range strings.Fields(line)[1:] {
+		v, _ := strconv.ParseUint(f, 10, 64)
+		out = append(out, v)
+	}
+	return out
+}
+
+func diagSummary(t *testing.T, kind, name string, ds []time.Duration) {
+	t.Helper()
+	if len(ds) == 0 {
+		return
+	}
+	var sum time.Duration
+	for _, d := range ds {
+		sum += d
+	}
+	sorted := slices.Clone(ds)
+	slices.Sort(sorted)
+	at := func(p int) time.Duration { return sorted[min(len(sorted)-1, len(sorted)*p/100)] }
+	t.Logf("DIAG %s %-28s n=%4d sum=%9.1fms mean=%7.2fms p50=%7.2fms p90=%7.2fms p99=%7.2fms max=%7.2fms", kind, name, len(ds),
+		float64(sum.Microseconds())/1000, float64(sum.Microseconds())/1000/float64(len(ds)),
+		float64(at(50).Microseconds())/1000, float64(at(90).Microseconds())/1000, float64(at(99).Microseconds())/1000,
+		float64(sorted[len(sorted)-1].Microseconds())/1000)
+}
+
+// diagPreload measures the 950-session preload phase by phase: the client's connect, open and
+// turn, the executor's DIAGT lines from the preload on, and the host's CPU. DIAGNOSTIC ONLY.
+func (r *rig) diagPreload(n int) func() {
+	if n != 950 {
+		return func() {}
+	}
+	t := r.t
+	role := "executor"
+	if r.mode == together {
+		role = "run"
+	}
+	p := r.proc(role)
+	var offset int64
+	if info, err := os.Stat(p.log); err == nil {
+		offset = info.Size()
+	}
+	diagTurns.mu.Lock()
+	diagTurns.on, diagTurns.samples = true, map[string][]time.Duration{}
+	diagTurns.mu.Unlock()
+	cpu0, began := diagCPU(), time.Now()
+	return func() {
+		took := time.Since(began)
+		cpu1 := diagCPU()
+		diagTurns.mu.Lock()
+		diagTurns.on = false
+		turns := diagTurns.samples
+		diagTurns.mu.Unlock()
+		t.Logf("DIAG preload of %d sessions in %s mode: %s, %d turns done, %.1f/s", n, r.mode, took.Round(time.Millisecond),
+			len(turns["turn.total"]), float64(len(turns["turn.total"]))/took.Seconds())
+		if n := min(len(cpu0), len(cpu1)); n >= 5 {
+			var total uint64
+			for i := range n {
+				total += cpu1[i] - cpu0[i]
+			}
+			names := []string{"user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal"}
+			var parts []string
+			for i := range min(len(names), n) {
+				parts = append(parts, fmt.Sprintf("%s %.1f%%", names[i], 100*float64(cpu1[i]-cpu0[i])/float64(max(total, 1))))
+			}
+			t.Logf("DIAG host cpu over the preload (%d cpus): %s", runtime.NumCPU(), strings.Join(parts, ", "))
+		}
+		names := slices.Sorted(maps.Keys(turns))
+		for _, name := range names {
+			diagSummary(t, "client", name, turns[name])
+		}
+		f, err := os.Open(p.log)
+		if err != nil {
+			t.Logf("DIAG cannot read the %s log: %v", role, err)
+			return
+		}
+		defer func() { _ = f.Close() }()
+		if _, err := f.Seek(offset, 0); err != nil {
+			t.Logf("DIAG cannot seek the %s log: %v", role, err)
+			return
+		}
+		phases, counts := map[string][]time.Duration{}, map[string][]time.Duration{}
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 1<<20), 1<<20)
+		lines := 0
+		for sc.Scan() {
+			fields := strings.Fields(sc.Text())
+			if len(fields) != 3 || (fields[0] != "DIAGT" && fields[0] != "DIAGN") {
+				continue
+			}
+			v, err := strconv.ParseInt(fields[2], 10, 64)
+			if err != nil {
+				continue
+			}
+			lines++
+			if fields[0] == "DIAGT" {
+				phases[fields[1]] = append(phases[fields[1]], time.Duration(v)*time.Microsecond)
+			} else {
+				counts[fields[1]] = append(counts[fields[1]], time.Duration(v)*time.Millisecond)
+			}
+		}
+		t.Logf("DIAG %d executor diag lines read from the %s log after byte %d (scan error: %v)", lines, role, offset, sc.Err())
+		for _, name := range slices.Sorted(maps.Keys(phases)) {
+			diagSummary(t, "executor", name, phases[name])
+		}
+		for _, name := range slices.Sorted(maps.Keys(counts)) {
+			diagSummary(t, "count(ms=1)", name, counts[name])
+		}
+	}
+}
+
 func (r *rig) quickTurn(ctx context.Context, prompt string) error {
+	began := time.Now()
 	c, err := r.connect(ctx)
 	if err != nil {
 		return err
 	}
+	diagTurn("turn.connect", began)
 	defer c.close()
+	step := time.Now()
 	sid, err := c.open(r.workDir)
 	if err != nil {
 		return err
 	}
+	diagTurn("turn.open", step)
+	step = time.Now()
 	end, err := c.prompt(sid, prompt, "").end(2 * time.Minute)
 	if err != nil {
 		return err
 	}
+	diagTurn("turn.prompt", step)
 	if end.Code != string(event.CodeDone) {
 		return fmt.Errorf("the turn of %s ended %+v", sid, end)
 	}
+	diagTurn("turn.total", began)
 	return nil
 }
 

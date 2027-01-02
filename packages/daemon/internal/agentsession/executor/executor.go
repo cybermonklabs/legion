@@ -521,6 +521,8 @@ var ErrNotStarted = errors.New("executor: the tool did not start")
 // the record goes. Run returns once the tool runs; its output and result reach the log as it
 // goes.
 func (e *Executor) Run(ctx context.Context, r Run) error {
+	diagRun := time.Now()
+	defer diagPhase("run.total", diagRun)
 	if err := e.ctx.Err(); err != nil {
 		if cause := e.Err(); cause != nil {
 			return cause
@@ -580,7 +582,9 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		e.removeCall(r.Session, r.Call, spec.Output)
 		return err
 	}
+	diagT := time.Now()
 	sup, err := e.startToolwrap(ctx, &spec)
+	diagPhase("run.starttoolwrap", diagT)
 	if err != nil {
 		e.removeCall(r.Session, r.Call, spec.Output)
 		return fmt.Errorf("%w: start in workspace directory %q: %w", ErrNotStarted, r.Dir, err)
@@ -592,7 +596,9 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 	})
 	if err == nil {
 		started.Epoch = r.Epoch
+		diagT = time.Now()
 		_, err = e.cfg.Log.Write(ctx, r.Session, r.Epoch, started)
+		diagPhase("run.toolstarted", diagT)
 	}
 	if err != nil {
 		sup.abort(e.cfg.Grace)
@@ -602,6 +608,7 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		}
 		return fmt.Errorf("executor: tool_started for %s, so the tool did not run: %w", r.Call, err)
 	}
+	diagT = time.Now()
 	if err := sup.release(); err != nil {
 		sup.abort(e.cfg.Grace)
 		if rec, rerr := toolwrap.ReadRecord(path); rerr == nil && (rec == nil || rec.State == toolwrap.StateStarting || rec.Ended == toolwrap.EndedNotStarted) {
@@ -610,8 +617,14 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		}
 		e.cfg.Logf("executor: release %s: %v", r.Call, err)
 	}
+	diagPhase("run.release", diagT)
 	e.follow(r.Session, r.Call, sup.exited)
 	return nil
+}
+
+// diagPhase writes one timing sample for the e2e preload diagnosis. DIAGNOSTIC ONLY, never merge.
+func diagPhase(name string, began time.Time) {
+	_, _ = fmt.Fprintf(os.Stderr, "DIAGT %s %d\n", name, time.Since(began).Microseconds())
 }
 
 func environ(env map[string]string) []string {
