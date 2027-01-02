@@ -106,7 +106,7 @@ func (w *TaskWorkflow) deriveAttempts() {
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		slot := w.Slot(a.TaskKey)
-		a.Current = selectedAttempt(slot, a) && slot.ClosedAt == nil
+		a.Current = slot != nil && slot.Attempt == a.ID && slot.ClosedAt == nil
 		pull := w.mergeDeliveryCandidate(a)
 		_, generated := generatedTaskOf(a.TaskKey)
 		a.Delivered = !generated && pull != nil && w.DeliveryMerge(pull) != "" &&
