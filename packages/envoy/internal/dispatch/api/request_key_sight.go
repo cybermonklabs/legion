@@ -19,36 +19,39 @@ func unstatedKeptAnswers(routes []core.ApiRoute) []string {
 	return refused
 }
 
-func (s *server) rowRulesNoOperationStates() []string {
+func (s *server) rowRulesNotStated() (leavingOutRecovery, statingWhatNoneCan []string) {
 	if len(s.operations) == 0 {
-		return nil
+		return nil, nil
 	}
-	var refused []string
 	for _, row := range s.tableRoutes() {
 		name := row.Method + " " + row.Pattern
-		if _, replaced := s.operations[name]; !replaced {
+		operation, replaced := s.operations[name]
+		if !replaced {
 			continue
+		}
+		if row.Recovery.Handler != nil && operation.Hooks.Recovery == nil {
+			leavingOutRecovery = append(leavingOutRecovery, name)
 		}
 		for _, rule := range []struct {
 			field  string
 			stated bool
 		}{
-			{"Recovery", row.Recovery.Handler != nil},
+			{"Recovery.Resumes", row.Recovery.Keyed.Resumes},
+			{"Recovery.Refuse", row.Recovery.Keyed.Refuse != nil},
+			{"Recovery.BeforeClaim", row.Recovery.Keyed.ReplayBeforeClaim != nil},
 			{"KeyedFor", row.KeyedFor != nil},
 			{"Reread", row.Reread != nil},
 			{"WithholdsStoredSuccess", row.WithholdsStoredSuccess != nil},
 			{"AuthorizeBeforeRun", row.AuthorizeBeforeRun != nil},
 		} {
 			if rule.stated {
-				refused = append(refused, name+" ("+rule.field+")")
+				statingWhatNoneCan = append(statingWhatNoneCan, name+" ("+rule.field+")")
 			}
 		}
 	}
-	return refused
+	return leavingOutRecovery, statingWhatNoneCan
 }
 
-// A lost answer of a write that names an issue or a project passes the rule, since it has no words. A write that answers
-// from a record of its own would say them after all.
 func recoveredNamingWrites(routes []core.ApiRoute) []string {
 	var refused []string
 	for _, route := range routes {
