@@ -60,6 +60,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchops/nodes",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/api/access",
@@ -83,6 +84,7 @@ go_library(
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/apiform",
+        "//packages/envoy/internal/dispatch/platform/keyset",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs",
