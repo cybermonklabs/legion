@@ -201,7 +201,6 @@ const RescueCreateTimeout = 30 * time.Second
 // server-side timeout RescueCreateTimeout, and is bounded by it on the client too.
 func RescuePods(cfg *rest.Config) (coreclient.PodInterface, error) {
 	timed := rest.CopyConfig(cfg)
-	timed.Timeout = RescueCreateTimeout
 	core, err := coreclient.NewForConfig(timed)
 	if err != nil {
 		return nil, fmt.Errorf("the client of the rescue pods: %w", err)

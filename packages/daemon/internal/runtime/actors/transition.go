@@ -382,22 +382,6 @@ func (r *Runtime) endRescue(ctx context.Context, records SleepRecords, owner Own
 	if r.rescue == nil || r.rescue.RemovePod == nil {
 		return owner, sleep, fmt.Errorf("%s, and this daemon has no rescue set up (runtime.actors.operators) to remove it", waits)
 	}
-	settled, err := r.rescueSettled(sleep)
-	if err != nil {
-		return owner, sleep, fmt.Errorf("%s: %w", waits, err)
-	}
-	if wait := settled.Sub(r.now()); wait > 0 {
-		if deadline, ok := ctx.Deadline(); ok && deadline.Before(settled) {
-			return owner, sleep, fmt.Errorf("%s: a create of the pod may still commit until %s", waits, settled.UTC().Format(time.RFC3339))
-		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return owner, sleep, fmt.Errorf("%s: a create of the pod may still commit until %s: %w", waits, settled.UTC().Format(time.RFC3339), ctx.Err())
-		case <-timer.C:
-		}
-	}
 	gone, err := r.rescue.RemovePod(ctx, pod)
 	switch {
 	case err != nil:
