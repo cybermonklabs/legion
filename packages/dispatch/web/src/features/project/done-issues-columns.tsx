@@ -46,15 +46,8 @@ function WholeOnPress({
       className={`flex w-fit max-w-full any-pointer-coarse:-mt-2 any-pointer-coarse:-mb-4 ${FACT} ${linkHoverText}`}
     >
       <PanelTrigger
-        appearance={{ kind: "text" }}
-        label={
-          <span className="block min-w-0 truncate underline decoration-dotted underline-offset-2 any-pointer-coarse:h-11 any-pointer-coarse:pt-2">
-            {strong === undefined ? null : (
-              <strong className={textPrimaryOnCanvas}>{strong} </strong>
-            )}
-            {words}
-          </span>
-        }
+        appearance={{ kind: "text", strong }}
+        label={words}
         onOpenChange={setOpen}
         open={open}
         panelClassName="flex max-h-[min(30rem,var(--available-height))] w-[min(22rem,var(--available-width))] flex-col gap-3 overflow-auto break-words p-3 text-sm"

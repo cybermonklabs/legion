@@ -1,5 +1,12 @@
 import { Button, IconButton, PaletteScope } from "@legion/design/ui";
-import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+} from "react";
 import { useLocation } from "react-router-dom";
 
 import { armOnPress } from "../../components/focus-place";
@@ -41,6 +48,33 @@ export interface MarginProps {
   width?: number;
 }
 
+function MarginEdge({
+  className,
+  onWidthChange,
+  style,
+  width,
+}: {
+  className: string;
+  onWidthChange(width: number): void;
+  style?: CSSProperties;
+  width: number;
+}): ReactNode {
+  return (
+    <ResizeHandle
+      className={className}
+      controls="review-margin"
+      label="Resize margin"
+      max={maxMarginWidth()}
+      min={MIN_MARGIN_WIDTH}
+      onReset={() => onWidthChange(DEFAULT_MARGIN_WIDTH)}
+      onResize={onWidthChange}
+      reversed
+      style={style}
+      value={width}
+    />
+  );
+}
+
 export function Margin({
   addressActs: given,
   collapsed,
@@ -67,7 +101,6 @@ export function Margin({
     railShown,
     width: marginWidth,
   } = useMarginLayout({ collapsed, width });
-  const maxWidth = maxMarginWidth();
   const setClampedMarginWidth = (nextWidth: number) => {
     onWidthChange?.(clampMarginWidth(nextWidth));
   };
@@ -141,17 +174,11 @@ export function Margin({
         data-testid={isCompactViewport ? undefined : "desktop-margin-shell"}
         style={{ width: `${marginWidth}px` }}
       >
-        <ResizeHandle
+        <MarginEdge
           // biome-ignore lint/plugin/literal-style: this layer is the page's own, below every design layer: the handle lies over the edge of the margin's content
           className="absolute top-0 -left-1 z-20 hidden h-full w-2 xl:block"
-          controls="review-margin"
-          label="Resize margin"
-          max={maxWidth}
-          min={MIN_MARGIN_WIDTH}
-          onReset={() => setClampedMarginWidth(DEFAULT_MARGIN_WIDTH)}
-          onResize={setClampedMarginWidth}
-          reversed
-          value={marginWidth}
+          onWidthChange={setClampedMarginWidth}
+          width={marginWidth}
         />
         <MarginSheet
           collapsed={railShown}
@@ -292,17 +319,11 @@ function DetailsDrawer({
         tabIndex={isPhoneViewport ? -1 : undefined}
       >
         {isPhoneViewport ? null : (
-          <ResizeHandle
+          <MarginEdge
             className="fixed inset-y-0 h-auto w-2 min-[768px]:top-[var(--issue-identity-height,0px)]"
-            controls="review-margin"
-            label="Resize margin"
-            max={maxMarginWidth()}
-            min={MIN_MARGIN_WIDTH}
-            onReset={() => onWidthChange(DEFAULT_MARGIN_WIDTH)}
-            onResize={onWidthChange}
-            reversed
+            onWidthChange={onWidthChange}
             style={{ right: `${width - 4}px` }}
-            value={width}
+            width={width}
           />
         )}
         {page === undefined ? null : (
