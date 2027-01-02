@@ -94,6 +94,7 @@ If that check fails, the seed reader keeps its NATS connection, but it cannot st
 A reboot or a crash of that reader then stops the reads until an apply passes the check.
 So roll out the broker entries before this apply, and if the check fails, fix the cause and apply again at once.
 If the apply fails after the check, for example because ClickHouse does not become ready, it restores the earlier files, and the earlier reader cannot start again for the same reason.
+The apply then names the units that did not start again and leaves no transaction behind, so the next apply is not refused.
 Fix the cause and apply again; the seed sign-in is not a rollback target.
 After the reader reads on, delete the seed secret that `natsSeedSecretArn` named.
 

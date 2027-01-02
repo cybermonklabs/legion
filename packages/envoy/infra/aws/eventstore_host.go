@@ -2,6 +2,7 @@ package aws
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/base64"
@@ -151,12 +152,19 @@ func (h eventStoreHost) commandDocument() (string, error) {
 		stopped = append([]string{name + ".timer", name + ".service"}, stopped...)
 	}
 	return renderEventStoreCommand(files, units, eventStoreServerService, enabled, stopped,
-		[]string{h.image, h.readerImage, h.envoyImage}, eventStoreSignInPreflight, eventStoreTokenReset, "curl --noproxy '*' --fail --silent --max-time 5 http://127.0.0.1:"+strconv.Itoa(eventstore.HTTPPort)+"/ping >/dev/null")
+		[]string{h.image, h.readerImage, h.envoyImage}, eventStoreSteps{
+			preflight:     eventStoreSignInPreflight,
+			afterStop:     eventStoreTokenReset,
+			rollbackStart: eventStoreRollbackStartOrWarn,
+			probe:         "curl --noproxy '*' --fail --silent --max-time 5 http://127.0.0.1:" + strconv.Itoa(eventstore.HTTPPort) + "/ping >/dev/null",
+		})
 }
 
-func renderEventStoreCommand(files []hostFile, units []unitFile, service string, enabled, stopped, images []string,
-	preflight, afterStop, probe string,
-) (string, error) {
+type eventStoreSteps struct {
+	preflight, afterStop, rollbackStart, probe string
+}
+
+func renderEventStoreCommand(files []hostFile, units []unitFile, service string, enabled, stopped, images []string, steps eventStoreSteps) (string, error) {
 	for _, u := range units {
 		files = append(files, hostFile{Path: unitDirectory + u.name, Permissions: "0644", Content: u.text})
 	}
@@ -179,10 +187,12 @@ systemctl enable --now docker.service`)
 	fmt.Fprintf(&apply, "units='%s'\nenable_units='%s'\n", strings.Join(stopped, " "), strings.Join(enableUnits, " "))
 	fmt.Fprintf(&apply, "backup_service='%s'\n", eventStoreBackupService)
 	apply.WriteString(eventStoreApplyTransaction)
+	apply.WriteString(cmp.Or(steps.rollbackStart, eventStoreRollbackStart))
+	apply.WriteString(eventStoreApplyTransactionEnd)
 	for _, file := range files {
 		fmt.Fprintf(&apply, "put %s %s %s\n", file.Path, file.Permissions, base64.StdEncoding.EncodeToString([]byte(file.Content)))
 	}
-	apply.WriteString(preflight)
+	apply.WriteString(steps.preflight)
 	fmt.Fprintf(&apply, `previous=no
 if [ -f "$installed" ]; then previous=yes; fi
 pending_revision=$(mktemp "$stage/revision.XXXXXX")
@@ -203,7 +213,7 @@ systemctl daemon-reload
 starting=yes
 systemctl start %s
 systemctl start %s
-`, afterStop, eventStoreDataService, service)
+`, steps.afterStop, eventStoreDataService, service)
 	fmt.Fprintf(&apply, `attempt=0
 until %s; do
   attempt=$((attempt + 1))
@@ -213,7 +223,7 @@ until %s; do
   fi
   sleep 2
 done
-`, probe, service)
+`, steps.probe, service)
 	if len(enabled) != 0 {
 		fmt.Fprintln(&apply, "systemctl start "+strings.Join(enabled, " "))
 	}
@@ -315,8 +325,17 @@ finish() {
       fi
     done < "$stage/files"
     undo systemctl daemon-reload
-    if [ -n "$running" ]; then undo systemctl start $running; fi
-    for unit in $loaded; do
+`
+
+const eventStoreRollbackStart = `    if [ -n "$running" ]; then undo systemctl start $running; fi
+`
+
+const eventStoreRollbackStartOrWarn = `    if [ -n "$running" ] && ! systemctl start $running; then
+      echo "Event-store rollback restored the earlier files, but not every unit that ran before started again:$running. The next apply goes on from these files" >&2
+    fi
+`
+
+const eventStoreApplyTransactionEnd = `    for unit in $loaded; do
       case " $running $backup_service " in
         *" $unit "*) ;;
         *) undo systemctl stop "$unit" ;;

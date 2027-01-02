@@ -514,6 +514,36 @@ func TestEventStoreApplySignsInToNATSBeforeItStopsTheReader(t *testing.T) {
 	require.Equal(t, stopped, stops(), "the refused apply stops nothing")
 }
 
+func TestEventStoreRetriesAfterARollbackThatCannotStartTheSeedReader(t *testing.T) {
+	children, _ := mustRunStore(t, exampleStoreArgs())
+	root, run := eventStoreShell(t, eventStoreCommand(t, children, "example-store"))
+	systemDir := filepath.Join(root, "etc/systemd/system")
+	const old = "[Service]\n# the reader that signs in with a seed\n"
+	for _, unit := range []string{"event-store-data.service", "clickhouse.service", "event-store-reader.service"} {
+		require.NoError(t, os.WriteFile(filepath.Join(systemDir, unit), []byte(old), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(root, unit+".active"), nil, 0600))
+	}
+
+	err := run("FAIL_PROBE=1", "FAIL_START=event-store-reader.service")
+	var failed *exec.ExitError
+	require.ErrorAs(t, err, &failed)
+	require.Equal(t, 1, failed.ExitCode(), "the apply fails for ClickHouse")
+	require.ErrorContains(t, err, "did not become ready after applying event-store configuration")
+	require.ErrorContains(t, err, "Event-store rollback restored the earlier files, but not every unit that ran before started again:")
+	require.NotContains(t, err.Error(), "rollback files remain")
+	contents, err := os.ReadFile(filepath.Join(systemDir, "event-store-reader.service"))
+	require.NoError(t, err)
+	require.Equal(t, old, string(contents), "the rollback restores the seed reader's files")
+	require.NoFileExists(t, filepath.Join(root, "event-store-reader.service.active"), "the seed reader cannot start under the new role")
+	staged, err := filepath.Glob(filepath.Join(root, "etc/event-store/.apply.*"))
+	require.NoError(t, err)
+	require.Empty(t, staged, "restored files leave no transaction that would refuse the next apply")
+
+	require.NoError(t, run(), "the next apply goes on from the restored files once ClickHouse is ready")
+	require.FileExists(t, filepath.Join(root, "etc/event-store/applied-config"))
+	require.FileExists(t, filepath.Join(root, "event-store-reader.service.active"))
+}
+
 func TestEventStoreMovesAHostToANewRoleThroughANewInstanceProfile(t *testing.T) {
 	children, _, err := runStoreOn(t, zonedStoreMocks(), replicatedStoreArgs())
 	require.NoError(t, err)
