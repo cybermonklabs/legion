@@ -52,6 +52,8 @@ func testActorsBlock() *config.Actors {
 // takes an override. The runtime reads the issue's plan agents, the slots of its claims that are
 // not over and name a role, and the Apps of its roles, which an actor's slots come from, and the
 // branches of its running tasks, which its workspace provision restores (sandbox initEnvironment).
+// It reads a claim's stored process, whose end is not recorded, to refresh a running role's gh
+// files after a restart (sandbox refreshGitHubCredentials reads the stored claims).
 func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{
@@ -137,11 +139,22 @@ func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 	if len(held) != 1 || held["reviewer-2"] != claim.RoleReviewer {
 		t.Errorf("the held slots are %v, want only reviewer-2's: a claim that is over, or names no role, holds no slot", held)
 	}
+	repo := ghrepo.MustParse("sjawhar/legion")
+	loc := &runtime.Locator{Runtime: runtime.RuntimeActors, Claim: slotToken("tester-3"), Incarnation: "actor-1/2"}
+	running := supervise.Claim{Token: loc.Claim, Role: claim.RoleTester, Generation: 2, Locator: loc, WorkingRepository: &repo}
+	if process, found, err := storedProcess(running, true, nil); err != nil || !found || process.Locator != *loc || process.Role != claim.RoleTester || process.Repository != repo {
+		t.Errorf("the stored process of a running claim = %+v, %t, %v; want its locator, role and repository", process, found, err)
+	}
+	ended := running
+	ended.ProcessEnded = supervise.EndedProcess{At: time.Unix(1, 0), Generation: 2, Incarnation: loc.Incarnation}
+	if _, found, err := storedProcess(ended, true, nil); found || err != nil {
+		t.Errorf("the stored process of a claim whose process ended = found %t, %v; want none", found, err)
+	}
 	factory := prepareActors(cfg, overrides{}, reads, quietLogger(), &plan{project: "legion"})
 	factory.roleApps = appauth.RoleApps{Plan: func(context.Context, string, claim.Role) (appauth.Planned, error) { return appauth.Planned{}, nil }}
-	if opts := factory.options(substrate.New(nil), nil, nil); opts.PlanAgents == nil || opts.HeldSlots == nil || opts.RoleApps.Plan == nil || opts.TaskBranches == nil {
-		t.Errorf("the runtime reads plan agents %t, held slots %t, role Apps %t, running task branches %t; want each",
-			opts.PlanAgents != nil, opts.HeldSlots != nil, opts.RoleApps.Plan != nil, opts.TaskBranches != nil)
+	if opts := factory.options(substrate.New(nil), nil, nil); opts.PlanAgents == nil || opts.HeldSlots == nil || opts.RoleApps.Plan == nil || opts.TaskBranches == nil || opts.ClaimProcess == nil {
+		t.Errorf("the runtime reads plan agents %t, held slots %t, role Apps %t, running task branches %t, stored processes %t; want each",
+			opts.PlanAgents != nil, opts.HeldSlots != nil, opts.RoleApps.Plan != nil, opts.TaskBranches != nil, opts.ClaimProcess != nil)
 	}
 }
 

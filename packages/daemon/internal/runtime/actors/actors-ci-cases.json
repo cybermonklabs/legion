@@ -34,7 +34,8 @@
     "TestAnIssueActorAddsAPlanAgentsSlotToItsLiveLauncher",
     "TestAnActorsAdoptionKeepsEachSlotItsLauncherNamesInItsHello",
     "TestAnIssueActorsProvisionIsToldTheGitOriginAndTheRunningTaskBranches",
-    "TestAFoundTaskProcessInAnActorKeepsItsOutsideTaskMark"
+    "TestAFoundTaskProcessInAnActorKeepsItsOutsideTaskMark",
+    "TestARunningRolesGitHubFilesAreRefreshedAfterADaemonRestart"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
     "TestRuntimeSuiteOmp",

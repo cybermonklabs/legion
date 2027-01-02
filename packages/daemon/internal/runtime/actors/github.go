@@ -48,6 +48,7 @@ type slotGitHub struct {
 	scope   *runtime.TaskGitHubRole
 	repo    ghrepo.Repository
 	outside bool
+	located *runtime.Locator
 }
 
 func gitHubFiles(bundle ghconfig.Bundle) map[string]string {
@@ -111,6 +112,9 @@ func (r *Runtime) roleGitHubFiles(ctx context.Context, kind OwnerKind, spec runt
 
 func (r *Runtime) outsideBundle(ctx context.Context, last slotGitHub, workspace ghrepo.Repository) (ghconfig.Bundle, error) {
 	loc, ok := r.recorded(last.token)
+	if !ok && last.located != nil {
+		loc, ok = *last.located, true
+	}
 	if !ok || loc.Actor == nil || loc.Actor.UID != last.actor || !loc.OutsideTask {
 		return ghconfig.Bundle{}, errors.New("the outside task's slot has no exact current process")
 	}
@@ -122,6 +126,14 @@ func (r *Runtime) outsideBundle(ctx context.Context, last slotGitHub, workspace 
 		return ghconfig.Bundle{}, errors.New("the outside task's slot has no current original credential authority")
 	}
 	if last.scope == nil {
+		if last.located != nil && !workspace.IsZero() && !r.renames.Same(workspace.String(), original.Repository.String()) {
+			// A slot restored from the store keeps no scope: its task's other repository names it.
+			role, err := original.RepositoryRole()
+			if err != nil {
+				return ghconfig.Bundle{}, err
+			}
+			return r.taskBundle(ctx, runtime.TaskGitHubRole{App: string(role.App), Profile: role.Profile}, original.Repository)
+		}
 		if workspace.IsZero() || !r.renames.Same(workspace.String(), original.Repository.String()) {
 			return ghconfig.Bundle{}, errors.New("the outside task's slot is missing its repository-only credential scope")
 		}
@@ -260,26 +272,58 @@ func (r *Runtime) refreshGitHub(ctx context.Context) {
 			continue
 		}
 		at := gitHubSlot{owner: key, slot: slot}
+		state, connected := r.launchers.State(session.Token, session.PodUID)
+		if !connected || state.Child == nil {
+			continue
+		}
 		last, ok := held[at]
-		if !ok || last.owner == "" || last.actor != session.PodUID || last.token != session.Token {
+		restoring := !ok
+		if restoring {
+			if last, ok = r.restoredGitHub(ctx, session, state.Child.Generation); !ok {
+				continue
+			}
+		} else if last.owner == "" || last.actor != session.PodUID || last.token != session.Token {
 			continue
 		}
-		if state, connected := r.launchers.State(session.Token, session.PodUID); !connected || state.Child == nil {
-			continue
-		}
-		if err := r.refreshSlotGitHub(ctx, kind, at, last, session); err != nil && ctx.Err() == nil {
+		if err := r.refreshSlotGitHub(ctx, kind, at, last, session, restoring); err != nil && ctx.Err() == nil {
 			r.log.Warn("actor runtime: the running role did not receive its refreshed gh files", "claim", session.Token, "actor", session.PodUID, "error", err)
 		}
 	}
 }
 
-func (r *Runtime) refreshSlotGitHub(ctx context.Context, kind OwnerKind, at gitHubSlot, last slotGitHub, session *launcherconn.Session) error {
+// restoredGitHub is the gh state of a slot this runtime started nothing in, as after the daemon's
+// restart, from the store's record of its claim's process (Options.ClaimProcess), as the Agent
+// Sandbox runtime reads the stored claims at each refresh: only a process in the session's actor at
+// the generation its launcher runs. Its default owner is the one its first refresh mints.
+func (r *Runtime) restoredGitHub(ctx context.Context, session *launcherconn.Session, running uint64) (slotGitHub, bool) {
+	if r.claimProcess == nil {
+		return slotGitHub{}, false
+	}
+	process, found, err := r.claimProcess(ctx, session.Token)
+	if err != nil {
+		if ctx.Err() == nil {
+			r.log.Warn("actor runtime: the refresh cannot read the stored process of a running role; its gh files are not refreshed", "claim", session.Token, "error", err)
+		}
+		return slotGitHub{}, false
+	}
+	loc := process.Locator
+	if !found || loc.Runtime != runtime.RuntimeActors || loc.Claim != session.Token || loc.Actor == nil ||
+		loc.Actor.UID != session.PodUID || loc.Actor.RoleGeneration != running {
+		return slotGitHub{}, false
+	}
+	return slotGitHub{actor: session.PodUID, token: session.Token, role: process.Role, repo: process.Repository, outside: loc.OutsideTask, located: &loc}, true
+}
+
+func (r *Runtime) refreshSlotGitHub(ctx context.Context, kind OwnerKind, at gitHubSlot, last slotGitHub, session *launcherconn.Session, restoring bool) error {
 	unlock, ok := r.tryLock(at.owner)
 	if !ok {
 		return nil
 	}
 	defer unlock()
-	if current, ok := r.heldGitHub(at, last.actor); !ok || current.token != last.token {
+	r.mu.Lock()
+	current, held := r.gitHub[at]
+	r.mu.Unlock()
+	if restoring && held || !restoring && (!held || current.actor != last.actor || current.token != last.token) {
 		return nil
 	}
 	var repo ghrepo.Repository
@@ -287,6 +331,9 @@ func (r *Runtime) refreshSlotGitHub(ctx context.Context, kind OwnerKind, at gitH
 		r.mu.Lock()
 		repo = r.repos[at.owner]
 		r.mu.Unlock()
+		if repo.IsZero() {
+			repo = last.repo
+		}
 	}
 	refreshing, cancel := context.WithTimeout(ctx, gitHubRefreshInterval)
 	defer cancel()
@@ -300,11 +347,17 @@ func (r *Runtime) refreshSlotGitHub(ctx context.Context, kind OwnerKind, at gitH
 	if err != nil {
 		return err
 	}
-	if _, held := bundle.Dirs[last.owner]; !held {
-		return fmt.Errorf("the credential holds no directory for the slot's default owner %s", last.owner)
+	owner := last.owner
+	if restoring {
+		if owner = bundle.Default; owner == "" {
+			return nil
+		}
+	}
+	if _, held := bundle.Dirs[owner]; !held {
+		return fmt.Errorf("the credential holds no directory for the slot's default owner %s", owner)
 	}
 	wrote := last
-	wrote.files = gitHubFiles(bundle)
+	wrote.owner, wrote.files = owner, gitHubFiles(bundle)
 	if last.scope != nil {
 		blankOthers(wrote.files, last.files)
 	}

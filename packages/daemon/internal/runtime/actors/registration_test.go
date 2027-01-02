@@ -1219,3 +1219,133 @@ func TestAnEnrolledActorAgentIsReachedAgainAfterADaemonRestart(t *testing.T) {
 		t.Fatalf("Probe after the restart = %+v, %v; want the tester's generation 1 alive", obs, err)
 	}
 }
+
+// The review's restart gap in the M6 GitHub credential refresh, ported from the Agent Sandbox
+// runtime, whose refresh reads the stored claims at each round: a daemon that restarts sends each
+// role still running in its actor fresh gh files with no new start, from the store's record of the
+// role's process. A role gets its App's credential; an outside task gets its original task's
+// authority, or, where the actor's place is another repository than that task's, that repository's
+// credential alone. A role whose stored process is of another generation than its launcher runs is
+// sent nothing. The controls: a refresh that reads no stored process sends no running role fresh
+// files; one that skips the generation check refreshes the implementer.
+func TestARunningRolesGitHubFilesAreRefreshedAfterADaemonRestart(t *testing.T) {
+	t.Parallel()
+	gh := &fakeGitHub{}
+	g := newRig(t, func(o *Options) { o.GitHub = gh })
+	g.activation = "act-1"
+	tester := g.spec(testIssue, claim.RoleTester, 1)
+	reviewer := g.spec(testIssue, claim.RoleReviewer, 1)
+	reviewer.TaskScope = true
+	architect := g.spec(testIssue, claim.RoleArchitect, 1)
+	architect.TaskScope = true
+	implementer := g.spec(testIssue, claim.RoleImplementer, 1)
+	gh.outside = &appauth.OutsideTaskLease{Repository: tester.Repository, Role: claim.RoleArchitect}
+	stored := map[claim.Token]StoredProcess{}
+	for _, spec := range []runtime.SpawnSpec{tester, reviewer, architect, implementer} {
+		loc, err := g.r.Spawn(g.ctx, spec)
+		if err != nil {
+			t.Fatalf("the %s's start: %v", spec.Role, err)
+		}
+		process := StoredProcess{Locator: loc, Role: spec.Role, Repository: spec.Repository}
+		switch spec.Role {
+		case claim.RoleArchitect:
+			process.Repository = ghrepo.MustParse("sjawhar/elsewhere")
+		case claim.RoleImplementer:
+			actor := *loc.Actor
+			actor.RoleGeneration = 2
+			process.Locator.Actor, process.Locator.Incarnation = &actor, runtime.ActorIncarnation(actor.UID, 2)
+		}
+		stored[spec.Claim] = process
+	}
+	options := g.options
+	options.ClaimProcess = func(_ context.Context, token claim.Token) (StoredProcess, bool, error) {
+		process, found := stored[token]
+		return process, found, nil
+	}
+	restarted, err := New(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	resolve := restarted.LauncherResolver()
+	token := g.issuer.mint(t, g.issuer.actorClaims(owner.Atespace, owner.Name, owner.UID, g.actors.LauncherAudience()))
+	if _, refusal := g.helloTo(resolve, shimwire.LauncherHello{Token: token, Sandbox: owner.Name, PodUID: owner.UID, LauncherID: "pid1-again",
+		Actor: true, ActivationUID: "act-1", AdoptedIssue: testIssue}); refusal != "" {
+		t.Fatalf("the restarted daemon refused the actor link that names its adoption: %s", refusal)
+	}
+	sent := map[claim.Role]chan map[string]string{}
+	for _, spec := range []runtime.SpawnSpec{tester, reviewer, architect, implementer} {
+		conn, refusal := g.helloTo(resolve, shimwire.LauncherHello{Token: token, Sandbox: owner.Name, PodUID: owner.UID, Role: string(spec.Role),
+			LauncherID: string(spec.Role) + "-again", ActivationUID: "act-1", AgentPrograms: []string{shimwire.AgentProgramClaudeCode}, SendsReports: true})
+		if refusal != "" {
+			t.Fatalf("the restarted daemon refused the %s's hello: %s", spec.Role, refusal)
+		}
+		files := make(chan map[string]string, 16)
+		sent[spec.Role] = files
+		go func() {
+			writer, reader := shimwire.NewWriter(conn), shimwire.NewReader(conn)
+			_ = writer.WriteFrame(shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 1, PID: 42}})
+			for {
+				line, err := reader.ReadLine()
+				if err != nil {
+					return
+				}
+				if frame, err := shimwire.Decode(line); err == nil {
+					if refresh, ok := frame.(shimwire.LauncherRefreshGitHub); ok {
+						files <- refresh.GH
+						_ = writer.WriteFrame(shimwire.LauncherRefreshGitHubResult{ID: refresh.ID, OK: true})
+					}
+				}
+			}
+		}()
+		if _, err := restarted.Launchers().Await(g.ctx, spec.Claim, owner.UID); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Eventually(t, "the "+string(spec.Role)+"'s launcher's report of generation 1 running", func() bool {
+			state, connected := restarted.launchers.State(spec.Claim, owner.UID)
+			return connected && state.Child != nil && state.Child.Generation == 1
+		})
+	}
+	scope, err := (appauth.OutsideTaskLease{Role: claim.RoleArchitect}).RepositoryRole()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gh.mu.Lock()
+	gh.round = 1
+	gh.mu.Unlock()
+	hostsFile := "sjawhar/" + ghconfig.HostsFile
+	want := map[claim.Role]string{
+		claim.RoleTester:    ghconfig.Hosts("ghs_tester_1"),
+		claim.RoleReviewer:  ghconfig.Hosts("ghs_outside_architect_1"),
+		claim.RoleArchitect: ghconfig.Hosts("ghs_repo_" + string(scope.App) + "_1"),
+	}
+	got := map[claim.Role]string{}
+	deadline := time.Now().Add(10 * time.Second)
+	for done := false; !done; {
+		restarted.refreshGitHub(g.ctx)
+		for role := range want {
+			for drained := false; !drained; {
+				select {
+				case files := <-sent[role]:
+					got[role] = files[hostsFile]
+				default:
+					drained = true
+				}
+			}
+		}
+		done = true
+		for role, hosts := range want {
+			done = done && got[role] == hosts
+		}
+		if !done && time.Now().After(deadline) {
+			t.Fatalf("after the restart, the running roles' last %s in 10s = %q; want the tester App's, the outside reviewer's original authority's and the outside architect's repository-only fresh tokens",
+				hostsFile, got)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case files := <-sent[claim.RoleImplementer]:
+		t.Errorf("the implementer, whose stored process is of generation 2 while its launcher runs generation 1, was sent gh files %v", files)
+	default:
+	}
+}

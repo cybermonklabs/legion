@@ -90,9 +90,19 @@ type Options struct {
 	PlanAgents        func(ctx context.Context, issue string) (map[claim.Agent]claim.Role, error)
 	HeldSlots         func(ctx context.Context, issue string) (map[claim.Agent]claim.Role, error)
 	TaskBranches      func(ctx context.Context, issue string) ([]string, error)
+	ClaimProcess      func(ctx context.Context, token claim.Token) (StoredProcess, bool, error)
 	RoleApps          appauth.RoleApps
 	Log               *slog.Logger
 	Now               func() time.Time
+}
+
+// StoredProcess is what the daemon's store holds of a claim's current process: its locator, its role
+// and the repository its place was built from. The runtime reads it for a running role it started
+// nothing in, as after the daemon's restart, to refresh that role's GitHub files.
+type StoredProcess struct {
+	Locator    runtime.Locator
+	Role       claim.Role
+	Repository ghrepo.Repository
 }
 
 // ProvisionTokens mints the token an issue actor's workspace provision clones and fetches its
@@ -130,6 +140,7 @@ type Runtime struct {
 	planAgents     func(ctx context.Context, issue string) (map[claim.Agent]claim.Role, error)
 	heldSlots      func(ctx context.Context, issue string) (map[claim.Agent]claim.Role, error)
 	taskBranches   func(ctx context.Context, issue string) ([]string, error)
+	claimProcess   func(ctx context.Context, token claim.Token) (StoredProcess, bool, error)
 	roleApps       appauth.RoleApps
 	adoptionWait   time.Duration
 	log            *slog.Logger
@@ -190,7 +201,7 @@ func New(opts Options) (*Runtime, error) {
 		issueRoles: slices.Clone(opts.IssueRoles), mergedHeads: opts.MergedHeads, ownJobWaits: opts.OwnJobWaits, alerts: opts.Alerts,
 		probeInterval: opts.ProbeInterval, provisionBound: opts.ProvisionBound, tokens: opts.Tokens, leakCheck: opts.LeakCheck, github: opts.GitHub,
 		renames: opts.RepositoryRenames, planAgents: opts.PlanAgents, heldSlots: opts.HeldSlots, roleApps: opts.RoleApps, taskBranches: opts.TaskBranches,
-		rescue: opts.Rescue, log: opts.Log, now: opts.Now,
+		rescue: opts.Rescue, log: opts.Log, now: opts.Now, claimProcess: opts.ClaimProcess,
 		links: launcherconn.NewLinks(), adoptionWait: adoptionWait,
 		watch: map[claim.Token]runtime.Locator{}, repos: map[string]ghrepo.Repository{}, sessions: map[claim.Token]launchedSession{},
 		gitHub:  map[gitHubSlot]slotGitHub{},

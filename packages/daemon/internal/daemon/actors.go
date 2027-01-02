@@ -237,6 +237,9 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 		TaskBranches: func(ctx context.Context, issue string) ([]string, error) {
 			return st.RunningTaskBranches(ctx, f.project, issue)
 		},
+		ClaimProcess: func(ctx context.Context, token claim.Token) (actors.StoredProcess, bool, error) {
+			return storedProcess(st.ReadClaim(ctx, token))
+		},
 		RoleApps: f.roleApps,
 	}
 	if f.agentRuns != nil {
@@ -256,6 +259,17 @@ func heldSlots(claims []supervise.Claim) map[claim.Agent]claim.Role {
 		}
 	}
 	return held
+}
+
+func storedProcess(c supervise.Claim, found bool, err error) (actors.StoredProcess, bool, error) {
+	if err != nil || !found || c.Locator == nil || !c.ProcessEndedAt().IsZero() {
+		return actors.StoredProcess{}, false, err
+	}
+	process := actors.StoredProcess{Locator: *c.Locator, Role: c.Role}
+	if c.WorkingRepository != nil {
+		process.Repository = *c.WorkingRepository
+	}
+	return process, true, nil
 }
 
 // actorOwners is the actor runtime's owner store over the daemon's store: the records of the
