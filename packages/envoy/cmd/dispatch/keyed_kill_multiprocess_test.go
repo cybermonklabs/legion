@@ -347,6 +347,11 @@ func TestIssueStateReasonSurvivesAProcessKilledBeforeItsAnswer(t *testing.T) {
 				if err := json.Unmarshal(original, &want); err != nil {
 					t.Fatalf("decode the pre-kill completed answer: %v: %s", err, original)
 				}
+				closed, _ := got["close"].(map[string]any)
+				if closed["issue"] != issue || closed["state"] != "closed" || closed["reason_comment"] == nil {
+					t.Fatalf("B's repeat states the close %v, want %s closed with the comment of its reason", closed, issue)
+				}
+				delete(got, "close")
 				delete(got, "write_recipients")
 				if !reflect.DeepEqual(got, want) {
 					t.Fatalf("B's canonical answer = %s, want the original completed answer %s", answer.body, original)

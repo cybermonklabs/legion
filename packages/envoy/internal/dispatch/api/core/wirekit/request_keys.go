@@ -58,6 +58,16 @@ func DropKeyedAnswer(ctx context.Context) {
 	}
 }
 
+type LeftOutOfKeptKey struct{}
+
+// LeaveOutOfKept names the members of the request's answer that are not kept under its Idempotency-Key, since a
+// repeat is given them as they then are.
+func LeaveOutOfKept(ctx context.Context, members ...string) {
+	if leftOut, ok := ctx.Value(LeftOutOfKeptKey{}).(*atomic.Pointer[[]string]); ok {
+		leftOut.Store(&members)
+	}
+}
+
 type ReadCheckPassedKey struct{}
 
 // MarkReadCheckPassed records that the request may see the resource its answer describes.
@@ -144,14 +154,14 @@ const (
 	KeyAbandoned
 )
 
-// KeptCut is the answer that a repeat gives where a cut of the kept answer stored gives cut: cut, and then what stored
-// holds behind its last brace, which the encoder of a cut leaves out, so that the repeat's end does not tell that it was
+// KeptCut is the answer that a repeat gives where a cut of the kept answer stored gives cut: cut, and then the white
+// space that ends stored, which the encoder of a cut leaves out, so that the repeat's end does not tell that it was
 // cut.
 func KeptCut(stored, cut []byte) []byte {
 	if bytes.Equal(cut, stored) {
 		return cut
 	}
-	return slices.Concat(cut, stored[bytes.LastIndexByte(stored, '}')+1:])
+	return slices.Concat(cut, stored[len(bytes.TrimRight(stored, " \t\r\n")):])
 }
 
 // OutlivingTheClient is a context that a caller who leaves doesn't end. It ends where the server
@@ -208,5 +218,6 @@ const StoredOwnRefusal = StoredSuccessorValue + "own refusal"
 const StoredWriter = StoredSuccessorValue + "writer"
 
 type KeySettlement struct {
-	KeepsAnswer, AnsweredBeforeReadCheck, OutsideMayStand bool
+	KeepsAnswer, AnsweredBeforeReadCheck, OutsideMayStand, NeedsPoint bool
+	LeavesOut                                                         *[]string
 }

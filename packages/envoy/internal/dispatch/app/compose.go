@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/app/docbuild"
 	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
@@ -129,13 +130,21 @@ func (c Composition) serverDeps() core.Deps {
 // delegation policy names a /api/v2 route that no module serves, an operation that a set of
 // humadoc.Sets declares and no module binds, an operation whose address under /api/internal it cannot
 // serve, one with an {id} in its path whose policy does not say what it names, a served address of a
-// line that no operation of it has, and a route that shares the Idempotency-Keys of an address whose
-// keys it cannot hold. Of a route with cases it judges the entries.
+// line that no operation of it has, a route that shares the Idempotency-Keys of an address whose keys it
+// cannot hold, and a tool of the going catalogue that calls an address which no module serves. Of a route
+// with cases it judges the entries.
 func Build(modules []Module, deps core.Deps) Composition {
-	return BuildSets(modules, humadoc.Sets(), deps)
+	composition := BuildSets(modules, humadoc.Sets(), deps)
+	served := make([]core.ApiRoute, len(composition.Routes))
+	for index, route := range composition.Routes {
+		served[index] = route.Route.Route
+	}
+	composition.Faults = append(composition.Faults, going.UnservedTools(served)...)
+	return composition
 }
 
-// BuildSets is Build over sets in place of humadoc.Sets, for a test that serves a module of its own.
+// BuildSets is Build over sets in place of humadoc.Sets, for a test that serves a module of its own. Its
+// modules can be that one alone, so it asks for no tool's address.
 func BuildSets(modules []Module, sets []*routing.Set, deps core.Deps) Composition {
 	composition := Composition{deps: deps, sets: sets}
 	var faults []string

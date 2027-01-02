@@ -171,6 +171,7 @@ type CallerWorld struct {
 	Deps                           core.Deps
 	Served                         *api.ServerForTest
 	Beside                         []core.ApiRouteForTest
+	mounted                        []core.ApiRouteForTest
 	broker                         *ciphertokentest.StubBroker
 	Key                            *testserver.BrokerCaller
 	cookies                        map[string]*http.Cookie
@@ -485,7 +486,7 @@ func (w *CallerWorld) ForCaller(t *testing.T, mount CallerMount, kind CapturedCa
 		served := apptest.RegisterModules(mux, (*api.ServerLifetimeForTest(w.Served)), deps)
 		testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 		copy := *w
-		copy.Handler, copy.Served, copy.Deps, copy.Registry = mux, served, deps, deps.Metrics
+		copy.Handler, copy.Served, copy.Deps, copy.Registry, copy.mounted = mux, served, deps, deps.Metrics, nil
 		selected = &copy
 		w.SignIns[name] = selected
 	}
@@ -767,7 +768,10 @@ func (w *CallerWorld) projectsOf(t *testing.T) []string {
 
 func (w *CallerWorld) servedRoute(t *testing.T, mount CallerMount) core.ApiRouteForTest {
 	t.Helper()
-	routes := slices.Concat(api.ServerRoutesForTest(w.Served), w.Beside)
+	if w.mounted == nil {
+		w.mounted = api.ServerRoutesForTest(w.Served)
+	}
+	routes := slices.Concat(w.mounted, w.Beside)
 	method, pattern, _ := mount.Address()
 	at := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
 		return route.Method == method && route.Pattern == pattern

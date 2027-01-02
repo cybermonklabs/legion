@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // The server of another sign-in builds each route again. A mount keeps there what it was dealt, so the
@@ -48,6 +49,46 @@ func TestAMountKeepsWhatItWasDealtOnAnotherServer(t *testing.T) {
 	}
 	if whole == 0 {
 		t.Fatal("no route without cases is sent every caller")
+	}
+}
+
+// A mount is probed under the caller rule that it holds, an operation's too, and the world of another
+// sign-in takes the mount's hooks from its own server, not from the one that it was made of.
+func TestAProbeKeepsTheRuleAndTheServerOfItsMount(t *testing.T) {
+	if *captureCallerAnswers {
+		t.Skip("a capture is the walk of the test that captures")
+	}
+	t.Parallel()
+	listed, requests, _ := sharedCallerParts(t)
+	world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	mountOf := func(name string) callerfixture.CallerMount {
+		return listed[slices.IndexFunc(listed, func(mount callerfixture.CallerMount) bool { return mount.Name() == name })]
+	}
+	callerOf := func(id string) callerfixture.CapturedCaller {
+		callers := callerfixture.CapturedCallers()
+		return callers[slices.IndexFunc(callers, func(kind callerfixture.CapturedCaller) bool { return kind.Id == id })]
+	}
+	const admitted = "its handler's"
+	for _, name := range []string{"GET /api/v1/priorities", "GET /api/v2/priorities"} {
+		mount := mountOf(name)
+		built := callerfixture.CallerBuilt{Send: callerfixture.CallerSend{Method: mount.Method, Target: mount.Pattern}}
+		if answer := callerAnswersUnder(t, world, mount, callerMountRule(mount), callerOf("shared"), built); answer != admitted {
+			t.Errorf("%s answers the shared token under its own rule with %s, want %s", name, answer, admitted)
+		}
+		if answer := callerAnswersUnder(t, world, mount, routing.Caller{Kind: routing.CallerAdmin}, callerOf("shared"), built); answer == admitted {
+			t.Errorf("%s answers the shared token under the rule of an admin with %s, want a refusal", name, answer)
+		}
+	}
+
+	review := mountOf("PUT /api/v2/going-runs/{id}/plan-review")
+	built := requests[review.Name()](t, world, review)(t)
+	deps := api.ServerDepsForTest(world.Served)
+	own := deps.Store
+	deps.Store = storetest.Open(t)
+	answer := callerAnswersUnder(t, world, review, callerMountRule(review), callerOf("iap"), built)
+	deps.Store = own
+	if answer != admitted {
+		t.Errorf("%s answers the owner of the run on the server of another sign-in with %s, want %s: its key check read the store of the first server", review.Name(), answer, admitted)
 	}
 }
 

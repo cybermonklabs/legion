@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-const closeBasisPreviewText = " A status change to done may carry external_links, repo or parent only with dry_run: true. " +
-	"Dispatch checks the proposed comparison basis without storing any discovery or changing the issue. " +
-	"A new unjudged merged basis returns 409 ISSUE_CLOSE_BASIS_CHANGED."
-
 func (run *StatusChangeRun) readClosingChecks(ctx context.Context, steps []core.StatusChangeStep) error {
 	for key, edit := range run.Change.ClosingSteps(run.Key, steps) {
 		read, err := issuekit.Of(run.Server).ReadCloseChecks(ctx, key, edit, run.Change.DryRun)

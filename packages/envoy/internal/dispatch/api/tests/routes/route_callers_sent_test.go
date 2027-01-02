@@ -207,6 +207,7 @@ func (run *callerRun) tellsTheRule(t *testing.T, w *callerfixture.CallerWorld, m
 		route.Caller = rule
 		return rule.Kind == own.Kind || len(usecases.CallerRuleRefusalsForTest([]core.ApiRouteForTest{route}, nil)) > 0
 	})
+	compared := len(others)
 	for _, asked := range []struct{ sent, public bool }{{sent: true}, {sent: true, public: true}, {public: true}, {}} {
 		if len(others) == 0 {
 			break
@@ -246,6 +247,10 @@ func (run *callerRun) tellsTheRule(t *testing.T, w *callerfixture.CallerWorld, m
 		})
 	}
 	callerShowProjects(t, w, built.Target.Projects, false)
+	if compared > 0 && len(others) == compared {
+		run.Fail(passTold, "%s is %s, and no caller is answered otherwise under any of the %d other rules, so its callers hold it to no rule",
+			mount.Name(), requestkit.CallerKindNameForTest(own.Kind), compared)
+	}
 	for _, rule := range others {
 		run.Count(passTold, fmt.Sprintf("told by no caller: %s, which is %s, from %s", mount.Name(), requestkit.CallerKindNameForTest(own.Kind), requestkit.CallerKindNameForTest(rule.Kind)))
 	}

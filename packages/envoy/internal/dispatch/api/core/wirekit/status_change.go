@@ -12,8 +12,11 @@ const (
 
 type StatusChangeAnswer struct {
 	Issue   model.Issue         `json:"issue"`
-	Changed []StatusChangeEntry `json:"changed"`
+	Changed []StatusChangeEntry `json:"changed" nullable:"false"`
 }
+
+// AnswersIssue has the repeat of each answer that holds this one cut to the issues that its caller sees.
+func (StatusChangeAnswer) AnswersIssue() bool { return true }
 
 type StatusChangeEntry struct {
 	Key             string       `json:"key"`

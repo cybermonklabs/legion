@@ -286,6 +286,11 @@ func openAPIReach(t reflect.Type, into map[reflect.Type]bool, carried *[]reflect
 	}
 	into[t] = true
 	openAPIReachFields(t, into, carried)
+	if holder, ok := reflect.Zero(t).Interface().(interface{ UndecodedMembers() []any }); ok {
+		for _, held := range holder.UndecodedMembers() {
+			openAPIReach(reflect.TypeOf(held), into, carried)
+		}
+	}
 	if union, named := itemUnions[t]; named {
 		for _, value := range slices.Sorted(maps.Keys(union.Arms)) {
 			arm := union.Arms[value]

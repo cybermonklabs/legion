@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -256,10 +257,21 @@ func mixedBuildRequireStateAcross(t *testing.T, builds *twoBuilds, older, curren
 	if first.status != http.StatusOK || first.header.Get("Idempotency-Replayed") != "" {
 		t.Fatalf("the first supported state PUT: %s headers=%v", first, first.header)
 	}
+	withoutClose := func(body string) (kept, closed string) {
+		var answer struct {
+			Close json.RawMessage `json:"close"`
+		}
+		if err := json.Unmarshal([]byte(body), &answer); err != nil {
+			t.Fatalf("decode the answer of the state PUT: %v: %s", err, body)
+		}
+		return strings.Replace(body, `,"close":`+string(answer.Close), "", 1), string(answer.Close)
+	}
+	kept, _ := withoutClose(string(first.body))
 	for range 2 {
 		repeated := current.send(t, http.MethodPut, path, body, header)
-		if repeated.status != http.StatusOK || repeated.header.Get("Idempotency-Replayed") != "?1" || string(repeated.body) != string(first.body) {
-			t.Fatalf("the state PUT retry changed its answer: first=%s repeated=%s headers=%v", first, repeated, repeated.header)
+		again, closed := withoutClose(string(repeated.body))
+		if repeated.status != http.StatusOK || repeated.header.Get("Idempotency-Replayed") != "?1" || again != kept || !strings.Contains(closed, `"state":"closed"`) {
+			t.Fatalf("the state PUT retry changed its answer or states no close: first=%s repeated=%s headers=%v", first, repeated, repeated.header)
 		}
 	}
 	for _, reader := range []*dispatchProcess{older, current} {

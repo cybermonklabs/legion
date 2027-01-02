@@ -42,8 +42,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"409 ISSUE_CLOSED; a done of an issue of a project DISPATCH_PARENT_STATUS_RULE_PROJECTS lists while an issue " +
 			"below it is open is 409 PARENT_STATUS_CONFLICT, and a reopen moves each closed issue of such a project above " +
 			"it to in_progress in the same write; a parent that moved at every lock attempt is 409 PARENT_CONTENDED. " +
-			childReopenRuleText +
-			ChildStatusRightsText +
+			issuekit.ChildReopenRuleText +
+			issuekit.ChildStatusRightsText +
 			"Closing the issue (status done) withdraws its open asks and " +
 			"releases its claim; reopening it opens those asks again. 404 ISSUE_NOT_FOUND. The Legion " +
 			"daemon calls this route, and a build without it answers its router's 404 NO_ROUTE." + issuekit.IssueCloseChecksText,
@@ -83,29 +83,29 @@ type issueStatusWriteInput struct {
 	Actor       *model.Actor `json:"actor"`
 }
 
-func (input issueStatusWriteInput) refusal() error {
+func (input issueStatusWriteInput) call() (core.IssueWriteCall, error) {
 	switch {
 	case input.Status == nil:
-		return core.Errorf(apicode.StatusWriteInput, "status is required")
+		return core.IssueWriteCall{}, core.Errorf(apicode.StatusWriteInput, "status is required")
 	case input.ExpectedSeq == nil:
-		return core.Errorf(apicode.StatusWriteInput, "expected_sequence is required: the write is fenced at the sequence its caller read")
+		return core.IssueWriteCall{}, core.Errorf(apicode.StatusWriteInput, "expected_sequence is required: the write is fenced at the sequence its caller read")
 	case !core.IsWriteID(input.WriteID):
-		return core.Errorf(apicode.StatusWriteInput, "write_id must be a UUID: 36 characters, of version 1 to 8 and the RFC 9562 variant")
+		return core.IssueWriteCall{}, core.Errorf(apicode.StatusWriteInput, "write_id must be a UUID: 36 characters, of version 1 to 8 and the RFC 9562 variant")
 	}
-	return nil
+	return core.IssueWriteCall{
+		Fields:  core.UpdateIssueInput{Status: input.Status, ExpectedSeq: input.ExpectedSeq, Actor: input.Actor},
+		WriteID: input.WriteID,
+	}, nil
 }
 
 func (s *Server) createIssueStatusWrite(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	body := core.V2Body[issueStatusWriteInput](r)
-	if err := body.refusal(); err != nil {
+	call, err := core.V2Body[issueStatusWriteInput](r).call()
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.answerIssueWrite(w, r, core.IssueWriteCall{
-		Fields:  core.UpdateIssueInput{Status: body.Status, ExpectedSeq: body.ExpectedSeq, Actor: body.Actor},
-		WriteID: body.WriteID,
-	})
+	s.answerIssueWrite(w, r, call)
 }

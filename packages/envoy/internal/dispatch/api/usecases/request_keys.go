@@ -38,6 +38,9 @@ func KeyedMethod(route core.ApiRoute) bool {
 	return false
 }
 
+// KeyedWrites is handler as a write that runs once under its Idempotency-Key. The request's viewer is read
+// before the key is claimed, so a repeat reads the caller's access again before it shows the kept answer:
+// access that ended since would still pass.
 func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	method, pattern := mounted.Method, mounted.Pattern
 	wildcards := core.PatternWildcards(pattern)
@@ -46,8 +49,6 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 	base := mounted.Keyed()
 	if missing := mounted.HidesRow; missing != nil {
 		base.ReadsRow = func(w http.ResponseWriter, r *http.Request) bool {
-			// The request's viewer was read before the key was claimed, so access that ended since would
-			// still pass: a repeat reads the caller's access again before it shows the kept answer.
 			ctx, _, err := core.SnapshotViewerOf(r.Context(), s.Deps.Store.Pool)
 			if err != nil && !errors.Is(err, core.ErrNoRequestViewer) {
 				s.WriteHandlerError(&core.ReplayedRefusal{ResponseWriter: w}, r, err)
@@ -72,6 +73,10 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		if mounted.KeyedFor != nil {
 			if selected, ok := mounted.KeyedFor(r); ok {
 				route = selected
+			}
+			if route.Fault != nil {
+				s.WriteHandlerError(w, r, route.Fault)
+				return
 			}
 		}
 		if prepared == nil {
@@ -181,8 +186,10 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			}
 		}()
 		var dropsAnswer, readChecked, outsideMayStand atomic.Bool
+		var leftOut atomic.Pointer[[]string]
 		runs := context.WithValue(detached, core.RequestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, core.DropKeyedAnswerKey{}, &dropsAnswer)
+		runs = context.WithValue(runs, core.LeftOutOfKeptKey{}, &leftOut)
 		runs = context.WithValue(runs, core.ReadCheckPassedKey{}, &readChecked)
 		runs = context.WithValue(runs, RequestClientKey{}, r.Context())
 		runs = context.WithValue(runs, core.OutsideWriteMayStandKey{}, &outsideMayStand)
@@ -190,6 +197,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		prepared.Attempts = &core.KeyedAttempts{
 			Begin: func() {
 				dropsAnswer.Store(false)
+				leftOut.Store(nil)
 				readChecked.Store(false)
 				outsideMayStand.Store(false)
 			},
@@ -217,6 +225,8 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			KeepsAnswer:             keepsAnswer && !dropsAnswer.Load() && (!releasesRefusals || answer.FinalStatus()/100 != 4),
 			AnsweredBeforeReadCheck: route.ReadsRow != nil && !readChecked.Load() || hidesPathTarget(r),
 			OutsideMayStand:         outsideMayStand.Load(),
+			LeavesOut:               leftOut.Load(),
+			NeedsPoint:              route.NeedsPoint,
 		})
 		if named && !keepsSteps {
 			answer.ReplaceBody(refusal)
@@ -451,7 +461,7 @@ func (s *Server) answerHeldKey(
 		return true
 	}
 	answered := state == core.KeyRecovered || state == core.KeyCommitted || state == core.KeyAnswered
-	if answered && !s.seesKept(w, r, mounted, route, held) {
+	if answered && !s.seesKept(w, r, mounted, route, held, state) {
 		held.NoteChargedSession(r.Context())
 		return true
 	}

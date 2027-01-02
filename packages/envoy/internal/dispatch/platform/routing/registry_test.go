@@ -131,11 +131,6 @@ type withEmbeddedPointer struct {
 	Own string `json:"own"`
 }
 
-func (withEmbeddedPointer) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
-	s.Required = slices.DeleteFunc(s.Required, func(name string) bool { return name == "inner" })
-	return s
-}
-
 type requiredHolder struct {
 	Answer   answerRequired      `json:"answer"`
 	Body     bodyRequired        `json:"body"`

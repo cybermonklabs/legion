@@ -11,31 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
-
-type issueCloseRefusalBody struct {
-	core.IssueCloseRecord `dispatch:"private"`
-	Outcome               string `json:"outcome" enum:"refused"`
-	Code                  string `json:"code" enum:"CLOSE_REVISION_STALE,CLOSE_CHILD_OPEN,CLOSE_PULL_REQUEST_OPEN,CLOSE_DELIVERY_MISSING,CLOSE_CHECK_FAILED,CLOSE_CHECK_PENDING,CLOSE_DEFECT_OPEN,CLOSE_ASK_OPEN"`
-	Error                 string `json:"error"`
-}
-
-type issueCloseState struct {
-	Issue          string                       `json:"issue"`
-	Revision       int64                        `json:"revision" minimum:"0"`
-	State          string                       `json:"state" enum:"open,closed"`
-	Blockers       []issuekit.IssueCloseBlocker `json:"blockers" nullable:"false"`
-	Disposition    *string                      `json:"disposition" enum:"verified,ordinary,cancelled"`
-	CloseRequestID *string                      `json:"close_request_id" format:"uuid"`
-	CloseSequence  int64                        `json:"close_sequence,omitempty" minimum:"1"`
-	FoldedInto     string                       `json:"folded_into,omitempty"`
-	Reason         string                       `json:"reason,omitempty"`
-	Request        *core.IssueCloseRecord       `json:"request"`
-
-	Verification *issuekit.IssueCloseVerification `json:"verification,omitempty"`
-}
 
 var (
 	closeInputRefusal        = apicode.Refusal{Condition: apicode.CloseInputInvalid, Code: apicode.CloseInput}
@@ -63,6 +40,26 @@ func (s *Server) writeCloseRecord(w http.ResponseWriter, r *http.Request, record
 	core.WriteBody(w, r, code, 0, func(name string) any {
 		return issueCloseRefusalBody{IssueCloseRecord: record, Outcome: record.Outcome, Code: name, Error: record.Reason}
 	})
+}
+
+func closeReasonComment(ctx context.Context, q core.Queryer, issue string, closed int64) (*string, error) {
+	var comment string
+	err := q.QueryRow(ctx, `
+		select said.payload->>'id'
+		from events closing
+		join events said on said.issue_key = closing.issue_key and said.created_at = closing.created_at and said.seq > closing.seq
+		join comments on comments.id = (said.payload->>'id')::uuid and comments.deleted_at is null
+		where closing.issue_key = $1 and closing.seq = $2 and said.type in ('comment.created', 'message.created')
+		  and said.actor->>'kind' = closing.actor->>'kind' and said.actor->>'id' = closing.actor->>'id'
+		order by said.seq limit 1
+	`, issue, closed).Scan(&comment)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the comment that says why %s closed: %w", issue, err)
+	}
+	return &comment, nil
 }
 
 func readNewestCloseRecord(ctx context.Context, q core.Queryer, issue string) (*core.IssueCloseRecord, error) {

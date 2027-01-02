@@ -110,7 +110,8 @@ func LeaveOut(ctx context.Context, members ...string) {
 // the caller checked against an actor the body supplies. Person is the acting person, after its scope
 // check. Admitted is the caller the route's gate admitted, and whether it is a person at a browser.
 // Principal is the verified principal that a browser's sign-in names for person: served is false where
-// the deployment's sign-in names none. Viewer is what the admitted caller sees on ctx, the request's
+// the deployment's sign-in names none. Writer is From's actor as the writer of an issue, with the credential and
+// the project that the request was admitted with. Viewer is what the admitted caller sees on ctx, the request's
 // context or one made from it: the viewer the sight gate read, where it read one.
 type Callers struct {
 	Optional  func() (actor any, human bool, err error)
@@ -119,6 +120,7 @@ type Callers struct {
 	Admitted  func() (actor any, human bool, err error)
 	Principal func(person string) (principal any, verified, served bool, err error)
 	Viewer    func(ctx context.Context) (any, error)
+	Writer    func(supplied any) (any, error)
 }
 
 // NewCallers resolves the optional caller and the acting person each at most once, when a
@@ -157,17 +159,71 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // AuthorizeRequestKey and AuthorizeStoredSuccess hold a keyed write to what its caller may do now,
 // before the server answers it from what it stored under the key. The first runs before the key is
 // looked up. The second gets the body of the stored success, before it is answered again, and answers what this
-// caller gets: that body, or a cut of it. An error of either refuses the request, and a nil hook checks nothing.
+// caller gets: that body, or a cut of it. An error of either refuses the request, and a nil hook checks nothing,
+// but for a Recovery under ReplaysEach: there a stored success with no recovery point is answered again only by
+// AuthorizeStoredSuccess, and is refused where that is nil.
 //
 // Recovery answers the repeat of a write that was committed and whose answer was lost. A binding without
 // one has such a repeat refused, since the server knows only that the write stands.
+//
+// WithholdsStoredSuccess gets the same body before that, and says whether it names something that the caller
+// cannot read now. Where it does, the server answers that the write stands and gives no part of that body, and the
+// write does not run again. An error refuses the request. The server keeps no 4xx answer of an operation with this
+// hook under the key, since a refusal can name the same thing, so a repeat of a refused write runs again.
+//
+// KeyedFor selects the rule for a repeat by what one request asks. It runs for each request, with a key or
+// without, after AuthorizeRequestKey and before the key is looked up. Where selected is false, the other hooks are
+// the rule. At an address that the server's decoder reads (ReadByDecoder), the hook finds the body in request.Body
+// and request.Members. At one that Huma reads (ReadByHuma), only request.Raw is there, for ReadJSON. A body that it
+// cannot read there selects nothing, since Huma refuses the request next.
 type Hooks struct {
 	Project                func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	DocumentOwner          func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	ID                     func(ctx context.Context, viewer any, path PathValues, hole, prefix string) (id string, err error)
 	AuthorizeRequestKey    func(ctx context.Context, request *Request) error
 	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
+	KeyedFor               func(ctx context.Context, request *Request) (rule KeyedRule, selected bool)
 	Recovery               *Recovery
+	WithholdsStoredSuccess func(ctx context.Context, request *Request, stored []byte) (withheld bool, err error)
+}
+
+// KeyedRule is the rule for a repeat that KeyedFor selects for one request, in the place of the binding's own hooks.
+//
+// Unkeyed is a request that takes no Idempotency-Key: one that it brings is not looked up and keeps nothing, so the
+// write runs each time it is sent. That holds for a step of an invocation too, unless KeyedInInvocation is set: such
+// a step takes its key, and the binding's own hooks are its rule.
+//
+// ReadsRow is whether the caller may still read what the write is on, and its error refuses the repeat. It runs
+// before an answer of Recovery, and before a kept answer whose handler called core.MarkReadCheckPassed. Any other
+// kept answer goes back with no such check, a success too, so a handler under this rule makes that call as soon as
+// it has let the caller through.
+//
+// AuthorizeStoredSuccess and Recovery are as in Hooks, and stand together under ReplaysEach alone. The Recovery
+// may answer another type than the operation's output, so whoever returns the rule answers a form that the
+// operation's document states. Neither goes with a KeptAnswer that names something, since the repeat would then
+// pass its check. Resumes is Policy.Resumes for this request alone.
+type KeyedRule struct {
+	Unkeyed                bool
+	KeyedInInvocation      bool
+	Resumes                bool
+	ReadsRow               func(ctx context.Context, request *Request) error
+	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
+	Recovery               *Recovery
+}
+
+// Fault is why the rule cannot hold, for the server, which then refuses the request before its handler runs.
+func (rule KeyedRule) Fault() error {
+	if rule.Recovery == nil {
+		return nil
+	}
+	body, has := rule.Recovery.output.FieldByName("Body")
+	switch {
+	case rule.AuthorizeStoredSuccess != nil && rule.Recovery.Replays != ReplaysEach:
+		return errors.New("the rule that KeyedFor selected gives a Recovery and AuthorizeStoredSuccess, and both stand together under ReplaysEach alone")
+	case !has || body.Type.Kind() == reflect.Func:
+		return fmt.Errorf("the rule that KeyedFor selected gives a Recovery that answers the Body of a %s, which has no JSON there", rule.Recovery.output)
+	}
+	return nil
 }
 
 // PathValues is the values of a route pattern's wildcards, as an *http.Request holds them.
@@ -312,8 +368,9 @@ type Layer struct {
 
 // Compose registers each binding on api behind the policy layer, at each version of the API that
 // serves its operation. Before it serves anything, it refuses a binding whose form does not match its
-// operation, one that lacks a lookup its policy reads, so no nil lookup is reached at request time, and
-// one whose input its reader at a version cannot read.
+// operation, one that lacks a lookup its policy reads, so no nil lookup is reached at request time, one
+// whose input its reader at a version cannot read, and one whose Recovery cannot answer a repeat of its
+// operation.
 //
 // Huma answers a typed operation as one that accepts application/json, since the server answers JSON
 // whatever the client accepts; the handler reads the headers that the client sent. Two operations of

@@ -262,6 +262,12 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 }
 
 func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall) (IssueWriteResult, error) {
+	if call.Gates != nil {
+		if err := RefuseDesignGateWriter(ctx, s.Database(), call.Writer, call.Key); err != nil {
+			return IssueWriteResult{}, err
+		}
+		core.MarkReadCheckPassed(ctx)
+	}
 	read, err := ReadIssueWrite(ctx, s.Database(), call)
 	if err != nil {
 		return IssueWriteResult{}, err
