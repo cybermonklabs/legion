@@ -90,3 +90,8 @@ Written 2027-01-02, 05:35Z. The pod's disk goes with the migration today. Everyt
 - Jobs, all as they should be: red `legion-rt-dm8zs`, `legion-rt-sq98m`; green at 2dcb0b042 `legion-rt-lpd7l` (lanes), `legion-rt-x6k8w` (the rest, 21 of 21).
 - #22220 was still open at 14:12Z; the controller is asked. The real merge: `real-merge.sh <main>`. It carries the trial's change and had no conflict on main b8100733a with #22220.
 - #22472's head 44a1431c2 is a merge of main alone: nothing to change in #22571.
+
+## 14:20Z
+- The controller: #22220 comes with the train's next landing (READY only at 14:07Z). It sends the merge commit. Then `real-merge.sh <main>`, and compare that main with `161690f9dd16` (the suite's main): run again only the tests that the changes in between reach.
+- Whole suite and the other suites run at `b99a7ac310362fe986c370e94483984741cb830b` (`scratch/INFRA-8524-lanes-on-main-4`): `job-suite-4.log`, `job-rest-4.log`.
+- #22571 on that tree with #22472: `73b5b925121e268f0440515f6f200f909f7aec69` (`scratch/INFRA-8524-sessions-on-main`), three commits: f2b58ad1d and 17951a4f7 carried, and the new one, "an alert topic that hangs holds up no lane". Its test without the change: `b3af9b255` (`scratch/INFRA-8524-alert-red`). Jobs `alert-red` (has to fail) and `alert-green`. Cherry-pick these three onto main when #22269 and #22472 are there.
