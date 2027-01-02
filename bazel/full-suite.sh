@@ -22,11 +22,18 @@ full_suite_resource_args() {
     "$((milli_cpu / 1000))" "$((milli_cpu % 1000))" "$memory_mb"
 }
 
+full_suite_ref_args() {
+  local head=$1 base=$2
+  if [[ $head == "$base" ]]; then
+    printf -- '--repo_env=GITHUB_REF=refs/heads/main\n'
+  fi
+}
+
 full_suite() {
   set -euo pipefail
   local head base previous started bazel_started ended status=0 resources snapshots
   local bindir=$RUNNER_TEMP/census-bin cache=$XDG_CACHE_HOME/disk out=/work/mainwatch
-  local -a resource_args
+  local -a resource_args ref_args
   resources=$(full_suite_resource_args /sys/fs/cgroup)
   mapfile -t resource_args <<< "$resources"
   head=$(git rev-parse HEAD)
@@ -41,6 +48,7 @@ full_suite() {
   bash bazel/fetch-main-history.sh
   /work/bin/rt-npm-cache bun install --frozen-lockfile --ignore-scripts
   base=$(git merge-base HEAD origin/main)
+  mapfile -t ref_args < <(full_suite_ref_args "$head" "$base")
   snapshots=$(mktemp -d "$RUNNER_TEMP/change-base.XXXXXX")
   snapshots=$snapshots/snapshots
   python3 bazel/stage-change-base.py --fetch-missing-blobs "$base" "$snapshots"
@@ -51,7 +59,7 @@ full_suite() {
   "$bindir/bazel" --host_jvm_args=-Xmx96g test --config=ci --keep_going \
     --config=go-tag-action-reuse \
     "--disk_cache=$cache" --nocache_test_results --remote_download_minimal \
-    "${resource_args[@]}" \
+    "${resource_args[@]}" "${ref_args[@]}" \
     "--repo_env=LEGION_BASE_SHA=$base" --repo_env=LEGION_BASE_KIND=merged-range \
     "--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots" "--repo_env=TWO_BUILDS_PREVIOUS=$previous" \
     "--build_metadata=COMMIT_SHA=$head" --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion \
