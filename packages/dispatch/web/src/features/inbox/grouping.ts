@@ -1,6 +1,7 @@
 import { UNASSIGNED_FILTER_VALUE } from "../../api/inbox-one-read";
 import { carriesEveryLabel, labelKey } from "../../components/list/label-match";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../../components/list/urgency-words";
+import { ALL_GROUP_KEY } from "../../components/list-pane/list-types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxFilterField } from "../refs/page-routes";
 import {
@@ -43,7 +44,7 @@ export const LATER_GROUP_KEY = "later";
 
 export const DEFAULT_FOLDED_GROUPS: readonly string[] = [LATER_GROUP_KEY];
 
-export const ALL_GROUP_KEY = "all";
+export { ALL_GROUP_KEY };
 
 export function dimensionValue(
   row: InboxListRow,

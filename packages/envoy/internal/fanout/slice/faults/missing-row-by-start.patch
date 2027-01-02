@@ -6,7 +6,7 @@ diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/inter
  		s.rowCopy = s.row.Copy
  	}
 -	passed := newestPassed(start.Lists, start.Place.LogSeq)
-+	passed := newestPassed(start.Lists, lookStart(start.Place).Seq)
++	passed := newestPassed(start.Lists, look.StartOf(start.Place).Seq)
  	entries := c.lookAtLists(start, passed)
  	for _, list := range start.Lists {
  		entries = append(entries, list.Entry)

@@ -341,7 +341,7 @@ func TestIssueListIncludeStepsRowAndTheStepsPagesAfterItReadEveryRunOnce(t *test
 func TestIssueListIncludeStepsReadsAPagesRunsInAFixedNumberOfStatements(t *testing.T) {
 	t.Parallel()
 	counter := &testserver.RoundTrips{}
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: counter})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: counter})
 	apitest.CreateListedIssues(t, handler, "LEG", 20)
 	var listed struct {
 		Items []includedStepsRow `json:"items"`
@@ -354,15 +354,20 @@ func TestIssueListIncludeStepsReadsAPagesRunsInAFixedNumberOfStatements(t *testi
 		t.Fatalf("%s answered %d rows, want 20", order, len(listed.Items))
 	}
 	ran := map[string]int{}
-	for index, row := range listed.Items {
-		ran[row.Key] = 1
-		if index == 0 || index == len(listed.Items)-1 {
-			ran[row.Key] = 201
+	apitest.AccessWrite(t, database, "write the runs of the listed issues", func(tx pgx.Tx) error {
+		for index, row := range listed.Items {
+			ran[row.Key] = 1
+			if index == 0 || index == len(listed.Items)-1 {
+				ran[row.Key] = 201
+			}
+			for run := range ran[row.Key] {
+				if err := putRunPastTheRoutes(t.Context(), tx, row.Key, uuid.NewString(), "a", apitest.StepStart.Add(time.Duration(run)*time.Minute)); err != nil {
+					return err
+				}
+			}
 		}
-		for run := range ran[row.Key] {
-			apitest.StartRun(t, handler, "LEG", row.Key, "a", "implementer", 1, 1, apitest.StepStart.Add(time.Duration(run)*time.Minute))
-		}
-	}
+		return nil
+	})
 	sent := func(path string, rows, past int, included bool) int {
 		t.Helper()
 		response := apitest.CountedGet(t, handler, path)

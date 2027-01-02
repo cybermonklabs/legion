@@ -45,7 +45,7 @@ export async function flooredRelay(session: string, cleanup: Cleanup, url: strin
     async tick() {
       if (lastPayload === undefined || lastSeq === undefined)
         throw new Error("tick() called before any frame was released")
-      await sendRelayFrame({
+      return await sendRelayFrame({
         connection,
         newHeaders: headers,
         sessionID: session,

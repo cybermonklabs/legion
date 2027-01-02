@@ -140,8 +140,9 @@ var ErrSearchItemsRebuilt = errors.New("search_items is being rebuilt, so its se
 // segments in the session that writes one. It wrote nothing out.
 var ErrSearchIndexJoinsInWrites = errors.New("a search index still joins segments in its writes, so it is written out after LeaveSearchIndexJoinsToSteps")
 
-// ErrSearchIndexStepBusy is the answer of CompactSearchIndex and WriteOutSearchIndexes where one waited for
-// a lock until its lock timeout before it began its work on an index.
+// ErrSearchIndexStepBusy is the answer of CompactSearchIndex, WriteOutSearchIndexes and
+// LeaveSearchIndexJoinsToSteps where one waited for a lock until its lock timeout before it began its work
+// on an index.
 var ErrSearchIndexStepBusy = errors.New("the work on a search index waited for a lock until its lock timeout and did nothing")
 
 // ErrSearchIndexStepBesideVacuum is CompactSearchIndex's answer where a VACUUM or an ANALYZE of
@@ -310,13 +311,25 @@ func SearchIndexLevelFull(levels []int32) bool {
 }
 
 // CompactFullSearchIndex is CompactSearchIndex for an index that leaves its joins to the steps. It joins
-// nothing where no level is full (SearchIndexLevelFull). It looks under the lease, because another process's
-// step since the caller's look would leave a step of more than 4 GB as the next one. So a step joins 4 GB at
-// most, but for the segments of an index that was built with the option on: those all have level 0, whatever
-// their size. A limit above 0 takes the place of the step's statement_timeout where a cut step loses no page
-// (searchIndexStepLimitQuery).
-func (s *Store) CompactFullSearchIndex(ctx context.Context, index string, limit time.Duration) (step SearchIndexStep, err error) {
-	return s.compactSearchIndex(ctx, index, SearchIndexLevelFull, limit)
+// nothing where no level is full (SearchIndexLevelFull), or where segments were joined since the caller counted
+// them: another process's step would leave a step of more than 4 GB as the next one, or old pages that the
+// caller knows nothing of, for which its limit can be too long. It looks under the lease, and the caller counts
+// again. So a step joins 4 GB at most, but for the segments of an index that was built with the option on: those
+// all have level 0, whatever their size. A limit above 0 takes the place of the step's statement_timeout where a
+// cut step loses no page (searchIndexStepLimitQuery).
+func (s *Store) CompactFullSearchIndex(ctx context.Context, counted SearchIndexLevels, limit time.Duration) (step SearchIndexStep, err error) {
+	return s.compactSearchIndex(ctx, counted.Index, func(levels []int32) bool {
+		return SearchIndexLevelFull(levels) && !searchIndexJoinedSince(counted.Levels, levels)
+	}, limit)
+}
+
+// searchIndexJoinedSince is whether segments of an index with these at its levels now were joined since counted. A
+// join changes the number at a level above the lowest, and without one only the lowest gains segments.
+func searchIndexJoinedSince(counted, levels []int32) bool {
+	if len(counted) == 0 || len(levels) == 0 {
+		return len(counted) != len(levels)
+	}
+	return levels[0] < counted[0] || !slices.Equal(levels[1:], counted[1:])
 }
 
 func (s *Store) compactSearchIndex(ctx context.Context, index string, due func(levels []int32) bool, shortLimit time.Duration) (step SearchIndexStep, err error) {
@@ -666,7 +679,9 @@ func (s *Store) searchIndexesSavedInto(ctx context.Context, condition string) ([
 // pg_repack answers by ending without its exchange. The change takes SHARE UPDATE EXCLUSIVE on the index
 // alone, which no search, no write of a search item, no step and no VACUUM conflicts with. Another change of
 // the index's options does, and so does a REINDEX CONCURRENTLY: beside one it returns
-// ErrSearchIndexStepBusy after searchIndexOptionLockTimeout.
+// ErrSearchIndexStepBusy after searchIndexOptionLockTimeout. The change waits for that lock before it does
+// anything, so it returns that however late PostgreSQL's answer arrives, where the time decides for a step
+// (ErrSearchIndexStepCut).
 func (s *Store) LeaveSearchIndexJoinsToSteps(ctx context.Context) error {
 	indexes, err := s.searchIndexesSavedInto(ctx, searchIndexesThatJoinInWrites)
 	if err != nil {
@@ -688,9 +703,12 @@ func (s *Store) leaveSearchIndexJoinsToSteps(ctx context.Context, index string) 
 	}
 	defer tx.Rollback(ctx)
 	lockTimeout = min(lockTimeout, searchIndexOptionLockTimeout)
-	started := time.Now()
 	if _, err := tx.Exec(ctx, lockTimeoutSetting(lockTimeout)+"; alter index "+pgx.Identifier{index}.Sanitize()+" set (compaction = 'manual')"); err != nil {
-		return errors.Join(searchIndexStepEnd(err, false, time.Since(started), lockTimeout), fmt.Errorf("leave the joins of %s to the steps: %w", index, err))
+		var busy error
+		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+			busy = ErrSearchIndexStepBusy
+		}
+		return errors.Join(busy, fmt.Errorf("leave the joins of %s to the steps: %w", index, err))
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the option of %s: %w", index, err)

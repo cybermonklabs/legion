@@ -8,9 +8,9 @@ It writes, into --out:
   projects.json    every project's key and name
   issues.jsonl     every issue: key, title, status, labels, rank, assignee, updated_at, parent
   documents.jsonl  every document with its latest version's markdown and version number
-  comments.jsonl   every comment of every issue, and of every project document
+  comments.jsonl   every comment of every issue, and of every project document, an issue's posts
+                   among them
   asks.jsonl       every ask of every issue, and of every project document
-  messages.jsonl   every message of every issue, replies flattened
   coverage.json    the server's own item counts per kind, for comparison with the fixture's
 
 Nothing here writes: every call is a GET, and a harvest of production is a read of production.
@@ -127,7 +127,6 @@ def main():
         return (
             read_items(dispatch, f"/api/v2/issues/{key}/comments"),
             read_items(dispatch, f"/api/v2/issues/{key}/asks"),
-            read_items(dispatch, f"/api/v2/issues/{key}/messages"),
         )
 
     def document_items(artifact_id):
@@ -137,18 +136,14 @@ def main():
         )
 
     unread_items = unread_documents = 0
-    with (JsonlWriter(out, "comments.jsonl") as comments, JsonlWriter(out, "asks.jsonl") as asks,
-          JsonlWriter(out, "messages.jsonl") as messages):
+    with JsonlWriter(out, "comments.jsonl") as comments, JsonlWriter(out, "asks.jsonl") as asks:
         for key, answer in chunked(issue_items, keys, workers, chunk, "issue items"):
             if isinstance(answer, Exception):
                 unread_items += 1
                 continue
-            issue_comments, issue_asks, issue_messages = answer
+            issue_comments, issue_asks = answer
             comments.writerows(comment_row(comment, key, None) for comment in issue_comments)
             asks.writerows(ask_row(ask, key, None) for ask in issue_asks)
-            thread_rows = []
-            flatten_threads(issue_messages, key, thread_rows)
-            messages.writerows(thread_rows)
 
         for artifact_id, answer in chunked(document_items, standalone_ids, workers, chunk):
             if isinstance(answer, Exception):
@@ -157,7 +152,7 @@ def main():
             document_comments, document_asks = answer
             comments.writerows(comment_row(comment, None, artifact_id) for comment in document_comments)
             asks.writerows(ask_row(ask, None, artifact_id) for ask in document_asks)
-    say(f"{comments.count} comments, {asks.count} asks, {messages.count} messages, {unread_items} issues unread, "
+    say(f"{comments.count} comments, {asks.count} asks, {unread_items} issues unread, "
         f"{unread_documents} project documents' comments and asks unread")
 
     try:
@@ -262,22 +257,6 @@ def ask_row(ask, issue_key, artifact_id):
         "state": ask.get("state") or "open",
         "created_at": ask["created_at"],
     }
-
-
-def flatten_threads(threads, issue_key, into):
-    """Every message of an issue's threads, each root before the replies of its thread."""
-    for root in threads:
-        for message in (root, *root["replies"]):
-            into.append(
-                {
-                    "id": message["id"],
-                    "issue_key": issue_key,
-                    "body": message["body"],
-                    "created_at": message["created_at"],
-                    "in_reply_to": message.get("in_reply_to"),
-                    "target": message.get("target"),
-                }
-            )
 
 
 def counts_only(coverage):

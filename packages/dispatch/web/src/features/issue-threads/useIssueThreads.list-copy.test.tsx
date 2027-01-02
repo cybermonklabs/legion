@@ -189,7 +189,6 @@ test("a lookup by address answered after a refusal leaves a Threads list begun a
     list,
     spyOn(api, "getAsk").mockReturnValue(lookupResponse.promise),
     spyOn(api, "getComment").mockRejectedValue(missing),
-    spyOn(api, "getMessage").mockRejectedValue(missing),
     spyOn(api, "getHandoff").mockRejectedValue(missing),
   ];
   const addressed = renderHook(() => useIssueThread(issue, ask.id, undefined), {

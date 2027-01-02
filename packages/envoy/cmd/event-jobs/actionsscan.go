@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"io"
 
-	"github.com/sjawhar/envoy/internal/dispatch/joblogrefusals"
+	"github.com/sjawhar/envoy/internal/joblogrefusals"
 )
 
 func scanActionsLog(input io.Reader, output io.Writer) error {

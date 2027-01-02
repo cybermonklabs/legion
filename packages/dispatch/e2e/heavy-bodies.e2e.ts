@@ -11,6 +11,7 @@ import {
   getIssue,
   putIssueState,
 } from "./api";
+import { openedTurnThread } from "./editor";
 import {
   bracketRun,
   calloutBracketRun,
@@ -235,7 +236,7 @@ test("Conversation draws a message of 8,000 list items without holding the main 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const card = page.locator('[data-turn^="message:"]');
+    const card = page.locator('[data-turn^="comment:"]');
     const measured = await measureDraw(page, {
       drawn: async () => {
         await expect(markdownBody(card).locator("li")).toHaveCount(8_000);
@@ -243,8 +244,9 @@ test("Conversation draws a message of 8,000 list items without holding the main 
       open: async () => {
         await page.goto(`/issues/${issue.key}/conversation`);
         await expect(card).toHaveCount(1);
+        await openedTurnThread(page, card);
       },
-      reset: new RegExp(`/api/v1/issues/${issue.key}/messages(\\?.*)?$`),
+      reset: new RegExp(`/api/v1/issues/${issue.key}/comments(\\?.*)?$`),
     });
     await expectSettled(card);
     record(measured);
@@ -362,16 +364,23 @@ const readTurns = 24;
 async function aConversationTheReaderHasRead(
   page: Page,
   title: string
-): Promise<{ readonly cards: Locator; readonly issue: { readonly key: string } }> {
+): Promise<{
+  readonly cards: Locator;
+  readonly issue: { readonly key: string };
+  readonly newest: string;
+}> {
   const issue = await seedIssue(title);
+  let newest = "";
   for (let turn = 1; turn <= readTurns; turn += 1) {
-    await createMessage(issue.key, { body: `Turn ${turn} is short and already formatted.` }, agent);
+    const body = `Turn ${turn} is short and already formatted.`;
+    newest = (await createComment(issue.key, { body }, agent)).id;
   }
   await putIssueState(issue.key, { last_read_seq: (await getIssue(issue.key)).last_seq });
   await page.goto(`/issues/${issue.key}/conversation`);
-  const cards = page.locator('[data-turn^="message:"]');
+  const cards = page.locator('[data-turn^="comment:"]');
   await expect(cards).toHaveCount(readTurns);
-  return { cards, issue };
+  await openedTurnThread(page, cards.first());
+  return { cards, issue, newest };
 }
 
 // SLOW(>=2s): the row loads a Conversation of `readTurns` turns, waits for it to come to rest -
@@ -382,7 +391,7 @@ test("a long message arriving above the reader keeps the turn they are reading w
   try {
     const page = await alice.newPage();
     await watchTheFill(page);
-    const { cards, issue } = await aConversationTheReaderHasRead(
+    const { cards, issue, newest } = await aConversationTheReaderHasRead(
       page,
       "A late fill above the reader"
     );
@@ -396,11 +405,11 @@ test("a long message arriving above the reader keeps the turn they are reading w
     );
     expect(before, "the turn the reader is on is on screen").not.toBeUndefined();
 
-    await createMessage(issue.key, { body: plainList }, agent);
-    const longCard = cards.first();
-    await expect(cards).toHaveCount(readTurns + 1);
-    await expect(markdownBody(longCard).locator("li")).toHaveCount(8_000);
-    await expectSettled(longCard);
+    await createComment(issue.key, { body: plainList, reply_to: newest }, agent);
+    const longReply = cards.first().locator("[data-reply]");
+    await expect(longReply).toHaveCount(1);
+    await expect(markdownBody(longReply).locator("li")).toHaveCount(8_000);
+    await expectSettled(longReply);
     await expectTheBodyFilledAcrossTasks(page);
 
     const after = (await reading.boundingBox())?.y;
@@ -448,7 +457,7 @@ test("a reader who scrolls while a long body above them fills keeps where they s
   try {
     const page = await alice.newPage();
     await watchTheFill(page);
-    const { cards, issue } = await aConversationTheReaderHasRead(
+    const { cards, issue, newest } = await aConversationTheReaderHasRead(
       page,
       "A reader scrolling through a late fill"
     );
@@ -463,11 +472,11 @@ test("a reader who scrolls while a long body above them fills keeps where they s
     expect(before, "the turn the reader is on is on screen").not.toBeUndefined();
 
     await scrollOnTheFirstBatch(page, -200);
-    await createMessage(issue.key, { body: plainList }, agent);
-    const longCard = cards.first();
-    await expect(cards).toHaveCount(readTurns + 1);
-    await expect(markdownBody(longCard).locator("li")).toHaveCount(8_000);
-    await expectSettled(longCard);
+    await createComment(issue.key, { body: plainList, reply_to: newest }, agent);
+    const longReply = cards.first().locator("[data-reply]");
+    await expect(longReply).toHaveCount(1);
+    await expect(markdownBody(longReply).locator("li")).toHaveCount(8_000);
+    await expectSettled(longReply);
     await expectTheBodyFilledAcrossTasks(page);
 
     const scrolled = await page.evaluate(() => window.__heavyBodiesReaderScrolled ?? 0);
@@ -535,7 +544,7 @@ test("Jump to latest keeps a newest long turn under the composer while it fills"
   try {
     const page = await alice.newPage();
     await watchTheFill(page);
-    const { cards, issue } = await aConversationTheReaderHasRead(
+    const { cards, issue, newest } = await aConversationTheReaderHasRead(
       page,
       "A late fill at the newest turn"
     );
@@ -547,11 +556,11 @@ test("Jump to latest keeps a newest long turn under the composer while it fills"
     );
 
     await jumpToLatestOnTheFirstBatch(page);
-    await createMessage(issue.key, { body: plainList }, agent);
-    const newest = cards.first();
-    await expect(cards).toHaveCount(readTurns + 1);
-    await expect(markdownBody(newest).locator("li")).toHaveCount(8_000);
-    await expectSettled(newest);
+    await createComment(issue.key, { body: plainList, reply_to: newest }, agent);
+    const longReply = cards.first().locator("[data-reply]");
+    await expect(longReply).toHaveCount(1);
+    await expect(markdownBody(longReply).locator("li")).toHaveCount(8_000);
+    await expectSettled(longReply);
     await expectTheBodyFilledAcrossTasks(page);
 
     const placed = await page.evaluate(() => window.__heavyBodiesJumpPlaced);
