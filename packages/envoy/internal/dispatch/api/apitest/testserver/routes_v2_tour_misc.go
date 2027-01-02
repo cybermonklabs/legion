@@ -7,7 +7,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 
@@ -253,14 +252,6 @@ func miscTourSteps() []TourStep {
 			},
 		},
 		{
-			Method: http.MethodGet, Pattern: "/going-actions", Status: http.StatusOK,
-			Setup: asAlice(nil),
-		},
-		{
-			Method: http.MethodGet, Pattern: "/going-actions", Name: "a page of it", Status: http.StatusOK,
-			Setup: asAlice(url.Values{"limit": {"2"}, "offset": {"1"}}),
-		},
-		{
 			Method: http.MethodPost, Pattern: "/going-requests", Status: http.StatusCreated,
 			Setup: func(*testing.T, *RouteTour) TourRequest {
 				return TourRequest{Body: map[string]any{"words": "Which way does the tour go?"}, As: alice}
@@ -397,39 +388,6 @@ func miscTourSteps() []TourStep {
 			Method: http.MethodPost, Pattern: "/markdown-file-round-trips", Status: http.StatusOK,
 			Setup: func(*testing.T, *RouteTour) TourRequest {
 				return TourRequest{Body: map[string]any{"file": []byte("1. one\n1. two\n")}, As: alice}
-			},
-		},
-		{
-			Method: http.MethodGet, Pattern: "/ci-verification", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				issue := tour.Issue(t)
-				project, _, _ := strings.Cut(issue.Key, "-")
-				SetDefaultRepository(t, tour.Handler, project, "acme/widgets")
-				return TourRequest{Query: url.Values{
-					"issue": {issue.Key}, "owner": {"acme"}, "repo": {"widgets"}, "number": {"17"},
-					"sha": {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-				}, As: alice}
-			},
-		},
-		{
-			Method: http.MethodGet, Pattern: "/ci-reconcile-passes", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				apitest.EndedCIPass(t, tour.Database, uuid.NewString(), time.Minute, "complete")
-				return TourRequest{Query: url.Values{"limit": {"5"}}, As: alice}
-			},
-		},
-		{
-			Method: http.MethodGet, Pattern: "/covered-repositories", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				apitest.SeedExec(t, tour.Database, "a merged head of the tour", `
-					insert into pull_request_heads (repo, number, head_sha, state)
-					values ('acme/toured', 1, '0123456789abcdef0123456789abcdef01234567', 'merged')
-					on conflict do nothing
-				`)
-				caller := NewBrokerCaller(t)
-				token := "a-tour-token-for-a-service-" + uuid.NewString()
-				tour.BrokerSays(token, apitest.PersonlessAccountToken(caller.Jkt))
-				return TourRequest{Query: url.Values{"limit": {"5"}}, As: TourCaller{Token: token, Broker: caller}}
 			},
 		},
 		{

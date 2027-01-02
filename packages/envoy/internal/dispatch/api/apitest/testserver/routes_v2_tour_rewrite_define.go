@@ -4,7 +4,6 @@ package testserver
 
 import (
 	"net/http"
-	"net/url"
 	"testing"
 
 	"github.com/google/uuid"
@@ -94,13 +93,6 @@ func rewriteDefineTourSteps() []TourStep {
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				tour.definition(t)
 				return TourRequest{As: alice}
-			},
-		},
-		{
-			Method: http.MethodGet, Pattern: "/words", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				tour.definition(t)
-				return TourRequest{Query: url.Values{"reader": {"alice"}}, As: alice}
 			},
 		},
 	}

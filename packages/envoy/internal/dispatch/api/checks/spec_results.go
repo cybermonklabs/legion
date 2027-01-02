@@ -44,11 +44,6 @@ type specCheckResultsV2Query struct {
 	core.PageQuery `dispatch:"private"`
 }
 
-type specCheckRunReadsV2Query struct {
-	Commit         string `query:"commit" required:"true"`
-	core.PageQuery `dispatch:"private"`
-}
-
 type specCheckResults struct {
 	Results  []model.SpecCheckResult  `json:"results"`
 	RunReads []model.SpecCheckRunRead `json:"run_reads" nullable:"false"`
@@ -276,19 +271,6 @@ func (s *Server) listSpecCheckResultsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, core.PageOf(results, query.PageQuery))
-}
-
-func (s *Server) listSpecCheckRunReadsV2(w http.ResponseWriter, r *http.Request) {
-	query, project := core.V2Query[specCheckRunReadsV2Query](r), r.PathValue("key")
-	if !s.RequireProjectV2(w, r, project) || !requireSpecCommit(w, r, query.Commit, "run reads") {
-		return
-	}
-	reads, err := specresults.ReadsAt(r.Context(), s.Deps.Store.Pool, project, query.Commit)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(reads, query.PageQuery))
 }
 
 func (s *Server) readSpecCheckResults(ctx context.Context, project, commit, check string) (specCheckResults, error) {

@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchlog"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -74,7 +74,7 @@ func TestTheArchitectureStartMarkAndItsReadEndWhileStandardErrorIsHeld(t *testin
 			select from duty_passes where lease = $1 and boundary > $2)`, embedqueue.ReportLease, held).Scan(&recorded); err != nil {
 			t.Fatalf("read the pass's record: %v", err)
 		}
-		leased, err := duty.LeaseHeld(reading, database.Pool, embedqueue.ReportLease)
+		leased, err := dutytest.LeaseHeld(reading, database.Pool, embedqueue.ReportLease)
 		if err != nil {
 			t.Fatal(err)
 		}

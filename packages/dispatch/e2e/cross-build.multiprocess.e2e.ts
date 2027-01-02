@@ -1345,9 +1345,9 @@ test(`a page of ${builds.a} against the server of ${builds.b} reads its referenc
   }
 });
 
-// SLOW(>=2s): an issue written through A with a document removed, restores tried and a check's
+// SLOW(>=2s): an issue written through A with a document removed and a check's state settled.
 // If this test fails because it is brittle, delete it.
-test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, the Pinned and the History of an issue whose documents ${builds.a} removed, whose restores it was asked for and whose check state it settled, with no failed region`, async ({
+test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, the Pinned and the History of an issue whose documents ${builds.a} removed and whose check state it settled, with no failed region`, async ({
   browser,
 }) => {
   if (noRollbackBuild !== undefined) console.log(noRollbackBuild);
@@ -1368,7 +1368,7 @@ test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, t
       { project: "XB", spec: "# Rollback\n\nThe spec.\n", title: "Rolled back" },
       onA
     );
-    const notes = await createIssueArtifact(
+    await createIssueArtifact(
       issue.key,
       { content: "# Notes\n\nWritten before the rollback.\n", name: "Notes" },
       onA
@@ -1424,19 +1424,13 @@ test(`a rollback: with ${builds.b} serving alone, its page draws the Activity, t
       .toBe("no/no_result 0");
     const asAlice = { ...(await userHeaders("alice", "a")), ...pinnedTo("a") };
     const answers: string[] = [];
-    for (const [method, path] of [
-      ["DELETE", `/api/v1/artifacts/${spare.artifact.id}`],
-      ["POST", `/api/v1/artifacts/${spare.artifact.id}/restores`],
-      ["POST", `/api/v2/artifacts/${spare.artifact.id}/restores`],
-      ["POST", `/api/v1/artifacts/${notes.artifact.id}/restores`],
-      ["DELETE", `/api/v1/artifacts/${spare.artifact.id}`],
-    ] as const) {
+    const path = `/api/v1/artifacts/${spare.artifact.id}`;
+    for (let attempt = 0; attempt < 2; attempt++) {
       const answer = await fetch(new URL(path, baseUrl), {
-        body: method === "POST" ? "{}" : undefined,
         headers: { ...asAlice, "Content-Type": "application/json" },
-        method,
+        method: "DELETE",
       });
-      answers.push(`${method} ${path}: ${answer.status}`);
+      answers.push(`DELETE ${path}: ${answer.status}`);
     }
     test.info().annotations.push({ description: answers.join("; "), type: "A's answers" });
     const events = await getIssueEvents(issue.key, {}, onA);

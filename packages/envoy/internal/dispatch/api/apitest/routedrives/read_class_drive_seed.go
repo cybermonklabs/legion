@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -99,14 +98,12 @@ func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, sampl
 	sessions := make([]string, 0, samples)
 	interests := make(map[string][]string, samples)
 	windowRepos := make([]string, 0, samples)
-	windowCaps := make(mergewindow.QueueCaps, samples)
 	for i := range samples {
 		project, session, _ := apitest.DriveSampleIdentity(i)
 		sessions = append(sessions, strings.ReplaceAll(apitest.DriveSessionsJSON[1:len(apitest.DriveSessionsJSON)-1], apitest.DriveSession, session))
 		interests[session] = []string{"notifications.dispatch.issue." + project + "-1.>", "notifications.dispatch.document." + project + ".>"}
 		owner, repo := apitest.DriveWindowRepository(i)
 		windowRepos = append(windowRepos, owner+"/"+repo)
-		windowCaps[owner+"/"+repo] = apitest.DriveWindowCap
 	}
 	githubBase := world.Github.Serve(t)
 	world.Rig = testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
@@ -122,8 +119,6 @@ func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, sampl
 		GithubOAuth:           githuboauth.New(apitest.DriveAppClientID, apitest.DriveAppClientSecret, githubBase, githubBase),
 		EnvoyURL:              testserver.DriveListener(t, "["+strings.Join(sessions, ",")+"]", interests),
 		MergeWindowRepos:      windowRepos,
-		MergeWindowQueueCaps:  windowCaps,
-		CiStamps:              testserver.StampedCIStamps{},
 	})
 	world.Rows = testserver.GetRowsOf(testserver.ServedRoutes(world.Rig.Served))
 	world.Tracer.WaitWork = world.WaitReadWork
@@ -523,17 +518,6 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 
 	w.SeedWrites(t)
 	w.Values["answersSince"] = url.QueryEscape(testserver.DatabaseNow(t, w.Raw.Pool).UTC().Truncate(time.Second).Add(-time.Hour).Format(time.RFC3339))
-
-	if i == 0 {
-		apitest.OpenCIPass(t, w.Raw, uuid.NewString(), time.Minute)
-	}
-	var nearCopy string
-	if err := w.Raw.Pool.QueryRow(context.Background(), `
-		select id::text from near_copy_checks where project_key = $1 order by created_at limit 1
-	`, project).Scan(&nearCopy); err != nil {
-		t.Fatalf("read the near-copy gate's answer to a drive project create: %v", err)
-	}
-	w.Values["nearCopy"] = nearCopy
 
 	if _, err := w.Raw.Pool.Exec(context.Background(), `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)

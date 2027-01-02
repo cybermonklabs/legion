@@ -21,15 +21,6 @@ var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itse
 	"POST /api/v2/artifacts/{id}/reviews",
 })
 
-var _ = apitest.AddRows(callerUnadmitted, "callerUnadmitted", map[string]string{
-	"POST /api/v1/artifacts/{id}/restores": callerNoRestore,
-	"POST /api/v2/artifacts/{id}/restores": callerNoRestore,
-})
-
-var _ = apitest.AddRows(postCalls, "postCalls", map[string]postCall{
-	"POST /api/v1/artifacts/{id}/restores": noObject,
-})
-
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/issues/{key}/artifacts":        {postCall: v1PostCall("POST /api/v1/issues/{key}/artifacts")},
 	"POST /api/v2/projects/{key}/artifacts":      {postCall: v1PostCall("POST /api/v1/projects/{key}/artifacts")},
@@ -40,7 +31,6 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 		postCall: v1PostCall("POST /api/v1/artifacts/{id}/rebuild"),
 		id:       func(f everyKindFixture) string { return f.unloadable },
 	},
-	"POST /api/v2/artifacts/{id}/restores":     {postCall: noObject},
 	"POST /api/v2/artifacts/{id}/plan-reviews": {postCall: noObject},
 	"POST /api/v2/artifacts/{id}/reviews":      {postCall: noObject},
 	"POST /api/v2/definitions":                 {postCall: noObject},
@@ -148,8 +138,6 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "a from that is after its to", Change: refusalReversedWindow, Code: apicode.InvalidQuery},
 	},
 })
-
-const callerNoRestore = "no build of Dispatch restores a document yet: restoreArtifact answers 409 RESTORE_NOT_AVAILABLE once it has read the document"
 
 func refusalStoredVersion(markdown string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
 	return func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {

@@ -149,14 +149,6 @@ var (
 )
 
 var (
-	// RestoreNotAvailable refuses every restore of a document, of a deleted one and of a live one
-	// alike, with nothing written, while the restore is withheld: a page of the release before the
-	// delete mark still holding edits typed before a delete would send them into the restored
-	// document (restoreArtifact).
-	RestoreNotAvailable = both("RESTORE_NOT_AVAILABLE", http.StatusConflict, "This Dispatch does not restore documents yet: every restore, of a deleted or a live document, is refused and nothing is written.")
-)
-
-var (
 	ReviewVersionMoved = both("REVIEW_VERSION_MOVED", http.StatusConflict, "The review would record another version of the document than the one the caller read. Read that version and review it.")
 )
 

@@ -6,14 +6,12 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/url"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -240,7 +238,6 @@ func TestSuggestionOfferIsSweptAndStaysIgnoredWithoutLaterActivity(t *testing.T)
 	t.Parallel()
 	fixture := seedCrossProjectOffers(t, "XSWEEP", "XSWEEPO", 1)
 	srv := testserver.DirectServer(fixture.deps)
-	from := testserver.DatabaseNow(t, fixture.database.Pool)
 
 	_, askID := askTheQuestion(t, fixture, "/api/v1/issues/"+fixture.host+"/asks")
 	recorded := readOfferRows(t, fixture.database, "source_ask_id = $1 and role = 'other_project'", askID)
@@ -255,17 +252,7 @@ func TestSuggestionOfferIsSweptAndStaysIgnoredWithoutLaterActivity(t *testing.T)
 	if len(swept) != 1 || !swept[0].Swept || swept[0].Outcome != "ignored" || swept[0].OutcomeDetail != nil {
 		t.Fatalf("after the sweep the row is %v, want it swept, still ignored and with no detail", swept)
 	}
-
-	to := testserver.DatabaseNow(t, fixture.database.Pool)
-	stamp := func(at time.Time) string { return at.UTC().Format(time.RFC3339Nano) }
-	report, body := apitest.GetRelatedChecks(t, fixture.handler, url.Values{
-		"project": {"XSWEEP"}, "from": {stamp(from)}, "to": {stamp(to)},
-	})
-	if report.OtherProjectOffers != 1 {
-		t.Fatalf("other_project_offers = %d, want 1 for the window holding the row: %s", report.OtherProjectOffers, body)
-	}
-	t.Logf("measured: the recorded row is\n\t%s\nand after the sweep\n\t%s\nthe report of XSWEEP over [%s, %s) reads %s",
-		recorded[0], swept[0], stamp(from), stamp(to), body)
+	t.Logf("measured: the recorded row is\n\t%s\nand after the sweep\n\t%s", recorded[0], swept[0])
 }
 
 func TestSuggestionOfferBecomesActedOnWhenTheSourceCitesTheOfferedAsk(t *testing.T) {
@@ -298,148 +285,4 @@ func TestSuggestionOfferBecomesActedOnWhenTheSourceCitesTheOfferedAsk(t *testing
 	}
 	t.Logf("measured: the message citing %s on %s made the row acted_on, %q:\n\t%s",
 		citation, fixture.host, offerText(judged[0].OutcomeDetail), judged[0])
-}
-
-type seededOffer struct {
-	role        string
-	sourceKind  string
-	issueKey    string
-	artifactID  string
-	askID       string
-	rank        int
-	suggestedID string
-	at          time.Time
-}
-
-func seedWriteSuggestionOffers(t *testing.T, database *store.Store, offers []seededOffer) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), "delete from write_suggestions"); err != nil {
-		t.Fatalf("clear write_suggestions: %v", err)
-	}
-	for _, offer := range offers {
-		if _, err := database.Pool.Exec(context.Background(), `
-			insert into write_suggestions
-				(created_at, source_kind, source_issue_key, source_artifact_id, source_ask_id, actor_kind, actor_id,
-				 role, rank, suggested_kind, suggested_id)
-			values ($1, $2, $3, $4, $5, 'user', 'alice', $6, $7, 'ask', $8)
-		`, offer.at, offer.sourceKind, searchkit.NullableText(offer.issueKey), searchkit.NullableText(offer.artifactID),
-			searchkit.NullableText(offer.askID), offer.role, offer.rank, offer.suggestedID); err != nil {
-			t.Fatalf("seed write_suggestions %+v: %v", offer, err)
-		}
-	}
-}
-
-type offerReportFixture struct {
-	handler                         http.Handler
-	database                        *store.Store
-	issue, document, otherIssue     string
-	issueAsk, documentAsk, otherAsk string
-}
-
-func seedOfferReportSources(t *testing.T, project, other string) offerReportFixture {
-	t.Helper()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	apitest.CreateSuggestionProject(t, handler, project)
-	apitest.CreateSuggestionProject(t, handler, other)
-	issue := apitest.CreateSearchIssue(t, handler, project, "Offer report fixture", "")
-	otherIssue := apitest.CreateSearchIssue(t, handler, other, "Other offer report fixture", "")
-	document := testserver.UploadProjectDocument(t, handler, project, "offers.md", "# Offers\n\nPlanning notes.\n")
-	documentAsk := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document+"/asks",
-		map[string]any{"question": "Which store do we empty first?"}, "alice")
-	if documentAsk.Code != http.StatusCreated {
-		t.Fatalf("open the document ask: status=%d body=%s", documentAsk.Code, documentAsk.Body.String())
-	}
-	return offerReportFixture{
-		handler: handler, database: database,
-		issue: issue, document: document, otherIssue: otherIssue,
-		issueAsk:    apitest.CreateSearchAsk(t, handler, issue, "Which cache do we drop first?", "Yes", "No"),
-		documentAsk: apitest.DecodeBody[model.Ask](t, documentAsk).ID,
-		otherAsk:    apitest.CreateSearchAsk(t, handler, otherIssue, "Which queue do we drain first?", "Yes", "No"),
-	}
-}
-
-func reportOffers(fixture offerReportFixture, hour func(int) time.Time) []seededOffer {
-	return []seededOffer{
-		{"other_project", "ask", fixture.issue, "", fixture.issueAsk, 0, "offer-a", hour(1)},
-		{"other_project", "ask", fixture.issue, "", fixture.issueAsk, 1, "offer-b", hour(1)},
-		{"related", "ask", fixture.issue, "", fixture.issueAsk, 0, "related-a", hour(1)},
-		{"other_project", "ask", "", fixture.document, fixture.documentAsk, 0, "offer-c", hour(2)},
-		{"other_project", "ask", fixture.otherIssue, "", fixture.otherAsk, 0, "offer-d", hour(30)},
-	}
-}
-
-func reportHours() (start time.Time, hour func(int) time.Time) {
-	start = time.Date(2026, 2, 10, 0, 0, 0, 0, time.UTC)
-	return start, func(n int) time.Time { return start.Add(time.Duration(n) * time.Hour) }
-}
-
-func reportStamp(at time.Time) string { return at.Format(time.RFC3339) }
-
-func TestRelatedChecksReportCountsTheOffersInsideItsWindow(t *testing.T) {
-	t.Parallel()
-	fixture := seedOfferReportSources(t, "ROFF", "ROFFB")
-	start, hour := reportHours()
-	seedWriteSuggestionOffers(t, fixture.database, reportOffers(fixture, hour))
-
-	for _, window := range []struct {
-		name   string
-		params url.Values
-		offers int
-	}{
-		{"every project, every time: three writes offered one", url.Values{}, 3},
-		{"the first day: the issue ask's two rows are one write, the document ask's is another",
-			url.Values{"from": {reportStamp(start)}, "to": {reportStamp(hour(24))}}, 2},
-		{"to is exclusive", url.Values{"from": {reportStamp(start)}, "to": {reportStamp(hour(2))}}, 1},
-		{"from is inclusive", url.Values{"from": {reportStamp(hour(2))}, "to": {reportStamp(hour(3))}}, 1},
-		{"from alone, past the first day", url.Values{"from": {reportStamp(hour(24))}}, 1},
-		{"a window holding nothing", url.Values{"from": {reportStamp(hour(3))}, "to": {reportStamp(hour(24))}}, 0},
-	} {
-		report, body := apitest.GetRelatedChecks(t, fixture.handler, window.params)
-		if report.OtherProjectOffers != window.offers {
-			t.Errorf("%s (%v): other_project_offers = %d, want %d: %s",
-				window.name, window.params, report.OtherProjectOffers, window.offers, body)
-			continue
-		}
-		t.Logf("measured: %s (%v) counted %d write(s)", window.name, window.params, report.OtherProjectOffers)
-	}
-}
-
-func TestRelatedChecksReportCountsTheOffersOfOneProject(t *testing.T) {
-	t.Parallel()
-	fixture := seedOfferReportSources(t, "RPROJ", "RPROJB")
-	_, hour := reportHours()
-	seedWriteSuggestionOffers(t, fixture.database, reportOffers(fixture, hour))
-
-	for _, project := range []struct {
-		key    string
-		offers int
-	}{{"RPROJ", 2}, {"RPROJB", 1}, {"NOPE", 0}} {
-		report, body := apitest.GetRelatedChecks(t, fixture.handler, url.Values{"project": {project.key}})
-		if report.OtherProjectOffers != project.offers {
-			t.Errorf("project %s: other_project_offers = %d, want %d: %s", project.key, report.OtherProjectOffers, project.offers, body)
-			continue
-		}
-		t.Logf("measured: project %s counted %d write(s)", project.key, report.OtherProjectOffers)
-	}
-	t.Logf("measured: of RPROJ's two writes one is sourced on the issue %s and one on the project document %s, "+
-		"so the filter read the project through each owner in turn", fixture.issue, fixture.document)
-}
-
-func TestRelatedChecksReportCountsNoOfferUnderASourceKindThatHoldsNone(t *testing.T) {
-	t.Parallel()
-	fixture := seedOfferReportSources(t, "RKIND", "RKINDB")
-	_, hour := reportHours()
-	seedWriteSuggestionOffers(t, fixture.database, reportOffers(fixture, hour))
-
-	for _, kind := range []struct {
-		name   string
-		offers int
-	}{{"ask", 3}, {"issue", 0}, {"decision_block", 0}} {
-		report, body := apitest.GetRelatedChecks(t, fixture.handler, url.Values{"source_kind": {kind.name}})
-		if report.OtherProjectOffers != kind.offers {
-			t.Errorf("source_kind %s: other_project_offers = %d, want %d: %s", kind.name, report.OtherProjectOffers, kind.offers, body)
-			continue
-		}
-		t.Logf("measured: source_kind %s counted %d write(s)", kind.name, report.OtherProjectOffers)
-	}
 }

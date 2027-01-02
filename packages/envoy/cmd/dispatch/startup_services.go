@@ -178,6 +178,7 @@ func (startup *startupState) configureRuntime() {
 		AgentStream:    agentStream,
 		AgentRelay:     startup.agentRelay,
 		PostsDepsInput: startup.postsDeps(),
+		EnvoyDirectory: startup.envoyDirectory,
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
@@ -194,7 +195,6 @@ func (startup *startupState) configureRuntime() {
 	built.AwaitPrivateListed = startup.awaitPrivateListed
 	testHookModels(&built, boot.Writing, pacer, startup.exitBoot)
 	built.MergeWindowRepos = mergeWindow
-	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
 	if boot.MergeWindowWorkerURL != "" {
 		built.ConflictWorker = conflicts.NewClient(boot.MergeWindowWorkerURL, nil)
 	}

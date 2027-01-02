@@ -185,7 +185,6 @@ go_library(
         "route_api_v2_priorities_{id}_acts+get.go",
         "route_api_v2_projects_{key}_delivery-rank+post.go",
         "route_api_v2_projects_{key}_labels+get.go",
-        "route_api_v2_projects_{key}_near-copy-checks+get.go",
         "route_api_v2_projects_{key}_rank-order+get.go",
         "route_api_v2_settings_new-issue+delete.go",
         "route_api_v2_settings_new-issue+get.go",

@@ -244,25 +244,6 @@ func projectsTourSteps() []TourStep {
 			Missing: projectMissing,
 		},
 		{
-			Method: http.MethodGet, Pattern: "/projects/{key}/near-copy-checks", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				project, _ := tour.NearCopyCheck(t)
-				return TourRequest{
-					Path:  map[string]string{"key": project},
-					Query: url.Values{"from": {"2026-01-01T00:00:00Z"}, "to": {"2099-01-01T00:00:00Z"}, "limit": {"10"}}, As: alice,
-				}
-			},
-			Missing: projectMissing,
-		},
-		{
-			Method: http.MethodGet, Pattern: "/near-copy-checks/{id}", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				_, id := tour.NearCopyCheck(t)
-				return TourRequest{Path: map[string]string{"id": id}, As: alice}
-			},
-			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.NearCopyCheckNotFound}},
-		},
-		{
 			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/app-installation", Status: http.StatusOK,
 			Setup: func(*testing.T, *RouteTour) TourRequest {
 				return TourRequest{Path: map[string]string{"owner": "tour", "repo": "not-installed"}, As: alice}
@@ -346,15 +327,6 @@ func projectsTourSteps() []TourStep {
 			Method: http.MethodGet, Pattern: "/settings/text-model", Status: http.StatusOK,
 			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{As: alice} },
 		},
-		{
-			Method: http.MethodGet, Pattern: "/related-check-stats", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return TourRequest{Query: url.Values{
-					"project": {tour.Project(t), tour.Project(t)}, "source_kind": {"issue"},
-					"from": {"2026-01-01T00:00:00Z"}, "to": {"2099-01-01T00:00:00Z"},
-				}, As: alice}
-			},
-		},
 	}
 }
 
@@ -398,17 +370,6 @@ func (tour *RouteTour) Priority(t *testing.T) string {
 		t.Fatalf("write priority %s: %d %s", id, created.Code, created.Body.String())
 	}
 	return id
-}
-
-func (tour *RouteTour) NearCopyCheck(t *testing.T) (project, id string) {
-	t.Helper()
-	project = tour.ProjectOf(t, tour.Issue(t))
-	if err := tour.Database.Pool.QueryRow(t.Context(), `
-		select id::text from near_copy_checks where project_key = $1 order by created_at, id limit 1
-	`, project).Scan(&id); err != nil {
-		t.Fatalf("read the near-copy check of %s's create: %v", project, err)
-	}
-	return project, id
 }
 
 func (tour *RouteTour) repository(t *testing.T) (project, repo string) {

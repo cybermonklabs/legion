@@ -10,9 +10,8 @@ import (
 
 func deliveryTestInput(options apitest.DeliveryTestOptions) delivery.DeliveryDepsInput {
 	return delivery.DeliveryDepsInput{
-		MergeWindowRepos:     options.MergeWindowRepos,
-		ConflictWorker:       options.ConflictWorker,
-		MergeWindowQueueCaps: options.MergeWindowQueueCaps,
+		MergeWindowRepos: options.MergeWindowRepos,
+		ConflictWorker:   options.ConflictWorker,
 	}
 }
 

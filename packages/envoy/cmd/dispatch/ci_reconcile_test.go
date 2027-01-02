@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -80,62 +79,6 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	awaitCIReconcileHeadRecord(t, bucket, key)
 	process.awaitLoggedLine(t, logLine(githubrate.Msg))
 	process.awaitLoggedLine(t, logLine(accesslog.Message, "method", http.MethodGet, "path", "/api/v1/whoami", "user_agent", userAgent, "status", "200"))
-}
-
-func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	_, natsURL := testnats.Start(t)
-	ci := makeCIStateBucket(t, natsURL)
-	t.Cleanup(ci.StopWatch)
-	bucket := ciStateBucket(t, natsURL)
-	head := cirecord.State{
-		Owner: "acme", Repo: "widgets", Number: "17", SHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-		VerifiedRev: 18446744073709551615, VerifiedStream: 1795305734588519172,
-	}
-	encoded, err := json.Marshal(head)
-	if err != nil {
-		t.Fatalf("encode a CI head record: %v", err)
-	}
-	if _, err := bucket.Put(cirecord.Key(head.Owner, head.Repo, head.Number, head.SHA), encoded); err != nil {
-		t.Fatalf("seed a CI head record: %v", err)
-	}
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL})
-	process.waitHealthy(t)
-	issue, _ := process.createIssue(t)
-	process.call(t, http.MethodPatch, "/api/v2/projects/STOP", `{"default_repository":"acme/widgets"}`, http.StatusOK)
-	path := "/api/v2/ci-verification?issue=" + issue +
-		"&owner=acme&repo=widgets&number=17&sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	body := process.call(t, http.MethodGet, path, "", http.StatusOK)
-	var answer map[string]json.RawMessage
-	if err := json.Unmarshal(body, &answer); err != nil {
-		t.Fatalf("decode CI verification %s: %v", body, err)
-	}
-	if len(answer) != 2 || string(answer["verified_rev"]) != `"18446744073709551615"` ||
-		string(answer["verified_stream"]) != `"1795305734588519172"` {
-		t.Fatalf("CI verification = %s, want only the exact stored decimal strings", body)
-	}
-	broken := strings.Repeat("b", 40)
-	if _, err := bucket.Put(cirecord.Key(head.Owner, head.Repo, head.Number, broken), []byte("{")); err != nil {
-		t.Fatalf("seed a CI head record that does not decode: %v", err)
-	}
-	for _, row := range []struct {
-		sha    string
-		status int
-		code   string
-	}{
-		{broken, http.StatusInternalServerError, "INTERNAL"},
-		{strings.Repeat("c", 40), http.StatusNotFound, "NOT_FOUND"},
-	} {
-		path := "/api/v2/ci-verification?issue=" + issue + "&owner=acme&repo=widgets&number=17&sha=" + row.sha
-		body := process.call(t, http.MethodGet, path, "", row.status)
-		var refusal struct {
-			Code string `json:"code"`
-		}
-		if err := json.Unmarshal(body, &refusal); err != nil || refusal.Code != row.code {
-			t.Fatalf("CI verification of head %s = %s, want %d %s", row.sha, body, row.status, row.code)
-		}
-	}
 }
 
 func ciReconcilePasses(process *dispatchProcess) []map[string]string {

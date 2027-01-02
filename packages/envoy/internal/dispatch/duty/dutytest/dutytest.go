@@ -1,5 +1,5 @@
-// Package dutytest ends the session of a lease (LoseLease) as a holder whose lease connection died
-// loses it, and, in the testhooks build alone, runs a woken loop (duty.WokenLoop) as duty.RunWoken
+// Package dutytest reads whether a lease is held (LeaseHeld), ends the session of a lease (LoseLease) as
+// a holder whose lease connection died loses it, and, in the testhooks build alone, runs a woken loop (duty.WokenLoop) as duty.RunWoken
 // runs it, under a test that takes each wait the loop is about to make and holds the loop there
 // until the test lets it go on (RunWoken).
 // It is an ordinary package rather than a _test.go file because Go cannot share test-only code
@@ -7,12 +7,23 @@
 package dutytest
 
 import (
+	"context"
+	"fmt"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// LeaseHeld reports whether any session holds the lease named name.
+func LeaseHeld(ctx context.Context, db duty.LeaseReader, name string) (bool, error) {
+	var held bool
+	if err := db.QueryRow(ctx, `select exists (select from pg_locks l where `+duty.LeaseHeldCondition("l", "$1")+`)`, name).Scan(&held); err != nil {
+		return false, fmt.Errorf("read whether the lease %s is held: %w", name, err)
+	}
+	return held, nil
+}
 
 // LoseLease ends the database session that holds name's lease (duty.Exclusive), as a holder whose
 // lease connection died loses it, and returns once the lease is free. The holder's pass runs on.

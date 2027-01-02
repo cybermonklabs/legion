@@ -38,9 +38,5 @@ var (
 )
 
 var (
-	ReaderWordsForbidden = v2Only("READER_WORDS_FORBIDDEN", http.StatusForbidden, "A person reads only their own recorded words; an agent's token reads any reader's.")
-)
-
-var (
 	AsOfSearchNotFilled = both(contracts.DispatchAsOfSearchNotFilled, http.StatusConflict, "A search at a past time reads the keyword index of past text, which is filled up to an earlier time only. Search at the time that Dispatch-As-Of-Filled-Through gives or before, or search again later.")
 )
