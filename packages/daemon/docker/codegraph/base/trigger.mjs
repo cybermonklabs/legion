@@ -4,14 +4,14 @@
 // one pass of the scheduler that keeps each listed repository's newest base at its default-branch tip, for each
 // engine (INFRA-6812). For each repository it reads the default branch and its tip with one
 // `git ls-remote --symref <url> HEAD`; for each engine it reads the newest usable entry (both objects live at the
-// generations it names) of index.json in both production buckets. When either bucket lacks the tip there and
-// neither marks the tip's commit withdrawn, it creates the builder Job of (repository, engine, commit) unless one is
-// active; the next attempt of that commit when none is. Each withdrawal item that is not yet done in both buckets gets
-// a Job that runs `codegraph-base withdraw` as the builder (R20), by the same rules: an item is done in a bucket when
-// that bucket's index of (repository, engine) lists no usable entry of its generation or commit, and for a commit
-// when the bucket also holds the commit's mark. Job names are a function of what they do and the attempt, and the
-// pass keeps no state, so a restart or a rerun over the same state creates nothing (R17). Every engine named keeps
-// its builds: the pass never drops one (R32).
+// generations it names) of index.json in both production buckets. When either bucket lacks the tip there, no bucket
+// marks the tip's commit withdrawn and no --withdrawal item names that repository and commit, it creates the builder
+// Job of (repository, engine, commit) unless one is active; the next attempt of that commit when none is. Each
+// withdrawal item that is not yet done in both buckets gets a Job that runs `codegraph-base withdraw` as the builder
+// (R20), by the same rules: an item is done in a bucket when that bucket's index of (repository, engine) lists no
+// usable entry of its generation or commit, and for a commit when the bucket also holds the commit's mark. Job names
+// are a function of what they do and the attempt, and the pass keeps no state, so a restart or a rerun over the same
+// state creates nothing (R17). Every engine named keeps its builds: the pass never drops one (R32).
 //
 // Logs are JSON lines that carry the repository, commit, engine, Job name, bucket, counts, HTTP statuses and exit
 // codes alone: no server text, no path and no token.
@@ -472,6 +472,11 @@ export function createTrigger({
     const id = String(source.repositoryId);
     const short = shortEngine(engine.hash);
     const at = { repo, commit: tip.commit, engine: short };
+    // A configured commit withdrawal of the tip stops its builds in this pass, before withdraw writes any mark.
+    if (withdrawals.some((item) => item.repositoryId === id && item.commit === tip.commit)) {
+      log({ event: "withdrawal-configured", ...at });
+      return { created: 0, errors: 0 };
+    }
     let errors = 0;
     let current = true;
     for (const bucket of [productionBuckets.west, productionBuckets.central]) {

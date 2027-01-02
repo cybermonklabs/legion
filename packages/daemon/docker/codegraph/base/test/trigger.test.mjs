@@ -701,6 +701,58 @@ describe("withdrawals", () => {
     );
   });
 
+  test("a configured commit item of a repository's tip stops that tip's builds for every engine, though no bucket holds a mark", async () => {
+    const item = commitItem({
+      repositoryId: String(LEGION.repositoryId),
+      engine: E1.hash,
+      commit: A,
+    });
+    const kube = fakeKube();
+    const records = [];
+    const result = await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(null, B, [E1, E2]),
+      engines: [E1, E2],
+      withdrawals: [item],
+      kube,
+      log: (r) => records.push(r),
+    }).tick();
+    assert.deepEqual(result, { created: 1, errors: 0 });
+    assert.deepEqual(
+      kube.state.created.map((job) => job.metadata.name),
+      [withdrawalName({ item, attempt: 1 })],
+      "the withdrawal Job alone: no builder Job of the tip"
+    );
+    assert.deepEqual(
+      records
+        .filter((r) => r.repo === LEGION.repo && r.event !== "withdrawal-created")
+        .map((r) => [r.event, r.commit, r.engine]),
+      [
+        ["withdrawal-configured", A, E1_SHORT],
+        ["withdrawal-configured", A, E2.hash.slice(0, 32)],
+      ]
+    );
+    // An item of the same commit in another repository, or of another commit, leaves the tip's builds alone.
+    for (const other of [
+      commitItem({ engine: E1.hash, commit: A }),
+      commitItem({ repositoryId: String(LEGION.repositoryId), engine: E1.hash, commit: C }),
+    ]) {
+      const builds = fakeKube();
+      await trigger({
+        tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+        newest: published(null, B, [E1, E2]),
+        engines: [E1, E2],
+        withdrawals: [other],
+        kube: builds,
+      }).tick();
+      assert.deepEqual(
+        builds.state.created.map((job) => job.metadata.labels[COMMIT_LABEL] ?? "withdrawal"),
+        ["withdrawal", A, A],
+        JSON.stringify(other)
+      );
+    }
+  });
+
   test("a second engine never stops the first engine's builds (c-r32)", async () => {
     const first = fakeKube();
     await trigger({
@@ -1392,6 +1444,16 @@ describe("codegraph-base trigger", () => {
       { ifGenerationMatch: 0 }
     );
     const held = jobs.size;
+    const marked = await runTool(ARGS, e);
+    assert.equal(marked.code, 0, JSON.stringify(marked.lines));
+    assert.deepEqual(
+      marked.lines.map((line) => [line.event, line.bucket ?? line.job ?? null]),
+      [
+        ["commit-withdrawn", "central"],
+        ["pass", null],
+      ]
+    );
+    assert.equal(jobs.size, held, "no builder Job of the marked tip");
     const item = {
       repositoryId: LEGION.repositoryId,
       engine: ENGINE_A.hash,
@@ -1412,7 +1474,7 @@ describe("codegraph-base trigger", () => {
       run.lines.map((line) => [line.event, line.bucket ?? line.job ?? null]),
       [
         ["withdrawal-created", name],
-        ["commit-withdrawn", "central"],
+        ["withdrawal-configured", null],
         ["pass", null],
       ]
     );
