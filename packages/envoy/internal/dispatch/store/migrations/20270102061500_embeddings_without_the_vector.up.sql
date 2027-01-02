@@ -309,6 +309,8 @@ $older$;
 
 alter table public.embeddings
   add constraint embeddings_vector_whole check (num_nulls(embedded_hash, model, embedded_at) in (0, 3)) not valid,
+  -- The release before this one stopped using embeddings.embedding.
+  -- squawk-ignore ban-drop-column
   drop column embedding;
 
 do $indexes$
