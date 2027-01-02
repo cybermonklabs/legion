@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -266,7 +267,9 @@ func makeStores(js nats.JetStreamContext, declared string) error {
 			return fmt.Errorf("read %s: %w", config.Name, err)
 		}
 		config.Replicas = copies
-		config.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
+		metadata := map[string]string{bus.StreamIDMetadataKey: id.New()}
+		maps.Copy(metadata, config.Metadata)
+		config.Metadata = metadata
 		if _, err := js.AddStream(&config); err != nil {
 			return fmt.Errorf("make %s: %w", config.Name, err)
 		}
