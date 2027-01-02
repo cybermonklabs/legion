@@ -10,7 +10,8 @@ from fill, lateral (values
   (1, 'the copy of the messages into comments has not ended', 'the release directly before this one',
    not coalesce((select done from public.moved_posts_copy), false) or exists (select from public.comment_block_texts_owed)),
   (2, 'the pass over what the messages say of their writers has not ended', 'the release directly before this one',
-   not exists (select from public.release_pass_receipts where pass = 'moved-post-writers-copy')),
+   not exists (select from public.release_pass_receipts where pass = 'moved-post-writers-copy' and completed_at >
+     coalesce((select applied_at from public.schema_migrations where version = 20261230200110), '-infinity'))),
   (3, 'the key fill stands between the messages and their comments',
    case when fill.waits then 'the key fill, which waits until somebody starts it' else 'the key fill' end,
    fill.began and not fill.ended)

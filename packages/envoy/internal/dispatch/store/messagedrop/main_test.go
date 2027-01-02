@@ -30,6 +30,7 @@ func released(t *testing.T, file string) *store.Store {
 		t.Fatalf("load %s: %v", file, err)
 	}
 	run(t, database, `select setval(oid::regclass, 1000000) from pg_class where relkind = 'S' and relnamespace = 'public'::regnamespace`)
+	run(t, database, `update release_pass_receipts set completed_at = clock_timestamp()`)
 	return database
 }
 
