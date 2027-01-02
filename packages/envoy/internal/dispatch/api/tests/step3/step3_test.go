@@ -464,6 +464,10 @@ const step3Again, step3Extra, step3Control, step3LostRounds = 50, 70, 99, 6
 // verdict reads one and eight at a time alone.
 const step3OlderFrom = 1000
 
+// step3BatchFrom is how far apart the numbers of two batches of searches lie, and step3AddedFrom is the number after which the
+// added searches are counted, whichever batches ran.
+const step3BatchFrom, step3AddedFrom = 500, 400
+
 // step3FewPages is less than any search reads once the cache is empty: its indexes alone are more.
 const step3FewPages = 50
 
@@ -572,12 +576,13 @@ func (b *step3Bench) aloneCold(searches []step3Search, round int) {
 func (b *step3Bench) eight(searches []step3Search, round int, cold bool, only ...int) {
 	b.t.Helper()
 	started, before, running := time.Now(), len(b.runs), time.Duration(0)
+	from := 100 * (searches[0].n / step3BatchFrom)
 	for at, group := range b.groups(searches) {
 		if only != nil && !slices.ContainsFunc(group, func(s step3Search) bool { return slices.Contains(only, s.n) }) {
 			continue
 		}
 		for _, form := range step3Turned(step3Forms, at+round) {
-			running += b.together(group, form, round, at, 8, cold)
+			running += b.together(group, form, round, from+at, 8, cold)
 		}
 	}
 	busy := 0.0
@@ -1270,11 +1275,13 @@ const step3Past = `with past as (select id, words, filters, keywords_only, page_
 		told as (select *, case when back < interval '1 hour' then '1 under 1 hour' when back < interval '1 day' then '2 to 1 day' when back < interval '7 days' then '3 to 7 days' when back < interval '30 days' then '4 to 30 days' else '5 over 30 days' end as how from past)`
 
 // step3Recorded reads the copy's own record of real searches at a past time. Their words go into the requests and nowhere else.
-func step3Recorded(b *step3Bench, finished, failed int) []step3Search {
+// The order within a row is fixed, and each batch takes the next ones.
+func step3Recorded(b *step3Bench, batch, finished, failed int) []step3Search {
 	b.t.Helper()
 	return step3Drawn(b, step3Past+`,
 		turns as (select *, row_number() over (partition by how, failed order by md5(id::text)) as turn from told)
-		select row_number() over (order by turn, how, failed)::int, how, failed, words, filters, keywords_only, page_limit, page_offset, total, embed_ms from turns where turn <= case when failed then $3::int else $2::int end order by 1`, finished, failed)
+		select $4::int + (row_number() over (order by turn, how, failed))::int, how, failed, words, filters, keywords_only, page_limit, page_offset, total, embed_ms from turns cross join lateral (select case when failed then $3::int else $2::int end as each) c
+		where turn > $5::int * each and turn <= ($5::int + 1) * each order by 1`, finished, failed, (batch-1)*step3BatchFrom, batch-1)
 }
 
 // step3Named are searches that somebody else chose: their number there, the ms they took in production, and how many seconds back
@@ -1567,6 +1574,7 @@ func TestStep3(t *testing.T) {
 		t.Setenv("STEP3_DSN", address)
 		t.Setenv("STEP3_NOT_BY", "nobody")
 		t.Setenv("STEP3_NAMED", named)
+		t.Setenv("STEP3_BATCHES", "1 2")
 		step3Measure(t)
 	})
 	given := filepath.Join(os.Getenv("RT_INPUTS"), "last.sql")
@@ -1907,6 +1915,7 @@ func step3Measure(t *testing.T) (address string) {
 	b := &step3Bench{t: t, shown: map[string]int{}, texts: map[[2]any][]byte{}, first: map[int]string{}}
 	address = os.Getenv("STEP3_DSN")
 	var searches []step3Search
+	var batches [][]step3Search
 	var database *store.Store
 	if address == "" {
 		b.handler, database, searches = step3MadeUp(t)
@@ -1967,7 +1976,15 @@ func step3Measure(t *testing.T) (address string) {
 		}
 		t.Cleanup(func() { database.Pool.Close() })
 		b.handler, _, _, _ = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, CutStatementBound: time.Duration(setting("STEP3_BOUND", 15)) * time.Second, Logger: slog.New(slog.DiscardHandler)})
-		searches = step3Recorded(b, setting("STEP3_FINISHED", 30), setting("STEP3_FAILED", 10))
+		searches = nil
+		for _, name := range strings.Fields(cmp.Or(os.Getenv("STEP3_BATCHES"), "1")) {
+			if batch, err := strconv.Atoi(name); err == nil {
+				batches = append(batches, step3Recorded(b, batch, setting("STEP3_FINISHED", 30), setting("STEP3_FAILED", 10)))
+				searches = append(searches, batches[len(batches)-1]...)
+			}
+		}
+	} else {
+		batches = append(batches, searches)
 	}
 	b.bound(database, searches)
 	before := b.standingRows()
@@ -2095,12 +2112,6 @@ func step3Measure(t *testing.T) (address string) {
 			return address
 		}
 	}
-	round("the first check of the empty cache", func() { b.warmThenCold(searches) })
-	searches = step3Mixed(searches)
-	cold := searches
-	if b.slow {
-		cold = cold[:min(20, len(cold))]
-	}
 	standing := func() {
 		if after := b.standingRows(); after != before {
 			t.Errorf("somebody wrote during the runs: %s at the start, %s now", before, after)
@@ -2109,31 +2120,54 @@ func step3Measure(t *testing.T) (address string) {
 		}
 	}
 	empties, coldRounds := b.quick || b.slow, setting("STEP3_COLD_ROUNDS", 3)
-	if empties {
-		for turn := range coldRounds {
-			round(fmt.Sprintf("cold, round %d", turn), func() { b.aloneCold(cold, turn) })
+	for at, searches := range batches {
+		of := ""
+		if len(searches) == 0 {
+			t.Errorf("no search is left for batch %d of %d", at+1, len(batches))
+			continue
 		}
-		round("cold, asked again", func() { b.again(cold, 1, true) })
-		round("the second check of the empty cache", func() { b.warmThenCold(searches) })
-	}
-	round("warm, not counted", func() { b.alone(searches, -1) })
-	for turn := range setting("STEP3_WARM_ROUNDS", 3) {
-		round(fmt.Sprintf("warm, round %d", turn), func() { b.alone(searches, turn) })
-	}
-	round("warm, asked again", func() { b.again(searches, 1, false) })
-	if empties {
-		for turn := range setting("STEP3_EIGHT_COLD_ROUNDS", 4) {
-			round(fmt.Sprintf("eight at a time, cold, round %d", turn), func() { b.eight(searches, turn, true) })
+		if first := searches[0].n / step3BatchFrom; first > 0 {
+			of = fmt.Sprintf("batch %d: ", first+1)
 		}
-		round("eight at a time, cold, asked again", func() { b.again(searches, 8, true) })
+		round(of+"the first check of the empty cache", func() { b.warmThenCold(searches) })
+		searches = step3Mixed(searches)
+		batches[at] = searches
+		cold := searches
+		if b.slow {
+			cold = cold[:min(20, len(cold))]
+		}
+		if empties {
+			for turn := range coldRounds {
+				round(of+fmt.Sprintf("cold, round %d", turn), func() { b.aloneCold(cold, turn) })
+			}
+			round(of+"cold, asked again", func() { b.again(cold, 1, true) })
+			round(of+"the second check of the empty cache", func() { b.warmThenCold(searches) })
+		}
+		round(of+"warm, not counted", func() { b.alone(searches, -1) })
+		for turn := range setting("STEP3_WARM_ROUNDS", 3) {
+			round(of+fmt.Sprintf("warm, round %d", turn), func() { b.alone(searches, turn) })
+		}
+		round(of+"warm, asked again", func() { b.again(searches, 1, false) })
+		if empties {
+			for turn := range setting("STEP3_EIGHT_COLD_ROUNDS", 4) {
+				round(of+fmt.Sprintf("eight at a time, cold, round %d", turn), func() { b.eight(searches, turn, true) })
+			}
+			round(of+"eight at a time, cold, asked again", func() { b.again(searches, 8, true) })
+		}
+		round(of+"eight at a time, warm, not counted", func() { b.eight(searches, -1, false) })
+		for turn := range setting("STEP3_EIGHT_WARM_ROUNDS", 4) {
+			round(of+fmt.Sprintf("eight at a time, warm, round %d", turn), func() { b.eight(searches, turn, false) })
+		}
+		round(of+"eight at a time, warm, asked again", func() { b.again(searches, 8, false) })
+		b.asRecorded(searches)
 	}
-	round("eight at a time, warm, not counted", func() { b.eight(searches, -1, false) })
-	for turn := range setting("STEP3_EIGHT_WARM_ROUNDS", 4) {
-		round(fmt.Sprintf("eight at a time, warm, round %d", turn), func() { b.eight(searches, turn, false) })
+	b.others()
+	standing()
+	if os.Getenv("STEP3_REST") == "no" {
+		return address
 	}
-	round("eight at a time, warm, asked again", func() { b.again(searches, 8, false) })
 	round("the added searches", func() {
-		added, find := step3Added(b, len(searches)), map[int]bool{}
+		added, find := step3Added(b, step3AddedFrom), map[int]bool{}
 		b.alone(added, step3Extra)
 		for _, run := range b.runs {
 			if run.turn == step3Extra && run.total > 0 {
@@ -2148,9 +2182,6 @@ func step3Measure(t *testing.T) (address string) {
 			b.aloneCold(added, step3Extra)
 		}
 	})
-	b.asRecorded(searches)
-	b.others()
-	standing()
 	for _, cut := range b.plan.folded {
 		round(fmt.Sprintf("folds of %d bytes", cut), func() { b.folds(cut, setting("STEP3_FOLDS", 200)) })
 	}
@@ -2169,8 +2200,8 @@ func step3Measure(t *testing.T) (address string) {
 		round("the statements' own times", b.statements)
 		round("what the searches for older days open", func() { b.opened(older, setting("STEP3_OPENED_CHECKED", 10), os.Getenv("STEP3_DSN") == "") })
 	}
-	if b.quick {
-		round("the last cold round, which an early end may lose", func() { b.aloneCold(cold, coldRounds) })
+	if b.quick && setting("STEP3_LAST_COLD", 1) > 0 && len(batches) > 0 {
+		round("the last cold round, which an early end may lose", func() { b.aloneCold(slices.Concat(batches...), coldRounds) })
 		b.others()
 		standing()
 	}
