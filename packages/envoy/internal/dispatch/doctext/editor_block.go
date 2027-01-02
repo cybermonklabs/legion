@@ -10,9 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// EditorBlock is a block in the JSON of the document editor's code. It refuses one of which pmdoc
-// would leave something out: a field, a mark, or an attribute with a value. It checks no other rule
-// of the schema.
+// EditorBlock is a block in the JSON of the document editor's code. It refuses one with a node, a mark,
+// a field, or an attribute with a value that pmdoc does not know. It checks no other rule of the schema.
 func EditorBlock(encoded json.RawMessage) (*pmdoc.Node, error) {
 	list := slices.Concat([]byte("["), encoded, []byte("]"))
 	blocks, err := pmdoc.DecodeBlocks(list)
@@ -21,6 +20,9 @@ func EditorBlock(encoded json.RawMessage) (*pmdoc.Node, error) {
 	}
 	if len(blocks) != 1 {
 		return nil, fmt.Errorf("doctext: %d blocks stand where one belongs", len(blocks))
+	}
+	if unknown := pmdoc.UnknownIn(blocks[0]); unknown != "" {
+		return nil, fmt.Errorf("doctext: this server does not know %s", unknown)
 	}
 	kept, err := pmdoc.EncodeBlocks(blocks)
 	if err != nil {
