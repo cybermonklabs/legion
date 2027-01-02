@@ -823,6 +823,47 @@ test("a named milestone has no forecast when only some of its tasks can be sched
   );
 });
 
+test("a named milestone has no forecast when the timeline leaves out a task", () => {
+  const active = forecastMilestone({ tasks: ["prepare", "deliver"] });
+  const timeline = timelineRead(
+    [
+      ...measuredTimelineTasks([1, 2, 3]),
+      timelineTask("prepare"),
+      timelineTask("deliver", { needs: ["prepare"] }),
+    ],
+    { issue_key: CORE, omitted_tasks: 1 }
+  );
+  expect(milestoneForecastWords(askForecast([active], { [CORE]: timeline }).get("deliver"))).toBe(
+    "No forecast: CORE-1 has 1 task left out"
+  );
+});
+
+test("completed named tasks do not suppress a linked forecast when other tasks are left out", () => {
+  const active = forecastMilestone({
+    issues: ["OPS-1"],
+    issue_details: [forecastMember("OPS-1")],
+    tasks: ["prepare", "deliver"],
+  });
+  const timeline = timelineRead(
+    [
+      timelineTask("prepare", { done_at: hoursFromNow(-2) }),
+      timelineTask("deliver", { done_at: hoursFromNow(-1), needs: ["prepare"] }),
+    ],
+    { issue_key: CORE, omitted_tasks: 1 }
+  );
+  expect(
+    askForecast([active], { [CORE]: timeline, "OPS-1": work("OPS-1", 2) }).get("deliver")
+  ).toEqual({ at: TIMELINE_NOW + 2 * HOUR, late: false });
+});
+
+test("a whole member issue has no forecast with tasks or child issues left out", () => {
+  const active = forecastMilestone({ issues: ["OPS-1"], issue_details: [forecastMember("OPS-1")] });
+  const timeline = { ...work("OPS-1", 2), omitted_tasks: 1, omitted_child_issues: 2 };
+  expect(milestoneForecastWords(askForecast([active], { "OPS-1": timeline }).get("deliver"))).toBe(
+    "No forecast: OPS-1 has 3 tasks or child issues left out"
+  );
+});
+
 test("an event that adds a new linked issue gives the discovered read a background budget", async () => {
   const client = new QueryClient();
   const added = forecastMilestone({ issues: ["OPS-1"], issue_details: [forecastMember("OPS-1")] });
