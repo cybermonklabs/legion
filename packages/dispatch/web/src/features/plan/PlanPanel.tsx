@@ -41,9 +41,11 @@ import { useStepsCatchUp } from "../steps/steps-catch-up";
 import { type StepTaskRows, stepVariant } from "../steps/steps-model";
 import { useBlockWords } from "./block-words";
 import { ChildPlansLine } from "./ChildPlansLine";
+import { PLAN_EMPTY, usePlanLanding } from "./plan-landing";
 import { newestRun, planRuns } from "./plan-runs";
 import { usePlanSteps } from "./plan-steps";
 import { type PlanTask, planTaskKey, taskNeeds } from "./plan-tasks";
+import { usePlanlessWork } from "./plan-work";
 import { useRunsFold } from "./runs-fold";
 
 type Targets = ReadonlyMap<string, ReferenceTarget>;
@@ -396,6 +398,7 @@ export default function PlanPanel({
   const setFocusedNode = useSetFocusedNode();
   const factsShown = useRef(false);
   const [body, setBody] = useState<HTMLDivElement | null>(null);
+  usePlanLanding(body, active, acts);
   useEffect(() => {
     if (body === null || view !== "chart") return undefined;
     const watching = new AbortController();
@@ -441,11 +444,17 @@ export default function PlanPanel({
     ...issueMilestonesQuery(issue.key),
     enabled: active && !waiting && !hasTasks,
   });
-  const hasRows = hasTasks || (milestones.data?.length ?? 0) > 0;
+  const work = usePlanlessWork(issue, active && !waiting && !hasTasks);
+  const hasRows = hasTasks || (milestones.data?.length ?? 0) > 0 || work.works;
   const milestonesAnswered = hasTasks || milestones.data !== undefined || milestones.isError;
   const runsAnswered = runs.data !== undefined || runs.isError;
   const empty =
-    !waiting && !hasRows && runsAnswered && milestonesAnswered && !steps.childPlans.failed;
+    !waiting &&
+    !hasRows &&
+    runsAnswered &&
+    milestonesAnswered &&
+    (hasTasks || work.answered) &&
+    !steps.childPlans.failed;
   const runsAgain = runs.isFetching && runs.data !== undefined;
   const drawsViews = !waiting && hasRows;
 
@@ -486,6 +495,10 @@ export default function PlanPanel({
         }}
         only={only}
         order={order}
+        taskText={(task) => {
+          const planned = task.issue_key === undefined ? ownTasks.get(task.key) : undefined;
+          return planned === undefined ? undefined : taskHref(planned);
+        }}
       />
       {runsAgain ? (
         <LoadingLine className="mt-2 text-sm" {...pageChrome}>
@@ -564,7 +577,12 @@ export default function PlanPanel({
       ) : null}
       <ChildPlansLine read={steps.childPlans} />
       {empty ? (
-        <p className={`py-1 text-sm ${textMutedOnCanvas}`} {...pageChrome}>
+        <p
+          className={`py-1 text-sm ${textMutedOnCanvas}`}
+          tabIndex={-1}
+          {...{ [PLAN_EMPTY]: "" }}
+          {...pageChrome}
+        >
           {EMPTY_STATE_LINES.plan}
         </p>
       ) : null}
