@@ -110,10 +110,9 @@ type DeliveryView struct {
 }
 
 type OperatorClaims struct {
-	Claims          []OperatorClaim  `json:"claims"`
-	PodUpdateRounds *PodUpdateRounds `json:"pod_update_rounds"`
-	Next            string           `json:"next,omitempty"`
-	legacy          bool
+	Claims []OperatorClaim `json:"claims"`
+	Next   string          `json:"next,omitempty"`
+	legacy bool
 }
 
 func (c OperatorClaims) MarshalJSON() ([]byte, error) {
@@ -121,9 +120,6 @@ func (c OperatorClaims) MarshalJSON() ([]byte, error) {
 	out := wire(c)
 	if out.Claims == nil {
 		out.Claims = []OperatorClaim{}
-	}
-	if out.PodUpdateRounds == nil {
-		out.PodUpdateRounds = &PodUpdateRounds{}
 	}
 	if !c.legacy {
 		return json.Marshal(out)
@@ -136,26 +132,6 @@ func (c OperatorClaims) MarshalJSON() ([]byte, error) {
 		wire
 		Claims []legacyOperatorClaim `json:"claims"`
 	}{wire: out, Claims: claims})
-}
-
-type PodUpdateRounds struct {
-	Swept                    bool     `json:"swept"`
-	MaxOpenRounds            *int     `json:"max_open_rounds"`
-	RoundsPerMinute          *int     `json:"rounds_per_minute"`
-	InRound                  []string `json:"in_round"`
-	WaitingOnMaxOpenRounds   []string `json:"waiting_on_max_open_rounds"`
-	WaitingOnRoundsPerMinute []string `json:"waiting_on_rounds_per_minute"`
-}
-
-func (r PodUpdateRounds) MarshalJSON() ([]byte, error) {
-	type wire PodUpdateRounds
-	out := wire(r)
-	for _, list := range []*[]string{&out.InRound, &out.WaitingOnMaxOpenRounds, &out.WaitingOnRoundsPerMinute} {
-		if *list == nil {
-			*list = []string{}
-		}
-	}
-	return json.Marshal(out)
 }
 
 func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {

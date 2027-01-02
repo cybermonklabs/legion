@@ -171,7 +171,6 @@ func (s *supervision) sweepOnce(ctx context.Context) {
 		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims, unread), orphanGrace); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile orphans", "error", err)
 		}
-		s.reconcilePodReplacementHolds(ctx, claims)
 		s.refreshStalePlugins(ctx, claims, "sweep")
 	})
 }

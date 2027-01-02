@@ -118,7 +118,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.releaseStopped = w.releaseStopped
 	w.outbox.gitOrigin = supervision.cfg.GitOrigin
 	w.outbox.alerts, w.outbox.sendAlerts = w.alerts, supervision.alerts
-	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
+	w.outbox.podEnded = w.podEndsOn()
 	w.outbox.prepareHandover = w.prepareHandover
 	w.outbox.sweepEvery = w.outboxSweep
 	w.outbox.engine = w.engine
@@ -141,14 +141,5 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	if w.pauses != nil {
 		w.outbox.refreshPause = w.pauses.service.Refresh
 	}
-	w.attachPodPass(supervision)
 	w.workspaceHeld = workspaceHeldBy(supervision.supervisor.deps.Runtime, w.stateDir)
-}
-
-func (w *workflowRuntime) attachPodPass(supervision *supervision) {
-	podRuntime, ok := supervision.supervisor.deps.Runtime.(issuePods)
-	if !ok {
-		return
-	}
-	w.idleStore, w.idleRuntime = supervision.supervisor.store, podRuntime
 }

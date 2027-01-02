@@ -128,9 +128,6 @@ type workflowRuntime struct {
 	logCapabilities                                         func()
 	workerTicks                                             <-chan time.Time
 	owedWorkerEvents                                        func(context.Context)
-	idleStore                                               *store.Store
-	idleRuntime                                             issuePods
-	idleTick                                                time.Duration
 	releaseMark                                             *projectRelease
 	releaseStopped                                          *releaseStoppedClaims
 	closedTaskReleases                                      closedTaskReleases

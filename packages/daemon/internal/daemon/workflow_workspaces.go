@@ -165,12 +165,6 @@ func (w *workflowRuntime) ensureReviewObjects(ctx context.Context, issue string,
 }
 
 func workspaceHeldBy(rt runtime.Runtime, stateDir string) func(issue string, repo ghrepo.Repository) bool {
-	if pods, ok := rt.(issuePods); ok {
-		return func(issue string, _ ghrepo.Repository) bool {
-			_, present := pods.IssueSandbox(issue)
-			return present
-		}
-	}
 	return func(issue string, repo ghrepo.Repository) bool {
 		_, err := workspaceDir(stateDir, repo, issue)
 		return err == nil

@@ -567,12 +567,8 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 		views[i] = operatorClaimAt(r, operatorView(c, step))
 		views[i].Locator = operatorClaimLocator(r, views[i].Locator)
 	}
-	rounds := PodUpdateRounds{}
-	if s.podUpdateRounds != nil {
-		rounds = s.podUpdateRounds()
-	}
 	s.writeUnparsedAnswer(w, r, http.StatusOK, OperatorClaims{
-		Claims: views, PodUpdateRounds: &rounds, Next: next, legacy: !operatorClaimWords(r),
+		Claims: views, Next: next, legacy: !operatorClaimWords(r),
 	})
 }
 

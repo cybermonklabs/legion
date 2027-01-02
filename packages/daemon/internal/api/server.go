@@ -54,9 +54,6 @@ type Options struct {
 	Intake               GiveUps
 	Supervisor           Supervisor
 	AwaitStream          func(ctx context.Context, token claim.Token)
-	PodUpdateRounds      func() PodUpdateRounds
-	RequestPodUpdate     func(ctx context.Context, issue string) (PodUpdateResponse, error)
-	DeleteIssuePod       func(ctx context.Context, issue, end string) (pod string, err error)
 	BootTokens           *BootTokens
 	Project              string
 	DispatchProject      string
@@ -154,9 +151,6 @@ type server struct {
 	giveUps              GiveUps
 	supervisor           Supervisor
 	awaitStream          func(ctx context.Context, token claim.Token)
-	podUpdateRounds      func() PodUpdateRounds
-	requestPodUpdate     func(ctx context.Context, issue string) (PodUpdateResponse, error)
-	deletePodOf          func(ctx context.Context, issue, end string) (pod string, err error)
 	bootTokens           *BootTokens
 	project              string
 	dispatchProject      string
@@ -268,9 +262,6 @@ func newServer(opts Options) *server {
 		giveUps:              opts.Intake,
 		supervisor:           opts.Supervisor,
 		awaitStream:          opts.AwaitStream,
-		podUpdateRounds:      opts.PodUpdateRounds,
-		requestPodUpdate:     opts.RequestPodUpdate,
-		deletePodOf:          opts.DeleteIssuePod,
 		bootTokens:           opts.BootTokens,
 		project:              opts.Project,
 		dispatchProject:      opts.DispatchProject,
@@ -389,7 +380,7 @@ func (s *server) routes() []route {
 
 		{"POST /legion/v1/claims/register", s.register},
 		{"POST /legion/v1/claims/ready", s.ready},
-		{"POST /legion/v1/claims/ready-for-update", s.readyForUpdate},
+		{"POST /legion/v1/claims/ready-for-update", s.removedPodRoute},
 		{"POST /legion/v1/claims/exit", s.exit},
 		{"POST /legion/v1/claims/turn-outcome", s.turnOutcome},
 		{"POST /legion/v1/claims/activity", s.activity},
@@ -405,9 +396,9 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/controller/notice", s.controllerNoticeRead},
 		{"POST /legion/v1/handoff/complete", s.handoffComplete},
 		{"POST /legion/v1/reviews/submit", s.submitReview},
-		{"POST /legion/v1/issues/pod-update", s.issuePodUpdate},
+		{"POST /legion/v1/issues/pod-update", s.removedPodRoute},
 		{"POST " + issueRetryPath, s.retryIssues},
-		{"POST " + issuePodDeletePath, s.deleteIssuePod},
+		{"POST " + issuePodDeletePath, s.removedPodRoute},
 		{"POST /legion/v1/claims/fresh-session", s.claimFreshSession},
 		{"POST /legion/v1/claims/compact", s.claimCompact},
 		{"POST " + cancelTurnPath, s.claimCancelTurn},
@@ -457,6 +448,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/operator/project/resume", s.operator(s.operatorProjectResume)},
 		{"POST " + ProjectReleaseRoute, s.operator(s.startProjectRelease)},
 		{"GET " + ProjectReleaseRoute, s.operator(s.readProjectRelease)},
+		{"GET /legion/v1/operator/project/move", s.removedProjectMoveRoute},
 		{"POST /legion/v1/operator/project/p0-bound", s.operator(s.operatorProjectP0Bound)},
 		{"POST /legion/v1/operator/project/p0-bound/clear", s.operator(s.operatorProjectP0BoundClear)},
 		{"POST " + OperatorCheckRescheduleRoute, s.operator(s.operatorCheckReschedule)},
