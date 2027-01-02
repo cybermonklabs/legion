@@ -946,7 +946,7 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 			}
 			intent := intents[0]
 			key := "task-ci-finding:" + finding.attempt + ":" + receipt.ID + ":" + fix + ":1"
-			if intent.PostKind != model.IntentPostComment || intent.Addressee != fixer.Token || intent.Delivery != "btw" ||
+			if intent.PostKind != model.IntentPostComment || intent.Addressee != fixer.Token || intent.Delivery != "aside" ||
 				intent.DedupeID != key || intent.EventSeq == 0 {
 				t.Errorf("the finding lost its comment delivery identity or source sequence: %+v, want key %s", intent, key)
 			}

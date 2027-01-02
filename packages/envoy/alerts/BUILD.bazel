@@ -20,6 +20,7 @@ deadline_test(
     size = "small",
     src = "test-rules.sh",
     args = ["--bazel"],
+    command_case = True,
     data = [
         "delivery.rules.rendered.yaml",
         "delivery.rules.test.yaml",

@@ -26,7 +26,7 @@ func ptr[T any](value T) *T { return &value }
 func wholeFanout() core.FanoutConfig {
 	return core.FanoutConfig{
 		Name: "example", Image: fanoutImage, Replicas: ptr(1), CPU: ptr("1"), Memory: ptr("2Gi"),
-		InstructionsFrom: ptr(fanoutFrom), QuietCopies: ptr(64),
+		InstructionsFrom: ptr(fanoutFrom), QuietCopies: ptr(64), SourceCheck: true,
 	}
 }
 
@@ -62,7 +62,7 @@ func TestFanoutSetups(t *testing.T) {
 			replicas: 1, cpu: "1", memory: "2Gi",
 			settings: fanoutservice.Values{
 				LogURLs: []string{fanoutLogURL}, NativeURLs: []string{fanoutNativeURL}, TokenFile: token, HealthPort: 8080,
-				InstructionsFrom: from, QuietCopies: 64,
+				InstructionsFrom: from, QuietCopies: 64, SourceCheck: true,
 			},
 		},
 	} {

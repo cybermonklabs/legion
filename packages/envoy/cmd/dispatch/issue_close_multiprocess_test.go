@@ -143,25 +143,21 @@ func requireAskWithdrawn(t *testing.T, p *dispatchProcess, issueKey, askID, when
 
 func (p *dispatchProcess) newestVersionNumber(t *testing.T, artifactID string) int {
 	t.Helper()
-	answer := p.call(t, http.MethodGet, "/api/v1/artifacts/"+artifactID, "", http.StatusOK)
-	var artifact struct {
-		Versions []struct {
+	answer := p.call(t, http.MethodGet, "/api/v2/artifacts/"+artifactID+"/versions?sort=-number&limit=1", "", http.StatusOK)
+	var newest struct {
+		Items []struct {
 			Number int `json:"number"`
-		} `json:"versions"`
+		} `json:"items"`
 	}
-	if err := json.Unmarshal(answer, &artifact); err != nil {
-		t.Fatalf("decode the document: %v: %s", err, answer)
+	if err := json.Unmarshal(answer, &newest); err != nil || len(newest.Items) != 1 {
+		t.Fatalf("read the document's newest version: %v: %s", err, answer)
 	}
-	newest := 0
-	for _, version := range artifact.Versions {
-		newest = max(newest, version.Number)
-	}
-	return newest
+	return newest.Items[0].Number
 }
 
 func (p *dispatchProcess) readVersionMarkdown(t *testing.T, artifactID string, number int) string {
 	t.Helper()
-	answer := p.call(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/versions/"+strconv.Itoa(number), "", http.StatusOK)
+	answer := p.call(t, http.MethodGet, "/api/v2/artifacts/"+artifactID+"/versions/"+strconv.Itoa(number), "", http.StatusOK)
 	var version struct {
 		Markdown string `json:"markdown"`
 	}
