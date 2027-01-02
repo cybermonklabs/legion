@@ -1107,6 +1107,18 @@ test("a clear asked for while a tally reads is made in its answer", async () => 
   expect(answered.count).toBe(1);
 });
 
+test("a tally that reads between two drops leaves no dropped row in the count", async () => {
+  const artifact = artifactId();
+  const store = await open(artifact, 155);
+  for (const update of edits(155, ["a", "b"])) {
+    await store.record(update).written;
+  }
+  const drops = [1, 2].map((seq) => store.drop([newFormKey(artifact, 155, seq)]));
+  await Promise.all([store.tally(), ...drops]);
+  expect(await storedRowsOf(artifact)).toEqual([]);
+  expect((await store.tally()).count).toBe(0);
+});
+
 test("another store's write while a tally reads makes the tally read again", async () => {
   const artifact = artifactId();
   const store = await open(artifact, 161);
