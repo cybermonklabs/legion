@@ -95,7 +95,9 @@ function Probe({ ask, selection }: SurfaceProps) {
   return (
     <main>
       <button
+        key={location.search.includes("detail=") ? "under-detail" : "page"}
         type="button"
+        aria-label="Inspect DEMO-5"
         onClick={(event: MouseEvent<HTMLButtonElement>) =>
           openDetail(
             { kind: "group", group: { kind: "issue", key: "DEMO-5" } },
@@ -218,7 +220,10 @@ test("Back closes the detail and gives the focus to the row that opened it", asy
     expect(new URLSearchParams(location.search).get("detail")).toBe("issue:DEMO-5");
     fireEvent.click(view.getByRole("button", { name: "Back to Timeline" }));
     await waitFor(() => expect(new URLSearchParams(location.search).has("detail")).toBe(false));
-    await waitFor(() => expect(document.activeElement).toBe(opener));
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Inspect DEMO-5")
+    );
+    expect(opener.isConnected).toBe(false);
     expect(view.queryByTestId("activity-detail")).toBeNull();
   } finally {
     fetchSpy.mockRestore();

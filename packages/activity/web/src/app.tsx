@@ -339,14 +339,30 @@ export function App() {
     document.title = detailName ? `${detailName} · ${page}` : page;
   }, [surface, detailName]);
   const pageHeading = useRef<HTMLHeadingElement>(null);
+  const pageBody = useRef<HTMLDivElement>(null);
   const shownDetail = useRef(detail);
   useLayoutEffect(() => {
     const was = shownDetail.current;
     shownDetail.current = detail;
     if (was === null || detail !== null) return;
     window.scrollTo(0, opened?.scrollY ?? 0);
-    const opener = opened?.opening.opener;
-    (opener?.isConnected ? opener : pageHeading.current)?.focus({ preventScroll: true });
+    const opener = opened?.opening.opener ?? null;
+    const label = opener?.getAttribute("aria-label");
+    let frame = 0;
+    let frames = 0;
+    const focusOpener = () => {
+      const redrawn =
+        label &&
+        [...(pageBody.current?.querySelectorAll<HTMLElement>("[aria-label]") ?? [])].find(
+          (element) => element.getAttribute("aria-label") === label
+        );
+      const target = opener?.isConnected ? opener : redrawn;
+      if (target) target.focus({ preventScroll: true });
+      else if (label && frames++ < 30) frame = requestAnimationFrame(focusOpener);
+      else pageHeading.current?.focus({ preventScroll: true });
+    };
+    focusOpener();
+    return () => cancelAnimationFrame(frame);
   }, [detail, opened]);
   function leaveDetail() {
     if (pushedDetail()) {
@@ -539,7 +555,7 @@ export function App() {
           )}
           {selection && View ? (
             <>
-              <div hidden={detail !== null}>
+              <div hidden={detail !== null} ref={pageBody}>
                 <View
                   selection={selection}
                   setSelection={(next) =>
