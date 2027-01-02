@@ -36,6 +36,7 @@ interface Build {
   readonly root: string;
 }
 interface Served extends Build {
+  readonly database: string;
   readonly origin: string;
   readonly process: ChildProcess;
 }
@@ -48,6 +49,7 @@ interface Scenario {
 }
 interface Load {
   readonly at: number;
+  readonly first: number;
   readonly rows: readonly string[];
   readonly requests: Record<string, number>;
 }
@@ -79,11 +81,6 @@ async function copyDatabase(name: string): Promise<string> {
 
 async function serve(build: Build): Promise<Served> {
   const database = await copyDatabase(`rows_${build.name}`);
-  const indexes = await exec(`${PG_BIN}/psql`, [
-    database,
-    "-Atc",
-    "select count(*) filter (where indisvalid), count(*) filter (where not indisvalid) from pg_index",
-  ]);
   const port = await freePort();
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const name of Object.keys(env)) if (/^(DISPATCH_|NATS_|FAKE_)/.test(name)) delete env[name];
@@ -122,8 +119,41 @@ async function serve(build: Build): Promise<Served> {
       { timeout: 120_000 }
     )
     .toBe(302);
-  console.log(`ROWS served ${build.name} at ${origin}, indexes valid|invalid ${indexes.stdout.trim()}`);
-  return { ...build, origin, process: server };
+  console.log(`ROWS served ${build.name} at ${origin}`);
+  return { ...build, database, origin, process: server };
+}
+
+async function indexesOf({ database }: Served): Promise<readonly string[]> {
+  const read = await exec(
+    `${PG_BIN}/psql`,
+    [
+      database,
+      "-Atc",
+      "select indexrelid::regclass || case when indisvalid then '' else ' INVALID' end from pg_index where indexrelid::regclass::text not like 'pg_toast%' order by 1",
+    ],
+    { maxBuffer: 1 << 24 }
+  );
+  return read.stdout.trim().split("\n");
+}
+
+async function sameIndexes(old: Served, fresh: Served): Promise<void> {
+  const until = Date.now() + 300_000;
+  for (;;) {
+    const [left, right] = await Promise.all([indexesOf(old), indexesOf(fresh)]);
+    const only = [
+      ...left.filter((name) => !right.includes(name)).map((name) => `old only ${name}`),
+      ...right.filter((name) => !left.includes(name)).map((name) => `new only ${name}`),
+    ];
+    const invalid = [...left, ...right].filter((name) => name.endsWith("INVALID"));
+    if (only.length === 0 && invalid.length === 0) {
+      console.log(`ROWS indexes: both databases hold the same ${left.length}, all valid`);
+      return;
+    }
+    if (Date.now() > until) {
+      throw new Error(`the indexes differ: ${[...only, ...invalid].slice(0, 20).join("; ")}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+  }
 }
 
 async function contextOf(browser: Browser, served: Served, scenario: Scenario): Promise<BrowserContext> {
@@ -141,13 +171,14 @@ async function contextOf(browser: Browser, served: Served, scenario: Scenario): 
   );
   if (scenario.outline) await withIssuePage(context, READER);
   await context.addInitScript((selector) => {
-    const watch = { at: 0, count: 0 };
+    const watch = { at: 0, count: 0, first: 0 };
     (window as unknown as { __rows: typeof watch }).__rows = watch;
     const look = () => {
       const count = document.querySelectorAll(selector).length;
       if (count !== watch.count) {
         watch.count = count;
         watch.at = performance.now();
+        if (watch.first === 0) watch.first = watch.at;
       }
       requestAnimationFrame(look);
     };
@@ -156,16 +187,18 @@ async function contextOf(browser: Browser, served: Served, scenario: Scenario): 
   return context;
 }
 
-async function settled(page: Page, inFlight: () => number, least: number, name: string): Promise<number> {
-  const until = Date.now() + 120_000;
+async function settled(page: Page, inFlight: () => number, least: number, name: string): Promise<{ readonly at: number; readonly first: number }> {
+  const until = Date.now() + 240_000;
   for (;;) {
     const read = await page.evaluate(() => ({
       now: performance.now(),
-      rows: (window as unknown as { __rows: { at: number; count: number } }).__rows,
+      rows: (window as unknown as { __rows: { at: number; count: number; first: number } }).__rows,
     }));
-    if (inFlight() === 0 && read.rows.count >= least && read.now - read.rows.at > 1_500) return read.rows.at;
+    if (inFlight() === 0 && read.rows.count >= least && read.now - read.rows.at > 1_500) {
+      return { at: read.rows.at, first: read.rows.first };
+    }
     if (Date.now() > until) {
-      throw new Error(`${name}: ${read.rows.count} rows of ${least} after 120 s, ${inFlight()} requests open`);
+      throw new Error(`${name}: ${read.rows.count} rows of ${least} after 240 s, ${inFlight()} requests open`);
     }
     await page.waitForTimeout(100);
   }
@@ -215,7 +248,7 @@ async function load(
     page.on("requestfinished", ended);
     page.on("requestfailed", ended);
     await page.goto(scenario.path);
-    const at = await settled(page, () => open, least, `${served.name} ${scenario.name}`);
+    const { at, first } = await settled(page, () => open, least, `${served.name} ${scenario.name}`);
     const rows = await page.evaluate((names) => {
       const selector = names.map((name) => `[${name}]`).join(",");
       return Array.from(document.querySelectorAll(selector), (row) => {
@@ -227,7 +260,7 @@ async function load(
         return `${marks.join(" ")} | ${(copy.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 600)}`;
       });
     }, ROWS);
-    return { at, requests, rows };
+    return { at, first, requests, rows };
   } finally {
     await context.close();
   }
@@ -253,7 +286,7 @@ function differences(left: readonly string[], right: readonly string[]): string[
 }
 
 test("the new page draws the rows of the old page, in their order, as fast", async ({ browser }) => {
-  test.setTimeout(3_300_000);
+  test.setTimeout(14_000_000);
   await sql("set statement_timeout = 0");
   const long = await seedLargeConversation();
   const small = await seedThreads();
@@ -270,9 +303,9 @@ test("the new page draws the rows of the old page, in their order, as fast", asy
     { delay: 50, least: turns, name: "long conversation, 50 ms", path: `/issues/${long.key}/conversation` },
     { least: 10, name: "small conversation", path: `/issues/${small.key}/conversation` },
     { least: 1, name: "small spec margin", path: `/issues/${small.key}/spec` },
-    { least: 1, name: "small threads tab", path: `/issues/${small.key}/threads` },
+    { least: 1, name: "small threads tab", path: `/issues/${small.key}/threads?threads=1` },
     { least: 1, name: "small comment link", path: link },
-    { least: 10, name: "long threads tab", path: `/issues/${long.key}/threads` },
+    { least: 10, name: "long threads tab", path: `/issues/${long.key}/threads?threads=1` },
     { least: 1, name: "inbox", path: "/inbox" },
     { least: 10, name: "small outline", outline: true, path: `/issues/${small.key}/conversation` },
     { least: 1, name: "small outline spec", outline: true, path: `/issues/${small.key}/spec` },
@@ -288,10 +321,12 @@ test("the new page draws the rows of the old page, in their order, as fast", asy
   try {
     for (const build of BUILDS) served.push(await serve(build));
     const [old, fresh] = served as [Served, Served];
+    await sameIndexes(old, fresh);
     for (const scenario of scenarios) {
       try {
         for (const one of [old, fresh]) await load(browser, one, scenario);
         const times = { new: [] as number[], old: [] as number[] };
+        const starts = { new: [] as number[], old: [] as number[] };
         const requests: Record<string, Record<string, number>> = {};
         let first: readonly string[] | undefined;
         let differs: string[] = [];
@@ -304,6 +339,8 @@ test("the new page draws the rows of the old page, in their order, as fast", asy
             const after = read.new as Load;
             times.old.push(before.at);
             times.new.push(after.at);
+            starts.old.push(before.first);
+            starts.new.push(after.first);
             requests.old ??= before.requests;
             requests.new ??= after.requests;
             first ??= before.rows;
@@ -327,11 +364,14 @@ test("the new page draws the rows of the old page, in their order, as fast", asy
           .map(({ limit, mid, old: was }) => `old median ${Math.round(was)} ms, 15 of 20 by ${Math.round(limit)} ms, new median ${Math.round(mid)} ms`)
           .join("; then ")}; ${judged.fast ? "as fast" : "SLOWER"}`;
         console.log(line);
+        console.log(
+          `ROWS ${scenario.name} first rows: old median ${Math.round(median(starts.old))} ms, new median ${Math.round(median(starts.new))} ms`
+        );
         console.log(`ROWS ${scenario.name} requests old ${JSON.stringify(requests.old)}`);
         console.log(`ROWS ${scenario.name} requests new ${JSON.stringify(requests.new)}`);
         for (const difference of differs) console.log(`ROWS ${scenario.name} ${difference}`);
         if (!judged.fast || differs.length > 0) faults.push(line);
-        report.push({ differs, first, requests, rounds, scenario, times });
+        report.push({ differs, first, requests, rounds, scenario, starts, times });
       } catch (error) {
         console.log(`ROWS ${scenario.name} FAILED ${String(error).slice(0, 600)}`);
         faults.push(`${scenario.name}: ${String(error).slice(0, 300)}`);

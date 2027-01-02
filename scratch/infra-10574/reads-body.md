@@ -10,7 +10,13 @@ Dispatch's web app reads comment threads, single comments and the batched read o
 
 ## Why
 
-INFRA-10574 moves the page's reads of comments to `/api/v2` before the `/api/v1` routes end on 6 January. Production serves the three `/api/v2` addresses already, so this change waits for no release. The whole lists of comments follow in a second pull request.
+INFRA-10574 moves the page's reads of comments to `/api/v2` before the `/api/v1` routes end on 6 January. The whole lists of comments follow in a second pull request.
+
+## Before this merges
+
+Production serves the three addresses already. Its present commit, `750766b91417`, is from before #11493 and has all three routes, and none of them came only with #11493. What #11493 changes is which rows they answer: since then, every message is a comment. Once production runs #11493, the three reads are compared there again, old address against new.
+
+#22621 brings the new address of the batched read alone. This pull request carries the same change, because a comment inside the batched read needs it. When #22621 lands first, the next join of `main` takes that part out of this diff.
 
 ## Change
 
@@ -24,13 +30,16 @@ INFRA-10574 moves the page's reads of comments to `/api/v2` before the `/api/v1`
 
 | What | How | Result |
 |---|---|---|
-| @@ | @@ | @@ |
+| the browser rows that expect *no* such request can still see one | `refresh-freshness:289`, `issue-threads-tab:909`, `issue-page-threads:3338` on a real server | 3 pass |
+| | the same three, with one request to the new address sent inside the page | red: each fails and names the new address |
+| the stub rows with the recordings of `main` | replay, 176 rows | red: 62 fail |
+| the results on this head | | still running, they follow here |
 
-**The recordings.** @@N@@ answers in 66 files got their new address and the headers and the form of `/api/v2`. No other entry changed. They were not recorded again, because a new recording of the same rows makes the files more than twice as long. A full new recording was made for comparison: 129 of 137 answers are equal to it apart from ids and times, and the other 8 differ by an older `Vary` header or are requests that only one of the two runs sent.
+**The recordings.** 137 answers in 66 files got their new address and the headers and the form of `/api/v2`. No other entry changed. They were not recorded again, because a new recording of the same rows makes the files more than twice as long. A full new recording was made for comparison: 129 of 137 answers are equal to it apart from ids and times, and the other 8 differ by an older `Vary` header or are requests that only one of the two runs sent.
 
 ## Not proven
 
-- @@
+- The comparison of the old and the new page, and the reads on production with the rows of #11493, are still to come.
 
 ## Contract change census
 
@@ -48,6 +57,6 @@ No contract of the server changes. This is what the page gets at each address:
 
 ## Verification
 
-@@
+The runs on this head are under way. This section is written when they have ended.
 
-Checks: `dispatch results --issue INFRA-10574` at `@@HEAD@@`
+Checks: `dispatch results --issue INFRA-10574` at `63eda89c1a902855c7f03ab8eb481b03dc7da3c0`
