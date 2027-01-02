@@ -106,7 +106,7 @@ func takesDecodeValue(decoder *json.Decoder) (any, error) {
 			_, err := decoder.Token()
 			return array, err
 		}
-		var object Object
+		var object objectBuilder
 		for decoder.More() {
 			keyToken, err := decoder.Token()
 			if err != nil {
@@ -117,7 +117,7 @@ func takesDecodeValue(decoder *json.Decoder) (any, error) {
 			if err != nil {
 				return nil, err
 			}
-			object = object.set(key, value)
+			object.set(key, value)
 		}
 		_, err := decoder.Token()
 		return object.sorted(), err

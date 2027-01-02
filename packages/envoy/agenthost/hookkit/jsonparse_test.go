@@ -30,7 +30,7 @@ func TestParseJSONMessages(t *testing.T) {
 			t.Errorf("ParseJSON(%q) = %v, want %q", input, err, want)
 		}
 	}
-	if _, err := ParseJSON([]byte("\xef\xbb\xbf{\"a\":1}")); err != nil {
+	if _, err := ParseJSON([]byte("\xef\xbb\xbf{\"a\":1}")); err == nil || err.Error() != "JSON Parse error: Unrecognized token '\ufeff'" {
 		t.Errorf("a byte order mark: %v", err)
 	}
 }

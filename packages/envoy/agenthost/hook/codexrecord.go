@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/agenthost/dispatchsettings"
 	"github.com/sjawhar/envoy/agenthost/hookkit"
 )
 
@@ -236,11 +237,7 @@ func (r *Run) codexHome() string {
 	if home, ok := r.Lookup("CODEX_HOME"); ok && home != "" {
 		return home
 	}
-	home := r.Env("HOME")
-	if home == "" {
-		home, _ = os.UserHomeDir()
-	}
-	return filepath.Join(home, ".codex")
+	return filepath.Join(dispatchsettings.HomeDirectory(r.SettingsEnv()), ".codex")
 }
 
 func codexExecutable(pid int) *string {

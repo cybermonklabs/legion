@@ -15,8 +15,6 @@ var processStart = execStart(time.Now())
 
 const clockBoottime = 7
 
-// execStart is when the kernel started this process, from its start ticks in /proc/self/stat and
-// the boot-time clock, to the 10 ms of a clock tick; now when that cannot be read.
 func execStart(now time.Time) time.Time {
 	raw, err := os.ReadFile("/proc/self/stat")
 	if err != nil {
@@ -86,8 +84,12 @@ func logRun(process *Process, host Host, name string, _ time.Time, code int) {
 	if err != nil {
 		return
 	}
-	file, err := os.OpenFile(filepath.Join(dir, LogFileName), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	file, err := os.OpenFile(filepath.Join(dir, LogFileName), os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NONBLOCK, 0o600)
 	if err != nil {
+		return
+	}
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+		_ = file.Close()
 		return
 	}
 	_, _ = file.Write(append(line, '\n'))

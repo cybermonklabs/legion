@@ -39,3 +39,31 @@ func TestMkdirAllModeNamesTheFailedDirectory(t *testing.T) {
 		t.Fatalf("an existing directory: %v", err)
 	}
 }
+
+func TestMkdirAllModeAcceptsLinksAndRelativePaths(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := MkdirAllMode(link, 0o700); err != nil {
+		t.Errorf("a link to a directory: %v", err)
+	}
+	if err := MkdirAllMode(filepath.Join(link, "a", "b"), 0o700); err != nil {
+		t.Errorf("below a link to a directory: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "a", "b")); err != nil {
+		t.Errorf("the directories below the link: %v", err)
+	}
+	t.Chdir(root)
+	if err := MkdirAllMode(filepath.Join("rel", "x"), 0o700); err != nil {
+		t.Errorf("a relative path: %v", err)
+	}
+	if err := MkdirAllMode(".", 0o700); err != nil {
+		t.Errorf("the working directory: %v", err)
+	}
+}
