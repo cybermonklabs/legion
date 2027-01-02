@@ -96,8 +96,6 @@
     }
   },
   "required": [
-    "ask_id",
-    "ask_revision",
     "id",
     "link",
     "current",
@@ -105,7 +103,9 @@
     "answered",
     "answer",
     "resolution",
-    "acknowledged"
+    "acknowledged",
+    "ask_id",
+    "ask_revision"
   ],
   "type": "object"
 }

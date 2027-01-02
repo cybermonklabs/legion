@@ -62,7 +62,7 @@
       "content": {
         "application/json": {
           "schema": {
-            "$ref": "#/components/schemas/WorkflowWaitRequest"
+            "$ref": "#/components/schemas/WaitDeclaration"
           }
         }
       },
@@ -161,6 +161,7 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "CAP_EXCEEDED": 400,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
       "EPOCH_INPUT": 400,
@@ -169,6 +170,7 @@
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
       "INVALID_ASK": 400,
+      "INVALID_INPUT": 400,
       "INVALID_JSON": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
