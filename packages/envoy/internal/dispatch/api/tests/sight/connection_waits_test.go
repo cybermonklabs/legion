@@ -312,10 +312,10 @@ type heldSignIn struct {
 	recorded, confirming func()
 }
 
-func (r heldSignIn) WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name string) error {
-	err := r.SignInRule.WriteSignIn(ctx, people, email, subject, refreshToken, name)
+func (r heldSignIn) WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name string, principal auth.Principal) (string, error) {
+	run, err := r.SignInRule.WriteVerifiedSignIn(ctx, people, email, subject, refreshToken, name, principal)
 	r.recorded()
-	return err
+	return run, err
 }
 
 func (r heldSignIn) ConfirmCookie(ctx context.Context, people auth.PeopleStore, email, subject string) error {
