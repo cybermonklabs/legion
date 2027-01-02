@@ -218,8 +218,8 @@ func planRoleLaunch(l *takeLaunch) (bool, string) {
 		prompt = prompt || strings.Contains(string(text), planProberPrompt)
 		read = append(read, fmt.Sprintf("%s holds the plan's prompt %t", path, strings.Contains(string(text), planProberPrompt)))
 	}
-	ok := spec.Model == planProberModel && spec.RoleType == "testing" && spec.PlanRole && prompt
-	return ok, fmt.Sprintf("model %q (want %q), role type %q (want testing), a plan role %t, prompt files %q", spec.Model, planProberModel, spec.RoleType, spec.PlanRole, read)
+	ok := spec.Model == planProberModel && spec.PlanRole && prompt
+	return ok, fmt.Sprintf("model %q (want %q), a plan role %t (its type stays in the task's definition; spawn role type %q), prompt files %q", spec.Model, planProberModel, spec.PlanRole, spec.RoleType, read)
 }
 
 func undefinedRoleSaid(role, issue, said string) bool {
