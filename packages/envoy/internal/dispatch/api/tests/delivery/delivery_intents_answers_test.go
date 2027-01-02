@@ -431,7 +431,11 @@ func answersRows() []answersRow {
 			testwait.Receive(t, "the request to end once its client went away", request.answered)
 			release()
 			testserver.AwaitAttemptSettled(t, rig.database, request.post, request.target, request.attempt)
-			if read, want := rig.attemptRead(t, request), answersGoldenAttempt(t, golden[write.golden["s-connected"]], request.attempt, "s-connected"); !bytes.Equal(read, want) {
+			want := answersGoldenAttempt(t, golden[write.golden["s-connected"]], request.attempt, "s-connected")
+			if write.repeats {
+				want = answersRepeat(want, answersFirstEnvelope)
+			}
+			if read := rig.attemptRead(t, request); !bytes.Equal(read, want) {
 				t.Errorf("the attempt the relay settled after the client went away reads\n%s\nwant the base's\n%s", read, want)
 			}
 		}},
@@ -500,13 +504,15 @@ func answersGoldenAttempt(t *testing.T, entry []byte, attempt int, session strin
 	if err := json.Unmarshal(entry, &held); err != nil || len(held.V1) != 1 {
 		t.Fatalf("the golden entry %s holds no one attempt (%v)", entry, err)
 	}
-	element := held.V1[0]
-	element = bytes.Replace(element, []byte(`"envelope-`+session+`-1"`), fmt.Appendf(nil, `"%032x"`, attempt), 1)
+	element := bytes.Replace(held.V1[0], []byte(`"envelope-`+session+`-1"`), fmt.Appendf(nil, `"%032x"`, attempt), 1)
 	if attempt != 1 {
 		element = bytes.Replace(element, []byte(`"attempt": 1,`), fmt.Appendf(nil, `"attempt": %d,`, attempt), 1)
 	}
 	return encodeReadAsBefore(t, element)
 }
+
+// answersFirstEnvelope is the one envelope of an answer, as the answers number the ids that they hold.
+var answersFirstEnvelope = fmt.Appendf(nil, `"%032x"`, 1)
 
 func answersGoldenAnswer(t *testing.T, entry []byte, session string, attempt int, repeats bool) []byte {
 	t.Helper()
@@ -514,12 +520,20 @@ func answersGoldenAnswer(t *testing.T, entry []byte, session string, attempt int
 	if err := json.Unmarshal(entry, &held); err != nil || len(held.Body) == 0 {
 		t.Fatalf("the golden entry %s holds no answer (%v)", entry, err)
 	}
-	recorded, stored := fmt.Appendf(nil, `"envelope-%s-%d"`, session, attempt), fmt.Appendf(nil, `"%032x"`, 1)
-	if !repeats {
-		return encodeReadAsBefore(t, json.RawMessage(bytes.Replace(held.Body, recorded, stored, 1)))
+	answer := bytes.Replace(held.Body, fmt.Appendf(nil, `"envelope-%s-%d"`, session, attempt), answersFirstEnvelope, 1)
+	if repeats {
+		answer = answersRepeat(answer, answersFirstEnvelope)
 	}
-	repeated := bytes.Replace(held.Body, recorded, []byte("null"), 1)
-	return encodeReadAsBefore(t, json.RawMessage(bytes.Replace(repeated, []byte(`"duplicate": false`), []byte(`"duplicate": true`), 1)))
+	return encodeReadAsBefore(t, json.RawMessage(answer))
+}
+
+// answersRepeat is a Retry's answer where Envoy holds the message of the first attempt already: the attempt that
+// Envoy took names no envelope of its own and says that it repeats.
+func answersRepeat(answer, envelope []byte) []byte {
+	if !bytes.Contains(answer, envelope) && !bytes.Contains(answer, []byte(`"state": "queued"`)) {
+		return answer
+	}
+	return bytes.Replace(bytes.Replace(answer, envelope, []byte("null"), 1), []byte(`"duplicate": false`), []byte(`"duplicate": true`), 1)
 }
 
 func (rig *answersRig) attemptRead(t *testing.T, request *answersRequest) []byte {
