@@ -32,7 +32,6 @@ var ReferenceReadRoutes = []string{
 	"GET /api/v1/issues/{key}/messages/{id}",
 	"GET /api/v1/issues/{key}/summary",
 	"GET /api/v1/projects/{key}/architecture",
-	"GET /api/v1/projects/{key}/artifacts/{slug}/summary",
 	"GET /api/v1/reference-targets",
 	"GET /api/v1/references",
 	"GET /api/v1/references/questions",
