@@ -185,13 +185,18 @@ func settles(phase string) bool {
 	return false
 }
 
-// awaitRoles waits, within launchBound, until the launcher of each slot of the owner's actor has told its state. One
-// that does not connect in time is left to holds, which holds the actor for it.
+// awaitRoles waits, within launchBound, until the launcher of each slot of the owner's actor has told its state: each
+// slot that roleSlots names, with the slots that the actor's launcher serves, since a resume returns only once that
+// launcher serves its link. One that does not connect in time is left to holds, which holds the actor for it.
 func (r *Runtime) awaitRoles(ctx context.Context, owner Owner) {
 	waiting, cancel := context.WithTimeout(ctx, launchBound)
 	defer cancel()
-	for _, slot := range r.slots(owner.Kind) {
-		token, _, err := r.roleClaim(owner, slot)
+	slots, served := r.slots(owner.Kind), []string(nil)
+	if link := r.links.Link(owner.UID, owner.UID); link != nil {
+		slots, served = r.roleSlots(owner, link)
+	}
+	for _, slot := range slots {
+		token, _, err := r.roleClaim(owner, slot, served)
 		if err != nil {
 			return
 		}

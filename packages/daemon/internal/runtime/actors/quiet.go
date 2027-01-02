@@ -169,15 +169,25 @@ func (r *Runtime) SleepIssue(ctx context.Context, key string, order runtime.Slee
 	return r.readSleep(ctx, records, suspended), err
 }
 
-// slotAnswers takes a current answer from every configured slot of the owner's actor: the agent generation that its
-// launcher runs, on the connection that numbers it, and the status of a slot that runs an agent. A slot whose
-// launcher is not connected cannot say what it runs, so it fails.
+// slotAnswers takes a current answer from every slot of the owner's actor: the agent generation that its launcher
+// runs, on the connection that numbers it, and the status of a slot that runs an agent. An issue actor's slots are
+// those that roleSlots names, with each slot that its launcher serves, as a plan agent's that a later adoption added,
+// so the actor's launcher must be connected. A slot whose launcher is not connected cannot say what it runs, so it
+// fails.
 func (r *Runtime) slotAnswers(ctx context.Context, owner Owner) ([]runtime.SlotAnswer, error) {
+	slots, served := r.slots(owner.Kind), []string(nil)
+	if owner.Kind == OwnerIssue {
+		link := r.links.Link(owner.UID, owner.UID)
+		if link == nil || link.Closed() {
+			return nil, fmt.Errorf("the launcher of the actor %s is not connected, so the slots that it serves cannot be read", owner.Name)
+		}
+		slots, served = r.roleSlots(owner, link)
+	}
 	runs := r.launchers.PodRuns(owner.UID)
 	admit := r.launchers.Agents()
 	var answers []runtime.SlotAnswer
-	for _, slot := range r.slots(owner.Kind) {
-		token, _, err := r.roleClaim(owner, slot)
+	for _, slot := range slots {
+		token, _, err := r.roleClaim(owner, slot, served)
 		if err != nil {
 			return nil, fmt.Errorf("the claim of the slot %s: %w", slot, err)
 		}

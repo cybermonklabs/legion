@@ -89,14 +89,14 @@ type quietRig struct {
 	d         *quiet.Decider
 }
 
-func newQuietRig(t *testing.T) *quietRig {
+func newQuietRig(t *testing.T, opts ...func(*Options)) *quietRig {
 	t.Helper()
 	q := &quietRig{launchers: &quiettest.Launchers{}, timers: &quiettest.ManualTimers{}}
-	q.rig = newRig(t, func(o *Options) {
+	q.rig = newRig(t, append([]func(*Options){func(o *Options) {
 		q.sleeps = &sleepOwners{fakeOwners: o.Owners.(*fakeOwners)}
 		o.Owners = q.sleeps
 		o.OwnJobWaits = func(string) bool { return q.ownJob.Load() }
-	})
+	}}, opts...)...)
 	q.mu.Lock()
 	q.admit = q.launchers
 	q.mu.Unlock()
@@ -131,7 +131,7 @@ func (q *quietRig) agentOf(token claim.Token, owner Owner) quiet.Agent {
 	q.t.Helper()
 	run := testwait.Until(q.t, "each slot of "+owner.Name+" connected, with the agent of "+string(token)+" running in its session", func() (launcherconn.PodRun, bool) {
 		for _, slot := range q.r.slots(owner.Kind) {
-			claimed, _, err := q.r.roleClaim(owner, slot)
+			claimed, _, err := q.r.roleClaim(owner, slot, nil)
 			if err != nil {
 				return launcherconn.PodRun{}, false
 			}
@@ -413,6 +413,96 @@ func TestTheActorRuntimeRefusesToSuspendWhileAnAgentWaitsForItsOwnJob(t *testing
 	q.d.Wait()
 	if state := q.state(); state.State != substrate.StateSuspended {
 		t.Fatalf("the actor is %s a quiet period after the wait ended, want suspended", state.State)
+	}
+}
+
+// planAgentSlot is the slot of a plan agent that a later adoption adds to the issue actor's live launcher.
+const planAgentSlot claim.Agent = "reviewer-2"
+
+// withPlanAgent lets the runtime add the plan agent's slot to an issue actor's live launcher.
+func withPlanAgent(o *Options) {
+	o.PlanAgents = func(context.Context, string) (map[claim.Agent]claim.Role, error) {
+		return map[claim.Agent]claim.Role{planAgentSlot: claim.RoleReviewer}, nil
+	}
+}
+
+// planAgent starts the plan agent in the actor, whose slot the runtime adds to the actor's launcher, and waits until
+// it runs in its session.
+func (q *quietRig) planAgent() (runtime.Locator, quiet.Agent) {
+	q.t.Helper()
+	spec := q.spec(testIssue, claim.RoleReviewer, 1)
+	spec.Claim = q.claimOf(testIssue, planAgentSlot)
+	loc, err := q.r.Spawn(q.ctx, spec)
+	if err != nil {
+		q.t.Fatalf("the spawn of the plan agent %s = %v, want its slot added to the live actor", planAgentSlot, err)
+	}
+	return loc, q.agentOf(spec.Claim, q.actor)
+}
+
+// The final check of a quiet suspend asks each slot of the actor, also a slot that a later adoption added to the
+// actor's launcher, a plan agent's. A plan agent that runs there and that the decision did not close calls the suspend
+// off, and the actor keeps running with the tester's gate open again. Once the plan agent stopped, the actor suspends.
+//
+// Control (run first): a final check that asks only the slots the daemon adopts into every issue actor suspends the
+// actor while the plan agent runs, and the case fails.
+func TestAPlanAgentThatRunsInTheActorHoldsItsQuietSuspend(t *testing.T) {
+	t.Parallel()
+	q := newQuietRig(t, withPlanAgent)
+	loc, plan := q.planAgent()
+	q.quietPeriod()
+	if state := q.state(); state.State != substrate.StateRunning {
+		t.Fatalf("the actor is %s while the plan agent %s runs and the decision did not close it, want running", state.State, planAgentSlot)
+	}
+	if !slices.Contains(orderNames(q.launchers.Orders()), string(plan.Token)+" status") {
+		t.Errorf("the launchers got %q, want the plan agent %s asked for its status", orderNames(q.launchers.Orders()), plan.Token)
+	}
+	if sleep := q.sleeps.sleepOf(q.actor.UID); !runsFree(sleep) || !q.gateOpen() {
+		t.Errorf("the owner record holds %+v and the tester's gate %+v after the called-off suspend, want the actor running with its gate open",
+			sleep, q.launchers.Status(q.tester.Token))
+	}
+	q.stopRole(loc)
+	q.quietPeriod()
+	if state := q.state(); state.State != substrate.StateSuspended {
+		t.Fatalf("the actor is %s a quiet period after the plan agent %s stopped, want suspended", state.State, planAgentSlot)
+	}
+}
+
+// A delete that resumes an actor for its checks waits for the launcher of each slot that the actor's launcher serves,
+// as a plan agent's that a later adoption added, as it waits for each slot that the daemon adopts into every issue
+// actor. The plan agent's launcher tells its first state 300 ms after the actor runs again; the delete then reads it,
+// finds no role running, and deletes the actor.
+//
+// Control (run first): a delete that waits only for the slots the daemon adopts into every issue actor reads the plan
+// agent's launcher before it connects again and holds the actor for it, and the case fails.
+func TestADeleteWaitsForAPlanAgentsLauncherAfterItsResume(t *testing.T) {
+	t.Parallel()
+	q := newQuietRig(t, withPlanAgent)
+	loc, _ := q.planAgent()
+	q.stopRole(loc)
+	q.stopRole(q.loc)
+	order := runtime.SleepOrder{Transition: "t-1", Final: func(string, []runtime.SlotAnswer) (time.Time, error) { return time.Time{}, nil }}
+	if _, err := q.r.SleepIssue(q.ctx, testIssue, order); err != nil {
+		t.Fatalf("SleepIssue of the actor in which no role runs = %v, want it suspended", err)
+	}
+	release := make(chan struct{})
+	q.mu.Lock()
+	q.late = map[claim.Agent]<-chan struct{}{planAgentSlot: release}
+	q.mu.Unlock()
+	go func() {
+		running := testwait.Holds(30*time.Second, time.Millisecond, func() bool {
+			actor, ok := q.actorState(q.actor)
+			return q.ctx.Err() != nil || ok && actor.State == substrate.StateRunning
+		})
+		if running {
+			time.AfterFunc(300*time.Millisecond, func() { close(release) })
+		}
+	}()
+	if err := q.r.DeleteRescuedIssueActor(q.ctx, testIssue); err != nil {
+		t.Fatalf("the delete of the suspended actor in which no role runs = %v, want the actor resumed, each launcher read once it "+
+			"connected again, also the plan agent's, and the actor deleted", err)
+	}
+	if _, held := q.actorState(q.actor); held {
+		t.Error("Agent Substrate still holds the actor after the delete")
 	}
 }
 
