@@ -170,11 +170,13 @@ awk 'NF == 3 { print $3 }' "$work/ended" | sort -u >"$work/held"
 jq -Rr --arg pkg "$package" 'select(. != "") | fromjson | select(.[0] == $pkg) | .[1] | gsub("\n"; "\\n")' \
   <<<"$EXPECTED_SKIPS" | sort -u >"$work/expected"
 if [ -n "$selected" ]; then
-  awk 'FILENAME == ARGV[1] { selected[$0]; next } ($0 in selected)' "$work/selected" "$work/expected" >"$work/expected.run"
+  awk 'FILENAME == ARGV[1] { selected[$0]; next } { top = $0; sub("/.*", "", top) } ($0 in selected) || (top in selected)' \
+    "$work/selected" "$work/expected" >"$work/expected.run"
   mv "$work/expected.run" "$work/expected"
 fi
 if [ -n "$left_out" ]; then
-  awk 'FILENAME == ARGV[1] { left[$0]; next } !($0 in left)' "$work/left-out" "$work/expected" >"$work/expected.run"
+  awk 'FILENAME == ARGV[1] { left[$0]; next } { top = $0; sub("/.*", "", top) } !($0 in left) && !(top in left)' \
+    "$work/left-out" "$work/expected" >"$work/expected.run"
   mv "$work/expected.run" "$work/expected"
 fi
 if [ -n "$shard_tests" ]; then
@@ -182,7 +184,8 @@ if [ -n "$shard_tests" ]; then
   sort -u "$shard_tests" >"$work/shard"
   sort -u "$declared_tests" >"$work/declared"
   [ -s "$work/declared" ] || unknown "the binary declares no test ($declared_tests is empty)"
-  awk 'FILENAME == ARGV[1] { mine[$0]; next } FILENAME == ARGV[2] { declared[$0]; next } ($0 in mine) || !($0 in declared)' \
+  awk 'FILENAME == ARGV[1] { mine[$0]; next } FILENAME == ARGV[2] { declared[$0]; next }
+    { top = $0; sub("/.*", "", top) } (top in mine) || !(top in declared)' \
     "$work/shard" "$work/declared" "$work/expected" >"$work/expected.run"
   mv "$work/expected.run" "$work/expected"
 fi
