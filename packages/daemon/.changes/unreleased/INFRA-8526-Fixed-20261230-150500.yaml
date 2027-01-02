@@ -13,13 +13,14 @@ body: |-
   A person's `todo` of a stopped root starts it again also when the daemon had already read past it, and when its event never arrives. Before, the root could stay still while Dispatch showed `todo`.
   At its start the daemon logs each root that an older version left in that state and that it still records at `backlog` or `icebox`, with what a person does to start it.
   A move forward after a person's `todo`, such as one to `in_progress`, no longer holds the start back. Before, the architect waited after such a move once the root had closed on its checks.
+  A person's `todo` ends a stop from above also where that stop was made while the issue was closed. Before, such an issue could stay stopped after each later `todo`.
   A person's `todo` after a later close or stop frees the start also when only a listing showed them. Before, the architect waited without an end.
   A `todo` whose event never arrives is taken also when the root moved on to `in_progress` after it. Before, the root stayed stopped.
   A session's `todo` no longer reopens a root with a parent once the daemon has taken its verified close, also where only a listing showed that close; a person's `todo` does. Before, it started such a root.
   A listing that shows an edit of a root closed on its checks keeps the record of those checks. Before, that record was lost, and a check that failed after the close was missing from the root's next change.
   A session's `todo` that ends its own park of a root which a parent task binds is taken also when its event never arrives. Before, the root stayed stopped.
-  A listing no longer starts a waiting root over a stop that the daemon has not taken yet. Before, the listing moved the record past the stop, and the root started although an issue above it was parked.
-  A root at work stops too when only a listing shows that someone parked it, or removed its label, and then an agent set it to `todo`. Before, it kept running.
+  A listing no longer starts a waiting root over a stop from above that the daemon has not taken yet, nor over the root's own park or removed label where no issue stands beneath it. Before, the listing moved the record past the stop, and the root started although an issue above it was parked.
+  A root at work with no issue beneath it stops too when only a listing shows that someone parked it, or removed its label, and then an agent set it to `todo`. Before, it kept running. One with an issue beneath it still does, so that a newer `todo` of that issue is not lost.
   A park that follows a `todo` which the daemon wrote for a person stops the root whole. Before, the run ended and the root kept its slot.
   A person's stop of a root that an issue above it already stopped counts also when the daemon reads an older `todo` later. Before, that `todo` started the root.
   A park, a removed label and a close stop a root also where Dispatch refuses the root's event log. Before, a root with a parent could run on. A stop that follows a status which the daemon wrote and has not read back still waits for that log or for its own event.
