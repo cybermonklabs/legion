@@ -2488,7 +2488,7 @@ describe("a person's message", () => {
     const ended = personsMessage("m-2", "look", {}, { post: OTHER_POST });
     expect(await process.handle(ended)).toBe("handled");
     expect(
-      await process.handle(lateCopy({ ...ended, mail: { ...ended.mail, id: "m-3" } }))
+      await process.handle(lateCopy({ ...ended, mail: { ...ended.mail, message_id: "m-3" } }))
     ).toMatch(/^handled/);
     expect(world.read).toEqual(["!deploy"]);
     expect(world.commands).toEqual([]);
