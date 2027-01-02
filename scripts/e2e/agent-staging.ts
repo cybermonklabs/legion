@@ -1435,6 +1435,8 @@ function scriptCommandsIn(script: unknown): string | undefined {
 }
 // Codex answers a call of its shell before the command ends, and asks again for the rest with write_stdin, with wait or
 // with a script of its own. So the call gets one result here, when its command ended, with all that the command printed.
+// The head that Codex writes above it has times and IDs of its own in each call. It goes, and the exit code of a command
+// that failed stays, as Claude Code writes it.
 type OpenCall = { id: string; name: string; printed: string[] };
 function stillRuns(name: string, text: string): string | undefined {
   const cell = /^Script running with cell ID ([\w:.-]+)/.exec(text)?.[1];
@@ -1454,8 +1456,11 @@ function askedAgain(name: string, given: Record<string, unknown>): string | unde
 }
 function printedIn(text: string): [string, string] {
   const mark = /^Output:\n/m.exec(text);
-  const end = mark ? mark.index + mark[0].length : text.length;
-  return [text.slice(0, end), text.slice(end)];
+  if (!mark) return [text, ""];
+  const head = text.slice(0, mark.index);
+  const code = /^Process exited with code (\d+)$/m.exec(head)?.[1] ?? "0";
+  const failed = code === "0" ? (/^Script failed$/m.exec(head)?.[0] ?? "") : `Exit code ${code}`;
+  return [failed, text.slice(mark.index + mark[0].length)];
 }
 
 function rolloutIn(text: string): Line[] {
@@ -1491,9 +1496,8 @@ function rolloutIn(text: string): Line[] {
       // A cancel ends the call, and its command runs on: a later ask for it brings a second result.
       if (!said.startsWith("aborted by user after"))
         for (const [key, each] of running) if (each === call) running.delete(key);
-      const all = [...call.printed, printed].filter(Boolean).join("\n");
-      const first = head.endsWith("\n") || all === "" ? head : `${head}\n`;
-      return [{ at, id: call.id, kind: "result", name: call.name, text: first + all }];
+      const all = [head, ...call.printed, printed].filter(Boolean).join("\n");
+      return [{ at, id: call.id, kind: "result", name: call.name, text: all }];
     }
     if (!["function_call", "custom_tool_call", "local_shell_call"].includes(item.type ?? ""))
       return [];
@@ -3127,7 +3131,8 @@ async function selfTest() {
   });
   const yielded = (session: number, output: string) =>
     `Chunk ID: a1\nWall time: 1.0 seconds\nProcess running with session ID ${session}\nOutput:\n${output}`;
-  const exited = "Chunk ID: a2\nWall time: 5.0 seconds\nProcess exited with code 0\nOutput:\n";
+  const exited = (code: number, output: string) =>
+    `Chunk ID: a2\nWall time: 5.0 seconds\nProcess exited with code ${code}\nOutput:\n${output}`;
   const loop = 'tools.exec_command({\n  cmd: "count",\n  yield_time_ms: 1000,\n})';
   const look =
     "do { r = await tools.write_stdin({session_id: 8, chars: ''}) } while (r.session_id)";
@@ -3140,11 +3145,12 @@ async function selfTest() {
         asks("write_stdin", "c2", { session_id: 7, chars: "" }),
         gives("c2", yielded(7, "")),
         asks("write_stdin", "c3", { session_id: 7, chars: "" }),
-        gives("c3", `${exited}2\n`),
+        gives("c3", exited(0, "2\n")),
         asks("write_stdin", "c4", { session_id: 7, chars: "" }),
         gives("c4", "Unknown process id 7")
       ),
       ...codexTalk(asks("exec_command", "c5", { cmd: "count" }), gives("c5", yielded(7, "1\n"))),
+      ...codexTalk(asks("exec_command", "c6", { cmd: "no" }), gives("c6", exited(1, "no\n"))),
       ...codexTalk(
         asks("exec", "e1", loop),
         gives("e1", "Script running with cell ID g2:2\nWall time 1.0 seconds\nOutput:\n\n1"),
@@ -3164,20 +3170,17 @@ async function selfTest() {
     ],
     [
       ["c1", "call", "exec_command", '{"cmd":"count","command":"count"}'],
-      ["c1", "result", "exec_command", `${exited}1\n\n2\n`],
+      ["c1", "result", "exec_command", "1\n\n2\n"],
       ["c4", "call", "write_stdin", '{"session_id":7,"chars":""}'],
       ["c4", "result", "write_stdin", "Unknown process id 7"],
       ["c5", "call", "exec_command", '{"cmd":"count","command":"count"}'],
+      ["c6", "call", "exec_command", '{"cmd":"no","command":"no"}'],
+      ["c6", "result", "exec_command", "Exit code 1\nno\n"],
       ["e1", "call", "exec", JSON.stringify({ input: loop, command: "count" })],
       ["e1", "result", "exec", "aborted by user after 5.0s\n\n1"],
-      ["e1", "result", "exec", "Script completed\nWall time 9.0 seconds\nOutput:\n\n1\n\n2"],
+      ["e1", "result", "exec", "\n1\n\n2"],
       ["e4", "call", "exec", JSON.stringify({ input: loop, command: "count" })],
-      [
-        "e4",
-        "result",
-        "exec",
-        'Script completed\nWall time 9.0 seconds\nOutput:\n\n{"session_id":8}\n\n3',
-      ],
+      ["e4", "result", "exec", '\n{"session_id":8}\n\n3'],
     ]
   );
   same(

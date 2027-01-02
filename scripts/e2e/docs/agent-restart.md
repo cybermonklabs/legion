@@ -50,7 +50,8 @@ A tool call that never returns is for Claude Code a `Read` of a named pipe whose
 For Oh My Pi it is a `bash` command with `pty` and no time limit: its `read` refuses a named pipe, and without `pty` it moves a command to the background after 60 seconds.
 Codex has no such call: its `exec_command` answers after at most `yield_time_ms`, also while the command still runs, and the agent asks for the rest with `write_stdin` or `wait`.
 So for Codex `tool-call-hangs`, `daemon-down` and `architect-hangs` start a command that never ends, and the agent must go on by itself: no turn may be cancelled, and nobody may be told.
-The launcher cannot see `write_stdin` and `wait`, so the time of such a question counts as a call of the model. The texts for Codex keep each question at 30 seconds, below the limit of a call of the model.
+The launcher cannot see `write_stdin` and `wait`, so the time of such a question counts as a call of the model.
+In `hung-call` the texts for Codex keep each question at 30 seconds, below the limit of a call of the model.
 A conversation of Codex shows the questions as part of the first call: that call has one result, when its command ended, with all that it printed.
 Oh My Pi 19.9 answers its tool `task` at once and moves an `eval` cell to the background after 60 seconds, and its tool `wait` returns after 5 seconds and then after at most 4 to 10 minutes, by the lifetime of the prompt cache.
 So its text starts the subagent with `task` and waits for it in calls of `wait` right after that, and the script judges those calls: none may be cancelled, and one must last longer than the limit of a tool call, or the run says UNKNOWN, since only such a call shows that the launcher gives it the longer limit of a wait.
@@ -79,7 +80,7 @@ The agent must go on with the same task in the same conversation on a new pod, a
 The case does not show the other groups of the check `c-daemon-restart`; [`agent-recovery.sh`](agent-recovery.md) does, and its guide names those that have no script yet.
 
 `hung-call` and `daemon-restart` need `--program omp`, `--program claude-code` or `--program codex`, because only their conversations can be read.
-`frozen-pod` needs `--program claude-code`, because it has no texts for Oh My Pi.
+`frozen-pod` needs `--program claude-code` or `--program codex`, because it has no texts for Oh My Pi.
 `AGENT_STAGING` is the absolute path of the staging side of these three cases, `scripts/e2e/agent-staging.ts`, or of a stand-in.
 The runs `daemon-down`, `daemon-stops`, `daemon-rollout` and `no-daemon` end the daemon of the whole project, so run them alone.
 [`agent-restart.runs`](../agent-restart.runs) has the arguments of each run of these three cases, one run a line, and `alone` in front of those four.

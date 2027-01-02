@@ -719,7 +719,7 @@ hung_judge='
       "architect-hangs": .limits.tool, "model-call-hangs": .limits.model, "subagent-hangs": .limits.wait}[$run] end) as $limit |
     ({"slow-model": 180, "own-deadline": 300, "slow-subagent": 300, "subagent-hangs": (if $waiting then 300 else null end)}[$run]) as $long |
     ({"model": "a call of the model", "wait_agent": "Wait for agent"}[.call.name // ""] // .call.name) as $name | (.call.name | IN("bash", "eval")) as $titled |
-    ({"model": "a call of its model", "wait_agent": "Wait for agent"}[.call.name // ""] // .call.name) as $told |
+    ({"model": "a call of its model", "wait_agent": "a call of its tool subagent"}[.call.name // ""] // .call.name) as $told |
     (if $yields then .call.began + .limits.tool else .call.cancelled end) as $over |
     [
       (if [.limits.tool, .limits.model, .limits.wait] != [120, 240, 480] then "UNKNOWN the limits of the deployment are \(.limits), want 120, 240 and 480 seconds" else empty end),
@@ -774,7 +774,7 @@ self_test_hung() {
       else .call.answered = 1301 end;
     def yields: .call = {name: "exec_command", yields: true, began: 1000, answered: 1031, cancelled: null} | .watched = 1260 | .prompts = [] | .architect = [];
     def waits_codex: .call = {name: "wait_agent", waits: [{began: 1002, answered: null, cancelled: 1482}], began: 1002, answered: null, cancelled: 1482} |
-      .prompts = ["A turn of yours was cancelled: the tool call `Wait for agent activity`"] | .architect = ["a call of its tool Wait for agent activity"];
+      .prompts = ["A turn of yours was cancelled: the tool call `Wait for agent activity`"] | .architect = ["a call of its tool subagent, which began"];
     def says($want; $run; change):
       [good($run) | change | wrong($run)] | join("; ") |
       select(if $want == "" then . != "" else contains($want) | not end) | "\($run), want \"\($want)\", got \"\(.)\"";
@@ -824,7 +824,7 @@ self_test_hung() {
       says("UNKNOWN nobody watched the agent"; .; yields | .watched = 1179))),
     says("UNKNOWN the daemon was not down"; "daemon-down"; yields | .up = 1119),
     says(""; "subagent-hangs"; waits_codex), says("does not name the call Wait for agent"; "subagent-hangs"; waits_codex | .prompts = ["A turn of yours was cancelled"]),
-    says("does not name Wait for agent"; "subagent-hangs"; waits_codex | .architect = ["cancelled"])'
+    says("does not name a call of its tool subagent"; "subagent-hangs"; waits_codex | .architect = ["cancelled"])'
 }
 
 # What the readings of AGENT_STAGING say about the call of a run and about its agent. Both programs write a result for a
@@ -1215,7 +1215,7 @@ self_test_readings() {
   jq -c '.[:1]' "$work/conversation.json" >"$work/alone.json" && mv "$work/alone.json" "$work/conversation.json"
   hung_reading tool-call-hangs implementer X-1 "$work" >"$work/run.json"
   says "the call was not answered" "$(judge_hung tool-call-hangs "$work/run.json")"
-  printf '[{"at":1484,"to":"notifications.role.legion-x-x-1-architect","key":"W","status":200,"text":"message-refused on X-1","payload":{"kind":"message-refused","reason":"cancelled, because a call of its tool Wait for agent activity did not end within 8m0s"}}]' >"$work/published.json"
+  printf '[{"at":1484,"to":"notifications.role.legion-x-x-1-architect","key":"W","status":200,"text":"message-refused on X-1","payload":{"kind":"message-refused","reason":"cancelled, because a call of its tool subagent did not end within 8m0s"}}]' >"$work/published.json"
   jq -cn '[{at: 1000, kind: "call", id: "1", name: "spawn_agent", text: "{\"task_name\":\"agent_restart_call\"}"}, {at: 1001, kind: "result", id: "1", name: "spawn_agent", text: "{}"},
     {at: 1002, kind: "call", id: "2", name: "wait_agent", text: "{\"timeout_ms\":3600000}"}, {at: 1482, kind: "result", id: "2", name: "wait_agent", text: "aborted by user after 480.0s"},
     {at: 1483, kind: "message", name: "", text: "A turn of yours was cancelled, because one call in it did not end: the tool call `Wait for agent activity` (subagent) did not end within 8m0s."},
