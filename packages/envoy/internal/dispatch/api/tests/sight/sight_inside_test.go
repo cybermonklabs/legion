@@ -93,10 +93,17 @@ func (w *sightWalk) ofOthers(inside sightInside) []string {
 	return ids
 }
 
-func (in *sightInside) ofAnother(row any) bool {
+func (in *sightInside) ofAnother(target string, row any) bool {
 	fields, _ := row.(map[string]any)
 	if in == nil || fields == nil {
 		return false
+	}
+	if replies, talk := fields["replies"].([]any); talk && in.reader.limited && in.anothers(target) {
+		root, wrapped := fields["message"].(map[string]any)
+		if !wrapped {
+			root = fields
+		}
+		return !slices.ContainsFunc(append([]any{root}, replies...), in.wrote)
 	}
 	if recipient, _ := fields["recipient"].(string); recipient != "" && fields["owed_at"] != nil {
 		return recipient != in.address
@@ -112,6 +119,12 @@ func (in *sightInside) ofAnother(row any) bool {
 	}
 	reasons, _ := fields["reasons"].([]any)
 	return in.reader.limited && (of(follower, "topics") || of(holder, "recorded_at") || of(follower, "legion") && len(reasons) == 0)
+}
+
+func (in *sightInside) wrote(message any) bool {
+	fields, _ := message.(map[string]any)
+	writer := sightText(fields["author"], "id")
+	return writer == in.person || slices.Contains(in.agents, writer)
 }
 
 func (in *sightInside) pastOthers(row map[string]any) map[string]any {
@@ -281,10 +294,11 @@ func (j *sightJudge) reportInside(t *testing.T, mine map[string]bool) {
 	}
 }
 
-// TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses judges made-up answers about HIDDEN. A reader who sees HIDDEN gets what the full
-// member gets of it, but for a row that belongs to somebody else, a search of somebody else that names no project, a
-// row of an issue's map or its timeline that hangs on it only through an issue they do not see, a part whose own route is closed to limited members, and the history of somebody else's agent. The same row
-// of their own has to come.
+// TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses judges made-up answers about HIDDEN. A reader who sees HIDDEN gets what the
+// full member gets of it, but for these: a row that belongs to somebody else, a search of somebody else that names no project,
+// a conversation that others alone had with somebody else's agent, a row of an issue's map or its timeline that hangs on it
+// only through an issue they do not see, a part whose own route is closed to limited members, and the history of somebody
+// else's agent. The same row of their own has to come.
 func TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses(t *testing.T) {
 	t.Parallel()
 	const own, others = "own-session", "hidden-session"
@@ -327,6 +341,9 @@ func TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses(t *testing.T) {
 	searched := func(maker, projects string) string {
 		return page(`{"id":"comment-1","searched_at":"now","caller_id":"` + maker + `","words":"planted","filters":{"projects":[` + projects + `]}}`)
 	}
+	talk := func(author, answerer string) string {
+		return `[{"message":{"id":"comment-1","author":{"id":"` + author + `"}},"replies":[{"author":{"id":"` + answerer + `"}}]}]`
+	}
 	const scope, missing, unanswered = `{"code":"SESSION_SCOPE"}`, `{"code":"NOT_FOUND"}`, `{"code":"AGENT_HISTORY_NO_ANSWER"}`
 	const unsupported, role, history = `{"frames":[],"supported":false}`, `{"role":"planner","role_token":"planted"}`, `{"frames":[{"text":"planted"}]}`
 	for _, row := range []struct {
@@ -352,6 +369,13 @@ func TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses(t *testing.T) {
 		{"a thread of others at somebody else's agent", "/api/v2/agents/" + others + "/messages", page(`{"id":"others-message","body":"planted"}`), guest, 200, page(), nil},
 		{"a thread at somebody else's agent that is not theirs alone", "/api/v2/agents/" + others + "/messages", page(`{"id":"comment-1","body":"planted"}`), guest, 200, page(),
 			[]string{"comment-1", "planted"}},
+		{"a conversation of others with somebody else's agent", "/api/v1/agents/" + others + "/messages", talk("member", others), guest, 200, `[]`, nil},
+		{"the same in the newer form", "/api/v2/agents/" + others + "/messages", page(`{"id":"comment-1","author":{"id":"member"},"replies":[]}`), guest, 200, page(), nil},
+		{"a conversation with somebody else's agent that the reader wrote in", "/api/v1/agents/" + others + "/messages", talk("member", "guest"), guest, 200, `[]`, []string{"comment-1", "guest"}},
+		{"a conversation with somebody else's agent that the reader's agent began", "/api/v1/agents/" + others + "/messages", talk(own, "member"), guest, 200, `[]`, []string{"comment-1", own}},
+		{"a conversation of others with the reader's agent", "/api/v1/agents/" + own + "/messages", talk("member", "member"), guest, 200, `[]`, []string{"comment-1"}},
+		{"a conversation of others, to an agent that is no limited member's", "/api/v1/agents/" + own + "/messages", talk("member", "member"), agent, 200, `[]`, []string{"comment-1"}},
+		{"a conversation of others, on its issue", "/api/v1/issues/HIDDEN-1/messages", talk("member", "member"), guest, 200, `[]`, []string{"comment-1"}},
 		{"somebody else's agent that follows an issue", "/api/v2/issues/HIDDEN-1/subscribers", page(follows(others)), guest, 200, page(), nil},
 		{"the reader's agent that follows an issue", "/api/v2/issues/HIDDEN-1/subscribers", page(follows(own)), guest, 200, page(), []string{"HIDDEN-1", own, "session_id " + own}},
 		{"the same less to an agent that is no limited member's", "/api/v2/issues/HIDDEN-1/subscribers", page(follows(own)), agent, 200, page(), []string{"HIDDEN-1", own, "session_id " + own}},

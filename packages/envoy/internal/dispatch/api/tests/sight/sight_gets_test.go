@@ -252,7 +252,7 @@ func (g *sightGets) missing(call apitest.SightCall, body, got string, seesHidden
 			}
 		case []any:
 			for _, inner := range value {
-				if !seesHidden && g.ofHidden(inner) || g.inside.ofAnother(inner) || !walk(path+"[]", inner) {
+				if !seesHidden && g.ofHidden(inner) || g.inside.ofAnother(call.Target, inner) || !walk(path+"[]", inner) {
 					continue
 				}
 				row(path+"[]", inner)

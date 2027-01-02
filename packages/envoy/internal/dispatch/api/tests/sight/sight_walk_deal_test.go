@@ -36,7 +36,7 @@ const sightWalkParts = 12
 var sightTurns = []int{3, 4, 5, 6, 7, 8, 9, 0, 2, 3, 4, 5, 6, 7, 8, 9, 1, 3, 4, 5, 6, 7, 8, 9, 0, 2, 3, 4, 5, 6, 7, 8, 9}
 
 var sightHeavyRows = map[string]int{
-	"GET /api/v1/agents/{session_id}/answers": 7,
+	"GET /api/v1/agents/{session_id}/answers": 4,
 	"GET /api/v1/artifacts/{id}/events":       3,
 	"GET /api/v1/artifacts/{id}/references":   9,
 	"GET /api/v1/artifacts/{id}/text":         9,
@@ -49,7 +49,7 @@ var sightHeavyRows = map[string]int{
 	"GET /api/v1/issues/{key}/artifacts":      9,
 	"GET /api/v1/issues/{key}/asks":           8,
 	"GET /api/v1/issues/{key}/comments":       9,
-	"GET /api/v1/issues/{key}/decisions":      7,
+	"GET /api/v1/issues/{key}/decisions":      10,
 	"GET /api/v1/issues/{key}/events":         8,
 	"GET /api/v1/issues/{key}/messages":       6,
 	"GET /api/v1/issues/{key}/references":     12,
