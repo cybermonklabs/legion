@@ -289,33 +289,58 @@ func TestALaneOutsideTheLoginsGrantGoesByTheRouteUntilTheServerTakesIt(t *testin
 	}
 }
 
-// A message that the stream does not take stays queued with one alert, and the route, which writes to the same stream,
-// does not get it.
-func TestALaneMessageThatTheStreamDoesNotTakeStaysQueued(t *testing.T) {
+// A message on a subject that the stream does not capture stays queued with one alert, and the route, which writes to the
+// same stream, does not get it.
+func TestALaneMessageThatTheStreamDoesNotCaptureStaysQueued(t *testing.T) {
 	t.Parallel()
-	for _, c := range []struct {
-		name, reason string
-		captured     []string
-		project      string
-	}{
-		{name: "the stream does not capture the lane", reason: "uncaptured", captured: []string{"notifications.agent.>"}, project: "LEGION"},
-		{name: "the message is larger than the stream takes", reason: "too_large", captured: []string{"notifications.>"}, project: strings.Repeat("L", 9<<10)},
+	r := newLaneRig(t, "notifications.agent.>")
+	id := r.queueWorker(t)
+	for range 2 {
+		r.pass(t)
+		r.clock = r.clock.Add(time.Hour)
+	}
+	if queued := r.queued(t); !slices.Equal(queued, []int64{id}) || len(r.publisher.publishes()) != 0 || len(r.stored(t)) != 0 {
+		t.Fatalf("the outbox holds %v and the route sent %+v, want the row %d still queued and nothing sent; log:\n%s",
+			queued, r.publisher.publishes(), id, r.logged.String())
+	}
+	if keys, want := r.alertKeys(t), []string{"lane-not-stored/" + testWorkerLane + "/uncaptured"}; !slices.Equal(keys, want) {
+		t.Fatalf("the alerts are %v, want %v", keys, want)
+	}
+}
+
+// A message that is larger than the stream takes ends its row with one alert, and the lane goes on with its next message.
+func TestALaneMessageThatIsTooLargeEndsItsRowAndTheLaneGoesOn(t *testing.T) {
+	t.Parallel()
+	for lane, payload := range map[string]func(text string) record.OutboxPayload{
+		testStateLane: func(text string) record.OutboxPayload {
+			return record.StateAdmission{Project: "LEGION", Run: stateTestRun, Admission: json.RawMessage(`{"text":"` + text + `"}`)}
+		},
+		testWorkerLane: func(text string) record.OutboxPayload {
+			return record.WorkerEvent{Project: "LEGION", Run: stateTestRun, At: time.Now(),
+				Events: []workerevent.Event{{Kind: workerevent.End, Issue: "LEGION-1", Role: "implementer", Session: text}}}
+		},
 	} {
-		t.Run(c.name, func(t *testing.T) {
+		t.Run(lane, func(t *testing.T) {
 			t.Parallel()
-			r := newLaneRig(t, c.captured...)
-			id := r.queue(t, record.WorkerEvent{Project: c.project, Run: stateTestRun, At: r.clock,
-				Events: []workerevent.Event{{Kind: workerevent.End, Issue: "LEGION-1", Role: "implementer", Session: "session-1"}}})
+			r := newLaneRig(t, "notifications.>")
+			r.queue(t, payload(strings.Repeat("L", 9<<10)))
+			next := r.keyOf(t, r.queue(t, payload("short")))
 			for range 2 {
 				r.pass(t)
 				r.clock = r.clock.Add(time.Hour)
 			}
-			if queued := r.queued(t); !slices.Equal(queued, []int64{id}) || len(r.publisher.publishes()) != 0 || len(r.stored(t)) != 0 {
-				t.Fatalf("the outbox holds %v and the route sent %+v, want the row %d still queued and nothing sent; log:\n%s",
-					queued, r.publisher.publishes(), id, r.logged.String())
+			stored := r.stored(t)
+			if queued := r.queued(t); len(queued) != 0 || len(stored) != 1 || stored[0].Topic != lane || stored[0].DedupeKey != next {
+				t.Fatalf("the outbox holds %v and the stream %+v, want no row and the next message, %s, alone; log:\n%s", queued, stored, next, r.logged.String())
 			}
-			if keys, want := r.alertKeys(t), []string{"lane-not-stored/" + testWorkerLane + "/" + c.reason}; !slices.Equal(keys, want) {
+			if sent := r.publisher.publishes(); len(sent) != 0 {
+				t.Fatalf("the route sent %+v, want nothing", sent)
+			}
+			if keys, want := r.alertKeys(t), []string{"lane-not-stored/" + lane + "/too_large"}; !slices.Equal(keys, want) {
 				t.Fatalf("the alerts are %v, want %v", keys, want)
+			}
+			if dropped := strings.Count(r.logged.String(), "refused by Envoy and dropped"); dropped != 1 {
+				t.Fatalf("the log names %d dropped messages, want one:\n%s", dropped, r.logged.String())
 			}
 		})
 	}

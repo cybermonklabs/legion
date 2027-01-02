@@ -184,15 +184,6 @@ func TestABootedDaemonPublishesItsBootEventFirst(t *testing.T) {
 func TestADaemonWithNoDispatchURLWritesAndPublishesNoStateEvent(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	listener := newNoticeListener()
-	envoy := httptest.NewServer(listener)
-	t.Cleanup(envoy.Close)
-	cfg.EnvoyURL = envoy.URL
-	token, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	d := startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 	body := d.stateBody()
 	var state struct {
@@ -211,15 +202,13 @@ func TestADaemonWithNoDispatchURLWritesAndPublishesNoStateEvent(t *testing.T) {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	var rows int
-	if err := st.Pool().QueryRow(context.Background(), `select count(*) from outbox where kind = any($1)`, stateKindNames()).Scan(&rows); err != nil {
-		t.Fatalf("count the state rows: %v", err)
+	var queued, published int
+	if err := st.Pool().QueryRow(context.Background(), `select (select count(*) from outbox where kind = any($1)), (select count(*) from state_published)`,
+		stateKindNames()).Scan(&queued, &published); err != nil {
+		t.Fatalf("count the state rows and the projects whose state was published: %v", err)
 	}
-	if rows != 0 {
-		t.Fatalf("the daemon's run wrote %d state rows, want none: a daemon with no workflow writes no state event", rows)
-	}
-	if published := listener.acceptedOn(notify.StateTopic(token)); len(published) != 0 {
-		t.Fatalf("the daemon published %+v on its state topic, want nothing: a daemon with no workflow publishes no boot event", published)
+	if queued != 0 || published != 0 {
+		t.Fatalf("the daemon's run left %d state rows and published the state of %d projects, want none: a daemon with no workflow writes no state event", queued, published)
 	}
 }
 
