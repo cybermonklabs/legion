@@ -268,8 +268,9 @@ func (f *traffic) repeats(act func() (goesOn bool)) {
 func (f *traffic) call(do func() (int, []byte)) (status int, body []byte, answered bool) {
 	pace := time.NewTicker(sendPace)
 	defer pace.Stop()
+	asked := time.Now()
 	for {
-		before, asked := f.outages.Load(), time.Now()
+		before := f.outages.Load()
 		status, body := do()
 		f.waited(time.Since(asked))
 		if status != http.StatusServiceUnavailable && status != nobodyAnswered {
@@ -408,7 +409,7 @@ func (f *traffic) requireEachOnce(t *testing.T, m *groupMover) {
 	for _, a := range m.agents {
 		a.awaitNothingPending(t)
 	}
-	t.Logf("accepted by sender: %v, %d answers were \"try again\", and the longest call took %s", sent, f.again.Load(), time.Duration(f.longest.Load()).Round(time.Millisecond))
+	t.Logf("accepted by sender: %v, %d answers were \"try again\", and the longest call took %s with every try", sent, f.again.Load(), time.Duration(f.longest.Load()).Round(time.Millisecond))
 	f.refusals.Range(func(body, noted any) bool {
 		r := noted.(*refusal)
 		t.Logf("accepted not: %d times from %s to %s: %s", r.times.Load(), time.UnixMilli(r.first.Load()).UTC().Format("05.000"), time.UnixMilli(r.last.Load()).UTC().Format("05.000"), body)
