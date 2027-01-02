@@ -116,7 +116,7 @@ func TestEachListAgreesOnWhatIsUnread(t *testing.T) {
 	want := map[string][]string{}
 
 	byAgent, _ := begin()
-	exec("read the agent", `insert into user_agent_read (login, session_id, read_through) values ($1, $2, now())`, session)
+	exec("read the agent", `insert into user_agents (login, session_id, read_through) values ($1, $2, now())`, session)
 	want[byAgent] = lines(false)
 
 	byNothing, unread := begin()

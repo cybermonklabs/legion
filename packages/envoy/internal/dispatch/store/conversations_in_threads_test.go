@@ -101,7 +101,7 @@ const (
 		from (select id as reply_id from comments where reply_to = any($3::uuid[]) and created_at = $2::text::timestamptz) wanted
 		on conflict do nothing`
 
-	newerRead = `
+	newerReadThrough = `
 		insert into user_threads as held (login, thread_id, kind, agent_session_id, read_through)
 		select $1, reads.root_id, 'comment', 's1', $2::text::timestamptz from unnest($3::uuid[]) reads(root_id) order by reads.root_id
 		on conflict (login, thread_id) do update set read_through = excluded.read_through where held.read_through < excluded.read_through`
@@ -154,15 +154,15 @@ func TestEachWriteOfAConversationReachesTheOtherSide(t *testing.T) {
 		{"the older build restores up to an earlier time", olderRestore, "first", "2026-12-02Z", "read to 09, dismissed 03, in the list -"},
 		{"the older build restores", olderRestore, "first", nil, "read to 09, dismissed -, in the list -"},
 		{"the older build marks a reply as read", olderReadReply, "first", "2026-12-01 10:00Z", "read to 09, dismissed -, in the list 10"},
-		{"the newer build reads", newerRead, "first", "2026-12-01 11:00Z", "read to 11, dismissed -, in the list 10 11"},
-		{"the newer build reads up to an earlier time", newerRead, "first", "2026-12-01 10:00Z", "read to 11, dismissed -, in the list 10 11"},
+		{"the newer build reads", newerReadThrough, "first", "2026-12-01 11:00Z", "read to 11, dismissed -, in the list 10 11"},
+		{"the newer build reads up to an earlier time", newerReadThrough, "first", "2026-12-01 10:00Z", "read to 11, dismissed -, in the list 10 11"},
 		{"the newer build dismisses", newerDismiss, "first", "2026-12-04Z", "read to 11, dismissed 04, in the list 10 11"},
 		{"the newer build dismisses up to an earlier time", newerDismiss, "first", "2026-12-03Z", "read to 11, dismissed 04, in the list 10 11"},
 		{"the newer build restores up to an earlier time", newerRestore, "first", "2026-12-03Z", "read to 11, dismissed 04, in the list 10 11"},
 		{"the newer build restores", newerRestore, "first", nil, "read to 11, dismissed -, in the list 10 11"},
 		{"the newer build dismisses a conversation without a row", newerDismiss, "second", "2026-12-04Z", "read to 09, dismissed 04, in the list -"},
 		{"the older build restores it", olderRestore, "second", nil, "read to 09, dismissed -, in the list -"},
-		{"the newer build reads a conversation without a row", newerRead, "third", "2026-12-01 12:00Z", "read to 12, dismissed -, in the list 10 11 12"},
+		{"the newer build reads a conversation without a row", newerReadThrough, "third", "2026-12-01 12:00Z", "read to 12, dismissed -, in the list 10 11 12"},
 		{"the older build dismisses it", olderDismiss, "third", "2026-12-05Z", "read to 12, dismissed 05, in the list 10 11 12"},
 		{"the newer build restores it", newerRestore, "third", nil, "read to 12, dismissed -, in the list 10 11 12"},
 		{"the newer build dismisses it again", newerDismiss, "third", "2026-12-06Z", "read to 12, dismissed 06, in the list 10 11 12"},
@@ -187,8 +187,8 @@ func TestEachWriteOfAConversationReachesTheOtherSide(t *testing.T) {
 	}{
 		{"user_agent_comment_thread_dismissed", "user_threads_of_conversation_dismissal", "", olderDismiss, "2026-12-02Z"},
 		{"user_threads", "user_threads_to_conversation_dismissal", "", newerDismiss, "2026-12-02Z"},
-		{"user_threads", "user_threads_to_reply_read_insert", "", newerRead, "2026-12-01 11:00Z"},
-		{"user_threads", "user_threads_to_reply_read_update", newerDismiss, newerRead, "2026-12-01 11:00Z"},
+		{"user_threads", "user_threads_to_reply_read_insert", "", newerReadThrough, "2026-12-01 11:00Z"},
+		{"user_threads", "user_threads_to_reply_read_update", newerDismiss, newerReadThrough, "2026-12-01 11:00Z"},
 	} {
 		root := conversation()
 		if control.before != "" {
@@ -227,7 +227,7 @@ func TestALateReplyMovesTheTimeBack(t *testing.T) {
 			for _, hour := range []string{"10", "11", "12"} {
 				replyAt(t, database, root, "2026-12-01 "+hour+":00Z")
 			}
-			writeConversation(t, database, newerRead, "alice", "2026-12-01 12:00Z", []string{root})
+			writeConversation(t, database, newerReadThrough, "alice", "2026-12-01 12:00Z", []string{root})
 			writeConversation(t, database, newerDismiss, "alice", "2026-12-02Z", []string{root})
 
 			tx, err := database.Pool.Begin(ctx)

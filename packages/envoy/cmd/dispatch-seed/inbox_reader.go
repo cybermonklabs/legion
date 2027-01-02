@@ -271,7 +271,7 @@ func (r *seedRun) writeReaderConversations(ctx context.Context, tx pgx.Tx) error
 		}
 		newest = at.Add(time.Minute)
 	}
-	if _, err := tx.Exec(ctx, `insert into user_agent_read (login, session_id, read_through) values ($1, $2, $3)`,
+	if _, err := tx.Exec(ctx, `insert into user_agents (login, session_id, read_through) values ($1, $2, $3)`,
 		reader.Login, inboxReaderReadSession, newest.Add(time.Minute)); err != nil {
 		return fmt.Errorf("the reader's read mark: %w", err)
 	}

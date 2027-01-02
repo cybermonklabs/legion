@@ -227,6 +227,27 @@ func TestAgentStateStillCountsAnAcceptedSendsUnreadReply(t *testing.T) {
 	}
 }
 
+func TestAnAgentThatIsOnlyPinnedKeepsItsRepliesUnread(t *testing.T) {
+	t.Parallel()
+	handler, _, root, reply, _ := testserver.DirectConversationFrom(t, "alice")
+	if replied := reply("On it."); replied.Code != http.StatusCreated {
+		t.Fatalf("reply: status=%d body=%s", replied.Code, replied.Body.String())
+	}
+	if pinned := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{"pinned": true}, "alice"); pinned.Code != http.StatusOK {
+		t.Fatalf("pin s1: status=%d body=%s", pinned.Code, pinned.Body.String())
+	}
+	if got := testserver.UnreadReplies(t, handler, "alice", "s1"); got.UnreadReplies != 1 || got.PinnedAt == nil || got.ReadThrough != nil || got.ClearedBefore != nil {
+		t.Errorf("the state of s1 is %#v, want one unread reply and the pin alone", got)
+	}
+	for _, state := range []string{"unread", "inbox"} {
+		page := apitest.GetMyThreadsV2(t, handler, "alice", "?kind=agent&state="+state)
+		if apitest.ThreadsTotalV2(t, page) != 1 || len(page.Items) != 1 {
+			t.Fatalf("the state %s lists %#v, want the conversation with s1 alone", state, page)
+		}
+		apitest.ThreadRowV2(t, page, root.ID)
+	}
+}
+
 func TestInboxRowsMergeReplyAndAgentRowsNewestFirst(t *testing.T) {
 	t.Parallel()
 	handler, _, _, _, _ := testserver.DirectConversationFrom(t, "alice")

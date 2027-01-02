@@ -432,37 +432,25 @@ func (s *Server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	if err := requireMarkableAgent(ctx, tx, sessionID, write.readReplies); err != nil {
 		return false, err
 	}
+	login := model.CanonicalLogin(actor.ID)
 	clearedBefore, readThrough, readReplies := write.clearedBefore, write.readThrough, write.readReplies
 	announce := clearedBefore != nil || readThrough != nil || write.pinned != nil
 	if clearedBefore != nil {
-		if _, err := tx.Exec(ctx, `
-			insert into user_agent_state (login, session_id, cleared_before)
-			values ($1, $2, least($3::text::timestamptz, now()))
-			on conflict (login, session_id) do update set cleared_before = excluded.cleared_before
-		`, actor.ID, sessionID, *clearedBefore); err != nil {
+		if err := marks.ClearAgent(ctx, tx, login, sessionID, *clearedBefore); err != nil {
 			return false, err
 		}
 	}
 	if readThrough != nil {
-		if _, err := tx.Exec(ctx, `
-			insert into user_agent_read (login, session_id, read_through)
-			values ($1, $2, least($3::text::timestamptz, now()))
-			on conflict (login, session_id) do update set
-				read_through = greatest(user_agent_read.read_through, excluded.read_through)
-		`, model.CanonicalLogin(actor.ID), sessionID, *readThrough); err != nil {
+		if err := marks.ReadAgent(ctx, tx, login, sessionID, *readThrough); err != nil {
 			return false, err
 		}
 	}
 	if write.pinned != nil {
-		pin := `delete from user_agent_pin where login = $1 and session_id = $2`
+		pin := marks.UnpinAgent
 		if *write.pinned {
-			pin = `
-				insert into user_agent_pin (login, session_id, pinned_at)
-				values ($1, $2, now())
-				on conflict (login, session_id) do update set pinned_at = excluded.pinned_at
-			`
+			pin = marks.PinAgent
 		}
-		if _, err := tx.Exec(ctx, pin, model.CanonicalLogin(actor.ID), sessionID); err != nil {
+		if err := pin(ctx, tx, login, sessionID); err != nil {
 			return false, err
 		}
 	}
@@ -526,16 +514,16 @@ func userAgentStatesQuery(viewer string) string {
 	unread as (
 		select session_id, count(*)::int as unread from unread_direct_replies group by session_id
 	),
-	pinned as (
-		select session_id, pinned_at from user_agent_pin
-		where login = $1 and ($3::text is null or session_id = $3::text)
+	marked as (
+		select session_id, cleared_before, read_through, pinned_at
+		from user_agents
+		where login = $2 and ($3::text is null or session_id = $3::text)
 	)
-	select coalesce(direct_marks.session_id, unread.session_id, pinned.session_id),
-	       direct_marks.cleared_before, direct_marks.read_through,
-	       coalesce(unread.unread, 0), pinned.pinned_at
-	from direct_marks
-	full join unread on unread.session_id = direct_marks.session_id
-	full join pinned on pinned.session_id = coalesce(direct_marks.session_id, unread.session_id)
+	select coalesce(marked.session_id, unread.session_id),
+	       marked.cleared_before, marked.read_through,
+	       coalesce(unread.unread, 0), marked.pinned_at
+	from marked
+	full join unread on unread.session_id = marked.session_id
 	order by 1
 `
 }

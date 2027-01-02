@@ -24,16 +24,14 @@ import "github.com/sjawhar/envoy/internal/dispatch/access"
 // The definition of "a reply this login has not read in this session" is unread_replies.go's
 // (UnreadDirectRepliesCTE), which the Agents page's New replies badge and the conversation window
 // read: a session's own reply under a root this person wrote to that session, newer than the
-// latest of their read mark (user_agent_read, keyed on the canonical login $1), their Clear
-// (user_agent_state, keyed on the raw actor id $2 - the asymmetry that file records) and the time up
-// to which they read the conversation (user_threads), and not one they have read by its id
-// (user_agent_reply_read). The reads here ask that question of one root at a time rather than of
-// every root at once. UnreadReply spells it for both, so the two can differ in what they cost and
-// not in what they mean.
+// latest of their read mark and their Clear (user_agents) and the time up to which they read the
+// conversation (user_threads), and not one they have read by its id (user_agent_reply_read). The
+// reads here ask that question of one root at a time rather than of every root at once. UnreadReply
+// spells it for both, so the two can differ in what they cost and not in what they mean.
 //
-// Parameters are UnreadDirectRepliesCTE's own (UnreadDirectRepliesArgs), so the first free one is
-// $4, the number of rows a page read takes (null for every row), and a Dismissed page resumes from
-// $5 and $6; a count read binds neither.
+// Parameters are UnreadDirectRepliesCTE's own (UnreadDirectRepliesArgs): $1 and $2 both hold the
+// person's canonical login. The first free one is $4, the number of rows a page read takes (null for
+// every row), and a Dismissed page resumes from $5 and $6; a count read binds neither.
 
 // agentThreadCTE reads one root's thread: every post stored against it, which is every reply of
 // its conversation. root is the expression naming that root, so the read is per root and a read
@@ -49,22 +47,19 @@ func agentThreadCTE(root string) string {
 		)`
 }
 
-// MyAgentMarks is every session this person has a read mark or a Clear for, which is
-// UnreadDirectRepliesCTE's own direct_marks: the canonical login keys the read mark and the raw
-// actor id the Clear, the asymmetry that file records. It is materialized and read once per
-// statement rather than per root - a person has a row here per session they have ever read or
-// cleared, a handful, where the roots are every direct post they ever sent.
+// MyAgentMarks is every session this person has read or cleared, which is UnreadDirectRepliesCTE's
+// own direct_marks. It is materialized and read once per statement rather than per root - a person
+// has a row here per session they have ever read or cleared, a handful, where the roots are every
+// direct post they ever sent. It is walked once per root, so an agent they only pinned stays out.
 const MyAgentMarks = `
 	with marks as materialized (
-		select coalesce(marked.session_id, cleared.session_id) as session_id,
-		       greatest(marked.read_through, cleared.cleared_before) as at
-		from (select session_id, read_through from user_agent_read where login = $1) marked
-		full join (select session_id, cleared_before from user_agent_state where login = $2) cleared
-		  on cleared.session_id = marked.session_id
+		select session_id, greatest(read_through, cleared_before) as at
+		from user_agents
+		where login = $2 and num_nonnulls(read_through, cleared_before) > 0
 	),`
 
 // agentMarkOf is the later of the person's read mark and their Clear for one session, and null for a
-// session they have neither for.
+// session they have neither for, also where they pinned the agent.
 func agentMarkOf(session string) string {
 	return `(select at from marks where marks.session_id = ` + session + `)`
 }
