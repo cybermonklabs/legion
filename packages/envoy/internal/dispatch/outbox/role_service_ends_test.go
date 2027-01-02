@@ -224,7 +224,7 @@ func (rig *servedRig) asked(sourceEventID string) []rolesend.Request {
 }
 
 func (rig *servedRig) askedFor(post sentPost) []rolesend.Request {
-	return rig.asked("dispatch-post:comment:" + post.id)
+	return rig.asked("dispatch-post:" + post.kind + ":" + post.id)
 }
 
 func (rig *servedRig) firstTried(t *testing.T, post sentPost) time.Time {
