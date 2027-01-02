@@ -155,10 +155,17 @@ def standing(make):
     """Items that the first release made, and whose parent goes, or gets another key, in the second."""
     with conn() as c:
         for w in (B1, B2):
-            for what in ('the parent', 'the key of the parent'):
+            for what in ('the parent', 'the key of the parent', 'the parent with its items'):
                 b = f'{what} {w.name}'
                 if make: c.execute('insert into boxes values (%s, 7)', (b,)); B1.save(c, b, 'n', 'of release 1'); continue
-                def go(c): w.clear(c, b); c.execute('delete from boxes where id = %s' if what == 'the parent' else "update boxes set id = id || '!' where id = %s", (b,))
+                def go(c):
+                    if what == 'the parent with its items':
+                        try:
+                            with c.transaction(): c.execute('delete from boxes where id = %s', (b,))
+                            n = c.execute('select count(*) from tags where box = %s', (b,)).fetchone()[0]; say('cascade' in FK and n == 0, f'R2: {w.name} deletes the parent of an item of release 1 with it: {n} rows left in new')
+                        except E.IntegrityError as e: say('cascade' not in FK and '"tags"' in str(e), f'R2: {w.name} deletes the parent of an item of release 1: refused, {str(e).splitlines()[0]}')
+                        return
+                    w.clear(c, b); c.execute('delete from boxes where id = %s' if what == 'the parent' else "update boxes set id = id || '!' where id = %s", (b,))
                 try:
                     with c.transaction(): go(c)
                     say(True, f'R2: {w.name} deletes an item of release 1, then {what}')
