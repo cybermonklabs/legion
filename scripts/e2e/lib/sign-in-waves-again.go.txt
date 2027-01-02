@@ -1,0 +1,206 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	randv2 "math/rand/v2"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	wavesAgain        = "again"
+	wavesTryAgain     = "try_again"
+	wavesAgainLasts   = 10 * time.Minute
+	wavesAgainIn      = 5 * time.Minute
+	wavesAgainWorkers = 1000
+)
+
+// wavesWaits are the waits of our TypeScript client between two tries: the first lasts from half of first to all of
+// it, and each later one twice as long, up to most.
+type wavesWaits struct{ first, most time.Duration }
+
+// The client dials the hub again after wavesRedials (brokerRedialWaitBounds), and asks for a token again after
+// wavesTrades (RETRY_FIRST_WAIT_MS). While it holds a live token that names no path, it asks wavesPathAskEvery
+// after each answer (PATH_ASK_EVERY_MS).
+var (
+	wavesRedials = wavesWaits{4 * time.Second, 20 * time.Second}
+	wavesTrades  = wavesWaits{15 * time.Second, 60 * time.Second}
+)
+
+const wavesPathAskEvery = 30 * time.Second
+
+// wavesDropsAt is the "Authorization Violation" at which the client drops its token and asks for another
+// (REFUSALS_BEFORE_DROP), once until it is in.
+const wavesDropsAt = 2
+
+const wavesAskLasts = 30 * time.Second
+
+func (w wavesWaits) bounds(tries int) (least, most time.Duration) {
+	most = min(w.most, w.first<<min(tries-1, 10))
+	return most / 2, most
+}
+
+func (w wavesWaits) all() (bounds [][]int64) {
+	for tries, most := 1, time.Duration(0); most < w.most; tries++ {
+		var least time.Duration
+		least, most = w.bounds(tries)
+		bounds = append(bounds, wavesMilliseconds([]time.Duration{least, most}))
+	}
+	return bounds
+}
+
+func (w wavesWaits) one(tries int) time.Duration {
+	least, most := w.bounds(tries)
+	return least + randv2.N(most-least)
+}
+
+type wavesAnswer struct {
+	status               int
+	after                time.Duration
+	token, path, problem string
+	refusal              string
+}
+
+func (s *wavesSide) ask(ctx context.Context, session wavesSession) (wavesAnswer, error) {
+	ctx, cancel := context.WithTimeout(ctx, wavesAskLasts)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.front+"/v1/oauth/token", strings.NewReader(session.form.Encode()))
+	if err != nil {
+		return wavesAnswer{}, err
+	}
+	request.Header.Set("Content-Type", formContentType)
+	response, err := session.client.Do(request)
+	if err != nil {
+		return wavesAnswer{}, err
+	}
+	body, err := io.ReadAll(response.Body)
+	if err := errors.Join(err, response.Body.Close()); err != nil {
+		return wavesAnswer{}, err
+	}
+	var told struct {
+		Token   string `json:"access_token"`
+		Path    string `json:"envoy_path"`
+		Problem string `json:"envoy_path_problem"`
+		Refusal string `json:"error"`
+	}
+	if err := json.Unmarshal(body, &told); err != nil {
+		return wavesAnswer{}, err
+	}
+	after, _ := strconv.Atoi(response.Header.Get("Retry-After"))
+	return wavesAnswer{response.StatusCode, time.Duration(after) * time.Second, told.Token, told.Path, told.Problem, told.Refusal}, nil
+}
+
+// told is why an answer that came with err is not the token that was wanted.
+func (a wavesAnswer) told(err error) string {
+	switch {
+	case err != nil:
+		return "no_answer"
+	case a.token != "":
+		return cmp.Or(a.problem, "another_path")
+	}
+	return strconv.Itoa(a.status)
+}
+
+// freshToken gets session another token, one that names the side's path. live says whether it still holds one.
+func (s *wavesSide) freshToken(ctx context.Context, session wavesSession, live bool, tally *wavesTally) (token string) {
+	for tries := 1; ctx.Err() == nil; tries++ {
+		answer, err := s.ask(ctx, session)
+		if err == nil && answer.token != "" && answer.path == s.path {
+			tally.with(func() { tally.lastToken = max(tally.lastToken, time.Since(tally.began)) })
+			return answer.token
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		tally.with(func() { tally.tokens[answer.told(err)]++ })
+		wait := wavesPathAskEvery
+		if live = live || err == nil && answer.token != ""; !live {
+			wait = wavesTrades.one(tries)
+		}
+		testwait.Within(ctx.Done(), max(wait, answer.after))
+	}
+	return ""
+}
+
+// comeBack signs session i in as our TypeScript client does once the paths can be read again. The session holds a
+// token that names no path, which the auth service refuses. It dials with it all the same, asks for another one
+// beside that, and dials at once when that one comes.
+func (s *wavesSide) comeBack(ctx context.Context, i int, tally *wavesTally) net.Conn {
+	ctx, cancel := context.WithCancel(ctx)
+	var asking sync.WaitGroup
+	defer asking.Wait()
+	defer cancel()
+	session, fresh := s.sessions[i], make(chan string, 1)
+	ask := func(live bool) {
+		asking.Go(func() {
+			if token := s.freshToken(ctx, session, live, tally); token != "" {
+				fresh <- token
+			}
+		})
+	}
+	ask(true)
+	var due time.Time
+	token, names := session.token, false
+	take := func(came string) {
+		token, names, s.sessions[i].token = came, true, came
+	}
+	latest := func() string {
+		select {
+		case came := <-fresh:
+			take(came)
+		default:
+		}
+		return token
+	}
+	for tries, violations := 0, 0; ctx.Err() == nil; {
+		if now := time.Now(); !now.Before(due) {
+			tries++
+			due = now.Add(wavesRedials.one(tries))
+		}
+		if token != "" {
+			connection, err := s.signInWith(ctx, session.key, latest)
+			if tally.answered(err) {
+				return connection
+			}
+			if !names {
+				tally.with(func() { tally.refusedWithoutAPath++ })
+			} else if wavesTold(err) == wavesViolation {
+				if violations++; violations == wavesDropsAt {
+					tally.with(func() { tally.refusedTwice++ })
+					token = ""
+					ask(false)
+				}
+			}
+		}
+		if came, ok := testwait.Within(fresh, time.Until(due)); ok {
+			take(came)
+		}
+	}
+	return nil
+}
+
+func (s *wavesSide) withoutPaths(t *testing.T, do func()) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), s.loginURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := conn.Exec(t.Context(), `begin; lock table session_paths in access exclusive mode`); err != nil {
+		t.Fatalf("%s: lock the stored paths: %v", s.name, err)
+	}
+	do()
+}

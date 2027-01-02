@@ -106,6 +106,16 @@ func DismissV2(t *testing.T, handler http.Handler, database *store.Store, login 
 	return apitest.MarksUpdatedV2(t, response)
 }
 
+func MuteBodyV2(t *testing.T, database *store.Store, login string, threads ...string) map[string]any {
+	t.Helper()
+	versions := seenVersions(t, database, login, threads)
+	items := make([]map[string]any, len(threads))
+	for index, thread := range threads {
+		items[index] = map[string]any{"kind": "thread", "id": thread, "muted": true, "version": versions[thread]}
+	}
+	return map[string]any{"items": items}
+}
+
 func DismissBody(t *testing.T, database *store.Store, login string, rows []string) map[string]any {
 	t.Helper()
 	return map[string]any{"threads": rows, "seen_replies": SeenRepliesOf(t, database, login, rows)}

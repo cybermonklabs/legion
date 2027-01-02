@@ -2,6 +2,7 @@ package route
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -751,6 +752,34 @@ func TestForgedMessagesGetNoCopy(t *testing.T) {
 			}
 			if forged := row.forged != ""; forged == (len(v.Copies) != 0) || len(v.Dropped) != 0 {
 				t.Errorf("copies %+v and drops %+v for a message forged %t", v.Copies, v.Dropped, forged)
+			}
+		})
+	}
+}
+
+func TestTheSourceCheckPassesWhatEnvoyWritesForNoSession(t *testing.T) {
+	t.Parallel()
+	const wake = "notifications.legion.wake"
+	for _, row := range []struct{ name, source, subject, first, forged string }{
+		{name: "a wake report", source: "envoy", subject: wake},
+		{name: "a wake report of a project", source: "envoy", subject: "notifications.legion.acme.wake"},
+		{name: "a report of a role's message", source: "envoy", subject: "notifications.legion.acme.reports"},
+		{name: "a delivery that failed", source: "envoy", subject: "notifications.envoy.exceptions.notifications.team.alpha"},
+		{name: "a wake report stated as Dispatch's", source: "dispatch", subject: wake, forged: native.ForgedSourceReason},
+		{name: "a rate report stated as Envoy's", source: "envoy", subject: "notifications.envoy.github_rate.none", forged: native.ForgedSourceReason},
+		{name: "Dispatch's mail for a session stated as Envoy's", source: "envoy", subject: dispatchA, forged: native.ForgedSourceReason},
+		{name: "an instruction stated as Envoy's", source: "envoy", subject: instructionA, forged: native.ForgedSourceReason},
+		{name: "a wake report on a session's own name", source: "envoy", subject: agentA, first: wake, forged: native.ForgedSourceReason},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, CheckSources(), InstructionsFrom(time.Unix(0, 0)))
+			w.list("ses_a", "notifications.>")
+			m := w.message(row.subject, envelope(row.subject, "source", row.source))
+			m.First = cmp.Or(row.first, row.subject)
+			v := w.apply(m)
+			if v.Forged != row.forged || len(v.Copies) != 0 || len(v.Dropped) != 0 {
+				t.Errorf("%s: refused as %q with %d copies and %d drops, want %q and none", row.name, v.Forged, len(v.Copies), len(v.Dropped), row.forged)
 			}
 		})
 	}

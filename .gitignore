@@ -98,7 +98,6 @@ packages/dispatch/**/*.generated.ts
 
 *.tgz
 !packages/envoy/infra/internal/natschart/nats-*.tgz
-!packages/envoy/loadtest/cluster/nats-*.tgz
 !packages/proof-editor/proof-sdk-*.tgz
 
 .yarn-integrity

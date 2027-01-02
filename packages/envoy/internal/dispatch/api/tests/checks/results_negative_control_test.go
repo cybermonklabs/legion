@@ -163,7 +163,7 @@ func TestAClosedIssueRefusesABeforeMergeResultFirst(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "RESNX", "Closed negative controls", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
 	apitest.UploadDocument(t, handler, owner, "verification.md", negativeControlChecks)
-	if closed := apitest.DispatchRequest(t, handler, http.MethodPatch, owner, map[string]any{"status": "done"}, "alice"); closed.Code != http.StatusOK {
+	if closed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"status": "done"}, "alice"); closed.Code != http.StatusOK {
 		t.Fatalf("close the issue: status=%d body=%s", closed.Code, closed.Body.String())
 	}
 

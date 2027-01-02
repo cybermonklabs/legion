@@ -1995,7 +1995,7 @@ func goalLiveRecipientsFor(data []byte, key string, version int, update bool) (s
 
 func (r *goalLive) checkGoalRouting(artifact dispatch.Artifact) {
 	r.t.Helper()
-	subject := "notifications.dispatch.issue." + r.key + "."
+	subject := "notifications.dispatch.issue." + r.cfg.Project + "." + r.key + "."
 	records := func(kind string) []storedMessage {
 		all := r.nats.storedOn(subject + kind)
 		return slices.DeleteFunc(all, func(message storedMessage) bool {
@@ -2004,7 +2004,7 @@ func (r *goalLive) checkGoalRouting(artifact dispatch.Artifact) {
 	}
 	check := func(kind string, quiet bool, count int) {
 		var frames []storedMessage
-		testwait.WithinPolling(r.t, 30*time.Second, 250*time.Millisecond, "the goal document's "+kind+" event to reach the owner topic", func() bool {
+		testwait.WithinPolling(r.t, 30*time.Second, 250*time.Millisecond, "the goal document's "+kind+" event to reach "+subject+kind, func() bool {
 			frames = records(kind)
 			return len(frames) >= count
 		})

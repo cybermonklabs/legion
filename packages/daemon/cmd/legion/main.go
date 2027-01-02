@@ -224,6 +224,13 @@ func printState(name, address string, body []byte, asJSON bool, stdout, stderr i
 	if wakes := wakesWaitingSummary(state.WakesWaiting); wakes != "" {
 		fmt.Fprintln(stdout, wakes)
 	}
+	if hold := state.CapacityHold; hold != nil {
+		fmt.Fprintf(stdout, "provider capacity hold until %s: %d wakes and %d admissions held\n",
+			hold.Until.Format(time.RFC3339), hold.HeldWakes, hold.HeldAdmissions)
+		for _, refusal := range hold.Cause {
+			fmt.Fprintf(stdout, "  %s received HTTP %d at %s\n", terminalText(refusal.Claim), refusal.Status, refusal.At.Format(time.RFC3339))
+		}
+	}
 	for _, line := range repositoryLines(state.Repositories.Live) {
 		fmt.Fprintln(stdout, line)
 	}

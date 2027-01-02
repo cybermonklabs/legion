@@ -2320,6 +2320,26 @@ func TestPlainStateNamesTheWakesThePacingHolds(t *testing.T) {
 }
 
 //nolint:paralleltest // it sets environment variables of the whole process (plainStateOf); it changes the whole process's working directory (plainStateOf).
+func TestPlainStateNamesTheProviderCapacityHold(t *testing.T) {
+	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
+		`"issues":{},"pendingStatusWrites":[]`
+	hold := `"capacityHold":{"until":"2026-09-23T00:03:00Z","heldWakes":2,"heldAdmissions":1,"cause":[` +
+		`{"claim":"legion-legion-legion-208-implementer","status":429,"at":"2026-09-23T00:00:58Z"},` +
+		`{"claim":"legion-legion-legion-210-reviewer","status":529,"at":"2026-09-23T00:00:59Z"},` +
+		`{"claim":"legion-legion-legion-208-implementer","status":429,"at":"2026-09-23T00:01:00Z"}]}`
+	want := "provider capacity hold until 2026-09-23T00:03:00Z: 2 wakes and 1 admissions held\n" +
+		"  legion-legion-legion-208-implementer received HTTP 429 at 2026-09-23T00:00:58Z\n" +
+		"  legion-legion-legion-210-reviewer received HTTP 529 at 2026-09-23T00:00:59Z\n" +
+		"  legion-legion-legion-208-implementer received HTTP 429 at 2026-09-23T00:01:00Z\n"
+	if out := plainStateOf(t, "{"+daemon+","+hold+"}"); !strings.Contains(out, want) {
+		t.Fatalf("legion state printed %q, want the lines %q", out, want)
+	}
+	if out := plainStateOf(t, "{"+daemon+"}"); strings.Contains(out, "provider capacity") {
+		t.Fatalf("legion state printed %q, want no provider capacity line while nothing holds", out)
+	}
+}
+
+//nolint:paralleltest // it sets environment variables of the whole process (plainStateOf); it changes the whole process's working directory (plainStateOf).
 func TestPlainStateNamesEachRepositoryWithoutTheWebhookApp(t *testing.T) {
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"issues":` + recordsOn("acme/tools", "acme/widgets", "zeta/tools") + `,"pendingStatusWrites":[]`
