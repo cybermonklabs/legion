@@ -114,6 +114,7 @@ type searchResultsV2 struct {
 	TookMS                               int64                    `json:"took_ms"`
 	Degraded                             string                   `json:"degraded,omitempty"`
 	RerankFallback                       string                   `json:"rerank_fallback,omitempty" enum:"timed_out,failed"`
+	FileBytesSearched                    int                      `json:"file_bytes_searched,omitempty"`
 	Query                                model.SearchQueryReading `json:"query"`
 	Filters                              searchFiltersV2          `json:"filters"`
 	SearchID                             string                   `json:"search_id,omitempty"`
@@ -160,8 +161,8 @@ func (s *Server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, searchResultsV2{
 		Page:      core.NewPage(response.Results, response.Total, query.PageQuery),
 		Reachable: response.Reachable, TotalCapped: response.TotalCapped, TookMS: response.TookMS, Degraded: response.Degraded,
-		RerankFallback: response.RerankFallback,
-		Query:          response.Query, Filters: filters, SearchID: response.SearchID,
+		RerankFallback: response.RerankFallback, FileBytesSearched: response.FileBytesSearched,
+		Query: response.Query, Filters: filters, SearchID: response.SearchID,
 	})
 }
 
