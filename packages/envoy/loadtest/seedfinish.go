@@ -315,8 +315,10 @@ func scanOn(ctx context.Context, db pgSession, query string, dest any) error {
 
 // waitOwed waits until owed answers 0. The timeout counts from the last time the answer was lower
 // than each one before it, so a large seed that settles for longer than the timeout is not refused.
+const seedFinishReport = 15 * time.Minute
+
 func (f seedFinisher) waitOwed(ctx context.Context, owed func(context.Context) (int64, error), refusal func(int64) string) error {
-	deadline, least, last := f.now().Add(f.timeout), int64(math.MaxInt64), ""
+	deadline, least, last, reported := f.now().Add(f.timeout), int64(math.MaxInt64), "", f.now()
 	for {
 		var n int64
 		if err := f.bounded(ctx, last, func(ctx context.Context) (err error) { n, err = owed(ctx); return err }); err != nil {
@@ -334,6 +336,10 @@ func (f seedFinisher) waitOwed(ctx context.Context, owed func(context.Context) (
 			return fmt.Errorf("%s after %s", refusal(n), seconds(f.timeout))
 		}
 		last = " (at the last answer, " + refusal(n) + ")"
+		if f.now().Sub(reported) >= seedFinishReport {
+			reported = f.now()
+			f.lg.Print("still waiting: " + refusal(n))
+		}
 		if !f.sleep(ctx, min(f.poll, deadline.Sub(f.now()))) {
 			return ctx.Err()
 		}
