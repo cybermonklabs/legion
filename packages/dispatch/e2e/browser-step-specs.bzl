@@ -5,6 +5,8 @@ with the reason no target runs them.
 """
 
 E2E_CLOCK_SPECS = [
+    "e2e/zz-timing-load.e2e.ts",
+    "e2e/zz-timing-press.e2e.ts",
     "e2e/agent-workspace-budget.e2e.ts",
     "e2e/agent-workspace-timing.e2e.ts",
     "e2e/code-highlighting-timing.e2e.ts",
