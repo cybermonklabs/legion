@@ -493,6 +493,10 @@ func (s tableShape) replayArgs(args []string) []string {
 	return append(args, "--rate-multiple", rate)
 }
 
+func (t shapeTable) holds(c shapeCase) bool {
+	return slices.ContainsFunc(t.Shapes, func(s tableShape) bool { return s.Case == c })
+}
+
 func (t shapeTable) shape(name string) (tableShape, bool) {
 	i := slices.IndexFunc(t.Shapes, func(s tableShape) bool { return s.Name == name })
 	if i < 0 {

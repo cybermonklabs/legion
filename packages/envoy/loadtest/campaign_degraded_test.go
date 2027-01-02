@@ -364,3 +364,20 @@ func TestCampaignPostsSharedHalfIdentityBesideAnEmptyPaidColumn(t *testing.T) {
 		}
 	}
 }
+
+// A table without a shared shape compares no run with the dry run's shared one, so its start needs none.
+func TestCampaignWithoutASharedShapeNeedsNoSharedDryRun(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	table := testShapeTable()
+	table["shapes"] = []any{testTableShapeAt(table, 2), testTableShapeAt(table, 3)}
+	table["ladders"] = map[string]any{"shared": []any{}, "alone": []any{}}
+	tc.start[slices.Index(tc.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
+	tc.start = dropFlags(tc.start, "-dry-run-shared", "-neighbour-schema-args")
+	if err := tc.run(tc.start...); err != nil {
+		t.Fatalf("the campaign of two shapes alone ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	if made := testShapeRunsMade(tc); made < 2 {
+		t.Errorf("the campaign of two shapes alone made %d runs", made)
+	}
+}

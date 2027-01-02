@@ -1597,7 +1597,7 @@ func (c *campaign) check(ctx context.Context) error {
 	if err := c.refuseUnheldRuns(ctx, firsts, checks.Room); err != nil {
 		return err
 	}
-	if !cfg.DryRun {
+	if !cfg.DryRun && c.table.holds(shapeShared) {
 		degraded, err := readCampaignDryRunShared(cfg.DryRunShared)
 		if err != nil {
 			return err
@@ -9664,11 +9664,6 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		}
 		cfg.Hub = &hub
 	}
-	if !cfg.DryRun {
-		if _, err := readCampaignDryRunShared(cfg.DryRunShared); err != nil {
-			return err
-		}
-	}
 	for _, steps := range []struct{ flag, file string }{{"dry-run-steps", cfg.DryRunSteps}, {"ten-times-steps", cfg.TenTimesSteps}} {
 		if _, err := readCampaignSteps(steps.file); steps.file != "" && err != nil {
 			return fmt.Errorf("-%s: %w", steps.flag, err)
@@ -9683,6 +9678,11 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	}
 	if err != nil {
 		return err
+	}
+	if !cfg.DryRun && table.holds(shapeShared) {
+		if _, err := readCampaignDryRunShared(cfg.DryRunShared); err != nil {
+			return err
+		}
 	}
 	if err := loggingViewGiven(cfg.LogView); err != nil {
 		return fmt.Errorf("-log-view: %w", err)
