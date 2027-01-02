@@ -14,6 +14,7 @@ function barModel(plan: ChangePlan, shape: Partial<PageBarModel> = {}): PageBarM
     busy: undefined,
     drawn: plan.rows?.length ?? 0,
     edits: {},
+    left: [],
     onOpen: () => undefined,
     phase: "review",
     plan,

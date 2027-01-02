@@ -14,6 +14,8 @@ import { inReview, isTicked, type Ticks } from "../plan-card/plan-review";
 import { planCount, type RowEdits } from "../plan-card/plan-rows";
 import { APPROVAL_KEPT, resultWords, undoneWords } from "../plan-card/result-words";
 import type { ChangePlan, UndoAnswer } from "../plan-card/run-api";
+import { StepList } from "../plan-card/StepList";
+import type { RunStep } from "../plan-card/step-words";
 import type { RunPhase } from "../plan-card/useRun";
 import { drawnWords } from "./going-words";
 
@@ -22,6 +24,7 @@ export interface PageBarModel {
   readonly busy: string | undefined;
   readonly drawn: number;
   readonly edits: RowEdits;
+  readonly left: readonly RunStep[];
   readonly onOpen: () => void;
   readonly phase: RunPhase;
   readonly plan: ChangePlan;
@@ -97,6 +100,11 @@ export function PagePlanBar({ model }: { readonly model: PageBarModel }): ReactN
       }}
     >
       {words}
+      {model.left.length === 0 ? null : (
+        <div className={`min-w-0 basis-full text-sm ${textSecondaryOnSurface}`}>
+          <StepList steps={model.left} />
+        </div>
+      )}
       <span
         className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2"
         data-testid="going-page-bar-actions"
