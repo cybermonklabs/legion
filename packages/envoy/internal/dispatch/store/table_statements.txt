@@ -196,6 +196,7 @@ github_read_attempts duty | when each kind of reading at GitHub was last tried, 
 github_read_claims duty | which reading of a quoted piece of a file at GitHub runs now, so that no second one asks for the same | until duty_holds holds its rows, then INFRA-10507 deletes it | into duty_holds
 github_reader_proofs observation | GitHub's answer whether a linked account may read a repository
 github_repository_generations duty | a number for each repository that, raised by one, makes every earlier answer about its access invalid
+github_repository_observations observation | which number GitHub gave for a repository's name, and when | nearest github_repository_visibility: it holds only the last answer
 github_repository_visibility observation | whether a repository is public or private
 github_send_allowances duty | how many requests to GitHub, or passes of the CI repair that send them, each share used in each minute, as far back as the window of that share, for all processes of Dispatch | nearest github_rate_limits: it holds until when GitHub refuses requests, not how many Dispatch has sent
 github_snippet_files observation | the contents of files at GitHub that a page showed a part of
@@ -348,6 +349,9 @@ pull_request_deploys link | the deploy with which a pull request's merge went li
 pull_request_event_window_checks view | how the checks of a pull request's commit stand | from ci_check_runs, ci_check_suites, ci_workflow_runs, ci_workflow_jobs, ci_commit_statuses
 pull_request_former_heads observation | the commits that an open pull request had before its present one, and when it left each | until pull_request_item_heads stands and holds its rows, then INFRA-10506 deletes it
 pull_request_heads observation | each pull request at GitHub as it stands now: its commit, branches, title, state and issue
+pull_request_item_claim_marks duty | the pull requests whose claims have to be worked out again, with what a deleted row named | nearest pull_request_moves_owed: it says only that a pull request is owed
+pull_request_item_heads observation | every commit and branch that a pull request had | replaces pull_request_former_heads
+pull_request_items link | the issues that claim a pull request, kept also after its live row is gone | nearest pull_request_heads: its row goes with the live commit, and the claims outlast it
 pull_request_link_reads duty | the pull requests that have to be read at GitHub for the issue that they name
 pull_request_moves_owed duty | the pull requests that may be stored under the wrong repository
 pull_request_reviews observation | the newest review of each reviewer on a pull request at GitHub
