@@ -60,6 +60,7 @@ type Request struct {
 	writer            http.ResponseWriter
 	address           *url.URL
 	handling, refused bool
+	nullableFaults    func() []error
 }
 
 // MarkRefused notes that the request was refused before its handler. Huma asks the error constructor for the refusal of
@@ -251,6 +252,18 @@ func register[I, O any](api huma.API, facts OperationFacts, shape inputShape, re
 		huma.Register(api, facts.Huma, func(ctx context.Context, _ *struct{}) (*O, error) { return given(ctx) })
 		return
 	}
+	if hasNullableObject(shape.bodyType) {
+		handle := read
+		read = func(ctx context.Context, input *I) (*O, error) {
+			if request, present := RequestOf(ctx); present {
+				if faults := request.nullableFaults(); len(faults) > 0 {
+					request.MarkRefused()
+					return nil, readFault(errors.Join(faults...), faults)
+				}
+			}
+			return handle(ctx, input)
+		}
+	}
 	huma.Register(api, facts.Huma, read)
 	shape.finishParameters(RegisteredOperation(api, facts.Huma))
 }
@@ -369,7 +382,7 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 		}}, registered.Huma.Middlewares...)
 	}
 	binding.register(layeredAPI{API: api, chain: func(operation *huma.Operation, answer func(huma.Context)) http.Handler {
-		return layer.Chain(facts)(binding.innermost(layer, facts.Reader, operation, answer))
+		return layer.Chain(facts)(binding.innermost(layer, facts.Reader, operation, answer, api.OpenAPI().Components.Schemas))
 	}}, registered)
 }
 
@@ -377,7 +390,8 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 // takes nothing of it from the request, so it answers on any mux that serves the operation's pattern.
 // Where Huma reads the request, it gives Huma the bytes that the chain read of the body, so that the
 // body is read once.
-func (binding Binding) innermost(layer Layer, reader Reader, operation *huma.Operation, answer func(huma.Context)) http.Handler {
+func (binding Binding) innermost(layer Layer, reader Reader, operation *huma.Operation, answer func(huma.Context), registry huma.Registry) http.Handler {
+	nullable := reader == ReadByHuma && hasNullableObject(binding.shape.bodyType)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var raw []byte
 		value := layer.Request(r)
@@ -388,6 +402,11 @@ func (binding Binding) innermost(layer Layer, reader Reader, operation *huma.Ope
 				value.ReadInput = func() (any, error) { return binding.reader(request) }
 			}
 			raw = value.Raw
+			if nullable {
+				value.nullableFaults = sync.OnceValue(func() []error {
+					return nullableBodyFaults(registry, operation.RequestBody.Content["application/json"].Schema, raw)
+				})
+			}
 			r = r.WithContext(WithRequest(r.Context(), value))
 		}
 		if !binding.typed {
