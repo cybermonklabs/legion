@@ -2,6 +2,7 @@ package slice
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/fanout/look"
@@ -17,8 +18,8 @@ func (c countedFrom) At(context.Context, string, native.FanoutBehind) ([]route.L
 
 // The first list of a session that left its old path at message 50 stands at 52, and message 51 is somebody else's.
 func TestAListIsNotLookedForAtTheNumberFromWhichItCounts(t *testing.T) {
-	log := look.Identity{Stream: "log"}
-	takeover := Takeover{History: countedFrom{{Session: "moved", Seq: 51, FirstSeq: 52, OwnSeq: 52, StoredAt: 52, WriteID: writeID(1)}}}
+	log, write := look.Identity{Stream: "log"}, strings.Repeat("e", 32)
+	takeover := Takeover{History: countedFrom{{Session: "moved", Seq: 51, FirstSeq: 52, OwnSeq: 52, StoredAt: 52, WriteID: write}}}
 	for name, read := range map[string]func(*Start) error{
 		"the list that a row names": func(s *Start) error { return s.readEarlierLists(t.Context(), Config{}, takeover) },
 		"the list to which a handover leads": func(s *Start) error {
@@ -27,7 +28,7 @@ func TestAListIsNotLookedForAtTheNumberFromWhichItCounts(t *testing.T) {
 	} {
 		start := Start{
 			Place: native.FanoutPlace{LogID: log.String(), LogSeq: 50}, Stores: Stores{Log: Store{Ancestry: look.Ancestry{Now: log}}},
-			Rows: map[string]Row{"moved": {Row: native.FanoutRow{List: &native.FanoutListEntry{LogID: log.String(), LogSeq: 52, StoredAt: 52, WriteID: writeID(1)}}}},
+			Rows: map[string]Row{"moved": {Row: native.FanoutRow{List: &native.FanoutListEntry{LogID: log.String(), LogSeq: 52, StoredAt: 52, WriteID: write}}}},
 		}
 		if err := read(&start); err != nil || len(start.Lists) != 1 {
 			t.Fatalf("%s: the start reads %v (%v), want one list", name, start.Lists, err)
