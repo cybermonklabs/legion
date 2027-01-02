@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -24,6 +26,11 @@ const crowdedRows = 100
 func openCrowdedBlock(t *testing.T) (*Store, keyFill) {
 	t.Helper()
 	database := openTestStore(t)
+	return database, installCrowdedBlock(t, database)
+}
+
+func installCrowdedBlock(t *testing.T, database *Store) keyFill {
+	t.Helper()
 	clock := clocktest.New(time.Unix(0, 0))
 	clock.MoveAtEachArm(t)
 	database.locking.Clock = clock
@@ -47,7 +54,7 @@ func openCrowdedBlock(t *testing.T) (*Store, keyFill) {
 	if err := database.Pool.QueryRow(t.Context(), `select count(distinct split_part(ctid::text, ',', 1)) from crowded_block`).Scan(&blocks); err != nil || blocks != 1 {
 		t.Fatalf("the crowded rows fill %d blocks (%v), want 1", blocks, err)
 	}
-	return database, keyFill{table: "crowded_block", statement: `select filled, filled, 0 from fill_crowded_block($1::tid, $2::tid) filled`}
+	return keyFill{table: "crowded_block", statement: `select filled, filled, 0 from fill_crowded_block($1::tid, $2::tid) filled`}
 }
 
 func crowdedBlockWalk(t *testing.T, database *Store, fill keyFill) blockWalk {
@@ -417,20 +424,62 @@ func TestARowThatAnotherTransactionHoldsGetsNoLongerLimit(t *testing.T) {
 	requireCrowdedBlockFilledOnce(t, database, crowdedRows)
 }
 
+type longRowLimitKey struct{}
+
+type longRowLimitTrace struct{ applied []string }
+
+func (*longRowLimitTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == keyFillRowTransactionSetting {
+		return context.WithValue(ctx, longRowLimitKey{}, fmt.Sprint(data.Args...))
+	}
+	return ctx
+}
+
+func (trace *longRowLimitTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if limit, ok := ctx.Value(longRowLimitKey{}).(string); ok && data.Err == nil {
+		trace.applied = append(trace.applied, limit)
+	}
+}
+
 func TestTheKeyFillNamesARowThatOutlastsItsTablesLongerLimit(t *testing.T) {
 	t.Parallel()
-	database, fill := openCrowdedBlock(t)
-	fill.rowLimit = 2 * keyFillDeadlockTimeout(t, database)
-	changeRow(t, database, fmt.Sprintf(`create sequence long_tries;
-		create function endless_crowded_row() returns trigger language plpgsql as $$
+	var trace longRowLimitTrace
+	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = &trace
+	})
+	fill := installCrowdedBlock(t, database)
+	deadlock := keyFillDeadlockTimeout(t, database)
+	fill.rowLimit = 2 * deadlock
+	usual := strconv.FormatInt((deadlock / 2).Milliseconds(), 10)
+	long := strconv.FormatInt(fill.rowLimit.Milliseconds(), 10)
+	changeRow(t, database, `create function endless_crowded_row() returns trigger language plpgsql as $$
 		begin
-			if current_setting('transaction_timeout')::interval = make_interval(secs => %f) then
-				perform nextval('long_tries');
-			end if;
-			raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+			raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled',
+				detail = 'crowded row transaction timeout in milliseconds: ' ||
+					(1000 * extract(epoch from current_setting('transaction_timeout')::interval))::bigint::text;
 		end $$;
-		create trigger endless_crowded_row after update on crowded_block for each row when (old.id = 40) execute function endless_crowded_row()`,
-		fill.rowLimit.Seconds()))
+		create trigger endless_crowded_row after update on crowded_block for each row when (old.id = 40) execute function endless_crowded_row()`)
+	sawLongRow := false
+	fill.around = func(_ context.Context, batch func() (bool, error)) (bool, error) {
+		before := len(trace.applied)
+		done, err := batch()
+		if err == nil {
+			trace.applied = trace.applied[:0]
+			sawLongRow = false
+		} else if pgErr := ReadSQLState(err).PgError(); pgErr != nil {
+			if limit, reached := strings.CutPrefix(pgErr.Detail, "crowded row transaction timeout in milliseconds: "); reached {
+				want := usual
+				if len(trace.applied) > before {
+					want = long
+					sawLongRow = true
+				}
+				if limit != want {
+					t.Errorf("the trigger read transaction_timeout %s ms, want %s ms", limit, want)
+				}
+			}
+		}
+		return done, err
+	}
 	var logged bytes.Buffer
 	err := database.fillKeys(testwait.Context(t), slog.New(slog.NewTextHandler(&logged, nil)), nil, []keyFill{fill})
 	if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
@@ -441,9 +490,11 @@ func TestTheKeyFillNamesARowThatOutlastsItsTablesLongerLimit(t *testing.T) {
 			t.Errorf("the log does not say %q: %s", words, logged.String())
 		}
 	}
-	var long int64
-	if err := database.Pool.QueryRow(t.Context(), `select coalesce(pg_sequence_last_value('long_tries'), 0)`).Scan(&long); err != nil || long != keyFillRowTries-1 {
-		t.Errorf("%d tries of the row had the longer limit (%v), want each of the %d but the first", long, err, keyFillRowTries)
+	if want := slices.Repeat([]string{long}, keyFillRowTries-1); !slices.Equal(trace.applied, want) {
+		t.Errorf("the row's longer transaction limits were %v ms, want %v ms", trace.applied, want)
+	}
+	if !sawLongRow {
+		t.Error("the row trigger never ran with the longer transaction limit")
 	}
 	if record := readKeyFill(t, database, "crowded_block"); record.done {
 		t.Errorf("the fill's record is %+v, want a table that is not done", record)
