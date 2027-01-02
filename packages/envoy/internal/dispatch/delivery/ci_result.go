@@ -267,6 +267,7 @@ type ciOutcome int
 
 const (
 	ciPassed ciOutcome = iota + 1
+	ciUnresolved
 	ciPending
 	ciCancelled
 	ciFailed
@@ -289,7 +290,7 @@ func judgeCI(st cistore.State, required []string, result *CIResult) {
 		case ciFailed:
 			result.Failed = append(result.Failed, ciChecksOf(name, links[name])...)
 		case ciPassed:
-		case ciCancelled:
+		case ciUnresolved, ciCancelled:
 			settled = false
 		default:
 			settled = false
@@ -353,16 +354,22 @@ func ciOutcomes(st cistore.State) (map[string]ciOutcome, map[string][]string, bo
 	}
 	runLevel := len(sum.CheckRunDetails) != 0
 	if runLevel {
+		runs := map[string]int{}
+		for _, run := range sum.CheckRunDetails {
+			runs[run.Name]++
+		}
 		for _, run := range sum.CheckRunDetails {
 			current := run.Disposition == "current"
 			outcome := ciPending
 			switch {
 			case current && (run.Group == "passed" || run.Group == "skipped"):
 				outcome = ciPassed
-			case current && run.Group == "failed":
+			case run.Group == "failed" && (current || runs[run.Name] == 1):
 				outcome = ciFailed
 			case current && run.Group == "cancelled":
 				outcome = ciCancelled
+			case !current && run.Group != "running" && run.Group != "queued":
+				outcome = ciUnresolved
 			}
 			see(run.Name, outcome, run.URL)
 		}
