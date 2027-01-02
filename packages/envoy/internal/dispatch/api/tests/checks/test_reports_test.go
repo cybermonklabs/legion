@@ -566,9 +566,9 @@ func TestADeclarationListIsCompleteOnlyWithItsTreeCountsAndBlobs(t *testing.T) {
 	rig.requireNothingStored(t, "an incomplete report")
 }
 
-// otherRepositoryCheck is a Verification document whose check k1 applies to another repository than
-// apitest.SpecResultsRepository alone (ci_repo).
-const otherRepositoryCheck = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" ci_repo=\"example-org/other\"}\n" +
+// elsewhereRepositoryCheck is a Verification document whose check k1 applies to another repository
+// than apitest.SpecResultsRepository alone (ci_repo).
+const elsewhereRepositoryCheck = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" ci_repo=\"example-org/other\"}\n" +
 	"Another repository records a result against a check.\n:::\n"
 
 // A binding counts only in its check's scope, and a declaration that is no check's binding is
@@ -591,7 +591,7 @@ func TestAnOutOfScopeBindingIsRefusedAndItsValidSiblingIsKept(t *testing.T) {
 		t.Fatalf("project %s is %q (%v), want a project that is not private", other, visibility, err)
 	}
 	theirs, theirRevision := rig.issueWithCheckIn(t, other, "Another project's check")
-	elsewhere, elsewhereDocument := rig.issueWithDocument(t, apitest.SpecResultsProject, "A check of another repository", otherRepositoryCheck)
+	elsewhere, elsewhereDocument := rig.issueWithDocument(t, apitest.SpecResultsProject, "A check of another repository", elsewhereRepositoryCheck)
 	elsewhereRevision := rig.revisionOf(t, elsewhere, elsewhereDocument)
 	answer := rig.send(t, rig.token(apitest.SpecResultsCommit, nil), pushReport(
 		apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: own, Block: "k1", Revision: revision, Outcome: "pass"},
