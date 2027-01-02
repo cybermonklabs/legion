@@ -32,7 +32,6 @@ type MarkSpec struct {
 	Kind       MarkKind
 	ID         string
 	By         model.Actor
-	Attrs      *pmdoc.MarkAttrs
 	BlockRange *model.AnchorBlockRange
 }
 
@@ -77,9 +76,6 @@ func MarkAuthorOf(actor model.Actor) MarkAuthor {
 }
 
 func (m MarkSpec) pmMark() pmdoc.Mark {
-	if m.Attrs != nil {
-		return pmdoc.Mark{Type: string(m.Kind), Attrs: *m.Attrs}
-	}
 	id, by := pmdoc.Some(m.ID), pmdoc.Some(string(MarkAuthorOf(m.By)))
 	var core pmdoc.CoreMarkAttrs = pmdoc.RecordMarkAttrs{ID: id, By: by}
 	if m.Kind == MarkSuggestion {

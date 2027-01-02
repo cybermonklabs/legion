@@ -520,6 +520,50 @@ func TestEvaluatorDoesNotPostAGroupDestroyedDuringBudgetWait(t *testing.T) {
 	}
 }
 
+// A refused check write holds back the writes, not the judgement. Here the conflict worker is down,
+// so #1's question about #2 is unanswered, and #2's success, the one write the pass plans, meets an
+// hour's budget spent 20 minutes ago, which frees 40 minutes later. The next pass of the unchanged
+// repository, a minute later, asks the worker again, as a pass with unanswered questions and no
+// refused write does (passRetryAfter's ceiling is a minute). On 2027-01-01 cybermonklabs/legion's
+// pass at 18:05:12Z had 4,966 of 13,141 conflict questions unanswered, no admission, and a refused
+// write whose budget freed at 18:31Z. Negative control: a pass whose retry is the budget's time, or
+// the 15-minute fact wait if sooner, holds the repository's next pass, asks nothing a minute later,
+// and the test fails.
+func TestARefusedCheckWriteLeavesUnansweredConflictQuestionsToThePassRetry(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	x := newPair(t)
+	x.h.Approve(2, x.q)
+	start := time.Now().UTC().Truncate(time.Second)
+	x.h.Clock = clocktest.New(start)
+	x.h.Evaluator.Clock = x.h.Clock
+	var asked atomic.Int64
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(down.Close)
+	x.h.Evaluator.Worker = conflicts.NewClient(down.URL, down.Client())
+	x.h.Exec(`insert into merge_window_post_attempts (installation, attempted_at)
+		select 'installation:1', $1 from generate_series(1, $2)`, start.Add(-20*time.Minute), mergewindow.PostsPerHour)
+	x.h.Pass()
+	x.w.require(t, "the pass whose one write meets the spent budget")
+	first := asked.Load()
+	if first == 0 {
+		t.Fatal("the first pass asked the conflict worker nothing")
+	}
+	x.h.Clock.Advance(time.Minute)
+	x.h.Pass()
+	if asked.Load() == first {
+		var retry time.Time
+		if err := x.h.Store.Pool.QueryRow(t.Context(), `select coalesce(retry_at, 'epoch') from merge_window_passes where repo = $1`, mergewindowtest.Repo).Scan(&retry); err != nil {
+			t.Fatal(err)
+		}
+		t.Fatalf("a minute after a pass with an unanswered conflict question and a refused write, the next pass asked the worker nothing; the stored retry is %s, %s after the first pass",
+			retry.UTC().Format(time.RFC3339Nano), retry.Sub(start))
+	}
+}
+
 // Two repositories of one installation share its hourly cap, so a pass posts the successes of both
 // first, in one delivery-rank order, and then the holds of both that revoke no pass. The pass's
 // first repository, o/r, has only successes, at places 20 and 30 on the board; its second, o/q,

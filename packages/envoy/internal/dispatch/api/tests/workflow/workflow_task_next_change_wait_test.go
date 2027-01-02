@@ -407,16 +407,7 @@ func TestTheNextChangeAfterAFailedCheckWaitsForTheRunningTask(t *testing.T) {
 	}
 }
 
-// R22 and R23 beside a run: A, B, Y and W each merge by themselves. Before A merges, Y's implementer
-// declares a task wait of 24 hours, the longest Dispatch takes, and its attempt stays current. A
-// merges while B's implementer runs, and A's retro starts beside the merge. While B and the retro run,
-// three defects come: a failed review, Dispatch's failed check, and the architect's failed check
-// on A's deployed build.
-// Each is on the issue at the first read after it came. B and the retro go on with
-// their one attempt and their reports are taken. The next change, one task for each defect, is held
-// while B runs; after B merged and the retro ended, while Y's waiting attempt is the one unfinished
-// task; once the owner adds W, which needs Y, while Y waits and W needs Y; and once Y's pass stands,
-// while W has not run. It is ready once Y and W are delivered and no planned work is left.
+// A waiting attempt holds the next change after the other launches have ended.
 func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *testing.T) {
 	t.Parallel()
 	a := nextChangeWork{head: apitest.TaskWorkflowHead, merge: strings.Repeat("a", 40), pull: apitest.SettlementPull}
@@ -426,12 +417,9 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 	current := []map[string]any{
 		{"id": "a", "role": "implementer", "merges": true},
 		{"id": "a-review", "role": "reviewer", "attests": []string{"a"}},
-		{"id": "a-test", "role": "tester", "attests": []string{"a"}},
 		{"id": "b", "role": "implementer", "merges": true},
 		{"id": "b-review", "role": "reviewer", "attests": []string{"b"}},
 		{"id": "y", "role": "implementer", "merges": true},
-	}
-	later := []map[string]any{
 		{"id": "y-review", "role": "reviewer", "attests": []string{"y"}},
 		{"id": "w", "role": "implementer", "merges": true, "needs": []string{"y"}},
 		{"id": "w-review", "role": "reviewer", "attests": []string{"w"}},
@@ -448,10 +436,18 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 	}
 	selectPlan(current)
 	openNextChangePulls(t, f, a, b, y, w)
+	endLaunch := func(attempt, binding string) {
+		t.Helper()
+		apitest.WantStatus(t, "record the end of launch 1 of "+attempt, f.Call(t, http.MethodPut,
+			"/runs/"+attempt+"/launches/1/execution", f.Daemon, report.LaunchExecution{
+				TeamRun: f.Team, BindingID: binding, EndedAt: new(time.Now().UTC()),
+			}), http.StatusOK)
+	}
 	pass := func(work nextChangeWork, task string) {
 		t.Helper()
 		attempt, binding, worker := work.launch(t, f, task, "session-"+task)
 		f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Independent review", Verdict: "pass", Commit: work.head, Body: "{}"})
+		endLaunch(attempt, binding)
 	}
 
 	yAttempt, yBinding, yWorker := y.launch(t, f, "y", "session-y")
@@ -465,33 +461,63 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 		declared.TaskWait.WakeAt.Sub(declared.TaskWait.DeclaredAt) < 23*time.Hour {
 		t.Fatalf("UNKNOWN: Y's wait of 24 hours is not current on its attempt %s: %+v", yAttempt, declared)
 	}
+	if slot := apitest.TaskSlotIn(t, f.Workflow(t), "w"); slot.Ready || slot.LaunchReady || slot.Attempt != "" {
+		t.Fatalf("W must wait for Y before A merges: %+v", slot)
+	}
 	aAttempt, aBinding, aWorker := a.launch(t, f, "a", "session-a")
 	f.ReportFor(t, aAttempt, aBinding, aWorker, a.published("a is ready"))
-	review, reviewBinding, reviewer := a.launch(t, f, "a-review", "session-a-review")
+	endLaunch(aAttempt, aBinding)
+	pass(a, "a-review")
+	bAttempt, bBinding, bWorker := b.launch(t, f, "b", "session-b")
+	generated := func(read workflowstore.TaskWorkflow, task, role string) workflowstore.TaskSlot {
+		t.Helper()
+		key := apitest.TaskSlotIn(t, read, task).Key
+		for _, slot := range read.Tasks {
+			if slot.Role == role && slot.Serves != nil && *slot.Serves == key && slot.Ready {
+				return slot
+			}
+		}
+		t.Fatalf("UNKNOWN: the workflow has no ready %s for %s: %+v", role, task, read.Tasks)
+		return workflowstore.TaskSlot{}
+	}
+	mergerSlot := generated(f.Workflow(t), "a", "merger")
+	merger := testserver.TakeGeneratedRolesTask(t, f, mergerSlot)
+	mergerWorker := f.Worker(t, "session-a-merger")
+	mergerBinding := a.confirm(t, f, merger, mergerWorker, a.head)
+	retroSlot := generated(f.Workflow(t), "a", "retro")
+	retro := testserver.TakeGeneratedRolesTask(t, f, retroSlot)
+	retroWorker := f.Worker(t, "session-a-retro")
+	retroBinding := a.confirm(t, f, retro, retroWorker, a.head)
+	a.merged(t, f)
+	merged := f.Workflow(t)
+	requireNextChangeRunKept(t, merged, "b", bAttempt, false)
+	requireNextChangeRunKept(t, merged, retroSlot.ID, retro, false)
+	if !apitest.TaskAttemptIn(t, merged, aAttempt).Delivered {
+		t.Fatal("A did not reach the protected base while B and A's retro ran")
+	}
+	apitest.RequireRefused(t, f.Submit(t, merger, mergerBinding, mergerWorker, report.Facts{
+		Summary: "Return the delivered work", Verdict: "fail", Commit: a.head, FailedTasks: []string{"a"},
+	}), http.StatusConflict, apicode.RunReportConflict.Name())
+	mergeReport := f.ReportFor(t, merger, mergerBinding, mergerWorker, report.Facts{
+		Summary: "GitHub merged A.", Commit: a.head,
+		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: a.pull, MergeCommit: a.merge},
+	})
+	if saved := apitest.TaskAttemptIn(t, f.Workflow(t), merger).Report; saved == nil || saved.ID != mergeReport.ID ||
+		!saved.ForLaunch(f.Issue.Key, merger, 1, mergerWorker.Token) {
+		t.Fatalf("A's bound merger report is missing after the merge: %+v", saved)
+	}
+	endLaunch(merger, mergerBinding)
+
+	current = append(current,
+		map[string]any{"id": "a-late-review", "role": "reviewer", "attests": []string{"a"}},
+		map[string]any{"id": "a-test", "role": "tester", "attests": []string{"a"}})
+	selectPlan(current)
+	review, reviewBinding, reviewer := a.launch(t, f, "a-late-review", "session-a-late-review")
 	tester, testBinding, testWorker := a.launch(t, f, "a-test", "session-a-test")
 	check := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
 	f.PublishAt(t, a.head, nil, check)
 	testReport := f.ReportFor(t, tester, testBinding, testWorker, report.Facts{Summary: "Tested a", Verdict: "pass", Commit: a.head, Body: "{}"})
 	f.RequireStoredDecision(t, testReport.ID, "waiting")
-	bAttempt, bBinding, bWorker := b.launch(t, f, "b", "session-b")
-	a.merged(t, f)
-
-	merged := f.Workflow(t)
-	aKey := apitest.TaskSlotIn(t, merged, "a").Key
-	generated := func(read workflowstore.TaskWorkflow, role string) workflowstore.TaskSlot {
-		t.Helper()
-		for _, slot := range read.Tasks {
-			if slot.Role == role && slot.Serves != nil && *slot.Serves == aKey && slot.Ready {
-				return slot
-			}
-		}
-		t.Fatalf("UNKNOWN: A's merge started no ready %s: %+v", role, read.Tasks)
-		return workflowstore.TaskSlot{}
-	}
-	retroSlot := generated(merged, "retro")
-	retro := testserver.TakeGeneratedRolesTask(t, f, retroSlot)
-	retroWorker := f.Worker(t, "session-a-retro")
-	retroBinding := a.confirm(t, f, retro, retroWorker, a.head)
 
 	requireDefectNotice := func(receipt string) {
 		t.Helper()
@@ -522,9 +548,11 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 	reviewFailure := f.ReportFor(t, review, reviewBinding, reviewer, report.Facts{Summary: "A's merged work has a defect", Verdict: "fail",
 		Commit: a.head, Body: "{}", FailedTasks: []string{"a"}})
 	record("the failed report after the merge", reviewFailure.ID)
+	endLaunch(review, reviewBinding)
 	(*apidelivery.CheckStateAtReasonForTest(&check)) = "fail"
 	f.PublishAt(t, a.head, nil, check)
 	record("the failed check after the merge", testReport.ID)
+	endLaunch(tester, testBinding)
 
 	closing := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
 	const deployedCheck = "deployed-health"
@@ -589,46 +617,88 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 		fixes = append(fixes, id)
 		next = append(next, map[string]any{"id": id, "role": "implementer", "merges": true, "fixes_defect": receipt})
 	}
+	takeFix := func(slot workflowstore.TaskSlot) *httptest.ResponseRecorder {
+		t.Helper()
+		return f.Call(t, http.MethodPost, "/tasks/"+slot.ID+"/take", f.Daemon,
+			apitest.TakeTaskBody(f.Team, uuid.NewString(), slot.ReadinessRevision))
+	}
 	selectPlan(next)
-	requireNextChangeHeld(t, f.Workflow(t), "while B runs", fixes...)
+	bRunning := f.Workflow(t)
+	deployedFix := apitest.TaskSlotIn(t, bRunning, fixes[2])
+	early := takeFix(deployedFix)
+	afterTake := f.Workflow(t)
+	retroAfterTake := apitest.TaskAttemptIn(t, afterTake, retro)
+	if launch := retroAfterTake.LatestLaunch(); launch == nil || launch.Retired || launch.EndedAt != nil {
+		t.Errorf("A's retro ended early when trying to take the next change while B runs: %+v", launch)
+	}
+	if early.Code == http.StatusOK {
+		t.Fatalf("Dispatch granted the next change's %s while B runs: %s", deployedFix.ID, early.Body)
+	}
+	apitest.RequireRefused(t, early, http.StatusConflict, apicode.RunReportConflict.Name())
+	requireNextChangeRunKept(t, afterTake, "b", bAttempt, false)
+	requireNextChangeRunKept(t, afterTake, retroSlot.ID, retro, false)
+	requireNextChangeHeld(t, afterTake, "while B runs", fixes...)
 
-	f.ReportFor(t, bAttempt, bBinding, bWorker, b.published("b is ready"))
+	bReport := f.ReportFor(t, bAttempt, bBinding, bWorker, b.published("b is ready"))
 	pass(b, "b-review")
 	b.merged(t, f)
 	retroReport := f.ReportFor(t, retro, retroBinding, retroWorker, report.Facts{Summary: "Retro of A"})
 	held := f.Workflow(t)
 	requireNextChangeRunKept(t, held, "b", bAttempt, true)
 	requireNextChangeRunKept(t, held, retroSlot.ID, retro, true)
-	if !apitest.TaskAttemptIn(t, held, bAttempt).Delivered || apitest.TaskAttemptIn(t, held, retro).Report.ID != retroReport.ID {
+	deliveredB := apitest.TaskAttemptIn(t, held, bAttempt)
+	if !deliveredB.Delivered || deliveredB.Report.ID != bReport.ID || apitest.TaskAttemptIn(t, held, retro).Report.ID != retroReport.ID {
 		t.Fatalf("B did not merge or A's retro report was not taken: %+v", held.Attempts)
 	}
-	type peopleWaits struct {
-		People struct {
-			Waits []workflowstore.WorkflowWait `json:"waits"`
-		} `json:"people"`
+	endLaunch(bAttempt, bBinding)
+	endLaunch(retro, retroBinding)
+	bRetro := testserver.TakeGeneratedRolesTask(t, f, generated(held, "b", "retro"))
+	bRetroWorker := f.Worker(t, "session-b-retro")
+	bRetroBinding := b.confirm(t, f, bRetro, bRetroWorker, b.head)
+	f.ReportFor(t, bRetro, bRetroBinding, bRetroWorker, report.Facts{Summary: "Retro of B"})
+	endLaunch(bRetro, bRetroBinding)
+	held = f.Workflow(t)
+	requireNextChangeRunKept(t, held, "y", yAttempt, false)
+	requireNextChangeHeld(t, held, "after B merged and A's retro ended, while Y waits and W needs Y", fixes...)
+	read := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the workflow while Y waits and W needs Y",
+		f.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	if read.TaskWorkflow == nil {
+		t.Fatal("UNKNOWN: Dispatch returned no task workflow while Y waits and W needs Y")
 	}
-	read := apitest.DecodeBody[peopleWaits](t, apitest.WantStatus(t, "read Y's wait on the issue", f.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if i := slices.IndexFunc(read.People.Waits, func(wait workflowstore.WorkflowWait) bool { return wait.ID == waitID }); i < 0 ||
-		!read.People.Waits[i].Current || read.People.Waits[i].TaskWait == nil || read.People.Waits[i].TaskWait.Attempt != yAttempt ||
-		!read.People.Waits[i].TaskWait.DeclaredAt.Equal(declared.TaskWait.DeclaredAt) {
+		!read.People.Waits[i].Current || read.People.Waits[i].TaskWait == nil ||
+		read.People.Waits[i].TaskWait.Task != proof.Task || read.People.Waits[i].TaskWait.Attempt != yAttempt ||
+		read.People.Waits[i].TaskWait.Launch != proof.Launch || read.People.Waits[i].TaskWait.Session != yWorker.Token ||
+		!read.People.Waits[i].TaskWait.DeclaredAt.Equal(declared.TaskWait.DeclaredAt) ||
+		!read.People.Waits[i].TaskWait.WakeAt.Equal(declared.TaskWait.WakeAt) {
 		t.Fatalf("UNKNOWN: Y's declared wait %s is not current on its attempt %s: %+v", waitID, yAttempt, read.People.Waits)
 	}
-	requireNextChangeRunKept(t, held, "y", yAttempt, false)
-	requireNextChangeHeld(t, held, "after B merged and A's retro ended, while Y's waiting attempt is the one unfinished task", fixes...)
-	selectPlan(append(slices.Clone(next), later...))
-	needing := f.Workflow(t)
-	if slot := apitest.TaskSlotIn(t, needing, "w"); slot.Ready || slot.Attempt != "" {
+	needing := *read.TaskWorkflow
+	if slot := apitest.TaskSlotIn(t, needing, "w"); slot.Ready || slot.LaunchReady || slot.Attempt != "" {
 		t.Fatalf("UNKNOWN: W does not wait for Y: %+v", slot)
 	}
 	requireNextChangeRunKept(t, needing, "y", yAttempt, false)
-	requireNextChangeHeld(t, needing, "while Y waits and W needs Y", fixes...)
-	deployedFix := apitest.TaskSlotIn(t, needing, fixes[2])
-	takeDeployedFix := func(slot workflowstore.TaskSlot) *httptest.ResponseRecorder {
-		t.Helper()
-		return f.Call(t, http.MethodPost, "/tasks/"+slot.ID+"/take", f.Daemon,
-			apitest.TakeTaskBody(f.Team, uuid.NewString(), slot.ReadinessRevision))
+	for _, attempt := range needing.Attempts {
+		if attempt.ID == yAttempt {
+			continue
+		}
+		for _, launch := range attempt.Launches {
+			if launch.EndedAt == nil {
+				t.Fatalf("Dispatch still has a launch without an end other than Y's waiting launch: %s/%d", attempt.TaskKey, launch.Number)
+			}
+		}
 	}
-	apitest.RequireRefused(t, takeDeployedFix(deployedFix), http.StatusConflict, apicode.RunReportConflict.Name())
+	early = takeFix(apitest.TaskSlotIn(t, needing, deployedFix.ID))
+	if early.Code == http.StatusOK {
+		t.Fatalf("Dispatch granted the next change's %s while Y waits and W needs Y: %s", deployedFix.ID, early.Body)
+	}
+	apitest.RequireRefused(t, early, http.StatusConflict, apicode.RunReportConflict.Name())
+	requireNextChangeHeld(t, needing, "while Y waits and W needs Y", fixes...)
+	for _, slot := range needing.Tasks {
+		if slot.Ready || slot.LaunchReady && slot.Attempt != yAttempt {
+			t.Fatalf("Dispatch offered new work while Y waits and W needs Y: %+v", slot)
+		}
+	}
 	if slot := apitest.TaskSlotIn(t, f.Workflow(t), deployedFix.ID); slot.Attempt != "" {
 		t.Fatalf("the rejected take assigned the deployed check's fix while Y waits: %+v", slot)
 	}
@@ -672,7 +742,7 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 		requireDefectNotice(receipts[i])
 	}
 	grant := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "take the deployed check's fix after Y and W are delivered",
-		takeDeployedFix(apitest.TaskSlotIn(t, final, deployedFix.ID)), http.StatusOK))
+		takeFix(apitest.TaskSlotIn(t, final, deployedFix.ID)), http.StatusOK))
 	if grant.Task != deployedFix.Key || grant.Attempt == "" || grant.TeamRun != f.Team {
 		t.Fatalf("the take after delivery returned the wrong fix: %+v", grant)
 	}

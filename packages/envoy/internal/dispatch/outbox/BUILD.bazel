@@ -20,6 +20,7 @@ ALONE = [
     "TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle",
     "TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop",
     "TestTheOutboxDoesNotScanWhileIdle",
+    "TestTheRowsOfAnEventWithManyRecipientsDoNotHoldUpItsBatch",
 ]
 
 # The one test of outbox_test that reads source files outside this package:
@@ -127,6 +128,10 @@ SMALL_PARTS = {
         "TestDeliveryStateUnchangedOutcomeWritesNoRow",
         "TestTheMentionQueryReadsItsOwnersOwedEventsHoweverManyOtherOwnersOwe",
     ],
+    "outbox_joined_wakes_test": [
+        "TestAMergeWakesTheIssuesWhosePullRequestsMergedThroughIt",
+        "TestTheJoinedWakeReadLeavesTheRepositorysOtherMergesUnread",
+    ],
     "outbox_owed_test": [
         "TestACopyBesideAMentionKeptForItsSessionsRoleIsOwedOnlyAtListener",
         "TestACountThatFailsAtItsLastReadServesNothing",
@@ -210,7 +215,10 @@ SMALL_PARTS = {
 }
 
 # keep
-ROLE_ONCE = ["TestARoleMessageArrivesOnce"]
+ROLE_ONCE = {
+    "outbox_role_once_test": "TestARoleMessageArrivesOnce",
+    "outbox_role_once_looked_up_test": "TestALookedUpRoleMessageArrivesOnce",
+}
 
 # keep
 ROLE_ORDERS = {
@@ -223,6 +231,7 @@ ROLE_ORDERS = {
     "outbox_role_orders_before_follower_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
     "outbox_role_orders_before_route_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARoute",
     "outbox_role_orders_before_route_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARouteAfterALostAnswer",
+    "outbox_role_orders_before_looked_up_route_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfALookedUpRouteAfterALostAnswer",
     "outbox_role_orders_ended_follower_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollower",
     "outbox_role_orders_ended_follower_lost_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
     "outbox_role_orders_ended_route_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARoute",
@@ -264,6 +273,7 @@ go_library(
         "role.go",
         "role_expiry.go",
         "role_expiry_notices.go",
+        "role_handover.go",
         "role_service.go",
         "role_tries.go",
         "role_undelivered_comment.go",
@@ -301,8 +311,6 @@ go_library(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pglisten",
-        "//packages/envoy/internal/roles",
-        "//packages/envoy/internal/session",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/poolguard",
@@ -374,6 +382,7 @@ go_test(
         "fault_resend_test.go",
         "issue_subject_hooks_test.go",
         "issue_subject_test.go",
+        "joined_wake_targets_test.go",
         "kept_role_mention_order_test.go",
         "lane_batch_replicated_test.go",
         "lane_batch_state_test.go",
@@ -500,7 +509,7 @@ go_test(
     # Each excluded root runs in a part below.
     args = [
         "-test.skip",
-        anchored(ALONE + DELIVERY_COST + EXPECTS_REPLY + PUBLISH_ORDER_MODEL + PUBLISH_ORDER_DELIVERY_MODEL + ROLE_ONCE + ROLE_ORDERS.values() + [
+        anchored(ALONE + DELIVERY_COST + EXPECTS_REPLY + PUBLISH_ORDER_MODEL + PUBLISH_ORDER_DELIVERY_MODEL + ROLE_ONCE.values() + ROLE_ORDERS.values() + [
             test
             for tests in SMALL_PARTS.values()
             for test in tests
@@ -535,7 +544,6 @@ go_test(
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -575,17 +583,16 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/legionclaim",
-        "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc/oidctest",
-        "//packages/envoy/internal/rolestore/rolestoretest",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenertest",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
@@ -939,36 +946,40 @@ filegroup(
 )
 
 # keep
-go_test_part(
-    name = "outbox_role_once_test",
-    size = "small",
-    timeout = "short",
-    of = "outbox_test",
-    args = [
-        "-test.run",
-        anchored(ROLE_ONCE),
-    ],
-    data = [
-        "//packages/envoy/cmd/cipherd",
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/cmd/role-service",
-    ],
-    deadline = 60,
-    env = {"ENVOY_TEST_BINARIES": json.encode([
-        {
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath %s)" % label,
-            }],
-            "command": command,
-        }
-        for command, label in {
-            "broker": "//packages/envoy/cmd/cipherd",
-            "envoy-listener": "//packages/envoy/cmd/listener",
-            "envoy-role-service": "//packages/envoy/cmd/role-service",
-        }.items()
-    ])},
-)
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "outbox_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        data = [
+            "//packages/envoy/cmd/cipherd",
+            "//packages/envoy/cmd/listener",
+            "//packages/envoy/cmd/role-service",
+        ],
+        deadline = 60,
+        env = {"ENVOY_TEST_BINARIES": json.encode([
+            {
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath %s)" % label,
+                }],
+                "command": command,
+            }
+            for command, label in {
+                "broker": "//packages/envoy/cmd/cipherd",
+                "envoy-listener": "//packages/envoy/cmd/listener",
+                "envoy-role-service": "//packages/envoy/cmd/role-service",
+            }.items()
+        ])},
+        shared = True,
+    )
+    for name, test in ROLE_ONCE.items()
+]
 
 # keep
 [

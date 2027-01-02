@@ -1,13 +1,13 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { DisplayTree } from "@legion/contracts";
+import type { Suggestions, WriteSuggestion } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { api } from "../../api/client";
-import type { DisplayTree, Suggestions, WriteSuggestion } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { RelatedItems } from "./RelatedItems";
 import { RELATED_DEBOUNCE_MS } from "./related-timing";

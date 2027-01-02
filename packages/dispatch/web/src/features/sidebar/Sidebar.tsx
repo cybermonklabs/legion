@@ -1,3 +1,4 @@
+import type { Project } from "@legion/contracts";
 import { Button, CONTROL_GAP, CONTROL_ROW, IconButton } from "@legion/design/ui";
 import { DeferredTooltip as Tooltip } from "@legion/design/ui/deferred-tooltip";
 import { useQuery } from "@tanstack/react-query";
@@ -11,7 +12,6 @@ import {
   type SignedInUser,
   userAgentStateQuery,
 } from "../../api/queries";
-import type { Project } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { AGENT_WORKSPACE_PATH } from "../../lib/app-route-paths";
 import { useLiveViews } from "../agent-view/live-views";
@@ -89,7 +89,7 @@ function PinnedAgentRow({
       ) : null}
       <Tooltip label={`Unpin ${name} from the sidebar`} shortcut="Enter">
         <IconButton
-          aria-pressed
+          filled
           icon="pin"
           label={`Unpin ${name} from the sidebar`}
           {...heldPress(false, onUnpin)}

@@ -229,33 +229,35 @@ func (s *Server) GoingReadCandidates(ctx context.Context, doer core.GoingDoer, n
 	if err != nil {
 		return refuse("name a document by its ID or its owner and slug")
 	}
-	path := map[string]string{"id": canonical.String()}
-	var query url.Values
-	if version == "" {
-		include := "text"
-		if blocks {
-			include = "blocks"
-		}
-		query = url.Values{"include": {include}}
+	query := url.Values{"include": {"text"}}
+	switch {
+	case blocks:
+		query.Set("include", "blocks")
+	case version != "":
+		query.Set("version", version)
 	}
-	if version == "" || issue == "" && project == "" {
-		answer, err := get(goingtools.Document, path, query)
-		if err != nil || answer.Status != http.StatusOK || answer.Cut {
-			return answer, err
-		}
-		var candidate struct{ Kind string }
-		if json.Unmarshal(answer.Body, &candidate) != nil || candidate.Kind != "doc" {
-			return refuse("the candidate is not a document")
-		}
-		if version == "" {
-			return answer, nil
-		}
+	answer, err := get(goingtools.Document, map[string]string{"id": canonical.String()}, query)
+	if err != nil || answer.Status != http.StatusOK || answer.Cut {
+		return answer, err
 	}
-	path["number"] = version
-	answer, err := get(goingtools.DocumentVersion, path, nil)
-	if err == nil && answer.Status == http.StatusOK && !strings.HasPrefix(answer.ContentType, "application/json") {
+	var candidate struct {
+		Kind            string
+		Markdown        *string
+		SelectedVersion map[string]json.RawMessage `json:"selected_version"`
+	}
+	switch {
+	case json.Unmarshal(answer.Body, &candidate) != nil || candidate.Kind != "doc":
+		return refuse("the candidate is not a document")
+	case version == "":
+		return answer, nil
+	case candidate.Markdown == nil || candidate.SelectedVersion == nil:
 		return refuse("the candidate is not a document version")
 	}
+	if candidate.SelectedVersion["markdown"], err = json.Marshal(candidate.Markdown); err != nil {
+		return agentwire.CallAnswer{}, err
+	}
+	answer.Body, err = json.Marshal(candidate.SelectedVersion)
+	answer.ETag = ""
 	return answer, err
 }
 

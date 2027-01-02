@@ -8,8 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-var pullRequestHeadsLock, _ = advisorystore.LockPullRequestLinkReads("", nil).Fragment()
 var sessionOwnersLock, _ = advisorystore.LockSessionOwners(nil).Fragment()
+var pullRequestHeadsLock, _ = turnStatement([]turnLock{{advisory: PullRequestHeadLockOf("example/wait", 7)}, {advisory: PullRequestHeadLockOf("example/wait", 8)}}, turnExclusive)
 
 func TestMayDependOnRelationRecognizesOnlyKnownSafeLockSQL(t *testing.T) {
 	t.Parallel()

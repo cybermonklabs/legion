@@ -1,8 +1,8 @@
+import type { Artifact, DecisionEntry, DisplayTree } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { usePageRead } from "../../api/page-error";
-import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { PageError } from "../../components/PageError";
 import { RefreshFailed } from "../../components/RefreshFailed";

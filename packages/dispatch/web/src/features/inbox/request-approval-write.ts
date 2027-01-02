@@ -14,7 +14,7 @@ import {
   scopeDrawn,
   storedAsPlain,
 } from "../doc/review-write";
-import { defineWriteKind, plainWrite } from "../writes/write-store";
+import { defineWriteKind, plainWrite } from "../writes/write-kind";
 import { stillSendingText } from "../writes/write-words";
 
 export const APPROVAL_REQUEST_WORDS = Object.freeze({

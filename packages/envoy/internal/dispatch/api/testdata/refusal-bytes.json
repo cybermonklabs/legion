@@ -1921,9 +1921,9 @@
   },
   "v2/delivery-settings-access": {
     "status": 409,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"DELIVERY_SETTINGS_ACCESS\",\"error\":\"Dispatch cannot read the deploy repository acme/widgets: the GitHub App is not installed\"}\n",
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#delivery_settings_access\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"Dispatch cannot read the deploy repository acme/widgets: the GitHub App is not installed\",\"code\":\"DELIVERY_SETTINGS_ACCESS\",\"error\":\"Dispatch cannot read the deploy repository acme/widgets: the GitHub App is not installed\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
       "pull_request": 16247
@@ -1999,105 +1999,105 @@
   },
   "v2/infra979/as-of-not-served": {
     "status": 400,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"AS_OF_NOT_SERVED\",\"error\":\"as_of: GET /api/v2/settings/delivery holds no history; it answers the present only\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#as_of_not_served\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"as_of: GET /api/v2/settings/delivery holds no history; it answers the present only\",\"code\":\"AS_OF_NOT_SERVED\",\"error\":\"as_of: GET /api/v2/settings/delivery holds no history; it answers the present only\"}\n"
   },
   "v2/infra979/delivery-settings-get": {
     "status": 500,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"INTERNAL\",\"error\":\"internal server error\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#internal\",\"title\":\"Internal Server Error\",\"status\":500,\"detail\":\"internal server error\",\"code\":\"INTERNAL\",\"error\":\"internal server error\"}\n"
   },
   "v2/infra979/delivery-settings-put": {
     "status": 400,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"DELIVERY_SETTINGS_INPUT\",\"error\":\"population_authors must name at least one author\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#delivery_settings_input\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"population_authors must name at least one author\",\"code\":\"DELIVERY_SETTINGS_INPUT\",\"error\":\"population_authors must name at least one author\"}\n"
   },
   "v2/infra979/drain-replaces-refusal": {
     "status": 413,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"REQUEST_TOO_LARGE\",\"error\":\"request body exceeds 1048576 bytes\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#request_too_large\",\"title\":\"Request Entity Too Large\",\"status\":413,\"detail\":\"request body exceeds 1048576 bytes\",\"code\":\"REQUEST_TOO_LARGE\",\"error\":\"request body exceeds 1048576 bytes\"}\n"
   },
   "v2/infra979/going-run-not-found": {
     "status": 404,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"GOING_REQUEST_NOT_FOUND\",\"error\":\"no answer run of that id is yours to read\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#going_request_not_found\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"no answer run of that id is yours to read\",\"code\":\"GOING_REQUEST_NOT_FOUND\",\"error\":\"no answer run of that id is yours to read\"}\n"
   },
   "v2/infra979/invalid-json": {
     "status": 400,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"INVALID_JSON\",\"error\":\"invalid JSON body: unexpected EOF\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_json\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"invalid JSON body: unexpected EOF\",\"code\":\"INVALID_JSON\",\"error\":\"invalid JSON body: unexpected EOF\"}\n"
   },
   "v2/infra979/json-content-type": {
     "status": 415,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"JSON_CONTENT_TYPE\",\"error\":\"JSON mutations require Content-Type application/json\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#json_content_type\",\"title\":\"Unsupported Media Type\",\"status\":415,\"detail\":\"JSON mutations require Content-Type application/json\",\"code\":\"JSON_CONTENT_TYPE\",\"error\":\"JSON mutations require Content-Type application/json\"}\n"
   },
   "v2/infra979/legion-board": {
     "status": 404,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"LEGION_NOT_CONFIGURED\",\"error\":\"this project has no Legion daemon; set one through PUT /api/v2/projects/{key}/legion/daemon\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#legion_not_configured\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"this project has no Legion daemon; set one through PUT /api/v2/projects/{key}/legion/daemon\",\"code\":\"LEGION_NOT_CONFIGURED\",\"error\":\"this project has no Legion daemon; set one through PUT /api/v2/projects/{key}/legion/daemon\"}\n"
   },
   "v2/infra979/legion-daemon-delete": {
     "status": 404,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"NOT_FOUND\",\"error\":\"this project has no Legion daemon configured\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#not_found\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"this project has no Legion daemon configured\",\"code\":\"NOT_FOUND\",\"error\":\"this project has no Legion daemon configured\"}\n"
   },
   "v2/infra979/legion-daemon-get": {
     "status": 404,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"PROJECT_NOT_FOUND\",\"error\":\"project not found\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#project_not_found\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"project not found\",\"code\":\"PROJECT_NOT_FOUND\",\"error\":\"project not found\"}\n"
   },
   "v2/infra979/legion-daemon-put": {
     "status": 400,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"LEGION_SETTING_INPUT\",\"error\":\"state_url must be an absolute http(s) URL with a host and no path\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#legion_setting_input\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"state_url must be an absolute http(s) URL with a host and no path\",\"code\":\"LEGION_SETTING_INPUT\",\"error\":\"state_url must be an absolute http(s) URL with a host and no path\"}\n"
   },
   "v2/infra979/login-changed": {
     "status": 409,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"LOGIN_CHANGED\",\"error\":\"this write was pressed by \\\"bob\\\" and its request is not signed in as them: nothing ran; it goes only as the person who pressed it\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#login_changed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"this write was pressed by \\\"bob\\\" and its request is not signed in as them: nothing ran; it goes only as the person who pressed it\",\"code\":\"LOGIN_CHANGED\",\"error\":\"this write was pressed by \\\"bob\\\" and its request is not signed in as them: nothing ran; it goes only as the person who pressed it\"}\n"
   },
   "v2/infra979/no-identity": {
     "status": 401,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#no_identity\",\"title\":\"Unauthorized\",\"status\":401,\"detail\":\"unauthorized\",\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\"}\n"
   },
   "v2/infra979/nul-in-body": {
     "status": 400,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"NUL_CHARACTER\",\"error\":\"deploy_repo holds a NUL character (U+0000) at character 2, which Dispatch cannot store\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#nul_character\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"deploy_repo holds a NUL character (U+0000) at character 2, which Dispatch cannot store\",\"code\":\"NUL_CHARACTER\",\"error\":\"deploy_repo holds a NUL character (U+0000) at character 2, which Dispatch cannot store\"}\n"
   },
   "v2/infra979/nul-in-query": {
     "status": 400,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"NUL_CHARACTER\",\"error\":\"query parameter search holds a NUL character (U+0000) at character 1, which Dispatch cannot store\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#nul_character\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"query parameter search holds a NUL character (U+0000) at character 1, which Dispatch cannot store\",\"code\":\"NUL_CHARACTER\",\"error\":\"query parameter search holds a NUL character (U+0000) at character 1, which Dispatch cannot store\"}\n"
   },
   "v2/infra979/request-too-large": {
     "status": 413,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"REQUEST_TOO_LARGE\",\"error\":\"request body exceeds 1048576 bytes\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#request_too_large\",\"title\":\"Request Entity Too Large\",\"status\":413,\"detail\":\"request body exceeds 1048576 bytes\",\"code\":\"REQUEST_TOO_LARGE\",\"error\":\"request body exceeds 1048576 bytes\"}\n"
   },
   "v2/infra979/results-only-token": {
     "status": 403,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results, POST /api/v2/projects/{key}/spec-check-results) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#results_only_token\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results, POST /api/v2/projects/{key}/spec-check-results) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\",\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results, POST /api/v2/projects/{key}/spec-check-results) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
     "message_change": {
       "kind": "limited-token message",
       "pull_request": 6997
@@ -2105,15 +2105,15 @@
   },
   "v2/infra979/settings-scope-required": {
     "status": 403,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"OAUTH_SCOPE_REQUIRED\",\"error\":\"this request's credential does not hold the settings scope, which this route requires\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#oauth_scope_required\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"this request's credential does not hold the settings scope, which this route requires\",\"code\":\"OAUTH_SCOPE_REQUIRED\",\"error\":\"this request's credential does not hold the settings scope, which this route requires\"}\n"
   },
   "v2/infra979/token-unknown": {
     "status": 401,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"UNAUTHORIZED\",\"error\":\"invalid bearer token\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#unauthorized\",\"title\":\"Unauthorized\",\"status\":401,\"detail\":\"invalid bearer token\",\"code\":\"UNAUTHORIZED\",\"error\":\"invalid bearer token\"}\n"
   },
   "v2/issue-changed": {
     "status": 409,

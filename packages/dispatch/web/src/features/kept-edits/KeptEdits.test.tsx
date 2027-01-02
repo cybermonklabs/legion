@@ -1,4 +1,5 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test";
+import type { ArtifactText } from "@legion/contracts";
 import { showUnsavedInput } from "@legion/proof-editor/editing-session";
 import { newFormKey, type PendingKey, type RowWriter } from "@legion/proof-editor/pending-rows";
 import * as pendingStore from "@legion/proof-editor/pending-store";
@@ -31,7 +32,6 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { tick } from "../../__tests__/fake-clock";
@@ -43,7 +43,6 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { usePageRead } from "../../api/page-error";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { ArtifactText } from "../../api/types";
 import { pressArmed } from "../../components/focus-place";
 import { PageError } from "../../components/PageError";
 import { ConnectionDot } from "../doc/ConnectionDot";

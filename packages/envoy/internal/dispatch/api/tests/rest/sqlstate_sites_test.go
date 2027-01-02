@@ -149,16 +149,16 @@ func TestSearchFailedTellsATimeoutFromACallerThatLeft(t *testing.T) {
 		err  error
 		wrap error
 	}{
-		{"statement timeout", live, canceled, searchkit.ErrSearchTimedOutForTest},
+		{"statement timeout", live, canceled, searchkit.ErrSearchTimedOut},
 		{"query canceled after caller left", ended, canceled, context.Canceled},
-		{"statement timeout past the caller's own deadline", pastDeadline, canceled, searchkit.ErrSearchTimedOutForTest},
-		{"out of time between statements", live, outOfTime, searchkit.ErrSearchTimedOutForTest},
+		{"statement timeout past the caller's own deadline", pastDeadline, canceled, searchkit.ErrSearchTimedOut},
+		{"out of time between statements", live, outOfTime, searchkit.ErrSearchTimedOut},
 		{"out of time after caller left", ended, outOfTime, context.Canceled},
 		{"context error", ended, context.Canceled, nil},
 		{"different code", live, sqlstateSiteError(pgerrcode.UniqueViolation), nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := searchkit.SearchFailedForTest(tt.ctx, tt.err)
+			got := searchkit.SearchFailed(tt.ctx, tt.err)
 			if tt.wrap == nil {
 				if got != tt.err {
 					t.Errorf("searchFailed = %v, want the original error %v", got, tt.err)
@@ -168,7 +168,7 @@ func TestSearchFailedTellsATimeoutFromACallerThatLeft(t *testing.T) {
 			if !errors.Is(got, tt.wrap) || !errors.Is(got, tt.err) {
 				t.Errorf("searchFailed = %v, want it to wrap %v and keep the original error", got, tt.wrap)
 			}
-			if errors.Is(got, searchkit.ErrSearchTimedOutForTest) == errors.Is(got, context.Canceled) {
+			if errors.Is(got, searchkit.ErrSearchTimedOut) == errors.Is(got, context.Canceled) {
 				t.Errorf("searchFailed = %v, classified as both a timeout and a caller that left", got)
 			}
 		})
@@ -189,7 +189,7 @@ func TestSearchStatementEndedReadsA57014WhoeverCancelled(t *testing.T) {
 		{"unique violation", sqlstateSiteError(pgerrcode.UniqueViolation), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := searchkit.SearchStatementEndedForTest(tt.err); got != tt.want {
+			if got := searchkit.SearchStatementEnded(tt.err); got != tt.want {
 				t.Errorf("SearchStatementEnded(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})

@@ -73,8 +73,7 @@ func (s *Server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	_, limited := core.RestrictedPersonViewer(r.Context())
 	var kept core.ListAnswerKey
 	if !limited {
-		kept = core.ListAnswerKeyFor(r, eventFeedV2Route, key, "")
-		kept.Begun = basis.begun
+		kept = core.ListAnswerKeyFor(r, eventFeedV2Route, key, "", basis.begun)
 		kept.Etag = s.eventFeedV2ETag(who, basis, read, kept.Sight, trees)
 		if core.AnswerNotModified(w, r, kept.Etag) {
 			return

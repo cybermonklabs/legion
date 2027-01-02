@@ -1,3 +1,4 @@
+import type { UserState } from "@legion/contracts";
 import {
   infiniteQueryOptions,
   replaceEqualDeep,
@@ -10,7 +11,6 @@ import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import { usePageRead } from "../../api/page-error";
 import { failedRead } from "../../api/query-client";
-import type { UserState } from "../../api/types";
 import { focusableIn } from "../../components/focus-place";
 import { LoadingLine } from "../../components/LoadingLine";
 import { Timestamp } from "../../components/list/age";

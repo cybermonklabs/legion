@@ -301,7 +301,7 @@ func templateLocking(end time.Time, bounded bool) pgmigrate.Locking {
 }
 
 // migrateTemplate runs this tree's migrations, then runs the template steps and loads
-// facts.HandWrittenRows, which the templates of an older schema cannot hold.
+// facts.HandWrittenRows.
 func migrateTemplate(ctx context.Context, database *store.Store) error {
 	if err := database.Migrate(ctx); err != nil {
 		return err

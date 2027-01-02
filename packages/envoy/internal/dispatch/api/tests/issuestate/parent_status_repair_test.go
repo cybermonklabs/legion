@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -277,7 +278,7 @@ func TestReopenCommentsDoNotNameIssuesOfAnotherProject(t *testing.T) {
 	rig := newRepairRig(t)
 	apitest.SeedExec(t, rig.Database, "make ZETA private", `update projects set visibility = 'private', owner = 'alice' where key = 'ZETA'`)
 	rig.repair(t, "ACME")
-	named := storedComments(t, rig.Database, "ACME-901")
+	named := issuestatetest.StoredComments(t, rig.Database, "ACME-901")
 	if len(named) != 1 || !strings.Contains(named[0], "ACME-902") {
 		t.Fatalf("same-project repair comment = %q, want it to name ACME-902", named)
 	}
@@ -287,7 +288,7 @@ func TestReopenCommentsDoNotNameIssuesOfAnotherProject(t *testing.T) {
 			t.Errorf("repair comment = %q, want an explanation that does not name %s", comments, hidden)
 		}
 	}
-	checkCrossProject(t, storedComments(t, rig.Database, "ACME-951"), "ZETA-2002")
+	checkCrossProject(t, issuestatetest.StoredComments(t, rig.Database, "ACME-951"), "ZETA-2002")
 
 	other := newListedRuleRig(t)
 	parent := other.FileIn(t, apitest.RuleProject, "Public parent", "in_progress", "")
@@ -295,7 +296,7 @@ func TestReopenCommentsDoNotNameIssuesOfAnotherProject(t *testing.T) {
 	apitest.SetIssueStatus(t, other.Handler, parent, "done")
 	apitest.SeedExec(t, other.Database, "make the child's project private", `update projects set visibility = 'private', owner = 'alice' where key = $1`, ruleUnlistedProject)
 	apitest.SetIssueStatus(t, other.Handler, child, "todo")
-	checkCrossProject(t, storedComments(t, other.Database, parent), child)
+	checkCrossProject(t, issuestatetest.StoredComments(t, other.Database, parent), child)
 }
 
 func TestASecondStartRepairsNothing(t *testing.T) {

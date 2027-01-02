@@ -37,7 +37,7 @@ groups:
         annotations:
           summary: A delivery probe message had no receipt 60 seconds after its send.
       - alert: envoy_probe_stopped
-        expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])) > 120 or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])
+        expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role|native_session"}[10m])) > 120 or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])
         for: 0s
         annotations:
           summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
@@ -242,6 +242,12 @@ groups:
         annotations:
           owner: fanout
           summary: For a minute fan-out has refused the build of a NATS server, or could not read it, so it opens no new connection there.
+      - alert: envoy_fanout_hub_unlisted
+        expr: max by (servers) (envoy_fanout_hub_unlisted) > 0
+        for: 1m
+        annotations:
+          owner: fanout
+          summary: For a minute fan-out has worked on a build of the NATS server that is not in its list, so reading old mail there can be slow.
       - alert: envoy_fanout_slice_untaken
         expr: max by (partition) (envoy_fanout_slice_untaken) > 0
         for: 1m
@@ -249,13 +255,13 @@ groups:
           owner: fanout
           summary: For a minute no process of fan-out could take a slice, so the sessions of that slice get no mail.
       - alert: envoy_fanout_ownership_lost
-        expr: sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m])) > 3
+        expr: sum by (partition) (round(increase(envoy_fanout_ownership_lost_total[15m]))) > 3
         for: 0s
         annotations:
           owner: fanout
           summary: Processes of fan-out lost their claim on a slice more often in 15 minutes than a restart of the NATS servers explains.
       - alert: envoy_fanout_stopped
-        expr: max by (partition, cause) (envoy_fanout_partition_stopped{cause!="hub_refused"}) > 0
+        expr: max by (partition, cause) (last_over_time(envoy_fanout_partition_stopped{cause!="hub_refused"}[1m])) > 0
         for: 1m
         annotations:
           owner: fanout
@@ -291,7 +297,7 @@ groups:
           owner: fanout
           summary: A slice of fan-out met something that never happens in good order, and the label fault names it.
       - alert: envoy_fanout_quiet_copies_held_down
-        expr: max(envoy_fanout_quiet_copies_setting) - min(envoy_fanout_quiet_copies_limit) > 0
+        expr: max(envoy_fanout_quiet_copies_setting - envoy_fanout_quiet_copies_limit) > 0
         for: 10m
         annotations:
           owner: fanout
