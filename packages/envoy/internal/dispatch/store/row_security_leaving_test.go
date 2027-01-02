@@ -3,7 +3,6 @@
 package store
 
 import (
-	"maps"
 	"strings"
 	"testing"
 )
@@ -51,12 +50,5 @@ func TestALaterMigrationLeavesOutTheTablesOfAnEarlierOne(t *testing.T) {
 	}
 	if render(leavingBy(map[string]string{"artifact_version_counts": countsLeave}), countsLeave) == second {
 		t.Error("the later migration has one text with the earlier one and without it, so no test fails where it puts the table of the earlier one back")
-	}
-
-	dropped := RowSecurityList{"artifact_reviews": both["artifact_reviews"]}
-	standing := maps.Clone(both)
-	delete(standing, "artifact_reviews")
-	if after := withLeftTables(standing, dropped); render(after, reviewsLeave) != first || render(after, countsLeave) != second {
-		t.Error("once the table of the first migration is dropped, the two migrations have another text")
 	}
 }

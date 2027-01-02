@@ -34,15 +34,23 @@ func contentLeftThrough(source RowSecurityList, migration string) RowSecurityLis
 	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(leftThrough(source, migration))))
 }
 
-func leavingMigrations(source RowSecurityList) []string {
-	var migrations []string
-	for _, table := range withLeftTables(source, droppedTables) {
+func leavingMigrations() ([]RowSecurityMigration, error) {
+	var names []string
+	for _, table := range withLeftTables(RowSecurityClasses, droppedTables) {
 		if table.Leaving != "" {
-			migrations = append(migrations, table.Leaving)
+			names = append(names, table.Leaving)
 		}
 	}
-	slices.Sort(migrations)
-	return slices.Compact(migrations)
+	slices.Sort(names)
+	var migrations []RowSecurityMigration
+	for _, name := range slices.Compact(names) {
+		up, err := RowSecurityLeavingSQL(name)
+		if err != nil {
+			return nil, err
+		}
+		migrations = append(migrations, RowSecurityMigration{Name: name, Up: up})
+	}
+	return migrations, nil
 }
 
 // RowSecurityLeavingSQL renders the migration with which the tables that name it in Leaving leave the key fill.

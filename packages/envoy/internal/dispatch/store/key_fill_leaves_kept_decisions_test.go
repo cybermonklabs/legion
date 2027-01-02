@@ -109,18 +109,40 @@ func TestKeptDecisionsLeaveAKeyFillThatRuns(t *testing.T) {
 func TestTheKeyFillWaitsForNoRowOfATableThatLeftIt(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	const stays = "a row of comments, (4,5) of comments, a reason; until it is filled, the fill leaves out comments"
-	for _, test := range []struct{ name, waits, want string }{
-		{"beside a row of another table", "a row of decision_keeps, (12,3) of decision_keeps, a reason\n" + stays + "\na row of comment_thread_follows, (0,1), a reason", stays},
-		{"alone", "a row of decision_keeps, (12,3) of decision_keeps, a reason", "nothing"},
-		{"not at all", "a migration\n" + stays, "a migration\n" + stays},
-	} {
-		changeRow(t, database, `update key_fill_control set waits_for = $1`, test.waits)
-		if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, nil); err != nil {
-			t.Fatal(err)
+	waiting := func() string {
+		t.Helper()
+		return readText(t, database, `select coalesce(waits_for, 'nothing') from key_fill_control`)
+	}
+	note := func(migration bool, tables ...string) string {
+		t.Helper()
+		changeRow(t, database, `update key_fill_control set waits_for = null`)
+		for _, table := range tables {
+			if err := database.waitForRow(t.Context(), &unfinishedRowError{table: table, row: "(4,5) of " + table, reason: "a reason"}, table); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if waits := readText(t, database, `select coalesce(waits_for, 'nothing') from key_fill_control`); waits != test.want {
-			t.Errorf("with a row of a table that left %s, the key fill waits for %q, want %q", test.name, waits, test.want)
+		if migration {
+			changeRow(t, database, `update key_fill_control set waits_for = concat_ws(E'\n', $1::text, waits_for)`, waitsForMigration)
+		}
+		return waiting()
+	}
+	for _, test := range []struct {
+		name          string
+		tables, stays []string
+	}{
+		{"beside a row of another table", []string{keptDecisions, "comments", threadFollows}, []string{"comments"}},
+		{"alone", []string{keptDecisions}, nil},
+		{"not at all", []string{"comments"}, []string{"comments"}},
+	} {
+		for _, migration := range []bool{false, true} {
+			want := note(migration, test.stays...)
+			note(migration, test.tables...)
+			if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, nil); err != nil {
+				t.Fatal(err)
+			}
+			if waits := waiting(); waits != want {
+				t.Errorf("with a row of a table that left %s, and a migration %t, the key fill waits for %q, want %q", test.name, migration, waits, want)
+			}
 		}
 	}
 }
