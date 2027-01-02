@@ -1,7 +1,7 @@
 # lib/host-records-pi-stop.ts
 
 `stopTellsTheTruth(scenarios, dir)` checks Stop through real Oh My Pi, scratch Dispatch and the relay in the [relay proof](../host-records-relay.md).
-It is local-only and not selected by the [pod proof](../host-records-pod-kind.md), which runs the [Stop that leaves Envoy's mail](host-records-pi-envoy-only-stop.md).
+The [Stop that leaves Envoy's mail](host-records-pi-envoy-only-stop.md) is the other Oh My Pi stop schedule.
 
 Early cases stop a busy turn before the person's message is handed over and while it waits in omp's queue.
 The hold before the hand-over names the person's message as soon as its frame is seen, because a post on the followed issue can come first and would otherwise be held in its place.

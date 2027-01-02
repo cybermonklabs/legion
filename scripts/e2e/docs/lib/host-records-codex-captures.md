@@ -2,7 +2,6 @@
 
 Four Codex-specific capture schedules called by `CodexScenarios` in the [relay proof](../host-records-relay.md).
 They use the real pinned Codex CLI, rollout rows, observed queue processes and scratch Dispatch, not simulated host responses.
-Codex has no [pod proof](../host-records-pod-kind.md) placement.
 
 `delayedPerson` keeps a message queued behind a turn longer than the 30-second queue-run window.
 It requires the queue and take timestamps to differ by more than that window; its control substitutes the take time and requires a duplicate.

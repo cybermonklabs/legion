@@ -1,6 +1,6 @@
 # lib/host-records-pi-commands.ts
 
-`shellCommand(scenarios, dir)` drives a real person's `!` command through scratch Dispatch and Oh My Pi in the [relay proof](../host-records-relay.md) or [pod proof](../host-records-pod-kind.md).
+`shellCommand(scenarios, dir)` drives a real person's `!` command through scratch Dispatch and Oh My Pi in the [relay proof](../host-records-relay.md).
 The supplied `PiScenarios` owns the host, scripted model and HTTP command-counting door.
 
 The schedule checks a finished command, a durable started reservation before spawn, a command killed while running, and a result already stored by Dispatch before its completion record.

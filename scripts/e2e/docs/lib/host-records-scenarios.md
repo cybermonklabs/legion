@@ -1,6 +1,6 @@
 # lib/host-records-scenarios.ts
 
-`Scenarios` drives the Claude schedules of the [relay proof](../host-records-relay.md) and [pod proof](../host-records-pod-kind.md).
+`Scenarios` drives the Claude schedules of the [relay proof](../host-records-relay.md).
 `PiScenarios` reuses the host-independent schedules through its `PiHost` overrides.
 The constructor takes the isolated rig, scripted model, observed relay, selection and async stack-operation callback.
 
@@ -12,7 +12,6 @@ A record belongs to a delivery only when their sources agree, because another so
 For a person's message, and for every message on Oh My Pi, it holds the row before it holds the completion, because the accepted attempt or the hand-over is appended first.
 For a person's message it also compares the saved input UUID with the row.
 The Claude `handled` kill schedules run it for a session message and then for a person's message, whose captures start with `person-`.
-A pod resume must use a different pod UID and disposable disk.
 Outage schedules require progress without settlement and then one durable effect after recovery.
 `after-exposure` refuses the step in which the host confirms a saved row: `confirmRow`, and on Oh My Pi, which reads the row back from its journal, `after-confirmRow`.
 The queue-operation control retains text and SQL byte positions without retaining a completed user row.
@@ -32,9 +31,8 @@ A Claude Code that [stores a plugin's note late](host-records-claude-version.md)
 After its records are deleted, a session or its fork also gets a new message of its own.
 `marked-card-fork` forks at a terminal, because the bridge of a Legion pane takes no second session id.
 `bridge-repeat-echo` sends its first message until Claude Code takes it, because Claude Code can end its step before it takes the line.
-`replacement-fence` and `lost-record/old-pod-saves` share `oldSavesRefused`, which requires `stale-owner` for a request and a save of the replaced pod, and unchanged stored bytes.
-`follows/new-session` types `/clear` in a local terminal; in a pod it starts a second host.
-A schedule whose row says `base` starts on the packed base plugin locally, in a terminal, and on the base image in a pod.
+`follows/new-session` types `/clear` in a local terminal.
+A schedule whose row says `base` starts on the packed base plugin, in a terminal.
 `take` sends a message and waits until its row stands and the relay has its answer, and `changeBuild` kills the host and resumes it on the other build.
 `upgrade/cut-command` gives a custom `/` command with inline shell to the shared [cut command](host-records-cut-command.md).
 The Claude [handled](host-records-claude-handled.md), [session](host-records-claude-sessions.md) and [Stop](host-records-claude-stop.md) helpers, and the transition and terminal helpers, hold the longer schedules.

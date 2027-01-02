@@ -1,7 +1,7 @@
 # lib/host-records-codex-model.ts
 
 `CodexModel` serves a scripted Responses backend to the real pinned Codex CLI in the [relay proof](../host-records-relay.md).
-It replaces only the model endpoint and has no [pod proof](../host-records-pod-kind.md) role.
+It replaces only the model endpoint.
 The constructor takes an evidence path and listens on a kernel-selected loopback port.
 
 Requests retain their thread header, latest user input and full input in memory; the evidence file records request summaries and selected response/tool types.

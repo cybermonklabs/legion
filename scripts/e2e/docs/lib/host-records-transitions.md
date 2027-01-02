@@ -1,7 +1,7 @@
 # lib/host-records-transitions.ts
 
-State-transition schedules called by `Scenarios` for the [relay proof](../host-records-relay.md) and, where selected, the [pod proof](../host-records-pod-kind.md).
-Inputs are the shared scenario context and a real started host; these functions do not select placement or own the service stack.
+State-transition schedules called by `Scenarios` for the [relay proof](../host-records-relay.md).
+Inputs are the shared scenario context and a real started host; these functions do not own the service stack.
 
 `stopRetry` checks early withdrawal, a held message whose withdrawal cannot be saved, late side questions and Stops of a busy terminal against real records, rows and scratch Dispatch answers.
 Its bridge half stops a turn while a person's message is in each of three places.
@@ -27,9 +27,6 @@ The one change that it allows there is the mark of the command that ran after th
 Claude Code lists every command to the model with its description, so the probe command's marker stands only in its body.
 `quotedNative` deletes records and requires real marked cards, but not quoted card text or native-looking text, to suppress repeats.
 
-`rollback` requires pod placement and an immutable base image.
-On the base image the agent leaves a topic, and under the candidate again a post on that topic does not show, the listener does not list it, and the messages of both images show nothing when they come again.
-It runs candidate, base and candidate hosts against the isolated SQL session store, checks that listener unavailability delays takeover, and checks that an old live keeper cannot overwrite the replacement's saved bytes.
 `expiryLosses` uses real JetStream expiry for two losses, checks stable gap counts after restart, and keeps a quiet-session control.
 `reconnectLosses` instead cuts only the losing session's NATS route twice, and uses the schedule's own host as the quiet control.
 `unread-losses` runs the [shared schedule](host-records-unread-losses.md) of mail that expires unread.

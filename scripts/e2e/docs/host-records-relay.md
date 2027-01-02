@@ -8,7 +8,7 @@ No stand-in replaces a host or its packed plugin.
 ## Local keeper startup check
 
 Run this command before an image build or a scratch branch push.
-It works in an issue pod without Docker, kind or Kubernetes.
+It needs no Docker, kind or Kubernetes.
 Use the same command on a native Linux job runner before building the image.
 
 ```sh
@@ -34,7 +34,7 @@ Its evidence includes `claude/startup/keeper-message/startup-proof.json`, the re
 
 The root retains source identity, the working-copy patch, executable hashes and install logs.
 The stack removes only its own databases and processes.
-This startup check does not replace the pod conformance schedules or the receipt workload.
+This startup check does not replace the conformance schedules or the receipt workload.
 
 ## Run one schedule
 
@@ -80,9 +80,9 @@ A schedule that needs a newer version than the one that runs is not selected, an
 
 - `startup`: `keeper-message` (local only, with the production launcher and SQL keeper).
 
-- `conformance`: `store-unavailable`, `read-failure`, `effect-before-record`, `queue-operation-only` (pod also runs `replacement-fence`).
+- `conformance`: `store-unavailable`, `read-failure`, `effect-before-record`, `queue-operation-only`.
 
-- `handled`: `effect-before-record`, `record-before-answer`, `after-answer` (including a Retry-within-72h frame handed directly to the host), `before-effect`, `message-kinds`, `side-question`, `answer-not-taken`, `answer-not-taken-by-bridge`, `answer-waits`, `answer-waits-by-bridge`, `kill-at-the-row`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `retry-in-the-other-mode`, `retry-in-the-other-mode-by-bridge`, `nats-restore`, `terminal-retained-handle`, `bridge-repeat-echo`, `outage-line`, `cut-off-turn`, `saved-cards-kill`, `saved-cards-clear`, `saved-cards-resume`, and from Claude Code 2.1.326 on `held-card` (pod also runs `answer-behind-a-proxy`).
+- `handled`: `effect-before-record`, `record-before-answer`, `after-answer` (including a Retry-within-72h frame handed directly to the host), `before-effect`, `message-kinds`, `side-question`, `answer-not-taken`, `answer-not-taken-by-bridge`, `answer-waits`, `answer-waits-by-bridge`, `kill-at-the-row`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `retry-in-the-other-mode`, `retry-in-the-other-mode-by-bridge`, `nats-restore`, `terminal-retained-handle`, `bridge-repeat-echo`, `outage-line`, `cut-off-turn`, `saved-cards-kill`, `saved-cards-clear`, `saved-cards-resume`, and from Claude Code 2.1.326 on `held-card`.
   The first four run for a session message and for a person's message.
   The [kill at the row](lib/host-records-kill-at-the-row.md) describes `kill-at-the-row` for all three hosts.
   The [Retry in the other mode](lib/host-records-retry-in-the-other-mode.md) describes `retry-in-the-other-mode` for all three hosts, and `retry-killed-at-the-row` for Oh My Pi.
@@ -105,7 +105,7 @@ A schedule that needs a newer version than the one that runs is not selected, an
   The [waiting message](lib/host-records-claude-waiting.md) describes `waiting-message`, whose base release must keep a message that waits for the running turn.
   The [card in a turn](lib/host-records-card-in-a-turn.md) describes `card-in-a-turn`, whose cards the base release handled during a turn.
 
-- `lost-record`: `record-deleted`, `marked-card-fork`, `quoted-native-line`, `unseen-post` (pod also runs `old-pod-saves` and `old-launcher-saves`).
+- `lost-record`: `record-deleted`, `marked-card-fork`, `quoted-native-line`, `unseen-post`.
   The [unseen post](lib/host-records-unseen-post.md) goes from the base release to the head without the base release's record.
 
 - `follows`: `restart-backlog`, `new-session`, `role-message`.
@@ -114,7 +114,7 @@ A schedule that needs a newer version than the one that runs is not selected, an
 - `origin`: `session-dispatch-collision`.
 
 - `stop`: `stop-not-known-retry`, `released-plugin-stop`, `stop-unechoed`.
-  The [released plugin](lib/host-records-released-plugin-stop.md) runs behind the bridge of the head, as in a pod between two releases.
+  The [released plugin](lib/host-records-released-plugin-stop.md) runs behind the bridge of the head.
   The [unechoed Stop](lib/host-records-claude-stop.md) stops a message that the bridge has written and Claude Code has not echoed.
 
 - `expiry`: `two-losses-quiet-control`, `reconnect-losses`, `unread-losses` (each refuses unless the tested head's `envoy-listener` implements `Envoy-Gap-Stream-Id` / `confirmed_gap`).
@@ -153,7 +153,7 @@ A schedule that needs a newer version than the one that runs is not selected, an
 
 - `origin`: `session-dispatch-collision` (the forged-before-upgrade half runs inside `upgrade/legacy-takeover`).
 
-- `stop`: `stop-not-known-retry`, `still-in-envoy` (also in a pod).
+- `stop`: `stop-not-known-retry`, `still-in-envoy`.
   The [Stop that leaves Envoy's mail](lib/host-records-pi-envoy-only-stop.md) describes the second.
 
 - `gap`: `told-on-return`.
@@ -165,7 +165,7 @@ A schedule that needs a newer version than the one that runs is not selected, an
 
 - `event-restore`: `database-restore`.
 
-Excluded for Oh My Pi: `lost-record` (Pi stores records in the conversation journal itself), and Claude-specific keeper/row schedules (`periodic-save-control`, `replacement-fence`, `queue-operation-only`, `keeper-blank-line`).
+Excluded for Oh My Pi: `lost-record` (Pi stores records in the conversation journal itself), and Claude-specific keeper/row schedules (`periodic-save-control`, `queue-operation-only`, `keeper-blank-line`).
 
 ### Codex schedules
 
@@ -193,7 +193,7 @@ Excluded for Oh My Pi: `lost-record` (Pi stores records in the conversation jour
 
 - `event-restore`: `database-restore`.
 
-Excluded for Codex: `stop`, `receipt-time` and pod placement.
+Excluded for Codex: `stop` and `receipt-time`.
 
 ## Scoped broker fixture
 
@@ -237,10 +237,8 @@ Keep this evidence private.
 
 The [runtime helper](lib/host-records-runtime.md) bounds command and polling reads and reports the operation and last observed state on timeout.
 Its command cleanup kills the subprocess tree and bounds stream settlement.
-The [host helper](lib/host-records-host.md) adds session, generation and pod diagnostics, retains partial captures and attempts every cleanup step before reporting failures.
-For pod runs, if a host's first pod fails before opening its control endpoint (a 120-second timeout, a launcher's reported child exit or another startup failure), no later schedule starts.
-The driver retains that process's `pod-<generation>.log` before deleting the pod.
-`report.json` names `startupGate` and `notRun`, and each failed startup verdict records `startupFailure` and `startupLog`.
+The [host helper](lib/host-records-host.md) adds session and generation diagnostics, retains partial captures and attempts every cleanup step before reporting failures.
+`report.json` names `notRun`, and each failed startup verdict records `startupFailure` and `startupLog`.
 Ordinary scenario failures still aggregate.
 
 ## Receipt workload

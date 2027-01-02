@@ -2,12 +2,11 @@
 
 `returnAndBack` takes one session from the base release to the head, back to the base release and forward to the head again, for any host that supplies how it changes the build, follows and leaves a topic, and handles a message.
 The `return-and-back` schedule of the [relay proof](../host-records-relay.md) runs it on Claude Code's terminal, on Codex and on Oh My Pi.
-`return-on-the-database` runs it on Claude Code behind the bridge, with the launcher of each build and the session in PostgreSQL, as a pod keeps it.
+`return-on-the-database` runs it on Claude Code behind the bridge, with the launcher of each build and the session in PostgreSQL.
 The disk is emptied at each change of the build, so the session comes back from the database alone.
 The base release writes a person's message as a plain line, and names it only in a file on that disk.
 So such a message can show once more after the change, and the schedule requires that it does so at most once.
 It needs no cluster.
-A pod's own way back is `rollback/new-old-new` of the [pod proof](../host-records-pod-kind.md), which begins on the head.
 
 On each build the session handles a session's message and a person's message.
 Under the head for the first time, each message has one row.

@@ -1,12 +1,12 @@
 # lib/host-records-pi-follows.ts
 
-Oh My Pi follow, role and access-change schedules selected by the [relay proof](../host-records-relay.md) and, where applicable, the [pod proof](../host-records-pod-kind.md).
+Oh My Pi follow, role and access-change schedules selected by the [relay proof](../host-records-relay.md).
 Runners take `PiScenarios` and an evidence directory and use real session tools and listener state.
 
 `PiAccess` maps a session ID to a fixture with `before` and `after` phases, readable own and role topics, and `recordedProjects(session)`.
 Each phase supplies the listener URL, credential environment and expected projects.
 The producer must rotate actual credentials, keep at least one shared readable project, and read recorded projects from the listener rather than return expected fixture values.
-The shared access helper supplies this contract, including pod-readable credential files.
+The shared access helper supplies this contract.
 
 Schedules cover session switching, listener-only follows, retained or moved roles, release, missing holders and refused claims.
 For the listener-only follow, the stopped session is registered with the listener once more, as a process of an older release does that keeps no records, and with one topic that the session's own records do not name.

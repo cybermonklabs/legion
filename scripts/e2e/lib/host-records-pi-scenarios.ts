@@ -14,7 +14,6 @@ import { ownPiSchedules } from "./host-records-pi-schedules";
 import type { Relay } from "./host-records-relay-wire";
 import {
   command,
-  driverAddress,
   hostRecords,
   type Json,
   jsonl,
@@ -36,20 +35,6 @@ export type Told = { attempts: Json[]; replies: string[] };
 
 export async function openPiScenarios(context: PiContext): Promise<PiScenarios> {
   const { rig, selection } = context;
-  if (selection.placement === "pod") {
-    const ompPin = readFileSync(join(rig.root, ".omp-pin"), "utf8").trim().split("@").at(-1)!;
-    return new PiScenarios(
-      {
-        ...rig,
-        plugin: "/opt/legion/pi-envoy/dist/envoy.js",
-        basePlugin: undefined,
-        omp: "/opt/omp/bin/omp",
-        natives: "/home/legion/.omp/natives",
-        ompPin,
-      },
-      context
-    );
-  }
   const work = join(rig.work, "pi");
   await command([
     "bash",
@@ -76,26 +61,13 @@ export class PiScenarios extends Scenarios {
   constructor(rig: PiRig, context: PiContext) {
     super(rig, context.model, context.relay, context.selection, context.stackCommand);
     this.access = context.access;
-    this.door = new PiModelDoor(
-      context.model,
-      join(rig.work, "pi-model-door.jsonl"),
-      driverAddress(context.selection.placement)
-    );
+    this.door = new PiModelDoor(context.model, join(rig.work, "pi-model-door.jsonl"), "127.0.0.1");
   }
   host(dir: string, _terminal = false, id?: string, run?: string): PiHost {
     return this.pi(dir, {}, id, run);
   }
   pi(dir: string, start: PiStart = {}, id?: string, run?: string): PiHost {
-    const host = new PiHost(
-      this.rig,
-      this.model,
-      this.door.url,
-      dir,
-      this.selection.placement,
-      start,
-      id,
-      run
-    );
+    const host = new PiHost(this.rig, this.model, this.door.url, dir, start, id, run);
     this.hosts.push(host);
     this.relay.recordFiles.push({ session: () => host.id, path: () => host.recordsPath() });
     return host;
@@ -177,14 +149,10 @@ export class PiScenarios extends Scenarios {
     return { id: sent.id, delivery: await this.relay.delivery(host.id, marker, floor) };
   }
   async restart(host: PiHost, between: () => Promise<void> = async () => {}): Promise<void> {
-    const uid = host.uid;
     await host.kill();
-    if (host.placement === "local")
-      rmSync(join(host.root, "proof", "control.json"), { force: true });
+    rmSync(join(host.root, "proof", "control.json"), { force: true });
     await between();
     await host.start(true);
-    if (host.placement === "pod")
-      assert.notEqual(host.uid, uid, "A restart reused the old pod and its disk");
   }
   async again(host: PiHost, delivery: Json, words: string, rows = 1): Promise<void> {
     await this.relay.replay(delivery, host.id);

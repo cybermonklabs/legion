@@ -24,10 +24,8 @@ Each answer names the request's `Idempotency-Key` back where Dispatch does.
 
 `openDispatchGate` opens a route for one host of the run:
 
-- Locally it listens on Dispatch's own port at a loopback address of its own, from `127.0.0.2` up to `LAST_GATE_ADDRESS`.
+- It listens on Dispatch's own port at a loopback address of its own, from `127.0.0.2` up to `LAST_GATE_ADDRESS`.
   The [stack](host-records-stack.md) names those origins to Dispatch, because Codex signs each call for the address that it uses.
-
-- For a pod it listens on a free port of the address that the pod reaches, and on no other address.
 
 - `asProxy` makes it an HTTP proxy with a TLS server for `dispatch.host-records.test` behind it.
   `openssl` makes that server's certificate for the run, and `reachDispatchBy` gives the host `HTTPS_PROXY` and `NODE_EXTRA_CA_CERTS`.

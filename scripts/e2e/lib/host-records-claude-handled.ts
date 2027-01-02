@@ -116,7 +116,7 @@ export async function messageKinds(scenarios: Scenarios, host: Host): Promise<vo
     ["aside", "aside"],
   ] as const;
   for (const operation of ["findRow", "after-confirmRow", "after-append"])
-    for (const [name, input] of host.placement === "pod" ? [kinds[1]] : kinds)
+    for (const [name, input] of kinds)
       await scenarios.crash(host, operation, input, false, `${operation}-${name}-`);
 }
 

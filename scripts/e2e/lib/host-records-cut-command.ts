@@ -15,12 +15,11 @@ export interface CutCommandOptions {
   readonly changeBuild: (build: "base" | "head", between?: () => Promise<unknown>) => Promise<void>;
   readonly rows: (words: string) => Promise<number>;
   readonly baseTells: boolean;
-  readonly mayShow: boolean;
 }
 
 export async function cutCommand(options: CutCommandOptions): Promise<void> {
   const { relay, model, session, dir, command, handle, changeBuild, rows } = options;
-  const { baseTells, mayShow } = options;
+  const { baseTells } = options;
   const mark = randomUUID();
   const body = command(mark);
   model.holdShell(mark);
@@ -51,9 +50,8 @@ export async function cutCommand(options: CutCommandOptions): Promise<void> {
   await handle("after-the-return");
   const base = await seen("base");
   assert.equal(base.ran, 1, "The base release ran the command again");
-  const isCard = mayShow && base.rows === stood + 1;
   assert(
-    base.rows === stood || isCard,
+    base.rows === stood,
     `The base release showed the command to the agent as a card (${base.rows}, not ${stood})`
   );
   assert.equal(
@@ -74,8 +72,9 @@ export async function cutCommand(options: CutCommandOptions): Promise<void> {
       { ran: 1, rows: base.rows },
       "After a repeat the command ran or showed again"
     );
-    assert(
-      told === 1 || (isCard && told === 0),
+    assert.equal(
+      told,
+      1,
       `After a repeat the person was told ${told} times that the result is not known`
     );
   }

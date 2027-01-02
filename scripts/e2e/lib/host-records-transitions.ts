@@ -824,136 +824,6 @@ export async function quotedNative(scenarios: Scenarios, host: Host): Promise<vo
   await host.capture("quoted-native-complete");
 }
 
-export async function rollback(scenarios: Scenarios, host: Host): Promise<void> {
-  if (host.placement !== "pod")
-    throw new Refusal("rollback/new-old-new runs only on the pod kind placement");
-  if (!scenarios.selection.baseImage)
-    throw new Refusal("rollback/new-old-new requires --base-image <image@sha256:digest>");
-
-  const topic1 = `notifications.team.host-records-rb1-${randomUUID()}`;
-  await host.prompt(`HOST-RECORDS-FOLLOW:${topic1}`);
-  await until("topic1 followed on candidate", async () => {
-    const interests = await scenarios.relay.get(scenarios.rig.listener, `/v1/interests/${host.id}`);
-    return interests.topics?.includes(topic1) ? true : undefined;
-  });
-  const topic0 = `notifications.team.host-records-rb0-${randomUUID()}`;
-  await follow(scenarios, host, topic0);
-  const m1 = tag("rb-new-1");
-  const d1 = await scenarios.send(host, m1);
-  await scenarios.shown(host, m1, 1);
-  await scenarios.committed(host, d1);
-  await scenarios.relay.done(d1);
-  await host.capture("new-before-rollback");
-  await host.kill(true);
-
-  const oldHost = scenarios.host(join(host.dir, "old-image"), false, host.id);
-  oldHost.image = scenarios.selection.baseImage;
-  await oldHost.start(true);
-  assert.equal(
-    matching(await oldHost.stored("transcript"), host.id, m1).length,
-    1,
-    "Pre-change image did not restore messages from original path row"
-  );
-
-  const topic2 = `notifications.team.host-records-rb2-${randomUUID()}`;
-  await oldHost.prompt(`HOST-RECORDS-FOLLOW:${topic2}`);
-  await until("topic2 followed on old image", async () => {
-    const interests = await scenarios.relay.get(scenarios.rig.listener, `/v1/interests/${host.id}`);
-    return interests.topics?.includes(topic2) ? true : undefined;
-  });
-  await follow(scenarios, oldHost, topic0, true);
-  const m2 = tag("rb-old-2");
-  const d2 = await scenarios.send(oldHost, m2);
-  await until(
-    "old image periodic save wrote m2 to SQL",
-    async () =>
-      matching(await oldHost.stored("transcript"), host.id, m2).length === 1 ? true : undefined,
-    90_000
-  );
-  await oldHost.capture("old-image-active");
-
-  const t2Backlog = tag("rb-t2-backlog");
-  await scenarios.relay.publish(host.id, t2Backlog, {}, topic2);
-  const t0Backlog = tag("rb-t0-left-on-the-old-image");
-  await scenarios.relay.publish(host.id, t0Backlog, {}, topic0);
-
-  await scenarios.stackCommand("listener-stop");
-  const newHost = scenarios.host(join(host.dir, "reupgraded"), false, host.id, host.run);
-  newHost.generation = host.generation + 1;
-  await newHost.start(true, scenarios.rig.plugin, false);
-  const initBeforeListener = jsonl(await newHost.stored("records")).filter(
-    (row) => row.kind === "initialization"
-  ).length;
-  await Bun.sleep(8_000);
-  const initDuringOutage = jsonl(await newHost.stored("records")).filter(
-    (row) => row.kind === "initialization"
-  ).length;
-  assert.equal(
-    initDuringOutage,
-    initBeforeListener,
-    "Rollback takeover completed while the listener was unavailable"
-  );
-  await scenarios.stackCommand("listener-start");
-  await newHost.awaitRegistered();
-
-  await scenarios.shown(newHost, t2Backlog, 1);
-  await scenarios.again(newHost, d1, m1);
-  await scenarios.again(newHost, d2, m2);
-  assert.equal(
-    matching(await newHost.stored("transcript"), host.id, t0Backlog).length,
-    0,
-    "A post showed on a topic that the agent left on the old image"
-  );
-  assert(
-    !(await interests(scenarios, newHost)).includes(topic0),
-    "The listener's row took a topic back that the agent left on the old image"
-  );
-
-  const staleOldWords = tag("rb-old-keeper-stale");
-  await oldHost.prompt(staleOldWords);
-  await Bun.sleep(3_500);
-  assert(
-    !(await newHost.stored("transcript")).includes(staleOldWords),
-    "Still-alive old keeper wrote over the re-upgraded candidate's SQL"
-  );
-  await oldHost.kill(true);
-  await newHost.capture("reupgraded-after-old");
-  await newHost.kill(true);
-
-  await scenarios.relay.deleteInterestRow(host.id);
-  const t1Backlog = tag("rb-t1-absent-listener-row");
-  await scenarios.relay.publish(host.id, t1Backlog, {}, topic1);
-  const afterAbsent = scenarios.host(
-    join(host.dir, "absent-listener-row"),
-    false,
-    host.id,
-    host.run
-  );
-  afterAbsent.generation = newHost.generation + 1;
-  await afterAbsent.start(true);
-  await scenarios.shown(afterAbsent, t1Backlog, 1);
-  await afterAbsent.capture("absent-listener-row-retained");
-  await afterAbsent.kill(true);
-
-  const cleanHost = scenarios.host(join(host.dir, "no-old-middle"));
-  await cleanHost.start();
-  const topic3 = `notifications.team.host-records-rb3-${randomUUID()}`;
-  await cleanHost.prompt(`HOST-RECORDS-FOLLOW:${topic3}`);
-  await until("topic3 followed on clean host", async () => {
-    const interests = await scenarios.relay.get(
-      scenarios.rig.listener,
-      `/v1/interests/${cleanHost.id}`
-    );
-    return interests.topics?.includes(topic3) ? true : undefined;
-  });
-  await cleanHost.kill(true);
-  const t3Backlog = tag("rb-t3-no-old-middle");
-  await scenarios.relay.publish(cleanHost.id, t3Backlog, {}, topic3);
-  await cleanHost.start(true);
-  await scenarios.shown(cleanHost, t3Backlog, 1);
-  await cleanHost.capture("no-old-middle-complete");
-}
-
 export function requireKeyedGaps({ listenerBinary }: Rig): void {
   if (!listenerBinary || !readFileSync(listenerBinary).includes("Envoy-Gap-Stream-Id")) {
     throw new Refusal(
@@ -1057,8 +927,7 @@ export async function reconnectLosses(scenarios: Scenarios, quiet: Host): Promis
     const host = new Host(
       { ...scenarios.rig, nats: gate.url },
       scenarios.model,
-      join(quiet.dir, "losing"),
-      "local"
+      join(quiet.dir, "losing")
     );
     scenarios.hosts.push(host);
     await host.start();

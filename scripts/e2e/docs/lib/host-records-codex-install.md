@@ -1,7 +1,6 @@
 # lib/host-records-codex-install.sh
 
 The pinned CLI, plugin packaging and installation commands used by Codex in the [relay proof](../host-records-relay.md).
-There is no Codex [pod proof](../host-records-pod-kind.md) placement.
 
 ```sh
 bash scripts/e2e/lib/host-records-codex-install.sh cli WORK

@@ -97,7 +97,7 @@ claude_version=${HOST_RECORDS_CLAUDE_VERSION:?expected the version of Claude Cod
 claude_package=${HOST_RECORDS_CLAUDE_PACKAGE:?expected the package files of that version}
 cp "$claude_package/package"*.json "$work/"
 claude=
-if [ "${HOST_RECORDS_PLACEMENT:-local}" = local ] && [[ $selected_hosts == *,claude,* ]]; then
+if [[ $selected_hosts == *,claude,* ]]; then
   mkdir "$work/claude-install"
   cp "$claude_package/package"*.json "$work/claude-install/"
   (cd "$work/claude-install" && npm ci --ignore-scripts --no-audit --no-fund) >"$work/logs/install-claude.log" 2>&1 || fail "install Claude $claude_version from its lockfile"
@@ -110,7 +110,7 @@ if [ "${HOST_RECORDS_PLACEMENT:-local}" = local ] && [[ $selected_hosts == *,cla
   "$claude" --version >"$work/claude-version.txt" 2>"$work/logs/claude-version.log" || fail 'run the installed Claude'
   [ "$(cat "$work/claude-version.txt")" = "$claude_version (Claude Code)" ] || fail "the actual Claude executable is not $claude_version"
 fi
-advertise=${HOST_RECORDS_ADVERTISE_HOST:-127.0.0.1}
+advertise=127.0.0.1
 nats_config=()
 if [[ $selected_hosts == *,codex,* ]]; then
   bun "$root/scripts/e2e/lib/host-records-codex-hub.ts" "$work/nats-callout"
@@ -126,9 +126,6 @@ reported_nats_monitor() { report_address "$work/logs/nats.log" 'Starting http mo
 until_true 30 'NATS to report its monitor socket' reported_nats_monitor
 nats_monitor="http://$(reported_nats_monitor)"
 advertised_nats_port=$nats_port
-if [ "$advertise" != 127.0.0.1 ]; then
-  start_held nats_forward advertised_nats_port PROXY_LISTEN_FD --host "$advertise" -- socat ACCEPT-FD:3,fork "TCP:127.0.0.1:$nats_port"
-fi
 provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log"
 dispatch_identity_issuer_bin=$work/bin/dev-oidc-issuer
 dispatch_identity_start
@@ -148,9 +145,6 @@ if [[ $selected_hosts == *,codex,* ]]; then
   await_start calloutd "$calloutd_pid" 90 'calloutd to report ready' grep -q 'calloutd: ready' "$work/logs/calloutd.log"
 fi
 port_listener=$local_listener_port
-if [ "$advertise" != 127.0.0.1 ]; then
-  start_held listener_forward port_listener PROXY_LISTEN_FD --host "$advertise" -- socat ACCEPT-FD:3,fork "TCP:127.0.0.1:$local_listener_port"
-fi
 if [ -n "$access_broker" ]; then broker_listener_env+=(ENVOY_PUBLIC_URL="http://$advertise:$port_listener"); fi
 start_listener() {
   setting_flags LEGION_E2E_RUN="$work" TMPDIR="$work/tmp" PATH="$PATH" HOME="$work/listener-home" \
@@ -188,9 +182,6 @@ start_dispatch() {
   await_start dispatch "$dispatch_pid" 120 'scratch Dispatch health' curl -fsS --max-time 5 "http://127.0.0.1:$local_dispatch_port/healthz"
 }
 port_dispatch=$local_dispatch_port
-if [ "$advertise" != 127.0.0.1 ]; then
-  start_held dispatch_forward port_dispatch PROXY_LISTEN_FD --host "$advertise" -- socat ACCEPT-FD:3,fork "TCP:127.0.0.1:$local_dispatch_port"
-fi
 dispatch_origin="http://$advertise:$port_dispatch"
 gate_origins=$(printf ",http://127.0.0.%s:$port_dispatch" {2..32})
 start_dispatch "$work/bin/envoy-dispatch"

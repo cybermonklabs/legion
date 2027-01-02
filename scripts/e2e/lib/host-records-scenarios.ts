@@ -26,7 +26,6 @@ import { savedCards } from "./host-records-claude-saved-cards";
 import {
   clearedSession,
   PLUGIN_DIR_DATA,
-  savedBetweenReads,
   upgradedWithoutRecord,
 } from "./host-records-claude-sessions";
 import { stopUnechoed } from "./host-records-claude-stop";
@@ -38,7 +37,6 @@ import { Host, type Rig } from "./host-records-host";
 import { type CutSession, killedAtTheRow } from "./host-records-kill-at-the-row";
 import { type LineSession, lineStopsNothing } from "./host-records-line-stops-nothing";
 import type { Model } from "./host-records-model";
-import { oldLauncherSaves } from "./host-records-old-launcher";
 import { baseLegion, olderBridge } from "./host-records-older-bridge";
 import type { Schedule, Selection } from "./host-records-options";
 import { outageLine } from "./host-records-outage-line";
@@ -82,7 +80,6 @@ import {
   quotedNative,
   reconnectLosses,
   requireKeyedGaps,
-  rollback,
   stopRetry,
 } from "./host-records-transitions";
 import { damagedRecords, type RecordsHost, silentRecords } from "./host-records-unanswered-records";
@@ -91,7 +88,6 @@ import { unreadLosses } from "./host-records-unread-losses";
 type CrashInput = "session" | "steer" | "aside" | { readonly topic: string };
 const NOTES_WRITTEN_MS = 5_000;
 const HANDED_OVER_MS = 3_000;
-const PODS_AT_ONCE = 2;
 const BY_BRIDGE = "-by-bridge";
 const marker = (name: string) => `HOST-RECORDS-${name}-${randomUUID()}`;
 const identityHas = (record: Json, delivery: Json) => {
@@ -116,16 +112,7 @@ export class Scenarios {
     readonly stackCommand: (operation: string) => Promise<void>
   ) {}
   host(dir: string, terminal = false, id?: string, run?: string, sharedRoot?: string): Host {
-    const host = new Host(
-      this.rig,
-      this.model,
-      dir,
-      this.selection.placement,
-      terminal,
-      id,
-      run,
-      sharedRoot
-    );
+    const host = new Host(this.rig, this.model, dir, terminal, id, run, sharedRoot);
     this.hosts.push(host);
     this.relay.recordFiles.push({ session: () => host.id, path: () => host.recordsPath() });
     return host;
@@ -372,7 +359,6 @@ export class Scenarios {
     } else assert.equal(matching(before, host.id, words).length, 0);
     this.relay.assertHeld(delivery);
     await host.capture(`${evidence}before-kill`);
-    const uid = host.uid;
     await host.kill();
     before = await host.stored("transcript");
     if (queueControl) {
@@ -414,12 +400,9 @@ export class Scenarios {
         sourceRow: reached.row,
       });
     }
-    if (host.placement === "local")
-      rmSync(join(host.root, "proof", "control.json"), { force: true });
+    rmSync(join(host.root, "proof", "control.json"), { force: true });
     const restarted = this.relay.deliveries.length;
     await host.start(true);
-    if (host.placement === "pod")
-      assert.notEqual(host.uid, uid, "A restart reused the old pod and disposable disk");
     const rows = await this.shown(host, words);
     if (queueControl)
       assert(
@@ -451,69 +434,6 @@ export class Scenarios {
     }
     await host.capture(`${evidence}recovered-one-copy`);
   }
-  async replacement(host: Host): Promise<void> {
-    const words = marker("fence");
-    const delivery = await this.send(host, words);
-    await this.shown(host, words);
-    await this.committed(host, delivery);
-    await this.relay.done(delivery);
-    const capability = await host.socket("keeper", {
-      operation: "capability",
-      sessionId: host.id,
-      requestId: randomUUID(),
-      rows: [],
-    });
-    assert.equal(capability.kind, "ready");
-    const replacement = this.host(join(host.dir, "replacement"), false, host.id, host.run);
-    replacement.generation = host.generation;
-    await replacement.start(true);
-    assert.notEqual(replacement.uid, host.uid);
-    const verdict = await this.oldSavesRefused(host, replacement);
-    record(join(host.dir, "fence-verdict.jsonl"), {
-      capability,
-      ...verdict,
-      oldUID: host.uid,
-      replacementUID: replacement.uid,
-    });
-    await replacement.capture("replacement-confirmed");
-  }
-  async oldSavesRefused(old: Host, replacement: Host): Promise<{ stale: Json; saved: Json }> {
-    const held = await replacement.stored("transcript");
-    const staleWords = marker("old-keeper-local-only");
-    await old.prompt(staleWords);
-    await until("a real stale local row", async () =>
-      matching(await old.file("transcript"), old.id, staleWords).length === 1 ? true : undefined
-    );
-    const stale = await old.socket("keeper", {
-      operation: "capability",
-      sessionId: old.id,
-      requestId: randomUUID(),
-      rows: [],
-    });
-    assert.equal(
-      stale.kind,
-      "stale-owner",
-      "The old real keeper remained a save authority after replacement"
-    );
-    old.requireProofHook();
-    const events = jsonl(await old.file("events"));
-    const row = events.find((event) => event.operation === "after-confirmRow" && event.row)?.row;
-    assert(row);
-    const saved = await old.socket("keeper", {
-      sessionId: old.id,
-      requestId: randomUUID(),
-      rows: [row],
-    });
-    assert.equal(saved.kind, "stale-owner");
-    await Bun.sleep(2500);
-    const authoritative = await replacement.stored("transcript");
-    assert(authoritative.startsWith(held), "The old keeper replaced an authoritative prefix");
-    assert(
-      !authoritative.includes(staleWords),
-      "An old save changed the replacement's authoritative bytes"
-    );
-    return { stale, saved };
-  }
   async loss(host: Host, name: string): Promise<void> {
     const words = marker(name);
     const delivery = await this.send(host, words);
@@ -527,11 +447,6 @@ export class Scenarios {
     await host.replaceStored("records");
     let target = host;
     if (name === "marked-card-fork") {
-      assert.equal(
-        host.placement,
-        "local",
-        "The marked-card fork needs an actual local Claude fork; pod disk replacement uses record-deleted"
-      );
       target = this.host(join(host.dir, "fork"), true, undefined, undefined, host.root);
       target.forkFrom = host.id;
       await target.start();
@@ -676,7 +591,6 @@ export class Scenarios {
     await host.capture(`before-${build}-${host.generation}`);
     await host.kill();
     await between?.();
-    host.image = build === "base" ? this.selection.baseImage : undefined;
     await host.start(true, build === "base" ? this.rig.basePlugin : this.rig.plugin);
   }
   private async commandCut(host: Host): Promise<void> {
@@ -694,7 +608,6 @@ export class Scenarios {
       changeBuild: (build, between) => this.changeBuild(host, build, between),
       rows: async (words) => matching(await host.stored("transcript"), host.id, words).length,
       baseTells: false,
-      mayShow: host.placement === "pod",
     });
   }
   private async returnedOnTheDatabase(dir: string): Promise<void> {
@@ -919,8 +832,7 @@ export class Scenarios {
           schedule.name.replace(BY_BRIDGE, ""),
           this.answering(schedule.name.endsWith(BY_BRIDGE)),
           ["question", "command"],
-          dir,
-          this.selection.placement === "pod" ? PODS_AT_ONCE : undefined
+          dir
         )
       );
       return;
@@ -938,12 +850,9 @@ export class Scenarios {
       return;
     }
     if (schedule.case === "expiry") requireKeyedGaps(this.rig);
-    const local = this.selection.placement === "local";
-    if (schedule.base && !(local ? this.rig.basePlugin : this.selection.baseImage)) {
+    if (schedule.base && !this.rig.basePlugin) {
       throw new Refusal(
-        local
-          ? `${schedule.case}/${schedule.name} requires --base <40-hex commit> packed by host-records-stack.sh`
-          : `${schedule.case}/${schedule.name} requires --base-image <image@sha256:digest>`
+        `${schedule.case}/${schedule.name} requires --base <40-hex commit> packed by host-records-stack.sh`
       );
     }
     if (schedule.name === "older-bridge") {
@@ -955,27 +864,26 @@ export class Scenarios {
       return;
     }
     const workload = schedule.case === "receipt-time" ? readReceiptWorkload() : undefined;
-    const cleared = local && schedule.name === "new-session";
+    const cleared = schedule.name === "new-session";
     const terminal =
       cleared ||
-      (local &&
-        (schedule.base ||
-          [
-            "terminal-retained-handle",
-            "side-question",
-            "terminal-save",
-            "outage-line",
-            "line-stops-nothing",
-            "retry-in-the-other-mode",
-            "records-silent",
-            "records-damaged",
-          ].includes(schedule.name)));
+      schedule.base ||
+      [
+        "terminal-retained-handle",
+        "side-question",
+        "terminal-save",
+        "outage-line",
+        "line-stops-nothing",
+        "retry-in-the-other-mode",
+        "records-silent",
+        "records-damaged",
+      ].includes(schedule.name);
     const from = this.hosts.length;
     const host = this.host(dir, terminal);
-    host.localKeeper =
-      local && ["keeper-message", "database-save", "periodic-save-control"].includes(schedule.name);
+    host.localKeeper = ["keeper-message", "database-save", "periodic-save-control"].includes(
+      schedule.name
+    );
     if (cleared) host.pluginData = PLUGIN_DIR_DATA;
-    if (schedule.base && !local) host.image = this.selection.baseImage;
     await host.start(false, schedule.base ? this.rig.basePlugin : this.rig.plugin);
     const inputs =
       schedule.case === "handled" && this.selection.host === "claude"
@@ -1052,9 +960,6 @@ export class Scenarios {
         case "queue-operation-only":
           await this.crash(host, "after-confirmRow", "session", true);
           break;
-        case "replacement-fence":
-          await this.replacement(host);
-          break;
         case "record-deleted":
         case "marked-card-fork":
           await this.loss(host, schedule.name);
@@ -1076,14 +981,7 @@ export class Scenarios {
           await this.follows(host, false);
           break;
         case "new-session":
-          if (host.placement === "pod") await this.follows(host, true);
-          else await clearedSession(this, host);
-          break;
-        case "old-launcher-saves":
-          await oldLauncherSaves(this, host);
-          break;
-        case "old-pod-saves":
-          await savedBetweenReads(this, host);
+          await clearedSession(this, host);
           break;
         case "unseen-post":
           await upgradedWithoutRecord(this, host);
@@ -1103,20 +1001,13 @@ export class Scenarios {
           await this.shown(host, words);
           await this.relay.done(delivery);
           await host.kill();
-          if (host.placement === "local") {
-            appendFileSync(host.localTranscript(), "\n");
-            appendFileSync(host.recordsFile(), "\n");
-          }
+          appendFileSync(host.localTranscript(), "\n");
+          appendFileSync(host.recordsFile(), "\n");
           await host.start(true);
           const again = marker("after-blank");
           const next = await this.send(host, again);
           await this.shown(host, again);
           await this.relay.done(next);
-          if (host.placement === "pod")
-            assert(
-              (await host.stored("records")).includes("\n\n"),
-              "No keeper opening blank-line padding was present"
-            );
           await host.capture("blank-line-resume");
           break;
         }
@@ -1133,11 +1024,8 @@ export class Scenarios {
           await this.committed(host, pDelivery);
           await this.relay.done(pDelivery);
           await host.capture("after-answer");
-          const uid = host.uid;
           await host.kill();
           await host.start(true);
-          if (host.placement === "pod")
-            assert.notEqual(host.uid, uid, "A restart reused the old pod and disposable disk");
           for (const [sent, text] of [
             [delivery, words],
             [pDelivery, pWords],
@@ -1228,9 +1116,6 @@ export class Scenarios {
           break;
         case "database-restore":
           await databaseRestore(this, host);
-          break;
-        case "new-old-new":
-          await rollback(this, host);
           break;
         default:
           throw new Refusal(`No Claude implementation for ${schedule.case}/${schedule.name}`);

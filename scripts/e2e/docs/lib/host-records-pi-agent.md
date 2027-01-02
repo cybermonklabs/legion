@@ -1,8 +1,8 @@
 # lib/host-records-pi-agent.ts
 
-The Oh My Pi control process launched by `PiHost` in the [relay proof](../host-records-relay.md) and [pod proof](../host-records-pod-kind.md).
+The Oh My Pi control process launched by `PiHost` in the [relay proof](../host-records-relay.md).
 It reads `HOST_RECORDS_LAUNCH_JSON`, checks the supplied executable's version when a pin is present, and runs the real `omp --mode rpc` with the packed pi-envoy extension.
-Its only project import is a type, so the same source runs alone from a pod ConfigMap.
+Its only project import is a type.
 
 The launch supplies private session directories, service and model URLs, storage mode, optional SQL DSN file and credential environment.
 The wrapper sets exclusive session ownership, so a second process is refused instead of going on in a sibling journal, and it does not use Claude configuration or `LEGION_CLAUDE_SESSION_ID`.

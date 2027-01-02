@@ -1,6 +1,6 @@
 # lib/host-records-relay-wire.ts
 
-`Relay` publishes test mail and observes the real relay in the [local proof](../host-records-relay.md) and [pod proof](../host-records-pod-kind.md).
+`Relay` publishes test mail and observes the real relay in the [local proof](../host-records-relay.md).
 `Relay.open(rig, evidence)` connects to `rig.localNats` and subscribes to delivery, reply and host-frame subjects.
 It records deliveries and replies, matching answers only to reply subjects seen in a delivery.
 It subscribes to `_INBOX.*.*.>`, which reaches the listener's reply subjects (`_INBOX.<id>.<session>.<token>`, or one token more), and never to `_INBOX.>`.

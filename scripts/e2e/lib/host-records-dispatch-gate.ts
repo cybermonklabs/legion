@@ -11,8 +11,7 @@ import { createServer as createSecureServer } from "node:https";
 import { type AddressInfo, connect, type Socket } from "node:net";
 import { join } from "node:path";
 import type { Rig } from "./host-records-host";
-import type { Placement } from "./host-records-options";
-import { command, driverAddress, type Json, record } from "./host-records-runtime";
+import { command, type Json, record } from "./host-records-runtime";
 
 const ANSWER = /^\/api\/v\d+\/(?:messages|comments)\/([^/]+)\/(?:reply|direct-replies)$/;
 const BEHIND_THE_PROXY = "dispatch.host-records.test";
@@ -244,15 +243,14 @@ let opened = 1;
 
 export async function openDispatchGate(
   rig: Rig,
-  placement: Placement,
   dir: string,
   asProxy = false
 ): Promise<DispatchGate> {
-  if (placement === "pod" || asProxy)
+  if (asProxy)
     return DispatchGate.open({
       target: rig.dispatch,
       dir,
-      address: driverAddress(placement),
+      address: "127.0.0.1",
       port: 0,
       asProxy,
     });

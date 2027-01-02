@@ -43,7 +43,6 @@ interface AnsweringSession {
   readonly handedOver?: (words: string) => boolean;
   readonly ownTurnsMs?: number;
   readonly capture: (label: string) => Promise<void>;
-  readonly leave?: ((hasFailed: boolean) => Promise<void>) | undefined;
 }
 
 export type OpenSession = (options: {
@@ -460,8 +459,7 @@ export async function runAnswers(
   name: string,
   open: OpenSession,
   asks: readonly Asked[],
-  dir: string,
-  atOnce?: number
+  dir: string
 ): Promise<void> {
   const inSessions = async <State extends DispatchState>(
     states: readonly State[],
@@ -478,18 +476,12 @@ export async function runAnswers(
           marks,
           asProxy: state === "proxy-refuses" || state === "tunnel-refused",
         });
-        let hasFailed = false;
         try {
           await prove(session, state, marks);
-        } catch (error) {
-          hasFailed = true;
-          throw error;
         } finally {
           session.gate.close();
-          await session.leave?.(hasFailed);
         }
-      }),
-      atOnce
+      })
     );
   };
   const waits = (states: readonly Away[]): Promise<void> =>

@@ -1,6 +1,6 @@
 # lib/host-records-agent.ts
 
-The Claude Code control process for the [relay proof](../host-records-relay.md) and [pod proof](../host-records-pod-kind.md).
+The Claude Code control process for the [relay proof](../host-records-relay.md).
 `Host` starts it with `HOST_RECORDS_LAUNCH_JSON`; it is not a selector entrypoint.
 The launch describes the session, run token, private root, packed plugin and its data directory, executable paths and isolated service URLs.
 

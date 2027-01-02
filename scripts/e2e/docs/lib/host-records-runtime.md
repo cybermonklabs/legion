@@ -1,10 +1,8 @@
 # lib/host-records-runtime.ts
 
-Shared process, wait, socket and evidence utilities for the [relay proof](../host-records-relay.md) and [pod proof](../host-records-pod-kind.md).
+Shared process, wait, socket and evidence utilities for the [relay proof](../host-records-relay.md).
 The caller supplies isolated paths, command environments and operation names; these utilities do not select schedules or report proof passes.
 
-`driverAddress` gives the one address that the driver's own servers listen on: loopback for a local run, and `HOST_RECORDS_ADVERTISE_HOST` for a pod run.
-It refuses a pod run where that is missing, no IPv4 address or `0.0.0.0`, because whoever reaches the scratch Dispatch can write as a person.
 
 `jsonl` reads complete newline-terminated JSON rows, `present` treats only a missing file as empty, and `record` appends JSONL evidence.
 Only the owner can read a file that `record` makes, because a launcher's frames hold the run's agent token.

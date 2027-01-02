@@ -11,22 +11,12 @@ import {
   readlinkSync,
   writeFileSync,
 } from "node:fs";
-import { createConnection, isIPv4, type Socket } from "node:net";
+import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 export class Refusal extends Error {}
-
-export function driverAddress(placement: "local" | "pod"): string {
-  if (placement === "local") return "127.0.0.1";
-  const address = process.env.HOST_RECORDS_ADVERTISE_HOST ?? "";
-  if (!isIPv4(address) || address === "0.0.0.0")
-    throw new Refusal(
-      "A pod run needs HOST_RECORDS_ADVERTISE_HOST, the IPv4 address of this machine on the kind network"
-    );
-  return address;
-}
 
 export type Json = Record<string, any>;
 export function jsonl(raw: string): Json[] {
@@ -145,17 +135,6 @@ export async function saveFinal(hosts: readonly FinalHost[], hasFailed: boolean)
       if (!hasFailed) throw error;
       console.error(`host-records final evidence was not saved: ${error}`);
     }
-  }
-}
-export async function endHost(
-  host: FinalHost & { readonly kill: () => Promise<void> },
-  hasFailed: boolean
-): Promise<void> {
-  if (!host.active) return;
-  try {
-    await saveFinal([host], hasFailed);
-  } finally {
-    await host.kill();
   }
 }
 export async function sideBySide(

@@ -1,12 +1,11 @@
 # lib/host-records-answers.ts
 
 `runAnswers` proves what a host does with an answer that Dispatch does not take.
-It runs the `handled` schedules `answer-not-taken`, `answer-waits` and `answer-behind-a-proxy`, and on Claude Code `answer-not-taken-by-bridge` and `answer-waits-by-bridge`, of the [relay proof](../host-records-relay.md) and the [pod proof](../host-records-pod-kind.md).
+It runs the `handled` schedules `answer-not-taken`, `answer-waits` and `answer-behind-a-proxy`, and on Claude Code `answer-not-taken-by-bridge` and `answer-waits-by-bridge`, of the [relay proof](../host-records-relay.md).
 
 The caller supplies how a session of its host is opened: [Claude Code](host-records-claude-answers.md), [Oh My Pi](host-records-pi-answers.md) or [Codex](host-records-codex-answers.md).
 Each session has its own [route to Dispatch](host-records-dispatch-gate.md), and gets either side questions or commands.
 The sessions of one schedule run side by side, and the schedule names each one that failed.
-In a pod two run at a time, and each ends before the next one starts, because a pod asks for a whole CPU.
 
 A row counts as told when it holds the answer's text and names the message.
 The answer's text is what the host first sent to Dispatch, so no schedule expects a wording of the product.

@@ -1,6 +1,6 @@
 # lib/host-records-stack.sh
 
-The isolated service stack started by the [relay driver](../host-records-relay.md) and [pod driver](../host-records-pod-kind.md).
+The isolated service stack started by the [relay driver](../host-records-relay.md).
 Run it as `bash scripts/e2e/lib/host-records-stack.sh <work>`; the shared TypeScript entrypoint owns its stdin and lifetime.
 
 `HOST_RECORDS_HOSTS` names the selected hosts.
@@ -19,10 +19,9 @@ The listener is built with a two-second cycle in place of one minute (`presenceI
 Pi or Codex selection also starts the loopback fixture broker and configures broker verification.
 Codex selection adds NATS auth-callout keys and `calloutd`; no-auth proof peers remain separate from token-authenticated sessions.
 Dispatch also accepts calls signed for its port at `127.0.0.2` to `127.0.0.32`, where a schedule can put a [route](host-records-dispatch-gate.md) before it.
-In a pod run NATS, the listener and Dispatch get a forward each on `HOST_RECORDS_ADVERTISE_HOST`, and the services themselves stay on loopback.
 The helper atomically publishes service URLs, private DSN file paths, executable paths and broker/monitor locations in `<work>/rig.json`.
 Only the owner can read that file, because it also holds the run's agent token.
-The session and Dispatch DSN files contain `postgres://` URLs, which the TypeScript readers, Oh My Pi and pod launcher parse as URLs.
+The session and Dispatch DSN files contain `postgres://` URLs, which the TypeScript readers, Oh My Pi and the launcher parse as URLs.
 The helper derives each database with `run_database_url_env`, reads its fields with `host_and_keywords` from the [loopback DSN helper](../../lib/loopback-dsn.py), and serializes the URL.
 
 Stdin accepts `stop` or JSON commands with an `id` and `operation`.

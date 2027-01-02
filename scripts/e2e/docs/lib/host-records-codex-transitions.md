@@ -2,7 +2,6 @@
 
 Codex state-transition schedules called by `CodexScenarios` in the [relay proof](../host-records-relay.md).
 Each exported runner takes the scenario context and evidence directory, and creates real local hosts through that context.
-There is no [pod proof](../host-records-pod-kind.md) placement.
 
 `legacyTakeover` runs the packed base plugin, seeds interrupted attempts and command states in its stopped private files, then requires candidate takeover without old writers or command re-execution.
 A person's Retry in the other mode of a message that the base showed stays hidden, and the person is [told exactly once](host-records-retry-in-the-other-mode.md).

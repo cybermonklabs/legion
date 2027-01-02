@@ -1,6 +1,6 @@
 # lib/host-records-model.ts
 
-`Model` is the scripted Messages API backend for real Claude Code and Oh My Pi sessions in the [relay proof](../host-records-relay.md) and [pod proof](../host-records-pod-kind.md).
+`Model` is the scripted Messages API backend for real Claude Code and Oh My Pi sessions in the [relay proof](../host-records-relay.md).
 It replaces the model service, not the host executable or packed plugin.
 
 The constructor takes an evidence path and the address to listen on, and takes a port that the kernel selects.

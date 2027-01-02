@@ -1,7 +1,7 @@
 # host-records-startup
 
 `host-records-startup.sh` selects one host's local start schedule in the [relay driver](host-records-relay.md#local-keeper-startup-check).
-Run it in an issue pod before a scratch push and on the scratch runner before the image build.
+Run it before a scratch push and on the scratch runner before the image build.
 It needs no Docker, kind, Kubernetes or model credential.
 
 ```sh
@@ -16,7 +16,7 @@ Harness installation and production plugin packing still use the driver's own pa
 
 `--host` names the host whose start the wrapper checks, `pi` where it is left out.
 Codex has no start schedule, so the wrapper refuses it.
-The wrapper fixes placement to `local` and case to `startup`, and does not define another proof implementation.
+The wrapper fixes the case to `startup`, and does not define another proof implementation.
 `HOST_RECORDS_VALIDATE_ONLY=1` checks the selector without starting services.
 Only the model provider is scripted.
 

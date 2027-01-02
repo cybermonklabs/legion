@@ -2,7 +2,6 @@
 
 A standalone watcher that stops a process at the first row with given words.
 The [kill at the row](host-records-kill-at-the-row.md) starts it for Oh My Pi, and the Codex capture schedules of the [relay proof](../host-records-relay.md) for a first row.
-It has no [pod proof](../host-records-pod-kind.md) placement.
 
 ```sh
 bun scripts/e2e/lib/host-records-row-freeze.ts FILE OFFSET WORDS PID

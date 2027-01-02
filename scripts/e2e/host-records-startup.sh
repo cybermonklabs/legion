@@ -17,5 +17,4 @@ if [ "$#" != 2 ] || [ "$1" != --evidence-dir ]; then
   printf '%s\n' "$usage" >&2
   exit 2
 fi
-export HOST_RECORDS_PLACEMENT=local
 exec bash "$root/scripts/e2e/host-records-relay.sh" --host "$host" --case startup "$@"

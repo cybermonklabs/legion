@@ -2,7 +2,6 @@
 
 `openCodexScenarios(context)` prepares the pinned Codex installation and creates the runner used by the [relay proof](../host-records-relay.md).
 The context supplies the isolated rig, relay, selection, evidence directory and async stack-operation callback.
-Codex has no [pod proof](../host-records-pod-kind.md) placement.
 
 `CodexScenarios` owns its scripted Responses model and tracks real `CodexHost` instances.
 `shown`, `committed` and `boundary` require exact independent rollout, production-record and seam evidence.

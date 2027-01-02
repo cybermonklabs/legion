@@ -2,7 +2,7 @@
 
 NATS connection and stream faults used by Claude Code, Codex and Oh My Pi schedules in the [relay proof](../host-records-relay.md).
 These helpers operate only on the isolated proof server.
-The stream-restore and reconnect-loss rows that use them are local-only, not selected by the [pod proof](../host-records-pod-kind.md).
+The stream-restore and reconnect-loss rows that use them are local-only.
 
 `NatsGate.open(target)` creates a loopback TCP route to the supplied NATS URL.
 `cut()` refuses new connections and destroys its tracked sockets, `restore()` permits connections again, and `close()` cuts and closes the gate.

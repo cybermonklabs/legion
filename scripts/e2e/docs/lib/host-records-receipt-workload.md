@@ -1,6 +1,6 @@
 # lib/host-records-receipt-workload.ts
 
-The receipt-time replay that Claude Code and Oh My Pi share in the [relay proof](../host-records-relay.md) and [pod proof](../host-records-pod-kind.md).
+The receipt-time replay that Claude Code and Oh My Pi share in the [relay proof](../host-records-relay.md).
 It sends ten measured minutes of one session's messages to a real host, and measures the time from the stream's storage of a message to the host's durable receipt.
 
 ## Input
@@ -57,7 +57,7 @@ It fails when an event has no single completion record, when a loud event does n
 
 On Claude Code it also measures how long a crash can bring a message a second time (`repeatTimes`), each time with its count, median, p99 and longest value.
 
-- `handOverToSaved` runs from the `hand-over` event until `after-confirmRow`, when the host knows that the line is saved, in a pod after a read back from the session database.
+- `handOverToSaved` runs from the `hand-over` event until `after-confirmRow`, when the host knows that the line is saved.
   It is split into messages handed to a free agent and to a busy one, because Claude Code keeps the second kind in its own queue until the next step.
 
 - `lineToSaved` runs from the time that Claude Code writes into the line until the same event.

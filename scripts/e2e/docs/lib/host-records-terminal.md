@@ -1,7 +1,6 @@
 # lib/host-records-terminal.ts
 
 Terminal attribution and source-authority schedules selected through `Scenarios` in the [relay proof](../host-records-relay.md).
-The [pod proof](../host-records-pod-kind.md) does not select these local-only rows.
 Each function receives the scenario context and an already-started host.
 `startBusyTurn` begins a turn that the model holds, in a session that already takes a person's messages.
 

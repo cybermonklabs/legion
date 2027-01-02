@@ -1,11 +1,11 @@
 # lib/host-records-unseen-post.ts
 
 `unseenPost` upgrades a session that has its conversation and no longer has the base release's record of it.
-The `lost-record/unseen-post` schedule of the [relay proof](../host-records-relay.md) runs it on Claude Code and Codex, and the [pod proof](../host-records-pod-kind.md) on Claude Code.
+The `lost-record/unseen-post` schedule of the [relay proof](../host-records-relay.md) runs it on Claude Code and Codex, on Claude Code.
 The caller supplies how the host follows a topic, shows words in exactly one row, leaves the base release and starts the head.
 
 On the base release the session follows a topic and is shown one post of it.
-The host stops, and the base release's record goes: its `replay` file is deleted, or it stays on the disk of the old pod.
+The host stops, and the base release's record goes: its `replay` file is deleted.
 A second post is then stored on the topic, and the schedule waits ten seconds, longer than the clock allowance of a follow.
 
 Under the head the schedule requires:

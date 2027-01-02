@@ -1,7 +1,6 @@
 # lib/host-records-pi-install.sh
 
 Installs the released Oh My Pi executable and packs pi-envoy for local runs of the [relay proof](../host-records-relay.md).
-The [pod proof](../host-records-pod-kind.md) uses the verified worker image instead.
 
 ```sh
 bash scripts/e2e/lib/host-records-pi-install.sh WORK [INSTALLED_BASE_TREE]

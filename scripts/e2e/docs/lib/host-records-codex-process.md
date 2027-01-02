@@ -1,7 +1,7 @@
 # lib/host-records-codex-process.ts
 
 Linux process observation and fault control for the real Codex sessions in the [relay proof](../host-records-relay.md).
-It reads `/proc` rather than trusting plugin records, and has no [pod proof](../host-records-pod-kind.md) placement.
+It reads `/proc` rather than trusting plugin records.
 
 `inspect(pid)` returns identity, start time, state, arguments and executable for a live non-zombie process.
 `owned(matches)` selects processes by the caller's environment predicate and includes their descendants.

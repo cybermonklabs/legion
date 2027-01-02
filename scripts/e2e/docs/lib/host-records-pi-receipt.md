@@ -1,6 +1,6 @@
 # lib/host-records-pi-receipt.ts
 
-Oh My Pi receipt measurements for the [relay proof](../host-records-relay.md) and [pod proof](../host-records-pod-kind.md), plus the local reconnect-loss schedule.
+Oh My Pi receipt measurements for the [relay proof](../host-records-relay.md), plus the local reconnect-loss schedule.
 `receiptTime1x`, `receiptTime10x` and `reconnectLosses` take `PiScenarios` and an evidence directory.
 
 Both receipt runs start one host and give it to the shared [receipt replay](host-records-receipt-workload.md), at 1x or 10x.

@@ -1,6 +1,6 @@
 # lib/host-records-pi-handled.ts
 
-Oh My Pi message-handling schedules called by `PiScenarios` in the [relay proof](../host-records-relay.md); the table also selects message-kind and side-question cases for the [pod proof](../host-records-pod-kind.md).
+Oh My Pi message-handling schedules called by `PiScenarios` in the [relay proof](../host-records-relay.md).
 Each runner takes the scenario context and an evidence directory.
 
 `messageKinds` kills topic posts, steer messages and asides before their effect, after the row and after the completion record.

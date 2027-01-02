@@ -1,7 +1,7 @@
 # lib/host-records-pi-envoy-only-stop.ts
 
 `piEnvoyOnlyStop(scenarios, dir)` stops a turn of Oh My Pi while a person's message still waits in Envoy.
-It is `stop/still-in-envoy` of the [relay proof](../host-records-relay.md) and of the [pod proof](../host-records-pod-kind.md).
+It is `stop/still-in-envoy` of the [relay proof](../host-records-relay.md).
 
 The scripted model holds a turn, and `holdMail` of the [relay helper](host-records-relay-wire.md) pauses the session's consumers in the stream.
 Then a session's message, a comment on an issue and the person's message are sent, each only once Envoy has stored the one before it.

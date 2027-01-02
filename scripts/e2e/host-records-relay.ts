@@ -11,7 +11,6 @@ import { Relay } from "./lib/host-records-relay-wire";
 import {
   cleanEnvironment,
   command,
-  driverAddress,
   type Json,
   Process,
   present,
@@ -33,23 +32,17 @@ async function changedLines(root: string): Promise<string[]> {
   });
 }
 async function main(): Promise<void> {
-  const placement = process.env.HOST_RECORDS_PLACEMENT === "pod" ? "pod" : "local";
-  const selection = await select(process.argv.slice(2), placement);
+  const selection = await select(process.argv.slice(2));
   const selected = await selectedSchedules(selection);
   if (process.env.HOST_RECORDS_VALIDATE_ONLY === "1") {
     console.log(JSON.stringify({ selection, schedules: selected }));
     return;
   }
-  const address = driverAddress(placement);
   const root = resolve(import.meta.dir, "../..");
   const inside = relative(root, selection.evidence);
   if (inside === "" || !inside.startsWith(".."))
     throw new Refusal("--evidence-dir must be outside the checkout");
-  if (
-    placement === "local" &&
-    existsSync(selection.evidence) &&
-    readdirSync(selection.evidence).length > 0
-  )
+  if (existsSync(selection.evidence) && readdirSync(selection.evidence).length > 0)
     throw new Refusal("--evidence-dir must be new or empty");
   mkdirSync(selection.evidence, { recursive: true, mode: 0o700 });
   const evidence = selection.evidence;
@@ -76,7 +69,6 @@ async function main(): Promise<void> {
         patchSHA256: new Bun.CryptoHasher("sha256").update(diff).digest("hex"),
         hosts,
         bun: Bun.version,
-        image: process.env.HOST_RECORDS_IMAGE,
       },
       null,
       2
@@ -90,8 +82,6 @@ async function main(): Promise<void> {
       HOST_RECORDS_PREBUILT_DIR: process.env.HOST_RECORDS_PREBUILT_DIR,
       HOST_RECORDS_BASE: selection.base,
       HOST_RECORDS_HOSTS: hosts.join(","),
-      HOST_RECORDS_PLACEMENT: placement,
-      HOST_RECORDS_ADVERTISE_HOST: address,
       HOST_RECORDS_CLAUDE_VERSION: selection.claude,
       HOST_RECORDS_CLAUDE_PACKAGE: claudeInstall(selection.claude).packageFiles,
       TMPDIR: process.env.TMPDIR,
@@ -103,7 +93,6 @@ async function main(): Promise<void> {
   const results: Json[] = [];
   let failed = false,
     refused = false;
-  let startupGate: Json | undefined;
   const failure = (error: unknown): { reason: string; verdict: "refused" | "fail" } => ({
     reason: error instanceof Error ? (error.stack ?? error.message) : String(error),
     verdict: error instanceof Refusal ? "refused" : "fail",
@@ -135,7 +124,7 @@ async function main(): Promise<void> {
       );
     };
     if (hosts.some((host) => host !== "codex"))
-      model = new Model(join(evidence, "model-requests.jsonl"), address);
+      model = new Model(join(evidence, "model-requests.jsonl"), "127.0.0.1");
     relay = await Relay.open(rig, join(evidence, "relay.jsonl"));
     for (const host of hosts) {
       const hostEvidence = join(evidence, host);
@@ -191,7 +180,6 @@ async function main(): Promise<void> {
         problem === undefined ? { verdict: "pass" } : failure(problem);
       const result = {
         ...schedule,
-        placement,
         startedAt,
         endedAt: Date.now(),
         hostPins: hostPins[schedule.host],
@@ -205,27 +193,9 @@ async function main(): Promise<void> {
       results.push(result);
       record(join(evidence, "verdicts.jsonl"), result);
       writeFileSync(join(dir, "verdict.json"), JSON.stringify(result, null, 2));
-      const line = `${result.verdict.toUpperCase()} ${schedule.host}/${placement}/${schedule.case}/${schedule.name}`;
+      const line = `${result.verdict.toUpperCase()} ${schedule.host}/${schedule.case}/${schedule.name}`;
       if (problem === undefined) console.log(line);
       else console.error(`${line}: ${problem instanceof Error ? problem.message : problem}`);
-      if (
-        placement === "pod" &&
-        problem instanceof StartupFailure &&
-        scenarios instanceof Scenarios &&
-        !scenarios.hosts.some((host) => host.opened)
-      ) {
-        startupGate = {
-          host: schedule.host,
-          case: schedule.case,
-          schedule: schedule.name,
-          reason: problem.reason,
-          log: problem.log,
-        };
-        console.error(
-          `The first ${schedule.host} pod never opened its control endpoint (${problem.reason}), so the run ends here. Its process log: ${problem.log ?? "not saved; see host-failures.jsonl"}`
-        );
-        break;
-      }
     }
   } catch (error) {
     refused ||= error instanceof Refusal;
@@ -266,7 +236,6 @@ async function main(): Promise<void> {
           schedules: selected,
           complete,
           results,
-          startupGate,
           notRun: selected.slice(results.length),
           stackExit: status,
           verdict: failed ? "fail" : refused ? "refused" : "pass",

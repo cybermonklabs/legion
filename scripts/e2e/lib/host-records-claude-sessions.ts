@@ -3,10 +3,8 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { follow, handed, handled, interests, repeated, tag } from "./host-records-claude-handled";
-import { DatabaseGate } from "./host-records-database-gate";
 import type { Host } from "./host-records-host";
 import {
-  driverAddress,
   hostRecords,
   type Json,
   jsonl,
@@ -128,92 +126,6 @@ export async function clearedSession(scenarios: Scenarios, host: Host): Promise<
   await host.capture("before-clear-resumed");
 }
 
-export async function savedBetweenReads(scenarios: Scenarios, host: Host): Promise<void> {
-  const { relay } = scenarios;
-  const address = driverAddress(host.placement);
-  const before = await handled(scenarios, host, "before-the-replacement");
-  const typed = tag("only-in-the-transcript");
-  await host.prompt(typed);
-  await scenarios.shown(host, typed);
-
-  const words = tag("saved-between-the-reads");
-  const eventId = randomUUID();
-  const from = jsonl(await host.file("events")).length;
-  await host.control("findRow", "hold", eventId);
-  await relay.publish(host.id, words, { event_id: eventId });
-  const delivery = await relay.delivery(host.id, words);
-  await scenarios.boundary(host, "findRow", from, eventId);
-  assert.equal(await rows(host, words), 0, "The old pod saved the message before its replacement");
-
-  const gate = await DatabaseGate.open(
-    new URL(readFileSync(scenarios.rig.databaseFile, "utf8").trim()),
-    address
-  );
-  try {
-    const next = scenarios.host(join(host.dir, "replacement"), false, host.id, host.run);
-    next.generation = host.generation;
-    next.sessionDatabase = { host: address, port: gate.port };
-    gate.holdAfterReading(typed);
-    const starting = next.start(true);
-    await Promise.race([
-      until("the replacement to stand between its two reads", () => gate.heldAt, 420_000),
-      starting.then(() => {
-        throw new Error("The replacement started without a stop between its two reads");
-      }),
-    ]);
-    await host.clearControl();
-    const oldKeeper = await until("the old pod's save to be kept or refused", async () => {
-      const { kind } = await host.socket("keeper", {
-        operation: "capability",
-        sessionId: host.id,
-        requestId: randomUUID(),
-      });
-      return kind === "stale-owner" || relay.answered(host.id, words)
-        ? (kind as string)
-        : undefined;
-    });
-    const saved = await rows(host, words);
-    const floor = relay.deliveries.length;
-    gate.release();
-    record(join(host.dir, "between-the-reads.jsonl"), {
-      heldAt: gate.heldAt,
-      releasedAt: Date.now(),
-      oldKeeper,
-      oldAnswered: relay.answered(host.id, words) !== undefined,
-      savedRows: saved,
-    });
-    await starting;
-
-    await scenarios.shown(next, words);
-    assert.equal(
-      matching(await next.file("transcript"), next.id, words).length,
-      1,
-      "The replacement's own conversation lacks a message that the old pod saved between its reads"
-    );
-    await scenarios.committed(next, delivery);
-    await relay.settled(host.id, words, floor);
-    assert(
-      hostRecords(await next.stored("records")).some(({ id }) => id === before.completion.id),
-      "The replacement lost a record that the old pod had saved"
-    );
-    await scenarios.oldSavesRefused(host, next);
-    for (const sent of [before, { words, delivery }]) {
-      await repeated(scenarios, next, sent);
-      await handed(scenarios, next, sent.delivery.data, sent.words, 1);
-    }
-    const after = await handled(scenarios, next, "after-the-replacement");
-    assert.equal(
-      matching(await host.file("transcript"), host.id, after.words).length,
-      0,
-      "The old pod's host still takes mail"
-    );
-    await next.capture("replacement-complete");
-    await next.kill();
-  } finally {
-    gate.close();
-  }
-}
-
 export async function upgradedWithoutRecord(scenarios: Scenarios, host: Host): Promise<void> {
   await unseenPost({
     relay: scenarios.relay,
@@ -223,14 +135,6 @@ export async function upgradedWithoutRecord(scenarios: Scenarios, host: Host): P
     leave: async () => {
       await host.capture("base-release");
       await host.kill();
-      if (host.placement === "pod") {
-        assert.equal(
-          await host.stored("records"),
-          "",
-          "The base image saved a record of this build"
-        );
-        return;
-      }
       const replay = join(
         host.root,
         "config",
@@ -240,10 +144,7 @@ export async function upgradedWithoutRecord(scenarios: Scenarios, host: Host): P
       if (!existsSync(replay)) throw new Refusal(`The base release wrote no ${replay}`);
       rmSync(replay);
     },
-    upgrade: async () => {
-      host.image = undefined;
-      await host.start(true);
-    },
+    upgrade: () => host.start(true),
   });
   await host.capture("upgraded-without-record");
 }

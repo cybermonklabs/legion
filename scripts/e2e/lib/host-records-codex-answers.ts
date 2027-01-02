@@ -5,7 +5,7 @@ import { openDispatchGate } from "./host-records-dispatch-gate";
 export function codexSessions(scenarios: CodexScenarios): OpenSession {
   const { model, relay, rig } = scenarios;
   return async ({ dir, asProxy }) => {
-    const gate = await openDispatchGate(rig, "local", dir, asProxy);
+    const gate = await openDispatchGate(rig, dir, asProxy);
     const host = scenarios.host(dir);
     host.reachDispatchBy(gate);
     await host.start();

@@ -3,17 +3,17 @@ import { handled, restart, tag } from "./host-records-claude-handled";
 import { claudeProcess } from "./host-records-claude-stop";
 import { storesNotesLate } from "./host-records-claude-version";
 import { openDispatchGate } from "./host-records-dispatch-gate";
-import { endHost, heldNotes, jsonl, matching, rowText } from "./host-records-runtime";
+import { heldNotes, jsonl, matching, rowText } from "./host-records-runtime";
 import type { Scenarios } from "./host-records-scenarios";
 
 const OPEN_ASKS_WAIT_MS = 3_000;
 const BRIDGE_TURNS_MS = 3 * OPEN_ASKS_WAIT_MS + 5_000;
 
 export function claudeSessions(scenarios: Scenarios, isByBridge: boolean): OpenSession {
-  const { model, relay, rig, selection } = scenarios;
+  const { model, relay, rig } = scenarios;
   return async ({ dir, asked, marks, asProxy }) => {
-    const gate = await openDispatchGate(rig, selection.placement, dir, asProxy);
-    const isAtTerminal = selection.placement === "local" && !isByBridge;
+    const gate = await openDispatchGate(rig, dir, asProxy);
+    const isAtTerminal = !isByBridge;
     const host = scenarios.host(dir, isAtTerminal);
     host.reachDispatchBy(gate);
     for (const mark of marks)
@@ -58,7 +58,6 @@ export function claudeSessions(scenarios: Scenarios, isByBridge: boolean): OpenS
             }
           : undefined,
       capture: (label) => host.capture(label),
-      leave: selection.placement === "pod" ? (hasFailed) => endHost(host, hasFailed) : undefined,
     };
   };
 }

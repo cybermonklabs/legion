@@ -12,7 +12,6 @@ import { copyFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Host, type Rig } from "./host-records-host";
 import type { Model } from "./host-records-model";
-import type { Placement } from "./host-records-options";
 import {
   asJsonl,
   piEntries,
@@ -47,7 +46,6 @@ export interface SaveHold {
 export class PiHost extends Host {
   declare readonly rig: PiRig;
   readonly agentFile = "scripts/e2e/lib/host-records-pi-agent.ts";
-  readonly podSetup = "";
   readonly storage: "file" | "sql";
   listener: string;
   extensionsBefore: readonly string[] = [];
@@ -58,24 +56,18 @@ export class PiHost extends Host {
     model: Model,
     readonly modelUrl: string,
     dir: string,
-    placement: Placement,
     start: PiStart = {},
     id?: string,
     run?: string
   ) {
-    super(rig, model, dir, placement, false, id, run);
-    this.storage = placement === "pod" ? "sql" : (start.storage ?? "file");
+    super(rig, model, dir, false, id, run);
+    this.storage = start.storage ?? "file";
     this.environment = start.environment ?? {};
     this.listener = start.listener ?? rig.listener;
     this.tools = start.tools ?? [];
   }
-  podEnvironment(): string[] {
-    return [];
-  }
   launch(resume: boolean, plugin = this.rig.plugin): Json {
-    const pod = this.placement === "pod";
     const { omp, natives, ompPin } = this.rig;
-    const pin = this.image === undefined ? ompPin : undefined;
     return {
       session: this.id,
       run: this.run,
@@ -85,7 +77,7 @@ export class PiHost extends Host {
       tools: this.tools,
       omp,
       natives,
-      pin,
+      pin: ompPin,
       model: this.modelUrl,
       listener: this.listener,
       nats: this.rig.nats,
@@ -93,11 +85,11 @@ export class PiHost extends Host {
       agentToken: this.rig.agentToken,
       resume,
       storage: this.storage,
-      dsnFile: pod ? "/driver/dsn" : this.rig.databaseFile,
+      dsnFile: this.rig.databaseFile,
       environment: this.environment,
       files: this.files,
       bind: "127.0.0.1",
-      controlPort: pod ? 8787 : 0,
+      controlPort: 0,
     };
   }
   journalFile(session = this.id): string | undefined {

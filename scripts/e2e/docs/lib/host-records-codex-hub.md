@@ -2,7 +2,6 @@
 
 Writes private NATS auth-callout inputs for Codex in the [relay proof](../host-records-relay.md).
 The stack runs it before `natsd` and the repository's `calloutd`; it does not start either service itself.
-Codex is not selected by the [pod proof](../host-records-pod-kind.md).
 
 ```sh
 bun scripts/e2e/lib/host-records-codex-hub.ts DIRECTORY

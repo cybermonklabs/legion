@@ -113,7 +113,6 @@ export async function commandCut(scenarios: PiScenarios, dir: string): Promise<v
     changeBuild: (build, between) => scenarios.changeBuild(host, build, between),
     rows: async (words) => (await scenarios.rows(host, words)).length,
     baseTells: true,
-    mayShow: false,
   });
 }
 
@@ -335,61 +334,4 @@ async function forgedBefore(scenarios: PiScenarios, dir: string): Promise<void> 
   );
   await scenarios.shown(host, genuine);
   await relay.done(delivery);
-}
-
-export async function newOldNew(scenarios: PiScenarios, dir: string): Promise<void> {
-  const { model, relay, door } = scenarios;
-  if (!scenarios.selection.baseImage)
-    throw new Refusal("rollback/new-old-new needs --base-image <image@sha256:digest>");
-  const host = scenarios.pi(dir);
-  await host.start();
-  const firstTopic = teamTopic("rollback-new"),
-    secondTopic = teamTopic("rollback-old");
-  await scenarios.follow(host, firstTopic);
-  const newWords = piTag("rollback-new"),
-    oldWords = piTag("rollback-old");
-  const first = await scenarios.send(host, newWords);
-  await scenarios.shown(host, newWords);
-  await scenarios.committed(host, first);
-  await relay.done(first);
-  await host.capture("candidate-before-rollback");
-  await host.kill();
-
-  const old = scenarios.pi(join(dir, "earlier-image"), {}, host.id);
-  old.image = scenarios.selection.baseImage;
-  await old.start(true);
-  assert.equal(
-    (await scenarios.rows(old, newWords)).length,
-    1,
-    "The earlier image did not restore the session's messages"
-  );
-  await scenarios.follow(old, secondTopic);
-  const second = await scenarios.send(old, oldWords);
-  await scenarios.shown(old, oldWords);
-  await relay.done(second);
-  const mark = randomUUID();
-  const command = await startedByEarlierBuild(scenarios, old, mark);
-  await old.capture("earlier-image-before-kill");
-  await old.kill();
-  model.release(mark);
-
-  const owed = [firstTopic, secondTopic].map((topic) => ({
-    topic,
-    words: piTag("rollback-owed"),
-  }));
-  for (const { topic, words } of owed) await relay.publish(host.id, words, {}, topic);
-  await host.start(true);
-  for (const { words } of owed) await scenarios.shown(host, words);
-  await scenarios.again(host, first, newWords);
-  await scenarios.again(host, second, oldWords);
-  await scenarios.toldNotKnown(host, command.id);
-  assert.equal(door.ran(mark), 1, "The second upgrade ran the earlier build's command again");
-
-  const recorded = piTag("rollback-recorded-follow");
-  await scenarios.restart(host, async () => {
-    await relay.deleteInterestRow(host.id);
-    await relay.publish(host.id, recorded, {}, firstTopic);
-  });
-  await scenarios.shown(host, recorded);
-  for (const topic of [firstTopic, secondTopic]) await scenarios.awaitFollow(host.id, topic, true);
 }

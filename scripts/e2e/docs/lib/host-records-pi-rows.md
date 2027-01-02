@@ -1,6 +1,6 @@
 # lib/host-records-pi-rows.ts
 
-Journal projections and unique markers for Oh My Pi assertions in the [relay proof](../host-records-relay.md) and [pod proof](../host-records-pod-kind.md).
+Journal projections and unique markers for Oh My Pi assertions in the [relay proof](../host-records-relay.md).
 These helpers read evidence and never write the host's store.
 
 `piEntries(raw)` parses complete JSONL entries and removes session headers and title entries.

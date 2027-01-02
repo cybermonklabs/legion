@@ -1,7 +1,7 @@
 # lib/host-records-codex-host.ts
 
 The real Codex CLI host used by the [relay proof](../host-records-relay.md).
-It is independent of `Host` and supports shared app-server, `--no-daemon` and custom `--remote` modes, but no [pod proof](../host-records-pod-kind.md) placement.
+It is independent of `Host` and supports shared app-server, `--no-daemon` and custom `--remote` modes.
 
 `prepareCodex(rig, baseCommit?)` installs the pinned CLI and packs the candidate plugin through the installer helper.
 An upgrade also requires the stack's installed `base-source` tree.

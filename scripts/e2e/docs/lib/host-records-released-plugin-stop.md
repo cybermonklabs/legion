@@ -1,7 +1,6 @@
 # lib/host-records-released-plugin-stop.ts
 
 `releasedPluginStop` is `stop/released-plugin-stop` of the [relay proof](../host-records-relay.md): a bridge of this build keeps a stopped message away also under the released plugin.
-A pod pairs the two from the release of the daemon until its plugin changes too.
 
 It runs Claude Code behind the bridge of the commit under test, with the plugin of the base release:
 

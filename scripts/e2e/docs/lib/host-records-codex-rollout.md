@@ -1,7 +1,6 @@
 # lib/host-records-codex-rollout.ts
 
 An independent rollout reader for Codex assertions in the [relay proof](../host-records-relay.md), not the plugin's production reader.
-Codex has no [pod proof](../host-records-pod-kind.md) placement.
 It reads complete newline-terminated rows and retains exact byte ranges for attribution and cutoff checks.
 
 `readRollouts(codexHome, wanted?)` scans `sessions` and `archived_sessions`, accepts rollout filenames with valid session metadata, and returns files in filename order.

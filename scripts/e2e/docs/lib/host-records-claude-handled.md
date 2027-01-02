@@ -1,15 +1,14 @@
 # lib/host-records-claude-handled.ts
 
-Claude Code message-handling schedules called by `Scenarios` in the [relay proof](../host-records-relay.md), and three of them in the [pod proof](../host-records-pod-kind.md).
+Claude Code message-handling schedules called by `Scenarios` in the [relay proof](../host-records-relay.md).
 Each exported runner takes the shared scenario context and a started host.
 They have no separate host, provider or record store.
 
 `messageKinds` kills session messages, topic posts, steer messages and asides at `findRow`, after row confirmation and after the completion append.
 It checks the relay subject for topic posts, the person UUID saved for steer and aside input, and one row after recovery and new-sequence repeats.
 
-In a pod the first four `handled` schedules kill session messages and a person's messages, so there it kills topic posts only.
 
-`sideQuestion` uses a session with a connected mod: a terminal locally, and the Legion pane in a pod.
+`sideQuestion` uses a session with a connected mod: a terminal.
 It cuts a question before its model request, while the model answers, after Dispatch has the answer but before the record, and after the record but before relay settlement.
 Each of these questions waits until a card has shown, because only a connected mod shows one, and the registry can still hold the offer of the process before.
 The model request count, scratch Dispatch reply count and host completion show whether a repeat ran, answered or recorded the question again.

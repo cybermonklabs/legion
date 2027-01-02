@@ -1,6 +1,6 @@
 # lib/host-records-pi-doors.ts
 
-HTTP observation and hold points around real dependencies in the [relay proof](../host-records-relay.md) and [pod proof](../host-records-pod-kind.md).
+HTTP observation and hold points around real dependencies in the [relay proof](../host-records-relay.md).
 They do not replace Oh My Pi, its packed plugin or the listener's decisions.
 
 `PiModelDoor(model, evidence, hostname)` stands before the scripted Messages backend and listens on that address alone.
