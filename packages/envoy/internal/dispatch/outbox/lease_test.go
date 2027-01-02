@@ -941,23 +941,13 @@ func TestOneCommitWakesTheOutboxOnceWhereTheProcessReadsTheLogForIt(t *testing.T
 	`, publisherHold, uuid.New(), stagedAhead); err != nil {
 		t.Fatalf("give the publisher hold to another process, so that nothing takes the outbox's wakes: %v", err)
 	}
-	log, ranks := make(chan struct{}, 1), make(chan struct{}, 1)
+	log := make(chan struct{}, 1)
 	broker := events.NewBroker()
 	outbox := New(Deps{
 		Store: database, Publisher: &recordingPublisher{}, Broker: broker, Listen: database.Pool.Listener, Events: log,
-		RunRankOrders: func(ctx context.Context, wake <-chan struct{}) {
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-wake:
-					ranks <- struct{}{}
-				}
-			}
-		},
 	})
 	t.Cleanup(runOn(t, outbox))
-	testwait.Receive(t, "the outbox's LISTEN", ranks)
+	testwait.Receive(t, "the outbox's LISTEN", outbox.rankWake)
 	testwait.Receive(t, "the catch-up wake after it", outbox.wake)
 
 	writeMessage(t, &process{store: database, broker: broker}, "one commit")
@@ -966,7 +956,7 @@ func TestOneCommitWakesTheOutboxOnceWhereTheProcessReadsTheLogForIt(t *testing.T
 			t.Fatalf("notify %s: %v", channel, err)
 		}
 	}
-	testwait.Receive(t, "a notification sent after the event's", ranks)
+	testwait.Receive(t, "a notification sent after the event's", outbox.rankWake)
 	select {
 	case <-outbox.wake:
 		t.Fatal("the commit's broadcast or a notification of the event log's channel woke the outbox, which the process's read of the log wakes too")
