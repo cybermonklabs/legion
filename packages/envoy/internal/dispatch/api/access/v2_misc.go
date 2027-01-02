@@ -36,7 +36,7 @@ func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	sessionIDs, next := keyset.Sort(*core.V2Page(r), seen, func(sessionID string) keyset.Place {
+	sessionIDs, _ := keyset.Sort(*core.V2Page(r), seen, func(sessionID string) keyset.Place {
 		if query.Sort.Field == agentsBySessionID.Name {
 			return keyset.Place{keyset.TextValue(sessionID)}
 		}
@@ -47,7 +47,7 @@ func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, agentsPage{core.NewPage(rows, len(seen), query.PageQuery), next})
+	routing.WriteJSON(w, http.StatusOK, agentsPage{core.NewPage(rows, len(seen), query.PageQuery), nil})
 }
 
 type usersV2Query struct {
