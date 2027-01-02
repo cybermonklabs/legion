@@ -296,7 +296,7 @@ func TestIssueTimelineUsesPullTiedByAnUnreadableRun(t *testing.T) {
 
 func TestIssueTimelineReadsWhenWorkflowAsksFail(t *testing.T) {
 	t.Parallel()
-	fault := &apitest.FailingStatement{Marker: "a.question, a.options, a.multiple"}
+	fault := &apitest.FailingStatement{Marker: "a.approval, a.person, a.turn"}
 	tour := testserver.NewRouteTourTracing(t, fault)
 	issue := tour.Issue(t)
 	tour.IssueDocument(t, issue.Key, "plan.md", fmt.Sprintf(timelinePlan, issue.Key))

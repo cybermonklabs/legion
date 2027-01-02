@@ -1683,7 +1683,7 @@ func otherWriterRows() []answersWriterRow {
 			message := rig.IssueMessage(t)
 			rig.runOutbox(t, "the relay to send the message", rig.settled(t, message.id))
 			rig.requireAttempts(t, message.id, model.DeliveryStateSent)
-			apitest.SeedExec(t, rig.Database, "age the message to an hour inside the oldest start", `update comments set created_at = $2 where id = $1`,
+			facts.ExecItems(t, rig.Database.Pool, `update comments set created_at = $2 where id = $1`,
 				message.id, fake.Now().Add(-conversations.SessionAnswersOldestForTest+time.Hour))
 			rig.rebase(t)
 			rig.requireListedBy(t, oldest, message, true)
@@ -1745,7 +1745,7 @@ func otherWriterRows() []answersWriterRow {
 			message := rig.IssueMessage(t)
 			rig.runOutbox(t, "the relay to send the message", rig.settled(t, message.id))
 			rig.requireAttempts(t, message.id, model.DeliveryStateSent)
-			apitest.SeedExec(t, rig.Database, "age the message by four days", `update comments set created_at = $2 where id = $1`,
+			facts.ExecItems(t, rig.Database.Pool, `update comments set created_at = $2 where id = $1`,
 				message.id, fake.Now().Add(-4*24*time.Hour))
 			rig.rebase(t)
 			rig.requireListedBy(t, reader, message, false)
@@ -1766,7 +1766,7 @@ func otherWriterRows() []answersWriterRow {
 			message := rig.IssueMessage(t)
 			rig.runOutbox(t, "the relay to send the message", rig.settled(t, message.id))
 			rig.requireAttempts(t, message.id, model.DeliveryStateSent)
-			apitest.SeedExec(t, rig.Database, "age the message to an hour inside the oldest start", `update comments set created_at = $2 where id = $1`,
+			facts.ExecItems(t, rig.Database.Pool, `update comments set created_at = $2 where id = $1`,
 				message.id, fake.Now().Add(-conversations.SessionAnswersOldestForTest+time.Hour))
 			rig.rebase(t)
 			rig.requireListedBy(t, oldest, message, true)

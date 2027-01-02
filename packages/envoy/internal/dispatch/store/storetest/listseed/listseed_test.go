@@ -37,6 +37,7 @@ func TestEveryQuestionAndCommentOfTheSeedFollowsTheGraph(t *testing.T) {
 		{"comments on a document", `select count(*) from comments where artifact_id is not null`},
 		{"comments that quote a document", `select count(*) from comments where anchor is not null`},
 		{"deleted comments", `select count(*) from comments where deleted_at is not null`},
+		{"direct posts", `select count(*) from comments where direct_session_id is not null`},
 	} {
 		var rows int
 		if err := database.Pool.QueryRow(t.Context(), kind.count).Scan(&rows); err != nil {
