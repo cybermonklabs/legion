@@ -4,9 +4,9 @@ import * as path from "node:path";
 import {
   type Block,
   type Cleanup,
-  deliveryFor,
   isSelfCheck,
   messageStream,
+  NATIVE_ENVOY_EXTENSION,
   ompNatsGuard,
   ompRoot,
   type Request,
@@ -14,6 +14,7 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { STAND_IN_SESSION } from "@legion/pi-shared/test/omp-native-mail";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -190,13 +191,12 @@ async function startPane(cleanup: Cleanup, options: PaneOptions): Promise<StallP
       machine_id: `${PROJECT}-machine`,
       dir: workspace,
       topics: [],
-      ...deliveryFor(url.pathname, body, `ses_${PROJECT}`),
     });
   });
   await writeStandinProfile(home, base);
 
   const extensions = [
-    path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
+    NATIVE_ENVOY_EXTENSION,
     path.resolve(import.meta.dir, "../extensions/legion.ts"),
   ];
   if (options.extensionSource !== undefined) {
@@ -270,8 +270,8 @@ async function startPane(cleanup: Cleanup, options: PaneOptions): Promise<StallP
       return answered.value;
     },
   };
-  await pane.until("the pane's registration with the Envoy listener", () =>
-    requests.find((request) => request.path === "/v1/interests/subscribe")
+  await pane.until("the pane's way to Envoy", () =>
+    requests.find((request) => request.path === STAND_IN_SESSION)
   );
   return pane;
 }

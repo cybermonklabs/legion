@@ -7178,7 +7178,8 @@ function installRoleClaimBridge(
     targetSessionID,
     role,
     callerContext,
-    replaces
+    replaces,
+    retry
   ) => {
     refuseBridgeWhileStopping(targetSessionID, role, "role claim");
     const context = callerContext ?? vars.activeSessionContext;
@@ -7202,6 +7203,7 @@ function installRoleClaimBridge(
       async (handle) => {
         handle.actFor(targetSessionID);
         await claimForLegion(handle, targetSessionID, role, {
+          retry: { conditioned: retry?.conditioned === true },
           previousSessionID: replaces,
         });
         return true;

@@ -89,9 +89,9 @@ export function createClaimSession(
       setCapability: (registered) => {
         capability = registered;
       },
-      claimRole: async (role, replaces, retryState) => {
+      claimRole: async (role, replaces, retry) => {
         try {
-          await claimEnvoyRole(sessionID, role, context, replaces, retryState);
+          await claimEnvoyRole(sessionID, role, context, replaces, retry);
         } catch (error) {
           if (claimRefusedForStop(error)) stopped.abort();
           throw error;

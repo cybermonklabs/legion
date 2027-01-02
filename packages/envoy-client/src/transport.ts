@@ -340,6 +340,7 @@ export type SetRoleInput = {
   readonly sessionID: string;
   readonly role: string;
   readonly soft?: boolean;
+  readonly asksAgain?: boolean;
   readonly previousSessionID?: string;
 };
 

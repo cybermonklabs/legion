@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A Legion role that starts while Envoy does not answer waits for Envoy, now
+  also where its session gets its messages from Envoy's servers without a relay.
+  It claims its role again after 1, 2, 4, 8 and 16 s and then every 30 s. Only
+  the first claim can take the role from another session: a later one leaves the
+  role with a session that took it meanwhile, and the start then ends with that
+  refusal.
+time: 2027-01-02T09:00:00Z
+custom:
+    Issue: INFRA-8593

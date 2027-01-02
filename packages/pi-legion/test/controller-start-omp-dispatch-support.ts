@@ -107,6 +107,7 @@ async function dispatchListener(
   cleanup.push(() => connection.close());
   const presences = new Map<string, Record<string, unknown>>();
   const followed = new Map<string, unknown>();
+  const holders = new Map<unknown, string>();
   const sends: { readonly target: string; readonly envelope: Record<string, unknown> }[] = [];
   const holding = new Set<string>();
   const kept = new Map<string, StoredMessage[]>();
@@ -160,9 +161,10 @@ async function dispatchListener(
       if (body.word === "handled") handled.add(body.id);
       return undefined;
     }
-    if (url.pathname === STAND_IN_ROLES) {
-      const replaced = text(body.previous);
+    if (url.pathname === STAND_IN_ROLES && body.ask !== "release") {
+      const replaced = holders.get(body.role) ?? "";
       const claimant = text(body.session_id);
+      holders.set(body.role, claimant);
       if (replaced !== "" && claimant !== "" && replaced !== claimant) {
         successors.set(
           replaced,

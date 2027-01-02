@@ -1,11 +1,16 @@
 import { envoyPluginInterface } from "./interface";
 import type { SessionContext } from "./pi-types";
 
+export interface RoleClaimRetry {
+  readonly conditioned: boolean;
+}
+
 export type LegionRoleClaim = (
   sessionID: string,
   role: string,
   context?: SessionContext,
-  replaces?: string
+  replaces?: string,
+  retry?: RoleClaimRetry
 ) => Promise<void>;
 
 export type LegionNoticeSubscription = (
@@ -56,10 +61,17 @@ export async function claimEnvoyRole(
   sessionID: string,
   role: string,
   context?: SessionContext,
-  replaces?: string
+  replaces?: string,
+  retry?: RoleClaimRetry
 ): Promise<void> {
   legionRoleClaimBridge().managedSessions.add(sessionID);
-  await boundInstance(sessionID, "a role claim").claim(sessionID, role, context, replaces);
+  await boundInstance(sessionID, "a role claim").claim(
+    sessionID,
+    role,
+    context,
+    replaces,
+    retry
+  );
 }
 
 export async function subscribeLegionNotice(

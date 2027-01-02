@@ -5,6 +5,7 @@ export const STAND_IN_SESSION = "/v1/stand-in/session";
 export const STAND_IN_TOPICS = "/v1/stand-in/topics";
 export const STAND_IN_ROLES = "/v1/stand-in/roles";
 export const STAND_IN_ANSWERS = "/v1/stand-in/answers";
+export const STAND_IN_END = "/v1/stand-in/end";
 
 export const standInMailSubject = (sessionID: string): string => `stand-in.mail.${sessionID}`;
 

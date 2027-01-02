@@ -268,13 +268,13 @@ export function createControllerSession(
     };
     try {
       await claimRoleAgainOnBusy(
-        (retryState) =>
+        (retry) =>
           claimEnvoyRole(
             sessionID,
             registration.claimToken,
             envoyContext,
             registration.replaces,
-            retryState
+            retry
           ).catch(heardStop),
         roleClaimWords(registration.claimToken),
         supervised && startedBy === "daemon"

@@ -17,6 +17,14 @@ import type { NativeSession, RoleName } from "./session-transport";
 
 const ROLE_ANSWER_WITHIN_MS = 10_000;
 
+export class RoleUnansweredError extends LoggableError {
+  override readonly name = "RoleUnansweredError";
+
+  constructor(role: string) {
+    super(`Envoy has not said yet whether this session holds role ${role}`);
+  }
+}
+
 export interface NativeRegistryOptions {
   readonly sessionID: string;
   readonly clientInstanceID: string;
@@ -138,7 +146,7 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
       await native.change(unwanted.map((topic) => ({ topic, kind: "unfollow" })));
       for (const topic of unwanted) known?.delete(topic);
     },
-    async setRole({ role, soft, previousSessionID }) {
+    async setRole({ role, soft, asksAgain, previousSessionID }) {
       const name = roleName(role);
       const key = roleKey(name);
       const isClaimedAgain = soft !== true && native.claimUnderWay(name) !== undefined;
@@ -157,8 +165,9 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
         };
         const isHeld = await answerWithin(claim());
         if (isHeld === undefined) {
-          if (soft !== true) native.tellGrant(name);
-          throw new LoggableError(`Envoy has not said yet whether this session holds role ${role}`);
+          if (asksAgain === true) native.wantRole(name, previousSessionID);
+          else if (soft !== true) native.tellGrant(name);
+          throw new RoleUnansweredError(role);
         }
         if (isHeld) return { claimed: true, warnings: [] };
       } finally {

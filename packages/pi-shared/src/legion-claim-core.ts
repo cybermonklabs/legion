@@ -12,6 +12,7 @@ import {
 } from "./daemon-client";
 import type { ClaimCapability } from "./legion-phase-ops";
 import { REGISTER_RETRY_BUDGET_MS } from "./register-retry-budget";
+import type { RoleClaimRetry } from "./role-claim-bridge";
 import { ROLE_CLAIM_RETRY_FIRST_DELAY_MS } from "./role-claim-retry-delay";
 
 export interface LegionClaimHost {
@@ -19,7 +20,11 @@ export interface LegionClaimHost {
   readonly registration: RegisterInput;
   readonly afterRegister?: (claim: LegionRegistration) => Promise<void>;
   readonly setCapability: (capability: ClaimCapability) => void;
-  readonly claimRole: (role: string, replaces: string | undefined) => Promise<void>;
+  readonly claimRole: (
+    role: string,
+    replaces: string | undefined,
+    retry: RoleClaimRetry
+  ) => Promise<void>;
   readonly onFirstTurn: (started: () => void) => void;
   readonly firstTurnBoundMs: number;
   readonly recordClaimStep?: ((step: ClaimStep) => void) | undefined;
@@ -174,7 +179,7 @@ function claimRoleAtFirstTurn(
     void (async () => {
       try {
         await claimRoleAgainOnBusy(
-          () => host.claimRole(role, replaces),
+          (retry) => host.claimRole(role, replaces, retry),
           roleClaimWords(role),
           {
             log: host.log,
@@ -209,7 +214,7 @@ export function roleClaimWords(role: string): AgainOnBusyWords {
 }
 
 export async function claimRoleAgainOnBusy(
-  claim: () => Promise<void>,
+  claim: (retry: RoleClaimRetry) => Promise<void>,
   words: AgainOnBusyWords,
   options: {
     readonly log: (line: string, error: unknown) => void;
@@ -221,7 +226,7 @@ export async function claimRoleAgainOnBusy(
   let wait = options.firstDelayMs ?? ROLE_CLAIM_RETRY_FIRST_DELAY_MS;
   for (let attempt = 1; ; attempt++) {
     try {
-      await claim();
+      await claim({ conditioned: attempt > 1 });
       return;
     } catch (error) {
       const reason = claimAgainReason(error);
@@ -251,7 +256,7 @@ const CLAIMED_AGAIN: Record<string, true> = {
   EnvoyUnreachedError: true,
   EnvoyUnansweredError: true,
   EnvoyNoAnswerError: true,
-  NoRelaySubjectError: true,
+  RoleUnansweredError: true,
   AbandonedTaskError: true,
 };
 

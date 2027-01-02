@@ -7,10 +7,10 @@ import {
   type Block,
   type Cleanup,
   call,
-  deliveryFor,
   isRequestOf,
   isSelfCheck,
   messageStream,
+  NATIVE_ENVOY_EXTENSION,
   ompNatsGuard,
   ompRoot,
   type Request,
@@ -178,7 +178,6 @@ async function startRolePane(role: Role): Promise<RolePane> {
       machine_id: "trailers-machine",
       dir: workspace,
       topics: [],
-      ...deliveryFor(url.pathname, body, "ses_trailers"),
     });
   });
   cleanup.push(async () => {
@@ -191,7 +190,7 @@ async function startRolePane(role: Role): Promise<RolePane> {
     binary,
     {
       extensions: [
-        path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
+        NATIVE_ENVOY_EXTENSION,
         path.resolve(import.meta.dir, ".."),
       ],
       home,

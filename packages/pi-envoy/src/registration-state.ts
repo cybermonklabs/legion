@@ -100,6 +100,7 @@ export interface TaskHandle {
     options?: {
       readonly soft?: boolean;
       readonly keepsHeldRole?: boolean;
+      readonly retry?: { readonly conditioned: boolean };
       readonly previousSessionID?: string;
     }
   ) => Promise<RoleClaimOutcome>;
@@ -364,6 +365,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       options: {
         readonly soft?: boolean;
         readonly keepsHeldRole?: boolean;
+        readonly retry?: { readonly conditioned: boolean };
         readonly previousSessionID?: string;
       } = {}
     ): Promise<RoleClaimOutcome> => {
@@ -377,7 +379,8 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         sendClaim({
           sessionID: id,
           role,
-          soft: options.soft,
+          soft: options.retry?.conditioned === true ? true : options.soft,
+          asksAgain: options.retry === undefined ? undefined : true,
           previousSessionID: options.previousSessionID,
         }).catch((error: unknown) => {
           const isUnsent = stepWasRefused(error) || error instanceof EnvoyUnreachedError;

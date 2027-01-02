@@ -12,10 +12,10 @@ import {
   bunOptionsPath,
   type Cleanup,
   call,
-  deliveryFor,
   isRequestOf,
   isSelfCheck,
   messageStream,
+  NATIVE_ENVOY_EXTENSION,
   ompNatsGuard,
   ompRoot,
   type Request,
@@ -23,6 +23,7 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { STAND_IN_SESSION } from "@legion/pi-shared/test/omp-native-mail";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
@@ -195,7 +196,6 @@ async function startRolePane(): Promise<RolePane> {
       machine_id: "act-machine",
       dir: workspace,
       topics: [],
-      ...deliveryFor(url.pathname, body, "ses_act"),
     });
   });
   cleanup.push(async () => {
@@ -212,7 +212,7 @@ async function startRolePane(): Promise<RolePane> {
     binary,
     {
       extensions: [
-        path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
+        NATIVE_ENVOY_EXTENSION,
         path.resolve(import.meta.dir, ".."),
       ],
       home,
@@ -245,8 +245,8 @@ async function startRolePane(): Promise<RolePane> {
   rpc.send({ type: "prompt", message: ASSIGNMENT });
 
   await waitFor(
-    "the pane's registration with the Envoy listener",
-    () => requests.find((request) => request.path === "/v1/interests/subscribe"),
+    "the pane's way to Envoy",
+    () => requests.find((request) => request.path === STAND_IN_SESSION),
     closed
   );
 

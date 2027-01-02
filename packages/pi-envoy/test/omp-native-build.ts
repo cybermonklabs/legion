@@ -19,6 +19,7 @@ import { type RoleAnswer, StandInLibrary } from "@legion/envoy-client/test/stand
 import { listenerRoleKey } from "@legion/envoy-client/transport";
 import {
   STAND_IN_ANSWERS,
+  STAND_IN_END,
   STAND_IN_ROLES,
   STAND_IN_SESSION,
   STAND_IN_TOKEN,
@@ -53,6 +54,7 @@ const roleAnswerIn = (said: unknown): RoleAnswer =>
 class OmpLibrary extends StandInLibrary {
   readonly #topics: Set<string>;
   #bus: NatsConnection | undefined;
+  #words = 0;
   #beat: ReturnType<typeof setInterval> | undefined;
 
   constructor(options: SessionMailOpening, topics: Set<string>) {
@@ -143,12 +145,14 @@ class OmpLibrary extends StandInLibrary {
   }
 
   async #ask(ask: "want" | "take", role: RoleName, previous?: string): Promise<void> {
-    while (!this.isClosed) {
+    this.#words += 1;
+    const word = this.#words;
+    while (!this.isClosed && word === this.#words) {
       const body = { session_id: this.#session, ask, ...role, previous };
       const answer = await tell(STAND_IN_ROLES, body).catch(() => undefined);
       if (answer?.ok === true) {
         const said = roleAnswerIn(await answer.json());
-        if (!this.isClosed) this.options.host.tell(role, said);
+        if (!this.isClosed && word === this.#words) this.options.host.tell(role, said);
         return;
       }
       await Bun.sleep(ASK_AGAIN_MS);
@@ -169,8 +173,14 @@ class OmpLibrary extends StandInLibrary {
     role: RoleName,
     mode: Parameters<StandInLibrary["release"]>[1]
   ): Promise<"taken" | "going-on"> {
+    this.#words += 1;
     tellOnly(STAND_IN_ROLES, { session_id: this.#session, ask: "release", ...role, mode });
     return await super.release(role, mode);
+  }
+
+  override async end(...given: Parameters<StandInLibrary["end"]>): ReturnType<StandInLibrary["end"]> {
+    await tell(STAND_IN_END, { session_id: this.#session }).catch(() => undefined);
+    return await super.end(...given);
   }
 
   override async close(): Promise<void> {

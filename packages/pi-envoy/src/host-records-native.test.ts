@@ -15,6 +15,8 @@ import { pathGrant } from "@legion/envoy-client/test/native-modules";
 import { wssServers } from "@legion/envoy-client/test/path-token";
 import { HOST_RECORD_ENTRY, hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
+import { claimAgainReason } from "@legion/pi-shared/legion-claim-core";
+import { claimEnvoyRole } from "@legion/pi-shared/role-claim-bridge";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -36,6 +38,7 @@ import {
   configDirectory,
   holdPlainTimeouts,
   onPassClock,
+  type PassClock,
   rowProbe,
   settle,
   settleUntil,
@@ -988,6 +991,63 @@ describe("a role's address", () => {
         content: [{ type: "text", text: expect.stringContaining(NO_HOLDER) }],
       });
       expect(host.publishedTo).toEqual(["notifications.role.reviewer"]);
+    })
+  );
+});
+
+const claimUnanswered = (clock: PassClock) => {
+  let failure: unknown;
+  void claimEnvoyRole(RECORDED_SESSION, "deployer").catch((error: unknown) => {
+    failure = error;
+  });
+  return clock
+    .steppingUntil("the claim to stop waiting", () => failure !== undefined, 15_000, 500)
+    .then(() => failure);
+};
+
+describe("a role that Legion claims", () => {
+  const again = { conditioned: true };
+
+  test(
+    "a claim without an answer stays open as one that takes the role from nobody, and the next try finds the role",
+    inRow(async () => {
+      const first = new StandInEnvoy();
+      first.roleAnswer = undefined;
+      const { host, envoy } = await start("legion-claim-unanswered", first);
+      const failure = await onPassClock(claimUnanswered);
+      expect(claimAgainReason(failure)).toBe("did not land");
+      expect(envoy.library.taken).toEqual(["deployer"]);
+      expect(envoy.library.wanted).toEqual([{ role: "deployer", previous: undefined }]);
+
+      envoy.library.answerClaim({ kind: "held" });
+      await claimEnvoyRole(RECORDED_SESSION, "deployer", undefined, undefined, again);
+      expect(envoy.library.taken).toEqual(["deployer"]);
+      expect((await host.getRole("deployer")).details).toMatchObject({ holder: RECORDED_SESSION });
+    })
+  );
+
+  test(
+    "the next try leaves the role with a session that took it meanwhile, and fails for good",
+    inRow(async () => {
+      const first = new StandInEnvoy();
+      first.roleAnswer = undefined;
+      const { envoy } = await start("legion-claim-taken-meanwhile", first);
+      await onPassClock(claimUnanswered);
+
+      envoy.roleAnswer = { kind: "lost", holder: "ses_other" };
+      const refused = await claimEnvoyRole(
+        RECORDED_SESSION,
+        "deployer",
+        undefined,
+        undefined,
+        again
+      ).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      expect(String(refused)).toContain("the claim was refused");
+      expect(claimAgainReason(refused)).toBeUndefined();
+      expect(envoy.library.taken).toEqual(["deployer"]);
     })
   );
 });
