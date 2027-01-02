@@ -3,20 +3,10 @@
 package daemon
 
 import (
-	"bytes"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
-	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -115,90 +105,4 @@ Review a.
 	if len(notices) != 1 {
 		t.Fatalf("Dispatch queued %d messages to the architect %s for defect %s, want one: %q", len(notices), architect.session, receipt.ID, notices)
 	}
-}
-
-func mergeByWebhook(r *tasksRig, listener *idleRigListener, branch, head string, number int) string {
-	t := r.t
-	t.Helper()
-	pullPath := fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, number)
-	var pull map[string]any
-	r.hub("merge", http.MethodGet, pullPath, nil, http.StatusOK, &pull)
-	merged := mergeAttestationInput(r, "main", branch)
-	r.hub("merge", http.MethodPatch, pullPath, map[string]string{"state": "closed"}, http.StatusOK, nil)
-	r.githubMu.Lock()
-	r.merged[number] = merged
-	r.githubMu.Unlock()
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	pull["state"], pull["merged"], pull["merge_commit_sha"] = "closed", true, merged
-	pull["merged_at"], pull["closed_at"], pull["updated_at"] = now, now, now
-	pull["user"] = map[string]any{"login": "fixture-worker", "type": "User"}
-	payload, err := json.Marshal(map[string]any{
-		"action": "closed", "number": number, "pull_request": pull,
-		"repository": map[string]any{"id": attestationRepositoryID, "full_name": liveRepo,
-			"name": "widgets", "default_branch": "main", "owner": map[string]string{"login": "acme"}},
-		"installation": map[string]int{"id": 77}, "sender": map[string]string{"login": "fixture-worker", "type": "User"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mac := hmac.New(sha256.New, []byte(findingWebhookSecret))
-	mac.Write(payload)
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, listener.url+"/webhook/github", bytes.NewReader(payload))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-GitHub-Event", "pull_request")
-	request.Header.Set("X-GitHub-Delivery", fmt.Sprintf("merge-%s-%d", r.key, number))
-	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(response.Body)
-		t.Fatalf("Envoy webhook of merged %s#%d = %d %s", liveRepo, number, response.StatusCode, body)
-	}
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, fmt.Sprintf("Dispatch to record the protected merge of #%d from the webhook", number), func() bool {
-		for _, event := range scratchEventsOf(t, r.dispatch.base, r.key) {
-			if event.Type != "pull_request.finalized" {
-				continue
-			}
-			var final struct {
-				Number    int    `json:"number"`
-				Head      string `json:"head"`
-				Merge     string `json:"merge"`
-				Protected bool   `json:"protected"`
-			}
-			if err := json.Unmarshal(event.Payload, &final); err != nil {
-				t.Fatal(err)
-			}
-			if final.Number == number && final.Head == head && final.Merge == merged && final.Protected {
-				return true
-			}
-		}
-		return false
-	})
-	return merged
-}
-
-func architectNoticesNaming(r *tasksRig, issue, session, receipt string) []string {
-	t := r.t
-	t.Helper()
-	db, err := pgx.Connect(t.Context(), r.dispatch.database)
-	if err != nil {
-		t.Fatalf("connect to the scratch Dispatch database: %v", err)
-	}
-	defer func() { _ = db.Close(testwait.Context(t)) }()
-	rows, err := db.Query(t.Context(), `select body from messages where issue_key = $1 and target = $2 order by created_at`,
-		issue, "session:"+session)
-	if err != nil {
-		t.Fatalf("read the messages to the architect %s: %v", session, err)
-	}
-	bodies, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the messages to the architect %s: %v", session, err)
-	}
-	return slices.DeleteFunc(bodies, func(body string) bool { return !strings.Contains(body, "`"+receipt+"`") })
 }
