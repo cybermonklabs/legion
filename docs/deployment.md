@@ -5,7 +5,7 @@ launches run on one machine.
 Every pane runs as the daemon's own Unix user, which gives no filesystem boundary between the
 daemon and its panes, unless `runtime.tmux.pane_user` names a user of the panes' own
 ([Running panes as their own user](#running-panes-as-their-own-user)).
-Kubernetes deployments get a pod boundary instead.
+Under `runtime: actors` each agent runs in an Agent Substrate actor instead.
 
 Install `legion` and `legiond` from the same release beside each other.
 The launcher `legion start` replaces itself with `legiond`; a supervisor tracks that same process.
@@ -34,7 +34,7 @@ The controller reads the board, open requests, asks and plan tasks directly from
 The plugin does not add request records to model requests, including after compaction, restart or recovery from a stuck tool.
 To recover a controller's stuck call, it cancels the call without exiting the process.
 
-Both tmux and Kubernetes launches carry `LEGION_ROLE_PROFILE=rebuilt`, including roles running on Claude Code.
+Both tmux and actor launches carry `LEGION_ROLE_PROFILE=rebuilt`, including roles running on Claude Code.
 The operator-controller secret response retains `roleProfile: rebuilt` for existing clients.
 Existing launch records retain their historical profile; every new launch records `rebuilt`.
 A role an issue's plan defines keeps its own prompt between shared guidance.
@@ -52,7 +52,6 @@ The controller also gets the skills of its project's default repository, from th
 [Guides for your repository](https://cybermonklabs.github.io/legion/legion/repository-guides/#a-file-for-each-of-legions-roles) says which file each role reads and what a failed read does.
 When it needs to read a role file from GitHub, the daemon uses the implement App's read-only token, which needs `contents: read`.
 A role that runs on Claude Code and resumes its session keeps the prompt of the launch that began that session, so it takes a changed role file, or a changed `mode`, only at its next fresh session, as it does any other changed part of its prompt; an Oh My Pi role takes it at its next launch.
-
 
 ## How the daemon launcher gets tokens
 
@@ -1047,7 +1046,7 @@ So a box that writes to public repositories carries the check through the check'
 run on the machine the daemon runs on.
 A daemon that resolves none tells that pane no `PUBLIC_LEAK_CHECK`.
 What a pane's `legion gh` writes then meet is the deployment's leak check setting, which a tmux
-daemon reads from its process environment as a Kubernetes daemon does:
+daemon reads from its process environment as an actors daemon does:
 `LEGION_LEAK_CHECK_REPOSITORY` and `LEGION_LEAK_CHECK_MANIFEST_SHA256`, or the `leak_check` block
 of `legion.yaml` ([Worker image](kubernetes/worker-image.md#worker-image)).
 With the setting, every pane is told the check's manifest digest as
@@ -1496,7 +1495,7 @@ Each key is one of Legion's issue roles (`architect`, `planner`, `implementer`, 
 A role left out runs on Oh My Pi, and the controller always uses Oh My Pi.
 Each value is `omp`, `claude`, or `codex`.
 Claude Code runs the phase workers under either runtime.
-Its Kubernetes worker image carries the claude-envoy plugin and the pin from which the pod installs and verifies Claude Code at launch.
+The worker image that actors run carries the claude-envoy plugin and the pin from which each actor launch installs and verifies Claude Code.
 Codex runs the implementer alone.
 The loader refuses a role on a harness that cannot run it and names both.
 
@@ -1633,18 +1632,12 @@ The plugin refuses the Envoy tools to a child thread that the worker delegates t
 Legion approves neither `envoy_role_set`, since the plugin claims the worker's role, nor `slack_post`, so Codex refuses both.
 Legion reports the number of model calls for Codex steps as unknown because the native protocol does not identify each gateway call and its model.
 
-## Implementer on Oh My Pi, run by the pod's launcher
+## Implementer on Oh My Pi in `acp_roles`
 
-With `acp_roles: [implementer]` and an implementer on Oh My Pi, the pod's launcher runs Oh My Pi itself over the Agent Client Protocol (`omp acp`), and the implementer reads its task with `dispatch task start`.
-The deployment must run under Kubernetes, and `codex_issues` must be empty.
-The model, the provider keys, both extensions and the settings files are those of any other Oh My Pi role: `PI_CONFIG_FILES` names the operator's files, then those of `role_config_files`, then the `config_files` of the project's `memory`.
-In a pod whose launcher does not run Oh My Pi, the implementer runs through the worker shim, as without `acp_roles`, and it moves with its first start in a newer pod.
-The pod's Oh My Pi must say that it keeps the launcher's message IDs. An older one does not, and the launcher then refuses the start.
-Oh My Pi keeps the conversation in the session database (`session_store`), as it does without `acp_roles`, so a new pod goes on with it, and so does an implementer whose conversation began before you set `acp_roles`.
-When the daemon stops the implementer, Oh My Pi gets up to 12 seconds, and never more than `worker_stop_timeout_seconds`, to save what it has not saved yet.
-Where the database does not have the conversation, the implementer does not start, the next starts are refused, and the claim fails.
-The claim keeps the ID of the conversation, and its failure names it.
-Legion never replaces the conversation on its own: only `legion claims retry --claim <claim> --fresh-session` starts the implementer in a new one.
+The loader refuses `acp_roles: [implementer]` with an implementer on Oh My Pi under every runtime:
+`acp_roles names implementer on Oh My Pi, and under <runtime> the launcher runs Claude Code only
+this way so far`. Name `claude` in `worker_backends.implementer`, or take the implementer out of
+`acp_roles`.
 
 ## No limit on a session's GitHub REST calls
 
@@ -1671,7 +1664,6 @@ runtime:
       LEDGER_DSN_FILE: /etc/ledger/dsn   # a _FILE pointer names a file and is allowed
     pi_config_files:                # Oh My Pi overlays, in order, in every pane's PI_CONFIG_FILES
       - /etc/legion-operator/overlay.yml
-    take_over: kubernetes           # only while moving a project onto tmux (below)
 provider_keys:
   ANTHROPIC_API_KEY: file:/etc/legion/providers/ANTHROPIC_API_KEY
   OPENAI_API_KEY: OPENAI_API_KEY_PROD    # a secretsd key, as before
@@ -1930,8 +1922,8 @@ A name in no row of this table is the pane's as the daemon holds it.
   line for each refusal, naming the file and the refusal (`legion daemon launches with the
   instructions it last read: …`; a copy it cannot replace is the same line at ERROR), then one INFO
   line once the file reads again (`legion daemon read an edited instructions file: …`, or
-  `legion daemon reads an instructions file again …` when it holds the text the daemon kept). Under
-  Kubernetes the daemon must read the file from a directory mount: the kubelet never refreshes a
+  `legion daemon reads an instructions file again …` when it holds the text the daemon kept). Where
+  the daemon runs in a Kubernetes pod, it must read the file from a directory mount: the kubelet never refreshes a
   file mounted by `subPath`. Naming another file, or a file for the first time, is a change of
   `legion.yaml`, which still needs a restart.
 - **`projects.<KEY>.memory`**, the project's own block, is one of the things that append to a
@@ -2043,7 +2035,6 @@ A name in no row of this table is the pane's as the daemon holds it.
   `legion config check` makes every one of these refusals and starts nothing.
   `legion config reference --json` prints every key of the block with its default and what it
   does.
-  Under `runtime: kubernetes`, an arm's newly declared overlay file reaches a role at its next launch if its pod's mounts hold the file, and else at the issue's next pod.
 - **An arm's `plan`** says how the issues drawn into it are done: `owner`, `default` or
   `owner-alone`.
   An issue of `owner` takes the plan its owner gives with `register_plan`.
@@ -2075,24 +2066,19 @@ A name in no row of this table is the pane's as the daemon holds it.
   line says so: compare the list with the repositories `legion state` lists.
   A pane of a repository the key does not name is told no key and its commits carry the session
   and role lines alone, as does a commit the pane's shell makes in any other jj repository.
-  The variable the pane is told is the runtime's own, so a spec, a `pane_env` and a
-  `runtime.kubernetes.pod.env` are each refused for setting it.
+  The variable the pane is told is the runtime's own, so a spec and a `pane_env` are each refused
+  for setting it.
   The loader refuses a name that is no `owner/name`, and a repository the list names twice,
   compared without case and through `repository_renames`.
 - **`prepush_repositories`** is retired: no push runs the trusted-list step, and the daemon hands no
-  pod the list. A `legion.yaml` that still sets it loads with one warning, whatever its value, and
+  role the list. A `legion.yaml` that still sets it loads with one warning, whatever its value, and
   the daemon reads nothing from it; remove the key.
-- **`take_over: kubernetes`** lets this daemon take over the claims a daemon running the project
-  under `runtime: kubernetes` recorded on the same store ([Moving a project onto
-  tmux](#moving-a-project-onto-tmux)). `kubernetes` is the only accepted value. Without the key, a
-  claim whose recorded process is a pod is refused, naming the claim and the key, and the boot does
-  not start: two daemons must never drive one store's claims at once.
-  With or without the key, the store's hold makes a second daemon of the project on the same database wait at least 90 seconds for the first to stop, and then stop.
 - **`provider_keys`** values of the form `file:/abs/path` are read once at boot, as the daemon,
   into the same daemon-held 0600 files a secretsd key lands in. The file is read by the rules every
   other secret file the daemon reads follows: one that cannot be read, is not a regular file, holds
   nothing, or is readable by its group or others refuses the boot, naming the entry and the file.
-  Kubernetes refuses the form: a file on the daemon's disk reaches no pod.
+  The actors runtime refuses `provider_keys`: an actor's model calls go to the model gateway with
+  its actor token.
   Under tmux the loader, and so `legion config check`, refuses with the reason `pane_env` gives a
   key named for a variable that places the session a resume reads, one the runtime tells a Claude
   Code pane or a resumed Oh My Pi pane after the operator's variables, a launch secret's pointer,
@@ -2676,7 +2662,7 @@ end holds no sparse pattern and keeps that marker; no pane starts before `Provis
 its next provision takes the workspace away under the store lock (deleting `legion/<KEY>` if
 it points at the unfinished working-copy commit, renaming the directory aside to
 `<dir>.removing`, forgetting the workspace in the shared clone and removing its git worktree
-entry — logged as `workspace-reset` on Kubernetes), adds it again from nothing
+entry — logged as `workspace-reset`), adds it again from nothing
 (`workspace-registration`), and, with the lock released, deletes `<dir>.removing` without
 following a link (`workspace-delete`) before checking out (`jj sparse reset`). A workspace with no
 sparse patterns and no marker (one whose patterns an agent cleared, or one an earlier release
@@ -2733,14 +2719,7 @@ If Dispatch cannot prove the requested range, the reader returns the reason. A r
 
 The reviewer uses the runtime's normal Git path and configuration, without a reviewer-only shim or command filter.
 Ordinary Git configuration can select external diff commands and text conversions.
-Ordinary Git and jj commands in issue pods and tmux workspaces use Git's maintenance defaults unless Git configuration overrides them.
-Issue-pod setup suppresses automatic maintenance for the commands it starts.
-When a clone retains evidence of prior issue-pod provisioning, setup can remove the exact old pair of local maintenance settings once.
-When the clone keeps only its default-branch fetch rule, that evidence includes the retained Jujutsu operation that initialized the issue clone and a creation record from its checkout.
-A clone with only that fetch rule and no retained initialization operation keeps its maintenance settings.
-An intentional `gc.auto=0` plus `maintenance.auto=false` on a positively identified old issue clone is indistinguishable from the old provisioning settings.
-In issue pods, reviewers have no separate contract-floor launch or delivery wait; a below-floor pod is kept for every role.
-A role of type `review` that the issue's plan defines starts, and receives tasks and held messages, only in a pod whose role-init prepares its recorded review commits; a pod made before that support waits for its normal update round.
+Ordinary Git and jj commands in tmux workspaces use Git's maintenance defaults unless Git configuration overrides them.
 The ordinary credential routing and commit trailers remain unchanged.
 The `ready_for_update` signal reads the remote bookmark without taking a Jujutsu snapshot of the working copy.
 
@@ -2757,70 +2736,9 @@ review role another head is not raised a second time for that head: the task wai
 line, until the record holds another head.
 
 When Dispatch moves an admitted issue onto another repository, the daemon corrects its record
-and replaces nothing here, because
-a pane runs in no pod: each pane goes on in the workspace of the repository the issue left until
+and replaces nothing here: each pane goes on in the workspace of the repository the issue left until
 its next launch, which provisions the new repository's workspace.
 Whatever that pane never pushed stays in the old workspace directory.
-
-## Moving a project onto tmux
-
-A tmux daemon can take over the store of a daemon that ran the project under `runtime: kubernetes`,
-when its `legion.yaml` sets `runtime.tmux.take_over: kubernetes`.
-Without that key it refuses every claim whose recorded process is a pod, and does not start.
-The store's hold refuses a second live daemon of the project on the same database, whatever its runtime: its boot waits at least 90 seconds for the first daemon to let the project go, and then stops.
-The instance lock of `legion start` is still a file on each machine, claim records are written by whichever daemon wrote last, and an issue pod, which outlives its daemon, is outside the hold and still the operator's to stop (step 1), so the order matters:
-
-1. Stop the Kubernetes daemon. Its issue pods outlive it: push every issue's unpushed work, the
-   issue's working copy and each task's, then
-   delete the project's Sandboxes (`kubectl -n <namespace> delete sandbox -l
-   'legion.dev/project=<project>'`), which takes each pod and each pod's disk, and wait until none
-   of the project's Sandboxes or pods is left. A pod still running beside the tmux daemon is a
-   second agent on the same claim and branch.
-2. Put each claim's session file where its pane's Oh My Pi keeps sessions, in a folder one level
-   down, under its recorded file name (`<timestamp>_<session id>.jsonl`): either at the recorded
-   path itself, or in one of the two sessions directories a launch searches.
-   The first is the pane's own, read from the environment the pane inherits:
-   `<HOME>/.omp/agent/sessions`, or `<HOME>/.omp/profiles/<profile>/agent/sessions` when the
-   daemon's environment or `pane_env` sets `OMP_PROFILE` or `PI_PROFILE`, or
-   `$XDG_DATA_HOME/omp[/profiles/<profile>]/sessions` when that directory already exists.
-   The second, searched after it, is `<state_dir>/home/.local/share/omp[/profiles/<profile>]/sessions`, the sessions directory of a pane whose `XDG_DATA_HOME` is `<state_dir>/home/.local/share`, again only when it already exists; a session found there is resumed where it is, and the launch warns, naming that directory.
-   A profile named only inside `omp_launch_prefix` is not read in either.
-   Under `runtime.tmux.pane_user`, put the file in the pane user's own sessions directory alone,
-   the first of the two with `<HOME>` the pane user's home and `$XDG_DATA_HOME` only what
-   `pane_env` sets, as a file that user owns, in a folder that user can read: its agent reads the
-   file and writes on to it.
-   A pod's recorded path stands under none of the directories a pane under a pane user keeps its
-   own data in, so the launch carries the file from there only where it stands one folder below a
-   sessions directory of the daemon's own panes, and the search after that reads the pane user's
-   own directory alone
-   ([Running panes as their own user](#running-panes-as-their-own-user)): a file at the recorded
-   path, or under `<state_dir>/home/.local/share/omp[/profiles/<profile>]/sessions`, is found
-   nowhere, and its claim starts a fresh agent.
-   A session the Kubernetes runtime kept in its session database
-   (`runtime.kubernetes.session_store`) is not carried: no command writes its row out as a file,
-   so its claim starts a fresh agent from the issue's pushed branch and committed handoffs.
-3. Set `runtime.tmux.take_over: kubernetes` and boot the tmux daemon with the same Postgres.
-   Each claim whose recorded process is a pod is reported gone, displaced, and relaunched in a
-   pane, charged nothing, on its session when step 2 put its file in a place it names for this
-   deployment, searched by file name or session id.
-   A session found nowhere starts a fresh agent, uncharged, which registers a session of its own;
-   the loss is posted on the issue and told to its architect, to the controller and to the new
-   agent in its own prompt.
-   That holds whether or not `take_over` is set — a session no store holds is gone whichever
-   runtime last wrote it — so what this key buys is the takeover of the other runtime's locators:
-   a claim whose pod this daemon cannot see is resumed without waiting that process out.
-   Each workspace is provisioned before its first launch.
-4. Retry what failed to launch meanwhile, once the cause is gone: `legion claims retry --failed`,
-   with the daemon's own release of `legion`
-   (an architect relaunches on its session, or on a new one once supervise's `forgetSession` has
-   dropped it; a phase worker whose issue is held for its own role retries that phase).
-5. Remove `take_over` once every running claim has relaunched in a pane and no claim still needs to resume a session the Kubernetes daemon ended.
-   After that, the tmux daemon refuses to resume a session using a locator from the other runtime.
-   A tmux daemon pointed at a store a Kubernetes daemon still drives waits at least 90 seconds for that daemon's hold and then stops, with or without `take_over`.
-
-`legion project release` does not serve this move. It releases a project's pods for a move between
-Kubernetes clusters, and no test boots a daemon of the tmux runtime after a release, so take step 1
-by hand as it says.
 
 ## Rotating broker-held App keys
 
