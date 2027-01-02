@@ -13,6 +13,8 @@
 //   sample-full-builds [--interval <s>] [--duration <s>]
 //   gc                                        one gc pass over the pod store (R5); one JSON line
 //   gc-loop [--ensure]                        the pod store's gc loop: its state (0 running, 3 stopped), or start it
+//   store-state [--json]                      the pod store's census (c-r19): per repository its counted bytes, limit
+//                                             and bases; one JSON line. 0 ok, 1 a repository unread, 3 no store or empty
 //
 // The pod store is CODEGRAPH_BASES_STORE when it is set (sami-devbox host sessions set it), else
 // /legion/scratch/data/codegraph-shared where /legion/scratch/data exists, else /work/.codegraph-shared where /work
@@ -105,6 +107,8 @@ const COMMANDS = {
   trigger: lazy("./trigger.mjs"),
   gc: async (args, env) => (await import("./lib/gc.mjs")).main(["gc", ...args], env),
   "gc-loop": async (args, env) => (await import("./lib/gc.mjs")).main(["gc-loop", ...args], env),
+  "store-state": async (args, env) =>
+    (await import("./lib/gc.mjs")).main(["store-state", ...args], env),
 };
 
 async function main() {

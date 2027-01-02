@@ -1,15 +1,14 @@
 // gc of the pod store (R5): its rules on stored bases, the store setting, and the loop's pass.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { loopPass } from "../lib/gc.mjs";
-import { collectRepository, storeLockPath, storeRoot } from "../lib/podstore.mjs";
+import { collectRepository, storeRoot } from "../lib/podstore.mjs";
 import { ENGINE, ID, REPO } from "./flow-helpers.mjs";
-import { env, HERE, run, tmpdir } from "./helpers.mjs";
-import { ENGINE2, fakeBase, gen, generationsIn, holdBase } from "./store-helpers.mjs";
+import { env, run, tmpdir } from "./helpers.mjs";
+import { ENGINE2, fakeBase, gen, generationsIn, holdBase, lockStore } from "./store-helpers.mjs";
 
 test("gc keeps the newest base of each engine and each held base, and deletes the others; a withdrawn base is never the newest", async () => {
   const store = path.join(tmpdir("cgb-rules."), "store");
@@ -110,24 +109,8 @@ test("a repository whose gc pass fails is reported, and the pass goes on to the 
   );
   const unused = fakeBase(store, gen(1), 1);
   const newer = fakeBase(store, gen(2), 2);
-  const locker = spawn(
-    process.execPath,
-    [
-      "--input-type=module",
-      "-e",
-      `const { lockFile } = await import(${JSON.stringify(path.join(HERE, "..", "lib", "holds.mjs"))});
-      globalThis.lock = await lockFile(${JSON.stringify(storeLockPath(store, FIRST, 7))}, {});
-      process.stdout.write("locked\\n");
-      setInterval(() => {}, 1000);`,
-    ],
-    { stdio: ["ignore", "pipe", "inherit"] }
-  );
-  const ended = new Promise((resolve) => locker.on("close", resolve));
+  const locker = await lockStore(store, FIRST, 7);
   try {
-    await new Promise((resolve, reject) => {
-      locker.stdout.on("data", (d) => String(d).includes("locked") && resolve());
-      locker.on("close", () => reject(new Error("the locker ended before it took the lock")));
-    });
     const result = run(["gc"], e);
     assert.equal(
       result.code,
@@ -145,7 +128,7 @@ test("a repository whose gc pass fails is reported, and the pass goes on to the 
       `REPO's pass ran after FIRST's failed: ${unused} is gone`
     );
   } finally {
-    locker.kill("SIGTERM");
-    await ended;
+    locker.child.kill("SIGTERM");
+    await locker.ended;
   }
 });

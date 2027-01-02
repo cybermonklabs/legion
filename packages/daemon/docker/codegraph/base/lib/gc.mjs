@@ -15,7 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { engineRoot, readEngine } from "./engine.mjs";
 import { isHeld, processAlive, procStat } from "./holds.mjs";
-import { collectRepository, storeRepositories, storeRoot } from "./podstore.mjs";
+import { collectRepository, storeRepositories, storeRoot, storeState } from "./podstore.mjs";
 
 export const INTERVAL_MS = 30 * 60 * 1000;
 const SLICE_MS = 5000;
@@ -214,6 +214,15 @@ export async function main(args, env) {
     });
     process.stdout.write(`${JSON.stringify(result)}\n`);
     return result.failed.length > 0 ? 1 : 0;
+  }
+  if (command === "store-state") {
+    // One JSON line whatever the flags; --json names that form for the census scripts.
+    const result = await storeState(storeRoot(env), {
+      isWithdrawn: withdrawalMarks(env),
+      waitSeconds: lockWaitSeconds(env),
+    });
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+    return { ok: 0, partial: 1 }[result.state] ?? 3;
   }
   if (rest.includes("--run")) return runLoop(env);
   if (rest.includes("--ensure")) {

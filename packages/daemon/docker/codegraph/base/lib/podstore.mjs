@@ -222,10 +222,19 @@ function stagingOf(repoDir) {
   });
 }
 
-// The store of one repository over all engines: its bases with their bytes, raw size, hold, withdrawal and whether each
-// is the newest of its engine that is not withdrawn; its staging directories; the bytes they count against the limit;
-// the largest raw base. isWithdrawn(root, repo, repositoryId, engineHash, generation) reads the withdrawal marks (R20).
-export function repositoryState(root, repo, repositoryId, { isWithdrawn = notWithdrawn } = {}) {
+// The store of one repository over all engines: its bases with their bytes, raw size, reads, withdrawal and whether
+// each is the newest of its engine that is not withdrawn; its staging directories; the bytes they count against the
+// limit; the largest raw base. isWithdrawn(root, repo, repositoryId, engineHash, generation) reads the withdrawal marks
+// (R20). A base's reads: heldByCommand, a running command's hold; readByRecord(repoDir, base), a shared-page checkout
+// index that reads it through a reader record (PR C; none here). held, either read, is what R5 and its v46 exception
+// test. counted: spec v48 R19 counts a base that only reader records read as part of those checkout indexes, not
+// toward the store limit, also when it is its engine's newest base; bytes sums the counted bases and the staging.
+export function repositoryState(
+  root,
+  repo,
+  repositoryId,
+  { isWithdrawn = notWithdrawn, readByRecord = noRecordReaders } = {}
+) {
   const bases = [];
   const staging = [];
   for (const engineHash of engineHashes(root)) {
@@ -243,15 +252,21 @@ export function repositoryState(root, repo, repositoryId, { isWithdrawn = notWit
       try {
         raw = fs.statSync(b.db).size;
       } catch {}
+      const heldByCommand = isHeld(holdPath(repoDir, b.generation));
+      const byRecord = readByRecord(repoDir, b);
+      const isNewest = b.generation === newest;
       bases.push({
         ...b,
         engineHash,
         repoDir,
         raw,
         bytes: treeBytes(b.dir),
-        newest: b.generation === newest,
+        newest: isNewest,
         withdrawn: withdrawn.has(b.generation),
-        held: isHeld(holdPath(repoDir, b.generation)),
+        heldByCommand,
+        readByRecord: byRecord,
+        held: heldByCommand || byRecord,
+        counted: !(byRecord && !heldByCommand),
       });
     }
     for (const s of stagingOf(repoDir)) {
@@ -262,12 +277,18 @@ export function repositoryState(root, repo, repositoryId, { isWithdrawn = notWit
     }
   }
   const bytes =
-    bases.reduce((sum, b) => sum + b.bytes, 0) + staging.reduce((sum, s) => sum + s.counted, 0);
+    bases.filter((b) => b.counted).reduce((sum, b) => sum + b.bytes, 0) +
+    staging.reduce((sum, s) => sum + s.counted, 0);
   const largestRaw = bases.reduce((max, b) => Math.max(max, b.raw, b.entry?.raw?.size ?? 0), 0);
   return { bases, staging, bytes, largestRaw, limitBytes: 2 * largestRaw };
 }
 
 function notWithdrawn() {
+  return false;
+}
+
+// No reader records on this branch: PR C reads <repoDir>/readers here.
+function noRecordReaders() {
   return false;
 }
 
@@ -371,6 +392,51 @@ export async function collectRepository(
     () => collectLocked(root, repo, repositoryId, { isWithdrawn, engineHash }),
     { waitSeconds: waitSeconds ?? STORE_LOCK_WAIT_SECONDS }
   );
+}
+
+// The census of the store at root (c-r19 after the rollout): for each repository, read under its store lock, the bytes
+// that count toward R19's limit, the limit, and each base's engine, generation, newest, reads and counted. state is "ok",
+// "partial" (a repository could not be read; it is in failed), "empty" (a store with no repository) or "no-store".
+export async function storeState(root, { isWithdrawn, waitSeconds } = {}) {
+  if (!isDir(root)) return { state: "no-store", store: root, repositories: [], failed: [] };
+  const repositories = [];
+  const failed = [];
+  for (const { repo, repositoryId } of storeRepositories(root))
+    try {
+      const s = await withLockFile(
+        storeLockPath(root, repo, repositoryId),
+        () => repositoryState(root, repo, repositoryId, { isWithdrawn }),
+        { waitSeconds: waitSeconds ?? STORE_LOCK_WAIT_SECONDS }
+      );
+      repositories.push({
+        repo,
+        repositoryId,
+        bytes: s.bytes,
+        limitBytes: s.limitBytes,
+        overLimit: s.bytes > s.limitBytes,
+        bases: s.bases.map((b) => ({
+          engineHash: b.engineHash,
+          generation: b.generation,
+          newest: b.newest,
+          withdrawn: b.withdrawn,
+          held: b.held,
+          heldByCommand: b.heldByCommand,
+          readByRecord: b.readByRecord,
+          counted: b.counted,
+          bytes: b.bytes,
+        })),
+        staging: s.staging.map((x) => ({
+          engineHash: x.engineHash,
+          generation: x.generation,
+          live: x.live,
+          countedBytes: x.counted,
+        })),
+      });
+    } catch (error) {
+      failed.push({ repo, repositoryId, error: String(error?.message ?? error) });
+    }
+  const state = failed.length > 0 ? "partial" : repositories.length === 0 ? "empty" : "ok";
+  return { state, store: root, repositories, failed };
 }
 
 function wholeBase(stored) {
