@@ -838,8 +838,9 @@ func TestGitHubReadinessSlowRepositoryHoldsNoOther(t *testing.T) {
 // census. Another transaction holds the repository row of acme/widgets, so its first read waits
 // at the claim of its pushes, before its bound begins. The first read of acme/other ends complete,
 // and a second transaction then holds its repository row. Its second read, one interval later,
-// comes to its completion stamp, which waits for the row, and the read's bound runs out while the
-// stamp waits, as the stamp has a limit of its own. The first transaction then lets acme/widgets
+// gets GitHub's answer ten seconds before its bound and comes to its completion stamp, which waits
+// for the row; the read's bound runs out while the stamp waits, as the stamp has a limit of its
+// own, thirty seconds from its start. The first transaction then lets acme/widgets
 // go: its first read ends complete. The census pass ends at once, with no error, and cuts the
 // stamp short while the row is still held: the census of that second read names the cancel, not
 // the database's statement timeout. acme/other stays owed as after its first read. The GitHub
@@ -912,6 +913,7 @@ func TestGitHubReadinessSweepEndCutsShortAStampPastItsBound(t *testing.T) {
 	testwait.Receive(t, "GitHub holding the second read of "+fast, fastHeld)
 	fastPID, releaseFast := holdReadinessRow(t, r, fast)
 	defer releaseFast()
+	sweepClock.Set(bound.Add(-10 * time.Second))
 	answerFast()
 	testwait.Until(t, "the stamp of the second read of "+fast+" waiting for its row", readinessWaitsFor(t, r, fastPID, "where w.repo = $1 for no key update"))
 	sweepClock.Set(bound)
