@@ -1792,6 +1792,12 @@ So the order search of session mail has no message of this kind in it, and `nati
 `kept` says that nobody knows yet whether the message is stored: the library sends the same message again by itself until it knows, and `later` has the last word.
 An agent that sent a kept message again by itself would send it twice, so its host says that there is no need to.
 
+- A second call with the key of an earlier one is that message: it has its id, and where that message still waits, its answer.
+  A session that starts anew has forgotten its keys, and then only the reader's own check of the key is left.
+
+- A message that is refused or given up says whether a try of it had no answer (`may_be_stored`).
+  Its agent then hears that it may have arrived, and not that it did not.
+
 - Each try has the same id, so the log takes the message once, whatever got lost on the way.
   Each try also has the same reply address, so a late answer to an earlier one still counts.
 

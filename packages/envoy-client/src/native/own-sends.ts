@@ -39,7 +39,7 @@ export type SendTarget =
 export interface SendRequest {
   readonly to: SendTarget;
   readonly said: SessionSendText;
-  /** The sender's own name for the message. */
+  /** The sender's own name for the message. A second call with it for the same target sends no second message. */
   readonly key?: string;
   /** The address of the task subagent that speaks. */
   readonly subagent?: string;
@@ -47,8 +47,13 @@ export interface SendRequest {
   readonly roles?: readonly string[];
 }
 
-/** What a message that is not stored says of itself. Nobody knows of one that was given up whether it is stored. */
-export interface GivenUpSend {
+interface Doubt {
+  /** A try of the message had no answer, so the message may be stored all the same. */
+  readonly may_be_stored?: true;
+}
+
+/** A message that the library stopped trying to send. */
+export interface GivenUpSend extends Doubt {
   readonly id: string;
   readonly outcome: "given-up";
   readonly to: SendTarget;
@@ -57,10 +62,8 @@ export interface GivenUpSend {
 
 /** The last word about a message. `detail` says more about a refusal by the form, and holds nothing of the message. */
 export type SendEnd =
-  | ({ readonly id: string; readonly detail?: string } & Exclude<
-      SessionSendOutcome,
-      { readonly outcome: "again" }
-    >)
+  | ({ readonly id: string; readonly detail?: string } & Doubt &
+      Exclude<SessionSendOutcome, { readonly outcome: "again" }>)
   | GivenUpSend;
 
 /** With `kept` the library goes on sending the message by itself, and `later` has the last word about it. */
@@ -113,23 +116,31 @@ interface Open {
   readonly id: string;
   readonly to: SendTarget;
   readonly form: (rights: CanonicalScope) => SessionSend;
+  readonly first: Promise<SendAnswer>;
   readonly answer: (answer: SendAnswer) => void;
   formed: { readonly send: SessionSend; readonly context: string } | undefined;
   bytes: number;
   tries: number;
   notBefore: number;
+  isPosted: boolean;
+  isInDoubt: boolean;
   reason: string;
   later: ((end: SendEnd) => void) | undefined;
   cancel: () => void;
   forget: () => void;
 }
 
+const KEYS_REMEMBERED = 1_000;
+const STORED_NOTHING: string = "stream_full" satisfies SessionSendWait;
 const nothing = (): void => {};
+const doubtOf = ({ isPosted, isInDoubt }: Open): Doubt =>
+  isPosted || isInDoubt ? { may_be_stored: true } : {};
 const sizeOf = (text: string): number => new TextEncoder().encode(text).length;
 
 export class OwnSends implements SessionSends {
   readonly #options: OwnSendsOptions;
   readonly #open = new Map<string, Open>();
+  readonly #ids = new Map<string, string>();
   readonly #givenUp: GivenUpSend[] = [];
   readonly #closed = Promise.withResolvers<readonly GivenUpSend[]>();
   #bytes = 0;
@@ -152,7 +163,9 @@ export class OwnSends implements SessionSends {
   }
 
   send = async (request: SendRequest): Promise<SendAnswer> => {
-    const id = randomToken();
+    const id = this.#idOf(request);
+    const standing = this.#open.get(id);
+    if (standing !== undefined) return standing.first;
     const refused = (reason: SessionSendRefusal, detail?: string): SendAnswer => ({
       id,
       outcome: "refused",
@@ -176,11 +189,14 @@ export class OwnSends implements SessionSends {
       id,
       to: request.to,
       form,
+      first: first.promise,
       answer: first.resolve,
       formed,
       bytes,
       tries: 0,
       notBefore: 0,
+      isPosted: false,
+      isInDoubt: false,
       reason: "unavailable" satisfies SessionSendWait,
       later: undefined,
       cancel: nothing,
@@ -208,7 +224,7 @@ export class OwnSends implements SessionSends {
   giveUp(): void {
     for (const open of [...this.#open.values()]) {
       const { id, to, reason } = open;
-      const end: GivenUpSend = { id, outcome: "given-up", to, reason };
+      const end: GivenUpSend = { id, outcome: "given-up", to, reason, ...doubtOf(open) };
       if (this.#closeBy !== undefined) this.#givenUp.push(end);
       this.#end(open, end);
     }
@@ -237,7 +253,23 @@ export class OwnSends implements SessionSends {
 
   refusedAt(subject: string): void {
     for (const open of [...this.#open.values()])
-      if (open.formed?.send.subject === subject) this.#refuse(open, "outside_grant");
+      if (open.formed?.send.subject === subject) {
+        open.isPosted = false;
+        this.#refuse(open, "outside_grant");
+      }
+  }
+
+  #idOf({ to, key }: SendRequest): string {
+    if (key === undefined) return randomToken();
+    const name = JSON.stringify([to, key]);
+    const id = this.#ids.get(name) ?? randomToken();
+    this.#ids.delete(name);
+    this.#ids.set(name, id);
+    for (const oldest of this.#ids.keys()) {
+      if (this.#ids.size <= KEYS_REMEMBERED) break;
+      this.#ids.delete(oldest);
+    }
+    return id;
   }
 
   #formOf(id: string, { to, said, key, subagent, roles }: SendRequest): Open["form"] {
@@ -276,9 +308,11 @@ export class OwnSends implements SessionSends {
     }
     const send = this.#formed(open, link);
     if (send === undefined) return;
+    open.isPosted = true;
     try {
       open.forget = link.post(open.to.kind, open.id, send, (reply) => this.#hear(open, reply));
     } catch (error) {
+      open.isPosted = false;
       if (error instanceof InvalidArgumentError) this.#refuse(open, "too_large");
       else this.#again(open, "unavailable");
       return;
@@ -311,8 +345,12 @@ export class OwnSends implements SessionSends {
       open.to.kind === "role"
         ? roleSendOutcome(open.formed?.send.publication_id ?? "", reply)
         : agentSendOutcome(reply);
-    if (outcome.outcome === "again") this.#again(open, outcome.reason, outcome.after_ms);
-    else this.#end(open, { id: open.id, ...outcome });
+    if (outcome.outcome === "stored") this.#end(open, { id: open.id, ...outcome });
+    else {
+      if (outcome.outcome === "refused" || outcome.reason === STORED_NOTHING) open.isPosted = false;
+      if (outcome.outcome === "again") this.#again(open, outcome.reason, outcome.after_ms);
+      else this.#end(open, { id: open.id, ...outcome, ...doubtOf(open) });
+    }
   }
 
   #again(open: Open, reason: string, afterMs = 0): void {
@@ -339,6 +377,7 @@ export class OwnSends implements SessionSends {
       outcome: "refused",
       reason,
       ...(detail === undefined ? {} : { detail }),
+      ...doubtOf(open),
     });
   }
 
@@ -349,8 +388,10 @@ export class OwnSends implements SessionSends {
     const wasKept = open.later !== undefined;
     if (end.outcome === "stored") {
       if (wasKept) this.#options.log("info", sessionSendLine("stored", end.id));
-    } else if (wasKept || end.outcome === "given-up")
-      this.#options.log("warn", `Envoy send not stored: ${end.id} (${end.reason})`);
+    } else if (wasKept || end.outcome === "given-up") {
+      const known = end.may_be_stored === true ? "may be stored" : "not stored";
+      this.#options.log("warn", `Envoy send ${known}: ${end.id} (${end.reason})`);
+    }
     (open.later ?? open.answer)(end);
     this.#lookForClose();
   }
@@ -370,5 +411,7 @@ export class OwnSends implements SessionSends {
     open.cancel();
     open.forget();
     open.forget = nothing;
+    if (open.isPosted) open.isInDoubt = true;
+    open.isPosted = false;
   }
 }

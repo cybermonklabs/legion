@@ -112,7 +112,8 @@ test("a message kept for a project that the session loses is refused once it has
   b.change(rightsTo("OPS"));
   await b.run(1_000);
   expect(word.end).toMatchObject({ outcome: "refused", reason: "outside_grant" });
-  expect(b.logs).toContain(`Envoy send not stored: ${word.end?.id} (outside_grant)`);
+  expect(word.end).toMatchObject({ may_be_stored: true });
+  expect(b.logs).toContain(`Envoy send may be stored: ${word.end?.id} (outside_grant)`);
 });
 
 test("a message to a role goes out under the session's present rights with its own id", async () => {
@@ -144,6 +145,44 @@ test("a message to a team goes out again with the same bytes, also under other r
   const [first, second] = b.tries.map(({ at: _at, ...bytes }) => bytes);
   expect(first?.subject).toBe("notifications.team.ops.all");
   expect(second).toEqual(first);
+});
+
+test("a second call with the key of a message is that message, also while it waits", async () => {
+  const b = await started();
+  const named = { ...toPeer(), key: "once" };
+  b.turns.push("is silent");
+  const first = b.links.sends.send(named);
+  const waiting = await b.sent(named, 10_500);
+  expect(waiting).toBe(await first);
+  expect(waiting.outcome).toBe("kept");
+  await b.run(2_000);
+  expect(b.tries).toHaveLength(2);
+  expect(await b.sent(named)).toMatchObject({ id: waiting.id, outcome: "stored", repeat: true });
+  expect(b.stored).toHaveLength(1);
+  const other = await b.sent({ ...toPeer(), key: "twice" });
+  expect(other.id).not.toBe(waiting.id);
+  expect(b.stored).toHaveLength(2);
+});
+
+test("a refused message says that it may be stored only where an earlier try had no answer", async () => {
+  const b = await started();
+  const refusedAfter = async (...turns: typeof b.turns) => {
+    b.turns.push(...turns, { fails: 403 });
+    const word = lastWord(await b.sent(toReviewer(), 10_500));
+    await b.run(20_000);
+    return word.end;
+  };
+  expect(await refusedAfter("is silent")).toMatchObject({ outcome: "refused", may_be_stored: true });
+  b.turns.push({ fails: 403 });
+  expect(await b.sent(toReviewer())).not.toHaveProperty("may_be_stored");
+  b.connection?.break();
+  await b.run(10);
+  const unsent = lastWord(await b.sent(toPeer()));
+  const closing = b.links.sends.close(1_000);
+  await b.run(1_500);
+  await closing;
+  expect(unsent.end).toMatchObject({ outcome: "given-up" });
+  expect(unsent.end).not.toHaveProperty("may_be_stored");
 });
 
 test("a fault of the role service is waited for, and its refusal is not", async () => {
@@ -225,7 +264,7 @@ test("the end waits for what is kept, and gives up by name what has no answer in
   const givenUp = await closing;
   expect(words.map(({ end }) => end?.outcome).sort()).toEqual(["given-up", "stored"]);
   expect(givenUp).toMatchObject([{ outcome: "given-up", to: { session: PEER } }]);
-  expect(b.logs.at(-1)).toBe(`Envoy send not stored: ${givenUp[0]?.id} (no_acknowledgement)`);
+  expect(b.logs.at(-1)).toBe(`Envoy send may be stored: ${givenUp[0]?.id} (no_acknowledgement)`);
   const made = b.tries.length;
   await b.run(600_000);
   expect(b.tries).toHaveLength(made);
