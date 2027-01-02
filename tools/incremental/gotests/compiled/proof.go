@@ -98,9 +98,21 @@ func (p *Program) prove(l *linked, whole bool) *proof {
 	if len(v.later) == 0 {
 		return v
 	}
+	// Which places are taken already, of those that such functions can have: they are few, and the symbols that stand somewhere are many.
+	can := map[uint64]bool{}
+	for _, n := range v.later {
+		o, i := p.at(n)
+		first, more := v.l.under(o.name(i), o.version(i), o.isText(i))
+		can[first.at] = true
+		for _, one := range more {
+			can[one.at] = true
+		}
+	}
 	v.taken = map[uint64]bool{}
 	for _, at := range v.at {
-		v.taken[at] = true
+		if (at != 0 || can[0]) && can[at] {
+			v.taken[at] = true
+		}
 	}
 	for _, n := range v.later {
 		if err := readable(func() error { return v.find(p.at(n)) }); err != nil {
