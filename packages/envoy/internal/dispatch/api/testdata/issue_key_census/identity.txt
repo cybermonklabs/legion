@@ -44,6 +44,14 @@ path agent-tokens/{id} none
 path credential-grants/{id} none
 path credential-requests/{id} none
 path machine-logins/{id} none
+path session-moves/{session_id} none
 path signins/{id} none
 path tokens/{id} none
+sessionmoves.MoveRecord generation none
+sessionmoves.MoveRecord legacy_source_sandbox_uid none
+sessionmoves.MoveRecord person none
+sessionmoves.MoveRecord sandbox_uid none
+sessionmoves.MoveRecord state none
+sessionmoves.NewReservation registration_proof none
+sessionmoves.NewReservation sandbox_uid none
 wire.MachineLookupRequest code none

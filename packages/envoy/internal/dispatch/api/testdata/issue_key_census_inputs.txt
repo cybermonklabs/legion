@@ -3,6 +3,7 @@
 # differ. .github/scripts/ci-required.py reads this list at the comparison base and runs the census
 # part when one of these packages changes.
 packages/envoy/dispatchops/priorities
+packages/envoy/dispatchops/sessionmoves
 packages/envoy/dispatchwire/documents
 packages/envoy/dispatchwire/issues
 packages/envoy/dispatchwire/legion
