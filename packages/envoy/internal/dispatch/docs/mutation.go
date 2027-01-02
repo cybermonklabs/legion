@@ -115,12 +115,8 @@ func (s *Service) treeAfterWrite(op *liveOperation, edit *batchWrite, wroteOnce 
 func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, rendered *pmdoc.RenderedDocument, contentChanged bool, rendering publishedRendering) error {
 	var update []byte
 	var version persistence.Version
-	if op.write.cold && !op.write.rebuilt && needsDecodeCapCheck(op.fork) {
-		fork, err := s.rebuildFork(ctx, op.write, op.updates)
-		if err != nil {
-			return err
-		}
-		op.fork = fork
+	if needsDecodeCapCheck(op.fork) {
+		op.fork = op.write.joinTypedText()
 	}
 	if refusal := refuseUndecodable(op.fork); refusal != nil {
 		if op.capRebuild == capRebuildNone {

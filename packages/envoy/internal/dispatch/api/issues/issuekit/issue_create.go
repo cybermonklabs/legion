@@ -631,7 +631,7 @@ func (s *Server) openIssueCreate(
 			return opened, err
 		}
 		repo, number, _ := strings.Cut(reference, "#")
-		if err := lockGitHubIssueLink(ctx, tx, githubIssueLockKey(repo, number)); err != nil {
+		if err := lockGitHubIssueLinks(ctx, tx, []string{githubIssueLockKey(repo, number)}); err != nil {
 			return opened, err
 		}
 		_, err := externalIssueForImport(ctx, tx, input.External, input.Project, repo, number)
@@ -671,7 +671,7 @@ func (s *Server) openIssueCreate(
 		return opened, err
 	}
 	store.ClaimNewOwner(tx, store.IssueOwner(fmt.Sprintf("%s-%d", input.Project, opened.number)))
-	return opened, boardrank.LockLast(ctx, tx, input.Project)
+	return opened, boardrank.Lock(ctx, tx, input.Project)
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project

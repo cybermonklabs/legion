@@ -1298,8 +1298,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The state lane's message, a direct message to a session and an alert are no role sends, and keep their keys.
 
 - A saved publication (`outbox.first_publish`) wins as a whole, including its key, message and payload, before notice-key retention, controller read-back retention and publication.
-  A decoded saved publication with no key, no message or no valid JSON payload remains pending before any executor exit or publish, with its saved record unchanged and a durable row-and-field diagnostic that includes no payload bytes.
-  It sends nothing and borrows no fields from a new composition; later notices for that architect wait behind it until its saved field is repaired.
+  A saved publication the row cannot use remains pending before any executor exit or publish, with its saved record unchanged and a durable row-and-field diagnostic that includes no payload bytes: one with no key, no message or no valid JSON payload, one on a notice row whose payload does not decode as a notice, and a `first_publish` whose JSON does not have the shape of a saved publication.
+  A read of outbox rows reads past such a `first_publish` to the rows beside it.
+  The row sends nothing and borrows no fields from a new composition; it is retried on its own until its saved field is repaired, and later notices for that architect go past it while it holds the same bytes.
   An earlier release that queued a copy of an older id-only notice key recorded that origin in `processed_events`, under its own source and keyed by the physical copy row, in the transaction that queued it.
   Without a saved publication, that copy keeps the exact id-only key before its first recorded refusal; afterward its key names the original row, the copy's stable database `created_at` and the refusal count.
   That first refusal changes a legacy copy's base once; a timestamped copy retains the base of the attempt it copies.

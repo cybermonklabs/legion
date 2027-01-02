@@ -95,16 +95,16 @@ func (s *Server) LockRankProjects(ctx context.Context, tx pgx.Tx, write RankWrit
 		"projects", projects.all, "attempts", ParentLockAttempts)
 }
 
-// LockRankOrders locks the projects of the issues that the write can give another place, with the
-// projects of also in the same sorted call: its seeds, each issue that blocks one of them through any
-// number of links, and each issue that waits for a seed. It returns those of the projects whose order
-// holds such an issue before or after the write. The order of another project cannot move, and a new
-// revision of it would tell its readers that an issue hidden from them changed. A link that commits
-// while it waits can add a project, so it reads the set again under the locks and tries once more.
+// LockRankOrders locks the projects of the issues that the write can give another place: its seeds,
+// each issue that blocks one of them through any number of links, and each issue that waits for a
+// seed. It returns those of the projects whose order holds such an issue before or after the write.
+// The order of another project cannot move, and a new revision of it would tell its readers that an
+// issue hidden from them changed. A link that commits while it waits can add a project, so it reads
+// the set again under the locks and tries once more.
 //
 // It reads issues and links that the caller may not see, so each route that reaches it declares
 // store.OwnerFindsMovedRankOrders.
-func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, write RankWrite, actor model.Actor, also ...string) ([]string, error) {
+func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, write RankWrite, actor model.Actor) ([]string, error) {
 	projects, err := rankProjectsOf(ctx, tx, write)
 	if err != nil {
 		return nil, err
@@ -114,7 +114,7 @@ func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, write RankWrite,
 		if err != nil {
 			return nil, err
 		}
-		if err := s.Deps.Events.LockOwners(ctx, attempt, rankOrderOwners(slices.Concat(projects.all, also), actor)...); err != nil {
+		if err := s.Deps.Events.LockOwners(ctx, attempt, rankOrderOwners(projects.all, actor)...); err != nil {
 			_ = attempt.Rollback(ctx)
 			return nil, err
 		}
