@@ -2239,22 +2239,6 @@ This version does none of the work that they finish, and reads what that work wr
    This version then sends it to its own topic and to those whom an earlier try recorded, and to nobody else.
    The migration `20270102054500_waiting_controller_feed_recipients` warns of those that still wait, with their ids.
 
-   Neither the query nor that warning names a half-done unsubscribe request, so an answer of no row says nothing about those.
-   Such a request is a `subscription.remove_requested` whose payload holds `pending: true`.
-   Only an older release writes one, and it stays out of the queue.
-   This query names each one with no recorded recipients:
-
-   ```sql
-   select d.id, d.created_at, d.payload ->> 'session_id' as session_id
-   from event_delivery d
-   where d.type = 'subscription.remove_requested' and d.payload -> 'pending' = 'true' and d.published_at is null
-     and not exists (select from event_recipients_written w where w.event_id = d.id)
-   order by d.id;
-   ```
-
-   This version sends such an event to nobody while its payload holds `pending: true`, and completes none itself.
-   Where a process of an older release completes one beside this version, the event goes to its own topic alone, and the log names its id: `dispatch outbox: published an event whose write recorded no recipients`.
-
 7. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
    This version removes the columns of `events` that held how far the delivery of an event is.
    A process of a release before `legion-envoy-v102.0.0` cannot write an event beside it, even where that process starts, and what one of a release between that and `legion-envoy-v102.7.0` writes reaches nobody.

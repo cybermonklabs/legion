@@ -160,19 +160,6 @@ type recipientKey struct{ kind, addressee string }
 
 func (k recipientKey) String() string { return k.kind + " " + k.addressee }
 
-func insertPendingMentionIntent(t *testing.T, database *store.Store, event model.Event, comment, sessionID string) {
-	t.Helper()
-	target := "session:" + sessionID
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq,
-			addressee, reason, delivery, dedupe_id)
-		values ('comment', $1, $2, 1, $3, 'issue:' || $4, $5, $6, 'mention', 'steer', $7)
-	`, comment, target, event.ID, *event.IssueKey, event.Seq, sessionID,
-		model.CommentMentionIdempotencyKey(comment, target, "steer", 1)); err != nil {
-		t.Fatalf("write the pending intent of event %d's mention of %s: %v", event.ID, sessionID, err)
-	}
-}
-
 // writeEvent writes event as the server does, with its recipients as the store names them now.
 func writeEvent(t *testing.T, database *store.Store, event model.Event) model.Event {
 	t.Helper()
