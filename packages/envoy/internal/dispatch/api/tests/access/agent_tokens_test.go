@@ -353,7 +353,7 @@ func TestAPersonalTokenMayHoldReadBesidePersonOrAlone(t *testing.T) {
 	issue := apitest.DecodeBody[struct {
 		Key string `json:"key"`
 	}](t, created).Key
-	writer := apitest.MintPersonalToken(t, handler, "alice", "writer", []string{model.ScopePerson})
+	apitest.MintPersonalToken(t, handler, "alice", "writer", []string{model.ScopePerson})
 
 	for _, scopes := range [][]string{
 		{model.ScopeRead, model.ScopeApprove},
