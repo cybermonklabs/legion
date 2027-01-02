@@ -92,6 +92,12 @@ func seedCommandBar(t *testing.T, database *Store) {
 		conversationFactSQL(factsRun, factsOther)+runNodeSQL(factsRun, factsRun)+factsRunRow)
 }
 
+const filledRunRowSQL = `insert into going_runs (id, author_login, words, created_at, conversation_id) values ('` + factsNewRun + `', null, 'w', null, null);`
+
+func newRunRowSQL(conversation string) string {
+	return `insert into going_runs (id, author_login, words, created_at, conversation_id) values ('` + factsNewRun + `', 'alice@example.com', 'w', '` + factsAskedAt + `', '` + conversation + `');`
+}
+
 const factsOlderServerWrites = `insert into going_runs (id, author_login, words, created_at, conversation_id) values ('` + factsNewRun + `', 'alice@example.com', 'w', '` + factsAskedAt + `', '` + factsNewRun + `');`
 
 func itemNodeSQL(kind, id string) string {
@@ -244,6 +250,14 @@ func TestOneSourceFactsRefusedWhereOneSideChangesAlone(t *testing.T) {
 		{"the time on the node of a queued run", `update graph_nodes set made_at = now() ` + run, factsRunGuard, factsRun},
 		{"the conversation on the node of a queued run", `update graph_nodes set attributes = attributes || '{"conversation":"` + factsOther + `"}' ` + run, factsRunGuard, factsRun},
 		{"a newer fact with another conversation", conversationFactSQL(factsRun, factsOther), factsRunGuard, factsRun},
+		{"a fact with another conversation after its run", runNodeSQL(factsNewRun, factsRun) + newRunRowSQL(factsRun) + `set constraints all immediate;` + conversationFactSQL(factsNewRun, factsOther), factsRunGuard, factsNewRun},
+		{"a run in another conversation than its fact", runNodeSQL(factsNewRun, factsRun) + `set constraints all immediate;` + newRunRowSQL(factsOther), factsRunGuard, factsNewRun},
+		{"a run whose node states another conversation than its fact", runNodeAloneSQL(factsNewRun, factsOther) + conversationFactSQL(factsNewRun, factsRun) + newRunRowSQL(factsRun), factsRunGuard, factsNewRun},
+		{"a new fact that ends the conversation", strings.Replace(strings.Replace(conversationFactSQL(factsRun, factsRun), `source_event)`, `source_event, asserted)`, 1), `0);`, `1, false);`, 1), factsRunGuard, factsRun},
+		{"another conversation for a run whose state changes too", `update going_runs set state = 'stopped' ` + run + `;` + conversationFactSQL(factsRun, factsOther), factsRunGuard, factsRun},
+		{"a run that says nothing, with two conversations in the graph", runNodeAloneSQL(factsNewRun, factsOther) + conversationFactSQL(factsNewRun, factsNewRun) + filledRunRowSQL, factsRunGuard, factsNewRun},
+		{"a run that says nothing, without a fact", runNodeAloneSQL(factsNewRun, factsNewRun) + filledRunRowSQL, factsRunGuard, factsNewRun},
+		{"a run that says nothing, with a word for a conversation", runNodeSQL(factsNewRun, "word") + filledRunRowSQL, factsRunGuard, factsNewRun},
 		{"a changed fact about the conversation", `update graph_tuples set to_id = '` + factsOther + `' ` + conversation, factsRunGuard, factsRun},
 		{"an older fact about the conversation made the newest", `update graph_tuples set seq = nextval('graph_tuples_seq_seq') ` + conversation + ` and to_id = '` + factsOther + `'`, factsRunGuard, factsRun},
 		{"an ended fact about the conversation", `update graph_tuples set asserted = false ` + conversation, factsRunGuard, factsRun},
@@ -257,6 +271,55 @@ func TestOneSourceFactsRefusedWhereOneSideChangesAlone(t *testing.T) {
 			requireGuardRefused(t, commitOf(t.Context(), database, test.write), test.constraint, test.id)
 			if after := commandBarOf(t, database); after != before {
 				t.Errorf("the refused commit left\n%s\nwant\n%s", after, before)
+			}
+		})
+	}
+}
+
+func TestANewRowReadsTheGraphOnce(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedCommandBar(t, database)
+	for _, test := range []struct {
+		name, graph, row string
+		facts, runs      int64
+	}{
+		{"a queued run", runNodeSQL(factsNewRun, factsNewRun), filledRunRowSQL, 1, 1},
+		{"a short answer", requestNodeSQL(factsNewRequest), `insert into going_requests (id, words, ends_at) values ('` + factsNewRequest + `', 'w', now())`, 0, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tx, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+			write := func(sql string) map[string]int64 {
+				t.Helper()
+				if _, err := tx.Exec(t.Context(), sql); err != nil {
+					t.Fatal(err)
+				}
+				rows, err := tx.Query(t.Context(), `select relname::text, coalesce(seq_scan, 0) + coalesce(idx_scan, 0) from pg_stat_xact_user_tables
+					where schemaname = 'public' and relname in ('graph_nodes', 'graph_tuples', 'going_runs', 'going_requests')`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				counts := map[string]int64{}
+				var table string
+				var count int64
+				if _, err := pgx.ForEachRow(rows, []any{&table, &count}, func() error { counts[table] = count; return nil }); err != nil {
+					t.Fatal(err)
+				}
+				return counts
+			}
+			before, filled := write(test.graph), write(test.row)
+			if nodes, facts := filled["graph_nodes"]-before["graph_nodes"], filled["graph_tuples"]-before["graph_tuples"]; nodes != 1 || facts != 0 {
+				t.Errorf("the fill reads %d nodes and %d facts, want the node alone", nodes, facts)
+			}
+			after := write(`set constraints all immediate`)
+			for table, want := range map[string]int64{"graph_nodes": 1, "graph_tuples": test.facts, "going_runs": test.runs, "going_requests": 0} {
+				if got := after[table] - filled[table]; got != want {
+					t.Errorf("the guards read %s %d times, want %d", table, got, want)
+				}
 			}
 		})
 	}
