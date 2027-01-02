@@ -632,6 +632,11 @@ func TestSessionMail_ACopyThatCannotBeRead(t *testing.T) {
 			if u := r.host.nth(2).Item.Mail.Unreadable; u.NewerFormat {
 				t.Errorf("the host hears %+v of the second, want that it is unreadable", u)
 			}
+			for i := range 2 {
+				if u := r.host.nth(i + 1).Item.Mail.Unreadable; u.Mail.MessageID != u.MessageID || u.Mail.OriginSubject != topicOne || u.Mail.FirstAt == 0 {
+					t.Errorf("the host hears %+v, want the topic and the time of the copy too", u)
+				}
+			}
 			reasons := map[uint64]string{}
 			for _, q := range r.svc.sent(native.SessionCallVerbRefuse) {
 				reasons[q.refuse.Seq] = q.refuse.Reason.Kind

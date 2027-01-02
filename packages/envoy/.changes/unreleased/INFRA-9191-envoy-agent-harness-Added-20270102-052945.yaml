@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  envoy-agent can carry the Envoy messages of a conversation of Legion's harness: with
+  `-harness-gateway`, `-harness-token-file` and `-harness-session`, all three together, it registers
+  that conversation's session ID at Envoy, logs in at the harness's gateway as its relay service
+  (`service:envoy`) and submits each message to the conversation, with the ID it gives the message as
+  the delivery ID. It settles a message only when the gateway answers with the input's place in the
+  conversation's log, so a message that may wake starts a turn in an idle conversation and a message
+  sent again adds nothing. It keeps a message that the gateway cannot take now without holding up
+  later ones: a conversation the harness set aside, `forbidden` (which the gateway also answers while
+  the conversation's tree has no free slot), a gateway with no submit method, and a call that gets no
+  answer in 30 seconds. A message that stalls the gateway, or whose submit loses the connection a
+  second time, goes behind the others and waits some seconds. When the gateway refuses a message's
+  pictures, as invalid or too large, the message goes again once with a line of text for each
+  picture. It gives up a message that the gateway refuses for good. It ends when the gateway says the
+  conversation has ended or does not exist, and leaves that message to Envoy. In this mode it serves no
+  `envoy` command socket, so it leaves `ENVOY_AGENT_SOCKET` to the agent that starts it.
+time: 2027-01-02T05:29:45Z
+custom:
+    Issue: INFRA-9191

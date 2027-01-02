@@ -371,12 +371,14 @@ func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
 
 			message := apitest.DecodeBody[model.Message](t, response)
 			var storedBody, target string
-			if err := database.Pool.QueryRow(t.Context(), `select body, target from messages where id = $1`,
+			if err := database.Pool.QueryRow(t.Context(), `
+				select c.body, m.target from comments c join comment_mentions m on m.comment_id = c.id
+				where c.id = $1 and c.direct_session_id = 's1'`,
 				message.ID).Scan(&storedBody, &target); err != nil {
-				t.Fatalf("read stored message %s: %v", message.ID, err)
+				t.Fatalf("read stored post %s: %v", message.ID, err)
 			}
 			if storedBody != body || target != "session:s1" {
-				t.Fatalf("message %s stored for %q with body %q", message.ID, target, storedBody)
+				t.Fatalf("post %s stored for %q with body %q", message.ID, target, storedBody)
 			}
 			if row.id != nil {
 				if *row.id == "" {
@@ -1047,23 +1049,25 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 			var sent []map[string]any
 			listener := apitest.SessionListener(t, &live, &sent)
 			testcleanup.Add(t, listener.Close)
-			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+			trace := &apitest.StatementTrace{}
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Tracer: trace})
 			root, sessionReply := apitest.AgentThread(t, handler, "btw", "Can you tag the release?", "Tagged it.")
 			body := row.draw(t, database, root.ID)
 			agentHandler, agentPID := testserver.OneConnectionHandler(t, deps)
-			dismissHandler, dismissPID := heldDismissalHandler(t, deps)
+			dismissHandler, _ := heldDismissalHandler(t, deps)
 
-			hold := apitest.HoldGateRow(t, database, "the session reply alice answers",
-				"select 1 from messages where id = $1 for update", sessionReply.ID)
+			hold := apitest.HoldGateRow(t, database, "alice's read mark of the session reply",
+				"insert into user_agent_reply_read (login, session_id, reply_id) values ('alice', 's1', $1)", sessionReply.ID)
 			logged := apitest.CaptureLog(t)
 			agentReply := apitest.StartOwnAgentReply(t, agentHandler, sessionReply.ID)
 			if response, early := storetest.WaitForQueuedBehind(t, hold.Tx, agentPID, agentReply); early {
-				t.Fatalf("the reply under the Agent row answered %d %s before it queued behind its parent", response.Code, response.Body.String())
+				t.Fatalf("the reply under the Agent row answered %d %s before it queued behind the held read mark", response.Code, response.Body.String())
 			}
 			var marks []string
 			dismiss := apitest.ServeRequest(t, dismissHandler, row.method, row.route, body(t, &marks), "alice")
-			if response, early := storetest.WaitForQueuedBehind(t, hold.Tx, dismissPID, dismiss); early {
-				t.Fatalf("the Dismiss answered %d %s before it queued behind the reply", response.Code, response.Body.String())
+			dismissPID := apitest.AwaitInboxRowAttempt(t, trace, inbox.InboxDismissLockAgentRootsForTest)
+			if queued, err := storetest.QueuedBehind(t.Context(), hold.Tx, dismissPID); err != nil || queued {
+				t.Fatalf("the Dismiss's backend waits behind the reply: %t, error: %v; want a nonblocking attempt", queued, err)
 			}
 			hold.Release()
 
@@ -1094,20 +1098,14 @@ func TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal(t *testing.
 		inbox.InboxDismissReplyPrefixForTest + seed.Document, inbox.InboxDismissAgentPrefixForTest + seed.Agent,
 	})
 	second := testserver.DismissBody(t, seed.Database, "alice", []string{inbox.InboxDismissAgentPrefixForTest + seed.Agent})
-	held := apitest.HoldGateThread(t, seed.Database, seed.Document)
+	held := apitest.HoldGateThread(t, seed.Database)
 	logged := apitest.CaptureLog(t)
 	firstAnswer := apitest.ServeRequest(t, seed.Handler, http.MethodPost, "/api/v1/me/inbox/dismiss", first, "alice")
-	storetest.WaitForStatementBehind(t, seed.Database, held.Tx, inbox.InboxReadLockThreadsForTest)
+	storetest.WaitForStatementBehind(t, seed.Database, held.Tx, inbox.InboxReadLockThreadsForTest+" nowait")
 	secondAnswer := apitest.ServeRequest(t, seed.Handler, http.MethodPost, "/api/v1/me/inbox/dismiss", second, "alice")
-	apitest.AwaitWaitersBehind(t, held.Tx, 2, "both Dismisses", "the Reply thread's row", func() {
-		select {
-		case response := <-firstAnswer:
-			t.Fatalf("the first Dismiss answered %d %s before the second queued behind it", response.Code, response.Body.String())
-		case response := <-secondAnswer:
-			t.Fatalf("the second Dismiss answered %d %s without queuing at the root the first holds", response.Code, response.Body.String())
-		default:
-		}
-	})
+	if response, early := storetest.AwaitWriterInMemory(t, seed.Database, "the second Dismiss", secondAnswer); early {
+		t.Fatalf("the second Dismiss answered %d %s before the first released the root", response.Code, response.Body.String())
+	}
 	held.Release()
 
 	for _, answer := range []struct {

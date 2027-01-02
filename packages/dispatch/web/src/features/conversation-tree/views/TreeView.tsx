@@ -1,12 +1,14 @@
 import { type ReactNode, useMemo } from "react";
 
 import { KeptSelection } from "../../../components/KeptSelection";
+import { REF_PICKER_TEXT_MAX } from "../../refs/ref-picker";
+import { TreeRowWordsHeld } from "../../refs/tree-row-words";
 import type { AssembledTree } from "../assemble";
 import { READING_PAPER } from "../TreeRow";
 import { DecisionsView } from "./DecisionsView";
 import { PlanView } from "./PlanView";
 import { SpecView } from "./SpecView";
-import { planEntries } from "./tree-views";
+import { planEntries, rowWordsOf } from "./tree-views";
 import { VerificationView } from "./VerificationView";
 import { type PlanHands, ViewProvider, type ViewStep } from "./view-parts";
 import { VIEW_WORDS } from "./view-words";
@@ -56,23 +58,26 @@ export function TreeView({
     () => ({ hrefOf, issueKey, maySettle, onOpen, plan, planEntries: entries, tree }),
     [entries, hrefOf, issueKey, maySettle, onOpen, plan, tree]
   );
+  const words = useMemo(() => rowWordsOf(tree, REF_PICKER_TEXT_MAX), [tree]);
   if (view === "plan" && entries.length === 0) return null;
   const Drawn = VIEWS[view];
   return (
     <ViewProvider value={hands}>
-      <section
-        aria-label={VIEW_WORDS.labels[view]}
-        className={`@container/view w-full min-w-0 px-2 py-3 @min-[600px]/view:px-4 ${READING_PAPER}`}
-        data-conversation-tree=""
-        data-tree-view={view}
-      >
-        {children}
-        <KeptSelection within="[data-tree-view]">
-          <div>
-            <Drawn />
-          </div>
-        </KeptSelection>
-      </section>
+      <TreeRowWordsHeld words={words}>
+        <section
+          aria-label={VIEW_WORDS.labels[view]}
+          className={`@container/view w-full min-w-0 px-2 py-3 @min-[600px]/view:px-4 ${READING_PAPER}`}
+          data-conversation-tree=""
+          data-tree-view={view}
+        >
+          {children}
+          <KeptSelection within="[data-tree-view]">
+            <div>
+              <Drawn />
+            </div>
+          </KeptSelection>
+        </section>
+      </TreeRowWordsHeld>
     </ViewProvider>
   );
 }

@@ -32,18 +32,3 @@ func ItemWindowIDs(t *testing.T, database *store.Store, kind refs.ItemKind, item
 	}
 	return windows
 }
-
-func CommentBlockIDs(t *testing.T, database *store.Store, commentID string) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select block_id from comment_blocks where comment_id = $1 and position is not null order by position
-	`, commentID)
-	if err != nil {
-		t.Fatalf("read the blocks of comment %s: %v", commentID, err)
-	}
-	blocks, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the blocks of comment %s: %v", commentID, err)
-	}
-	return blocks
-}
