@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/catchup/topics"
 	"github.com/sjawhar/envoy/internal/ghrename"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -33,6 +34,8 @@ const (
 	RetryMax       = 30 * time.Second
 	SignInRetryMin = 2 * time.Second
 	SignInRetryMax = 10 * time.Second
+
+	saysWhyWithin = 200 * time.Millisecond
 )
 
 // MoveUnknown is counted beside the cases of lists.
@@ -126,21 +129,55 @@ func (e *Refused) Error() string {
 	return "calls: refused with " + e.Code
 }
 
+type soonAgain struct{ error }
+
+func (s soonAgain) Unwrap() error { return s.error }
+
+func againSoon(err error, soon bool) error {
+	if err == nil || !soon {
+		return err
+	}
+	return soonAgain{err}
+}
+
+// Soon gives err the shortest time of Wait, for a call that failed while a connection of its service was lost or made
+// anew. An error that says that others had taken all places keeps its time.
+func Soon(err error) error {
+	var again *lists.TryAgain
+	behindOthers := errors.Is(err, stores.ErrNoPlace) || errors.As(err, &again) && again.Crowded
+	return againSoon(err, !behindOthers)
+}
+
+func (c *Calls) privateProjects(ctx context.Context, conns stores.Conns, store *stores.Store) visible.PrivateList {
+	defer store.NotesWait(time.Now())
+	return c.settings.Private.List(ctx, conns)
+}
+
+func inTimeToSayWhy(ctx context.Context) (context.Context, context.CancelFunc) {
+	ends, limited := ctx.Deadline()
+	if !limited {
+		return ctx, func() {}
+	}
+	return context.WithDeadline(ctx, ends.Add(-saysWhyWithin))
+}
+
 // Wait is when the caller of a failed call may ask again, and whether the record has no room for a gap. The time is
-// drawn at random between Min and Max. It is shorter for a sign-in that waited behind others, and shortest where the
-// list is being written, since that is soon over.
+// drawn at random between Min and Max. It is shorter for a sign-in that waited behind others. It is shortest where the
+// list is being written, since that is soon over, where the call has waited long for a store, or for Mail a place, and
+// for an error of Soon.
 func Wait(err error) (after time.Duration, gapsFull bool) {
 	var again *lists.TryAgain
-	if !errors.As(err, &again) {
-		return between(RetryMin, RetryMax), false
+	decidesLater := errors.As(err, &again)
+	gapsFull = decidesLater && again.GapsFull
+	switch {
+	case errors.As(err, new(soonAgain)):
+		return between(shortRetryMin, shortRetryMax), gapsFull
+	case decidesLater && again.Crowded:
+		return between(SignInRetryMin, SignInRetryMax), gapsFull
+	case decidesLater && errors.Is(err, lists.ErrBeingWritten):
+		return between(shortRetryMin, shortRetryMax), gapsFull
 	}
-	if again.Crowded {
-		return between(SignInRetryMin, SignInRetryMax), again.GapsFull
-	}
-	if errors.Is(err, lists.ErrBeingWritten) {
-		return between(shortRetryMin, shortRetryMax), again.GapsFull
-	}
-	return between(RetryMin, RetryMax), again.GapsFull
+	return between(RetryMin, RetryMax), gapsFull
 }
 
 func overtaken(err error) bool {

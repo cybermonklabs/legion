@@ -161,6 +161,9 @@ func (s *Service) Looks() (looks int) {
 	return looks
 }
 
+// CallsUnderWay is how many calls of verb hold a place now.
+func (s *Service) CallsUnderWay(verb string) int { return len(s.served[s.servedAt(verb)].places) }
+
 // FillCalls takes each place of the calls of verb until release.
 func (s *Service) FillCalls(verb string) (release func()) {
 	return fill(s.served[s.servedAt(verb)].places)
@@ -393,6 +396,11 @@ func (s *Service) AnsweringLogin() *nats.Conn { return s.standing().answer.Conn 
 func (s *Service) StorageLogin() *nats.Conn { return s.standing().store.Conn }
 
 func (s *Service) NativeStorageLogin() *nats.Conn { return s.standing().nativeStore.Conn }
+
+// BeginsJudged is how each mail and list begins: it waits for a lost storage login.
+func (s *Service) BeginsJudged(ctx context.Context) error {
+	return (&judging{p: s.standing()}).begin(ctx)
+}
 
 func (s *Service) HoldRequests() (release func()) {
 	for range cap(s.inside) {

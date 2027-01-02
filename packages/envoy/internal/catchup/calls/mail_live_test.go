@@ -5,8 +5,10 @@ package calls
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -835,7 +837,7 @@ func TestAWithheldCopyIsNotedBeforeThePage(t *testing.T) {
 	during := func(change func()) answer {
 		t.Helper()
 		release, answers, ctx := make(chan struct{}), make(chan answer, 1), s.context()
-		relay.HoldNext(release)
+		relay.HoldNextAndRepeats(release)
 		go func() {
 			page, err := s.mailOf(ctx, slow, session, nil)
 			answers <- answer{page, err}
@@ -870,6 +872,112 @@ func TestAWithheldCopyIsNotedBeforeThePage(t *testing.T) {
 	require.ErrorAs(t, read.err, &again, "the mailboxes are not those at which the page began")
 	require.Zero(t, read.page)
 	require.Empty(t, s.numbersIn(session).Withheld, "what such a page has found proves nothing")
+}
+
+func TestACallThatWaitedForASilentStoreComesBackSoon(t *testing.T) {
+	for _, row := range []struct {
+		name          string
+		within        time.Duration
+		breaks, lists bool
+	}{
+		{"the_store_stays_silent", 3 * time.Second, false, false},
+		{"the_connection_breaks_meanwhile", time.Minute, true, false},
+		{"the_store_stays_silent_for_a_list", 3 * time.Second, false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := startRig(t)
+			s := stock(r)
+			const session = "ses_a"
+			base := &s.signIn(session, ownTopic).SessionListBase
+			value := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], valueRead+"KV_"+native.FanoutBucket)
+			state := testnats.StartUnansweredRelayOn(t, value.URL(), "$JS.API.STREAM.INFO.KV_"+native.FanoutBucket)
+			silent := s.equips(s.startReplica(state.URL()))
+			value.Arm(math.MaxInt)
+			state.Arm(math.MaxInt)
+			ctx, cancel := context.WithTimeout(s.context(), row.within)
+			defer cancel()
+			failed := make(chan error, 1)
+			asks := func() error {
+				_, err := s.mailOf(ctx, silent, session, nil)
+				return err
+			}
+			if caller := callerOf(t, session, fullScope); row.lists {
+				asks = func() error {
+					_, err := silent.calls.List(ctx, silent.conn, caller, native.SessionListRequest{Base: base}, noPresence)
+					return err
+				}
+			}
+			go func() { failed <- asks() }()
+			if row.breaks {
+				testwait.Until(t, "the store to be asked a third time", func() (int, bool) { return state.Sent(), state.Sent() >= 3 })
+				state.Drop()
+			}
+			err := testwait.Receive(t, "the end of the call", failed)
+			require.NoError(t, ctx.Err(), "the reason comes before the end of the call")
+			require.Error(t, err)
+			require.Equal(t, row.breaks, !errors.Is(err, context.DeadlineExceeded), "%v", err)
+			after, _ := Wait(err)
+			require.LessOrEqual(t, after, shortRetryMax)
+		})
+	}
+}
+
+func TestAPageWhoseTimeWentToASilentStoreComesAgainSoon(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session = "ses_a"
+	s.signIn(session, ownTopic)
+	s.holds(session, nil)
+	relay := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], "$JS.API.STREAM.INFO.KV_"+native.FanoutBucket)
+	silent := s.equips(s.startReplica(relay.URL()))
+	relay.Arm(2)
+	ctx, answered := s.context(), make(chan error, 1)
+	var page native.SessionMailPage
+	go func() {
+		var err error
+		page, err = s.mailOf(ctx, silent, session, nil)
+		answered <- err
+	}()
+	testwait.Until(t, "the store to be asked a second time", func() (int, bool) { return relay.Sent(), relay.Sent() >= 2 })
+	s.advance(readsFor)
+	require.NoError(t, testwait.Receive(t, "the page", answered))
+	require.Empty(t, page.Copies)
+	require.NotZero(t, page.RetryAfterMs)
+	require.LessOrEqual(t, page.RetryAfterMs, uint64(shortRetryMax.Milliseconds()))
+}
+
+func TestAPageThatWaitedForThePrivateProjectsComesAgainSoon(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session = "ses_a"
+	s.signIn(session, ownTopic)
+	s.holdsEvent(session, "BETA")
+	relay := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], "$JS.API.STREAM.INFO.KV_"+bus.PrivateProjectsBucket)
+	p := s.equips(s.startReplica(relay.URL()))
+	scope := fullScope
+	scope.Member = native.TokenMemberFull
+	caller := callerOf(t, session, scope)
+	waits := func() time.Duration {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(s.context(), 6*time.Second)
+		defer cancel()
+		page, err := p.calls.Mail(ctx, p.conn, caller, native.SessionMailRequest{RequestID: gapID})
+		require.NoError(t, err)
+		require.Empty(t, page.Copies)
+		return time.Duration(page.RetryAfterMs) * time.Millisecond
+	}
+	waits()
+	answers := make(chan struct{})
+	t.Cleanup(func() { close(answers) })
+	relay.HoldNextAndRepeats(answers)
+	require.NoError(t, p.conn.Log.ForceReconnect())
+	testwait.Until(t, "the projects to be asked for on the new connection", func() (int, bool) {
+		r.listClock.Advance(time.Second)
+		return relay.Sent(), relay.Sent() != 0
+	})
+	after := waits()
+	require.NotZero(t, after)
+	require.LessOrEqual(t, after, shortRetryMax)
 }
 
 func TestARefusedCopyIsPassedOnlyOnceItsSenderIsTold(t *testing.T) {

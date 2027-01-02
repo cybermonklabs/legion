@@ -157,6 +157,12 @@ func TestEachWaitLiesInItsRange(t *testing.T) {
 		{"somebody else finishes the list", func() (time.Duration, bool) {
 			return Wait(again(func(e *lists.TryAgain) { e.Err = lists.ErrBeingWritten }))
 		}, shortRetryMin, shortRetryMax, false},
+		{"a store that was silent", func() (time.Duration, bool) {
+			return Wait(againSoon(again(func(e *lists.TryAgain) { e.Crowded = true }), true))
+		}, shortRetryMin, shortRetryMax, false},
+		{"a store that was silent, and no room for a gap", func() (time.Duration, bool) {
+			return Wait(againSoon(again(func(e *lists.TryAgain) { e.GapsFull = true }), true))
+		}, shortRetryMin, shortRetryMax, true},
 		{"another crowded call", func() (time.Duration, bool) {
 			return Wait(notCrowded(again(func(e *lists.TryAgain) { e.Crowded, e.GapsFull = true, true })))
 		}, RetryMin, RetryMax, true},

@@ -104,7 +104,7 @@ func TestRecoveryConfirmationKeepsTheCallersRequestKind(t *testing.T) {
 				s, answers := fanoutStore(t, "loss.mailboxes", value)
 				s.kind = kind
 				api := bus.JetStreamAPI{Requests: recoveryLimitedRequests{store: s, answers: answers}}
-				s.api, s.infoAPI = api, api
+				s.api = api
 				var held []Place
 				for range ReadShares()[kind] {
 					place, err := s.places.Take(t.Context(), kind)
@@ -114,7 +114,7 @@ func TestRecoveryConfirmationKeepsTheCallersRequestKind(t *testing.T) {
 				err := s.confirmRecovery(t.Context(), "current", "mailboxes")
 				require.ErrorIs(t, err, ErrRecoveryNotSettled)
 				require.NotErrorIs(t, err, ErrNoPlace)
-				require.Len(t, answers.pending, 3)
+				require.Len(t, answers.pending, 2, "the shared question for the state needs no place")
 				for _, place := range held {
 					place.Release()
 				}
