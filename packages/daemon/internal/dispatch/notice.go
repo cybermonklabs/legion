@@ -55,6 +55,24 @@ const projectUpgradeAskBlock = "legion-merge-read-upgrade"
 
 var errProjectUpgradeAskUnconfirmed = errors.New("Dispatch saved the project document but could not confirm the project upgrade question")
 
+// preconditionFailed is the code a Dispatch server answers with 409 when it reads the upload's precondition
+// as a document token: a server older than the create-if-absent precondition.
+const preconditionFailed = "PRECONDITION_FAILED"
+
+// artifactUpload is the body of a project document upload (POST /api/v2/projects/{key}/artifacts).
+type artifactUpload struct {
+	Name         string              `json:"name"`
+	Content      string              `json:"content"`
+	Actor        actor               `json:"actor"`
+	Precondition *uploadPrecondition `json:"precondition,omitempty"`
+}
+
+// uploadPrecondition names the document state an upload requires; dispatchbody.AbsentDocument creates the
+// document only where its name is free.
+type uploadPrecondition struct {
+	Document string `json:"document"`
+}
+
 func (c *HTTPClient) PostProjectUpgradeQuestion(ctx context.Context, project, body, idempotencyKey string) error {
 	input := artifactUpload{
 		Name:         "legion-merge-read-upgrade-20261228153512.md",
