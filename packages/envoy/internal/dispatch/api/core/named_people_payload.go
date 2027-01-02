@@ -35,12 +35,12 @@ func (f *namedPeopleFilter) names(project string) ([]string, error) {
 	return names, nil
 }
 
-func (s *Server) filterEventThreadLogins(ctx context.Context, events []model.Event) error {
+func filterEventThreadLogins(ctx context.Context, q Queryer, events []model.Event) error {
 	viewer, limited := RestrictedPersonViewer(ctx)
 	if !limited {
 		return nil
 	}
-	filter := namedPeopleFilter{ctx: ctx, q: s.Deps.Store.Pool, viewer: viewer}
+	filter := namedPeopleFilter{ctx: ctx, q: q, viewer: viewer}
 	for i := range events {
 		event := &events[i]
 		raw, ok := event.Payload.(json.RawMessage)

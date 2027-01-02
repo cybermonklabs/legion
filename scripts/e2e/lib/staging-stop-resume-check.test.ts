@@ -15,15 +15,15 @@ const subject = {
   endedAt: "2026-01-01T00:30:00Z",
 };
 
-function page(after: number, body: DispatchEvent[]): DispatchEventPage {
+function page(after: number, items: DispatchEvent[]): DispatchEventPage {
   return {
     store: subject.store,
     request: {
       method: "GET",
-      path: `/api/v1/issues/${subject.issue}/events`,
-      query: { after, limit: 2 },
+      path: "/api/v2/events",
+      query: { issue: subject.issue, after_seq: after, limit: 2 },
     },
-    response: { status: 200, body },
+    response: { status: 200, body: { items } },
   };
 }
 
@@ -96,7 +96,7 @@ describe("staging move event captures", () => {
         [1, 0],
       ]) {
         const pages = captures();
-        pages[page].response.body[row] = change(pages[page].response.body[row]);
+        pages[page].response.body.items[row] = change(pages[page].response.body.items[row]);
         expect(() => verifyStagingMoves(subject, pages)).toThrow();
       }
     });
@@ -110,31 +110,31 @@ describe("staging move event captures", () => {
     expect(() =>
       verifyStagingMoves(subject, [backlog, { ...todo, store: "another-store" }])
     ).toThrow("store");
-    const skipped = page(5, todo.response.body);
+    const skipped = page(5, todo.response.body.items);
     expect(() =>
-      verifyStagingMoves(subject, [page(4, backlog.response.body.slice(0, 1)), skipped])
+      verifyStagingMoves(subject, [page(4, backlog.response.body.items.slice(0, 1)), skipped])
     ).toThrow("Event pages");
     expect(() =>
       verifyStagingMoves(subject, [
-        page(4, [backlog.response.body[0], { ...todo.response.body[0] }]),
+        page(4, [backlog.response.body.items[0], { ...todo.response.body.items[0] }]),
         page(7, []),
       ])
     ).toThrow("contiguous");
-    todo.response.body[0].id = backlog.response.body[0].id;
+    todo.response.body.items[0].id = backlog.response.body.items[0].id;
     expect(() => verifyStagingMoves(subject, [backlog, todo])).toThrow("ID");
   });
 
-  test("refuses a v2 envelope and another route even with both status events", () => {
+  test("refuses a bare array, another route and another issue even with both status events", () => {
     const pages = captures();
-    pages[0].request.path = `/api/v2/issues/${subject.issue}/events`;
+    for (const path of [`/api/v1/issues/${subject.issue}/events`, "/api/v2/events/log"]) {
+      pages[0].request.path = path;
+      expect(() => verifyStagingMoves(subject, pages)).toThrow("event route");
+    }
+    pages[0].request.path = "/api/v2/events";
+    pages[0].request.query.issue = "TOUR-9";
     expect(() => verifyStagingMoves(subject, pages)).toThrow("event route");
-    Reflect.set(pages[0].response, "body", {
-      items: pages[0].response.body,
-      total: 3,
-      limit: 2,
-      offset: 0,
-    });
-    pages[0].request.path = `/api/v1/issues/${subject.issue}/events`;
+    pages[0].request.query.issue = subject.issue;
+    Reflect.set(pages[0].response, "body", pages[0].response.body.items);
     expect(() => verifyStagingMoves(subject, pages)).toThrow("event response");
   });
 
@@ -149,8 +149,8 @@ describe("staging move event captures", () => {
 
   test("requires the terminal empty response when the final page filled the limit", () => {
     const pages = captures();
-    pages[1].response.body.push({
-      ...pages[1].response.body[0],
+    pages[1].response.body.items.push({
+      ...pages[1].response.body.items[0],
       id: 400,
       seq: 8,
       type: "comment.created",
@@ -162,10 +162,10 @@ describe("staging move event captures", () => {
 
   test("rejects event times reversed within the same millisecond", () => {
     const pages = captures();
-    pages[0].response.body[0].created_at = "2026-01-01T00:10:00.000200Z";
-    pages[0].response.body[1].created_at = "2026-01-01T01:10:00.000300+01:00";
+    pages[0].response.body.items[0].created_at = "2026-01-01T00:10:00.000200Z";
+    pages[0].response.body.items[1].created_at = "2026-01-01T01:10:00.000300+01:00";
     expect(verifyStagingMoves(subject, pages)).toEqual({ backlog: 5, todo: 7 });
-    pages[0].response.body[1].created_at = "2026-01-01T01:10:00.000100+01:00";
+    pages[0].response.body.items[1].created_at = "2026-01-01T01:10:00.000100+01:00";
     expect(() => verifyStagingMoves(subject, pages)).toThrow("observation window");
   });
 });

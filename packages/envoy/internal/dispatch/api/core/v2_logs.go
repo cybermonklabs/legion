@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 
@@ -62,6 +64,8 @@ type logPositions struct {
 	After, Before *int64 `json:"-" dispatch:"private"`
 }
 
+// IntegerPositions reads after and before as positions in a log whose field is an integer. It refuses an
+// after above the position that last gives.
 func IntegerPositions(after, before *string, field string, last func() (int64, error)) (logPositions, error) {
 	var positions logPositions
 	for _, position := range []struct {
@@ -72,10 +76,9 @@ func IntegerPositions(after, before *string, field string, last func() (int64, e
 		if position.raw == nil {
 			continue
 		}
-		value, err := strconv.ParseInt(*position.raw, 10, 64)
-		if err != nil || value < 0 {
-			return logPositions{}, Errorf(apicode.PositionInvalid,
-				"%s reads this log's %s, an integer of 0 or more; %q is none", position.name, field, *position.raw)
+		value, err := IntegerPosition(position.name, *position.raw, field)
+		if err != nil {
+			return logPositions{}, err
 		}
 		*position.into = &value
 	}
@@ -86,11 +89,36 @@ func IntegerPositions(after, before *string, field string, last func() (int64, e
 	if err != nil {
 		return logPositions{}, err
 	}
-	if *positions.After > highest {
-		return logPositions{}, Errorf(apicode.PositionInvalid,
-			"after is %d, above this log's last %s, %d: no %s above it has been written", *positions.After, field, highest, field)
+	return positions, AfterWithin(*positions.After, highest, field)
+}
+
+// AfterWithin refuses after where it is above highest, the last position of a log whose field is an integer.
+func AfterWithin(after, highest int64, field string) error {
+	if after <= highest {
+		return nil
 	}
-	return positions, nil
+	return Errorf(apicode.PositionInvalid,
+		"after is %d, above this log's last %s, %d: no %s above it has been written", after, field, highest, field)
+}
+
+// IntegerPosition reads raw, the value of the parameter name, as a position in a log whose field is an
+// integer.
+func IntegerPosition(name, raw, field string) (int64, error) {
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || value < 0 {
+		return 0, Errorf(apicode.PositionInvalid, "%s reads this log's %s, an integer of 0 or more; %q is none", name, field, raw)
+	}
+	return value, nil
+}
+
+// SeqWithin refuses value, the seq that the parameter name gives, where it is above each seq that the store
+// can hold.
+func SeqWithin(name string, value int64) error {
+	if FitsIntegerColumn(value) {
+		return nil
+	}
+	return Errorf(apicode.PositionInvalid,
+		"%s reads this log's %s, an integer from 0 to %d; %d is none", name, SeqPosition.Field, MaxIntegerColumn, value)
 }
 
 func knownPosition(last int64) func() (int64, error) {
@@ -140,9 +168,11 @@ func OwnerEventsReadOf(r *http.Request, query OwnerEventsV2Query, last int64) (O
 		name  string
 		value *int64
 	}{{"after", positions.After}, {"before", positions.Before}} {
-		if position.value != nil && !FitsIntegerColumn(*position.value) {
-			return OwnerEventsRead{}, Errorf(apicode.PositionInvalid,
-				"%s reads this log's %s, an integer from 0 to %d; %d is none", position.name, SeqPosition.Field, MaxIntegerColumn, *position.value)
+		if position.value == nil {
+			continue
+		}
+		if err := SeqWithin(position.name, *position.value); err != nil {
+			return OwnerEventsRead{}, err
 		}
 	}
 	if len(query.IDs) > MaxEventIDs {
@@ -195,16 +225,25 @@ func OwnerEventsPage(ctx context.Context, owner Owner, read OwnerEventsRead) (pa
 }
 
 func (s *Server) ReadOwnerEventsV2(ctx context.Context, who model.Actor, owner Owner, read OwnerEventsRead) (Page[model.Event], error) {
+	return s.readOwnerEventsV2(ctx, s.eventReads(), who, owner, read)
+}
+
+// ReadOwnerEventsV2In is ReadOwnerEventsV2 in the snapshot of tx.
+func (s *Server) ReadOwnerEventsV2In(ctx context.Context, tx pgx.Tx, who model.Actor, owner Owner, read OwnerEventsRead) (Page[model.Event], error) {
+	return s.readOwnerEventsV2(ctx, s.eventReadsIn(tx), who, owner, read)
+}
+
+func (s *Server) readOwnerEventsV2(ctx context.Context, reads eventReads, who model.Actor, owner Owner, read OwnerEventsRead) (Page[model.Event], error) {
 	selection, where, arguments, counted, err := OwnerEventsPage(ctx, owner, read)
 	if err != nil {
 		return Page[model.Event]{}, err
 	}
 	var total int
-	if err := s.Deps.Store.Pool.QueryRow(ctx, `select count(*) from events e`+where, counted...).Scan(&total); err != nil {
+	if err := reads.rows.QueryRow(ctx, `select count(*) from events e`+where, counted...).Scan(&total); err != nil {
 		return Page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
-	events, err := AnswerEvents(s.ReadEventPage(ctx, who, scopedEventRows, eventScopedSelect.At(len(arguments))+selection, arguments...))
+	events, err := AnswerEvents(s.readEventPage(ctx, reads, who, scopedEventRows, eventScopedSelect.At(len(arguments))+selection, arguments...))
 	if err != nil {
 		return Page[model.Event]{}, err
 	}

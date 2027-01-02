@@ -65,6 +65,14 @@ func plantEvents(t *testing.T, f *routedrives.SightFixture, events []plantedEven
 	testserver.SettleServed(t, f.Rig.Served)
 }
 
+func plantedEventLists(event plantedEvent) []string {
+	owner, parameter := "/issues/"+event.issue, "issue="+event.issue
+	if event.document != "" {
+		owner, parameter = "/artifacts/"+event.document, "artifact="+event.document
+	}
+	return []string{"/api/v1" + owner + "/events?after=999", "/api/v2" + owner + "/events?after=999", "/api/v2/events?after_seq=999&" + parameter}
+}
+
 func seedStepRun(t *testing.T, database *store.Store, id, issue string, maker model.Actor, generation int64) {
 	t.Helper()
 	apitest.AccessWrite(t, database, "the run "+id+" of "+issue, func(tx pgx.Tx) error {
@@ -281,7 +289,7 @@ func TestTheEventLogLeavesOutTheEventsOfAHiddenProject(t *testing.T) {
 	plantEvents(t, f, planted)
 	hidden, visible = planted[:len(hidden)], planted[len(hidden):]
 	last := planted[len(planted)-1].id
-	list := fmt.Sprintf("/api/v2/events?after=%d&before=%d", after, last+1)
+	list, past := fmt.Sprintf("/api/v2/events?after=%d&before=%d", after, last+1), apitest.DatabaseCut(t, f.Rig.Database)
 	requireIn := func(path string, reader eventReader, sees bool) {
 		t.Helper()
 		_, rows := eventRows(t, f, path, reader)
@@ -304,6 +312,7 @@ func TestTheEventLogLeavesOutTheEventsOfAHiddenProject(t *testing.T) {
 		t.Helper()
 		requireIn(fmt.Sprintf("/api/v1/events/log?after=%d", after), reader, sees)
 		requireIn(list, reader, sees)
+		requireIn(testserver.WithAsOf(t, list, past), reader, sees)
 	}
 	outsider, elsewhere := personReader(t, apitest.SightOutsider), agentReader(t, f, f.Seen.Key)
 	onProject := tokenReader(t, f, apitest.LiveNamedToken, f.Seen.Key)
@@ -375,7 +384,8 @@ func TestTheLogAtAPastTimeGoesByTodaysAccess(t *testing.T) {
 			f := routedrives.NewSightFixture(t)
 			testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, never, "full", "")
 			row.open(t, f)
-			log := fmt.Sprintf("/api/v1/events/log?after=%d", apitest.EventHead(t, f.Rig.Database))
+			head := apitest.EventHead(t, f.Rig.Database)
+			log := fmt.Sprintf("/api/v1/events/log?after=%d", head)
 			nothing := map[string]any{}
 			then := []plantedEvent{
 				{name: "an event of a visible issue", issue: f.Seen.Issue, kind: "comment.created", payload: nothing},
@@ -404,21 +414,26 @@ func TestTheLogAtAPastTimeGoesByTodaysAccess(t *testing.T) {
 					}
 				}
 			}
-			past := testserver.WithAsOf(t, log, cut)
+			past := func(when, login string, held, left []plantedEvent) {
+				t.Helper()
+				for _, path := range []string{log, fmt.Sprintf("/api/v2/events?after=%d", head)} {
+					require(when, testserver.WithAsOf(t, path, cut), login, held, left)
+				}
+			}
 			for _, login := range append(slices.Clone(row.sawIt), apitest.SightControl) {
-				require("before the change", past, login, then, nil)
+				past("before the change", login, then, nil)
 			}
 			for _, login := range row.neverSaw {
-				require("before the change", past, login, then[:1], then[1:])
+				past("before the change", login, then[:1], then[1:])
 			}
 
 			row.shut(t, f)
 			plantEvents(t, f, later)
 			for _, login := range slices.Concat(row.sawIt, row.neverSaw) {
-				require("after the change", past, login, then[:1], slices.Concat(then[1:], later))
+				past("after the change", login, then[:1], slices.Concat(then[1:], later))
 				require("after the change", log, login, slices.Concat(then[:1], later[1:]), slices.Concat(then[1:], later[:1]))
 			}
-			require("after the change", past, apitest.SightControl, then, later)
+			past("after the change", apitest.SightControl, then, later)
 			require("after the change", log, apitest.SightControl, slices.Concat(then, later), nil)
 		})
 	}
@@ -538,6 +553,12 @@ func namingEventsOf(t *testing.T, f *routedrives.SightFixture) []namingEvent {
 		}}, hidden, append(kept, "An answer", post), instead}
 	}
 	question := plantDocumentQuestion(t, f, f.Hidden.Document)
+	failedPost, retriedPost := plantDirectComment(t, f, "person:alice", seen), plantDirectComment(t, f, "person:alice", seen)
+	plantEvents(t, f, []plantedEvent{
+		{name: "the record of the question", document: f.Hidden.Document, kind: "ask.opened", payload: map[string]any{"id": question, "question": "Which one?"}},
+		{name: "the record of one direct post", kind: "comment.created", payload: map[string]any{"id": failedPost, "direct_session_id": seen, "body": "A note"}},
+		{name: "the record of the other direct post", kind: "comment.created", payload: map[string]any{"id": retriedPost, "direct_session_id": seen, "body": "A note"}},
+	})
 	hiddenRole, seenRole := "legion-"+strings.ToLower(f.Hidden.Key)+"-controller", "legion-"+strings.ToLower(f.Seen.Key)+"-controller"
 	rows := []namingEvent{
 		{plantedEvent{name: "an issue that a text names", kind: "references.published", payload: cited}, []string{f.Hidden.Issue}, nil, ""},
@@ -582,11 +603,11 @@ func namingEventsOf(t *testing.T, f *routedrives.SightFixture) []namingEvent {
 			payload: map[string]any{"message_id": plantMessage(t, f, "person:alice", "session:"+seen), "target": "session:" + seen, "session_id": seen, "state": "failed", "error": core.PossiblySentReplacedText}},
 			nil, []string{seen, core.PossiblySentReplacedText}, ""},
 		{plantedEvent{name: "a direct post that a hidden agent failed in a visible one's place", kind: "comment.delivery", direct: true, actor: agent,
-			payload: map[string]any{"comment_id": plantDirectComment(t, f, "person:alice", seen), "direct_session_id": seen, "target": "session:" + seen, "session_id": seen,
+			payload: map[string]any{"comment_id": failedPost, "direct_session_id": seen, "target": "session:" + seen, "session_id": seen,
 				"state": "failed", "error": "the hidden agent's reason"}},
 			[]string{"the hidden agent's reason"}, []string{seen}, failed},
 		{plantedEvent{name: "a direct post that a hidden agent tried again", kind: "comment.delivery", direct: true, actor: agent,
-			payload: map[string]any{"comment_id": plantDirectComment(t, f, "person:alice", seen), "direct_session_id": seen, "target": "session:" + seen, "session_id": seen,
+			payload: map[string]any{"comment_id": retriedPost, "direct_session_id": seen, "target": "session:" + seen, "session_id": seen,
 				"state": "failed", "error": core.SupersededText("post", false)}},
 			nil, []string{seen, core.SupersededText("post", false)}, ""},
 		{plantedEvent{name: "a mention that a hidden agent refused", kind: "comment.delivery", payload: delivery("session:"+f.HiddenSession, f.HiddenSession, refused)},
@@ -681,14 +702,20 @@ func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 		"/api/v1/artifacts/" + f.Seen.Document + "/events?after=999": func(event plantedEvent) bool { return event.document != "" },
 		"/api/v2/issues/" + f.Seen.Issue + "/events?after=999":       func(event plantedEvent) bool { return event.issue != "" },
 		"/api/v2/artifacts/" + f.Seen.Document + "/events?after=999": func(event plantedEvent) bool { return event.document != "" },
+		"/api/v2/events?after_seq=999&issue=" + f.Seen.Issue:         func(event plantedEvent) bool { return event.issue != "" },
+		"/api/v2/events?after_seq=999&artifact=" + f.Seen.Document:   func(event plantedEvent) bool { return event.document != "" },
 	}
 	apitest.SeedExec(t, f.Rig.Database, "count the planted events", `update issues set last_seq = 2000 where key = $1`, f.Seen.Issue)
 	apitest.SeedExec(t, f.Rig.Database, "count the planted event of the document", `update artifacts set last_seq = 2000 where id = $1`, f.Seen.Document)
+	cut := apitest.DatabaseCut(t, f.Rig.Database)
+	for _, path := range slices.Collect(maps.Keys(lists)) {
+		lists[testserver.WithAsOf(t, path, cut)] = lists[path]
+	}
 	public := false
 	require := func(reader eventReader, sees bool) {
 		t.Helper()
 		for path, lists := range lists {
-			if reader.name == apitest.SightRestricted && !strings.Contains(path, "/events?after=999") {
+			if reader.name == apitest.SightRestricted && !strings.Contains(path, "=999") {
 				continue
 			}
 			_, got := eventRows(t, f, path, reader)
@@ -781,8 +808,7 @@ func TestAnIssuesEventsKeepWhatAHiddenIssueRecordedToThemselves(t *testing.T) {
 	apitest.SeedExec(t, f.Rig.Database, "count the planted events", `update issues set last_seq = 2000 where key = $1`, f.Seen.Issue)
 	require := func(reader eventReader, sees bool) {
 		t.Helper()
-		for _, base := range []string{"/api/v1", "/api/v2"} {
-			path := base + "/issues/" + f.Seen.Issue + "/events?after=999"
+		for _, path := range plantedEventLists(plantedEvent{issue: f.Seen.Issue}) {
 			_, got := eventRows(t, f, path, reader)
 			for index, event := range planted {
 				want := rows[index].shown
@@ -1058,14 +1084,10 @@ func TestAnEventKeepsTheVisibleOneOfTwoDocumentsThatItCites(t *testing.T) {
 	apitest.SeedExec(t, f.Rig.Database, "count the planted events of the document", `update artifacts set last_seq = 2000 where id = $1`, f.Seen.Document)
 	unseen := []eventReader{personReader(t, apitest.SightOutsider), personReader(t, apitest.SightRestricted), agentReader(t, f, f.Seen.Key)}
 	seen := []eventReader{personReader(t, apitest.SightControl), agentReader(t, f, f.Hidden.Key)}
-	for _, base := range []string{"/api/v1", "/api/v2"} {
-		for index, reader := range slices.Concat(unseen, seen) {
-			sees := index >= len(unseen)
-			for _, event := range planted {
-				path := base + "/issues/" + event.issue + "/events?after=999"
-				if event.document != "" {
-					path = base + "/artifacts/" + event.document + "/events?after=999"
-				}
+	for index, reader := range slices.Concat(unseen, seen) {
+		sees := index >= len(unseen)
+		for _, event := range planted {
+			for _, path := range plantedEventLists(event) {
 				_, rows := eventRows(t, f, path, reader)
 				row, held := rows[event.id]
 				if !held {
@@ -1139,8 +1161,7 @@ func TestAnEventKeepsTheVisibleItemsThatTellNoProject(t *testing.T) {
 	}
 	lists := func(reader eventReader, want []string) {
 		t.Helper()
-		for _, base := range []string{"/api/v1", "/api/v2"} {
-			path := base + "/issues/" + f.Seen.Issue + "/events?after=999"
+		for _, path := range plantedEventLists(planted[0]) {
 			_, listed := eventRows(t, f, path, reader)
 			check(path+" as "+reader.name, listed[planted[0].id], want)
 		}
@@ -1165,7 +1186,7 @@ func TestAnEventKeepsTheVisibleItemsThatTellNoProject(t *testing.T) {
 // TestAHiddenChildLeavesItsPlaceInItsParentsList puts a hidden issue under a visible one, changes its status and takes it out again.
 // The parent's list gives an outsider, a limited member and an agent on another project as many events under the same numbers as it
 // gives a member who sees the child, since a reader such as Legion's daemon refuses a gap. In place of the child's three events stands
-// each time the same row, which tells nothing of the child. exclude_types takes such a row by its own type alone, also from the total, so a
+// each time the same row, which tells nothing of the child. types and exclude_types take such a row by its own type alone, also from the total, so a
 // reader does not learn which event it stands for. Controls: a member on the hidden project's list gets the three events as they are and no such row, an
 // agent of theirs on it does too, and a visible child's event stays as it is for everyone.
 func TestAHiddenChildLeavesItsPlaceInItsParentsList(t *testing.T) {
@@ -1217,9 +1238,9 @@ func TestAHiddenChildLeavesItsPlaceInItsParentsList(t *testing.T) {
 			Actor: map[string]any{"kind": "system", "id": "dispatch"}, Payload: map[string]any{},
 		}
 	}
-	lists := func(base string) (member, others []row, hidden int64) {
+	lists := func(path string) (member, others []row, hidden int64) {
 		t.Helper()
-		member = read(base+"/issues/"+parent+"/events", personReader(t, apitest.SightControl))
+		member = read(path, personReader(t, apitest.SightControl))
 		others = slices.Clone(member)
 		var kinds []string
 		for index, event := range member {
@@ -1229,10 +1250,10 @@ func TestAHiddenChildLeavesItsPlaceInItsParentsList(t *testing.T) {
 		}
 		slices.Sort(kinds)
 		if want := []string{contracts.DispatchChildAdded, contracts.DispatchChildRemoved, contracts.DispatchChildStatus}; !slices.Equal(kinds, want) {
-			t.Fatalf("the member gets %v of the hidden child from %s, want %v", kinds, base, want)
+			t.Fatalf("the member gets %v of the hidden child from %s, want %v", kinds, path, want)
 		}
 		if slices.Contains(names(member), contracts.DispatchWithheldEvent) || !strings.Contains(fmt.Sprint(member), visible) {
-			t.Fatalf("the member does not get the events of both children from %s as they are: %+v", base, member)
+			t.Fatalf("the member does not get the events of both children from %s as they are: %+v", path, member)
 		}
 		return member, others, hidden
 	}
@@ -1240,10 +1261,18 @@ func TestAHiddenChildLeavesItsPlaceInItsParentsList(t *testing.T) {
 		member, others []row
 		hidden         int64
 	}
-	answers := map[string]answer{}
-	for _, base := range []string{"/api/v1", "/api/v2"} {
-		member, others, hidden := lists(base)
-		answers[base] = answer{member, others, hidden}
+	answers, past := map[string]answer{}, apitest.DatabaseCut(t, f.Rig.Database)
+	addresses := []struct {
+		path, join      string
+		counts, selects bool
+	}{
+		{path: "/api/v2/events?issue=" + parent, join: "&", selects: true},
+		{path: "/api/v2/issues/" + parent + "/events", join: "?", counts: true},
+		{path: "/api/v1/issues/" + parent + "/events", join: "?"},
+	}
+	for _, address := range addresses {
+		member, others, hidden := lists(address.path)
+		answers[address.path] = answer{member, others, hidden}
 	}
 	unseen := []eventReader{
 		personReader(t, apitest.SightOutsider), personReader(t, apitest.SightRestricted), agentReader(t, f, f.Seen.Key), tokenReader(t, f, apitest.LiveNamedToken, f.Seen.Key),
@@ -1251,6 +1280,16 @@ func TestAHiddenChildLeavesItsPlaceInItsParentsList(t *testing.T) {
 	seen := []eventReader{personReader(t, apitest.SightControl), agentReader(t, f, f.Hidden.Key)}
 	place := func(rows []row, kept func(row) bool) []row {
 		return slices.DeleteFunc(slices.Clone(rows), func(event row) bool { return !kept(event) })
+	}
+	atACut := func(rows []row) []row {
+		rows = slices.Clone(rows)
+		for index, event := range rows {
+			rows[index].Payload = maps.Clone(event.Payload)
+			for _, absent := range []string{"referenced_by_count", "revision"} {
+				delete(rows[index].Payload, absent)
+			}
+		}
+		return rows
 	}
 	same := func(path string, reader eventReader, got, want []row) {
 		t.Helper()
@@ -1260,19 +1299,27 @@ func TestAHiddenChildLeavesItsPlaceInItsParentsList(t *testing.T) {
 	}
 	for index, reader := range slices.Concat(unseen, seen) {
 		var rows []row
-		for _, base := range []string{"/api/v2", "/api/v1"} {
-			answer := answers[base]
+		for _, address := range addresses {
+			path, answer := address.path, answers[address.path]
 			if rows = answer.others; index >= len(unseen) {
 				rows = answer.member
 			}
-			path, first := base+"/issues/"+parent+"/events", answer.member[0].ID
+			first := answer.member[0].ID
 			same(path, reader, read(path, reader), rows)
-			ids := fmt.Sprintf("?ids=%d,%d", answer.hidden, first)
+			if strings.HasPrefix(path, "/api/v2/") {
+				at := testserver.WithAsOf(t, path, past)
+				same(at, reader, read(at, reader), atACut(rows))
+			}
+			ids := fmt.Sprintf("%sids=%d,%d", address.join, answer.hidden, first)
 			same(path+ids, reader, read(path+ids, reader), place(rows, func(event row) bool { return event.ID == answer.hidden || event.ID == first }))
 			for _, kind := range slices.Concat(contracts.DispatchChildEventTypes(), []string{contracts.DispatchWithheldEvent, "issue.created"}) {
-				path, want := path+"?exclude_types="+kind, place(rows, func(event row) bool { return event.Type != kind })
+				if address.selects {
+					path := path + address.join + "types=" + kind
+					same(path, reader, read(path, reader), place(rows, func(event row) bool { return event.Type == kind }))
+				}
+				path, want := path+address.join+"exclude_types="+kind, place(rows, func(event row) bool { return event.Type != kind })
 				same(path, reader, read(path, reader), want)
-				if base == "/api/v1" {
+				if !address.counts {
 					continue
 				}
 				path += "&limit=1"

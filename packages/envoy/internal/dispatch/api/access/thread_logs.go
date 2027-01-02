@@ -35,6 +35,21 @@ func SeenIssueV2(ctx context.Context, q store.Queryer, path core.PathValues) (co
 	return ctx, core.Errorf(code, "%s", message)
 }
 
+// SeenDocumentV2 is SeenIssueV2 for the document that a path names. To a caller who sees every row it
+// leaves the refusal of a document that is not there to the read of that document.
+func SeenDocumentV2(ctx context.Context, q store.Queryer, path core.PathValues) (context.Context, error) {
+	ctx, viewer, err := core.SnapshotViewerOf(ctx, q)
+	if err != nil || access.SeesEveryRow(viewer) {
+		return ctx, err
+	}
+	found, sees, err := core.ReadCallerRow(ctx, q, routing.ProjectPathArtifact, path, viewer)
+	if err != nil || found && sees {
+		return ctx, err
+	}
+	code, message := SightNotFound(routing.ProjectPathArtifact, nil)
+	return ctx, core.Errorf(code, "%s", message)
+}
+
 // QueueSeen is the test of SeenIssueV2 for a list that reads its issue or its document in the first
 // batch of its snapshot. missing refuses a row that is not there to a caller who may see every row;
 // with nil, the list of such a row is empty. seen is given what the caller may see. A read at a past

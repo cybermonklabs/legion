@@ -182,13 +182,43 @@ func (r cutRow) Scan(dest ...any) error {
 
 type cutTx struct {
 	pgx.Tx
-	cut Cut
+	cut       Cut
+	byContext bool
 }
 
 // At gives back tx at the cut: it binds to cut each statement that is sent through it, as a transaction that
 // is opened under a cut does. A statement sent on tx itself stays at the present, so one snapshot can hold
 // both. tx must be read-only.
 func At(tx pgx.Tx, cut Cut) pgx.Tx { return &cutTx{Tx: tx, cut: cut} }
+
+// InSnapshot runs read in one snapshot of pool, and the context of each statement chooses its time, as it does
+// on a pool under the cut decorator: a statement under ctx's cut is bound to the cut, and one under
+// WithoutCut(ctx) reads the present. Where ctx carries no cut, it is store.Pool.InSnapshot. A transaction that
+// store.Pool.InSnapshot opens under a cut binds each statement to it, one under WithoutCut too.
+func InSnapshot(ctx context.Context, pool *store.Pool, read func(pgx.Tx) error) error {
+	cut, atCut := CutFrom(ctx)
+	return pool.InSnapshot(WithoutCut(ctx), func(tx pgx.Tx) error {
+		if atCut {
+			tx = &cutTx{Tx: tx, cut: cut, byContext: true}
+		}
+		return read(tx)
+	})
+}
+
+func (t *cutTx) readsThePresent(ctx context.Context) bool {
+	if !t.byContext {
+		return false
+	}
+	_, atCut := CutFrom(ctx)
+	return !atCut
+}
+
+func (t *cutTx) bind(ctx context.Context, sql string) (string, error) {
+	if t.readsThePresent(ctx) {
+		return sql, nil
+	}
+	return Bind(sql, t.cut)
+}
 
 func (t *cutTx) Unwrapped() pgx.Tx { return t.Tx }
 
@@ -197,7 +227,7 @@ func (t *cutTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &cutTx{Tx: savepoint, cut: t.cut}, nil
+	return &cutTx{Tx: savepoint, cut: t.cut, byContext: t.byContext}, nil
 }
 
 func (t *cutTx) RollbackAndRelease(ctx context.Context) error {
@@ -205,7 +235,7 @@ func (t *cutTx) RollbackAndRelease(ctx context.Context) error {
 }
 
 func (t *cutTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	bound, err := Bind(sql, t.cut)
+	bound, err := t.bind(ctx, sql)
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +243,7 @@ func (t *cutTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, e
 }
 
 func (t *cutTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	bound, err := Bind(sql, t.cut)
+	bound, err := t.bind(ctx, sql)
 	if err != nil {
 		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
@@ -221,7 +251,7 @@ func (t *cutTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 }
 
 func (t *cutTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	bound, err := Bind(sql, t.cut)
+	bound, err := t.bind(ctx, sql)
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
@@ -229,6 +259,9 @@ func (t *cutTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comma
 }
 
 func (t *cutTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	if t.readsThePresent(ctx) {
+		return t.Tx.SendBatch(ctx, batch)
+	}
 	statements, err := bindBatch(batch, t.cut)
 	if err != nil {
 		return pgx.FailedBatchResults(batch, err)

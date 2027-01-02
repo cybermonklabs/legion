@@ -64,14 +64,14 @@ function event(
 function page(
   issue: string,
   after: number,
-  body: DispatchEvent[],
+  items: DispatchEvent[],
   limit = 2
 ): StopResumeEvidence["pages"][number] {
   return {
     store: subject.store,
-    readAt: body.at(-1)?.created_at ?? at(70),
-    request: { method: "GET", path: `/api/v1/issues/${issue}/events`, query: { after, limit } },
-    response: { status: 200, body },
+    readAt: items.at(-1)?.created_at ?? at(70),
+    request: { method: "GET", path: "/api/v2/events", query: { issue, after_seq: after, limit } },
+    response: { status: 200, body: { items } },
   };
 }
 
@@ -1048,14 +1048,14 @@ const faults: [string, string, (evidence: StopResumeEvidence) => void][] = [
     "a Backlog event for a different issue",
     "different project or issue",
     (e) => {
-      e.pause.backlogged.pages[0].response.body[0].issue_key = subject.pauseIssues.eligible;
+      e.pause.backlogged.pages[0].response.body.items[0].issue_key = subject.pauseIssues.eligible;
     },
   ],
   [
     "eligible before the project pause",
     "ineligible pre-pause read",
     (e) => {
-      e.pause.eligible.pages[1].response.body[0].created_at = at(55);
+      e.pause.eligible.pages[1].response.body.items[0].created_at = at(55);
     },
   ],
   [
@@ -1076,21 +1076,21 @@ const faults: [string, string, (evidence: StopResumeEvidence) => void][] = [
     "an eligibility payload naming another candidate",
     "became eligible during the pause",
     (e) => {
-      e.pause.eligible.pages[1].response.body[0].payload.key = subject.pauseIssues.backlogged;
+      e.pause.eligible.pages[1].response.body.items[0].payload.key = subject.pauseIssues.backlogged;
     },
   ],
   [
     "an eligibility event that still reports a blocker",
     "became eligible during the pause",
     (e) => {
-      e.pause.eligible.pages[1].response.body[0].payload.unmet_blockers = ["TOUR-40"];
+      e.pause.eligible.pages[1].response.body.items[0].payload.unmet_blockers = ["TOUR-40"];
     },
   ],
   [
     "an eligibility event reporting an ineligible issue",
     "became eligible during the pause",
     (e) => {
-      e.pause.eligible.pages[1].response.body[0].payload.eligible = false;
+      e.pause.eligible.pages[1].response.body.items[0].payload.eligible = false;
     },
   ],
   [
@@ -1105,23 +1105,23 @@ const faults: [string, string, (evidence: StopResumeEvidence) => void][] = [
     "became eligible during the pause",
     (e) => {
       e.pause.eligible.during.workflow.revision = 9;
-      e.pause.eligible.pages[1].readAt = e.pause.eligible.pages[1].response.body[0].created_at =
-        at(59);
+      e.pause.eligible.pages[1].readAt =
+        e.pause.eligible.pages[1].response.body.items[0].created_at = at(59);
     },
   ],
   [
     "a Backlog population without a committed Backlog transition",
     "Backlog transition",
     (e) => {
-      e.pause.backlogged.pages[0].response.body[0].payload.changed = ["title"];
+      e.pause.backlogged.pages[0].response.body.items[0].payload.changed = ["title"];
     },
   ],
   [
     "a Backlog transition only after the pause",
     "Backlog transition",
     (e) => {
-      e.pause.backlogged.pages[0].readAt = e.pause.backlogged.pages[0].response.body[0].created_at =
-        at(57);
+      e.pause.backlogged.pages[0].readAt =
+        e.pause.backlogged.pages[0].response.body.items[0].created_at = at(57);
     },
   ],
   [
@@ -1279,14 +1279,14 @@ const faults: [string, string, (evidence: StopResumeEvidence) => void][] = [
     "an approval from the wrong actor",
     "original answer or approval",
     (e) => {
-      e.parked[1].pages[0].response.body[1].actor.id = subject.user;
+      e.parked[1].pages[0].response.body.items[1].actor.id = subject.user;
     },
   ],
   [
     "a request for changes treated as approval",
     "original answer or approval",
     (e) => {
-      e.parked[1].pages[0].response.body[1].payload.answer!.selected = ["Request changes"];
+      e.parked[1].pages[0].response.body.items[1].payload.answer!.selected = ["Request changes"];
     },
   ],
   [
