@@ -440,5 +440,9 @@ quint run tests/models/agentsession/agentsession.qnt --main agentsession --max-s
 quint run tests/models/agentsession/agentsession.qnt --main agentsession --max-samples 10000 --max-steps 40 --seed 0x51a7 --invariant Agrees
 ```
 
-For a full `deep` run on a build worker, supply the [declared model tools](../README.md#tools), then run `MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession --depth deep`.
+The hosted `deep` run splits the depth into two legs, each a job of its own at `--jobs 4`: `holds` runs `typecheck`, the scripted runs, `inductive`, `simulate` and `exhaustive` for the 20 holds and all 34 faults, and `witnesses` runs `typecheck`, `simulate` and `exhaustive` for the eight witnesses.
+Together the legs run every check of the whole depth; only `typecheck` runs in both.
+On the hosted runner, with every check at its full bound, each leg fits the fit rule at `--jobs 4`, while the whole depth in one job fits at no `--jobs`.
+Run one leg with `MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession --depth deep --leg holds --jobs 4`, or `--leg witnesses`.
+For a full `deep` run in one process on a build worker, supply the [declared model tools](../README.md#tools), then run `MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession --depth deep`.
 Add `--stage exhaustive` to run the TLC searches and their inductive baseline without simulation.

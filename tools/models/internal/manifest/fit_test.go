@@ -2,8 +2,11 @@ package manifest
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,14 +40,16 @@ func fixtureModel(t *testing.T, f *fixture) Model {
 	return m
 }
 
-// The serial cap includes 27 patch applications. Four slots keep the leg well within the hosted
-// time limit, even when the commands take their full caps.
+// The hosted deep run of agentsession is one job for each leg of its depths.deep.legs: select
+// --depth deep --lists routes each leg by Fit on that leg alone. The holds leg runs all 34 faults,
+// so its serial cap includes 47 patch applications. Four slots keep the leg within the hosted time
+// limit, even when the commands take their full caps.
 func TestFitReplacesSerialCap(t *testing.T) {
 	m := fitCatalogModel(t, "agentsession")
-	if serial := FitAt(m, "deep", "", HostedRunner, 1); serial.WorstMinutes != 536.25 {
-		t.Fatalf("W(1), the serial sum = %v minutes, want 536.25", serial.WorstMinutes)
+	if serial := FitAt(m, "deep", "holds", HostedRunner, 1); serial.WorstMinutes != (679*time.Minute + 55*time.Second).Minutes() {
+		t.Fatalf("W(1), the serial sum = %v minutes, want 679m55s", serial.WorstMinutes)
 	}
-	if got, want := Fit(m, "deep", "", HostedRunner), (FitResult{Jobs: 4, WorstMinutes: (234*time.Minute + 10*time.Second).Minutes(), HeapGiB: 10.5, Fits: true}); got != want {
+	if got, want := Fit(m, "deep", "holds", HostedRunner), (FitResult{Jobs: 4, WorstMinutes: (257*time.Minute + 10*time.Second).Minutes(), HeapGiB: 10.5, Fits: true}); got != want {
 		t.Fatalf("Fit = %+v, want %+v", got, want)
 	}
 	f := newFixture(t)
@@ -53,6 +58,92 @@ func TestFitReplacesSerialCap(t *testing.T) {
 	f.valid(1)
 	if got := Fit(fixtureModel(t, f), "deep", "", HostedRunner); !got.Fits || got.Jobs != 4 || got.WorstMinutes >= 360 {
 		t.Fatalf("Fit = %+v, want a fit at --jobs 4 well inside the 360 serial minutes", got)
+	}
+}
+
+// commandShape is one command of a fit schedule: its bound, its slots, its heap and its kind.
+type commandShape struct {
+	bound                     time.Duration
+	used                      int
+	heap                      float64
+	java, resident, inductive bool
+}
+
+// scheduledCommands counts the commands that Fit schedules for these deep stages and properties.
+func scheduledCommands(m Model, stages []string, props []Property, jobs int) map[commandShape]int {
+	s := plannedSchedule(m, "deep", stages, props, jobs, TranspileHeapGiB, isolatesJava(m, "deep", stages))
+	commands := map[commandShape]int{}
+	for _, n := range s.plan.nodes {
+		if n.kind == orderCommand {
+			commands[commandShape{n.forTime, n.used, n.heap, n.java, n.resident, n.inductive}]++
+		}
+	}
+	return commands
+}
+
+// deepLegsGap names each command whose count differs between the whole deep depth and its legs
+// together. Each leg after the first that lists typecheck runs typecheck again. The gap is empty
+// when the legs run every command of the depth, at the same bound, slots and heap.
+func deepLegsGap(m Model, jobs int) []string {
+	_, all, _ := selected(m, "deep", "")
+	want, got := scheduledCommands(m, nil, all, jobs), map[commandShape]int{}
+	repeats := -1
+	for _, leg := range m.Depths["deep"].Legs {
+		stages, props, _ := selected(m, "deep", leg.Name)
+		if slices.Contains(stages, "typecheck") {
+			repeats++
+		}
+		for c, n := range scheduledCommands(m, stages, props, jobs) {
+			got[c] += n
+		}
+	}
+	for c, n := range scheduledCommands(m, []string{"typecheck"}, all, jobs) {
+		want[c] += max(0, repeats) * n
+	}
+	var gap []string
+	for c, n := range want {
+		if got[c] != n {
+			gap = append(gap, fmt.Sprintf("%+v: the depth runs %d, the legs %d", c, n, got[c]))
+		}
+	}
+	for c, n := range got {
+		if _, ok := want[c]; !ok {
+			gap = append(gap, fmt.Sprintf("%+v: the depth runs 0, the legs %d", c, n))
+		}
+	}
+	slices.Sort(gap)
+	return gap
+}
+
+// Each leg of agentsession's deep depth runs as its own hosted job, so each must fit HostedRunner
+// at --jobs 4. Together the legs must run every command that the whole depth runs: splitting the
+// depth into jobs drops no property, fault or bound.
+func TestFitAgentsessionDeepLegsFitAndCoverTheDepth(t *testing.T) {
+	m := fitCatalogModel(t, "agentsession")
+	legs := m.Depths["deep"].Legs
+	if len(legs) < 2 {
+		t.Fatalf("agentsession has %d deep legs, want the legs that the hosted runner runs", len(legs))
+	}
+	for _, leg := range legs {
+		if fit := Fit(m, "deep", leg.Name, HostedRunner); !fit.Fits || fit.Jobs != HostedRunner.CPUs {
+			t.Errorf("deep leg %s: Fit = %+v, want a fit at --jobs %d", leg.Name, fit, HostedRunner.CPUs)
+		}
+	}
+	if gap := deepLegsGap(m, HostedRunner.CPUs); len(gap) != 0 {
+		t.Errorf("the deep legs do not run the whole depth's commands:\n%s", strings.Join(gap, "\n"))
+	}
+	d := m.Depths["deep"]
+	d.Legs = slices.Clone(d.Legs)
+	i := slices.IndexFunc(d.Legs, func(l Leg) bool { return slices.Contains(l.Stages, "test") })
+	if i < 0 {
+		t.Fatal("no deep leg runs the test stage")
+	}
+	d.Legs[i].Stages = slices.DeleteFunc(slices.Clone(d.Legs[i].Stages), func(s string) bool { return s == "test" })
+	dropped := m
+	dropped.Depths = maps.Clone(m.Depths)
+	dropped.Depths["deep"] = d
+	if gap := deepLegsGap(dropped, HostedRunner.CPUs); len(gap) == 0 {
+		t.Errorf("leg %s without its test stage shows no gap", d.Legs[i].Name)
 	}
 }
 
@@ -102,19 +193,19 @@ func TestFitOrderSearchReleasesJavaAfterARequest(t *testing.T) {
 	}
 }
 
-// Increasing just the simulate cap to 30m makes the leg exceed the hosted time limit.
+// Increasing just the simulate cap to 30m makes agentsession's holds leg exceed the hosted time limit.
 func TestFitRefusesOversizedLeg(t *testing.T) {
 	m := fitCatalogModel(t, "agentsession")
 	m.Depths["deep"].Simulate.SimulateTimeout = 30 * time.Minute
-	if at := FitAt(m, "deep", "", HostedRunner, 4); at.WorstMinutes != 292.5 || at.Fits {
-		t.Fatalf("FitAt(4) = %+v, want W 292.5 and no fit", at)
+	if at := FitAt(m, "deep", "holds", HostedRunner, 4); at.WorstMinutes != (308*time.Minute+50*time.Second).Minutes() || at.Fits {
+		t.Fatalf("FitAt(4) = %+v, want W 308m50s and no fit", at)
 	}
-	got := Fit(m, "deep", "", HostedRunner)
-	if got.Fits || got.Jobs != 0 || !strings.Contains(got.Reason, "at --jobs 4, the time term: 307.5 of 288 minutes") {
-		t.Fatalf("Fit = %+v, want no fit, naming the time term and 307.5 of 288 minutes", got)
+	got := Fit(m, "deep", "holds", HostedRunner)
+	if got.Fits || got.Jobs != 0 || !strings.Contains(got.Reason, "at --jobs 4, the time term: 323.83 of 288 minutes") {
+		t.Fatalf("Fit = %+v, want no fit, naming the time term and 323.83 of 288 minutes", got)
 	}
 	for _, jobs := range []int{3, 2, 1} {
-		if at := FitAt(m, "deep", "", HostedRunner, jobs); at.Fits || !strings.Contains(at.Reason, "the time term") {
+		if at := FitAt(m, "deep", "holds", HostedRunner, jobs); at.Fits || !strings.Contains(at.Reason, "the time term") {
 			t.Fatalf("FitAt(%d) = %+v, want the time term to break", jobs, at)
 		}
 	}
@@ -131,18 +222,18 @@ func TestFitRefusesOversizedLeg(t *testing.T) {
 func TestFitMemoryFromTheSchedule(t *testing.T) {
 	m := fitCatalogModel(t, "agentsession")
 	for jobs, want := range map[int]float64{4: 10.5, 3: 9.25, 2: 6.25, 1: 6.25} {
-		if got := FitAt(m, "deep", "", HostedRunner, jobs).HeapGiB; got != want {
+		if got := FitAt(m, "deep", "holds", HostedRunner, jobs).HeapGiB; got != want {
 			t.Errorf("H(%d) = %v GiB, want %v", jobs, got, want)
 		}
-		if got := legSpan(m, "deep", "", jobs, 4).peakHeap; got != want+2 {
+		if got := legSpan(m, "deep", "holds", jobs, 4).peakHeap; got != want+2 {
 			t.Errorf("H(%d) with the transpile server at 4G = %v GiB, want %v", jobs, got, want+2)
 		}
 	}
 	m.Depths["deep"].Exhaustive.Heap = "6G"
-	if at := FitAt(m, "deep", "", HostedRunner, 4); at.HeapGiB != 14.5 || at.Fits {
+	if at := FitAt(m, "deep", "holds", HostedRunner, 4); at.HeapGiB != 14.5 || at.Fits {
 		t.Fatalf("FitAt(4) with a 6G TLC heap = %+v, want 14.5 GiB and no fit", at)
 	}
-	got := Fit(m, "deep", "", HostedRunner)
+	got := Fit(m, "deep", "holds", HostedRunner)
 	if got.Fits || !strings.Contains(got.Reason, "at --jobs 4, the memory term: 15.5 of 14 GiB") || !strings.Contains(got.Reason, "at --jobs 3, the time term") {
 		t.Fatalf("Fit with a 6G TLC heap = %+v, want memory named at --jobs 4 and time at --jobs 3", got)
 	}

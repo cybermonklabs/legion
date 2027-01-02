@@ -221,13 +221,26 @@ type span struct {
 }
 
 func spanOf(m Model, depth string, stages []string, props []Property, jobs int, transpileHeap float64) span {
-	return spanWithTranspiler(m, depth, stages, props, jobs, transpileHeap, m.Depths[depth].Exhaustive.NeedsIsolatedTLC() && (stages == nil || slices.Contains(stages, "exhaustive")))
+	return spanWithTranspiler(m, depth, stages, props, jobs, transpileHeap, isolatesJava(m, depth, stages))
 }
 
-func spanWithTranspiler(m Model, depth string, stages []string, props []Property, jobs int, transpileHeap float64, isolateJava bool) span {
+// isolatesJava reports whether a run of these stages holds one Java process at a time, as
+// NeedsIsolatedTLC says of the depth's exhaustive settings.
+func isolatesJava(m Model, depth string, stages []string) bool {
+	return m.Depths[depth].Exhaustive.NeedsIsolatedTLC() && (stages == nil || slices.Contains(stages, "exhaustive"))
+}
+
+// plannedSchedule lays out the commands of these stages and properties on the --jobs pool, the
+// plan whose queue orders Fit reads.
+func plannedSchedule(m Model, depth string, stages []string, props []Property, jobs int, transpileHeap float64, isolateJava bool) *schedule {
 	s := newSchedule(jobs, transpileHeap)
 	s.isolateJava = isolateJava
 	s.run(m, depth, stages, props)
+	return s
+}
+
+func spanWithTranspiler(m Model, depth string, stages []string, props []Property, jobs int, transpileHeap float64, isolateJava bool) span {
+	s := plannedSchedule(m, depth, stages, props, jobs, transpileHeap, isolateJava)
 	hasFamilies := (stages == nil || slices.Contains(stages, "exhaustive")) && runsFamilies(m, depth, props)
 	reason := "the leg includes a family deadline shared by several commands"
 	if !hasFamilies {

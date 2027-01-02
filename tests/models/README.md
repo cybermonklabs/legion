@@ -104,7 +104,7 @@ A transpile that reaches the `transpile` bound gives every check of that entry `
 
 The inductive `timeout` bounds each inductive check as one deadline too, from when the check holds its slot: the start of the check's own Apalache server counts in it, and `quint verify` ends at it, which gives `NORESULT`.
 
-The validator holds each model's `deep` depth to the fit rule, and each leg of `depths.deep.legs` on its own.
+The validator holds each model's `deep` depth to the fit rule. Where `depths.deep.legs` splits the depth, each leg runs as its own hosted job, so the validator holds each leg to the rule on its own and not the whole depth.
 The rule simulates queue orders at each `--jobs` J with every checker taking its full bound. No search finds a violation, a witness or a planted fault, so all searches that follow a miss run.
 `W(J)` is the latest modeled end. For the heap bound `H(J)`, the rule packs the possible Java heaps into the slot capacity, including at most one inductive check and one resident transpile server. Each TLC run takes its `exhaustive.heap` and 0.25 GiB more, each inductive check takes its `inductive.heap`, and the shared transpile server takes 2 GiB while it is running.
 If a TLC heap plus its overhead and the shared transpiler would exceed the hosted runner's allowance, a transpile owns its server and stops it before freeing its slot and Java permit. Only one Java process runs at a time for that model, and waiting Java processes do not block non-Java checks from using available CPU slots.
