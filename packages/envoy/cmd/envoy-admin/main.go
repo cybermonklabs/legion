@@ -61,8 +61,6 @@ func run(ctx context.Context, args []string, open openHub, stdout, stderr io.Wri
 	case "report", "give-again", "set-place":
 	case "move":
 		return move(ctx, args[2:], stdout, stderr)
-	case "repair":
-		return repair(ctx, args[2:], stdout, stderr)
 	default:
 		return wrong("name report, give-again, set-place, move or repair")
 	}
