@@ -82,8 +82,8 @@ touch "$SHARD_EXECUTED"
 
 	for _, tc := range []struct {
 		name, index, count, bazelShards, binary string
-		args                                   []string
-		wantExit                               int
+		args                                    []string
+		wantExit                                int
 	}{
 		{name: "index out of range", index: "2", count: "2", bazelShards: "0", binary: binary, wantExit: 2},
 		{name: "one shard", index: "0", count: "1", bazelShards: "0", binary: binary, wantExit: 2},
