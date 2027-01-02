@@ -1,0 +1,36 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "migrationcmd",
+    srcs = [
+        "add.go",
+        "retired.go",
+        "rows.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatchcli/migrationcmd",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/internal/dispatchcli",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
+
+go_test(
+    name = "migrationcmd_test",
+    srcs = [
+        "add_test.go",
+        "plan_lines_test.go",
+        "retired_test.go",
+        "rows_test.go",
+        "spec_data_test.go",
+    ],
+    embed = [":migrationcmd"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/clikit/compat",
+        "//packages/envoy/internal/dispatchcli",
+        "//packages/envoy/internal/dispatchcli/cmdtest",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
