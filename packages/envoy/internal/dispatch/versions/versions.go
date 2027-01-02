@@ -471,14 +471,14 @@ func Insert(p InsertParams) (string, []any, error) {
 	if err := CheckSchemaVersion(p.SchemaVersion); err != nil {
 		return "", nil, err
 	}
-	args := slices.Concat(p.Args, []any{p.Markdown, p.SchemaVersion, nil, p.SchemaDigest})
+	args := slices.Concat(p.Args, []any{p.SchemaVersion, nil, p.SchemaDigest, p.Markdown})
 	if p.TaskRunStarts != nil {
-		args[len(args)-2] = p.TaskRunStarts
+		args[len(args)-3] = p.TaskRunStarts
 	}
-	markdown := ", $" + strconv.Itoa(len(p.Args)+1)
-	schemaVersion := "$" + strconv.Itoa(len(p.Args)+2)
-	taskRunStarts := "$" + strconv.Itoa(len(p.Args)+3)
-	schemaDigest := "$" + strconv.Itoa(len(p.Args)+4)
+	schemaVersion := "$" + strconv.Itoa(len(p.Args)+1)
+	taskRunStarts := "$" + strconv.Itoa(len(p.Args)+2)
+	schemaDigest := "$" + strconv.Itoa(len(p.Args)+3)
+	markdown := ", $" + strconv.Itoa(len(p.Args)+4)
 
 	var statement strings.Builder
 	if p.With != "" {
