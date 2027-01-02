@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "activitystuck",
     srcs = [
+        "counts.go",
         "issues.go",
         "pulls.go",
         "stuck.go",
@@ -25,6 +26,7 @@ go_library(
 go_test(
     name = "activitystuck_test",
     srcs = [
+        "counts_test.go",
         "issues_test.go",
         "pulls_test.go",
         "seed_test.go",

@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agents_at_work": {
+      "$ref": "#/components/schemas/StuckCount"
+    },
+    "finished": {
+      "$ref": "#/components/schemas/StuckCount"
+    },
+    "issues": {
+      "$ref": "#/components/schemas/StuckCount"
+    },
+    "merged": {
+      "$ref": "#/components/schemas/StuckCount"
+    },
+    "pulls": {
+      "$ref": "#/components/schemas/StuckCount"
+    }
+  },
+  "required": [
+    "issues",
+    "finished",
+    "pulls",
+    "merged",
+    "agents_at_work"
+  ],
+  "type": "object"
+}

@@ -1,6 +1,12 @@
 {
   "additionalProperties": false,
   "properties": {
+    "blocked_by": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "last_moved_at": {
       "format": "date-time",
       "type": "string"
@@ -26,7 +32,8 @@
     "last_moved_by",
     "last_moved_reason",
     "waits_on",
-    "next_actor"
+    "next_actor",
+    "blocked_by"
   ],
   "type": "object"
 }

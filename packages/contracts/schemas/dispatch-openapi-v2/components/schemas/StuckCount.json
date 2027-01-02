@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "complete": {
+      "type": "boolean"
+    },
+    "missing": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "n": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "n",
+    "complete",
+    "missing"
+  ],
+  "type": "object"
+}

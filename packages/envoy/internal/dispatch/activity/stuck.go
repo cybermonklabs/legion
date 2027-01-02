@@ -38,14 +38,37 @@ const (
 // StuckInactivity in milliseconds. Movement says in words which records count as movement, for an
 // issue and for a pull request. Lines counts the stuck lines of the whole list before paging:
 // each issue line, and each pull request line once, also when it shows under two issues. Notes are
-// facts about the whole list that the records lack, which a reader shows beside the count. When
-// the rows may be incomplete, Page.Total is null beside Page.TotalUnknown, whose detail says why.
+// facts about the whole list that the records lack, which a reader shows beside the count. Counts
+// are the figures of the scope a reader shows above the list. When the rows may be incomplete,
+// Page.Total is null beside Page.TotalUnknown, whose detail says why.
 type StuckPage struct {
 	AsOf         time.Time     `json:"as_of"`
 	InactivityMs int64         `json:"inactivity_ms"`
 	Movement     StuckMovement `json:"movement"`
 	Lines        int           `json:"lines"`
 	Notes        []string      `json:"notes" nullable:"false"`
+	Counts       StuckCounts   `json:"counts"`
+}
+
+// StuckCounts are the figures of the scope at the cut: Issues its open issues, Finished its
+// issues whose status became done in the window, Pulls the open pull requests of its issues,
+// Merged those merged in the window, and AgentsAtWork the sessions that hold the claim on an open
+// issue of the scope and wrote a Dispatch record within StuckInactivity before the cut.
+type StuckCounts struct {
+	Issues       StuckCount `json:"issues"`
+	Finished     StuckCount `json:"finished"`
+	Pulls        StuckCount `json:"pulls"`
+	Merged       StuckCount `json:"merged"`
+	AgentsAtWork StuckCount `json:"agents_at_work"`
+}
+
+// StuckCount is one figure of StuckCounts. N is what the records give. When Complete is false, the
+// true figure may be larger than N and Missing names in a few words what the records lack; Missing
+// is null when Complete is true.
+type StuckCount struct {
+	N        int     `json:"n"`
+	Complete bool    `json:"complete"`
+	Missing  *string `json:"missing"`
 }
 
 // StuckMovement is the rule of movement in words: the records that move an issue, and those that
@@ -78,13 +101,15 @@ type StuckPull struct {
 
 // StuckLine is what one stuck item waits on and who acts next. LastMovedAt is the time of the
 // newest record that counts as movement, and LastMovedBy names that record. LastMovedReason names
-// facts the records lack that can make LastMovedAt too early, or is null.
+// facts the records lack that can make LastMovedAt too early, or is null. BlockedBy is the key of
+// the issue that blocks the item exactly when WaitsOn.Kind is WaitBlocker, and null otherwise.
 type StuckLine struct {
 	LastMovedAt     time.Time  `json:"last_moved_at"`
 	LastMovedBy     string     `json:"last_moved_by"`
 	LastMovedReason *string    `json:"last_moved_reason"`
 	WaitsOn         StuckWait  `json:"waits_on"`
 	NextActor       StuckActor `json:"next_actor"`
+	BlockedBy       *string    `json:"blocked_by"`
 }
 
 // StuckWait is what a stuck item waits on, one of the Wait kinds, with Label in words. Since is

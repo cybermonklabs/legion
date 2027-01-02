@@ -43,6 +43,10 @@ func Read(ctx context.Context, read activity.Read) (activity.Page[activity.Issue
 	if err != nil {
 		return activity.Page[activity.IssueRow]{}, err
 	}
+	counts, err := readCounts(ctx, read, cut)
+	if err != nil {
+		return activity.Page[activity.IssueRow]{}, err
+	}
 	if _, err := read.Recheck(ctx); err != nil {
 		return activity.Page[activity.IssueRow]{}, err
 	}
@@ -62,6 +66,7 @@ func Read(ctx context.Context, read activity.Read) (activity.Page[activity.Issue
 			Movement:     activity.StuckMovement{Issues: MovementIssues, Pulls: MovementPulls},
 			Lines:        lines,
 			Notes:        facts.notes(),
+			Counts:       counts,
 		},
 	}, nil
 }

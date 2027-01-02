@@ -86,6 +86,11 @@ func (w issueWorld) blocks(issue, target string, at time.Time) {
 
 func (w issueWorld) asked(issue, id, askedOf string, at time.Time, turn string) {
 	w.t.Helper()
+	w.askedWith(issue, id, askedOf, at, turn, "Which way?")
+}
+
+func (w issueWorld) askedWith(issue, id, askedOf string, at time.Time, turn, question string) {
+	w.t.Helper()
 	recipient := any(askedOf)
 	if askedOf == "" {
 		recipient = nil
@@ -95,9 +100,9 @@ func (w issueWorld) asked(issue, id, askedOf string, at time.Time, turn string) 
 		opening = nil
 	}
 	w.exec("the ask "+id, `insert into asks (id, issue_key, author, question, state, created_at, asked_of, turn)
-		values ($1::uuid, $2, '{"kind":"session","id":"asker-session"}'::jsonb, 'Which way?', 'open', $3, $4, $5)`,
-		id, issue, at, recipient, opening)
-	payload := map[string]any{"id": id, "issue_key": issue, "state": "open", "asked_of": recipient}
+		values ($1::uuid, $2, '{"kind":"session","id":"asker-session"}'::jsonb, $6, 'open', $3, $4, $5)`,
+		id, issue, at, recipient, opening, question)
+	payload := map[string]any{"id": id, "issue_key": issue, "state": "open", "asked_of": recipient, "question": question}
 	w.askEvent(issue, "ask.opened", id, payload, at)
 }
 
@@ -307,7 +312,7 @@ func TestAnIssueCreatedAfterTheCutIsLeftOutAndOneWithNoRecordMakesTheCountUnknow
 	if total != nil || unknown == nil || unknown.Reason != activity.ReasonNotRecorded {
 		t.Fatalf("the count is %v beside %+v, want it unknown for a record that is missing", total, unknown)
 	}
-	want := "1 selected issue has no Dispatch record at the cut, so it is not listed."
+	want := "1 issue with no Dispatch record"
 	if unknown.Detail != want {
 		t.Errorf("the reason reads %q, want %q", unknown.Detail, want)
 	}
@@ -327,6 +332,9 @@ func TestALineThatWaitsOnAPrerequisiteNamesThePrerequisitesHolderElseItsAssignee
 	line := w.lineOf([]string{waiting, blocker}, waiting)
 	if line == nil || line.WaitsOn.Kind != activity.WaitBlocker || line.WaitsOn.Label != "Blocked by STK-2" {
 		t.Fatalf("the line waits on %+v, want the prerequisite STK-2", line)
+	}
+	if issueText(line.BlockedBy) != blocker {
+		t.Errorf("the line is blocked by %q, want %s", issueText(line.BlockedBy), blocker)
 	}
 	if issueText(line.WaitsOn.Issue) != blocker || line.WaitsOn.Since == nil || !line.WaitsOn.Since.Equal(opened) {
 		t.Errorf("the wait names %q since %s, want %s since %s",
@@ -432,7 +440,7 @@ func TestAnOpenAskWaitsOnThePersonDispatchRoutesItTo(t *testing.T) {
 	w.asked(bare, "33333333-3333-4333-8333-333333333333", "", asked, "human")
 	found, _ := w.list([]string{named, assigned, bare}, nil)
 	line := issueLineOf(found, named)
-	if line == nil || line.WaitsOn.Kind != activity.WaitAsk || line.WaitsOn.Label != "Open ask" {
+	if line == nil || line.WaitsOn.Kind != activity.WaitAsk || line.WaitsOn.Label != "Answer to: Which way?" {
 		t.Fatalf("the line of %s waits on %+v, want an open ask", named, line)
 	}
 	if line.WaitsOn.Since == nil || !line.WaitsOn.Since.Equal(asked) ||
@@ -585,8 +593,7 @@ func TestAnIssueWhoseClaimHolderIsASessionWaitsOnThatSession(t *testing.T) {
 	w.event(key, "comment.created", "session", "stopped-agent", `{"id":"c-1"}`, wrote)
 	found, facts := w.list([]string{key}, nil)
 	line := issueLineOf(found, key)
-	if line == nil || line.WaitsOn.Kind != activity.WaitAgent ||
-		line.WaitsOn.Label != "Claimed by session stopped-agent; transcript not read" {
+	if line == nil || line.WaitsOn.Kind != activity.WaitAgent || line.WaitsOn.Label != "No step for 2 h" {
 		t.Fatalf("the line waits on %+v, want the session that holds the claim", line)
 	}
 	if line.WaitsOn.Since == nil || !line.WaitsOn.Since.Equal(wrote) ||
@@ -624,8 +631,7 @@ func TestAClaimHolderTheViewerMayNotSeeIsNamedByNoLine(t *testing.T) {
 	}
 	w.session("hidden-agent", "PRV")
 	line := w.lineOf([]string{key}, key)
-	if line.WaitsOn.Kind != activity.WaitAgent || line.WaitsOn.Session != nil ||
-		line.WaitsOn.Label != "Claimed by an agent session; transcript not read" {
+	if line.WaitsOn.Kind != activity.WaitAgent || line.WaitsOn.Session != nil || line.WaitsOn.Label != "No step for 2 h" {
 		t.Errorf("the wait is %+v, want an agent wait that names no session", line.WaitsOn)
 	}
 	if line.NextActor.Kind != activity.ActorNone || line.NextActor.Session != nil {
@@ -643,7 +649,7 @@ func TestAnIssueWhoseClaimWasReleasedWaitsForAClaim(t *testing.T) {
 	w.claimed(key, "todo", "session", "gone-agent", released.Add(-anHour))
 	w.released(key, "todo", "session", "gone-agent", released)
 	line := w.lineOf([]string{key}, key)
-	if line.WaitsOn.Kind != activity.WaitUnclaimed || line.WaitsOn.Label != "No claim recorded" {
+	if line.WaitsOn.Kind != activity.WaitUnclaimed || line.WaitsOn.Label != "Not claimed" {
 		t.Fatalf("the line waits on %+v, want an unclaimed issue", line.WaitsOn)
 	}
 	if line.WaitsOn.Since == nil || !line.WaitsOn.Since.Equal(released) ||
@@ -684,6 +690,10 @@ func TestAnIssueWithNoRecordedWaitNamesItsHolderElseItsAssigneeElseTheReason(t *
 			issueText(line.WaitsOn.Reason) != "The issue records do not establish a current wait." {
 			t.Errorf("%s: the wait is %+v, want no wait with its reason", c.key, line)
 			continue
+		}
+		if line.WaitsOn.Label != "No known wait" || line.BlockedBy != nil {
+			t.Errorf("%s: the wait reads %q blocked by %q, want \"No known wait\" and no blocker",
+				c.key, line.WaitsOn.Label, issueText(line.BlockedBy))
 		}
 		if line.WaitsOn.Since != nil || line.WaitsOn.SinceUnknown == nil {
 			t.Errorf("%s: the wait starts at %s, want no start beside the reason", c.key, issueWhen(line.WaitsOn.Since))
@@ -750,8 +760,9 @@ func TestTheWaitOfALineIsTheFirstOfTheOrder(t *testing.T) {
 		t.Fatalf("with every record the wait is %q, want the prerequisite first", kind)
 	}
 	w.closed(blocker, w.now.Add(-35*anHour))
-	if kind := w.lineOf(keys, key).WaitsOn.Kind; kind != activity.WaitAsk {
-		t.Fatalf("with the prerequisite done the wait is %q, want the open ask", kind)
+	if line := w.lineOf(keys, key); line.WaitsOn.Kind != activity.WaitAsk || line.BlockedBy != nil {
+		t.Fatalf("with the prerequisite done the wait is %q blocked by %q, want the open ask and no blocker",
+			line.WaitsOn.Kind, issueText(line.BlockedBy))
 	}
 	w.answered(key, id, w.now.Add(-15*anHour))
 	if kind := w.lineOf(keys, key).WaitsOn.Kind; kind != activity.WaitReview {
@@ -763,5 +774,26 @@ func TestTheWaitOfALineIsTheFirstOfTheOrder(t *testing.T) {
 			"at": w.now.Add(-30 * anHour).Format(time.RFC3339Nano)}})
 	if kind := w.lineOf(keys, key).WaitsOn.Kind; kind != activity.WaitAgent {
 		t.Errorf("out of review the wait is %q, want the session that holds the claim", kind)
+	}
+}
+
+// TestTheLabelOfAnAskWaitIsItsQuestionCutToSixtyCharacters keeps the label a short link: the
+// ask's own question after "Answer to: ", cut with an ellipsis past sixty characters.
+func TestTheLabelOfAnAskWaitIsItsQuestionCutToSixtyCharacters(t *testing.T) {
+	t.Parallel()
+	w := newIssueWorld(t)
+	opened := w.now.Add(-30 * anHour)
+	short := w.open("STK-1", "todo", opened, nil)
+	long := w.open("STK-2", "todo", opened, nil)
+	w.asked(short, "11111111-1111-4111-8111-111111111111", "asked@example.test", w.now.Add(-5*anHour), "human")
+	question := "Should the failed runs of the nightly suite be kept for thirty days or for ninety days?"
+	w.askedWith(long, "22222222-2222-4222-8222-222222222222", "asked@example.test", w.now.Add(-5*anHour), "human", question)
+	found, _ := w.list([]string{short, long}, nil)
+	if label := issueLineOf(found, short).WaitsOn.Label; label != "Answer to: Which way?" {
+		t.Errorf("the short question reads %q, want it whole", label)
+	}
+	want := "Answer to: " + string([]rune(question)[:59]) + "…"
+	if label := issueLineOf(found, long).WaitsOn.Label; label != want {
+		t.Errorf("the long question reads %q, want %q", label, want)
 	}
 }

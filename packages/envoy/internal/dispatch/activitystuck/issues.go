@@ -40,10 +40,11 @@ var issueStepWords = map[string]string{
 
 const issueStatusWords = "Status change in Dispatch"
 
-const transcriptNote = "Dispatch records no transcript step of a session, so an issue whose only " +
-	"movement is the work of the session that holds its claim is listed as stuck."
+const transcriptNote = "agent steps outside Dispatch not read"
 
 const transcriptUnread = "Dispatch records no transcript step of a session."
+
+const askLabelRunes = 60
 
 func issueOpenAt(issue string) string {
 	return `
@@ -117,7 +118,7 @@ order by l.issue_key, l.target_key`
 
 var asksStatement = `
 with asked as (select distinct key from unnest($1::text[]) as asked(key))
-select a.issue_key, a.id::text, a.asked_of, ` + askrows.AskedOfPersonExpression + `,
+select a.issue_key, a.id::text, a.question, a.asked_of, ` + askrows.AskedOfPersonExpression + `,
 	` + askrows.WhoseTurn + `, start.created_at, start.type
 from asked
 join asks a on a.issue_key = asked.key` + askrows.AskedOfPersonJoins + `
@@ -168,13 +169,14 @@ type blockerRow struct {
 }
 
 type askRow struct {
-	issue   string
-	id      string
-	askedOf *string
-	person  string
-	turn    string
-	startAt *time.Time
-	start   *string
+	issue    string
+	id       string
+	question string
+	askedOf  *string
+	person   string
+	turn     string
+	startAt  *time.Time
+	start    *string
 }
 
 func queryAtCut(ctx context.Context, read activity.Read, cut time.Time, statement string, args ...any) (pgx.Rows, error) {
@@ -284,7 +286,7 @@ func readAsks(ctx context.Context, read activity.Read, cut time.Time) (map[strin
 	}
 	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (askRow, error) {
 		var read askRow
-		if err := row.Scan(&read.issue, &read.id, &read.askedOf, &read.person, &read.turn,
+		if err := row.Scan(&read.issue, &read.id, &read.question, &read.askedOf, &read.person, &read.turn,
 			&read.startAt, &read.start); err != nil {
 			return askRow{}, err
 		}
@@ -398,7 +400,7 @@ func askWait(row issueRow, ask askRow) (activity.StuckWait, activity.StuckActor)
 		}
 	}
 	wait := waitSince(ask.startAt, basis, "The record that opened this wait is not in Dispatch's events.")
-	wait.Kind, wait.Label = activity.WaitAsk, "Open ask"
+	wait.Kind, wait.Label = activity.WaitAsk, askLabel(ask.question)
 	wait.Issue, wait.Ask = new(row.key), new(ask.id)
 	return wait, askActor(row, ask)
 }
@@ -438,11 +440,9 @@ func reviewWait(row issueRow) (activity.StuckWait, activity.StuckActor) {
 func agentWait(row issueRow) (activity.StuckWait, activity.StuckActor) {
 	wait := waitSince(newest(row.holderAt, row.claimAt), "The session's last Dispatch record on this issue.",
 		"No Dispatch record of the session that holds the claim is saved.")
-	wait.Kind = activity.WaitAgent
-	wait.Label = "Claimed by an agent session; transcript not read"
+	wait.Kind, wait.Label = activity.WaitAgent, "No step for 2 h"
 	wait.Reason = new("Session not read: " + transcriptUnread)
 	if !row.hidden {
-		wait.Label = "Claimed by session " + *row.holderID + "; transcript not read"
 		wait.Session = row.holderID
 	}
 	return wait, row.actor()
@@ -451,13 +451,13 @@ func agentWait(row issueRow) (activity.StuckWait, activity.StuckActor) {
 func unclaimedWait(row issueRow) (activity.StuckWait, activity.StuckActor) {
 	wait := waitSince(row.claimAt, "When the last claim was released.",
 		"The record that released the claim is not in Dispatch's events.")
-	wait.Kind, wait.Label = activity.WaitUnclaimed, "No claim recorded"
+	wait.Kind, wait.Label = activity.WaitUnclaimed, "Not claimed"
 	wait.Issue = new(row.key)
 	return wait, row.actor()
 }
 
 func noWait(row issueRow) (activity.StuckWait, activity.StuckActor) {
-	return activity.StuckWait{Kind: activity.WaitNone, Label: "No wait recorded",
+	return activity.StuckWait{Kind: activity.WaitNone, Label: "No known wait",
 		SinceUnknown: activity.NewUnknown(activity.ReasonNotRecorded, "The record does not give a wait start."),
 		Reason:       new("The issue records do not establish a current wait."),
 	}, row.actor()
@@ -546,8 +546,12 @@ func readIssues(ctx context.Context, read activity.Read, cut time.Time, moves ma
 		if row.holderKind != nil && *row.holderKind == "session" {
 			facts.note(transcriptNote)
 		}
-		lines[row.key] = &activity.StuckLine{LastMovedAt: move.At, LastMovedBy: move.By,
+		line := &activity.StuckLine{LastMovedAt: move.At, LastMovedBy: move.By,
 			LastMovedReason: row.movedReason(moves[row.key]), WaitsOn: wait, NextActor: actor}
+		if blocker != nil {
+			line.BlockedBy = new(blocker.target)
+		}
+		lines[row.key] = line
 	}
 	found := make([]issueFacts, 0, len(rows))
 	for _, row := range rows {
@@ -562,7 +566,15 @@ func readIssues(ctx context.Context, read activity.Read, cut time.Time, moves ma
 
 func unrecordedWords(count int) string {
 	if count == 1 {
-		return "1 selected issue has no Dispatch record at the cut, so it is not listed."
+		return "1 issue with no Dispatch record"
 	}
-	return fmt.Sprintf("%d selected issues have no Dispatch record at the cut, so they are not listed.", count)
+	return fmt.Sprintf("%d issues with no Dispatch record", count)
+}
+
+func askLabel(question string) string {
+	words := []rune(strings.Join(strings.Fields(question), " "))
+	if len(words) > askLabelRunes {
+		words = append([]rune(strings.TrimRight(string(words[:askLabelRunes-1]), " ")), '…')
+	}
+	return "Answer to: " + string(words)
 }

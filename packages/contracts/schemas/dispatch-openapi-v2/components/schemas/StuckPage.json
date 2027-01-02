@@ -5,6 +5,9 @@
       "format": "date-time",
       "type": "string"
     },
+    "counts": {
+      "$ref": "#/components/schemas/StuckCounts"
+    },
     "inactivity_ms": {
       "format": "int64",
       "type": "integer"
@@ -27,7 +30,8 @@
     "inactivity_ms",
     "movement",
     "lines",
-    "notes"
+    "notes",
+    "counts"
   ],
   "type": "object"
 }
