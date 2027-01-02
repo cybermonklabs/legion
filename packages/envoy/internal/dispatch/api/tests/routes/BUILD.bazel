@@ -24,6 +24,7 @@ go_test(
     ],  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    exec_properties = {"test.memory": "cpu16"},  # keep
     glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
@@ -158,5 +159,6 @@ go_test(
 
 test_parts(
     capped_parts = ["route_tour_test"],
+    cpu16_parts = ["route_tour_test"],
     long_parts = ["route_tour_test"],
 )

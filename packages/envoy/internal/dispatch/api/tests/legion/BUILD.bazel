@@ -17,6 +17,7 @@ go_test(
     ) + API_DATA + ["//packages/daemon/internal/dispatch:api_calls_test.go"],  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    exec_properties = {"test.memory": "cpu16"},  # keep
     glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
@@ -133,5 +134,6 @@ go_test(
 
 test_parts(
     capped_parts = ["board_telemetry_containers_test"],
+    cpu16_parts = ["board_telemetry_containers_test"],
     long_parts = ["board_telemetry_containers_test"],
 )

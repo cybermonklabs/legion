@@ -18,6 +18,7 @@ go_test(
     ) + API_DATA,  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    exec_properties = {"test.memory": "cpu16"},  # keep
     glob_test_srcs = True,
     local_test_tags = ["projection_native_parser"],  # keep
     race = "on",  # keep

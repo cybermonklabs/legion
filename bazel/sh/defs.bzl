@@ -242,7 +242,9 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
     The `<name>_inner` executable holds the runner and data, with ci-service-inner and inner_tags.
     The service runner passes the arguments and server URLs. With a deadline the public
     test owns the private `<name>_service` launcher's runfiles. The owner runs under
-    block-network unless service_test_tags says otherwise.
+    block-network unless service_test_tags says otherwise. The run attributes (RUN_ATTRS: size,
+    timeout, shard_count, flaky and exec_properties) go to the public test, not to the runner or
+    the launcher, so a `test.` key of exec_properties reaches the test action alone.
     test_tags comes first, so a target tagged with an exit keeps its external
     (bazel/go/services.bzl's service_test_tags says why). A requires-docker owner is refused: this
     runner loads no images, which a Go test's service owner does (bazel/go/defs.bzl).

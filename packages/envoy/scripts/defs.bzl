@@ -46,6 +46,10 @@ request, not the next run of the scenario on main.
 
 No test depends on another having run, and no two write one directory.
 
+A scenario's exec_properties go to its public test and to each test it runs apart, and to no other
+action (service_runner_test). cpu16_scenarios_test fails for each scenario it names whose public
+test does not ask for the build service's 16-CPU runner.
+
 dispatch_release_build: builds the pinned source archive and frozen Bun install from
 bazel/dispatch_release_sources.bzl. The build uses only those files and the repository's
 verified Go proxy (GOPROXY=file://); it does not fetch or install anything from the network.
@@ -83,6 +87,7 @@ scripts name schema_creatable, pageSendsCreatable), and a second web build stamp
 build the same app twice on every change to it.
 """
 
+load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
 load("@rules_go//go:def.bzl", "go_test_binary")
 load("//bazel/go:defs.bzl", "anchored", "go_case_cap")
 load("//bazel/go:services.bzl", "go_program_inherit")
@@ -258,6 +263,23 @@ def dispatch_build_test(
             env = {key: value for key, value in (kwargs.get("env") or {}).items() if key != "DISPATCH_TWOBUILD_DEDICATED_TESTS"},
             **own
         )
+
+def _cpu16_scenarios_test_impl(ctx):
+    env = unittest.begin(ctx)
+    asserts.equals(env, [], ctx.attr.missing, "scenarios whose test does not ask for test.memory=cpu16")
+    return unittest.end(env)
+
+_cpu16_scenarios_test = unittest.make(_cpu16_scenarios_test_impl, attrs = {"missing": attr.string_list()})
+
+def cpu16_scenarios_test(name, scenarios):
+    """A small test that fails for each of scenarios, tests written before it in this package,
+    whose public test does not ask for the build service's 16-CPU runner (`test.memory` `cpu16` in
+    its exec_properties, bazel/remote/README.md)."""
+    _cpu16_scenarios_test(
+        name = name,
+        size = "small",
+        missing = [scenario for scenario in scenarios if ((native.existing_rule(scenario) or {}).get("exec_properties") or {}).get("test.memory") != "cpu16"],
+    )
 
 def _scenario(
         name,

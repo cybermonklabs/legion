@@ -18,6 +18,7 @@ go_test(
     deadline = 300,  # keep
     embedsrcs = ["testdata/expert_press_baseline.json"],
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    exec_properties = {"test.memory": "cpu16"},  # keep
     glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
@@ -118,5 +119,11 @@ go_test(
 )
 
 test_parts(
+    cpu16_parts = [
+        "builtin_hidden_rows_test",
+        "cut_asks_messages_test",
+        "hidden_mark_rows_test",
+        "project_items_test",
+    ],
     long_parts = ["walk_templates_test"],
 )
