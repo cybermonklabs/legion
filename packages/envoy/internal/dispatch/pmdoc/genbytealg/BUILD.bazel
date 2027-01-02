@@ -13,7 +13,10 @@ go_library(
         "sha256.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/genbytealg",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
 )
 
 go_test(

@@ -83,6 +83,7 @@ _TEST_DATA = _SETTINGS + _WORKSPACE_DATA + [
     "//packages/contracts:reads_envoy_client",
     "//packages/envoy/internal/bus:reads_envoy_client",
     "//packages/envoy/internal/cipherclient:testdata/github-actions-token.json",
+    "//packages/envoy/internal/dispatch/checkinreport:reads_envoy_client",
     "//packages/envoy/internal/dispatch/api:reads_envoy_client",
     "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
@@ -182,6 +183,7 @@ _NATIVE_HUB = [
 ]
 
 _NATIVE_HUB_LIVE = [
+    "src/__tests__/native-own-sends-hub.test.ts",
     "src/__tests__/native-roles-hub.test.ts",
     "src/host/transport-path-hub.test.ts",
 ]
@@ -1014,6 +1016,7 @@ filegroup(
         "src/dispatch-retired-commands.ts",
         "src/errors.ts",
         "src/go-space.ts",
+        "src/runner-log.ts",
         "src/shell-quote.ts",
         "src/zod-schema-api.ts",
     ],

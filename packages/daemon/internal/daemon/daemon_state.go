@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 func (w *workflowRuntime) queueStateBoot(ctx context.Context, tx pgx.Tx, run string, settings api.Settings, schemaVersion int64,
@@ -109,6 +110,8 @@ type source struct {
 	deployment      func([]sandbox.CacheStatus) capabilities.Deployment
 	reports         func() map[claim.Token]capabilities.Report
 	wakes           func() []supervise.WaitingWake
+	capacityHold    func() *wakepace.CapacityHold
+	capacityHeld    func(time.Time) int
 	catchUps        *catchUpPacing
 	registrations   func() []supervise.RegistrationWatch
 	repositories    *repositories
@@ -123,6 +126,15 @@ type source struct {
 	childWaits      blockers.ChildWaits
 	stateRun        string
 	standalone      bool
+}
+
+func providerCapacityState(hold wakepace.CapacityHold, heldAdmissions int) *api.CapacityHoldView {
+	view := &api.CapacityHoldView{Until: hold.Until, HeldWakes: hold.HeldWakes, HeldAdmissions: heldAdmissions,
+		Cause: make([]api.CapacityRefusalView, 0, len(hold.Cause))}
+	for _, refusal := range hold.Cause {
+		view.Cause = append(view.Cause, api.CapacityRefusalView(refusal))
+	}
+	return view
 }
 
 func stateSource(cfg config.Config, st *store.Store, records record.Store, startedAt time.Time, s *supervision, p plan,
@@ -238,6 +250,15 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	}
 	state.ClaimsToRefresh = claimsToRefresh(claims, s.noPluginInstall)
 	state.Paused, state.LastPause = paused, lastPause
+	if s.capacityHold != nil {
+		if hold := s.capacityHold(); hold != nil {
+			var heldAdmissions int
+			if paused == nil && s.capacityHeld != nil {
+				heldAdmissions = s.capacityHeld(hold.Since)
+			}
+			state.CapacityHold = providerCapacityState(*hold, heldAdmissions)
+		}
+	}
 	state.Daemon = s.daemonInfo(version, boots, firstBootAt, published)
 	state.Settings = s.settings
 	if state.Admission.P0Bound, err = s.p0BoundView(ctx, tx); err != nil {

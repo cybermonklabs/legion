@@ -58,7 +58,7 @@ export interface AssembledTree {
   readonly byAddress: ReadonlyMap<string, string>;
 }
 
-const NONE_ASKED_BACK: ReadonlySet<string> = new Set();
+export const NONE_ASKED_BACK: ReadonlySet<string> = new Set();
 
 export function answerRowId(askRow: string): string {
   return `${askRow}/answer`;
@@ -349,12 +349,6 @@ export function treeMap(
   return entries;
 }
 
-export function rootOf(tree: AssembledTree, id: string): string | undefined {
-  let row = tree.rows.get(id);
-  while (row?.parent !== null && row !== undefined) row = tree.rows.get(row.parent);
-  return row?.id;
-}
-
 export function closedOf(row: TreeRow): NodeResolution | undefined {
   return row.kind === "question" && row.node.answer === undefined ? row.node.resolution : undefined;
 }
@@ -374,6 +368,14 @@ export function askedBy(row: TreeRow, reader: string | undefined): boolean {
 
 export function isAskedBack(ask: Pick<Ask, "state" | "waiting_on">): boolean {
   return ask.state === "open" && ask.waiting_on !== undefined && ask.waiting_on !== "human";
+}
+
+export function waitsOnOthers(
+  ask: Pick<Ask, "state" | "waiting_on" | "waiting_on_person">,
+  reader: string
+): boolean {
+  const person = ask.waiting_on_person ?? reader;
+  return isAskedBack(ask) || (ask.state === "open" && person !== reader);
 }
 
 export function waitsOnReader(
@@ -397,41 +399,41 @@ function asNewAs(at: string | null, other: string | null): boolean {
   return at !== null && compareTimestamps(at, other) >= 0;
 }
 
+function firstWaitingQuestion(
+  tree: AssembledTree,
+  reader: string | undefined,
+  onOthers: ReadonlySet<string>
+): string | undefined {
+  return tree.order.find((id) => {
+    const row = tree.rows.get(id);
+    return row?.kind === "question" && waitsOnReader(row, false, reader, onOthers);
+  });
+}
+
 export function hereOf(
   tree: AssembledTree,
   reader: string | undefined,
-  maySettle: boolean
+  onOthers: ReadonlySet<string> = NONE_ASKED_BACK
 ): string | undefined {
-  let last = -1;
-  let lastAt: string | null = null;
+  const waiting = firstWaitingQuestion(tree, reader, onOthers);
+  if (waiting !== undefined) return waiting;
   let newest: string | undefined;
   let newestAt: string | null = null;
-  const waiting: { readonly id: string; readonly index: number; readonly at: string | null }[] = [];
-  tree.order.forEach((id, index) => {
-    const row = tree.rows.get(id);
-    if (row === undefined) return;
-    const at = row.at !== null && isTimestamp(row.at) ? row.at : null;
-    if (wroteBy(row, reader) && asNewAs(at, lastAt)) {
-      last = index;
-      lastAt = at;
-    }
-    if (asNewAs(at, newestAt)) {
+  for (const id of tree.order) {
+    const at = tree.rows.get(id)?.at ?? null;
+    const time = at !== null && isTimestamp(at) ? at : null;
+    if (asNewAs(time, newestAt)) {
       newest = id;
-      newestAt = at;
+      newestAt = time;
     }
-    if (waitsOnReader(row, maySettle, reader)) waiting.push({ at, id, index });
-  });
-  const lastId = tree.order[last];
-  if (lastId !== undefined) {
-    const branch = rootOf(tree, lastId);
-    const near = waiting
-      .filter((each) => rootOf(tree, each.id) === branch)
-      .sort((a, b) => Math.abs(a.index - last) - Math.abs(b.index - last) || b.index - a.index)[0];
-    if (near !== undefined) return near.id;
   }
-  const latest = waiting.reduce<(typeof waiting)[number] | undefined>(
-    (best, each) => (best === undefined || asNewAs(each.at, best.at) ? each : best),
-    undefined
-  );
-  return latest?.id ?? newest;
+  return newest;
+}
+
+export function landingOf(
+  tree: AssembledTree,
+  reader: string | undefined,
+  onOthers: ReadonlySet<string> = NONE_ASKED_BACK
+): string | undefined {
+  return firstWaitingQuestion(tree, reader, onOthers) ?? tree.order[0];
 }

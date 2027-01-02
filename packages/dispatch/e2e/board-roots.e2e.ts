@@ -35,7 +35,7 @@ function harnessCall<T>(
 }
 
 async function boardOrder(sent: SentRequest[], login: string): Promise<string[]> {
-  const path = `/api/v1/issues?project=${PROJECT}`;
+  const path = `/api/v2/issues?project=${PROJECT}&limit=200&offset=0`;
   const issues = await harnessCall(sent, `harness as ${login}`, { method: "GET", path }, () =>
     listIssues(PROJECT, { login })
   );
@@ -47,7 +47,7 @@ async function seedRootsBoard(sent: SentRequest[]): Promise<RootsBoard> {
   await harnessCall(
     sent,
     "harness",
-    { body: project, method: "POST", path: "/api/v1/projects" },
+    { body: project, method: "POST", path: "/api/v2/projects" },
     () => createProject(project)
   );
   const create = (title: string, parent?: string) => {
@@ -55,7 +55,7 @@ async function seedRootsBoard(sent: SentRequest[]): Promise<RootsBoard> {
     return harnessCall(
       sent,
       "harness",
-      { body: input, method: "POST", path: "/api/v1/issues" },
+      { body: input, method: "POST", path: "/api/v2/issues" },
       () => createIssue(input)
     );
   };
@@ -66,7 +66,7 @@ async function seedRootsBoard(sent: SentRequest[]): Promise<RootsBoard> {
   const r3 = await create("Root three");
   for (const { key } of [r1, r2, r3, c1, c2]) {
     const input = { status: "todo" } as const;
-    const path = `/api/v1/issues/${key}`;
+    const path = `/api/v2/issues/${key}`;
     await harnessCall(sent, "harness", { body: input, method: "PATCH", path }, () =>
       patchIssue(key, input)
     );

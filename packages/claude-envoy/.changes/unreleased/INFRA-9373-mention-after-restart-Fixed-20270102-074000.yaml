@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Where a Claude Code session ended right after it showed a comment that mentions it, the list of
+  people's words at its next starts now holds that comment. Before, the list left it out for up to
+  72 hours, and only the card in the transcript showed it. A session that already lost a comment this
+  way has it in the list again from its second start with this version at the latest.
+time: 2027-01-02T07:40:00Z
+custom:
+  Issue: INFRA-9373

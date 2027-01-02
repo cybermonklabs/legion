@@ -581,7 +581,7 @@ export async function seedDecisionsFilter(): Promise<DecisionsFilterSeed> {
   const kept = ((await getIssueDecisions(seeded.key)).entries ?? []).find(
     (entry) => entry.document?.block_id === keptBlock
   );
-  await keepDecision(seeded.specArtifactId, keptBlock, kept?.text_sha256 ?? "");
+  await keepDecision(seeded.key, keptBlock, kept?.text_sha256 ?? "");
   await editArtifact(
     seeded.specArtifactId,
     {

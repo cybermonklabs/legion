@@ -32,7 +32,7 @@ func loadResultNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[
 		return nil
 	}
 	storedJoin, storedColumns := storedNode(ResultNodeKind, "r.id::text")
-	args := []any{ids, VisibilityArg(read.who)}
+	args := []any{itemIDs(ids), VisibilityArg(read.who)}
 	readable, err := heldAccess(&args, read.who, ResultNodeKind, "r.id::text", false)
 	if err != nil {
 		return err
@@ -43,7 +43,7 @@ func loadResultNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[
 		from check_results r
 		left join lateral (select i.project_key from issues i where i.key = r.check_issue_key limit 1) i on true
 		`+storedJoin+`
-		where r.id::text = any($1)
+		where r.id = any(`+listedUUIDs+`)
 		  and `+VisibleKind(ResultNodeKind, "r.id::text", "$2")+`
 		  and `+VisibleKind("issue", "r.check_issue_key", "$2")+readable, args, func(row pgx.CollectableRow) error {
 		var id, checkIssueKey, project, verdict, observed, commitSHA string

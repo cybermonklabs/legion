@@ -1,0 +1,8 @@
+alone agent-daemon-down.sh --program omp --case lost-answer --spec-file agent-daemon-down-texts/lost-answer.md
+alone agent-daemon-down.sh --program omp --case hour-silent --spec-file agent-daemon-down-texts/hour-silent.md
+alone agent-daemon-down.sh --program omp --case hour-report --spec-file agent-daemon-down-texts/hour-report.md
+alone agent-daemon-down.sh --program omp --case hour-errors --spec-file agent-daemon-down-texts/hour-errors.md
+alone agent-daemon-down.sh --program claude-code --case lost-answer --spec-file agent-daemon-down-texts/lost-answer.md
+alone agent-daemon-down.sh --program claude-code --case hour-silent --spec-file agent-daemon-down-texts/hour-silent.md
+alone agent-daemon-down.sh --program claude-code --case hour-report --spec-file agent-daemon-down-texts/hour-report.md
+alone agent-daemon-down.sh --program claude-code --case hour-errors --spec-file agent-daemon-down-texts/hour-errors.md

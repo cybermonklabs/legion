@@ -13,7 +13,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { type ContributionKind, stringField } from "../web/scripts/contributions/kind";
+import { kind as draftKind } from "../web/scripts/contributions/kinds/draft";
 import { kind as reviewKind } from "../web/scripts/contributions/kinds/review";
+import { kind as writeKind } from "../web/scripts/contributions/kinds/write";
+import { kind as watchKind } from "../web/scripts/contributions/kinds/write-watch";
 import {
   ContributionErrors,
   cleanGenerated,
@@ -71,14 +74,6 @@ const scope: ContributionKind = {
   unique: ["label"],
 };
 
-const write: ContributionKind = {
-  fields: { name: "required" },
-  find: { call: "defineWriteKind", roots: ["web/src/features"] },
-  idField: "name",
-  name: "write-kind",
-  sets: async (contributions) => contributions.map((c) => `write-kind ${c.exportName}`),
-};
-
 describe("a kind found by a suffix", () => {
   test("reads the literal fields of each file's contribution or contributions, in order, then by id", async () => {
     const root = tree({
@@ -102,6 +97,18 @@ describe("a kind found by a suffix", () => {
     expect(modules.get("web/src/ids.generated.ts")).toEndWith(
       'export const SCOPES = ["z","a","b"];\n'
     );
+  });
+
+  test("reads a feature's directory named test-results, and skips only the browser tests' own", async () => {
+    const entry = (id: string) => `export const contribution = { id: "${id}", label: "${id}" };\n`;
+    const root = tree({
+      "e2e/test-results/a.scope.ts": entry("left-over"),
+      "web/src/features/test-results/a.scope.ts": entry("feature"),
+    });
+    const everywhere: ContributionKind = { ...scope, find: { roots: ["."], suffix: ".scope.ts" } };
+    expect(await printSets({ kinds: [everywhere], packageDir: root })).toEqual([
+      "scope feature feature",
+    ]);
   });
 
   test("fails naming both files when two contributions have one id", async () => {
@@ -185,25 +192,96 @@ describe("a kind found by a suffix", () => {
   });
 });
 
-describe("a kind found by a call", () => {
-  test("takes each exported top-level const and fails on a call anywhere else", async () => {
+describe("the write kind, found by its call", () => {
+  test("imports the module of each exported top-level const once, and fails on a call anywhere else", async () => {
     const found = tree({
       "web/src/features/a/kinds.ts":
         'export const sendIt = defineWriteKind({ name: "send" });\n' +
         'export const pinIt = defineWriteKind({ name: "pin" } as const);\n',
+      "web/src/features/b/landed.ts":
+        'export const landed = watchWriteStores({ name: "landed", opened: (store) => heard(store) });\n',
     });
-    expect(await printSets({ kinds: [write], packageDir: found })).toEqual([
-      "write-kind pinIt",
-      "write-kind sendIt",
+    expect(await printSets({ kinds: [writeKind], packageDir: found })).toEqual([
+      "write-kind pin",
+      "write-kind send",
     ]);
+    const { modules } = await renderIndex({ kinds: [watchKind, writeKind], packageDir: found });
+    expect(modules.get("web/src/writes.generated.ts")).toBe(
+      `${HEADER}\nimport "./features/b/landed";\nimport "./features/a/kinds";\n`
+    );
     const hidden = tree({
       "web/src/features/a/kinds.ts":
         'const sendIt = defineWriteKind({ name: "send" });\nexport function f() {\n  return defineWriteKind({ name: "f" });\n}\n',
     });
-    expect(await errorsOf(printSets({ kinds: [write], packageDir: hidden }))).toEqual([
+    expect(await errorsOf(printSets({ kinds: [writeKind], packageDir: hidden }))).toEqual([
       "web/src/features/a/kinds.ts:1: calls defineWriteKind outside an exported top-level const",
       "web/src/features/a/kinds.ts:3: calls defineWriteKind outside an exported top-level const",
     ]);
+  });
+
+  for (const [form, line, text] of [
+    [
+      "an import under another name",
+      1,
+      'import { defineWriteKind as other } from "../writes/write";\nexport const sendIt = other({ name: "send" });\n',
+    ],
+    [
+      "a call through a namespace",
+      2,
+      'import * as writes from "../writes/write";\nexport const sendIt = writes.defineWriteKind({ name: "send" });\n',
+    ],
+    [
+      "a call through a namespace by a string",
+      2,
+      'import * as writes from "../writes/write";\nexport const sendIt = writes["defineWriteKind"]({ name: "send" });\n',
+    ],
+    [
+      "another name in the file",
+      2,
+      'import { defineWriteKind } from "../writes/write";\nconst other = defineWriteKind;\nexport const sendIt = other({ name: "send" });\n',
+    ],
+    [
+      "an export under another name",
+      1,
+      'export { defineWriteKind as other } from "../writes/write";\n',
+    ],
+  ] as const) {
+    test(`fails on ${form}, which it cannot follow, and names the line`, async () => {
+      const root = tree({ "web/src/features/a/a.ts": text });
+      expect(await errorsOf(printSets({ kinds: [writeKind], packageDir: root }))).toEqual([
+        `web/src/features/a/a.ts:${line}: refers to defineWriteKind in a way that the script cannot follow: import it by its own name, and call it in an exported top-level const`,
+      ]);
+    });
+  }
+});
+
+describe("the draft kind", () => {
+  const store = (name: string, names: readonly string[]) =>
+    `export const ${name}Store = defineDraftStore({ id: "${name}", names: ${JSON.stringify(names)}, signedOut });\n`;
+
+  test("lists every store and every name its drafts are kept under", async () => {
+    const root = tree({
+      "web/src/features/a/drafts.ts": store("letter", ["sent", "away"]),
+      "web/src/features/b/lines.ts": store("lines", []),
+    });
+    const { modules } = await renderIndex({ kinds: [draftKind], packageDir: root });
+    expect(modules.get("web/src/contributions/ids.generated.ts")).toBe(
+      `${HEADER}\nexport const DRAFT_STORE_NAMES = ["sent","away"] as const;\n\nexport type DraftStoreName = (typeof DRAFT_STORE_NAMES)[number];\n`
+    );
+    expect(modules.get("web/src/drafts.generated.ts")).toBe(
+      `${HEADER}\nimport type { DraftStoreContribution } from "./contributions/draft";\nimport { letterStore } from "./features/a/drafts";\nimport { linesStore } from "./features/b/lines";\n\nexport const DRAFT_STORES: readonly DraftStoreContribution[] = [\n  letterStore,\n  linesStore,\n];\n`
+    );
+  });
+
+  test("fails naming both files when two stores keep drafts under one name", async () => {
+    const root = tree({
+      "web/src/features/a/drafts.ts": store("letter", ["sent", "away"]),
+      "web/src/features/b/lines.ts": store("lines", ["away"]),
+    });
+    const errors = await errorsOf(renderIndex({ kinds: [draftKind], packageDir: root }));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("web/src/features/a/drafts.ts");
+    expect(errors[0]).toContain("web/src/features/b/lines.ts");
   });
 });
 
@@ -331,7 +409,7 @@ describe("writing the modules", () => {
 
   test("names what makes the dev server render again: contribution files and the files the kinds read", () => {
     const root = tree({});
-    const watch = watchTriggers([{ ...scope, reads: ["web/src/route-data.ts"] }, write], root);
+    const watch = watchTriggers([{ ...scope, reads: ["web/src/route-data.ts"] }, writeKind], root);
     expect(watch).toEqual({
       anyScript: true,
       reads: [join(root, "web/src/route-data.ts")],

@@ -1,7 +1,8 @@
 import { isStepRole, type LegionStepRole } from "@legion/contracts";
 import { holdSecret } from "@legion/contracts/held-secrets";
-import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher";
 import { readSecretFile } from "@legion/envoy-client/secret-file";
+
+export { launcherRunsProcess } from "@legion/pi-shared/launcher-process";
 
 export type LegionSessionKind =
   | { kind: "controller" }
@@ -50,10 +51,6 @@ export function requiredEnvironment(env: NodeJS.ProcessEnv, key: string): string
   const value = env[key];
   if (!value) throw new Error(`${key} is required for Legion`);
   return value;
-}
-
-export function launcherRunsProcess(env: NodeJS.ProcessEnv): boolean {
-  return (env[LAUNCHER_SOCKET_VARIABLE]?.trim() ?? "") !== "";
 }
 
 export async function requiredSecret(env: NodeJS.ProcessEnv, key: string): Promise<string> {

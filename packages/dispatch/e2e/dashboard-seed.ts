@@ -611,7 +611,7 @@ export async function seedDashboard(
   const kept = written.read.find((decision) => decision.id === keptId);
   const first = written.read.find((decision) => decision.id === written.ids.first);
   if (first === undefined) throw new Error(`${key} holds no first decision`);
-  await keepDecision(specArtifactId, keptId, kept?.textSha256 ?? "");
+  await keepDecision(key, keptId, kept?.textSha256 ?? "");
   await awaitDecisions(key, "the first waiting and one kept", (decisions) =>
     decisions.some((one) => one.id === keptId && one.kept && !one.waiting)
   );

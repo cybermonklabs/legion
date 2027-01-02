@@ -15,7 +15,7 @@ go_library(
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/jws",
         "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/sessionproof",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fold",
         "@com_github_go_jose_go_jose_v4//:go-jose",

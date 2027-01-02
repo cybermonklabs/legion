@@ -99,14 +99,14 @@ async function copy(
       const auth = request.headers.get("authorization") ?? request.headers.get("cookie") ?? "";
       calls.push({ auth, body, method: request.method, path: url.pathname });
       switch (`${request.method} ${url.pathname}`) {
-        case "POST /api/v1/projects":
-        case `PATCH /api/v1/issues/${KEY}`:
-        case "POST /api/v1/comments/comment-copy/resolve":
+        case "POST /api/v2/projects":
+        case `PATCH /api/v2/issues/${KEY}`:
+        case "PUT /api/v2/comments/comment-copy/state":
         case "PUT /api/v2/asks/ask-copy/state":
           return json({});
-        case "GET /api/v1/issues":
-          return json([]);
-        case "POST /api/v1/issues":
+        case "GET /api/v2/issues":
+          return json(rows([]));
+        case "POST /api/v2/issues":
           return json({ key: KEY });
         case `POST /api/v2/issues/${KEY}/asks`:
           if (String(body?.question).length > 1000) return json({ code: "CAP_EXCEEDED" }, 400);
@@ -123,12 +123,15 @@ async function copy(
             thread: {},
             urgency: "med",
           });
-        case `POST /api/v1/issues/${KEY}/comments`:
+        case `POST /api/v2/issues/${KEY}/comments`:
           return json({ id: "comment-copy" });
-        case `GET /api/v1/issues/${KEY}/artifacts`:
-          return json([]);
-        case `POST /api/v1/issues/${KEY}/artifacts`:
-          return json({ artifact: { id: "spec-copy", slug: "spec" } });
+        case `GET /api/v2/issues/${KEY}/artifacts`:
+          return json(rows([]));
+        case `POST /api/v2/issues/${KEY}/artifacts`:
+          return json({
+            artifact: { id: "spec-copy", slug: "spec", version_count: 1 },
+            version: { number: 1 },
+          });
       }
       return json({ code: "NO_STAND_IN" }, 404);
     },
@@ -266,7 +269,14 @@ test("a resolved comment counts its resolution as copied", async () => {
     resolved_by: PERSON,
   };
   const { calls, tally } = await copy({ comments: [comment] });
-  expect(calls.some((c) => c.path === "/api/v1/comments/comment-copy/resolve")).toBe(true);
+  expect(
+    calls.some(
+      (c) =>
+        c.method === "PUT" &&
+        c.path === "/api/v2/comments/comment-copy/state" &&
+        c.body?.state === "resolved"
+    )
+  ).toBe(true);
   expect(tally.copied).toMatchObject({ comment: 1, "comment resolution": 1 });
   expect(tally.refused).toEqual([]);
 });

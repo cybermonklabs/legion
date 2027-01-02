@@ -6,7 +6,7 @@ It has two forms, which use the same program (`cmd/pace`), servers' part, loader
 `pace run` plays and judges the measured loads below, which are mail of 23 December 2026, on one machine or on [several](#on-several-machines).
 `pace play` is a third form, which starts no server and no replica: it plays a load [beside services that run already](#beside-services-that-run-already) and judges their copies.
 `pace run` takes `-job-ends=<time>`, the earliest time at which its Job may be ended. No load starts that could last longer than that.
-Its `-short-play=<time>` cuts the window and the time before it to that length. Such a play shows that a run with the same other arguments starts and that its record can be read. It ends as `short play`, which is never a pass, and its summary and `result.json` hold no time of a copy.
+Its `-short-play=<time>` cuts the window and the time before it to that length. Such a play shows that a run with the same other arguments starts and that its record can be read. It ends as `short play`, which is never a pass, and its summary and `result.json` hold no time of a copy, but for [one beside a driver's record](#when-a-message-is-at-its-host).
 
 ## Loads
 
@@ -237,6 +237,7 @@ The two minutes before its window count like the window, but for the 2 seconds: 
 
 - Only a load at the day's pace can be played so, and only one without `Nats-Expected-*` conditions.
   A load that is judged by when fan-out read each message, or by old blocks, is refused, since nothing here tells them: `busiest-15m`, `busiest-15m-one-set`, `busiest-2m`, `burst` and `burst-2306`.
+  `pace judge` refuses the record of a play of such a load too.
 
 - Others write to the log too, so the loader writes down the number that the log gives each message, and the judge looks for the copies of these numbers.
   A refusal, no answer, or a message that the log takes for another ends the load as it does in `pace run`.
@@ -259,8 +260,11 @@ The two minutes before its window count like the window, but for the 2 seconds: 
   Count both before another day is played.
 
 - After the load it waits until each owed copy is stored and 2 seconds more, or until none of them came for 5 minutes.
+  Then it reads the log's times, and at its end the mailboxes once more, for a second copy that came meanwhile.
+  One that comes after that is not seen.
 
 - It reads the log and the mailboxes on any of their servers, and ends only where the stream's leader has nothing more.
+  Where the leader holds an entry that no server gives for a minute, that read fails, and the play gives no result.
 
 - The record holds all that the judge needs of the two streams, so they need not stand until it is judged.
   `lists` has the entries by which the read service wrote the day's list changes: number, subject, time, headers and body.
@@ -337,6 +341,11 @@ Without it the 2 seconds end at the mailbox, and the result and the summary say 
 - A session that came back and never had all its mail is over the 5 minutes.
 
 - The summary names the first 20 sessions that took too long, and gives the longest time and the number of sessions that did not come back.
+
+**A short play** says what can be judged of both, and shows no time of it.
+Its summary gives the number of copies or sessions that count, or why there would be no result.
+In its `result.json`, `host_times` and `returns` hold the counts alone: their `late` and their times are 0 and say nothing.
+One time does stand there, `soonest_seconds` in `hosts`: the shortest from when a mailbox stored a copy to when its host had it, by which the judge notices another clock.
 
 **The clocks.**
 Both times begin by a server's clock and end by the driver's.
