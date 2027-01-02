@@ -264,71 +264,73 @@ func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.
 func TestARepeatOfAFailedResultTellsTheArchitectWhereItsServerEndedBeforeIt(t *testing.T) {
 	t.Parallel()
 	for name, registered := range map[string]bool{"with an architect": true, "with no architect": false} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			f := newLateCheck(t, registered)
-			(*api.ServerRequestKeyRenewalForTest(f.Served)) = apitest.PastTheRun
-			deps := api.ServerDepsForTest(f.Served)
-			deps.ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
-				destinations, err := outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: f.Database}, ids)
-				for at := range destinations {
-					destinations[at].Subjects = nil
+		for _, version := range []string{"v1", "v2"} {
+			t.Run(name+" on /api/"+version, func(t *testing.T) {
+				t.Parallel()
+				f := newLateCheck(t, registered)
+				(*api.ServerRequestKeyRenewalForTest(f.Served)) = apitest.PastTheRun
+				deps := api.ServerDepsForTest(f.Served)
+				deps.ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+					destinations, err := outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: f.Database}, ids)
+					for at := range destinations {
+						destinations[at].Subjects = nil
+					}
+					return destinations, err
 				}
-				return destinations, err
-			}
-			hook, committed, release := apitest.HoldRoom(t, "before the notice")
-			*api.ServerBeforeDefectNoticeForTest(f.Served) = func() { hook("before the notice") }
+				hook, committed, release := apitest.HoldRoom(t, "before the notice")
+				*api.ServerBeforeDefectNoticeForTest(f.Served) = func() { hook("before the notice") }
 
-			key, body := uuid.NewString(), apitest.ResultBody("late", "fail", lateCheckMerge, map[string]any{"failed": 1})
-			send := func() *httptest.ResponseRecorder {
-				return apitest.KeyedRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+f.Issue.Key+"/results", body, "alice", key)
-			}
-			requireNotices := func(when string) {
-				t.Helper()
-				sent := slices.DeleteFunc(taskNoticeDeliveries(t, f.TaskSettlementFixture), func(notice taskNoticeDelivery) bool {
-					return !strings.Contains(notice.Body, "`late`")
+				key, body := uuid.NewString(), apitest.ResultBody("late", "fail", lateCheckMerge, map[string]any{"failed": 1})
+				send := func() *httptest.ResponseRecorder {
+					return apitest.KeyedRequest(t, f.Handler, http.MethodPost, "/api/"+version+"/issues/"+f.Issue.Key+"/results", body, "alice", key)
+				}
+				requireNotices := func(when string) {
+					t.Helper()
+					sent := slices.DeleteFunc(taskNoticeDeliveries(t, f.TaskSettlementFixture), func(notice taskNoticeDelivery) bool {
+						return !strings.Contains(notice.Body, "`late`")
+					})
+					if (len(sent) == 1) != registered || len(sent) > 1 {
+						t.Fatalf("%s the notices of the defect are %+v, want one where the issue has an architect: %v", when, sent, registered)
+					}
+				}
+				first := make(chan *httptest.ResponseRecorder, 1)
+				go func() { first <- send() }()
+				testwait.Receive(t, "the result to commit", committed)
+				if sent := taskNoticeDeliveries(t, f.TaskSettlementFixture); len(sent) != 0 {
+					t.Fatalf("UNKNOWN: setup wants no notice before the first server goes on: %+v", sent)
+				}
+				apitest.SeedExec(t, f.Database, "the lease of the first server lapses",
+					`update request_keys set leased_at = now() - interval '2 minutes' where idempotency_key = $1`, key)
+
+				repeat := apitest.WantStatus(t, "the repeat of a server that ended before the notice", send(), http.StatusCreated)
+				requireNotices("after the repeat")
+				again := apitest.WantStatus(t, "the repeat of a server that ended after the notice", send(), http.StatusCreated)
+				requireNotices("after the second repeat")
+				release()
+				late := apitest.WantStatus(t, "the first server, which was only cut off", apitest.AwaitResponse(t, first), http.StatusCreated)
+				requireNotices("after the first server went on")
+				kept := apitest.WantStatus(t, "the repeat after the first server's answer", send(), http.StatusCreated)
+
+				recipients := apitest.DecodeBody[struct {
+					Recipients model.WriteRecipients `json:"write_recipients"`
+				}](t, late).Recipients
+				told := slices.ContainsFunc(recipients.Items, func(item model.WriteRecipient) bool {
+					return item.Kind == "session" && item.ID == f.architect.Token
 				})
-				if (len(sent) == 1) != registered || len(sent) > 1 {
-					t.Fatalf("%s the notices of the defect are %+v, want one where the issue has an architect: %v", when, sent, registered)
+				events := 1
+				if registered {
+					events = 2
 				}
-			}
-			first := make(chan *httptest.ResponseRecorder, 1)
-			go func() { first <- send() }()
-			testwait.Receive(t, "the result to commit", committed)
-			if sent := taskNoticeDeliveries(t, f.TaskSettlementFixture); len(sent) != 0 {
-				t.Fatalf("UNKNOWN: setup wants no notice before the first server goes on: %+v", sent)
-			}
-			apitest.SeedExec(t, f.Database, "the lease of the first server lapses",
-				`update request_keys set leased_at = now() - interval '2 minutes' where idempotency_key = $1`, key)
-
-			repeat := apitest.WantStatus(t, "the repeat of a server that ended before the notice", send(), http.StatusCreated)
-			requireNotices("after the repeat")
-			again := apitest.WantStatus(t, "the repeat of a server that ended after the notice", send(), http.StatusCreated)
-			requireNotices("after the second repeat")
-			release()
-			late := apitest.WantStatus(t, "the first server, which was only cut off", apitest.AwaitResponse(t, first), http.StatusCreated)
-			requireNotices("after the first server went on")
-			kept := apitest.WantStatus(t, "the repeat after the first server's answer", send(), http.StatusCreated)
-
-			recipients := apitest.DecodeBody[struct {
-				Recipients model.WriteRecipients `json:"write_recipients"`
-			}](t, late).Recipients
-			told := slices.ContainsFunc(recipients.Items, func(item model.WriteRecipient) bool {
-				return item.Kind == "session" && item.ID == f.architect.Token
+				if !recipients.Known || told != registered || len(recipients.EventIDs) != events {
+					t.Fatalf("the first answer names %+v, want known recipients, %d events and the architect %s where the issue has one: %v",
+						recipients, events, f.architect.Token, registered)
+				}
+				for what, answer := range map[string]*httptest.ResponseRecorder{"the repeat": repeat, "the second repeat": again, "the last repeat": kept} {
+					if !apitest.Replayed(answer) || answer.Body.String() != late.Body.String() {
+						t.Errorf("%s answers %s replayed=%v, want the first answer, %s", what, answer.Body, apitest.Replayed(answer), late.Body)
+					}
+				}
 			})
-			events := 1
-			if registered {
-				events = 2
-			}
-			if !recipients.Known || told != registered || len(recipients.EventIDs) != events {
-				t.Fatalf("the first answer names %+v, want known recipients, %d events and the architect %s where the issue has one: %v",
-					recipients, events, f.architect.Token, registered)
-			}
-			for what, answer := range map[string]*httptest.ResponseRecorder{"the repeat": repeat, "the second repeat": again, "the last repeat": kept} {
-				if !apitest.Replayed(answer) || answer.Body.String() != late.Body.String() {
-					t.Errorf("%s answers %s replayed=%v, want the first answer, %s", what, answer.Body, apitest.Replayed(answer), late.Body)
-				}
-			}
-		})
+		}
 	}
 }

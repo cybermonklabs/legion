@@ -331,13 +331,14 @@ test("an issue Legion does not run draws no track, no agents and the nothing-wai
   await expect(panel.getByRole("region", { exact: true, name: "Agents at work" })).toHaveCount(0);
   await expect(itemsOf(waiting)).toHaveCount(0);
   await expect(nextFive(waiting)).toHaveCount(0);
-  const lines = (await waiting.innerText())
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line !== "" && line !== "Waiting on you" && !/^\d+$/.test(line));
-  expect(lines, "the list of what waits holds no line, or more than one").toHaveLength(1);
+  const lines = async () =>
+    (await waiting.innerText())
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "" && line !== "Waiting on you" && !/^\d+$/.test(line));
+  await expect.poll(lines, "the list of what waits holds no line, or more than one").toHaveLength(1);
   expect(
-    wordsIn(lines[0] ?? "").filter((word) => !DECLARED_WORDS.includes(word)),
+    wordsIn((await lines())[0] ?? "").filter((word) => !DECLARED_WORDS.includes(word)),
     "the nothing-waits line draws words the page's list does not declare"
   ).toEqual([]);
 });

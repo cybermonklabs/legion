@@ -21,6 +21,7 @@ import { pressFaults } from "./design-audits";
 import { type CliRun, runDispatch } from "./dispatch-cli";
 import { PANELS } from "./first-opening";
 import { dismissBanner, offerReload, serveNextBuild } from "./foot-floats";
+import { settledPageHeight } from "./frames";
 import { answerTo, keyedWrite } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -2772,6 +2773,8 @@ test("where the scrollbar takes room, the dark layer behind New token covers its
     await expect(opener).toBeVisible();
     await page.waitForFunction(() => document.documentElement.scrollHeight > innerHeight);
     expect(await page.evaluate(() => innerWidth - document.documentElement.clientWidth)).toBe(15);
+    await page.waitForLoadState("networkidle");
+    await settledPageHeight(page);
     const place = await opener.boundingBox();
     const dialog = await openNewToken(page);
     const layer = () =>

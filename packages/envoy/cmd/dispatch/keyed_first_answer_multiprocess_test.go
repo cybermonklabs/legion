@@ -46,9 +46,6 @@ func TestARepeatGetsTheFirstAnswerOfAKilledServer(t *testing.T) {
 		want.Set(contracts.IdempotencyKeyHeader, key)
 		for range 2 {
 			repeat := replacement.send(t, http.MethodPost, path, content, asKeyed(dispatchTestLogin, key))
-			if got := headersOfItsOwn(repeat); !maps.EqualFunc(got, want, slices.Equal) {
-				t.Fatalf("the repeat has the headers %v, want those of a first answer, %v", got, want)
-			}
 			var priority struct {
 				ID, Title, Description string
 				Recipients             *struct {
@@ -61,6 +58,9 @@ func TestARepeatGetsTheFirstAnswerOfAKilledServer(t *testing.T) {
 				priority.Recipients == nil || len(priority.Recipients.EventIDs) != 1 {
 				t.Fatalf("the repeat = %v replayed %q, want the priority's first answer, with the id of its event", repeat,
 					repeat.header.Get(contracts.IdempotencyReplayedHeader))
+			}
+			if got := headersOfItsOwn(repeat); !maps.EqualFunc(got, want, slices.Equal) {
+				t.Fatalf("the repeat has the headers %v, want those of a first answer, %v", got, want)
 			}
 		}
 		var events int
