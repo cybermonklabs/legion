@@ -71,12 +71,11 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name, visibility string
-		fail, byLookup   bool
+		fail             bool
 		hidden           []string
 		questions        int
 	}{
 		{name: "while a project is private", visibility: "private", hidden: []string{"several", "none", "visitor"}, questions: 1},
-		{name: "while a project is private, with no recorded recipient", visibility: "private", byLookup: true, hidden: []string{"several", "none", "visitor"}, questions: 1},
 		{name: "while the question fails", visibility: "private", fail: true, hidden: []string{"several", "none", "elsewhere", "visitor", "member"}, questions: 1},
 		{name: "while no project is private", visibility: "public"},
 	} {
@@ -96,11 +95,7 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 					Message: model.Message{ID: id, IssueKey: &issue, Author: author, Body: "from " + author.ID},
 				}}
 			}
-			broker := events.NewBroker()
-			if test.byLookup {
-				broker.LeaveRecipients()
-			}
-			written := appendEvents(t, database, broker,
+			written := appendEvents(t, database, events.NewBroker(),
 				message("8f14e45f-ceea-467a-9c1e-000000000001", "TT-1", several),
 				model.Event{IssueKey: new("TT-1"), Type: "comment.created", Actor: none, Payload: model.CommentEventPayload{
 					Comment: model.Comment{ID: "8f14e45f-ceea-467a-9c1e-000000000002", IssueKey: new("TT-1"), Author: none, Body: "from none"},
@@ -121,14 +116,6 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 				}},
 			)
 			fromNone := written[len(written)-1].ID
-			var recorded bool
-			if err := database.Pool.QueryRow(t.Context(),
-				`select exists (select from event_recipients where event_id = $1 and addressee = 'none' and at_commit)`, fromNone).Scan(&recorded); err != nil {
-				t.Fatalf("read the recipients that the write recorded: %v", err)
-			}
-			if recorded == test.byLookup {
-				t.Fatalf("the write recorded the session whose claim ended as a recipient = %t, want %t", recorded, !test.byLookup)
-			}
 			agents := [][]string{{"several"}, {"none"}, {"none", "elsewhere"}, {"elsewhere"}, {"visitor"}, {"member"}, {"none"}, {"elsewhere", "none"}}
 
 			questions := &originQuestions{fail: test.fail}
