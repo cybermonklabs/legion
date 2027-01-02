@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -89,7 +90,7 @@ func TestTheAgentsReadsHideOtherProjectsFromATokenBoundToOne(t *testing.T) {
 		{"session_id":"`+hidden+`","title":"hidden","machine_id":"example-listener","roles":["`+hiddenHeld+`"],"last_seen":200},
 		{"session_id":"`+sealed+`","title":"sealed","machine_id":"example-listener","roles":[],"last_seen":200}]`)
 	pods := &apitest.FakePodReader{BindingsField: map[string]podview.Binding{seen: {Pod: "example-pod-a"}, hidden: {Pod: hiddenPod}, sealed: {Pod: sealedPod}}}
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener, PodView: pods}), nil)
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener, PodView: pods}), nil)
 	apitest.RequireTaken(t, "file a second project", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/projects",
 		map[string]any{"key": other, "name": "A second hidden project"}), http.StatusCreated)
 	apitest.AccessWrite(t, f.Rig.Database, "make "+other+" private", func(tx pgx.Tx) error {
@@ -171,7 +172,7 @@ func TestTheAgentsReadsHideOtherProjectsFromATokenBoundToOne(t *testing.T) {
 
 func TestARestrictedMemberReadsNoListOfAgents(t *testing.T) {
 	t.Parallel()
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: apitest.PodsListener(t)}), nil)
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: apitest.PodsListener(t)}), nil)
 	for _, query := range []string{"", "?limit=0"} {
 		refused := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/agents"+query, nil, apitest.SightRestricted)
 		if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusForbidden || code != apicode.RestrictedMember.Name() {
@@ -250,7 +251,7 @@ func TestOpenAsksOfTheAgentsReadsCountAsTheOtherCountsOfAsksDo(t *testing.T) {
 	t.Parallel()
 	const session = "session-of-SEEN-0001"
 	listener, _ := apitest.SessionsListener(t, `[{"session_id":"`+session+`","title":"seen","machine_id":"example-listener","last_seen":200}]`)
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener}), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener}), func(f *routedrives.SightFixture) {
 		apitest.SeedExec(t, f.Rig.Database, "place the session in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightSeen)
 	})
 	for _, issue := range []string{f.Seen.Issue, f.Hidden.Issue} {

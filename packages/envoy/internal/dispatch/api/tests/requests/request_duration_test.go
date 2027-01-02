@@ -68,8 +68,7 @@ func newDurationRig(t *testing.T) durationRig {
 	clock := clocktest.Held()
 	registry := metrics.New()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: clock, Files: filestest.NewMemory(), DocumentSocket: true})
-	methods := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
-	observer := accesslog.NewObserver(registry, methods)
+	observer := accesslog.NewObserver(registry, []accesslog.TimedRoute{{Method: http.MethodGet}})
 	server := httptest.NewUnstartedServer(handler)
 	server.Config.BaseContext = func(net.Listener) context.Context {
 		return accesslog.WithObserver(context.Background(), observer)
