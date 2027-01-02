@@ -70,7 +70,6 @@ export function HistoryNewest({
         handoffs: undefined,
         issueCreatedAt: issue.created_at,
         lastReadSeq: issueState.last_read_seq,
-        messages: undefined,
         runs: undefined,
         today,
       })

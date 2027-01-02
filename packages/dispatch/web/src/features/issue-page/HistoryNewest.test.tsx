@@ -70,7 +70,6 @@ interface Reads {
   readonly events: Mock<typeof api.getIssueEvents>;
   readonly handoffs: Mock<typeof api.listHandoffs>;
   readonly asks: Mock<typeof api.listIssueAsks>;
-  readonly messages: Mock<typeof api.listIssueMessages>;
   readonly steps: Mock<typeof api.listSteps>;
 }
 
@@ -98,7 +97,6 @@ beforeEach(() => {
       return options?.limit === undefined ? kept : kept.slice(0, options.limit);
     }),
     handoffs: spyOn(api, "listHandoffs").mockResolvedValue([]),
-    messages: spyOn(api, "listIssueMessages").mockResolvedValue([]),
     steps: spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
   };
 });
@@ -225,11 +223,10 @@ test("Details open draws the three newest events and Show the history, from one 
         bodies: reads.bodies.mock.calls.length,
         comments: reads.comments.mock.calls.length,
         handoffs: reads.handoffs.mock.calls.length,
-        messages: reads.messages.mock.calls.length,
         steps: reads.steps.mock.calls.length,
       },
       "the newest history read more than its events"
-    ).toEqual({ asks: 0, bodies: 0, comments: 0, handoffs: 0, messages: 0, steps: 0 });
+    ).toEqual({ asks: 0, bodies: 0, comments: 0, handoffs: 0, steps: 0 });
   } finally {
     page.restore();
   }
@@ -290,9 +287,8 @@ test("Show the history draws the whole history in its place, reads the rest and 
         asks: reads.asks.mock.calls.length > 0,
         comments: reads.comments.mock.calls.length > 0,
         handoffs: reads.handoffs.mock.calls.length > 0,
-        messages: reads.messages.mock.calls.length > 0,
         steps: reads.steps.mock.calls.length > 0,
-      }).toEqual({ asks: true, comments: true, handoffs: true, messages: true, steps: true })
+      }).toEqual({ asks: true, comments: true, handoffs: true, steps: true })
     );
   } finally {
     page.restore();

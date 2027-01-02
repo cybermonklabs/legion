@@ -3,11 +3,11 @@ import type {
   ArtifactText,
   ArtifactVersionContent,
   ArtifactWithTrees,
+  CommentRead,
   DocumentReferenceSummary,
   GraphReferences,
   IssueReferenceSummary,
   IssueReferenceSummaryDocument,
-  MessageRead,
   ReferenceQuestions,
 } from "@legion/contracts";
 import {
@@ -369,8 +369,8 @@ type FourSlotQueryTypes = {
     key: FourSlotQueryKey;
   };
   messageQueryResult: {
-    raw: MessageRead;
-    data: MessageRead;
+    raw: CommentRead;
+    data: CommentRead;
     key: FourSlotQueryKey;
   };
   projectDocument: {

@@ -1,4 +1,4 @@
-import type { Actor, CommentDelivery, MessageDelivery, UserState } from "@legion/contracts";
+import type { Actor, CommentDelivery, MessageDeliveryMode, UserState } from "@legion/contracts";
 import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
 import { CopyWordsButton, PaletteScope } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -25,31 +25,34 @@ import {
   pressClearanceAbove,
 } from "../../theme/shell-classes";
 import { recipient } from "../activity/activity-model";
-import { storedMessages } from "../agent-view/stored-messages";
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { markdownText } from "../ask-body/ask-text";
+import { latestAttempts, targetHasPost } from "../conversation/conversation-model";
 import { DeliveryRecipient } from "../conversation/DeliveryRecipient";
 import {
+  capabilitiesForTarget,
   type DeliveryOutcome,
   deliveryMode,
   deliveryOutcomeState,
   duplicateText,
   failedSendWords,
   failureGuidance,
-  isSafeRetry,
   keptForRole,
+  MODE_LABELS,
   queuedAttemptParts,
   rowAnsweredWithError,
-  takenLater,
+  withdrawnText,
   withGuidance,
 } from "../conversation/delivery";
+import { ResendModes, takesMode } from "../conversation/TargetedMessageCard";
 import { AskRecipients } from "../inbox/AskRecipients";
 import { writePin } from "../issue/pin-write";
 import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
 import { type PressWatch, watchPresses } from "../margin/details-focus-keeper";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
+import { addressNames, useAgentStates } from "../refs/agent-registry";
 import { postDeletion } from "../refs/post-marks";
 import { standsFailed } from "../refs/reference-target";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -243,26 +246,28 @@ function AskThreadFacts({
 }
 
 interface Delivery extends DeliveryOutcome {
-  readonly error: string | null;
+  readonly capabilities: readonly string[] | undefined;
+  readonly duplicate: boolean;
   readonly failure: string | null;
   readonly key: string;
   readonly keptFor: string | undefined;
+  readonly mode: MessageDeliveryMode;
+  readonly offered: boolean;
   readonly reached: string | null;
   readonly recipient: AgentPart;
-  readonly retry: (bounds: WriteBounds) => Promise<unknown>;
-  readonly surface: "card" | "mention";
+  readonly retry: (mode: MessageDeliveryMode, bounds: WriteBounds) => Promise<unknown>;
+  readonly withdrawn: boolean;
 }
 
 /** A send that Dispatch stopped with no session named reached nobody, so it is named by its role. */
-function deliveryRecipient(
-  attempt: Pick<CommentDelivery | MessageDelivery, "session_id" | "stopped_at">,
-  target: string | undefined
-): AgentPart {
-  return target !== undefined &&
-    attempt.stopped_at !== undefined &&
-    keptForRole(target, attempt.session_id)
+function deliveryRecipient({
+  session_id,
+  stopped_at,
+  target,
+}: Pick<CommentDelivery, "session_id" | "stopped_at" | "target">): AgentPart {
+  return stopped_at !== undefined && keptForRole(target, session_id)
     ? target
-    : recipient(attempt.session_id, undefined, target);
+    : recipient(session_id, undefined, target);
 }
 
 function ItemControls({
@@ -284,12 +289,6 @@ function ItemControls({
     enabled: item.kind === "comment",
     queryFn: () => api.listComments(issueKey),
     queryKey: ["comments", issueKey],
-    staleTime: Number.POSITIVE_INFINITY,
-  });
-  const messages = useQuery({
-    enabled: item.kind === "message",
-    queryFn: () => api.listIssueMessages(issueKey),
-    queryKey: ["issue-messages", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
   const asks = useQuery({
@@ -316,21 +315,14 @@ function ItemControls({
   const retry = useKeyedWrite({
     label: () => CONTROL_LABELS.retry_delivery,
     method: "POST",
-    onSuccess: () =>
-      Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
-        queryClient.invalidateQueries({ queryKey: ["issue-messages", issueKey] }),
-      ]),
-    write: (delivery: Delivery, bounds) => delivery.retry(bounds),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
+    write: ({ delivery, mode }: { delivery: Delivery; mode: MessageDeliveryMode }, bounds) =>
+      delivery.retry(mode, bounds),
   });
   const pinId = conversationItemId(item.kind, item.id);
   const pinned = isPinnedConversation(stateForIssue(state, issueKey).dismissed ?? [], pinId);
   const comment =
     item.kind === "comment" ? comments.data?.find((one) => one.id === item.id) : undefined;
-  const message =
-    item.kind === "message"
-      ? storedMessages(messages.data ?? []).find((one) => one.id === item.id)
-      : undefined;
   const openAsk =
     item.kind === "ask"
       ? asks.data?.find((one) => one.id === item.id && one.state === "open")
@@ -343,49 +335,30 @@ function ItemControls({
   const anchored = comment?.anchor !== null && comment?.anchor !== undefined;
   const own = isReader(comment?.author, viewer);
   const deleted = postDeletion(comment) !== null;
+  const latest = latestAttempts(comment?.deliveries ?? []);
+  const { agents, current } = useAgentStates(addressNames(latest.keys()), latest.size > 0);
+  const listed = current ? agents : undefined;
   const pending = actions.pendingActionIds.has(item.id) || reading.includes(item.id);
-  const deliveries: Delivery[] = [
-    ...(comment?.deliveries ?? []).map((row) => {
-      const mode = deliveryMode(row.delivery) ?? "steer";
-      return {
-        answeredWithError: rowAnsweredWithError(row),
-        createdAt: row.created_at,
-        duplicate: row.duplicate,
-        error: row.error,
-        failure: row.error === null ? null : failedSendWords(row.error, row),
-        key: `${row.target}:${row.attempt}`,
-        keptFor: keptForRole(row.target, row.session_id) ? row.target : undefined,
-        neverTried: sendNeverTried(row),
-        takenLater: takenLater(row, comment?.deliveries ?? []),
-        reached: row.session_id,
-        recipient: deliveryRecipient(row, row.target),
-        retry: (bounds: WriteBounds) =>
-          api.createCommentDelivery(row.comment_id, row.target, mode, bounds),
-        state: deliveryOutcomeState(row.state),
-        surface: "mention" as const,
-      };
-    }),
-    ...(message?.deliveries ?? []).map((row, index) => {
-      const mode = deliveryMode(row.delivery) ?? "steer";
-      const target = message?.target ?? undefined;
-      return {
-        answeredWithError: rowAnsweredWithError(row),
-        createdAt: row.created_at,
-        duplicate: row.duplicate,
-        error: row.error,
-        failure: row.error === null ? null : failedSendWords(row.error, row),
-        key: `${row.message_id}:${index}`,
-        keptFor: keptForRole(target, row.session_id) ? target : undefined,
-        neverTried: sendNeverTried(row),
-        takenLater: takenLater(row, message?.deliveries ?? []),
-        reached: row.session_id,
-        recipient: deliveryRecipient(row, target),
-        retry: (bounds: WriteBounds) => api.createMessageDelivery(row.message_id, mode, bounds),
-        state: deliveryOutcomeState(row.state),
-        surface: "card" as const,
-      };
-    }),
-  ];
+  const deliveries: Delivery[] = (comment?.deliveries ?? []).map((row) => ({
+    answeredWithError: rowAnsweredWithError(row),
+    capabilities: capabilitiesForTarget(row.target, listed),
+    duplicate: row.duplicate,
+    failure: row.error === null ? null : failedSendWords(row.error, row),
+    key: `${row.target}:${row.attempt}`,
+    keptFor: keptForRole(row.target, row.session_id) ? row.target : undefined,
+    mode: deliveryMode(row.delivery) ?? "steer",
+    neverTried: sendNeverTried(row),
+    offered:
+      !deleted &&
+      latest.get(row.target) === row.attempt &&
+      !targetHasPost({ id: row.comment_id }, row, comments.data ?? []),
+    reached: row.session_id,
+    recipient: deliveryRecipient(row),
+    retry: (mode, bounds) => api.createCommentDelivery(row.comment_id, row.target, mode, bounds),
+    state: deliveryOutcomeState(row.state),
+    withdrawn: row.withdrawn_at != null,
+  }));
+
   const pinControl = useRef<HTMLButtonElement>(null);
   const threadControl = useRef<HTMLButtonElement>(null);
   const failureLeft = useFocusHandOff(() => threadControl.current ?? pinControl.current);
@@ -485,7 +458,9 @@ function ItemControls({
           data-deliveries=""
         >
           {deliveries.map((delivery) => {
-            const guidance = failureGuidance(delivery, delivery.surface);
+            const guidance = delivery.offered ? failureGuidance(delivery) : undefined;
+            const retried = delivery.offered && (delivery.state === "failed" || delivery.withdrawn);
+            const canRetry = takesMode(delivery.capabilities, delivery.mode);
             return (
               <li
                 className={`flex flex-wrap items-center gap-x-2 [overflow-wrap:anywhere] ${pressClearance}`}
@@ -494,7 +469,12 @@ function ItemControls({
               >
                 <span>
                   <DeliveryRecipient reached={delivery.reached} recipient={delivery.recipient} /> ·{" "}
-                  {delivery.state === "queued" ? (
+                  {/* A queued attempt waits for a session that is not running, or for its role's
+                      next session, which is what the sender acts on, so it is read before a
+                      duplicate. */}
+                  {delivery.withdrawn ? (
+                    withdrawnText
+                  ) : delivery.state === "queued" ? (
                     <AgentParts
                       parts={queuedAttemptParts(
                         delivery.keptFor ?? delivery.recipient,
@@ -510,16 +490,38 @@ function ItemControls({
                     ? ""
                     : ` · ${guidance === undefined ? delivery.failure : withGuidance(delivery.failure, guidance)}`}
                 </span>
-                {isSafeRetry(delivery) ? (
+                {retried && canRetry ? (
                   <PageButton
                     onClick={(event) => {
                       armHeldClick(event);
-                      retry.mutate(delivery);
+                      retry.mutate({ delivery, mode: delivery.mode });
                     }}
                     pending={retry.isPending}
                   >
                     {CONTROL_LABELS.retry}
                   </PageButton>
+                ) : null}
+                {delivery.offered ? (
+                  <ResendModes
+                    capabilities={delivery.capabilities}
+                    onRetry={(mode) => retry.mutate({ delivery, mode })}
+                    retrying={retry.isPending}
+                    state={delivery.state}
+                    targetName={delivery.recipient}
+                    used={delivery.mode}
+                    variant="link"
+                    withdrawn={delivery.withdrawn}
+                  />
+                ) : null}
+                {retried && !canRetry ? (
+                  <span>
+                    <AgentParts
+                      parts={[
+                        delivery.recipient,
+                        ` no longer supports ${MODE_LABELS[delivery.mode]}.`,
+                      ]}
+                    />
+                  </span>
                 ) : null}
               </li>
             );

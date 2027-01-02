@@ -1339,6 +1339,54 @@ for (const then of [
   });
 }
 
+function landOnWholePixels(scroller: HTMLElement): void {
+  let at = scroller.scrollTop;
+  Object.defineProperty(scroller, "scrollTop", {
+    configurable: true,
+    get: () => at,
+    set: (top: number) => {
+      at = Math.floor(top);
+    },
+  });
+}
+
+test("content above the kept place that grows by parts of a pixel, frame after frame, leaves the place within a pixel in a box that scrolls by whole ones", () => {
+  const box = drawFrameByFrame(ids(30), { ownsScrollAnchoring: true });
+  landOnWholePixels(box.scroller);
+  try {
+    pointerRestsOnR10(box.scroller);
+
+    for (let frame = 0; frame < 8; frame += 1) {
+      listTop += 10.625;
+      box.resized();
+      fireEvent.scroll(box.scroller);
+      box.frameEnds();
+    }
+
+    expect(Math.abs((viewportTop("r10") ?? 0) - 250)).toBeLessThan(1);
+    expect(box.scroller.scrollTop).toBe(385);
+  } finally {
+    box.unmount();
+  }
+});
+
+test("growth another hold has made up for to the whole pixel is not made up for twice", () => {
+  const box = drawFrameByFrame(ids(30), { ownsScrollAnchoring: true });
+  landOnWholePixels(box.scroller);
+  try {
+    pointerRestsOnR10(box.scroller);
+
+    listTop += 40.625;
+    box.scroller.scrollTop += 40.625;
+    box.resized();
+
+    expect(viewportTop("r10")).toBe(250.625);
+    expect(box.scroller.scrollTop).toBe(340);
+  } finally {
+    box.unmount();
+  }
+});
+
 test("a row moved from under a pointer resting where its last move left it keeps its place, and so does every row in view", () => {
   const box = drawFrameByFrame(ids(30), { ownsScrollAnchoring: true });
   try {
