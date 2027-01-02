@@ -250,6 +250,7 @@ func TestSettlementsThatWaitForTheirIssuesKeepNoneOfAnotherWaiting(t *testing.T)
 			deps.Settle = time.Hour
 			service := newSeamService(t, deps)
 			service.settlementLimits.deadline = time.Hour
+			holdRoomsResident(t, service)
 			limits := service.store.Pool.TurnLimits()
 			limits.GiveWay = time.Hour
 			service.store.Pool.SetTurnLimitsForTest(limits)
