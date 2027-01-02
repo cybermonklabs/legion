@@ -5,8 +5,6 @@ import (
 
 	"net/http"
 
-	"time"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
