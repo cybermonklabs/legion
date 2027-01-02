@@ -611,8 +611,9 @@ func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 		}
 	}
 	for path, want := range requested.marks {
-		if got := releaseOneCall(t, head, http.MethodGet, "/api/v2/me/marks/"+path, nil, asReleaseOnePerson()); string(got.body) != want {
-			t.Errorf("release 1 answers alice's mark on %s with %s, the base answered %s", path, got, want)
+		got := releaseOneCall(t, head, http.MethodGet, "/api/v2/me/marks/"+path, nil, asReleaseOnePerson())
+		if known := strings.Replace(string(got.body), `,"muted":false`, "", 1); known != want {
+			t.Errorf("release 1 answers alice's mark on %s with %s, the base, which knows no mute, answered %s", path, got, want)
 		}
 	}
 	direct := shapes[storetest.ShapePendingDirect][0]
