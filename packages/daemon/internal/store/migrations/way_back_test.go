@@ -19,7 +19,7 @@ func TestEachMigrationCarriesItsWayBackOrSaysItCarriesNone(t *testing.T) {
 	}
 	var missing []string
 	for _, migration := range all {
-		if _, err := wayBackOf(migration); err != nil && !errors.Is(err, ErrNoWayBack) {
+		if _, err := WayBackOf(migration); err != nil && !errors.Is(err, ErrNoWayBack) {
 			missing = append(missing, fmt.Sprintf("version %d, %s: %v", migration.Version, migration.Name, err))
 		}
 	}

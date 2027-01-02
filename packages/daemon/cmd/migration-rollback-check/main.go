@@ -167,7 +167,11 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 			return err
 		}
 		release := strings.TrimPrefix(previousRef, "refs/tags/legion-")
-		return replayMigrations(out, previous, release, candidate, len(loaded), indexes, added)
+		pending := make([]string, len(loaded))
+		for i, part := range loaded {
+			pending[i] = path.Base(part.path)
+		}
+		return replayMigrations(out, previous, release, candidate, pending, indexes, added)
 	}
 	return finishWithoutReplay(out, problems, indexes, run)
 }

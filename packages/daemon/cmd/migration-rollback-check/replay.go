@@ -5,7 +5,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,7 +36,9 @@ const exactCatalogTest = "TestMigrateAppliesNothingASecondTime"
 const catalogEquivalenceTest = "TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase"
 const replayTestSkip = "^(" + exactCatalogTest + "|" + catalogEquivalenceTest + ")$"
 const replayIndexManifest = ".rollback-indexes.json"
-const replayWaysBack = ".rollback-ways-back.json"
+
+// replayIndexCount names the variable that gives the template's applier the number of index checks.
+const replayIndexCount = "LEGION_ROLLBACK_INDEX_CHECKS"
 
 func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error {
 	dsn := os.Getenv(replayDSN)
@@ -52,12 +53,16 @@ func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error
 	if err != nil || expected < 1 {
 		return errors.New("rollback replay requires the number of new migrations")
 	}
+	checks, err := strconv.Atoi(os.Getenv(replayIndexCount))
+	if err != nil || checks < 0 {
+		return fmt.Errorf("rollback replay requires the number of index checks in %s", replayIndexCount)
+	}
 	pool, err := pg.Open(ctx, dsn)
 	if err != nil {
 		return fmt.Errorf("open rollback test template: %w", err)
 	}
 	defer pool.Close()
-	if err := checkReplayIndexes(ctx, pool, dir); err != nil {
+	if err := checkReplayIndexes(ctx, pool, dir, checks); err != nil {
 		return err
 	}
 	applied, err := pool.Migrate(ctx, all)
@@ -71,7 +76,7 @@ func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error
 	return nil
 }
 
-func checkReplayIndexes(ctx context.Context, pool *pg.Pool, dir string) error {
+func checkReplayIndexes(ctx context.Context, pool *pg.Pool, dir string, checks int) error {
 	data, err := os.ReadFile(filepath.Join(dir, replayIndexManifest))
 	if err != nil {
 		return fmt.Errorf("read index checks for rollback replay: %w", err)
@@ -79,6 +84,11 @@ func checkReplayIndexes(ctx context.Context, pool *pg.Pool, dir string) error {
 	var indexes []indexCheck
 	if err := json.Unmarshal(data, &indexes); err != nil {
 		return fmt.Errorf("read index checks for rollback replay: %w", err)
+	}
+	// The check counted these index checks in git, outside the candidate's tree, so a list that holds
+	// another number, such as one that a file of its name emptied, stops the replay rather than check less.
+	if len(indexes) != checks {
+		return fmt.Errorf("the list of index checks for rollback replay holds %d, and the check found %d", len(indexes), checks)
 	}
 	if len(indexes) == 0 {
 		return nil
@@ -185,7 +195,7 @@ func checkReplayIndex(ctx context.Context, tx pg.Tx, index indexCheck, limit int
 	return nil
 }
 
-func replayMigrations(out io.Writer, previous, release, candidate string, pending int, indexes []indexCheck, added []string) error {
+func replayMigrations(out io.Writer, previous, release, candidate string, pending []string, indexes []indexCheck, added []string) error {
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
 		return errors.New("rollback replay requires an isolated PostgreSQL server in LEGION_TEST_PG_DSN")
 	}
@@ -222,7 +232,7 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	if err := extractTree(previous, previousTree); err != nil {
 		return err
 	}
-	if err := writeReplayWaysBack(migrationsDir, filepath.Join(previousTree, migrationPath)); err != nil {
+	if err := writeReplayWaysBack(migrationsDir, filepath.Join(previousTree, migrationPath), pending); err != nil {
 		return err
 	}
 	overlay, err := prepareReplayOverlay(base, previousTree)
@@ -246,89 +256,24 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	}
 
 	// Some previous-release tests observe sessions across the shared PostgreSQL server.
-	return replaySchemas(out, release, tree, base, binary, migrationsDir, pending, added)
+	return replaySchemas(out, release, tree, base, binary, migrationsDir, len(pending), len(indexes), added)
 }
 
 // replaySchemas runs the previous daemon's test binaries in buildDir on the untouched schema, then on
-// the candidate-migrated one, and compares the runs. added holds each column that the candidate
+// the candidate-migrated one, and compares the runs. pending and checks are the numbers of new
+// migrations and index checks that the check found. added holds each column that the candidate
 // migrations add, as <table>.<column>. On the candidate-migrated schema it leaves out each subtest one
 // level below a test that newColumnSubtests names, and says so.
-func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir string, pending int, added []string) error {
+func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir string, pending, checks int, added []string) error {
 	fmt.Fprintln(out, "Run previous daemon database tests on the untouched release schema")
-	baseline, baselineErr := runReplayTests(out, tree, buildDir, binary, "", pending, nil)
+	baseline, baselineErr := runReplayTests(out, tree, buildDir, binary, "", pending, checks, nil)
 	skip := newColumnSubtests(baseline, added)
 	fmt.Fprintln(out, "Run previous daemon database tests on the candidate-migrated schema")
-	migrated, migratedErr := runReplayTests(out, tree, buildDir, binary, migrationsDir, pending, skip)
+	migrated, migratedErr := runReplayTests(out, tree, buildDir, binary, migrationsDir, pending, checks, skip)
 	for _, column := range skip {
 		fmt.Fprintf(out, "Left out on the candidate-migrated schema: any subtest named %s one level below a test; the candidate migrations add that column, and no subtest of that name ran on the untouched %s schema\n", column, release)
 	}
 	return errors.Join(baselineErr, migratedErr, compareReplay(out, release, baseline, migrated))
-}
-
-// writeReplayWaysBack writes, beside the candidate migrations, the way back of each one the previous
-// release lacks, newest first: the ways back an operator runs before the previous release's own. It
-// marks each way back that keeps its migration's schema_version row. The template's applier reads the
-// whole candidate set through migrations.Load; this reads only its new files.
-func writeReplayWaysBack(candidateDir, previousDir string) error {
-	previous, err := filepath.Glob(filepath.Join(previousDir, "*.up.sql"))
-	if err != nil {
-		return err
-	}
-	known := map[string]bool{}
-	for _, path := range previous {
-		known[filepath.Base(path)] = true
-	}
-	candidate, err := filepath.Glob(filepath.Join(candidateDir, "*.up.sql"))
-	if err != nil {
-		return err
-	}
-	var added []migrations.Migration
-	for _, path := range candidate {
-		name := filepath.Base(path)
-		if known[name] {
-			continue
-		}
-		digits, _, _ := strings.Cut(name, "_")
-		version, err := strconv.Atoi(digits)
-		if err != nil {
-			return fmt.Errorf("read the version of the candidate migration %s: %w", name, err)
-		}
-		sql, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		added = append(added, migrations.Migration{Version: version, Name: name, SQL: string(sql)})
-	}
-	slices.SortFunc(added, func(a, b migrations.Migration) int { return cmp.Compare(b.Version, a.Version) })
-	type wayBack struct {
-		Version     int    `json:"version"`
-		Name        string `json:"name"`
-		Block       string `json:"block"`
-		KeepsItsRow bool   `json:"keepsItsRow"`
-	}
-	newer := []wayBack{}
-	for _, migration := range added {
-		block, err := migrations.WayBackOf(migration)
-		if errors.Is(err, migrations.ErrNoWayBack) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("read the candidate's way back of %s: %w", migration.Name, err)
-		}
-		newer = append(newer, wayBack{migration.Version, migration.Name, block, keepsItsRow(migration.Version, block)})
-	}
-	data, err := json.Marshal(newer)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(candidateDir, replayWaysBack), data, 0o600)
-}
-
-// keepsItsRow reports whether the way back of version leaves its migration's schema_version row. A way
-// back normally deletes that row, so a later chain on the same database asks and skips it.
-func keepsItsRow(version int, block string) bool {
-	deletes := regexp.MustCompile(`(?i)delete\s+from\s+(public\.)?schema_version\s+where\s+version\s*=\s*` + strconv.Itoa(version) + `\b`)
-	return !deletes.MatchString(block)
 }
 
 // newColumnSubtests returns, sorted, each column of added, <table>.<column>, that is the name of no
@@ -390,7 +335,7 @@ func addedColumns(sql string) []string {
 
 // runReplayTests runs each replayed package's test binary and merges the results. It leaves out each
 // subtest one level below a test whose name is in skip.
-func runReplayTests(out io.Writer, tree, buildDir, binary, migrationsDir string, pending int, skip []string) (replaySuite, error) {
+func runReplayTests(out io.Writer, tree, buildDir, binary, migrationsDir string, pending, checks int, skip []string) (replaySuite, error) {
 	type result struct {
 		suite replaySuite
 		log   bytes.Buffer
@@ -401,7 +346,7 @@ func runReplayTests(out io.Writer, tree, buildDir, binary, migrationsDir string,
 	for i, pkg := range replayPackages {
 		p := &results[i]
 		packages.Go(func() {
-			p.suite, p.err = runReplayPackage(&p.log, tree, buildDir, binary, migrationsDir, pkg, pending, skip)
+			p.suite, p.err = runReplayPackage(&p.log, tree, buildDir, binary, migrationsDir, pkg, pending, checks, skip)
 		})
 	}
 	packages.Wait()
@@ -422,7 +367,7 @@ func runReplayTests(out io.Writer, tree, buildDir, binary, migrationsDir string,
 	return suite, errors.Join(problems...)
 }
 
-func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg string, pending int, skip []string) (replaySuite, error) {
+func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg string, pending, checks int, skip []string) (replaySuite, error) {
 	const timeout = 30 * time.Minute
 	const waitDelay = timeout / 10
 	ctx, cancel := context.WithTimeout(context.Background(), timeout+waitDelay)
@@ -449,7 +394,7 @@ func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg 
 		"-test.v=test2json", "-test.paniconexit0", "-test.timeout="+timeout.String(), "-test.count=1", "-test.skip", pattern)
 	test.Dir = filepath.Join(tree, strings.TrimPrefix(pkg, replayModule))
 	test.Env = append(test.Environ(), "LEGION_ROLLBACK_APPLIER="+binary, "LEGION_ROLLBACK_MIGRATIONS="+migrationsDir,
-		"LEGION_ROLLBACK_EXPECTED="+strconv.Itoa(pending), replayDatabases+"="+databases.Name())
+		"LEGION_ROLLBACK_EXPECTED="+strconv.Itoa(pending), replayIndexCount+"="+strconv.Itoa(checks), replayDatabases+"="+databases.Name())
 	test.WaitDelay = waitDelay
 	var raw bytes.Buffer
 	test.Stdout, test.Stderr = &raw, &raw
@@ -685,110 +630,6 @@ func injectReplayDatabases(source string) (string, error) {
 	return name, nil
 `, 1), nil
 }
-
-// injectReplayWaysBack starts the previous release's chain of ways back with the candidate's own, as
-// an operator rolls back a database the candidate migrated.
-func injectReplayWaysBack(source string) (string, error) {
-	const run = "func Run(t testing.TB, below, through int, projects []string, exec func(string) error) {\n\tt.Helper()\n"
-	if strings.Count(source, run) != 1 {
-		return "", errors.New("the previous daemon's way-back chain has no recognized testrollback.Run")
-	}
-	return strings.Replace(source, run, run+"\trollbackReplayWaysBack(t, projects, exec)\n", 1), nil
-}
-
-const replayWaysBackHook = "rollback_replay_ways_back.go"
-
-// replayWaysBackSource runs, on the candidate-migrated run, the way back of each candidate migration
-// the database records, newest first, before the chain of the previous release's ways back. It asks
-// the database through exec, so a database that the candidate never migrated runs none of them. A way
-// back that keeps its schema_version row runs once in a test: after it, the database still records its
-// migration. The memory is kept for the test, not for the database, and is never emptied: a test that
-// runs the chain on a second database the candidate migrated, or rolls such a migration forward again,
-// skips that way back there, so its previous chain runs on the candidate's schema. That can fail a test
-// that an operator's rollback would pass, a false refusal. It also leaves a failure of that way back
-// on the second database unseen; its first run in the test still shows such a failure. A project key is
-// checked as Run checks it.
-const replayWaysBackSource = `package testrollback
-
-import (
-	"encoding/json"
-	"fmt"
-	"os"
-	"path/filepath"
-	"strings"
-	"sync"
-	"testing"
-)
-
-var rollbackReplayRan = struct {
-	sync.Mutex
-	versions map[testing.TB]map[int]bool
-}{versions: map[testing.TB]map[int]bool{}}
-
-func rollbackReplayWaysBack(t testing.TB, projects []string, exec func(string) error) {
-	t.Helper()
-	dir := os.Getenv("LEGION_ROLLBACK_MIGRATIONS")
-	if dir == "" {
-		return
-	}
-	data, err := os.ReadFile(filepath.Join(dir, "` + replayWaysBack + `"))
-	if err != nil {
-		t.Fatalf("rollback replay: read the candidate's ways back: %v", err)
-	}
-	var newer []struct {
-		Version     int
-		Name        string
-		Block       string
-		KeepsItsRow bool
-	}
-	if err := json.Unmarshal(data, &newer); err != nil {
-		t.Fatalf("rollback replay: read the candidate's ways back: %v", err)
-	}
-	for _, wayBack := range newer {
-		rollbackReplayRan.Lock()
-		ran := rollbackReplayRan.versions[t][wayBack.Version]
-		rollbackReplayRan.Unlock()
-		if ran {
-			continue
-		}
-		unrecorded := fmt.Sprintf("rollback replay: version %d is not recorded", wayBack.Version)
-		probe := fmt.Sprintf("do $rollback_replay$ begin if not exists (select from schema_version where version = %d) then "+
-			"raise exception '%s'; end if; end $rollback_replay$;", wayBack.Version, unrecorded)
-		if err := exec(probe); err != nil {
-			if strings.Contains(err.Error(), unrecorded) {
-				continue
-			}
-			t.Fatalf("rollback replay: ask whether the database records %s: %v", wayBack.Name, err)
-		}
-		blocks := []string{wayBack.Block}
-		if strings.Contains(wayBack.Block, "<PROJECT>") {
-			if len(projects) == 0 {
-				t.Fatalf("rollback replay: the candidate's way back of %s names <PROJECT>, but the test supplied no project", wayBack.Name)
-			}
-			blocks = nil
-			for _, project := range projects {
-				if project == "" || strings.Contains(project, "<PROJECT>") {
-					t.Fatalf("rollback replay: the candidate's way back of %s needs a project key, got %q", wayBack.Name, project)
-				}
-				blocks = append(blocks, strings.ReplaceAll(wayBack.Block, "<PROJECT>", project))
-			}
-		}
-		for _, block := range blocks {
-			if err := exec(block); err != nil {
-				t.Fatalf("rollback replay: run the candidate's way back of %s before the previous release's: %v", wayBack.Name, err)
-			}
-		}
-		if wayBack.KeepsItsRow {
-			rollbackReplayRan.Lock()
-			if rollbackReplayRan.versions[t] == nil {
-				rollbackReplayRan.versions[t] = map[int]bool{}
-			}
-			rollbackReplayRan.versions[t][wayBack.Version] = true
-			rollbackReplayRan.Unlock()
-		}
-	}
-}
-`
 
 const replayDatabaseHook = "rollback_replay_databases.go"
 

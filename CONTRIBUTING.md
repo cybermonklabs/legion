@@ -264,6 +264,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It refuses expression and partial indexes in new migrations because the key or predicate can reject an earlier write.
   For a new non-unique B-tree index on an existing table, replay checks the previous catalog for a byte bound on each key and included column.
   It refuses an index whose combined width can exceed PostgreSQL's B-tree limit or whose column widths the previous catalog cannot bound.
+  The replay gives the template's applier the number of index checks that the check found, and the applier stops the replay when the list of index checks in the candidate's tree holds another number.
   For tables the previous daemon already has, plain hash indexes may pass because their stored keys have fixed width.
   Replay refuses other non-B-tree access methods on those tables.
 
@@ -352,11 +353,14 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change to test-database template setup with no migration change runs none of them.
 
 - On the candidate-migrated run, the replay overlays the previous daemon's `testrollback.Run`, the chain of ways back that its store tests run, so that it first runs the way back of each candidate migration that the previous release lacks, newest first, as an operator rolls back a database that the candidate migrated.
-  Before each such way back, it asks the test's database whether `schema_version` records that migration, so it runs none on a database that the candidate never migrated.
-  A way back that keeps its migration's `schema_version` row runs once in a test, because the database still records that migration after it.
+  It reads the candidate's migrations directory itself, not as a pattern, and it stops when the new migrations in that directory are not the ones the check found.
+  It writes that list of ways back only as a new file, as it writes the list of index checks, so a file or link of its name in the candidate's tree stops the replay.
+  Before the first such way back runs, it asks the test's database whether `schema_version` records each of those migrations, so it runs none on a database that the candidate never migrated, and a newer way back that deletes an older migration's row does not make it skip that older way back.
+  A way back that keeps its migration's `schema_version` row leaves the database still recording that migration, so after it runs, the replay adds a mark of it to the database's comment, and the question skips a way back whose mark the database holds.
+  Each database thus runs such a way back once, whichever test runs the chain on it, and a clone takes no comment from its template.
   A previous way back that copies a table by its live column list then runs after the candidate's ways back have run.
   A candidate way back that fails, or a previous way back that still fails after the candidate's, fails the test on the candidate-migrated run only, and the check refuses it.
-  Under `testrollback.Grouped`, the chain only gathers its blocks into one transaction, so no database answers the question: the question and each candidate way back join the group, and the group fails on a database that the candidate never migrated.
+  Under `testrollback.Grouped`, the chain only gathers its blocks into one transaction, so no database answers the question: the question and each candidate way back join the group, and the group fails on a database that the candidate never migrated, or that holds the mark of a way back in the group.
   A test that runs the chain on a database that the candidate migrated runs its later steps on the previous release's schema, as after an operator's rollback.
   Every other previous test runs on the candidate-migrated schema as before.
   A test that reads a way back itself, through `migrations.WayBack` or `migrations.WaysBackAbove`, runs it without the candidate's ways back, since it names no database to ask.
