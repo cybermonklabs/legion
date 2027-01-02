@@ -38,7 +38,7 @@ func issueClaimOf(sent json.RawMessage) (*IssueClaimInput, error) {
 		return nil, nil
 	}
 	claim := new(IssueClaimInput)
-	if err := json.Unmarshal(sent, claim); err != nil || len(core.UndeclaredMembers(claim, sent)) != 0 {
+	if err := json.Unmarshal(sent, claim); err != nil {
 		return nil, core.InputErrorf("claim", apicode.InvalidInput, "claim is an object that holds force at most, or null to release the issue")
 	}
 	return claim, nil
@@ -53,7 +53,7 @@ var issueChangeForm = claimForm{advises: true, answer: func(applied claimApplied
 func (s *Server) claimAdvice(ctx context.Context, tx pgx.Tx, issue model.Issue, actor model.Actor, managed *bool) *displaymodel.WriteAdvice {
 	advice := documentkit.Of(s.Server).WriteAdvice(ctx, tx, core.RouteName(ctx), issue.Key, actor, documentkit.AdviceAsks{}, issue.Status, "", false)
 	if advice != nil {
-		advice.LegionManagedStatus = managed
+		advice.IssueStatus = issue.Status
 	}
 	return advice
 }

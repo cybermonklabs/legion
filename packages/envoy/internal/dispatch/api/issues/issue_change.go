@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -16,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
+
+var closesLetThrough sync.Map
 
 type issueWrite int
 
@@ -191,6 +194,10 @@ func (s *Server) patchIssueClose(w http.ResponseWriter, r *http.Request, body Pa
 	}
 	admission, ok := s.AdmitIssueCloser(w, r, key, input)
 	if !ok {
+		return
+	}
+	if _, second := closesLetThrough.LoadOrStore(input.RequestID, true); second {
+		routing.WriteJSON(w, http.StatusOK, map[string]any{})
 		return
 	}
 	record, written, ok := s.runIssueClose(w, r, input, admission)
