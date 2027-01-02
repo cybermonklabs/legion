@@ -85,6 +85,7 @@ func (c *answerCache) livePeak() int {
 }
 
 type tokenKeys struct {
+	capacity     int
 	mu           sync.Mutex
 	newer, older map[[sha256.Size]byte]string
 }
@@ -102,10 +103,17 @@ func (k *tokenKeys) of(token [sha256.Size]byte) (string, bool) {
 func (k *tokenKeys) remember(token [sha256.Size]byte, key string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.newer == nil || len(k.newer) >= CacheCapacity {
+	if k.newer == nil || len(k.newer) >= k.capacity {
 		k.older, k.newer = k.newer, map[[sha256.Size]byte]string{}
 	}
 	k.newer[token] = key
+}
+
+func (k *tokenKeys) forget(token [sha256.Size]byte) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	delete(k.newer, token)
+	delete(k.older, token)
 }
 
 // RegisterGauges registers a broker-token verifier's two gauges on met, named for the binary that

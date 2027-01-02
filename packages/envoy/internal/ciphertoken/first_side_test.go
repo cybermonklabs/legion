@@ -3,15 +3,18 @@ package ciphertoken_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -58,6 +61,14 @@ func (b *recordingBroker) requireAsked(t *testing.T, when string, want ...url.Va
 		t.Errorf("%s: the broker was sent %v, want %v", when, b.forms, want)
 	}
 	b.forms = nil
+}
+
+func (b *recordingBroker) requireAskedAbout(t *testing.T, when, token string, want ...url.Values) {
+	t.Helper()
+	b.mu.Lock()
+	b.forms = slices.DeleteFunc(b.forms, func(form url.Values) bool { return form.Get("token") != token })
+	b.mu.Unlock()
+	b.requireAsked(t, when, want...)
 }
 
 func servingAt(broker *recordingBroker, more ...func(*ciphertoken.Options)) func(*ciphertoken.Options) {
@@ -154,6 +165,131 @@ func TestOnlyTheFirstUseOfATokenThatServesAsksTwice(t *testing.T) {
 	}
 }
 
+func TestATokensKeyIsForgottenOnlyAfterAsManyOthers(t *testing.T) {
+	const capacity = 3
+	caller := newSigner(t)
+	broker := newRecordingBroker(t, func(w http.ResponseWriter, _ url.Values) {
+		_ = json.NewEncoder(w).Encode(liveToken(caller.jkt, time.Hour))
+	})
+	rig := newRig(t, servingAt(broker))
+	ciphertoken.SetCacheCapacity(rig.verifier, capacity)
+	use := func(token string) {
+		t.Helper()
+		if _, err := rig.verifier.VerifyHeld(t.Context(), caller.at(servingPath, token)); err != nil {
+			t.Fatalf("VerifyHeld of %s: %v", token, err)
+		}
+	}
+	others := 0
+	for _, row := range []struct {
+		after int
+		asked []url.Values
+	}{{0, []url.Values{askedKey, askedServing}}, {capacity, []url.Values{askedServing}}, {2 * capacity, []url.Values{askedKey, askedServing}}} {
+		for range row.after {
+			others++
+			use(fmt.Sprintf("another-token-%d", others))
+		}
+		rig.clock.advance(7 * time.Second)
+		use(firstToken)
+		broker.requireAskedAbout(t, fmt.Sprintf("a token after %d others", row.after), firstToken, row.asked...)
+	}
+}
+
+func TestATokenThatMayNotServeStoresNoProofAfterItsFirstRefusal(t *testing.T) {
+	const ended = "a-token-that-has-ended"
+	for _, row := range []struct {
+		name    string
+		token   string
+		refused error
+		asked   []url.Values
+	}{
+		{"it has ended", firstToken, ciphertoken.ErrNotActive, []url.Values{askedServing, askedKey, askedKey}},
+		{"its address asked too often", ended, ciphertoken.ErrRateLimited, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			caller, stored := newSigner(t), 0
+			refused := ""
+			broker := newRecordingBroker(t, func(w http.ResponseWriter, form url.Values) {
+				answer := liveToken(caller.jkt, time.Hour)
+				if form.Get("token") == refused {
+					answer = ciphertoken.Introspection{}
+				}
+				_ = json.NewEncoder(w).Encode(answer)
+			})
+			rig := newRig(t, servingAt(broker, func(o *ciphertoken.Options) {
+				o.AddressLimit = ratelimit.Limit{Every: time.Hour, Burst: 3}
+				o.Replay = slowReplay{DPoPReplayStorage: o.Replay, wait: func() { stored++ }}
+			}))
+			if _, err := rig.verifier.VerifyHeld(t.Context(), caller.at(servingPath, firstToken)); err != nil {
+				t.Fatalf("VerifyHeld while the token may serve: %v", err)
+			}
+			rig.clock.advance(7 * time.Second)
+			refused = row.token
+			if row.token == ended {
+				for range 3 {
+					if _, err := rig.verifier.VerifyHeld(t.Context(), caller.at(servingPath, ended)); !errors.Is(err, ciphertoken.ErrNotActive) {
+						t.Fatalf("VerifyHeld of a token that has ended: %v, want ErrNotActive", err)
+					}
+				}
+			}
+			broker.requireAskedAbout(t, "before the refusals", firstToken, askedKey, askedServing)
+			stored = 0
+			for range 3 {
+				if _, err := rig.verifier.VerifyHeld(t.Context(), caller.at(servingPath, firstToken)); !errors.Is(err, row.refused) {
+					t.Errorf("VerifyHeld = %v, want %v", err, row.refused)
+				}
+			}
+			if stored != 1 {
+				t.Errorf("three refused requests stored %d proofs, want the first one's alone", stored)
+			}
+			broker.requireAsked(t, "the three refused requests", row.asked...)
+		})
+	}
+}
+
+func TestTheAnswerToTheKeyQuestionAnswersNoOtherRequest(t *testing.T) {
+	caller, thief := newSigner(t), newSigner(t)
+	keyAsked, release := make(chan struct{}), make(chan struct{})
+	broker := newRecordingBroker(t, func(w http.ResponseWriter, form url.Values) {
+		if !form.Has("envoy_path") {
+			close(keyAsked)
+			<-release
+		}
+		_ = json.NewEncoder(w).Encode(liveToken(caller.jkt, time.Hour))
+	})
+	rig := newRig(t, servingAt(broker))
+	refused := make(chan error, 1)
+	copied := thief.at(servingPath, firstToken)
+	go func() {
+		_, err := rig.verifier.VerifyHeld(t.Context(), copied)
+		refused <- err
+	}()
+	testwait.Receive(t, "the question for the key", keyAsked)
+	_, err := rig.verifier.Verify(testwait.Context(t), caller.at(resourcePath, firstToken))
+	close(release)
+	if err != nil {
+		t.Errorf("a plain request during the question for the key: %v", err)
+	}
+	if err := testwait.Receive(t, "the copied token's refusal", refused); !errors.Is(err, ciphertoken.ErrKeyMismatch) {
+		t.Errorf("a copied token: %v, want ErrKeyMismatch", err)
+	}
+	broker.requireAsked(t, "both at once", askedKey, askedPlain)
+}
+
+func TestAPlainRequestAfterACopiedTokenAsksAsBefore(t *testing.T) {
+	caller, thief := newSigner(t), newSigner(t)
+	broker := newRecordingBroker(t, func(w http.ResponseWriter, _ url.Values) {
+		_ = json.NewEncoder(w).Encode(liveToken(caller.jkt, time.Hour))
+	})
+	rig := newRig(t, servingAt(broker))
+	if _, err := rig.verifier.VerifyHeld(t.Context(), thief.at(servingPath, firstToken)); !errors.Is(err, ciphertoken.ErrKeyMismatch) {
+		t.Errorf("a copied token: %v, want ErrKeyMismatch", err)
+	}
+	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, firstToken)); err != nil {
+		t.Errorf("a plain request after it: %v", err)
+	}
+	broker.requireAsked(t, "a copied token, then a plain request", askedKey, askedPlain)
+}
+
 func TestAnAnswerThatNamesAnotherKeyThanTheProofIsRefused(t *testing.T) {
 	caller, other := newSigner(t), newSigner(t)
 	named := caller.jkt
@@ -180,11 +316,16 @@ func TestARequestThatServesSaysSoAgainWhereItsAnswerRanOut(t *testing.T) {
 	rig := newRig(t, servingAt(broker, func(o *ciphertoken.Options) {
 		o.Replay = slowReplay{DPoPReplayStorage: o.Replay, wait: func() { wait() }}
 	}))
+	wait = func() {}
+	if _, err := rig.verifier.VerifyHeld(t.Context(), caller.at(servingPath, firstToken)); err != nil {
+		t.Fatalf("VerifyHeld: %v", err)
+	}
+	broker.requireAsked(t, "the first use of the token", askedKey, askedServing)
 	wait = func() { rig.clock.advance(7 * time.Second) }
 	if _, err := rig.verifier.VerifyHeld(t.Context(), caller.at(servingPath, firstToken)); err != nil {
 		t.Fatalf("VerifyHeld: %v", err)
 	}
-	broker.requireAsked(t, "an answer that ran out at the proof", askedKey, askedServing)
+	broker.requireAsked(t, "an answer that ran out at the proof", askedServing)
 
 	rig.clock.advance(7 * time.Second)
 	wait = func() {}
@@ -203,25 +344,19 @@ func TestARequestThatServesSaysSoAgainWhereItsAnswerRanOut(t *testing.T) {
 func TestARunningQuestionWithoutTheWordAnswersNoRequestThatServes(t *testing.T) {
 	caller := newSigner(t)
 	plainAsked, release := make(chan struct{}), make(chan struct{})
-	close(release)
 	broker := newRecordingBroker(t, func(w http.ResponseWriter, form url.Values) {
 		answer := liveToken(caller.jkt, time.Hour)
-		if form.Get("envoy_serves") == "" {
+		switch {
+		case form.Has("envoy_serves"):
+			answer.StoredPath = "legacy"
+		case form.Has("envoy_path"):
 			answer.StoredPath = "none"
 			close(plainAsked)
 			<-release
-		} else {
-			answer.StoredPath = "legacy"
 		}
 		_ = json.NewEncoder(w).Encode(answer)
 	})
 	rig := newRig(t, servingAt(broker))
-	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, firstToken)); err != nil {
-		t.Fatalf("Verify: %v", err)
-	}
-	broker.requireAsked(t, "the first use of the token", askedPlain)
-	rig.clock.advance(7 * time.Second)
-	plainAsked, release = make(chan struct{}), make(chan struct{})
 	type answered struct {
 		path string
 		err  error
@@ -241,7 +376,7 @@ func TestARunningQuestionWithoutTheWordAnswersNoRequestThatServes(t *testing.T) 
 	if got := testwait.Receive(t, "the answer without the word", plain); got.err != nil || got.path != "none" {
 		t.Errorf("the request that serves nothing was told %q, %v; want none", got.path, got.err)
 	}
-	broker.requireAsked(t, "both at once", askedPlain, askedServing)
+	broker.requireAsked(t, "both at once", askedPlain, askedKey, askedServing)
 }
 
 func TestAnAccountThatMayNotServeIsAskedAgainWithoutTheWord(t *testing.T) {

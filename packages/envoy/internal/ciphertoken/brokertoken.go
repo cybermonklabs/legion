@@ -130,8 +130,8 @@ type Caller struct {
 	SessionHeldByAnother bool
 }
 
-// Options are what New makes a Verifier with. AsksStoredPath has each of its introspections ask for
-// the stored mail path of the token's session.
+// Options are what New makes a Verifier with. AsksStoredPath has each introspection that decides a
+// request ask for the stored mail path of the token's session.
 //
 // ServesSession reports whether its holder is about to serve the token's session for a request, which
 // the introspection of that request then tells the broker (oauthwire.FormServes). Only an answer to a
@@ -267,6 +267,7 @@ func New(options Options) (*Verifier, error) {
 		address:   options.Address,
 		addresses: ratelimit.NewKeyed(limit),
 		cache:     newAnswerCache(CacheCapacity),
+		keys:      tokenKeys{capacity: CacheCapacity},
 		now:       now,
 		logger:    logger,
 		elapsed:   func() time.Duration { return now().Sub(began) },
@@ -343,55 +344,81 @@ func (v Verified) Expires() time.Time { return expiryOf(v.kept.answer) }
 // answer's deadline once more after its step (Recheck). Another reads the token's expiry from that
 // answer (Expires), such as the listener's relay socket upgrade, and asks the broker nothing more.
 //
-// A request that serves its session says so to the broker only once its proof is checked, since the
-// broker stores the session's path on that word. The proof is checked against the key that the broker
-// named for the token before, which is the token's for good, so only a token's first use asks twice.
-// Its first question asks for the key alone: the broker asks Dispatch about the person's projects once
-// for the answer that decides, and an answer from Dispatch that it kept can count for less.
+// A request that serves its session goes another way (verifyServing).
 func (v *Verifier) VerifyHeld(ctx context.Context, r *http.Request) (Verified, error) {
+	if v.asksFor(r) == asksServing {
+		return v.verifyServing(ctx, r)
+	}
+	kept, caller, err := v.live(ctx, r, true, asksAll)
+	if err != nil {
+		return Verified{}, err
+	}
+	key := kept.answer.Thumbprint
+	if err := v.prove(ctx, r, key); err != nil {
+		return Verified{}, err
+	}
+	// The answer passed live's check, so it holds for a while (ValidFor above 0): an answer of no
+	// time never does. So this check fails only for an answer that ran out while the proof was
+	// checked (errRanOut).
+	ranOut := kept.check(v.elapsed()) != nil
+	if ranOut {
+		if kept, caller, err = v.live(ctx, r, true, asksAll); err != nil {
+			return Verified{}, err
+		}
+		if kept.answer.Thumbprint != key {
+			return Verified{}, ErrKeyMismatch
+		}
+	}
+	caller.KeyThumbprint = key
+	return Verified{Caller: caller, kept: kept, askedAgain: ranOut}, nil
+}
+
+// verifyServing says to the broker that the session is served only once the request's proof is checked,
+// since the broker stores the session's path on that word. The proof is checked against the key that the
+// broker named for the token before, which is the token's for good, so a token whose key the verifier
+// remembers asks once. The question for a key that it does not remember asks for the key alone: the broker
+// asks Dispatch about the person's projects once for the answer that decides, and an answer from Dispatch
+// that it kept can count for less.
+//
+// The verifier forgets the key where the question that decides fails. A token that has ended would else
+// have a proof stored at each request, before its refusal.
+func (v *Verifier) verifyServing(ctx context.Context, r *http.Request) (Verified, error) {
 	token, ok := Presented(r)
 	if !ok {
 		return Verified{}, ErrNotPresented
 	}
-	hashed, asked := sha256.Sum256([]byte(token)), v.asksFor(r)
-	serves, first := asked == asksServing, asked
-	if serves {
-		first = asksKey
-	}
-	var kept timedAnswer
-	var caller Caller
+	hashed := sha256.Sum256([]byte(token))
 	key, known := v.keys.of(hashed)
-	if !serves || !known {
-		var err error
-		if kept, caller, err = v.live(ctx, r, true, first); err != nil {
+	if !known {
+		named, _, err := v.live(ctx, r, true, asksKey)
+		if err != nil {
 			return Verified{}, err
 		}
-		key = kept.answer.Thumbprint
+		key = named.answer.Thumbprint
 	}
-	if v.servesSession != nil {
-		v.keys.remember(hashed, key)
-	}
-	signed := v.atOrigin(r, v.originFor(r))
-	if _, err := v.strategy.ValidateResourceAccess(ctx, signed, token, key, false); err != nil {
-		return Verified{}, v.refused(err, signed, key)
-	}
-	decides := !serves || kept.served
-	// The answer passed live's check, so it holds for a while (ValidFor above 0): an answer of no
-	// time never does. So this check fails only for an answer that ran out while the proof was
-	// checked (errRanOut).
-	if decides && kept.check(v.elapsed()) == nil {
-		caller.KeyThumbprint = key
-		return Verified{Caller: caller, kept: kept}, nil
-	}
-	fresh, caller, err := v.live(ctx, r, true, asked)
-	if err != nil {
+	v.keys.remember(hashed, key)
+	if err := v.prove(ctx, r, key); err != nil {
 		return Verified{}, err
 	}
-	if fresh.answer.Thumbprint != key {
-		return Verified{}, ErrKeyMismatch
+	kept, caller, err := v.live(ctx, r, true, asksServing)
+	if err == nil && kept.answer.Thumbprint != key {
+		err = ErrKeyMismatch
+	}
+	if err != nil {
+		v.keys.forget(hashed)
+		return Verified{}, err
 	}
 	caller.KeyThumbprint = key
-	return Verified{Caller: caller, kept: fresh, askedAgain: decides}, nil
+	return Verified{Caller: caller, kept: kept}, nil
+}
+
+func (v *Verifier) prove(ctx context.Context, r *http.Request, key string) error {
+	token, _ := Presented(r)
+	signed := v.atOrigin(r, v.originFor(r))
+	if _, err := v.strategy.ValidateResourceAccess(ctx, signed, token, key, false); err != nil {
+		return v.refused(err, signed, key)
+	}
+	return nil
 }
 
 func (v *Verifier) asksFor(r *http.Request) asks {
@@ -482,8 +509,8 @@ func (v *Verifier) LiveKeptUntil(ctx context.Context, r *http.Request) (Caller, 
 // never asked for again within the request (Exhausted). Only this package's own reading of the
 // answer runs between that reading and the check, and it waits on nothing. Only Verify, or Recheck
 // after a holder's own step, calls live a second time in a request: once for an answer that passed
-// this check and ran out since, and once more for the word of a request that serves its session.
-// Each such answer is held to this same check.
+// this check and ran out since, and once more for a request that serves its session, whose first
+// question was for its token's key alone. Each such answer is held to this same check.
 func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool, what asks) (timedAnswer, Caller, error) {
 	token, ok := Presented(r)
 	if !ok {
