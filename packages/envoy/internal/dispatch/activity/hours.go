@@ -138,8 +138,9 @@ type HoursMark struct {
 // [the hour that holds window.From, window.To), once for each issue it is tied to, and each such
 // hour row that one of claims ties to its issue, once for each claim. It reads only the issues that
 // had agents, so a reader picks the scope's issues from its answer. Its error wraps
-// ErrHoursTooLarge when the store refuses the read for its size, also when claims are more than
-// one read carries (MaxClaimsPerRead).
+// ErrHoursTooLarge when the store refuses the read for its size, also when the text of the claims
+// passes the store's own limit. The chart passes a read at most MaxClaimsPerRead claims: it splits
+// a part with more before it reads the store.
 type HoursStore interface {
 	ProjectHours(ctx context.Context, scope Scope, window Window, claims []HoursClaim) ([]IssueHour, error)
 }

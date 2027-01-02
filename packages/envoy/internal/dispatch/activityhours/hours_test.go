@@ -592,7 +592,9 @@ func (d claimsDropped) ProjectHours(ctx context.Context, scope activity.Scope, w
 
 func TestTheChartCountsAClaimingSessionsTimeOnItsIssueInsideTheClaimAndEachHourOnce(t *testing.T) {
 	s, read := seedExample(t)
-	s.claim("HRS-2", "pod", chartAt(4, 20), chartAt(5, 40))
+	s.event("HRS-2", "issue.claimed", `{"claim": {"actor": {"kind": "session", "id": "pod"}}}`, chartAt(4, 20))
+	s.event("HRS-2", "comment.added", `{"body": "inside the claim"}`, chartAt(5, 0))
+	s.event("HRS-2", "issue.released", `{"claim": null}`, chartAt(5, 40))
 	s.claim("HRS-1", "s1", chartAt(8, 0), chartAt(8, 30))
 	s.claim("HRS-2", "s1", chartAt(8, 0), chartAt(8, 30))
 	s.event("HRS-4", "issue.claimed", `{"claim": {"actor": {"kind": "user", "id": "reader@example.test"}}}`, chartAt(3, 0))
@@ -698,5 +700,30 @@ func TestTheChartReadsAPartWithMoreClaimsThanOneReadCarriesInHalvesAndNamesAnHou
 		len(fake.reads[0].claims) != activity.MaxClaimsPerRead {
 		t.Errorf("control: with %d claims in the chart, it misses %v after reads %d (%v), want every hour from one read of them all",
 			activity.MaxClaimsPerRead, page.Hours.MissingHours, len(fake.reads), err)
+	}
+}
+
+func TestTheChartPassesOnlyTheClaimsOfItsScopesIssuesThatTouchItsHours(t *testing.T) {
+	s, read := seedExample(t)
+	read.Scope.Issues = []string{"HRS-1", "HRS-2"}
+	scope := read.Scope
+	read.Recheck = func(context.Context) (activity.Scope, error) { return scope, nil }
+	s.claim("HRS-3", "outside", chartAt(4, 0), chartAt(5, 0))
+	s.claim("HRS-2", "early", chartAt(2, 0), chartAt(2, 10))
+	s.claim("HRS-1", "before", chartAt(1, 0), chartAt(1, 50))
+	fake := &fakeStore{rows: exampleRows(), claimed: []activity.IssueHour{claimedRow("early", 2, map[string]int64{"model": 3_600_000})}}
+	page, err := Reader(fake)(context.Background(), read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []activity.HoursClaim{{IssueKey: "HRS-2", SessionID: "early", From: chartAt(2, 0), To: chartAt(2, 10)}}
+	if len(fake.reads) != 1 || !reflect.DeepEqual(fake.reads[0].claims, want) {
+		t.Errorf("the store was read %+v, want one read that passes %+v alone: no claim of an issue outside the scope, and the "+
+			"claim that ends in the chart's first hour before the window's start", fake.reads, want)
+	}
+	for _, item := range page.Items {
+		if item.Key == "HRS-2" && (len(item.Hours.Agents) == 0 || item.Hours.Agents[0] == nil || *item.Hours.Agents[0] != 0.17) {
+			t.Errorf("HRS-2 shows %s, want early's 10 claimed minutes in the hour at 02:00", show(item.Hours))
+		}
 	}
 }
