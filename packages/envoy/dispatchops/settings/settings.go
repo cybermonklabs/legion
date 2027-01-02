@@ -4,6 +4,7 @@ package settings
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -62,8 +63,15 @@ type ChangeInput struct {
 type Answer struct{ Body Settings }
 
 type SettingsChange struct {
-	NewIssue *NewIssueChange `json:"new_issue" doc:"Replaces the stored label and session. null removes them, so that the values of the server's environment hold again."`
+	NewIssue *NewIssueChange `json:"new_issue" required:"true" doc:"Replaces the stored label and session. null removes them, so that the values of the server's environment hold again."`
 	Actor    *model.Actor    `json:"actor" doc:"The session that writes, for a caller with a bearer token."`
+}
+
+// TransformSchema takes new_issue out of what Huma requires, since Huma refuses null for a required object. The document
+// still requires new_issue, by its tag, and the handler refuses a body without it.
+func (SettingsChange) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Required = slices.DeleteFunc(schema.Required, func(member string) bool { return member == "new_issue" })
+	return schema
 }
 
 type NewIssueChange struct {

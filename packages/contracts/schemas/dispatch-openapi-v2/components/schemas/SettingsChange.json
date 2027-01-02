@@ -23,5 +23,8 @@
       "description": "Replaces the stored label and session. null removes them, so that the values of the server's environment hold again."
     }
   },
+  "required": [
+    "new_issue"
+  ],
   "type": "object"
 }

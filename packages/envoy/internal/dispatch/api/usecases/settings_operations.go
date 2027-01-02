@@ -35,7 +35,6 @@ func (h settingsHandlers) change(ctx context.Context, in *settings.ChangeInput) 
 	if err != nil {
 		return nil, err
 	}
-	// The decoder fills NewIssue from a member named in other letter case too. Members has each name as the body gives it.
 	if _, named := in.Members()["new_issue"]; !named {
 		return nil, apicode.RefuseInput("new_issue", apicode.InvalidInput, "the body names nothing to change: send new_issue, as an object or as null")
 	}

@@ -372,6 +372,9 @@ func TestAPatchOfTheSettingsChangesNewIssueWhereItsBodyNamesIt(t *testing.T) {
 		refused bool
 	}{
 		{"no part", map[string]any{}, true},
+		{"its writer alone", map[string]any{"actor": nil}, true},
+		{"new_issue whose label is null", map[string]any{"new_issue": map[string]any{"label": nil, "session": ""}}, true},
+		{"new_issue whose members are null", map[string]any{"new_issue": map[string]any{"label": nil, "session": nil}}, true},
 		{"parts that it only reads", map[string]any{"text_model": map[string]any{"model_configured": true}, "push": nil}, true},
 		{"a part's name in capitals", map[string]any{"NEW_ISSUE": newIssue}, true},
 		{"new_issue beside a part that it only reads", map[string]any{"new_issue": newIssue, "push": map[string]any{"public_key": "another"}}, false},
