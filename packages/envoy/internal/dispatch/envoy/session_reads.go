@@ -2,7 +2,6 @@ package envoy
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -10,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/roleholder"
 )
 
 // Session states, as the listener computes them from a registration record's own age
@@ -156,76 +154,12 @@ func (c *Client) listSessions(ctx context.Context, ids []string) ([]listenerwire
 	return rows, nil
 }
 
-// Role resolves a role's holder and returns its current session metadata, read from the role
-// answer (listenerwire.RoleHolder). A role answer names the holder's state as holder_state rather
-// than state, and a holder that is only unresponsive still holds the role: the caller delivers to
-// it and the message waits for it. Only a holder the listener has no live claim for at all is the
-// 404 whose reason is one of the listener's no-holder reasons, which matches ErrNoRoleHolder so a
-// caller can tell it from a read that failed, and carries the refusal's answering, which
-// RoleAnswers reads.
-//
-// The listener answers an unresponsive holder either way, and both are resolved here. A 200
-// naming it holder_state unresponsive is read as it stands. The 404 the lookup route writes for
-// it (reason holder_lapsed, holder_state unresponsive, claim_released false) says the role
-// cannot be reached right now and that its claim still stands, which is not the same as the role
-// having no holder: that holder is read through the session route, which answers an unresponsive
-// record like any other, so the delivery still resolves to it and its frame is stored until it
-// answers again (lapsedRoleHolder).
-//
-// A client with WithRoleReader reads who holds the role there, with the errors of RoleReader.Holder.
+// Role is the session that holds role by Envoy's role service, and how the listener's record says it
+// stands, with the errors of RoleReader.Holder.
 func (c *Client) Role(ctx context.Context, role string) (Session, error) {
-	if c.roles != nil {
-		return c.roles.role(ctx, role, func(ctx context.Context, held RoleHolder) (Session, error) {
-			return c.Session(ctx, held.SessionID)
-		})
-	}
-	call := c.newCall(http.MethodGet, "/v1/roles/"+url.PathEscape(role))
-	answer, err := call.listener().Role(ctx, role)
-	refusal, err := call.outcome(err)
-	switch {
-	case err != nil:
-		return Session{}, err
-	case refusal != nil:
-		return c.lapsedRoleHolder(ctx, refusal)
-	}
-	holder := Session{
-		SessionID:    answer.Holder,
-		Title:        answer.Title,
-		Dir:          answer.Dir,
-		MachineID:    answer.MachineID,
-		Host:         answer.Host,
-		Roles:        []string{role},
-		Capabilities: answer.Capabilities,
-		State:        string(answer.HolderState),
-		HolderEpoch:  answer.HolderEpoch,
-	}
-	if answer.LastSeen != nil {
-		holder.LastSeen = *answer.LastSeen
-	}
-	holder.normalize(answer.Holder)
-	return holder, nil
-}
-
-func (c *Client) lapsedRoleHolder(ctx context.Context, answer *listenerclient.Refusal) (Session, error) {
-	var refusal listenerwire.RoleRefusal
-	if err := decodeRefusal(answer, &refusal); err != nil {
-		return Session{}, listenerRefusal(answer, "")
-	}
-	if refusal.Holder != "" && refusal.HolderState == StateUnresponsive {
-		holder, err := c.Session(ctx, refusal.Holder)
-		if err == nil {
-			holder.HolderEpoch = refusal.HolderEpoch
-			return holder, nil
-		}
-		if !errors.Is(err, ErrNotFound) {
-			return Session{}, err
-		}
-	}
-	err := listenerRefusal(answer, refusal.Error)
-	if roleholder.IsNoHolderReason(string(refusal.Reason)) && !errors.Is(err, ErrUnavailable) {
-		return Session{}, roleRefusalError{kind: ErrNoRoleHolder, reason: err.Error(), answering: refusal.Answering}
-	}
-	return Session{}, err
+	return c.roles.role(ctx, role, func(ctx context.Context, held RoleHolder) (Session, error) {
+		return c.Session(ctx, held.SessionID)
+	})
 }
 
 // Successors returns what the listener answers for the sessions that replaced sessionID

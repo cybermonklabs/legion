@@ -62,7 +62,7 @@ func unavailableStatus(code int, err error) error {
 // before it answers (cmd/listener/api.go), so the agent may already hold it. ErrStoreUnconfirmed
 // reports the same uncertainty when the listener did answer 503 maybe_stored: a publish was not
 // acknowledged, or a keyed lookup found an earlier same-ID publish still in process and could not
-// settle it. Only the two delivery paths return ErrReceiptTimeout (Send, PublishToRole).
+// settle it. Only Send returns ErrReceiptTimeout.
 // A session or role resolution lookup that times out sends no message.
 var ErrReceiptTimeout = errors.New("envoy listener did not answer the send in time")
 
@@ -79,33 +79,14 @@ var ErrNotFound = errors.New("envoy listener: session not found")
 // nor ErrUnavailable: the listener answered, and named the session.
 var ErrStillRegistered = errors.New("envoy listener: the session still has a registration")
 
-// ErrNoRoleHolder reports the listener's own answer to a role lookup that no live session holds the
-// role: a 404 whose refusal names no claim (roleholder.Unclaimed) or a holder that has lapsed and
-// that this client did not resolve to a record (roleholder.HolderLapsed). Every such error matches
-// it under errors.Is and reads as the listener's own reason. It is the one decided "nobody" a role
-// lookup answers: a status the listener chose otherwise - a 500 for a claim record it cannot read -
-// and every ErrUnavailable say nothing about who holds the role.
-var ErrNoRoleHolder = errors.New("envoy listener: no live session holds the role")
+// ErrNoRoleHolder reports the role service's own answer that no session holds the role. It is the one
+// decided "nobody" that a read of a role answers: every ErrUnavailable says nothing about who holds it.
+var ErrNoRoleHolder = errors.New("envoy: no session holds the role")
 
-type roleRefusalError struct {
-	kind      error
-	reason    string
-	answering bool
-}
+type noRoleHolderError struct{ role string }
 
-func (e roleRefusalError) Error() string        { return e.reason }
-func (e roleRefusalError) Is(target error) bool { return target == e.kind }
-
-// RoleAnswers reports whether err is Role's ErrNoRoleHolder whose refusal said that the role
-// token's project last stated its Legion daemon answers for its stopped agents
-// (listenerwire.RoleRefusal.Answering): a publish for the role is then handed to that daemon or
-// kept for the role's first holder (PublishToRole) rather than refused. It is false for every
-// other error, and for the refusal of a listener that hands nothing off - an edge listener, one
-// that predates the field - which leaves the field out.
-func RoleAnswers(err error) bool {
-	var refusal roleRefusalError
-	return errors.As(err, &refusal) && refusal.kind == ErrNoRoleHolder && refusal.answering
-}
+func (e noRoleHolderError) Error() string        { return "no holder for role " + e.role }
+func (e noRoleHolderError) Is(target error) bool { return target == ErrNoRoleHolder }
 
 type lookupNotFoundError struct{ handoff bool }
 
@@ -123,20 +104,10 @@ func HandsOff(err error) bool {
 	return errors.As(err, &notFound) && notFound.handoff
 }
 
-// ErrRoleNotKept reports the listener's 404 to a send marked with a role (SendInput.Role) that
-// kept nothing (listenerwire.CodeRoleNotKept): the role's claim no longer named the send's target,
-// no session holds the role live and no Legion daemon took the message, and the send names no
-// source session, so a kept copy would have ended with no word to anyone. The listener raised the
-// role's wake report, so a released pod may claim the role again, and a send made again then
-// reaches it. Every such error matches it under errors.Is and reads as the listener's own reason,
-// which the delivery attempt records.
-var ErrRoleNotKept = errors.New("envoy listener: a send for a role no session holds live was not kept")
-
-// ErrTooLarge reports the listener's 413 to a send or a role publish: the message leaves too little room
-// under the message bus's max payload, or its request is past what the listener reads. Send and
-// PublishToRole then send the frame's stand-in once under the same key, so a caller that gets it knows
-// that the stand-in was refused too. It reads as the listener's own reason, which the delivery attempt
-// records.
+// ErrTooLarge reports the listener's 413 to a send: the message leaves too little room under the message
+// bus's max payload, or its request is past what the listener reads. Send then sends the frame's stand-in
+// once under the same key, so a caller that gets it knows that the stand-in was refused too. It reads as
+// the listener's own reason, which the delivery attempt records.
 var ErrTooLarge = errors.New("envoy listener: the message is too large")
 
 type tooLargeError struct{ text string }
@@ -197,14 +168,10 @@ func listenerResponseError(refusal *listenerclient.Refusal) error {
 	if refusal.Status == http.StatusServiceUnavailable && body.Code == listenerwire.CodeMaybeStored {
 		return unreachable(fmt.Errorf("%w: %w: listener returned %d: %s", ErrUnavailable, ErrStoreUnconfirmed, refusal.Status, body.Error))
 	}
-	if refusal.Status == http.StatusNotFound && body.Code == listenerwire.CodeRoleNotKept && body.Error != "" {
-		return roleRefusalError{kind: ErrRoleNotKept, reason: body.Error}
-	}
 	return listenerRefusal(refusal, body.Error)
 }
 
-// ErrStoreUnconfirmed reports a send, or a role publish (PublishToRole), the listener answered 503
-// with the code that says the message may be stored (listenerwire.CodeMaybeStored).
+// ErrStoreUnconfirmed reports a send the listener answered 503 with the code that says the message may be stored (listenerwire.CodeMaybeStored).
 // A publish was not acknowledged, or a keyed lookup found an earlier same-ID publish still in
 // process and could not settle it. The message may already be stored, as after ErrReceiptTimeout.
 // Unlike ErrReceiptTimeout, the listener did answer. It is ErrUnavailable and ErrUnreachable too,

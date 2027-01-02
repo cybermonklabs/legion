@@ -36,15 +36,8 @@ type SessionsClient interface {
 	EverySession(ctx context.Context) ([]presence.SessionPresence, error)
 }
 
-type roleRoutes interface {
-	Send(ctx context.Context, input SendInput) (SendResult, error)
-	Role(ctx context.Context, role string) (Session, error)
-	PublishToRole(ctx context.Context, input RolePublishInput) (RolePublishResult, error)
-}
-
 // Direct is the Directory that reads sessions, ends follows and sends to sessions over Envoy's public
-// interfaces: the presence records, the endpoints for Dispatch and the stream. Where roles is set, it reads
-// who holds a role there too. Else who holds one is its Client's, as what goes to one always is.
+// interfaces: the presence records, the endpoints for Dispatch, the role service and the stream.
 //
 // Its failures are the Client's for every caller. One with no answer is ErrUnreachable and
 // ErrUnavailable both, so that a delivery tries again, also where a missing right or an answer past the
@@ -52,7 +45,6 @@ type roleRoutes interface {
 // a state of (PresenceState and ReplyState), since the process names those. An endpoint that refuses a
 // request is ErrUnavailable alone. Neither is ever an empty list or ErrNotFound.
 type Direct struct {
-	roleRoutes
 	sessions  SessionsClient
 	publisher PublisherClient
 	roles     *RoleReader
@@ -61,7 +53,7 @@ type Direct struct {
 }
 
 func NewDirect(client *Client, sessions SessionsClient, publisher PublisherClient, roles *RoleReader) *Direct {
-	return &Direct{roleRoutes: client, sessions: sessions, publisher: publisher, roles: roles, clock: client.clock, logger: client.logger}
+	return &Direct{sessions: sessions, publisher: publisher, roles: roles, clock: client.clock, logger: client.logger}
 }
 
 var _ Directory = (*Direct)(nil)

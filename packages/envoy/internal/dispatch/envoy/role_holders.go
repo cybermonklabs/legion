@@ -57,21 +57,24 @@ func NewRoleReader(caller RoleCaller, service RoleReadClient, clk clock.Clock, l
 
 // Holder asks for the holder of role, for at most CallWindow. Its error matches ErrNoRoleHolder where nobody
 // holds the role, and ErrUnavailable and ErrUnreachable where nobody can say: a caller then asks again, and
-// never takes it for "nobody".
+// never takes it for "nobody". A nil RoleReader, which a Dispatch without NATS has, can never say.
 func (r *RoleReader) Holder(ctx context.Context, role string) (RoleHolder, error) {
 	claim, err := contracts.RoleClaimOf(role)
 	if err != nil || !contracts.ValidRoleName(claim.Role) {
-		return RoleHolder{}, nobodyHolds(role)
+		return RoleHolder{}, noRoleHolderError{role}
+	}
+	if r == nil {
+		return RoleHolder{}, unreachable(fmt.Errorf("%w: who holds the role %s cannot be read: this Dispatch runs without NATS", ErrUnavailable, role))
 	}
 	request, err := native.EncodeRoleLeaseReadRequest(native.RoleLeaseReadRequest{Role: claim.Role, Project: claim.Project})
 	if err != nil {
-		return RoleHolder{}, nobodyHolds(role)
+		return RoleHolder{}, noRoleHolderError{role}
 	}
 	read, err := askRoleService(ctx, r, r.service.Read, request, native.DecodeRoleLeaseRead)
 	switch {
 	case err != nil:
 	case read.Result == native.LeaseResultNoLease, read.Result == native.LeaseResultLease && read.Holder == nil:
-		return RoleHolder{}, nobodyHolds(role)
+		return RoleHolder{}, noRoleHolderError{role}
 	case read.Result == native.LeaseResultLease:
 		return RoleHolder{
 			SessionID: read.Holder.Session, ClientInstanceID: read.Holder.ClientInstanceID, Epoch: read.HolderEpoch,
@@ -93,10 +96,6 @@ func (r *RoleReader) RoleClaim(ctx context.Context, role string) (roleresolution
 		return roleresolution.RoleClaim{}, nil
 	}
 	return roleresolution.RoleClaim{HolderSessionID: holder.SessionID, BoundEpoch: holder.Epoch}, err
-}
-
-func nobodyHolds(role string) error {
-	return roleRefusalError{kind: ErrNoRoleHolder, reason: "no holder for role " + role}
 }
 
 // Holders asks for every held role, page by page, each for at most CallWindow. It gives every page or an
@@ -122,13 +121,6 @@ func (r *RoleReader) Holders(ctx context.Context) (HeldRoles, error) {
 		delete(held.Unreadable, role)
 	}
 	return held, nil
-}
-
-// ListenerServesAll asks once, for at most CallWindow, whether the listener still serves every group of
-// roles. It is false from the first moment of the move of a group.
-func (r *RoleReader) ListenerServesAll(ctx context.Context) (bool, error) {
-	page, err := r.page(ctx, "")
-	return page.ListenerServesAll, err
 }
 
 func (r *RoleReader) page(ctx context.Context, after string) (native.RoleHoldersAnswer, error) {
@@ -197,9 +189,6 @@ func (r *RoleReader) role(ctx context.Context, role string, session func(ctx con
 // Role is the session that holds role and how it stands. A holder that no longer runs is gone and no
 // ErrNoRoleHolder: its claim stands, and the post that waits for the role can still come to it.
 func (d *Direct) Role(ctx context.Context, role string) (Session, error) {
-	if d.roles == nil {
-		return d.roleRoutes.Role(ctx, role)
-	}
 	return d.roles.role(ctx, role, func(ctx context.Context, held RoleHolder) (Session, error) {
 		holder, _, err := d.running(ctx, held.SessionID, &held.ClientInstanceID)
 		return holder, d.sessionFailure(held.SessionID, err)

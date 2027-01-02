@@ -177,9 +177,8 @@ func WithToken(token string) Option {
 // call whose token could not be read, or that the listener answered 401, reads the file again and
 // is made once more (listenerCall.Do). It is presented in WithToken's bearer's place, which is then
 // presented only on a call that is no send (a read, an unsubscribe) and whose account token the
-// listener did not take on two tries, and it is what lets a send carry the source dispatch and its
-// role mark (SendInput.Role): a client with neither it nor WithGoogleIdentity makes no send
-// (ErrNoListenerIdentity).
+// listener did not take on two tries, and it is what lets a send carry the source dispatch: a client
+// with neither it nor WithGoogleIdentity makes no send (ErrNoListenerIdentity).
 func WithAccountTokenFile(path string) Option {
 	return func(c *Client) { c.identity = fileIdentity{ciphertoken.NewAccountToken(accountTokenFileSetting, path)} }
 }
@@ -202,8 +201,8 @@ func WithSessionCopyForm(form subjectnames.SessionCopyForm) Option {
 	return func(c *Client) { c.sessionCopyForm = form }
 }
 
-// WithRoleReader makes Role ask roles who holds a role, in place of the listener. What it answers of the
-// holder itself stays the listener's record of that session.
+// WithRoleReader gives Role the reader of who holds a role. A Client without one answers each read of a
+// role with ErrUnavailable and ErrUnreachable.
 func WithRoleReader(roles *RoleReader) Option {
 	return func(c *Client) { c.roles = roles }
 }

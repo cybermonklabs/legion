@@ -24,7 +24,6 @@ type Directory interface {
 	Unsubscribe(ctx context.Context, sessionID string, topics []string, asker Asker) ([]string, error)
 	Send(ctx context.Context, input SendInput) (SendResult, error)
 	Role(ctx context.Context, role string) (Session, error)
-	PublishToRole(ctx context.Context, input RolePublishInput) (RolePublishResult, error)
 }
 
 var _ Directory = (*Client)(nil)
