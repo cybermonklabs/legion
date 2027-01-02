@@ -35,11 +35,11 @@ func TestAGoingRunReachesTheOperationsOfAModule(t *testing.T) {
 			seen:   "/api/v2/issues/SEEN-1", hidden: "/api/v2/issues/HIDDEN-1", refusal: "ISSUE_NOT_FOUND",
 		},
 		{
-			method: http.MethodGet, path: "/projects/{key}/architecture",
+			method: http.MethodGet, path: "/projects/{key}/artifacts",
 			policy: routing.Policy{
 				Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory}, ProjectOf: routing.ProjectPathProject,
 			},
-			seen: "/api/v2/projects/SEEN/architecture", hidden: "/api/v2/projects/HIDDEN/architecture", refusal: "PROJECT_NOT_FOUND",
+			seen: "/api/v2/projects/SEEN/artifacts", hidden: "/api/v2/projects/HIDDEN/artifacts", refusal: "PROJECT_NOT_FOUND",
 		},
 	} {
 		t.Run(called.method+" "+called.path, func(t *testing.T) {
