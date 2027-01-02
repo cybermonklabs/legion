@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchhandlers"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -58,12 +59,12 @@ func TestAnOperationThatNoSetDeclaresIsNamed(t *testing.T) {
 		return app.Built{Operations: scratchhandlers.Bindings(routing.Hooks{})}
 	}}
 	modules := append(app.Modules(), module)
-	if named := app.BuildSets(modules, []*routing.Set{scratchops.Operations}, everyRouteDeps).Undocumented(); len(named) > 0 {
+	if named := app.BuildSets(modules, append(humadoc.Sets(), scratchops.Operations), everyRouteDeps).Undocumented(); len(named) > 0 {
 		t.Errorf("with the module's set listed, the composition names %s", strings.Join(named, "; "))
 	}
-	named := app.BuildSets(modules, nil, everyRouteDeps).Undocumented()
+	named := app.BuildSets(modules, humadoc.Sets(), everyRouteDeps).Undocumented()
 	if len(named) != len(scratchops.Operations.Operations()) || !slices.Contains(named, "module scratch serves GET /scratch/paints/{name}, which no set of humadoc.Sets declares") {
-		t.Errorf("with no set listed, the composition names %q, want each of the module's operations", named)
+		t.Errorf("without the module's set, the composition names %q, want each of the module's operations", named)
 	}
 }
 
