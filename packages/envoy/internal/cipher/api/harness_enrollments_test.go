@@ -137,6 +137,14 @@ func harnessRefused(t *testing.T, what string, status int, body []byte, wantStat
 	}
 }
 
+// askVerified is verifier's call of path relaying proofHeader, required to answer 200 with the
+// contract's body (verifiedHarness).
+func (ts *testServer) askVerified(t *testing.T, what, verifier, path, proofHeader string) wireHarnessEnrollment {
+	t.Helper()
+	status, body := ts.askHarness(t, verifier, path, proofHeader)
+	return verifiedHarness(t, what, status, body)
+}
+
 func (ts *testServer) createdMicros(t *testing.T, enrollmentID string) int64 {
 	t.Helper()
 	var created time.Time
@@ -176,7 +184,7 @@ func TestAListedVerifierLearnsWhichPodEnrollmentSignedTheProof(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := harnessPath(harnessClaim, newHarnessNonce(t))
-			got := verifiedHarness(t, c.name, ts.askHarness(t, c.verifier, path, ts.harnessProof(t, c.pod, path, time.Now())))
+			got := ts.askVerified(t, c.name, c.verifier, path, ts.harnessProof(t, c.pod, path, time.Now()))
 			want := wireHarnessEnrollment{
 				Claim: harnessClaim, EnrollmentID: c.pod.enrollmentID, PodUID: c.pod.uid, Issuer: ts.podIssuer.URL(),
 				ServiceAccount: c.pod.account, KeyThumbprint: thumbprintOf(t, c.pod.key), Epoch: ts.createdMicros(t, c.pod.enrollmentID),
@@ -197,7 +205,7 @@ func TestAHarnessEnrollmentProofOfAnotherKeyIsInvalid(t *testing.T) {
 	path := harnessPath(harnessClaim, newHarnessNonce(t))
 	status, body := ts.askHarness(t, harnessAccount, path, ts.harnessProof(t, forger, path, time.Now()))
 	harnessRefused(t, "a proof of the pod's enrollment signed with another key", status, body, http.StatusBadRequest, "PROOF_INVALID")
-	verifiedHarness(t, "the pod's own proof after it", ts.askHarness(t, harnessAccount, path, ts.harnessProof(t, pod, path, time.Now())))
+	ts.askVerified(t, "the pod's own proof after it", harnessAccount, path, ts.harnessProof(t, pod, path, time.Now()))
 }
 
 func TestARevokedOrLapsedHarnessEnrollmentIsNotLive(t *testing.T) {
@@ -227,7 +235,7 @@ func TestAPodThatEnrolsAgainHasALaterEpochAndItsOldEnrollmentIsNotLive(t *testin
 	ts := newHarnessVerifierServer(t)
 	old := ts.enrolHarnessPod(t)
 	path := harnessPath(harnessClaim, newHarnessNonce(t))
-	before := verifiedHarness(t, "the first enrollment", ts.askHarness(t, daemonAccount, path, ts.harnessProof(t, old, path, time.Now())))
+	before := ts.askVerified(t, "the first enrollment", daemonAccount, path, ts.harnessProof(t, old, path, time.Now()))
 	if status, body := ts.launcher(t, old.launcherKey, old.launcherID, http.MethodDelete, "/v1/enrollments/"+old.enrollmentID, nil); status != http.StatusNoContent {
 		t.Fatalf("the harness revokes its enrollment = %d %s, want 204", status, body)
 	}
@@ -235,7 +243,7 @@ func TestAPodThatEnrolsAgainHasALaterEpochAndItsOldEnrollmentIsNotLive(t *testin
 	if again.enrollmentID == old.enrollmentID {
 		t.Fatal("the pod's second enrollment kept the first one's id")
 	}
-	after := verifiedHarness(t, "the second enrollment", ts.askHarness(t, daemonAccount, path, ts.harnessProof(t, again, path, time.Now())))
+	after := ts.askVerified(t, "the second enrollment", daemonAccount, path, ts.harnessProof(t, again, path, time.Now()))
 	if after.PodUID != before.PodUID || after.Epoch <= before.Epoch {
 		t.Fatalf("the pod's second enrollment = pod %s epoch %d, want pod %s and an epoch above %d", after.PodUID, after.Epoch, before.PodUID, before.Epoch)
 	}
@@ -249,7 +257,7 @@ func TestAHarnessEnrollmentProofIsUsedOnce(t *testing.T) {
 	pod := ts.enrolWorkerPod(t)
 	path := harnessPath(harnessClaim, newHarnessNonce(t))
 	p := ts.harnessProof(t, pod, path, time.Now())
-	verifiedHarness(t, "the proof", ts.askHarness(t, harnessAccount, path, p))
+	ts.askVerified(t, "the proof", harnessAccount, path, p)
 	status, body := ts.askHarness(t, harnessAccount, path, p)
 	harnessRefused(t, "the same proof again", status, body, http.StatusConflict, "PROOF_REPLAYED")
 	status, body = ts.askHarness(t, daemonAccount, path, p)
@@ -315,7 +323,7 @@ func TestOnlyAListedServiceVerifiesAHarnessEnrollment(t *testing.T) {
 	harnessRefused(t, "an account BROKER_SERVICE_LOGINS does not list", status, body, http.StatusForbidden, "ACCOUNT_NOT_LISTED")
 	status, body = ts.req(t, http.MethodPost, path, map[string]string{"Proof": p}, nil)
 	harnessRefused(t, "no bearer", status, body, http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID")
-	verifiedHarness(t, "a listed verifier's call with the proof the refused calls carried", ts.askHarness(t, harnessAccount, path, p))
+	ts.askVerified(t, "a listed verifier's call with the proof the refused calls carried", harnessAccount, path, p)
 
 	unset := newTestServer(t)
 	other := unset.enrolWorkerPod(t)
@@ -334,7 +342,7 @@ func TestAHarnessEnrollmentRequestWithABodyIsRefused(t *testing.T) {
 	harnessRefused(t, "a request with a JSON body", status, body, http.StatusBadRequest, "REQUEST_INVALID")
 	chunked := send(t, http.DefaultClient, request(t, http.MethodPost, ts.URL+path, io.MultiReader(strings.NewReader("x")), headers))
 	harnessRefused(t, "a request with a body of no stated length", chunked.status, chunked.body, http.StatusBadRequest, "REQUEST_INVALID")
-	verifiedHarness(t, "the same proof with no body", ts.askHarness(t, harnessAccount, path, p))
+	ts.askVerified(t, "the same proof with no body", harnessAccount, path, p)
 }
 
 func TestAHarnessEnrollmentNeedsExactlyOneProof(t *testing.T) {

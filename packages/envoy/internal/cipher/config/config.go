@@ -1863,7 +1863,7 @@ func parseHarnessVerifiers(setting, value string) (api.HarnessVerifiers, error) 
 		if _, err := boot.ParseServiceAccount(setting, text, text); err != nil {
 			return nil, err
 		}
-		if verifiers.Lists(text) {
+		if verifiers.ListsVerifier(text) {
 			return nil, fmt.Errorf("%s names %s twice; name each account once", setting, text)
 		}
 		if verifiers == nil {

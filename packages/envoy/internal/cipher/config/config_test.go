@@ -2370,8 +2370,8 @@ func TestHarnessEnrollmentVerifiersAreRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load(two verifiers) = %v, want no refusal", err)
 	}
-	if len(cfg.HarnessVerifiers) != 2 || !cfg.HarnessVerifiers.Lists(sharedWorkerAccount) || !cfg.HarnessVerifiers.Lists(projectWorkerAccount) ||
-		cfg.HarnessVerifiers.Lists(otherWorkerAccount) {
+	if len(cfg.HarnessVerifiers) != 2 || !cfg.HarnessVerifiers.ListsVerifier(sharedWorkerAccount) || !cfg.HarnessVerifiers.ListsVerifier(projectWorkerAccount) ||
+		cfg.HarnessVerifiers.ListsVerifier(otherWorkerAccount) {
 		t.Errorf("HarnessVerifiers = %v, want %s and %s alone", cfg.HarnessVerifiers, sharedWorkerAccount, projectWorkerAccount)
 	}
 

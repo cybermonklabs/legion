@@ -18,8 +18,8 @@ import (
 // lists nobody, so the route refuses every caller.
 type HarnessVerifiers map[string]struct{}
 
-// Lists reports whether account may verify harness enrollments.
-func (h HarnessVerifiers) Lists(account string) bool {
+// ListsVerifier reports whether account may verify harness enrollments.
+func (h HarnessVerifiers) ListsVerifier(account string) bool {
 	_, listed := h[account]
 	return listed
 }
@@ -78,7 +78,7 @@ type harnessEnrollmentResponse struct {
 // unknown, revoked or past its lease is 410 ENROLLMENT_NOT_LIVE, and a live one that is not a
 // pod's verified enrollment 410 ENROLLMENT_NOT_A_POD.
 func (s *server) verifyHarnessEnrollment(w http.ResponseWriter, r *http.Request, verifier machine.ServiceAccount) {
-	if !s.deps.HarnessVerifiers.Lists(verifier.Subject) {
+	if !s.deps.HarnessVerifiers.ListsVerifier(verifier.Subject) {
 		writeError(w, http.StatusForbidden, "HARNESS_VERIFIER_NOT_LISTED",
 			fmt.Sprintf("%s is not listed to verify harness enrollments (BROKER_HARNESS_ENROLLMENT_VERIFIERS)", verifier.Subject))
 		return
