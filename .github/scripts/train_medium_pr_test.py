@@ -587,6 +587,8 @@ with open(os.environ['BAZEL_LOG'], 'a') as log:
 command = next(argument for argument in sys.argv[1:] if not argument.startswith('-'))
 if command == 'info':
     print(os.environ['BAZEL_LOG'] + '.testlogs')
+if command == 'test' and any(argument.startswith('--test_tag_filters=') for argument in sys.argv):
+    sys.exit(int(os.environ.get('FAKE_BUILD_EXIT', '4')))
 '''
 FAKE_SELECTOR = '''import os
 import subprocess
@@ -649,23 +651,28 @@ class TrainMediumShellTest(unittest.TestCase):
     def git(cls, *args):
         return subprocess.check_output(['git', *args], cwd=cls.repo, text=True).strip()
 
-    def bazel_calls(self, *args):
+    def shell_run(self, *args, env=()):
         scratch = Path(tempfile.mkdtemp(dir=self.root))
         work = scratch / 'work'
         work.mkdir()
         log = scratch / 'bazel.log'
+        log.touch()
         args = [str(work) if arg == 'WORK' else arg for arg in args]
         result = subprocess.run([str(self.script), self.base, *args], cwd=self.repo,
-                                env=self.env | {'BAZEL_LOG': str(log)}, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+                                env=self.env | {'BAZEL_LOG': str(log)} | dict(env), capture_output=True, text=True)
         calls = [json.loads(line) for line in log.read_text().splitlines()]
         commands = [next(index for index, argument in enumerate(call) if not argument.startswith('-')) for call in calls]
-        return [(tuple(call[:index]), call[index], call[index + 1:]) for call, index in zip(calls, commands)]
+        return result, work, [(tuple(call[:index]), call[index], call[index + 1:]) for call, index in zip(calls, commands)]
+
+    def bazel_calls(self, *args):
+        result, _, calls = self.shell_run(*args)
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        return calls
 
     def test_each_bazel_command_gives_the_same_larger_heap(self):
-        for args, commands in ((('--record', 'WORK'), ['query', 'query', 'info', 'test']),
-                               (('--replay', 'WORK', LABEL), ['info', 'test']),
-                               ((), ['query', 'test'])):
+        for args, commands in ((('--record', 'WORK'), ['query', 'query', 'info', 'test', 'test']),
+                               (('--replay', 'WORK', LABEL), ['info', 'test', 'test']),
+                               ((), ['query', 'test', 'test'])):
             with self.subTest(mode=args[:1]):
                 calls = self.bazel_calls(*args)
                 self.assertEqual([command for _, command, _ in calls], commands)
@@ -683,6 +690,32 @@ class TrainMediumShellTest(unittest.TestCase):
                 for _, command, arguments in self.bazel_calls(*args):
                     self.assertEqual([argument for argument in arguments if argument.startswith('--disk_cache')], [],
                                      command)
+
+    def test_the_batch_builds_its_labels_before_it_runs_their_tests(self):
+        build_only = '--test_tag_filters=train-medium-builds-first-and-runs-no-test'
+        for args in (('--record', 'WORK'), ('--replay', 'WORK', LABEL), ()):
+            with self.subTest(mode=args[:1]):
+                result, work, calls = self.shell_run(*args)
+                self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+                (_, first, build), (_, second, test) = calls[-2:]
+                self.assertEqual((first, second), ('test', 'test'))
+                self.assertIn(build_only, build)
+                self.assertNotIn(build_only, test)
+                event_options = ('--invocation_id=', '--build_event_json_file=')
+                events = [argument for argument in test if argument.startswith(event_options)]
+                self.assertRegex(events[-1], r'^--build_event_json_file=/.+/bep\.json$')
+                self.assertEqual(len(events), 2 if args else 1, events)
+                self.assertEqual([argument for argument in build if argument.startswith(event_options)], [])
+                self.assertEqual([argument for argument in build if argument != build_only],
+                                 [argument for argument in test if argument not in events])
+                self.assertEqual([argument for argument in test if argument.startswith('//')], [LABEL])
+                self.assertIn('Train medium build first: exit 4\n', result.stderr)
+
+    def test_the_tests_run_even_when_building_them_first_fails(self):
+        result, _, calls = self.shell_run('--replay', 'WORK', LABEL, env={'FAKE_BUILD_EXIT': '1'})
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        self.assertEqual([command for _, command, _ in calls], ['info', 'test', 'test'])
+        self.assertIn('Train medium build first: exit 1\n', result.stderr)
 
 
 

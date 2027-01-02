@@ -86,7 +86,17 @@ source bazel/full-suite.sh
 resources=$(full_suite_resource_args /sys/fs/cgroup)
 previous=$(bash .github/actions/setup-bazel/day-old-release.sh "$head")
 mapfile -t resource_args <<< "$resources"
-exec "$bazel" "${bazel_startup[@]}" test --config=ci --nocache_test_results "${resource_args[@]}" "${extra_args[@]}" \
-  "--repo_env=LEGION_BASE_SHA=$base" --repo_env=LEGION_BASE_KIND=merged-range \
-  "--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots" "--repo_env=TWO_BUILDS_PREVIOUS=$previous" "--build_metadata=COMMIT_SHA=$head" \
-  "--build_event_json_file=$work/bep.json" "${labels[@]}"
+test_args=(--config=ci --nocache_test_results "${resource_args[@]}" "${extra_args[@]}"
+  "--repo_env=LEGION_BASE_SHA=$base" --repo_env=LEGION_BASE_KIND=merged-range
+  "--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots" "--repo_env=TWO_BUILDS_PREVIOUS=$previous" "--build_metadata=COMMIT_SHA=$head")
+build_args=()
+for arg in "${test_args[@]}"; do
+  if [[ $arg != --invocation_id=* ]]; then
+    build_args+=("$arg")
+  fi
+done
+build_code=0
+"$bazel" "${bazel_startup[@]}" test "${build_args[@]}" --test_tag_filters=train-medium-builds-first-and-runs-no-test \
+  "${labels[@]}" || build_code=$?
+printf 'Train medium build first: exit %s\n' "$build_code" >&2
+exec "$bazel" "${bazel_startup[@]}" test "${test_args[@]}" "--build_event_json_file=$work/bep.json" "${labels[@]}"
