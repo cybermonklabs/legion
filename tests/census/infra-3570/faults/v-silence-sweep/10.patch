@@ -1,0 +1,11 @@
+Fault: Tell the task’s stopped source team about the silent worker
+Expect: the stopped source team received .*want no notice
+diff --git a/packages/daemon/internal/daemon/taskway_runs.go b/packages/daemon/internal/daemon/taskway_runs.go
+index 413e9b6a454..2fa1bcfd191 100644
+--- a/packages/daemon/internal/daemon/taskway_runs.go
++++ b/packages/daemon/internal/daemon/taskway_runs.go
+@@ -562,3 +562,3 @@ func (t *taskwayRuns) silent(ctx context.Context, token claim.Token, ended shimw
+ 		}
+-		if err := t.tellArchitect(issue, "silent/"+row.BindingID, fmt.Sprintf("The %s of %s stopped work on its task %s (%s, attempt %s, launch %d) and says nothing about it: "+
++		if err := t.tellArchitect(row.Issue, "silent/"+row.BindingID, fmt.Sprintf("The %s of %s stopped work on its task %s (%s, attempt %s, launch %d) and says nothing about it: "+
+ 			"there is no report, and no wait that the agent declared is open. Legion asked it, and it ended that turn without an answer too. "+
