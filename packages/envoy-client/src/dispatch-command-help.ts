@@ -103,7 +103,7 @@ export function renderCommandsHelp(
     "These commands read their settings from the environment. Early errors can write a result record for a named session.",
     "Successful calls without a host leave no session record.",
     "Set DISPATCH_SESSION_ID for artifact and doc-edit, including dry runs. Without it, they exit 2.",
-    "Without DISPATCH_SESSION_ID, whoami exits 1 without a request. Without that ID, read --message makes a whoami request, then exits 1.",
+    "Without DISPATCH_SESSION_ID, whoami and read --message exit 1. With DISPATCH_TOKEN, a token file or a token that reads a past time, read --message makes a whoami request first.",
     "The whoami and read --message dry runs do not need DISPATCH_SESSION_ID.",
     "Login and envoy-credential use their own settings and need no Dispatch host or session.",
     "",
