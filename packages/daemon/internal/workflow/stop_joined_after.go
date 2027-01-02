@@ -70,7 +70,9 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
 	for _, key := range walk[1:] {
 		inside := true
 		if move > 0 {
-			if inside, err = places.insideAt(ctx, key); err != nil {
+			if inside = places.inside[places.parents[key]]; !inside {
+				places.inside[key] = false
+			} else if inside, err = places.insideAt(ctx, key); err != nil {
 				return nil, nil, nil, err
 			}
 		}
