@@ -294,9 +294,12 @@ func TestRepositoryReadGapPublishesActionRequiredUntilRecovery(t *testing.T) {
 // check-write budget holds it back until a slot frees. On 2027-01-02 theorem-labs/agent-infra kept
 // "Could not judge: GitHub not read since 2026-12-07T23:36:13Z" on 220 waiting heads for up to 13
 // minutes after a complete read.
+// The budget here holds half a minute's attempts, as many as a patch may use and fewer than a new
+// run may.
 //
-// Fails where a head that waits for facts keeps whatever run is posted: the give-way stays, and
-// the pass with the budget spent asks to run again only at the fact's bound.
+// Fails where a head that waits for facts keeps whatever run is posted: the give-way stays after
+// the budget frees; and where the patch takes the whole minute's allowance: it is written while
+// the budget holds half of it.
 func TestAWaitingHeadReplacesItsGiveWayRunWithinTheCheckWriteBudget(t *testing.T) {
 	t.Parallel()
 	r := factWaitRig(t)
@@ -309,33 +312,68 @@ func TestAWaitingHeadReplacesItsGiveWayRunWithinTheCheckWriteBudget(t *testing.T
 	r.h.Exec(`update merge_window_repositories set read_at = $2 where repo = $1`, mergewindowtest.Repo, lastRead)
 	r.h.Clock.Set(now)
 	r.h.Pass()
-	gaveWay := r.requireRun(t, "the read gap", head, "action_required", "Could not judge: GitHub not read since "+lastRead.Format(time.RFC3339))
+	stamp := lastRead.Format(time.RFC3339)
+	gaveWay := r.requireRun(t, "the read gap", head, "action_required", "Could not judge: GitHub not read since "+stamp)
 	w.since()
 
-	r.h.Evaluator.Bot = botWithNoFacts{r.h.Evaluator.Bot}
-	r.h.Exec(`insert into merge_window_post_attempts (installation, attempted_at)
-		select 'installation:1', $1 from generate_series(1, $2)`, now, mergewindow.PostsPerMinute)
-	r.h.Exec(`update merge_window_repositories set read_at = $1`, now)
-	due := r.h.Pass()
-	r.requireNotJudged(t, "after a complete read", 1, "the merge bot's groups")
-	w.require(t, "after a complete read, with the minute's budget spent")
-	if kept := r.requireRun(t, "with the minute's budget spent", head, "action_required", gaveWay.Title); kept.ID != gaveWay.ID {
-		t.Fatalf("with the budget spent the head's run changed from %+v to %+v", gaveWay, kept)
+	var spent int
+	if err := r.h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts
+		where installation = 'installation:1' and attempted_at > $1`, now.Add(-time.Minute)).Scan(&spent); err != nil {
+		t.Fatal(err)
 	}
-	if want := now.Add(time.Minute); due.IsZero() || due.After(want) {
-		t.Errorf("the pass with the budget spent asks to run again at %s, want no later than %s, when the budget frees", due, want)
-		due = want
+	if spent >= mergewindow.CapWaitPostsPerMinute {
+		t.Fatalf("the read gap spent %d attempts of the minute, want fewer than %d", spent, mergewindow.CapWaitPostsPerMinute)
+	}
+	r.h.Exec(`insert into merge_window_post_attempts (installation, attempted_at)
+		select 'installation:1', $1 from generate_series(1, $2)`, now, mergewindow.CapWaitPostsPerMinute-spent)
+	r.h.Evaluator.Bot = botWithNoFacts{r.h.Evaluator.Bot}
+	r.h.Exec(`update merge_window_repositories set read_at = $1`, now)
+	r.h.Pass()
+	r.requireNotJudged(t, "after a complete read", 1, "the merge bot's groups")
+	requireYoungFact(t, r.h, "the merge bot's groups", now)
+	w.require(t, "after a complete read, with half the minute's budget spent")
+	if kept := r.requireRun(t, "with half the minute's budget spent", head, "action_required", gaveWay.Title); kept.ID != gaveWay.ID {
+		t.Fatalf("with half the budget spent the head's run changed from %+v to %+v", gaveWay, kept)
 	}
 
-	r.h.Clock.Set(due.Add(time.Microsecond))
+	r.h.Clock.Set(now.Add(time.Minute + time.Microsecond))
 	r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
 	r.h.Pass()
 	r.requireNotJudged(t, "once the budget frees", 1, "the merge bot's groups")
+	requireYoungFact(t, r.h, "the merge bot's groups", now)
 	w.require(t, "once the budget frees", patch(head))
 	shown := r.requireRun(t, "once the budget frees", head, "action_required", "Not judged: #1 waits for the merge bot's groups")
 	if shown.ID != gaveWay.ID {
 		t.Errorf("the wait's run is %d, want the give-way run %d with a new title: both are action_required", shown.ID, gaveWay.ID)
 	}
+	if strings.Contains(shown.Title+" "+shown.Summary, stamp) || !strings.Contains(shown.Summary, "the merge bot's groups") {
+		t.Errorf("the wait's run reads %q: %q, want the wait's summary in place of the give-way's", shown.Title, shown.Summary)
+	}
+}
+
+// requireYoungFact fails unless the pass row holds a missing fact that starts with fact, missing
+// since at, so the heads that lack only it wait for it.
+func requireYoungFact(t *testing.T, h *mergewindowtest.Harness, fact string, at time.Time) {
+	t.Helper()
+	var raw []byte
+	if err := h.Store.Pool.QueryRow(t.Context(), `select missing_facts from merge_window_passes where repo = $1`, mergewindowtest.Repo).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var stored struct {
+		Since map[string]time.Time `json:"since"`
+	}
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		t.Fatal(err)
+	}
+	for name, since := range stored.Since {
+		if strings.HasPrefix(name, fact) {
+			if !since.Equal(at) {
+				t.Fatalf("%q is missing since %s, want %s, within the fact wait", name, since, at)
+			}
+			return
+		}
+	}
+	t.Fatalf("the pass row's missing facts %v name no %q", stored.Since, fact)
 }
 
 // A repository read GitHub refuses leaves read_at where it was, so once GitHubReadBound passes the
