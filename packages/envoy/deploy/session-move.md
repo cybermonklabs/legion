@@ -73,19 +73,22 @@ while IFS= read -r session; do
 done <sessions.txt
 wait
 for ended in "$runs"/*.exit; do
+  session=$(basename "$ended" .exit)
   code=$(cat "$ended")
-  [ "$code" = 0 ] || echo "$(basename "$ended" .exit) ended with $code"
+  [ "$code" = 0 ] || echo "$session ended with $code"
+  sed -n "s/^ *left behind:/$session left behind:/p" "$runs/$session.log"
 done
 echo "The output of each run is in $runs."
 ```
 
-The last loop names each session whose run did not end with 0.
-Read its output, and act on it as ["How it ends"](#how-it-ends) says.
+The last loop names each session whose run did not end with 0, and each topic that a move left behind.
+A run can end with 0 and still leave a topic behind, and no later run of the command prints that topic again.
+Act on both as ["How it ends"](#how-it-ends) says.
 For 75 that is mostly to run the same command again.
 
 After the end of its move, a session's program can still ask the listener for the old path, until it has changed to the new one.
 Each time the listener refuses it with `path_elsewhere`, or with `path_too_old` where the program cannot take its mail on the new path.
-If a program still does so more than 30 minutes after the end of the move, the alarm `envoy_session_move_program_left_behind` fires: the program gets no mail, and its agent does not know it.
+If a program still does so more than 30 minutes after the end of the move, the alarm `envoy_session_move_program_left_behind` fires: the program gets no mail.
 Start the agent's program again.
 ["Alarms"](#alarms) says how to find the session.
 

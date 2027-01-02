@@ -83,8 +83,6 @@ tests:
       - {eval_time: 9m30s, alertname: envoy_registration_refused, exp_alerts: []}
       - {eval_time: 10m, alertname: envoy_registration_refused, exp_alerts: []}
 
-  # Of a batch of 100 sessions each program asks for the old path about 27 times in 10 minutes and changes
-  # over in time, so no session is late, and neither alert fires.
   - name: 'envoy_session_move_program_left_behind: a batch of 100 in which every program changes over in time'
     interval: 1m
     input_series:
@@ -108,8 +106,6 @@ tests:
       - {eval_time: 30m, alertname: envoy_session_move_program_left_behind, exp_alerts: []}
       - {eval_time: 40m, alertname: envoy_session_move_program_left_behind, exp_alerts: []}
 
-  # One program still asks for the old path after its 30 minutes, which one listener counts from 2m on. It is
-  # started again, and from 5m on no session is late.
   - name: 'envoy_session_move_program_left_behind: one session whose program does not change over'
     interval: 1m
     input_series:

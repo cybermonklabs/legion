@@ -332,7 +332,6 @@ type Measurements struct {
 	AskLate                             int
 }
 
-// Measure reads the measurements as the last look left them.
 func (r *Records) Measure() Measurements {
 	r.mu.Lock()
 	defer r.mu.Unlock()
