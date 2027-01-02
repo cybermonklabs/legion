@@ -560,11 +560,11 @@ type serverTemplateAsk struct {
 
 // ServerTemplate returns the name of a template that belongs to the server, as Open's does, for a
 // package whose tests make their own copies: the store package's, which Open's callers import. The
-// first test that asks finds it or makes it with migrate, and this process holds it until it ends.
-// Each later call looks for it again, and makes it again where the hold was lost with the template
-// connection and a sweep dropped it. A template that the first call could not make is not tried
-// again. prefix begins the names of this kind of template and of no other, and form names each step
-// of migrate that the embedded migrations do not show.
+// first call, which can be MakeServerTemplate's, finds it or makes it with migrate, and this
+// process holds it until it ends. Each later call looks for it again, and makes it again where the
+// hold was lost with the template connection and a sweep dropped it. A template that the first call
+// could not make is not tried again. prefix begins the names of this kind of template and of no
+// other, and form names each step of migrate that the embedded migrations do not show.
 //
 // The store package's template of the newest version is named dispatch_store_v1_<16 hex>_<12 hex>,
 // and each test process of that login copies the same one, also where each test runs in a process
@@ -577,6 +577,24 @@ type serverTemplateAsk struct {
 // line. The next run then makes it again with the new runner.
 func ServerTemplate(t testing.TB, prefix, form string, migrate func(databaseURL string) error) string {
 	t.Helper()
+	end, bounded := testdb.ConnectEnd(t)
+	name, err := findOrMakeOnServer(prefix, form, migrate, end, bounded)
+	if err != nil {
+		t.Fatalf("find or make the server's template %s…: %v", prefix, err)
+	}
+	return name
+}
+
+// MakeServerTemplate finds or makes ServerTemplate's template for a TestMain, before the tests, so
+// that its time is no part of the time of whichever test asks first. Each test that asks for a
+// template that could not be made fails with the error that this answers.
+func MakeServerTemplate(prefix, form string, migrate func(databaseURL string) error) error {
+	end, bounded := testwait.MainGiveUpAt()
+	_, err := findOrMakeOnServer(prefix, form, migrate, end, bounded)
+	return err
+}
+
+func findOrMakeOnServer(prefix, form string, migrate func(databaseURL string) error, end time.Time, bounded bool) (string, error) {
 	kept, _ := onServer.LoadOrStore(prefix, &serverTemplateAsk{digest: sync.OnceValues(func() (string, error) {
 		return digestOf(testdb.WithoutJIT("<template>") + "\n" + form)
 	})})
@@ -584,10 +602,9 @@ func ServerTemplate(t testing.TB, prefix, form string, migrate func(databaseURL 
 	ask.mu.Lock()
 	defer ask.mu.Unlock()
 	if ask.failed != nil {
-		t.Fatalf("find or make the server's template %s…: %v", prefix, ask.failed)
+		return "", ask.failed
 	}
 	began := time.Now()
-	end, bounded := testdb.ConnectEnd(t)
 	s := scheme{prefix: prefix, suffix: templateSuffix, buildClass: prefix + " build", holdClass: prefix + " hold"}
 	build := migrate
 	if withoutOwableIndexes {
@@ -608,7 +625,7 @@ func ServerTemplate(t testing.TB, prefix, form string, migrate func(databaseURL 
 		if ask.name == "" {
 			ask.failed = err
 		}
-		t.Fatalf("find or make the server's template %s…: %v", prefix, err)
+		return "", err
 	}
 	if made || ask.name == "" {
 		how := "found"
@@ -618,7 +635,7 @@ func ServerTemplate(t testing.TB, prefix, form string, migrate func(databaseURL 
 		fmt.Fprintf(os.Stderr, "storetest: the template %s on %s %s in %s\n", name, host, how, time.Since(began).Round(time.Millisecond))
 	}
 	ask.name = name
-	return name
+	return name, nil
 }
 
 func templateConnection(server url.URL, end time.Time, bounded bool) (*templateConn, error) {

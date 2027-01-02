@@ -14,16 +14,28 @@ import (
 
 func openOldCatalog(t *testing.T) oldCatalog {
 	t.Helper()
-	catalog := oldCatalog{database: openTestStore(t), unkey: map[string]string{}}
-	seedContentProjects(t, catalog.database)
-	stamped := stampedTables()
-	seedContentCatalog(t, catalog.database, stamped)
-	changeRow(t, catalog.database, `update request_key_steps set entry = '{"key":"KEYCASE-1"}'`)
-	changeRow(t, catalog.database, `update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by id limit 1)`)
-	changeRow(t, catalog.database, `update word_questions set person = 'carol'`)
-	if err := catalog.database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
+	database := seedOldCatalog(t)
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
+	return oldCatalogOf(t, database)
+}
+
+func seedOldCatalog(t *testing.T) *Store {
+	t.Helper()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	seedContentCatalog(t, database, stampedTables())
+	changeRow(t, database, `update request_key_steps set entry = '{"key":"KEYCASE-1"}'`)
+	changeRow(t, database, `update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by id limit 1)`)
+	changeRow(t, database, `update word_questions set person = 'carol'`)
+	return database
+}
+
+func oldCatalogOf(t *testing.T, database *Store) oldCatalog {
+	t.Helper()
+	catalog := oldCatalog{database: database, unkey: map[string]string{}}
+	stamped := stampedTables()
 	for _, fill := range rowSecurityKeyFills() {
 		if !slices.Contains(stamped, fill.table) || slices.Contains(catalog.tables, fill.table) {
 			continue

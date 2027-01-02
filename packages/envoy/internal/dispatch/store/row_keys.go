@@ -337,26 +337,33 @@ func (t RowSecurityTable) keepsOwnMarker() string {
 }
 
 func (l RowSecurityList) reachableMarkers() map[string][]string {
+	takers := map[string][]string{}
+	for name, table := range l {
+		for _, edge := range table.Targets {
+			if edge.Second && l.gives(edge) {
+				takers[edge.Table] = append(takers[edge.Table], name)
+			}
+		}
+	}
 	reachable := map[string][]string{}
 	for _, marker := range reservedTargets {
-		holds := map[string]bool{}
+		var reached []string
 		for name, table := range l {
 			if table.markerWhen(marker) != "" || marker == NobodyTarget && table.HasTargets() && l.missesSource(name) {
-				holds[name] = true
+				reached = append(reached, name)
 			}
 		}
-		for changed := len(holds) != 0; changed; {
-			changed = false
-			for name, table := range l {
-				if !holds[name] && slices.ContainsFunc(table.Targets, func(edge RowSecurityParent) bool {
-					return edge.Second && l.gives(edge) && holds[edge.Table] && (marker != EveryProjectTarget || l[edge.Table].EveryProjectStops == "")
-				}) {
-					holds[name], changed = true, true
-				}
+		holds := map[string]bool{}
+		for ; len(reached) != 0; reached = reached[1:] {
+			name := reached[0]
+			if holds[name] {
+				continue
 			}
-		}
-		for name := range holds {
+			holds[name] = true
 			reachable[name] = append(reachable[name], marker)
+			if marker != EveryProjectTarget || l[name].EveryProjectStops == "" {
+				reached = append(reached, takers[name]...)
+			}
 		}
 	}
 	return reachable
