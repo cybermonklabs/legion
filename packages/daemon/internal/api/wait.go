@@ -51,7 +51,7 @@ func WaitViewOf(run record.Run) *WaitView {
 	wait := run.Wait
 	return &WaitView{ID: wait.ID, Issue: run.Ref.Issue(), Generation: run.Ref.Generation(),
 		Task: run.Ref.Task().String(), Kind: run.Ref.Kind(), Position: run.Ref.Position(), Attempt: run.Ref.Starts(), Claim: run.Claim,
-		WaitingOn: wait.WaitingOn, WakeAt: wait.WakeAt.UTC(), DeclaredAt: wait.DeclaredAt.UTC(),
+		WakeAt: wait.WakeAt.UTC(), DeclaredAt: wait.DeclaredAt.UTC(),
 		TakenEntry: wait.TakenEntry, TakenDelivery: wait.TakenDelivery}
 }
 
