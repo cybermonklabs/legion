@@ -73,7 +73,7 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
 	}
 	walk := []string{source}
 	places := stopPlaces{reader: reader, project: project, source: source, move: move, parents: map[string]string{source: ""},
-		inside: map[string]bool{source: true}}
+		inside: map[string]bool{source: true}, unreached: map[string]bool{}}
 	open := map[string]bool{}
 	// The walk grows while it is read, so its length is read on each pass.
 	for i := 0; i < len(walk); i++ {
@@ -100,7 +100,7 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
 				return nil, nil, nil, err
 			}
 		}
-		if !inside {
+		if !inside || places.unreached[key] {
 			joined = append(joined, key)
 			continue
 		}
@@ -118,12 +118,13 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
 }
 
 type stopPlaces struct {
-	reader  StopWalkReader
-	project string
-	source  string
-	move    int64
-	parents map[string]string
-	inside  map[string]bool
+	reader    StopWalkReader
+	project   string
+	source    string
+	move      int64
+	parents   map[string]string
+	inside    map[string]bool
+	unreached map[string]bool
 }
 
 func (p *stopPlaces) insideAt(ctx context.Context, key string) (bool, error) {
@@ -142,6 +143,7 @@ func (p *stopPlaces) insideAt(ctx context.Context, key string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	p.unreached[key] = place.done && place.reopened
 	parent, walked := p.parents[key]
 	switch {
 	case place.createdAfter:
@@ -165,6 +167,8 @@ func (p *stopPlaces) insideAt(ctx context.Context, key string) (bool, error) {
 
 type stopPlace struct {
 	createdAfter, movedAfter, known bool
+	done, reopened                  bool
+	statusAt                        int64
 	at                              int64
 	parent                          string
 }
@@ -182,9 +186,17 @@ func stopPlaceOf(key string, log []json.RawMessage, move int64) (stopPlace, erro
 		var issue struct {
 			Changed []string        `json:"changed"`
 			Parent  json.RawMessage `json:"parent"`
+			Status  string          `json:"status"`
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return stopPlace{}, fmt.Errorf("read event %d of %d of %s for its place at a stop: %w", i+1, len(log), key, err)
+		}
+		if issue.Status != "" {
+			if event.ID > move {
+				place.reopened = place.reopened || place.done && issue.Status != record.DoneStatus
+			} else if event.ID > place.statusAt {
+				place.statusAt, place.done = event.ID, issue.Status == record.DoneStatus
+			}
 		}
 		switch {
 		case event.ID > move:
