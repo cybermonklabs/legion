@@ -1392,7 +1392,7 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recover
 					}
 				}
 				if recoverHeads {
-					if err := r.headRow(ctx, answered, pull, true, true, cost); err != nil {
+					if err := r.headRow(ctx, answered, pull, true, true, true, cost); err != nil {
 						if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil {
 							return seen, err
 						}
@@ -1613,7 +1613,7 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 	if failed != nil {
 		errs := []error{failed, err, r.markReviewsUnread(ctx, repo, cost, p.Causes[mergewindow.UnreadReviews], p.Number)}
 		if _, limited := githubapp.AsRateLimit(failed); !limited && err == nil && ctx.Err() == nil {
-			errs = append(errs, r.headRow(ctx, repo, p, open, wrote, cost))
+			errs = append(errs, r.headRow(ctx, repo, p, open, wrote, false, cost))
 		}
 		return wrote, errors.Join(errs...)
 	}
@@ -1623,7 +1623,7 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 		}
 		return wrote, err
 	}
-	if err := r.headRow(ctx, repo, p, open, wrote, cost); err != nil || !open {
+	if err := r.headRow(ctx, repo, p, open, wrote, false, cost); err != nil || !open {
 		return wrote, err
 	}
 	if wrote && (checkRun != nil || p.approved()) {
@@ -1843,17 +1843,29 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 	return true, tx.Commit(ctx)
 }
 
-func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p windowGitHubPull, open, wrote bool, cost *windowPassCost) error {
-	var differs, moved, linkOwed bool
+func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p windowGitHubPull, open, wrote, verificationOnly bool, cost *windowPassCost) error {
+	var differs, moved, linkOwed, recovered bool
 	recoverHead := slices.Contains(r.recoverHeads, repo.full)
 	needsClaim := open && r.attributor.readsMergeBotClaims(repo.full)
 	err := r.pool.QueryRow(ctx, `
 		select `+windowHeadDisagrees+`, `+windowHeadMoved+`,
-			exists (select from pull_request_link_reads l where l.repo = lower($1) and l.number = $2)
+			exists (select from pull_request_link_reads l where l.repo = lower($1) and l.number = $2),
+			h.recovered_for_verification
 		from pull_request_heads h
 		where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open'
-		limit 1`, repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef, needsClaim, p.LastEditedAt).Scan(&differs, &moved, &linkOwed)
+		limit 1`, repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef, needsClaim, p.LastEditedAt).Scan(&differs, &moved, &linkOwed, &recovered)
 	stored := err == nil
+	if stored && recovered && wrote && !verificationOnly {
+		if _, err := duty.ExecFenced(ctx, r.pool, `
+			with seen as (
+				update pull_request_heads set recovered_for_verification = false
+				where lower(repo) = lower($1) and number = $2 and recovered_for_verification
+				returning 1)
+			select pg_notify($3, '') where exists (select from seen)`,
+			repo.full, p.Number, mergewindow.MergeWindowChannel); err != nil {
+			return fmt.Errorf("record that the window read %s#%d: %w", repo.full, p.Number, err)
+		}
+	}
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		if !open {
@@ -1870,7 +1882,8 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 	if err != nil {
 		return err
 	}
-	read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.broker, nil, repo.gitHubName(), p.Number, r.clock.Now(), headReadMode{ownPullRequest: true})
+	read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.broker, nil, repo.gitHubName(), p.Number, r.clock.Now(),
+		headReadMode{ownPullRequest: true, verificationOnly: verificationOnly})
 	failure := errors.Join(err, read.refusal)
 	if failure != nil {
 		marked := false

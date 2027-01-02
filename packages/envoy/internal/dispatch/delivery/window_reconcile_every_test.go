@@ -212,9 +212,45 @@ func TestVerificationHeadRecoveryKeepsAnUnapprovedBaseOutOfTheWindow(t *testing.
 	if got := selected(); !slices.Equal(got, []int{7}) {
 		t.Fatalf("after verification recovered the unapproved base, the window selects %v; want the approved upper pull request alone", got)
 	}
-	recordWindowPayload(t, ctx, r.pool, map[string]any{"kind": "pr", "action": "opened", "number": "9",
-		"head_sha": "head-9", "head_ref": "branch-9", "head_repo": repo, "base_ref": "main", "draft": "false"})
-	if got := selected(); !slices.Equal(got, []int{7, 9}) {
-		t.Fatalf("after the base's window event, the window selects %v; want both stack layers", got)
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{windowTestPull(9, "main"), top}
+	fake.mu.Unlock()
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("read the now-approved base through the ordinary window: %v", err)
+	}
+	if base := windowFactsOf(t, r, 9); !base.SelectedLayer || base.Head.recoveredForVerification {
+		t.Fatalf("after reading the base's approval, selected layer=%t and recovered for verification=%t; want an ordinary window layer",
+			base.SelectedLayer, base.Head.recoveredForVerification)
+	}
+}
+
+func TestPullRequestEventClearsItsVerificationRecoveryFlag(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, _ := deliveryTestPool(t)
+	head := PullRequestHead{Repo: "acme/widgets", Number: 9, HeadSHA: "head-9", HeadRef: "branch-9", BaseRef: "main",
+		State: "open", recoveredForVerification: true}
+	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+		t.Fatal(err)
+	}
+	recovered := func() bool {
+		t.Helper()
+		var flagged bool
+		if err := pool.QueryRow(ctx, `select recovered_for_verification from pull_request_heads where repo = $1 and number = $2`,
+			head.Repo, head.Number).Scan(&flagged); err != nil {
+			t.Fatal(err)
+		}
+		return flagged
+	}
+	if !recovered() {
+		t.Fatal("the recovered head was not flagged")
+	}
+	head.recoveredForVerification = false
+	head.FromEvent, head.EventAt = true, new(windowTestStart)
+	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+		t.Fatal(err)
+	}
+	if recovered() {
+		t.Fatal("the pull request event left its head flagged as recovered for verification")
 	}
 }
