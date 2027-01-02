@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "no
 import { join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { withoutCardMark } from "@legion/envoy-client/host/card-correlation"
-import { MOVED_BTW_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
+import { CODEX_BETWEEN_SESSIONS_REFUSAL } from "../src/codex/codex-user-turns"
 import {
   codexInboxDirectory,
   hookTakeState,
@@ -133,16 +133,35 @@ test("a person's next prompt in a thread ends the mail of the session that they 
   await run.until("the first session alone to take mail", servesOnly(run, FIRST, NEXT))
 })
 
+function shortPolls({ root }: Conversation): string {
+  const preload = join(root, "short-polls.ts")
+  writeFileSync(
+    preload,
+    `import { spyOn } from "bun:test"
+import * as timers from "node:timers/promises"
+const delay = timers.setTimeout
+spyOn(timers, "setTimeout").mockImplementation((ms, value, options) =>
+  delay(ms === 100 ? 1 : ms, value, options),
+)
+`,
+  )
+  return preload
+}
+
 test.each([
   [
     "is asked there once the person is back",
     FIRST,
-    { askedIn: FIRST, error: expect.stringContaining("probe stops at fork") },
+    {
+      word: "handled",
+      askedIn: FIRST,
+      errors: [expect.stringContaining("probe stops at fork")],
+    },
   ],
   [
-    "is answered as not sent once the move has ended",
+    "is answered as not sent while the person stays away",
     NEXT,
-    { askedIn: undefined, error: MOVED_BTW_REFUSAL },
+    { word: "handled", askedIn: undefined, errors: [CODEX_BETWEEN_SESSIONS_REFUSAL] },
   ],
 ])(
   "while the two files of a move name different sessions, a side question to the one that the person left holds up no other message, and %s",
@@ -151,7 +170,7 @@ test.each([
     const first = run.rollout({ made: 1 })
     const next = run.rollout({ thread: NEXT, made: 2 })
     first.append(turnStarted, toolCallRow())
-    await run.start(first)
+    await run.start(first, prompted === NEXT ? { preload: shortPolls(run) } : {})
     const { codex, fork } = sideCodex(run.root)
     const held = run.send(run.mail("evt-held", "in the inbox at the move"))
     await run.until("the message in the inbox", () => run.waiting() === 1)
@@ -161,11 +180,10 @@ test.each([
     const question = run.send(run.person(SEND, "what changed?", { mode: "btw" }))
     expect(await run.relayOnce(run.mail("evt-behind", "behind the question"))).toBe("given back")
     expect(await run.prompt(prompted === FIRST ? first : next, "user")).toBe(prompted)
-    await run.until("the answer to the question", () => question.isHandled())
+    const word = await run.until("the word on the question", () => question.word())
     const askedIn = existsSync(fork) ? JSON.parse(readFileSync(fork, "utf8")).threadId : undefined
-    const [reply, ...others] = run.dispatch.replies.map(({ body }) => body)
-    expect({ askedIn, error: reply?.error }).toEqual(answered)
-    expect(others).toEqual([])
+    const errors = run.dispatch.replies.map(({ body }) => body.error)
+    expect({ word, askedIn, errors }).toEqual(answered)
   },
 )
 
@@ -179,16 +197,15 @@ test("a session goes on with its own follows after its fork ended one and began 
 
   const fork = run.rollout({ thread: NEXT, made: 2, base: first.here(), forkedFrom: FIRST })
   await run.record(fork, true)
-  await run.until("the fork to take the list along", async () =>
-    (await run.listed(NEXT)).includes(own),
-  )
+  await run.until("the fork alone to take mail", servesOnly(run, NEXT, FIRST))
+  expect(await run.wholeList()).toEqual([own])
   await run.callTool("envoy_unsubscribe", { topics: [own] })
   await run.callTool("envoy_subscribe", { topics: [forks] })
-  expect(await run.listed(NEXT)).toEqual([forks])
+  expect(await run.wholeList()).toEqual([forks])
 
   expect(await run.prompt(first, "user")).toBe(FIRST)
   await run.until("the first session alone to take mail", servesOnly(run, FIRST, NEXT))
-  expect(await run.listed(FIRST)).toEqual([own])
+  expect(await run.wholeList()).toEqual([own])
   const post = { ...run.mail("evt-own", "on the source's topic", own), subject: own }
   expect(await run.relayUntilTaken(post)).toBe("queued")
   expect(await shows(run, first)).toContain("on the source's topic")
@@ -518,9 +535,7 @@ test.each([
     }
     const context = early ?? (await take())
     for (const words of [mail, post, send]) expect(context).toContain(words)
-    await run.until("the answer of each copy", () =>
-      sent.every((one) => one.isHandled()),
-    )
+    await run.until("the answer of each copy", () => sent.every((one) => one.isHandled()))
     first.append(toolResultRow("done"), turnEnded)
     run.send(run.mail("evt-after", "after them"))
     expect(await shows(run, first)).toContain("after them")

@@ -109,6 +109,80 @@ async function stopNamesNothing(host: RecordedTestHost): Promise<void> {
   expect(withdrawn()).toEqual([]);
 }
 
+async function stopsWithALostMessage(label: string, dispatch: RecordedDispatch, raw: string) {
+  const host = await bootRecordedHost(label, new ConfirmedJournal(), { dispatch });
+  await host.startTurn();
+  const { inbox } = await bringTo("queued by Oh My Pi", host, 1, raw, RECORDED_MESSAGE);
+  host.loseQueued(RECORDED_MESSAGE);
+  await stopNamesNothing(host);
+  return { host, inbox };
+}
+
+describe("the notice of a Stop whose message has no known end", () => {
+  test(
+    "is stored once at Dispatch where the process is killed while the notice is on its way",
+    inRow(async () => {
+      const raw = personMail();
+      const dispatch = service();
+      const answer = dispatch.answer.bind(dispatch);
+      const held = Promise.withResolvers<void>();
+      let sent = 0;
+      dispatch.answer = (url, init) => {
+        if (!url.pathname.endsWith("/reply")) return answer(url, init);
+        sent += 1;
+        return held.promise.then(() => answer(url, init) ?? Response.error());
+      };
+      const { host } = await stopsWithALostMessage("stop-notice-killed", dispatch, raw);
+      await until(
+        "the notice to be on its way",
+        rowProbe(() => sent === 1)
+      );
+      const kept = host.journal().reopened();
+      await host.kill();
+
+      const back = await bootRecordedHost("stop-notice-killed-back", kept, { dispatch });
+      await until(
+        "the notice to be sent again",
+        rowProbe(() => sent === 2)
+      );
+      held.resolve();
+      const again = back.give(1, raw, { givenAgain: true });
+      await settlement(back, again);
+      expect(back.settled(again)).toEqual(["done"]);
+      expect(dispatch.replies).toEqual([toldNotKnown()]);
+      expect(recorded(back.journal())).toBe("stop-not-known");
+      expect(back.shown(WORDS)).toEqual([]);
+    })
+  );
+
+  test(
+    "is sent again under a new key where Dispatch refused it",
+    inRow(async () => {
+      const dispatch = service();
+      dispatch.keepsRefusals = true;
+      dispatch.refusesReplies = { status: 403, code: "FORBIDDEN" };
+      const { host, inbox } = await stopsWithALostMessage(
+        "stop-notice-refused",
+        dispatch,
+        personMail()
+      );
+      await until(
+        "Dispatch to refuse the notice",
+        rowProbe(() => dispatch.refusedReplies.length > 0)
+      );
+
+      dispatch.refusesReplies = undefined;
+      await until("the notice to be sent again", async () => {
+        await host.beat();
+        return dispatch.replies.length > 0;
+      });
+      expect(dispatch.replies).toEqual([toldNotKnown()]);
+      await settlement(host, inbox);
+      expect(recorded(host.journal())).toBe("stop-not-known");
+    })
+  );
+});
+
 describe("a Stop meets a person's message that waits as a card", () => {
   test(
     "the person whose comment on an issue waits as a card is not told",

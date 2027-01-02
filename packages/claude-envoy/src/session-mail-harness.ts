@@ -120,12 +120,13 @@ export function createMailHarness(
       line(identity, async () => `${envoyNoticeText({ notice: "Envoy" })}\n${text}`),
     isCommand: isCommandBody,
     stopWords,
-    async accept(delivery, signal, rendered) {
+    async accept(delivery, signal, rendered, isNew) {
       const answer = await acceptUnlessStopped({
         actorId: sessionId,
         checkRecipient: () => signal.throwIfAborted(),
         dispatch,
         rendered: { ...rendered, delivery },
+        ...(isCommandBody(delivery.body) ? { resumesTake: isNew } : {}),
         warn: host.warn,
       })
       if (answer === undefined) return { kind: "card" }

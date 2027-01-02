@@ -429,7 +429,8 @@ test("a refused word that a command still runs brings no notice, and its refused
 
   give(post(body, "steer"))
   await passUntil("the command to run", () => ran() > 0)
-  await pass(COMMAND_WAITING_MS + 1_000)
+  await passUntil("the word that the command still runs", () => standIn.tries.length > 0)
+  await pass(COMMAND_WAITING_MS)
   expect(standIn.tries).toHaveLength(1)
   expect(notices()).toEqual([])
 

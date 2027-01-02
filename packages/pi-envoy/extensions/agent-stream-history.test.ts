@@ -26,7 +26,9 @@ import {
 import {
   inRow,
   natsState,
+  pushNatsStatus,
   responseWithRegistration,
+  rowEnvoy,
   standInFetch,
 } from "../test/listener-stand-in";
 import type { SessionContext } from "../test/stand-in-host";
@@ -262,7 +264,7 @@ describe("envoy OMP extension", () => {
     }
   }, 30_000);
 
-  test.each(["quiet clear", "reattach"])(
+  test.each(["quiet clear", "a lost connection"])(
     "an OMP history page does not hold watch/replay or publish after %s",
     async (move) => {
       useRowGuard(30_000);
@@ -330,14 +332,14 @@ describe("envoy OMP extension", () => {
         if (move === "quiet clear") {
           branch = [...branch, { id: "clear", type: "reset_boundary" }];
         } else {
-          const connection = natsState.connections[0];
-          if (connection === undefined) throw new Error("Expected a NATS connection");
-          await connection.close();
-          subscription.end();
-          await until("the replacement control subscription", () => {
-            const next = natsState.controls.get(subject);
-            return next !== subscription && next?.active() === true;
-          });
+          const library = rowEnvoy.current?.library;
+          if (library === undefined) throw new Error("no library runs");
+          library.isConnected = false;
+          pushNatsStatus("disconnect");
+          await settle();
+          library.isConnected = true;
+          pushNatsStatus("reconnect");
+          await settle();
         }
         const publishedBeforeRelease = natsState.published.length;
         release.resolve();
@@ -813,15 +815,7 @@ describe("what a viewer is replayed", () => {
       );
       const fixture = createPi();
       await envoyExtension(fixture.pi);
-      const base = sessionContext("ses_fresh");
-      const fresh: SessionContext = {
-        ...base,
-        sessionManager: {
-          ...base.sessionManager,
-          getBranch: () => [],
-          getEntries: () => [],
-        },
-      };
+      const fresh = sessionContext("ses_fresh");
       await fixture.handlers.get("session_start")?.({}, fresh);
       await fixture.handlers.get("message_end")?.(
         {

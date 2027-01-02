@@ -346,7 +346,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
     ["whose attempt is on record", { status: 403, code: "FORBIDDEN" }],
     ["whose accept is refused", { status: 404, code: "MESSAGE_NOT_FOUND" }],
   ] as const)(
-    "a message %s neither shows nor runs while Dispatch refuses to say what its person was told",
+    "a message %s comes again and again while Dispatch refuses to say what its person was told, and ends unshown once Dispatch says it",
     async (when, refusal) =>
       await inRow(async () => {
         const raw = personMail();
@@ -371,6 +371,11 @@ describe("a message whose person was told of a Stop does not come back", () => {
           expect(host.settled(held)).toEqual(["nak"]);
           expect(recorded(host.journal())).toBeUndefined();
         }
+        dispatch.refusesReads = undefined;
+        const last = host.give(1, raw, { givenAgain: true });
+        await settlement(host, last);
+        expect(host.settled(last)).toEqual(["done"]);
+        expect(recorded(host.journal())).toBe("stop-not-known");
         expect(reached(host)).toBe(0);
       })()
   );
@@ -418,6 +423,10 @@ describe("a message whose person was told of a Stop does not come back", () => {
           rowProbe(() => recorded(host.journal()) === "stop-not-known")
         );
         expect(host.settled(inbox)).toEqual(["done"]);
+        await until("the person to be told", async () => {
+          await host.beat();
+          return host.dispatch.replies.length > 0;
+        });
         expect(host.dispatch.replies).toEqual([toldNotKnown()]);
         expect(reached(host)).toBe(0);
       })()
@@ -696,7 +705,7 @@ test.each(["possible repeat", "possible repeat in another mode", "first copy"] a
         "the Retry to wait in Pi's queue",
         rowProbe(() => host.queued(RECORDED_MESSAGE))
       );
-      journal.hold((row) => attemptsIn([row]).some(({ stoppedAt }) => stoppedAt !== undefined));
+      if (isRepeat) journal.hold((row) => completionsIn([row]).length > 0);
       const withdrawn = await host.pressStop();
       await host.abortTurn();
       if (isRepeat) {
@@ -717,12 +726,8 @@ test.each(["possible repeat", "possible repeat in another mode", "first copy"] a
       journal.release();
       if (isRepeat) {
         await until(
-          "the stopped attempt to be confirmed",
-          rowProbe(() =>
-            attemptsIn(journal.reopened().rows).some(
-              ({ identity, stoppedAt }) => identity.person?.attempt === 2 && stoppedAt !== undefined
-            )
-          )
+          "the end of the stopped attempt to be saved",
+          rowProbe(() => recorded(journal, 2) === "stop-not-known")
         );
       }
       await until(
@@ -736,16 +741,7 @@ test.each(["possible repeat", "possible repeat in another mode", "first copy"] a
       expect(withdrawn()).toEqual(isRepeat ? [] : [RECORDED_MESSAGE]);
       if (isRepeat) {
         await until("the held unknown-outcome reply", rowProbe(tell.isAsked));
-        expect(host.settled(inbox)).toEqual([]);
-        expect(recorded(journal, 2)).toBeUndefined();
-        expect(attemptsIn(journal.reopened().rows)).toContainEqual(
-          expect.objectContaining({
-            identity: expect.objectContaining({
-              person: expect.objectContaining({ id: RECORDED_MESSAGE, attempt: 2 }),
-            }),
-            stoppedAt: expect.any(Number),
-          })
-        );
+        expect(host.settled(inbox)).toEqual(["done"]);
       } else {
         expect(tell.isAsked()).toBe(false);
         expect(recorded(journal, 2)).toBe("withdrawn");
@@ -782,7 +778,7 @@ test.each(["possible repeat", "possible repeat in another mode", "first copy"] a
 );
 
 test(
-  "a Stop whose save and whose report to Dispatch both wait is answered at one limit",
+  "a Stop whose save waits is answered at its limit, and its person is told once that save is there",
   inRow(async () => {
     const { journal } = await afterAnUnsavedCard("one-stop-limit-first");
     const dispatch = new RecordedDispatch();
@@ -804,11 +800,23 @@ test(
       rowProbe(() => journal.waiting().length > 0)
     );
     passStopLimit();
-    await until("the report to reach Dispatch", rowProbe(tell.isAsked));
-    await settle();
+    await until(
+      "the Stop's answer",
+      rowProbe(() => host.stopAnswers().length > 0)
+    );
     expect(host.stopAnswers()).toEqual([expect.objectContaining({ withdrawn: [] })]);
-    tell.letGo();
+    expect(tell.isAsked()).toBe(false);
     journal.release();
+    await until("the report to reach Dispatch", async () => {
+      await host.beat();
+      return tell.isAsked();
+    });
+    tell.letGo();
+    await until(
+      "the person to be told",
+      rowProbe(() => dispatch.replies.length > 0)
+    );
+    expect(dispatch.replies).toEqual([toldNotKnown(RECORDED_MESSAGE, false, 2)]);
   })
 );
 
@@ -843,16 +851,9 @@ test(
       return tell.isAsked();
     });
     expect(withdrawn()).toEqual([]);
-    expect(host.settled(inbox)).toEqual([]);
+    expect(host.settled(inbox)).toEqual(["done"]);
     const kept = journal.reopened();
-    expect(attemptsIn(kept.rows)).toContainEqual(
-      expect.objectContaining({
-        identity: expect.objectContaining({
-          person: expect.objectContaining({ id: RECORDED_MESSAGE, attempt: 1 }),
-        }),
-        stoppedAt: expect.any(Number),
-      })
-    );
+    expect(recorded(kept)).toBe("stop-not-known");
     expect(dispatch.replies).toEqual([]);
 
     await host.kill();
@@ -916,12 +917,12 @@ test.each(READING)(
 
       const withdrawn = await host.pressStop();
       await host.abortTurn();
-      await until(
-        "the refused unknown-outcome reply",
-        rowProbe(() => dispatch.refusedReplies.length > 0)
-      );
       passStopLimit();
       read.resolve();
+      await until("the refused unknown-outcome reply", async () => {
+        await host.beat();
+        return dispatch.refusedReplies.length > 0;
+      });
       await until(
         "the Stop's answer",
         rowProbe(() => host.stopAnswers().length > 0)
@@ -936,17 +937,16 @@ test.each(READING)(
       await host.step();
       await host.endTurn();
       await host.beat();
-      expect(host.settled(stopped)).toEqual([]);
+      expect(host.settled(stopped)).toEqual(["done"]);
       expect(dispatch.replies).toEqual([]);
       expect(host.shown(WORDS)).toEqual([]);
       expect(typedRows(first.journal)).toEqual([]);
 
       dispatch.refusesReplies = undefined;
-      await until("the stopped attempt to be told and saved", async () => {
+      await until("the person to be told", async () => {
         await host.beat();
-        return host.settled(stopped).includes("done");
+        return dispatch.replies.length > 0;
       });
-      expect(host.settled(stopped)).toEqual(["done"]);
       expect(recorded(first.journal)).toBe("stop-not-known");
       expect(dispatch.replies).toEqual([toldNotKnown()]);
       expect(host.shown("words later mail")).toHaveLength(1);
@@ -959,7 +959,7 @@ test.each([
   ["a message whose accept got no answer", WORDS, killedWhileAsked],
   ["a shell command that waited behind a picture", RUNLINE, killedWhileQueued],
 ] as const)(
-  "a Stop during a read of %s, which then fails, still counts when it comes again to the same process",
+  "a Stop during a read of %s, which then fails, ends it at once, tells its person once, and it does not come back",
   async (_, body, earlier) =>
     await inRow(async () => {
       const cwd = workDirectory();
@@ -979,26 +979,22 @@ test.each([
       dispatch.silent = true;
       read.resolve();
       await until(
-        "the failed read to send the message back",
+        "the message to end and the Stop to be answered",
         rowProbe(() => {
           passStopLimit();
           return host.settled(stopped).length > 0 && host.stopAnswers().length > 0;
         })
       );
-      expect(host.settled(stopped)).toEqual(["nak"]);
+      expect(host.settled(stopped)).toEqual(["done"]);
       expect(withdrawn()).toEqual([]);
 
       dispatch.silent = false;
-      const asked = dispatch.reads.length;
       const again = host.give(1, raw, { givenAgain: true });
-      await until(
-        "Dispatch to be asked again",
-        rowProbe(() => dispatch.reads.length > asked)
-      );
+      await settlement(host, again);
       dispatch.refusesReplies = undefined;
-      await until("the stopped message to be told and saved", async () => {
+      await until("the person to be told", async () => {
         await host.beat();
-        return host.settled(again).length > 0;
+        return dispatch.replies.length > 0;
       });
       expect(host.settled(again)).toEqual(["done"]);
       expect(host.shown(body)).toEqual([]);
@@ -1183,25 +1179,23 @@ describe("a Stop of a message and its Retry in the other mode, both behind one r
   test.each([
     {
       taken: "first attempt",
-      tag: RECORDED_MESSAGE,
       named: [RECORDED_MESSAGE],
       ends: ["stop-not-known", "withdrawn"],
       told: [toldNotKnown()],
     },
     {
       taken: "Retry",
-      tag: `${RECORDED_MESSAGE}#2`,
       named: [],
       ends: ["withdrawn", "stop-not-known"],
       told: [toldWithdrawn(), toldNotKnown(RECORDED_MESSAGE, false, 2)],
     },
   ])(
     "says not known of the $taken, which a run had taken, and withdrawn only of the other one",
-    async ({ taken, tag, named, ends, told }) =>
+    async ({ taken, named, ends, told }) =>
       await inRow(async () => {
         const label = `both-taken-${taken.length}`;
         const { host, inbox, retry } = await bothQueued(label);
-        host.loseQueued(tag);
+        host.loseQueued(taken === "Retry" ? host.queuedCardTag() : RECORDED_MESSAGE);
         const withdrawn = await host.pressStop();
         await host.abortTurn();
         await stopAnswered(host);
@@ -1361,7 +1355,7 @@ describe("a Stop where a person's card waits beside another agent's and an issue
         await host.startTurn();
         const first = host.give(1, retry);
         await queuedCards(host, 1);
-        if (isTaken) host.loseQueued(`${RECORDED_MESSAGE}#2`);
+        if (isTaken) host.loseQueued(host.queuedCardTag());
         const corrected = personMail({
           attempt: 2,
           mode: "aside",
@@ -1377,7 +1371,7 @@ describe("a Stop where a person's card waits beside another agent's and an issue
           "the Stop's answer",
           rowProbe(() => host.stopAnswers().length > 0)
         );
-        expect(withdrawn()).toEqual(isTaken ? [] : [RECORDED_MESSAGE]);
+        expect(withdrawn()).toEqual([]);
 
         await host.endTurn();
         for (let beat = 0; beat < 4; beat += 1) await host.beat();
@@ -1386,66 +1380,22 @@ describe("a Stop where a person's card waits beside another agent's and an issue
         expect(host.queuedCards()).toBe(0);
         expect(reached(host)).toBe(0);
         expect(host.shown("Where is the new dashboard?")).toEqual([]);
-        expect(host.dispatch.replies).toEqual(
-          isTaken ? [toldNotKnown(RECORDED_MESSAGE, false, 2)] : []
-        );
+        expect(host.dispatch.replies).toEqual([toldNotKnown(RECORDED_MESSAGE, false, 2)]);
       })()
   );
 
-  test.each([
-    { request: "not sent", told: [toldNotKnown(RECORDED_MESSAGE, false, 2)] },
-    { request: "announced", told: [] },
-    { request: "answered", told: [] },
-  ] as const)(
-    "with all three in the conversation and the next request $request, says not known only of a person's that no request carried",
-    async ({ request, told }) =>
+  test.each([{ request: "not sent" }, { request: "announced" }, { request: "answered" }] as const)(
+    "with all three in the conversation and the next request $request, tells nobody, and all three stay",
+    async ({ request }) =>
       await inRow(async () => {
         const host = await allRead(`card-stands-${request.length}`);
         await stopTurn(host, request);
-        await until(
-          "the person to be told",
-          rowProbe(() => host.dispatch.replies.length >= told.length)
-        );
-        expect(host.dispatch.replies).toEqual([...told]);
-
         await stopTurn(host, "not sent");
-        expect(host.dispatch.replies).toHaveLength(told.length);
+        await host.beat();
+        expect(host.dispatch.replies).toEqual([]);
         expect(reached(host)).toBe(1);
         expect(othersShown(host)).toEqual([1, 1]);
         expect(recorded(host.journal(), 2)).toBe("conversation");
-      })()
-  );
-
-  test.each([
-    {
-      refusal: { status: 503, code: "UNAVAILABLE" },
-      ends: "once Dispatch answers",
-      told: [toldNotKnown(RECORDED_MESSAGE, false, 2)],
-    },
-    { refusal: { status: 403, code: "FORBIDDEN" }, ends: "no more once it refuses", told: [] },
-  ] as const)(
-    "says not known of a card in the conversation $ends ($refusal.code)",
-    async ({ refusal, told }) =>
-      await inRow(async () => {
-        const host = await allRead(`card-stands-${refusal.status}`);
-        const { dispatch } = host;
-        dispatch.refusesReplies = refusal;
-        await stopTurn(host, "not sent");
-        await until(
-          "Dispatch to refuse the reply",
-          rowProbe(() => dispatch.refusedReplies.length > 0)
-        );
-        await settle();
-        dispatch.refusesReplies = undefined;
-        for (let beat = 0; beat < 4; beat += 1) {
-          await host.beat();
-          await settle();
-        }
-        await until("the person to be told", async () => {
-          await host.beat();
-          return dispatch.replies.length >= told.length;
-        });
-        expect(dispatch.replies).toEqual([...told]);
       })()
   );
 });

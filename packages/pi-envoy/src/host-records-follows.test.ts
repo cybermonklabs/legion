@@ -32,7 +32,7 @@ import {
   useRecordedRows,
 } from "../test/recorded-rows";
 import { StandInEnvoy } from "../test/stand-in-envoy";
-import { followChangesIn, followsIn, recordEntry } from "../test/stored-records";
+import { followChangesIn, followsIn, nativeNewsIn, recordEntry } from "../test/stored-records";
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "./envoy-session";
 
 useRecordedRows();
@@ -469,7 +469,9 @@ describe("a change of what is followed while the records do not answer", () => {
     content: [expect.objectContaining({ text: expect.stringContaining(FOLLOW_NOT_SAVED) })],
     details: expect.objectContaining({ saved: false }),
   });
-  const changesFollows = (row: JournalRow): boolean => followChangesIn([row]).length > 0;
+  const changesFollows = (row: JournalRow): boolean =>
+    followChangesIn([row]).length > 0 ||
+    nativeNewsIn([row]).some(({ changes = [] }) => changes.length > 0);
 
   async function duringAnOutage(
     label: string,

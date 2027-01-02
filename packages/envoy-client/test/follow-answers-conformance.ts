@@ -6,7 +6,7 @@ import type { FollowTool, SubscribeAnswer, UnsubscribeAnswer } from "../src/host
 const TOPIC = "notifications.team.deploys";
 const WIDE = `${TOPIC}.>`;
 const OTHER = "notifications.team.reviews";
-const ROLE = "reviewer";
+const ROLE = "ACME.reviewer";
 const ROLE_TOPIC = `${ROLE_TOPIC_PREFIX}${ROLE}`;
 
 export const FOLLOWED_BEFORE_THE_STOP = TOPIC;

@@ -342,6 +342,7 @@ interface ChannelNotificationOf<Block> {
   readonly cameBy?: CameBy
   readonly cameFor?: string
   readonly mayWrite?: () => Promise<void>
+  readonly attribute?: (row: string) => Promise<void>
 }
 
 export type ChannelNotification = ChannelNotificationOf<ModContentBlock>
@@ -354,6 +355,7 @@ export function terminalNotifier(claude: Pick<ModSession, "show" | "showStatus">
       eventId,
       dispatchMessageId,
       mayWrite,
+      attribute,
       status,
       cameFor,
     }) => {
@@ -367,6 +369,7 @@ export function terminalNotifier(claude: Pick<ModSession, "show" | "showStatus">
         ...(eventId === undefined ? {} : { eventId }),
         ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
         ...(mayWrite === undefined ? {} : { mayWrite }),
+        ...(attribute === undefined ? {} : { attribute }),
         ...(cameFor === undefined ? {} : { sessionId: cameFor }),
       })
       return end === undefined ? "taken" : { settlement: end }

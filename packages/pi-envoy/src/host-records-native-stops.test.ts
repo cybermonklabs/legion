@@ -127,6 +127,10 @@ describe("a person's message at a Stop on the native path", () => {
         "the Stop's answer",
         rowProbe(() => back.stopAnswers().length > 0)
       );
+      await until(
+        "the person to be told",
+        rowProbe(() => back.dispatch.replies.length > 0)
+      );
       await back.beat();
       expect(withdrawn()).toEqual([]);
       expect(await given).toBe("handled");
