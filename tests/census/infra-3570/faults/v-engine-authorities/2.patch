@@ -1,5 +1,5 @@
 Fault: A later start at another named revision moves the task's existing copy to that revision, so the copy loses its branch, its unpushed commit and its files
-Expect: after the start at [0-9a-f-]+ the copy is on branch .*, want local-work at its unpushed commit
+Expect: after the start at [0-9a-f]+ the copy is on branch .*, want local-work at its unpushed commit
 diff --git a/packages/daemon/internal/workspace/provision.go b/packages/daemon/internal/workspace/provision.go
 index f3af268c5b0..9ec432af2f3 100644
 --- a/packages/daemon/internal/workspace/provision.go
