@@ -1,34 +1,21 @@
-import { afterEach, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
+import { afterEach, expect, jest, test } from "bun:test";
 
-import { ApiError, api, type WriteRequest } from "../../api/client";
-import { SendStoppedError } from "../writes/keyed-write";
-import { assembleTree } from "./assemble";
-import { keptLinesEntry } from "./kept-lines";
-import { IDS, KEY, nodeId, treeNode } from "./tree-fixtures";
+import { onBrowserLocks } from "../../__tests__/browser-locks";
+import { NEW_POST_PAUSE_MS, POST_PAUSE_MS, resetTreeLineStores } from "./tree-line-store";
+import { type Line, type LineKind, unsaved } from "./tree-lines";
 import {
-  forgetTreeLineStores,
-  type LinesPage,
-  resetTreeLineStores,
-  treeLineStore,
-} from "./tree-line-store";
-import {
-  type Line,
-  type LineKind,
-  rowLine,
-  type StoredNode,
-  storedRowId,
-  unsaved,
-} from "./tree-lines";
-
-const STORED = {
-  check: "check",
-  post: "comment",
-  question: "ask",
-  requirement: "requirement",
-} as const satisfies Record<LineKind, StoredNode["kind"]>;
-const KINDS = Object.keys(STORED) as LineKind[];
-const FIRST_ROW = nodeId(0);
+  beginOf,
+  issueServer,
+  KINDS,
+  locksByTab,
+  OLD,
+  onLaggingStorage,
+  openTab,
+  type Server,
+  saveRow,
+  seeStorage,
+  timersByTab,
+} from "./tree-tab-fixtures";
 
 const IN_A_TAB = [
   "type",
@@ -42,7 +29,21 @@ const IN_A_TAB = [
   "load",
 ] as const;
 const TABS = ["A", "B"] as const;
-const OUTSIDE = ["answer", "answer", "answer", "cut", "lose", "wait"] as const;
+const PASSES = { pause: 10_500, rest: 130_000, wait: 2_500 } as const;
+const OUTSIDE = [
+  "answer",
+  "answer",
+  "answer",
+  "cut",
+  "lose",
+  "wait",
+  "pause",
+  "pause",
+  "rest",
+  "late",
+  "arrive",
+  "overtake",
+] as const;
 
 type Step = `${(typeof IN_A_TAB)[number]} ${(typeof TABS)[number]}` | (typeof OUTSIDE)[number];
 
@@ -53,30 +54,7 @@ const STEPS: readonly Step[] = [
   ...OUTSIDE,
 ];
 
-interface Op {
-  readonly op: string;
-  readonly revision?: string;
-  readonly text?: string;
-}
-
-interface SentBody {
-  readonly body?: string;
-  readonly ops?: readonly Op[];
-  readonly question?: string;
-}
-
-interface Flight {
-  readonly key: string;
-  readonly request: WriteRequest;
-  readonly settle: {
-    readonly reject: (error: Error) => void;
-    readonly resolve: (answer: unknown) => void;
-  };
-}
-
-type Outcome = "answer" | "cut" | "lose";
-
-const STORED_WORDS = "Stored";
+type Outcome = "answer" | "cut" | "lose" | "late" | "arrive" | "overtake";
 
 afterEach(() => {
   resetTreeLineStores();
@@ -99,163 +77,79 @@ async function pass(ms: number): Promise<void> {
   for (let left = ms; left > 0; left -= 500) {
     jest.advanceTimersByTime(Math.min(500, left));
     await turns();
+    seeStorage();
   }
 }
 
-function heardBy<Made>(make: () => Made): { readonly hear: () => void; readonly made: Made } {
-  const heard: ((event: StorageEvent) => void)[] = [];
-  const listen = spyOn(window, "addEventListener").mockImplementation(((
-    type: string,
-    listener: (event: StorageEvent) => void
-  ) => {
-    if (type === "storage") heard.push(listener);
-  }) as never);
-  const made = make();
-  listen.mockRestore();
-  if (heard.length !== 1) throw new Error("the store must listen to the storage once");
-  const event = () => new StorageEvent("storage", { key: keptLinesEntry("alice", KEY) });
-  return { hear: () => heard[0]?.(event()), made };
-}
-
-async function play(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
+function play(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
   resetTreeLineStores();
   window.localStorage.clear();
-  const isNode = kind === "check" || kind === "requirement";
-  const parent = treeNode({ id: IDS.r1, kind: "requirement", text: "The log keeps its order." });
-  const rows = new Map<string, { revision: number; text: string; was: string[] }>();
-  if (!isNew) rows.set(FIRST_ROW, { revision: 1, text: STORED_WORDS, was: [] });
-  const applied = new Map<string, unknown>();
-  const flights: Flight[] = [];
-  let sends = 0;
-  let half: string | undefined;
-  let sentHalf = false;
-  const wordsOf = ({ body, ops = [], question }: SentBody) =>
-    body ?? question ?? ops.find((op) => op.text !== undefined)?.text ?? "";
-  const send = spyOn(api, "send").mockImplementation(((
-    request: WriteRequest,
-    { key }: { readonly key: string }
-  ) => {
-    const settle = Promise.withResolvers<unknown>();
-    sends += 1;
-    if (wordsOf(request.body as SentBody) === half) sentHalf = true;
-    flights.push({ key, request, settle });
-    return settle.promise;
-  }) as never);
+  return onBrowserLocks(() => onLaggingStorage(() => walk(kind, isNew, steps)), locksByTab());
+}
 
-  const store = ({ key, request }: Flight): unknown => {
-    if (applied.has(key)) return applied.get(key);
-    const { ops = [] } = request.body as SentBody;
-    const text = wordsOf(request.body as SentBody);
-    const isCreate = request.method === "POST" && (!isNode || ops[0]?.op === "create");
-    const id = isCreate ? nodeId(rows.size) : FIRST_ROW;
-    const row = rows.get(isCreate ? id : ([...rows.keys()][0] ?? ""));
-    if (!isCreate && isNode && ops.some((op) => op.revision !== String(row?.revision))) {
-      const current_revision = String(row?.revision);
-      throw new ApiError(409, {
-        code: "NODE_CHANGED",
-        current_revision,
-        error: "It changed.",
-      } as never);
-    }
-    const revision = (row?.revision ?? 0) + 1;
-    rows.set(id, { revision, text, was: [...(row?.was ?? []), text] });
-    const address = `dispatch://${STORED[kind]}/${id}`;
-    const answer = isNode ? { nodes: [{ address, revision: String(revision) }] } : { id };
-    applied.set(key, answer);
-    return answer;
+async function walk(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
+  const server = issueServer();
+  const timers = timersByTab();
+  server.state.network = "hold";
+  if (!isNew) saveRow(server, kind);
+  let half: { readonly at: number; readonly by: string; readonly words: string } | undefined;
+  let sentHalf = false;
+  const sentKeys = new Set<string>();
+  const ownPauseMs =
+    kind !== "post" ? Number.POSITIVE_INFINITY : isNew ? NEW_POST_PAUSE_MS : POST_PAUSE_MS;
+  server.state.watch = ({ by, key, words }) => {
+    const isFirst = !sentKeys.has(key);
+    sentKeys.add(key);
+    if (half === undefined || words !== half.words || by === half.by || !isFirst) return;
+    if (Date.now() < half.at + ownPauseMs) sentHalf = true;
   };
+  const arriving: Server["held"] = [];
   const settle = async (outcome: Outcome) => {
-    const flight = flights.shift();
-    if (flight === undefined) return;
-    if (outcome === "cut") flight.settle.reject(new SendStoppedError());
+    seeStorage();
+    if (outcome === "arrive") arriving.shift()?.arrive();
+    else if (outcome === "overtake") server.held.pop()?.land();
     else {
-      try {
-        const answer = store(flight);
-        if (outcome === "lose") flight.settle.reject(new SendStoppedError());
-        else flight.settle.resolve(answer);
-      } catch (error) {
-        flight.settle.reject(error as Error);
+      const flight = server.held.shift();
+      if (outcome === "answer") flight?.land();
+      else if (outcome === "cut") flight?.lose();
+      else if (outcome === "lose") flight?.landUnheard();
+      else if (flight !== undefined) {
+        flight.lose();
+        arriving.push(flight);
       }
     }
     await turns();
   };
-  const tree = () =>
-    assembleTree([
-      parent,
-      ...[...rows].map(([id, { revision, text }]) =>
-        treeNode(
-          {
-            attributes: kind === "check" ? { negative_control: "N0" } : {},
-            id,
-            kind: STORED[kind],
-            text,
-            ...(isNode ? { revision: String(revision) } : {}),
-          },
-          parent
-        )
-      ),
-    ]);
-  const begun: Line = {
-    after: null,
-    key: "line:begun",
-    kind,
-    parent: `requirement/${IDS.r1}`,
-    text: "",
-    ...(kind === "check" ? { negative: "N0" } : {}),
-  };
-  const savedRow = storedRowId({ id: FIRST_ROW, kind: STORED[kind] });
+  const begun: Line = { ...(beginOf(kind) as Line), key: "line:begun" };
 
-  const openTab = () => {
-    const page: { current: LinesPage } = {
-      current: {
-        client: new QueryClient(),
-        datePicker: { current: null },
-        live: null,
-        readAgain: () => undefined,
-        readAt: 1,
-        treeNow: { current: tree() },
-      },
-    };
-    const { hear, made: kept } = heardBy(() => treeLineStore("alice", KEY));
-    forgetTreeLineStores();
-    const drawn = () => {
-      const row = page.current.treeNow.current.rows.get(savedRow);
-      return row === undefined ? undefined : rowLine(row);
-    };
-    const key = () => (isNew ? begun.key : drawn()?.key);
-    const show = (live: string | null) => {
-      page.current = { ...page.current, live };
-    };
+  const openOne = () => {
+    const tab = openTab(server);
+    const key = () => (isNew ? begun.key : tab.drawn()?.key);
     return {
-      close: kept.attach(page),
-      drawn,
-      hear,
-      kept,
+      ...tab,
       key,
-      line: () => kept.snapshot().lines.find((line) => line.key === key()),
-      page,
+      line: () => tab.store.snapshot().lines.find((line) => line.key === key()),
       read: () => {
-        const readAt = page.current.readAt + 1;
-        page.current = { ...page.current, readAt, treeNow: { current: tree() } };
-        kept.treeRead(readAt);
+        tab.read();
         const isDrawn = ({ key: each, stored }: Line) =>
-          stored !== undefined && each !== page.current.live && rows.has(stored.id);
-        kept.drop(
-          kept
+          stored !== undefined && each !== tab.page.current.live && server.rows.has(stored.id);
+        tab.store.drop(
+          tab.store
             .snapshot()
             .lines.filter(isDrawn)
             .map((line) => line.key)
         );
       },
-      show,
     };
   };
-  type Tab = ReturnType<typeof openTab>;
+  type Tab = ReturnType<typeof openOne>;
 
-  const tabs = { A: openTab(), B: openTab() };
+  const tabs = { A: openOne(), B: openOne() };
   const both = () => [tabs.A, tabs.B];
   let typings = 0;
   let last: string | undefined = "";
+  let overNewer: string | undefined;
+  const typedInOrder: string[] = [];
   let sendsAtDelete: number | undefined;
   const typedAgain = new Set<string>();
   const openedOver = new Set<string>();
@@ -263,7 +157,7 @@ async function play(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
   const type = (tab: Tab, words?: string) => {
     const drawn = isNew ? undefined : tab.drawn();
     if (tab.line() === undefined && drawn !== undefined) {
-      tab.kept.open(drawn);
+      tab.store.open(drawn);
       openedOver.add(drawn.text);
     }
     const line = tab.line();
@@ -271,33 +165,37 @@ async function play(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
     tab.show(line.key);
     typings += 1;
     const next = words ?? `${line.text}.${typings}`;
-    const shownNow = tab.page.current.treeNow.current.rows.get(savedRow)?.text;
-    last = next === shownNow || openedOver.has(next) ? undefined : next;
-    half = words === undefined ? next : undefined;
+    last = next === tab.drawn()?.text || openedOver.has(next) ? undefined : next;
+    const held = line.stored === undefined ? undefined : server.rows.get(line.stored.id)?.text;
+    overNewer = held !== undefined && next === line.savedText && held !== next ? held : undefined;
+    typedInOrder.push(next);
+    half = words === undefined ? { at: Date.now(), by: tab.name, words: next } : undefined;
     sendsAtDelete = undefined;
-    tab.kept.type(line.key, next);
+    tab.store.type(line.key, next);
   };
   const leave = (tab: Tab) => {
     const { live } = tab.page.current;
     if (live === null) return;
     tab.show(null);
     half = undefined;
-    tab.kept.leave(live);
+    tab.store.leave(live);
   };
   const remove = (tab: Tab) => {
     const line = tab.line();
     if (line === undefined || line.stored !== undefined) return;
     typedAgain.add(line.text);
-    tab.kept.type(line.key, "");
-    tab.kept.remove(line.key);
+    tab.store.type(line.key, "");
+    tab.store.remove(line.key);
     tab.show(null);
-    sendsAtDelete = sends;
+    sendsAtDelete = server.sent.length;
   };
   const act = async (step: Step) => {
+    seeStorage();
     const [what, where] = step.split(" ") as [string, keyof typeof tabs | undefined];
     if (where === undefined) {
-      if (what === "wait") await pass(2_500);
-      else await settle(what as Outcome);
+      const ms = PASSES[what as keyof typeof PASSES] as number | undefined;
+      if (ms === undefined) await settle(what as Outcome);
+      else await pass(ms);
       return;
     }
     const tab = tabs[where];
@@ -308,11 +206,11 @@ async function play(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
       typedAgain.add(words);
       type(tab, "");
       type(tab, words);
-    } else if (what === "restore") type(tab, isNew ? undefined : STORED_WORDS);
+    } else if (what === "restore") type(tab, isNew ? undefined : OLD);
     else if (what === "load") {
-      half = undefined;
+      if (half?.by === tab.name) half = undefined;
       tab.close();
-      tabs[where] = openTab();
+      tabs[where] = openOne();
       const line = tabs[where].line();
       const isWaiting = line?.edit === undefined && line?.failed === undefined;
       if (line !== undefined && (line.stored === undefined || (isWaiting && unsaved(line)))) {
@@ -327,7 +225,7 @@ async function play(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
 
   try {
     if (isNew) {
-      tabs.A.kept.open(begun);
+      tabs.A.store.open(begun);
       tabs.A.show(begun.key);
     }
     type(tabs.A);
@@ -339,40 +237,73 @@ async function play(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
     }
     for (let round = 0; round < 6; round += 1) {
       for (const tab of both()) tab.hear();
-      for (const tab of both()) leave(tab);
-      while (flights.length > 0) await settle("answer");
+      for (const tab of both()) {
+        seeStorage();
+        leave(tab);
+      }
+      while (server.held.length > 0) await settle("answer");
       await pass(31_000);
-      while (flights.length > 0) await settle("answer");
-      for (const tab of both()) tab.read();
+      while (server.held.length > 0) await settle("answer");
+      while (arriving.length > 0) await settle("arrive");
+      for (const tab of both()) {
+        seeStorage();
+        tab.read();
+      }
       await turns();
     }
-    if (sentHalf) return "words still being typed were sent";
-    const lines = both().flatMap((tab) => tab.kept.snapshot().lines);
+    if (sentHalf) return "words still being typed in another tab were sent";
+    const effects = new Map<string, Set<string>>();
+    for (const { key, negative, row, text } of server.landed) {
+      if (text === OLD || typedAgain.has(text)) continue;
+      const words = JSON.stringify([row, text, negative]);
+      effects.set(words, (effects.get(words) ?? new Set()).add(key));
+    }
+    if ([...effects.values()].some((keys) => keys.size > 1)) {
+      return "the same words were stored twice, under two keys";
+    }
+    const lines = both().flatMap((tab) => tab.store.snapshot().lines);
     const shown = lines.map(({ text }) => text);
-    const stored = [...rows.values()].map(({ text }) => text);
+    const rows = [...server.rows.values()];
+    const stored = rows.map(({ text }) => text);
     if (sendsAtDelete !== undefined) {
-      if (sends > sendsAtDelete) return "a deleted row was sent again";
+      if (server.sent.length > sendsAtDelete) return "a deleted row was sent again";
       return shown.length > 0 ? "a deleted row is still shown" : undefined;
     }
     const madeOnce = stored.filter((text) => !typedAgain.has(text));
     if (new Set(madeOnce).size < madeOnce.length)
       return "the same words were written as a second row";
-    const over = [...rows.values()].flatMap(({ was }) =>
-      was.filter((text) => text !== STORED_WORDS && !typedAgain.has(text))
+    const over = rows.flatMap(({ was }) =>
+      was.filter((text) => text !== OLD && !typedAgain.has(text))
     );
     if (new Set(over).size < over.length) return "words written over were written again";
     if (last === undefined || stored.includes(last)) return undefined;
-    if (!shown.includes(last)) return "the last words typed are gone";
+    if (overNewer !== undefined && stored.includes(overNewer)) return undefined;
     const isNoted = lines.some(({ failed, text }) => text === last && failed !== undefined);
+    const older = new Set(typedInOrder.slice(0, typedInOrder.lastIndexOf(last)));
+    if (!isNoted && stored.some((text) => text !== last && older.has(text))) {
+      return "older words are stored over the last words typed, and no note says so";
+    }
+    if (!shown.includes(last)) return "the last words typed are gone";
     return isNoted ? undefined : "the last words typed are not saved, and no note says so";
   } finally {
     for (const { close } of both()) close();
-    send.mockRestore();
+    timers();
+    server.restore();
   }
 }
 
 const WALKS = Number(process.env.TREE_WALKS ?? 300);
 const FIRST_SEED = Number(process.env.TREE_WALK_SEED ?? 1);
+
+test("a new post whose next words wait at a pause for a read, since no revision is known, is not sent by the other tab while its row stays open in the tab that typed them", async () => {
+  jest.useFakeTimers();
+  try {
+    const steps: readonly Step[] = ["leave A", "answer", "type A", "pause", "read B", "pause"];
+    expect(await play("post", true, steps)).toBeUndefined();
+  } finally {
+    jest.useRealTimers();
+  }
+});
 
 for (const kind of KINDS) {
   for (const isNew of [true, false]) {
