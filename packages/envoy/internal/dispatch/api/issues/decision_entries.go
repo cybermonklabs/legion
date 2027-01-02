@@ -73,7 +73,6 @@ type decisionEntry struct {
 	made     entryMade
 }
 
-// entryMade is what the list of nodes says of a decision beside what it decided.
 type entryMade struct {
 	visibility   string
 	by           *model.Actor
@@ -273,8 +272,6 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 	return entries, decisions, nil
 }
 
-// readDecisionEntries reads the decisions of key. With chosen, which also asks who made each, it reads the
-// words of those alone that chosen keeps.
 func (s *Server) readDecisionEntries(ctx context.Context, who model.Actor, key, specRefKey string, chosen func([]decisionEntry) []decisionEntry) ([]decisionEntry, map[decisionEntryNode]displaymodel.Decision, error) {
 	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {

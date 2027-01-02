@@ -48,6 +48,8 @@ type callerValueCheck struct {
 
 func callerALayer(callerfixture.CallerMount, callerCredential) bool { return true }
 
+const nodeListMount = "GET /api/v2/nodes"
+
 var callerValueChecks = []callerValueCheck{
 	{code: apicode.ActorSessionMismatch, check: "the Referenced by page's and count's hold of a session's credential to its own session (referencedByListing)",
 		value: "the session the query names", why: "a credential that proved one session reads as that session; the query's session parameter names another",
@@ -293,6 +295,24 @@ var callerValueChecks = []callerValueCheck{
 		func(t *testing.T, v callerVary) callerfixture.CallerReply {
 			return v.Send(t, callerQueryEdited(v.built.Send, func(query url.Values) { query.Del("include") }), v.built.Target)
 		}),
+	callerAuthority(nodeListMount, "the query's person, whose nodes only a credential holding person lists",
+		func(t *testing.T, v callerVary) callerfixture.CallerReply {
+			return v.Send(t, callerQueryEdited(v.built.Send, func(query url.Values) {
+				query.Del("person")
+				query.Set("ref", "dispatch://"+callerfixture.CallerOtherProject+"-404")
+			}), v.built.Target)
+		}),
+	{code: apicode.RestrictedMember, check: "the list's own hold of a member who sees only some projects to the nodes of an issue",
+		value: "the query's person", why: "the route answers such a member the nodes of an issue that they see, and refuses the three other ways to ask",
+		mounts: []string{nodeListMount}, witness: callerMounted{mount: nodeListMount},
+		vary: func(t *testing.T, v callerVary) callerfixture.CallerReply {
+			issue := apitest.CreateSpecIssue(t, v.w.Handler, callerfixture.CallerOtherProject, "# Spec\n\nThe spec of another project.\n")
+			return v.Send(t, callerQueryEdited(v.built.Send, func(query url.Values) {
+				query.Del("person")
+				query.Set("issue", issue.Key)
+				query.Set("kind", "constraint")
+			}), v.built.Target)
+		}},
 	callerAuthority("GET /api/v2/agents/{session_id}/artifacts", "the query's slug left out: the list of a conversation's files, where naming one file reads it without person",
 		func(t *testing.T, v callerVary) callerfixture.CallerReply {
 			return v.Send(t, callerQueryEdited(v.built.Send, func(query url.Values) { query.Set("slug", v.w.Drive.Values["fileSlug"]) }), v.built.Target)

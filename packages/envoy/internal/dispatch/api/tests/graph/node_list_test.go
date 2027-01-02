@@ -95,6 +95,10 @@ func TestANodeListIsAskedForInExactlyOneWay(t *testing.T) {
 		{"a project with no person", issue + "&kind=lens&project=RSN", "project"},
 		{"a member that it does not add", issue + "&kind=lens&include=author", "include"},
 		{"an offset with no person", issue + "&kind=lens&offset=1", "offset"},
+		{"a ref that names no node", refs + "&ref=not+an+address", "ref"},
+		{"an empty ref", "ref=", "ref"},
+		{"more addresses than one request takes", strings.Repeat(refs+"&", 200) + refs, "ref"},
+		{"an on that names no node", "on=not+an+address", "on"},
 	} {
 		answer := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/nodes?"+asked.query, nil, "alice")
 		refusal := apitest.DecodeBody[struct {

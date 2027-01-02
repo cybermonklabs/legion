@@ -19,7 +19,7 @@ func (read reading) byAddress(ctx context.Context) (ops.NodeList, error) {
 	kit := graphkit.Of(read.Server)
 	named, err := kit.NamedTargets(ctx, read.who, sent)
 	if err != nil {
-		return ops.NodeList{}, err
+		return ops.NodeList{}, misread(byAddress, err)
 	}
 	rows := make([]row, len(named))
 	for index := range named {

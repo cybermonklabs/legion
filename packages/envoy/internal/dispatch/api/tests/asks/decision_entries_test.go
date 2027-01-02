@@ -100,9 +100,6 @@ func requireTheNodeListHoldsEachDecision(t *testing.T, handler http.Handler, key
 	return items
 }
 
-// requireEachDecisionReadsTheSameByItsAddress holds what the list target says of each decision beside the
-// decision itself to a read of its address. A block of a document that waits for its index has no more to
-// compare: its address says so, and the list names it from its document's text.
 func requireEachDecisionReadsTheSameByItsAddress(t *testing.T, handler http.Handler, target string, addresses []string) {
 	t.Helper()
 	read := func(target string) map[string]map[string]any {

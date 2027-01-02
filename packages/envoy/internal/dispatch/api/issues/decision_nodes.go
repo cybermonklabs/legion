@@ -14,11 +14,10 @@ import (
 )
 
 // IssueDecisions is one page of the decisions of one issue, open questions among them, before any of their
-// trees is built.
+// trees is built. Nodes names each decision and the document that holds it. Total counts the whole list,
+// with a decision whose stored words do not parse, which no page holds.
 type IssueDecisions struct {
-	// Nodes is the node of each decision, and the document that holds it.
 	Nodes []DecisionNode
-	// Total counts the whole list, with a decision whose stored words do not parse, which no page holds.
 	Total int
 	Next  *string
 
