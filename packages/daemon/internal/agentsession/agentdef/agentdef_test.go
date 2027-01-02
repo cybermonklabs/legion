@@ -2,6 +2,8 @@ package agentdef
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -175,6 +177,22 @@ func TestAgentSkills(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "model") {
 		t.Fatalf("the refusal did not name model: %v", err)
+	}
+}
+
+// A skill name names one directory inside a skill directory, so a definition, a client's own
+// included, cannot have LoadSkills read a file outside them.
+func TestASkillNameCannotLeaveTheSkillDirectories(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"..", ".", "../outside", "nested/skill", `back\slash`, "/etc"} {
+		quoted, err := json.Marshal(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Parse([]byte("---\nname: worker\nmodel: p/m\nskills: [" + string(quoted) + "]\n---\n"))
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("skill %q", name)) {
+			t.Errorf("a definition with the skill %q parsed with %v; want it refused, naming the skill", name, err)
+		}
 	}
 }
 
@@ -423,5 +441,27 @@ func TestSkillsIndex(t *testing.T) {
 	}
 	if _, err := LoadSkills([]string{root}, []string{"missing"}); err == nil || !strings.Contains(err.Error(), "missing") {
 		t.Errorf("LoadSkills of a skill no directory holds = %v; want an error naming it", err)
+	}
+}
+
+func TestSkillsCannotEscapeTheirRoot(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	inside, outside := filepath.Join(root, "installed"), filepath.Join(root, "private")
+	for _, dir := range []string{inside, outside} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(outside, "SKILL.md"), []byte("---\ndescription: private\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(inside, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"../private", "alias"} {
+		if skill, err := LoadSkills([]string{inside}, []string{name}); err == nil {
+			t.Errorf("%s loaded outside the install root: %+v", name, skill)
+		}
 	}
 }

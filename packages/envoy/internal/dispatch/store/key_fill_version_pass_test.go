@@ -30,14 +30,9 @@ func TestTheVersionPassRunsBesideTheKeyFill(t *testing.T) {
 	for document := range documents {
 		seedPrimaryDocument(t, store, fmt.Sprintf("DEM-%d", document+1), texts...)
 	}
-	if err := pgx.BeginFunc(ctx, store.Pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `set local session_replication_role = replica;
-			update artifact_versions set project_key = null, owner = null;
-			update artifact_version_forms set project_key = null, owner = null`)
-		return err
-	}); err != nil {
-		t.Fatalf("take the keys of every version away: %v", err)
-	}
+	withoutTriggers(t, ctx, store,
+		`update artifact_versions set project_key = null, owner = null`,
+		`update artifact_version_forms set project_key = null, owner = null`)
 	counted := func(what, statement string, want int) {
 		t.Helper()
 		var got int

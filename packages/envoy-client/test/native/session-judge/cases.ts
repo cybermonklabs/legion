@@ -99,6 +99,7 @@ export class Bench {
   host: Host = EMPTY_HOST;
   store = "mailbox-1";
   copies: readonly SessionMailCopy[] = [];
+  isSaving = false;
   call = 0;
   readonly requests = new Map<number, SessionRequest>();
 
@@ -109,6 +110,7 @@ export class Bench {
       host: this.host,
       store: this.store,
       last: this.copies.at(-1)?.seq ?? 0n,
+      isSaving: this.isSaving,
       copies: this.copies.map((one) => ({
         store: this.store,
         seq: one.seq,

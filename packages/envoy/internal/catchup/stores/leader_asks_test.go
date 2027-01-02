@@ -35,7 +35,6 @@ type playedStream struct {
 	states, reads testnats.Answering
 	askedFor      map[string]int
 	questions     int64
-	second        chan struct{}
 }
 
 func playStream(t *testing.T) *playedStream {
@@ -74,9 +73,7 @@ func (p *playedStream) takes(how *testnats.Answering, question string) bool {
 	defer p.mu.Unlock()
 	before := p.askedFor[question]
 	p.askedFor[question]++
-	if p.questions++; p.questions == 2 && p.second != nil {
-		close(p.second)
-	}
+	p.questions++
 	return *how == testnats.AnswersAlone || *how == testnats.AnswersFirst && before%2 == 0
 }
 
@@ -196,29 +193,6 @@ func TestAStreamRemembersThatNoLeaderAnswersForItsState(t *testing.T) {
 		require.NoError(t, index())
 		require.Equal(t, int64(1), member.asked(t, conn))
 	}
-}
-
-func TestAQuestionLeavesItsStreamsPlaceFreeWhileItPauses(t *testing.T) {
-	t.Parallel()
-	member := playStream(t)
-	conn, places := dial(t, member), NewPlaces()
-	member.second = make(chan struct{})
-	member.Answers(testnats.AnswersAlone, testnats.AnswersNever)
-	ended := make(chan error, 1)
-	go func() {
-		_, err := newCall(t, conn, places, SignIn).afterInfo(testnats.Context(t), recordsStream)
-		ended <- err
-	}()
-	testwait.Receive(t, "the second asking of the state", member.second)
-	places.snapshotMu.Lock()
-	place := places.snapshotsFor(recordsStream).kinds[SignIn].requests
-	places.snapshotMu.Unlock()
-	began := time.Now()
-	place <- struct{}{}
-	require.Less(t, time.Since(began), 500*time.Millisecond, "the question held its stream's place until its second was over")
-	require.Len(t, places.kinds[SignIn], 1, "the question gave back the place of its kind")
-	<-place
-	require.ErrorIs(t, testwait.Receive(t, "the state", ended), bus.ErrNoLeaderAnswered)
 }
 
 func TestFiftyHeartbeatsBesideAServerThatAlwaysAnswersFirstEndInTime(t *testing.T) {

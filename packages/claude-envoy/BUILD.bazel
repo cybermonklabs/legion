@@ -180,6 +180,7 @@ bun_build(
 
 bun_script_test(
     name = "lint",
+    size = "small",
     bun_args = [
         "--diagnostic-level=warn",
         "--max-diagnostics=none",
@@ -981,7 +982,10 @@ filegroup(
     srcs = glob(
         ["src/**"],
         exclude = ["**/*.test.ts"],
-    ) + ["package.json"],
+    ) + [
+        "codex/.codex-plugin/plugin.json",
+        "package.json",
+    ],
     visibility = [
         "//scripts:__pkg__",
         "//scripts/e2e/lib:__pkg__",

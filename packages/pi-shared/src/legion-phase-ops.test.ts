@@ -1403,6 +1403,46 @@ test("a bound report cannot be submitted as a production check, retro or merge",
   expect(routes).toEqual([]);
 });
 
+test("a report's pull request refusal names each field to remove and each value to correct", async () => {
+  const { ops, routes } = runtime(implementer);
+  const head = "a".repeat(40);
+  const complete = (pullRequest: unknown) =>
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Joined left and right and opened the pull request.",
+      task_report: {
+        run: "00000000-0000-4000-8000-000000000009",
+        launch: 1,
+        binding_id: "00000000-0000-4000-8000-000000000010",
+        phase: "implementing",
+        report_write_route: "reports",
+      },
+      report: JSON.stringify({ head, pull_request: pullRequest }),
+    });
+  const fields =
+    "The report's pull_request is an object with repository (owner/name) and number. It may add GitHub's repository_id and pull_id. Give number and both IDs as positive integers, not as text. Only a merger adds merge_commit: 40 lowercase hex characters, or 64 for a SHA-256 repository.";
+  const pull = { repository: "acme/widgets", number: 70 };
+
+  for (const [given, steps] of [
+    [{ ...pull, head, state: "open" }, "Remove every other field: head, state."],
+    [{ ...pull, number: 0, head }, "Remove every other field: head. Correct number."],
+    [
+      { ...pull, head, merge_commit: null },
+      "Remove every other field: head. Correct merge_commit, or omit it if you report no merge.",
+    ],
+    [
+      { repository: "widgets", number: 70, pull_id: null },
+      "Correct repository. Correct pull_id, or omit it.",
+    ],
+    [{ ...pull, ["k".repeat(5000)]: 1, [`ghp_${"1".repeat(36)}`]: 1 }, "Remove every other field."],
+    ["acme/widgets#70", "Correct pull_request, or omit it if you opened none."],
+  ] as const) {
+    const refused = await complete(given).catch((error: Error) => error.message);
+    expect(refused).toBe(`${fields} ${steps}`);
+  }
+  expect(routes).toEqual([]);
+});
+
 const CHECK_OPENED = "2026-10-19T06:00:00.123456Z";
 
 const LOOK_ID = "AW4FVNJMOMMYLHJQ7XVPHX5RIA";
