@@ -1,7 +1,6 @@
 import { type Mock, spyOn } from "bun:test";
-
+import type { AskRead } from "@legion/contracts";
 import { api } from "../api/client";
-import type { AskRead } from "../api/types";
 
 export const NAMED_ASK_ID = "2a7f1c90-1f4e-4a2b-9c3d-5e6f70819a2b";
 export const NAMED_ASK = `dispatch://CORE-1/ask/${NAMED_ASK_ID}`;

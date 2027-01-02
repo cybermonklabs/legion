@@ -45,7 +45,8 @@ type comparer interface {
 //
 // A list that cannot be compared is tried again until it can, and its session is named in the key as open. All others
 // count as compared, so that one key that nobody can read does not keep each new session out. Where more than
-// stores.DutyMaxOpen are left, a store is at fault and not a key, and none counts as compared.
+// stores.DutyMaxOpen are left, a store is at fault and not a key, and none counts as compared. Beside the open ones the
+// key keeps the stores in which they were last compared, since done_for names the new ones by then.
 func Comparison(c clock.Clock, k *lists.Keeper, serving func(context.Context) error) Work {
 	return comparison(c, k, serving)
 }
@@ -129,7 +130,7 @@ func (r *run) look(ctx context.Context, store *stores.Store) error {
 	}
 	left := len(r.open())
 	r.held.settings.Open(left)
-	if err := r.note(ctx); err != nil {
+	if err := r.note(ctx, store); err != nil {
 		return err
 	}
 	if left > 0 {
@@ -394,11 +395,8 @@ func (r *run) group(ctx context.Context, store *stores.Store, sessions *[]string
 
 func (r *run) mark(ctx context.Context) error {
 	duty := r.held.Duty()
-	for _, said := range []json.RawMessage{duty.DoneFor, duty.UncopiedFor} {
-		of, err := stores.DecodeCompared(said)
-		if err != nil || of.SameStores(r.stores) {
-			return err
-		}
+	if of, err := stores.DecodeCompared(duty.UncopiedFor); err != nil || of.SameStores(r.stores) {
+		return err
 	}
 	open := slices.Clone(r.uncopied)
 	for _, session := range duty.Open {
@@ -413,29 +411,58 @@ func (r *run) mark(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return r.held.Note(ctx, func(d *stores.Duty) { d.UncopiedFor, d.Open = marked, open })
+	return r.held.Note(ctx, func(d *stores.Duty) {
+		leaveOpen(d, open)
+		d.UncopiedFor = marked
+	})
 }
 
-func (r *run) note(ctx context.Context) error {
+// note writes the log's number after the run as well. A session that came back before it stands in the run as a session
+// of its own, so a reader that is still below it cannot go by the names alone.
+func (r *run) note(ctx context.Context, store *stores.Store) error {
 	duty := r.held.Duty()
 	open := r.open()
 	if len(open) > stores.DutyMaxOpen || r.named && len(open) == len(duty.Open) {
 		return nil
 	}
-	if r.named {
-		return r.held.Note(ctx, func(d *stores.Duty) { d.Open = open })
+	ended, _, err := r.present(ctx, store)
+	if err == nil && !r.stores.SameStores(ended) {
+		err = bus.ErrStreamIdentityChanged
 	}
-	done, err := naming(duty.DoneFor, stores.Compared{LogID: r.stores.LogID, RecordsID: r.stores.RecordsID})
 	if err != nil {
 		return err
 	}
+	done, err := naming(duty.DoneFor, ended)
+	if err != nil {
+		return err
+	}
+	if r.named {
+		return r.held.Note(ctx, func(d *stores.Duty) {
+			leaveOpen(d, open)
+			d.DoneFor = done
+		})
+	}
 	now := r.clock.Now().UnixMilli()
-	if err := r.held.Note(ctx, func(d *stores.Duty) { d.DoneFor, d.LastRun, d.Open = done, &now, open }); err != nil {
+	err = r.held.Note(ctx, func(d *stores.Duty) {
+		leaveOpen(d, open)
+		d.DoneFor, d.LastRun = done, &now
+	})
+	if err != nil {
 		return err
 	}
 	r.named = true
 	r.held.ran()
 	return nil
+}
+
+func leaveOpen(d *stores.Duty, open []string) {
+	switch {
+	case len(open) == 0:
+		d.OpenFrom = nil
+	case len(d.Open) == 0:
+		d.OpenFrom = d.DoneFor
+	}
+	d.Open = open
 }
 
 func (r *run) answer(ctx context.Context, store *stores.Store) error {

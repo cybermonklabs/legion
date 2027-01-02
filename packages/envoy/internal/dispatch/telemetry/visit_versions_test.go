@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
@@ -73,7 +73,7 @@ func eachVisitNamesItsWorkflowVersion(t *testing.T, store *telemetrytest.Store) 
 	if got := store.Query(t, telemetrytest.Reader, public); got != "0" {
 		t.Errorf("legion_reader reads %s visits of TL before TL is marked public, want none", got)
 	}
-	if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events.stage_visit_versions"); !telemetry.IsCode(err, accessDenied) {
+	if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events.stage_visit_versions"); !eventstoreaccess.IsCode(err, accessDenied) {
 		t.Errorf("legion_reader reading events.stage_visit_versions = %v, want ACCESS_DENIED", err)
 	}
 	f = newTimelineFixture(t)

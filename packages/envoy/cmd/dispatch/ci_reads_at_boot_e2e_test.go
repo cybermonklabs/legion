@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	topologyapply "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/testnatsstream"
 	hubtopology "github.com/sjawhar/envoy/topology"
 )
@@ -166,11 +165,7 @@ func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 	envoybustest.ProvisionURL(t, s.natsURL, 3)
 	conn := testnats.Connect(t, s.natsURL)
 	t.Cleanup(conn.Close)
-	changes, err := topologyapply.Apply(testwait.Context(t), conn, hubtopology.Declared())
-	if err != nil {
-		t.Fatalf("apply the hub's topology before the server starts: %v", err)
-	}
-	for _, change := range changes {
+	for _, change := range envoybustest.ApplyTopology(t, conn, hubtopology.Declared()) {
 		t.Logf("the hub's topology: %s", change)
 	}
 	envoybustest.ProvisionStream(t, []string{s.natsURL}, testnatsstream.Settings{})

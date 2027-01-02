@@ -30,6 +30,8 @@ func stagingProgressMatches(ctx context.Context, tx pgx.Tx, repo string, id uuid
 
 const rowLockKeyShare = "key share"
 
+const rowLockNoKeyUpdate = "no key update"
+
 func lockInFlightStaging(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, mode string) (bool, error) {
 	tag, err := store.ExecLockWaitTag(ctx, tx, `select from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null for `+mode, repo, id)
 	return tag.RowsAffected() > 0, err
