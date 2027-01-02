@@ -103,28 +103,30 @@ function stagedRow(role: string, row: RoleSkills): Promise<StagedRow> {
   return staged;
 }
 
+const stageSpDir = join(work, "stage-community", "sp");
+const stageCeDir = join(work, "stage-community", "ce");
+for (const name of new Set(Object.values(SKILL_TABLE).flatMap((row) => row.superpowers))) {
+  mkdirSync(join(stageSpDir, name), { recursive: true });
+  writeFileSync(
+    join(stageSpDir, name, "SKILL.md"),
+    `---\nname: ${name}\ndescription: test\n---\n\n# ${name}\n`
+  );
+}
+for (const name of new Set(
+  Object.values(SKILL_TABLE).flatMap((row) => row["compound-engineering"])
+)) {
+  mkdirSync(join(stageCeDir, name), { recursive: true });
+  const dmi = name === "ce-dogfood" ? "disable-model-invocation: true\n" : "";
+  writeFileSync(
+    join(stageCeDir, name, "SKILL.md"),
+    `---\nname: ${name}\ndescription: test\n${dmi}---\n\n# ${name}\n`
+  );
+}
+
 async function stageRow(base: string, role: string, row: RoleSkills): Promise<StagedRow> {
-  const spDir = join(base, "sp");
-  const ceDir = join(base, "ce");
-  mkdirSync(spDir, { recursive: true });
-  mkdirSync(ceDir, { recursive: true });
-  for (const name of row.superpowers) {
-    mkdirSync(join(spDir, name));
-    writeFileSync(
-      join(spDir, name, "SKILL.md"),
-      `---\nname: ${name}\ndescription: test\n---\n\n# ${name}\n`
-    );
-  }
-  for (const name of row["compound-engineering"]) {
-    mkdirSync(join(ceDir, name));
-    const dmi = name === "ce-dogfood" ? "disable-model-invocation: true\n" : "";
-    writeFileSync(
-      join(ceDir, name, "SKILL.md"),
-      `---\nname: ${name}\ndescription: test\n${dmi}---\n\n# ${name}\n`
-    );
-  }
+  mkdirSync(base, { recursive: true });
   const table = join(base, "role-skills.json");
-  writeFileSync(table, JSON.stringify({ [role]: row }));
+  writeFileSync(table, JSON.stringify({ ...SKILL_TABLE, [role]: row }));
 
   const root = join(base, "staged");
   const runs = await Promise.all(
@@ -146,9 +148,9 @@ async function stageRow(base: string, role: string, row: RoleSkills): Promise<St
           "--roles-source",
           "/nonexistent",
           "--community-root",
-          `superpowers=${spDir}`,
+          `superpowers=${stageSpDir}`,
           "--community-root",
-          `compound-engineering=${ceDir}`,
+          `compound-engineering=${stageCeDir}`,
         ],
         { stdout: "ignore", stderr: "pipe" }
       );
