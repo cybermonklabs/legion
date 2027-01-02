@@ -65,7 +65,7 @@ func (l *reapedRoleLook) mayHoldUnread(ctx context.Context, role, holder string)
 			slog.Bool("rest_of_pass", l.gaveUp),
 			slog.String("error", err.Error()))
 	}
-	return true
+	return l.gaveUp
 }
 
 func (l *reapedRoleLook) holdsUnread(ctx context.Context, role, holder string) (bool, error) {
