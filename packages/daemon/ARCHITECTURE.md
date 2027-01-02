@@ -42,7 +42,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - Envoy's own program (`envoy-agent`) runs beside an Oh My Pi or Codex agent that the launcher runs through ACP: it registers the session, holds the role and delivers the messages.
   The daemon orders it, and turns the receiving of the plugin inside the agent off, only when the role has its own login at Envoy, its environment names no server of Envoy's native path, and the launcher's hello says `envoyProgram`.
   Otherwise the plugin of Oh My Pi receives: exactly one of the two does, so that no message is lost or comes twice.
-  Codex has no plugin that receives, so the daemon refuses its start there, or waits for a pod of the newest worker image.
+  Codex has no plugin that receives, so the daemon refuses its start there.
   The plugin finds the program at `ENVOY_AGENT_SOCKET`, and asks it for the topics, the role and the inbox of the agent.
   Codex gets no tool server for Envoy: it runs the command `envoy` in its shell, which finds the program in the same way.
 
@@ -118,7 +118,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - A report counts only until Dispatch has the end of its launch, so the daemon tells that end only when the launcher of the agent names no report without an answer (`unansweredReports` in its state).
   This matters when the launcher started again, or when the daemon ordered the end of the run: an agent that ends by itself has its answer before the launcher tells its end.
   An answer that can still change holds no launch open, because the next agent has to repair what it names.
-  While that launcher is away, the daemon waits for five minutes at most, and it does not wait when the pod is gone.
+  While that launcher is away, the daemon waits for five minutes at most.
 
 - More ACP clients join the agent that the runner runs, on a local socket (`internal/acphub`; the names of the connection are in `packages/envoy/legionacp`).
   Each `session/update` of the program and each start and end of a turn gets a number, the same for every client, so a client that joins late or again asks for exactly the lines that it does not have.
@@ -238,8 +238,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
   The launcher reaches the files of a Claude Code or Codex conversation, the journal, the `!` commands, the lines for the clients, the saved requests and answers, the text of the role and the enrolment file only through `rolefile.Walk`, and refuses a transcript path outside the config directory.
   Codex and Oh My Pi read the text of the role themselves, at each start.
-  What lies below `/var/run/legion` it takes from the real path of the directory that the image and the pod give, resolved once, because `/var/run` is a symlink in the image.
-  Each file of a run is read in the pod's image before the run begins, and the error names the file, the sandbox and the pod, because the launcher knows no name of its image.
+  What lies below `/var/run/legion` it takes from the real path of the directory that the image and the actor give, resolved once, because `/var/run` is a symlink in the image.
+  Each file of a run is read in the actor's image before the run begins, and the error names the file and where the launcher runs, because the launcher knows no name of its image.
   The keeper takes a fence for each conversation of the run, and it reads that its generation still holds the claim before it turns to another conversation, a new one or one it left; a launcher whose claim a later generation took then saves nothing more.
   Each conversation's source list goes with its transcript: the keeper claims, saves and reads both again under that conversation's fence, and a list whose row holds entries already goes on growing where the transcript beside it is no longer saved.
 Where the disk lacks entries of that list and the transcript there holds no words beyond its row, the keeper appends them and never replaces the file, because the plugin can be writing to it.
@@ -552,7 +552,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The report of its earlier task must be accepted first, and the running process and its session must fit the new task.
   Every other task waits for the end of the turn: one in another checkout, for another model or role type, at a commit that only a new process checks out, or for an agent whose tasks are typed to it.
   No decision about an agent in its turn starts, stops or replaces a process.
-  After the task is bound, the daemon reads the issue once more, because nothing else in the turn tells the holds of the pod that the agent can have begun it.
+  After the task is bound, the daemon reads the issue once more, because nothing else in the turn tells the holds of the actor that the agent can have begun it.
 
 - When Dispatch shows an issue done, its task reconcile releases each task the issue's team holds, and so stops the process the task's launch runs.
   It keeps a retro's task.
@@ -781,7 +781,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A later declaration has its own identity, so a delayed end applies only to its original wait.
   The daemon's owed answer names the wait, so the plugin sends no ordinary reminder or task request.
   The daemon gives no task to a plugin that asks before the wake time.
-  The wait survives restarting the same session or replacing its pod.
+  The wait survives restarting the same session or a suspend of its actor.
   News that reaches the session, new work, the wake time, a later declaration or a fresh session can end the wait.
   The daemon tells Dispatch how a wait on a task launch ended: `deadline` from its wake time on, also where the worker reports the daemon's own message of that time as news before the daemon ends the wait, `interrupted` for news before that time, because nobody compares the news with what the worker waits for, and no reason at an operator's retry.
   Ending the attempt, including through completion, a stop or a new generation, also ends its wait.
@@ -861,7 +861,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Removing a task from a plan does not remove its working copy.
   On tmux, issue-wide removal still removes the task working copies before the issue's own, in the daemon's process without a pane user or in the pane user's bounded helper.
 
-- A launch can warm the workspace's codegraph index (`internal/workspace/codegraph.go`), from the role's shim or, for an agent that the pod's launcher runs, from a command beside it (`internal/launcher/agentrun.go`), and the pod's role prompt tells a session never to build it (`internal/prompts/roles/issue.md`).
+- A launch can warm the workspace's codegraph index (`internal/workspace/codegraph.go`), from the role's shim or, for an agent that the actor's launcher runs, from a command beside it (`internal/launcher/agentrun.go`), and the issue role prompt tells a session never to build it (`internal/prompts/roles/issue.md`).
   A role that the launcher runs itself has no shim.
   The start of each such role but the project controller carries `LEGION_WARM_CODEGRAPH=1`: once the agent's conversation is open, the launcher runs the same warm-up as a command of the role beside the agent (`legion pane-host warm-codegraph-pod-run <workspace>`).
   A warm-up first looks at a held lease each second until the holder refreshes it, which shows that the holder lives, or until the lease is free or stale: so the warm-up after a killed build waits for at most 60 s and then builds.
@@ -872,13 +872,13 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The lease of such a warm-up names the run of the agent, so the launcher removes it also after a stop that came before the record, during `codegraph status`.
   So the next warm-up begins at once and builds the index again: with `codegraph init` where the stop came before CodeGraph had made the index, and with `codegraph index` otherwise.
   Where `status` on the index that the stop left answers complete, nothing runs.
-  The stop is no failed build, also when the pod itself is stopped in order.
+  The stop is no failed build.
   The launcher leaves the record and the locks where the record names no build of that run of the agent, and it leaves a lease that names another run or none.
-  A build that dies with its container or its pod leaves the lease, the record and the locks behind, and so does the build of a task's working copy at a stop.
+  A build that dies with its container or its actor leaves the lease, the record and the locks behind, and so does the build of a task's working copy at a stop.
 
 - CodeGraph has three locks in `.codegraph/`, each with the process ID of its holder: `codegraph.lock` and, for `codegraph index`, `rebuild.pid` and `writer.pid`.
-  Another process soon has the ID of a dead build, since each role of a gVisor pod and each warm-up beside an agent has process IDs of its own that start at 1; CodeGraph then takes that build for a live one and refuses the next one with exit 1.
-  So each warm-up in a pod that has the lease first removes every lock that nobody holds.
+  Another process soon has the ID of a dead build, since each role in an actor and each warm-up beside an agent has process IDs of its own that start at 1; CodeGraph then takes that build for a live one and refuses the next one with exit 1.
+  So each warm-up that has the lease first removes every lock that nobody holds.
   A lock that a running CodeGraph holds stays where the warm-up sees that process, whatever the age of the lease.
   While the process that `codegraph.lock` names holds it, the warm-up makes no repair (`codegraph index`): where `status` reports an index that is not current, or gives no answer it can read, the warm-up runs `status` alone; where `status` reports no index, it still runs `codegraph init`.
   A lock holds while the process that it names runs and started before the lock was written; a process that started later only has the number again.
@@ -975,7 +975,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Claude Code's later word that it dropped such an input makes the message not taken, and a Stop answers outcome-not-known.
   A Stop withdraws a message only where Claude Code never got a copy of it or confirmed that it dropped each one, and its answer names the first input of each withdrawn message (`withdrawnInputs`).
   A later copy of a message that a Stop answered gets the Stop's answer, `withdrawn` or `not_known`, and does not run; once Claude Code says that it dropped each input of the message, `not_known` becomes `withdrawn`.
-  Where a copy names an input that this bridge never had, as after a move to a new pod, a Stop answers outcome-not-known, since the first copy may have run at the earlier bridge.
+  Where a copy names an input that this bridge never had, as after a move to another actor, a Stop answers outcome-not-known, since the first copy may have run at the earlier bridge.
   A connection that asked for no capabilities gets `withdrawn` for each person's message that a Stop found with Claude Code, and never `not_known`: a plugin that does not ask takes that for a failed delivery, and the message would come again after the Stop.
   It gets `repeat_pending` only for a line that names an input (`inputUuid` or `repeats`), and such a plugin names none.
   Stable input UUIDs prevent a repeated tuple from creating another synthetic turn, and capability-negotiated inbox replies are correlated by request id so an unsettled repeat cannot block later mail.
@@ -1043,12 +1043,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   While a repository the ladder would read is parked, the ladder keeps its grown wait, so a repository that starts failing then is read again on that wait, not from 30 s (`rereadsParked`).
   An answer that a role App is not installed ends the streak and is read again on the ladder as before, since the daemon hears no installation event.
 
-- A daemon that mints with an App's own key keeps that App's installation list for five minutes (`installationListKept` in `internal/appauth/appauth.go`), the window it already keeps a refused narrowing for, so the sandbox credential refresh, which builds every bundle each minute, reads `GET /app/installations` about once in five minutes for each App, not once for each bundle.
+- A daemon that mints with an App's own key keeps that App's installation list for five minutes (`installationListKept` in `internal/appauth/appauth.go`), the window it already keeps a refused narrowing for, so the actor runtime's credential refresh, which builds every bundle each minute (`refreshGitHubEvery` in `internal/runtime/actors/github.go`), reads `GET /app/installations` about once in five minutes for each App, not once for each bundle.
   It reads the list again at once when a mint needs an owner the list lacks, when an installation answers 404, when a token GitHub refused is forgotten, and when the controller's default owner is not in the list; a rate refusal reads nothing again.
   A failed read fails each bundle as before, and no list is served past its five minutes, except to a relaunch of the project's controller in a launch chain, below.
   Each mint still reads its installation before the exchange (`exchangeGranted` in `internal/appauth/permissions.go`), so the kept list changes which installations a bundle asks for and never the permissions a token asks for.
   A mint that finds its installation suspended takes that owner out of the kept list, as a fresh list would, so no later bundle reads or exchanges for it.
-  So a new installation of an owner no pod names, an uninstall, a suspension no mint finds, a reinstall, or an uninstall of the controller's default owner reaches the bundles within about six minutes; a controller a launch chain relaunched gets them when its credentials are built again.
+  So a new installation of an owner no role names, an uninstall, a suspension no mint finds, a reinstall, or an uninstall of the controller's default owner reaches the bundles within about six minutes; a controller a launch chain relaunched gets them when its credentials are built again.
   An App on `token_command` keeps for the same five minutes the owners its command last released when asked for every installation, timed from the start of that run (`recordOwners` in `internal/appauth/tokencommand.go`), so the refresh runs that listing about once in five minutes for each App, and without `app_operations_url` the boot's key proof takes the owners its logins read released.
   It runs the listing again when a token GitHub refused is forgotten and when the controller's default owner is not in the list, also where a listing that no caller waited for has just finished;
   an owner the broker answers it has no installation on leaves the kept list at once, as a suspended one does with a key.
