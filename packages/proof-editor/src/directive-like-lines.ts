@@ -2,7 +2,7 @@ import { defaultHandlers, type Handle, type Options, type State } from "mdast-ut
 import type { Processor } from "unified";
 import { unsupportedDirectiveReason } from "./block-schema.js";
 
-function readsAsDirective(read: string): boolean {
+export function readsAsDirective(read: string): boolean {
   return unsupportedDirectiveReason(read, 0) !== undefined;
 }
 

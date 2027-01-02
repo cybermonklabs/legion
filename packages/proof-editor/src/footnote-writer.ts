@@ -134,13 +134,33 @@ function definitionHandler(
   return written;
 }
 
+function colonFollows(
+  node: Reference,
+  parent: Parent | undefined,
+  state: State,
+  info: Info
+): boolean {
+  if (parent === undefined || info.after !== ":") return false;
+  const index = indexIn(parent, node, state);
+  const next = parent.children
+    .slice(index + 1, index + 3)
+    .filter((child, position) => position === 0 || child.type !== "html");
+  return state
+    .containerPhrasing({ ...parent, children: next } as Parent, {
+      ...info,
+      before: "]",
+      after: "\n",
+    })
+    .startsWith(":");
+}
+
 function referenceHandler(
   node: Reference,
-  _parent: Parent | undefined,
+  parent: Parent | undefined,
   state: State,
   info: Info
 ): string {
-  const readsAsDefinition = startsLine(node, info) && info.after === ":";
+  const readsAsDefinition = startsLine(node, info) && colonFollows(node, parent, state, info);
   return `${OPENING}${writtenName(node, state)}]${readsAsDefinition ? "\\" : ""}`;
 }
 referenceHandler.peek = () => "[";

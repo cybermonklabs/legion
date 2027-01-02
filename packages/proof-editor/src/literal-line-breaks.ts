@@ -1,20 +1,20 @@
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
-import { directiveLikeLineHandlers } from "./directive-like-lines.js";
+import { directiveLikeLineHandlers, readsAsDirective } from "./directive-like-lines.js";
 import {
   engineReader,
   forgetWrittenHtml,
-  goReadsAsDirective,
   hardBreakHandlers,
   opensHtmlBlock,
   PAST_ANY_BLOCK,
-  startsOnBreakLine,
 } from "./hard-break-before-html.js";
+import { TYPED_OPENING } from "./paragraph-lines.js";
 import { breaksAsSpaces, LINE_BREAK, startsLine, writesOneLine } from "./written-lines.js";
 
 type Parent = NonNullable<Parameters<Handle>[1]>;
 type InlineCode = Parameters<typeof defaultHandlers.inlineCode>[0];
 type Html = Parameters<typeof defaultHandlers.html>[0];
 type Heading = Parameters<typeof defaultHandlers.heading>[0];
+type Paragraph = Parameters<typeof defaultHandlers.paragraph>[0];
 
 interface TreeNode {
   readonly type: string;
@@ -22,56 +22,48 @@ interface TreeNode {
   readonly children?: readonly TreeNode[];
 }
 
-const MARKERS_ALONE = /^[-*_=:|\t ]*$/;
+const ENCODED_SPACE = "&#x20;";
+const LEADING_BLANKS = /^[\t ]+/;
+const BAR_IN_CELL = /(?<!\\)((?:\\\\)*)\|/g;
+const INDENTING_CONTAINERS: readonly string[] = ["blockquote", "footnoteDefinition", "listItem"];
 
-const LITERALS = ["html", "inlineCode"] as const;
-type Literal = (typeof LITERALS)[number];
+const STARTS_WITH_MARKER = /^[\t ]*(?:$|[-#*_=`~<|[+>:\d])/;
+const MAY_OPEN_BLOCK =
+  /^(?:$|#{1,6}(?:[\t ]|$)|[-*+](?:[\t ]|$)|[-*_=|][-*_=:|\t ]*$|`{3}|~{3}|>|:|\[\^|0*1[.)](?:[\t ]|$)|<\/?meta)/i;
+const OPENS_BLOCK = /^(?:$|#{1,6}[\t ]|>|[-*+][\t ]+[^\t ]|0*1[.)][\t ]+[^\t ])/;
 
-interface Lines {
-  readonly doubtful: Set<Literal>;
-  readonly settled: Set<Literal>;
+const ATTEMPTS = ["every line", "safe lines", "plain lines"] as const;
+
+interface Writing {
+  readonly keeps: (typeof ATTEMPTS)[number];
+  doubtful: boolean;
+  broken: boolean;
 }
-const linesOf = new WeakMap<State, Lines>();
+const writingOf = new WeakMap<State, Writing>();
 
-function opensNoBlock(indented: string): boolean {
-  const line = indented.replace(/^[\t ]+/, "");
-  switch (line.charAt(0)) {
-    case "#":
-      return /^#{1,6}[^#\t ]|^#{7}/.test(line);
-    case "-":
-    case "*":
-      return /^.[^\t ]/.test(line) && !MARKERS_ALONE.test(line);
-    case "_":
-    case "=":
-    case "|":
-      return !MARKERS_ALONE.test(line);
-    case "`":
-    case "~":
-      return /^(.)\1?(?!\1)/.test(line);
-    case "<":
-      return !/^<\/?meta/i.test(line) && !opensHtmlBlock(line);
-    case "[":
-      return !line.startsWith("[^");
-    default:
-      return /^\d+[.)][^\t ]|^(?!0*1[.)])\d+[.)]/.test(line);
+function isSafe(line: string): boolean {
+  const bare = line.replace(LEADING_BLANKS, "");
+  if (line.startsWith(PAST_ANY_BLOCK)) return bare !== "" && !bare.startsWith(":");
+  return !MAY_OPEN_BLOCK.test(bare) && !opensHtmlBlock(bare);
+}
+
+function opensBlock(line: string, state: State): boolean {
+  if (isSafe(line)) return false;
+  const bare = line.replace(LEADING_BLANKS, "");
+  return line.slice(0, line.length - bare.length).includes("\t")
+    ? state.stack.some((construct) => INDENTING_CONTAINERS.includes(construct))
+    : OPENS_BLOCK.test(bare) || opensHtmlBlock(bare);
+}
+
+function keepsLine(line: string, state: State): boolean {
+  const writing = writingOf.get(state);
+  if (writing === undefined || !STARTS_WITH_MARKER.test(line)) return true;
+  if (writing.keeps === "plain lines" || (writing.keeps === "safe lines" && !isSafe(line))) {
+    return false;
   }
-}
-
-function withBreaksPutBack(value: string, written: string, joined: string, state: State): string {
-  const lines = written.split(LINE_BREAK);
-  const breaks = value.match(new RegExp(LINE_BREAK, "g")) ?? [];
-  const values = value.split(LINE_BREAK);
-  let settled = values[0] ?? "";
-  let end = lines[0]?.length ?? 0;
-  breaks.forEach((lineBreak, index) => {
-    const line = lines[index + 1] ?? "";
-    const keeps = joined.startsWith(lineBreak, end);
-    const putsBack = !keeps && opensNoBlock(line);
-    if (putsBack) linesOf.get(state)?.doubtful.add("inlineCode");
-    settled += (keeps || putsBack ? lineBreak : " ") + (values[index + 1] ?? "");
-    end += (keeps ? lineBreak.length : 1) + line.length;
-  });
-  return settled;
+  writing.doubtful = true;
+  writing.broken ||= opensBlock(line, state);
+  return true;
 }
 
 function withoutFence(value: string): string {
@@ -85,19 +77,20 @@ function writtenCode(
   state: State,
   info: Info
 ): string {
-  const write = (value: string, as: State) =>
-    defaultHandlers.inlineCode({ ...node, value }, parent, as);
-  if (!LINE_BREAK.test(node.value)) return write(node.value, state);
-  if (writesOneLine(state)) return write(breaksAsSpaces(node.value), state);
   const keepingBreaks = { ...state, unsafe: [] };
-  const fenced = startsLine(node, info) && write(node.value, keepingBreaks).startsWith("```");
-  const value = fenced ? withoutFence(node.value) : node.value;
-  const joined = write(value, state);
-  if (linesOf.get(state)?.settled.has("inlineCode")) return joined;
-  const written = write(value, keepingBreaks);
-  return written === joined
-    ? joined
-    : write(withBreaksPutBack(value, written, joined, state), keepingBreaks);
+  const write = (value: string) =>
+    defaultHandlers.inlineCode({ ...node, value }, parent, keepingBreaks);
+  const written = write(node.value);
+  if (!LINE_BREAK.test(written)) return written;
+  if (writesOneLine(state)) return write(breaksAsSpaces(node.value));
+  const opensFence = startsLine(node, info) && written.startsWith("```");
+  const value = opensFence ? withoutFence(node.value) : node.value;
+  const [, ...later] = write(value).split(LINE_BREAK);
+  const kept = later.map((line) => keepsLine(line, state));
+  let index = 0;
+  return write(
+    value.replace(new RegExp(LINE_BREAK, "g"), (lineBreak) => (kept[index++] ? lineBreak : " "))
+  );
 }
 
 function inlineCodeHandler(...args: Parameters<typeof writtenCode>): string {
@@ -106,22 +99,30 @@ function inlineCodeHandler(...args: Parameters<typeof writtenCode>): string {
 }
 inlineCodeHandler.peek = () => "`";
 
+function holdsWords(parent: Parent | undefined): boolean {
+  return (
+    parent?.type === "paragraph" &&
+    (parent.children ?? []).some(
+      (child) => child.type !== "html" && !(child.type === "text" && child.value.trim() === "")
+    )
+  );
+}
+
 function htmlHandler(node: Html, parent: Parent | undefined, state: State, info: Info): string {
-  if (writesOneLine(state)) return breaksAsSpaces(defaultHandlers.html(node));
-  const written = hardBreakHandlers.html(node, parent, state, info);
-  if (startsOnBreakLine(node, state) || startsLine(node, info)) return written;
-  const [first = "", ...later] = written.split("\n");
-  const indented = later.map((line) => {
-    const bare = line.replace(/^[\t ]+/, "");
-    return /^\p{L}/u.test(bare) || opensNoBlock(bare) ? line : PAST_ANY_BLOCK + bare;
-  });
-  const lines = linesOf.get(state);
-  const refused = state.stack.includes("blockquote") && later.some(goReadsAsDirective);
-  if (!refused && !lines?.settled.has("html")) {
-    if (indented.some((line, index) => line !== later[index])) lines?.doubtful.add("html");
-    return written;
+  if (writesOneLine(state)) {
+    const line = breaksAsSpaces(defaultHandlers.html(node));
+    return state.stack.includes("tableCell") ? line.replace(BAR_IN_CELL, "$1\\|") : line;
   }
-  return [first, ...indented].join("\n");
+  const written = hardBreakHandlers.html(node, parent, state, info);
+  if (startsLine(node, info) && !holdsWords(parent)) return written;
+  const quoted = state.stack.includes("blockquote");
+  const [first = "", ...later] = written.split("\n");
+  return later.reduce((above, line) => {
+    if (keepsLine(line, state)) return `${above}\n${line}`;
+    const bare = line.replace(LEADING_BLANKS, "");
+    const joins = bare === "" || bare.startsWith(quoted ? ":::" : ":");
+    return above + (joins ? " " : `\n${PAST_ANY_BLOCK}`) + bare;
+  }, first);
 }
 htmlHandler.peek = hardBreakHandlers.html.peek;
 
@@ -132,8 +133,11 @@ function literalsIn(node: TreeNode): string[] {
   return (node.children ?? []).flatMap(literalsIn);
 }
 
-function readsWithItsLiterals(written: string, node: TreeNode): boolean {
-  const [block, ...rest] = engineReader.parse(`a ${written}`).children as TreeNode[];
+function readsWithItsLiterals(written: string, node: TreeNode, quoted: boolean): boolean {
+  const indent = quoted ? /^ {0,3}/ : LEADING_BLANKS;
+  const [, ...later] = written.split("\n").map((line) => line.replace(indent, ""));
+  if (later.some((line) => TYPED_OPENING.test(line) || readsAsDirective(line))) return false;
+  const [block, ...rest] = engineReader.parse(written).children as TreeNode[];
   return (
     block?.type === node.type &&
     rest.length === 0 &&
@@ -143,16 +147,17 @@ function readsWithItsLiterals(written: string, node: TreeNode): boolean {
 
 function keepingLiterals(write: Handle): Handle {
   return (node, parent, state, info) => {
-    const lines: Lines = { doubtful: new Set(), settled: new Set() };
-    linesOf.set(state, lines);
-    let written = write(node, parent, state, info);
-    for (const literal of LITERALS) {
-      if (!lines.doubtful.has(literal)) continue;
-      if (readsWithItsLiterals(written, node)) break;
-      lines.settled.add(literal);
-      lines.doubtful.clear();
-      forgetWrittenHtml(state);
+    const first = node.children?.[0];
+    const opening = first === undefined || startsLine(first, info) ? "" : "a ";
+    let written = "";
+    for (const keeps of ATTEMPTS) {
+      const writing: Writing = { keeps, doubtful: false, broken: false };
+      writingOf.set(state, writing);
+      if (keeps !== "every line") forgetWrittenHtml(state);
       written = write(node, parent, state, info);
+      const reads = () =>
+        readsWithItsLiterals(opening + written, node, state.stack.includes("blockquote"));
+      if (!writing.doubtful || (!writing.broken && reads())) break;
     }
     return written;
   };
@@ -172,9 +177,20 @@ function headingHandler(
     : writeHeading(node, parent, state, info);
 }
 
+const paragraphHandler = keepingLiterals((...args) => {
+  const [node, , , info]: [Paragraph, unknown, State, Info] = args;
+  const first = node.children?.[0];
+  const hidesWords =
+    first?.type === "html" &&
+    opensHtmlBlock(first.value) &&
+    startsLine(first, info) &&
+    holdsWords(node);
+  return (hidesWords ? ENCODED_SPACE : "") + directiveLikeLineHandlers.paragraph(...args);
+});
+
 export const literalLineBreakHandlers = {
   heading: headingHandler,
   html: htmlHandler,
   inlineCode: inlineCodeHandler,
-  paragraph: keepingLiterals(directiveLikeLineHandlers.paragraph),
+  paragraph: paragraphHandler,
 };

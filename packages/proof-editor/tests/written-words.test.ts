@@ -70,6 +70,12 @@ const TEXTS: Record<string, readonly string[]> = {
     "[^b]\\: words\n\n[^b]: a",
     "a\\\n[^b]\\: words\n\n[^b]: a",
     "- [^b]\\: words\n\n[^b]: a",
+    "[^b]\\:words **c**\n\n[^b]: a",
+    "[^b]\\:words\n\n[^b]: a",
+    "a\\\n[^b]\\:words\n\n[^b]: a",
+    "> - [^b]\\:words\n\n[^b]: a",
+    "[^b]\\:https://c.test\n\n[^b]: a",
+    "[^b]\\:`c`\n\n[^b]: a",
   ],
   "break-in-code": [
     "a `b\n--c` d",
@@ -85,6 +91,10 @@ const TEXTS: Record<string, readonly string[]> = {
     "a `b\n<c` d",
     "a `b\n[c]: d` e",
     "a `b\n| c` d",
+    "a `b\n+\nc` d",
+    "a `b\n1.\nc` d",
+    "a `b\n\t- c` d",
+    "a `b\n:::\nc` d",
     "a `b\n--c\n-d` e",
     "- a `b\n  --c` d",
     "> a `b\n> --c` d",
@@ -150,7 +160,7 @@ function docOf(type: string, attrs: object | null, ...words: ProseMirrorNode[]):
   return engine.schema.node("doc", null, [engine.schema.node(type, attrs, words)]);
 }
 
-test("break-in-code: a line that can open a block joins the line above it", () => {
+test("break-in-code: a line that opens a block joins the line above it", () => {
   for (const line of [
     "# c",
     "#",
@@ -159,23 +169,19 @@ test("break-in-code: a line that can open a block joins the line above it", () =
     "--",
     "---",
     "* c",
-    "**",
     "+ c",
     "1. c",
     "01) c",
     "> c",
     "<div>",
     "<!-- c",
-    "<meta\tc",
-    "[^c]: d",
+    "<meta\tc=d>",
     "~~~",
     "***",
     "==",
-    "|-|",
-    ":-:",
-    ":::",
+    "",
     "::c",
-    ":-{c}",
+    ":c{d}",
   ]) {
     for (const [last, reads] of [
       ["d", "\nd"],
@@ -195,6 +201,7 @@ test("break-in-code: a line is judged as it is written, after the lines below it
   for (const [words, lines, reads] of [
     ["", ["a", "+", "# b"], "a + # b"],
     ["", ["a", "1.", ":::"], "a 1. :::"],
+    ["", ["a", "-", "- b", "c"], "a - - b\nc"],
     [":1 ", ["a", "# {b}"], "a # {b}"],
   ] as const) {
     const before = words === "" ? [] : [schema.text(words)];
@@ -263,10 +270,33 @@ test("a break that Markdown has no form for is written as a space", async () => 
     ],
     [table(code("a|b\nc")), table(code("a|b c"))],
     [table(words("x "), comment("<!-- a\nb -->")), table(words("x "), comment("<!-- a b -->"))],
+    [table(words("x "), comment("<!-- a|b -->")), table(words("x "), comment("<!-- a\\|b -->"))],
     [docOf("paragraph", null, code("x\na``b`c")), docOf("paragraph", null, code("x a``b`c"))],
+    [docOf("paragraph", null, code("a\n\nb")), docOf("paragraph", null, code("a \nb"))],
+    [docOf("paragraph", null, code("a\n:b{c}")), docOf("paragraph", null, code("a :b{c}"))],
+    [
+      docOf("paragraph", null, words("x "), comment("<!-- a\n\nb\n:c{d} -->")),
+      docOf("paragraph", null, words("x "), comment("<!-- a \nb :c{d} -->")),
+    ],
   ] as const) {
     await expectReadsBack(written, reads);
   }
+});
+
+test("words after a comment that opens the paragraph stay words", async () => {
+  const { schema } = engine;
+  const comment = (value: string) => schema.node("html", { value });
+  for (const [value, reads] of [
+    ["<!-- a -->", "<!-- a -->"],
+    ["<!-- a\nb -->", "<!-- a\nb -->"],
+    ["<!-- a\n\nb -->", "<!-- a \nb -->"],
+  ] as const) {
+    await expectReadsBack(
+      docOf("paragraph", null, comment(value), schema.text("x")),
+      docOf("paragraph", null, schema.text(" "), comment(reads), schema.text("x"))
+    );
+  }
+  await expectReadsBack(docOf("paragraph", null, comment("<!-- a\n\n# b -->")));
 });
 
 test("a text that reads back already keeps its bytes", async () => {
@@ -275,6 +305,7 @@ test("a text that reads back already keeps its bytes", async () => {
     "t ```x\na``b`c```\n",
     "x `a\nb`\n==\n",
     "x <!-- a\nb -->\n=====\n",
+    "| h                  |\n| ------------------ |\n| <!-- a\\\\\\|b\\|c --> |\n",
     "1.\n   | - | - |\n   | - | - |\n",
     "* a\n  | - | - |\n  | - | - |\n",
     "* [x] [^b]: words\n\n[^b]: a\n",

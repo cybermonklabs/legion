@@ -111,10 +111,6 @@ function htmlOnBreakLines(root: TreeNode): ReadonlySet<TreeNode> {
 
 const breakLineHtml = new WeakMap<State, ReadonlySet<TreeNode>>();
 
-export function startsOnBreakLine(html: Html, state: State): boolean {
-  return breakLineHtml.get(state)?.has(html) === true;
-}
-
 function rootHandler(node: Root, parent: Parent | undefined, state: State, info: Info): string {
   breakLineHtml.set(state, htmlOnBreakLines(node));
   return defaultHandlers.root(node, parent, state, info);
@@ -164,7 +160,7 @@ function lineBefore(
   return undefined;
 }
 
-export function goReadsAsDirective(line: string): boolean {
+function goReadsAsDirective(line: string): boolean {
   const read = line.trimStart();
   if (read.startsWith(":::")) return read !== ":::" && !TYPED_OPENING.test(read);
   return /^::[A-Za-z0-9_-]/.test(read) || (/^:[A-Za-z0-9_-]/.test(read) && read.includes("{"));
