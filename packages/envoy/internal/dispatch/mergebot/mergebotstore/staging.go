@@ -355,8 +355,9 @@ func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID,
 // the check wait configured then (mergebot.Bot.CheckWait), whatever the reason the work was lost: a
 // call that resumes the recovery keeps the first wait, whatever wait it passes. The wait is stored
 // rounded up to a whole microsecond, PostgreSQL's interval precision, so the stored wait is never
-// shorter than the bot's. Lost work that an earlier build stored has none of the three: its reason
-// reads as an outside cancel's, its names as not known, and its wait as none, a nil
+// shorter than the bot's. Lost work that a build before 30 December stored has none of the three:
+// its reason reads as an outside cancel's and its names as not known. Lost work that a later build
+// before this one stored has its reason and names but no wait. Either reads its wait as none, a nil
 // StagingPush.CancelCheckWait. A call that names no work, or whose wait is not above zero or rounds
 // up past the largest duration, is refused before it changes anything.
 // A push with a stored timeout has a result, so a call for it stores nothing and answers false,

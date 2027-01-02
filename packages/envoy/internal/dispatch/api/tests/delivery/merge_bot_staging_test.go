@@ -358,10 +358,10 @@ func stagingJSONText(t *testing.T, value any) string {
 // jobs of a stored timeout (timed_out), and its stored lost work (cancel): the reason of the push
 // after it, the pull requests its departures name, the check wait configured when the bot stored
 // the lost work (check_wait, a Go duration), and each lost work with its run and the time the bot
-// stored it, ordered by work. The reason, the names and the wait are as stored: lost work that an
-// earlier build stored has a null reason, null names (not known) and a null check_wait, and lost
-// work stored with no names has an empty list (names none). A push with no lost work has a null
-// cancel, and a push with no stored timeout an empty timed_out.
+// stored it, ordered by work. The reason, the names and the wait are as stored: lost work that a
+// build before 30 December stored has a null reason, null names (not known) and a null check_wait,
+// and lost work stored with no names has an empty list (names none). A push with no lost work has
+// a null cancel, and a push with no stored timeout an empty timed_out.
 func TestMergeBotStagingRouteAnswersEachPushsEndAndItsLostWork(t *testing.T) {
 	t.Parallel()
 	handler, db := testserver.NewTestHandlerWithStore(t)
@@ -417,9 +417,11 @@ func TestMergeBotStagingRouteAnswersEachPushsEndAndItsLostWork(t *testing.T) {
 	}
 }
 
-// A check wait of zero that the journal holds is a recorded wait, so it reads as the duration 0s;
-// only lost work that an earlier build stored, with no wait, reads a null check_wait, and its reason
-// and names, which that build did not store either, read null too.
+// A check wait of zero that the journal holds is a recorded wait, so it reads as the duration 0s.
+// check_wait is null for each lost work that a release before this one stored, whether its reason
+// is null or not: a release before 30 December stored no reason, names or wait, so all three read
+// null, and a later release before this one stored the reason and names but no wait, so only the
+// wait reads null.
 func TestMergeBotStagingRouteGivesAStoredZeroCheckWaitAsADuration(t *testing.T) {
 	t.Parallel()
 	handler, db := testserver.NewTestHandlerWithStore(t)
@@ -428,10 +430,11 @@ func TestMergeBotStagingRouteGivesAStoredZeroCheckWaitAsADuration(t *testing.T) 
 	apitest.SeedExec(t, db, "pushes", `insert into merge_bot_staging_pushes
 		(repo,staging,n,ref,reason,intended_at,sent_at,run,completed_at,timed_out,cancel_reason,cancel_named_pull_requests,cancel_check_wait) values
 		('acme/widgets',$1,1,'automation/merge-bot/z/1','first',$2,$2,41,null,null,'outside_cancel','{}',interval '0'),
-		('acme/widgets',$1,2,'automation/merge-bot/z/2','outside_cancel',$2,$2,42,null,null,null,null,null)`,
+		('acme/widgets',$1,2,'automation/merge-bot/z/2','outside_cancel',$2,$2,42,null,null,null,null,null),
+		('acme/widgets',$1,3,'automation/merge-bot/z/3','outside_cancel',$2,$2,43,null,null,'runs_again','{9}',null)`,
 		id, day.Add(time.Minute))
 	apitest.SeedExec(t, db, "lost work", `insert into merge_bot_staging_cancels (repo,staging,n,run,work,observed_at) values
-		('acme/widgets',$1,1,41,'a-work',$2),('acme/widgets',$1,2,42,'b-work',$2)`, id, day.Add(2*time.Minute))
+		('acme/widgets',$1,1,41,'a-work',$2),('acme/widgets',$1,2,42,'b-work',$2),('acme/widgets',$1,3,43,'c-work',$2)`, id, day.Add(2*time.Minute))
 	report := botDayJSON(t, handler, "staging", "alice", "repo=acme/widgets&day=2026-12-07")
 	stagings, _ := report["stagings"].([]any)
 	if len(stagings) != 1 {
@@ -442,6 +445,8 @@ func TestMergeBotStagingRouteGivesAStoredZeroCheckWaitAsADuration(t *testing.T) 
 			"works": []map[string]any{{"work": "a-work", "run": 41, "observed_at": "2026-12-07T00:02:00Z"}}}},
 		{"n": 2, "completed_at": nil, "timed_out": []string{}, "cancel": map[string]any{"reason": nil, "named": nil, "check_wait": nil,
 			"works": []map[string]any{{"work": "b-work", "run": 42, "observed_at": "2026-12-07T00:02:00Z"}}}},
+		{"n": 3, "completed_at": nil, "timed_out": []string{}, "cancel": map[string]any{"reason": "runs_again", "named": []int{9}, "check_wait": nil,
+			"works": []map[string]any{{"work": "c-work", "run": 43, "observed_at": "2026-12-07T00:02:00Z"}}}},
 	})
 	if got := stagingPushEnds(t, stagings[0]); got != want {
 		t.Errorf("the pushes end as\n%s\nwant\n%s", got, want)

@@ -193,9 +193,11 @@ func TestTheStagingAnswer5088277bGaveReadsCleanThroughTheMirror(t *testing.T) {
 	}
 }
 
-// A push's cancel gives its reason and named as Dispatch stored them. Lost work that an earlier
-// build stored has a null reason and null named (not known), and the mirror reads that clean; a
-// stored empty list (names none) stays an empty list, apart from null.
+// A push's cancel gives its reason, named and check wait as Dispatch stored them. Lost work that a
+// build before 30 December stored has a null reason, null named (not known) and a null check wait;
+// lost work that a later build before the wait's release stored has its reason and named but a null
+// check wait. The mirror reads each clean, and a stored empty list (names none) stays an empty list,
+// apart from null.
 func TestTheMirrorReadsACancelsStoredReasonAndNamesAsStored(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -205,7 +207,8 @@ func TestTheMirrorReadsACancelsStoredReasonAndNamesAsStored(t *testing.T) {
 		wait   any
 		want   string
 	}{
-		{"stored by an earlier build", nil, nil, nil, `{"check_wait":null,"named":null,"reason":null}`},
+		{"stored before 30 December", nil, nil, nil, `{"check_wait":null,"named":null,"reason":null}`},
+		{"stored with a reason and names before the wait was kept", "runs_again", []any{json.Number("101")}, nil, `{"check_wait":null,"named":[101],"reason":"runs_again"}`},
 		{"stored with no names", "outside_cancel", []any{}, "2m0s", `{"check_wait":"2m0s","named":[],"reason":"outside_cancel"}`},
 		{"stored with names", "runs_again", []any{json.Number("101")}, "4m0s", `{"check_wait":"4m0s","named":[101],"reason":"runs_again"}`},
 	} {

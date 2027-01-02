@@ -1201,7 +1201,7 @@ A build-service push never gets `completed_at`: its end is `build.result.recorde
 `named` is as stored (`merge_bot_staging_pushes.cancel_named_pull_requests`): null means Dispatch stored no list (not known), and an empty list means the departures name no pull request.
 Its `check_wait` is the check wait configured when the bot stored the push's first lost work (`DISPATCH_MERGE_BOT_CHECK_WAIT`, stored as `merge_bot_staging_pushes.cancel_check_wait`), a Go duration such as `10m0s`, rounded up to a whole microsecond, and `0s` for a stored zero.
 The bot waits twice that wait only before it gives up on a listed check that has not reported; it records the same wait when it stores lost work for another reason, such as a GitHub run that ended with no result or a build-service run with no result, so `check_wait` does not say that the bot waited.
-`check_wait` is always present and is null only for lost work that a release before it stored, the same lost work whose `reason` and `named` are null.
+`check_wait` is always present. It is null for each lost work that a release before this one stored, whether its `reason` is null or not: a release before 30 December stored no `reason`, `named` or wait, and a later release before this one stored the `reason` and `named` but no wait.
 For a staging that holds a pull request the reader does not see, these works and jobs have empty names, as the staging's `cancels` do.
 Each staging gives `tested_at`, the database time at which the bot stored a `passed` or `lands` verdict (`merge_bot_stagings.tested_at`), as stored.
 It is null for a staging with any other verdict, and for a `passed` or `lands` staging that an earlier build ended before it stored this time.
