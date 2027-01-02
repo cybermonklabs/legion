@@ -376,7 +376,7 @@ func TestSessionMail_TheStart(t *testing.T) {
 				l := *r.svc.list
 				l.SessionListBase = native.SessionListBase{LogID: r.svc.log, ListSeq: r.svc.lists, Write: fmt.Sprintf("%032x", r.svc.lists)}
 				if isElsewhere {
-					l.ListID = "another sign-in"
+					l.ListID = "another-sign-in"
 				}
 				r.svc.list, r.svc.lastWrite = &l, l.Write
 			})

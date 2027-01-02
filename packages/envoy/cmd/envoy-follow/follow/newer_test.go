@@ -347,6 +347,48 @@ func TestNewerCopy_WithoutAWordTheCommandGoesOnAfterAShortTime(t *testing.T) {
 	}
 }
 
+func TestNewerCopy_AWordEndsTheTimeWithoutOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes)
+		saves := func(list uint64, answered []string, topics ...string) {
+			l.host.Save(t.Context(), nativeclient.SessionNews{List: at(list, topics...), Answered: answered}, func(error) {})
+			time.Sleep(time.Minute)
+			synctest.Wait()
+		}
+		l.says(false, false)
+		l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled, LogID: "log", LogSeq: 8})
+		saves(7, nil, pushes, dropped)
+		if l.said("Envoy does not say whether a newer copy of this program runs") != 1 {
+			t.Fatalf("after a minute without a word the command says %q", l.lines)
+		}
+		l.says(false, true)
+		time.Sleep(askedEvery)
+		synctest.Wait()
+		saves(9, wantsChanges(t, "with a word", l.changes, "end "+dropped), pushes)
+
+		l.gives("own", under(10, "notifications.github.acme.app.push", "e-1"))
+		saves(10, nil, pushes, dropped)
+		wantsBodies(t, "while the list holds another copy's topic again", l.bodies())
+		saves(11, wantsChanges(t, "with that topic back", l.changes, "end "+dropped, "end "+dropped), pushes)
+		wantsBodies(t, "once the topic is off", l.bodies(), "e-1")
+	})
+}
+
+func TestNewerCopy_NobodyMissesAWordThatNothingNeeds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes)
+		l.hasItsList()
+		l.says(false, false)
+		for range 12 {
+			time.Sleep(askedEvery)
+			l.gives("own", mailOn("notifications.github.acme.app.push", "e-1"))
+		}
+		if synctest.Wait(); len(l.bodies()) != 12 || l.said("Envoy does not say") != 0 {
+			t.Errorf("the program gets %d of 12 messages, and the command says %q", len(l.bodies()), l.lines)
+		}
+	})
+}
+
 func wantsBodies(t *testing.T, when string, got []string, want ...string) {
 	t.Helper()
 	isRight := len(got) == len(want)

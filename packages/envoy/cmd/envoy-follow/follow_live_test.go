@@ -540,29 +540,30 @@ func TestFollow_AGapThatIsNotTakenComesAgain(t *testing.T) {
 	e.comments(t, "BETA", "more-1")
 	e.comments(t, "ACME", "own-1")
 	older.says(t, "a newer copy of this program runs")
-	newer.isKilled(t)
+	newer.stops(t)
+	first.awaits(t, "own-1, which stands behind more-1", func() bool { return slices.Contains(first.taken("message"), "e-own-1") })
+	if got := e.listOf(t, program); !slices.Equal(got, []string{ownTopic}) {
+		t.Errorf("the list is %q once the older copy goes on, want its own", got)
+	}
 
 	refused := second.gaps()
 	if slices.ContainsFunc(refused, func(p post) bool { return p.EventID != refused[0].EventID }) {
 		t.Errorf("a program that refuses gets %v, want one gap again and again", refused)
 	}
 	newer = e.startsFollowing(t, second, ownTopic, oneMore)
-	second.awaits(t, "the gap again, with its topic still on the list", func() bool {
+	second.awaits(t, "the gap for more-1, which it refuses too", func() bool {
 		return slices.ContainsFunc(second.gaps(), func(p post) bool { return p.EventID != refused[0].EventID })
 	})
-	if len(second.of("e-more-1")) != 0 {
-		t.Error("a message of the topic comes before the gap that the program has not taken")
-	}
 	newer.isKilled(t)
-
-	e.passes(t, 6*time.Minute, program, 0)
-	first.awaits(t, "own-1, which stands behind more-1", func() bool { return slices.Contains(first.taken("message"), "e-own-1") })
-	if got := e.listOf(t, program); !slices.Equal(got, []string{ownTopic}) {
-		t.Errorf("the list is %q once the older copy goes on, want its own", got)
+	if got := e.listOf(t, program); !slices.Contains(got, oneMore) {
+		t.Errorf("the list is %q after the hard kill, want the newer one's topic still on it", got)
 	}
 	second.set(nil, nil)
 	e.startsFollowing(t, second, ownTopic, oneMore)
-	second.awaits(t, "the gap for more-1", func() bool { return len(second.taken("gap")) > 0 })
+	second.awaits(t, "the gap again, with its topic still on the list", func() bool { return len(second.taken("gap")) > 0 })
+	if len(second.of("e-more-1")) != 0 {
+		t.Error("a message of the topic comes before the gap that the program has not taken")
+	}
 	e.comments(t, "BETA", "more-2")
 	second.awaits(t, "more-2", func() bool { return slices.Contains(second.taken("message"), "e-more-2") })
 }
@@ -577,12 +578,12 @@ func TestFollow_ATopicThatEnvoyPutsOffStopsNothing(t *testing.T) {
 	first.awaits(t, "the gap of its first start", func() bool { return len(first.taken("gap")) > 0 })
 	newer := e.startsFollowing(t, second, pushes, ofTheNewer)
 	newer.stops(t)
+	e.sends(t, "github", "notifications.github.acme.app.push", "push-1", "{}")
 
 	testwait.Eventually(t, "the older copy to take the newer one's topic off", func() bool {
 		return slices.Equal(e.listOf(t, program), []string{pushes})
 	})
 	first.awaits(t, "a gap for the time in which another copy had the list", func() bool { return len(first.taken("gap")) == 2 })
-	e.sends(t, "github", "notifications.github.acme.app.push", "push-1", "{}")
 	first.awaits(t, "push-1 while Envoy puts the other topic off", func() bool { return slices.Contains(first.taken("message"), "e-push-1") })
 	if strings.Contains(older.out.String(), "following as") {
 		t.Errorf("the command says which topics it follows while one is put off:\n%s", older.out)
