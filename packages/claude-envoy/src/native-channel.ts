@@ -22,8 +22,8 @@ import {
   answeredByListener,
   changeOfNames,
   stepOfWishes,
+  takenOffIn,
   unlistedWishes,
-  withoutTakenOff,
 } from "@legion/envoy-client/host/session-mail-news"
 import { createToldSilences } from "@legion/envoy-client/host/session-outage"
 import type { SessionRegistry } from "@legion/envoy-client/host/session-registry"
@@ -225,11 +225,12 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       unsent,
       [...unsent.values()].filter((change) => savedHere.has(change) && !agrees(followed, change)),
     )
-    const asks = [...unsaved.values()].filter(({ kind }) => kind === "follow")
-    const kept = withoutTakenOff(view, asks)
+    const isTakenOff = takenOffIn(view)
     settle(
       unsaved,
-      asks.filter((ask) => !kept.includes(ask)),
+      [...unsaved.values()].filter(
+        ({ topic, kind, askedAt }) => kind === "follow" && isTakenOff(topic, askedAt),
+      ),
     )
     await current.registry.sync(view, host.knownTopics())
     host.asks(savedFollows(view).asked)

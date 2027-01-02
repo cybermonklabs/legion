@@ -94,9 +94,9 @@ import {
   stepOfNews,
   stepOfWishes,
   type TopicWish,
+  takenOffIn,
   topicOrder,
   wholeListStep,
-  withoutTakenOff,
 } from "./session-mail-news";
 import {
   COMMAND_NOT_RUN,
@@ -2282,14 +2282,18 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       const wishes = wanted.filter(({ topic }) => topic !== "");
       const refused = wanted.flatMap(({ topic }) => (topic === "" ? [topic] : []));
       if (wishes.length === 0) return { refused };
-      const saveAsks = async (wanted: readonly TopicWish[]): Promise<number> => {
+      const standing = (current: RecordView, asks: readonly TopicWish[]) => {
+        const isTakenOff = takenOffIn(current);
+        return asks.filter(({ topic, wasSaved }) => wasSaved !== true || !isTakenOff(topic));
+      };
+      const saveAsks = async (asks: readonly TopicWish[]): Promise<number> => {
         const current = await view();
-        const asked = withoutTakenOff(current, wanted);
+        const asked = standing(current, asks);
         if (asked.length === 0) return 0;
         const { step, changes } = stepOfWishes(current, asked, newId);
         let left = asked;
         const isSaved = await appendWhile((now) => {
-          left = withoutTakenOff(now, asked);
+          left = standing(now, asked);
           return left.length === asked.length;
         }, step);
         if (!isSaved) return saveAsks(left);

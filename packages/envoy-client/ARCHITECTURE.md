@@ -529,7 +529,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Until Envoy's answer, an end from elsewhere is passed over as well.
   The host cannot tell such an end from the session's own unfollow, so the topic stays, and no message is lost by that.
 
-- An ask for a topic that Envoy takes off while the ask is under way is not saved, and it does not go to Envoy (`withoutTakenOff` in `src/host/session-mail-news.ts`).
+- An ask for a topic that Envoy takes off while the ask is under way is not saved, and it does not go to Envoy (`takenOffIn` in `src/host/session-mail-news.ts`).
   A registration picks its topics from a list that it has read before, and by the save the agent can have read that the session does not follow the topic.
   The rule rests on what the process last knew, and not only on the list at the pick, since the removal can be saved between the two.
   In Claude Code an ask of the agent can wait for an earlier registration, so its time decides: one from before the removal ends with it, and a later one is a new wish.
