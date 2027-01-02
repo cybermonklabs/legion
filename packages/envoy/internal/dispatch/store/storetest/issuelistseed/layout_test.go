@@ -69,8 +69,9 @@ func indexOf(l *layout, key string) int {
 // 17,502, the issues advancing none taking the rest, and the open issues production's share; the
 // subtrees of 869 and 525 issues below their roots at 8,690 and 5,250, each as deep as
 // production's, the parent of 20 and the tree 6 levels deep as production has them, and no issue
-// deeper than production's deepest; and the shares of the issues with a parent and of those with
-// a parent in another project within 1% of Production's. The corpus names the largest subtree, the
+// deeper than production's deepest; in P01, enough issues for the busiest session's check-ins there
+// to fill more than a page of 250 (WriteBoard); and the shares of the issues with a parent and of
+// those with a parent in another project within 1% of Production's. The corpus names the largest subtree, the
 // parent of 20, the tree 6 levels deep and a leaf, and no subtree of 869 or 525 issues, and its walk
 // reader, LargestProjectReader, whom Seed lists on P01 alone. Its share of titles that hold a
 // character outside ASCII is at least production's (843 of 28,591), and Production holds none.
@@ -95,6 +96,9 @@ func TestTheTenfoldProfileHoldsProductionsShapeAtTenTimes(t *testing.T) {
 	}
 	if corpus.LargestProject != "P01" || corpus.Projects[0].Issues != 75580 {
 		t.Errorf("the largest project is %s, want P01 of 75,580 issues", corpus.LargestProject)
+	}
+	if held := corpus.Projects[0].Issues / busiestCheckInEvery; held <= 250 {
+		t.Errorf("WriteBoard gives %s about %d check-ins in P01, want more than the 250 issues of a page", CheckInSession, held)
 	}
 	if want := 163710 * productionOpen / productionIssues; corpus.Open != want {
 		t.Errorf("%d issues are open, want %d (5,012 of 17,502 at 163,710)", corpus.Open, want)
