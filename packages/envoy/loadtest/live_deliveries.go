@@ -31,15 +31,17 @@ const (
 		"to its published_at, which the outbox writes after the bus acknowledged it, so never less than from its commit to that acknowledgement"
 )
 
-const busDeliveriesQuery = `
+func busDeliveriesQuery(relation string) string {
+	return `
 	select count(*),
 	       count(*) filter (where published_at is null),
 	       count(*) filter (where published_at - created_at <= make_interval(secs => $3)),
 	       nullif(percentile_disc(0.99) within group (order by coalesce(extract(epoch from published_at - created_at)::float8, 'infinity')), 'infinity')
-	from public.events
+	from ` + relation + `
 	where created_at >= $1 and created_at < $2
 	  and type <> 'message.withdrawn' and (payload ->> 'pending') is distinct from 'true'
 	  and (published_at is not null or clock_timestamp() - created_at > make_interval(secs => $3))`
+}
 
 func readBusDeliveries(ctx context.Context, pg string, from, to time.Time) *deliveryTimes {
 	unread := func(err error) *deliveryTimes {
@@ -50,8 +52,12 @@ func readBusDeliveries(ctx context.Context, pg string, from, to time.Time) *deli
 		return unread(err)
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	relation, err := byEventDelivery(ctx, conn, eventsRelation, deliveryRelation)
+	if err != nil {
+		return unread(err)
+	}
 	var d deliveryTimes
-	if err := conn.QueryRow(ctx, busDeliveriesQuery, from, to, liveDeliveryLimit).Scan(&d.Count, &d.Unpublished, &d.WithinLimit, &d.P99S); err != nil {
+	if err := conn.QueryRow(ctx, busDeliveriesQuery(relation), from, to, liveDeliveryLimit).Scan(&d.Count, &d.Unpublished, &d.WithinLimit, &d.P99S); err != nil {
 		return unread(err)
 	}
 	return &d

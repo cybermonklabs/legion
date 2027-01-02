@@ -35,6 +35,7 @@ const searchCoveragePath = "/api/v1/search/coverage"
 
 const (
 	sqlUnpublishedEvents       = "select count(*) from public.events where published_at is null"
+	sqlUnpublishedInState      = "select (select count(*) from public.event_delivery_outstanding) + (select count(*) from public.event_delivery where type in ('subscription.remove_requested', 'subscription.removed') and payload ->> 'pending' = 'true' and published_at is null)"
 	sqlVacuumAnalyze           = "vacuum analyze"
 	sqlNoStatementTimeout      = "set statement_timeout = 0"
 	sqlRequestKeysTable        = "select to_regclass('public.request_keys') is not null"
@@ -234,8 +235,7 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 	if err := f.waitUpkeep(ctx, db); err != nil {
 		return err
 	}
-	f.lg.Print("waiting for the outbox to publish every seed event")
-	if err := f.waitZero(ctx, db, sqlUnpublishedEvents, "the outbox still holds %d unpublished events"); err != nil {
+	if err := f.waitPublished(ctx, db); err != nil {
 		return err
 	}
 	if err := f.waitBootWork(ctx, db); err != nil {
@@ -280,6 +280,18 @@ func (f seedFinisher) settle(ctx context.Context, db pgSession) error {
 	}
 	f.lg.Print("done")
 	return nil
+}
+
+func (f seedFinisher) waitPublished(ctx context.Context, db pgSession) error {
+	f.lg.Print("waiting for the outbox to publish every seed event")
+	var unpublished string
+	if err := f.bounded(ctx, "", func(ctx context.Context) (err error) {
+		unpublished, err = byEventDelivery(ctx, db, sqlUnpublishedEvents, sqlUnpublishedInState)
+		return err
+	}); err != nil {
+		return err
+	}
+	return f.waitZero(ctx, db, unpublished, "the outbox still holds %d unpublished events")
 }
 
 func (f seedFinisher) waitZero(ctx context.Context, db pgSession, query, pending string) error {

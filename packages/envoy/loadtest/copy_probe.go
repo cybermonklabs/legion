@@ -458,12 +458,7 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 	}, &answerCommentB); err != nil {
 		return fmt.Errorf("answers-poll %s comment: %w", probeProjectB, err)
 	}
-	if _, err := database.Pool.Exec(ctx, `
-		update events
-		set published_destinations = array_append(coalesce(published_destinations, '{}'), $1::text)
-		where type = 'comment.created' and payload->>'id' = any($2)
-		  and not (published_destinations @> array[$1::text])
-	`, sessionTopic, []string{answerCommentA.ID, answerCommentB.ID}); err != nil {
+	if err := plantCommentDeliveries(ctx, database.Pool, sessionTopic, answerCommentA.ID, answerCommentB.ID); err != nil {
 		return fmt.Errorf("plant answers-poll session delivery: %w", err)
 	}
 
@@ -517,6 +512,29 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 		AnswersSession: answersSession,
 	}
 	return nil
+}
+
+const (
+	sqlPlantInEvents = `
+		update events
+		set published_destinations = array_append(coalesce(published_destinations, '{}'), $1::text)
+		where type = 'comment.created' and payload->>'id' = any($2)
+		  and not (published_destinations @> array[$1::text])`
+	sqlPlantInState = `
+		update event_delivery_state s
+		set published_destinations = array_append(coalesce(s.published_destinations, '{}'), $1::text)
+		from events e
+		where e.id = s.id and e.type = 'comment.created' and e.payload->>'id' = any($2)
+		  and not (s.published_destinations @> array[$1::text])`
+)
+
+func plantCommentDeliveries(ctx context.Context, db pgSession, topic string, comments ...string) error {
+	plant, err := byEventDelivery(ctx, db, sqlPlantInEvents, sqlPlantInState)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(ctx, plant, topic, comments)
+	return err
 }
 
 func setProbeProjects(ctx context.Context, tx pgx.Tx, visibility string) ([]string, error) {

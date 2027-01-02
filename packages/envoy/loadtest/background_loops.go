@@ -129,8 +129,9 @@ var backgroundLoops = []backgroundLoopDef{
 	},
 	{
 		name: "outbox publisher", unit: "events", tables: []string{"events"},
-		count: `select count(*) from events where published_at is null and (payload ->> 'pending') is distinct from 'true'`,
-		class: classPhase, why: "step 1 waits for the outbox to publish every event; step 3's logged writes append events " +
+		count:        `select count(*) from events where published_at is null and (payload ->> 'pending') is distinct from 'true'`,
+		countInState: `select count(*) from event_delivery_outstanding`,
+		class:        classPhase, why: "step 1 waits for the outbox to publish every event; step 3's logged writes append events " +
 			"(events.Broker.QueueAppendWithLogins), and marking a published event unpublished would send it again",
 		drain: &phaseDrain{bound: 5 * time.Minute,
 			how: "the publisher, woken at each commit, publishes every event past its cursor (outbox's publisher)"},
