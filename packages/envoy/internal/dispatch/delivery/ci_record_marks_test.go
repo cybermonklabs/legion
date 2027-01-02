@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -57,7 +59,6 @@ type recordWatchRig struct {
 	listener *cirecordtest.Store
 	conn     *natsgo.Conn
 	attaches atomic.Int64
-	barriers atomic.Uint64
 	between  atomic.Pointer[func()]
 	keyed    *Intake
 }
@@ -194,7 +195,8 @@ func (r *recordWatchRig) settle(number int, sha string, claimed cirecord.State) 
 func (r *recordWatchRig) barrier() {
 	r.t.Helper()
 	before, _ := r.expiresAt(sentinelPull)
-	r.record(sentinelPull, watchH1, "sentinel", 5000+r.barriers.Add(1), "in_progress", "")
+	r.put(sentinelPull, watchH1, cirecord.State{Owner: "acme", Repo: "tools", Number: strconv.Itoa(sentinelPull), SHA: watchH1,
+		Checks: map[string]cirecord.Check{"sentinel": {Name: "sentinel", CheckRunID: 5000, Status: "in_progress"}}})
 	waitFor(r.t, func() bool {
 		at, kept := r.expiresAt(sentinelPull)
 		return kept && at.After(before)
@@ -675,6 +677,129 @@ func TestTheRecordWatchStartsAgainOnceItsReadOfTheRecordsFallsSilent(t *testing.
 	r.awaitAttaches(1)
 	if made, logged := reads(), silences(); made != 1 || logged != 1 {
 		t.Fatalf("after its silence the watch read the records %d times more and logged %d silences, want one of each", made, logged)
+	}
+}
+
+func TestTheRecordWatchAttachesBesideADamagedRecord(t *testing.T) {
+	t.Parallel()
+	for name, newest := range map[string]bool{"the newest record": true, "an older record": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server, url := testnats.Start(t)
+			r := newRecordWatchRig(t, url)
+			r.openBucket()
+			recordDamaged := func() { r.record(betweenPull, watchH1, "acme-unit", 770, "in_progress", "") }
+			if !newest {
+				recordDamaged()
+			}
+			r.record(watchedPull, watchH1, "job-a", 901, "completed", "success")
+			r.fold(1, "2026-12-10T23:00:35Z")
+			r.settle(watchedPull, watchH1, r.claim(watchedPull, watchH1))
+			if newest {
+				recordDamaged()
+			}
+			settled := r.state(watchedPull, watchH1)
+			stored, err := r.bucket().Get(testnats.Context(t), watchKey(betweenPull, watchH1))
+			if err != nil {
+				t.Fatalf("read the record of acme/tools#%d: %v", betweenPull, err)
+			}
+			server.FlipStored(t, "KV_"+cievidence.BucketName, stored.Value())
+			r.conn = testnats.Connect(t, server.URL())
+
+			timers := fakeIntakeClock()
+			tuningFor(t).clock = timers
+			r.startWatchOnly(r.pool, server.URL())
+			testwait.Until(t, "the watch to read the whole record (its limit on silence armed twice)", func() (int, bool) {
+				arms := timers.Arms()
+				return arms, arms >= 2
+			})
+			timers.Advance(envoybustest.BackoffScanIdleTimeout)
+			r.awaitAttaches(1)
+
+			r.row("a write that adds nothing to the record that the watch read at its attach", false, func() { r.put(watchedPull, watchH1, settled) })
+			r.row("a write that starts a run", true, func() {
+				settled.Checks = map[string]cirecord.Check{"job-b": {Name: "job-b", CheckRunID: 902, Status: "in_progress"}}
+				r.put(watchedPull, watchH1, settled)
+			})
+		})
+	}
+}
+
+func TestTheRecordWatchWarnsOnceOfARecordThatItCannotRead(t *testing.T) {
+	t.Parallel()
+	value := func(number int) string {
+		encoded, err := json.Marshal(cirecord.State{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number), SHA: watchH1,
+			Runs: map[string][]cirecord.Check{"job-a": {{Name: "job-a", CheckRunID: 901, Status: "completed", Conclusion: "success"}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
+	first, damaged, last := watchKey(watchedPull, watchH1), watchKey(betweenPull, watchH1), watchKey(sentinelPull, watchH1)
+	server, _ := testnats.Start(t)
+	open := func() bus.KeyValue {
+		t.Helper()
+		conn := testnats.Connect(t, server.URL())
+		js, err := conn.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Storage: natsgo.FileStorage}); err != nil {
+			t.Fatal(err)
+		}
+		kv, err := bus.OpenKeyValue(testwait.Context(t), conn, js, bus.CIStateBucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return kv
+	}
+	kv := open()
+	for _, number := range []int{watchedPull, betweenPull, sentinelPull} {
+		if _, err := kv.Put(watchKey(number, watchH1), []byte(value(number))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changeDamage := func() {
+		t.Helper()
+		server.FlipStored(t, "KV_"+bus.CIStateBucket, []byte(value(betweenPull)))
+		kv = open()
+	}
+	changeDamage()
+	logs, watch, unread := captureIntakeLogs(t), &recordWatch{tuning: tuningFor(t)}, map[string]bool{}
+	read := func(silent bool, want ...string) {
+		t.Helper()
+		timers, done := fakeIntakeClock(), make(chan error, 1)
+		watch.tuning.clock = timers
+		var facts recordFacts
+		go func() {
+			var err error
+			facts, err = watch.refillRecordFacts(testwait.Context(t), kv, unread)
+			done <- err
+		}()
+		if silent {
+			testwait.Until(t, "the read to take each whole record", func() (int, bool) {
+				arms := timers.Arms()
+				return arms, arms > len(want)
+			})
+			timers.Advance(envoybustest.BackoffScanIdleTimeout)
+		}
+		if err := testwait.Receive(t, "the read of the CI records to end", done); err != nil {
+			t.Fatalf("read the CI records: %v", err)
+		}
+		if got := slices.Sorted(maps.Keys(facts)); !slices.Equal(got, want) {
+			t.Errorf("the read holds the facts of %v, want %v", got, want)
+		}
+		warned := slices.DeleteFunc(logs(), func(line map[string]any) bool { return line["level"] != "WARN" })
+		if len(warned) != 1 || warned[0]["bucket"] != bus.CIStateBucket || warned[0]["key"] != damaged {
+			t.Errorf("the reads so far warned %v, want one line that names %s and %s", warned, bus.CIStateBucket, damaged)
+		}
+	}
+	read(true, first, last)
+	read(true, first, last)
+	changeDamage()
+	read(false, first, damaged, last)
+	if len(unread) != 0 {
+		t.Errorf("the watch counts %v as unread once the bucket holds them whole, want none", unread)
 	}
 }
 

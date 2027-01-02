@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"strconv"
 	"sync"
 	"time"
@@ -46,10 +47,10 @@ type recordWatch struct {
 func (w *recordWatch) run(ctx context.Context) {
 	backoff := recordWatchBackoff()
 	wait := backoff.Next()
-	failing := ""
+	failing, unread := "", map[string]bool{}
 	for {
 		changed := w.nats.ConnectionChanged()
-		err := w.watch(ctx, changed)
+		err := w.watch(ctx, changed, unread)
 		if ctx.Err() != nil {
 			return
 		}
@@ -77,7 +78,7 @@ func (w *recordWatch) run(ctx context.Context) {
 
 var errRecordWatchNotConnected = errors.New("the NATS client is not connected")
 
-func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error {
+func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}, unread map[string]bool) error {
 	conn := w.nats.Connection()
 	if conn == nil || !conn.IsConnected() {
 		return errRecordWatchNotConnected
@@ -103,7 +104,7 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 		eventline.APIError("recordWatch.watch", "CONSUMER.DELETE", watcher.Stop())
 		go bus.DrainWatcher(watcher)
 	}()
-	seen, err := refillRecordFacts(ctx, kv, w.tuning.clock)
+	seen, err := w.refillRecordFacts(ctx, kv, unread)
 	if err != nil {
 		return err
 	}
@@ -222,42 +223,25 @@ func runsDigest(runs map[string][]cistore.Check) uint64 {
 	return digest
 }
 
-func refillRecordFacts(ctx context.Context, kv bus.KeyValue, idleClock intakeClock) (recordFacts, error) {
-	reading, stop := context.WithCancel(ctx)
-	defer stop()
-	watcher, err := kv.WatchKeys(reading, recordWatchKeys)
-	if err != nil {
-		return nil, fmt.Errorf("read the CI records' suites: %w", err)
-	}
-	defer func() {
-		eventline.APIError("refillRecordFacts", "CONSUMER.DELETE", watcher.Stop())
-		go bus.DrainWatcher(watcher)
-	}()
-	seen := recordFacts{}
-	silent := idleClock.NewTimer(kvwatch.BackoffScanIdleTimeout)
-	defer silent.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-silent.C():
-			return nil, fmt.Errorf("the read of the CI records' suites delivered nothing for %s before its end marker: %w", kvwatch.BackoffScanIdleTimeout, kvwatch.ErrScanTimedOut)
-		case entry, open := <-watcher.Updates():
-			if !open {
-				return nil, errors.New("the read of the CI records' suites ended before it had read every record")
-			}
-			if entry == nil {
-				return seen, nil
-			}
-			silent.Reset(kvwatch.BackoffScanIdleTimeout)
-			if entry.Operation() != jetstream.KeyValuePut {
-				continue
-			}
-			if st, kept, err := cistore.DecodeState(kvwatch.JetStreamEntry(entry)); err == nil && kept {
-				seen.see(entry.Key(), st, entry.Created())
-			}
+func (w *recordWatch) refillRecordFacts(ctx context.Context, kv bus.KeyValue, unread map[string]bool) (recordFacts, error) {
+	seen, left := recordFacts{}, map[string]bool{}
+	_, err := kvwatch.ScanExistingKeysOn(ctx, kv, recordWatchKeys, "the CI records' suites", kvwatch.BackoffScanIdleTimeout, w.tuning.clock, w.tuning.log, func(entry kvwatch.Entry) error {
+		if st, kept, err := cistore.DecodeState(entry); err == nil && kept {
+			seen.see(entry.Key, st, entry.Created)
 		}
+		return nil
+	}, kvwatch.ScanOnUnread(func(key string) {
+		left[key] = true
+		if !unread[key] {
+			unread[key] = true
+			w.tuning.log.Warn("dispatch delivery: the CI record watch goes on without a record that the bucket's leader lists and cannot read", "bucket", kv.Bucket(), "key", key)
+		}
+	}))
+	if err != nil {
+		return nil, err
 	}
+	maps.DeleteFunc(unread, func(key string, _ bool) bool { return !left[key] })
+	return seen, nil
 }
 
 func (f recordFacts) see(key string, st cistore.State, put time.Time) bool {
