@@ -86,6 +86,7 @@ go_test(
         "list_test.go",
         "list_turns_live_test.go",
         "list_turns_test.go",
+        "lists_of_the_log_live_test.go",
         "login_life_live_test.go",
         "mail_calls_rig_test.go",
         "mail_live_test.go",
@@ -176,7 +177,10 @@ go_test(
 )
 
 _LIVE_PARTS = {
-    "all_new": ["TestEachSessionGoesOnWhereAllThreeStoresAreNew"],
+    "all_new": [
+        "TestEachSessionGoesOnWhereAllThreeStoresAreNew",
+        "TestFanoutStartsFromTheListsThatTheLogAloneHolds",
+    ],
     "backup": [
         "TestListsFromABackup",
         "TestTheLogLacksTheNewestList",
