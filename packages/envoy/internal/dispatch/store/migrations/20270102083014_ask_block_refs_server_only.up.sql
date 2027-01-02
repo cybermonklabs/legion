@@ -1,8 +1,3 @@
--- 20270102083014_ask_block_refs_server_only.up.sql: no request reads or writes ask_block_refs any more, since text_links holds the links.
---
--- The functions that keep this table right run as its owner, and each other login reads it as before.
-set local lock_timeout = '500ms';
-alter table only "public"."ask_block_refs" enable row level security;
-create policy dispatch_row_security on "public"."ask_block_refs" to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on "public"."ask_block_refs" using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
-revoke select, insert, update, delete on "public"."ask_block_refs" from dispatch_app;
+-- replaces: 20270102083014_ask_block_refs_server_only.up.sql sha256:374bd072990733f17eff9bca1e20b5307da32909055344c525365963c76cbe3b
+-- Taken back before it ran in production. A database that ran the first text keeps what it did.
+select 1;

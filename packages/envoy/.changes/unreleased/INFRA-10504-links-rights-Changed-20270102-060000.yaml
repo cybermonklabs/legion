@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  Requests to Dispatch have no rights any more on the four older tables of links (`refs`, `block_refs`, `comment_block_refs` and `ask_block_refs`), since `text_links` holds every link. The server still keeps the four tables right as their owner, and the logins that read or dump the database read them as before. On a database that holds links, the first migration of this change refuses until the release before this one has run there with no older server beside it and its comparison of both places has found no difference: `compared_at` of the row `text_links` in `table_copies` then holds a time. The release before goes on serving after such a refusal.
-time: 2027-01-02T06:00:00Z
-custom:
-  Issue: INFRA-10504

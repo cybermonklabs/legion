@@ -1,8 +1,3 @@
--- 20270102083011_refs_server_only.up.sql: no request reads or writes refs any more, since text_links holds the links.
---
--- The functions that keep this table right run as its owner, and each other login reads it as before.
-set local lock_timeout = '500ms';
-alter table only "public"."refs" enable row level security;
-create policy dispatch_row_security on "public"."refs" to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on "public"."refs" using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
-revoke select, insert, update, delete on "public"."refs" from dispatch_app;
+-- replaces: 20270102083011_refs_server_only.up.sql sha256:dfe36332c2dddec13b1dd3d515ff2964c6f53c54eea68517d7c1dfff8000a188
+-- Taken back before it ran in production. A database that ran the first text keeps what it did.
+select 1;
