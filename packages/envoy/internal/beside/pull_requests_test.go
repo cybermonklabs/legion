@@ -203,8 +203,11 @@ func TestAnUnseenHeadIsShownAndAReplacedHeadCanBecomeCurrentAgain(t *testing.T) 
 	i.Receive(frame(t, 5, event))
 	i.done(5)
 	i.Receive(frame(t, 6, pullRequestPush(t, "b-again", headA, headB, "2026-12-30T05:00:06Z")))
-	i.Receive(frame(t, 7, event))
 	i.waitPut("head-unseen", "head-b")
+	i.isSaved(event.EventID)
+	i.Receive(frame(t, 7, event))
+	i.done(7)
+	i.read(func() { require.Len(t, i.put, 2) })
 }
 
 func TestChecksShowChangedResultsInArrivalOrder(t *testing.T) {
@@ -1050,19 +1053,22 @@ func TestAReopenKeepsIndependentRemovals(t *testing.T) {
 	require.Contains(t, l.wants().topicForms(), pullTopic)
 }
 
-func TestAnUndisplayedSettlementDoesNotAdvancePublicationOrder(t *testing.T) {
+func TestADuplicatePassPreventsAnOlderContradictoryCard(t *testing.T) {
 	t.Parallel()
 	i := startMail(t)
 	i.following(pullTopic + ".>")
-	fail := checkRun{"lint", "failed", "current"}
-	i.Receive(frame(t, 1, settlementWithRun(t, "failed", 100, 1, fail)))
-	i.isSaved("failed")
-	unchanged := settlementWithRun(t, "unchanged", 102, 3, fail)
-	unchanged.IssuedAt++
+	pass := checkRun{"lint", "passed", "current"}
+	first := settlementWithRun(t, "pass", 100, 1, pass)
+	i.Receive(frame(t, 1, first))
+	i.isSaved(first.EventID)
+	unchanged := settlementWithRun(t, "unchanged", 102, 3, pass)
+	unchanged.IssuedAt = first.IssuedAt + 20
 	i.Receive(frame(t, 2, unchanged))
-	i.Receive(frame(t, 3, settlementWithRun(t, "late-pass", 101, 2, checkRun{"lint", "passed", "current"})))
-	i.done(2)
-	i.waitPut("failed", "late-pass")
+	failure := settlementWithRun(t, "late-fail", 101, 2, checkRun{"lint", "failed", "current"})
+	failure.IssuedAt = first.IssuedAt + 10
+	i.Receive(frame(t, 3, failure))
+	i.done(2, 3)
+	i.read(func() { require.Len(t, i.put, 1) })
 }
 
 func TestAnExplicitPushCanRestoreAReplacedHeadAtTheSameTime(t *testing.T) {
@@ -1760,4 +1766,161 @@ func TestAnUndatedCloseCannotOverrideAReopen(t *testing.T) {
 	i.isSaved("close")
 	require.Empty(t, ended)
 	i.read(func() { require.NotContains(t, text(i.put[1]), "stops following") })
+}
+
+func TestAnOversizedFailureNoticeDoesNotSuppressThePass(t *testing.T) {
+	t.Parallel()
+	i := startMail(t)
+	i.following(pullTopic + ".>")
+	i.Receive(frame(t, 1, pullRequestEvent(t, "open", "opened", headA)))
+	pass := checksSettled(t, "pass", headA, false, checkRun{"lint", "passed", "current"})
+	notice := listenerwire.Envelope{
+		Source: "envoy", EventID: "oversized", Topic: checksTopic, IssuedAt: pass.IssuedAt + 1000,
+		Payload: `{"reason":"too_large","event_id":"failure","source":"github","original_topic":"notifications.github.o.r.pr.5.checks","payload_summary":"checks settled on o/r#5 @ aaaaaaa: 0 passed, 1 failed, 0 cancelled, 0 skipped"}`,
+	}
+	i.Receive(frame(t, 2, notice))
+	require.Contains(t, text(i.one()), "\nresult: failed\n")
+	i.isSaved("failure")
+	i.Receive(frame(t, 3, pass))
+	i.read(func() {
+		require.Len(t, i.put, 2)
+		require.Contains(t, text(i.put[1]), "\nresult: passed\n")
+	})
+}
+
+func TestARestoredHeadOffersItsLatestSuppressedSettlement(t *testing.T) {
+	t.Parallel()
+	i := startMail(t)
+	i.following(pullTopic + ".>")
+	i.Receive(frame(t, 1, pullRequestPush(t, "to-b", headA, headB, "2026-12-30T05:00:02Z")))
+	pass := checksSettled(t, "pass", headA, false, checkRun{"lint", "passed", "current"})
+	failure := checksSettled(t, "failure", headA, false, checkRun{"lint", "failed", "current"})
+	pass.IssuedAt = failure.IssuedAt + 1
+	i.Receive(frame(t, 2, pass))
+	i.Receive(frame(t, 3, failure))
+	i.done(2, 3)
+	i.read(func() { require.Empty(t, i.put) })
+	i.Receive(frame(t, 4, pullRequestPush(t, "back-to-a", headB, headA, "2026-12-30T05:00:03Z")))
+	i.read(func() {
+		require.Len(t, i.put, 1)
+		require.Equal(t, pass.EventID, i.put[0].ID)
+		require.Contains(t, text(i.put[0]), "\nresult: passed\n")
+	})
+}
+
+func TestASavedPassStillSuppressesAnOlderRetriedFailureAfterRestart(t *testing.T) {
+	t.Parallel()
+	names := filepath.Join(t.TempDir(), "names")
+	i := startMailWith(t, names)
+	i.following(pullTopic + ".>")
+	failure := checksSettled(t, "failure", headA, false, checkRun{"lint", "failed", "current"})
+	pass := checksSettled(t, "pass", headA, false, checkRun{"lint", "passed", "current"})
+	pass.IssuedAt = failure.IssuedAt + 1
+	i.Receive(frame(t, 1, failure))
+	waiting := i.one()
+	allowed, _ := waiting.canWrite()
+	require.True(t, allowed)
+	waiting.writeFailed()
+	i.Receive(frame(t, 2, pass))
+	i.isSaved(pass.EventID)
+	i.done(2)
+
+	restarted := startMailWith(t, names)
+	restarted.following(pullTopic + ".>")
+	restarted.Receive(frame(t, 1, failure))
+	restarted.done(1)
+	restarted.read(func() { require.Empty(t, restarted.put) })
+}
+
+func TestAQueuedChecksCardUsesTheNewExactFollowAtHandoff(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.stop()
+	r := join(t, h)
+	i := startMail(t)
+	i.cfg.Put = r.Put
+	i.following(pullTopic + ".>")
+	i.Receive(frame(t, 1, checksSettled(t, "pass", headA, false, checkRun{"lint", "passed", "current"})))
+	i.following(pullTopic+".>", checksTopic)
+	i.Receive(frame(t, 2, pullRequestPush(t, "to-b", headA, headB, "2026-12-30T05:00:02Z")))
+	h.start()
+	h.waitFor("pass")
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	require.Contains(t, h.texts["pass"], `"check_run_details"`)
+}
+
+func TestATiedReopenRestoresFollowsAfterTheUnsubscribeCompleted(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	const wide = "notifications.github.o.r.pr.>"
+	answer := func(string, map[string]any) (int, any) { return http.StatusOK, registeredAnswer(wide) }
+	l, _ := startLink(t, dir, answer)
+	require.NoError(t, l.change(func(a *asked) { a.Topics = []string{wide, checksTopic} }))
+	closed := datedPullRequestEvent(t, pullRequestEvent(t, "close", "closed", headA))
+	i := startMail(t)
+	i.cfg.EndFollows = l.endFollows
+	i.cfg.CurrentFollows = func(registered []string) followSnapshot { return l.wants().followsIn(registered) }
+	i.following(wide, pullTopic, checksTopic)
+	i.Receive(frame(t, 1, closed))
+	i.isSaved(closed.EventID)
+	require.NoError(t, l.register(t.Context()))
+	require.Equal(t, []string{wide}, l.wants().Topics)
+	require.Empty(t, l.wants().ending())
+
+	restarted, _ := startLink(t, dir, answer)
+	j := startMail(t)
+	j.cfg.ReopenFollows = restarted.reopenFollows
+	j.following(wide)
+	reopen := datedPullRequestEvent(t, pullRequestEvent(t, "reopen", "reopened", headA))
+	j.Receive(frame(t, 2, reopen))
+	j.isSaved(reopen.EventID)
+	require.ElementsMatch(t, []string{wide, checksTopic}, restarted.wants().Topics)
+	require.Contains(t, restarted.wants().topicForms(), pullTopic)
+}
+
+func TestAnOlderBaseRemovalKeepsTheBaseOfAFollowAwaitingRestoration(t *testing.T) {
+	t.Parallel()
+	l, _ := startLink(t, t.TempDir(), func(string, map[string]any) (int, any) {
+		return http.StatusOK, registeredAnswer()
+	})
+	requested := time.Date(2026, 12, 30, 5, 0, 0, 0, time.UTC)
+	askedAt := requested.Add(3 * time.Second).UnixMilli()
+	require.NoError(t, l.change(func(a *asked) {
+		a.Topics = []string{checksTopic}
+		a.Since = map[string]int64{checksTopic: askedAt}
+	}))
+	i := startMail(t)
+	i.cfg.EndFollows, i.cfg.ReopenFollows = l.endFollows, l.reopenFollows
+	i.cfg.CurrentFollows = func(registered []string) followSnapshot { return l.wants().followsIn(registered) }
+	i.following(pullTopic, checksTopic)
+	closed := pullRequestEvent(t, "close", "closed", headA)
+	closed.IssuedAt = askedAt + 1000
+	i.Receive(frame(t, 1, datedPullRequestEvent(t, closed)))
+	i.isSaved(closed.EventID)
+	require.Empty(t, l.wants().Topics)
+	require.NoError(t, l.removalAsked(removalRequest{Topics: []string{pullTopic}, At: requested}))
+	reopened := pullRequestEvent(t, "reopen", "reopened", headA)
+	reopened.IssuedAt = closed.IssuedAt + 1000
+	i.Receive(frame(t, 2, datedPullRequestEvent(t, reopened)))
+	i.isSaved(reopened.EventID)
+	require.Equal(t, []string{checksTopic}, l.wants().Topics)
+	require.ElementsMatch(t, []string{pullTopic, checksTopic}, l.wants().topicForms())
+}
+
+func TestAQueuedFullSHAKeepsAnAmbiguousCutResultVisible(t *testing.T) {
+	t.Parallel()
+	i := startMail(t)
+	i.following(pullTopic + ".>")
+	i.Receive(frame(t, 1, pullRequestPush(t, "to-b", headA, headB, "2026-12-30T05:00:02Z")))
+	headC := headA[:7] + headB[7:]
+	i.Receive(frame(t, 2, checksSettled(t, "queued", headC, false, checkRun{"lint", "failed", "current"})))
+	cut := checksSettled(t, "cut-pass", "", false, checkRun{"lint", "passed", "current"})
+	cut.PayloadSummary = "checks settled on o/r#5 @ aaaaaaa: 1 passed, 0 failed, 0 cancelled, 0 skipped"
+	cut = editedPayload(t, cut, func(p map[string]any) { p["body_truncated"] = true })
+	i.Receive(frame(t, 3, cut))
+	i.read(func() {
+		require.Len(t, i.put, 2)
+		require.Contains(t, text(i.put[1]), "\nresult: passed\n")
+	})
 }

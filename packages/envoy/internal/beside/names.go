@@ -28,14 +28,23 @@ type names struct {
 	known   map[string]string
 	closing map[string][]string
 	shown   remembered[struct{}]
+	checks  remembered[shownChecks]
 }
 
 type named struct {
-	At           time.Time `json:"at"`
-	ID           string    `json:"id"`
-	Names        []string  `json:"names"`
-	CloseFollows []string  `json:"close_follows,omitempty"`
-	Shown        bool      `json:"settlement_shown,omitempty"`
+	At           time.Time     `json:"at"`
+	ID           string        `json:"id"`
+	Names        []string      `json:"names"`
+	CloseFollows []string      `json:"close_follows,omitempty"`
+	Shown        bool          `json:"settlement_shown,omitempty"`
+	Checks       *checkReceipt `json:"checks,omitempty"`
+}
+
+type checkReceipt struct {
+	Key         string       `json:"commit"`
+	Result      checksResult `json:"result"`
+	Failing     [32]byte     `json:"failing"`
+	ConfirmedAt int64        `json:"confirmed_at"`
 }
 
 func openNames(file string, log *slog.Logger) *names {
@@ -67,6 +76,12 @@ func openNames(file string, log *slog.Logger) *names {
 		}
 		if one.Shown {
 			n.shown.put(one.ID, struct{}{})
+		}
+		if receipt := one.Checks; receipt != nil {
+			n.checks.put(receipt.Key, shownChecks{
+				last:        shownSettlement{checkResult: checkResult{receipt.Result, receipt.Failing}},
+				confirmedAt: receipt.ConfirmedAt,
+			})
 		}
 	}
 	if kept.Len() == len(data) {
@@ -133,18 +148,27 @@ func (n *names) settlementShown(id string) bool {
 	return shown
 }
 
-func (n *names) confirmSettlement(id string) (bool, error) {
+func (n *names) confirmSettlement(id, key string, shown shownChecks) (bool, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if _, shown := n.shown.get(id); shown {
 		return false, nil
 	}
+	var receipt *checkReceipt
+	if key != "" {
+		receipt = &checkReceipt{key, shown.last.result, shown.last.failing, shown.confirmedAt}
+	}
+	if id == "" && receipt == nil {
+		return false, nil
+	}
 	if n.file != "" {
-		if err := n.write(named{At: time.Now().UTC(), ID: id, Shown: true}); err != nil {
+		if err := n.write(named{At: time.Now().UTC(), ID: id, Shown: id != "", Checks: receipt}); err != nil {
 			return false, err
 		}
 	}
-	n.shown.put(id, struct{}{})
+	if id != "" {
+		n.shown.put(id, struct{}{})
+	}
 	return true, nil
 }
 

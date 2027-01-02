@@ -473,7 +473,7 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, at mom
 	case err == nil && e.state == sending && c.at.stops == at.stops && !e.dropped:
 		e.state = sent
 	case err == nil && e.state == sending:
-		c.retryDropped(e)
+		c.releaseDropped(e, toSend)
 	case err == nil:
 	case ctx.Err() != nil, errors.Is(err, acpclient.ErrLost):
 	case c.entry(e.ID) != e || e.state == held || e.state == toSend:
@@ -493,12 +493,7 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, at mom
 	}
 }
 
-func (c *Conversation) again(e *entry) {
-	e.state = toSend
-	c.change()
-}
-
-func (c *Conversation) retryDropped(e *entry) {
+func (c *Conversation) releaseDropped(e *entry, next entryState) {
 	if e.writeFailed != nil {
 		e.state = releasing
 		c.mu.Unlock()
@@ -508,7 +503,8 @@ func (c *Conversation) retryDropped(e *entry) {
 			return
 		}
 	}
-	c.again(e)
+	e.state = next
+	c.change()
 }
 
 func (c *Conversation) took(e *entry) {
@@ -610,7 +606,9 @@ func (h *handler) Update(u acpclient.Update) {
 		case line.Update.State == messageWaiting:
 			e.state = kept
 		case line.Update.State == legionacp.MessageDropped && (e.state == sent || e.state == kept):
-			h.c.retryDropped(e)
+			h.c.releaseDropped(e, toSend)
+		case line.Update.State == legionacp.MessageDropped && e.state == held:
+			h.c.releaseDropped(e, held)
 		case line.Update.State == legionacp.MessageDropped && e.state == sending:
 			e.dropped = true
 		}

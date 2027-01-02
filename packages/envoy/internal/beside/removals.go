@@ -109,10 +109,7 @@ func (l *link) removalAsked(r removalRequest) error {
 		a.Topics = slices.DeleteFunc(a.Topics, func(topic string) bool { return slices.Contains(named, topic) && !a.followedAfter(topic, r.At) })
 		for _, topic := range named {
 			base, isBase := namedPullRequestBase(topic)
-			if !isBase || slices.ContainsFunc(a.Topics, func(follow string) bool {
-				derived, part := pullRequestBase(follow)
-				return (follow == base || part && derived == base) && a.followedAfter(follow, r.At)
-			}) {
+			if !isBase || a.askedForPullAfter(base, r.At) {
 				continue
 			}
 			if !slices.Contains(a.OptedOut, base) {
@@ -141,6 +138,20 @@ func (l *link) removalAsked(r removalRequest) error {
 	}
 	l.again()
 	return nil
+}
+
+func (a *asked) askedForPullAfter(base string, at time.Time) bool {
+	newer := func(follow savedFollow) bool {
+		derived, part := pullRequestBase(follow.Topic)
+		return (follow.Topic == base || part && derived == base) && followedAfter(follow.Since, at)
+	}
+	for _, topic := range a.Topics {
+		if newer(savedFollow{Topic: topic, Since: a.Since[topic]}) {
+			return true
+		}
+	}
+	closed := a.Closing[strings.TrimPrefix(base, bus.NotificationTopicPrefix+"github.")]
+	return slices.ContainsFunc(closed.Restore, newer)
 }
 
 func (l *link) readRemovalsAtStart(ctx context.Context) {
