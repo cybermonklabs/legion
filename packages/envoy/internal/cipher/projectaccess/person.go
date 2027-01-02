@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/accesscount"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
@@ -84,6 +85,8 @@ func (c *Client) MemberKind(ctx context.Context, person string) (string, error) 
 	switch {
 	case err == nil:
 		return answer.kind, nil
+	case errors.Is(err, accesscount.ErrUnread):
+		return "", err
 	case c.kept != nil:
 		return c.keptKind(ctx, person, err)
 	}
@@ -137,6 +140,9 @@ func (c *Client) personAnswer(ctx context.Context, person string, use personUse)
 	if !use.lossproof || accesscount.From(ctx) != nil {
 		ctx = Expect(ctx, person)
 		basis = c.basisOf(ctx, accesscount.Person(person))
+		if err := basis.decision.Unread(); err != nil {
+			return cachedPerson{}, err
+		}
 	}
 	if isAskedNow(ctx) {
 		return c.personAnswerNow(ctx, person, use, basis)
@@ -205,7 +211,10 @@ func (c *Client) personAnswerNow(ctx context.Context, person string, use personU
 	return answer, err
 }
 
+// askPerson asks the one question that all who want to know about person at the moment wait for. Each sign-in at
+// the hub can be one of them, whoever asked first.
 func (c *Client) askPerson(ctx context.Context, person string, flight *personFlight) {
+	ctx = oauthstore.WithShortReads(ctx)
 	answer, err := c.readPerson(ctx, person)
 	if err == nil {
 		c.keepPerson(ctx, person, answer)

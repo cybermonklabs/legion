@@ -923,3 +923,27 @@ func TestAFirstSecretInACallersTransactionRollsBackWithIt(t *testing.T) {
 		t.Errorf("after the caller rolled back, %d provider secrets are stored (%v), want none", after, err)
 	}
 }
+
+func TestTheSigningKeysAreReadBesideAFullPool(t *testing.T) {
+	st := storetest.Open(t, "pool_max_conns=1")
+	s := oauthstore.NewBeside(st.Pool, st)
+	ctx := pinIssuer(t, s, t.Context())
+	const signature = "token-of-a-sign-in"
+	if err := s.CreateAccessTokenSession(ctx, signature, exchangeRequest(t, s, signature)); err != nil {
+		t.Fatal(err)
+	}
+	only, err := st.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer only.Release()
+	oauthstore.SetIssuerClock(s, func() time.Time { return time.Now().Add(61 * time.Second) })
+
+	signIn, err := s.PinIssuer(oauthstore.WithShortReads(testwait.Context(t)))
+	if err != nil {
+		t.Fatalf("PinIssuer with keys that are older than a minute, while the shared pool has no connection free: %v", err)
+	}
+	if _, err := s.GetAccessTokenSession(signIn, signature, oauthstore.NewExchangeSession()); err != nil {
+		t.Errorf("a sign-in's read of its token, while the shared pool has no connection free: %v", err)
+	}
+}

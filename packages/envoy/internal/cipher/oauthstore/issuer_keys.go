@@ -269,15 +269,20 @@ func (s *Store) issuerNow() time.Time {
 	return time.Now()
 }
 
-// readIssuerSnapshot reads the committed generation and every key that still verifies, from the
-// pool and never from a transaction a caller holds, in one statement.
+// readIssuerSnapshot reads the committed generation and every key that still verifies in one statement,
+// and never from a transaction a caller holds. It always goes over the connections for short reads
+// (Beside): each sign-in at the hub waits for it once the snapshot is too old, whoever started it.
 func (s *Store) readIssuerSnapshot(ctx context.Context) (*issuerSnapshot, error) {
 	if s.issuers.read != nil {
 		if err := s.issuers.read(ctx); err != nil {
 			return nil, err
 		}
 	}
-	rows, err := s.pool.Query(ctx, `select g.generation, g.signer_key_id, k.id, k.secret
+	pool, err := s.besides(Beside.ForShortReads)
+	if err != nil {
+		return nil, fmt.Errorf("read the issuer key ring: %w", err)
+	}
+	rows, err := pool.Query(ctx, `select g.generation, g.signer_key_id, k.id, k.secret
 		from oauth_issuer_generation g cross join oauth_issuer_keys k
 		where k.state <> 'retired' and k.secret is not null order by k.id`)
 	if err != nil {

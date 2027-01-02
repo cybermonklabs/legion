@@ -274,6 +274,8 @@ _LOSS_AWAY_LIVE_TESTS = [
 
 _LOSS_DOOR_LIVE_TESTS = ["TestALossTakenByACopyWithoutAHubIsCut"]
 
+_LOSS_FULL_POOL_LIVE_TESTS = ["TestAFullPoolKeepsNoLossOut"]
+
 _LOSS_NOTES_LIVE_TESTS = ["TestALossIsCutWithinTenSeconds"]
 
 _LOGIN_SILENCE_TESTS = [
@@ -1316,7 +1318,7 @@ go_test(
     embed = [":cipherd_lib"],
     embedsrcs = ["loss_notes_live_test.go"],
     env = {
-        "CIPHERD_LOSS_TESTS": " ".join(_LOSS_AWAY_LIVE_TESTS + _LOSS_DOOR_LIVE_TESTS + _LOSS_NOTES_LIVE_TESTS),
+        "CIPHERD_LOSS_TESTS": " ".join(_LOSS_AWAY_LIVE_TESTS + _LOSS_DOOR_LIVE_TESTS + _LOSS_FULL_POOL_LIVE_TESTS + _LOSS_NOTES_LIVE_TESTS),
         "ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES + [{
             "binaries": [{
                 "flags": [
@@ -1346,6 +1348,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_LOSS_DOOR_LIVE_TESTS),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    services = ["postgres_dispatch"],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "cipherd_loss_full_pool_test",
+    size = "small",
+    of = "cipherd_loss_away_test",
+    args = [
+        "-test.run",
+        anchored(_LOSS_FULL_POOL_LIVE_TESTS),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,

@@ -4,6 +4,7 @@ go_library(
     name = "store",
     srcs = [
         "after_restore.go",
+        "broken.go",
         "browser_sessions.go",
         "chainverifier.go",
         "github_event_subscriptions.go",
@@ -36,6 +37,7 @@ go_library(
         "//packages/envoy/pgdsn",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgconn/ctxwatch",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
@@ -46,6 +48,7 @@ go_test(
     srcs = [
         "account_writes_test.go",
         "audit_append_only_test.go",
+        "broken_test.go",
         "browser_sessions_test.go",
         "dispatch_scopes_writes_test.go",
         "dsn_refusal_test.go",
