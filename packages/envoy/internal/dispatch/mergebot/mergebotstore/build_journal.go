@@ -148,7 +148,7 @@ func (s *Store) ObserveUnendedTest(ctx context.Context, repo string, id uuid.UUI
 }
 
 // BuildEvents is every event of one run, in the order of their writes, each at its recorded time.
-func (s *Store) BuildEvents(ctx context.Context, repo string, staging uuid.UUID, push int) ([]mergebot.BuildEvent, error) {
+func (s Reader) BuildEvents(ctx context.Context, repo string, staging uuid.UUID, push int) ([]mergebot.BuildEvent, error) {
 	return s.buildEvents(ctx, `where repo=$1 and staging=$2 and push=$3 order by id`, repo, staging, push)
 }
 
@@ -237,7 +237,7 @@ const acceptedMainBuildResult = `join lateral (
 	and r.payload->>'main_tree'=i.payload->>'main_tree'`
 
 // MainBuildIntents lists a staging's recorded main build intents, including runs that have not ended.
-func (s *Store) MainBuildIntents(ctx context.Context, repo string, staging uuid.UUID) ([]mergebot.BuildEvent, error) {
+func (s Reader) MainBuildIntents(ctx context.Context, repo string, staging uuid.UUID) ([]mergebot.BuildEvent, error) {
 	return s.buildEvents(ctx, `where repo=$1 and staging=$2 and kind='main_intent' order by id`, repo, staging)
 }
 
@@ -327,8 +327,8 @@ func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (me
 	return *journaled.Cause, tx.Commit(ctx)
 }
 
-func (s *Store) buildEvents(ctx context.Context, where string, args ...any) ([]mergebot.BuildEvent, error) {
-	rows, err := s.pool.Query(ctx, `select payload, recorded_at from merge_bot_build_journal `+where, args...)
+func (s Reader) buildEvents(ctx context.Context, where string, args ...any) ([]mergebot.BuildEvent, error) {
+	rows, err := s.q.Query(ctx, `select payload, recorded_at from merge_bot_build_journal `+where, args...)
 	if err != nil {
 		return nil, err
 	}

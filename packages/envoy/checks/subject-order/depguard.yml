@@ -2804,6 +2804,7 @@ linters:
             - "**/dispatchwire/legion/**"
             - "**/dispatchwire/events/legion.go"
             - "**/dispatchwire/live/**"
+            - "**/dispatchwire/mergebot/**"
             - "**/dispatchwire/posts/**"
             - "**/dispatchwire/events/posts.go"
             - "**/dispatchwire/priorities/**"
