@@ -4,8 +4,11 @@ package testserver
 
 import (
 	"crypto/ecdsa"
+	"crypto/x509"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -45,6 +48,17 @@ func NewBrokerCaller(t *testing.T) *BrokerCaller {
 		apitest.KeepSideBySideKey(key)
 	}
 	return &BrokerCaller{Caller: caller, Jkt: caller.JKT(), key: key}
+}
+
+func (c *BrokerCaller) WriteCLIKey(t *testing.T, path string) {
+	t.Helper()
+	encoded, err := x509.MarshalPKCS8PrivateKey(c.key)
+	if err != nil {
+		t.Fatalf("encode the fixture worker's proof key: %v", err)
+	}
+	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encoded}), 0o600); err != nil {
+		t.Fatalf("write the fixture worker's proof key: %v", err)
+	}
 }
 
 func (c *BrokerCaller) Presenting(t *testing.T, method, path, token string, body any) *http.Request {
