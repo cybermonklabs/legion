@@ -165,7 +165,8 @@ func undecidedAnswer(answer dispatch.ReportAnswer) error {
 	}
 	switch {
 	case said.Code == dispatch.IdempotencyKeyInFlight, answer.Status == http.StatusUnauthorized,
-		answer.Status == http.StatusRequestTimeout, answer.Status == http.StatusTooManyRequests:
+		answer.Status == http.StatusRequestTimeout, answer.Status == http.StatusTooManyRequests,
+		dispatch.NoRoute(&dispatch.Error{Status: answer.Status, Code: said.Code, Message: said.Error}):
 		return why
 	case answer.Status == http.StatusForbidden && said.Code != "", said.Code == dispatch.IdempotencyAnswerNotKept:
 		return fmt.Errorf("%w: %w", agentrun.ErrNotYet, why)

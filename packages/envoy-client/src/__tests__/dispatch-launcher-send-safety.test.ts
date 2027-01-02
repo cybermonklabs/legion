@@ -42,8 +42,8 @@ const canary = `xdp_secret_credential_${crypto.randomUUID()}`;
 
 function credArgs(savedDir: string) {
   return {
-    method: "PUT" as const,
-    path: "/api/v2/issues/INFRA-100/runs/attempt-abc/reports",
+    method: "POST" as const,
+    path: "/api/internal/issues/INFRA-100/runs/attempt-abc/reports",
     key: crypto.randomUUID(),
     body: '{"test": true}',
     savedDir,
@@ -416,8 +416,8 @@ describe("sendToDispatch: idempotency key not overridden by credential", () => {
     const capturedKeys: string[] = [];
 
     const outcome = await sendToDispatch({
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-abc/reports",
+      method: "POST",
+      path: "/api/internal/issues/INFRA-100/runs/attempt-abc/reports",
       key: savedKey,
       body: '{"test": true}',
       savedDir: testDir,
@@ -456,8 +456,8 @@ describe("sendToDispatch: idempotency key not overridden by credential", () => {
     const capturedKeys: string[] = [];
 
     const outcome = await sendToDispatch({
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-abc/reports",
+      method: "POST",
+      path: "/api/internal/issues/INFRA-100/runs/attempt-abc/reports",
       key: savedKey,
       body: "{}",
       savedDir: testDir,
@@ -681,8 +681,8 @@ describe("sendToDispatch: JSON-escaped credential detection", () => {
     const secret = `xdp_json_escape_${crypto.randomUUID()}`;
     const requestKey = crypto.randomUUID();
     const outcome = await sendToDispatch({
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-abc/reports",
+      method: "POST",
+      path: "/api/internal/issues/INFRA-100/runs/attempt-abc/reports",
       key: requestKey,
       body: "{}",
       savedDir: testDir,
@@ -748,8 +748,8 @@ describe("sendToDispatch: credential in JSON property name", () => {
     const secret = `xdp_key_escape_${crypto.randomUUID()}`;
     const requestKey = crypto.randomUUID();
     const outcome = await sendToDispatch({
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-abc/reports",
+      method: "POST",
+      path: "/api/internal/issues/INFRA-100/runs/attempt-abc/reports",
       key: requestKey,
       body: "{}",
       savedDir: testDir,
