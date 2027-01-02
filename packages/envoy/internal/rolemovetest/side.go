@@ -421,8 +421,8 @@ func (s *Side) WriteNotice(_ context.Context, write rolemove.NoticeWrite) rolemo
 	})
 }
 
-// WriteHolder implements rolemove.Side. The listeners take the person of a holder from their own record of the session, so
-// what a mover writes of it does not arrive there.
+// WriteHolder implements rolemove.Side. The listeners take the person of a holder and what it sees from their own record of
+// the session, so what a mover writes of both does not arrive there.
 func (s *Side) WriteHolder(_ context.Context, write rolemove.HolderWrite) rolemove.WriteResult {
 	return s.world.write(rolemove.Action{Kind: rolemove.ActionHolder, Side: s.is, Holder: write}, func() rolemove.WriteResult {
 		if _, err := rolelease.EncodeLease(write.Holder.Lease); err != nil {
@@ -434,7 +434,7 @@ func (s *Side) WriteHolder(_ context.Context, write rolemove.HolderWrite) rolemo
 		h := write.Holder
 		if s.is == rolelease.SideListener && h.Lease.Holder != nil {
 			holder := *h.Lease.Holder
-			holder.Principal = ""
+			holder.Principal, holder.Sees = "", rolelease.Visibility{}
 			h.Lease.Holder = &holder
 		}
 		return done(s.holders.put(h))

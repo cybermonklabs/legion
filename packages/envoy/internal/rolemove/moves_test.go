@@ -37,6 +37,7 @@ func served(t *testing.T, from rolelease.Side, waiting int) *stage {
 	s.send(from)
 	s.give(from)
 	s.confirm(s.mail[0])
+	s.finishEnds(rolelease.SideService)
 	for range waiting {
 		s.send(from)
 	}
