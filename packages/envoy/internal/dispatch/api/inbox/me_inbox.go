@@ -552,7 +552,6 @@ func (s *Server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow,
 			}
 		}
 	}
-	lines.cutInto(ctx, threads, s.Deps.Display.ForAnswer(), s.Deps.Origins)
 	return threads, ranks, nil
 }
 
