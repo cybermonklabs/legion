@@ -9,7 +9,6 @@ import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-cl
 import { GrantsSection } from "../credentials/GrantsSection";
 import { SignInsSection } from "../credentials/SignInsSection";
 import { placeInView, whereTheReaderIs } from "../doc/readers-place";
-import { IssuePagePreference } from "../issue-page/IssuePagePreference";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -113,7 +112,6 @@ export function SettingsPage(): ReactNode {
           <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="preview-heading">
             Preview
           </h2>
-          <IssuePagePreference />
           <AnswerCardPreference />
         </section>
         <LegionDaemonsSection />

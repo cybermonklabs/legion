@@ -5,7 +5,6 @@ import { primarySpec, roleDocument } from "../../api/issue-cache";
 import { pageIssueRead, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser, IssueDetails } from "../../api/types";
 import { useUserPreference } from "../../hooks/userPreference";
-import { useIssuePageChoice } from "../issue-page/choice";
 import {
   conversationAskedOf,
   type IssueRoute,
@@ -160,44 +159,11 @@ export function conversationViewsDrawn(
   return treeViewsDrawn(true, written, requirement, failed);
 }
 
-export function threadsShown(
-  search: string,
-  treeDrawnHere: boolean,
-  onEveryIssue: boolean
-): boolean;
-export function threadsShown(
-  search: string,
-  treeDrawnHere: boolean | undefined,
-  onEveryIssue: boolean
-): boolean | undefined;
-export function threadsShown(
-  search: string,
-  treeDrawnHere: boolean | undefined,
-  onEveryIssue: boolean
-): boolean | undefined {
-  return onEveryIssue || threadsTabOn(search) || treeDrawnHere;
-}
-
-export function useThreadsOnEveryIssue(): boolean {
-  return useIssuePageChoice()[0] === "outline";
-}
-
-export interface ThreadsHere {
-  readonly threads: boolean;
-  readonly undecided: boolean;
-  readonly unknownToShell: boolean;
-}
-
-export interface ConversationHere extends ThreadsHere {
+export interface ConversationHere {
   readonly tree: boolean;
 }
 
-const NO_ISSUE_HERE: ConversationHere = {
-  threads: false,
-  tree: false,
-  undecided: false,
-  unknownToShell: false,
-};
+const NO_ISSUE_HERE: ConversationHere = { tree: false };
 
 function issueHere(issue: IssueDetails): TreeIssue {
   const read: TreeIssue = issue;
@@ -225,10 +191,9 @@ function treeHere(read: ConversationPages): TreeHere {
   return { filled: holdsNodes(read), works: holdsWork(read) };
 }
 
-interface DrawnHere extends ThreadsHere {
+interface DrawnHere {
   readonly asked: ConversationAsked;
   readonly drawn: boolean;
-  readonly newPage: boolean;
   readonly route: IssueRoute;
   readonly works: boolean;
 }
@@ -237,8 +202,7 @@ function useDrawnHere(pathname: string, search: string): DrawnHere | undefined {
   const route = parseIssuePath(pathname, search);
   const key = route?.key;
   const asked = useConversationAsked(search);
-  const onEveryIssue = useThreadsOnEveryIssue();
-  const issue = useQuery({ ...pageIssueRead(key, onEveryIssue, issueHere), enabled: false }).data;
+  const issue = useQuery({ ...pageIssueRead(key, true, issueHere), enabled: false }).data;
   const tree = useQuery({
     ...conversationTreeQuery(key ?? ""),
     enabled: false,
@@ -249,40 +213,14 @@ function useDrawnHere(pathname: string, search: string): DrawnHere | undefined {
   const works = worksInTree(issue, tree?.works);
   const stands = works || unsaved;
   const drawn = conversationTreeDrawn(asked, issue, stands, tree?.filled);
-  const threads = threadsShown(search, drawn, onEveryIssue);
-  const answered =
-    issue === undefined
-      ? undefined
-      : conversationTreeAnswered(asked, issue, stands, tree?.filled, false);
-  return {
-    asked,
-    drawn,
-    newPage: onEveryIssue,
-    route,
-    threads,
-    undecided:
-      route.kind === "threads" && threadsShown(search, answered, onEveryIssue) === undefined,
-    unknownToShell: unknownToShell(pathname, threads),
-    works,
-  };
-}
-
-export function useThreadsHere(pathname: string, search: string): ThreadsHere {
-  const here = useDrawnHere(pathname, search);
-  return here === undefined
-    ? NO_ISSUE_HERE
-    : { threads: here.threads, undecided: here.undecided, unknownToShell: here.unknownToShell };
-}
-
-export function useProjectHere(pathname: string, search: string): string | undefined {
-  return useThreadsHere(pathname, search).unknownToShell ? undefined : routeProjectOf(pathname);
+  return { asked, drawn, route, works };
 }
 
 export function useConversationHere(pathname: string, search: string): ConversationHere {
   const here = useDrawnHere(pathname, search);
   const key = here?.route.key;
   const written = useQuery({
-    ...pageIssueRead(key, here?.newPage === true, writtenHere),
+    ...pageIssueRead(key, true, writtenHere),
     enabled: false,
   }).data;
   const requirement = useQuery({
@@ -291,13 +229,9 @@ export function useConversationHere(pathname: string, search: string): Conversat
     select: holdsRequirement,
   });
   if (here === undefined) return NO_ISSUE_HERE;
-  const { asked, drawn, route, threads, undecided, works } = here;
-  if (route.kind === "conversation") {
-    return { threads, tree: drawn, undecided, unknownToShell: here.unknownToShell };
-  }
-  if (!isTreeModeKind(route.kind)) {
-    return { threads, tree: false, undecided, unknownToShell: here.unknownToShell };
-  }
+  const { asked, drawn, route, works } = here;
+  if (route.kind === "conversation") return { tree: drawn };
+  if (!isTreeModeKind(route.kind)) return NO_ISSUE_HERE;
   const failed = requirement.isError && requirement.data === undefined;
   const views = conversationViewsDrawn(
     asked,
@@ -307,5 +241,5 @@ export function useConversationHere(pathname: string, search: string): Conversat
     requirement.data,
     failed
   );
-  return { threads, tree: views === "tree", undecided, unknownToShell: here.unknownToShell };
+  return { tree: views === "tree" };
 }

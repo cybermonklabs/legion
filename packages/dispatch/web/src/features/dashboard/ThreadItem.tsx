@@ -30,7 +30,6 @@ import { deliveryMode } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { AskReplyComposer, takesReply } from "../inbox/AskThread";
-import { useIssuePageChoice } from "../issue-page/choice";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
 import { RowText } from "../issue-page/RowText";
@@ -121,9 +120,8 @@ function EntryView({ entry, source }: { entry: Entry; source: TextSource | undef
 }
 
 function ThreadLink({ to }: { to: string }): ReactNode {
-  const [page] = useIssuePageChoice();
   const own = /^\/issues\/([^/]+)\/(?:asks|comments|messages)\/([^/?#]+)$/.exec(to);
-  if (page === "outline" && own !== null) {
+  if (own !== null) {
     const record = buildIssuePath({ key: own[1] ?? "", kind: "threads", record: own[2] ?? "" });
     return (
       <Link

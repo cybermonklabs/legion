@@ -11,9 +11,7 @@ import {
   isWritten,
   type TreeIssue,
   type TreeViewsDrawn,
-  threadsShown,
   useConversationAsked,
-  useThreadsOnEveryIssue,
   useUnsavedLine,
   worksInTree,
 } from "../conversation-tree/tree-here";
@@ -33,7 +31,6 @@ export function keptThreadsSwitch(search: string): string {
 
 export interface ConversationPage {
   readonly asked: ConversationAsked;
-  readonly threads: boolean | undefined;
   readonly tree: boolean | undefined;
   readonly views: TreeViewsDrawn;
   readonly works: boolean;
@@ -50,7 +47,6 @@ export function useConversationPage(
   search: string
 ): ConversationPage {
   const asked = useConversationAsked(search);
-  const onEveryIssue = useThreadsOnEveryIssue();
   const shown = useQuery({
     ...conversationTreeQuery(issueKey),
     enabled: false,
@@ -77,15 +73,9 @@ export function useConversationPage(
   const failed = read.isError && read.data === undefined;
   return {
     asked,
-    threads: threadsShown(search, answered, onEveryIssue),
     tree: answered,
     views: conversationViewsDrawn(asked, answered, works, written, read.data, failed),
     works,
     written,
   };
-}
-
-export function useThreadsRuledOut(search: string): boolean {
-  const asked = useConversationAsked(search);
-  return !threadsShown(search, asked !== "today", useThreadsOnEveryIssue());
 }

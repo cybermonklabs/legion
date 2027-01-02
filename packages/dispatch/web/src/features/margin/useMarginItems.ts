@@ -37,8 +37,7 @@ import {
   pinnedConversations,
   pinnedEventIds,
 } from "../issue/pins";
-import { useIssuePageChoice } from "../issue-page/choice";
-import { marginlessThreads, parseIssuePath, parseProjectPath } from "../refs/page-routes";
+import { parseIssuePath, parseProjectPath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { commentQuery, messageQuery, useNewIssuePageFreshness } from "../refs/reference-target";
@@ -76,10 +75,7 @@ export function useMarginCommentEdit(editComment: SaveCommentEdit) {
 
 export function useMarginOwner(): MarginOwner | undefined {
   const { pathname, search } = useLocation();
-  const newPage = useIssuePageChoice()[0] === "outline";
-  const issueRoute = marginlessThreads(pathname, newPage)
-    ? undefined
-    : parseIssuePath(pathname, search);
+  const issueRoute = parseIssuePath(pathname, search);
   const projectRoute = parseProjectPath(pathname, search);
   const document = projectRoute?.kind === "document" ? projectRoute : undefined;
   const artifact = useProjectArtifact(document);

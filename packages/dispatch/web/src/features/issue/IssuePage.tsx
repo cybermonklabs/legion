@@ -71,11 +71,7 @@ import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { VerificationTab } from "../verification/VerificationTab";
 import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
-import {
-  keptConversationSwitch,
-  useConversationPage,
-  useThreadsRuledOut,
-} from "./conversation-switch";
+import { keptConversationSwitch, useConversationPage } from "./conversation-switch";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { useDocumentsDrawn } from "./documents-drawn";
 import { ItemMatchList } from "./ItemMatchList";
@@ -102,9 +98,8 @@ function hasNothingToShow(
 
 export function IssuePage({ opened, ...frame }: PageFrame): ReactNode {
   const { hash, pathname, search } = useLocation();
-  const threadsRuledOut = useThreadsRuledOut(search);
   const route = parseIssuePath(pathname, search);
-  if (route === undefined || (route.kind === "threads" && threadsRuledOut)) {
+  if (route === undefined) {
     return (
       <section {...frame.root}>
         <div className={frame.inset}>
@@ -372,18 +367,14 @@ function IssueDetail({
   const { hash, search } = useLocation();
   const conversationPage = useConversationPage(route.key, issue.data, drawn, search);
   const navigation = useNavigationState();
-  const { to: threadsLanding, waits: waitsOnHistory } = useThreadsLanding(
+  const { to: threadsLanding, waits: waitsOnThreads } = useThreadsLanding(
     route,
     landing,
-    conversationPage.threads === true,
+    true,
     search,
     asksForDocument(navigation),
     detailsHoldHistory
   );
-  const waitsOnThreads =
-    waitsOnHistory ||
-    (conversationPage.threads === undefined &&
-      (route.kind === "threads" || route.kind === "handoff" || isItemRoute(route)));
   const { pathname } = usePageAddress();
   const conversationTree =
     route.kind === "conversation" && opensIssueDocumentQuote(navigation)
@@ -510,7 +501,7 @@ function IssueDetail({
         <FocusedNodeProvider>
           <TreeReplyProvider
             show={() => showTab("conversation")}
-            threads={conversationPage.threads === true}
+            threads
             writes={conversationTree === true && issue.data?.closed_at === null}
           >
             <div className="contents" ref={holdOver} />
@@ -566,7 +557,6 @@ function IssueDetail({
       </p>
     );
   }
-  if (route.kind === "threads" && !conversationPage.threads) return framed(<NotFoundPage />);
   if (landing?.kind === "redirect" && landing.owner !== undefined) {
     return framed(<ContinuedRedirect to={landing.to} />);
   }

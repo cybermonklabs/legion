@@ -24,8 +24,7 @@ import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
-import { useProjectHere } from "../conversation-tree/tree-here";
-import { buildIssuePath } from "../refs/page-routes";
+import { buildIssuePath, routeProjectOf } from "../refs/page-routes";
 import { AppDialogActions } from "../shell/AppDialog";
 import { type EarlyWords, useTakeCaret } from "../shell/early-words";
 import { ModalForm } from "../shell/ModalForm";
@@ -54,7 +53,7 @@ export function CreateIssueDialog({
   const specRef = useRef<MentionFieldHandle | null>(null);
   const takeCaret = useTakeCaret(early, titleRef);
   const projects = useQuery(projectsQuery());
-  const routeProject = useProjectHere(location.pathname, location.search);
+  const routeProject = routeProjectOf(location.pathname);
   const [project, setProject] = useState<string | undefined>(undefined);
   const [title, setTitle] = useState(early?.text ?? "");
   const [spec, setSpec] = useState("");

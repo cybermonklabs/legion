@@ -15,9 +15,8 @@ import type { DecisionDocuments } from "../decision-card/change-anchor";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { writePin } from "../issue/pin-write";
 import { eventItemId } from "../issue/pins";
-import { useIssuePageChoice } from "../issue-page/choice";
 import { useMarginDrawer } from "../issue-page/margin-slot";
-import { marginlessThreads, parseIssuePath, parseProjectPath } from "../refs/page-routes";
+import { parseIssuePath, parseProjectPath } from "../refs/page-routes";
 import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import { focusOnDocument } from "../shell/roving";
 import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
@@ -118,10 +117,7 @@ export function useMarginSheet(
     previousLocation.current = { address, key: locationKey };
     readerNavigation.current = false;
   });
-  const newPage = useIssuePageChoice()[0] === "outline";
-  const issueRoute = marginlessThreads(pathname, newPage)
-    ? undefined
-    : parseIssuePath(pathname, search);
+  const issueRoute = parseIssuePath(pathname, search);
   const projectRoute = parseProjectPath(pathname, search);
   const documentRoute = projectRoute?.kind === "document" ? projectRoute : undefined;
   const owner = useMarginOwner();

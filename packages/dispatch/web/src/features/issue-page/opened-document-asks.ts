@@ -5,7 +5,6 @@ import { useLocation } from "react-router-dom";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { issueDocumentAsksQuery, pageIssueRead } from "../../api/queries";
 import { parseIssuePath } from "../refs/page-routes";
-import { useIssuePageChoice } from "./choice";
 
 export function useOpenedDocumentAsks(): void {
   const { pathname, search } = useLocation();
@@ -14,11 +13,10 @@ export function useOpenedDocumentAsks(): void {
     route?.kind === "issue" || route?.kind === "spec" || route?.kind === "artifact";
   const key = opensDocument ? route.key : undefined;
   const slug = route?.kind === "artifact" ? route.slug : undefined;
-  const newPage = useIssuePageChoice()[0] === "outline";
   const documentId = useQuery({
     ...pageIssueRead(
       key,
-      newPage,
+      true,
       (issue: IssueDetails) =>
         (slug === undefined ? primarySpec(issue) : artifactAtAddress(issue.artifacts, slug))?.id
     ),

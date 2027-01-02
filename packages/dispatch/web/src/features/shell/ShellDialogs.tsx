@@ -4,7 +4,7 @@ import { type ReactNode, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { usePageAddress } from "../../lib/page-address";
-import { useProjectHere } from "../conversation-tree/tree-here";
+import { routeProjectOf } from "../refs/page-routes";
 import { type Opening, readOpening } from "../search/opening";
 import { useBarScope } from "../search/useBarScope";
 import { useDialogParts } from "./dialog-parts-store";
@@ -122,8 +122,8 @@ function Shortcuts({
 function NewIssue({ onClose }: { onClose: () => void }): ReactNode {
   const parts = useDialogParts();
   const [words, say] = useEarlyWords();
-  const { pathname, search } = useLocation();
-  const project = useProjectHere(pathname, search);
+  const { pathname } = useLocation();
+  const project = routeProjectOf(pathname);
   if (parts !== undefined) return <parts.CreateIssueDialog early={words} onClose={onClose} />;
   return (
     <EarlyDialog

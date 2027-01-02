@@ -14,20 +14,13 @@ import { useDelayedFocus } from "../../components/reader-acts";
 import { dialogOpenWithin } from "../shell/useDialog";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { type ContinuedFollowing, noteActsFollowing, useFollowing } from "./slots/following";
-import type { IssuePageChoice } from "./stored-choice";
 import { FAILED_READ_RETRY, TAB_STOP_ROW } from "./tree-focus";
 
 type ReaderActs = RefObject<AbortController | undefined>;
 
 const FollowingReaderActs = createContext<ReaderActs | undefined>(undefined);
 
-export function FollowingReaderActsProvider({
-  children,
-  choice,
-}: {
-  children: ReactNode;
-  choice?: IssuePageChoice;
-}): ReactNode {
+export function FollowingReaderActsProvider({ children }: { children: ReactNode }): ReactNode {
   const inherited = useContext(FollowingReaderActs);
   const following = useFollowing();
   const own = useRef<AbortController | undefined>(undefined);
@@ -35,26 +28,16 @@ export function FollowingReaderActsProvider({
     FollowingReaderActs.Provider,
     { value: inherited ?? own },
     inherited === undefined
-      ? createElement(FollowingReaderActsWatch, { choice, into: own, key: following })
+      ? createElement(FollowingReaderActsWatch, { into: own, key: following })
       : null,
     children
   );
 }
 
-function FollowingReaderActsWatch({
-  choice,
-  into,
-}: {
-  choice: IssuePageChoice | undefined;
-  into: ReaderActs;
-}): null {
+function FollowingReaderActsWatch({ into }: { into: ReaderActs }): null {
   const watch = useDelayedFocus();
   const following = useFollowing();
-  const opened = useRef(choice);
-  const changed = useRef(false);
   useLayoutEffect(() => {
-    if (choice !== opened.current) changed.current = true;
-    if (changed.current) return;
     const landing = watch(
       (into) =>
         (into instanceof Element &&
@@ -66,7 +49,7 @@ function FollowingReaderActsWatch({
     noteActsFollowing(landing, following);
     into.current = landing;
     return () => landing.abort();
-  }, [choice, following, into, watch]);
+  }, [following, into, watch]);
   return null;
 }
 

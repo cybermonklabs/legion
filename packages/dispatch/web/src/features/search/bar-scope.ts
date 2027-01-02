@@ -49,12 +49,12 @@ export function scopeAtCursor(): { label: string; id: string } | undefined {
     : { label: `the block “${text}”`, id: block?.getAttribute(BLOCK_ID_ATTRIBUTE) ?? "" };
 }
 
-export function projectOfPage(pathname: string, unknownToShell: boolean): string | undefined {
-  return unknownToShell ? undefined : routeProjectOf(pathname);
+export function projectOfPage(pathname: string): string | undefined {
+  return routeProjectOf(pathname);
 }
 
-export function scopeOfProject(pathname: string, unknownToShell: boolean): string | undefined {
-  const project = projectOfPage(pathname, unknownToShell);
+export function scopeOfProject(pathname: string): string | undefined {
+  const project = projectOfPage(pathname);
   return project === undefined ? undefined : `the project ${project}`;
 }
 
@@ -62,10 +62,8 @@ export function scopeOfPage(
   pathname: string,
   search: string,
   documentName: string | undefined,
-  selected: readonly string[],
-  unknownToShell: boolean
+  selected: readonly string[]
 ): string | undefined {
-  if (unknownToShell) return undefined;
   const issue = parseIssuePath(pathname, search);
   if (issue !== undefined) {
     return issue.key;
@@ -77,15 +75,11 @@ export function scopeOfPage(
   if (project.kind === "document") {
     return documentName ?? project.slug;
   }
-  return selected.length === 0 ? scopeOfProject(pathname, false) : joinKeys(selected);
+  return selected.length === 0 ? scopeOfProject(pathname) : joinKeys(selected);
 }
 
-export function issueOfPage(
-  pathname: string,
-  search: string,
-  unknownToShell: boolean
-): string | undefined {
-  return unknownToShell ? undefined : parseIssuePath(pathname, search)?.key;
+export function issueOfPage(pathname: string, search: string): string | undefined {
+  return parseIssuePath(pathname, search)?.key;
 }
 
 export type BarScopeLevel = "block" | "page" | "project";
