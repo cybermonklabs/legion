@@ -12,8 +12,8 @@ func TestScratchTimeOfTheCheck(t *testing.T) {
 	fixture := newReferencedByArmsFixture(t)
 	ctx, pool := context.Background(), fixture.database.Pool
 	for _, statement := range []string{
-		`insert into refs (from_kind, from_id, to_kind, to_id, kind) select 'artifact', gen_random_uuid()::text, 'issue', 'OTHER-' || (1 + n % 60000), 'mentions' from generate_series(1, 600000) n`,
-		`insert into refs (from_kind, from_id, to_kind, to_id, kind) select 'comment', gen_random_uuid()::text, 'issue', 'OTHER-' || (1 + n % 60000), 'mentions' from generate_series(1, 200000) n`,
+		`insert into refs (from_kind, from_id, to_kind, to_id, kind) select 'artifact', gen_random_uuid()::text, 'issue', 'OTHER-' || (1 + n % 300), 'mentions' from generate_series(1, 600000) n`,
+		`insert into refs (from_kind, from_id, to_kind, to_id, kind) select 'comment', gen_random_uuid()::text, 'issue', 'OTHER-' || (1 + n % 300), 'mentions' from generate_series(1, 200000) n`,
 		`insert into refs (from_kind, from_id, to_kind, to_id, kind) select case when n % 2 = 0 then 'artifact' else 'comment' end, gen_random_uuid()::text, 'issue', 'ACME-1', 'mentions' from generate_series(1, 400) n`,
 		`analyze refs`,
 	} {
