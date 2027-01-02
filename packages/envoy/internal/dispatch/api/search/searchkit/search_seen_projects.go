@@ -46,7 +46,7 @@ func (s *Server) openMeaningQueue(
 		if err != nil {
 			return nil, err
 		}
-		readProjects = s.aroundSearchSeen(seen).within(readProjects)
+		_ = s.aroundSearchSeen(seen).within(readProjects)
 	}
 	return s.newMeaningQueue(parameters, arms, readProjects, deadline, identity), nil
 }
