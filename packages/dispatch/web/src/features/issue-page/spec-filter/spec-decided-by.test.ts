@@ -5,6 +5,7 @@ import { KEY } from "../../decision-card/decision-fixture";
 import { issueTree, node, READER, READER_ACTOR } from "../decisions-filter/decisions-fixtures";
 import { firstSentenceOf } from "../first-line";
 import type { TreeNode } from "../issue-tree";
+import { CHIP_LIMIT } from "../node-row-chip";
 import { type LineNames, useIssueNames } from "../one-line";
 import { presetView } from "../presets";
 import { lineNamesOf, publishingNames } from "../projection-fixture";
@@ -263,7 +264,7 @@ test("an agent's quote draws a reference the page published no name for as writt
   expect(quote).not.toContain("OTHER-1 comment");
 });
 
-test("a statement informed by two decisions names the second by its first words, cut at a word", () => {
+test("a statement informed by two decisions names the second by its words within 32 characters", () => {
   const cited = statementRef("r2");
   const words = `Name each tie by ${cited} and never by its address. Then say why.`;
   const groups = bodyOf(
@@ -287,10 +288,11 @@ test("a statement informed by two decisions names the second by its first words,
     "Name each tie by the second statement and never by its address."
   );
   const named = informed[0]?.chip ?? "";
-  expect(named).toBe("Name each tie by the second statement…");
+  expect(named).toBe("Name each tie by the second…");
+  expect(named.length).toBeLessThanOrEqual(CHIP_LIMIT);
 });
 
-test("the name of a decision that informed a statement is cut before its references are named", () => {
+test("the name of a decision that informed a statement is cut inside the long name of its reference", () => {
   const cited = statementRef("r2");
   const words = `See ${cited} as the reader reads it.`;
   const groups = bodyOf(
