@@ -54,19 +54,25 @@ type rig struct {
 
 func serve(t *testing.T, opts ...grpc.ServerOption) (*atefake.Server, string) {
 	t.Helper()
+	l, err := testport.ListenLoopback()
+	must(t, err)
+	return serveOn(t, l, opts...), l.Addr().String()
+}
+
+// serveOn serves atefake on l until the test ends.
+func serveOn(t *testing.T, l net.Listener, opts ...grpc.ServerOption) *atefake.Server {
+	t.Helper()
 	s, err := atefake.New(atefake.Config{StateDir: t.TempDir(), Templates: map[string]atefake.Template{
 		issue: {Command: []string{"sleep", "60"}, ExternalVolume: true},
 		next:  {Command: []string{"sleep", "60"}, ExternalVolume: true},
 	}})
 	must(t, err)
 	t.Cleanup(func() { must(t, s.Close()) })
-	l, err := testport.ListenLoopback()
-	must(t, err)
 	g := grpc.NewServer(opts...)
 	s.Register(g)
 	go func() { _ = g.Serve(l) }()
 	t.Cleanup(g.Stop)
-	return s, l.Addr().String()
+	return s
 }
 
 func fake(t *testing.T, opts ...grpc.ServerOption) rig {
@@ -920,15 +926,22 @@ func TestAnOriginNamesTheTargetAndTheServer(t *testing.T) {
 	}
 }
 
-// tlsControl serves atefake over TLS with a certificate for host, from a certificate authority of
-// the test's own, and answers the address, that authority's roots and the authorization each call
-// carried.
+// tlsControl serves atefake over TLS on a loopback address, with a certificate for host, or for
+// that address when host is empty, from a certificate authority of the test's own. It answers the
+// address, that authority's roots and the authorization each call carried.
 func tlsControl(t *testing.T, host string) (addr string, roots *x509.CertPool, seen func() []string) {
 	t.Helper()
+	l, err := testport.ListenLoopback()
+	must(t, err)
+	addr = l.Addr().String()
+	if host == "" {
+		host, _, err = net.SplitHostPort(addr)
+		must(t, err)
+	}
 	cert, roots := serverCertificate(t, host)
 	var mu sync.Mutex
 	var got []string
-	_, addr = serve(t, grpc.Creds(credentials.NewServerTLSFromCert(&cert)), grpc.UnaryInterceptor(
+	serveOn(t, l, grpc.Creds(credentials.NewServerTLSFromCert(&cert)), grpc.UnaryInterceptor(
 		func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 			md, _ := metadata.FromIncomingContext(ctx)
 			mu.Lock()
@@ -948,7 +961,7 @@ func tlsControl(t *testing.T, host string) (addr string, roots *x509.CertPool, s
 // carries the first token.
 func TestEachControlCallSendsTheTokenTheFileHoldsThen(t *testing.T) {
 	t.Parallel()
-	addr, roots, seen := tlsControl(t, "127.0.0.1")
+	addr, roots, seen := tlsControl(t, "")
 	token := writeFile(t, "token", "token-1\n")
 	c, conn, err := DialControl(Control{Origin: "https://" + addr, TokenFile: token, roots: roots})
 	must(t, err)
@@ -970,7 +983,7 @@ func TestEachControlCallSendsTheTokenTheFileHoldsThen(t *testing.T) {
 // dial with the token in its file connects, and its call goes through.
 func TestDialControlRefusesAMissingOrEmptyTokenFile(t *testing.T) {
 	t.Parallel()
-	addr, roots, seen := tlsControl(t, "127.0.0.1")
+	addr, roots, seen := tlsControl(t, "")
 	dial := func(token string) (Client, *grpc.ClientConn, error) {
 		return DialControl(Control{Origin: "https://" + addr, TokenFile: token, roots: roots})
 	}
@@ -1005,7 +1018,7 @@ func TestDialControlRefusesAMissingOrEmptyTokenFile(t *testing.T) {
 // origin's host connect.
 func TestTheControlConnectionTrustsOnlyItsRootsAndTheOriginsHost(t *testing.T) {
 	t.Parallel()
-	addr, roots, seen := tlsControl(t, "127.0.0.1")
+	addr, roots, seen := tlsControl(t, "")
 	otherAddr, otherRoots, otherSeen := tlsControl(t, "substrate.example")
 	token := writeFile(t, "token", "token-1")
 	call := func(c Control) error {

@@ -115,6 +115,7 @@ github.com/mholt/archives
 github.com/minio/minlz
 github.com/mitchellh/copystructure
 github.com/mitchellh/reflectwalk
+github.com/moby/spdystream
 github.com/muesli/termenv
 github.com/munnerz/goautoneg
 github.com/nats-io/nats.go
@@ -148,6 +149,7 @@ github.com/x448/float16
 github.com/xo/terminfo
 github.com/yuin/goldmark
 github.com/zricethezav/gitleaks/v8
+go.ate.dev/substrate
 go.opencensus.io
 go.opentelemetry.io/auto/sdk
 go.opentelemetry.io/contrib/detectors/gcp
@@ -185,6 +187,7 @@ k8s.io/apimachinery
 k8s.io/client-go
 k8s.io/klog/v2
 k8s.io/kube-openapi
+k8s.io/streaming
 k8s.io/utils
 sigs.k8s.io/json
 sigs.k8s.io/randfill
