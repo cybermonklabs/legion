@@ -11,6 +11,7 @@ import {
   fakeDispatchFetch,
   startFakeDispatch,
 } from "../../test/fake-dispatch";
+import { pageOf } from "../../test/page-answer";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { executeDispatchTool } from "../dispatch-execute";
@@ -980,8 +981,8 @@ describe("dispatch steps", () => {
     };
     const dispatch = fakeDispatchFetch({
       handler: (call) =>
-        call.url.pathname === "/api/v1/issues/resolve"
-          ? Response.json({ key: "LEG-1" })
+        call.url.pathname === "/api/v2/issues"
+          ? Response.json(pageOf([{ key: "LEG-1" }], call.url))
           : stepTasksOf(answer)(call),
     });
 
@@ -1142,15 +1143,13 @@ describe("dispatch steps on the command line", () => {
   test("a key Dispatch does not hold fails as dispatch read fails for it, and prints no steps", async () => {
     async function runUnknown(argv: readonly string[]) {
       const server = dispatchServing({
-        handler: (call) =>
-          asksWhoami(call.url.pathname)
+        handler: ({ url: { pathname } }) =>
+          asksWhoami(pathname)
             ? Response.json(WHOAMI_NO_CUT)
-            : call.url.pathname.startsWith("/api/v2/")
-              ? Response.json(
-                  { code: "ISSUE_NOT_FOUND", error: "no issue LEG-999" },
-                  { status: 404, headers: { "Content-Type": "application/problem+json" } }
-                )
-              : Response.json({ code: "NOT_FOUND", error: "not found" }, { status: 404 }),
+            : Response.json(
+                { code: "ISSUE_NOT_FOUND", error: "no issue LEG-999" },
+                { status: 404, headers: { "Content-Type": "application/problem+json" } }
+              ),
       });
       const { code, stdout } = await run(server, argv);
       return { code, stdout, reads: server.reads.map((url) => url.pathname) };
@@ -1160,13 +1159,11 @@ describe("dispatch steps on the command line", () => {
     const read = await runUnknown(["read", "--issue", "LEG-999"]);
 
     expect(steps.reads).toEqual(["/api/v2/issues/LEG-999/step-tasks"]);
-    expect(read.reads).toContain("/api/v1/issues/LEG-999");
+    expect(read.reads).toContain("/api/v2/issues/LEG-999");
     expect(read.code).toBe(1);
-    expect(read.stdout).toContain("NOT_FOUND: not found");
+    expect(read.stdout).toContain("ISSUE_NOT_FOUND: no issue LEG-999");
     expect(steps.code).toBe(1);
-    expect(steps.stdout).toBe(
-      read.stdout.replace("NOT_FOUND: not found", "ISSUE_NOT_FOUND: no issue LEG-999")
-    );
+    expect(steps.stdout).toBe(read.stdout);
     expect(steps.stdout).not.toContain("steps in");
   });
 });

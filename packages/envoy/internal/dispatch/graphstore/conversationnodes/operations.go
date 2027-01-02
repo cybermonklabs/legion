@@ -45,7 +45,7 @@ const (
 // node and text; set takes node and any of fields, serves and informed_by, serves and informed_by
 // each replacing the whole list and an empty field value clearing the field; move takes node, under
 // and after; settle, unsettle, delete and restore take node. Only a check takes serves, and only a
-// requirement takes informed_by: the asks, comments, messages and constraints of its issue that
+// requirement takes informed_by: the asks, comments and constraints of its issue that
 // informed it beside its source, each one the writer reads. after is the address of the node that
 // stands right above the node's place under its parent, or the parent's own address for the first
 // place, a rejected or withdrawn node included, since it stays on the page; a create without it
@@ -62,7 +62,7 @@ const (
 // issue sees (dispatch://ISSUE/ask/<uuid>, dispatch://ISSUE/comment/<uuid>), and gives it a new
 // place in the tree (movePost): no other op takes one.
 // A create of a supersession (graphstore.KindSupersession) takes kind, under and of alone. under is the
-// head of the branch it supersedes, an ask, a comment or a message of the issue that every reader sees,
+// head of the branch it supersedes, an ask or a comment of the issue that every reader sees,
 // and of, answer, makes the head the current answer of the ask under names. It is written proposed for
 // every writer: settle is the agreement of a person, and there node may be op:N, the supersession that
 // op N of the same write created. A supersession takes no text, set or move.
@@ -132,8 +132,7 @@ func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops
 		before: map[nodeKey]string{}, ops: ops, made: make([]nodeKey, len(ops)),
 	}
 	var open bool
-	err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue),
-		`select project_key, closed_at is null from issues where key = $1`, []any{issue}, &b.project, &open)
+	err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue), store.IssueProjectAndOpenSQL, []any{issue}, &b.project, &open)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, refuse(apicode.IssueNotFound, "no issue %s", issue)
 	}
@@ -183,7 +182,11 @@ func writtenState(ctx context.Context, tx pgx.Tx, key nodeKey) (string, error) {
 		return held.State, err
 	}
 	var state string
-	if err := tx.QueryRow(ctx, `select state from graph_nodes where kind = $1 and id = $2`, key.kind, key.id).Scan(&state); err != nil {
+	err := tx.QueryRow(ctx, `select state from graph_nodes where kind = $1 and id = $2`, key.kind, key.id).Scan(&state)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows) && key.kind == graphstore.KindComment:
+		return graphstore.StateLive, nil
+	case err != nil:
 		return "", fmt.Errorf("read the state of the %s %s: %w", key.kind, key.id, err)
 	}
 	return state, nil
@@ -498,7 +501,7 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 		}
 		stays := false
 		for _, was := range placed {
-			if was.ToKind == parent.kind && was.ToID == parent.id {
+			if (nodeKey{kind: graphstore.PostKind(was.ToKind), id: was.ToID}) == parent {
 				stays = true
 				continue
 			}

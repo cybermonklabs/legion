@@ -1605,6 +1605,7 @@ async function commandRouterOn(link: ModLink, dir: string, body: string, staleCo
   const mode = "steer"
   const router = createUserTurnRouter({
     ...NO_TRANSCRIPT,
+    tell: () => undefined,
     taken: async () => undefined,
     session: staleConnection ? { ...session, connected: () => true } : session,
     sessionId: () => liveSessionId,

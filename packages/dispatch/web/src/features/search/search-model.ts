@@ -84,10 +84,6 @@ export function firstHighlightTerm(query: string): string | undefined {
   return undefined;
 }
 
-export function stepActive(index: number, delta: 1 | -1, count: number): number {
-  return count === 0 ? 0 : (index + delta + count) % count;
-}
-
 export function kindLabel(kind: string): string {
   return kind === "document" ? "doc" : kind;
 }

@@ -36,17 +36,17 @@ const sightWalkParts = 12
 var sightTurns = []int{3, 4, 5, 6, 7, 8, 9, 0, 2, 3, 4, 5, 6, 7, 8, 9, 1, 3, 4, 5, 6, 7, 8, 9, 0, 2, 3, 4, 5, 6, 7, 8, 9}
 
 var sightHeavyRows = map[string]int{
-	"GET /api/v1/agents/{session_id}/answers": 7,
+	"GET /api/v1/agents/{session_id}/answers": 1,
 	"GET /api/v1/artifacts/{id}/events":       3,
 	"GET /api/v1/artifacts/{id}/references":   9,
 	"GET /api/v1/artifacts/{id}/text":         9,
 	"GET /api/v1/asks/{id}":                   7,
 	"GET /api/v1/comments/{id}":               6,
 	"GET /api/v1/events":                      5,
-	"GET /api/v1/events/log":                  10,
+	"GET /api/v1/events/log":                  4,
 	"GET /api/v1/issues":                      6,
 	"GET /api/v1/issues/{key}":                5,
-	"GET /api/v1/issues/{key}/artifacts":      4,
+	"GET /api/v1/issues/{key}/artifacts":      9,
 	"GET /api/v1/issues/{key}/asks":           8,
 	"GET /api/v1/issues/{key}/comments":       9,
 	"GET /api/v1/issues/{key}/decisions":      7,
@@ -57,9 +57,9 @@ var sightHeavyRows = map[string]int{
 	"GET /api/v1/messages/{id}":               8,
 	"GET /api/v1/messages/{id}/history":       1,
 	"GET /api/v1/openapi":                     10,
-	"GET /api/v1/reference-reads":             10,
+	"GET /api/v1/reference-reads":             7,
 	"GET /api/v1/reference-rows":              1,
-	"GET /api/v1/references":                  4,
+	"GET /api/v1/references":                  9,
 }
 
 func sightPartName(part int) string {

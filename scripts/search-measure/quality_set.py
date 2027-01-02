@@ -131,7 +131,7 @@ _DIAGNOSTIC_SOURCES = frozenset((
     "aim", "gate", "gate-check", "gate history", "gate history aimed_classes",
     "gate step", "judgments", "local set", "models", "outcome", "production",
     "read-set", "run", "sample", "saved run", "score", "search", "search quality", "set", "set artifacts",
-    "judge_prompt", "set judge", "stored second judge",
+    "judge_prompt", "set judge", "stored second judge", "paired-times",
     "--bearer-file", "--commit", "--file", "--gateway-token-file", "--judge-model", "--judge-prompt",
     "--asked-items", "--leave-out-cases", "--left-out-items", "--model-under-test", "--read-pace",
     "--second-judge", "--show-prompt",
@@ -215,7 +215,7 @@ a run lacks the reads of run --commit
 an item may have lacked a current vector since before the first search
 cannot read /healthz
 cannot read the search coverage
-Dispatch answers the search coverage only to a credential that sees every project, and this credential does not: give one that does
+Dispatch answers the search coverage only to a credential that sees every project and is no restricted member's, and this credential is not such a one: give one that is
 cannot read the search records
 expected a plain request header
 expected another file than --out
@@ -231,6 +231,16 @@ the gate mixes paired and separate runs
 the search coverage names no total
 the two sides of a paired run do not match
 /healthz names another commit than --commit
+/healthz names another commit after the last search, or cannot be read
+--limit must be an integer from 1 to 50
+--out names a file that exists: give a new file
+--query-ids must name each query once, and only queries of the set
+expected a paired times file
+stopped at 3 or more failures in the last 20 requests
+an arm has no answer with status 200
+--out is in a directory that does not exist
+cannot create the file that --out names
+the client timeout must be positive and finite
 a mode without a mark needs two sides with different pipeline versions
 an answered search has no search record 30 s after the last search; no file was written: run this mode again, and keep the other mode's files while /healthz names the same commit
 the modes of a paired gate send different headers

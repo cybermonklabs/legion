@@ -228,6 +228,46 @@ func TestSignOnAHubWhoseServersHoldTheSame(t *testing.T) {
 		require.Empty(t, data, "the entry of a killed run stays although no note counts")
 	})
 
+	t.Run("outside-kubernetes", func(t *testing.T) {
+		r.kube.set(nil)
+		r.note(t, 0, r.message(t, "outside"))
+		got := r.outsideKubernetes(hubServersNamed...).run(t, byNight)
+		require.Equal(t, 0, got.code)
+		require.ElementsMatch(t, hubServersNamed, got.asked[0][bus.Stream])
+		require.Zero(t, r.standing(t, 0), "the note stands after all servers that --servers names showed the right message")
+	})
+
+	t.Run("one-name-for-three-servers", func(t *testing.T) {
+		r.note(t, 0, r.message(t, "one of three"))
+		got := r.outsideKubernetes("hub-0").run(t, byDay)
+		require.Equal(t, 1, got.code)
+		require.Equal(t, nobodyAsked, got.asked)
+		require.NotZero(t, r.standing(t, 0), "the note ended although nobody asked two of the servers")
+		require.Contains(t, got.stderr, "every note stays: --servers names one server, and that is one of a cluster")
+		r.endNote(t, 0)
+	})
+
+	t.Run("a-name-with-a-typing-error", func(t *testing.T) {
+		r.note(t, 0, r.message(t, "misspelt"))
+		got := r.outsideKubernetes("hub-0", "hub-1", "hub-3").run(t, byDay)
+		require.Equal(t, 1, got.code)
+		require.Equal(t, nobodyAsked, got.asked)
+		require.NotZero(t, r.standing(t, 0), "the note ended although nobody asked hub-2")
+		require.Contains(t, got.stderr, "every note stays: the log also stands on hub-2, and the command was told of hub-0, hub-1, hub-3 alone")
+		r.endNote(t, 0)
+	})
+
+	t.Run("ended-right-after-the-last-turn", func(t *testing.T) {
+		r.kube.set(map[string]string{})
+		r.note(t, 0, r.message(t, "ended early"))
+		got := r.runActing(t, bus.Stream+": hub-2 leads", func(interrupt func()) { interrupt() }, byDay)
+		require.Equal(t, 1, got.code)
+		require.NotZero(t, r.standing(t, 0), "the note ended although the run did not come to its end")
+		require.Contains(t, got.stderr, "so run the command again: the entry "+ownEntry+" stays in ")
+		require.Contains(t, got.stderr, ": context canceled\n")
+		r.endNote(t, 0)
+	})
+
 	t.Run("hub-of-one-server", func(t *testing.T) {
 		r.kube.set(map[string]string{})
 		r.note(t, 0, r.message(t, "one server"))
@@ -275,6 +315,35 @@ func TestSignOnAHubWithADamagedServer(t *testing.T) {
 		r.endNote(t, 0)
 	})
 
+	t.Run("one-lacks-it-beside-a-note-that-nobody-can-read", func(t *testing.T) {
+		r.kube.set(map[string]string{})
+		r.note(t, 0, message)
+		r.store(t, notesStream, &nats.Msg{Subject: noteSubject(5), Data: []byte("{}")})
+		got := r.run(t, byDay)
+		require.Equal(t, 1, got.code)
+		require.Contains(t, got.stderr, "sign.0 stays: the noted messages are not at hub-1")
+		require.Contains(t, got.stderr, "sign.5 stays: its note has a form that this release does not know")
+		require.Contains(t, got.stderr, "a wrong message showed at hub-1, and no server is known to be better, or it alone can have another noted message")
+		data, _ := r.kube.record()
+		require.NotContains(t, data, "person.fanout-sign.hub-1", "a server was named although it can hold the last message of the note that nobody can read")
+		r.endNote(t, 0)
+		r.endNote(t, 5)
+	})
+
+	t.Run("one-lacks-it-outside-kubernetes", func(t *testing.T) {
+		r.kube.set(nil)
+		r.note(t, 0, message)
+		hub.MoveStreamLeader(t, bus.Stream, 1)
+		got := r.outsideKubernetes(hubServersNamed...).run(t, byNight)
+		require.Equal(t, 1, got.code)
+		require.NotZero(t, r.standing(t, 0), "the note ended although hub-1 lacks the message")
+		require.NotEqual(t, "hub-1", r.leader(t, bus.Stream), "the server that lacks the message kept the lead")
+		require.Contains(t, got.stdout, "hub-1 showed a wrong message where another server shows the right one: repair its store, then run the command again\n")
+		require.Contains(t, got.stderr, "sign.0 stays: the noted messages are not at hub-1")
+		require.NotContains(t, got.stdout+got.stderr, topology.LackingServers, "the command names a record that nobody keeps there")
+		r.endNote(t, 0)
+	})
+
 	t.Run("one-alone-has-it", func(t *testing.T) {
 		r.kube.set(map[string]string{})
 		r.note(t, 0, mail)
@@ -304,7 +373,92 @@ func TestSignOnAHubWithADamagedServer(t *testing.T) {
 		got := r.run(t, byDay)
 		require.Equal(t, 1, got.code)
 		require.Contains(t, got.stderr, "sign.0 stays: nothing is known of hub-2")
+
+		for _, server := range hub.Servers[:2] {
+			server.Stop(t)
+		}
+		for _, server := range hub.Servers[:2] {
+			server.Start(t)
+		}
+		r.awaitLead(t, bus.Stream)
+		r.awaitLead(t, native.MailboxStream)
+		r.kube.set(map[string]string{})
+		got = r.run(t, byDay)
+		require.Equal(t, 1, got.code)
+		require.Contains(t, got.stderr, "sign.0 stays: nothing is known of hub-2", "the servers that are back were not asked, since they cannot name the one that is away")
+		got = r.outsideKubernetes(hubServersNamed...).run(t, byDay)
+		require.Equal(t, 1, got.code)
+		require.Contains(t, got.stderr, "every note stays: the log also stands on Server name unknown at this time")
+		require.Contains(t, got.stderr, "so correct the names in --servers, or bring back the server that is away")
 	})
+}
+
+func TestSignOnAHubOfOneServer(t *testing.T) {
+	t.Parallel()
+	r := startLoneRig(t, "one")
+	message := r.message(t, "right")
+	mail, _ := r.mail(t, "right")
+
+	t.Run("right", func(t *testing.T) {
+		r.note(t, 0, message)
+		r.note(t, 1, mail)
+		got := r.run(t, byNight)
+		require.Equal(t, 0, got.code)
+		require.Equal(t, nobodyAsked, got.asked, "a server that stands alone was asked to hand over its lead")
+		require.Zero(t, r.standing(t, 0), "the log's note stands after the one server showed the right message")
+		require.Zero(t, r.standing(t, 1), "the mailboxes' note stands after the one server showed the right message")
+		require.Contains(t, got.stdout, "sign.0: removed, since one shows the right message\n")
+	})
+
+	t.Run("wrong", func(t *testing.T) {
+		other := message
+		other.PublicationDigest = digestOf(t, "another")
+		r.note(t, 0, other)
+		got := r.run(t, byNight)
+		require.Equal(t, 1, got.code)
+		require.Equal(t, nobodyAsked, got.asked)
+		require.NotZero(t, r.standing(t, 0), "the note ended although the one server has another message")
+		require.Contains(t, got.stderr, "sign.0 stays: no server has the noted messages, so the way on is a recovery without a restore, under new identities")
+		require.NotContains(t, got.stdout+got.stderr, topology.LackingServers, "the command names a record that nobody keeps there")
+		r.endNote(t, 0)
+	})
+
+	t.Run("another-name", func(t *testing.T) {
+		r.note(t, 0, message)
+		got := r.outsideKubernetes("two").run(t, byNight)
+		require.Equal(t, 1, got.code)
+		require.NotZero(t, r.standing(t, 0), "the note ended by what a server of another name showed")
+		require.Contains(t, got.stderr, "every note stays: the log also stands on one, and the command was told of two alone")
+		r.endNote(t, 0)
+	})
+
+	t.Run("three-names", func(t *testing.T) {
+		r.note(t, 0, message)
+		got := r.outsideKubernetes("one", "two", "three").run(t, byNight)
+		require.Equal(t, 1, got.code)
+		require.NotZero(t, r.standing(t, 0), "the note ended although two of the named servers were not asked")
+		require.Contains(t, got.stderr, "every note stays: the server one stands alone, so give --servers this name and no other")
+		r.endNote(t, 0)
+	})
+}
+
+func TestAReadAtALoneServerEndsWithItsConnection(t *testing.T) {
+	t.Parallel()
+	one, url := testnats.StartConfig(t, `server_name: "one"`, nil, true)
+	_, otherURL := testnats.StartConfig(t, `server_name: "two"`, nil, true)
+	conn, err := nats.Connect(url+","+otherURL, nats.DontRandomize(), nats.ReconnectWait(10*time.Millisecond))
+	require.NoError(t, err)
+	defer conn.Close()
+	s := &side{conn: conn, alone: true}
+	held, err := s.lead(testwait.Context(t), bus.Stream, "one")
+	require.NoError(t, err)
+	require.NoError(t, held.prove(testwait.Context(t)))
+	one.Stop(t)
+	testwait.Until(t, "the connection to move to the other server", func() (string, bool) {
+		name := conn.ConnectedServerName()
+		return name, name == "two"
+	})
+	require.ErrorIs(t, held.prove(testwait.Context(t)), errElsewhere)
 }
 
 func TestSignOnTwoSetsOfServers(t *testing.T) {

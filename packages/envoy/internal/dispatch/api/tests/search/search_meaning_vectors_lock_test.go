@@ -41,7 +41,7 @@ func holdSearchBeforeItsWalk(t *testing.T, w *vectorArmWorld, target string) hel
 	t.Helper()
 	reached, proceed := make(chan struct{}), make(chan struct{})
 	var first, released sync.Once
-	w.served.Hooks.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
+	w.served.Hooks.BeforeMeaningItem = func(context.Context, core.MeaningItemSeen) []string {
 		first.Do(func() { close(reached) })
 		<-proceed
 		return nil

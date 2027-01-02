@@ -19,6 +19,10 @@ It carries:
   `packages/daemon/internal/prompts` composes each role's prompt from the parts in `roles`.
   The daemon snapshots its own into its state directory before a pane can read them and inlines that snapshot into each pod it runs, and `legion probe-image`, given no `--role-references`, resolves the task agents and skills named by the prompts the image's own `legion` embeds (`packages/daemon/cmd/legion/probe_image.go`);
 
+- `envoy` and `envoy-agent` (`packages/envoy`), built statically from the same commit at `/opt/legion/bin`.
+  The launcher runs `envoy-agent` beside an agent, where the daemon orders it: it brings the agent's Envoy messages and its live view.
+  The agent runs `envoy` from its shell to write to other agents, follow topics, take a role and read its messages;
+
 - `legion-carry` (`tools/moves`), built statically from the same commit's tools module at `/opt/legion/bin/legion-carry`, on every worker's `PATH`.
   It carries a branch's edits across structural moves, as `tools/moves/README.md` describes.
   A runtime-stage build check carries edits across a file split and a rename with that binary, and fails the build on a wrong exit status, merge parent or carried tree.
@@ -26,8 +30,13 @@ It carries:
 - `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` packed from that commit's `packages/pi-envoy` and `packages/pi-legion` (the exact `bun pm pack` steps `release.yaml`'s `pi_envoy_build` and `pi_legion_build` jobs run), unpacked at `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`, the two roots a pod names as Oh My Pi's explicit extensions
   — a role relaunched onto a newer plugin contract in a kept pod loads the generation directory's copies instead, installed from npm at `$XDG_STATE_HOME/legion-plugins/g<generation>/node_modules/@sjawhar/{pi-envoy,pi-legion}`
   — the Envoy plugin first, with extension discovery on.
+  In a start over the Agent Client Protocol, the launcher leaves out each extension, plugin directory and tool server whose file under `/opt/legion` the image does not hold, and its log names them (`withoutMissingPlugins`, `packages/daemon/internal/launcher/agentrun.go`).
   Neither is linked into the OMP profile: a plugin both installed and named by `--extension` loads twice, and the image probe refuses an image whose Envoy plugin does.
   A human debugging inside a pod with a bare `omp` has the CodeGraph tool and the repository's extensions but no Legion or Envoy tools unless it passes `--extension /opt/legion/pi-envoy --extension /opt/legion/pi-legion`;
+
+- `not-dumpable.ts` at `/opt/legion/bin`, the module that the launcher of a microVM pod preloads into the agent (`AgentPreloadModule`, `packages/daemon/internal/launcher/sessionpeer.go`).
+  Its source is in `packages/pi-legion/preload`, and it needs no plugin.
+  An image that copies Legion's files from this one must hold it too: the daemon's boot probe refuses an image without it (`CheckAgentPreload`, same file);
 
 - no Oh My Pi rule as a file.
   Legion's GitHub API budget rule, `packages/daemon/internal/runtime/omprules/rules/github-api-budget.md`, is compiled into the daemon (`legiond`) by design, and the daemon writes it at each launch of an Oh My Pi role, as the start file `omp-rules/rules/github-api-budget.md` under the generation's private directory (`launcherCommand`, `packages/daemon/internal/runtime/sandbox/launcher.go`).
@@ -42,8 +51,9 @@ It carries:
   On a push it uses the version from the release plan.
   On a manual run it uses the version from `release-resolve-version.sh --resolved`.
   Without a version override the package keeps its source version.
-  The image check runs `dispatch --help` from both `/opt/legion/pi-envoy/bin` and `/opt/legion/pi-dispatch/bin`.
-  No pod names it as an extension;
+  No pod names it as an extension.
+  `/opt/legion/bin/dispatch`, on every agent's `PATH`, runs its command, so an agent has `dispatch` with no plugin loaded.
+  The image check runs `dispatch --help` from `PATH` and from `/opt/legion/pi-envoy/bin`;
 
 - the pin of Claude Code (`@anthropic-ai/claude-code`) and nothing else of it:
   the committed `package.json` and `package-lock.json` of `packages/daemon/docker/claude-code`, which pin one exact version and carry the npm `sha512` integrity of every tarball, at `/opt/legion/claude-code`.
@@ -150,6 +160,10 @@ It carries:
 - the shared check's bytecode pair, which keeps each call from compiling the module:
   the pod's launcher runs the served check, its `--help` and, where that help names `--build-bytecode`, its `--build-bytecode`, only from its own copy of the served bytes, unpacked under its build directory (`ServedInstall.BuildDir`, `verifyServed` and `buildServedBytecode` in `internal/leakguard/install.go`).
   The launcher unpacks that copy under the role homes volume, which role-init covers with the rest of the roles directory in every role's namespace, binding back only each role's own directories.
+  When served a checker, an issue pod, controller pod or Agent Substrate actor launcher with a roles directory outside a microVM uses the fresh-child retry policy.
+  It starts each of those runs again from a fresh child when the start fails with `EPERM`, as gVisor returns while a role's nested PID namespace holds a process group of the child's number, up to three attempts for each run under the install's one deadline, and logs a line for each retry (`ServedInstall.FreshOnGroupRefusal`, `procgroup.StartFresh`).
+  A refused `execve` returns the same `EPERM`, and each attempt repeats the same program and settings, so a refusal that persists fails every attempt and the install fails with the wrapped `EPERM` after at most three attempts.
+  The single-role launcher and a microVM pod's launcher start each run once.
   The launcher runs nothing from the staging copy under the scratch, which every role can write, and only writes there, so no code a role wrote runs in the launcher's namespace during the install.
   It writes the pair its own copy built into the staging copy before the rename, over whatever is there (`placeBytecode`), so the install lands with the bytecode of the check's program and its hash file (`__pycache__/public_leak_check.<cache tag>.pyc` and `.sha256`).
   A pair a role writes into the staging copy before then is replaced; a launcher a role puts there, or a pair it writes there after, lands in the install, and every role refuses that install, since its digests are not the ones the role is told.

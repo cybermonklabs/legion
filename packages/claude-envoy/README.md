@@ -446,7 +446,7 @@ codex plugin add codex-envoy@legion-plugins
 ```
 
 The package's `bin/dispatch` is the `dispatch` command for a terminal of your own, and its npm `bin`.
-Run there what the plugin's `dispatch` tool does not run: the tool ends a command after 13 min 20 s, room for a write Dispatch is still running to settle, and it refuses `dispatch proxy`, which starts a command of the caller's on the host, and `dispatch login`, which replaces the sign-in every session of the machine trades; the device login of a machine with no identity of its own, `dispatch login --device --person <address>`, also waits until that person approves its code.
+Run there what the plugin's `dispatch` tool does not run: the tool ends a command after 13 min 35 s, room for a write Dispatch is still running to settle, and it refuses `dispatch proxy`, which starts a command of the caller's on the host, and `dispatch login`, which replaces the sign-in every session of the machine trades; the device login of a machine with no identity of its own, `dispatch login --device --person <address>`, also waits until that person approves its code.
 Run it from the installed plugin, or from npm:
 
 ```bash
@@ -692,7 +692,8 @@ its log names the file.
   `DISPATCH_TOOL_COMMANDS` in `src/codex/codex-server.ts` names, each classed by whether it starts
   a host process the caller names, changes the machine's shared sign-in, or writes a host file at
   a path the caller names; an unknown subcommand is refused. It refuses `proxy` and
-  `login`, `api --method` (a write whose body can name another session as its actor) and
+  `login`, `issue close`, `plan register` and `task take` (an agent that Legion started runs them
+  in its shell), `api --method` (a write whose body can name another session as its actor) and
   `result --project` (a CI job's record, as no session). A refusal runs nothing and answers a tool
   error, `isError`, with `[exit 2]`. `tests/codex-dispatch-tool.test.ts` fails when the bundled
   `dispatch.js` gains a subcommand that list does not class.
@@ -1452,6 +1453,22 @@ Claude Code records neither. When a result's record reaches the view only after 
 sent, as when Claude Code writes a later row first, the result carries no view, a denied one
 reads failed, and its end time is the one the stream itself saw, until the page is built again.
 
+A call whose work runs on in the background reads running until that work ends: a Bash call with
+a `backgroundTaskId` in its `toolUseResult`, a Monitor watch with a `taskId` and a `timeoutMs`,
+and an Agent or Task call that Claude Code launched in the background (`async_launched`). Its end
+comes from a notice of that task (completed, failed, or incomplete when it was killed or stopped),
+from a TaskStop result (incomplete), and for an Agent call from its row on the Agents page, so
+the call and the row say the same. A call older than the start of the Claude Code process, with
+no end, reads incomplete at that start, as its work ended with that process: a Bash call or a
+watch by that rule itself, an Agent call from its row, which a subagent older than that start
+with no end shows with the same end. When the session ends, a call whose work still runs reads
+incomplete at that time, but an end of that run that is recorded, before or after, wins over it.
+A `/clear` or a `/resume` ends no work: Claude Code runs the work on and writes its notice in the
+session that is current when the work ends. So a session shown again takes an end that the plugin
+read in another session while that one was shown, and otherwise reads the call as running. A
+plugin that restarts alone stops its view the same way, and the next one reads such a call as
+running again. A subagent's page shows its calls as Claude Code answered them.
+
 A Claude Code subagent's row on the Agents page opens that subagent's own transcript, which Claude
 Code writes beside the session's as `<session>/subagents/agent-<agent id>.jsonl`. Only an agent id
 of word characters and hyphens, at most 128 of them, becomes that path, the rule the record's meta
@@ -1465,6 +1482,50 @@ yet, as with a foreground Agent call, the `toolUseId` in the record's `agent-<ag
 joins the subagent to its call; the plugin reads the meta files it does not hold already when it
 finds the session's transcript and on each watch or replay message. It writes nothing in a
 subagent record.
+
+A subagent's own Agent or Task call adds a row to the same list, read from that subagent's record.
+The plugin keeps what the records tell of the row, each fact with its timestamp: the launch, a
+resume by SendMessage, the rows of the row's own record, the result of the call, the notices of
+its end, and each stop of all the session's agents. Copies of one notice count once, at the
+earliest time of the copies it keeps. The facts join by the call's tool use id and by the agent
+id, which comes from the `agentId:` line of the launch result, the meta file, a notice that names
+both ids, or the resume.
+The latest fact gives the state. After the launch, a resume or a row of its own record the row
+runs; after a result or a notice it shows that end; a stop of all agents ends a running row as
+incomplete. At equal times an end wins. After a stop, or a notice that it was killed, only a
+resume runs the row again. A row whose launch or last activity is older than the start of the
+process, with no end, shows incomplete, ended at that start. The row is listed while the row of
+the subagent that launched it is listed, if its latest fact is not older than the start of that
+row; that row can itself be such a row. It stands among the other rows at the time of its launch.
+So the list is the same in whatever order the plugin reads the records, live or after a restart.
+When the subagent that launched the row leaves the list, the row leaves with it, also while it
+runs. Where the list is full, the session's own subagents come first; a nested row takes a place
+only together with each row above it, rows that run before rows that ended, and the latest end
+first.
+
+A notice counts only where Claude Code wrote it (`taskNotificationText` in
+`src/claude-transcript-events.ts`, the reader that also shows the notice on the page): a queue
+operation in the session's record whose whole text is one notice in the form Claude Code writes
+(the fields in their order, then only whole elements, with no other words between them), a
+`queued_command` attachment of a task notification, a prompt with `promptSource`
+`system` that has the origin and the `turnOrigin` of a task notification or no named origin and a
+notice with a summary, and in a subagent's record also a prompt with the origin of a task
+notification. Words in a prompt that only quote a notice end nothing. This holds for the session's
+own subagents too: before, a person's prompt that quoted a notice ended one. A queue operation
+does not say who wrote it, so a prompt that is only a copy of one notice, also with other words
+inside one of its elements, still ends its subagent or its background call. A notice that a task
+was stopped, which Claude Code also writes at a resume for the work of the process before, ends a
+row only while it runs, the session's own row and a nested row alike, as a stop of all agents
+does; so it does not move the end of a row older than the start of the process. A notice
+names its work only in the fields above its status. Claude Code escapes the summary and the
+result, so an ID or a tag in them is no field of the notice. It writes the path of a kept worktree
+as it is; an opening tag in that path changes nothing.
+
+The plugin keeps the 256 latest launches of nested rows, the 256 latest facts under each id and
+the 256 latest stops of all agents, latest by timestamp, so what it keeps does not depend on the
+order in which it reads the records. It keeps one entry for each id it meets, with no limit: the
+joins of ids, the records it read and the SendMessage calls that wait for a result. While it reads
+a subagent's record for the first time, it computes the nested rows once, when that read ends.
 
 The plugin keeps a private row-identity index at
 `<Claude config>/projects/.<native session id>.envoy-stream.jsonl`. It records row IDs, display

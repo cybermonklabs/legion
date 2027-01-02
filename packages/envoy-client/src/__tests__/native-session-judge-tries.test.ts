@@ -84,7 +84,7 @@ test("a definite answer to one try of a list from before a sign-in was owed ends
   for (const isDefinite of [true, false]) {
     const b = reads([]);
     const first = b.send(change);
-    b.now += 6_250;
+    b.now += 12_500;
     b.send(change);
     namesOtherLog(b);
     if (isDefinite) b.answer(first, { status: "no_list", last_write: null });

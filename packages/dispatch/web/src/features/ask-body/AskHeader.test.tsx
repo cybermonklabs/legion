@@ -1,12 +1,11 @@
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
+import type { Ask } from "@legion/contracts";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { api } from "../../api/client";
-import type { Ask } from "../../api/types";
 import { relativeTimeLabel } from "../../components/list/relative-time";
 import { TextAskBlockCard } from "../doc/TextAskBlockCard";
 import type { AskBlockHost } from "../doc/typed-block-drawing";

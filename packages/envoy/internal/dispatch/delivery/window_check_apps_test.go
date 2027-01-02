@@ -61,7 +61,7 @@ func legacyWindowAppsRecord(t *testing.T, sha string, edit func(map[string]any))
 
 func windowAppsFacts(t *testing.T, ctx context.Context, pool *store.Pool, head string) *WindowFacts {
 	t.Helper()
-	read, err := ReadWindow(ctx, pool, "acme/widgets")
+	read, err := readWindowOf(ctx, pool, "acme/widgets")
 	if err != nil {
 		t.Fatalf("ReadWindow: %v", err)
 	}

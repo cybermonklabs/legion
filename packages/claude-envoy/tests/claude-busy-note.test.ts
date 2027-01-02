@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import type { DeliveryReplyArgs } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
@@ -53,6 +53,7 @@ import {
   startMod,
   untilItComes,
 } from "./started-mod"
+import { wholeLines } from "./whole-lines"
 
 type SubmitResult = Awaited<ReturnType<WriterHost["submit"]>>
 
@@ -103,9 +104,8 @@ async function conversation(): Promise<Conversation> {
   await writeFile(transcriptPath, "")
   const takenBack = new Set<string>()
   const standing = async (): Promise<readonly string[]> =>
-    (await readFile(transcriptPath, "utf8"))
-      .split("\n")
-      .flatMap((line) => (line === "" ? [] : [(JSON.parse(line) as StoredRow).uuid]))
+    (await wholeLines(transcriptPath))
+      .map((line) => (JSON.parse(line) as StoredRow).uuid)
       .filter((uuid) => !takenBack.has(uuid))
   return {
     configDir,
@@ -119,9 +119,7 @@ async function conversation(): Promise<Conversation> {
     stands: async (uuid) => (await standing()).includes(uuid),
     async showing(words) {
       const said = words.trim().split("\n")[0]?.trim() ?? ""
-      return (await readFile(transcriptPath, "utf8"))
-        .split("\n")
-        .filter((line) => line !== "")
+      return (await wholeLines(transcriptPath))
         .map((line) => {
           const { attachment, message, uuid } = JSON.parse(line)
           return {

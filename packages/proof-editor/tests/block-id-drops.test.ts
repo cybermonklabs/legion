@@ -78,7 +78,10 @@ function png(): File {
 
 function acceptFiles(handle: ProofEditorHandle): number[] {
   const calls: number[] = [];
-  handle.setInsertHost({ receiveFiles: (insertions) => calls.push(insertions.length) });
+  handle.setInsertHost({
+    menus: true,
+    receiveFiles: (insertions) => calls.push(insertions.length),
+  });
   return calls;
 }
 

@@ -1,5 +1,6 @@
-import type { ApprovalRequestResponse, Artifact, SpecFormRead } from "@legion/contracts";
-import type { DispatchClient } from "../dispatch-http";
+import type { SpecFormRead } from "@legion/contracts";
+import type { ApprovalRequestV2 } from "@legion/contracts/dispatch-api-v2";
+import type { DispatchClient, DocumentArtifact } from "../dispatch-http";
 import {
   type CommandContext,
   type DispatchToolResult,
@@ -31,7 +32,7 @@ function unreadLines(unread: readonly { readonly line: string }[] | null | undef
   return (unread ?? []).map(({ line }) => line);
 }
 
-export function approvalFormLines(result: ApprovalRequestResponse, name: string): string[] {
+export function approvalFormLines(result: ApprovalRequestV2, name: string): string[] {
   const form = result.spec_form;
   return form === undefined
     ? []
@@ -97,7 +98,7 @@ function termLines(form: SpecFormRead): string[] {
   ];
 }
 
-function playsSpecOrVerification(artifact: Artifact): boolean {
+function playsSpecOrVerification(artifact: DocumentArtifact): boolean {
   if (artifact.kind !== "doc" || typeof artifact.issue_key !== "string") return false;
   return (
     artifact.primary ||
@@ -108,7 +109,7 @@ function playsSpecOrVerification(artifact: Artifact): boolean {
 
 async function latestForm(
   client: DispatchClient,
-  artifact: Artifact
+  artifact: DocumentArtifact
 ): Promise<SpecFormRead | undefined> {
   try {
     return await client.specForm(artifact.id);
@@ -120,8 +121,8 @@ async function latestForm(
 
 async function coveredForms(
   client: DispatchClient,
-  artifacts: readonly Artifact[]
-): Promise<{ readonly artifact: Artifact; readonly form: SpecFormRead | undefined }[]> {
+  artifacts: readonly DocumentArtifact[]
+): Promise<{ readonly artifact: DocumentArtifact; readonly form: SpecFormRead | undefined }[]> {
   return Promise.all(
     artifacts
       .filter(playsSpecOrVerification)
@@ -130,7 +131,10 @@ async function coveredForms(
 }
 
 async function issueForms(client: DispatchClient, issue: string): Promise<DispatchToolResult> {
-  const read = await coveredForms(client, (await client.getIssue(issue)).artifacts ?? []);
+  const read = await coveredForms(
+    client,
+    (await client.getIssue(issue, ["artifacts"])).artifacts ?? []
+  );
   const lines = read.flatMap(({ artifact, form }) =>
     form === undefined
       ? [noVersionLine(artifact.name)]
@@ -161,7 +165,7 @@ async function issueForms(client: DispatchClient, issue: string): Promise<Dispat
 }
 
 async function issueTerms(client: DispatchClient, issue: string): Promise<DispatchToolResult> {
-  const artifacts = ((await client.getIssue(issue)).artifacts ?? []).filter(
+  const artifacts = ((await client.getIssue(issue, ["artifacts"])).artifacts ?? []).filter(
     playsSpecOrVerification
   );
   const lines: string[] = [];
@@ -186,7 +190,7 @@ async function issueTerms(client: DispatchClient, issue: string): Promise<Dispat
 }
 
 async function rootForms(client: DispatchClient, root: string): Promise<DispatchToolResult> {
-  const rootKey = (await client.getIssue(root)).key;
+  const rootKey = (await client.getIssue(root, [])).key;
   const lines: string[] = [];
   const seen = new Set([rootKey]);
   let documents = 0;

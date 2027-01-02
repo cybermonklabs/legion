@@ -80,12 +80,19 @@ psql=("$pgbin/psql" -XAt -h "$scratch" -U postgres -v ON_ERROR_STOP=1)
 "${psql[@]}" -d postgres -c 'create database dispatch_e2e'
 "${psql[@]}" -d dispatch_e2e -c 'create extension vector'
 
+settings=(HOME="$scratch" XDG_CONFIG_HOME="$scratch" XDG_DATA_HOME="$scratch"
+  LC_ALL=C TZ=UTC DATABASE_URL="postgresql://postgres@/dispatch_e2e?host=$scratch&sslmode=disable"
+  DISPATCH_AGENT_TOKEN=e2e-token DISPATCH_IDENTITY=header:X-Dispatch-User
+  DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1 DISPATCH_LISTEN_HOST=127.0.0.1
+  DISPATCH_WEB_DIST="$release/web")
+
+if grep -qaF 20261229080302_key_fill_control "$release/envoy-dispatch"; then
+  env -i "${settings[@]}" "$release/envoy-dispatch" migrate >"$scratch/migrate.log" 2>&1
+  "${psql[@]}" -d dispatch_e2e -c 'update key_fill_control set paused = true'
+fi
+
 # The release's ordinary boot migrates its own schema, including on pins without `migrate`.
-env -i HOME="$scratch" XDG_CONFIG_HOME="$scratch" XDG_DATA_HOME="$scratch" \
-  LC_ALL=C TZ=UTC DATABASE_URL="postgresql://postgres@/dispatch_e2e?host=$scratch&sslmode=disable" \
-  DISPATCH_AGENT_TOKEN=e2e-token DISPATCH_IDENTITY=header:X-Dispatch-User \
-  DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1 DISPATCH_LISTEN_HOST=127.0.0.1 \
-  DISPATCH_WEB_DIST="$release/web" "$(command -v python3)" -IS "$held_port" exec \
+env -i "${settings[@]}" "$(command -v python3)" -IS "$held_port" exec \
   --port-file "$scratch/dispatch.port" --fd-env DISPATCH_LISTEN_FD \
   --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' \
   -- "$release/envoy-dispatch" >"$scratch/dispatch.log" 2>&1 &

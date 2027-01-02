@@ -1,4 +1,4 @@
-import { moveTheBox } from "../doc/readers-place";
+import { moveTheBox, nearestScroll } from "../../lib/readers-place";
 import type { LivePlace } from "./live-views";
 
 const TURN_ID_ATTRIBUTE = "data-message-id";
@@ -42,14 +42,29 @@ function turnAt(element: HTMLElement, rect: DOMRect): HTMLElement | null {
   });
 }
 
+function placeOf(turn: HTMLElement, top: number): LivePlace | null {
+  const id = turn.getAttribute(TURN_ID_ATTRIBUTE);
+  if (id === null) return null;
+  const dispatchTurn = turn.getAttribute(DISPATCH_TURN_ATTRIBUTE);
+  return dispatchTurn === null ? { id, top } : { dispatchTurn, id, top };
+}
+
 export function rememberTurn(element: HTMLElement): LivePlace | null {
   const rect = element.getBoundingClientRect();
   const turn = turnAt(element, rect) ?? element.querySelector<HTMLElement>(TURN_SELECTOR);
-  const id = turn?.getAttribute(TURN_ID_ATTRIBUTE) ?? null;
-  if (turn === null || id === null) return null;
-  const top = turn.getBoundingClientRect().top - rect.top;
-  const dispatchTurn = turn.getAttribute(DISPATCH_TURN_ATTRIBUTE);
-  return dispatchTurn === null ? { id, top } : { dispatchTurn, id, top };
+  return turn === null ? null : placeOf(turn, turn.getBoundingClientRect().top - rect.top);
+}
+
+export function placeShowing(element: HTMLElement, shown: HTMLElement): LivePlace | null {
+  const turn = shown.closest<HTMLElement>(TURN_SELECTOR);
+  if (turn === null || !element.contains(turn)) return null;
+  const rect = element.getBoundingClientRect();
+  const box = shown.getBoundingClientRect();
+  const moved = nearestScroll(
+    { bottom: Math.min(box.bottom, box.top + element.clientHeight), top: box.top },
+    { bottom: rect.top + element.clientHeight, top: rect.top }
+  );
+  return placeOf(turn, turn.getBoundingClientRect().top - rect.top - moved);
 }
 
 export type HeldLine = readonly { readonly element: Element; readonly top: number }[];

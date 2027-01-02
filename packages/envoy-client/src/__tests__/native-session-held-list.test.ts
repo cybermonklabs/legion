@@ -91,7 +91,7 @@ for (const isNull of [false, true])
     const library = opened(all, "program-2", remembering(first));
     library.keeps = (nth) => nth === 1;
     await library.settles();
-    await library.passes(5_000);
+    await library.passes(10_000);
     const [held, retry, ...more] = library.wholes;
     expect(held?.request).toMatchObject({ last_write, base: baseOf(first), add: [A] });
     expect(retry?.request).toEqual(held?.request as WholeList);

@@ -27,10 +27,10 @@ func TestAnEndedRoutesFileIsReadUnderItsEscapedNameAlone(t *testing.T) {
 		{"a name that is not escaped, which makes directories", "GET /api/v2/paints", nil, "v2/ended/GET  is not the escaped name of a route"},
 		{"a file in a directory", "paints/colour", nil, "v2/ended/paints"},
 	} {
-		ended, err := loadEndedV2(fstest.MapFS{
+		ended, err := loadSuccessors(fstest.MapFS{
 			endedV2Dir + "/" + endedV2Readme: readme,
 			endedV2Dir + "/" + tc.file:       {Data: []byte("GET /api/v2/paints\n")},
-		})
+		}, endedV2Dir)
 		if !maps.Equal(ended, tc.ended) || (err == nil) != (tc.refused == "") || err != nil && !strings.Contains(err.Error(), tc.refused) {
 			t.Errorf("%s: read %q with the error %v, want %q and an error that says %q", tc.what, ended, err, tc.ended, tc.refused)
 		}
@@ -116,7 +116,7 @@ func TestTheAnswerOfAnAddressWithNoRouteNamesNoWritesKeyBack(t *testing.T) {
 	for path, status := range map[string]int{
 		"/api/v2/widgets":                 http.StatusGone,
 		"/api/v1/no-such-route":           http.StatusGone,
-		"/api/v1/agents/s-alpha/comments": http.StatusNotFound,
+		"/api/v1/agents/s-alpha/comments": http.StatusGone,
 		"/api/v2/no-such-route":           http.StatusNotFound,
 	} {
 		request := httptest.NewRequest(http.MethodPost, "http://dispatch.test"+path, strings.NewReader("{}"))

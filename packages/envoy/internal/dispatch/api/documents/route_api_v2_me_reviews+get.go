@@ -28,11 +28,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"or more, and any other value is 400 INVALID_LIMIT or INVALID_OFFSET. The answer is {items, total, limit, offset}, total exact also on a page past the last item.",
 		Handler:  (&Server{Server: s}).listMyReviewsV2,
 		Resource: "reviews", Kind: routing.KindCollection,
-		TimeFields:  []string{"created_at"},
-		Query:       ownhistory.V2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[MyReviewRead]{}},
-		List:        routing.ListBounds{Default: ownhistory.DefaultLimit, Max: ownhistory.MaxLimit},
-		Refusals:    core.ListRefusals(ownhistory.V2FiltersRefusal),
-		RefusalForm: routing.RefusalProblem,
+		TimeFields: []string{"created_at"},
+		Query:      ownhistory.V2Query{},
+		Shape:      core.RouteShape{Status: http.StatusOK, Response: core.Page[MyReviewRead]{}},
+		List:       routing.ListBounds{Default: ownhistory.DefaultLimit, Max: ownhistory.MaxLimit},
+		Refusals:   core.ListRefusals(ownhistory.V2FiltersRefusal),
 	}
 })
