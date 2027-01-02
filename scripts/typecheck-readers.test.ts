@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { compiledFiles, type Run, readers, references, typeChecks } from "./typecheck-readers";
+import { compiledFiles, type Run, readers, typeChecks } from "./typecheck-readers";
 
 const scratch = temporaryDirectories("typecheck-readers");
 
@@ -566,113 +566,50 @@ test("lists for each package the checks of other packages that compile its files
   expect(listed).toContainEqual({ cwd: "packages/referenced", args: ["-p", "tsconfig.json"] });
 });
 
-test("lists each config once, whether a check or a reference reaches it", async () => {
+test("lists each program once, whichever directory or reference names its config", async () => {
+  const check = (name: string, args: string[]) => `bun_script_test(
+    name = "${name}",
+    command = ${JSON.stringify(["bun", "x", "--no-install", "tsgo", ...args])},
+)
+`;
   const root = tree({
     "BUILD.bazel": "",
+    "packages/app/BUILD.bazel":
+      check("typecheck_app", ["-p", "web/tsconfig.app.json", "--noEmit"]) +
+      check("typecheck_bare", ["--noEmit", "-p", "web/tsconfig.app.json", "--noResolve"]),
+    "packages/app/web/tsconfig.app.json": "{}",
     "packages/lib/BUILD.bazel": "",
-    "packages/app/BUILD.bazel": `bun_script_test(
-    name = "typecheck_web",
-    command = ["bun", "x", "--no-install", "tsgo", "-p", "web/tsconfig.web.json", "--noEmit"],
-)
-
-bun_script_test(
-    name = "typecheck_test",
-    command = ["bun", "x", "--no-install", "tsgo", "-p", "web/tsconfig.test.json", "--noEmit"],
-)
-`,
-    "packages/app/web/tsconfig.web.json": "{}",
-    "packages/app/web/tsconfig.test.json": "{}",
+    "packages/other/BUILD.bazel": check("typecheck", ["--noEmit"]),
+    "packages/other/tsconfig.json": "{}",
+    "packages/other/src/BUILD.bazel": check("typecheck", ["--noEmit"]),
   });
-  const files: Record<string, string[]> = {
-    "packages/app/web/tsconfig.web.json": ["packages/app/web/main.ts", "packages/lib/index.ts"],
-    "packages/app/web/tsconfig.test.json": ["packages/app/web/main.test.ts"],
-  };
-  const config = (run: Run) => join(run.cwd, run.args[run.args.indexOf("-p") + 1]);
-  const listed: string[] = [];
+  const listed: Run[] = [];
   const found = await readers(
     root,
     async (_, run) => {
-      listed.push(config(run));
-      return files[config(run)] ?? [];
+      listed.push(run);
+      if (run.args.includes("--noResolve")) return ["packages/app/web/main.ts"];
+      return run.cwd.startsWith("packages/other")
+        ? ["packages/other/src/index.ts"]
+        : ["packages/app/web/main.ts", "packages/lib/index.ts"];
     },
     async (_, run) =>
-      config(run).endsWith("tsconfig.test.json")
-        ? [{ cwd: "packages/app/web", args: ["-p", "tsconfig.web.json"] }]
+      run.cwd.startsWith("packages/other")
+        ? [{ cwd: "packages/app/web", args: ["-p", "tsconfig.app.json"] }]
         : []
   );
   expect(found).toEqual({
-    "packages/lib": ["//packages/app:typecheck_test", "//packages/app:typecheck_web"],
+    "packages/app": ["//packages/other/src:typecheck", "//packages/other:typecheck"],
+    "packages/lib": [
+      "//packages/app:typecheck_app",
+      "//packages/other/src:typecheck",
+      "//packages/other:typecheck",
+    ],
+    "packages/other/src": ["//packages/other:typecheck"],
   });
-  expect(listed.sort()).toEqual([
-    "packages/app/web/tsconfig.test.json",
-    "packages/app/web/tsconfig.web.json",
-  ]);
-});
-
-test("keeps a reference run apart when its other arguments differ from the run that listed the config", async () => {
-  const root = tree({
-    "BUILD.bazel": "",
-    "packages/app/BUILD.bazel": `bun_script_test(
-    name = "typecheck",
-    command = ["bun", "x", "--no-install", "tsgo", "-p", "web/tsconfig.web.json", "--noEmit", "--noResolve"],
-)
-`,
-    "packages/app/web/tsconfig.web.json": "{}",
-  });
-  const listed: Run[] = [];
-  await readers(
-    root,
-    async (_, run) => {
-      listed.push(run);
-      return [];
-    },
-    async (_, run) =>
-      run.cwd === "packages/app"
-        ? [{ cwd: "packages/app/web", args: ["-p", "tsconfig.web.json"] }]
-        : []
-  );
-  expect(listed).toEqual([
-    { cwd: "packages/app", args: ["-p", "web/tsconfig.web.json", "--noEmit", "--noResolve"] },
-    { cwd: "packages/app/web", args: ["-p", "tsconfig.web.json"] },
-  ]);
-});
-
-test("reads a config's own references without running tsgo, and none that it extends", async () => {
-  const root = tree({
-    "packages/app/tsconfig.base.json": JSON.stringify({ references: [{ path: "../inherited" }] }),
-    "packages/app/tsconfig.json": `{
-  // JSONC, as tsgo reads it
-  "extends": "./tsconfig.base.json",
-  "references": [
-    { "path": "web/tsconfig.web.json" },
-    { "path": "../lib" },
-  ],
-}
-`,
-    "packages/app/web/tsconfig.web.json": "{}",
-    "packages/lib/tsconfig.json": "{}",
-    "packages/plain/tsconfig.json": `{ "compilerOptions": { "strict": true } }`,
-    "packages/empty/tsconfig.json": "\n",
-    "packages/comment/tsconfig.json": "// only a comment",
-    "packages/block/tsconfig.json": "/* c */",
-    "packages/odd/tsconfig.json": `{ "references": "../lib" }`,
-  });
-  expect(await references(root, { cwd: "packages/app", args: ["--noEmit"] })).toEqual([
-    { cwd: "packages/app/web", args: ["-p", "tsconfig.web.json"] },
-    { cwd: "packages/lib", args: ["-p", "tsconfig.json"] },
-  ]);
-  expect(await references(root, { cwd: "packages/plain", args: ["--noEmit"] })).toEqual([]);
-  for (const cwd of ["packages/empty", "packages/comment", "packages/block"])
-    expect(await references(root, { cwd, args: ["--noEmit"] })).toEqual([]);
-  await expect(references(root, { cwd: "packages/odd", args: [] })).rejects.toThrow(
-    'packages/odd/tsconfig.json: its references are not a list of { "path": ... }'
-  );
-  await expect(
-    references(tree({ "tsconfig.json": `{ "references": [{ "path": "missing" }] }` }), {
-      cwd: "",
-      args: [],
-    })
-  ).rejects.toThrow("tsconfig.json references missing, which is no config");
+  expect(listed).toHaveLength(3);
+  expect(listed.filter((run) => run.args.includes("--noResolve"))).toHaveLength(1);
+  expect(listed.filter((run) => run.cwd.startsWith("packages/other"))).toHaveLength(1);
 });
 
 test("runs tsgo in the call's directory with the call's arguments", async () => {
@@ -689,6 +626,7 @@ test("runs tsgo in the call's directory with the call's arguments", async () => 
     "packages/reader",
     "packages/reader/--noEmit",
     "packages/reader/--noResolve",
+    "packages/reader/--singleThreaded",
     "packages/reader/--listFilesOnly",
   ]);
 });

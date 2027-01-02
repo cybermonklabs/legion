@@ -29,13 +29,11 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - A change in a Bazel package whose files a type check of another package compiles also selects that check, which compiles them with compiler options of its own, such as a `lib` without the DOM.
   The selector reads `.github/typecheck-readers.json`, which names those checks for each package, from the comparison base, and adds the labels of the pull request's list.
   The merge train runs the medium ones, and `Full CI` runs the ones that are not small when it runs: when a pull request is opened or marked ready for review, or gets the `full-ci` label, and not on a later push.
-  `bun scripts/typecheck-readers.ts --write` writes that list from `tsgo --listFilesOnly`, run with the arguments and in the directory of each tsgo call of a `bun_script_test` in a BUILD file, and of each project that the call's config names in its own `references`.
-  It lists a config once when each run that reaches it gives no argument but the config and `--noEmit`.
+  `bun scripts/typecheck-readers.ts --write` writes that list from `tsgo --listFilesOnly`, run with the arguments and in the directory of each tsgo call of a `bun_script_test` in a BUILD file, and of each project that the call's config references.
   The script follows a call through the scripts of the nearest `package.json`, as Bun finds it, with their `pre` and `post` scripts, a `cd` to a directory, a `--filter` of a workspace, the `before` script, and the names, lists, dictionaries and `load` aliases of the BUILD file.
   `//scripts:typecheck_readers_test` fails when the list differs, or when the script cannot read how a check may run tsgo, for example through `--cwd`, a value from a `.bzl` file, or a command that only names a script that runs tsgo.
   The script does not see tsgo that a `.sh` or `.ts` file runs, and no check does that today.
-  A change to a TypeScript or JavaScript file, a JSON or JSONC file, `bun.lock`, a BUILD file or a `.bzl` file selects that test, and the test copies only those files of the tree (`scripts/typecheck-readers.bzl`), less `bun.lock`, which its Bun install holds.
-  So a check's `directory` or `cd` names a directory that holds one of those files, or the test cannot read where the check runs tsgo.
+  A change to a TypeScript or JavaScript file, a JSON or JSONC file, `bun.lock`, a BUILD file or a `.bzl` file selects that test.
   The selection fails when a check that the pull request's list names is manual or gone in the merge, and when a change renames a check that the selector names too, such as `//scripts/e2e/lib:typecheck`; another rename or a removal passes when the list follows it.
   A change to a `.ts` file directly in `scripts/e2e` selects `//scripts/e2e/lib:typecheck`, which compiles those files.
 

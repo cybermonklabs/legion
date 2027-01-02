@@ -4,12 +4,13 @@
 package native
 
 // The header of every call of a role holder that states what the caller may see, the protocol of the
-// calls, the most copies of one page, and the most bytes that a page holds besides its copies and the
-// commas between them. Generated from
-// ROLE_AUTHORITY_HEADER, ROLE_CALL_PROTOCOL, ROLE_PAGE_MAX_COPIES, ROLE_PAGE_METADATA_MAX_BYTES.
+// calls, the most unreadable roles that a page of holders names, the most copies of one page, and the
+// most bytes that a page holds besides its copies and the commas between them. Generated from
+// ROLE_AUTHORITY_HEADER, ROLE_CALL_PROTOCOL, ROLE_HOLDERS_MAX_UNREADABLE, ROLE_PAGE_MAX_COPIES, ROLE_PAGE_METADATA_MAX_BYTES.
 const (
 	RoleAuthorityHeader      = "Envoy-Role-Authority"
 	RoleCallProtocol         = 1
+	RoleHoldersMaxUnreadable = 100
 	RolePageMaxCopies        = 100
 	RolePageMetadataMaxBytes = 105
 )

@@ -1012,11 +1012,14 @@ export function typeChecks(root: string): TypeCheck[] {
 }
 
 async function tsgo(root: string, run: Run, flag: string): Promise<string> {
-  const spawned = Bun.spawn(["bun", "x", "--no-install", "tsgo", ...run.args, flag], {
-    cwd: join(root, run.cwd),
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  const spawned = Bun.spawn(
+    ["bun", "x", "--no-install", "tsgo", ...run.args, "--singleThreaded", flag],
+    {
+      cwd: join(root, run.cwd),
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
   const [out, err, code] = await Promise.all([
     new Response(spawned.stdout).text(),
     new Response(spawned.stderr).text(),
@@ -1046,7 +1049,7 @@ export async function compiledFiles(root: string, run: Run): Promise<string[]> {
   });
 }
 
-function projectFile(root: string, run: Run): string {
+function configOf(root: string, run: Run): string | undefined {
   const dir = resolve(root, run.cwd);
   const given = projectArgument(run);
   if (given !== undefined) {
@@ -1055,46 +1058,34 @@ function projectFile(root: string, run: Run): string {
   }
   for (let here = dir; ; here = dirname(here)) {
     if (existsSync(join(here, "tsconfig.json"))) return join(here, "tsconfig.json");
-    if (here === resolve(root) || dirname(here) === here)
-      throw new Error(`found no tsconfig.json for tsgo in ${run.cwd || "."}`);
+    if (here === resolve(root) || dirname(here) === here) return undefined;
   }
 }
 
-// tsgo takes no references through `extends`, so a config's own list is all of them, and reading it
-// spares one tsgo process for each run.
-export async function references(root: string, run: Run): Promise<Run[]> {
-  const config = projectFile(root, run);
-  const name = relative(root, config);
-  let read: unknown;
-  try {
-    // tsgo reads a config with no value, empty or only comments, as {}.
-    read = Bun.JSONC.parse(`[${readFileSync(config, "utf8")}\n]`)[0] ?? {};
-  } catch (error) {
-    throw new Error(`tsgo's config ${name} in ${run.cwd || "."}: ${error}`);
-  }
-  const own = read && typeof read === "object" && "references" in read ? read.references : [];
-  if (!Array.isArray(own) || !own.every((entry) => typeof entry?.path === "string"))
-    throw new Error(`${name}: its references are not a list of { "path": ... }`);
-  return own.map(({ path }: { path: string }) => {
-    let target = resolve(dirname(config), path);
-    if (existsSync(target) && statSync(target).isDirectory())
-      target = join(target, "tsconfig.json");
-    if (!existsSync(target)) throw new Error(`${name} references ${path}, which is no config`);
-    return { cwd: relative(resolve(root), dirname(target)), args: ["-p", basename(target)] };
-  });
-}
-
-// The config a run lists when it names one and gives no other argument but --noEmit. tsgo reads that
-// config's files from the config's own directory, and --noEmit changes nothing --listFilesOnly
-// prints, so every such run of one config, from any directory, lists the same files.
-function listedConfig(root: string, run: Run): string | undefined {
-  if (projectArgument(run) === undefined) return undefined;
+function program(root: string, run: Run): string {
   for (let i = 0; i < run.args.length; i++) {
     const arg = run.args[i];
     if (arg === "-p" || arg === "--project") i++;
-    else if (arg !== "--noEmit" && !arg.startsWith("--project=")) return undefined;
+    else if (arg !== "--noEmit" && !arg.startsWith("--project=")) return JSON.stringify(run);
   }
-  return relative(resolve(root), projectFile(root, run));
+  return configOf(root, run) ?? JSON.stringify(run);
+}
+
+export async function references(root: string, run: Run): Promise<Run[]> {
+  const shown = JSON.parse(await tsgo(root, run, "--showConfig")) as {
+    references?: Array<{ path: string }>;
+  };
+  if (!shown.references?.length) return [];
+  const config = configOf(root, run);
+  if (config === undefined) throw new Error(`found no tsconfig.json for tsgo in ${run.cwd || "."}`);
+  return shown.references.map(({ path }) => {
+    let target = resolve(dirname(config), path);
+    if (existsSync(target) && statSync(target).isDirectory())
+      target = join(target, "tsconfig.json");
+    if (!existsSync(target))
+      throw new Error(`${relative(root, config)} references ${path}, which is no config`);
+    return { cwd: relative(resolve(root), dirname(target)), args: ["-p", basename(target)] };
+  });
 }
 
 async function inParallel<T, R>(items: T[], read: (item: T) => Promise<R>): Promise<R[]> {
@@ -1126,11 +1117,7 @@ export async function readers(
 ): Promise<Record<string, string[]>> {
   const checks = typeChecks(root);
   if (checks.length === 0) throw new Error("found no bun_script_test that runs tsgo");
-  // A check's run and a reference's run of one config are listed once.
-  const key = (run: Run) => {
-    const config = listedConfig(root, run);
-    return config === undefined ? JSON.stringify(run) : `config ${config}`;
-  };
+  const key = (run: Run) => program(root, run);
   const files = new Map<string, string[]>();
   const referenced = new Map<string, Run[]>();
   let wave = [
