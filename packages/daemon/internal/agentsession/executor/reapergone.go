@@ -27,9 +27,6 @@ func reaperExited(gen *generation) (bool, error) {
 
 func (g *generation) childExited(exited func(int) (bool, error)) (bool, error) {
 	pid := g.reaper.Process.Pid
-	if g.forker.PID != pid {
-		return false, fmt.Errorf("the log recorded the reaper as pid %d, but this executor started pid %d", g.forker.PID, pid)
-	}
 	g.collectMu.Lock()
 	defer g.collectMu.Unlock()
 	if g.collected {
