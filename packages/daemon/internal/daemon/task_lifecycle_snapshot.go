@@ -231,6 +231,13 @@ func (q *taskIssueQueue) recoverSnapshotLifecycle(ctx context.Context, snapshot 
 		if taken[id] {
 			continue
 		}
+		read, err := q.stopTakenFromRead(ctx, intake.IssueHint{Issue: snapshot.Issue, Revision: event.Seq})
+		if err != nil {
+			return err
+		}
+		if read {
+			continue
+		}
 		if event.Cause != "" && event.By != snapshot.Issue {
 			stop := intake.StopReached{Issue: snapshot.Issue, By: event.By, BySeq: event.BySeq, Seq: event.Seq, Cause: record.StopCause(event.Cause)}
 			if stop.By == "" {
@@ -255,7 +262,8 @@ func (q *taskIssueQueue) recoverSnapshotLifecycle(ctx context.Context, snapshot 
 			}
 			current = &issue
 		}
-		stopped, err := q.applySnapshotLifecycleEvent(ctx, snapshot, *current, *local, event)
+		delivered := event.ID == scan.parentNotice.Event && event.Seq == scan.parentNotice.Revision
+		stopped, err := q.applySnapshotLifecycleEvent(ctx, snapshot, *current, *local, event, delivered)
 		if err != nil {
 			return err
 		}
@@ -309,7 +317,7 @@ func (q *taskIssueQueue) recoverUnattributedTodo(ctx context.Context, snapshot d
 }
 
 func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapshot dispatch.WorkflowSnapshot, current dispatch.Issue,
-	local record.Issue, event *report.TaskLifecycleEvent,
+	local record.Issue, event *report.TaskLifecycleEvent, delivered bool,
 ) (bool, error) {
 	fact := intake.ObservedIssue(current)
 	fact.Observed, fact.Type, fact.Seq, fact.StatusMoveSeq = false, "issue.updated", event.Seq, event.Seq
@@ -363,7 +371,7 @@ func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapsh
 			ctx = intake.WithSnapshotPersonTodo(ctx, fact.Key, fact.Seq)
 		}
 	}
-	options := taskLifecycleApply{fromSnapshot: true}
+	options := taskLifecycleApply{fromSnapshot: true, fromRead: stop && !delivered}
 	if event.ClearsSeq > 0 {
 		by := event.By
 		if by == "" {

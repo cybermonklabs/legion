@@ -11,6 +11,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+func taskStopReadReceipt(issue string, revision int64) string {
+	return fmt.Sprintf("stop:%s:%d", issue, revision)
+}
+
+func (q *taskIssueQueue) stopTakenFromRead(ctx context.Context, hint intake.IssueHint) (bool, error) {
+	if q.work.pool == nil {
+		return false, nil
+	}
+	id := taskStopReadReceipt(hint.Issue, hint.Revision)
+	taken, err := intake.Applied(ctx, q.work.pool, taskStopReadSource, []string{id})
+	return taken[id], err
+}
+
 func onlyTheStopIsMissed(local record.Issue, through int64) bool {
 	return through == local.LastDispatchSeq+1
 }
