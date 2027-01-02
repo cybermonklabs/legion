@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  `events.issue_stage_figures` and `events.stage_visit_versions` (and their `_public` views, and the
+  Legion board's `telemetry.stages`) count no check run as a visit. A check run is the row of
+  `events.stage_visits` that holds check results recorded outside every visit. Each one was counted
+  as one more visit of its stage, and as a visit whose version is missing: a tester who ran once, and
+  whose later results made two check runs (results at two revisions, for example), had three visits,
+  one of them a repeat, and now has one visit and no repeat. A stage that has check runs alone loses
+  its row in `events.issue_stage_figures`. `events.stage_visits` lists each check run with its
+  results as before, and which visit holds a result does not change. Migration
+  `20270102081000_check_runs_are_no_visits`, which Dispatch applies at boot, makes the two views
+  again with the same columns; no stored row changes.
+time: 2027-01-02T12:28:00Z
+custom:
+  Issue: INFRA-979
