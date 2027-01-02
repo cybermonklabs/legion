@@ -6,6 +6,7 @@ go_library(
     name = "testserver",
     testonly = True,  # keep
     srcs = [
+        "address_callers.go",
         "agent_comments.go",
         "agent_interrupts.go",
         "agent_message_repeat.go",
@@ -336,6 +337,7 @@ go_library(
         "routes_v2_tour_run_reports.go",
         "routes_v2_tour_server_processes.go",
         "routes_v2_tour_session_moves.go",
+        "routes_v2_tour_settings.go",
         "routes_v2_tour_snippets.go",
         "routes_v2_tour_spec_check_results.go",
         "routes_v2_tour_status_writes.go",

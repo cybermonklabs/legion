@@ -142,6 +142,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/roleresolution",
         "//packages/envoy/testcheckout",

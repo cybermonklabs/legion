@@ -33,17 +33,49 @@ func NewIssueSettingsFrom(label, session string) (core.NewIssueSettings, string)
 	return set, ""
 }
 
-func (s *Server) configuredNewIssue(r *http.Request) (core.NewIssueSettings, error) {
-	return s.aroundNewIssueSettings(s.storedNewIssueSettings)(r)
+// CheckedNewIssue is the pair that label and session store, or the refusal of a value that neither setting takes.
+func CheckedNewIssue(label, session string) (core.NewIssueSettings, error) {
+	set, problem := NewIssueSettingsFrom(label, session)
+	switch problem {
+	case "label":
+		return set, core.Errorf(apicode.InvalidBody, "label must be a label an issue may carry, or empty for none")
+	case "session":
+		return set, core.Errorf(apicode.InvalidBody, "session must be a session id, or empty for no conversation")
+	}
+	return set, nil
 }
 
-func (s *Server) storedNewIssueSettings(r *http.Request) (core.NewIssueSettings, error) {
+// SeenNewIssue is the new-issue settings as the request's caller is shown them. One snapshot holds the settings and the
+// caller's access, so a project that turns private meanwhile does not show its session.
+func (s *Server) SeenNewIssue(ctx context.Context) (core.NewIssueSettings, error) {
 	if _, err := s.ReadyPool(); err != nil {
 		return core.NewIssueSettings{}, err
 	}
+	var seen core.NewIssueSettings
+	err := s.StoreOf(ctx).Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		set, err := s.configuredNewIssue(ctx, tx)
+		if err != nil || set.Session == "" {
+			seen = set
+			return err
+		}
+		ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
+		if err != nil {
+			return err
+		}
+		seen, err = s.withholdNewIssueSession(ctx, tx, viewer, set)
+		return err
+	})
+	return seen, err
+}
+
+func (s *Server) configuredNewIssue(ctx context.Context, q store.Queryer) (core.NewIssueSettings, error) {
+	return s.aroundNewIssueSettings(func() (core.NewIssueSettings, error) { return s.storedNewIssueSettings(ctx, q) })
+}
+
+func (s *Server) storedNewIssueSettings(ctx context.Context, q store.Queryer) (core.NewIssueSettings, error) {
 	var set core.NewIssueSettings
-	err := store.AsOwnerIn(r.Context(), s.StoreOf(r.Context()).Pool, store.OwnerReadsNewIssueSettings, func(q store.Queryer) error {
-		return q.QueryRow(r.Context(), `select label, session from new_issue_settings where singleton`).Scan(&set.Label, &set.Session)
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsNewIssueSettings, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select label, session from new_issue_settings where singleton`).Scan(&set.Label, &set.Session)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return core.NewIssueSettings{Label: s.Deps.NewIssueLabel, Session: s.Deps.NewIssueSession}, nil
@@ -51,18 +83,18 @@ func (s *Server) storedNewIssueSettings(r *http.Request) (core.NewIssueSettings,
 	return set, err
 }
 
-func (s *Server) withholdNewIssueSession(ctx context.Context, set core.NewIssueSettings) (core.NewIssueSettings, error) {
-	if set.Session == "" {
+// withholdNewIssueSession reads as the tables' owner whether the caller sees the session: the policy of agent_sessions hides
+// from a limited member the row of an agent that also works in a project they do not see, and the rule of a session's logins
+// (access.SessionLoginClause) reads that row.
+func (s *Server) withholdNewIssueSession(ctx context.Context, q store.Queryer, viewer model.Viewer, set core.NewIssueSettings) (core.NewIssueSettings, error) {
+	if access.SeesEveryRow(viewer) {
 		return set, nil
-	}
-	viewer, err := s.RequestViewer(ctx)
-	if err != nil || access.SeesEveryRow(viewer) {
-		return set, err
 	}
 	var seen bool
 	stop := core.AuthTimeOf(ctx).Span()
-	err = store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerReadsAccess, func(q store.Queryer) error {
-		return q.QueryRow(ctx, `select `+newIssueSessionShown("$1::text", "$2"), set.Session, access.VisibilityArgument(viewer)).Scan(&seen)
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select `+newIssueSessionShown("$1::text", "$2"),
+			set.Session, access.VisibilityArgument(viewer)).Scan(&seen)
 	})
 	stop()
 	if err != nil {
@@ -75,9 +107,17 @@ func (s *Server) withholdNewIssueSession(ctx context.Context, set core.NewIssueS
 }
 
 func (s *Server) GetNewIssueSettings(w http.ResponseWriter, r *http.Request) {
-	set, err := s.configuredNewIssue(r)
-	if err == nil {
-		set, err = s.withholdNewIssueSession(r.Context(), set)
+	if _, err := s.ReadyPool(); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	pool := s.StoreOf(r.Context()).Pool
+	set, err := s.configuredNewIssue(r.Context(), pool)
+	if err == nil && set.Session != "" {
+		var viewer model.Viewer
+		if viewer, err = s.RequestViewer(r.Context()); err == nil {
+			set, err = s.withholdNewIssueSession(r.Context(), pool, viewer, set)
+		}
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -138,16 +178,7 @@ func (s *Server) PutNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidBody, "label and session are required; send an empty string to clear either")
 		return
 	}
-	set, problem := NewIssueSettingsFrom(input.Label, input.Session)
-	switch problem {
-	case "label":
-		core.WriteError(w, r, apicode.InvalidBody, "label must be a label an issue may carry, or empty for none")
-		return
-	case "session":
-		core.WriteError(w, r, apicode.InvalidBody, "session must be a session id, or empty for no conversation")
-		return
-	}
-	by, err := json.Marshal(actor)
+	set, err := CheckedNewIssue(input.Label, input.Session)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -167,18 +198,7 @@ func (s *Server) PutNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
-	kept := keptNewIssueSession("new_issue_settings.session", "$2::text", "$5")
-	if err := store.AsOwner(r.Context(), tx, store.OwnerWritesNewIssueSettings, func(tx pgx.Tx) error {
-		_, err := tx.Exec(r.Context(), `
-			insert into new_issue_settings (singleton, label, session, updated_by)
-			values (true, $1, `+keptNewIssueSession("$4::text", "$2::text", "$5")+`, $3)
-			on conflict (singleton) do update set label = excluded.label, session = `+kept+`,
-				updated_by = excluded.updated_by, updated_at = now()
-			where (new_issue_settings.label, new_issue_settings.session, new_issue_settings.updated_by->>'kind', new_issue_settings.updated_by->>'id')
-				is distinct from (excluded.label, `+kept+`, excluded.updated_by->>'kind', excluded.updated_by->>'id')
-		`, set.Label, set.Session, by, s.Deps.NewIssueSession, access.VisibilityArgument(viewer))
-		return err
-	}); err != nil {
+	if err := s.StoreNewIssue(r.Context(), tx, set, actor, viewer); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -187,6 +207,34 @@ func (s *Server) PutNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	routing.WriteJSON(w, http.StatusOK, set)
+}
+
+// StoreNewIssue stores set as actor, except that an empty session keeps a stored one that viewer may not see.
+func (s *Server) StoreNewIssue(ctx context.Context, tx pgx.Tx, set core.NewIssueSettings, actor model.Actor, viewer model.Viewer) error {
+	by, err := json.Marshal(actor)
+	if err != nil {
+		return err
+	}
+	kept := keptNewIssueSession("new_issue_settings.session", "$2::text", "$5")
+	return store.AsOwner(ctx, tx, store.OwnerWritesNewIssueSettings, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			insert into new_issue_settings (singleton, label, session, updated_by)
+			values (true, $1, `+keptNewIssueSession("$4::text", "$2::text", "$5")+`, $3)
+			on conflict (singleton) do update set label = excluded.label, session = `+kept+`,
+				updated_by = excluded.updated_by, updated_at = now()
+			where (new_issue_settings.label, new_issue_settings.session, new_issue_settings.updated_by->>'kind', new_issue_settings.updated_by->>'id')
+				is distinct from (excluded.label, `+kept+`, excluded.updated_by->>'kind', excluded.updated_by->>'id')
+		`, set.Label, set.Session, by, s.Deps.NewIssueSession, access.VisibilityArgument(viewer))
+		return err
+	})
+}
+
+// RemoveNewIssue removes the stored pair, so that the values of the server's environment hold again.
+func RemoveNewIssue(ctx context.Context, tx pgx.Tx) error {
+	return store.AsOwner(ctx, tx, store.OwnerWritesNewIssueSettings, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `delete from new_issue_settings where singleton`)
+		return err
+	})
 }
 
 func (s *Server) deleteNewIssueSettings(w http.ResponseWriter, r *http.Request) {
@@ -199,10 +247,7 @@ func (s *Server) deleteNewIssueSettings(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if err := store.AsOwner(r.Context(), tx, store.OwnerWritesNewIssueSettings, func(tx pgx.Tx) error {
-		_, err := tx.Exec(r.Context(), `delete from new_issue_settings where singleton`)
-		return err
-	}); err != nil {
+	if err := RemoveNewIssue(r.Context(), tx); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

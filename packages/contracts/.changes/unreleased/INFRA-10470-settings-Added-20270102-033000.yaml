@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The OpenAPI document and the generated types hold `GET` and `PATCH /api/v2/settings`.
+time: 2027-01-02T03:30:00Z
+custom:
+  Issue: INFRA-10470

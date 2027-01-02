@@ -5,17 +5,15 @@ package issues
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func (s *Server) aroundNewIssueSettings(read func(*http.Request) (core.NewIssueSettings, error)) func(*http.Request) (core.NewIssueSettings, error) {
-	set := s.Hooks.NewIssueOverride.Load()
-	if set == nil {
-		return read
+func (s *Server) aroundNewIssueSettings(read func() (core.NewIssueSettings, error)) (core.NewIssueSettings, error) {
+	if set := s.Hooks.NewIssueOverride.Load(); set != nil {
+		return *set, nil
 	}
-	return func(*http.Request) (core.NewIssueSettings, error) { return *set, nil }
+	return read()
 }
 
 type newIssueSettingsInput struct {
@@ -29,15 +27,9 @@ func (s *Server) setNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	set, problem := NewIssueSettingsFrom(input.Label, input.Session)
-	switch problem {
-	case "label":
-		core.WriteError(w, r, apicode.InvalidBody,
-			"label must be a label an issue may carry, or empty for none")
-		return
-	case "session":
-		core.WriteError(w, r, apicode.InvalidBody,
-			"session must be a session id, or empty for no conversation")
+	set, err := CheckedNewIssue(input.Label, input.Session)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.Hooks.NewIssueOverride.Store(&set)

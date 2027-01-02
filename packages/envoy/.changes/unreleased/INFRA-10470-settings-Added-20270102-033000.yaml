@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `GET /api/v2/settings` answers how a Dispatch is set up in one read: the new-issue defaults, whether a text model is
+  configured, what the secrets broker serves, and the public key of push notifications. `left_out` names each part that the
+  caller's credential may not read.
+  `PATCH /api/v2/settings` changes the new-issue defaults, and `null` gives them the values of the server's environment again.
+  The routes that answered the same before still answer.
+time: 2027-01-02T03:30:00Z
+custom:
+  Issue: INFRA-10470

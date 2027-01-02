@@ -97,6 +97,9 @@ func (w *sightWalk) projects(writer sightCaller, repo string) {
 	ask("the hidden session for new issues removed", remove, setting, setting, nil)
 	w.try(writer, "", sightWrite{step: "the hidden session for new issues", method: put, pattern: setting, path: setting,
 		body: map[string]any{"label": "sight", "session": hidden}, sent: []string{hidden}, pair: true})
+	const settings = "/api/v2/settings"
+	w.try(writer, "", sightWrite{step: "the hidden session among the settings", method: patch, pattern: settings, path: settings,
+		body: map[string]any{"new_issue": map[string]any{"label": "sight", "session": hidden}}, sent: []string{hidden}, pair: true})
 	w.send(sightCaller{login: "alice"}, sightWrite{step: "the setting back", method: remove, path: setting})
 	w.reset()
 }

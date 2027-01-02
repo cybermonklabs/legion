@@ -37,6 +37,7 @@ depends_on:
   pgmigrate: build
   weborigin: build
 paths:
+  - packages/envoy/dispatchops/settings
   - packages/envoy/internal/dispatch/accesslog
   - packages/envoy/internal/dispatch/httpanswer
   - packages/envoy/internal/dispatch/processes
