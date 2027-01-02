@@ -3,6 +3,12 @@ load(":lake.bzl", "lake_package")
 
 all_files(exclude = [".lake/**"])
 
+# The cases of the rule, which the engine's tests/rule.rs reads.
+exports_files(
+    ["cases.json"],
+    visibility = ["//tools/incremental/engine:__pkg__"],
+)
+
 lake_package(
     name = "incremental",
     srcs = glob(

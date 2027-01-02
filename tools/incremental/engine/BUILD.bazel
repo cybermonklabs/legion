@@ -32,7 +32,10 @@ CRATES = [
 # Bazel does not run build.rs and gives the value that it gives where git has no answer.
 COMMIT = {"INCREMENTAL_BUILT_COMMIT": "unknown"}
 
-LIBRARY = glob(["src/**/*.rs"])
+LIBRARY = glob(
+    ["src/**/*.rs"],
+    exclude = ["src/main.rs"],
+)
 
 rust_library(
     name = "incremental",
@@ -43,6 +46,36 @@ rust_library(
     rustc_env = COMMIT,
     deps = CRATES,
 )
+
+rust_binary(
+    name = "incremental-engine",
+    srcs = ["src/main.rs"],
+    edition = "2024",
+    deps = CRATES + [":incremental"],
+)
+
+# The plug-ins and the other programs that the tests start.
+[
+    rust_binary(
+        name = name,
+        srcs = [src] + more,
+        crate_root = src,
+        edition = "2024",
+        deps = CRATES + [":incremental"],
+    )
+    for name, src, more in [
+        (
+            "forms-program",
+            "tests/programs/forms.rs",
+            ["//tools/incremental/observer:tests/programs/odd.rs"],
+        ),
+        ("marked-plugin", "tests/programs/marked.rs", []),
+        ("pair-plugin", "tests/programs/pair.rs", []),
+        ("pipeline-plugin", "tests/programs/pipeline.rs", []),
+        ("test-plugin", "tests/programs/plugin.rs", []),
+        ("toy-plugin", "examples/toy.rs", []),
+    ]
+]
 
 # The tests. As in //tools/incremental/observer, each test program is a rust_binary that rustc builds with --test, and a
 # program_test runs it (bazel/rust/defs.bzl), so the compile may run on the executors. Only the tests run on the runner
@@ -70,31 +103,62 @@ program_test(
     tags = ["no-remote"],
 )
 
-# Files that stay programs of their own: away and away_inside take the place of functions of the C library (renameat2,
-# rename, unlink, read), and away starts its program again with --exact and a test's name, which in a shared program
-# has the file's module before it.
-ALONE = [
-    "away",
-    "away_inside",
+PROGRAMS = [
+    "forms-program",
+    "incremental-engine",
+    "marked-plugin",
+    "pair-plugin",
+    "pipeline-plugin",
+    "test-plugin",
+    "toy-plugin",
 ]
 
-[
-    rust_binary(
-        name = name + "_tests",
-        testonly = True,
-        srcs = ["tests/%s.rs" % name],
-        crate_root = "tests/%s.rs" % name,
-        edition = "2024",
-        rustc_flags = ["--test"],
-        deps = CRATES + [":incremental"],
-    )
-    for name in ALONE
+# What Cargo says to a test: where its package is, as it is built and as it runs, and as CARGO_BIN_EXE_<name> where each
+# program of the package is. Here these are paths below the runfiles, and tests/common makes a whole path of a program's.
+PACKAGE = {"CARGO_MANIFEST_DIR": package_name()}
+
+BIN_EXE = {"CARGO_BIN_EXE_" + name: "$(rootpath :%s)" % name for name in PROGRAMS}
+
+# Files that stay programs of their own, as each takes the place of functions of the C library (renameat2, unlink, statx,
+# pthread_create and others). Some also start their program again with --exact and a test's name.
+ALONE = [
+    "away",
+    "away_count",
+    "away_inside",
+    "away_killed",
+    "away_restore",
+    "left_files_gone",
+    "left_files_put_back",
+    "left_files_saved_looks",
+    "left_files_set_aside",
+    "look_then_write",
+    "no_thread",
+    "right_between_look_and_ask",
+    "set_aside",
+    "stamp_after_read",
+    "together",
+    "two_questions_one_file",
+    "whole_run_one_request",
+]
+
+# heap has a main() of its own (Cargo.toml: harness = false).
+OWN_MAIN = ["heap"]
+
+# Files that read a file of another package. rules_rust puts the sources of a program with a generated one into bazel-out,
+# and the other package's file is not there; so these two share a program whose root is tests/shared/outside.rs.
+OUTSIDE = [
+    "forms",
+    "rule",
 ]
 
 # The other files are modules of one program, and the target of each runs it with the module as its filter: no test of
 # another file comes into its process.
 SHARED = [
-    "lock",
+    src.removeprefix("tests/").removesuffix(".rs")
+    for src in glob(
+        ["tests/*.rs"],
+        exclude = ["tests/%s.rs" % name for name in ALONE + OWN_MAIN + OUTSIDE],
+    )
 ]
 
 write_file(
@@ -106,24 +170,107 @@ write_file(
     ],
 )
 
-rust_binary(
-    name = "shared_tests",
-    testonly = True,
-    srcs = [":shared_tests_rs"] + ["tests/%s.rs" % name for name in SHARED],
-    crate_root = ":shared_tests_rs",
-    edition = "2024",
-    rustc_flags = ["--test"],
-    deps = CRATES + [":incremental"],
-)
+[
+    rust_binary(
+        name = program + "_tests",
+        testonly = True,
+        srcs = [
+            root,
+            "tests/common/mod.rs",
+        ] + more,
+        compile_data = ["//tools/incremental:cases.json"] if program == "outside" else [],
+        crate_root = root,
+        data = [":" + name for name in PROGRAMS] + data,
+        edition = "2024",
+        env = PACKAGE,
+        rustc_env = BIN_EXE | PACKAGE,
+        rustc_flags = [] if program in OWN_MAIN else ["--test"],
+        deps = CRATES + [":incremental"],
+    )
+    for program, root, more, data in [
+        (
+            name,
+            "tests/%s.rs" % name,
+            [],
+            [],
+        )
+        for name in ALONE + OWN_MAIN
+        if name != "no_thread"
+    ] + [
+        (
+            "no_thread",
+            "tests/no_thread.rs",
+            ["//tools/incremental/observer:tests/common/refused_threads.rs"],
+            [],
+        ),
+        (
+            "outside",
+            "tests/shared/outside.rs",
+            ["tests/%s.rs" % name for name in OUTSIDE] + [
+                "//tools/incremental/observer:tests/forms/%s.rs" % name
+                for name in ("meanwhile", "mod", "open", "rights", "starts")
+            ],
+            [],
+        ),
+        (
+            "shared",
+            ":shared_tests_rs",
+            ["tests/%s.rs" % name for name in SHARED],
+            # plugin reads the library's sources, and older_stores what older versions left.
+            glob([
+                "src/*.rs",
+                "tests/stores/**",
+            ]),
+        ),
+    ]
+]
 
-# One target for each file tests/*.rs.
+# Files that start the recorder, which needs seccomp(). The executors' action sandbox refuses that, so these run on the runner
+# (no-remote). All others pass under the filter of that sandbox.
+WATCHES = [
+    "at_once",
+    "forms",
+    "no_values",
+    "older_stores",
+    "places",
+    "put_back_while_formatting",
+    "set_aside",
+    "watched",
+    "written_to",
+]
+
+# Files whose tests take near a minute together where the machine is busy: the names of the parts, each with the start of its
+# tests' names. The file's own target runs all others, so a new test always has one.
+PARTS = {"whose_file": {"whose_file_nothing_is": "nothing_is_"}}
+
+# One target for each file tests/*.rs, or for each part of it. The filter `names::` would let the tests of own_names in too, so
+# they are skipped.
 [
     program_test(
-        name = name + "_test",
+        name = target + "_test",
         size = "small",
-        args = [] if name in ALONE else [name + "::"],
-        program = ":%s_tests" % name if name in ALONE else ":shared_tests",
-        tags = ["no-remote"],
+        args = args,
+        program = ":%s_tests" % program,
+        tags = ["no-remote"] if name in WATCHES else [],
     )
-    for name in ALONE + SHARED
+    for name, program in [(name, name) for name in ALONE + OWN_MAIN] +
+                         [(name, "outside") for name in OUTSIDE] +
+                         [(name, "shared") for name in SHARED]
+    for target, args in [(
+        name,
+        [] if program == name else [name + "::"] + [
+            "--skip=%s::" % other
+            for other in SHARED
+            if other != name and other.endswith(name)
+        ] + [
+            "--skip=%s::%s" % (name, start)
+            for start in PARTS.get(name, {}).values()
+        ],
+    )] + [
+        (
+            part,
+            ["%s::%s" % (name, start)],
+        )
+        for part, start in PARTS.get(name, {}).items()
+    ]
 ]

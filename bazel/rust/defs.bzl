@@ -7,7 +7,10 @@ tests, so its compile may run wherever Bazel sends other compiles; a tag such as
 
 def _program_test_impl(ctx):
     ctx.actions.symlink(output = ctx.outputs.executable, target_file = ctx.executable.program, is_executable = True)
-    return [DefaultInfo(runfiles = ctx.attr.program[DefaultInfo].default_runfiles)]
+    return [
+        DefaultInfo(runfiles = ctx.attr.program[DefaultInfo].default_runfiles),
+        ctx.attr.program[RunEnvironmentInfo],
+    ]
 
 program_test = rule(
     implementation = _program_test_impl,
