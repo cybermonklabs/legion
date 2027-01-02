@@ -2312,7 +2312,7 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			suite, err := runReplayTests(io.Discard, tree, build, "", migrations, 0, nil)
+			suite, err := runReplayTests(io.Discard, tree, build, "", migrations, 0, 0, nil)
 			switch {
 			case tc.wantError != "":
 				if err == nil || !strings.Contains(err.Error(), tc.wantError) || strings.Contains(err.Error(), "UNKNOWN: the database hook") {
@@ -2486,7 +2486,7 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 				}
 			}
 			var out strings.Builder
-			err := replaySchemas(&out, "v49.0.0", tree, buildDir, "", filepath.Join(tree, "migrations"), 2, tc.added)
+			err := replaySchemas(&out, "v49.0.0", tree, buildDir, "", filepath.Join(tree, "migrations"), 2, 0, tc.added)
 			var refusals []string
 			if err != nil {
 				// A refusal's own line starts at the margin; its diagnostic lines are indented, are result lines,
@@ -4486,6 +4486,75 @@ func TestALinkInTheCandidatesTreeLeavesTheIndexListWhole(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestTheIndexCheckRefusesAListThatHoldsAnotherNumberOfChecks reads the list of index checks that the
+// replay wrote in the candidate's tree against the number of index checks that the check found in git.
+// A list that holds another number, such as one that a file of its name emptied, stops the replay
+// before the template's applier reads the database, and a list with none where the check found none
+// passes.
+func TestTheIndexCheckRefusesAListThatHoldsAnotherNumberOfChecks(t *testing.T) {
+	t.Parallel()
+	check := indexCheck{Migration: "20270101045300_an_index.up.sql", SQL: "create index outbox_kind on outbox (kind);", Schema: "public",
+		Table: "outbox", Name: "outbox_kind", Method: "btree", Columns: []string{"kind"}}
+	for _, tc := range []struct {
+		name, list, refusal string
+		found               int
+	}{
+		{name: "an empty list where the check found 1", list: "[]", found: 1,
+			refusal: "the list of index checks for rollback replay holds 0, and the check found 1"},
+		{name: "a list of 2 where the check found 1", list: "2", found: 1,
+			refusal: "the list of index checks for rollback replay holds 2, and the check found 1"},
+		{name: "a list of 1 where the check found 2", list: "1", found: 2,
+			refusal: "the list of index checks for rollback replay holds 1, and the check found 2"},
+		{name: "an empty list where the check found none", list: "[]"},
+		{name: "a null list where the check found none", list: "null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			list := tc.list
+			if n, err := strconv.Atoi(tc.list); err == nil {
+				data, err := json.Marshal(slices.Repeat([]indexCheck{check}, n))
+				if err != nil {
+					t.Fatal(err)
+				}
+				list = string(data)
+			}
+			dir := t.TempDir()
+			writeTree(t, dir, map[string]string{replayIndexManifest: list})
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("checkReplayIndexes with %s read the database: %v", tc.name, r)
+				}
+			}()
+			// A nil pool: each row ends before the check reads the database.
+			err := checkReplayIndexes(t.Context(), nil, dir, tc.found)
+			if tc.refusal == "" && err != nil || tc.refusal != "" && (err == nil || err.Error() != tc.refusal) {
+				t.Errorf("checkReplayIndexes with %s = %v, want %q", tc.name, err, tc.refusal)
+			}
+		})
+	}
+}
+
+// TestEachTestProcessGetsTheNumbersThatTheCheckFound runs runReplayPackage over a stand-in test binary
+// that writes down the numbers of new migrations and of index checks that its environment holds for
+// the template's applier.
+func TestEachTestProcessGetsTheNumbersThatTheCheckFound(t *testing.T) {
+	t.Parallel()
+	tree, build, numbers := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "numbers")
+	pkg := replayPackages[0]
+	if err := os.MkdirAll(filepath.Join(tree, strings.TrimPrefix(pkg, replayModule)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\necho \"$LEGION_ROLLBACK_EXPECTED $" + replayIndexCount + "\" > '" + numbers + "'\necho PASS\n"
+	if err := testexec.WriteFile(filepath.Join(build, filepath.Base(pkg)+".test"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The stand-in names no database, so the run can end in an error; the binary has written its numbers.
+	_, _ = runReplayPackage(io.Discard, tree, build, "", t.TempDir(), pkg, 3, 2, nil)
+	if got, err := os.ReadFile(numbers); err != nil || string(got) != "3 2\n" {
+		t.Errorf("the test process holds new migrations and index checks %q (%v), want %q", got, err, "3 2\n")
 	}
 }
 

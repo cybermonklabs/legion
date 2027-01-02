@@ -256,6 +256,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It refuses expression and partial indexes in new migrations because the key or predicate can reject an earlier write.
   For a new non-unique B-tree index on an existing table, replay checks the previous catalog for a byte bound on each key and included column.
   It refuses an index whose combined width can exceed PostgreSQL's B-tree limit or whose column widths the previous catalog cannot bound.
+  The replay gives the template's applier the number of index checks that the check found, and the applier stops the replay when the list of index checks in the candidate's tree holds another number.
   For tables the previous daemon already has, plain hash indexes may pass because their stored keys have fixed width.
   Replay refuses other non-B-tree access methods on those tables.
 

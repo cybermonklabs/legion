@@ -37,6 +37,9 @@ const catalogEquivalenceTest = "TestADatabaseMainMigratedEndsAtTheSchemaOfAFresh
 const replayTestSkip = "^(" + exactCatalogTest + "|" + catalogEquivalenceTest + ")$"
 const replayIndexManifest = ".rollback-indexes.json"
 
+// replayIndexCount names the variable that gives the template's applier the number of index checks.
+const replayIndexCount = "LEGION_ROLLBACK_INDEX_CHECKS"
+
 func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error {
 	dsn := os.Getenv(replayDSN)
 	if dsn == "" {
@@ -50,12 +53,16 @@ func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error
 	if err != nil || expected < 1 {
 		return errors.New("rollback replay requires the number of new migrations")
 	}
+	checks, err := strconv.Atoi(os.Getenv(replayIndexCount))
+	if err != nil || checks < 0 {
+		return fmt.Errorf("rollback replay requires the number of index checks in %s", replayIndexCount)
+	}
 	pool, err := pg.Open(ctx, dsn)
 	if err != nil {
 		return fmt.Errorf("open rollback test template: %w", err)
 	}
 	defer pool.Close()
-	if err := checkReplayIndexes(ctx, pool, dir); err != nil {
+	if err := checkReplayIndexes(ctx, pool, dir, checks); err != nil {
 		return err
 	}
 	applied, err := pool.Migrate(ctx, all)
@@ -69,7 +76,7 @@ func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error
 	return nil
 }
 
-func checkReplayIndexes(ctx context.Context, pool *pg.Pool, dir string) error {
+func checkReplayIndexes(ctx context.Context, pool *pg.Pool, dir string, checks int) error {
 	data, err := os.ReadFile(filepath.Join(dir, replayIndexManifest))
 	if err != nil {
 		return fmt.Errorf("read index checks for rollback replay: %w", err)
@@ -77,6 +84,11 @@ func checkReplayIndexes(ctx context.Context, pool *pg.Pool, dir string) error {
 	var indexes []indexCheck
 	if err := json.Unmarshal(data, &indexes); err != nil {
 		return fmt.Errorf("read index checks for rollback replay: %w", err)
+	}
+	// The check counted these index checks in git, outside the candidate's tree, so a list that holds
+	// another number, such as one that a file of its name emptied, stops the replay rather than check less.
+	if len(indexes) != checks {
+		return fmt.Errorf("the list of index checks for rollback replay holds %d, and the check found %d", len(indexes), checks)
 	}
 	if len(indexes) == 0 {
 		return nil
@@ -244,19 +256,20 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	}
 
 	// Some previous-release tests observe sessions across the shared PostgreSQL server.
-	return replaySchemas(out, release, tree, base, binary, migrationsDir, len(pending), added)
+	return replaySchemas(out, release, tree, base, binary, migrationsDir, len(pending), len(indexes), added)
 }
 
 // replaySchemas runs the previous daemon's test binaries in buildDir on the untouched schema, then on
-// the candidate-migrated one, and compares the runs. added holds each column that the candidate
+// the candidate-migrated one, and compares the runs. pending and checks are the numbers of new
+// migrations and index checks that the check found. added holds each column that the candidate
 // migrations add, as <table>.<column>. On the candidate-migrated schema it leaves out each subtest one
 // level below a test that newColumnSubtests names, and says so.
-func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir string, pending int, added []string) error {
+func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir string, pending, checks int, added []string) error {
 	fmt.Fprintln(out, "Run previous daemon database tests on the untouched release schema")
-	baseline, baselineErr := runReplayTests(out, tree, buildDir, binary, "", pending, nil)
+	baseline, baselineErr := runReplayTests(out, tree, buildDir, binary, "", pending, checks, nil)
 	skip := newColumnSubtests(baseline, added)
 	fmt.Fprintln(out, "Run previous daemon database tests on the candidate-migrated schema")
-	migrated, migratedErr := runReplayTests(out, tree, buildDir, binary, migrationsDir, pending, skip)
+	migrated, migratedErr := runReplayTests(out, tree, buildDir, binary, migrationsDir, pending, checks, skip)
 	for _, column := range skip {
 		fmt.Fprintf(out, "Left out on the candidate-migrated schema: any subtest named %s one level below a test; the candidate migrations add that column, and no subtest of that name ran on the untouched %s schema\n", column, release)
 	}
@@ -322,7 +335,7 @@ func addedColumns(sql string) []string {
 
 // runReplayTests runs each replayed package's test binary and merges the results. It leaves out each
 // subtest one level below a test whose name is in skip.
-func runReplayTests(out io.Writer, tree, buildDir, binary, migrationsDir string, pending int, skip []string) (replaySuite, error) {
+func runReplayTests(out io.Writer, tree, buildDir, binary, migrationsDir string, pending, checks int, skip []string) (replaySuite, error) {
 	type result struct {
 		suite replaySuite
 		log   bytes.Buffer
@@ -333,7 +346,7 @@ func runReplayTests(out io.Writer, tree, buildDir, binary, migrationsDir string,
 	for i, pkg := range replayPackages {
 		p := &results[i]
 		packages.Go(func() {
-			p.suite, p.err = runReplayPackage(&p.log, tree, buildDir, binary, migrationsDir, pkg, pending, skip)
+			p.suite, p.err = runReplayPackage(&p.log, tree, buildDir, binary, migrationsDir, pkg, pending, checks, skip)
 		})
 	}
 	packages.Wait()
@@ -354,7 +367,7 @@ func runReplayTests(out io.Writer, tree, buildDir, binary, migrationsDir string,
 	return suite, errors.Join(problems...)
 }
 
-func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg string, pending int, skip []string) (replaySuite, error) {
+func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg string, pending, checks int, skip []string) (replaySuite, error) {
 	const timeout = 30 * time.Minute
 	const waitDelay = timeout / 10
 	ctx, cancel := context.WithTimeout(context.Background(), timeout+waitDelay)
@@ -381,7 +394,7 @@ func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg 
 		"-test.v=test2json", "-test.paniconexit0", "-test.timeout="+timeout.String(), "-test.count=1", "-test.skip", pattern)
 	test.Dir = filepath.Join(tree, strings.TrimPrefix(pkg, replayModule))
 	test.Env = append(test.Environ(), "LEGION_ROLLBACK_APPLIER="+binary, "LEGION_ROLLBACK_MIGRATIONS="+migrationsDir,
-		"LEGION_ROLLBACK_EXPECTED="+strconv.Itoa(pending), replayDatabases+"="+databases.Name())
+		"LEGION_ROLLBACK_EXPECTED="+strconv.Itoa(pending), replayIndexCount+"="+strconv.Itoa(checks), replayDatabases+"="+databases.Name())
 	test.WaitDelay = waitDelay
 	var raw bytes.Buffer
 	test.Stdout, test.Stderr = &raw, &raw
