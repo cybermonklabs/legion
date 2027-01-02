@@ -1415,9 +1415,8 @@ func TestARelaunchRefusedAtItsTurnLeavesTheClaimRecordingWhatBecameOfItsProcess(
 	if !view.ProcessGone {
 		t.Fatal("the refused claim reports nothing of its process, want the gone verdict that raised the relaunch")
 	}
-	if view.Compacting || view.WakeWaiting != nil || view.State != StateWorking {
-		t.Fatalf("the claim is %s reporting Compacting %v and wake %+v; want what a claim in a turn reads",
-			view.State, view.Compacting, view.WakeWaiting)
+	if view.WakeWaiting != nil || view.State != StateWorking {
+		t.Fatalf("the claim is %s reporting wake %+v; want what a claim in a turn reads", view.State, view.WakeWaiting)
 	}
 	if got := view.Locator; got == nil || *got != dead {
 		t.Fatalf("the claim records %+v, want the dead process the refusal kept, %+v", got, dead)

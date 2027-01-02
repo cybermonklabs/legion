@@ -116,7 +116,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 		report, held := m.launchActivity(ctx)
 		return !held || report.Background || report.At.Before(m.claim.LastTurnStart)
 	}
-	state := m.endState()
+	state := m.claim.State
 	ended := EndedWork{Cause: cause, Death: death, FromOutside: fromOutside, Displaced: displaced, Died: died,
 		Generation: m.claim.Generation, Turn: state == StateWorking, AgentRun: m.agentRun()}
 	ranTurn := state == StateWorking || state == StateIdle
@@ -144,20 +144,6 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	}
 	m.claim.EndedWork = ended
 	return mayHaveLostBackground
-}
-
-func (m *Machine) endState() ClaimState {
-	if m.claim.State != StateWorking {
-		return m.claim.State
-	}
-	run := m.compacting
-	if run == nil {
-		run = m.lostCompaction
-	}
-	if run != nil && !run.inTurn {
-		return run.back
-	}
-	return StateWorking
 }
 
 func (m *Machine) launchActivity(ctx context.Context) (ActivityReport, bool) {

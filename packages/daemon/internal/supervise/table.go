@@ -249,14 +249,6 @@ type RequestExit struct {
 	Reason     string
 }
 
-type RequestCompact struct{ Claim claim.Token }
-
-type CompactEnded struct {
-	Claim      claim.Token
-	Generation uint64
-	Compacted  bool
-}
-
 func (RuntimeObservation) isEvent()   {}
 func (StreamHello) isEvent()          {}
 func (StreamTurnStart) isEvent()      {}
@@ -281,8 +273,6 @@ func (RequestOperatorClose) isEvent() {}
 func (RequestRetry) isEvent()         {}
 func (RequestAskedRetry) isEvent()    {}
 func (RequestExit) isEvent()          {}
-func (RequestCompact) isEvent()       {}
-func (CompactEnded) isEvent()         {}
 func (ResumePause) isEvent()          {}
 func (MessageMarked) isEvent()        {}
 func (OverMoved) isEvent()            {}
@@ -321,9 +311,6 @@ const (
 	onRetry         eventKind = "request_retry"
 	onAskedRetry    eventKind = "request_asked_retry"
 	onExit          eventKind = "request_exit"
-	onCompact       eventKind = "request_compact"
-
-	onCompactEnded eventKind = "compact_ended"
 
 	onRecordedDeath eventKind = "recorded_death"
 	onReportSettled eventKind = "report_settled"
@@ -395,10 +382,6 @@ func kindOf(ev Event) eventKind {
 		return onAskedRetry
 	case RequestExit:
 		return onExit
-	case RequestCompact:
-		return onCompact
-	case CompactEnded:
-		return onCompactEnded
 	case ResumePause:
 		return onResumePause
 	case MessageMarked:
@@ -439,8 +422,6 @@ func requestName(ev Event) (string, bool) {
 		return "retry", true
 	case RequestExit:
 		return "exit", true
-	case RequestCompact:
-		return "compact", true
 	case PodUpdateSignalled:
 		return "ready_for_update", true
 	case SessionConflict:
@@ -498,11 +479,6 @@ func IsBooting(state ClaimState) bool { return slices.Contains(booting, state) }
 
 func Unregistered(state ClaimState) bool { return slices.Contains(unregistered, state) }
 
-func TakesCompaction(state ClaimState) bool {
-	r, ok := table[key{state, onCompact}]
-	return ok && r.act != nil
-}
-
 const (
 	noProcess     = "no process of this claim is running"
 	failedClaim   = "the claim failed; what happens to it next is not the supervisor's decision"
@@ -528,7 +504,7 @@ func fillTable(t *builder) {
 	t.ignore(onHello, noProcess, gone...)
 
 	t.row(onTurnStart, "a turn started", turnStarted, []ClaimState{StateWorking}, prompted...)
-	t.row(onTurnStart, "a turn is already in flight; the start of a turn the agent reported is decided as any start is, and a turn under a compaction is recorded for its end", turnStartedWhileBusy, nil, StateWorking)
+	t.row(onTurnStart, "a turn is already in flight; the start of a turn the agent reported is decided as any start is", turnStartedWhileBusy, nil, StateWorking)
 	t.ignore(onTurnStart, "the agent is not ready, so it is in no turn", unready...)
 	t.ignore(onTurnStart, noProcess, gone...)
 
@@ -626,7 +602,7 @@ func fillTable(t *builder) {
 
 	t.row(onEnd, "end the session: stop the process or the launch under way, keep the session, leave the claim queued", endSession,
 		[]ClaimState{StateQueued}, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
-	t.row(onEnd, "a claim in a turn or a compaction is not ended, since the end cuts off no turn, unless no process stands behind the claim: that one is ended here", endSession,
+	t.row(onEnd, "a claim in a turn is not ended, since the end cuts off no turn, unless no process stands behind the claim: that one is ended here", endSession,
 		[]ClaimState{StateQueued}, StateWorking)
 	t.row(onEnd, "cancel a requeued launch if the claim owes one; otherwise its session is already ended", endQueuedSession,
 		[]ClaimState{StateQueued}, StateQueued)
@@ -678,17 +654,6 @@ func fillTable(t *builder) {
 		exit, []ClaimState{StateQueued, StateLaunching}, StateRegistered, StateReady, StateWorking, StateIdle)
 	t.row(onExit, "the exit of a process the daemon already ended (a queued claim a registered agent reports from has had its session ended)", nothingToDo, nil, slices.Concat([]ClaimState{StateQueued}, gone)...)
 	t.ignore(onExit, notRegistered, StateLaunching, StateShimConnected)
-
-	t.row(onCompact, "take the claim for a compaction of its session", compactStart, []ClaimState{StateWorking}, prompted...)
-	t.ignore(onCompact, "the claim is busy: a turn is running, or its session is already being compacted", StateWorking)
-	t.ignore(onCompact, "the agent is not ready, so it has no session to compact", unready...)
-	t.ignore(onCompact, "no process of this claim is running, so it has no session to compact", gone...)
-
-	t.row(onCompactEnded, "the compaction is over: give the claim back", compactEnded,
-		[]ClaimState{StateReady, StateIdle, StateWorking, StateLaunching, StateFailed}, StateWorking)
-	t.ignore(onCompactEnded, "the claim is not in a compaction: the process it ran on was let go first", prompted...)
-	t.ignore(onCompactEnded, "the agent is not ready, so the compaction's process is gone", unready...)
-	t.ignore(onCompactEnded, "no process of this claim is running, so the compaction's own is gone", gone...)
 
 	t.row(onResumePause, "the project's pause is over: let out the launch its gate held", resumePause,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking}, slices.Concat(live, processless)...)
@@ -826,7 +791,6 @@ func reprobe(m *Machine, ctx context.Context, _ Event) error {
 }
 
 func turnStarted(m *Machine, ctx context.Context, ev Event) error {
-	m.lostCompaction = nil
 	m.claim.State = StateWorking
 	return m.beginTurn(ctx, ev.(StreamTurnStart))
 }
@@ -840,24 +804,15 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart) error {
 }
 
 func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
-	m.lostCompaction = nil
-	if _, open := m.claim.OpenTurn(); m.compacting == nil && open {
+	if _, open := m.claim.OpenTurn(); open {
 		if m.turnStartRead {
 			m.logRunInOpenTurn()
 		}
 		m.turnStartRead = true
 		return nil
 	}
-	if m.compacting != nil {
-		if m.compacting.inTurn && m.turnStartRead {
-			m.logTurn(turnEndedLine, "endRead", false)
-		}
-		m.compacting.inTurn, m.compacting.back = true, StateIdle
-	} else {
-		m.restoredTurn = false
-	}
-	m.log.Info("supervise: a turn started while this claim works for a compaction; the claim is left working for it",
-		"generation", m.claim.Generation, "compactionKnown", m.compacting != nil)
+	m.restoredTurn = false
+	m.log.Info("supervise: a turn started on a claim that works with no open turn", "generation", m.claim.Generation)
 	return m.beginTurn(ctx, ev.(StreamTurnStart))
 }
 
@@ -875,12 +830,6 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	m.claim.SessionRun.Ends, m.claim.SessionRun.Endings, m.claim.SessionRun.TurnFinished = 0, nil, true
 	m.claim.SessionRun.TurnFinishedAt = m.claim.LastTurnEnd
 	m.endUnreported = true
-	if m.compacting != nil {
-		m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
-		m.compacting.inTurn, m.compacting.back = false, StateIdle
-		return nil
-	}
-	m.lostCompaction = nil
 	m.claim.State = StateIdle
 	if err := m.persist(ctx); err != nil {
 		return err

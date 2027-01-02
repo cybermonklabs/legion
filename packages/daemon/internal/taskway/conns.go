@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -68,10 +67,6 @@ type agentConn struct {
 func (c agentConn) refusal(what string) error {
 	return fmt.Errorf("%s of %s: its launcher runs the agent's program, and the daemon does not %s such a run",
 		what, c.token, what)
-}
-
-func (c agentConn) Compact(context.Context, string, time.Duration) error {
-	return c.refusal("compact the conversation")
 }
 
 func (c agentConn) Shutdown(context.Context) error { return c.refusal("shut down the agent") }

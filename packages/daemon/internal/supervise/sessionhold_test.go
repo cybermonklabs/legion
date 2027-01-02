@@ -160,12 +160,6 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 			t.Fatalf("the claim still records enrollment %+v after its revocation", *c.Enrollment)
 		}
 		h.observe(runtime.Alive)
-		if err := h.m.Compact(h.ctx, testCompactInstructions); !errors.Is(err, ErrCompactNotTaken) {
-			t.Fatalf("a compaction of the claim's session answered %v, want ErrCompactNotTaken: the claim does not hold %s", err, session)
-		}
-		if got := h.conn.Compactions(); len(got) != 0 {
-			t.Fatalf("compactions %+v were asked of %s, which the claim does not hold", got, session)
-		}
 		for range 3 {
 			h.observe(runtime.Alive)
 		}
@@ -771,31 +765,6 @@ func TestARecordedNameNoHoldCoversIsTakenByNoClaim(t *testing.T) {
 			}
 			wantRefusedResume(t, h, err)
 		})
-	}
-}
-
-func TestACompactionWhoseHoldTheStoreDoesNotAnswerSaysSo(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.store.fail("HoldSessions", errors.New("the store is down"))
-	h.restart()
-	h.helloWithIdentity()
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-
-	err := h.m.Compact(h.ctx, testCompactInstructions)
-
-	if !errors.Is(err, ErrCompactNotTaken) || !errors.Is(err, errHoldUnanswered) {
-		t.Fatalf("a compaction whose hold the store did not answer answered %v, want ErrCompactNotTaken carrying errHoldUnanswered", err)
-	}
-	if want := "the store did not answer whether the claim holds its session"; !strings.Contains(err.Error(), want) {
-		t.Fatalf("the answer %q does not say %q", err, want)
-	}
-	if strings.Contains(err.Error(), "is not held to it") {
-		t.Fatalf("the answer %q says the claim does not hold its session, which the store did not say", err)
-	}
-	if got := len(h.conn.Compactions()); got != 0 {
-		t.Fatalf("Oh My Pi was asked for %d compactions, want none", got)
 	}
 }
 

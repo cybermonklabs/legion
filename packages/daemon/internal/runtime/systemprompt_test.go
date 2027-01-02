@@ -74,7 +74,7 @@ func TestComposePrompt(t *testing.T) {
 	}
 }
 
-func TestComposeLaunchPromptSeparatesLiveTrialArmsForOhMyPi(t *testing.T) {
+func TestComposeLaunchPromptCarriesLiveTrialTextForEveryProgram(t *testing.T) {
 	t.Parallel()
 	const passage = "  Rôle: \"keep this exactly\".\nSecond line. "
 	files := writePromptFiles(t, t.TempDir(),
@@ -86,29 +86,21 @@ func TestComposeLaunchPromptSeparatesLiveTrialArmsForOhMyPi(t *testing.T) {
 		[2]string{"trial.md", passage + "\n\n"},
 		[2]string{"last.md", "Last nontrial variant.\n"},
 	)
-	const ordinary = "Common.\nRôle.\n\n" + RepositoryRolePreamble +
-		"\n\nRepository.\n\nAddressing.\n\nGuidance.\n\nDeployment.\n\nFirst nontrial variant."
-	const last = "\n\nLast nontrial variant."
+	const want = "Common.\nRôle.\n\n" + RepositoryRolePreamble +
+		"\n\nRepository.\n\nAddressing.\n\nGuidance.\n\nDeployment.\n\nFirst nontrial variant.\n\n" +
+		passage + "\n\nLast nontrial variant."
 	for _, tc := range []struct {
-		backend      Backend
-		wantPrompt   string
-		wantManifest string
+		name    string
+		backend Backend
 	}{
-		{
-			backend:    BackendOmp,
-			wantPrompt: ordinary + last,
-			wantManifest: `{"claim":"legion-demo-demo-2-tester","generation":3,"issue":"DEMO-2","arms":[` +
-				`{"experiment":"trial","arm":"rewrite","text":"  Rôle: \"keep this exactly\".\nSecond line. "},` +
-				`{"experiment":"trial-control","arm":"fileless","text":""}]}`,
-		},
-		{
-			backend:    BackendClaude,
-			wantPrompt: ordinary + "\n\n" + passage + last,
-		},
+		{"unset, which runs Oh My Pi", ""},
+		{"Oh My Pi", BackendOmp},
+		{"Claude Code", BackendClaude},
+		{"Codex", BackendCodex},
 	} {
-		t.Run(string(tc.backend), func(t *testing.T) {
-			prompt, manifest, err := ComposeLaunchPrompt(&SpawnSpec{
-				Claim: "legion-demo-demo-2-tester", Generation: 3, Issue: "DEMO-2", Backend: tc.backend,
+		t.Run(tc.name, func(t *testing.T) {
+			prompt, err := ComposeLaunchPrompt(&SpawnSpec{
+				Backend: tc.backend,
 				Prompt: PromptParts{
 					RolePromptPaths:            files[:2],
 					RepositoryRole:             "Repository.\n",
@@ -126,11 +118,8 @@ func TestComposeLaunchPromptSeparatesLiveTrialArmsForOhMyPi(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if prompt != tc.wantPrompt {
-				t.Errorf("launch prompt = %q, want %q", prompt, tc.wantPrompt)
-			}
-			if manifest != tc.wantManifest {
-				t.Errorf("arm manifest = %q, want %q", manifest, tc.wantManifest)
+			if prompt != want {
+				t.Errorf("launch prompt = %q, want %q", prompt, want)
 			}
 		})
 	}

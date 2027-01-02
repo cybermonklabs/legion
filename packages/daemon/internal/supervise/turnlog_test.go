@@ -122,30 +122,6 @@ func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
 			t.Fatalf("the repaired line carries store %v (present %v), want PutClaim", store, ok)
 		}
 	})
-
-	t.Run("a turn that runs under a compaction", func(t *testing.T) {
-		h := newHarness(t)
-		h.reach(StateReady)
-		release := h.conn.HoldCompact()
-		compacted := make(chan error, 1)
-		go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
-		waitForCompacting(t, h)
-
-		h.must(StreamTurnStart{Claim: testToken})
-		h.must(StreamTurnEnd{Claim: testToken})
-
-		release()
-		if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
-			t.Fatalf("compact: %v", err)
-		}
-		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-		if starts, ends := h.records.of(startedLine), h.records.of(endedLine); len(starts) != len(ends) {
-			t.Fatalf("the turn under the compaction wrote %d start lines and %d end lines, want them paired",
-				len(starts), len(ends))
-		}
-		wantTurnLine(t, h, startedLine, h.generation(), "")
-		wantTurnLine(t, h, endedLine, h.generation(), "")
-	})
 }
 
 func TestAnAgentStartInsideAnOpenTurnClosesTheEarlierTurnInTheLog(t *testing.T) {
@@ -243,25 +219,5 @@ func TestAReplayedStartOfTheRunningTurnWritesNoTurnLines(t *testing.T) {
 	ends := h.records.of(endedLine)
 	if _, named := ends[len(ends)-1].attr("delivery"); !named {
 		t.Error("the end line of the task's own run names no delivery")
-	}
-}
-
-func TestASecondRunUnderACompactionClosesTheFirstInTheLog(t *testing.T) {
-	t.Parallel()
-	h, release, compacted := compactingIdle(t)
-	startsBefore, endsBefore := turnLines(h)
-	h.must(StreamTurnStart{Claim: h.token})
-	if s, e := turnLines(h); s-startsBefore != 1 || e-endsBefore != 0 {
-		t.Fatalf("the first run under the compaction wrote %d start lines and %d end lines, want 1 and 0: the test would prove nothing", s-startsBefore, e-endsBefore)
-	}
-	h.must(StreamTurnStart{Claim: h.token})
-	s, e := turnLines(h)
-	release()
-	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
-		t.Fatalf("compact: %v", err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	if s-startsBefore != 2 || e-endsBefore != 1 {
-		t.Errorf("two runs under a compaction with no agent_end between wrote %d start lines and %d end lines, want 2 and 1", s-startsBefore, e-endsBefore)
 	}
 }

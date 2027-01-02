@@ -47,9 +47,7 @@ func samples() map[string][]Event {
 		"RequestDeliver":        {},
 		"RequestExit":           {RequestExit{}},
 		"RequestTurnOutcome":    {},
-		"RequestCompact":        {RequestCompact{}},
 		"ResumePause":           {ResumePause{}},
-		"CompactEnded":          {CompactEnded{}},
 		"MessageMarked":         {MessageMarked{}},
 		"OverMoved":             {OverMoved{}},
 		"SignOffMarked":         {SignOffMarked{}},
@@ -276,7 +274,7 @@ func TestAnEventForAnotherClaimIsAnError(t *testing.T) {
 func wantsRefusal(ev Event) bool {
 	switch ev.(type) {
 	case RequestSpawn, RequestRegister, RequestReady, RequestEnd, RequestFreshSession, RequestStop,
-		RequestRetry, RequestAskedRetry, RequestExit, RequestCompact,
+		RequestRetry, RequestAskedRetry, RequestExit,
 		RequestSpawnRetire,
 		PodUpdateSignalled, SessionConflict:
 		return true

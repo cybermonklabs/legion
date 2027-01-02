@@ -384,8 +384,6 @@ var rebuildFields = map[string]string{
 	"turnStartRead":         built,
 	"cutTurnOf":             built,
 	"carried":               built,
-	"compacting":            built,
-	"lostCompaction":        built,
 	"replaced":              built,
 	"processGone":           built,
 	"goneDeath":             built,

@@ -29,19 +29,10 @@ type WorkspaceWorkRead struct {
 	MergedHeads []string
 }
 
-type Compaction struct {
-	CustomInstructions string
-	Bound              time.Duration
-}
-
 type Conn struct {
 	seq           uint64
 	mu            sync.Mutex
 	prompts       []Prompt
-	compactions   []Compaction
-	compactGate   chan struct{}
-	compactAsked  chan struct{}
-	compactsHeld  int
 	workReads     []WorkspaceWorkRead
 	work          *runtime.WorkspaceWork
 	unpushedReads []runtime.UnpushedRead
@@ -101,83 +92,6 @@ func (c *Conn) GetState(_ context.Context) (runtime.ConnState, error) {
 }
 
 func (c *Conn) Shutdown(_ context.Context) error { return nil }
-
-func (c *Conn) Compact(ctx context.Context, customInstructions string, bound time.Duration) error {
-	c.mu.Lock()
-	c.compactions = append(c.compactions, Compaction{CustomInstructions: customInstructions, Bound: bound})
-	gate, err := c.compactGate, c.failures["Compact"]
-	if gate != nil {
-		c.compactsHeld++
-	}
-	if c.compactAsked != nil {
-		close(c.compactAsked)
-		c.compactAsked = nil
-	}
-	c.mu.Unlock()
-	if gate != nil {
-		defer func() {
-			c.mu.Lock()
-			c.compactsHeld--
-			c.mu.Unlock()
-		}()
-		select {
-		case <-gate:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	return err
-}
-
-func (c *Conn) CompactsHeld() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.compactsHeld
-}
-
-func (c *Conn) Compactions() []Compaction {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Clone(c.compactions)
-}
-
-func (c *Conn) HoldCompact() func() {
-	gate := make(chan struct{})
-	c.mu.Lock()
-	c.compactGate = gate
-	c.mu.Unlock()
-	return sync.OnceFunc(func() { close(gate) })
-}
-
-// CompactionAsked closes after this connection records its first compaction.
-func (c *Conn) CompactionAsked() <-chan struct{} {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if len(c.compactions) != 0 {
-		recorded := make(chan struct{})
-		close(recorded)
-		return recorded
-	}
-	if c.compactAsked == nil {
-		c.compactAsked = make(chan struct{})
-	}
-	return c.compactAsked
-}
-
-func (c *Conn) RefuseCompact(reason string) {
-	if reason == "" {
-		c.fail("Compact", nil)
-		return
-	}
-	c.fail("Compact", compactRefusal{reason: reason})
-}
-
-type compactRefusal struct{ reason string }
-
-func (r compactRefusal) Error() string         { return "compact: " + r.reason }
-func (r compactRefusal) RefusalReason() string { return r.reason }
-
-func (c *Conn) FailCompact(err error) { c.fail("Compact", err) }
 
 func (c *Conn) ReadUnpushed(_ context.Context, read runtime.UnpushedRead, _ time.Duration) (runtime.UnpushedWork, error) {
 	c.mu.Lock()
