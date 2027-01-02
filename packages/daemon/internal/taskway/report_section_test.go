@@ -232,3 +232,22 @@ func TestEachRoleIsAskedForWhatDispatchNeedsFromATaskOfItsType(t *testing.T) {
 		}
 	}
 }
+
+// An acceptance decides by its verdict, and a failing one returns the tasks that it names.
+func TestTheArchitectIsAskedForTheVerdictOfAnAcceptance(t *testing.T) {
+	t.Parallel()
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	for _, judges := range [][]string{nil, {"retry"}, {"retry", "limits"}} {
+		section := Task{Role: "acceptance", Revision: head, Repository: "acme/gears", Judges: judges}.ReportSection()
+		facts, names, after := shownReport(t, section)
+		if facts.Verdict != "pass" || facts.Summary == "" || facts.Commit != head {
+			t.Errorf("an acceptance that checks %v is shown %+v, want a summary, a verdict and the commit %s", judges, facts, head)
+		}
+		if facts.Body != "" || slices.Contains(names, "body") {
+			t.Errorf("an acceptance that checks %v is asked for a body, and Dispatch takes none from it", judges)
+		}
+		if named := strings.Contains(after, "failed_tasks"); named != (len(judges) > 1) {
+			t.Errorf("an acceptance that checks %v is told of failed_tasks: %t, want it where more than one task can have failed:\n%s", judges, named, after)
+		}
+	}
+}

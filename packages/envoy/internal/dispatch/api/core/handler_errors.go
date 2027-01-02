@@ -527,10 +527,25 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 }
 
+type errorSiteKey struct{}
+
+// WithErrorSite is ctx with site as the place that the server's error line names, for an error that
+// the server writes once no frame of its handler is left on the stack.
+func WithErrorSite(ctx context.Context, site string) context.Context {
+	return context.WithValue(ctx, errorSiteKey{}, site)
+}
+
 func (s *Server) LogHandlerError(r *http.Request, level slog.Level, message string, err error, args ...any) {
 	args = append(args, "error", docs.LoggedFault(err))
-	if frame, ok := apirefusal.CallerFrame(); ok {
-		args = append(args, "site", handlerSite(frame))
+	site := ""
+	if r != nil {
+		site, _ = r.Context().Value(errorSiteKey{}).(string)
+	}
+	if frame, ok := apirefusal.CallerFrame(); site == "" && ok {
+		site = handlerSite(frame)
+	}
+	if site != "" {
+		args = append(args, "site", site)
 	}
 	if r != nil {
 		if route := accesslog.RouteOf(r.Context()); route != "" {
@@ -557,6 +572,14 @@ func init() {
 		writeErrorAt,
 		WriteBody,
 		writeNodeRefusal,
+		UnreadableBody,
+		ReadBounded,
+		ReadJSONBodyAllowingNUL,
+		ReadJSONBody,
+		DecodeJSONWithin,
+		DecodeJSONBody,
+		DecodeJSON,
+		(*Server).DecodeOptionalJSON,
 	)
 }
 
