@@ -58,14 +58,10 @@ drop trigger kept_delivery_expiry_to_attempts on public.kept_delivery_expiries;
 drop trigger attempt_to_delivery_intents on public.comment_deliveries;
 drop trigger delivery_intents_to_attempt on public.delivery_intents;
 
-drop trigger comment_deliveries_watermark on public.comment_deliveries;
 update public.comment_deliveries
 set send_event_id = null, send_event_owner = null, send_event_seq = null, send_key = null, send_queued_at = null, send_tries = null,
     send_first_tried_at = null, send_next_try_at = null, send_last_error = null, send_holder = null, send_holder_epoch = null,
     send_ended_at = null, send_outcome = null, send_receipt_event_id = null, send_ended_envelopes = null
 where send_key is not null or send_ended_envelopes is not null;
-create constraint trigger comment_deliveries_watermark after insert or delete or update on public.comment_deliveries
-  deferrable initially deferred for each row execute function public.comment_side_table_watermark();
-alter table public.comment_deliveries enable always trigger comment_deliveries_watermark;
 
 delete from public.release_pass_receipts where pass = 'attempt-sends-copy';

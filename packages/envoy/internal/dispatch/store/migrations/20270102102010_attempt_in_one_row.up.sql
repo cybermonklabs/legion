@@ -6,16 +6,13 @@
 -- and its four indexes comment_deliveries_send_* and comment_deliveries_queued_no_session stand before a server of this release
 -- serves. The functions stand in 20270102102000, which says what each one passes on.
 --
--- One statement locks the three tables, in the mode that "drop trigger" needs. It waits for nobody: where a table is in
--- use it fails, and the runner tries the file again.
---
--- comment_deliveries_watermark names its columns now. It marks the list of comments as changed, and no list shows the sending, so
--- a try of the sender marks nothing. A column that a list shows later needs its name there.
+-- One statement locks the three tables against writes, and leaves their reads alone. It waits for nobody: where a write runs it
+-- fails, and the runner tries the file again.
 --
 -- name_recipient_of_older_reply wrote the row of the queue itself. It gives the attempt its key instead, and the trigger
 -- makes the row.
 set local lock_timeout = '500ms';
-lock table public.comment_deliveries, public.delivery_intents, public.kept_delivery_expiries in access exclusive mode nowait;
+lock table public.comment_deliveries, public.delivery_intents, public.kept_delivery_expiries in share row exclusive mode nowait;
 create trigger delivery_intents_to_attempt
   after insert or update of event_id, event_owner, event_seq, dedupe_id, state, attempt_count, next_attempt_at,
     first_tried_at, last_error, created_at, settled_at, receipt_event_id, holder_at_send, holder_epoch_at_send
@@ -37,16 +34,6 @@ create trigger delivery_attempt_notify
   after insert or update of send_key
   on public.comment_deliveries for each row when (new.send_key is not null and new.send_ended_at is null)
   execute function public.delivery_attempt_notify();
-
-drop trigger comment_deliveries_watermark on public.comment_deliveries;
-create constraint trigger comment_deliveries_watermark
-  after insert or delete or update of comment_id, target, attempt, delivery, session_id, envelope_id, state, error, resolve_error,
-    reply_id, created_at, claimed_at, duplicate, requested_by, project_key, target_project_keys, target_owner_required,
-    target_parties, copied_project_keys, copied_owner_required, copied_parties, error_author, accepted_at, accepted_as, urgency,
-    connected_only, withdrawn_at, command_outcome, command_outcome_at, queues_unknown_session, owner, parties
-  on public.comment_deliveries deferrable initially deferred for each row
-  execute function public.comment_side_table_watermark();
-alter table public.comment_deliveries enable always trigger comment_deliveries_watermark;
 
 create or replace function public.name_recipient_of_older_reply() returns trigger language plpgsql
   security definer set search_path = pg_catalog, public, pg_temp as $$

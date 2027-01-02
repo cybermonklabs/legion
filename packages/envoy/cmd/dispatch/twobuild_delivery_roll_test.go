@@ -1149,6 +1149,9 @@ func (r *deliveryRoll) requireLists(t *testing.T) {
 		if want[person] == nil {
 			want[person] = map[string]string{}
 		}
+		if post.onNoIssue {
+			continue
+		}
 		want[person][post.id] = fmt.Sprintf("a comment of the %s build, a mention of %q", post.build, post.target)
 	}
 	var others []string

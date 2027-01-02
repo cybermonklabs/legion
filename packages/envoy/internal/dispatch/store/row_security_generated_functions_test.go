@@ -307,6 +307,7 @@ func generatedStatements(t *testing.T) []string {
 		RowSecurityInsertPassSQL,
 		RowSecurityDirectPostStampsSQL,
 		RowSecurityReachedMarkSQL,
+		RowSecuritySendingMarkSQL,
 		RowSecurityDirectPostLookupsSQL,
 		RowSecurityClosedRowsSQL,
 		RowSecurityReplyPreviewsSQL,

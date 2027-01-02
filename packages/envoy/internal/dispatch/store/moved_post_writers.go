@@ -58,7 +58,7 @@ func movedAttemptsOwed() string {
 }
 
 // MovedPostWriters is what a run of CopyMovedPostWriters did: how many rows it wrote, and whether nothing is left. Stuck names
-// the comment, or the attempt, with which it met a time limit and stopped.
+// the comment, or the attempt, with which it met a time limit or a deadlock and stopped.
 type MovedPostWriters struct {
 	Copied int64
 	Whole  bool
@@ -80,8 +80,8 @@ type MovedPostWriters struct {
 // attempt is marked itself or still has a key to get.
 //
 // It looks at each release and commits in batches. A run that stops leaves the row open and the rest to the next one. So does
-// one that meets a time limit with a single row: the release goes on without it. The next release meets the limit there again
-// only if that row passes its keys on to more rows than fit into the limit.
+// one that meets a time limit or a deadlock with a single row: the release goes on without it. The next release meets the
+// limit there again only if that row passes its keys on to more rows than fit into the limit.
 //
 // A later release drops the message tables, maybe while a server of this build runs the pass. Nothing is left to bring then,
 // because the transaction of that drop compares each message with its comment, and one difference stops it.
@@ -179,8 +179,8 @@ func stopMovedPostWriters(ctx context.Context, pool *Pool, done MovedPostWriters
 }
 
 // movedPostWritersInBatches commits what write changes until a batch is not full, and calls committed after each one. A batch
-// that meets a time limit of its statement or of a lock is tried again at half its size. It answers false where a single row
-// meets one.
+// that meets a time limit of its statement or of a lock, or that PostgreSQL ends to break a deadlock, is tried again at half
+// its size. It answers false where that happens to a single row.
 func movedPostWritersInBatches(ctx context.Context, pool *Pool, copied *int64, write func(tx pgx.Tx, most int) (int64, error), committed func()) (within bool, err error) {
 	for most := MovedPostWritersBatch; ; {
 		written, err := movedPostWritersBatch(ctx, pool, func(tx pgx.Tx) (int64, error) { return write(tx, most) })
@@ -202,7 +202,7 @@ func movedPostWritersInBatches(ctx context.Context, pool *Pool, copied *int64, w
 }
 
 func metMovedPostWritersLimit(ctx context.Context, err error) bool {
-	return ctx.Err() == nil && ReadSQLState(err).Is(pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable, TransactionTimeout)
+	return ctx.Err() == nil && ReadSQLState(err).Is(pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable, pgerrcode.DeadlockDetected, TransactionTimeout)
 }
 
 // recordMovedPostWriters closes the row MovedPostWritersStep where nothing, a condition in SQL, holds, and opens it otherwise, also
