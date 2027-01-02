@@ -1,0 +1,313 @@
+import pathlib, sys
+base, tree = map(pathlib.Path, sys.argv[1:3])
+LOGIN = "packages/envoy/internal/envoylogin/"
+def edit(path, pairs):
+    t = (base / path).read_text()
+    for old, new in pairs:
+        if t.count(old) != 1: sys.exit(f"{path}: {t.count(old)} times {old[:90]!r}")
+        t = t.replace(old, new)
+    (tree / path).parent.mkdir(parents=True, exist_ok=True)
+    (tree / path).write_text(t)
+edit(LOGIN + "settings.go", [
+    ('	hubKeysSetting         = "ENVOY_LOGIN_HUB_KEYS"\n', '	hubKeysSetting         = "ENVOY_LOGIN_HUB_KEYS"\n	withoutCipherSetting   = "ENVOY_LOGIN_WITHOUT_CIPHER"\n'),
+    ("	HubKeys           HubKeys\n	MetricsListenAddr string\n", "	HubKeys           HubKeys\n	MetricsListenAddr string\n	WithoutCipher     bool\n"),
+    ("""	settings := Settings{MetricsListenAddr: trimmed(getenv, metricsListenSetting)}
+	for _, needed := range []struct {
+		setting string
+		value   *string
+	}{
+		{cipherURLSetting, &settings.CipherURL},
+		{cipherTokenFileSetting, &settings.CipherTokenFile},
+		{databaseIDSetting, &settings.DatabaseID},
+	} {
+		if *needed.value = trimmed(getenv, needed.setting); *needed.value == "" {
+""", """	settings := Settings{MetricsListenAddr: trimmed(getenv, metricsListenSetting)}
+	switch without := trimmed(getenv, withoutCipherSetting); without {
+	case "", "false":
+	case "true":
+		settings.WithoutCipher = true
+	default:
+		return Settings{}, fmt.Errorf("%s must be true or false, got %q", withoutCipherSetting, without)
+	}
+	for _, needed := range []struct {
+		setting string
+		value   *string
+		mayMiss bool
+	}{
+		{cipherURLSetting, &settings.CipherURL, false},
+		{cipherTokenFileSetting, &settings.CipherTokenFile, false},
+		{databaseIDSetting, &settings.DatabaseID, settings.WithoutCipher},
+	} {
+		if *needed.value = trimmed(getenv, needed.setting); *needed.value == "" && !needed.mayMiss {
+"""),
+    ("""	if id, err := uuid.Parse(settings.DatabaseID); err != nil || id.String() != settings.DatabaseID {
+		return Settings{}, fmt.Errorf("%s must be the id that the broker logs of the NATS login's database at its start, got %q", databaseIDSetting, settings.DatabaseID)
+""", """	if id, err := uuid.Parse(settings.DatabaseID); settings.DatabaseID != "" && (err != nil || id.String() != settings.DatabaseID) {
+		return Settings{}, fmt.Errorf("%s must be the id of the NATS login's database, which the broker logs at its start and %s migrate prints, got %q", databaseIDSetting, programName, settings.DatabaseID)
+"""),
+])
+edit(LOGIN + "looks.go", [
+    ('errors.New("the broker has another database for the login than " + databaseIDSetting + " says")', 'errors.New("the program at " + cipherURLSetting + " has another database for the login than this one")'),
+    ("""// databaseLook finds out whether the program, its setting and the broker mean one database.
+func databaseLook(want string, own func() string, broker *ciphertoken.LoginReader, clock clock.Clock) *look {
+	return &look{number: 2, check: func(ctx context.Context) error {
+		switch id := own(); id {
+		case want:
+		case "":
+			return errDatabaseUnread
+		default:
+			return fmt.Errorf("%w: it is %s", errOtherDatabase, id)
+		}
+""", """func databaseLook(settings Settings, own func() string, broker *ciphertoken.LoginReader, clock clock.Clock) *look {
+	return &look{number: 2, check: func(ctx context.Context) error {
+		id := own()
+		switch {
+		case id == "":
+			return errDatabaseUnread
+		case settings.DatabaseID != "" && settings.DatabaseID != id:
+			return fmt.Errorf("%w: it is %s", errOtherDatabase, id)
+		}
+"""),
+    ("""		switch _, id, err := broker.Read(asking, noToken); {
+		case err != nil:
+			return err
+		case id == "":
+			return errBrokerNamesNone
+		case id != want:
+			return fmt.Errorf("%w: it has %s", errBrokersOtherDatabase, id)
+		}
+""", """		switch _, named, err := broker.Read(asking, noToken); {
+		case err != nil:
+			return err
+		case named == "" && !settings.WithoutCipher:
+			return errBrokerNamesNone
+		case named != "" && named != id:
+			return fmt.Errorf("%w: it has %s", errBrokersOtherDatabase, named)
+		}
+"""),
+])
+edit(LOGIN + "program.go", [
+    ("""	log.Info("envoy-login: started", "servers", strings.Join(settings.Login.NATS.URLs, ","))
+""", """	log.Info("envoy-login: started", "servers", strings.Join(settings.Login.NATS.URLs, ","))
+	if settings.WithoutCipher {
+		log.Info("envoy-login: " + withoutCipherSetting + " is true, so the program checks less: it joins the hub's login also where the answer about a token names no database")
+	}
+"""),
+    ("databaseLook(settings.DatabaseID, ", "databaseLook(settings, "),
+    ("""	if err := pass(ctx, looks, health, clk, log); err != nil {
+		return err
+	}
+""", """	if err := pass(ctx, looks, health, clk, log); err != nil {
+		return err
+	}
+	if settings.DatabaseID == "" {
+		log.Warn("envoy-login: "+databaseIDSetting+" is not set, so nothing shows whether this is the right database: set it to this id at the next deploy", "id", login.Database.KnownID())
+	}
+"""),
+])
+edit("packages/envoy/internal/cipher/natslogin/database.go", [
+    ("until the broker has made them\"", "until the broker or envoy-login migrate has made them\""),
+    ("it asks on until the broker has made them, also", "it asks on until they are made, also"),
+])
+edit("packages/envoy/cmd/cipherd/BUILD.bazel", [
+    ('    "TestTheJudgeDecidesAsCipherDoes",\n', '    "TestTheJudgeDecidesAsCipherDoes",\n    "TestTheProgramJoinsWithoutCipher",\n'),
+])
+edit(LOGIN + "settings_test.go", [
+    ("""// The guide's tables are what""", """func TestOnlyASetupWithoutCipherMayLackTheDatabasesID(t *testing.T) {
+	t.Parallel()
+	given := exampleSettings(t)
+	given["ENVOY_LOGIN_WITHOUT_CIPHER"] = "true"
+	for id, refused := range map[string]bool{exampleDatabase: false, "": false, "login": true} {
+		given["ENVOY_LOGIN_DATABASE_ID"] = id
+		settings, err := Load(from(given))
+		if refused {
+			require.ErrorContains(t, err, "ENVOY_LOGIN_DATABASE_ID", id)
+			continue
+		}
+		require.NoError(t, err, id)
+		require.True(t, settings.WithoutCipher, id)
+		require.Equal(t, id, settings.DatabaseID)
+	}
+}
+
+// The guide's tables are what"""),
+    ("""		"an id of another form":                   {"ENVOY_LOGIN_DATABASE_ID", "login"},
+""", """		"an id of another form":                   {"ENVOY_LOGIN_DATABASE_ID", "login"},
+		"a switch that is neither on nor off":     {"ENVOY_LOGIN_WITHOUT_CIPHER", "yes"},
+"""),
+])
+edit(LOGIN + "looks_test.go", [
+    ("""func TestAFailedLookKeeps""", """func readerOf(t *testing.T, clock *clocktest.Fake, answer func() brokerAnswer) *ciphertoken.LoginReader {
+	t.Helper()
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		answer := answer()
+		w.WriteHeader(answer.status)
+		fmt.Fprint(w, answer.body)
+	}))
+	t.Cleanup(broker.Close)
+	token := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(token, []byte("the-program's-own-token"), 0o600))
+	reader, err := ciphertoken.NewLoginReader(broker.URL, ciphertoken.NewAccountToken(cipherTokenFileSetting, token), broker.Client(), clock)
+	require.NoError(t, err)
+	return reader
+}
+
+func TestOnlyASetupWithoutCipherPassesWithoutItsAnswers(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		withoutCipher   bool
+		set, own, named string
+		cause           error
+	}{
+		"Cipher names no id":                                {false, exampleDatabase, exampleDatabase, "", errBrokerNamesNone},
+		"the service names no id":                           {true, exampleDatabase, exampleDatabase, "", nil},
+		"neither the service nor the setting names an id":   {true, "", exampleDatabase, "", nil},
+		"the service names the program's own database":      {true, "", exampleDatabase, exampleDatabase, nil},
+		"the service names another database":                {true, exampleDatabase, exampleDatabase, anotherDatabase, errBrokersOtherDatabase},
+		"the service alone names a database, another one":   {true, "", exampleDatabase, anotherDatabase, errBrokersOtherDatabase},
+		"the setting names another database":                {true, anotherDatabase, exampleDatabase, "", errOtherDatabase},
+		"nobody names an id, and the program's is not read": {true, "", "", "", errDatabaseUnread},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			clock := clocktest.New(time.Now())
+			reader := readerOf(t, clock, func() brokerAnswer {
+				if row.named == "" {
+					return namingDatabase("")
+				}
+				return namingDatabase(`, "database": "` + row.named + `"`)
+			})
+			look := databaseLook(Settings{DatabaseID: row.set, WithoutCipher: row.withoutCipher}, func() string { return row.own }, reader, clock)
+			require.ErrorIs(t, look.check(t.Context()), row.cause)
+		})
+	}
+}
+
+func TestAFailedLookKeeps"""),
+    ("""			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				answer := *around.broker.Load()
+				w.WriteHeader(answer.status)
+				fmt.Fprint(w, answer.body)
+			}))
+			t.Cleanup(broker.Close)
+			token := filepath.Join(t.TempDir(), "token")
+			require.NoError(t, os.WriteFile(token, []byte("the-program's-own-token"), 0o600))
+			clock := clocktest.New(time.Now())
+			reader, err := ciphertoken.NewLoginReader(broker.URL, ciphertoken.NewAccountToken(cipherTokenFileSetting, token), broker.Client(), clock)
+			require.NoError(t, err)
+""", """			clock := clocktest.New(time.Now())
+			reader := readerOf(t, clock, func() brokerAnswer { return *around.broker.Load() })
+"""),
+    ("databaseLook(exampleDatabase, func() string { return *around", "databaseLook(Settings{DatabaseID: exampleDatabase}, func() string { return *around"),
+])
+edit("packages/envoy/cmd/cipherd/envoy_login_live_test.go", [
+    ("""	"net/http"
+	"os"
+""", """	"net/http"
+	"net/http/httptest"
+	"os"
+"""),
+    ("""const judgeAccount = "system:serviceaccount:example-ns:example-envoy-login"
+""", """const (
+	judgeAccount = "system:serviceaccount:example-ns:example-envoy-login"
+	judgeListens = "the judge listens in the hub's second queue, and answers nobody"
+)
+"""),
+    ("""	token := s.kept(accountToken(t, s.cluster, s.key, judgeAccount))
+	command := exec.Command(cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-login", Target: "../envoy-login"}))
+	command.Env = slices.Concat(os.Environ(), s.env, s.settings, []string{
+		"ENVOY_LOGIN_MODE=judge", "ENVOY_LOGIN_CIPHER_URL=http://" + broker.Addr, "ENVOY_LOGIN_DATABASE_ID=" + id,
+		"ENVOY_LOGIN_CIPHER""", """	judge := s.startProgram(t, append([]string{"ENVOY_LOGIN_CIPHER_URL=http://" + broker.Addr, "ENVOY_LOGIN_DATABASE_ID=" + id}, settings...)...)
+	judge.AwaitRecord(t, judgeListens, nil)
+	s.joined = time.Now()
+	return judge
+}
+
+func loginCommand(t *testing.T, arguments ...string) *exec.Cmd {
+	t.Helper()
+	return exec.Command(cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-login", Target: "../envoy-login"}), arguments...)
+}
+
+func (s *judgeStand) startProgram(t *testing.T, settings ...string) *brokerProcess {
+	t.Helper()
+	token := s.kept(accountToken(t, s.cluster, s.key, judgeAccount))
+	command := loginCommand(t)
+	command.Env = slices.Concat(os.Environ(), s.env, s.settings, []string{
+		"ENVOY_LOGIN_MODE=judge",
+		"ENVOY_LOGIN_CIPHER"""),
+    ("""	judge := &brokerProcess{Process: cmdtest.Start(t, "envoy-login", command)}
+	s.programs = append(s.programs, judge)
+	judge.AwaitRecord(t, "the judge listens in the hub's second queue, and answers nobody", nil)
+	s.joined = time.Now()
+	return judge
+}
+""", """	program := &brokerProcess{Process: cmdtest.Start(t, "envoy-login", command)}
+	s.programs = append(s.programs, program)
+	return program
+}
+
+func TestTheProgramJoinsWithoutCipher(t *testing.T) {
+	t.Parallel()
+	s := newJudgeStand(t)
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"active": false, "login": {"path": {}, "records": {}}}`)
+	}))
+	t.Cleanup(service.Close)
+	program := s.startProgram(t, "ENVOY_LOGIN_CIPHER_URL="+service.URL, "ENVOY_LOGIN_WITHOUT_CIPHER=true")
+	program.AwaitRecord(t, "envoy-login: ENVOY_LOGIN_WITHOUT_CIPHER is true, so the program checks less: it joins the hub's login also where the answer about a token names no database", nil)
+	program.AwaitRecord(t, "the NATS login's database lacks tables: this program decides no sign-in until the broker or envoy-login migrate has made them", nil)
+
+	command := loginCommand(t, "migrate")
+	command.Env = append(os.Environ(), config.NATSLoginDatabaseVariable+"="+s.loginURL)
+	id, err := command.Output()
+	if err != nil {
+		t.Fatalf("envoy-login migrate: %v", err)
+	}
+	program.AwaitRecord(t, judgeListens, nil)
+	program.AwaitRecord(t, "envoy-login: ENVOY_LOGIN_DATABASE_ID is not set, so nothing shows whether this is the right database: set it to this id at the next deploy", map[string]any{"id": strings.TrimSpace(string(id))})
+}
+"""),
+])
+edit("docs/site/src/content/docs/broker/operate.md", [
+    ("""### The settings that it shares with the broker
+""", """### A setup without the broker
+
+Another service can give out the sessions' tokens. Set `ENVOY_LOGIN_WITHOUT_CIPHER=true` there, and
+`ENVOY_LOGIN_CIPHER_URL` to the address of that service. It has to answer
+`POST /v1/nats/login/introspect` as the broker does, with the member `login`. That member needs no
+`database`. This release answers nobody there either.
+
+1. Run `envoy-login migrate` before the program starts
+   ([The NATS login's tables without the broker](#the-nats-logins-tables-without-the-broker)). The program
+   makes no table itself, and waits until they are there.
+2. Set `ENVOY_LOGIN_DATABASE_ID` to the id that the command printed. At the first deploy you can leave it
+   out: then each copy warns once it has passed its looks, and names the id of its database. Once
+   the id is set, a copy that has another database stays out.
+
+Look 2 then passes also where the service names no database. One that it names has to be the program's own.
+Every other check stays.
+
+**Do not set `ENVOY_LOGIN_WITHOUT_CIPHER` beside a broker.** The program would take a broker that names no
+database for such a service, and would join without knowing whether both have the same one. Each copy logs
+at its start that it checks less.
+
+### The settings that it shares with the broker
+"""),
+    ("""| `ENVOY_LOGIN_DATABASE_ID` | The id that the login's database has to have, as the broker logs it |
+""", """| `ENVOY_LOGIN_DATABASE_ID` | The id that the login's database has to have, as the broker logs it. You can leave it out only with `ENVOY_LOGIN_WITHOUT_CIPHER=true` |
+| `ENVOY_LOGIN_WITHOUT_CIPHER` | `true` where another service than the broker answers about the sessions' tokens ([A setup without the broker](#a-setup-without-the-broker)). The default is `false` |
+"""),
+])
+p = tree / "packages/envoy/.changes/unreleased/INFRA-9351-login-without-cipher-Added-20270102-140000.yaml"
+p.parent.mkdir(parents=True, exist_ok=True)
+p.write_text("""kind: Added
+body: |-
+  `envoy-login` can run on a setup without the broker, where another service gives out the sessions'
+  tokens and answers `POST /v1/nats/login/introspect`. Set `ENVOY_LOGIN_WITHOUT_CIPHER=true` there. The
+  program then joins the hub's login also where that service names no database, and
+  `ENVOY_LOGIN_DATABASE_ID` may be missing: each copy warns and names the id to set. By default the
+  setting is off and nothing changes. Do not set it beside a broker.
+time: 2027-01-02T14:00:00Z
+custom:
+  Issue: INFRA-9351
+""")

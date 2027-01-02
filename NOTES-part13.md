@@ -1,6 +1,6 @@
 # Part 13, pull request A: notes for whoever continues
 
-Scope: pull request A alone, branch `legion/INFRA-9351.login-without-cipher`. Steps 2 to 4 (the component's core, the component, the guides) belong to another builder. Plan version 17 governs.
+Scope: pull request A alone, branch `legion/INFRA-9351.login-without-cipher`. Steps 2 to 4 (the component's core, the component, the guides) belong to another builder. Plan version 27 governs.
 
 ## Done: `envoy-login migrate`
 
@@ -12,10 +12,27 @@ Scope: pull request A alone, branch `legion/INFRA-9351.login-without-cipher`. St
 - Red variants: branches `wip-alone-red1` (the command does nothing), `wip-alone-red2` (no look at later changes, with the tests of plan version 15), `wip-alone-red3` (each later database is refused), `wip-alone-red4` (no look at later changes).
 - Left to part 6: the image, the README, the architecture notes, and the program without a command.
 
-## Next: `ENVOY_LOGIN_WITHOUT_CIPHER`
+## `ENVOY_LOGIN_WITHOUT_CIPHER`, the half that needs part 6 alone
 
-- Waits for a branch of part 6. The note and the series of the copying, and the looks, wait for part 7 B. The row about `hub end --without-cipher` waits for part 8 and comes last.
-- It also brings its row in the guide's table of settings, a few lines on what it is for, and its own text in the changelog.
+- Branch `legion/INFRA-9351.wip-alone-nocipher`, 6bb3dcfa29f8a18acf93e5ee2a384d26e9b51090, on `7272ddb67381` of `legion/INFRA-9351.login-judge-program`.
+- It has: the setting; `ENVOY_LOGIN_DATABASE_ID` may be missing with it, and the copy then warns with the id that it found; look 2 passes where the answer names no database; a log line at the start; two rows and a section in the guide; the fragment; one live test with the real program, `TestTheProgramJoinsWithoutCipher`.
+- The program waits for its tables and starts after `envoy-login migrate`: that half of `TestTheCommandMakesTheTables` is in the live test, since only the whole program shows it.
+- Red variants: `wip-alone-nocipher-red1` (the setting does nothing) and `wip-alone-nocipher-red2` (look 2 lets a broker without an id pass, and does not compare with the copy's own database; a wrong word in the setting is taken; the guide lacks the row).
+- To move it to another base: `alone/p13/a.py <unpacked base> <new directory>` writes every file anew, and stops where a text is not there once.
+
+## Left for when part 7 B has a branch
+
+- Look 1 asks for a service and not for a session.
+- The start is refused with `ENVOY_LOGIN_EXCHANGE_TOKEN_FILE` or `ENVOY_LOGIN_CIPHER_PUBLIC_URL` beside the setting.
+- No note of the copying, and no series with `part="copy"`: `TestASetupWithoutCipherHasNoNoteOfTheCopying`.
+- `/readyz` stays at 503 until the hub has taken a copy, while the database has no note `login-program-at-hub` at all: `TestTheFirstCopyWithoutCipherWaitsForTheHub`. Its rows: no note and a silent hub (503 past ten seconds, 200 once the hub is there), an old note (200 after ten seconds), and without the setting (200 after ten seconds without a note too).
+- `hub end --without-cipher` belongs to part 8's builder.
+
+## Four review points of part 2, for its next join
+
+- Branch `legion/INFRA-9351.wip-p2next`: the merge of `d30a11a749cb` and `e0e1af54f6bd` is `fc4f3dbca9d424faf52b215445f829fcec2630e2`, and the four points are `251de3f676891581a3e33dd65d5dd14e7ddbc188`.
+- Red variant: `legion/INFRA-9351.wip-p2redC` (the broker's old text).
+- `NewLoginReader` then needs a `ciphertoken.ContextAccount`. `*AccountToken` and `*GoogleAccount` are one, so `internal/envoylogin` compiles as it is.
 
 ## Fixes of part 2 (#22453), 2 January
 
