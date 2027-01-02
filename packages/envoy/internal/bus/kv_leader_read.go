@@ -34,6 +34,41 @@ func kvOperation(header nats.Header) nats.KeyValueOp {
 // than the request does. A server can, very rarely, give one request the answer of another.
 var ErrOtherAnswer = errors.New("the answer belongs to another request")
 
+// RefuseCrossed compares what an answer names, subjects or the stream, with what was asked for, which can be a
+// filter. A page that lists nothing has no subject to compare, so it passes.
+func RefuseCrossed(asked string, answered ...string) error {
+	for _, name := range answered {
+		if name != asked && RefuseOutside(asked, name) != nil {
+			return fmt.Errorf("%w: asked for %q, answered for %q", ErrOtherAnswer, asked, name)
+		}
+	}
+	return nil
+}
+
+// RefusePartOf compares how many subjects a list of a whole stream counts with how many the stream has by the same
+// answer.
+func RefusePartOf(counted, held uint64) error {
+	if counted < held {
+		return fmt.Errorf("%w: asked for each subject of a stream, and %d of %d are counted", ErrOtherAnswer, counted, held)
+	}
+	return nil
+}
+
+// AskTwice asks once more after an answer that belongs to another request (ErrOtherAnswer), and never a third time. Both
+// tries have to share one deadline, which the caller gives to ask. As with AskLeader, only the first answer can say
+// that the stream is missing.
+func AskTwice[A any](ask func() (A, error)) (A, error) {
+	answer, err := ask()
+	if !errors.Is(err, ErrOtherAnswer) {
+		return answer, err
+	}
+	again, second := ask()
+	if BucketMissing(second) {
+		return answer, err
+	}
+	return again, second
+}
+
 func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
 	return kv.newestMessageOn(kv.streams.Conn(), key, opts...)
 }
@@ -253,9 +288,8 @@ type LeaderReads interface {
 	NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error)
 }
 
-// NewestFromLeader reads key's newest message from the leader of the bucket's stream. A server can,
-// very rarely, give one request the answer of another, so an answer on another subject is a failed
-// read and never a value.
+// NewestFromLeader reads key's newest message from the leader of the bucket's stream. An answer on
+// another subject is a failed read (ErrOtherAnswer) and never a value.
 func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
 	if err := refusedKey(key, kv.leaderReadCheck(key)); err != nil {
 		return nil, err
@@ -269,9 +303,6 @@ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyVa
 	message, err := kv.leaderMessage(ctx, key, 0)
 	eventline.APIError("KeyValue.NewestFromLeader", "STREAM.MSG.GET", err)
 	if err != nil {
-		return nil, kv.leaderReadError(key, 0, err)
-	}
-	if err := RefuseOutside("$KV."+kv.Bucket()+"."+key, message.Subject); err != nil {
 		return nil, kv.leaderReadError(key, 0, err)
 	}
 	return kv.entryOf(key, message), nil
@@ -292,9 +323,6 @@ func (kv KeyValue) LastRevisionFromLeader(ctx context.Context, keys string) (uin
 		message, err := kv.leaderMessage(ctx, keys, 0)
 		eventline.APIError("KeyValue.LastRevisionFromLeader", "STREAM.MSG.GET", err)
 		if err != nil {
-			return 0, kv.leaderReadError(keys, 0, err)
-		}
-		if err := RefuseOutside(subjectsPrefix(kv.Bucket())+keys, message.Subject); err != nil {
 			return 0, kv.leaderReadError(keys, 0, err)
 		}
 		return message.Sequence, nil
@@ -323,7 +351,8 @@ type LeaderRequests interface {
 }
 
 func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint64) (*storedAnswer, error) {
-	var asked any = lastStoredMessageRequest{LastFor: subjectsPrefix(kv.Bucket()) + key}
+	subject := subjectsPrefix(kv.Bucket()) + key
+	var asked any = lastStoredMessageRequest{LastFor: subject}
 	if revision != 0 {
 		asked = struct {
 			Seq uint64 `json:"seq"`
@@ -339,11 +368,11 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 		if err != nil {
 			return nil, err
 		}
-		return readStoredMessage[storedAnswer](stream, answer.Data)
+		return storedOfLeader(stream, subject, revision, answer)
 	}
 	conn := kv.streams.Conn()
 	return leaderGet(kv.owner, ctx, kv.owner.ownBucketReadTimeout(), conn, stream, func(ctx context.Context) (*storedAnswer, error) {
-		return watchedOn(ctx, kv.owner, conn, func() (*storedAnswer, error) {
+		message, err := watchedOn(ctx, kv.owner, conn, func() (*storedAnswer, error) {
 			return namedRead(namedRequests{conn: conn, unwatched: true}, []nats.JSOpt{nats.Context(ctx)}, func(...nats.JSOpt) (*storedAnswer, error) {
 				answer, err := conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), request)
 				if err != nil {
@@ -356,13 +385,33 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 				return message, err
 			})
 		})
+		if err == nil && revision == 0 {
+			err = RefuseOutside(subject, message.Subject)
+		}
+		return message, err
 	}, func(ctx context.Context, nc *nats.Conn) (*storedAnswer, error) {
 		answer, err := askDefinitely(ctx, nc, &nats.Msg{Subject: jsAPI("STREAM.MSG.GET", stream), Data: request}, nil)
 		if err != nil {
 			return nil, err
 		}
-		return readStoredMessage[storedAnswer](stream, answer.Data)
+		return storedOfLeader(stream, subject, revision, answer)
 	})
+}
+
+func storedOfLeader(stream, subject string, revision uint64, answer *nats.Msg) (*storedAnswer, error) {
+	message, err := readStoredMessage[storedAnswer](stream, answer.Data)
+	if err != nil {
+		return nil, err
+	}
+	if revision != 0 && message.Sequence != revision {
+		return nil, otherSequence(stream, revision, message.Sequence)
+	}
+	if revision == 0 {
+		if err := RefuseOutside(subject, message.Subject); err != nil {
+			return nil, err
+		}
+	}
+	return message, nil
 }
 
 func leaderGet[T any](owner *Client, ctx context.Context, wait time.Duration, conn *nats.Conn, stream string, get func(ctx context.Context) (T, error), repeat func(context.Context, *nats.Conn) (T, error)) (T, error) {
@@ -372,10 +421,14 @@ func leaderGet[T any](owner *Client, ctx context.Context, wait time.Duration, co
 		defer cancel()
 	}
 	value, err := refusedByContext(owner, ctx, conn, func() []string { return []string{jsAPI("STREAM.MSG.GET", stream)} }, func(ctx context.Context) (T, error) {
-		armOpenPublish(ctx)
-		return get(ctx)
+		return AskTwice(func() (T, error) {
+			armOpenPublish(ctx)
+			return get(ctx)
+		})
 	})
-	return answeredDefinitely(ctx, owner, value, err, repeat)
+	return answeredDefinitely(ctx, owner, value, err, func(ctx context.Context, nc *nats.Conn) (T, error) {
+		return AskTwice(func() (T, error) { return repeat(ctx, nc) })
+	})
 }
 
 func (kv KeyValue) entryOf(key string, message *storedAnswer) leaderEntry {

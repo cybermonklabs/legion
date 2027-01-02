@@ -2982,7 +2982,7 @@ The measurement reads the lines with the query files of "The measurement's numbe
 ### The form of a line
 
 Every line goes through `internal/logging`'s `NewCloudHandler`: one JSON object a line, at INFO, in the form Cloud Logging reads, whatever handler the program writes its other logs with.
-The listener, the intake receiver and the daemon write their other logs with `level` and `msg`, so the lines do not go through the handlers of those logs.
+The listener, the intake receiver, the role service and the daemon write their other logs with `level` and `msg`, so the lines do not go through the handlers of those logs.
 Each kind of line has one event name and a fixed set of keys, held by one Go type whose constructors build only the states its keys allow, and a test pins each set.
 
 Every line, a mark among them, carries these keys:
@@ -2992,8 +2992,8 @@ Every line, a mark among them, carries these keys:
 | `time` | the time at which the program made the line, in RFC 3339 with nanoseconds, UTC |
 | `severity` | `INFO` |
 | `message`, `event` | the event name |
-| `program` | `listener`, `dispatch`, `intake-receiver` or `daemon` |
-| `replica` | the replica the program names itself by: the listener's instance (`listenerInstance`), Dispatch's and the receiver's host name, the daemon's project |
+| `program` | `listener`, `dispatch`, `intake-receiver`, `role-service` or `daemon` |
+| `replica` | the replica the program names itself by: the listener's instance (`listenerInstance`), the host name of Dispatch, the receiver and the role service, the daemon's project |
 | `lifetime_id` | the id of the process's lifetime, 32 lower-case hexadecimal digits, made when the program starts its `Log`, so a container restart that keeps the replica's name gives a new id |
 | `lifetime_start` | when that lifetime started, in RFC 3339, UTC, to the second |
 | `line` | the line's number in its lifetime's line sequence |
@@ -3047,7 +3047,7 @@ The listener writes no mark and counts no delivery outcome before that warm-up r
 | `envoy.delivery`, one message | listener | `stream_seq`, `subject_family`, `recipient_kind` (`session` or `role`), `recipient` (the session id or the role's name), `outcome` (`sent`, `received`, `done`, `nak`, `redelivered`, `refused`, `expired`, `dead_letter` or `gap`), `delivery_count`; `reason` (`kept_hour`, `stream_removed` or `session_gone`) only where `outcome` is `expired` |
 | `envoy.delivery`, many messages | listener | `messages` in place of `stream_seq`; `recipient_kind` `session`, `recipient` the session id, `outcome`, and `reason` where `expired`; no `subject_family` and no `delivery_count` |
 | `envoy.durable_ack` | listener, Dispatch, daemon | `durable` (the durable's logical name), `stream_seq` (the sequence in the durable's own stream), `subject_family`, `outcome` (`ack`, `nak` or `give_up`), `delivery_count` |
-| `envoy.mark` | all four | `last_line`; the listener's also `roles_held` |
+| `envoy.mark` | all five | `last_line`; the listener's also `roles_held` |
 | `envoy.webhook` | listener, intake receiver | `route` (`github` or `slack`), `webhook_event`, `action`, `hook`, `result` (`stored`, `duplicate`, `refused` or `ignored`), `body_bytes`; `observation` (`new`, `change` or `redelivery`) only for a check run the listener records |
 | `envoy.deregistration` | listener | `result` (`deleted`, `kept_another_instance`, `kept_later_registration`, `kept_lost_race`, `refused` or `unavailable`), `caller` (`daemon_clean_stop` or `session`), `caller_gone` (`true` where the caller had gone before the answer) |
 | `envoy.session_start` | listener | `session`, `how` (`registered`) |
@@ -3239,7 +3239,7 @@ Each site in the listener, Dispatch, the role service or the daemon that handles
 It writes it through `eventline.APIError`, which takes the caller's name, the API family and the answer, or through `eventline.APIErrorCode`, with the code the caller decoded from a raw request's answer.
 `family` is the request's subject after `$JS.API.` up to its stream or consumer name (`CONSUMER.INFO`, `STREAM.MSG.GET`), `code` the error code (10014 for a missing consumer) and `caller` the function that handled the answer, as `census -jsapi` names it ("The tools that check the lines", below).
 A request helper or a wrapper of the bus whose own body handles an answer, rather than handing it to its caller, writes that answer's line in the body, under the body's name: `refusalReads.AddConsumer`'s consumer read before its create, `KeyValue.tooLarge`'s read of the bucket's limit and `KeyValue.StreamGone`'s reads.
-A raw request whose subject the census cannot read writes its line in its own function too: `KeyValue.subjectsPageAt`, `leaderInfo`, `storedValue`, `streamInfo`, the mailboxes' `Store.send` and, for an answer of a server that does not lead the stream, `LeaderAsks.Request`.
+A raw request whose subject the census cannot read writes its line in its own function too: `KeyValue.subjectsPageAt`, `leaderInfo`, `storedValue`, `streamInfo`, the mailboxes' `stream.send` and, for an answer of a server that does not lead the stream, `LeaderAsks.Request`.
 `Client.Subscribe` in the bus reads a push consumer itself where the caller gives no address, and writes the line of that read as `CONSUMER.INFO` (`deliveryAddress`).
 After its read finds the consumer, `refusalReads.AddConsumer` calls nats.go's `AddConsumer`, which reads the consumer again and, where that read finds no consumer or no stream, sends the create and returns the create's answer.
 The error does not say which of the two requests it answers, so `refusalReads.AddConsumer` makes that call on a copy of its JetStream context, built again with the options the bus built it with and a trace of the requests the copy sends: it leaves an answer that follows a create to its caller's `CONSUMER.CREATE` line, and writes any other as `CONSUMER.INFO`.
