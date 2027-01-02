@@ -203,7 +203,7 @@ func TestAnAnswerThatIsNotKnownNamesWhatIsMissing(t *testing.T) {
 	} {
 		answer := h.Ask(h.ctx, c.session, c.told)
 		answer.Back = sessionpath.Return{}
-		require.Equal(t, sessionpath.Answer{Lack: c.lacks, Moved: c.session == "ses_back"}, answer, "%s told %+v", c.session, *c.told)
+		require.Equal(t, sessionpath.Answer{Lack: c.lacks, Moved: c.session == "ses_back", CameBack: c.session == "ses_back"}, answer, "%s told %+v", c.session, *c.told)
 	}
 	h.fails(down)
 	require.Equal(t, sessionpath.Answer{Lack: sessionpath.LacksRead, Unanswered: true}, h.Ask(h.ctx, "ses_none", tryAgain(path("none"))))
