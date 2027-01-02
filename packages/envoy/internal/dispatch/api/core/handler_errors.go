@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -495,8 +496,9 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		s.WriteHandlerError(w, r, RetiredDocumentRefusal(artifact, retired.Name, func() (int, error) { return retired.LatestVersion, nil }))
 		return
 	}
-	if refusal := transactionTimeoutError(r, err); refusal != nil {
-		s.WriteHandlerError(w, r, refusal)
+	var stopped *wirekit.StoppedAtBoundError
+	if errors.As(err, &stopped) {
+		s.WriteHandlerError(w, r, stopped.Refusal)
 		return
 	}
 	if errors.Is(err, pgx.ErrNoRows) {

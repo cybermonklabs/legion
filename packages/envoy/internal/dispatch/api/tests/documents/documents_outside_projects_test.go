@@ -33,6 +33,12 @@ func TestADocumentOutsideTheCallersProjectsAnswersAsNone(t *testing.T) {
 		{http.MethodGet, "/spec-form?version=one", nil},
 		{http.MethodGet, "/spec-form?version=0", nil},
 		{http.MethodGet, "/spec-form?number=1", nil},
+		{http.MethodPatch, "", map[string]any{"name": "Renamed notes"}},
+		{http.MethodPatch, "", map[string]any{"name": 1}},
+		{http.MethodPatch, "?number=1", map[string]any{"name": "Renamed notes"}},
+		{http.MethodDelete, "", nil},
+		{http.MethodDelete, "", map[string]any{"actor": 1}},
+		{http.MethodDelete, "?number=1", nil},
 	} {
 		send := func(id, login string) *httptest.ResponseRecorder {
 			return f.Send(t, request.method, "/api/v2/artifacts/"+id+request.rest, request.body, login)

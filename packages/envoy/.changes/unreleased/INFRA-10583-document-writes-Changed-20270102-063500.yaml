@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `PATCH` and `DELETE /api/v2/artifacts/{id}` answer a body that they cannot read with
+  `400 INVALID_INPUT`, and `GET /api/v2/openapi.json` says what each body holds. The code was
+  `INVALID_JSON`, and a member that stood twice in the body was taken with its last value. A request
+  with two faults, such as an id that no document has and a wrong body, can get the refusal of the other
+  one. The addresses at `/api/v1` answer as before.
+time: 2027-01-02T06:35:00Z
+custom:
+  Issue: INFRA-10583

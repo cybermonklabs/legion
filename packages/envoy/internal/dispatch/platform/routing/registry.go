@@ -154,7 +154,8 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 //     contentEncoding.
 //   - A type that states its schema in place (JSONSchemaBytes and InlineJSONSchema, which the route
 //     table's emitter reads) has that schema as a field, and as what a field lists or maps to. The
-//     document holds no component of a struct that does.
+//     document holds no component of a struct that does. A struct that states its schema and no
+//     place for it (JSONSchemaBytes alone) has that schema as its component.
 //   - The tag description is a field's text where it has no doc, the one tag that Huma reads.
 func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 	requests := typeSet(sets.Requests)
@@ -168,6 +169,12 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 			continue
 		}
 		if built == nil || built.Kind() != reflect.Struct || schema.Type != huma.TypeObject {
+			continue
+		}
+		if stated, states := reflect.Zero(built).Interface().(statedSchemaValue); states {
+			members := map[string]any{}
+			readStated(built, stated, &members)
+			components[name] = &huma.Schema{Extensions: members}
 			continue
 		}
 		of := built
@@ -303,9 +310,23 @@ func listClosedSets(r huma.Registry) {
 	}
 }
 
-type inlineSchemaValue interface {
+type statedSchemaValue interface {
 	JSONSchemaBytes() ([]byte, error)
+}
+
+type inlineSchemaValue interface {
+	statedSchemaValue
 	InlineJSONSchema()
+}
+
+func readStated(t reflect.Type, stated statedSchemaValue, into any) {
+	encoded, err := stated.JSONSchemaBytes()
+	if err == nil {
+		err = json.Unmarshal(encoded, into)
+	}
+	if err != nil {
+		panic(fmt.Sprintf("the schema that %s states: %v", GoTypeName(t), err))
+	}
 }
 
 func inlineSchemaType(t reflect.Type) bool {
@@ -330,13 +351,7 @@ func statedInPlace(member *huma.Schema, t reflect.Type) *huma.Schema {
 		return member
 	}
 	schema := &huma.Schema{}
-	encoded, err := stated.JSONSchemaBytes()
-	if err == nil {
-		err = json.Unmarshal(encoded, schema)
-	}
-	if err != nil {
-		panic(fmt.Sprintf("the schema that %s states: %v", GoTypeName(t), err))
-	}
+	readStated(t, stated, schema)
 	return schema
 }
 
