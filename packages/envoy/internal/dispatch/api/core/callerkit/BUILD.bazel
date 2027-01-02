@@ -1,0 +1,41 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# keep
+exports_files(
+    ["server.go"],
+    visibility = ["//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__"],
+)
+
+go_library(
+    name = "callerkit",
+    srcs = [
+        "bridge_access_testhooks.go",
+        "bridge_legion_testhooks.go",
+        "bridge_routes_testhooks.go",
+        "bridge_shared_testhooks.go",
+        "caller_header.go",
+        "delegation_policy.go",
+        "document_socket_caller.go",
+        "plan_document_authority.go",
+        "policy.go",
+        "server.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/core/callerkit",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/core/sightkit",
+        "//packages/envoy/internal/dispatch/api/core/wirekit",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/apiform",
+        "//packages/envoy/internal/dispatch/platform/resource",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "//packages/envoy/internal/oidc",
+    ],
+)

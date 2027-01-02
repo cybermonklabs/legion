@@ -11,16 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func ActorPerson(actor model.Actor) (string, bool) {
-	if actor.Kind == "user" {
-		return model.CanonicalLogin(actor.ID), true
-	}
-	if actor.Owner != nil {
-		return model.CanonicalLogin(*actor.Owner), true
-	}
-	return "", false
-}
-
 func AllowedLogin(ctx context.Context, q Queryer, login string) (string, error) {
 	canonical := model.CanonicalLogin(login)
 	known, err := signedIn(ctx, q, canonical)

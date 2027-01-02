@@ -146,7 +146,6 @@ const (
 	KeyedBodyMax                = wirekit.KeyedBodyMax
 	KeyedBookkeeping            = wirekit.KeyedBookkeeping
 	LargeBodyBytes              = wirekit.LargeBodyBytes
-	LargeBodyRoom               = wirekit.LargeBodyRoom
 	MaxArtifactBlobSize         = wirekit.MaxArtifactBlobSize
 	MaxJSONRequestBytes         = wirekit.MaxJSONRequestBytes
 	OptionUnlinkChildren        = wirekit.OptionUnlinkChildren
@@ -161,8 +160,6 @@ const (
 	StoredSuccessorValue        = wirekit.StoredSuccessorValue
 	StoredWriter                = wirekit.StoredWriter
 	SuccessorRel                = wirekit.SuccessorRel
-	largeBodiesKept             = wirekit.LargeBodiesKept
-	largeBodyWait               = wirekit.LargeBodyWait
 	requestKeyRecoveryUpdate    = wirekit.RequestKeyRecoveryUpdate
 	storeTreesTimeout           = wirekit.StoreTreesTimeout
 )
@@ -628,10 +625,6 @@ func callerLogsFailure(w http.ResponseWriter) bool {
 	return wirekit.CallerLogsFailure(w)
 }
 
-func encodeJSONLine(out io.Writer, body any) error {
-	return wirekit.EncodeJSONLine(out, body)
-}
-
 func encodeListAnswer(list any, compress bool) (wirekit.ListAnswerBytes, bool, error) {
 	return wirekit.EncodeListAnswer(list, compress)
 }
@@ -650,10 +643,6 @@ func limitToTransactionBound(ctx context.Context, tx pgx.Tx) error {
 
 func missingPreconditionText(missing *docs.ErrPreconditionMissing) string {
 	return wirekit.MissingPreconditionText(missing)
-}
-
-func newReaderSQL(render func(string) string) *wirekit.ReaderSQL {
-	return wirekit.NewReaderSQL(render)
 }
 
 func patternThenMethod(leftPattern string, leftMethod string, rightPattern string, rightMethod string) int {

@@ -271,7 +271,7 @@ func mustEventFrameID(t *testing.T, frame core.LiveEventFrame) int64 {
 
 // TestLiveAskEventFrameCarriesTheReadTimeFields: an ask payload cannot carry opened_event_id or
 // referenced_by_count from the write that appended it, so both are attached at read time
-// (attachAskEventFields). Sourcing the live feed through the same row read as the replay
+// (AttachAskEventFields). Sourcing the live feed through the same row read as the replay
 // (readEventRows) and the same encoding (encodeLiveEvent) is what makes the frame a page receives
 // live and the frame it receives when it resumes the same bytes; a hand-rolled live read would
 // hand a page an ask without them, and only a resubscribe would repair it.

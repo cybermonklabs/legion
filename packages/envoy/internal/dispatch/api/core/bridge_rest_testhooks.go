@@ -3,24 +3,15 @@
 package core
 
 import (
-	pgx "github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var ChildEventIssueKeyPatternForTest = childEventIssueKeyPattern
-
-var EventPageForTest = EventPage
-
 var GitHubCommitRefForTest = gitHubCommitRef
 
-var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
-
 var LockDirectPostForTest = LockDirectPost
-
-var LockSpecTermsForTest = lockSpecTerms
 
 func NewOpenApprovalRequestForTest(f OpenApprovalRequestFieldsForTest) *OpenApprovalRequest {
 	return &OpenApprovalRequest{author: f.Author, id: f.Id, waitingOn: f.WaitingOn}
@@ -50,8 +41,6 @@ func OpenApprovalRequestIdForTest(v *OpenApprovalRequest) string { return v.id }
 
 func OpenApprovalRequestWaitingOnForTest(v *OpenApprovalRequest) string { return v.waitingOn }
 
-var ParseEventListOptionsForTest = ParseEventListOptions
-
 var ReadJSONBodyForTest = ReadJSONBody
 
 var RouteRowPolicyForTest = RouteRow.policy
@@ -78,22 +67,5 @@ type TestHookWaitForTest = TestHookWait
 
 const TestHooksChannelForTest = TestHooksChannel
 
-type WriteConflictHookForTest = WriteConflictHook
-
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-var ErrSweepCutoffForTest = ErrSweepCutoff
-
-var OwnTimeErrorForTest = func(err error) error { return ownTimeError{err} }
-
-type SettlementTxFieldsForTest struct {
-	Tx     pgx.Tx
-	Cutoff SweepCutoff
-}
-
-const SweepCutOffLineForTest = sweepCutOffLine
-
-var SweepPassErrorForTest = SweepPassError
-
-var WithSweepCutoffForTest = WithSweepCutoff

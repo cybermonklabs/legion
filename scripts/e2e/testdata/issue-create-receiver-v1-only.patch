@@ -29,7 +29,7 @@
  // AnswerIssueCreate answers r with CreateIssue of input, the body its route has read: 201 with a
  // new issue, 200 with the one an import found.
  func (s *Server) AnswerIssueCreate(w http.ResponseWriter, r *http.Request, input CreateIssueInput) {
-@@ -173,7 +186,7 @@ func (s *Server) AnswerIssueCreate(w http.ResponseWriter, r *http.Request, input
+@@ -178,7 +191,7 @@ func (s *Server) AnswerIssueCreate(w http.ResponseWriter, r *http.Request, input
  func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input CreateIssueInput, outage *OutageCreate) (CreatedIssue, error) {
  	ctx = documentkit.Of(s.Server).WithWriterOfDocuments(ctx, writer.Caller)
  	input.Project = strings.TrimSpace(input.Project)

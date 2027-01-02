@@ -19,7 +19,7 @@ var namedByTheirCaller = []string{
 	"going.(*Server).GoingSignInStands", "going.goingSignInCurrent", "going.(*Server).goingMembershipStands",
 	"going.CurrentGoingMembership", "identity.(*Membership).ConfirmCurrent",
 	"nodes.closureBudget.Query", "graph.oneTripTx.SendBatchInOneTrip", "refs.(*nodeRead).send", "refs.resolveNodesWith", "refs.resolveNodes", "refs.resolveTargets", "refs.Node",
-	"refs.taggedQueryer.Query", "refs.taggedQueryer.QueryRow", "conversationkit.HeldV2", "conversationkit.(*Server).RequireHeldV2", "conversationkit.(*Server).sendStage", "asks.NewReads", "asks.(*Reads).OverSnapshot", "asks.(*Reads).Send", "asks.FactsUnchecked", "requestkit.AskFacts", "core.ProjectNamedPeople", "goingrun.Read",
+	"refs.taggedQueryer.Query", "refs.taggedQueryer.QueryRow", "conversationkit.HeldV2", "conversationkit.(*Server).RequireHeldV2", "conversationkit.(*Server).sendStage", "asks.NewReads", "asks.(*Reads).OverSnapshot", "asks.(*Reads).Send", "asks.FactsUnchecked", "requestkit.AskFacts", "core.ProjectNamedPeople", "speckit.ProjectNamedPeople", "goingrun.Read",
 	"identity.CookieIdentity.Principal", "graphstore.ScopeOf", "specresults.IsProjectsDefaultRepository", "issues.ProjectsNameRepository", "issues.ProjectsDefaultToRepository",
 	"issues.ProjectOf", "issues.LockedProjectOf",
 	"workflowstore.ReadRunLaunch", "legionkit.ReadIssueActorRole", "sightkit.seenIssueKeysOf", "searchkit.searchReads.send", "searchkit.searchReads.Query", "searchkit.searchReads.QueryRow", "core.(*Server).SendInOneTrip",

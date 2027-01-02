@@ -3,20 +3,9 @@ package core
 import (
 	"context"
 	"fmt"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// InterruptRecovery is a stop that its session answered: what it withdrew, and whose press it was.
-type InterruptRecovery struct {
-	Actor     model.Actor `json:"actor"`
-	SessionID string      `json:"session_id"`
-	TurnID    string      `json:"turn_id"`
-	Withdrawn []string    `json:"withdrawn"`
-	PressedAt time.Time   `json:"pressed_at"`
-}
 
 type InterruptPoint struct {
 	RecoveryHandle[InterruptRecovery] `dispatch:"private"`
@@ -26,7 +15,7 @@ type InterruptPoint struct {
 // a retry can write them once the session has stopped. It takes the place of the mark that BeforeOutsideWrite
 // leaves, which says only that an outcome is open.
 func (point InterruptPoint) Keep(ctx context.Context, s *Server, stop InterruptRecovery) error {
-	args, keyed, err := point.args(ctx, stop)
+	args, keyed, err := point.Args(ctx, stop)
 	if err != nil || !keyed {
 		return err
 	}

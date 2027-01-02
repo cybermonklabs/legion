@@ -65,6 +65,7 @@ const (
 	KeyedAnswerKeptForTest        = wirekit.KeyedAnswerKeptForTest
 	KeyedBodyMaxForTest           = wirekit.KeyedBodyMaxForTest
 	KeyedBookkeepingForTest       = wirekit.KeyedBookkeepingForTest
+	LargeBodyRoom                 = wirekit.LargeBodyRoom
 	ListAnswerEntryBytesForTest   = wirekit.ListAnswerEntryBytesForTest
 	MaxArtifactBlobSizeForTest    = wirekit.MaxArtifactBlobSizeForTest
 	MaxJSONRequestBytesForTest    = wirekit.MaxJSONRequestBytesForTest
