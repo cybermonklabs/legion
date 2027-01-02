@@ -44,6 +44,7 @@ func TestRunningHolderWaitsOnlyForChecksThatStillRun(t *testing.T) {
 		{name: "ci-ok timed out", contexts: []check{title, ended("ci-ok", "TIMED_OUT", actionsApp)}},
 		{name: "ci-ok requires action", contexts: []check{title, ended("ci-ok", "ACTION_REQUIRED", actionsApp)}},
 		{name: "a check of no App has a pending status", required: map[string][]int64{"legacy": nil}, contexts: []check{title, passed, status("legacy", "PENDING")}, want: []string{"legacy"}, ok: true},
+		{name: "a check of no App has no run while a run of another App goes", required: map[string][]int64{"legacy": nil}, contexts: []check{title, passed, queued("build", otherApp)}, want: []string{"legacy"}, ok: true},
 		{name: "a check of no App failed beside its pending status", required: map[string][]int64{"legacy": nil}, contexts: []check{title, passed, ended("legacy", "FAILURE", otherApp), status("legacy", "PENDING")}},
 		{name: "merge-bot of GitHub Actions failed", required: map[string][]int64{checknames.MergeBotCheck: {actionsApp}}, contexts: []check{title, queued("ci-ok", actionsApp), ended(checknames.MergeBotCheck, "FAILURE", actionsApp)}},
 		{name: "merge-bot of the bot's own App failed", required: map[string][]int64{checknames.MergeBotCheck: {mergewindow.MergeBotApp}}, contexts: []check{title, queued("ci-ok", actionsApp), ended(checknames.MergeBotCheck, "FAILURE", mergewindow.MergeBotApp)}, want: []string{"ci-ok"}, ok: true},

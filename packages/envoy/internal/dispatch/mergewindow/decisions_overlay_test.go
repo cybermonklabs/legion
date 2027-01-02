@@ -982,9 +982,9 @@ func TestAnUpperLayerThatGitHubRefusesLendsNoRankInReplay(t *testing.T) {
 }
 
 // TestALowerLayersUnreadAnswerLeavesARunningUpperLayerRunning: #3 ranks below #1 and conflicts
-// with it, and #2, stacked on #3, ranks above #1 and is clean against it. The merge bot may hold
-// #2 only while its checks run (a running take), so #2 lends #3 no rank whether the bot takes #3
-// or not, and #1 is Free either way. While the bot's answer for #3 is unread, the replay of that
+// with it, and #2, stacked on #3, ranks above #1 and is clean against it. The merge bot's answer
+// for #2 is a running take, which lends no rank, so #2 lends #3 none whether the bot takes #3 or
+// not, and #1 is Free either way. While the bot's answer for #3 is unread, the replay of that
 // answer must not make the bot take #2 outright: #1 stays Free.
 func TestALowerLayersUnreadAnswerLeavesARunningUpperLayerRunning(t *testing.T) {
 	t.Parallel()
@@ -1120,8 +1120,8 @@ func TestAnUpperLayerWaitsForEachUnreadFactOfTheLayerBelowIt(t *testing.T) {
 // TestALayerInFlightAddsNoWaitToTheLayersAboveIt: #2, #3 and #4 are one stack, from the bottom
 // up, and #1 at place 20 conflicts only with #3, at place 30. #2 is in a merge group in flight,
 // with its rank and checks unread, so it lands whatever the merge bot answers. The bot's answer
-// for #3 is unread, and the bot holds #4, at place 10, only while its checks run, so #4 lends #3
-// no rank whatever the bot answers for #3. No read lets #3 hold #1: #1 is Free.
+// for #3 is unread, and its answer for #4, at place 10, is a running take, which lends no rank, so
+// #4 lends #3 none whatever the bot answers for #3. No read lets #3 hold #1: #1 is Free.
 func TestALayerInFlightAddsNoWaitToTheLayersAboveIt(t *testing.T) {
 	t.Parallel()
 	s := window(

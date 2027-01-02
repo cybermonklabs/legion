@@ -289,8 +289,8 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 		}
 		return takeOf(r, pr)
 	}
-	waitingChecks, canHold := requiredChecksWhileRunning(pr, s, base)
-	if !r.Ready && !canHold {
+	waitingChecks, canWait := requiredChecksWhileRunning(pr, s, base)
+	if !r.Ready && !canWait {
 		return takeOf(r, pr)
 	}
 	key := takeKey{repo: s.Repo, number: pr.Number}
@@ -319,8 +319,8 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 			"issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 		return mergewindow.BotTake{Unread: fmt.Sprintf("the Dispatch results of #%d's issue", pr.Number), ResultsUnread: true}
 	}
-	issueAllowsHold := canHold && issueReadinessWithWait(pr.Rank.HasIssue, results, true).Ready
-	if !issueReadiness(pr.Rank.HasIssue, results).Ready && issueAllowsHold && v.Bot.OwnCI != nil {
+	issueAllowsWait := canWait && issueReadinessWithWait(pr.Rank.HasIssue, results, true).Ready
+	if !issueReadiness(pr.Rank.HasIssue, results).Ready && issueAllowsWait && v.Bot.OwnCI != nil {
 		results.CI = cmp.Or(ownCI, v.Bot.readOwnCI(ctx, s.Repo, pr, pr.Head))
 	}
 	if v.Takes != nil {
@@ -332,7 +332,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	take := takeOf(r, pr)
 	switch {
 	case r.Ready:
-	case issueAllowsHold:
+	case issueAllowsWait:
 		ciIsRequired := ciRequired(pr)
 		own, refused := ownCIReadiness(results.CI, ciIsRequired)
 		waitingOwnCI := false

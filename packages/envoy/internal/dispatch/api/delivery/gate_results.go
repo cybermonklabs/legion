@@ -158,7 +158,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 			return mergebot.IssueResults{}, err
 		}
 	}
-	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent, repo)
+	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent)
 	if manualResults {
 		results.NoBranchNoResult = withoutManualChecks(atHead, results.NoBranchNoResult)
 	}
@@ -462,7 +462,7 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 	return value, nil
 }
 
-func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool, ciOKAbsent map[string]bool, repo string) (mergebot.IssueResults, []GateUnread) {
+func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool, ciOKAbsent map[string]bool) (mergebot.IssueResults, []GateUnread) {
 	results := mergebot.IssueResults{Read: true}
 	interim := !slices.ContainsFunc(atHead, namesBranches)
 	var unread []GateUnread
