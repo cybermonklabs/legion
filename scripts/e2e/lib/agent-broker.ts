@@ -86,6 +86,10 @@ export async function startBroker(settings: BrokerSettings) {
   const callers = Object.fromEntries(
     Object.entries(parties).map(([name, of]) => [name, token(of, podAudience, name)])
   ) as Record<string, Token> & Record<"dispatch" | "listener", Token>;
+  // The listener takes the source "dispatch" from Dispatch's own verified identity alone, so that
+  // a person's message reaches an agent; the cluster is the issuer the listener verifies.
+  const listenerAudience = "envoy-listener";
+  const dispatchAtListener = token(settings.dispatch, listenerAudience, "dispatch-listener");
 
   const address = `127.0.0.1:${freePort()}`;
   const url = `http://${address}`;
@@ -171,16 +175,21 @@ export async function startBroker(settings: BrokerSettings) {
   return {
     url,
     log,
-    tokens: [login, identity, ...Object.values(callers)],
+    tokens: [login, identity, dispatchAtListener, ...Object.values(callers)],
     callers,
     dispatchEnv: {
       DISPATCH_AGENT_SECRETS_URL: url,
       DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: callers.dispatch.file,
       DISPATCH_ISSUE_CREATE_SCOPE: "on",
+      ENVOY_ACCOUNT_TOKEN_FILE: dispatchAtListener.file,
     },
     listenerEnv: {
       ENVOY_AGENT_SECRETS_URL: url,
       ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: callers.listener.file,
+      ENVOY_OIDC_ISSUER: settings.issuer,
+      ENVOY_OIDC_AUDIENCE: listenerAudience,
+      ENVOY_DISPATCH_PRINCIPAL: subject(settings.dispatch),
+      SSL_CERT_FILE: env.SSL_CERT_FILE,
     },
     daemonEnv: {
       AGENT_SECRETS_URL: url,
