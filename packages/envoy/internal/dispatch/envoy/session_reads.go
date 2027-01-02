@@ -222,11 +222,13 @@ func (c *Client) lapsedRoleHolder(ctx context.Context, answer *listenerclient.Re
 }
 
 // Successors returns what the listener answers for the sessions that replaced sessionID
-// (listenerwire.SessionSuccessors, GET /v1/sessions/<session_id>/successors): the sessions whose
-// claims named it as the session they replace, to which the listener copies what it had not
-// read, sorted, none for a session nobody replaced, and the principal each of them and sessionID
-// last registered as. A transport failure, a 5xx and a listener outage (listenerwire.Outage: a
-// 408, a 429, a 5xx but 500) are ErrUnavailable, carrying the listener's reason, and
+// (listenerwire.SessionSuccessors, GET /v1/sessions/<session_id>/successors): the sessions
+// whose claims named it as the session they replace, to which the listener copies what it
+// had not read, and the one that its last list entry names, sorted, none for a session
+// nobody replaced, and the principal of each of them and sessionID: the person or service
+// of the rights in its last list entry, or what it last registered as where the new path
+// does not serve it. A transport failure, a 5xx and a listener outage (listenerwire.Outage:
+// a 408, a 429, a 5xx but 500) are ErrUnavailable, carrying the listener's reason, and
 // ErrUnreachable too where nothing answered or the status came from in front of the listener
 // (unavailableGetStatus): who replaced the session was not read, so a proxy's 408 or 429 reads
 // as "ask again" rather than as "nobody replaced that session". A body that does not decode is
