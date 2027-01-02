@@ -15,7 +15,3 @@
 --
 -- The way back is an image rollback alone: the release before reads no owed mark of the writer.
 set local lock_timeout = '3s';
-
-create trigger verification_owe_handoffs_update after update on handoffs
-  for each row when ((old.body, old.version) is distinct from (new.body, new.version))
-  execute function verification_owe_on_handoffs();
