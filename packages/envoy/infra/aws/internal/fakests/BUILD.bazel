@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "fakests_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/infra/aws/internal/fakests",
+    visibility = ["//visibility:private"],
+    deps = [
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_go_jose_go_jose_v4//jwt",
+    ],
+)
+
+go_binary(
+    name = "fakests",
+    embed = [":fakests_lib"],
+    visibility = ["//packages/envoy/infra/aws:__subpackages__"],
+)
