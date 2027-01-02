@@ -1372,6 +1372,9 @@ func IndexOwedItemBlocks(
 	if err != nil {
 		return false, err
 	}
+	if err := readStoredAhead(ctx, begin, texts, string(item.Kind), item.ID, origins); err != nil {
+		return false, err
+	}
 	tx, err := begin(ctx)
 	if err != nil {
 		return false, err

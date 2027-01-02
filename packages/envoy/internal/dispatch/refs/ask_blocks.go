@@ -423,6 +423,13 @@ func askForParts(ctx context.Context, q store.Queryer, askID string) (read askRe
 	return read, true, nil
 }
 
+// AskWords is the question, the options and the answer of the ask askID, or none where no ask has that
+// id.
+func AskWords(ctx context.Context, q store.Queryer, askID string) (model.Ask, error) {
+	read, _, err := askForParts(ctx, q, askID)
+	return read.ask, err
+}
+
 func askLinkTexts(ctx context.Context, q store.Queryer, askID string) ([]string, error) {
 	read, found, err := askForParts(ctx, q, askID)
 	if err != nil || !found {

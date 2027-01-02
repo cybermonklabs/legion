@@ -146,6 +146,21 @@ type Written struct {
 	Sent *model.Actor
 }
 
+func (a *Asks) readHeldAhead(ctx context.Context, askID string, write func(words *model.Ask)) error {
+	if !a.Texts.ByEditor() {
+		return nil
+	}
+	var words model.Ask
+	if err := a.Reads.Snapshot(ctx, func(tx store.Tx) (err error) {
+		words, err = refs.AskWords(ctx, tx, askID)
+		return err
+	}); err != nil {
+		return err
+	}
+	write(&words)
+	return a.readAhead(ctx, words)
+}
+
 func (a *Asks) readAhead(ctx context.Context, words model.Ask) error {
 	return refs.ReadAskAhead(ctx, a.Texts, words, a.Origins)
 }

@@ -12,7 +12,7 @@ import (
 // Heads cuts each of cuts to the head that a write stores, at a place no reference crosses
 // (mentions.HeadRefs). An error is that of Codec.Places, and then there is no head to store.
 func (t *Texts) Heads(ctx context.Context, cuts []mentions.Cut, origins text.Origins) ([]string, error) {
-	if t == nil || t.codec.Writer() != EditorWriter {
+	if !t.ByEditor() {
 		return goHeads(cuts, origins), nil
 	}
 	var failure error

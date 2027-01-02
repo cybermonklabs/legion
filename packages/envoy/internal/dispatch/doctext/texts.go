@@ -31,6 +31,10 @@ func NewTexts(codec Codec) *Texts {
 	return &Texts{codec: codec, kept: bytelru.New[textKey, []byte](keptTextsBytes)}
 }
 
+// ByEditor says whether the texts are read with the document editor's own code. Only then does a write
+// gain by what it reads ahead.
+func (t *Texts) ByEditor() bool { return t != nil && t.codec.Writer() == EditorWriter }
+
 type textKey struct {
 	question string
 	place    Place
