@@ -1049,7 +1049,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		if err != nil {
 			return nil, "", err
 		}
-		post := &replayReq{Method: "POST", Path: "/api/v2/issues/{key}/messages", Params: keyParams(key), Person: person,
+		post := &replayReq{Method: "POST", Path: "/api/v2/issues/{key}/comments", Params: keyParams(key), Person: person,
 			Body: withActor(map[string]any{"body": loggedBody(m.Body, m.DeletedAt)}, actor)}
 		if m.DeletedAt != nil {
 			pl.p.Counts.DeletedBodies[ev.Type]++
@@ -1072,7 +1072,7 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			return nil, "unseeded_message:" + ev.Type, nil
 		}
 		act.Kind = rkMessageDelete
-		r := &replayReq{Method: "DELETE", Path: "/api/v2/messages/{id}", Params: map[string]replayArg{"id": refArg(replayRef{idMessage, m.ID})}, Person: person}
+		r := &replayReq{Method: "DELETE", Path: "/api/v2/comments/{id}", Params: map[string]replayArg{"id": refArg(replayRef{idMessage, m.ID})}, Person: person}
 		if actor != nil {
 			r.Body = map[string]any{"actor": actor}
 		}

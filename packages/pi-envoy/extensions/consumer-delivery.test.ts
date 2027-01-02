@@ -1006,14 +1006,21 @@ describe("consumer delivery", () => {
       const message = "11111111-1111-4111-8111-111111111111";
       const session = await bootConsumer("consumer-refusal-startup", {
         dispatch: (url) =>
-          url.pathname.endsWith(`/messages/${message}`)
+          url.pathname.endsWith(`/comments/${message}`)
             ? response({
-                message: {
+                comment: {
                   id: message,
                   body: "Delivery aside refusal-startup",
                   author: { kind: "user", id: "alice" },
                   deleted_at: null,
-                  deliveries: [{ session_id: SESSION, attempt: 1, delivery: "aside" }],
+                  deliveries: [
+                    {
+                      session_id: SESSION,
+                      target: "session:ses_delivery",
+                      attempt: 1,
+                      delivery: "aside",
+                    },
+                  ],
                 },
                 replies: [],
               })
@@ -1048,10 +1055,10 @@ describe("consumer delivery", () => {
       const session = await bootConsumer("consumer-refusal-claim", {
         hostSessionID: () => live,
         dispatch: (url) => {
-          if (!url.pathname.includes("/messages/")) return undefined;
+          if (!url.pathname.includes("/comments/")) return undefined;
           live = "ses_refusal_claim_elsewhere";
           return response({
-            message: { body: "Can this ship?", id: "11111111-1111-4111-8111-111111111111" },
+            comment: { body: "Can this ship?", id: "11111111-1111-4111-8111-111111111111" },
             replies: [],
           });
         },

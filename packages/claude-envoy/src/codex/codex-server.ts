@@ -452,7 +452,6 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   config: SESSION_COMMAND,
   "declare-wait": SESSION_COMMAND,
   "delete-comment": SESSION_COMMAND,
-  "delete-message": SESSION_COMMAND,
   "delivery-rank": SESSION_COMMAND,
   deploy: SESSION_COMMAND,
   deploys: SESSION_COMMAND,
@@ -460,7 +459,6 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "doc-read": SESSION_COMMAND,
   "edit-ask": SESSION_COMMAND,
   "edit-comment": SESSION_COMMAND,
-  "edit-message": SESSION_COMMAND,
   "envoy-credential": {
     hostFile: null,
     process: null,
@@ -490,7 +488,6 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   },
   "merge-bot-shadow": SESSION_COMMAND,
   "merge-bot-staging": SESSION_COMMAND,
-  message: SESSION_COMMAND,
   milestone: SESSION_COMMAND,
   "next-issue": SESSION_COMMAND,
   "open-asks": SESSION_COMMAND,
@@ -526,7 +523,6 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   results: SESSION_COMMAND,
   review: SESSION_COMMAND,
   search: SESSION_COMMAND,
-  "send-to-agent": SESSION_COMMAND,
   "spec-form": SESSION_COMMAND,
   "spec-source": SESSION_COMMAND,
   "task start": {
@@ -576,7 +572,8 @@ function toolSubcommand(args: readonly string[]): {
 function retiredToolRefusal(name: string): string | undefined {
   const command = retiredCommand(name)
   if (command === undefined) return undefined
-  if (command.method === undefined) return retiredCommandRefusal(command, { sessionId: undefined })
+  if ("instead" in command || command.method === undefined)
+    return retiredCommandRefusal(command, { sessionId: undefined })
   const refusal = `dispatch ${name} was not called: this command is gone, and a Codex session cannot do its job.`
   if (command.comment === undefined) return refusal
   const comment = commandLine("dispatch_comment", { body: command.comment, issue: "DSP-1" })

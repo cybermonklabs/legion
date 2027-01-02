@@ -20,7 +20,7 @@ describe("open ask question does not split a surrogate pair at the 80-unit limit
     const prefix = "A".repeat(79);
     const question = `${prefix}${astral} and more`;
     const lines = renderAdvice(
-      "dispatch_message",
+      "dispatch_comment",
       "DSP-1",
       advice({ your_open_asks: [{ id: "ask-1", question }] }),
       {}
@@ -35,7 +35,7 @@ describe("open ask question does not split a surrogate pair at the 80-unit limit
   test("a question that fits exactly within 80 units is shown whole", () => {
     const question = "B".repeat(80);
     const lines = renderAdvice(
-      "dispatch_message",
+      "dispatch_comment",
       "DSP-1",
       advice({ your_open_asks: [{ id: "ask-2", question }] }),
       {}
@@ -47,7 +47,7 @@ describe("open ask question does not split a surrogate pair at the 80-unit limit
   test("a short question is shown whole", () => {
     const question = "Choose the format?";
     const lines = renderAdvice(
-      "dispatch_message",
+      "dispatch_comment",
       "DSP-1",
       advice({ your_open_asks: [{ id: "ask-3", question }] }),
       {}

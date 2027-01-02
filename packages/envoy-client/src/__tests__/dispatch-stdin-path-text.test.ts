@@ -624,11 +624,6 @@ describe("the command against a server that records every request", () => {
         "body",
         ["comment", "--issue", "INFRA-6037", "--body", prose],
       ],
-      [
-        ["POST /api/v2/issues/INFRA-6037/messages"],
-        "body",
-        ["message", "--issue", "INFRA-6037", "--body", prose],
-      ],
       [["GET /api/v1/search"], "q", ["search", "--query", prose]],
       [
         [`POST /api/v2/artifacts/${ARTIFACT_ID}/approval-requests`],

@@ -1,7 +1,12 @@
 import { afterAll, beforeEach, describe, expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type StatusChangeEntry } from "@legion/contracts";
+import {
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+  overCapMessage,
+  type StatusChangeEntry,
+} from "@legion/contracts";
+import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -67,6 +72,19 @@ function movedTo(answer: Answer, status: string): Answer {
       ...answer.body,
       issue: { ...issue, status },
       changed: entries.map((entry) => ({ ...entry, issue: { ...entry.issue, status }, status })),
+    },
+  };
+}
+
+function closed(answer: Answer, keys?: readonly string[]): Answer {
+  const { status, body } = movedTo(answer, "done");
+  const entries = body["changed"] as StatusChangeEntry[];
+  return {
+    status,
+    body: {
+      ...body,
+      issue: { ...(body["issue"] as Record<string, unknown>), last_seq: 9 },
+      changed: entries.filter((entry) => keys === undefined || keys.includes(entry.key)),
     },
   };
 }
@@ -153,8 +171,8 @@ let listing: readonly Row[] = ACME;
 let statusChange: Answer | "no route" = changed;
 let statusDryRun: Answer = dryRun;
 let patchAnswer: Answer | undefined;
+let closeAnswer: Answer | "no route" | "lost" = closed(dryRun, ["ACME-4"]);
 let createAnswer: Answer | undefined;
-let noteRecipients: unknown;
 
 const systemComment = {
   id: COMMENT_ID,
@@ -210,21 +228,35 @@ const server = Bun.serve({
         }
         return answer(dry_run === true ? statusDryRun : statusChange);
       }
-      const reasons = pathname.match(/^\/api\/v2\/issues\/(ACME-\d+)\/comments$/);
-      if (reasons !== null && request.method === "POST") {
-        return Response.json(
-          {
-            id: REASON_ID,
-            issue_key: reasons[1],
-            author: body.actor,
-            body: body.body,
-            to: [],
-            created_at: AT,
-            deliveries: [],
-            write_recipients: noteRecipients,
-          },
-          { status: 201 }
-        );
+      const closing = ACME.find((row) => pathname === `/api/v2/issues/${row.key}/state`);
+      if (closing !== undefined && request.method === "PUT") {
+        if (closeAnswer === "no route") {
+          return problemAnswer(404, { code: "NO_ROUTE", error: `no route for PUT ${pathname}` });
+        }
+        if (closeAnswer === "lost") {
+          return new Response("<html>502 Bad Gateway</html>", {
+            status: 502,
+            headers: { "Content-Type": "text/html" },
+          });
+        }
+        return answer(closeAnswer);
+      }
+      const logged = ACME.find((row) => pathname === `/api/v1/issues/${row.key}/events`);
+      if (logged !== undefined && request.method === "GET") {
+        const comment = (seq: number, id: string, author: Record<string, unknown>) => ({
+          id: seq,
+          issue_key: logged.key,
+          seq,
+          type: "comment.created",
+          actor: author,
+          notify: false,
+          created_at: AT,
+          payload: { id, issue_key: logged.key, author, body: "x" },
+        });
+        return Response.json([
+          comment(7, COMMENT_ID, { kind: "system", id: "parent-status-rule" }),
+          comment(8, REASON_ID, { kind: "session", id: "ses-1" }),
+        ]);
       }
       if (issue !== undefined && request.method === "GET") {
         return Response.json(
@@ -252,8 +284,8 @@ beforeEach(() => {
   statusChange = changed;
   statusDryRun = dryRun;
   patchAnswer = undefined;
+  closeAnswer = closed(dryRun, ["ACME-4"]);
   createAnswer = undefined;
-  noteRecipients = undefined;
   stateDir = makeDirectory();
   resetAdviceMemory();
 });
@@ -326,47 +358,69 @@ function requestOrder(): string[] {
 
 describe("dispatch issue-update closes with a reason", () => {
   const issuePath = "/api/v2/issues/ACME-4";
-  const notePost = "POST /api/v2/issues/ACME-4/comments";
-  const closePatch = `PATCH ${issuePath}`;
-  const closePreview = `${closePatch} as a dry run`;
+  const statePath = `${issuePath}/state`;
+  const fieldsPatch = `PATCH ${issuePath}`;
+  const closePreview = `${fieldsPatch} as a dry run`;
+  const closeWrite = `PUT ${statePath}`;
+  const closeEvents = "GET /api/v1/issues/ACME-4/events";
   const close = ["issue-update", "--issue", "ACME-4", "--status", "done", "--reason", "Shipped."];
+  const link = "https://github.com/acme/worker/pull/42";
+  const closeWithFields = [...close, "--title", "Renamed", "--external-link", link];
+  const closeWithFieldsFor = (reason: string) =>
+    closeWithFields.map((argument) => (argument === "Shipped." ? reason : argument));
+  const fieldsWritten = `this call's other changes are already written (title "Renamed"; linked ${link} (1 link))`;
+  const fieldsAnswer: Answer = {
+    status: 200,
+    body: {
+      ...details(ACME.find((row) => row.key === "ACME-4") as Row),
+      title: "Renamed",
+      external_links: [{ url: link }],
+      write_recipients: {
+        known: true,
+        items: [{ kind: "session", id: "ses-9", state: "routed" }],
+        event_ids: [7],
+      },
+    },
+  };
+
+  function capitalized(text: string): string {
+    return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+  }
 
   test.each([
     [409, "ISSUE_CHECKS_NOT_PASSING"],
     [503, "ISSUE_CHECKS_UNREADABLE"],
-  ] as const)(
-    "a close the dry run refuses with %i %s posts no reason and sends no close",
-    async (status, refusal) => {
-      const message = `Dispatch could not clear the release check (${status}).`;
-      statusDryRun = { status, body: { code: refusal, error: message } };
+  ] as const)("a close the dry run refuses with %i %s writes nothing", async (status, refusal) => {
+    const message = `Dispatch could not clear the release check (${status}).`;
+    statusDryRun = { status, body: { code: refusal, error: message } };
 
-      const { code, stdout } = await (status === 503 ? runOnRetryClock(close) : run(close));
+    const { code, stdout } = await (status === 503
+      ? runOnRetryClock(closeWithFields)
+      : run(closeWithFields));
 
-      expect(requestOrder()[0]).toBe(`GET ${issuePath}`);
-      const preflights = requests.slice(1);
-      expect(preflights.length).toBeGreaterThan(0);
-      for (const request of preflights) {
-        expect(request).toMatchObject({
-          method: "PATCH",
-          path: issuePath,
-          body: { dry_run: true, status: "done" },
-        });
-      }
-      expect(code, stdout).toBe(1);
-      expect(stdout).toContain(`${refusal}: ${message}`);
-      expect(stdout).toContain("the reason was not posted and the close was not sent");
+    expect(requestOrder()[0]).toBe(`GET ${issuePath}`);
+    const preflights = requests.slice(1);
+    expect(preflights.length).toBeGreaterThan(0);
+    for (const request of preflights) {
+      expect(request).toMatchObject({
+        method: "PATCH",
+        path: issuePath,
+        body: { dry_run: true, status: "done" },
+      });
     }
-  );
+    expect(code, stdout).toBe(1);
+    expect(stdout).toContain(`${refusal}: ${message}`);
+    expect(stdout).toContain("the close was not sent and this call stored no reason");
+  });
 
-  test("a close whose link change the dry run refuses for its basis posts no reason and sends no close", async () => {
+  test("a close whose link change the dry run refuses for its basis writes nothing", async () => {
     const message = "Save your pull request link, repository and parent before closing.";
-    const url = "https://github.com/acme/worker/pull/42";
     statusDryRun = { status: 409, body: { code: "ISSUE_CLOSE_BASIS_CHANGED", error: message } };
 
     const { code, stdout } = await run([
       ...close,
       "--external-link",
-      url,
+      link,
       "--repo",
       "acme/worker",
       "--clear-parent",
@@ -376,102 +430,218 @@ describe("dispatch issue-update closes with a reason", () => {
     expect(requests[1]?.body).toEqual({
       dry_run: true,
       status: "done",
-      external_links: [{ url }],
+      external_links: [{ url: link }],
       repo: "acme/worker",
       parent: null,
       actor: expect.anything(),
     });
     expect(code, stdout).toBe(1);
     expect(stdout).toContain(`ISSUE_CLOSE_BASIS_CHANGED: ${message}`);
-    expect(stdout).toContain("the reason was not posted and the close was not sent");
+    expect(stdout).toContain("the close was not sent and this call stored no reason");
   });
 
   test.each(["passes", "answers PARENT_STATUS_CONFLICT"] as const)(
-    "a plain close whose dry run %s posts the reason, then closes",
+    "a plain close whose dry run %s sends the reason with the close in one write",
     async (answer) => {
       if (answer !== "passes") statusDryRun = conflict;
-      patchAnswer = movedTo(dryRun, "done");
 
       const { code, stdout } = await run(close);
 
-      expect(requestOrder()).toEqual([`GET ${issuePath}`, closePreview, notePost, closePatch]);
+      expect(requestOrder()).toEqual([`GET ${issuePath}`, closePreview, closeWrite, closeEvents]);
       expect(requests[1]?.body).toEqual({
         dry_run: true,
         status: "done",
         actor: expect.anything(),
       });
+      expect(requests[2]?.body).toEqual({
+        state: "done",
+        reason: "Shipped.",
+        actor: expect.anything(),
+      });
       expect(code, stdout).toBe(0);
+      expect(stdout).toBe(
+        `ACME-4: reason posted as comment ${REASON_ID} (dispatch://ACME-4/comment/${REASON_ID}); status in_progress -> done\nRecipients: nobody.\n`
+      );
     }
   );
 
-  test("a close whose final PATCH Dispatch keeps answering 503 ISSUE_CHECKS_CHANGED says the reason was posted", async () => {
-    const message = "The inputs to the release check keep changing. Try the close again.";
-    patchAnswer = { status: 503, body: { code: "ISSUE_CHECKS_CHANGED", error: message } };
-    noteRecipients = dryRun.body["write_recipients"];
+  test("a close beside other changes writes them first, then the close with its reason", async () => {
+    patchAnswer = fieldsAnswer;
 
-    const { code, stdout } = await runOnRetryClock(close);
+    const { code, stdout } = await run(closeWithFields);
 
-    expect(requestOrder().slice(0, 3)).toEqual([`GET ${issuePath}`, closePreview, notePost]);
-    const patches = requests.slice(3);
-    expect(patches.length).toBeGreaterThan(1);
-    const key = patches[0]?.key;
-    expect(key).toBeTruthy();
-    expect(patches).toEqual(
-      patches.map(() => ({
-        method: "PATCH",
-        path: issuePath,
-        search: "",
-        body: expect.not.objectContaining({ dry_run: true }),
-        key,
-      }))
+    expect(code, stdout).toBe(0);
+    expect(requestOrder()).toEqual([
+      `GET ${issuePath}`,
+      closePreview,
+      fieldsPatch,
+      closeWrite,
+      closeEvents,
+    ]);
+    expect(requests[1]?.body).toMatchObject({ external_links: [{ url: link }] });
+    expect(requests[2]?.body).toEqual({
+      title: "Renamed",
+      external_links: [{ url: link }],
+      actor: expect.anything(),
+    });
+    expect(requests[3]?.body).toEqual({
+      state: "done",
+      reason: "Shipped.",
+      actor: expect.anything(),
+    });
+    expect(stdout).toBe(
+      `ACME-4: reason posted as comment ${REASON_ID} (dispatch://ACME-4/comment/${REASON_ID}); status in_progress -> done; title "Renamed"; linked ${link} (1 link)\nRecipients: session:ses-9 (routed).\n`
     );
-    expect(code, stdout).toBe(1);
-    expect(stdout).toContain(`ISSUE_CHECKS_CHANGED: ${message}`);
-    expect(stdout).toContain("The reason was posted; the issue stayed open");
-    expect(stdout).toContain("Retrying this call posts its reason again");
-    expect(stdout).toContain("Recipients: nobody.");
   });
 
   test.each([
     [409, "ISSUE_CHECKS_NOT_PASSING", "The release check failed."],
     [409, "ISSUE_CLOSE_BASIS_CHANGED", "Save your new repository before closing."],
     [503, "ISSUE_CHECKS_UNREADABLE", "Dispatch could not read the release check."],
+    [503, "ISSUE_CHECKS_CHANGED", "The inputs to the release check keep changing."],
   ] as const)(
-    "a final PATCH refused with %i %s reports the posted reason and its recipients",
+    "a close refused with %i %s after the other changes names them and says that this call stored no reason",
     async (status, refusal, message) => {
-      patchAnswer = { status, body: { code: refusal, error: message } };
-      noteRecipients = {
-        known: true,
-        items: [{ kind: "session", id: "ses-9", state: "routed" }],
-        event_ids: [7],
-      };
+      patchAnswer = fieldsAnswer;
+      closeAnswer = { status, body: { code: refusal, error: message, changed: [] } };
 
-      const { code, stdout } = await (status === 503 ? runOnRetryClock(close) : run(close));
+      const { code, stdout } = await (status === 503
+        ? runOnRetryClock(closeWithFields)
+        : run(closeWithFields));
 
-      expect(requestOrder().slice(0, 3)).toEqual([`GET ${issuePath}`, closePreview, notePost]);
-      const patches = requestOrder().slice(3);
-      if (status === 409) expect(patches).toHaveLength(1);
-      else expect(patches.length).toBeGreaterThan(1);
-      expect(patches).toEqual(patches.map(() => closePatch));
-      expect(code, stdout).toBe(1);
-      expect(stdout).toContain(`${refusal}: ${message}`);
-      expect(stdout).toContain("The reason was posted; the issue stayed open");
-      expect(stdout).toContain(
-        status === 409
-          ? "Retrying this call posts its reason again, so fix what refused the close, then retry with a reason"
-          : "Retrying this call posts its reason again, so retry with a reason"
+      expect(requestOrder().slice(0, 3)).toEqual([`GET ${issuePath}`, closePreview, fieldsPatch]);
+      const closes = requests.slice(3);
+      if (status === 409) expect(closes).toHaveLength(1);
+      else expect(closes.length).toBeGreaterThan(1);
+      expect(closes).toEqual(
+        closes.map(() => ({
+          method: "PUT",
+          path: statePath,
+          search: "",
+          body: { state: "done", reason: "Shipped.", actor: expect.anything() },
+          key: closes[0]?.key as string,
+        }))
       );
-      expect(stdout).toContain("Recipients: session:ses-9 (routed).");
+      expect(closes[0]?.key).toBeTruthy();
+      expect(code, stdout).toBe(1);
+      expect(stdout).toBe(
+        `${refusal}: ${message} ${capitalized(fieldsWritten)}; the close did not take effect and this call stored no reason\nRecipients: session:ses-9 (routed).\n`
+      );
     }
   );
 
-  test("an include-children close refused after preview reports the posted reason, and that whom the close reached is not known", async () => {
+  test("a close whose answer is lost after the other changes names them and says that the close and its reason may have landed together", async () => {
+    patchAnswer = fieldsAnswer;
+    closeAnswer = "lost";
+
+    const { code, stdout } = await runOnRetryClock(closeWithFields);
+
+    expect(requestOrder().slice(0, 4)).toEqual([
+      `GET ${issuePath}`,
+      closePreview,
+      fieldsPatch,
+      closeWrite,
+    ]);
+    expect(new Set(requestOrder().slice(3))).toEqual(new Set([closeWrite]));
+    expect(code, stdout).toBe(1);
+    expect(stdout).toContain(
+      `; ${fieldsWritten}; the close and its reason are one write, so ACME-4 has both or neither. Read the issue: if it is not done, this call stored no reason and the close can be sent again`
+    );
+    expect(stdout).toContain("Recipients: unknown; known recipients: session:ses-9 (routed).");
+    expect(stdout).not.toContain("did not take effect");
+  });
+
+  test("a close whose write landed with its answer lost names the other changes and says that the close was made", async () => {
+    patchAnswer = fieldsAnswer;
+    closeAnswer = { status: 409, body: { code: "KEY_COMMITTED", error: "the answer was lost" } };
+
+    const { code, stdout } = await run(closeWithFields);
+
+    expect(requestOrder()).toEqual([`GET ${issuePath}`, closePreview, fieldsPatch, closeWrite]);
+    expect(code, stdout).toBe(0);
+    expect(stdout).toContain("was made, but its answer was lost on the way back (KEY_COMMITTED)");
+    expect(stdout).toContain(
+      `${capitalized(fieldsWritten)}; that write holds the close and its reason`
+    );
+    expect(stdout).toContain("Recipients: unknown; known recipients: session:ses-9 (routed).");
+  });
+
+  test("a closing reason over the limit as a whole is refused before anything is read or written", async () => {
+    const paragraph = "x".repeat(DISPATCH_EVENT_BODY_MAX / 2);
+
+    const { code, stdout } = await run(closeWithFieldsFor(`${paragraph}\n\n${paragraph}`));
+
+    expect(requestOrder()).toEqual([]);
+    expect(code, stdout).toBe(2);
+    expect(stdout).toContain(
+      `- --reason ${overCapMessage(DISPATCH_EVENT_BODY_MAX + 2, DISPATCH_EVENT_BODY_MAX)}`
+    );
+  });
+
+  test("a closing reason that fits the limit once its line endings are normalized is sent", async () => {
+    const reason = `${"x".repeat(DISPATCH_EVENT_BODY_MAX - 2)}\r\ny`;
+    patchAnswer = fieldsAnswer;
+
+    const { code, stdout } = await run(closeWithFieldsFor(reason));
+
+    expect(code, stdout).toBe(0);
+    expect(sent("PUT", statePath).body).toMatchObject({ state: "done", reason });
+  });
+
+  test("a close whose other changes Dispatch refuses is not sent, and says that nothing is written", async () => {
+    patchAnswer = { status: 400, body: { code: "INVALID_TITLE", error: "The title is taken." } };
+
+    const { code, stdout } = await run(closeWithFields);
+
+    expect(requestOrder()).toEqual([`GET ${issuePath}`, closePreview, fieldsPatch]);
+    expect(code, stdout).toBe(1);
+    expect(stdout).toBe(
+      "INVALID_TITLE: The title is taken. Nothing of this call is written: the close was not sent and this call stored no reason\n"
+    );
+  });
+
+  test("a close whose other changes may have landed is not sent, and says so", async () => {
+    for (const [answer, told] of [
+      [
+        { status: 500, body: { code: "INTERNAL", error: "internal server error" } },
+        "this call's other changes may or may not be written, the close was not sent and this call stored no reason",
+      ],
+      [
+        { status: 409, body: { code: "KEY_COMMITTED", error: "the answer was lost" } },
+        "that write holds this call's other changes: the close was not sent and this call stored no reason",
+      ],
+    ] as const) {
+      requests.length = 0;
+      patchAnswer = answer;
+
+      const { code, stdout } = await runOnRetryClock(closeWithFields);
+
+      expect(new Set(requestOrder())).toEqual(
+        new Set([`GET ${issuePath}`, closePreview, fieldsPatch])
+      );
+      expect(code, stdout).toBe(1);
+      expect(stdout.toLowerCase()).toContain(told.toLowerCase());
+    }
+  });
+
+  test("a close beside other changes whose dry run answers PARENT_STATUS_CONFLICT writes nothing", async () => {
+    statusDryRun = conflict;
+
+    const { code, stdout } = await run(closeWithFields);
+
+    expect(requestOrder()).toEqual([`GET ${issuePath}`, closePreview]);
+    expect(code, stdout).toBe(1);
+    expect(stdout).toContain(
+      "The status change's dry run did not pass, so the close was not sent and this call stored no reason"
+    );
+  });
+
+  test("an include-children close refused after preview changed nothing and stores no reason", async () => {
     const message = "A child's release check failed.";
-    statusChange = {
+    closeAnswer = {
       status: 409,
       body: { code: "ISSUE_CHECKS_NOT_PASSING", error: message, changed: [] },
     };
-    noteRecipients = dryRun.body["write_recipients"];
 
     const { code, stdout } = await run([...close, "--include-children"]);
 
@@ -479,65 +649,23 @@ describe("dispatch issue-update closes with a reason", () => {
       `GET ${issuePath}`,
       "GET /api/v2/issues",
       closePreview,
-      notePost,
-      closePatch,
+      closeWrite,
     ]);
     expect(requests[2]?.body).toMatchObject({
       dry_run: true,
       include_children: true,
       status: "done",
     });
-    expect(requests[4]?.body).not.toHaveProperty("dry_run");
+    expect(requests[3]?.body).toEqual({
+      state: "done",
+      reason: "Shipped.",
+      include_children: true,
+      actor: expect.anything(),
+    });
     expect(code, stdout).toBe(1);
-    expect(stdout).toContain(`ISSUE_CHECKS_NOT_PASSING: ${message}`);
-    expect(stdout).toContain("The reason was posted; the issue stayed open");
-    expect(stdout).toContain("Retrying this call posts its reason again");
-    expect(stdout).toContain("Recipients: unknown.");
-  });
-
-  test("an include-children close that Dispatch keeps refusing with 503 ISSUE_CHECKS_CHANGED after a child closed retries under one key and names the child", async () => {
-    const message = "The inputs to the release check keep changing. Try the close again.";
-    statusChange = {
-      status: 503,
-      body: {
-        code: "ISSUE_CHECKS_CHANGED",
-        error: message,
-        changed: [{ key: "ACME-5", status: "done", parent: "ACME-4" }],
-      },
-    };
-    noteRecipients = {
-      known: true,
-      items: [{ kind: "session", id: "ses-9", state: "routed" }],
-      event_ids: [7],
-    };
-
-    const { code, stdout } = await runOnRetryClock([...close, "--include-children"]);
-
-    expect(requestOrder().slice(0, 4)).toEqual([
-      `GET ${issuePath}`,
-      "GET /api/v2/issues",
-      closePreview,
-      notePost,
-    ]);
-    const closes = requests.slice(4);
-    expect(closes.length).toBeGreaterThan(1);
-    const key = closes[0]?.key;
-    expect(key).toBeTruthy();
-    expect(closes).toEqual(
-      closes.map(() => ({
-        method: "PATCH",
-        path: issuePath,
-        search: "",
-        body: expect.objectContaining({ status: "done", include_children: true }),
-        key,
-      }))
+    expect(stdout).toBe(
+      `ISSUE_CHECKS_NOT_PASSING: ${message} The close did not take effect and this call stored no reason\n`
     );
-    for (const request of closes) expect(request.body).not.toHaveProperty("dry_run");
-    expect(code, stdout).toBe(1);
-    expect(stdout).toContain(`ISSUE_CHECKS_CHANGED: ${message}`);
-    expect(stdout).toContain("The steps before the refusal changed ACME-5 (status todo -> done)");
-    expect(stdout).toContain("the close may or may not have taken effect");
-    expect(stdout).toContain("Recipients: unknown; known recipients: session:ses-9 (routed).");
   });
 });
 
@@ -580,43 +708,50 @@ describe("dispatch issue-update with an option of the status change", () => {
       .map((request) => request.body as Record<string, unknown>);
   }
 
-  test("--include-children with --status done checks the status change, posts the reason, then closes the issue with the issues under it", async () => {
-    statusChange = movedTo(dryRun, "done");
-    const { code, stdout } = await run([
-      "issue-update",
-      "--issue",
-      "ACME-4",
-      "--status",
-      "done",
-      "--reason",
-      "Shipped with its tree.",
-      "--include-children",
-    ]);
+  const closeTree = [
+    "issue-update",
+    "--issue",
+    "ACME-4",
+    "--status",
+    "done",
+    "--reason",
+    "Shipped with its tree.",
+    "--include-children",
+  ];
 
-    expect(code).toBe(0);
+  test("--include-children with --status done checks the status change, then closes the issue, the issues under it and its reason in one write", async () => {
+    closeAnswer = closed(dryRun);
+    const { code, stdout } = await run(closeTree);
+
+    expect(code, stdout).toBe(0);
     expect(requestOrder()).toEqual([
       "GET /api/v2/issues/ACME-4",
       "GET /api/v2/issues",
       "PATCH /api/v2/issues/ACME-4 as a dry run",
-      "POST /api/v2/issues/ACME-4/comments",
-      "PATCH /api/v2/issues/ACME-4",
+      "PUT /api/v2/issues/ACME-4/state",
+      "GET /api/v1/issues/ACME-4/events",
     ]);
-    const [check, body] = statusChanges("ACME-4");
-    expect(Object.keys(body ?? {}).sort()).toEqual(["actor", "include_children", "status"]);
-    expect(body).toMatchObject({ status: "done", include_children: true });
-    expect(check).toEqual({ ...body, dry_run: true });
+    expect(statusChanges("ACME-4")).toEqual([
+      { status: "done", include_children: true, dry_run: true, actor: expect.anything() },
+    ]);
+    expect(sent("PUT", "/api/v2/issues/ACME-4/state").body).toEqual({
+      state: "done",
+      reason: "Shipped with its tree.",
+      include_children: true,
+      actor: expect.anything(),
+    });
     expect(stdout).toBe(
       [
         "ACME-6: status in_progress -> done",
         "ACME-5: status todo -> done",
         `ACME-4: reason posted as comment ${REASON_ID} (dispatch://ACME-4/comment/${REASON_ID}); status in_progress -> done`,
-        "Recipients: unknown.",
+        "Recipients: nobody.",
         "",
       ].join("\n")
     );
   });
 
-  test("a close whose dry run Dispatch refuses posts no reason and sends no close", async () => {
+  test("a close whose dry run Dispatch refuses stores no reason and sends no close", async () => {
     const refusal = {
       code: "BROWSER_SIGN_IN_REQUIRED",
       error:
@@ -624,16 +759,7 @@ describe("dispatch issue-update with an option of the status change", () => {
       changed: [],
     };
     statusDryRun = { status: 403, body: refusal };
-    const { code, stdout } = await run([
-      "issue-update",
-      "--issue",
-      "ACME-4",
-      "--status",
-      "done",
-      "--reason",
-      "Shipped with its tree.",
-      "--include-children",
-    ]);
+    const { code, stdout } = await run(closeTree);
 
     expect(code).toBe(1);
     expect(requestOrder()).toEqual([
@@ -645,31 +771,22 @@ describe("dispatch issue-update with an option of the status change", () => {
       { status: "done", include_children: true, dry_run: true, actor: expect.anything() },
     ]);
     expect(stdout).toBe(
-      `BROWSER_SIGN_IN_REQUIRED: ${refusal.error} The status change's dry run did not pass, so the reason was not posted and the close was not sent\n`
+      `BROWSER_SIGN_IN_REQUIRED: ${refusal.error} The status change's dry run did not pass, so the close was not sent and this call stored no reason\n`
     );
   });
 
-  test("a close whose dry run answers PARENT_STATUS_CONFLICT still posts the reason and sends the close", async () => {
+  test("a close whose dry run answers PARENT_STATUS_CONFLICT still sends the close with its reason", async () => {
     statusDryRun = conflict;
-    statusChange = movedTo(dryRun, "done");
-    const { code, stdout } = await run([
-      "issue-update",
-      "--issue",
-      "ACME-4",
-      "--status",
-      "done",
-      "--reason",
-      "Shipped with its tree.",
-      "--include-children",
-    ]);
+    closeAnswer = closed(dryRun);
+    const { code, stdout } = await run(closeTree);
 
     expect(code, stdout).toBe(0);
     expect(requestOrder()).toEqual([
       "GET /api/v2/issues/ACME-4",
       "GET /api/v2/issues",
       "PATCH /api/v2/issues/ACME-4 as a dry run",
-      "POST /api/v2/issues/ACME-4/comments",
-      "PATCH /api/v2/issues/ACME-4",
+      "PUT /api/v2/issues/ACME-4/state",
+      "GET /api/v1/issues/ACME-4/events",
     ]);
     expect(stdout).toContain(`ACME-4: reason posted as comment ${REASON_ID}`);
   });
@@ -884,23 +1001,13 @@ describe("dispatch issue-update with an option of the status change", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("a close with --include-children on a Dispatch without the route posts no reason", async () => {
+  test("a close with --include-children on a Dispatch without the option stores no reason", async () => {
     statusChange = "no route";
-    const base = `http://127.0.0.1:${server.port}`;
-    const error: unknown = await executeDispatchTool({
-      tool: "dispatch_issue_update",
-      args: { issue: "ACME-4", status: "done", reason: "Shipped.", include_children: true },
-      cwd: stateDir,
-      host: "omp",
-      sessionId: "ses-1",
-      config: { url: base, credential: bearerCredential(TOKEN) },
-      env: {},
-      sleep: async () => {},
-    }).catch((thrown: unknown) => thrown);
+    const error = await closeError({ include_children: true });
 
     expect(error).toBeInstanceOf(DispatchServiceError);
     expect(messageFor(error)).toBe(
-      `NOT_FOUND: ${NO_ROUTE_ROLLING_RELEASE_MESSAGE} The status change's dry run did not pass, so the reason was not posted and the close was not sent`
+      `NOT_FOUND: ${NO_ROUTE_ROLLING_RELEASE_MESSAGE} The status change's dry run did not pass, so the close was not sent and this call stored no reason`
     );
     expect(requestOrder()).toEqual([
       "GET /api/v2/issues/ACME-4",
@@ -908,6 +1015,41 @@ describe("dispatch issue-update with an option of the status change", () => {
       ...Array(4).fill("PATCH /api/v2/issues/ACME-4 as a dry run"),
     ]);
   });
+
+  test("a close on a Dispatch without the state write leaves the issue open, stores no reason and names the write", async () => {
+    closeAnswer = "no route";
+    const told =
+      "This Dispatch has no PUT /api/v2/issues/{key}/state, the write that stores a reason with its close, so the close did not take effect and this call stored no reason. If no release is in progress, upgrade the server";
+
+    const plain = await closeError({});
+
+    expect(plain).toBeInstanceOf(DispatchServiceError);
+    expect(messageFor(plain)).toBe(`NOT_FOUND: ${NO_ROUTE_ROLLING_RELEASE_MESSAGE} ${told}`);
+    expect(requestOrder()).toEqual([
+      "GET /api/v2/issues/ACME-4",
+      "PATCH /api/v2/issues/ACME-4 as a dry run",
+      ...Array(4).fill("PUT /api/v2/issues/ACME-4/state"),
+    ]);
+
+    const renamed = await closeError({ title: "Parent closed with its tree" });
+
+    expect(messageFor(renamed)).toStartWith(
+      `NOT_FOUND: ${NO_ROUTE_ROLLING_RELEASE_MESSAGE} This call's other changes are already written (title "Parent closed with its tree"); this Dispatch has no PUT /api/v2/issues/{key}/state`
+    );
+  });
+
+  function closeError(more: Readonly<Record<string, unknown>>): Promise<unknown> {
+    return executeDispatchTool({
+      tool: "dispatch_issue_update",
+      args: { issue: "ACME-4", status: "done", reason: "Shipped.", ...more },
+      cwd: stateDir,
+      host: "omp",
+      sessionId: "ses-1",
+      config: { url: `http://127.0.0.1:${server.port}`, credential: bearerCredential(TOKEN) },
+      env: {},
+      sleep: async () => {},
+    }).catch((thrown: unknown) => thrown);
+  }
 });
 
 describe("a PARENT_STATUS_CONFLICT", () => {
@@ -954,7 +1096,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
   // If this test fails because it is brittle, delete it.
   test("a PARENT_STATUS_CONFLICT prints each issue that holds it", async () => {
     const { changed: _, ...patchRefusal } = conflict.body;
-    patchAnswer = { status: conflict.status, body: patchRefusal };
+    closeAnswer = { status: conflict.status, body: patchRefusal };
     const patch = await run([
       "issue-update",
       "--issue",
@@ -966,8 +1108,8 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     ]);
     expect(patch.code).toBe(1);
     const patchLines = patch.stdout.split("\n");
-    expect(patchLines[0]).toStartWith(
-      `PARENT_STATUS_CONFLICT: ${errorOf(conflict)} The reason already landed as comment ${REASON_ID}`
+    expect(patchLines[0]).toBe(
+      `PARENT_STATUS_CONFLICT: ${errorOf(conflict)} The close did not take effect and this call stored no reason`
     );
     expect(patchLines.slice(1)).toEqual(["ACME-5 [todo] Child in work", childFlags, ""]);
 
@@ -977,15 +1119,13 @@ describe("a PARENT_STATUS_CONFLICT", () => {
       "--issue",
       "ACME-7",
       "--status",
-      "done",
-      "--reason",
-      "Closing the tree.",
+      "backlog",
       "--unlink-children",
     ]);
     expect(midway.code).toBe(1);
     const midwayLines = midway.stdout.split("\n");
-    expect(midwayLines[0]).toStartWith(
-      `PARENT_STATUS_CONFLICT: ${errorOf(conflictMidway)} The steps before the refusal changed ACME-8 (status todo -> done); the reason already landed as comment ${REASON_ID}`
+    expect(midwayLines[0]).toBe(
+      `PARENT_STATUS_CONFLICT: ${errorOf(conflictMidway)} The steps before the refusal changed ACME-8 (status todo -> done)`
     );
     expect(midwayLines.slice(1)).toEqual([
       "ACME-10 [triage] Filed between two steps",
@@ -1020,7 +1160,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
       "descendant",
       "ACME-7"
     );
-    patchAnswer = refusal;
+    closeAnswer = refusal;
     const close = await run([
       "issue-update",
       "--issue",
@@ -1032,8 +1172,8 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     ]);
     expect(close.code).toBe(1);
     const lines = close.stdout.split("\n");
-    expect(lines[0]).toStartWith(
-      `PARENT_STATUS_CONFLICT: ${errorOf(refusal)} The reason already landed as comment ${REASON_ID}`
+    expect(lines[0]).toBe(
+      `PARENT_STATUS_CONFLICT: ${errorOf(refusal)} The close did not take effect and this call stored no reason`
     );
     expect(lines.slice(1)).toEqual([
       "ACME-10 [triage] Filed between two steps",
@@ -1074,7 +1214,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
 
   test("a reparent beside a close refused for a child says to run the reparent first, then the close", async () => {
     const refusal = openBelowRefusal(openChild, "child");
-    patchAnswer = refusal;
+    statusDryRun = refusal;
     const reparent = await run([
       "issue-update",
       "--issue",
@@ -1088,9 +1228,13 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     ]);
     expect(reparent.code).toBe(1);
     const lines = reparent.stdout.split("\n");
-    expect(lines[0]).toStartWith(
-      `PARENT_STATUS_CONFLICT: ${errorOf(refusal)} The reason already landed as comment ${REASON_ID}`
+    expect(lines[0]).toBe(
+      `PARENT_STATUS_CONFLICT: ${errorOf(refusal)} The status change's dry run did not pass, so the close was not sent and this call stored no reason`
     );
+    expect(requestOrder()).toEqual([
+      "GET /api/v2/issues/ACME-4",
+      "PATCH /api/v2/issues/ACME-4 as a dry run",
+    ]);
     expect(lines.slice(1)).toEqual([
       "ACME-5 [todo] Child in work",
       expect.stringMatching(
@@ -1102,7 +1246,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
 
   test("a close beside --title refused for a child says the flags go with --status and --reason alone", async () => {
     const refusal = openBelowRefusal(openChild, "child");
-    patchAnswer = refusal;
+    statusDryRun = refusal;
     const retitle = await run([
       "issue-update",
       "--issue",
@@ -1117,6 +1261,10 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     expect(retitle.code).toBe(1);
     const lines = retitle.stdout.split("\n");
     expect(lines[0]).toStartWith(`PARENT_STATUS_CONFLICT: ${errorOf(refusal)}`);
+    expect(requestOrder()).toEqual([
+      "GET /api/v2/issues/ACME-4",
+      "PATCH /api/v2/issues/ACME-4 as a dry run",
+    ]);
     expect(lines.slice(1)).toEqual([
       "ACME-5 [todo] Child in work",
       expect.stringMatching(
@@ -1134,6 +1282,8 @@ describe("a PARENT_STATUS_CONFLICT", () => {
       host: Record<string, string> = omp
     ): Promise<string[]> => {
       patchAnswer = refusal;
+      closeAnswer = refusal;
+      statusDryRun = refusal;
       const refused = await run(argv, host);
       expect(refused.code).toBe(1);
       return refused.stdout.split("\n");

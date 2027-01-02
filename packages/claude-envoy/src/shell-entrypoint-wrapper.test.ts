@@ -10,7 +10,7 @@ import type { PersonEnd } from "@legion/envoy-client/host/session-mail-host"
 import { createCommandScope } from "@legion/envoy-client/shell-host"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { until } from "@legion/test-fixtures/wait"
-import { personSendFrame } from "../tests/dispatch-frames"
+import { personPostFrame } from "../tests/dispatch-frames"
 import { NO_TRANSCRIPT } from "../tests/no-transcript"
 import { createClaudeHostRecords } from "./claude-host-records"
 import { createClaudeRecordDelivery, createClaudeRecordRuntime } from "./claude-record-delivery"
@@ -93,13 +93,13 @@ describe("outer wrapper recovery: settleReturnedCommand replay through createCha
       sessionId: () => SESSION,
       dispatch: async () =>
         ({
-          acceptMessageDelivery: async () => ({
-            message_id: MESSAGE_ID,
+          acceptCommentDelivery: async () => ({
+            comment_id: MESSAGE_ID,
             body,
             delivery: "steer",
           }),
-          getMessageThread: async () => ({
-            message: {
+          getComment: async () => ({
+            comment: {
               id: MESSAGE_ID,
               body,
               deliveries: [
@@ -294,7 +294,7 @@ describe("outer wrapper recovery: settleReturnedCommand replay through createCha
       taken: async () => undefined,
       dispatch: async () =>
         ({
-          acceptMessageDelivery: async (id: string) => {
+          acceptCommentDelivery: async (id: string) => {
             accepted.push(id)
             throw new Error("a command with a receipt cannot be taken again")
           },
@@ -325,10 +325,10 @@ describe("outer wrapper recovery: settleReturnedCommand replay through createCha
   }
 
   function rawFrame(body: string, attempt = 1): string {
-    return personSendFrame({
+    return personPostFrame({
       session: SESSION,
       eventId: `evt-wrapper-${attempt}-${Date.now()}`,
-      messageId: MESSAGE_ID,
+      postId: MESSAGE_ID,
       body,
       attempt,
     })
@@ -410,8 +410,8 @@ describe("outer wrapper recovery: settleReturnedCommand replay through createCha
         taken: async () => undefined,
         dispatch: async () =>
           ({
-            acceptMessageDelivery: async () => ({
-              message_id: MESSAGE_ID,
+            acceptCommentDelivery: async () => ({
+              comment_id: MESSAGE_ID,
               body: "!printf identity_test",
               delivery: "steer",
             }),
@@ -438,10 +438,10 @@ describe("outer wrapper recovery: settleReturnedCommand replay through createCha
         },
       }
     })()
-    const raw = personSendFrame({
+    const raw = personPostFrame({
       session: "ses_A",
       eventId: `evt-identity-${Date.now()}`,
-      messageId: MESSAGE_ID,
+      postId: MESSAGE_ID,
       body: "!printf identity_test",
     })
     const rendered = renderInbound(raw, "ses_A", `notifications.agent.ses_A`)

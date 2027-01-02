@@ -39,8 +39,6 @@ export type ToolArguments = {
   readonly blocked_by?: unknown;
   readonly external_links?: unknown;
   readonly ops?: unknown;
-  readonly in_reply_to?: unknown;
-  readonly message?: unknown;
   readonly images?: unknown;
 } & Record<string, unknown>;
 

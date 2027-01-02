@@ -215,9 +215,7 @@ const POST = { resource: "comment", direct: true } as const
 const attemptOf = (
   number: number,
   eventId?: string,
-  kind: { readonly resource: "message" | "comment"; readonly direct?: true } = {
-    resource: "message",
-  },
+  kind: { readonly resource: "comment"; readonly direct?: true } = POST,
 ): HandledIdentity => ({
   sessionId: THREAD,
   source: "dispatch",
@@ -280,25 +278,18 @@ test.each(
   (["is lost", "names no identity, as an earlier release's"] as const).flatMap((context) =>
     (
       [
-        ["message", { resource: "message" }],
-        ["direct post", POST],
+        ["with its attempt", 2, 2],
+        ["without one", undefined, 1],
       ] as const
-    ).flatMap(([kind, resource]) =>
-      (
-        [
-          ["with its attempt", 2, 2],
-          ["without one", undefined, 1],
-        ] as const
-      ).map(([form, label, shown]) => [kind, form, context, resource, label, shown] as const),
-    ),
+    ).map(([form, label, shown]) => [form, context, label, shown] as const),
   ),
 )(
-  "a %s in a hook context is found by its label %s, where the hook's own record %s",
-  async (_kind, _form, context, resource, label, shown) => {
+  "a person's message in a hook context is found by its label %s, where the hook's own record %s",
+  async (_form, context, label, shown) => {
     const { home, state, open } = homes()
     const records = open(THREAD)
     const now = Date.now()
-    const attempts = [attemptOf(1, undefined, resource), attemptOf(2, undefined, resource)] as const
+    const attempts = [attemptOf(1), attemptOf(2)] as const
     await accept(records, [
       [attempts[0], now - 60_000],
       [attempts[1], now + 60_000],
@@ -490,7 +481,14 @@ test("a run that an earlier release queued in either mode hides a Retry in both,
     sessionId: THREAD,
     source: "dispatch",
     dedupeKey: `agent.${THREAD}.message-1:${mode}`,
-    person: { resource: "message", id: "message-1", target: `session:${THREAD}`, mode, attempt },
+    person: {
+      resource: "comment",
+      direct: true,
+      id: "message-1",
+      target: `session:${THREAD}`,
+      mode,
+      attempt,
+    },
   })
   const at = Date.now() - 5_000
   const digest = createHash("sha256").update("Ship it.").digest("hex")
@@ -1184,7 +1182,14 @@ test("a pod's session finds each person's message of one hook context by the inb
   await openPod(site, THREAD)
   const identities = ["message-1", "message-2"].map((id): HandledIdentity => {
     const target = `session:${POD_SESSION}`
-    const person = { resource: "message", id, attempt: 1, mode: "steer", target } as const
+    const person = {
+      resource: "comment",
+      direct: true,
+      id,
+      attempt: 1,
+      mode: "steer",
+      target,
+    } as const
     return { sessionId: POD_SESSION, source: "dispatch", person }
   })
   const items = identities.map((identity) => ({

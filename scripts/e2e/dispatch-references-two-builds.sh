@@ -473,14 +473,14 @@ block_reply_id=$(call_alice POST "/api/v1/issues/$pub2_key/comments" \
   "$(jq -n --arg r "$thread_id" '{body:"A reply to the first paragraph.",reply_to:$r,reply_to_block:"b1"}')" | json_field id) ||
   fail "the base build refused block reply"
 
-message_id=$(call_alice POST "/api/v1/issues/$pub2_key/messages" \
+message_id=$(call_alice POST "/api/v1/issues/$pub2_key/comments" \
   "$(jq -n --arg b "A message citing dispatch://$pub1_key and dispatch://$pub2_key/spec#b-r3." '{body:$b}')" | json_field id) ||
   fail "the base build refused message"
-call_alice POST "/api/v1/issues/$pub2_key/messages" \
-  "$(jq -n --arg r "$message_id" '{body:"A reply to the message.",in_reply_to:$r}')" >/dev/null ||
+call_alice POST "/api/v1/issues/$pub2_key/comments" \
+  "$(jq -n --arg r "$message_id" '{body:"A reply to the message.",reply_to:$r}')" >/dev/null ||
   fail "the base build refused message reply"
-call_alice POST "/api/v1/issues/$pub2_key/messages" \
-  "$(jq -n --arg r "$message_id" '{body:"A reply to its block.",in_reply_to:$r,in_reply_to_block:"b1"}')" >/dev/null ||
+call_alice POST "/api/v1/issues/$pub2_key/comments" \
+  "$(jq -n --arg r "$message_id" '{body:"A reply to its block.",reply_to:$r,reply_to_block:"b1"}')" >/dev/null ||
   fail "the base build refused message block reply"
 
 question_id=$(call_alice POST "/api/v1/issues/$pub2_key/asks" \
@@ -503,7 +503,7 @@ call_alice POST "/api/v1/issues/$pub1_key/comments" \
 public_holder_id=$(call_alice POST "/api/v1/issues/$pub1_key/comments" \
   '{"body":"A public comment that cites nothing."}' | json_field id) ||
   fail "the base build refused public_holder comment"
-cited_msg_id=$(call_alice POST "/api/v1/issues/$pub1_key/messages" \
+cited_msg_id=$(call_alice POST "/api/v1/issues/$pub1_key/comments" \
   "$(jq -n --arg b "A message on the cited issue, citing dispatch://$pub2_key and dispatch://$pub2_key/spec." '{body:$b}')" | json_field id) ||
   fail "the base build refused cited message"
 asked_id=$(call_alice POST "/api/v1/issues/$pub1_key/asks" \
@@ -537,7 +537,7 @@ grant_private_access PRIV
 
 pub2_spec_id=$(sql_value "select id::text from artifacts where ref_key = 'PUB-2/spec'")
 priv1_spec_id=$(sql_value "select id::text from artifacts where ref_key = 'PRIV-1/spec'")
-note "seeded PUB-1, PUB-2, PUB-3, PRIV-1, 6 documents, comments, messages, asks, typed pointers and a lens on PUB-2 alice reserves"
+note "seeded PUB-1, PUB-2, PUB-3, PRIV-1, 6 documents, comments, asks, typed pointers and a lens on PUB-2 alice reserves"
 pass
 
 head_build_stage

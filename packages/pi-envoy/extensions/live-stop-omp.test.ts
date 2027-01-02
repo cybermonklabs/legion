@@ -306,7 +306,9 @@ test.skipIf(skip)(
       expect(serialized).not.toContain(withdrawnID);
     }
     expect(
-      session.requests.filter((request) => request.path === `/api/v1/messages/${withdrawnID}/reply`)
+      session.requests.filter(
+        (request) => request.path === `/api/v1/comments/${withdrawnID}/direct-replies`
+      )
     ).toEqual([]);
   }
 );
@@ -348,7 +350,9 @@ test.skipIf(skip)(
     expect(modelRequests).toHaveLength(2);
     for (const request of modelRequests) expect(JSON.stringify(request.body)).not.toContain(card);
     expect(
-      session.requests.filter((request) => request.path === `/api/v1/messages/${cardID}/reply`)
+      session.requests.filter(
+        (request) => request.path === `/api/v1/comments/${cardID}/direct-replies`
+      )
     ).toEqual([]);
   }
 );
@@ -415,7 +419,9 @@ export default function holdBeforeFirstLine(pi) {
       session.requests.filter((request) => request.path === "/anthropic/v1/messages")
     ).toHaveLength(2);
     expect(
-      session.requests.filter((request) => request.path === `/api/v1/messages/${cardID}/reply`)
+      session.requests.filter(
+        (request) => request.path === `/api/v1/comments/${cardID}/direct-replies`
+      )
     ).toEqual([]);
   }
 );

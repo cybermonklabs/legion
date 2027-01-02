@@ -122,7 +122,7 @@ func TestDuringAPauseEachQuestionIsAnsweredPostedAndCounted(t *testing.T) {
 				p.receive(envoyHandoff("notifications.agent.ses_tester", "ses_tester", "evt-1", "agent.ses_tester.k1", "Run the suite?"))
 				p.receive(envoyHandoff("notifications.agent.ses_tester", "ses_tester", "evt-2", "agent.ses_tester.k2", "And the linter?"))
 			} else {
-				p.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
+				p.receive(postHandoff("ses_tester", "m-1", 1, "Why plum?"))
 			}
 			if c.earlier {
 				if err := p.st.StartAnswerToolCall(p.ctx, store.AnswerToolCall{Question: p.only().ID, Seq: 1, Tool: store.ToolGH, Args: []string{"pr", "comment", "7", "--body", "Done."},
@@ -203,7 +203,7 @@ func TestDuringAPauseTheToolsRunEachReadAndRefuseEachWrite(t *testing.T) {
 	e.restart()
 	session, _ := e.agentSession()
 	before := len(e.endpoint.requestBodies())
-	e.receive(messageHandoff(session, "m-1", 1, "Is PR 7 open? Comment Done. on it, and on LEGION-9."))
+	e.receive(postHandoff(session, "m-1", 1, "Is PR 7 open? Comment Done. on it, and on LEGION-9."))
 	e.drain()
 
 	q := e.only()
@@ -279,7 +279,7 @@ func TestDuringAPauseAProviderFaultKeepsTheQuestionForTheResume(t *testing.T) {
 				}
 				return failed, nil
 			}
-			p.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
+			p.receive(postHandoff("ses_tester", "m-1", 1, "Why plum?"))
 			kept := p.only().ID
 			p.drain()
 			q := p.question(kept)
@@ -307,7 +307,7 @@ func TestDuringAPauseAProviderFaultKeepsTheQuestionForTheResume(t *testing.T) {
 				t.Fatalf("log:\n%s\nwant one line saying the question waits for the resume", p.log.String())
 			}
 
-			p.receive(messageHandoff("ses_tester", "m-2", 1, "And the linter?"))
+			p.receive(postHandoff("ses_tester", "m-2", 1, "And the linter?"))
 			p.drain()
 			for _, q := range p.questions() {
 				if q.State != store.QuestionReceived {

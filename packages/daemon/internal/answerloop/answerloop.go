@@ -45,7 +45,6 @@ type Store interface {
 
 type Dispatch interface {
 	Reader
-	ReplyToMessage(ctx context.Context, messageID, target string, attempt int, session, body string) error
 	ReplyToComment(ctx context.Context, commentID, target string, attempt int, session, body string) error
 	ReplyToDirectPost(ctx context.Context, commentID, target string, attempt int, session, body string) error
 	ReplyOnAsk(ctx context.Context, issue, askID, session, body string) error

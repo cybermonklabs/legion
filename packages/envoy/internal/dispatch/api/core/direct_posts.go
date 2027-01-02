@@ -156,7 +156,7 @@ func (s *Server) ReplyOutsideOwner(r *http.Request, owner Owner, actor model.Act
 		place = "document"
 	}
 	return Errorf(apicode.InvalidComment,
-		"%[1]s is a direct post to your session, not a comment on this %[2]s: answer it with dispatch message --in-reply-to %[1]s --body ...", id, place)
+		"%[1]s is a direct post to your session, not a comment on this %[2]s: answer it with dispatch comment --reply-to %[1]s --body ...", id, place)
 }
 
 func (s *Server) sessionReadsDirectPost(r *http.Request, id, session string) (bool, error) {

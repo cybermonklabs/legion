@@ -44,7 +44,7 @@ const NOT_KNOWN: HandledOutcome = {
   shown: false,
   answer: {
     kind: "dispatch-answer",
-    resource: "message",
+    resource: "comment",
     id: "m-1",
     attempt: 1,
     target: "session:s1",
@@ -53,11 +53,9 @@ const NOT_KNOWN: HandledOutcome = {
   },
 };
 
-const delivering = (
-  id: string,
-  kind: Pick<DispatchDelivery, "resource" | "direct">
-): DispatchDelivery => ({
-  ...kind,
+const delivering = (id: string, direct = true): DispatchDelivery => ({
+  resource: "comment",
+  ...(direct && { direct }),
   id,
   attempt: 1,
   mode: "steer",
@@ -106,7 +104,7 @@ const turnOf = (
   identity,
   claim,
   via,
-  delivery: delivering("m-1", { resource: "message" }),
+  delivery: delivering("m-1"),
 });
 
 async function settled(): Promise<void> {
@@ -349,29 +347,21 @@ describe("a card handed to the host", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("that delivers a mention settles its frame with the written card, once, as a direct message's or post's does; only those two name the message they deliver", async () => {
+  test("that delivers a mention settles its frame with the written card, once, as a direct post's does; only the post's card names the message it delivers", async () => {
     const { frames, written, handed } = harness();
-    const cards = [
-      delivering("mention-1", { resource: "comment" }),
-      delivering("message-1", { resource: "message" }),
-      delivering("post-1", { resource: "comment", direct: true }),
-    ].map((delivery, index) => ({ delivery, card: frameOf(index + 1), ...notingClaim() }));
+    const cards = [delivering("mention-1", false), delivering("post-1")].map((delivery, index) => ({
+      delivery,
+      card: frameOf(index + 1),
+      ...notingClaim(),
+    }));
     for (const { delivery, card, claim } of cards) {
       frames.sendCard("s1", "card", "card", card, claim, delivery);
     }
     for (const { card } of [...cards, ...cards]) await frames.written({ card });
 
     expect(written).toEqual(cards.map(({ card }) => card));
-    expect(cards.map(({ became }) => became)).toEqual([
-      ["conversation"],
-      ["conversation"],
-      ["conversation"],
-    ]);
-    expect(handed.map(({ dispatchMessageId }) => dispatchMessageId)).toEqual([
-      undefined,
-      "message-1",
-      "post-1",
-    ]);
+    expect(cards.map(({ became }) => became)).toEqual([["conversation"], ["conversation"]]);
+    expect(handed.map(({ dispatchMessageId }) => dispatchMessageId)).toEqual([undefined, "post-1"]);
   });
 
   test("leaves nothing waiting and releases its claim when the host refuses it", () => {
@@ -642,27 +632,12 @@ describe("an inert card", () => {
     const held = frameOf(1);
     const atOnce = frameOf(2);
     state.settled = false;
-    const message = { resource: "message" } as const;
-    frames.sendCard(
-      "s1",
-      "late BTW",
-      "inert",
-      held,
-      notingClaim().claim,
-      delivering("message-1", message)
-    );
+    frames.sendCard("s1", "late BTW", "inert", held, notingClaim().claim, delivering("message-1"));
     expect(handed).toEqual([]);
 
     state.settled = true;
     frames.handBackWithdrawn();
-    frames.sendCard(
-      "s1",
-      "card",
-      "card",
-      atOnce,
-      notingClaim().claim,
-      delivering("message-2", message)
-    );
+    frames.sendCard("s1", "card", "card", atOnce, notingClaim().claim, delivering("message-2"));
 
     expect(handed).toEqual([
       {
@@ -1355,14 +1330,7 @@ describe("a person's turn withdrawn by Stop", () => {
     await frames.turnEnded("m-5", SHOWN);
     await frames.turnWithdrawn("m-6", REASON, saveStop);
     const card = frameOf(7);
-    frames.sendCard(
-      "s1",
-      "card",
-      "card",
-      card,
-      notingClaim().claim,
-      delivering("m-7", { resource: "message" })
-    );
+    frames.sendCard("s1", "card", "card", card, notingClaim().claim, delivering("m-7"));
 
     expect([...frames.taggedTurns("s1").keys()]).toEqual(["m-1", "m-4"]);
     expect([...frames.taggedTurns("s2").keys()]).toEqual(["m-2"]);
@@ -1479,7 +1447,7 @@ describe("a card under a tag of the plugin's own at a Stop", () => {
   const waiting = (isPersons: boolean) => {
     const held = harness();
     held.state.takesCardsBack = true;
-    const delivery = delivering("m-1", { resource: "message" });
+    const delivery = delivering("m-1");
     const { claim, became } = notingClaim();
     held.frames.sendCard("s1", "card", "card", frameOf(1), claim, delivery, isPersons);
     expect(held.handed.map(({ tag }) => tag)).toEqual([CARD_TAG]);
@@ -1510,7 +1478,7 @@ describe("a person's card that waits at a Stop", () => {
   test("is told as not known once, is handed again and keeps the message's typed Retry", async () => {
     const { frames, handed, told, toldAsWithdrawn, withdrawn } = harness();
     const { claim, became } = notingClaim();
-    const delivery = delivering("m-1", { resource: "message" });
+    const delivery = delivering("m-1");
     frames.sendCard("s1", "card", "card", frameOf(1), claim, delivery, true);
     frames.sendCard("s1", "mention", "card", frameOf(2), notingClaim().claim, delivery);
 
@@ -1585,7 +1553,7 @@ describe("a person's card under a Stop", () => {
     const { claim, became } = notingClaim();
     const turn: HandedTurn = {
       ...turnOf(frameOf(2), claim, "card"),
-      delivery: { ...delivering("m-1", { resource: "message" }), attempt: 2 },
+      delivery: { ...delivering("m-1"), attempt: 2 },
       mayBeRepeat,
     };
     held.frames.sendCard("s1", "card", "aside", turn.identity, claim, turn.delivery, true, turn);
@@ -1605,7 +1573,7 @@ describe("a person's card under a Stop", () => {
       const noting = notingClaim();
       const turn: HandedTurn = {
         ...turnOf(frameOf(event), noting.claim, "card"),
-        delivery: { ...delivering("m-1", { resource: "message" }), attempt: 2 },
+        delivery: { ...delivering("m-1"), attempt: 2 },
         mayBeRepeat: mayBeRepeat && event === 3,
       };
       const { identity, claim, delivery } = turn;
@@ -1650,7 +1618,7 @@ describe("a person's card under a Stop", () => {
 
   test("is handed and listed under its attempt, apart from a typed one and from a card of nobody", () => {
     const { frames, handed } = carding();
-    const post = delivering("post-1", { resource: "comment", direct: true });
+    const post = delivering("post-1");
     frames.sendCard("s1", "card", "card", frameOf(3), notingClaim().claim, post);
     frames.awaitTurn("m-1", turnOf(frameOf(1), notingClaim().claim));
 
@@ -1775,7 +1743,7 @@ describe("a person's card in the conversation at a Stop", () => {
     const { claim } = notingClaim();
     const turn: HandedTurn = {
       ...turnOf(frameOf(2), claim, "card"),
-      delivery: { ...delivering("m-1", { resource: "message" }), attempt: 2 },
+      delivery: { ...delivering("m-1"), attempt: 2 },
     };
     held.frames.sendCard("s1", "card", "aside", turn.identity, claim, turn.delivery, true, turn);
     held.state.settled = settled;

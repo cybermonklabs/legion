@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The daemon calls no message route of Dispatch. Before it repeats a notice, it reads the whole text
+  of an earlier one as a comment, also where the notice was stored as a message, so it still posts
+  no notice twice. A question that an older daemon took from a message and has not answered yet is
+  answered on the comment with the same id, and so is the question of a message's event that comes
+  late. The controller's prompt speaks of a direct post where it spoke of a direct message.
+time: 2027-01-01T06:00:00Z
+custom:
+  Issue: INFRA-10495

@@ -52,7 +52,7 @@ func (s askSeedWriter) writeReferenceTargets(ctx context.Context, sf seedFile, p
 		var itemBlocks int
 		for _, edge := range node.Edges {
 			switch edge.Kind {
-			case "ask_block", "comment_block", "message_block":
+			case "ask_block", "comment_block":
 				itemBlocks += edge.Count
 			}
 		}
@@ -99,9 +99,7 @@ func largestRefTargetKind(node referenceCensusNode) (string, error) {
 			needs = "issue"
 		case "ask", "comment":
 			needs = "artifact"
-		case "message":
-			needs = "message"
-		case "block", "ask_block", "comment_block", "message_block":
+		case "block", "ask_block", "comment_block":
 			continue
 		default:
 			return "", fmt.Errorf("cannot create inbound %s edges through the stack's write routes", edge.Kind)
@@ -125,7 +123,7 @@ func referenceRequests(node referenceCensusNode) (int, error) {
 	requests := 1
 	for _, edge := range node.Edges {
 		switch edge.Kind {
-		case "block", "comment_block", "message_block":
+		case "block", "comment_block":
 			requests += blockRequests(edge.Count)
 		case "ask_block":
 			requests += 1 + 2*edge.Count
@@ -149,8 +147,8 @@ func referenceRequests(node referenceCensusNode) (int, error) {
 }
 
 type largestReferenceTarget struct {
-	name, project, docs, comments, messages string
-	ref, owner, id, askBlockOwner           string
+	name, project, docs, comments string
+	ref, owner, id, askBlockOwner string
 }
 
 func (s askSeedWriter) writeLargestReferenceTarget(ctx context.Context, sf seedFile, i int, node referenceCensusNode) (largestReferenceTarget, error) {
@@ -159,7 +157,6 @@ func (s askSeedWriter) writeLargestReferenceTarget(ctx context.Context, sf seedF
 	t := largestReferenceTarget{
 		name: fmt.Sprintf("ask-seed-ref-largest-%02d", i+1), project: project,
 		docs: "/api/v2/projects/" + project + "/artifacts", comments: "/api/v2/issues/" + baseIssue + "/comments",
-		messages: "/api/v2/issues/" + baseIssue + "/messages",
 	}
 	kind, err := largestRefTargetKind(node)
 	if err != nil {
@@ -173,12 +170,6 @@ func (s askSeedWriter) writeLargestReferenceTarget(ctx context.Context, sf seedF
 		var doc seedUpload
 		doc, err = s.upload(ctx, t.docs, t.name, "# Largest reference target\n")
 		t.id, t.ref, t.owner = doc.ID, "dispatch://"+project+"/artifact/"+doc.Slug, "/api/v2/artifacts/"+doc.ID
-	case "message":
-		var root struct {
-			ID string `json:"id"`
-		}
-		err = s.request(ctx, "POST", t.messages, who{}, map[string]any{"body": "Largest reference target"}, &root)
-		t.id, t.ref = root.ID, "dispatch://"+baseIssue+"/message/"+root.ID
 	}
 	if err != nil {
 		return t, err
@@ -245,21 +236,13 @@ func (s askSeedWriter) referenceBatch(t largestReferenceTarget, edge referenceKi
 			_, err := s.upload(ctx, t.docs, fmt.Sprintf("%s-%04d", prefix, i), body)
 			return err
 		})
-	case "comment_block", "message_block":
-		path := t.comments
-		if edge.Kind == "message_block" {
-			path = t.messages
-		}
+	case "comment_block":
 		return repeatedReferenceBlocks(t.ref, edge.Count, func(ctx context.Context, _ int, body string) error {
-			return s.request(ctx, "POST", path, who{}, map[string]any{"body": body}, nil)
+			return s.request(ctx, "POST", t.comments, who{}, map[string]any{"body": body}, nil)
 		})
 	case "comment":
 		return referenceWriteBatch{edge.Count, func(ctx context.Context, _ int) error {
 			return s.request(ctx, "POST", t.owner+"/comments", who{}, map[string]any{"body": "An inbound thread."}, nil)
-		}}
-	case "message":
-		return referenceWriteBatch{edge.Count, func(ctx context.Context, _ int) error {
-			return s.request(ctx, "POST", t.messages, who{}, map[string]any{"body": "An inbound reply.", "in_reply_to": t.id}, nil)
 		}}
 	case "issue":
 		return referenceWriteBatch{edge.Count, func(ctx context.Context, i int) error {
