@@ -316,8 +316,9 @@ func fetchMissingBlobs(ids []string) error {
 	}
 	var remotes []string
 	for line := range strings.Lines(string(promisors)) {
-		if key, ok := strings.CutSuffix(strings.TrimSpace(line), " true"); ok {
-			remotes = append(remotes, strings.TrimSuffix(strings.TrimPrefix(key, "remote."), ".promisor"))
+		key, ok := strings.CutSuffix(strings.TrimSpace(line), " true")
+		if remote := strings.TrimSuffix(strings.TrimPrefix(key, "remote."), ".promisor"); ok && !slices.Contains(remotes, remote) {
+			remotes = append(remotes, remote)
 		}
 	}
 	if len(remotes) == 0 {

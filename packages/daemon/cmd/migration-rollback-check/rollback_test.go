@@ -3488,6 +3488,7 @@ func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
 	}{
 		{name: "origin"},
 		{name: "a broken promisor remote before the origin", broken: 1},
+		{name: "a broken promisor remote listed twice before the origin", broken: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run := fixturegit.Isolated(t, t.TempDir())
