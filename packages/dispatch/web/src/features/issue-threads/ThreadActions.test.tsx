@@ -381,6 +381,30 @@ test("Pin on a thread's root pins that thread on the issue, and the pinned threa
   expect(await screen.findByRole("button", { name: "Unpin" })).toBeInTheDocument();
 });
 
+test("Unpin on a thread's root that the Messages view pinned sends the pins without it, and the root offers Pin", async () => {
+  const user = userEvent.setup();
+  const client = seeded(ROOT, { closed_at: null });
+  const saved = {
+    dismissed: [`pinned_items:message:${ROOT.id}`],
+    last_read_seq: 0,
+    pinned: false,
+    seq: 7,
+  };
+  client.setQueryData(userStateQuery().queryKey, { [ISSUE]: saved });
+  spyOn(api, "getMyState").mockResolvedValue({ [ISSUE]: saved });
+  const put = spyOn(api, "putIssueState").mockImplementation(async (_key, state) => ({
+    dismissed: state.dismissed ?? null,
+    last_read_seq: 0,
+    pinned: false,
+    seq: state.seq ?? 0,
+  }));
+  drawActions(client);
+  await user.click(screen.getByRole("button", { name: "Unpin" }));
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+  expect(put.mock.calls[0]?.[1]).toEqual({ dismissed: [], seq: 8 });
+  expect(await screen.findByRole("button", { name: "Pin" })).toBeInTheDocument();
+});
+
 test("Pin on a handoff or an ask pins that item on the issue", async () => {
   const user = userEvent.setup();
   const client = seeded(ROOT);

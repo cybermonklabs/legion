@@ -7,7 +7,7 @@ import { writesOf } from "../writes/useWrites";
 import { defineWriteKind, ofKind } from "../writes/write-kind";
 import { isLive } from "../writes/write-rows";
 import type { Writes } from "../writes/write-store";
-import { pinnedItemId, pinnedItemMarker, stateForIssue } from "./pins";
+import { pinnedItemMarker, pinsItem, stateForIssue } from "./pins";
 
 export type PinStateOperation = { readonly id: string; readonly op: "pin" | "unpin" };
 
@@ -25,10 +25,9 @@ export function applyPinStateOperation(
   dismissed: readonly string[],
   operation: PinStateOperation
 ): string[] {
-  const marker = pinnedItemMarker(operation.id);
-  const pinsIt = (item: string) => pinnedItemId(item) === pinnedItemId(marker);
+  const pinsIt = (item: string) => pinsItem(item, operation.id);
   if (operation.op === "unpin") return dismissed.filter((item) => !pinsIt(item));
-  return dismissed.some(pinsIt) ? [...dismissed] : [...dismissed, marker];
+  return dismissed.some(pinsIt) ? [...dismissed] : [...dismissed, pinnedItemMarker(operation.id)];
 }
 
 const authoritative = new Map<string, UserIssueState>();
@@ -130,7 +129,7 @@ export function writePin(
 export function togglePinnedItem(client: QueryClient, issueKey: string, id: string): void {
   writePin(client, issueKey, (dismissed) => ({
     id,
-    op: dismissed.includes(pinnedItemMarker(id)) ? "unpin" : "pin",
+    op: dismissed.some((marker) => pinsItem(marker, id)) ? "unpin" : "pin",
   }));
 }
 

@@ -23,6 +23,10 @@ export function pinnedItemId(marker: string): string | undefined {
     : id;
 }
 
+export function pinsItem(marker: string, id: string): boolean {
+  return pinnedItemId(marker) === pinnedItemId(pinnedItemMarker(id));
+}
+
 export function isPinnedEvent(dismissed: string[], eventId: number): boolean {
   return dismissed.includes(pinnedItemMarker(eventItemId({ id: eventId })));
 }
@@ -47,7 +51,7 @@ export function conversationItemId(kind: ConversationPinKind, id: string): strin
 }
 
 export function isPinnedConversation(dismissed: string[], conversationId: string): boolean {
-  return dismissed.some((marker) => pinnedItemId(marker) === conversationId);
+  return dismissed.some((marker) => pinsItem(marker, conversationId));
 }
 
 export function pinnedConversations(dismissed: string[]): PinnedConversation[] {
