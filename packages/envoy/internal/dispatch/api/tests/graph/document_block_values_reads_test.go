@@ -104,7 +104,7 @@ func writeBlocksToRead(t *testing.T) writtenBlocks {
 	cut := rig.Cut(t)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
 	world.WriteAfterTheCut(t, rig.Database, rig.Handler)
-	apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/artifacts/"+public.spec+"/edits", map[string]any{
+	apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v2/artifacts/"+public.spec+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A block of a later version.\n"}},
 		"summary": "One more block",
 	}, "alice")

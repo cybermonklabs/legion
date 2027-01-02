@@ -290,15 +290,15 @@ async function returnedWhileDrawing(
   place: CursorPlace,
   {
     after,
-    then,
+    afterBuild,
   }: {
     after?: (batchesDone: number, view: EditorView) => void;
-    then?: (view: EditorView) => void;
+    afterBuild?: (view: EditorView) => void;
   } = {}
 ): Promise<Drawing[]> {
   const batches: Drawing[] = [];
   let view: EditorView | undefined;
-  await withMarksEditor(copy, ({ view: whole }) => then?.(whole), {
+  await withMarksEditor(copy, ({ view: whole }) => afterBuild?.(whole), {
     beforeBuild: (made) => {
       view = made;
     },
@@ -317,7 +317,7 @@ async function returnedWhileDrawing(
 test("a cursor comes back in a text that is still being drawn, with the batch that draws its block", async () => {
   const { copy, place } = await placeIn(LONG, (view) => selectWords(view, "Line 8 of"));
   const batches = await returnedWhileDrawing(copy, place, {
-    then: (view) => {
+    afterBuild: (view) => {
       expect(view.state.doc.childCount).toBe(400);
       const { from, to } = view.state.selection;
       expect(view.state.doc.textBetween(from, to), "the later batches leave it").toBe("Line 8 of");
@@ -343,7 +343,7 @@ test("a cursor that a half-drawn text loses comes back in the next one", async (
   });
   if (place === undefined) throw new Error("the half-drawn text gave no place");
   const batches = await returnedWhileDrawing(next, place, {
-    then: ({ state }) => {
+    afterBuild: ({ state }) => {
       expect(state.doc.textBetween(state.selection.from, state.selection.to)).toBe("Typed");
     },
   });
@@ -356,7 +356,7 @@ test("a cursor whose block somebody deletes while the text is drawn is gone, als
     after: (batchesDone) => {
       if (batchesDone === 1) copy.getXmlFragment(FRAGMENT).delete(390, 1);
     },
-    then: (view) => expect(view.hasFocus()).toBe(false),
+    afterBuild: (view) => expect(view.hasFocus()).toBe(false),
   });
   expect(batches[0]?.of).toBe("later");
   expect(batches[1]?.of).toBe("gone");
@@ -373,7 +373,7 @@ for (const [name, select] of [
       view.dispatch(view.state.tr.setSelection(select(view)))
     );
     const batches = await returnedWhileDrawing(copy, place, {
-      then: (view) => {
+      afterBuild: (view) => {
         expect(returnCursor(view, place, { reveal: true })).toBe("back");
         expect(view.state.selection.eq(select(view))).toBe(true);
       },

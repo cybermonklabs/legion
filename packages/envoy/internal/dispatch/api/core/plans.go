@@ -105,7 +105,10 @@ func (s *Server) admitTaskPlanWriter(r *http.Request, key string, input PlanReco
 		return err
 	}
 	if !held.Recorded {
-		return Errorf(apicode.StepWriter, "the issue's proven daemon selects its task plan")
+		if allowed, err := architectSelectsUntakenPlan(r.Context(), s.Deps.Store.Pool, writer, key, project); allowed || err != nil {
+			return err
+		}
+		return Errorf(apicode.StepWriter, "the issue's proven daemon, or its nearest current architect, selects its task plan")
 	}
 	return RequireTaskPlanSelection(r.Context(), s.Deps.Store.Pool, writer, key, project, input.PlanAttempt, input.ArchitectSession)
 }
@@ -127,11 +130,14 @@ func (input PlanRecordInput) HasDisposition() bool {
 
 // PlanForm classifies a plan write the same way for the route's caller gate and for the handler.
 // A text edit names previous_version. A task plan defines a task with a task-form field, or names
-// only dispositions with an empty task list. Any other write is a positional plan.
+// only dispositions with an empty task list, or asks Dispatch to read the tasks from the document.
+// Any other write is a positional plan.
 func (input PlanRecordInput) PlanForm(tasks []workflowstore.PlanTask) (textEdit, taskForm bool) {
 	switch {
 	case input.PreviousVersion != nil:
 		return true, false
+	case input.TasksFromDocument:
+		return false, true
 	case len(tasks) == 0:
 		return false, tasks != nil && input.HasDisposition()
 	}

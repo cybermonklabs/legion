@@ -1310,23 +1310,21 @@ describe("dispatchToolSpecs", () => {
       ).toEqual([expect.stringContaining("an ended close's reason needs a visible character")]);
     }
     expect(schema.safeParse({ ...ended, include_children: false }).success).toBe(true);
-    for (const reason of ["\u200b", "\u3164", "\u2800", "\u0007", " "]) {
-      expect(
-        VerifiedCloseRequestSchema.safeParse({
-          request_id: REQUEST_UUID,
-          expected_revision: 4,
-          reason,
-        }).success,
-        JSON.stringify(reason)
-      ).toBe(false);
-    }
-    expect(
+    const closes = (words: { readonly reason?: string; readonly comment?: string }) =>
       VerifiedCloseRequestSchema.safeParse({
         request_id: REQUEST_UUID,
         expected_revision: 4,
-        reason: "The work was superseded.",
-      }).success
-    ).toBe(true);
+        ...words,
+      }).success;
+    for (const words of ["\u200b", "\u3164", "\u2800", "\u0007", " "]) {
+      expect(closes({ reason: words }), JSON.stringify(words)).toBe(false);
+      expect(closes({ comment: words }), JSON.stringify(words)).toBe(false);
+    }
+    expect(closes({ reason: "The work was superseded." })).toBe(true);
+    expect(closes({ comment: "All its work is merged." })).toBe(true);
+    expect(closes({ reason: "The work was superseded.", comment: "All its work is merged." })).toBe(
+      false
+    );
     const withOption = schema.safeParse({ ...ended, include_children: true });
     expect(withOption.success).toBe(false);
     expect(withOption.error?.issues.map((issue) => issue.message)).toEqual([

@@ -17,7 +17,8 @@ const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
     "the plugins' report of the messages their session holds (src/host/held-messages.ts)",
   reportWorkflowRun: "the Legion phase tool reports a task's bound launch, not a handoff CLI write",
   writePersonWait: "the Legion architect declares a wait or acknowledges its wake with its session",
-  sendRoute: "dispatch api's write of the route its caller names (src/dispatch-commands/api.ts)",
+  sendRoute:
+    "the write of the route its caller names: dispatch api (src/dispatch-commands/api.ts), and plan register and task take (src/dispatch-architect-commands.ts)",
   recordCheckInReminder:
     "pi-envoy's check-in timer (pi-shared's check-in-timer.ts) records each reminder; no command does",
 };

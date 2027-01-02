@@ -1152,8 +1152,9 @@ The daemon registers the key of each agent process with the secrets broker, and 
 Until the broker has confirmed the key, the agent hears of no task. The daemon tries the registration again by itself.
 The architect's agent registers a plan, takes a task of another issue and asks for the close of its issue with `dispatch plan register`, `dispatch task take` and `dispatch issue close`.
 `dispatch read --issue` shows it why an issue does not start.
-Each of the first three commands signs its request to the daemon with the key of the agent's own process, and the daemon finds the agent by that key.
-Under tmux the launcher in the agent's pane makes that key at each start and keeps it in the agent's own Claude Code directory.
+Each of the first three commands goes to Dispatch with the agent's own login, and none of them asks the daemon.
+Dispatch decides from the session whether the agent is the current architect of the issue, or of an issue above it, and it refuses a worker and an architect that was replaced.
+The daemon then acts on what Dispatch records: it starts the tasks of the registered plan and the task that the team took, and it stops the agents of a closed issue.
 
 `acp_roles` takes `controller` only with `controller: daemon`, because a controller that a person starts runs in that person's own Oh My Pi.
 Such a controller reads the state and acts on agents with the `legion controller` commands.
