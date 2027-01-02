@@ -251,6 +251,7 @@ type liveCustodyLaunch struct {
 	Number     int64
 	Readiness  int64
 	BindingID  string
+	Session    string
 	Retired    bool
 	Ended      bool
 	ScopeEnded bool
@@ -290,14 +291,14 @@ func (c *liveCustodyRig) custody(issue, task string) liveCustodyState {
 		c.t.Fatal(err)
 	}
 	for i := range state.Attempts {
-		launches, err := c.pool.Query(ctx, `select launch, coalesce(readiness_revision, 0), binding_id::text, retired, ended_at is not null, scope_end is not null
+		launches, err := c.pool.Query(ctx, `select launch, coalesce(readiness_revision, 0), binding_id::text, coalesce(session, ''), retired, ended_at is not null, scope_end is not null
 			from workflow_run_launches where issue_key = $1 and run_id = $2::uuid order by launch`, issue, state.Attempts[i].ID)
 		if err != nil {
 			c.t.Fatalf("read Dispatch's launches of %s: %v", state.Attempts[i].ID, err)
 		}
 		for launches.Next() {
 			var launch liveCustodyLaunch
-			if err := launches.Scan(&launch.Number, &launch.Readiness, &launch.BindingID, &launch.Retired, &launch.Ended, &launch.ScopeEnded); err != nil {
+			if err := launches.Scan(&launch.Number, &launch.Readiness, &launch.BindingID, &launch.Session, &launch.Retired, &launch.Ended, &launch.ScopeEnded); err != nil {
 				c.t.Fatal(err)
 			}
 			state.Attempts[i].Launches = append(state.Attempts[i].Launches, launch)
