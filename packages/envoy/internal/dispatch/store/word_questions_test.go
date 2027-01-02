@@ -79,34 +79,20 @@ func TestADefineUseIsItsReadersWordsAndNoOneElses(t *testing.T) {
 		t.Errorf("%d records come from Define, want the %d uses", fromDefine, len(uses))
 	}
 
-	sameWords := func(got, want []ReaderWord) bool {
-		return slices.EqualFunc(got, want, func(a, b ReaderWord) bool {
-			return a.Word == b.Word && a.Times == b.Times && a.Last.Equal(b.Last)
-		})
-	}
-	aliceWords := []ReaderWord{
-		{Word: "lane", Times: 1, Last: day.Add(3 * time.Hour)},
-		{Word: "store", Times: 2, Last: day.Add(2 * time.Hour)},
-		{Word: "cursor", Times: 1, Last: day.Add(time.Hour)},
-	}
-	bobWords := []ReaderWord{
-		{Word: "horizon", Times: 1, Last: day.Add(90 * time.Minute)},
-		{Word: "store", Times: 1, Last: day.Add(30 * time.Minute)},
-	}
-	for login, want := range map[string][]ReaderWord{"alice": aliceWords, "bob": bobWords, "carol": {}} {
+	for login, want := range map[string][]string{"alice": {"lane", "store", "cursor"}, "bob": {"horizon", "store"}, "carol": {}} {
 		words, err := store.ReaderWords(ctx, login, time.Time{}, "")
 		if err != nil {
 			t.Fatalf("read %s's words: %v", login, err)
 		}
-		if !sameWords(words, want) {
-			t.Errorf("%s's words = %+v, want %+v", login, words, want)
+		if !slices.Equal(words, want) {
+			t.Errorf("%s's words = %q, want %q", login, words, want)
 		}
 	}
 	before, err := store.ReaderWords(ctx, "alice", day.Add(90*time.Minute), "")
 	if err != nil {
 		t.Fatalf("read alice's words before %s: %v", day.Add(90*time.Minute), err)
 	}
-	if want := []ReaderWord{{Word: "cursor", Times: 1, Last: day.Add(time.Hour)}, {Word: "Store", Times: 1, Last: day}}; !sameWords(before, want) {
-		t.Errorf("alice's words before %s = %+v, want %+v", day.Add(90*time.Minute), before, want)
+	if want := []string{"cursor", "Store"}; !slices.Equal(before, want) {
+		t.Errorf("alice's words before %s = %q, want %q", day.Add(90*time.Minute), before, want)
 	}
 }

@@ -4,6 +4,8 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"iter"
+	"maps"
 	"net/http"
 	"net/url"
 	"path"
@@ -20,20 +22,36 @@ const (
 )
 
 const (
-	// NoSuccessor is the line of an ended route that no other took the place of.
-	NoSuccessor = "none"
-	// ForPrograms starts the line of an ended route that only Dispatch's own programs call now.
-	ForPrograms = "for programs: "
-	// SuccessorJoin stands between the routes of a line that names several.
-	SuccessorJoin = " and "
+	noSuccessor   = "none"
+	forPrograms   = "for programs: "
+	successorJoin = " and "
 )
 
-// EndedV2Routes maps each route of v2/ended, as "METHOD /api/v2/...", to the line of its file.
+// Successor is what took the place of an ended route: the routes at Addresses, each as
+// "METHOD /path", or nothing where there are none. ForPrograms says that only Dispatch's own
+// programs call them.
+type Successor struct {
+	Addresses   []string
+	ForPrograms bool
+}
+
+// ParseSuccessor reads the line of a file of v2/ended or v2/going.
+func ParseSuccessor(line string) Successor {
+	if line == noSuccessor {
+		return Successor{}
+	}
+	if address, ours := strings.CutPrefix(line, forPrograms); ours {
+		return Successor{Addresses: []string{address}, ForPrograms: true}
+	}
+	return Successor{Addresses: strings.Split(line, successorJoin)}
+}
+
+// EndedV2Routes maps each route of v2/ended, as "METHOD /api/v2/...", to what took its place.
 var EndedV2Routes = mustLoadSuccessors(endedV2Dir)
 
 var goingV2Routes = mustLoadSuccessors(goingV2Dir)
 
-func mustLoadSuccessors(dir string) map[string]string {
+func mustLoadSuccessors(dir string) map[string]Successor {
 	successors, err := loadSuccessors(v2RouteFiles, dir)
 	if err != nil {
 		panic(err)
@@ -41,12 +59,12 @@ func mustLoadSuccessors(dir string) map[string]string {
 	return successors
 }
 
-func loadSuccessors(files fs.FS, dir string) (map[string]string, error) {
+func loadSuccessors(files fs.FS, dir string) (map[string]Successor, error) {
 	listed, err := fs.ReadDir(files, dir)
 	if err != nil {
 		return nil, err
 	}
-	successors := map[string]string{}
+	successors := map[string]Successor{}
 	for _, file := range listed {
 		if file.Name() == endedV2Readme {
 			continue
@@ -60,41 +78,49 @@ func loadSuccessors(files fs.FS, dir string) (map[string]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		successors[route] = strings.TrimSpace(string(line))
+		successors[route] = ParseSuccessor(strings.TrimSpace(string(line)))
 	}
 	return successors, nil
 }
 
-type endedRoutes struct {
-	patterns   *http.ServeMux
-	successors map[string]string
-}
-
-func newEndedRoutes(successors map[string]string) endedRoutes {
-	patterns := http.NewServeMux()
-	for route := range successors {
-		patterns.Handle(route, http.NotFoundHandler())
+// RouteMatcher answers which of the routes, each as "METHOD /path/{name}", a request's address is, or "".
+func RouteMatcher(routes iter.Seq[string]) func(req *http.Request) string {
+	mux := http.NewServeMux()
+	for route := range routes {
+		mux.Handle(route, http.NotFoundHandler())
 	}
-	return endedRoutes{patterns: patterns, successors: successors}
+	return func(req *http.Request) string {
+		_, route := mux.Handler(req)
+		return route
+	}
 }
 
-func (e endedRoutes) successorOf(req *http.Request) (successor string, ended bool) {
-	_, pattern := e.patterns.Handler(req)
-	successor, ended = e.successors[pattern]
+type endedRoutes struct {
+	match      func(req *http.Request) string
+	successors map[string]Successor
+}
+
+func newEndedRoutes(successors map[string]Successor) endedRoutes {
+	return endedRoutes{match: RouteMatcher(maps.Keys(successors)), successors: successors}
+}
+
+func (e endedRoutes) successorOf(req *http.Request) (successor Successor, ended bool) {
+	successor, ended = e.successors[e.match(req)]
 	return successor, ended
 }
 
-func endedV2Refusal(call, successor string) (message, hint string) {
+func endedV2Refusal(call string, successor Successor) (message, hint string) {
 	noLonger := "Dispatch no longer serves " + call
-	if successor == NoSuccessor {
+	addresses := strings.Join(successor.Addresses, successorJoin)
+	switch {
+	case addresses == "":
 		return noLonger + ", and no route takes its place. " + storedNothing, "GET /api/v2"
+	case successor.ForPrograms:
+		return noLonger + ". Only Dispatch's own programs need it now, at " + addresses + ". " +
+			storedNothing + " " + getTheNewestCommand, addresses
 	}
-	if address, forPrograms := strings.CutPrefix(successor, ForPrograms); forPrograms {
-		return noLonger + ". Only Dispatch's own programs need it now, at " + address + ". " +
-			storedNothing + " " + getTheNewestCommand, address
-	}
-	return noLonger + ". Use " + successor + " in its place. " +
+	return noLonger + ". Use " + addresses + " in its place. " +
 		"If you typed this path or a script holds it, change it there. " +
 		"If a dispatch command chose it, that command is old. " +
-		storedNothing + " " + getTheNewestCommand, successor
+		storedNothing + " " + getTheNewestCommand, addresses
 }

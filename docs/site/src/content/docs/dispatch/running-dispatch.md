@@ -357,7 +357,7 @@ A file that somebody uploads to Dispatch runs neither as a script nor as a worke
 A form may lead only to Dispatch, also through a redirect, so Dispatch answers Connect GitHub in Settings with a page that goes on to GitHub.
 Images come from Dispatch's own origin and from `data:` addresses alone: the browser requests no image that Markdown names on another site, and shows it as a broken image.
 
-A worker follows the policy that its own script came with, so every file below `/assets/` and `/sw.js` carries the policy too.
+A worker follows the policy that its own script came with, so every file below `/assets/` and `/sw.js` carries the policy too, except a source map, which no browser runs.
 Below `/assets/` it also lets WebAssembly compile (`'wasm-unsafe-eval'`), which colours Go, C++ and Markdown code; no page's policy allows that.
 
 The policy names the build's files at the address that the browser asked, its `Host`, so a page works at an address that no setting names.

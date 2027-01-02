@@ -289,13 +289,14 @@ type listedVersion struct {
 
 func artifactsFile(key string) string { return filepath.Join("artifacts", key+".json") }
 
-func versionsDir(id string) (string, error) {
-	dir := filepath.Join("versions", id)
-	if filepath.Dir(dir) != "versions" || filepath.Base(dir) != id {
-		return "", fmt.Errorf("artifact id %q is no name for a directory", id)
+func pathOfArtifact(dir, id, suffix string) (string, error) {
+	if filepath.Base(id) != id || id == "." || id == ".." {
+		return "", fmt.Errorf("artifact id %q is no file name", id)
 	}
-	return dir, nil
+	return filepath.Join(dir, id+suffix), nil
 }
+
+func versionsDir(id string) (string, error) { return pathOfArtifact("versions", id, "") }
 
 func (f *replayFetcher) artifacts(ctx context.Context, key string) ([]listedArtifact, error) {
 	return fetchList[listedArtifact](ctx, f, artifactsFile(key), "/api/v2/issues/{key}/artifacts", "/api/v2/issues/"+url.PathEscape(key)+"/artifacts?")

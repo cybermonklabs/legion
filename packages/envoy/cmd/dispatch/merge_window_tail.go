@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -79,7 +80,7 @@ func writeWindowTail(out io.Writer, tail delivery.WindowTail) {
 	fmt.Fprintln(out, "before each dequeue, read that entry again: dequeue it only while it is still QUEUED and behind every entry being built; else stop, and run merge-window-tail again")
 }
 
-func writeQueuePlaces(out io.Writer, heading string, places []delivery.TailEntry) {
+func writeQueuePlaces(out io.Writer, heading string, places []mergewindow.QueuePlace) {
 	if len(places) == 0 {
 		fmt.Fprintln(out, heading, "none")
 		return

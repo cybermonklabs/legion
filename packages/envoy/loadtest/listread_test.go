@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"log"
@@ -162,43 +161,6 @@ func TestADocumentWithoutItsTokenIsNoText(t *testing.T) {
 	} {
 		if doc, err := readDocumentText(res); err == nil {
 			t.Errorf("%s read as the text %+v", res.body, doc)
-		}
-	}
-}
-
-func TestReplayFetchStopsAtAnEventPageThatDoesNotAdvance(t *testing.T) {
-	t.Parallel()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"total": 5, "items": []map[string]any{{"id": 1, "seq": 1, "issue_key": "PRJ-1",
-			"type": "issue.updated", "actor": sessionActor("s"), "payload": map[string]any{}, "created_at": "2026-01-02T10:00:00Z"}}})
-	}))
-	defer srv.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	f := &replayFetcher{api: newAPI(srv.URL, "token", 1), raw: t.TempDir(), conc: 1, lg: log.New(io.Discard, "", 0)}
-	if _, err := f.fetchLog(ctx, "PRJ-1", 1, time.Now()); err == nil || !strings.Contains(err.Error(), "its last event is 1, and the page starts after 1") {
-		t.Errorf("a server that answers event 1 after event 1: %v, want a refusal that names both", err)
-	}
-}
-
-func TestReplayFetchMakesNoDirectoryOfAnIDThatIsAPath(t *testing.T) {
-	t.Parallel()
-	for _, id := range []string{"", ".", "..", "../x", "a/b", "a/", "/a", "a/.."} {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.Contains(r.URL.Path, "/versions") {
-				_, _ = io.WriteString(w, `{"items":[],"total":0,"markdown":"text"}`)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"total": 1, "items": []map[string]any{{"id": id, "created_at": "2026-01-02T10:00:00Z"}}})
-		}))
-		defer srv.Close()
-		f := &replayFetcher{api: newAPI(srv.URL, "token", 1), raw: filepath.Join(t.TempDir(), "raw"), conc: 1, lg: log.New(io.Discard, "", 0)}
-		_, listed := f.artifactsAt(t.Context(), "PRJ-1", time.Now())
-		_, _, read := f.docText(t.Context(), id, 1)
-		for what, err := range map[string]error{"the list of its versions": listed, "the text of a version": read} {
-			if err == nil || !strings.Contains(err.Error(), "is no name for a directory") {
-				t.Errorf("%s of an artifact with the id %q: %v, want a refusal", what, id, err)
-			}
 		}
 	}
 }

@@ -440,21 +440,6 @@ func checkRouteMixPolls(m routeMix, ps *pollsSeed) error {
 	return nil
 }
 
-const firstPageOffset = "0"
-
-func (r route) readsLaterPages() bool { return slices.Contains(r.holes, laterPageHole) }
-
-func (r route) laterPage(is seedIssue, rng *rand.Rand) (seedIssue, string) {
-	if len(r.laterPages) == 0 {
-		return is, firstPageOffset
-	}
-	page := r.laterPages[0]
-	if rng != nil {
-		page = r.laterPages[rng.IntN(len(r.laterPages))]
-	}
-	return page.issue, strconv.Itoa(page.offset)
-}
-
 func (r route) render(is seedIssue, project string, rng *rand.Rand, eventHead string) string {
 	if len(r.holes) == 0 {
 		return r.Template

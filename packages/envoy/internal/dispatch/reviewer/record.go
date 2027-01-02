@@ -175,9 +175,7 @@ func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (R
 		if err != nil {
 			return Record{}, fmt.Errorf("reviewer: %w", err)
 		}
-		for _, word := range words {
-			record.ReaderWords = append(record.ReaderWords, word.Word)
-		}
+		record.ReaderWords = append(record.ReaderWords, words...)
 	}
 	return record, nil
 }

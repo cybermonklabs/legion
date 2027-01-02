@@ -1248,6 +1248,7 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
     rawGet("/api/@evil.example/v1?next=//evil.example/x&at=user@evil.example"),
     rawGet("/metrics"),
     rawGet(SOURCE_MAP),
+    rawGet("/assets/index~DLtac49P+a@b%20c.js.map"),
     keyedComment(COMMENTS),
     keyedComment(COMMENTS_V1),
   ];
@@ -1259,6 +1260,7 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
     ["GET", "/dispatch/api/@evil.example/v1", "?next=//evil.example/x&at=user@evil.example"],
     ["GET", "/dispatch/metrics", ""],
     ["GET", `/dispatch${SOURCE_MAP}`, ""],
+    ["GET", "/dispatch/assets/index~DLtac49P+a@b%20c.js.map", ""],
     ["POST", `/dispatch${COMMENTS}`, ""],
     ["POST", `/dispatch${COMMENTS_V1}`, ""],
   ]);
@@ -2161,6 +2163,7 @@ function refusedRequests(): readonly RefusedRequest[] {
       "/assets/index-DLtac49P.map",
       "/assets/index-DLtac49P.js.map/",
       "/assets/index-DLtac49P.js.map.gz",
+      "/assets/index-DLtac49P.js.MAP",
       "/assets/.js.map",
       "/assets/x/index-DLtac49P.js.map",
       "/assets//index-DLtac49P.js.map",

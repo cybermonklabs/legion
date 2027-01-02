@@ -49,18 +49,12 @@ func (s *Store) UpdateDefineUseModel(ctx context.Context, q DefineUseWriter, id,
 	return err
 }
 
-type ReaderWord struct {
-	Word  string    `json:"word"`
-	Times int       `json:"times"`
-	Last  time.Time `json:"last"`
-}
-
 const readerWordsLimit = 200
 
 // ReaderWords is what a person asked about before a time, for a model that writes a text of project. A word that
 // the person asked about in another project stays out while that project is private, since others read what Rewrite
 // writes and Define builds the same record. A word whose project is not known stays out while any project is private.
-func (s *Store) ReaderWords(ctx context.Context, login string, before time.Time, project string) ([]ReaderWord, error) {
+func (s *Store) ReaderWords(ctx context.Context, login string, before time.Time, project string) ([]string, error) {
 	var until *time.Time
 	if !before.IsZero() {
 		until = &before
@@ -74,18 +68,17 @@ func (s *Store) ReaderWords(ctx context.Context, login string, before time.Time,
 				and (q.project = $3 or not exists (select from projects p
 					where p.visibility = 'private' and (q.project is null or p.key = q.project)))
 		)
-		select (array_agg(word order by written_at desc, id desc, place desc))[1], count(distinct id)::int,
-			max(written_at)
+		select (array_agg(word order by written_at desc, id desc, place desc))[1]
 		from asked group by lower(word)
 		order by max(written_at) desc, 1 limit $4`, login, until, project, readerWordsLimit)
 	if err != nil {
 		return nil, fmt.Errorf("read the words a person asked about: %w", err)
 	}
 	defer rows.Close()
-	words := []ReaderWord{}
+	words := []string{}
 	for rows.Next() {
-		var word ReaderWord
-		if err := rows.Scan(&word.Word, &word.Times, &word.Last); err != nil {
+		var word string
+		if err := rows.Scan(&word); err != nil {
 			return nil, fmt.Errorf("read the words a person asked about: %w", err)
 		}
 		words = append(words, word)

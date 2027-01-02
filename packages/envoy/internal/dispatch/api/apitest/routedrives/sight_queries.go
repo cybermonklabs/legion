@@ -183,12 +183,6 @@ func (f *SightFixture) driveValue(name string, of apitest.ProjectFixture) (strin
 			return "hidden", true
 		}
 		return "widgets", true
-	case "windowOwner":
-		owner, _, _ := strings.Cut(apitest.DriveWindowRepo, "/")
-		return owner, true
-	case "windowRepo":
-		_, repo, _ := strings.Cut(apitest.DriveWindowRepo, "/")
-		return repo, true
 	case "answersSince":
 		return f.walkedAt().Add(-time.Hour).Truncate(time.Second).Format(time.RFC3339), true
 	case "handoff":

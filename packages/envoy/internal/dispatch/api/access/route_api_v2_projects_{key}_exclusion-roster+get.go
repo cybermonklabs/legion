@@ -22,9 +22,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource:    "exclusion-roster", Kind: routing.KindReport,
 		CacheControl: "no-store",
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: projectExclusionRoster{}, NoETag: "Membership addresses are not cacheable."},
-		Refusals:     []apicode.Refusal{core.UndeclaredKeyRefusal, core.ServiceCallerRefusal, core.ActingSessionMismatchRefusal, core.ProjectMissingRefusal},
+		Refusals:     []apicode.Refusal{core.UndeclaredKeyRefusal, serviceCallerRefusal, core.ActingSessionMismatchRefusal, core.ProjectMissingRefusal},
 	}
 })
+
+var serviceCallerRefusal = apicode.Refusal{Condition: apicode.CallerProvesNoService, Code: apicode.ServiceCallerRequired}
 
 type projectExclusionRoster struct {
 	Project string   `json:"project" description:"The exact project key in the request."`

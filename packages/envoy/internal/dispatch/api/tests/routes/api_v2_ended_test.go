@@ -5,7 +5,6 @@ package routes_test
 import (
 	"fmt"
 	"maps"
-	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -58,14 +57,15 @@ func TestAnEndedV2RouteThatNamesNoServedSuccessorIsRefused(t *testing.T) {
 		"GET /api/v2/paints": {"limit", "widget"}, "PATCH /api/v2/widgets/{id}": nil, "GET /api/internal/paints": nil,
 		"GET /pictures/{paint}.png": nil,
 	}
+	const none = "none"
 	for _, tc := range []struct{ route, line, fault string }{
-		{"GET /api/v2/paints", routes.NoSuccessor, "GET /api/v2/paints is still served, as GET /api/v2/paints"},
-		{"PATCH /api/v2/widgets/{key}", routes.NoSuccessor, "PATCH /api/v2/widgets/{key} is still served, as PATCH /api/v2/widgets/{id}"},
-		{"PATCH /api/v2/widgets/colour", routes.NoSuccessor, "PATCH /api/v2/widgets/colour is still served, as PATCH /api/v2/widgets/{id}"},
-		{"GET /api/v1/paint", routes.NoSuccessor, "GET /api/v1/paint is no /api/v2 route"},
-		{"GET /api/v2/paint/{$}", routes.NoSuccessor, "GET /api/v2/paint/{$} is no /api/v2 route"},
-		{"GET /api/v2/paint/{id...}", routes.NoSuccessor, "GET /api/v2/paint/{id...} is no /api/v2 route"},
-		{"GET /api/v2/paint/", routes.NoSuccessor, "GET /api/v2/paint/ is no /api/v2 route"},
+		{"GET /api/v2/paints", none, "GET /api/v2/paints is still served, as GET /api/v2/paints"},
+		{"PATCH /api/v2/widgets/{key}", none, "PATCH /api/v2/widgets/{key} is still served, as PATCH /api/v2/widgets/{id}"},
+		{"PATCH /api/v2/widgets/colour", none, "PATCH /api/v2/widgets/colour is still served, as PATCH /api/v2/widgets/{id}"},
+		{"GET /api/v1/paint", none, "GET /api/v1/paint has not the form METHOD /api/v2/name/{id}"},
+		{"GET /api/v2/paint/{$}", none, "GET /api/v2/paint/{$} has not the form METHOD /api/v2/name/{id}"},
+		{"GET /api/v2/paint/{id...}", none, "GET /api/v2/paint/{id...} has not the form METHOD /api/v2/name/{id}"},
+		{"GET /api/v2/paint/", none, "GET /api/v2/paint/ has not the form METHOD /api/v2/name/{id}"},
 		{"GET /api/v2/paint", "", `GET /api/v2/paint names "", which this build does not serve`},
 		{"GET /api/v2/paint", "GET /api/v2/colours", `GET /api/v2/paint names "GET /api/v2/colours", which this build does not serve`},
 		{"GET /api/v2/paint", "GET /pictures/{paint}.jpg", `GET /api/v2/paint names "GET /pictures/{paint}.jpg", which this build does not serve`},
@@ -73,17 +73,17 @@ func TestAnEndedV2RouteThatNamesNoServedSuccessorIsRefused(t *testing.T) {
 		{"GET /api/v2/paint", "GET /api/v2/paints?colour={id}", `GET /api/v2/paint names the query key "colour", which GET /api/v2/paints does not take`},
 		{"POST /api/v2/paint", "PATCH /api/v2/widgets/{id} and POST /api/v2/colours", `POST /api/v2/paint names "POST /api/v2/colours", which this build does not serve`},
 		{"GET /api/v2/paint", "for programs: GET /api/v2/paints", `GET /api/v2/paint names "GET /api/v2/paints" for programs, which is no /api/internal route`},
-		{"GET /api/v2/paint", "for programs: GET /api/internal/paint", `GET /api/v2/paint names "GET /api/internal/paint" for programs, which this build does not serve`},
+		{"GET /api/v2/paint", "for programs: GET /api/internal/paint", `GET /api/v2/paint names "GET /api/internal/paint", which this build does not serve`},
 		{"GET /api/v2/paint", "for programs: GET /api/internal/paints", ""},
 		{"GET /api/v2/paint", "GET /pictures/{paint}.png", ""},
-		{"GET /api/v2/paint", routes.NoSuccessor, ""},
+		{"GET /api/v2/paint", none, ""},
 		{"POST /api/v2/paint", "GET /api/v2/paints?widget={id}&limit=1 and PATCH /api/v2/widgets/{id}", ""},
 	} {
 		var want []string
 		if tc.fault != "" {
 			want = []string{tc.fault}
 		}
-		if faults := endedRouteFaults(map[string]string{tc.route: tc.line}, served); !slices.Equal(faults, want) {
+		if faults := endedRouteFaults(map[string]routes.Successor{tc.route: routes.ParseSuccessor(tc.line)}, served); !slices.Equal(faults, want) {
 			t.Errorf("%s with the line %q has the faults %q, want %q", tc.route, tc.line, faults, want)
 		}
 	}
@@ -108,7 +108,7 @@ func TestARouteThatIsNeitherServedNorEndedIsLost(t *testing.T) {
 	t.Parallel()
 	listed := []string{"GET /api/v2/paints/{id}", "GET /api/v2/colours", "POST /api/v2/colours", "GET /api/v2/shades"}
 	served := []string{"GET /api/v2/paints/{key}", "GET /api/v2/colours"}
-	ended := map[string]string{"GET /api/v2/shades": routes.NoSuccessor}
+	ended := map[string]routes.Successor{"GET /api/v2/shades": {}}
 	if lost, want := lostRoutes(listed, served, ended), []string{"POST /api/v2/colours"}; !slices.Equal(lost, want) {
 		t.Errorf("the lost routes are %q, want %q", lost, want)
 	}
@@ -116,7 +116,7 @@ func TestARouteThatIsNeitherServedNorEndedIsLost(t *testing.T) {
 
 func addressOf(route string) string { return routePlaceholder.ReplaceAllString(route, "{}") }
 
-func lostRoutes(listed, served []string, ended map[string]string) []string {
+func lostRoutes(listed, served []string, ended map[string]routes.Successor) []string {
 	kept := map[string]bool{}
 	for _, route := range served {
 		kept[addressOf(route)] = true
@@ -127,37 +127,26 @@ func lostRoutes(listed, served []string, ended map[string]string) []string {
 	return slices.DeleteFunc(slices.Clone(listed), func(route string) bool { return kept[addressOf(route)] })
 }
 
-func endedRouteFaults(ended map[string]string, served map[string][]string) []string {
+func endedRouteFaults(ended map[string]routes.Successor, served map[string][]string) []string {
 	var faults []string
 	fault := func(format string, args ...any) { faults = append(faults, fmt.Sprintf(format, args...)) }
-	mounted := http.NewServeMux()
-	for route := range served {
-		if apiRoot(route) != "" {
-			mounted.Handle(route, http.NotFoundHandler())
-		}
-	}
+	below := slices.DeleteFunc(slices.Collect(maps.Keys(served)), func(route string) bool { return apiRoot(route) == "" })
+	servedAs := routes.RouteMatcher(slices.Values(below))
 	for _, route := range slices.Sorted(maps.Keys(ended)) {
 		if !endedV2Route.MatchString(route) {
-			fault("%s is no /api/v2 route", route)
+			fault("%s has not the form METHOD /api/v2/name/{id}", route)
 		}
 		method, address, _ := strings.Cut(route, " ")
-		if _, pattern := mounted.Handler(httptest.NewRequest(method, address, nil)); pattern != "" {
-			fault("%s is still served, as %s", route, pattern)
+		if as := servedAs(httptest.NewRequest(method, address, nil)); as != "" {
+			fault("%s is still served, as %s", route, as)
 		}
-		line := ended[route]
-		if line == routes.NoSuccessor {
-			continue
-		}
-		if address, forPrograms := strings.CutPrefix(line, routes.ForPrograms); forPrograms {
-			if !programsAddress.MatchString(address) {
+		successor := ended[route]
+		for _, address := range successor.Addresses {
+			if successor.ForPrograms && !programsAddress.MatchString(address) {
 				fault("%s names %q for programs, which is no /api/internal route", route, address)
-			} else if _, serves := served[address]; !serves {
-				fault("%s names %q for programs, which this build does not serve", route, address)
+				continue
 			}
-			continue
-		}
-		for _, successor := range strings.Split(line, routes.SuccessorJoin) {
-			name, query, _ := strings.Cut(successor, "?")
+			name, query, _ := strings.Cut(address, "?")
 			keys, serves := served[name]
 			if !serves {
 				fault("%s names %q, which this build does not serve", route, name)

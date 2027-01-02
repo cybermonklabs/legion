@@ -28,17 +28,17 @@ func TestAnEndedAPIV1AddressNamesWhatTookItsPlace(t *testing.T) {
 	handler, ctx := newTestRouterOn(t, func(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
 		return api.Register(muxWithout{RouteMux: mux, gone: gone}, lifetime, deps)
 	}, func(*AppContextOptions) {})
-	ctx.endedV2 = newEndedRoutes(map[string]string{
-		"GET /api/v2/source-maps/{file}":                                   "GET /assets/{chunk}.js.map",
-		"POST /api/v2/me/capability-checks":                                NoSuccessor,
-		"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text": ForPrograms + "GET /api/internal/agents/{session_id}/task",
+	ctx.endedV2 = newEndedRoutes(map[string]Successor{
+		"GET /api/v2/source-maps/{file}":                                   ParseSuccessor("GET /assets/{chunk}.js.map"),
+		"POST /api/v2/me/capability-checks":                                ParseSuccessor("none"),
+		"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text": ParseSuccessor("for programs: GET /api/internal/agents/{session_id}/task"),
 	})
-	ctx.goingV2 = newEndedRoutes(map[string]string{
-		"GET /api/v2/comments/{id}/body":             "GET /api/v2/artifacts/{id}/versions?limit=1",
-		"GET /api/v2/asks/{id}":                      "GET /api/v2/artifacts/{id}/versions" + SuccessorJoin + "GET /api/v2/routes-to-come",
-		"GET /api/v2/issues/{key}":                   ForPrograms + "GET /api/internal/routes-to-come",
-		"GET /api/v2/projects":                       ForPrograms + "GET /api/internal/openapi",
-		"GET /api/v2/projects/{key}/legion/anything": NoSuccessor,
+	ctx.goingV2 = newEndedRoutes(map[string]Successor{
+		"GET /api/v2/comments/{id}/body":             ParseSuccessor("GET /api/v2/artifacts/{id}/versions?limit=1"),
+		"GET /api/v2/asks/{id}":                      ParseSuccessor("GET /api/v2/artifacts/{id}/versions and GET /api/v2/routes-to-come"),
+		"GET /api/v2/issues/{key}":                   ParseSuccessor("for programs: GET /api/internal/routes-to-come"),
+		"GET /api/v2/projects":                       ParseSuccessor("for programs: GET /api/internal/openapi"),
+		"GET /api/v2/projects/{key}/legion/anything": ParseSuccessor("none"),
 	})
 	const document, ask = "0b6c1e52-7a43-4d1e-9f5b-2c8d7e6a9b10", "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
 	const list = "its /api/v2 route: "

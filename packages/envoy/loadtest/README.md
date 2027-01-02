@@ -174,6 +174,7 @@ A line with an encoding is a form of the issue list, read to its last byte by a 
 The ask, comment, document and reference placeholders need a seed made with `--asks-census`.
 `{later_page}` is the offset of a page after the first of `{key}`'s or `{key_ref}`'s list: a run that sends the mix counts the pages of each of the step's issues before the load, unmeasured, and each request reads one of them.
 Where none of those issues has one, and for the loop seed's issues, the row reads the first page; `TABLES.md` shows the count beside the row.
+In a step of two populations that count is the baseline's, and `populations` in `summary.json` shows each population's own.
 `GET-IF` sends the reader's last ETag, and its 304s are answers; the validators are primed before the load, unmeasured.
 `loadgen issue-list-forms` prints each line as the client renders it.
 

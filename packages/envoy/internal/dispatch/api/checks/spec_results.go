@@ -241,7 +241,7 @@ func (s *Server) JobRefusal(r *http.Request, err error) error {
 func (s *Server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	commit, check := query.Get("commit"), query.Get("check")
-	if !requireSpecCommit(w, r, commit, "results") {
+	if !requireSpecCommit(w, r, commit) {
 		return
 	}
 	answer, err := s.readSpecCheckResults(r.Context(), r.PathValue("key"), commit, check)
@@ -252,9 +252,9 @@ func (s *Server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func requireSpecCommit(w http.ResponseWriter, r *http.Request, commit, read string) bool {
+func requireSpecCommit(w http.ResponseWriter, r *http.Request, commit string) bool {
 	if !commitid.Valid(commit) {
-		core.WriteError(w, r, apicode.InvalidQuery, "commit is the commit whose "+read+" to read: "+commitid.Words)
+		core.WriteError(w, r, apicode.InvalidQuery, "commit is the commit whose results to read: "+commitid.Words)
 		return false
 	}
 	return true
@@ -262,7 +262,7 @@ func requireSpecCommit(w http.ResponseWriter, r *http.Request, commit, read stri
 
 func (s *Server) listSpecCheckResultsV2(w http.ResponseWriter, r *http.Request) {
 	query, project := core.V2Query[specCheckResultsV2Query](r), r.PathValue("key")
-	if !s.RequireProjectV2(w, r, project) || !requireSpecCommit(w, r, query.Commit, "results") {
+	if !s.RequireProjectV2(w, r, project) || !requireSpecCommit(w, r, query.Commit) {
 		return
 	}
 	results, err := specresults.Results(r.Context(), s.Deps.Store.Pool, project, query.Commit, query.Check)

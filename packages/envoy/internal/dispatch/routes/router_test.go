@@ -1771,40 +1771,24 @@ func TestNoFileUnderSourceMapsIsServed(t *testing.T) {
 
 func TestTheEndedSourceMapRouteAnswers410AndReadsNothing(t *testing.T) {
 	t.Parallel()
-	const (
-		oldAddress = "/api/v2/source-maps/index-a1b2c3.js.map"
-		successor  = "GET /assets/{chunk}.js.map"
-	)
+	const successor = "GET /assets/{chunk}.js.map"
 	store := &fakeAssetStore{assets: map[string]string{"source-maps/index-a1b2c3.js.map": "{}"}}
 	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) { options.AssetStore = store })
 	for _, login := range []string{"sami@d.example", ""} {
-		what := fmt.Sprintf("GET %s as %q", oldAddress, login)
-		ended := requireCodedRefusal(t, what, serveAs(handler, login, http.MethodGet, oldAddress), http.StatusGone, "API_ROUTE_ENDED")
-		if want := "Dispatch no longer serves GET " + oldAddress + ". Use " + successor + " in its place. "; !strings.HasPrefix(ended.Error, want) || ended.Hint != successor {
-			t.Errorf("%s says %q with the hint %q, want words that start with %q and the hint %q", what, ended.Error, ended.Hint, want, successor)
-		}
-		if head := serveAs(handler, login, http.MethodHead, oldAddress); head.Code != http.StatusGone {
-			t.Errorf("HEAD %s as %q answered %d, want 410", oldAddress, login, head.Code)
-		}
-	}
-	answered := serveAPage(handler, http.MethodGet, oldAddress)
-	if page := requireCodedRefusal(t, "a page opened before the deploy", answered, http.StatusGone, "API_ROUTE_ENDED"); page.Error != endedPageMessage {
-		t.Errorf("a page opened before the deploy is told %q, want %q", page.Error, endedPageMessage)
-	}
-	for _, header := range []string{"Set-Cookie", "Clear-Site-Data", "Location"} {
-		if sent := answered.Header().Values(header); len(sent) != 0 {
-			t.Errorf("a page opened before the deploy is sent %s %q, want the refusal alone", header, sent)
+		what := fmt.Sprintf("the old address as %q", login)
+		ended := requireCodedRefusal(t, what, serveAs(handler, login, http.MethodGet, "/api/v2/source-maps/index-a1b2c3.js.map"), http.StatusGone, "API_ROUTE_ENDED")
+		if ended.Hint != successor {
+			t.Errorf("%s names %q, want %q", what, ended.Hint, successor)
 		}
 	}
 	if len(store.calls) != 0 {
 		t.Errorf("the ended route asked the store for %q, want nothing", store.calls)
 	}
 	named := strings.Replace(strings.TrimPrefix(successor, "GET "), "{chunk}", "index-a1b2c3", 1)
-	if read := serveAs(handler, "sami@d.example", http.MethodGet, named); read.Code != http.StatusOK || read.Body.String() != "{}" {
-		t.Errorf("GET %s, which the refusal names, answered %d %s, want 200 and the map", named, read.Code, read.Body.String())
-	}
-	if head := serveAs(handler, "sami@d.example", http.MethodHead, named); head.Code != http.StatusOK {
-		t.Errorf("HEAD %s answered %d, want 200", named, head.Code)
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		if read := serveAs(handler, "sami@d.example", method, named); read.Code != http.StatusOK || method == http.MethodGet && read.Body.String() != "{}" {
+			t.Errorf("%s %s, which the refusal names, answered %d %s, want 200 and the map", method, named, read.Code, read.Body.String())
+		}
 	}
 }
 

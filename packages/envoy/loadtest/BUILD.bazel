@@ -110,6 +110,7 @@ go_library(
         "guard.go",
         "hold_check.go",
         "issuelist.go",
+        "later_pages.go",
         "listener_census.go",
         "listread.go",
         "live.go",
@@ -945,6 +946,7 @@ filegroup(
 )
 
 # gazelle:exclude api_test.go
+# gazelle:exclude later_pages_test.go
 # gazelle:exclude live_test.go
 # gazelle:exclude plandocs_test.go
 # gazelle:exclude read_target_test.go
@@ -958,6 +960,7 @@ go_test(
     size = "small",
     srcs = [
         "api_test.go",
+        "later_pages_test.go",
         "live_test.go",
         "plandocs_test.go",
         "read_target_test.go",

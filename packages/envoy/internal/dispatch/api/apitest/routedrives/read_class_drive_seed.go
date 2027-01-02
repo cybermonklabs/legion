@@ -337,7 +337,6 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	w.Values["githubOwner"], w.Values["githubRepo"] = repoOwner, repoName
 	windowOwner, windowName := apitest.DriveWindowRepository(i)
 	windowRepo := windowOwner + "/" + windowName
-	w.Values["windowOwner"], w.Values["windowRepo"] = windowOwner, windowName
 	w.Values["historySession"] = apitest.PlannerSessionID
 	if i != 0 {
 		w.Values["historySession"] = fmt.Sprintf("01a0e090-4848-7473-acc5-%012x", i)

@@ -396,8 +396,6 @@ var ServerOptionalActorForTest = (*server).OptionalActor
 
 func ServerPrioritySideForTest(v *server) *core.PrioritySide { return &v.Hooks.PrioritySide }
 
-func ServerProcessLiveWindowForTest(v *server) *time.Duration { return &v.ProcessLiveWindow }
-
 var ServerPublishForTest = (*server).Publish
 
 func ServerPublisherRefusalForTest(v *server) *string { return &v.PublisherRefusal }

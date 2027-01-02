@@ -1130,10 +1130,10 @@ func preflightRouteMix(ep endpoints, routes routeMix, seedPath, readersPath, mod
 }
 
 func preflightRoutes(ctx context.Context, a *api, routes routeMix, sf seedFile, readers []string, mode string, seed uint64, out io.Writer) error {
-	if err := routes.readLaterPages(ctx, a, sf.Issues); err != nil {
+	rng := rand.New(rand.NewPCG(seed, requestStream))
+	if err := routes.readLaterPages(ctx, a, sf.Issues, readers, rng); err != nil {
 		return err
 	}
-	rng := rand.New(rand.NewPCG(seed, requestStream))
 	for _, rt := range routes.Routes {
 		path := rt.render(sf.Issues[rng.IntN(len(sf.Issues))], sf.Projects[rng.IntN(len(sf.Projects))], rng, "")
 		who := rt.reader(readers, rng)
@@ -1846,7 +1846,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 			ServerCPUs: cfg.serverCPUs, GeneratorCPUs: cfg.generatorCPUs,
 		},
 		Events:   events,
-		Requests: st.summarizeSent(reqs, dropped, durS),
+		Requests: summarizeSent(st.pops, reqs, dropped, st.requestTarget(), durS),
 		Sessions: sessionsSummary{
 			Registered: int(reg.ok.Load()), RegisterErrors: int(reg.errs.Load()), HeartbeatErrors: reg.heartbeatErrs.Load(),
 			NATSSubscriptions: ns.subs, NATSConnections: len(ns.conns), StreamConsumers: st.consumers,
@@ -1967,12 +1967,12 @@ func (st *step) sent() (writes []writeRec, reqs []reqRec, dropped int) {
 	return writes, reqs, dropped
 }
 
-func (st *step) routeSchedules() map[string]routeSchedule {
-	if len(st.pops) == 1 {
-		return st.pops[0].reqs.routes
+func routeSchedules(pops []*population) map[string]routeSchedule {
+	if len(pops) == 1 {
+		return pops[0].reqs.routes
 	}
 	out := map[string]routeSchedule{}
-	for _, p := range st.pops {
+	for _, p := range pops {
 		for name, sc := range p.reqs.routes {
 			cur := out[name]
 			cur.scheduled += sc.scheduled
@@ -1993,13 +1993,11 @@ func (st *step) populationSummaries(commits []commitRow, receipts []receipt, wat
 			join.windows = windows
 		}
 		events, _ := join.join()
-		requests := summarizeRequests(p.rs, int(p.reqs.dropped.Load()), p.reqs.routes, st.populationRequestTarget(p), durS)
-		requests.countLaterPages(p)
 		out = append(out, populationSummary{
 			Name: p.name, Seed: p.seedPath, EventMix: p.mix, RouteMix: p.routes.Source,
 			EventsPerS: p.events, RequestsPerS: p.requests,
 			Events:   events,
-			Requests: requests,
+			Requests: summarizeSent([]*population{p}, p.rs, int(p.reqs.dropped.Load()), st.populationRequestTarget(p), durS),
 		})
 	}
 	return out
@@ -2050,9 +2048,9 @@ func errStreamConsumers(s sessionsSummary) error {
 		testnatsstream.NotificationsStream, gained, *start, *end, bound, s.Registered)
 }
 
-func (st *step) summarizeSent(reqs []reqRec, dropped int, durationS float64) requestsSummary {
-	out := summarizeRequests(reqs, dropped, st.routeSchedules(), st.requestTarget(), durationS)
-	out.countLaterPages(st.pops...)
+func summarizeSent(pops []*population, reqs []reqRec, dropped int, target, durationS float64) requestsSummary {
+	out := summarizeRequests(reqs, dropped, routeSchedules(pops), target, durationS)
+	out.countLaterPages(pops)
 	return out
 }
 

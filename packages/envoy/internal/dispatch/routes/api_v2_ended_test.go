@@ -2,9 +2,9 @@ package routes
 
 import (
 	"encoding/json"
-	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -18,10 +18,10 @@ func TestAnEndedRoutesFileIsReadUnderItsEscapedNameAlone(t *testing.T) {
 	readme := &fstest.MapFile{Data: []byte("# The routes\n")}
 	for _, tc := range []struct {
 		what, file string
-		ended      map[string]string
+		ended      map[string]Successor
 		refused    string
 	}{
-		{"the escaped name of a route", "GET%20%2Fapi%2Fv2%2Fpaints%2F%7Bid%7D", map[string]string{"GET /api/v2/paints/{id}": "GET /api/v2/paints"}, ""},
+		{"the escaped name of a route", "GET%20%2Fapi%2Fv2%2Fpaints%2F%7Bid%7D", map[string]Successor{"GET /api/v2/paints/{id}": {Addresses: []string{"GET /api/v2/paints"}}}, ""},
 		{"a name whose placeholder is not escaped", "GET%20%2Fapi%2Fv2%2Fpaints%2F{id}", nil, "v2/ended/GET%20%2Fapi%2Fv2%2Fpaints%2F{id} is not the escaped name of a route"},
 		{"a name that does not unescape", "GET%2", nil, "v2/ended/GET%2 is not the escaped name of a route"},
 		{"a name that is not escaped, which makes directories", "GET /api/v2/paints", nil, "v2/ended/GET  is not the escaped name of a route"},
@@ -31,8 +31,8 @@ func TestAnEndedRoutesFileIsReadUnderItsEscapedNameAlone(t *testing.T) {
 			endedV2Dir + "/" + endedV2Readme: readme,
 			endedV2Dir + "/" + tc.file:       {Data: []byte("GET /api/v2/paints\n")},
 		}, endedV2Dir)
-		if !maps.Equal(ended, tc.ended) || (err == nil) != (tc.refused == "") || err != nil && !strings.Contains(err.Error(), tc.refused) {
-			t.Errorf("%s: read %q with the error %v, want %q and an error that says %q", tc.what, ended, err, tc.ended, tc.refused)
+		if !reflect.DeepEqual(ended, tc.ended) || (err == nil) != (tc.refused == "") || err != nil && !strings.Contains(err.Error(), tc.refused) {
+			t.Errorf("%s: read %v with the error %v, want %v and an error that says %q", tc.what, ended, err, tc.ended, tc.refused)
 		}
 	}
 }
@@ -48,7 +48,7 @@ func TestTheServerAnswersForEachRouteOfTheEndedFolder(t *testing.T) {
 		method, path, _ := strings.Cut(placeholder.Replace(route), " ")
 		refusal := requireCodedRefusal(t, route, serveAt(handler, method, path), http.StatusGone, "API_ROUTE_ENDED")
 		if said, hint := endedV2Refusal(method+" "+path, successor); refusal.Error != said || refusal.Hint != hint {
-			t.Errorf("%s answered %q with the hint %q, and its file says %q", route, refusal.Error, refusal.Hint, successor)
+			t.Errorf("%s answered %q with the hint %q, and its file says %v", route, refusal.Error, refusal.Hint, successor)
 		}
 	}
 }
@@ -56,12 +56,12 @@ func TestTheServerAnswersForEachRouteOfTheEndedFolder(t *testing.T) {
 func TestAnEndedAPIV2RouteNamesWhatTookItsPlace(t *testing.T) {
 	t.Parallel()
 	handler, ctx := newTestRouter(t)
-	ctx.endedV2 = newEndedRoutes(map[string]string{
-		"GET /api/v2":                       NoSuccessor,
-		"GET /api/v2/widgets/{id}/paints":   "GET /api/v2/paints?widget={id}",
-		"POST /api/v2/widgets/{id}/answers": "POST /api/v2/paints" + SuccessorJoin + "PATCH /api/v2/widgets/{id}",
-		"GET /api/v2/widget-words":          NoSuccessor,
-		"GET /api/v2/widgets/{id}/actions":  ForPrograms + "GET /api/internal/widget-actions",
+	ctx.endedV2 = newEndedRoutes(map[string]Successor{
+		"GET /api/v2":                       ParseSuccessor("none"),
+		"GET /api/v2/widgets/{id}/paints":   ParseSuccessor("GET /api/v2/paints?widget={id}"),
+		"POST /api/v2/widgets/{id}/answers": ParseSuccessor("POST /api/v2/paints and PATCH /api/v2/widgets/{id}"),
+		"GET /api/v2/widget-words":          ParseSuccessor("none"),
+		"GET /api/v2/widgets/{id}/actions":  ParseSuccessor("for programs: GET /api/internal/widget-actions"),
 	})
 	for _, tc := range []struct {
 		what, method, path, says, hint string
@@ -128,7 +128,7 @@ func TestTheServerReadsItsFilesOfEndedAPIV2Routes(t *testing.T) {
 func TestTheAnswerOfAnAddressWithNoRouteNamesNoWritesKeyBack(t *testing.T) {
 	t.Parallel()
 	handler, ctx := newTestRouter(t)
-	ctx.endedV2 = newEndedRoutes(map[string]string{"POST /api/v2/widgets": NoSuccessor})
+	ctx.endedV2 = newEndedRoutes(map[string]Successor{"POST /api/v2/widgets": {}})
 	for path, status := range map[string]int{
 		"/api/v2/widgets":                 http.StatusGone,
 		"/api/v1/no-such-route":           http.StatusGone,

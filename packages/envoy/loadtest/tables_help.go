@@ -991,7 +991,9 @@ There is one row per route and one column per step.
       when requests of it were drawn and each was dropped at the in-flight cap. For a row with
       {later_page}, "later pages <n>" follows: the pages after the first that the step's issues had
       before the load, from which each request drew one. At 0 the row read first pages, so compare
-      it with no row that read later ones.
+      it with no row that read later ones. In a step of two populations the count is the baseline's:
+      the loop's requests of the row read first pages, and populations in summary.json has each
+      population's own count.
       [ms, then count; requests.routes.<route>.latency_ms, .failures, .count, .tolerated, .refusals,
       .later_pages]
 

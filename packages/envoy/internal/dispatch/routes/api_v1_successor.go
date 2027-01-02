@@ -24,7 +24,7 @@ func (r *router) successorOfV1(req *http.Request) string {
 	if successor, ended := r.ctx.endedV2.successorOf(moved); ended {
 		return forCallers(successor)
 	}
-	if successor, going := r.ctx.goingV2.successorOf(moved); going && (successor == NoSuccessor || r.servesEach(successor)) {
+	if successor, going := r.ctx.goingV2.successorOf(moved); going && r.servesEach(successor) {
 		return forCallers(successor)
 	}
 	pattern := r.servedPattern(moved)
@@ -34,15 +34,15 @@ func (r *router) successorOfV1(req *http.Request) string {
 	return moved.Method + " " + moved.URL.EscapedPath()
 }
 
-func forCallers(successor string) string {
-	if successor == NoSuccessor || strings.HasPrefix(successor, ForPrograms) {
+func forCallers(successor Successor) string {
+	if successor.ForPrograms {
 		return ""
 	}
-	return successor
+	return strings.Join(successor.Addresses, successorJoin)
 }
 
-func (r *router) servesEach(successor string) bool {
-	return !slices.ContainsFunc(strings.Split(strings.TrimPrefix(successor, ForPrograms), SuccessorJoin), func(route string) bool {
+func (r *router) servesEach(successor Successor) bool {
+	return !slices.ContainsFunc(successor.Addresses, func(route string) bool {
 		route, _, _ = strings.Cut(route, "?")
 		method, address, _ := strings.Cut(route, " ")
 		return r.servedPattern(&http.Request{Method: method, URL: &url.URL{Path: address}}) != route
