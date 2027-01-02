@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  In Codex, a long answer of the `dispatch` tool keeps every character. Before, a character of more
+  than one byte, such as a dash or an emoji, could reach the agent broken where the answer came in
+  several pieces and one of them ended inside that character. The same holds for the error text of
+  a Codex queue command.
+time: 2027-01-02T11:30:00Z
+custom:
+  Issue: INFRA-9352

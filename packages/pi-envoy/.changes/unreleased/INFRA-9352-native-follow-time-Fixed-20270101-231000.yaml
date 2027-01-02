@@ -5,10 +5,8 @@ body: |-
   request reaches it. Before, a start made the session forget when the agent had subscribed, so the
   older request ended the topic. Where Dispatch listed the request at the start, the topic ended with
   no message to the agent. A request from after the subscription still ends the topic.
-  On the listener's relay, a second subscription to a topic now counts after a start too, so a request
-  from between the two no longer ends it. On the native path one case stays as before: where the agent
-  subscribes once more, under the same name, to a topic that the session already follows, only the first
-  time counts after a start.
+  Where the agent subscribes to the same name again, the last time counts. The one exception is a start
+  while the computer's clock is behind the person's request.
 time: 2027-01-01T23:10:00Z
 custom:
   Issue: INFRA-9352

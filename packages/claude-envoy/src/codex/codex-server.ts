@@ -642,11 +642,11 @@ export function runDispatchCommand(
       },
     )
     let output = ""
-    const take = (chunk: Buffer): void => {
-      output += chunk.toString()
+    const take = (chunk: string): void => {
+      output += chunk
     }
-    child.stdout.on("data", take)
-    child.stderr.on("data", take)
+    child.stdout.setEncoding("utf8").on("data", take)
+    child.stderr.setEncoding("utf8").on("data", take)
     const timer = setTimeout(() => child.kill("SIGKILL"), DISPATCH_TOOL_TIMEOUT_MS)
     child.on("error", (error) => {
       clearTimeout(timer)

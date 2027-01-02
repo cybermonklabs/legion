@@ -8,6 +8,7 @@ import {
   fitArgument,
   readSpilledEnding,
   readSpilledText,
+  runQueue,
   saysRepeat,
 } from "../src/codex/codex-cli"
 
@@ -35,6 +36,36 @@ for (const length of [1998, 1999]) {
     }
   })
 }
+
+test("the text of a queue command keeps a character that comes in two pieces", async () => {
+  const script = join(home, "two-pieces.ts")
+  const firstRead = join(home, "first-read")
+  const text = "refused \u{1F680} by the queue"
+  const cut = Buffer.from(text).indexOf(Buffer.from("\u{1F680}")) + 2
+  writeFileSync(
+    script,
+    `import { existsSync, writeSync } from "node:fs"
+const bytes = Buffer.from(${JSON.stringify(text)})
+writeSync(2, bytes.subarray(0, ${cut}))
+while (!existsSync(${JSON.stringify(firstRead)})) await Bun.sleep(5)
+writeSync(2, bytes.subarray(${cut}))
+process.exit(7)
+`,
+  )
+  let told = ""
+  const run = runQueue(
+    "the queue",
+    process.execPath,
+    ["--no-env-file", "--config=/dev/null", script],
+    {},
+    (said) => {
+      told += said
+      writeFileSync(firstRead, "")
+    },
+  )
+  await expect(run).rejects.toThrow(`the queue exited 7: ${text}`)
+  expect(told).toBe(text)
+})
 
 test("a queue preview keeps a whole character and the repeat line from an earlier release", () => {
   const repeat =

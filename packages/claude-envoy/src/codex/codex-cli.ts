@@ -95,13 +95,12 @@ export function runQueue(
     const child = spawn(executable, args, { env, stdio: ["ignore", "pipe", "pipe"] })
     let stdout = ""
     let stderr = ""
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString()
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      stdout += chunk
     })
-    child.stderr.on("data", (chunk: Buffer) => {
-      const text = chunk.toString()
-      stderr += text
-      onStderr?.(text)
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk
+      onStderr?.(chunk)
     })
     const timer = setTimeout(() => child.kill("SIGKILL"), QUEUE_RUN_MAX_MS)
     child.on("error", (error) => {
