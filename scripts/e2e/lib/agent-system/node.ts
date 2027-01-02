@@ -238,9 +238,13 @@ class Container {
           this.spec.ports?.find(({ name }: Kube) => name === port)?.containerPort ?? port;
         if (httpGet) {
           const host = httpGet.host ?? "127.0.0.1";
-          const url = `http://${host}:${named(httpGet.port)}${httpGet.path ?? "/"}`;
-          good =
-            (await fetch(url, { signal: AbortSignal.timeout(timeoutSeconds * 1000) })).status < 400;
+          const scheme = httpGet.scheme === "HTTPS" ? "https" : "http";
+          const url = `${scheme}://${host}:${named(httpGet.port)}${httpGet.path ?? "/"}`;
+          const answer = await fetch(url, {
+            signal: AbortSignal.timeout(timeoutSeconds * 1000),
+            tls: { rejectUnauthorized: false },
+          });
+          good = answer.status < 400;
         } else if (tcpSocket) {
           const socket = await Bun.connect({
             hostname: "127.0.0.1",

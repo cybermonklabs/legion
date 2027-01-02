@@ -1,8 +1,15 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { startBroker } from "../agent-broker";
+import type { Broker } from "../agent-broker";
 import type { Kube } from "./api";
 import { apply, type Cluster } from "./cluster";
+import {
+  checkDaemonConfig,
+  type DaemonConfig,
+  type DaemonFiles,
+  daemonAnswers,
+  daemonPort,
+} from "./harness";
 import { type Model, modelSettings, tokenOf } from "./models";
 import { tell, until } from "./processes";
 import { keep, random, type Services } from "./services";
@@ -10,6 +17,7 @@ import { keep, random, type Services } from "./services";
 export const namespace = "legion";
 export const daemonName = "legion-daemon";
 const configName = "legion-config";
+const harnessName = "legion-harness";
 const phaseRoles = ["planner", "implementer", "tester", "reviewer", "merger"];
 const fieldManager = "agent-system";
 
@@ -17,7 +25,7 @@ export type DaemonSettings = {
   cluster: Cluster;
   kubectl: string;
   services: Services;
-  broker: Awaited<ReturnType<typeof startBroker>>;
+  broker: Broker;
   directory: string;
   project: string;
   /** The program of each role of an issue but the architect, as worker_backends names it. */
@@ -35,7 +43,17 @@ export type DaemonSettings = {
   };
   image: string;
   model: Model;
-  github: { config: Kube; secret: Record<string, string> };
+  github: { config: Kube; secret: Record<string, string>; trust: string };
+  harness?: { config: DaemonConfig; files: DaemonFiles };
+  signal?: AbortSignal;
+};
+export type ConfigSettings = Pick<
+  DaemonSettings,
+  "project" | "addresses" | "backend" | "image" | "settings" | "model"
+> & {
+  broker: Pick<DaemonSettings["broker"], "url" | "daemonConfig">;
+  github: Pick<DaemonSettings["github"], "config">;
+  harness?: Pick<NonNullable<DaemonSettings["harness"]>, "config">;
 };
 type ModelSettings = ReturnType<typeof modelSettings>;
 const modelsName = "legion-models";
@@ -50,7 +68,7 @@ export function laidOver(base: Kube, over: Kube): Kube {
   return Object.fromEntries([...keys].map((key) => [key, laidOver(base[key], over[key])]));
 }
 
-export function configOf(own: DaemonSettings, model: ModelSettings): Kube {
+export function configOf(own: ConfigSettings, model: ModelSettings): Kube {
   const { project, addresses, broker } = own;
   const base = {
     project,
@@ -79,16 +97,67 @@ export function configOf(own: DaemonSettings, model: ModelSettings): Kube {
       },
     },
   };
-  const secrets = structuredClone(broker.daemonConfig) as Kube;
+  const secrets = structuredClone(broker.daemonConfig);
   secrets.runtime.kubernetes.agent_secrets.token_file = "/var/run/legion-broker/login";
-  return [secrets, model.config, own.github.config, own.settings].reduce(laidOver, base);
+  if (!own.harness)
+    return checkBroker(
+      [secrets, model.config, own.github.config, own.settings].reduce(laidOver, base),
+      secrets
+    );
+  const { runtime, ...keys } = own.harness.config;
+  const config = [secrets, model.config, own.github.config, keys, own.settings].reduce(
+    laidOver,
+    base
+  );
+  const pod = config.runtime?.kubernetes?.pod;
+  if (!pod || typeof pod !== "object" || Array.isArray(pod))
+    throw new Error("runtime.kubernetes.pod must be a mapping to hold the harness's CA volume");
+  for (const [key, identity] of [
+    ["volumes", "name"],
+    ["volume_mounts", "mount_path"],
+  ] as const) {
+    if (pod[key] != null && !Array.isArray(pod[key]))
+      throw new Error(`runtime.kubernetes.pod.${key} must be a list`);
+    const entries = [...(pod[key] ?? [])];
+    for (const entry of runtime.kubernetes.pod[key]) {
+      const name = (entry as Record<string, string>)[identity];
+      if (entries.some((each: Kube) => each?.[identity] === name))
+        throw new Error(
+          `runtime.kubernetes.pod.${key} has duplicate ${identity} ${JSON.stringify(name)}`
+        );
+      entries.push(entry);
+    }
+    pod[key] = entries;
+  }
+  checkDaemonConfig(config, own.harness.config);
+  return checkBroker(config, secrets);
 }
+
+/** The keys of runtime.kubernetes.agent_secrets that the copy's broker and the daemon's Deployment
+ * are made for: the daemon's login token is projected at token_file for audience, and its exchange
+ * token for exchange_audience, and the broker takes those alone. */
+const brokerKeys = ["url", "token_file", "audience", "exchange_audience"] as const;
+
+export function checkBroker(config: Kube, generated: Kube): Kube {
+  const have = config?.runtime?.kubernetes?.agent_secrets;
+  const want = generated.runtime.kubernetes.agent_secrets;
+  for (const key of brokerKeys)
+    if (have?.[key] !== want[key])
+      throw new Error(
+        `legion.yaml sets runtime.kubernetes.agent_secrets.${key} to ${JSON.stringify(have?.[key])}, but the copy's broker and the daemon's Deployment use ${JSON.stringify(want[key])}: the case settings may not change it`
+      );
+  return config;
+}
+
+export const daemonConfig = (own: ConfigSettings): Kube =>
+  configOf(own, modelSettings(own.model, modelsName, modelKeyName));
 
 /** Runs the daemon as a Deployment, as a cluster does. */
 export async function startDaemon(own: DaemonSettings) {
   const { cluster, kubectl, services, broker } = own;
   const operatorToken = random();
   const model = modelSettings(own.model, modelsName, modelKeyName);
+  const settings = configOf(own, model);
   const labels = { app: daemonName };
   const token = (path: string, audience: string) => ({
     serviceAccountToken: { path, audience, expirationSeconds: 3600 },
@@ -133,17 +202,28 @@ export async function startDaemon(own: DaemonSettings) {
       metadata: { name: modelsName, namespace },
       data: model.data,
     },
+    ...(own.harness
+      ? [
+          {
+            apiVersion: "v1",
+            kind: "Secret",
+            metadata: { name: harnessName, namespace },
+            stringData: own.harness.files,
+          },
+        ]
+      : []),
   ];
   await apply(cluster.kubeconfig, kubectl, objects, fieldManager);
   const writeModelKey = async () => {
     const stringData = { token: await tokenOf(own.model) };
+    if (own.signal?.aborted) return;
     const metadata = { name: modelKeyName, namespace };
     const key = { apiVersion: "v1", kind: "Secret", metadata, stringData };
     await apply(cluster.kubeconfig, kubectl, [key], fieldManager);
   };
   await writeModelKey();
-  setInterval(() => writeModelKey().catch((error) => tell("the model's key:", error)), 600_000);
-  const config = `${Bun.YAML.stringify(configOf(own, model), null, 2)}\n`;
+  own.signal?.throwIfAborted();
+  const config = `${Bun.YAML.stringify(settings, null, 2)}\n`;
   writeFileSync(join(own.directory, "legion.yaml"), config);
   const map = { apiVersion: "v1", kind: "ConfigMap", metadata: { name: configName, namespace } };
   await apply(
@@ -186,7 +266,12 @@ export async function startDaemon(own: DaemonSettings) {
               ],
               ports: [{ name: "http", containerPort: 13370 }],
               readinessProbe: {
-                httpGet: { host: own.addresses.daemonOwn, path: "/healthz", port: 13370 },
+                httpGet: {
+                  host: own.addresses.daemonOwn,
+                  path: "/healthz",
+                  port: 13370,
+                  scheme: settings.tls_cert_file ? "HTTPS" : "HTTP",
+                },
                 periodSeconds: 2,
               },
               volumeMounts: [
@@ -194,6 +279,7 @@ export async function startDaemon(own: DaemonSettings) {
                 { name: "secret", mountPath: "/etc/legion" },
                 { name: "broker", mountPath: "/var/run/legion-broker" },
                 { name: "state", mountPath: "/legion/state" },
+                ...(own.harness ? [{ name: "harness", mountPath: "/etc/legion-harness" }] : []),
               ],
             },
           ],
@@ -203,10 +289,16 @@ export async function startDaemon(own: DaemonSettings) {
             {
               name: "broker",
               projected: {
-                sources: [token("login", "cipher"), token("exchange", "legion-broker-exchange")],
+                sources: [
+                  token("login", broker.audience),
+                  token("exchange", broker.exchangeAudience),
+                ],
               },
             },
             { name: "state", emptyDir: {} },
+            ...(own.harness
+              ? [{ name: "harness", secret: { secretName: harnessName, defaultMode: 0o400 } }]
+              : []),
           ],
         },
       },
@@ -217,17 +309,29 @@ export async function startDaemon(own: DaemonSettings) {
   const pods = `/api/v1/namespaces/${namespace}/pods?labelSelector=app%3D${daemonName}`;
   let ends = 0;
   await until("the daemon", 240, async () => {
+    if (own.signal?.aborted) return true;
     const { items } = await cluster.api.get(pods);
     for (const { status } of items)
       for (const { restartCount } of status?.containerStatuses ?? [])
         ends = Math.max(ends, restartCount);
-    return ends >= 3 || ((await cluster.api.get(at)).status?.availableReplicas ?? 0) > 0;
+    if (ends >= 3) return true;
+    if (((await cluster.api.get(at)).status?.availableReplicas ?? 0) === 0) return false;
+    return (
+      !own.harness ||
+      daemonAnswers(`https://${own.addresses.daemonOwn}:${daemonPort}/healthz`, own.github.trust)
+    );
   });
+  own.signal?.throwIfAborted();
   if (ends >= 3)
     throw new Error(`the daemon ended ${ends} times, see ${join(own.directory, "node/logs")}`);
   tell("the daemon is ready");
   const tokens = join(own.directory, "tokens");
   mkdirSync(tokens, { recursive: true, mode: 0o700 });
+  const timer = setInterval(
+    () => writeModelKey().catch((error) => tell("the model's key:", error)),
+    600_000
+  );
+  own.signal?.addEventListener("abort", () => clearInterval(timer), { once: true });
   return {
     operatorTokenFile: keep(join(tokens, "operator"), operatorToken),
     config: join(own.directory, "legion.yaml"),

@@ -301,6 +301,35 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_agent_system_harness",
+    size = "small",
+    timeout = "short",
+    srcs = ["agent-system/harness.test.ts"],
+    bun_args = ["scripts/e2e/lib/agent-system/harness.test.ts"],
+    data = [
+        "agent-broker.ts",
+        "agent-system/api.ts",
+        "agent-system/cluster.ts",
+        "agent-system/daemon.ts",
+        "agent-system/ends.ts",
+        "agent-system/github.ts",
+        "agent-system/harness.ts",
+        "agent-system/models.ts",
+        "agent-system/node.ts",
+        "agent-system/processes.ts",
+        "agent-system/reaper.ts",
+        "agent-system/services.ts",
+        "agent-system/tree.ts",
+        "agent-system/volumes.ts",
+        "//scripts:e2e/agent-system-harness-enrolment.sh",
+        "//scripts:e2e/agent-system.ts",
+    ],
+    directory = "",
+    script = None,
+    tools = ["jq"],
+)
+
+bun_test(
     name = "bun_test_dispatch_log",
     size = "small",
     srcs = ["dispatch-log.test.ts"],

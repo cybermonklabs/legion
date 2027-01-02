@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { join } from "node:path";
+import { hider, passwordless } from "./harness";
 import { answers, freePort, type Processes, run, tell, until } from "./processes";
 
 export type Settings = Record<string, string>;
@@ -80,14 +81,23 @@ async function startPostgres(processes: Processes, directory: string): Promise<s
   return url;
 }
 
-async function makeDatabases(postgres: string): Promise<Services["databases"]> {
+export async function makeDatabases(postgres: string): Promise<Services["databases"]> {
   const at = (name: string) => postgres.replace(/^([^/]+\/\/[^/?]+)\/[^/?]*/, `$1/${name}`);
+  // Every process of the machine can read psql's argv, so the password goes in its environment,
+  // and psql may print it back, so an error is masked.
+  const psql = (url: string, statement: string) => {
+    const { url: bare, password, secrets } = passwordless(url);
+    return run(["psql", bare, "-qAtc", statement], {
+      ...(password ? { env: { ...process.env, PGPASSWORD: password } } : {}),
+      hide: hider(secrets),
+    });
+  };
   const names = ["dispatch", "legion", "sessions", "broker"] as const;
   for (const name of names) {
-    await run(["psql", postgres, "-qAtc", `create database ${name}`]);
+    await psql(postgres, `create database ${name}`);
     const extensions =
       "create extension if not exists vector; create extension if not exists pg_textsearch";
-    if (name === "dispatch") await run(["psql", at(name), "-qAtc", extensions]);
+    if (name === "dispatch") await psql(at(name), extensions);
   }
   return Object.fromEntries(names.map((name) => [name, at(name)])) as Services["databases"];
 }

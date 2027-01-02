@@ -11,11 +11,22 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { startBroker } from "./lib/agent-broker";
+import { type Broker, refreshTokens, startBroker } from "./lib/agent-broker";
 import { type Cluster, startCluster } from "./lib/agent-system/cluster";
-import { daemonName, namespace, startDaemon } from "./lib/agent-system/daemon";
+import { daemonConfig, daemonName, namespace, startDaemon } from "./lib/agent-system/daemon";
 import { doorsOver, planDoors, startDoors } from "./lib/agent-system/doors";
+import { Ends } from "./lib/agent-system/ends";
 import { githubNames, startGithub } from "./lib/agent-system/github";
+import {
+  daemonPort,
+  daemonSettings,
+  harnessHost,
+  harnessLogins,
+  legionRoles,
+  roleBroker,
+  start as startHarness,
+  testCertificates,
+} from "./lib/agent-system/harness";
 import { freePort, ownAddress, Processes, tell } from "./lib/agent-system/processes";
 import {
   keep,
@@ -35,7 +46,8 @@ one node, and the daemon in it. Each is a process with a log of its own. It runs
 --binaries is what scripts/e2e/agent-system-build.sh made.
 The first line of output is the directory of this run. The copy ends with COMMAND, or on SIGTERM
 without one. COMMAND finds kubectl for the copy on its PATH, and AGENT_SYSTEM names the file with
-the address of each part. Exit: COMMAND's own, or 2 when the copy did not start.
+the address of each part. Exit: COMMAND's own, or 2 when the copy did not start, or 3 in place of 0
+when legion-harness did not stop clean.
 MODEL_TOKEN_COMMAND prints the key of the model; the copy runs it again every ten minutes.
 
   --program PROGRAM        omp or claude-code, for every role of an issue but the architect (omp)
@@ -43,6 +55,8 @@ MODEL_TOKEN_COMMAND prints the key of the model; the copy runs it again every te
   --without-plugins        the pods do not have the Envoy and Legion plugins of the image
   --model URL              the base URL of Anthropic's messages API ($MODEL_GATEWAY_URL)
   --model-name NAME        the model of every agent (claude-sonnet-5-6)
+  --harness                start legion-harness beside the copy; the roles that --settings puts on
+                           the worker backend legion run in it
   --services-only          start PostgreSQL, NATS, the listener and Dispatch alone
   --addresses FILE         write where each part is, once all are healthy, as JSON
   --listen HOST            the address of each service (127.0.0.1)
@@ -64,6 +78,7 @@ const { values, positionals } = parseArgs({
     program: { ...text, default: "omp" },
     model: { ...text, default: process.env.MODEL_GATEWAY_URL ?? "http://127.0.0.1:1" },
     "model-name": { ...text, default: "claude-sonnet-5-6" },
+    harness: { type: "boolean" },
     "services-only": { type: "boolean" },
     addresses: text,
     listen: { ...text, default: "127.0.0.1" },
@@ -105,7 +120,7 @@ console.log(directory);
 const dispatchName = "dispatch.services.svc";
 const listenerName = "envoy-listener.services.svc";
 const natsName = "envoy-hub.services.svc";
-const outside = [dispatchName, listenerName, natsName, ...githubNames];
+const outside = [dispatchName, listenerName, natsName, harnessHost, ...githubNames];
 const image = `agent-system.example/legion-worker@sha256:${"0".repeat(64)}`;
 
 /** Every file and directory that the build made for the worker image, at its place there. */
@@ -138,22 +153,20 @@ const imageEnv = {
   CGO_ENABLED: "0",
 };
 
-type Broker = Awaited<ReturnType<typeof startBroker>>;
 async function writeTokens({ api }: Cluster, broker: Broker) {
-  for (const { namespace: at, account, audience, file, pod } of broker.tokens) {
-    if (pod || at === namespace) continue;
-    const asked = await api.call(
-      "POST",
-      `/api/v1/namespaces/${at}/serviceaccounts/${account}/token`,
-      {
-        apiVersion: "authentication.k8s.io/v1",
-        kind: "TokenRequest",
-        spec: { audiences: [audience], expirationSeconds: 3600 },
-      }
-    );
-    keep(`${file}.new`, asked.status.token);
-    renameSync(`${file}.new`, file);
-  }
+  await refreshTokens(
+    broker.tokens,
+    async ({ namespace: at, account, audience }) =>
+      (
+        await api.call("POST", `/api/v1/namespaces/${at}/serviceaccounts/${account}/token`, {
+          apiVersion: "authentication.k8s.io/v1",
+          kind: "TokenRequest",
+          spec: { audiences: [audience], expirationSeconds: 3600 },
+        })
+      ).status.token,
+    ({ namespace: at, account }) => at === namespace && account === daemonName,
+    () => shutdown.signal.aborted
+  );
 }
 
 async function start() {
@@ -217,11 +230,17 @@ async function start() {
       env: {},
     };
 
+  const caseSettings = values.settings ? Bun.YAML.parse(readFileSync(values.settings, "utf8")) : {};
+  const roles = values.harness ? legionRoles(caseSettings) : [];
+  const harnessTls = roles.length
+    ? await testCertificates(join(directory, "harness", "tls"))
+    : undefined;
   const github = await startGithub(processes, {
     directory,
     repository,
     listener: `http://127.0.0.1:${ports.listener}`,
     webhookSecret: settings.webhookSecret,
+    authorities: harnessTls && [harnessTls.ca],
   });
   const own = {
     processes,
@@ -232,7 +251,16 @@ async function start() {
     podEnv: { ...imageEnv, ...github.podEnv },
     hosts: outside,
   };
-  const [stores, cluster] = await Promise.all([startStores(settings), startCluster(own)]);
+  const [storesResult, clusterResult] = await Promise.allSettled([
+    startStores(settings),
+    startCluster(own),
+  ]);
+  if (clusterResult.status === "rejected") throw clusterResult.reason;
+  const cluster = clusterResult.value;
+  ends.add("pods", () => cluster.node.end());
+  if (storesResult.status === "rejected") throw storesResult.reason;
+  const stores = storesResult.value;
+  shutdown.signal.throwIfAborted();
   const party = (account: string, at = "services") => ({ namespace: at, account });
   for (const name of ["services", namespace])
     await cluster.api.make("/api/v1/namespaces", {
@@ -240,8 +268,12 @@ async function start() {
       kind: "Namespace",
       metadata: { name },
     });
-  for (const name of ["dispatch", "envoy-listener"])
-    await cluster.api.make("/api/v1/namespaces/services/serviceaccounts", {
+  for (const { namespace: at, account: name } of [
+    party("dispatch"),
+    party("envoy-listener"),
+    ...(values.harness ? Object.values(harnessLogins()) : []),
+  ])
+    await cluster.api.make(`/api/v1/namespaces/${at}/serviceaccounts`, {
       apiVersion: "v1",
       kind: "ServiceAccount",
       metadata: { name },
@@ -258,13 +290,17 @@ async function start() {
     workers: party("legion-worker", namespace),
     dispatch: party("dispatch"),
     listener: party("envoy-listener"),
+    ...(values.harness ? { logins: harnessLogins() } : {}),
   });
-  atEnd.push(() => broker.stop());
+  ends.add("broker", () => broker.dispose());
+  shutdown.signal.throwIfAborted();
   await writeTokens(cluster, broker);
-  setInterval(
+  shutdown.signal.throwIfAborted();
+  const tokenTimer = setInterval(
     () => writeTokens(cluster, broker).catch((error) => tell("tokens:", error)),
     1_200_000
   );
+  shutdown.signal.addEventListener("abort", () => clearInterval(tokenTimer), { once: true });
   const services = await startServices(
     {
       ...settings,
@@ -279,7 +315,8 @@ async function start() {
   writeFileSync(join(bin, "kubectl"), program, { mode: 0o755 });
   const kubectl = join(built, "bin/kubectl");
   await startDoors(cluster, kubectl, image, planned);
-  const daemon = await startDaemon({
+  shutdown.signal.throwIfAborted();
+  const daemonWith = {
     cluster,
     kubectl,
     services,
@@ -287,7 +324,8 @@ async function start() {
     directory,
     project,
     backend,
-    settings: values.settings ? Bun.YAML.parse(readFileSync(values.settings, "utf8")) : {},
+    settings: caseSettings,
+    signal: shutdown.signal,
     model: {
       url: doors.model,
       name: values["model-name"],
@@ -296,8 +334,53 @@ async function start() {
     addresses: { ...doors, daemonOwn, host: doorsHost, nats: `nats://${natsName}:${ports.nats}` },
     image,
     github,
+  };
+  if (harnessTls)
+    daemonConfig({
+      ...daemonWith,
+      harness: { config: daemonSettings(cluster.issuer, `${harnessHost}:1`) },
+    });
+  const starting = !values.harness
+    ? undefined
+    : startHarness({
+        commit: readFileSync(join(built, "commit"), "utf8").trim(),
+        built,
+        directory: join(directory, "harness"),
+        postgres: stores.postgres,
+        signal: shutdown.signal,
+        model: {
+          url: values.model,
+          name: values["model-name"],
+          tokenCommand: process.env.MODEL_TOKEN_COMMAND,
+        },
+        role: harnessTls && {
+          names: roles,
+          daemonUrl: `wss://${daemonOwn}:${daemonPort}/stream`,
+          api: cluster.api,
+          issuer: cluster.issuer,
+          namespace,
+          broker: roleBroker(broker),
+          tls: harnessTls,
+        },
+      });
+  if (starting)
+    ends.add("harness", async () => {
+      const started = await starting.catch(() => undefined);
+      if (!started) return;
+      harnessVerdict = "UNKNOWN";
+      const { verdict, notes } = await started.stop();
+      harnessVerdict = verdict;
+      if (verdict !== "clean") tell(`legion-harness stopped ${verdict}:`, notes.join("; "));
+    });
+  const harness = await starting;
+  shutdown.signal.throwIfAborted();
+  const daemon = await startDaemon({
+    ...daemonWith,
+    harness: harness?.daemonConfig && {
+      config: harness.daemonConfig,
+      files: harness.daemonFiles,
+    },
   });
-  atEnd.unshift(() => cluster.node.end());
   return {
     addresses: {
       ...described(services),
@@ -310,6 +393,7 @@ async function start() {
         logs: join(directory, "node/logs"),
       },
       daemon: { deployment: daemonName, ...daemon },
+      ...(harness && { harness: harness.addresses }),
     },
     env: {
       ...cluster.env,
@@ -331,38 +415,52 @@ async function start() {
       STAGING_RUN_PERSON: person,
       STAGING_RUN_GITHUB_URL: github.url,
       STAGING_RUN_BROKER_URL: broker.url,
+      ...harness?.env,
     },
   };
 }
 
-const atEnd: (() => Promise<void>)[] = [];
-const ended = new Promise<number>((resolve) => {
-  for (const signal of ["SIGTERM", "SIGINT"] as const) process.on(signal, () => resolve(0));
-});
+const ends = new Ends();
+let harnessVerdict: "clean" | "UNKNOWN" | undefined;
+const shutdown = new AbortController();
+const ended = Promise.withResolvers<number>();
+for (const signal of ["SIGTERM", "SIGINT"] as const)
+  process.on(signal, () => {
+    shutdown.abort(new Error(`the copy received ${signal}`));
+    ended.resolve(0);
+  });
 
 let code = 2;
 try {
   const began = Date.now();
-  const { addresses, env } = await Promise.race([
-    start(),
-    ended.then(() => Promise.reject(new Error("a signal ended the start"))),
-  ]);
+  const { addresses, env } = await start();
+  shutdown.signal.throwIfAborted();
   const file = values.addresses ?? join(directory, "addresses.json");
   keep(`${file}.new`, `${JSON.stringify(addresses, null, 2)}\n`);
   renameSync(`${file}.new`, file);
   tell(`ready after ${Date.now() - began} ms; ${file} says where each part is`);
-  if (positionals.length === 0) code = await ended;
+  if (positionals.length === 0) code = await ended.promise;
   else {
     const command = Bun.spawn(positionals, {
       env: { ...process.env, ...env, AGENT_SYSTEM: file },
       stdio: ["inherit", "inherit", "inherit"],
     });
-    code = await Promise.race([command.exited, ended.then(() => 143)]);
-    command.kill();
+    code = await Promise.race([command.exited, ended.promise.then(() => 143)]);
+    if (command.exitCode === null && !command.signalCode) {
+      command.kill();
+      const timeout = setTimeout(() => command.kill("SIGKILL"), 10_000);
+      try {
+        await command.exited;
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
   }
 } catch (error) {
   tell("the copy did not start:", error);
 }
-for (const end of atEnd) await end().catch((error) => tell("at the end:", error));
+shutdown.abort();
+await ends.run((part, error) => tell(`at the end of ${part}:`, error));
+if (harnessVerdict === "UNKNOWN" && code === 0) code = 3;
 await processes.end();
 process.exit(code);

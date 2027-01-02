@@ -50,6 +50,9 @@ programs() {
   go -C "$root/packages/daemon" build -o "$out/legion/bin/legiond" \
     -ldflags "-X github.com/sjawhar/legion/daemon/internal/app.revision=$commit -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$order" ./cmd/legiond
   go -C "$root/packages/daemon" build -o "$out/legion/bin/" ./cmd/legion-toolwrap ./cmd/legion-harness
+  if [[ -d "$root/packages/daemon/cmd/legion-toolreap" && "$(go -C "$root/packages/daemon" env GOOS)" == linux ]]; then
+    go -C "$root/packages/daemon" build -o "$out/legion/bin/" ./cmd/legion-toolreap
+  fi
   local name
   for name in envoy envoy-agent; do
     [ ! -d "$root/packages/envoy/cmd/$name" ] || go -C "$root/packages/envoy" build -o "$out/legion/bin/" "./cmd/$name"
