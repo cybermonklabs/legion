@@ -460,3 +460,26 @@ test("an engine directory that cannot be read: the census and gc fail with its c
     fs.chmodSync(engineDir, 0o755);
   }
 });
+
+// FreshReview6812 pass 4: an entry named as a staging directory that is a symbolic link counted the bytes of the
+// directory it names, outside the store.
+test("a staging entry that is a symbolic link counts none of the bytes of the directory it names", () => {
+  const e = env({ CODEGRAPH_BASES_GC_LOOP: "off" });
+  const store = e.CODEGRAPH_BASES_STORE;
+  fakeBase(store, gen(2), 2, MiB);
+  const before = run(["store-state", "--json"], e);
+  assert.equal(before.code, 0, before.stdout);
+  const outside = tmpdir("cgb-staging-link.");
+  fs.writeFileSync(path.join(outside, "big.bin"), Buffer.alloc(3 * MiB));
+  fs.symlinkSync(outside, path.join(basesPath(store), `.staging-${gen(5)}-999999`));
+  const census = run(["store-state", "--json"], e);
+  const [r] = census.json.repositories;
+  assert.equal(
+    r.bytes,
+    before.json.repositories[0].bytes,
+    "a link counts no bytes of the directory it names"
+  );
+  assert.equal(r.overLimit, false, "the store is within its limit");
+  run(["gc"], e);
+  assert.ok(fs.existsSync(path.join(outside, "big.bin")), "gc keeps the file outside the store");
+});

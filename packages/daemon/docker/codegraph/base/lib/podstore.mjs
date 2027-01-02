@@ -320,7 +320,8 @@ function stagingOf(repoDir) {
       reserved = Number(JSON.parse(text).bytes) || 0;
     } catch {}
     const live = hasLock ? isHeld(lock) : processAlive(s.pid);
-    return { ...s, dir, lock, reserved, live, bytes: treeBytes(dir) };
+    // entryBytes reads dir without following it: a staging entry that is a link counts nothing (review pass 4).
+    return { ...s, dir, lock, reserved, live, bytes: entryBytes(dir) };
   });
 }
 
