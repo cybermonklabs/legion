@@ -37,7 +37,7 @@ func TestAClockThatFailsAfterTheFirstTryWriteUndoesTheTry(t *testing.T) {
 			} {
 				t.Run(route+", "+kind+", "+row.name, func(t *testing.T) {
 					t.Parallel()
-					gate := storetest.NewStatementGate()
+					gate := storetest.NewBatchGate()
 					var database *store.Store
 					var served *api.ServerForTest
 					var post string

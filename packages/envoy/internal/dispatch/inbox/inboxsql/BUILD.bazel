@@ -15,6 +15,7 @@ go_library(
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/attempts",
         "//packages/envoy/internal/dispatch/checkins",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/model",

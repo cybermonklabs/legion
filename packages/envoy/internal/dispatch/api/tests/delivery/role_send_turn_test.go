@@ -350,7 +350,7 @@ func TestALostSendIsStillKnownAfterAReadThatFailedAndASecondStop(t *testing.T) {
 	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
-			gate := storetest.NewStatementGate()
+			gate := storetest.NewBatchGate()
 			rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) { input.Tracer = gate })
 			post := rig.seed(t, kind)
 			rig.reads.set(readFails)

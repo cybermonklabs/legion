@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -118,8 +119,8 @@ func (rig *postRig) endKept(t *testing.T, post listenerwire.DispatchPost, forwar
 		return
 	}
 	defer tx.Rollback(t.Context())
-	end := store.KeptDeliveryExpiry{EnvelopeID: keptEnvelope, Role: servedRole, PostKind: post.Kind, PostID: post.ID}
-	if err := store.RecordKeptDeliveryExpiry(t.Context(), tx, end, forwardUnconfirmed); err != nil {
+	end := attempts.KeptCopy{EnvelopeID: keptEnvelope, Role: servedRole, PostID: post.ID}
+	if err := attempts.KeptCopyEnded(t.Context(), tx, end, forwardUnconfirmed); err != nil {
 		t.Errorf("record the end of the copy: %v", err)
 		return
 	}
@@ -285,12 +286,12 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 		`, post.ID)
 		rig.Exec(t, `
 			create function refuse_the_record() returns trigger language plpgsql as $$ begin raise exception 'the process is gone'; end $$;
-			create trigger refuse_the_record before update of state on delivery_intents for each row execute function refuse_the_record()
+			create trigger refuse_the_record before update of send_outcome on comment_deliveries for each row execute function refuse_the_record()
 		`)
 		if err := testserver.RelayOnce(t, rig.server, rig.database, post.ID); err == nil || !strings.Contains(err.Error(), "the process is gone") {
 			t.Fatalf("the relay that cannot record its send answered %v, want the record's failure", err)
 		}
-		rig.Exec(t, `drop trigger refuse_the_record on delivery_intents`)
+		rig.Exec(t, `drop trigger refuse_the_record on comment_deliveries`)
 		neverAnswered("75 hours", "73 hours")(t, rig, post)
 	}
 	const (
