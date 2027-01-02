@@ -39,6 +39,11 @@ const (
 // This test restores the backup, not Keeper's log after a crash.
 const backupTestKeeperSettings = "<coordination_settings><force_sync>false</force_sync></coordination_settings>"
 
+// A backup of the source store, restored on one replica of a new store, gives both replicas every row the source
+// held and every row stored on the new store since. Each server holds its refreshable views from its migration to
+// the end, so no refresh writes between the count and the backup or to the restored store before it is counted
+// (events.issue_ci_parts_refresh writes every 30 seconds while an issue is stale), and the test writes the rows of
+// events.issue_ci_parts itself.
 func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	binary := os.Getenv("EVENTSTORE_CLICKHOUSE")
 	wgetBinary := "wget"
@@ -111,12 +116,16 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 		t.FailNow()
 	}
 	source.exec(t, "default", "", "SYSTEM RELOAD USERS")
+	source.holdRefreshes(t)
+	writer.holdRefreshes(t)
 	insertRows(t, source, passwords.BusWriter)
+	insertCIParts(t, source)
 	snapshots := source.snapshots(t)
 	want := source.counts(t)
 	maps.Copy(want, source.snapshotRows(t, snapshots))
 	require.Positive(t, want["events.bus"], "the store holds the bus's rows")
 	require.Positive(t, want["events.github_rate"], "the store holds a typed table's rows")
+	require.Equal(t, ciPartRows, want["events.issue_ci_parts"], "the store holds the CI parts' rows the test wrote, and no refresh wrote more")
 
 	script := filepath.Join(t.TempDir(), eventstore.BackupScriptFile)
 	require.NoError(t, os.WriteFile(script, []byte(eventstore.BackupScript()), 0o644))
@@ -152,6 +161,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	// A joining replica loads the final schema from Keeper rather than running every migration's DDL in lockstep.
 	restorer := startReplica(0)
 	restorer.exec(t, "default", "", "SYSTEM SYNC DATABASE REPLICA events")
+	restorer.holdRefreshes(t)
 	t.Logf("loading the schema on the second replica took %s", time.Since(started))
 	const later = 5
 	writer.exec(t, eventstore.BusWriterUser, passwords.BusWriter, fmt.Sprintf(
@@ -168,6 +178,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 		for _, table := range strings.Fields(r.query(t, "default", "", "SELECT name FROM system.tables WHERE database = 'events' AND engine LIKE 'Replicated%'")) {
 			r.exec(t, "default", "", "SYSTEM SYNC REPLICA events.`"+table+"`")
 		}
+		require.Equal(t, "[]", r.unheldRefreshes(t), "the restore leaves %s's refreshes held", r.name)
 		counts := r.counts(t)
 		maps.Copy(counts, r.snapshotRows(t, snapshots))
 		delete(counts, "events.legion_schema_versions")
@@ -211,6 +222,31 @@ func insertRows(t *testing.T, s *server, password string) {
 		"INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow {\"stream\": \"ENVOY_NOTIFICATIONS\", \"subject\": %s, \"body\": %s}", subject, body))
 	s.exec(t, eventstore.BusWriterUser, password,
 		"INSERT INTO events.bus_in (stream, subject, body) SELECT 'ENVOY_NOTIFICATIONS', 'notifications.envoy.backup_test._', concat('{\"n\":', toString(number), '}') FROM numbers(1000)")
+}
+
+const ciPartRows = 2
+
+func insertCIParts(t *testing.T, s *server) {
+	t.Helper()
+	s.exec(t, "default", "", "INSERT INTO events.issue_ci_parts (project, issue_key, part_count, part, computed_at, through, groups, weight, repo, number) "+
+		"SELECT 'BACKUP', 'BACKUP-1', 1, 0, now64(3, 'UTC'), (now64(3, 'UTC'), 'BACKUP', 'BACKUP-1'), 2, 3, repo, number "+
+		"FROM values('repo String, number UInt64', ('', 0), ('example/backup', 7))")
+}
+
+func (s *server) holdRefreshes(t *testing.T) {
+	t.Helper()
+	require.NotEqual(t, "0", s.query(t, "default", "", "SELECT count() FROM system.view_refreshes WHERE database = 'events'"),
+		"%s lists the refreshable views of events", s.name)
+	s.exec(t, "default", "", "SYSTEM STOP VIEWS")
+	testwait.Until(t, "every refreshable view of "+s.name+" to stop", func() (string, bool) {
+		unheld := s.unheldRefreshes(t)
+		return unheld, unheld == "[]"
+	})
+}
+
+func (s *server) unheldRefreshes(t *testing.T) string {
+	t.Helper()
+	return s.query(t, "default", "", "SELECT groupArray(view) FROM system.view_refreshes WHERE database = 'events' AND status != 'Disabled'")
 }
 
 func runBackup(t *testing.T, script string, s *server, client, endpoint, api string) (string, error) {
