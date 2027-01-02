@@ -73,6 +73,7 @@ import {
   uploadIssueFile,
   withOpenedAsk,
 } from "./api";
+import { keepTodaysConversation } from "./conversation-option";
 import { coveredPresses, pressFaults, wordsUnder } from "./design-audits";
 import { holdFirstRequest } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
@@ -3160,12 +3161,12 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
       const issue = await createIssue({ project: "CORE", title: "Facts that follow the focus" });
       const first = await createComment(
         issue.key,
-        { body: "The first row's words." },
+        { body: "The first row's words.", under: `dispatch://${issue.key}` },
         { login: "bob" }
       );
       const second = await createComment(
         issue.key,
-        { body: "The second row's words." },
+        { body: "The second row's words.", under: `dispatch://${issue.key}` },
         { login: "bob" }
       );
       return { first: first.id, key: issue.key, second: second.id };
@@ -5113,7 +5114,7 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       const issue = await createIssue({ project: "CORE", title: "A question reworded once" });
       const ask = await createAsk(
         issue.key,
-        { question: "Which store holds the drafts?" },
+        { question: "Which store holds the drafts?", under: `dispatch://${issue.key}` },
         factsAsker
       );
       await editAsk(ask.id, { question: "Which store holds a reply's drafts?" }, factsAsker);
@@ -7133,6 +7134,7 @@ test("a handoff page address opens its entry in the history @phone", async ({ br
   }
 
   const bob = await asUser(browser, "bob");
+  await keepTodaysConversation(bob, "bob");
   try {
     const page = await bob.newPage();
     await page.goto(`/issues/${seeded.key}/handoffs/${seeded.today}`);
