@@ -3,6 +3,7 @@ import { Button } from "@legion/design/ui";
 import { createContext, type ReactNode, useContext } from "react";
 import type { MoreRowProps } from "../../components/BarAction";
 import { heldPress } from "../../components/held-press";
+import type { PlainHeadlineReads } from "../refs/plain-text";
 import type { InboxShow } from "../refs/routes";
 import { RowsLeftContext } from "./rows-left";
 import { ThreadLine, useThreadLine } from "./ThreadTitle";
@@ -66,7 +67,7 @@ export function useMutedInDone(thread: MyReplyRow | undefined): boolean {
 }
 
 export function useMuteRow(thread: MyReplyRow | undefined): {
-  reads: ReactNode;
+  reads: PlainHeadlineReads;
   row: MoreRowProps | undefined;
 } {
   const dismiss = useContext(RowDismissContext);

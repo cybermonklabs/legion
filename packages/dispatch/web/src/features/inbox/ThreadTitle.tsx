@@ -7,7 +7,7 @@ import { useAgentText } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { plainHeadlineText } from "../refs/markdown-engine";
 import { EditedMark } from "../refs/PostMarks";
-import { usePlainHeadline } from "../refs/plain-text";
+import { type PlainHeadlineReads, usePlainHeadline } from "../refs/plain-text";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { EMPTY_CUT } from "../refs/task-comments";
@@ -25,7 +25,7 @@ export function threadSubjectSource(thread: MyReplyRow): TextSource | undefined 
 
 export function useThreadLine(thread: MyReplyRow | undefined): {
   line: string | undefined;
-  reads: ReactNode;
+  reads: PlainHeadlineReads;
 } {
   const agent = useAgentText(thread?.deleted_at, thread?.deleted_by);
   const deleted = thread === undefined ? null : postDeletion(thread);
@@ -35,9 +35,10 @@ export function useThreadLine(thread: MyReplyRow | undefined): {
     surface: "inbox-thread-title",
     taskComments: EMPTY_CUT,
   });
-  return deleted === null
-    ? { line: plainHeadlineText(text), reads }
-    : { line: deletedLineText(deleted, agent), reads: null };
+  return {
+    line: deleted === null ? plainHeadlineText(text) : deletedLineText(deleted, agent),
+    reads,
+  };
 }
 
 export function ThreadLine({
