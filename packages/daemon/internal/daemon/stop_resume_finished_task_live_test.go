@@ -40,7 +40,7 @@ func TestAResumedRootContinuesItsStoppedReviewAndDoesNotRunItsFinishedImplementa
 		t.Fatalf("premise: the review's attempt %s must be in the workflow of %s: %+v", review.Attempt, root, before.Attempts)
 	}
 
-	r.person(http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"status": "backlog"}, http.StatusOK, nil)
+	r.person(http.MethodPatch, "/api/v2/issues/"+root, map[string]any{"status": "backlog"}, http.StatusOK, nil)
 	testwait.Eventually(t, "the release of "+string(reviewer), func() bool {
 		_, releases := processEnds(r.rt, reviewer)
 		return releases > 0
@@ -48,7 +48,7 @@ func TestAResumedRootContinuesItsStoppedReviewAndDoesNotRunItsFinishedImplementa
 	r.waitPhaseOf(root, phase.Done)
 	from := len(r.rt.Calls())
 
-	r.person(http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"status": "todo"}, http.StatusOK, nil)
+	r.person(http.MethodPatch, "/api/v2/issues/"+root, map[string]any{"status": "todo"}, http.StatusOK, nil)
 	testwait.Eventually(t, "the re-admission of "+root+" on its person's todo", func() bool {
 		got, ok := r.d.state().Issues[root]
 		return ok && got.Phase != phase.Done

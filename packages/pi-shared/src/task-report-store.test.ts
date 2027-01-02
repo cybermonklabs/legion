@@ -101,6 +101,7 @@ function reporting(session: string, hold = 30_000, publishWait?: TaskReportWaitP
     await held.promise;
   };
   let inbox = true;
+  let checkoutMoved = false;
   const tellAgent = (message: string) => {
     if (!inbox) throw new Error("the inbox is closed");
     told.push(message);
@@ -123,7 +124,10 @@ function reporting(session: string, hold = 30_000, publishWait?: TaskReportWaitP
     },
     build: { name: "@sjawhar/pi-legion", version: "1.0.0", pluginContract: 60 },
     env,
-    handoffReport: async (_issue, _role, report) => ({ commit, report: report ?? "" }),
+    handoffReport: async (_issue, _role, report) => {
+      if (checkoutMoved) throw new Error("the checkout moved past the reported head");
+      return { commit, report: report ?? "" };
+    },
     branchHead: async () => "",
     dispatch,
     tellAgent,
@@ -142,6 +146,9 @@ function reporting(session: string, hold = 30_000, publishWait?: TaskReportWaitP
     },
     inboxOpen(open: boolean) {
       inbox = open;
+    },
+    moveCheckout() {
+      checkoutMoved = true;
     },
     holding: () => settled("the sender to wait", holding.promise),
     wake(at = clock) {
@@ -167,10 +174,10 @@ function reporting(session: string, hold = 30_000, publishWait?: TaskReportWaitP
           },
         })
       ),
-    replay: () =>
+    replay: (launched: NodeJS.ProcessEnv = {}) =>
       replayPendingTaskReports({
         session,
-        env,
+        env: { ...env, ...launched },
         dispatch,
         tellAgent,
         sleep,
@@ -296,9 +303,6 @@ for (const winner of ["original", "correction"] as const) {
       expect(session.rows("settled_reports")).toBe(1);
       expect(session.rows("pending_reports")).toBe(1);
       const repeatCorrection = session.report("Same correction, reworded.", correctedPull);
-      const third = session.report("Another correction.", { ...pull, number: 18 });
-      expect(await third).toEqual(accepted);
-      expect(session.sent.slice(4)).toEqual([original]);
       const results = Promise.allSettled([corrected, repeatCorrection]);
       correctionRetry.resolve(conflict());
       expect(await results).toEqual([
@@ -315,13 +319,211 @@ for (const winner of ["original", "correction"] as const) {
     expect(session.rows("pending_reports")).toBe(0);
     expect(session.told).toEqual(winner === "original" ? [] : [DIFFERENT_REPORT]);
     session.answers(() => Response.json(accepted));
-    expect(await session.report("Implemented.", correctedPull)).toEqual(accepted);
+    expect(
+      await session.report("Implemented.", winner === "original" ? pull : correctedPull)
+    ).toEqual(accepted);
     const winnerKey = session.sent[winner === "original" ? 1 : 2]?.key;
-    expect(session.sent.slice(winner === "original" ? 5 : 3).map((request) => request.key)).toEqual(
+    expect(session.sent.slice(winner === "original" ? 4 : 3).map((request) => request.key)).toEqual(
       [winnerKey]
     );
   });
 }
+
+// Dispatch keeps one report for each launch, so the receipt it keeps answers each later call of the
+// launch: one with other text, and one with a changed body and pull request, as the late-completion
+// live test repeats a tester's report (late_completion_live_test.go). Each asks again under the kept
+// report's key, so Dispatch answers the receipt it holds, and nothing new is saved.
+test("a kept receipt answers a later call of the launch with other text or a changed body", async () => {
+  const session = reporting("ses_second_report_after_receipt");
+  const probe = {
+    ...session.receipt,
+    summary: "probe",
+    body: JSON.stringify({ head: commit, note: "Implemented." }),
+    pull_request: undefined,
+  };
+  let probeKey: string | null | undefined;
+  session.answers(() => {
+    const request = session.sent.at(-1);
+    probeKey ??= request?.key;
+    return request?.key === probeKey ? Response.json(probe) : conflict();
+  });
+  expect(await session.report("probe", null)).toEqual(probe);
+  expect(session.rows("settled_reports")).toBe(1);
+
+  expect(await session.report("probe, reported again", null)).toEqual(probe);
+  expect(await session.report()).toEqual(probe);
+  const keys = session.sent.map((request) => request.key);
+  expect(probeKey).toBeString();
+  expect(keys).toEqual([probeKey ?? null, probeKey ?? null, probeKey ?? null]);
+  expect(session.rows("pending_reports")).toBe(0);
+  expect(session.rows("settled_reports")).toBe(1);
+});
+
+test("a refusal answers only its own report, so the corrected report goes to Dispatch under its own key", async () => {
+  const session = reporting("ses_refused_then_corrected");
+  const nameIt =
+    "a task result pull request requires an exact repository, number and reported commit";
+  const refusal = () => Response.json({ code: "RUN_REPORT_INPUT", error: nameIt }, { status: 400 });
+  session.answers(refusal);
+  await expect(session.report("probe", null)).rejects.toThrow(nameIt);
+  expect(session.rows("refused_reports")).toBe(1);
+
+  session.answers(() => Response.json(session.receipt));
+  expect(await session.report()).toEqual(session.receipt);
+  expect(session.sent).toHaveLength(2);
+  expect(session.sent[1]?.key).not.toBe(session.sent[0]?.key);
+  expect(JSON.parse(session.sent[1]?.body ?? "{}").pull_request).toEqual(pull);
+
+  session.answers(refusal);
+  await expect(session.report("probe", null)).rejects.toThrow(nameIt);
+  const keys = session.sent.map((request) => request.key);
+  expect(keys).toHaveLength(3);
+  expect(keys[2]).toBe(keys[0]);
+});
+
+// A report that names no pull request waits for Dispatch, and the agent reports again with the pull
+// request, which is a different report: it waits beside the first. Dispatch takes the first. A repeat
+// of the first gets its receipt under its key, and the report with the pull request hears Dispatch's
+// conflict.
+test("a kept receipt answers its own report again while a different report of the launch waits for Dispatch", async () => {
+  const session = reporting("ses_repeat_beside_pending");
+  const probe = {
+    ...session.receipt,
+    summary: "probe",
+    body: JSON.stringify({ head: commit, note: "Implemented." }),
+    pull_request: undefined,
+  };
+  const heldProbe = Promise.withResolvers<Response>();
+  const heldPull = Promise.withResolvers<Response>();
+  let probeKey: string | null | undefined;
+  session.answers(() => {
+    const request = session.sent.at(-1);
+    probeKey ??= request?.key;
+    if (request?.key !== probeKey) return heldPull.promise;
+    return session.sent.length === 1 ? heldProbe.promise : Response.json(probe);
+  });
+  const first = session.report("probe", null);
+  await until("the report with no pull request to reach Dispatch", () => session.sent.length === 1);
+  const different = session.report();
+  await until(
+    "the report with the pull request to reach Dispatch",
+    () => session.sent.length === 2
+  );
+  expect(session.sent[1]?.key).not.toBe(probeKey);
+  heldProbe.resolve(Response.json(probe));
+  expect(await first).toEqual(probe);
+
+  expect(await session.report("probe", null)).toEqual(probe);
+  expect(probeKey).toBeString();
+  expect(session.sent.slice(2).map((request) => request.key)).toEqual([probeKey ?? null]);
+  heldPull.resolve(conflict());
+  await expect(different).rejects.toThrow(DIFFERENT_REPORT);
+});
+
+test("a pending report takes no call whose pull request has other IDs", async () => {
+  const session = reporting("ses_pending_pull_ids_corrected");
+  const first = Promise.withResolvers<Response>();
+  const second = Promise.withResolvers<Response>();
+  session.answers(() => (session.sent.length === 1 ? first.promise : second.promise));
+  const original = session.report();
+  await until("the original report to reach Dispatch", () => session.sent.length === 1);
+
+  const correctedPull = { ...pull, pull_id: 724 };
+  const corrected = session.report("Implemented.", correctedPull);
+  await until("the corrected report to reach Dispatch", () => session.sent.length === 2);
+  expect(session.sent[1]?.key).not.toBe(session.sent[0]?.key);
+  expect(JSON.parse(session.sent[1]?.body ?? "{}").pull_request).toEqual(correctedPull);
+
+  first.resolve(conflict());
+  second.resolve(Response.json({ ...session.receipt, pull_request: correctedPull }));
+  await Promise.allSettled([original, corrected]);
+});
+
+test("a report replaced while its answer is lost keeps its key, so a call with it again reads Dispatch's receipt", async () => {
+  const session = reporting("ses_replaced_keeps_its_key");
+  session.answers(() =>
+    Response.json({ code: "DISPATCH_UNAVAILABLE", error: "Try again." }, { status: 503 })
+  );
+  await expect(session.report()).rejects.toThrow("Dispatch did not confirm the task report");
+  const firstKey = session.sent[0]?.key;
+  session.answers(() =>
+    session.sent.at(-1)?.key === firstKey ? Response.json(session.receipt) : conflict()
+  );
+
+  const otherIDs = { ...pull, pull_id: 724 };
+  await expect(session.report("Implemented.", otherIDs)).rejects.toThrow(DIFFERENT_REPORT);
+  expect(session.sent[1]?.key).not.toBe(firstKey);
+  expect(JSON.parse(session.sent[1]?.body ?? "{}").pull_request).toEqual(otherIDs);
+
+  expect(await session.report()).toEqual(session.receipt);
+  expect(session.sent.slice(2).map((request) => request.key)).toEqual([firstKey]);
+  expect(session.rows("settled_reports")).toBe(1);
+  expect(session.rows("pending_reports")).toBe(0);
+});
+
+test("a report replaced while its answer is lost is sent again from a checkout that moved on", async () => {
+  const session = reporting("ses_replaced_checkout_moved");
+  session.answers(otherUnavailable);
+  await expect(session.report()).rejects.toThrow("Dispatch did not confirm the task report");
+  const firstKey = session.sent[0]?.key;
+  session.answers(() =>
+    session.sent.at(-1)?.key === firstKey ? Response.json(session.receipt) : conflict()
+  );
+  await expect(session.report("Implemented.", { ...pull, pull_id: 724 })).rejects.toThrow(
+    DIFFERENT_REPORT
+  );
+
+  session.moveCheckout();
+  expect(await session.report()).toEqual(session.receipt);
+  expect(session.sent.at(-1)?.key).toBe(firstKey);
+  expect(session.rows("pending_reports")).toBe(0);
+});
+
+test("a replaced report keeps its key against a later pending report that names its pull request", () => {
+  const env = { DISPATCH_STATE_DIR: stateDirectory() };
+  const store = new TaskReportStore(env, "ses_replaced_twice");
+  const identity: TaskReportIdentity = ["ses_replaced_twice", "LEGION-208", run, 1, binding, null];
+  const save = (summary: string, pullRequest: typeof pull) =>
+    store.save(identity, "reports", summary, {
+      launch: 1,
+      binding_id: binding,
+      summary,
+      pull_request: pullRequest,
+    });
+  const first = save("First.", pull);
+  save("Second.", correction);
+  const third = save("Third.", pull);
+
+  expect(store.find(identity, "First.", pull)?.submission).toBe(first.submission);
+  expect(save("First.", pull).submission).toBe(first.submission);
+  expect(store.find(identity, "Third.", pull)?.submission).toBe(third.submission);
+});
+
+test("a replaced report that Dispatch refuses for good answers a call with it again and leaves its replacement pending", async () => {
+  const session = reporting("ses_replaced_then_refused");
+  const firstAnswer = Promise.withResolvers<Response>();
+  const secondAnswer = Promise.withResolvers<Response>();
+  session.answers(() => (session.sent.length === 1 ? firstAnswer.promise : secondAnswer.promise));
+  const original = session.report();
+  await until("the original report to reach Dispatch", () => session.sent.length === 1);
+  const firstKey = session.sent[0]?.key;
+  const otherIDs = { ...pull, pull_id: 724 };
+  const replacement = session.report("Implemented.", otherIDs);
+  await until("the replacement to reach Dispatch", () => session.sent.length === 2);
+  firstAnswer.resolve(conflict());
+  await expect(original).rejects.toThrow(DIFFERENT_REPORT);
+
+  session.answers(conflict);
+  await expect(session.report()).rejects.toThrow(DIFFERENT_REPORT);
+  expect(session.sent.at(-1)?.key).toBe(firstKey);
+  expect(session.rows("pending_reports")).toBe(1);
+
+  const accepted = { ...session.receipt, pull_request: otherIDs };
+  secondAnswer.resolve(Response.json(accepted));
+  await expect(replacement).resolves.toEqual(accepted);
+  expect(session.rows("settled_reports")).toBe(1);
+  expect(session.rows("pending_reports")).toBe(0);
+});
 
 test("an agent joining replay before Dispatch's exact 409 gets the conflict", async () => {
   const session = reporting("ses_joined_replay_conflict");
@@ -502,6 +704,29 @@ test("a restart sends a saved report through the same sender: the call answers a
     expect.stringContaining(UNCONFIRMED),
     expect.stringContaining(UNCONFIRMED),
   ]);
+});
+
+test("a refusal of a report that an earlier process saved tells an agent that the launcher runs to send it with dispatch report", async () => {
+  const told = async (launched: NodeJS.ProcessEnv) => {
+    const session = reporting(`ses_refused_at_replay_${Object.keys(launched).length}`);
+    session.answers(otherUnavailable);
+    await expect(session.report()).rejects.toThrow("Dispatch did not confirm the task report");
+    session.answers(refused);
+    await session.replay(launched);
+    await until("the agent to be told", () => session.told.length > 0);
+    expect(session.told).toHaveLength(1);
+    return session.told[0] ?? "";
+  };
+  const legionTool = /legion[`]* tool|handoff_complete|task_report/;
+  const plugin = await told({});
+  expect(plugin).toContain("RUN_REPORT_CONFLICT: the run ended");
+  expect(plugin).toContain("call handoff_complete again with the same task_report.");
+  const launcher = await told({ ENVOY_LAUNCHER_SOCKET: "/run/envoy/launcher.sock" });
+  expect(launcher).toContain("RUN_REPORT_CONFLICT: the run ended");
+  expect(launcher).toContain(
+    "correct what Dispatch names and send the report again with `dispatch report`, as the end of your task's text says."
+  );
+  expect(launcher).not.toMatch(legionTool);
 });
 
 test("only the work whose report waits for Dispatch counts as reported", async () => {

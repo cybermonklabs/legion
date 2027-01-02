@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  Dispatch's database loses places that no server from `legion-envoy-v92.0.0` on uses. The tables `graph_copies_run`, `task_run_starts_fill_unreadable`, `merge_window_code_owners`, `merge_window_file_bootstrap_budget` and `merge_window_file_failures` go. So do 21 columns of `pull_request_window_facts`, `merge_bot_staging_pushes`, `merge_bot_stagings`, `merge_window_repositories`, `merge_window_repairs` and `pull_request_heads`, two indexes of `merge_bot_stagings`, and the functions `comment_watermark_bump` and `merge_window_journal_dispatch_changes`. A `worker` process drops the indexes `check_states_unpublished` and `check_state_sets_unpublished` after it starts to serve. A saved query that names one of these places fails from now on; the migrations `20270102030620` to `20270102030627` list them. No server used `graph_copies_run`, only the command `envoy-dispatch graph-copies` of releases before `legion-envoy-v102.0.0`: it fails once this release has migrated the database, and no rollback needs it.
+time: 2027-01-02T03:06:20Z
+custom:
+  Issue: unused-tables-and-columns

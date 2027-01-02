@@ -109,7 +109,7 @@ func (w *wakes) passed(place native.FanoutPlace) {
 
 func (w *wakes) oweReady(s *session, list StoredList) {
 	if w != nil && list.Entry.Kind == route.EntryList && w.c.isNewer(s.named, list) {
-		s.row.ReadyOwed = w.notices.OweReady(s.name, native.FanoutListID{LogSeq: list.Entry.Seq, WriteID: list.Entry.WriteID})
+		s.row.ReadyOwed = w.notices.OweReady(s.name, native.FanoutListID{LogSeq: list.ownSeq(), WriteID: list.Entry.WriteID})
 	}
 }
 

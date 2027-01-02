@@ -154,9 +154,9 @@ func TestEachLimitScopeIsNamedForTheMessageThatCarriesItsHold(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the client of an App with no numeric id: %v", err)
 	}
-	cancel, err := NewCancelClient(&auth.AppConfig{ID: 5151, ClientID: "Iv1.cancel", PEM: pemText}, "")
+	other, err := New(&auth.AppConfig{ID: 5151, ClientID: "Iv1.other", PEM: pemText}, "", WithAppIDScope(5151))
 	if err != nil {
-		t.Fatalf("the cancel App's client: %v", err)
+		t.Fatalf("the other App's client: %v", err)
 	}
 	app := func(id string, stops githubrate.Stops, name string) ratelimit.Held {
 		return ratelimit.Held{Key: githubrate.AppKey(id), Kind: githubrate.ScopeApp, ID: id, Stops: stops, StopsName: name}
@@ -182,10 +182,10 @@ func TestEachLimitScopeIsNamedForTheMessageThatCarriesItsHold(t *testing.T) {
 		{primary, AppIDScope(5151), ratelimit.Held{}, false},
 		{primary, "redelivery", ratelimit.Held{}, false},
 		{unnumbered, AppScope, app("Iv1.e2e", githubrate.StopsAll, ""), true},
-		{cancel.client, AppIDScope(5151), app("5151", githubrate.StopsAll, ""), true},
-		{cancel.client, InstallationScope(7), installation("7", githubrate.StopsAll, ""), true},
-		{cancel.client, AppScope, ratelimit.Held{}, false},
-		{cancel.client, GraphQLScope, ratelimit.Held{}, false},
+		{other, AppIDScope(5151), app("5151", githubrate.StopsAll, ""), true},
+		{other, InstallationScope(7), installation("7", githubrate.StopsAll, ""), true},
+		{other, AppScope, ratelimit.Held{}, false},
+		{other, GraphQLScope, ratelimit.Held{}, false},
 	} {
 		got, found := row.client.heldScope(row.scope)
 		if found != row.found || got != row.want {

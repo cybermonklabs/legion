@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch's GitHub compare reads no longer fail where a commit has a long message.
+  GitHub sends each commit object of a compare answer whole, with its signed text, on every page, so one long squash message put the answer past the 1 MiB response limit.
+  The merge window then could not read whether a test merge's base is in the default branch, and a pass could not move its base past that commit.
+  The reads now keep only the status and the merge base as the answer arrives, within a 16 MiB transfer bound.
+time: 2027-01-02T07:47:44Z
+custom:
+    Issue: INFRA-7964

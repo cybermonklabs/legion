@@ -1288,6 +1288,14 @@ export const LegionStateResponse = /* @__PURE__ */ lazySchema("LegionStateRespon
     pendingStatusWrites: z.array(legionPendingStatusWrite).optional(),
     heldOutboxRows: z.array(legionHeldOutboxRow).optional(),
     wakesWaiting: z.array(legionWakeWaiting).optional(),
+    capacityHold: z
+      .object({
+        until: timestamp,
+        cause: z.array(z.object({ claim: z.string(), status: z.number().int(), at: timestamp })),
+        heldWakes: z.number().int().nonnegative(),
+        heldAdmissions: z.number().int().nonnegative(),
+      })
+      .optional(),
     claimsToRefresh: z.number().int().nonnegative().optional(),
     paused: legionPaused.optional(),
     lastPause: legionEndedPause.optional(),

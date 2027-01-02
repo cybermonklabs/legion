@@ -62,7 +62,6 @@ func newTracedTurnProcess(t *testing.T, database *Store, name string, limits Tur
 	})
 }
 
-// newTurnProcessWith is newTurnProcess whose pool's configuration edit changes first.
 func newTurnProcessWith(t *testing.T, database *Store, name string, limits TurnLimits, edit func(*pgxpool.Config)) *turnProcess {
 	t.Helper()
 	config := database.Pool.Config()
@@ -118,6 +117,18 @@ func (p *turnProcess) awaitCounts(what string, want turnCounts) {
 	testwait.Until(p.t, fmt.Sprintf("%s: %+v in %s", what, want, p.name), func() (turnCounts, bool) {
 		got := p.counts()
 		return got, got == want
+	})
+}
+
+func (p *turnProcess) awaitAtLock(what string, database *Store) {
+	p.t.Helper()
+	testwait.Eventually(p.t, what+" to wait for a lock in PostgreSQL", func() bool {
+		var stands bool
+		if err := database.Pool.QueryRow(context.Background(), `select exists (select from pg_stat_activity
+			where datname = current_database() and application_name = $1 and wait_event_type = 'Lock')`, p.name).Scan(&stands); err != nil {
+			p.t.Fatalf("read where %s stands: %v", p.name, err)
+		}
+		return stands
 	})
 }
 
@@ -643,12 +654,30 @@ func TestAWaitThatIsCancelledAgainAndAgainStillEndsAtItsLimit(t *testing.T) {
 	process.requireNobodyLeft()
 }
 
+type heldTurnRefusal struct {
+	stepSight
+	successorsPlaced <-chan struct{}
+}
+
+func (h *heldTurnRefusal) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	if ReadSQLState(data.Err).Is(pgerrcode.QueryCanceled) {
+		select {
+		case <-h.successorsPlaced:
+		case <-ctx.Done():
+		}
+	}
+}
+
 func TestARefusedWriterFreesTheWritersBehindIt(t *testing.T) {
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(3)
 	limits := defaultTurnLimits
 	limits.Wait = time.Second
-	process := newTurnProcess(t, database, "turn-refused", limits)
+	// Keep the first writer in line even if PostgreSQL times out before its successors arrive.
+	successorsPlaced := make(chan struct{})
+	allowRefusal := sync.OnceFunc(func() { close(successorsPlaced) })
+	defer allowRefusal()
+	process := newTracedTurnProcess(t, database, "turn-refused", limits, &heldTurnRefusal{successorsPlaced: successorsPlaced})
 	holdOutside(t, database, issues[0])
 	refused := process.start(turnRequestContext(t), "the writer of the first two issues", func(ctx context.Context, tx pgx.Tx) error {
 		return LockOwners(ctx, tx, issues[0], issues[1])
@@ -660,6 +689,7 @@ func TestARefusedWriterFreesTheWritersBehindIt(t *testing.T) {
 	process.awaitCounts("the second writer behind it", turnCounts{inLine: 1, inMemory: 1})
 	third := process.start(turnBackground(t), "the writer of the last issue", lockEach(issues[2]))
 	process.awaitCounts("the third writer behind the second", turnCounts{inLine: 1, inMemory: 2})
+	allowRefusal()
 	got := testwait.Receive(t, "the first writer to be refused", refused)
 	var refusal *TurnRefusedError
 	if !errors.As(got.err, &refusal) || refusal.Full || refusal.Owner.Kind != OwnerIssue {

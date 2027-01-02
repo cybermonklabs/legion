@@ -523,6 +523,22 @@ func (r Reads) BranchHead(ctx context.Context, repo, branch string) (string, err
 	return r.client.Branch(ctx, token, owner, name, branch)
 }
 
+// WorkflowsTree reads the tree object id of .github/workflows at the commit sha, with one subtree
+// read; a commit without the directory answers "". Two commits hold the same workflow files where
+// their ids are equal.
+func (r Reads) WorkflowsTree(ctx context.Context, repo, sha string) (string, error) {
+	ctx, owner, name, err := botRepo(ctx, repo)
+	if err != nil {
+		return "", err
+	}
+	token, err := r.client.RepositoryToken(ctx, owner, name)
+	if err != nil {
+		return "", err
+	}
+	dir, err := r.client.Dir(ctx, token, owner, name, sha, ".github/workflows", nil)
+	return dir.SHA, err
+}
+
 func (r Reads) checkApp() (int64, error) {
 	app := r.client.AppID()
 	if r.writer != nil {
