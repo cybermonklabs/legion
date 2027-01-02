@@ -1,133 +1,116 @@
 package api
 
 import (
-	"encoding/json"
+	"context"
+
 	"fmt"
-	"maps"
+
 	"net/http"
 	"reflect"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type sessionAddressing interface {
-	sessionsAddressed(r *http.Request) []string
-}
-
-var sessionAddressingType = reflect.TypeFor[sessionAddressing]()
-
-func bodyTypes(body requestBody) []reflect.Type {
-	var types []reflect.Type
-	for _, value := range append(slices.Collect(maps.Values(body.Arms)), body.Type) {
-		if value != nil {
-			types = append(types, reflect.TypeOf(value))
-		}
+// sessionsAddressedBy asks a pointer to body, so that it finds the method of either receiver.
+func sessionsAddressedBy(body any, r *http.Request) []string {
+	value := reflect.New(reflect.TypeOf(body))
+	value.Elem().Set(reflect.ValueOf(body))
+	if addressing, ok := value.Interface().(routing.SessionAddressing); ok {
+		return addressing.SessionsAddressed(r)
 	}
-	return types
+	return nil
 }
 
-func addressesSessions(body requestBody) bool {
-	return slices.ContainsFunc(bodyTypes(body), func(typ reflect.Type) bool { return typ.Implements(sessionAddressingType) })
-}
-
-// is 403 OAUTH_SCOPE_REQUIRED naming the scope, under the challenge refuseMissingScope gives it; a
-func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	rules, sessions := route.Authorities, addressesSessions(route.Body)
-	method, pattern := route.Method, route.Pattern
-	if len(rules) == 0 && !sessions {
+func (s *server) gateV2Authorities(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	if len(route.Authorities) == 0 && !core.AddressesSessions(route.Body) {
 		return handler
 	}
+	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
-		decoded, ok := decodedV2(r)
+		decoded, _ := core.DecodedV2(r)
+		caller, _, ok := s.AdmittedCaller(w, r)
 		if !ok {
-			s.writeHandlerError(w, r, fmt.Errorf("%s %s: the authority gate holds no decoded request", method, pattern))
 			return
 		}
-		for _, rule := range rules {
-			if !holdsFor(rule, decoded) {
-				continue
-			}
-			actor, _, ok := s.admittedCaller(w, r)
-			if !ok {
-				return
-			}
-			for _, scope := range rule.Scopes {
-				if actor.Credential.Holds(scope) {
-					continue
-				}
-				if rule.Alternative == controllerRule {
-					admitted, ok, err := s.admitController(r, route, actor)
-					if err != nil {
-						s.writeHandlerError(w, r, err)
-						return
-					}
-					if ok {
-						r = admitted
-						continue
-					}
-					refuseMissingScope(w, r, scope, controllerRuleRefusal(scope, rule.String()))
-					return
-				}
-				refuseMissingScope(w, r, scope, fmt.Sprintf(
-					"this request's credential does not hold the %s scope, which %s requires", scope, rule))
-				return
-			}
+		proved, _, err := s.CallerSession(r)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
 		}
-		if addressing, ok := decoded.body.(sessionAddressing); ok {
-			for _, session := range addressing.sessionsAddressed(r) {
-				if s.refusesSessionOtherThanProved(w, r, method, pattern, session) {
-					return
-				}
-			}
+		admission, err := s.authorityRefusal(r.Context(), s.Database(), caller, proved, &mounted, r, decoded)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
 		}
-		handler(w, r)
+		handler(w, s.withControllerAdmission(r, admission))
 	}
 }
 
-func holdsFor(rule AuthorityRule, decoded *v2Request) bool {
-	if rule.Where.In == partQuery {
-		values, present := decoded.values[rule.Where.Name]
+func (s *server) authorityRefusal(ctx context.Context, q core.Queryer, caller model.Actor, provedSession string, route *core.ApiRoute, r *http.Request, decoded *core.V2Request) (*controllerAdmission, error) {
+	if decoded == nil {
+		return nil, fmt.Errorf("%s %s: the authority gate holds no decoded request", route.Method, route.Pattern)
+	}
+	var admission *controllerAdmission
+	for _, rule := range route.Authorities {
+		if !holdsFor(rule, decoded) {
+			continue
+		}
+		for _, scope := range rule.Scopes {
+			if caller.Credential.Holds(scope) {
+				continue
+			}
+			if rule.Alternative == core.ControllerRuleForAPI {
+				if admission != nil {
+					continue
+				}
+				held, ok, err := s.controllerAdmissionFor(ctx, q, route, caller, r)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					admission = &held
+					continue
+				}
+				return nil, core.MissingScopeError(scope, controllerRuleRefusal(scope, rule.String()))
+			}
+			return nil, core.MissingScopeError(scope, fmt.Sprintf(
+				"this request's credential does not hold the %s scope, which %s requires", scope, rule))
+		}
+	}
+	if core.AddressesSessions(route.Body) {
+		for _, session := range sessionsAddressedBy(decoded.Body, r) {
+			if err := otherSessionRefusal(provedSession, route.Method, route.Pattern, session); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return admission, nil
+}
+
+func holdsFor(rule core.AuthorityRule, decoded *core.V2Request) bool {
+	if rule.Where.In == core.PartQueryForAPI {
+		values, present := decoded.Values[rule.Where.Name]
 		if rule.Absent {
 			return !slices.ContainsFunc(values, func(value string) bool { return value != "" })
 		}
 		return present && (rule.Value == "" || slices.Contains(values, rule.Value))
 	}
-	for name, raw := range decoded.members {
+	for name, raw := range decoded.Members {
 		if !strings.EqualFold(name, rule.Where.Name) {
 			continue
 		}
-		if rule.Value == "" || memberValue(raw) == rule.Value {
+		if rule.Value == "" || core.MemberValue(raw) == rule.Value {
 			return true
 		}
 	}
 	return false
 }
 
-func memberValue(raw json.RawMessage) string {
-	var text string
-	if json.Unmarshal(raw, &text) == nil {
-		return text
-	}
-	return strings.TrimSpace(string(raw))
-}
-
-// String names what the rule holds a request to, for its refusal: `state answered`, `the member
-// asked_of`, `waiting_on=me`.
-func (rule AuthorityRule) String() string {
-	switch {
-	case rule.Where.In == PartQuery && rule.Absent:
-		return "a read with no " + rule.Where.Name
-	case rule.Where.In == PartQuery && rule.Value != "":
-		return rule.Where.Name + "=" + rule.Value
-	case rule.Where.In == PartQuery:
-		return "the query key " + rule.Where.Name
-	case rule.Value != "":
-		return rule.Where.Name + " " + rule.Value
-	}
-	return "the member " + rule.Where.Name
-}
-
-func (d *v2Decoder) authorityFaults(route apiRoute) []string {
+func (d *v2Decoder) authorityFaults(route core.ApiRoute) []string {
 	var faults []string
 	body := route.Body
 	for _, rule := range route.Authorities {
@@ -135,9 +118,9 @@ func (d *v2Decoder) authorityFaults(route apiRoute) []string {
 		switch {
 		case rule.Where.Name == "" || len(rule.Scopes) == 0:
 			fault = "names no member or key, or no scope"
-		case rule.Absent && (rule.Where.In != partQuery || rule.Value != ""):
+		case rule.Absent && (rule.Where.In != core.PartQueryForAPI || rule.Value != ""):
 			fault = "holds a key's absence, which only a query key with no Value reads"
-		case rule.Where.In == partQuery:
+		case rule.Where.In == core.PartQueryForAPI:
 			field, declared := d.query.Field(rule.Where.Name)
 			switch {
 			case !declared:
@@ -145,9 +128,9 @@ func (d *v2Decoder) authorityFaults(route apiRoute) []string {
 			case rule.Value != "" && field.Enum != nil && !slices.Contains(field.Enum, rule.Value):
 				fault = "names a value the key's enum does not list"
 			}
-		case rule.Where.In != partBody:
+		case rule.Where.In != core.PartBodyForAPI:
 			fault = fmt.Sprintf("reads %q, which is no part of a request a rule reads (body, query)", rule.Where.In)
-		case body.Kind != bodyJSON && body.Kind != bodyStateUnion && body.Kind != bodyKindUnion:
+		case body.Kind != core.BodyJSONForAPI && body.Kind != core.BodyStateUnionForAPI && body.Kind != core.BodyKindUnionForAPI:
 			fault = "reads a body member of a route whose body is no JSON body the gate sees decoded"
 		case !bodyDeclaresMember(body, rule.Where.Name):
 			fault = "reads a body member no type of the route's Body declares"
@@ -161,17 +144,17 @@ func (d *v2Decoder) authorityFaults(route apiRoute) []string {
 	return faults
 }
 
-func bodyDeclaresMember(body requestBody, member string) bool {
-	return slices.ContainsFunc(bodyTypes(body), func(typ reflect.Type) bool {
-		return declaresMember(membersDeclaredBy(typ), member)
+func bodyDeclaresMember(body core.RequestBodyForAPI, member string) bool {
+	return slices.ContainsFunc(core.BodyTypes(body), func(typ reflect.Type) bool {
+		return core.DeclaresMember(core.MembersDeclaredBy(typ), member)
 	})
 }
 
-func unionMember(body requestBody) string {
+func unionMember(body core.RequestBodyForAPI) string {
 	switch body.Kind {
-	case bodyStateUnion:
+	case core.BodyStateUnionForAPI:
 		return "state"
-	case bodyKindUnion:
+	case core.BodyKindUnionForAPI:
 		return "kind"
 	}
 	return ""

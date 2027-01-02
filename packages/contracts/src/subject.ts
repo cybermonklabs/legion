@@ -3,6 +3,7 @@ import { sha256Hex } from "./sha256";
 
 export const AGENT_TOPIC_PREFIX = "notifications.agent." as const;
 export const ROLE_TOPIC_PREFIX = "notifications.role." as const;
+export const PRIVATE_PREFIX = "private." as const;
 
 export const SHORT_TOPIC_NAMESPACES = [
   "github",
@@ -82,6 +83,7 @@ export function mergeBotRunSubject<Token extends string, Event extends string>(
 export const DISPATCH_TOPIC_PREFIX = "notifications.dispatch." as const;
 export const DISPATCH_ISSUE_TOPIC_PREFIX = `${DISPATCH_TOPIC_PREFIX}issue.` as const;
 export const DISPATCH_DOCUMENT_TOPIC_PREFIX = `${DISPATCH_TOPIC_PREFIX}document.` as const;
+export const DISPATCH_PROJECT_TOPIC_PREFIX = `${DISPATCH_TOPIC_PREFIX}project.` as const;
 export const DISPATCH_RECORD_TOPIC_PREFIX = `${DISPATCH_TOPIC_PREFIX}record.` as const;
 
 export type DispatchIssueSubject<
@@ -125,6 +127,18 @@ export function dispatchDocumentSubject<
 >(project: Project, slug: Slug, type: Type): DispatchDocumentSubject<Project, Slug, Type>;
 export function dispatchDocumentSubject(project: string, slug: string, type: string) {
   return `${DISPATCH_DOCUMENT_TOPIC_PREFIX}${project}.${slug}.${type}`;
+}
+
+export type DispatchProjectSubject<
+  Project extends string = string,
+  Type extends string = string,
+> = `${typeof DISPATCH_PROJECT_TOPIC_PREFIX}${Project}.${Type}`;
+
+export function dispatchProjectSubject<Project extends string, Type extends string>(
+  project: Project,
+  type: Type
+): DispatchProjectSubject<Project, Type> {
+  return `${DISPATCH_PROJECT_TOPIC_PREFIX}${project}.${type}`;
 }
 
 export type DispatchRecordSubject<
@@ -185,6 +199,10 @@ export type GithubSubject<
 > = `notifications.github.${SanitizedSubjectSegment<Owner>}.${SanitizedSubjectSegment<Repo>}.${Kind}`;
 
 export const GITHUB_TOPIC_PREFIX = "notifications.github." as const;
+
+export function githubFilter(pattern: string): string {
+  return `${GITHUB_TOPIC_PREFIX}${pattern}`;
+}
 
 export const GITHUB_CI_KIND = "ci" as const;
 
@@ -520,6 +538,7 @@ export type Subject =
   | DispatchIssueSubject
   | LegacyDispatchIssueSubject
   | DispatchDocumentSubject
+  | DispatchProjectSubject
   | DispatchRecordSubject
   | GithubSubject
   | GithubResourceSubject

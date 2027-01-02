@@ -1,6 +1,7 @@
 package natsversion
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -64,6 +65,10 @@ func TestEachProgramRefusesTheServersItsConsumersCannotRunOn(t *testing.T) {
 				t.Errorf("%s(%q) = nil, want a refusal", floor.name, version)
 			case !floor.taken && (!strings.Contains(err.Error(), floor.releases) || !strings.Contains(err.Error(), version)):
 				t.Errorf("%s(%q) = %q, want it to name the version and %q", floor.name, version, err, floor.releases)
+			}
+			var refused *RefusedRelease
+			if !floor.taken && (!errors.As(err, &refused) || refused.Release != version || refused.Floor != floor.releases) {
+				t.Errorf("%s(%q) = %#v, want a *RefusedRelease of that release and the floor %q", floor.name, version, err, floor.releases)
 			}
 		}
 	}

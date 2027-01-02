@@ -58,8 +58,10 @@ func TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced(t *testing
 			rig.settle(reviewer)
 			conn := rig.workers[reviewer]
 			testwait.Eventually(t, "the reviewer's task in the drifted pod", func() bool { return len(conn.Prompts()) > 0 })
-			if sent := conn.Prompts(); len(sent) != 1 || !strings.Contains(sent[0].Message, task) {
-				t.Fatalf("the reviewer was sent %+v, want its task once", sent)
+			contract := rig.claimOf(reviewer).ReviewContract(rig.s.cfg.Projects[rig.s.cfg.Project].CommentReviews)
+			if sent := conn.Prompts(); len(sent) != 1 || contract == "" || !strings.Contains(sent[0].Message, task) ||
+				!strings.Contains(sent[0].Message, contract) {
+				t.Fatalf("the reviewer was sent %+v, want its task once and the review contract %q", sent, contract)
 			}
 			message := record.RoleMessage{Role: string(token), Body: "Review the current pull request head."}
 			row := leasedOutboxRow(t, rig.lane.pool, rig.lane.records, mustOutboxRow(t, podUpdateIssue, message, rig.clock.Now()))
@@ -70,8 +72,8 @@ func TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced(t *testing
 				t.Fatalf("deliver the held message in the drifted pod: %v", err)
 			}
 			if _, delivered := rig.listener.snapshot(); len(delivered) != 1 || delivered[0].topic != rig.roleTopic(reviewer) ||
-				!strings.HasPrefix(delivered[0].message, held.message+"\n\n") || !strings.Contains(delivered[0].message, "`legion review-read`") {
-				t.Fatalf("delivered %+v, want one message to the reviewer's topic, ending with the reviewer's contract", delivered)
+				delivered[0].message != held.message {
+				t.Fatalf("delivered %+v, want the message once, as it stands, to the reviewer's topic", delivered)
 			}
 			rig.tick()
 			rig.awaitPosted(reviewer)

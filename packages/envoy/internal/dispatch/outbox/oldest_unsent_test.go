@@ -54,7 +54,7 @@ func TestOldestUnsentIsTheOldestOwedEvent(t *testing.T) {
 
 	event := appendEvent(t, database, events.NewBroker(), model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "owed"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "owed"}},
 	})
 	var created time.Time
 	if err := database.Pool.QueryRow(ctx, `select created_at from events where id = $1`, event.ID).Scan(&created); err != nil {
@@ -136,7 +136,7 @@ func TestTheOldestUnsentAgeRisesWhileASendIsHeld(t *testing.T) {
 
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "0f3e9b3c-6a43-4d55-9d0e-2b8f1c7a5e61", IssueKey: new("T-1"), Body: "held"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "0f3e9b3c-6a43-4d55-9d0e-2b8f1c7a5e61", IssueKey: new("T-1"), Body: "held"}},
 	})
 	waitFor(t, "the event's send made and held unanswered", func() bool { return len(publisher.sent()) > 0 })
 	var created time.Time
@@ -210,7 +210,7 @@ func TestALateTickOfTheGaugeSkipsNoRead(t *testing.T) {
 
 	event := appendEvent(t, database, events.NewBroker(), model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "8d2b6f0e-3c1a-4e57-9b84-6a0f2d9c7e13", IssueKey: new("T-1"), Body: "owed"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "8d2b6f0e-3c1a-4e57-9b84-6a0f2d9c7e13", IssueKey: new("T-1"), Body: "owed"}},
 	})
 	var created time.Time
 	if err := database.Pool.QueryRow(ctx, `select created_at from events where id = $1`, event.ID).Scan(&created); err != nil {
@@ -257,6 +257,46 @@ func TestTheOldestUnsentAgeCountsADeliveryStillOwed(t *testing.T) {
 		age, sampled := unsent.value()
 		return sampled && age == 0
 	})
+}
+
+// The gauge leaves out each delivery that a later release sends, however old: one of a post that
+// release wrote or carried, and both intents of an attempt that an intent of each side names. This
+// build's own delivery beside them counts.
+func TestTheOldestUnsentAgeLeavesOutALaterReleasesDeliveries(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newRelayRig(t, newStandInListener(t, map[string]string{laterRaced: answersStored}, nil))
+	unsent := newOldestUnsent(clocktest.New(time.Now()))
+	requireAge := func(state string, want int64, at time.Time) {
+		t.Helper()
+		if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where published_at is null`); err != nil {
+			t.Fatalf("publish the events: %v", err)
+		}
+		fake := clocktest.New(at)
+		unsent.clock = fake
+		unsent.readAt(ctx, rig.database.Pool, fake.Now())
+		requireOldestUnsent(t, unsent, want, true, state)
+	}
+
+	laterExec(t, rig.database, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+	direct := seedLaterDirectPost(t, rig.database)
+	carried := seedLaterCarriedPost(t, rig.database)
+	paired, _ := seedLaterMirroredPair(t, rig.database, rig, carried, laterRaced)
+	kinds := map[string]int{}
+	for _, post := range []string{direct.post, direct.abandonedPost, carried, paired} {
+		for _, intent := range intentsOfPost(t, rig.database, post) {
+			if intent.State == model.IntentPending {
+				kinds[intent.PostKind]++
+			}
+		}
+	}
+	if kinds[model.IntentPostComment] < 2 || kinds[model.IntentPostMessage] == 0 {
+		t.Fatalf("the later release's posts hold the pending intents %v, want some of comments and one of a message", kinds)
+	}
+	requireAge("only the later release's deliveries pending", 0, time.Now())
+
+	own := requireCommittedIntents(t, rig.database, rig.directMessage(t, "s-own", "A message of this build."), 1)[0]
+	requireAge("this build's delivery owed for 7 s beside them", 7, own.CreatedAt.Add(7*time.Second))
 }
 
 // An event for a role nobody holds is published by its copy on the role's lane. Once that copy's hour

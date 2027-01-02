@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    The daemon's launch probe finds a provider key that a command prints (`apiKey: "!…"` in
+    `models.yml`) on the Oh My Pi releases whose `omp models` runs no such command. There the probe
+    answered "no working credentials" for each agent on such a provider, and the daemon refused the
+    worker image. The probe now switches these commands on before it asks for the keys.
+time: 2026-12-28T23:07:19Z
+custom:
+    Issue: INFRA-8499

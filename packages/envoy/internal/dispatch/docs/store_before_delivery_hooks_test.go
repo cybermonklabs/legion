@@ -667,20 +667,23 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		stamp := rig.queuedRepair(t)
 		rig.everySentThrough(t, readers)
 
-		evicting := make(chan error, 1)
-		release := make(chan struct{})
-		rig.service.beforeFailedEviction = func(room string) {
-			if room == rig.artifactID {
-				evicting <- instance.deliveryFailure()
-				<-release
-			}
+		evicting, evict := holdFailedEviction(t, rig.service, rig.artifactID)
+		begin := make(chan struct{})
+		letFail := sync.OnceFunc(func() { close(begin) })
+		testcleanup.Add(t, letFail)
+		failing, failed := startWork(t, func() {
+			<-begin
+			rig.service.failRoom(rig.artifactID, errInjectedRoomFailure)
+		})
+		if repairLetGoFirst(t, instance, failing, letFail) {
+			t.Fatal("the room's failure let its open repair go before the instance held the failure: a send that waits for the repair can fail the instance first, as an edit the store dropped")
 		}
-		rig.service.failRoom(rig.artifactID, errInjectedRoomFailure)
-		if failure := testwait.Receive(t, "the failed room's eviction to start", evicting); !errors.Is(failure, errInjectedRoomFailure) {
-			close(release)
+		testwait.Receive(t, "the room's failure to return", failed)
+		testwait.Receive(t, "the failed room's eviction to start", evicting)
+		if failure := instance.deliveryFailure(); !errors.Is(failure, errInjectedRoomFailure) {
 			t.Fatalf("the room's failure left its instance failed with %v as the eviction started, want the room's failure: the instance holding only a repair was not failed with its room", failure)
 		}
-		close(release)
+		evict()
 		for who, frames := range readers {
 			requireClosedWith(t, frames, who, contracts.DocumentAdmissionRevokedCloseCode)
 		}

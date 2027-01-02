@@ -19,7 +19,6 @@ import (
 
 type fixedNaming struct {
 	js     jetstream.JetStream
-	stream jetstream.Stream
 	pool   store.TxPool
 	spec   ConsumerSpec
 	remade *remadeFailures
@@ -31,8 +30,8 @@ type fixedNaming struct {
 	}
 }
 
-func newFixedNaming(js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures) *fixedNaming {
-	f := &fixedNaming{js: js, stream: stream, pool: pool, spec: spec, remade: remade}
+func newFixedNaming(js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures) *fixedNaming {
+	f := &fixedNaming{js: js, pool: pool, spec: spec, remade: remade}
 	f.marker.reconnects = js.Conn().Stats().Reconnects
 	return f
 }
@@ -41,11 +40,19 @@ func (f *fixedNaming) open(ctx context.Context, config jetstream.ConsumerConfig)
 	if err := f.rereadMarker(ctx); err != nil {
 		return nil, err
 	}
-	return openConsumer(ctx, f.js, f.stream, f.pool, f.spec, f.remade, config)
+	return openConsumer(ctx, f.js, f.pool, f.spec, f.remade, config)
+}
+
+func (f *fixedNaming) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
+	consumer, err := f.js.Consumer(ctx, notificationStream, physical)
+	eventline.APIError("fixedNaming.again", "CONSUMER.INFO", err)
+	return consumer, err
 }
 
 func (f *fixedNaming) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
-	consumer, err := f.stream.Consumer(ctx, name)
+	consumer, err := readEachTry(ctx, f.spec.Clock, func(ctx context.Context) (jetstream.Consumer, error) {
+		return f.js.Consumer(ctx, notificationStream, name)
+	})
 	eventline.APIError("fixedNaming.info", "CONSUMER.INFO", err)
 	if err != nil {
 		return nil, err

@@ -1043,16 +1043,25 @@ func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) (
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
+	return currentPlanTasks(ctx, tx, "every issue of "+project, "issues.project = $1", project)
+}
+
+// PlanTasksOfIssue reads the plan tasks of one issue at its present generation.
+func (s *Postgres) PlanTasksOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]PlanTask, error) {
+	return currentPlanTasks(ctx, tx, issue, "issues.key = $1", issue)
+}
+
+func currentPlanTasks(ctx context.Context, tx pgx.Tx, what, of, arg string) ([]PlanTask, error) {
 	rows, err := tx.Query(ctx, `select `+planTaskColumns+` from plan_tasks
 		join issues on issues.key = plan_tasks.issue and issues.generation = plan_tasks.generation
-		where issues.project = $1
-		order by plan_tasks.issue, plan_tasks.task`, project)
+		where `+of+`
+		order by plan_tasks.issue, plan_tasks.task`, arg)
 	if err != nil {
-		return nil, fmt.Errorf("read the plan tasks of every issue of %s: %w", project, err)
+		return nil, fmt.Errorf("read the plan tasks of %s: %w", what, err)
 	}
 	tasks, err := scanPlanTasks(rows)
 	if err != nil {
-		return nil, fmt.Errorf("read the plan tasks of every issue of %s: %w", project, err)
+		return nil, fmt.Errorf("read the plan tasks of %s: %w", what, err)
 	}
 	return tasks, nil
 }
@@ -1486,9 +1495,14 @@ func (s *Postgres) IssuesWithAgentWaiters(ctx context.Context, tx pgx.Tx, keys [
 	return waited, nil
 }
 
+// IssuesWithJoinWaiters reads which of keys hold a running task whose step waits for its join, the wait an
+// older release left for the boot's legacy join recovery. An issue with a task_workflow_imports row is left
+// out: the upgrade staged it for the native import, which owns its tasks from then on, and no path gives it
+// back to the positional workflow.
 func (s *Postgres) IssuesWithJoinWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error) {
 	rows, err := tx.Query(ctx, `select i.key from issues i where i.key = any($1::text[]) and exists (select 1 from plan_tasks t
-		where t.issue = i.key and t.generation = i.generation and t.state = $2 and t.step_wait = $3) order by i.key`, keys, string(TaskRunning), string(StepWaitJoin))
+		where t.issue = i.key and t.generation = i.generation and t.state = $2 and t.step_wait = $3)
+		and not exists (select 1 from task_workflow_imports m where m.issue = i.key) order by i.key`, keys, string(TaskRunning), string(StepWaitJoin))
 	if err != nil {
 		return nil, fmt.Errorf("read which of %d issues hold a step that waits for its join: %w", len(keys), err)
 	}

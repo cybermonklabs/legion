@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type workflowChangesQuery struct {
@@ -33,12 +34,12 @@ var workflowChangesStatement = `
 	order by 4, 2, 1`
 
 func (s *server) getWorkflowChanges(w http.ResponseWriter, r *http.Request) {
-	changes, ok := readVisibleDay[workflowChangeV2](s, w, r, v2Query[workflowChangesQuery](r).Day, workflowChangesStatement)
+	changes, ok := readVisibleDay[workflowChangeV2](s, w, r, core.V2Query[workflowChangesQuery](r).Day, workflowChangesStatement)
 	if !ok {
 		return
 	}
 	for i := range changes {
 		changes[i].ChangedAt = changes[i].ChangedAt.UTC()
 	}
-	WriteJSON(w, http.StatusOK, workflowChangesV2{Changes: changes})
+	core.WriteJSON(w, http.StatusOK, workflowChangesV2{Changes: changes})
 }

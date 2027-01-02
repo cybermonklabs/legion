@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { Dialog, DialogPopup } from "@legion/design/ui";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -26,6 +27,7 @@ import { quietConsoleError } from "../../__tests__/act-warnings";
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { nextFrame as oneFrame } from "../../__tests__/frames";
 import { ApiError, api } from "../../api/client";
+import { requireEventReload } from "../../api/event-compatibility";
 import { issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, Ask, Comment } from "../../api/types";
 import { DISCARD_DRAFT_LABEL } from "../conversation/composer-words";
@@ -44,6 +46,7 @@ import {
 } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
+import { DeploymentResilience } from "../shell/DeploymentResilience";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { type KeyBindingDescription, useKeymap } from "../shell/keymap";
@@ -816,6 +819,60 @@ test("with the list of keys over Details, Escape closes the list alone, the focu
   }
 });
 
+test("with a dialog of the design package over Details, Escape from the update notice closes the dialog alone", async () => {
+  const user = userEvent.setup();
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const closed: string[] = [];
+  function Rename(): ReactNode {
+    const [open, setOpen] = useState(true);
+    return (
+      <Dialog
+        onOpenChange={(next) => {
+          if (!next) closed.push("Rename");
+          setOpen(next);
+        }}
+        open={open}
+      >
+        <DialogPopup aria-label="Rename">
+          <button type="button">Save</button>
+        </DialogPopup>
+      </Dialog>
+    );
+  }
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+      <QueryClientProvider client={landingClient([])}>
+        <KeymapProvider>
+          <MarginProvider>
+            <Details open>
+              <Margin />
+            </Details>
+            <Rename />
+            <DeploymentResilience />
+          </MarginProvider>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const details = await screen.findByTestId("desktop-margin-shell");
+    const rename = await screen.findByRole("dialog", { name: "Rename" });
+    await waitFor(() => expect(rename.contains(document.activeElement)).toBe(true));
+    act(() => requireEventReload());
+    const reload = screen.getByRole("button", { name: "Reload" });
+    act(() => reload.focus());
+    expect(document.activeElement, "the setup did not reach Reload").toBe(reload);
+    await user.keyboard("{Escape}");
+    expect(closed, "Escape from the notice left the dialog open").toEqual(["Rename"]);
+    expect(details.hasAttribute("hidden"), "that Escape closed Details under the dialog").toBe(
+      false
+    );
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+  }
+});
+
 test("a desktop comment deep link activates Comments and scrolls its card from Pinned", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({
@@ -1304,6 +1361,14 @@ async function closeFixture(
     projectDocument = false,
     automaticOpen = false,
     path = "/issues/CORE-1/spec",
+    pressLeaves = "outside",
+  }: {
+    inDetails?: boolean;
+    filtered?: boolean;
+    projectDocument?: boolean;
+    automaticOpen?: boolean;
+    path?: string;
+    pressLeaves?: "outside" | "card" | "nothing" | "Details";
   } = {}
 ) {
   const details = site === "Details" || inDetails;
@@ -1360,6 +1425,9 @@ async function closeFixture(
     const toggle = within(card).getByRole("button", { expanded: false });
     act(() => {
       persistentOpener.focus();
+      if (pressLeaves === "card") toggle.focus();
+      else if (pressLeaves === "nothing") persistentOpener.blur();
+      else if (pressLeaves === "Details") screen.getByTestId("desktop-margin-shell").focus();
       toggle.click();
     });
   }
@@ -1608,6 +1676,113 @@ for (const close of ["Back", "Escape", "Cancel reply"] as const) {
     }
   });
 }
+
+function cardButton(): HTMLElement {
+  return within(screen.getByTestId(`margin-comment-${comment.id}`)).getByRole("button", {
+    expanded: false,
+  });
+}
+
+for (const close of ["Back", "Escape", "Cancel reply"] as const) {
+  test(`${close} in a Thread opened from its card gives the focus back to that card`, async () => {
+    const fixture = await closeFixture("Thread", { pressLeaves: "card" });
+    try {
+      if (close === "Escape") await fixture.user.keyboard("{Escape}");
+      else {
+        await fixture.user.click(within(fixture.dialog).getByRole("button", { name: close }));
+      }
+      expect(cardButton(), `${close} lost the card`).toHaveFocus();
+    } finally {
+      fixture.restore();
+    }
+  });
+}
+
+for (const pressLeaves of ["nothing", "Details"] as const) {
+  test(`Back gives the focus to the card where its press left the focus on ${pressLeaves}, as Safari does`, async () => {
+    const fixture = await closeFixture("Thread", {
+      inDetails: pressLeaves === "Details",
+      pressLeaves,
+    });
+    try {
+      await fixture.user.click(within(fixture.dialog).getByRole("button", { name: "Back" }));
+      expect(cardButton(), "Back lost the card").toHaveFocus();
+    } finally {
+      fixture.restore();
+    }
+  });
+}
+
+test("Back in a Thread resolved while it was open gives the focus to the Comments tab, its card folded away", async () => {
+  const fixture = await closeFixture("Thread", { pressLeaves: "card" });
+  try {
+    act(() =>
+      fixture.client.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [
+        {
+          ...comment,
+          resolved: true,
+          resolved_at: "2026-09-10T00:00:00Z",
+          resolved_by: { id: "alice", kind: "user" },
+        },
+      ])
+    );
+    await fixture.user.click(within(fixture.dialog).getByRole("button", { name: "Back" }));
+    expect(
+      screen.queryByTestId(`margin-comment-${comment.id}`),
+      "the resolved card stayed in the list"
+    ).toBeNull();
+    expect(screen.getByRole("tab", { name: "Comments" })).toHaveFocus();
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("Back in a Thread opened by a press on its card's text does not go to a card pressed earlier", async () => {
+  const fixture = await closeFixture("Thread", { pressLeaves: "card" });
+  try {
+    await fixture.user.click(within(fixture.dialog).getByRole("button", { name: "Back" }));
+    const other = { ...comment, id: "comment-other" };
+    act(() =>
+      fixture.client.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [
+        comment,
+        other,
+      ])
+    );
+    await fixture.user.click(await screen.findByTestId(`margin-comment-${other.id}`));
+    const thread = screen.getByRole("dialog", { name: "Thread" });
+    const cards: (string | undefined)[] = [];
+    const listening = new AbortController();
+    document.addEventListener(
+      "focusin",
+      ({ target }) => {
+        const card = target instanceof Element ? target.closest<HTMLElement>("article") : null;
+        cards.push(card?.dataset.marginItem);
+      },
+      { signal: listening.signal }
+    );
+    await fixture.user.click(within(thread).getByRole("button", { name: "Back" }));
+    listening.abort();
+    expect(
+      screen.queryByRole("dialog", { name: "Thread" }),
+      "Back left the Thread open"
+    ).toBeNull();
+    expect(cards, "no card took the focus").toContain(other.id);
+    expect(cards, "Back went to the card pressed earlier").not.toContain(comment.id);
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("closing the Review panel under a Thread opened from its card gives the focus to the panel's own opener", async () => {
+  const fixture = await closeFixture("Thread", { pressLeaves: "card" });
+  try {
+    await fixture.user.click(screen.getByRole("button", { name: /^Close review panel/ }));
+    expect(screen.queryByRole("dialog"), "the panel or its Thread stayed open").toBeNull();
+    expect(document.activeElement).toBe(fixture.opener);
+  } finally {
+    fixture.restore();
+  }
+});
 
 for (const site of ["Review panel", "Thread"] as const) {
   test(`a project document owner read closes ${site} without returning focus`, async () => {

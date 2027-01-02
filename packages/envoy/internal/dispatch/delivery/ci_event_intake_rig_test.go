@@ -37,6 +37,7 @@ type ciRigOptions struct {
 	duplicates    time.Duration
 	noDurable     bool
 	limitsTTL     bool
+	clientLogs    bool
 }
 
 type ciRig struct {
@@ -73,8 +74,7 @@ func newCIRigOn(t *testing.T, url string, registry *cievents.Registry, options c
 	if !options.noDurable {
 		r.makeDurable()
 	}
-	r.tuning = newCIIntakeTuning()
-	r.tuning.fetchWait, r.tuning.bindEvery = 100*time.Millisecond, 50*time.Millisecond
+	r.tuning = shortCIIntakeWaits()
 	r.tuning.retryLaterDelay, r.tuning.failureBackoff = time.Second, 10*time.Millisecond
 	r.tuning.log = slog.New(slog.NewJSONHandler(r.logs, nil))
 	fetched := func(int) { r.fetches.Add(1) }
@@ -82,6 +82,12 @@ func newCIRigOn(t *testing.T, url string, registry *cievents.Registry, options c
 	watched := func() { r.watches.Add(1) }
 	r.tuning.watched.Store(&watched)
 	return r
+}
+
+func shortCIIntakeWaits() *ciIntakeTuning {
+	tuning := newCIIntakeTuning()
+	tuning.fetchWait, tuning.bindEvery = 100*time.Millisecond, 50*time.Millisecond
+	return tuning
 }
 
 func (r *ciRig) makeStream() {
@@ -181,7 +187,11 @@ func (r *ciRig) startLane(durable string) (*CIIntake, func()) {
 
 func (r *ciRig) connectIntake() *envoybustest.Client {
 	r.t.Helper()
-	client, err := envoybustest.Connect([]string{r.url}, envoybustest.WithName(ciIntakeConnectionName))
+	options := []envoybustest.ConnectOption{envoybustest.WithName(ciIntakeConnectionName)}
+	if r.options.clientLogs {
+		options = append(options, envoybustest.WithLogger(r.tuning.log))
+	}
+	client, err := envoybustest.Connect([]string{r.url}, options...)
 	if err != nil {
 		r.t.Fatalf("connect the CI intake: %v", err)
 	}
@@ -280,6 +290,17 @@ func (r *ciRig) consumer() *natsgo.ConsumerInfo {
 		r.t.Fatalf("read %s: %v", ciRigDurable, err)
 	}
 	return info
+}
+
+func (r *ciRig) awaitNoPull(stream, durable string) {
+	r.t.Helper()
+	testwait.Until(r.t, fmt.Sprintf("the server to drop the stopped intake's pull of %s", durable), func() (string, bool) {
+		info, err := r.js.ConsumerInfo(stream, durable)
+		if err != nil {
+			r.t.Fatalf("read %s: %v", durable, err)
+		}
+		return fmt.Sprintf("%d pulls", info.NumWaiting), info.NumWaiting == 0
+	})
 }
 
 func (r *ciRig) awaitAckFloor(seq uint64) {

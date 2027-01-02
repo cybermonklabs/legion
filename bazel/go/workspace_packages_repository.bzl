@@ -30,6 +30,24 @@ def _deleted_packages(ctx):
                 deleted[name] = True
     return deleted
 
+def _tracked_go_mod_files(ctx):
+    git_entry = ctx.workspace_root.get_child(".git")
+    ctx.watch(git_entry)
+    if not git_entry.exists:
+        return ""
+    git = ctx.which("git")
+    if not git:
+        fail("git is required to enumerate the workspace's tracked go.mod files")
+    root = str(ctx.workspace_root)
+    index = ctx.execute([git, "rev-parse", "--path-format=absolute", "--git-path", "index"], working_directory = root)
+    if index.return_code:
+        fail("could not find the workspace's Git index: %s" % index.stderr)
+    ctx.watch(ctx.path(index.stdout.strip()))
+    manifests = ctx.execute([git, "ls-files", "-z", "--deduplicate", "--", "go.mod", "*/go.mod"], working_directory = root)
+    if manifests.return_code or not manifests.stdout:
+        fail("could not enumerate the workspace's tracked go.mod files: %s" % manifests.stderr)
+    return manifests.stdout
+
 def _workspace_packages_repository_impl(ctx):
     ignored, ignored_basenames = _ignored_directories(ctx)
     deleted = _deleted_packages(ctx)
@@ -85,9 +103,9 @@ def _workspace_packages_repository_impl(ctx):
         level = below
     if level or "" not in packages:
         fail("could not enumerate the main repository's Bazel packages")
-    ctx.file("BUILD.bazel", "")
+    ctx.file("BUILD.bazel", 'exports_files(["tracked-go-mod-files"])')
+    ctx.file("tracked-go-mod-files", _tracked_go_mod_files(ctx), executable = False)
     ctx.file("packages.bzl", "PACKAGES = " + repr(sorted(packages.items())) + "\n")
-    ctx.file("packages.json", json.encode(sorted(packages)) + "\n")
     ctx.file("gazelle_paths.bzl", "GAZELLE_PATHS = " + repr(sorted(gazelle_paths)) + "\n")
 
 workspace_packages_repository = repository_rule(implementation = _workspace_packages_repository_impl)

@@ -16,7 +16,7 @@ bounds that [Fairness](#fairness) and the premise table below state.
 
 | Claim | Who is told | By which event | When | How many times | Who is not told | Properties |
 | --- | --- | --- | --- | --- | --- | --- |
-| Told of a conflict | each session subscribed to the pull request's topics | a `merge_state` envelope on the session's own consumer, `notifications.agent.<session>` | after two `CONFLICTING` reads of one head at least 60 seconds apart, under the premises, also after the session was offline | at least once while the head stays conflicting and the session stays subscribed | a session subscribed to no topic of the pull request | `told`, `toldCurrent`, `toldInTime`, `toldOnce`, `toldAfterOffline` |
+| Told of a conflict | each session subscribed to the pull request's topics | a `merge_state` envelope on the session's own consumer, `notifications.agent.<session>` or the session's merge-state form | after two `CONFLICTING` reads of one head at least 60 seconds apart, under the premises, also after the session was offline | at least once while the head stays conflicting and the session stays subscribed | a session subscribed to no topic of the pull request | `told`, `toldCurrent`, `toldInTime`, `toldOnce`, `toldAfterOffline` |
 | Once for each head | each subscribed session | the same envelope, one stream identity for each head and session | the first confirmation of the head; a republish after a crash keeps the identity | once for each head and session, across base pushes, restarts and returns to an earlier head | the same session again for the same head | `onceWithinDuplicateWindow`, `oneEventAcrossBasePushes`, `republishDeduped` |
 | Again for a new head | each subscribed session | a new envelope for the new head | when the new head is confirmed conflicting | once for each conflicting head | nobody for a head that stays clean | `toldTwoHeads` |
 | Never falsely | nobody | none | an `UNKNOWN` answer or one `CONFLICTING` read confirms nothing | never | a session whose head was read clean, or read `CONFLICTING` only once, or read `MERGEABLE` between the two reads | `toldOnlyConfirmed`, `unknownThenConfirmed` |
@@ -151,7 +151,10 @@ stand for the 2026-11-29 base push that made #4206, #4230 and #6058 conflict at 
 | Session consumer | Receives its inbox message. The replay checks this receipt, not just a publication counter. |
 
 The subscription name remains `notifications.github.<owner>.<repo>.pr.<number>.merge_state`.
-The physical publication goes only to `notifications.agent.<session>`; its payload has
+The physical publication goes only to `notifications.agent.<session>`, or, where the listener runs
+with `ENVOY_GITHUB_MERGE_STATE_FORM=on`, only to
+`notifications.github._._.merge_state.<session>.<owner>.<repo>.<number>`. The session's own consumer
+receives either, under one message id, so the model has one inbox for both. The payload has
 `kind: merge_state`, the canonical repository, pull-request number, head, base, URL, and
 confirmation time. `Copy` creates the envelope and names `(repository, pull request, head,
 session)` in its upstream event identity and duplicate key.
@@ -245,6 +248,11 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
   after the lease expires, including a session that leaves before the first scan.
 - A fresh session and a listener's first scan refresh an existing clean record. Confirmation
   of a returning conflict restores `Standing` even when that head's original session was told.
+  Discovery resolves a topic record only while it holds the incarnation discovery listed, so a
+  topic record made again during a discovery is looked up again
+  (`TestADiscoveryOfARemovedTopicRecordDoesNotResolveTheNewOne`); that costs one more lookup
+  and one more read of each clean record of the topic
+  (`TestAMainRewriteDuringDiscoveryCostsOneMoreDiscoveryAndRead`).
 - A close of a known pull request blocks its stale standing copy. With no subscriber, its
   cleanup read has an expired lease and makes no GitHub call until a later subscriber renews it.
 - A head or base push also updates a known record while no session subscribes. Its read has

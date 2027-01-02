@@ -6,19 +6,20 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
 func (s *server) telemetryScope(ctx context.Context, r *http.Request, project string) (telemetry.Scope, error) {
-	viewer, err := s.requestViewer(ctx)
-	if errors.Is(err, errNoRequestViewer) {
-		viewer, err = s.callerViewer(r.WithContext(ctx))
+	viewer, err := s.RequestViewer(ctx)
+	if errors.Is(err, core.ErrNoRequestViewer) {
+		viewer, err = s.CallerViewer(r.WithContext(ctx))
 	}
 	if err != nil {
 		return telemetry.Scope{}, err
 	}
 	if !slices.Contains(viewer.Sees, project) {
-		return telemetry.Scope{}, errProjectNotFound()
+		return telemetry.Scope{}, core.ErrProjectNotFound()
 	}
 	return telemetry.Scope{Project: project, Visible: viewer.Sees}, nil
 }

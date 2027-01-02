@@ -413,21 +413,17 @@ func TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *t
 	wantRead.RepositoryGap = mark
 	want := wantRead
 	want.SelfSubscribed = true
-	if after.WrittenAt != after.UpdatedAt || prior.WrittenAt != prior.UpdatedAt {
-		t.Errorf("a write of this build stamped written_at %d beside updated_at %d (read before it: %d beside %d)",
-			after.WrittenAt, after.UpdatedAt, prior.WrittenAt, prior.UpdatedAt)
-	}
 	if !after.CredentialRecorded() || !prior.CredentialRecorded() {
 		t.Errorf("the refresh left credential_at %d beside updated_at %d (read before it: %d beside %d), want each recorded at its write",
 			after.CredentialAt, after.UpdatedAt, prior.CredentialAt, prior.UpdatedAt)
 	}
 	got := after
-	got.UpdatedAt, got.WrittenAt, got.CredentialAt = 0, 0, 0
+	got.UpdatedAt, got.CredentialAt = 0, 0
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("PutClearingGap over the standing writer's record wrote %+v, want %+v", got, want)
 	}
 	read := prior
-	read.UpdatedAt, read.WrittenAt, read.CredentialAt = 0, 0, 0
+	read.UpdatedAt, read.CredentialAt = 0, 0
 	if !own || !reflect.DeepEqual(read, wantRead) {
 		t.Errorf("PutClearingGap answered %+v (own %t), want the writer's record it read before its write, %+v, and true", read, own, wantRead)
 	}

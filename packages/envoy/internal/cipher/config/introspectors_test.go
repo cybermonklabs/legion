@@ -1,6 +1,7 @@
 package config
 
 import (
+	"maps"
 	"reflect"
 	"strconv"
 	"strings"
@@ -62,17 +63,6 @@ func TestBrokerExchangeIntrospectorsReadsEachBinding(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestBrokerExchangeIntrospectorsNamesTheNATSAuthService(t *testing.T) {
 	user, issuer, curve, _ := natsSeeds(t)
-	e := introspectorsEnv()
-	e["BROKER_NATS_URLS"] = "nats://hub-a:4222"
-	e["BROKER_NATS_LEGION_PROJECTS"], e["BROKER_NATS_LISTENER_MACHINE_IDS"] = "FIXTURE", "fixture-listener"
-	e["BROKER_NATS_SEED_FILE"] = user
-	e["BROKER_NATS_ISSUER_SEED_FILE"] = issuer
-	e["BROKER_NATS_XKEY_SEED_FILE"] = curve
-	e["BROKER_EXCHANGE_INTROSPECTORS"] = introspectedWorker + "=" + testDispatch + "," + NATSAuthReaderWord
-	cfg, err := Load(env(e))
-	if err != nil {
-		t.Fatal(err)
-	}
 	dispatch, err := ParseAccount("BROKER_EXCHANGE_INTROSPECTORS", testDispatch, testDispatch)
 	if err != nil {
 		t.Fatal(err)
@@ -82,8 +72,25 @@ func TestBrokerExchangeIntrospectorsNamesTheNATSAuthService(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[identity.Account][]identity.Account{worker: {dispatch, NATSAuthReader()}}
-	if !reflect.DeepEqual(cfg.Introspectors, want) {
-		t.Errorf("Introspectors = %v, want %v", cfg.Introspectors, want)
+	for name, hub := range map[string]map[string]string{
+		"a copy without a hub": nil,
+		"a copy at the hub": {
+			"BROKER_NATS_URLS": "nats://hub-a:4222", "BROKER_NATS_LEGION_PROJECTS": "FIXTURE", "BROKER_NATS_LISTENER_MACHINE_IDS": "fixture-listener",
+			"BROKER_NATS_SEED_FILE": user, "BROKER_NATS_ISSUER_SEED_FILE": issuer, "BROKER_NATS_XKEY_SEED_FILE": curve,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := introspectorsEnv()
+			maps.Copy(e, hub)
+			e["BROKER_EXCHANGE_INTROSPECTORS"] = introspectedWorker + "=" + testDispatch + "," + NATSAuthReaderWord
+			cfg, err := Load(env(e))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(cfg.Introspectors, want) {
+				t.Errorf("Introspectors = %v, want %v", cfg.Introspectors, want)
+			}
+		})
 	}
 }
 
@@ -118,9 +125,6 @@ func TestBrokerExchangeIntrospectorsRefusesWhatItCannotBind(t *testing.T) {
 		{"one account named twice for one row",
 			introspectedWorker + "=" + testDispatch + "," + testDispatch,
 			[]string{testDispatch, "twice"}},
-		{"the NATS auth service on a broker that runs none",
-			introspectedWorker + "=" + testDispatch + "," + NATSAuthReaderWord,
-			[]string{introspectedWorker, NATSAuthReaderWord, "BROKER_NATS_URLS"}},
 		{"the NATS auth service named twice for one row",
 			introspectedWorker + "=" + NATSAuthReaderWord + "," + NATSAuthReaderWord,
 			[]string{NATSAuthReaderWord, "twice"}},
