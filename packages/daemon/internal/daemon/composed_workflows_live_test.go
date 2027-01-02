@@ -60,6 +60,7 @@ func TestComposedWorkflowsLive(t *testing.T) {
 		"cancel-last-task":              TestComposedCancelLastTaskLive,
 		"nested-join":                   composedNestedJoin,
 		"pod-plan-to-close":             composedPodPlanToClose,
+		"existing-pr":                   composedExistingPullRequest,
 	}
 	seen := map[string]bool{}
 	for _, name := range strings.Split(cases, ",") {

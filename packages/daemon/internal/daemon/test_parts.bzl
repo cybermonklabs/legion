@@ -205,6 +205,7 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
         "review-pass-ci-ok-after-merge",
         "nested-join",
         "pod-plan-to-close",
+        "existing-pr",
     ]:
         _composed_workflow_test_part(case.replace("-", "_"), case, anchored(["TestComposedWorkflowsLive"]), daemon_test_env, daemon_test_data)
     _composed_workflow_test_part("cancel_last_task", "cancel-last-task", anchored(["TestComposedCancelLastTaskLive"]), daemon_test_env, daemon_test_data)
