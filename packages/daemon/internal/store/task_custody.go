@@ -733,7 +733,6 @@ func (s *Store) admitTaskClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim
 			if err := LockNativeTaskIssue(ctx, tx, c.Issue); err != nil {
 				return err
 			}
-			err = tx.QueryRow(ctx, readTree, recordProject, c.Issue).Scan(&tree)
 		}
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
