@@ -382,7 +382,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A private name is read in `internal/visible` (`visible.Copy.PrivateName`), since that reading compares the name with the text: the copy belongs to the project of the name, and where the text is not the event that the name tells, no session gets it.
   A person's direct Dispatch message of no project is the reader's own where its `target`, and its `thread_target` where it has one, name the reader or a session that it replaced, or, for a copy on the three-token agent subject of one of these, the session that the copy's trusted origin names (`visible.Copy.DirectTo`, `internal/visible/direct.go`).
   A hand-over leaves the payload as the replaced session's, so without the second case the successor would lose the message wherever the private-project rule or the edge rule applies.
-  A post to one session that a later Dispatch build writes as a comment with no issue and no document is judged alike, by the session that its delivery names (`visible.Copy.DirectTo` too).
+  A post to one session that Dispatch writes as a comment with no issue and no document is judged alike, by the session that its delivery names (`visible.Copy.DirectTo` too).
   It withholds a copy on another session's form, or under a form's prefix naming no session, before any frame or notice: it is acknowledged undelivered, logged at INFO and counted under `reason="another_session_form"`.
   It withholds each session's list (`native.SessionListPrefix`) and each record of a refused message (`native.DeadLetterPrefix`), the session's own too, in the same way under `reason="session_list"`: no filter written today takes one in, but a consumer can hold one that an older filter took in, and a restart has the server send an unconfirmed message again whatever the filter is by then.
   The relay names the subject the copy's projects are read from in `Envoy-Scope-Subject` where it is not `Envoy-Subject`: the per-session form a copy is stored on, or a trusted origin that is a per-session form, an agent subject, or a role subject or kept role lane that names a project; it names none for any other frame (`sessionRelays.sendFrame`).
@@ -4837,7 +4837,7 @@ that names `topic` or `role` under more than one key or under a key that differs
 only in case (`ambiguous_key`), so a later `"TOPIC"` or `"ROLE"` key withholds the frame there
 rather than leaving its role as it is, a frame with a top-level `__proto__` key, and a Dispatch
 frame whose payload is no event of a project the token lists, unless it is a person's message to
-the session in its own conversation or a post to the session that a later Dispatch build writes as a
+the session in its own conversation or a post to the session that Dispatch writes as a
 comment with no issue and no document (`visible.Copy.DirectTo` tells both), on its own
 agent subject or its own Dispatch form. It then
 judges a role message by its role only when its topic is a role lane, an agent subject in the old
@@ -5504,8 +5504,8 @@ alone tells of it (`roleHiddenFromASender`): the comment would tell them whether
 
 A Retry of a mention stores a key of its own, so the session can receive it even after an earlier
 attempt reached that same session.
-Both send paths recheck release ownership in their last database write before sending, then check the delivery's limit again.
-That write also asks for an attempt that is still pending, so a post that its author deletes while the try waits for its turn does not go out.
+Both send paths make a last database write before sending (`stampTrySQL`), then check the delivery's limit again.
+That write asks for an attempt that is still pending, so a post that its author deletes while the try waits for its turn does not go out.
 The claim's current first-try time decides the retry window, since an unsent send may have cleared the time that an earlier read found.
 For both the listener and the role sender, the send limit is the earlier of the current publisher hold and the post's retry limit, converted from the database clock to the remaining process time.
 A send that never leaves clears only the first-try time it wrote, and only while its process still has the publisher hold; it then recomputes that limit.
@@ -5604,9 +5604,9 @@ A private message to a session that Envoy does not know is the exception: it is 
 
 A build before the comment noted such an event in `outbox_role_undelivered_notes` for one message per
 role, issue and hour. Nothing writes that table now. The outbox still posts the notes that such a
-build left once their hour has ended (`postUndeliveredNotes`), through the issue message route's own
-writer (`api.Background.PostSystemMessage`), under an id derived from the issue, the role, the
-moment the hour began and the events it names, so a post made again writes no second message.
+build left once their hour has ended (`postUndeliveredNotes`), as a system comment on the issue
+(`api.Background.PostSystemMessage`), under an id derived from the issue, the role, the
+moment the hour began and the events it names, so a post made again writes no second comment.
 
 At `listener` an `unresponsive` holder's event stays pending and is retried, as a read that failed is, until that
 session answers or its record passes the gone horizon: a copy kept for it would spend one of
