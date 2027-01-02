@@ -42,6 +42,7 @@ const largestBody = 32 << 20;
 const longestFault = 3 * 60 * 60 * 1000;
 const mostKept = 20_000;
 const nobody = "NOBODY-1";
+const positionRead = /-probe(-leader)?$/;
 const stateDir = "/legion/scratch/state";
 const repositories = ["/legion/repos", "/legion/workspaces"];
 const configDir = "/etc/legion-config";
@@ -184,37 +185,37 @@ function unpacked(answer: Buffer, encoding: string | undefined): string {
   return (encoding === "gzip" ? gunzipSync(answer) : answer).toString("utf8");
 }
 
-type Frame = { bytes: Buffer; message?: { subject: string; reply: string; payload: string } };
+type Message = { subject: string; sid: string; reply: string; payload: string };
+type Frame = { bytes: Buffer; message?: Message };
+type Reader = { socket: net.Socket; address: string; toNats: Transform };
 
 function framesIn(data: Buffer): { frames: Frame[]; left: Buffer } {
   const frames: Frame[] = [];
   let start = 0;
   for (let end = data.indexOf("\r\n"); end >= 0; end = data.indexOf("\r\n", start)) {
     const line = data.toString("utf8", start, end);
-    const [verb = "", subject = "", , ...rest] = line.split(" ");
+    const words = line.split(" ");
+    const [verb] = words;
     let next = end + 2;
     if (verb === "INFO") {
       const { connect_urls: _others, ...info } = JSON.parse(line.slice(5));
       if (info.tls_required) throw new Error("the door nats cannot read TLS");
       frames.push({ bytes: Buffer.from(`INFO ${JSON.stringify(info)}\r\n`) });
-    } else if (verb === "MSG" || verb === "HMSG") {
-      const size = Number(rest.pop());
-      const headers = verb === "HMSG" ? Number(rest.pop()) : 0;
+    } else if (/^H?(MSG|PUB)$/.test(verb)) {
+      const size = Number(words.pop());
+      const headers = verb.startsWith("H") ? Number(words.pop()) : 0;
       if (!(size >= headers)) throw new Error(`a message of NATS has no size: ${line}`);
       const payload = next + headers;
       next += size + 2;
       if (data.length < next) break;
+      const [, subject = "", sid = "", reply = ""] = words;
       frames.push({
         bytes: data.subarray(start, next),
-        message: {
-          subject,
-          reply: rest[0] ?? "",
-          payload: data.toString("utf8", payload, next - 2),
-        },
+        message: { subject, sid, reply, payload: data.toString("utf8", payload, next - 2) },
       });
-    } else if (["PING", "PONG", "+OK", "-ERR"].includes(verb))
+    } else if (["PING", "PONG", "+OK", "-ERR", "CONNECT", "SUB", "UNSUB"].includes(verb))
       frames.push({ bytes: data.subarray(start, next) });
-    else throw new Error(`no server of NATS writes ${JSON.stringify(line.slice(0, 40))}`);
+    else throw new Error(`this is not NATS: ${JSON.stringify(line.slice(0, 40))}`);
     start = next;
   }
   return { frames, left: data.subarray(start) };
@@ -223,8 +224,14 @@ function framesIn(data: Buffer): { frames: Frame[]; left: Buffer } {
 function storedAs(reply: string): string {
   if (!reply.startsWith("$JS.ACK.")) return "";
   const words = reply.split(".");
-  const [stream, , , number] = words.slice(words.length === 9 ? 2 : 4);
-  return `${stream} ${number}`;
+  const [stream, consumer, , number] = words.slice(words.length === 9 ? 2 : 4);
+  return positionRead.test(consumer) ? "" : `${stream} ${consumer} ${number}`;
+}
+
+function emptyAnswer({ subject, sid }: Message): string {
+  const status =
+    "NATS/1.0 408 Request Timeout\r\nNats-Pending-Messages: 1\r\nNats-Pending-Bytes: 0\r\n\r\n";
+  return `HMSG ${subject} ${sid} ${status.length} ${status.length}\r\n${status}\r\n`;
 }
 
 class PassThrough {
@@ -425,14 +432,17 @@ class PassThrough {
     return this.faults.some((fault) => fault.door === door && fault.answer !== undefined);
   }
 
-  private messages(socket: net.Socket, address: string): Transform {
+  private frames(
+    socket: net.Socket,
+    take: (frame: Frame, onward: Transform) => Promise<void> | void
+  ): Transform {
     let left = Buffer.alloc(0);
     const onward: Transform = new Transform({
       transform: async (chunk: Buffer, _encoding, done) => {
         try {
           const read = framesIn(Buffer.concat([left, chunk]));
           left = Buffer.from(read.left);
-          for (const frame of read.frames) await this.message(frame, socket, address, onward);
+          for (const frame of read.frames) await take(frame, onward);
           done();
         } catch (error) {
           done(error as Error);
@@ -447,15 +457,14 @@ class PassThrough {
 
   private async message(
     { bytes, message }: Frame,
-    socket: net.Socket,
-    address: string,
+    { socket, address, toNats }: Reader,
     onward: Transform
   ) {
     const name = storedAs(message?.reply ?? "");
     const kept = this.kept.get(name);
-    if (!message || (!kept && !this.faults.some(({ door }) => door === "nats")))
+    if (!message || !name || (!kept && !this.faults.some(({ door }) => door === "nats")))
       return void onward.push(bytes);
-    const { subject: path, payload: body } = message;
+    const { subject: path, payload: body, reply } = message;
     const pod = await this.podAt("nats", address);
     const seen: Seen = { door: "nats", method: "MSG", path, body, pod };
     const pass = () => {
@@ -466,15 +475,18 @@ class PassThrough {
       onward.push(bytes);
     };
     if (pod) return pass();
-    if (kept && !kept.socket.destroyed) return;
     const fault =
       kept?.fault ??
       strongest(
         this.faults.filter((one) => one.action !== "count" && !spent(one) && meets(one, seen))
       );
     if (!fault) return pass();
+    if (socket.destroyed) return;
+    onward.push(emptyAnswer(message));
+    if (fault.action === "lose") toNats.push(`PUB ${reply} 4\r\n+ACK\r\n`);
+    if (kept && !kept.socket.destroyed) return;
     if (!kept) note(fault, seen, undefined);
-    if (name) this.kept.set(name, { fault, socket });
+    this.kept.set(name, { fault, socket });
     if (fault.action === "hold")
       fault.waiting.add(() => {
         this.kept.delete(name);
@@ -513,9 +525,14 @@ class PassThrough {
         if (this.hears(door))
           this.meet({ ...connecting(door, pod), answer: answer.toString("latin1") });
       });
-      socket.pipe(onward);
-      if (door === "nats") onward.pipe(this.messages(socket, address)).pipe(socket);
-      else onward.pipe(socket);
+      if (door !== "nats") {
+        socket.pipe(onward).pipe(socket);
+        return;
+      }
+      const toNats = this.frames(socket, ({ bytes }, to) => void to.push(bytes));
+      const reader = { socket, address, toNats };
+      socket.pipe(toNats).pipe(onward);
+      onward.pipe(this.frames(socket, (frame, to) => this.message(frame, reader, to))).pipe(socket);
     });
     return server.listen(listen);
   }
@@ -671,7 +688,7 @@ async function serve() {
   const through = new PassThrough(entrances, async () => {
     const found = (await podsWith("")).filter((pod) => pod.ip !== "");
     found.sort((a, b) => Number(a.live) - Number(b.live));
-    return new Map(found.map((pod) => [pod.ip, pod]));
+    return new Map(found.map((pod) => [pod.ip, senderOf(pod)]));
   });
   setInterval(() => through.tick(), 1000);
   through.listen();
@@ -761,6 +778,7 @@ type Pod = {
   starts: number;
   ip: string;
   issue: string;
+  role: string;
   live: boolean;
 };
 function podFrom(item: PodItem): Pod {
@@ -775,10 +793,14 @@ function podFrom(item: PodItem): Pod {
     starts: (item.status?.containerStatuses ?? []).reduce((sum, one) => sum + one.restartCount, 0),
     ip: item.status?.podIP ?? "",
     issue: item.metadata.labels?.["legion.dev/issue"] ?? "",
+    role: item.metadata.labels?.["legion.dev/role"] ?? "",
     live:
       item.metadata.deletionTimestamp === undefined &&
       !["Succeeded", "Failed"].includes(item.status?.phase ?? ""),
   };
+}
+function senderOf({ name, issue, role }: Pod): Sender {
+  return { name, issue: issue || role };
 }
 async function itemsWith(selector: string): Promise<PodItem[]> {
   return JSON.parse(await kubectl("get", "pods", "--selector", selector, "--output", "json")).items;
@@ -2203,6 +2225,18 @@ async function selfTest() {
     ["taken", "refused", "refused", "refused", "refused", "taken"]
   );
 
+  const labelled = (labels: Record<string, string>) =>
+    senderOf(podFrom({ metadata: { name: "p", uid: "u", labels } })).issue;
+  same(
+    "whose pod it is",
+    [
+      labelled({ "legion.dev/issue": "T-1" }),
+      labelled({ "legion.dev/role": "controller" }),
+      labelled({ app: "legion-daemon" }),
+    ],
+    ["T-1", "controller", ""]
+  );
+
   const upstream = http.createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
@@ -2214,9 +2248,13 @@ async function selfTest() {
   });
   const echo = net.createServer((socket) => socket.pipe(socket));
   const natsSockets: net.Socket[] = [];
+  let toldNats = "";
   const nats = net.createServer((socket) => {
     natsSockets.push(socket);
     socket.on("error", () => {});
+    socket.on("data", (data) => {
+      toldNats += data;
+    });
     socket.write('INFO {"server_id":"s","connect_urls":["10.0.0.9:4222"]}\r\n');
   });
   const listening = async (server: net.Server) => {
@@ -2544,9 +2582,19 @@ async function selfTest() {
     same("the servers that NATS names", await has("\r\n"), 'INFO {"server_id":"s"}\r\n');
     return { socket, ended, has, from: natsSockets[natsSockets.length - 1] };
   };
-  const event = (number: number, text: string, again = 1, issue = "T-1") => {
-    const reply = `$JS.ACK._.hash.EVENTS.daemon.${again}.${number}.${number}.1.0.x`;
-    return `MSG notifications.dispatch.issue.T.${issue}.changed 1 ${reply} ${text.length}\r\n${text}\r\n`;
+  const event = (number: number, text: string, again = 1, issue = "T-1", consumer = "daemon") => {
+    const reply = `$JS.ACK._.hash.EVENTS.${consumer}.${again}.${number}.${number}.1.0.x`;
+    return `MSG notifications.dispatch.issue.T.${issue}.changed 1${number} ${reply} ${text.length}\r\n${text}\r\n`;
+  };
+  const nothing = (number: number) =>
+    `HMSG notifications.dispatch.issue.T.T-1.changed 1${number} 81 81\r\nNATS/1.0 408 Request Timeout\r\nNats-Pending-Messages: 1\r\nNats-Pending-Bytes: 0\r\n\r\n\r\n`;
+  const acknowledged = (number: number, again = 1) =>
+    `PUB $JS.ACK._.hash.EVENTS.daemon.${again}.${number}.${number}.1.0.x 4\r\n+ACK\r\n`;
+  const natsHeard = async () => {
+    await Bun.sleep(20);
+    const said = toldNats;
+    toldNats = "";
+    return said;
   };
   const daemonReads = await reads("127.0.0.2");
   const podReads = await reads("127.0.0.1");
@@ -2559,10 +2607,16 @@ async function selfTest() {
   const foreign = event(1, "backlog", 1, "T-2");
   same("another issue's message", await tells(foreign), foreign);
   same("the message of an issue's pod", await tells(event(2, "x"), podReads), event(2, "x"));
-  same("a lost message", await tells(event(2, "backlog")), "");
+  const asks = 'PUB $JS.API.CONSUMER.MSG.NEXT.EVENTS.daemon _INBOX.a 11\r\n{"batch":1}\r\n';
+  daemonReads.socket.write(asks.slice(0, 62));
+  same("half of what the daemon writes", await natsHeard(), "");
+  same("a lost message", await tells(event(2, "backlog")), nothing(2));
+  daemonReads.socket.write(asks.slice(62));
+  same("what NATS hears of it", await natsHeard(), `${acknowledged(2)}${asks}`);
   same("the next one", await tells(event(3, "backlog")), event(3, "backlog"));
   through.off("T-1", "lose");
-  same("the lost message comes again", await tells(event(2, "backlog", 2)), "");
+  same("the lost message comes again", await tells(event(2, "backlog", 2)), nothing(2));
+  same("and NATS hears it again", await natsHeard(), acknowledged(2, 2));
   const repeated = event(2, "backlog");
   same("the same message for a pod", await tells(repeated, podReads), repeated);
   same("what the daemon heard", met(), [
@@ -2572,24 +2626,40 @@ async function selfTest() {
   const headed =
     "HMSG T-1.x 1 $JS.ACK.EVENTS.daemon.1.4.4.1.0 24 28\r\nNATS/1.0\r\nbacklog: 1\r\n\r\ntodo\r\n";
   same("a message with headers", await tells(headed), headed);
-  same("a held message", await tells(event(5, "backlog")), "");
-  same("the held message comes again", await tells(event(5, "backlog", 2)), "");
+  const position = event(5, "backlog", 1, "T-1", "daemon-probe");
+  same("a read of the daemon's position", await tells(position), position);
+  const unasked = "MSG _INBOX.a.b 3 3\r\nT-1\r\n";
+  same("an answer of NATS", await tells(unasked), unasked);
+  same("a held message", await tells(event(5, "backlog")), nothing(5));
+  same("the held message comes again", await tells(event(5, "backlog", 2)), nothing(5));
+  const neighbours = event(5, "todo", 1, "T-1", "handoff");
+  same("the same message for another reader", await tells(neighbours), neighbours);
   same("one after it", await tells(event(6, "todo")), event(6, "todo"));
   same("before the end", met()[0].requests, 1);
   through.off("T-1", "hold");
   same("after the end", await daemonReads.has("\r\n"), event(5, "backlog"));
   same("and counted", met()[0].requests, 2);
+  same("what NATS hears of a held message", await natsHeard(), "");
   const halves = event(7, "backlog backlog");
   daemonReads.from.write(halves.slice(0, 70));
   await Bun.sleep(20);
   same("a message in two pieces", await tells(halves.slice(70)), halves);
   await fault("nats hold");
-  same("a message held again", await tells(event(8, "x")), "");
+  const second = await reads("127.0.0.3");
+  same("two messages held", await tells(event(9, "a") + event(10, "b")), nothing(9) + nothing(10));
+  same("on a second connection", await tells(event(9, "a", 2), second), nothing(9));
+  through.off("T-1", "hold");
+  same("their order", await daemonReads.has(event(10, "b")), event(9, "a") + event(10, "b"));
+  same("and the second connection", await tells("", second), "");
+  second.socket.destroy();
+  await fault("nats hold");
+  same("a message held again", await tells(event(8, "x")), nothing(8));
   daemonReads.socket.destroy();
   await daemonReads.ended;
   const later = await reads("127.0.0.2");
-  same("the lost message on the next connection", await tells(event(2, "backlog", 3), later), "");
-  same("the same on the next connection", await tells(event(8, "x", 2), later), "");
+  const lostAgain = await tells(event(2, "backlog", 3), later);
+  same("the lost message on the next connection", lostAgain, nothing(2));
+  same("the same on the next connection", await tells(event(8, "x", 2), later), nothing(8));
   through.off("T-1", "hold");
   same("where it goes on", await later.has("\r\n"), event(8, "x", 2));
   await fault("nats refuse", { instead: nobody });

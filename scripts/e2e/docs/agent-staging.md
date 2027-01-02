@@ -44,10 +44,13 @@ The doors `daemon` and `store` take `count` and `refuse` alone.
 A `refuse` there also cuts the connections that are open.
 
 The door `nats` takes `count`, `hold`, `lose` and `refuse`, and no `--from`.
-What an issue's pod gets through it stays as it is.
+Only the events that a stream of NATS sends to the daemon meet a fault.
+What an agent's pod gets through it, also the controller's, stays as it is, and so do the daemon's reads of its own position in a stream.
+The daemon asks NATS for one event at a time, so the door ends that request when it takes the event, and the daemon asks for the next one.
 A message has the method `MSG`, its path is its subject, and its body is its payload without its headers.
 A `count` there counts only what the daemon gets: not a lost message, and a held one when it goes on.
 The stream sends a message again while nobody confirms it, and a `hold` lets only one copy through, at `off`.
+The door confirms a lost message in the daemon's name, because NATS would otherwise wait for the daemon's answer to it.
 A `refuse` cuts the daemon's open connections, for every issue of the project, so its run must be the only one in the project.
 The door takes the other servers out of what NATS tells its clients, because the daemon would connect to them past the door.
 It does not read TLS.
