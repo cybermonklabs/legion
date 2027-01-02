@@ -421,10 +421,21 @@ export async function claimCandidate({
           evict = evictable;
         }
       }
+      // R7's free-space test, on the peak that the download writes to each volume: the store holds the compressed object
+      // and the raw database at once while it decompresses, then the checkout gets its own raw copy. On one volume the
+      // raw copy in the store stands beside either the compressed object or the checkout's copy.
       const freed = evict.reduce((sum, b) => sum + b.bytes, 0);
-      for (const volume of [checkoutRoot, repoDir]) {
+      const raw = c.entry.raw.size;
+      const compressed = c.entry.database?.size ?? 0;
+      const peaks = sameVolume(checkoutRoot, repoDir, env)
+        ? [[repoDir, raw + Math.max(raw, compressed) + reserveBytes]]
+        : [
+            [repoDir, raw + compressed + reserveBytes],
+            [checkoutRoot, raw + reserveBytes],
+          ];
+      for (const [volume, needBytes] of peaks) {
         const credit = sameVolume(volume, repoDir, env) ? freed : 0;
-        if (freeBytes(volume, env) + credit < need) return { state: "disk-low", needBytes: need };
+        if (freeBytes(volume, env) + credit < needBytes) return { state: "disk-low", needBytes };
       }
       for (const b of evict) {
         removeTree(b.dir);

@@ -7,6 +7,7 @@ import { HISTORY, publish } from "./flow-helpers.mjs";
 import { checkoutAt, env, repo, run } from "./helpers.mjs";
 import {
   E2_ENV,
+  ENGINE2,
   generationsIn,
   holdBase,
   MiB,
@@ -37,9 +38,10 @@ test("a cached candidate is used when the newest does not fit the store limit an
   await seedDirect(e, P, store, E2_ENV);
   await seedDirect(e, H, store);
   await seedDirect(e, A, store);
-  // H is withdrawn, so it is no candidate, and read, so it stays: with P, 20 MiB that nothing may evict.
+  // H is withdrawn, so it is no candidate; H and the second engine's P are read, so they stay: 20 MiB that nothing may
+  // evict.
   await withdraw(e, [H]);
-  const read = await holdBase(store, H);
+  const reads = [await holdBase(store, H), await holdBase(store, P, ENGINE2)];
   try {
     const result = run(["prepare", checkoutAt(dir, commits[3])], e);
     assert.equal(result.code, 0, `${result.stdout}${result.stderr}`);
@@ -47,8 +49,8 @@ test("a cached candidate is used when the newest does not fit the store limit an
     assert.ok(!generationsIn(store).includes(C), "C did not download");
     assert.deepEqual(stagingIn(store), []);
   } finally {
-    read.child.kill("SIGTERM");
-    await read.ended;
+    for (const r of reads) r.child.kill("SIGTERM");
+    await Promise.all(reads.map((r) => r.ended));
   }
 });
 
@@ -60,26 +62,28 @@ test("with no cached candidate usable, the candidate skipped for the store limit
   const H = built(e, dir, {}, commits[0]);
   const A = built(e, dir, {}, commits[1]);
   const C = built(e, dir, {}, commits[2]);
-  for (const [g, extra] of [[P, E2_ENV], [H], [A], [C]]) await pad(e, g, 10 * MiB, extra);
+  for (const [g, extra] of [[P, E2_ENV], [H], [C]]) await pad(e, g, 10 * MiB, extra);
+  await pad(e, A, 14 * MiB);
   await seedDirect(e, P, store, E2_ENV);
   await seedDirect(e, H, store);
   await seedDirect(e, A, store);
-  // As in the row above, C does not fit the 20 MiB limit beside P and the read H, so the cached A goes first; but the
-  // volume has 5 MiB free, too few for A's copy, and 15 MiB once C's download evicts A.
+  // As in the row above, C does not fit the 28 MiB limit beside the read P and H, so the cached A goes first; but the
+  // volume has 8 MiB free, too few for A's 14 MiB copy, and 22 MiB once C's download evicts A: room for the 20 MiB that
+  // C's download writes (its raw copy in the store and one in the checkout).
   await withdraw(e, [H]);
-  const read = await holdBase(store, H);
+  const reads = [await holdBase(store, H), await holdBase(store, P, ENGINE2)];
   try {
     const result = run(["prepare", checkoutAt(dir, commits[3])], {
       ...e,
-      CODEGRAPH_BASES_TEST_VOLUME_BYTES: String(storeBytes(store) + 5 * MiB),
+      CODEGRAPH_BASES_TEST_VOLUME_BYTES: String(storeBytes(store) + 8 * MiB),
     });
     assert.equal(result.code, 0, `${result.stdout}${result.stderr}`);
     assert.deepEqual([result.json.generation, result.json.source], [C, "bucket"]);
     assert.deepEqual(generationsIn(store).sort(), [C, H].sort(), "C's download evicted A");
     assert.deepEqual(stagingIn(store), []);
   } finally {
-    read.child.kill("SIGTERM");
-    await read.ended;
+    for (const r of reads) r.child.kill("SIGTERM");
+    await Promise.all(reads.map((r) => r.ended));
   }
   const gc = run(["gc"], e);
   assert.equal(gc.code, 0, gc.stderr);
