@@ -61,7 +61,8 @@ const usageText = `usage: envoy-infra log-move copy    <servers> [--again <store
   After a switch, restart the new servers one by one: until then they do not know the message ids from
   before it, so a message that is sent again is stored twice.
 
-  --token-file is the operator's token for the auth service. It is read again for each connection.
+  --token-file is the token of the command's own service account for the auth service. It is read again for
+    each connection.
   --stores names the stores that go over, comma-separated. Without it all of them do.
   --max-bytes gives a store another byte limit on the new servers. It can be given for more than one.
   --new-health is the health page of each of the new servers, comma-separated.
@@ -242,7 +243,7 @@ func (o options) run(ctx context.Context, word string, kube func() (kubernetes.I
 	}
 	m.World = &Cluster{
 		Kube: cluster, Namespace: o.namespace, Service: o.service, OldName: o.oldName, NewName: o.newName, Webhooks: o.listener,
-		System: system.Conn, Health: strings.Split(o.health, ","), LeaveFor: o.leaveFor, LeaveEvery: leaveEvery, Say: say,
+		System: system.Conn, Old: old.Conn, Health: strings.Split(o.health, ","), LeaveFor: o.leaveFor, LeaveEvery: leaveEvery, Say: say,
 	}
 	if word == "back" {
 		return m.Back(ctx)

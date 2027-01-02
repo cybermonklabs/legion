@@ -237,7 +237,8 @@ func (m *Move) caughtUp(ctx context.Context, p *pair) (bool, error) {
 }
 
 // Switch lets the old stores take nothing more, makes the mirrors streams and leads the programs to them.
-// Where that fails or passes the limit, it goes back. Started again after it died, it goes on.
+// Where that fails or passes the limit, it goes back. Started again after it died, it goes on, or ends the way
+// back that it died on.
 func (m *Move) Switch(ctx context.Context) error {
 	pairs, err := m.look(ctx)
 	if err != nil {
@@ -249,12 +250,18 @@ func (m *Move) Switch(ctx context.Context) error {
 		return m.finish(ctx, pairs)
 	}
 	some, all := are(pairs, (*pair).oldHeld)
-	if stale, _ := are(pairs, func(p *pair) bool { return p.at() == held }); stale && !all {
-		return errors.New("a way back has begun: end it with back, and make the copy again")
+	if returning, _ := are(pairs, func(p *pair) bool { return p.at() == held }); returning && !all {
+		m.Say("a way back has begun, so it ends first")
+		if err := m.Back(ctx); err != nil {
+			return fmt.Errorf("a way back has begun and did not end, so start it again with back: %w", err)
+		}
+		return errors.New("a way back had begun, and it is over now: make the copy again before the next switch")
 	}
 	if !some {
 		if err := m.ready(ctx, pairs); err != nil {
-			return fmt.Errorf("nothing is changed: %w", err)
+			starting, cancel := context.WithTimeout(context.WithoutCancel(ctx), backLimit)
+			defer cancel()
+			return errors.Join(fmt.Errorf("nothing is changed: %w", err), m.World.Listener(starting, true))
 		}
 	}
 	began := time.Now()
@@ -553,6 +560,7 @@ func (m *Move) finish(ctx context.Context, pairs []*pair) error {
 	}
 	going := func(does string, err error) error {
 		if err != nil {
+			m.Say("not done: %s: %v", does, err)
 			return fmt.Errorf("the log is on the new servers, and the switch has to go on, so start it again with switch: %s: %w", does, err)
 		}
 		m.Say("done: %s", does)
@@ -564,11 +572,15 @@ func (m *Move) finish(ctx context.Context, pairs []*pair) error {
 	if err := going("turn the log's name", m.World.Name(ctx, true)); err != nil {
 		return err
 	}
-	group, both := errgroup.WithContext(ctx)
-	group.Go(func() error { return going("end the connections to the old servers", m.World.Leave(both)) })
-	group.Go(func() error { return going("start the webhook listener", m.World.Listener(both, true)) })
+	var group errgroup.Group
+	group.Go(func() error { return going("end the connections to the old servers", m.World.Leave(ctx)) })
 	group.Go(func() error {
-		return going("see that the new stores stay open", m.keepOpen(both, pairs, func(p *pair) (Asker, *streamInfo) { return p.To, p.new }))
+		starting, cancel := context.WithTimeout(ctx, healthWait)
+		defer cancel()
+		return going("start the webhook listener", m.World.Listener(starting, true))
+	})
+	group.Go(func() error {
+		return going("see that the new stores stay open", m.keepOpen(ctx, pairs, func(p *pair) (Asker, *streamInfo) { return p.To, p.new }))
 	})
 	if err := group.Wait(); err != nil {
 		return err

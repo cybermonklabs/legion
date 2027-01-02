@@ -4,6 +4,7 @@ package logmove
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -238,9 +239,11 @@ func TestAMirrorWithManyDeletedMessagesIsMadeAnew(t *testing.T) {
 	m := s.move(&life{})
 	require.NoError(t, m.Copy(t.Context(), ""))
 	require.NoError(t, purge(t.Context(), s.oldAt, s.name("LOG"), settings{"filter": "log." + s.tag + ".gone.>"}))
+	s.listener.Store(false)
 	err := m.Switch(t.Context())
 	require.ErrorContains(t, err, "nothing is changed")
 	require.ErrorContains(t, err, "copy --again "+s.name("LOG"))
+	require.True(t, s.listener.Load(), "the listener that an earlier switch stopped runs again")
 	require.NoError(t, m.Copy(t.Context(), s.name("LOG")))
 	require.NoError(t, m.Switch(t.Context()))
 	s.requireOnTheNewServers()
@@ -417,6 +420,55 @@ func logOf(t *testing.T, s *scene, m *Move) []*pair {
 	return slices.DeleteFunc(pairs, func(p *pair) bool { return p.Stream != s.name("LOG") })
 }
 
+// A sender that got no answer sends its message again, under the same id. Once the new servers were restarted one
+// by one, as the switch says at its end, each of them knows the ids from before it, whichever leads the log.
+func TestAMessageSentAgainAfterTheRestartIsStoredOnce(t *testing.T) {
+	h := startHubs(t)
+	s := h.scene(t)
+	s.fill(100)
+	m, log, subject := s.move(&life{}), s.name("LOG"), "log."+s.tag+".again"
+	type stored struct {
+		Seq       uint64 `json:"seq"`
+		Duplicate bool   `json:"duplicate"`
+	}
+	send := func(at Conn, id string) (is stored) {
+		asked, cancel := context.WithTimeout(t.Context(), askWait)
+		defer cancel()
+		answer, err := at.RequestMsgWithContext(asked, &nats.Msg{Subject: subject, Data: []byte(id), Header: nats.Header{nats.MsgIdHdr: {id}}})
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(answer.Data, &is))
+		require.Positive(t, is.Seq, "%s", answer.Data)
+		return is
+	}
+	first := map[string]uint64{"before the copy": send(s.oldAt, "before the copy").Seq}
+	require.NoError(t, m.Copy(t.Context(), ""))
+	first["after the copy"] = send(s.oldAt, "after the copy").Seq
+	require.NoError(t, m.Switch(t.Context()))
+	for _, server := range h.new.Servers {
+		server.Stop(t)
+		server.Start(t)
+		testwait.Until(t, "the log to be whole after the restart of "+server.Name(), func() (string, bool) {
+			is, err := readStream(t.Context(), s.newAt, log)
+			return fmt.Sprintf("%+v %v", is, err), err == nil && is.Cluster.whole(3)
+		})
+	}
+	for _, server := range h.new.Servers {
+		testwait.Until(t, server.Name()+" to lead the log", func() (string, bool) {
+			is, err := readStream(t.Context(), s.newAt, log)
+			if err != nil {
+				return err.Error(), false
+			}
+			if is.Cluster.Leader != "" && is.Cluster.Leader != server.Name() {
+				_ = call(t.Context(), s.newAt, "STREAM.LEADER.STEPDOWN."+log, settings{"placement": settings{"preferred": server.Name()}}, nil)
+			}
+			return is.Cluster.Leader, is.Cluster.Leader == server.Name()
+		})
+		for id, seq := range first {
+			require.Equal(t, stored{seq, true}, send(s.newAt, id), "%s, sent again to %s", id, server.Name())
+		}
+	}
+}
+
 // The command dies after each of its changes in turn. Started again, it ends the switch, or it goes back where
 // the new log has taken no message yet. No message is lost either way.
 func TestASwitchGoesOnAfterADeathAtAnOddChange(t *testing.T)     { diesAtEach(t, 1, "switch") }
@@ -456,6 +508,43 @@ func diesAtEach(t *testing.T, first int, again string) {
 				require.ErrorContains(t, err, "has taken messages")
 			}
 			require.NoError(t, m.Switch(t.Context()))
+			s.requireOnTheNewServers()
+		})
+	}
+}
+
+// The pod dies on the way back, and its Job starts the switch again. No store stays held, and the webhook listener
+// runs: the switch ends the way back, or goes on where the way back had changed no store yet.
+func TestASwitchEndsAWayBackThatDied(t *testing.T) {
+	h := startHubs(t)
+	crossed := func(t *testing.T) *scene {
+		s := h.copied(t)
+		m := s.move(&life{})
+		pairs, err := m.look(t.Context())
+		require.NoError(t, err)
+		require.NoError(t, m.cross(t.Context(), pairs))
+		return s
+	}
+	whole := &life{}
+	s := crossed(t)
+	require.NoError(t, s.move(whole).Back(t.Context()))
+	s.requireOnTheOldServers()
+	for n := range len(whole.changes) {
+		t.Run(fmt.Sprintf("after change %d", n+1), func(t *testing.T) {
+			t.Parallel()
+			s, l := crossed(t), &life{dieAt: n + 1}
+			err := s.move(l).Back(t.Context())
+			if !l.over() {
+				require.NoError(t, err)
+				t.Skipf("this way back needed only %d changes", len(l.changes))
+			}
+			require.ErrorIs(t, err, errDied)
+			t.Logf("it died after %s", l.changes[n])
+			if err := s.move(&life{}).Switch(t.Context()); err != nil {
+				t.Log(err)
+				s.requireOnTheOldServers()
+				return
+			}
 			s.requireOnTheNewServers()
 		})
 	}

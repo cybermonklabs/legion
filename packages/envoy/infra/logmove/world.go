@@ -34,14 +34,15 @@ const (
 //
 // Service is a Service of the type ExternalName, whose name leads to OldName before the switch and to NewName
 // after it. Webhooks is the Deployment of the webhook listener, System a connection to the old servers that may
-// list and end their connections, and Health the health pages of the new servers. Connections to the old
-// servers are ended for LeaveFor, once every LeaveEvery.
+// list and end their connections, Old the connection that the move reads the old stores through, and Health
+// the health pages of the new servers. Connections to the old servers, except System, Old and those of
+// agents' sessions, are ended for LeaveFor, once every LeaveEvery.
 type Cluster struct {
 	Kube                      kubernetes.Interface
 	Namespace                 string
 	Service, OldName, NewName string
 	Webhooks                  string
-	System                    *nats.Conn
+	System, Old               *nats.Conn
 	Health                    []string
 	LeaveFor, LeaveEvery      time.Duration
 	Say                       func(format string, args ...any)
@@ -112,11 +113,14 @@ func (c *Cluster) Listener(ctx context.Context, on bool) error {
 		}
 	}
 	for ; ; _ = pause(ctx, readPause) {
-		if stands, err = deployments.Get(ctx, c.Webhooks, metav1.GetOptions{}); err != nil {
+		now, err := deployments.Get(ctx, c.Webhooks, metav1.GetOptions{})
+		if err == nil {
+			stands = now
+			if s := stands.Status; s.ObservedGeneration >= stands.Generation && s.Replicas == pods && s.ReadyReplicas == pods {
+				return nil
+			}
+		} else if ctx.Err() == nil {
 			return kubeclient.WithoutAddress(err)
-		}
-		if s := stands.Status; s.ObservedGeneration >= stands.Generation && s.Replicas == pods && s.ReadyReplicas == pods {
-			return nil
 		}
 		if ctx.Err() != nil {
 			return fmt.Errorf("the Deployment %s has %d pods of which %d are ready, and not %d", c.Webhooks, stands.Status.Replicas, stands.Status.ReadyReplicas, pods)
@@ -145,6 +149,18 @@ type listed struct {
 	connection
 }
 
+func (c *Cluster) own(server string, id uint64) bool {
+	for _, conn := range []*nats.Conn{c.System, c.Old} {
+		if conn == nil || conn.ConnectedServerId() != server {
+			continue
+		}
+		if own, err := conn.GetClientID(); err == nil && own == id {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Cluster) connections(ctx context.Context) ([]listed, error) {
 	arriving, err := c.System.SubscribeSync(c.System.NewInbox())
 	if err != nil {
@@ -154,7 +170,6 @@ func (c *Cluster) connections(ctx context.Context) ([]listed, error) {
 	if err := c.System.PublishRequest(natsgrant.HoldCensusConnz, arriving.Subject, fmt.Appendf(nil, `{"auth":true,"limit":%d}`, listLimit)); err != nil {
 		return nil, err
 	}
-	own, _ := c.System.GetClientID()
 	var found []listed
 	answered := 0
 	for end := time.Now().Add(listWait); ; {
@@ -163,7 +178,7 @@ func (c *Cluster) connections(ctx context.Context) ([]listed, error) {
 		cancel()
 		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 			if answered == 0 {
-				return nil, errors.New("none of the old servers lists its connections")
+				return nil, refusal(c.System, natsgrant.HoldCensusConnz, errors.New("none of the old servers lists its connections"))
 			}
 			return found, nil
 		}
@@ -172,8 +187,7 @@ func (c *Cluster) connections(ctx context.Context) ([]listed, error) {
 		}
 		var answer struct {
 			Server struct {
-				ID   string `json:"id"`
-				Name string `json:"name"`
+				ID string `json:"id"`
 			} `json:"server"`
 			Data struct {
 				Connections []connection `json:"connections"`
@@ -184,7 +198,7 @@ func (c *Cluster) connections(ctx context.Context) ([]listed, error) {
 		}
 		answered++
 		for _, held := range answer.Data.Connections {
-			if held.User == c.System.Opts.User || strings.HasPrefix(held.User, sessionUser) || held.ID == own && answer.Server.Name == c.System.ConnectedServerName() {
+			if strings.HasPrefix(held.User, sessionUser) || c.own(answer.Server.ID, held.ID) {
 				continue
 			}
 			found = append(found, listed{answer.Server.ID, held})
@@ -192,17 +206,21 @@ func (c *Cluster) connections(ctx context.Context) ([]listed, error) {
 	}
 }
 
-func (c *Cluster) end(ctx context.Context, held listed) bool {
+func (c *Cluster) end(ctx context.Context, held listed) (bool, error) {
 	asked, cancel := context.WithTimeout(ctx, listWait)
 	defer cancel()
-	answer, err := c.System.RequestWithContext(asked, fmt.Sprintf("$SYS.REQ.SERVER.%s.KICK", held.server), fmt.Appendf(nil, `{"cid":%d}`, held.ID))
+	subject := fmt.Sprintf("$SYS.REQ.SERVER.%s.KICK", held.server)
+	answer, err := c.System.RequestWithContext(asked, subject, fmt.Appendf(nil, `{"cid":%d}`, held.ID))
 	if err != nil {
-		return false
+		if err = refusal(c.System, subject, err); errors.Is(err, nats.ErrPermissionViolation) {
+			return false, err
+		}
+		return false, nil
 	}
 	var told struct {
 		Error *apiError `json:"error"`
 	}
-	return json.Unmarshal(answer.Data, &told) == nil && told.Error == nil
+	return json.Unmarshal(answer.Data, &told) == nil && told.Error == nil, nil
 }
 
 // Leave ends the connections of programs to the old servers for LeaveFor, and then names who came back.
@@ -214,7 +232,11 @@ func (c *Cluster) Leave(ctx context.Context) error {
 			return err
 		}
 		for _, held := range found {
-			if c.end(ctx, held) {
+			gone, err := c.end(ctx, held)
+			if err != nil {
+				return err
+			}
+			if gone {
 				ended++
 			}
 		}
