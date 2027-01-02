@@ -630,13 +630,13 @@ func TestALimitedMemberCannotTellAnAgentElsewhereFromNoAgent(t *testing.T) {
 }
 
 // TestALimitedMemberSetsOnlyAnAgentThatTheirWordsReach holds that a limited member, and an agent of theirs, makes an agent an
-// issue's route, or a follower of a question or a thread, only where a login of that agent named the item's project, and a role
+// issue's route, or a follower of a question or a thread, only where a login of that agent ever named the item's project, and a role
 // the route only where its name gives a project that they see. Every other one is refused as an id that no agent has, and
 // nothing is stored. A full member sets each of them, and a route that stands may be sent back or cleared.
 func TestALimitedMemberSetsOnlyAnAgentThatTheirWordsReach(t *testing.T) {
 	t.Parallel()
 	const guest, project = "bob@example.com", "TEST"
-	const inside, seenElsewhere, outside, nobody = "s1", "s2", "s3", "s7"
+	const inside, seenElsewhere, outside, earlier, nobody = "s1", "s2", "s3", "s4", "s7"
 	for _, way := range waysALimitedMemberWrites(guest, project) {
 		t.Run(way.name, func(t *testing.T) {
 			t.Parallel()
@@ -657,6 +657,9 @@ func TestALimitedMemberSetsOnlyAnAgentThatTheirWordsReach(t *testing.T) {
 			thread := apitest.CreateThreadComment(t, rig.Handler, issue, map[string]any{"body": "The north quay."}, "alice").ID
 			for session, named := range map[string]string{inside: "{OTHER,TEST}", seenElsewhere: "{SIDE}", outside: "{OTHER}"} {
 				seedLogins(t, rig.Database, session, named)
+			}
+			for _, named := range []string{project, "OTHER"} {
+				apitest.WantStatus(t, "a login of "+earlier+" for "+named, signsInAs(t, rig, guest, earlier, named)(http.MethodGet, "/api/v1/whoami", nil), http.StatusOK)
 			}
 			for _, seen := range []string{project, "SIDE"} {
 				testserver.SeedMember(t, rig.Database, rig.Deps, guest, "restricted", seen)
@@ -725,12 +728,14 @@ func TestALimitedMemberSetsOnlyAnAgentThatTheirWordsReach(t *testing.T) {
 				requireRefused("the role "+role, role, routes("role:"+role), routes("role:"+unmade), unmade)
 			}
 			apitest.WantStatus(t, "a role whose name gives the project", send(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"route": "role:legion-test-planner"}), http.StatusOK)
-			for _, set := range all(inside) {
-				if response := send(set.method, set.path, set.body); response.Code >= http.StatusMultipleChoices {
-					t.Errorf("an agent of the project as %s: %d %s, want it taken", set.what, response.Code, response.Body.String())
+			for _, session := range []string{earlier, inside} {
+				for _, set := range all(session) {
+					if response := send(set.method, set.path, set.body); response.Code >= http.StatusMultipleChoices {
+						t.Errorf("%s, a login of which named the project, as %s: %d %s, want it taken", session, set.what, response.Code, response.Body.String())
+					}
 				}
 			}
-			if state := stored(); !strings.HasPrefix(state, "session:"+inside+" at ") || way.name != "through their agent" && !strings.HasSuffix(state, " | "+inside+" | "+inside+":true") {
+			if state := stored(); !strings.HasPrefix(state, "session:"+inside+" at ") || way.name != "through their agent" && !strings.HasSuffix(state, " | s1,s4 | s1:true,s4:true") {
 				t.Errorf("after the settings of %s the issue has %q", inside, state)
 			}
 
@@ -763,7 +768,7 @@ func TestALimitedMemberSetsOnlyAnAgentThatTheirWordsReach(t *testing.T) {
 
 func signsInAs(t *testing.T, rig *testserver.BrokerTokenRig, person, session string, projects ...string) apitest.Sender {
 	t.Helper()
-	caller, token := testserver.NewBrokerCaller(t), "a login of "+session
+	caller, token := testserver.NewBrokerCaller(t), "a login of "+session+" for "+strings.Join(projects, ",")
 	answer := apitest.LiveNamedToken(caller.Jkt)
 	if len(projects) == 0 {
 		answer = apitest.PersonScopedTokenAnswer(caller.Jkt)
@@ -785,6 +790,46 @@ func requireFollows(t *testing.T, rig *testserver.BrokerTokenRig, follower, path
 	if taken != (response.Code < http.StatusMultipleChoices) || follows != taken ||
 		!taken && (response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "FOLLOWER_INPUT")) {
 		t.Errorf("%s at %s: %d %s, and it follows %t; want it taken %t, and else 400 FOLLOWER_INPUT", follower, path, response.Code, response.Body, follows, taken)
+	}
+}
+
+// TestALimitedMemberSetsNobodyOnWhatTheyCannotOpen holds that a question, a thread or an issue that the member cannot open
+// answers as one that does not exist, whichever agent they name.
+func TestALimitedMemberSetsNobodyOnWhatTheyCannotOpen(t *testing.T) {
+	t.Parallel()
+	const guest, project = "bob@example.com", "TEST"
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
+	apitest.CreateInteractionIssue(t, rig.Handler, project, "Rebuild the quay", "before")
+	issue := apitest.CreateInteractionIssue(t, rig.Handler, "OTHER", "Paint the boat", "before").Key
+	ask := apitest.DecodeBody[model.Ask](t, apitest.WantStatus(t, "alice asks",
+		apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which colour?"}, "alice"), http.StatusCreated)).ID
+	thread := apitest.CreateThreadComment(t, rig.Handler, issue, map[string]any{"body": "Blue."}, "alice").ID
+	seedLogins(t, rig.Database, "s1", "{TEST}")
+	seedLogins(t, rig.Database, "s3", "{OTHER}")
+	testserver.SeedMember(t, rig.Database, rig.Deps, guest, "restricted", project)
+	for _, version := range []string{"v1", "v2"} {
+		for _, session := range []string{"s1", "s3", "s7"} {
+			for _, item := range []struct{ what, path, held, missing string }{
+				{"a question", "/asks/%s/followers/" + session, ask, uuid.NewString()},
+				{"a thread", "/comments/%s/followers/" + session, thread, uuid.NewString()},
+				{"an issue", "/issues/%s", issue, "OTHER-99"},
+			} {
+				answer := func(id string) string {
+					method, body := http.MethodPut, map[string]any{}
+					if item.what == "an issue" {
+						method, body = http.MethodPatch, map[string]any{"route": "session:" + session}
+					}
+					response := apitest.DispatchRequest(t, rig.Handler, method, "/api/"+version+fmt.Sprintf(item.path, id), body, guest)
+					if response.Code != http.StatusNotFound {
+						t.Errorf("%s set on %s %s on %s: %d %s, want 404", session, item.what, id, version, response.Code, response.Body)
+					}
+					return perRequestValues.ReplaceAllString(strings.ReplaceAll(response.Body.String(), id, "the-one"), "-")
+				}
+				if held, missing := answer(item.held), answer(item.missing); held != missing {
+					t.Errorf("%s set on %s on %s answers\n%s\nand on one that does not exist\n%s", session, item.what, version, held, missing)
+				}
+			}
+		}
 	}
 }
 

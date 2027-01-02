@@ -47,7 +47,10 @@ func (h *Routes) changeFollower(w http.ResponseWriter, r *http.Request, follows 
 		return
 	}
 	session, who, ok := h.Follower(w, r, follows)
-	if ok && h.writeFollower(w, r, who, asking.Follow{AskID: id, Session: session, Follows: follows}, nil) {
+	if !ok || follows && !h.holds(w, r, id, asks.ErrNone) {
+		return
+	}
+	if h.writeFollower(w, r, who, asking.Follow{AskID: id, Session: session, Follows: follows}, nil) {
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
