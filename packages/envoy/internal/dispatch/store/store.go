@@ -411,6 +411,7 @@ func declaredParams(databaseURL string) (map[string]string, error) {
 // ANALYZE: at most the rows that the newest baseline rewrites. No answer changes by it, and a later
 // autovacuum or the VACUUM above removes them.
 func (s *Store) Migrate(ctx context.Context) error {
+	// arch: sends id=dispatch-pg-schema in="Dispatch server" to="Postgres" via="Postgres wire protocol" crosses="Dispatch application tables and schema versions" direction="two-way"
 	_, err := s.MigrateLoaded(ctx, s.migrationSet, pgmigrate.Through(math.MaxInt))
 	return err
 }

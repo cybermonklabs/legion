@@ -68,6 +68,7 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if s.Deps.BrokerTokens == nil {
 		return model.Actor{}, false, ErrNoBrokerConfigured()
 	}
+	// arch: sends id=dispatch-broker-auth in="Dispatch server" to="Secrets broker" via="HTTP or HTTPS" crosses="Broker token introspection and service account identity" direction="two-way" when="DISPATCH_AGENT_SECRETS_URL"
 	verified, err := s.Deps.BrokerTokens.VerifyHeld(r.Context(), r)
 	if err != nil {
 		return model.Actor{}, false, s.VerifyRefusal(r, err)
