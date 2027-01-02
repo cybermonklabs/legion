@@ -1,8 +1,9 @@
-import { Fragment, type Node, Slice } from "@milkdown/kit/prose/model";
+import { Fragment, type Node, type NodeType, Slice } from "@milkdown/kit/prose/model";
 import { Plugin } from "@milkdown/kit/prose/state";
 import { $prose } from "@milkdown/kit/utils";
 import { blockIdOf } from "./editor/schema/block-ids";
-import { transferOf } from "./transfers";
+import { withChildren } from "./editor/schema/leaf-marks";
+import { arrivalOf } from "./transfers";
 
 function parentOf(doc: Node, wanted: Node | null): Node | null {
   let found: Node | null = null;
@@ -13,15 +14,11 @@ function parentOf(doc: Node, wanted: Node | null): Node | null {
   return found;
 }
 
-function withListTypes(content: Fragment, parent: Node | null): Fragment {
-  return Fragment.from(
-    content.content.map((node) => {
-      const inner = withListTypes(node.content, node);
-      if (parent === null || node.type.name !== "list_item") return node.copy(inner);
-      const listType = parent.type.name === "ordered_list" ? "ordered" : "bullet";
-      return node.type.create({ ...node.attrs, listType }, inner, node.marks);
-    })
-  );
+function leaving(node: Node, parent: NodeType | undefined): Node {
+  const left = withChildren(node, leaving);
+  if (parent === undefined || node.type.name !== "list_item") return left;
+  const listType = parent.name === "ordered_list" ? "ordered" : "bullet";
+  return node.type.create({ ...node.attrs, listType }, left.content, node.marks);
 }
 
 export const copiedItemsPlugin = $prose(
@@ -29,16 +26,13 @@ export const copiedItemsPlugin = $prose(
     new Plugin({
       props: {
         transformCopied({ content, openStart, openEnd }, { state }) {
-          const parent = parentOf(state.doc, content.firstChild);
-          return new Slice(withListTypes(content, parent), openStart, openEnd);
+          const parent = parentOf(state.doc, content.firstChild)?.type;
+          const nodes = content.content.map((node) => leaving(node, parent));
+          return new Slice(Fragment.from(nodes), openStart, openEnd);
         },
       },
       appendTransaction(transactions, _before, state) {
-        const arrives = transactions.some((tr) => {
-          const kind = transferOf(tr)?.kind;
-          return kind === "paste" || kind === "drop";
-        });
-        if (!arrives) return null;
+        if (arrivalOf(transactions) === undefined) return null;
         const tr = state.tr;
         state.doc.descendants((node, pos) => {
           if (

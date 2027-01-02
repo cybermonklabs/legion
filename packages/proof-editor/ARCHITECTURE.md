@@ -94,10 +94,6 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   That bullet list becomes a numbered one when all its items are numbered and it has no block id yet.
   A list that has a block id never changes its type: Yjs stores that as a new list, and two pages that do it at once leave two.
 
-- A handler of `beforeinput` or `compositionstart` finds the selection that the browser shows.
-  ProseMirror reads the browser's selection at `selectionchange` and at each key, but text from an input method, an emoji picker or dictation can come before both, right after a click.
-  A handler that acts on the selection from before the click deletes what was selected then, so `src/caret-before-input.ts` has ProseMirror read it in a capture listener, before every handler.
-
 - React and the editor stack (`prosemirror-*`, `yjs`, `y-prosemirror`, `y-protocols` and `@milkdown/*`) use one range per package from the root `package.json`'s `catalog`.
   Every workspace declares those packages with `catalog:`.
 
@@ -163,6 +159,14 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 - A host that leaves while an upload of its text is out holds the session (`hold` in `src/editing-session.ts`).
   The view and the connection then stay open, out of the page, until the last hold is let go, so the answer still reaches the text.
   What the view draws at the end of the page's body does not leave with the host, so a close that waits shuts the Link box at once (`closeLinkBox`).
+
+- A handler of Enter, `beforeinput` or `compositionstart` finds the selection that the browser shows.
+  ProseMirror reads the browser's selection at `selectionchange` and at most keys, but text from an input method, an emoji picker or dictation can come before both, right after a click, and so can the Enter of an input method.
+  A handler that acts on the selection from before the click deletes what was selected then, so `src/caret-before-input.ts` has ProseMirror read it in a capture listener, before every handler.
+
+- A block or a picture that is selected whole stays selected through another page's change only while it stands at its place (`restoreRelativeSelection` in the patch of `y-prosemirror`).
+  Its Yjs item does not tell, because a move inside one list is written into the items that are there already.
+  Where another page deleted or moved it, a caret goes near its place, in text, so the next letter replaces nothing that the person did not select.
 
 - A caret stays behind what stands before it when somebody else writes there, and so does the later end of a selection (`placeOfAnEnd`, `src/caret-through-their-changes.ts`).
   Yjs keeps a place by what stands behind it.

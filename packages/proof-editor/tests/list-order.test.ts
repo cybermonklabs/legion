@@ -7,7 +7,7 @@ import * as Y from "yjs";
 import type { ProofEditorHandle } from "../src/lib";
 import { moveOutlineRange } from "../src/outliner-structure";
 import { handleDrop, withTransfer } from "../src/transfers";
-import { selectRange, withEditor } from "./block-id-paste-fixture";
+import { selectRange, selectTopLevel, startOfWords, withEditor } from "./block-id-paste-fixture";
 import { press, pressKey, typeText } from "./marks-editor";
 import {
   copySelection,
@@ -185,10 +185,6 @@ test("one numbered item, dragged out between two blocks, is a numbered list", as
   });
 });
 
-function selectFirstBlock(view: EditorView): void {
-  view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, 0)));
-}
-
 function storeAsNumbered(view: EditorView, text: string): void {
   const item = view.state.doc.resolve(endOfText(view.state.doc, text)).before(-1);
   view.dispatch(view.state.tr.setNodeAttribute(item, "listType", "ordered"));
@@ -196,7 +192,7 @@ function storeAsNumbered(view: EditorView, text: string): void {
 
 const COPIES: Record<string, (view: EditorView) => void> = {
   "the item of a bullet list": (view) => selectItem(view, "two"),
-  "a whole bullet list of one item": selectFirstBlock,
+  "a whole bullet list of one item": (view) => selectTopLevel(view, 0),
 };
 
 for (const [what, select] of Object.entries(COPIES)) {
@@ -215,7 +211,7 @@ for (const [what, select] of Object.entries(COPIES)) {
 test("a block dragged over a bullet list whose item is stored as numbered leaves it a bullet list", async () => {
   await withEditor("top\n\n- two\n\nend\n", ({ handle, view }) => {
     storeAsNumbered(view, "two");
-    selectFirstBlock(view);
+    selectTopLevel(view, 0);
     const after = endOfText(view.state.doc, "end") - "end".length - 1;
     withHTMLElementGlobal(() => replayDrag(view, true, () => ({ after })));
     expect(words(handle)).toBe("* two\n\nend\n\ntop\n");
@@ -245,3 +241,31 @@ test("two numbered items pasted into the empty first item of a bullet list are b
     expect(words(handle)).toBe("1. one\n2. two\n\nafter\n\n* one\n* two\n* four!\n");
   });
 });
+
+const JOINS: Record<string, { join: (view: EditorView) => void; markdown: string }> = {
+  pasted: {
+    join(view) {
+      selectItem(view, "two");
+      const copy = copySelection(view);
+      placeCaret(view, endOfText(view.state.doc, "x"));
+      pasteEvent(view, copy);
+    },
+    markdown: "1. one\n2. two\n\nafter\n\n* x\n* two\n* y\n",
+  },
+  dropped: {
+    join(view) {
+      selectItem(view, "two");
+      replayDrag(view, true, () => ({ after: startOfWords(view.state.doc, "x") - 2 }));
+    },
+    markdown: "1. one\n\nafter\n\n* x\n* two\n* y\n",
+  },
+};
+
+for (const [how, { join, markdown }] of Object.entries(JOINS)) {
+  test(`one numbered item ${how} at an item of a bullet list is a bullet`, async () => {
+    await withEditor("1. one\n2. two\n\nafter\n\n- x\n- y\n", ({ handle, view }) => {
+      withHTMLElementGlobal(() => join(view));
+      expect(words(handle)).toBe(markdown);
+    });
+  });
+}

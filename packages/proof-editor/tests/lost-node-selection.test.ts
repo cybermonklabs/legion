@@ -3,8 +3,16 @@ import { NodeSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import * as Y from "yjs";
 import type { ProofEditorHandle } from "../src/lib";
+import { startOfWords } from "./block-id-paste-fixture";
 import { typeText } from "./marks-editor";
-import { endOfText, placeCaret } from "./paste";
+import {
+  copySelection,
+  endOfText,
+  pasteEvent,
+  placeCaret,
+  replayDrag,
+  withHTMLElementGlobal,
+} from "./paste";
 import { SHARED_UNDO, withTwoEditors } from "./two-editors";
 
 const LIST = "first\n\n- one\n- two\n- three\n\nlast\n";
@@ -37,52 +45,102 @@ const SECOND_PICTURE = "![q](https://example.com/q.png)";
 interface Loss {
   stored: string;
   select: (view: EditorView) => void;
-  typedAfter: string;
+  change: (alice: EditorView) => void;
   markdown: string;
 }
 
+function deleteAndTypeAfter(text: string): (alice: EditorView) => void {
+  return (alice) => {
+    alice.dispatch(alice.state.tr.deleteSelection());
+    typeAfter(alice, text, " word");
+  };
+}
+
+function dragItemBelow(text: string): (alice: EditorView) => void {
+  return (alice) =>
+    withHTMLElementGlobal(() =>
+      replayDrag(alice, true, () => ({ after: startOfWords(alice.state.doc, text) - 2 }))
+    );
+}
+
+const FOUR = "- one\n- two\n- three\n- four\n";
+
 const LOSSES: Record<string, Loss> = {
-  "the last item of a list": {
+  "the last item of a list selected whole, which another page deletes": {
     stored: LIST,
     select: (view) => selectItem(view, "three"),
-    typedAfter: "first",
+    change: deleteAndTypeAfter("first"),
     markdown: "first word\n\n* one\n* two\n\nXlast\n",
   },
-  "an item with another below it": {
+  "an item with another below it selected whole, which another page deletes": {
     stored: LIST,
     select: (view) => selectItem(view, "two"),
-    typedAfter: "three",
+    change: deleteAndTypeAfter("three"),
     markdown: "first\n\n* one\n* Xthree word\n\nlast\n",
   },
-  "the last item of a list with a divider below it": {
+  "the last item of a list with a divider below it selected whole, which another page deletes": {
     stored: "first\n\n- one\n- two\n\n---\n\nlast\n",
     select: (view) => selectItem(view, "two"),
-    typedAfter: "first",
+    change: deleteAndTypeAfter("first"),
     markdown: "first word\n\n* one\n\n***\n\nXlast\n",
   },
-  "a picture at the end of a paragraph": {
+  "a picture at the end of a paragraph selected whole, which another page deletes": {
     stored: `first\n\nsee ${PICTURE}\n`,
     select: selectPicture,
-    typedAfter: "first",
+    change: deleteAndTypeAfter("first"),
     markdown: "first word\n\nsee X\n",
   },
-  "a picture between words and another picture": {
+  "a picture between words and another picture selected whole, which another page deletes": {
     stored: `first\n\nsee ${PICTURE}${SECOND_PICTURE}\n`,
     select: selectPicture,
-    typedAfter: "first",
+    change: deleteAndTypeAfter("first"),
     markdown: `first word\n\nsee X${SECOND_PICTURE}\n`,
+  },
+  "an item selected whole, which another page drags to the end of its list": {
+    stored: FOUR,
+    select: (view) => selectItem(view, "two"),
+    change: dragItemBelow("four"),
+    markdown: "* one\n* Xthree\n* four\n* two\n",
+  },
+  "an item selected whole, in front of which another page drags a later item": {
+    stored: FOUR,
+    select: (view) => selectItem(view, "two"),
+    change(alice) {
+      selectItem(alice, "four");
+      dragItemBelow("one")(alice);
+    },
+    markdown: "* one\n* Xfour\n* two\n* three\n",
+  },
+  "an item selected whole, over which another page pastes an item": {
+    stored: FOUR,
+    select: (view) => selectItem(view, "two"),
+    change(alice) {
+      selectItem(alice, "four");
+      const copy = copySelection(alice);
+      selectItem(alice, "two");
+      withHTMLElementGlobal(() => pasteEvent(alice, copy));
+    },
+    markdown: "* one\n* Xfour\n* three\n* four\n",
+  },
+  "a picture selected whole, which another page moves behind another in its line": {
+    stored: `see ${PICTURE}${SECOND_PICTURE}\n`,
+    select: selectPicture,
+    change(alice) {
+      const { from, node, to } = alice.state.selection as NodeSelection;
+      alice.dispatch(alice.state.tr.insert(to + 1, node).delete(from, to));
+    },
+    markdown: `see X${SECOND_PICTURE}${PICTURE}\n`,
   },
 };
 
-for (const [what, { stored, select, typedAfter, markdown }] of Object.entries(LOSSES)) {
-  test(`a page with ${what} selected whole, which another page deletes, takes the deletion, and its next letter replaces nothing`, async () => {
+for (const [what, { stored, select, change, markdown }] of Object.entries(LOSSES)) {
+  test(`a page with ${what}, takes the change, and its next letter replaces nothing`, async () => {
     await withTwoEditors(
       stored,
       ({ alice, aliceHandle, bob, bobHandle, sync }) => {
         select(bob);
         select(alice);
-        alice.dispatch(alice.state.tr.deleteSelection());
-        typeAfter(alice, typedAfter, " word");
+        change(alice);
         sync();
         typeText(bob, "X");
         sync();
@@ -93,21 +151,42 @@ for (const [what, { stored, select, typedAfter, markdown }] of Object.entries(LO
   });
 }
 
-test("a page with a picture selected whole, which the server takes from between two texts, types its next letter between them", async () => {
-  await withTwoEditors(
-    `see ${PICTURE} there\n`,
-    ({ bob, bobHandle, server, sync }) => {
-      selectPicture(bob);
-      const paragraph = server.getXmlFragment("prosemirror").get(0);
-      if (!(paragraph instanceof Y.XmlElement)) throw new Error("the document holds no paragraph");
-      paragraph.delete(1, 1);
-      sync();
-      typeText(bob, "X");
-      expect(words(bobHandle)).toBe("see X there\n");
-    },
-    SHARED_UNDO
-  );
-});
+const SERVER_LINES: Record<string, { stored: string; emptyText?: true; markdown: string }> = {
+  "between two texts": { stored: `see ${PICTURE} there\n`, markdown: "see X there\n" },
+  "behind an empty text": { stored: `see ${PICTURE}\n`, emptyText: true, markdown: "see X\n" },
+  "between an empty text and another picture": {
+    stored: `see ${PICTURE}${SECOND_PICTURE}\n`,
+    emptyText: true,
+    markdown: `see X${SECOND_PICTURE}\n`,
+  },
+};
+
+function lineOf(server: Y.Doc): Y.XmlElement {
+  const line = server.getXmlFragment("prosemirror").get(0);
+  if (!(line instanceof Y.XmlElement)) throw new Error("the document holds no line");
+  return line;
+}
+
+for (const [where, { stored, emptyText, markdown }] of Object.entries(SERVER_LINES)) {
+  test(`a page with a picture selected whole, which the server takes from ${where}, types its next letter in its place`, async () => {
+    await withTwoEditors(
+      stored,
+      ({ bob, bobHandle, server, sync }) => {
+        selectPicture(bob);
+        lineOf(server).delete(emptyText ? 2 : 1, 1);
+        sync();
+        typeText(bob, "X");
+        sync();
+        expect(words(bobHandle)).toBe(markdown);
+        expect(lineOf(server).toString()).toContain("X");
+      },
+      {
+        ...SHARED_UNDO,
+        store: (server) => emptyText && lineOf(server).insert(1, [new Y.XmlText()]),
+      }
+    );
+  });
+}
 
 interface Stay {
   stored: string;

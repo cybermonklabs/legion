@@ -174,14 +174,41 @@ test("a word typed above a numbered list stays in its paragraph when another pag
   }
 });
 
-const DELETED = [
-  { item: "two", next: "three", texts: ["one", "Xthree word", "last"] },
-  { item: "three", next: "last", texts: ["one", "two", "Xlast word"] },
+function deleteAndTypeAfter(next: string): (page: Page) => Promise<void> {
+  return async (page) => {
+    await page.keyboard.press("Backspace");
+    await placeCaret(page, "after", next);
+    await page.keyboard.type(" word");
+  };
+}
+
+const LOST = [
+  {
+    item: "two",
+    how: "selected whole, which another page deletes",
+    change: deleteAndTypeAfter("three"),
+    texts: ["one", "Xthree word", "last"],
+    stored: "- one\n- Xthree word\n\nlast\n",
+  },
+  {
+    item: "three",
+    how: "selected whole, which another page deletes",
+    change: deleteAndTypeAfter("last"),
+    texts: ["one", "two", "Xlast word"],
+    stored: "- one\n- two\n\nXlast word\n",
+  },
+  {
+    item: "two",
+    how: "selected whole, which another page drags below the next one",
+    change: (page: Page) => dragSelectionBelow(page, "three"),
+    texts: ["one", "Xthree", "two", "last"],
+    stored: "- one\n- Xthree\n- two\n\nlast\n",
+  },
 ];
 
-for (const { item, next, texts } of DELETED) {
+for (const { item, how, change, texts, stored } of LOST) {
   // SLOW(>=2s): opens one document on two pages of the real stack, and waits until Dispatch stores it.
-  test(`a page with the item ${item} selected whole, which another page deletes, takes the deletion, and its next letter replaces nothing`, async ({
+  test(`a page with the item ${item} ${how}, takes the change, and its next letter replaces nothing`, async ({
     page,
     browser,
   }) => {
@@ -192,9 +219,7 @@ for (const { item, next, texts } of DELETED) {
       await openSpec(other, key, "last");
       await selectItem(other, item);
       await selectItem(page, item);
-      await page.keyboard.press("Backspace");
-      await placeCaret(page, "after", next);
-      await page.keyboard.type(" word");
+      await change(page);
       const expectTexts = async (expected: string[]) => {
         for (const each of [page, other]) {
           await expect
@@ -205,8 +230,7 @@ for (const { item, next, texts } of DELETED) {
       await expectTexts(texts.map((words) => words.replace("X", "")));
       await other.keyboard.type("X");
       await expectTexts(texts);
-      const [first, second, last] = texts;
-      await expectStored(artifactId, `- ${first}\n- ${second}\n\n${last}\n`);
+      await expectStored(artifactId, stored);
     } finally {
       await bob.close();
     }

@@ -10,6 +10,7 @@ import { CellSelection, inSameTable } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import {
   absolutePositionToRelativePosition,
+  getRelativeSelection,
   relativePositionToAbsolutePosition,
   ySyncPluginKey,
 } from "y-prosemirror";
@@ -50,14 +51,6 @@ function blockAt($pos: ResolvedPos, type: string): string | null {
   return null;
 }
 
-function namingTheNode(before: Y.RelativePosition, doc: Y.Doc): Y.RelativePosition {
-  let at: unknown = Y.createAbsolutePositionFromRelativePosition(before, doc)?.type;
-  while (at instanceof Y.XmlText) at = at.nextSibling;
-  if (before.item !== null || !(at instanceof Y.XmlElement)) return before;
-  const around = at.parent as Y.XmlFragment;
-  return Y.createRelativePositionFromTypeIndex(around, around.toArray().indexOf(at));
-}
-
 function endsOf(
   doc: ProseMirrorNode,
   selection: Selection
@@ -83,8 +76,10 @@ export function cursorPlace(view: EditorView): CursorPlace | undefined {
   if (ends === undefined) return undefined;
   const { anchor, head, type } = ends;
   const relative = (pos: number, other: number): unknown => {
+    if (type === "node") {
+      return Y.relativePositionToJSON(getRelativeSelection(binding, view.state).anchor);
+    }
     const at = absolutePositionToRelativePosition(pos, binding.type, binding.mapping);
-    if (type === "node") return Y.relativePositionToJSON(namingTheNode(at, binding.doc));
     return Y.relativePositionToJSON(
       type === "text" ? placeOfAnEnd(at, pos, other, binding.doc) : at
     );

@@ -47,6 +47,12 @@ export function transferOf(tr: Transaction): Transfer | undefined {
   return transfers.get(tr);
 }
 
+export function arrivalOf(transactions: readonly Transaction[]): Arrival | undefined {
+  return transactions
+    .map(transferOf)
+    .find((transfer): transfer is Arrival => transfer !== undefined && transfer.kind !== "cut");
+}
+
 export function withTransfer(tr: Transaction, transfer: Transfer): Transaction {
   transfers.set(tr, transfer);
   return tr;

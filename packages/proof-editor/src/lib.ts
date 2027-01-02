@@ -83,7 +83,6 @@ import {
 } from "./block-schema";
 import { breakBeforeTheLastKeymap } from "./break-before-the-last";
 import { caretAfterTypingPlugin } from "./caret-after-typing";
-import { caretBeforeEnterPlugin } from "./caret-before-enter";
 import { caretBeforeInputPlugin } from "./caret-before-input";
 import { caretOnFocusPlugin } from "./caret-on-focus";
 import { caretThroughTheirChangesPlugin } from "./caret-through-their-changes";
@@ -663,7 +662,6 @@ async function theConstruction(
     .use(caretAfterTypingPlugin)
     .use(caretThroughTheirChangesPlugin(opts.ydoc))
     .use(caretBeforeInputPlugin)
-    .use(caretBeforeEnterPlugin)
     .use(caretOnFocusPlugin)
     .use(breakBeforeTheLastKeymap)
     .use(recordMarkHistoryPlugin)
