@@ -27,7 +27,7 @@ import (
 // Dispatch and the daemon with its controlled runtime, one rig for each case. In the first, the plan
 // gains no acceptance task; test T attests A, B and their join J, and review R attests A and J. R is
 // confirmed and has not reported when T fails A, so the failure round counts R. Check X of the
-// unrelated work W is confirmed before the failure and stays open beside it as a baseline. Checker U
+// unrelated work Y is confirmed before the failure and stays open beside it as a baseline. Checker U
 // of A became ready before the failure, and the daemon asked Dispatch to confirm it before the failure
 // was recorded; Dispatch answers after the failure and refuses U, the round keeps exactly T and R,
 // and the unrelated check V starts. After the daemon restarts, R reports, and A alone returns once
@@ -66,13 +66,14 @@ func customRoundConfirmedChecker(t *testing.T) {
 	r, client := newConfiguredAttestationRig(t, binds.attach, proofOrigin)
 	base := r.repo.Head(t, "main")
 	branch := claim.IssueBranch(r.key)
-	branchA, branchB, joinedBranch, branchW := branch+".a", branch+".b", branch+".join", branch+".w"
+	branchA, branchB, joinedBranch, branchW, branchY := branch+".a", branch+".b", branch+".join", branch+".w", branch+".y"
 	headA := r.repo.Commit(t, branchA, map[string]string{"a.txt": "broken input A\n"}, "Implement A")
 	headB := r.repo.Commit(t, branchB, map[string]string{"b.txt": "working input B\n"}, "Implement B")
 	r.git.Run(r.repo.Dir(), "git", "update-ref", "refs/heads/"+joinedBranch, headA)
 	joined := mergeAttestationInput(r, joinedBranch, branchB)
 	provider, pull := attestationPull(r, joinedBranch, joined, base)
 	headW := r.repo.Commit(t, branchW, map[string]string{"w.txt": "unrelated W\n"}, "Implement W")
+	headY := r.repo.Commit(t, branchY, map[string]string{"y.txt": "unrelated Y\n"}, "Implement Y")
 	approveAttestationCheck(r)
 	links := func(ids ...string) string { return customLinks(r.key, ids...) }
 	artifact := r.document("plan.md", fmt.Sprintf(`:::plan_task{#a role="implementer" merges="false" workspace="worktree"}
@@ -107,10 +108,14 @@ Review A alone once W is in.
 Review W.
 :::
 
-:::plan_task{#x role="reviewer" needs=%[6]q attests=%[6]q}
-Check W on its own while the round of A runs.
+:::plan_task{#y role="implementer" merges="false" workspace="worktree"}
+Implement the unrelated change Y.
 :::
-`, links("a", "b"), links("a", "b", "j"), links("a", "j"), links("a", "w"), links("a"), links("w")))
+
+:::plan_task{#x role="reviewer" needs=%[7]q attests=%[7]q}
+Check Y on its own while the round of A runs.
+:::
+`, links("a", "b"), links("a", "b", "j"), links("a", "j"), links("a", "w"), links("a"), links("w"), links("y")))
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		t.Fatalf("register the explicit plan = %d %s, want 200", status, body)
 	}
@@ -141,10 +146,13 @@ Check W on its own while the round of A runs.
 	a := takeAttestationTask(r, client, "a", claim.RoleImplementer, base, 0)
 	b := takeAttestationTask(r, client, "b", claim.RoleImplementer, base, 0)
 	w := takeAttestationTask(r, client, "w", claim.RoleImplementer, base, 0)
+	y := takeAttestationTask(r, client, "y", claim.RoleImplementer, base, 0)
 	resultA := a.submit(t, client, report.Facts{Summary: "Implemented A.", Commit: headA, Body: "{}"})
 	a.worker.endTurn()
 	resultB := b.submit(t, client, report.Facts{Summary: "Implemented B.", Commit: headB, Body: "{}"})
 	b.worker.endTurn()
+	resultY := y.submit(t, client, report.Facts{Summary: "Implemented Y.", Commit: headY, Body: "{}"})
+	y.worker.endTurn()
 	j := takeAttestationTask(r, client, "j", "joiner", base, 0)
 	resultJ := j.submit(t, client, report.Facts{Summary: "Joined A and B.", Commit: joined, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull}})
@@ -164,6 +172,8 @@ Check W on its own while the round of A runs.
 	}
 	recordAttestationCheck(r, joined, "fail")
 	awaitAttestationCheck(r, client, joined, "no", "fail")
+	baseline := takeAttestationTask(r, client, "x", claim.RoleReviewer, headY, 0)
+	requireAttestationInputs(t, view(), baseline.start.Run, []dispatch.WorkflowInput{{Attempt: resultY.Run, Attests: true}})
 
 	resultW := w.submit(t, client, report.Facts{Summary: "Implemented W.", Commit: headW, Body: "{}"})
 	w.worker.endTurn()
@@ -181,8 +191,6 @@ Check W on its own while the round of A runs.
 	}
 	takenU := unconfirmedU("before the failure")
 	requireAttestationInputs(t, view(), takenU.ID, []dispatch.WorkflowInput{{Attempt: resultA.Run, Attests: true}, {Attempt: resultW.Run}})
-	baseline := takeAttestationTask(r, client, "x", claim.RoleReviewer, headW, 0)
-	requireAttestationInputs(t, view(), baseline.start.Run, []dispatch.WorkflowInput{{Attempt: resultW.Run, Attests: true}})
 
 	failure := tester.submit(t, client, report.Facts{Summary: "A fails in the join; B passes. Repair only A.", Commit: joined,
 		Verdict: "fail", FailedTasks: []string{"a"}, Body: "{}"})
@@ -198,7 +206,7 @@ Check W on its own while the round of A runs.
 			t.Fatalf("%s: the round holds U %s, whose launch Dispatch has not confirmed: members %v", stage, takenU.ID, round.Members)
 		}
 		if slices.Contains(round.Members, baseline.start.Run) {
-			t.Fatalf("%s: the round holds the baseline X %s, which checks only W and shares no input attempt with A: members %v",
+			t.Fatalf("%s: the round holds the baseline X %s, which checks only Y and shares no input attempt with A: members %v",
 				stage, baseline.start.Run, round.Members)
 		}
 		if !slices.Contains(round.Members, reviewer.start.Run) {
@@ -284,6 +292,9 @@ Check W on its own while the round of A runs.
 		}
 	}
 	noAcceptance("after the return")
+	if answers := binds.answered("u"); slices.ContainsFunc(answers, func(status int) bool { return status != http.StatusConflict }) {
+		t.Fatalf("Dispatch confirmed a launch of U after T's failure: answers %v %q", answers, binds.bodies())
+	}
 }
 
 func customRoundOneKey(t *testing.T) {

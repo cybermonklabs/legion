@@ -22,10 +22,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const aTargetSessionWithTwoGroups = `echo "$$" >"$1"
+const aTargetSessionWithTwoGroups = `identities=$7
+born() {
+  read -r stat </proc/"$1"/stat
+  uid=
+  while read -r key value _; do
+    if [ "$key" = Uid: ]; then uid=$value; fi
+  done </proc/"$1"/status
+  echo "$1 $uid $stat" >>"$identities"
+}
+echo "$$" >"$1"
 exec 3<>"$2"
 "$3" pane-host run <"$2" &
 helper=$!
+born "$helper"
 echo "run_helper $helper" >>"$6"
 printf '%s\n' "$4" >&3
 until [ -n "$(sed -n 2p "$1")" ]; do sleep 0.02; done
@@ -38,6 +48,7 @@ for signal in HUP INT QUIT USR1 USR2 PIPE ALRM TERM CONT TSTP TTIN TTOU; do
 done
 while :; do
   sleep 86400 &
+  born "$!"
   echo "waiter $!" >>"$6"
   wait "$!"
 done
@@ -111,14 +122,6 @@ func statOf(pid int) (procStat, bool) {
 	if err != nil {
 		return procStat{}, false
 	}
-	fields := strings.Fields(paneusertest.StateOf(read))
-	if len(fields) < 20 {
-		return procStat{}, false
-	}
-	parent, _ := strconv.Atoi(fields[1])
-	group, _ := strconv.Atoi(fields[2])
-	session, _ := strconv.Atoi(fields[3])
-	start, _ := strconv.ParseUint(fields[19], 10, 64)
 	uid := -1
 	status, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
 	for line := range strings.SplitSeq(string(status), "\n") {
@@ -127,9 +130,22 @@ func statOf(pid int) (procStat, bool) {
 		}
 	}
 	command, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
-	return procStat{State: fields[0], Parent: parent, Group: group, Session: session, Start: start, UID: uid,
-		Command: strings.ReplaceAll(strings.TrimRight(string(command), "\x00"), "\x00", " ")}, true
+	return statFrom(read, uid, strings.ReplaceAll(strings.TrimRight(string(command), "\x00"), "\x00", " "))
 }
+
+func statFrom(stat []byte, uid int, command string) (procStat, bool) {
+	fields := strings.Fields(paneusertest.StateOf(stat))
+	if len(fields) < 20 {
+		return procStat{}, false
+	}
+	parent, _ := strconv.Atoi(fields[1])
+	group, _ := strconv.Atoi(fields[2])
+	session, _ := strconv.Atoi(fields[3])
+	start, _ := strconv.ParseUint(fields[19], 10, 64)
+	return procStat{State: fields[0], Parent: parent, Group: group, Session: session, Start: start, UID: uid, Command: command}, true
+}
+
+func (s procStat) identified() bool { return s.Start > 0 && s.UID >= 0 && s.Group > 0 && s.Session > 0 }
 
 func (s procStat) running() bool { return s.State != "Z" && s.State != "X" }
 
@@ -157,14 +173,56 @@ type installedEndChildren []installedEndChild
 func (c *installedEndChildren) record(t *testing.T, role string, pid int) procStat {
 	t.Helper()
 	stat, ok := statOf(pid)
-	if ok {
-		t.Logf("test child %s: pid %d, started %d clock ticks after boot, uid %d, session %d, process group %d, parent %d, state %s, command %q",
-			role, pid, stat.Start, stat.UID, stat.Session, stat.Group, stat.Parent, stat.State, stat.program())
-	} else {
-		t.Logf("test child %s: pid %d, already ended and reaped when read", role, pid)
+	if !ok || !stat.identified() {
+		t.Fatalf("test setup: the test child %s, pid %d, reads %+v when this test started it, want its start time, uid, session and process group", role, pid, stat)
 	}
-	*c = append(*c, installedEndChild{role: role, pid: pid, stat: stat, seen: ok})
+	t.Logf("test child %s: pid %d, started %d clock ticks after boot, uid %d, session %d, process group %d, parent %d, state %s, command %q",
+		role, pid, stat.Start, stat.UID, stat.Session, stat.Group, stat.Parent, stat.State, stat.program())
+	*c = append(*c, installedEndChild{role: role, pid: pid, stat: stat, seen: true})
 	return stat
+}
+
+func (c *installedEndChildren) recordBorn(t *testing.T, role string, pid int, born map[int]procStat, leader int) procStat {
+	t.Helper()
+	identity, ok := born[pid]
+	if own := os.Getuid(); !ok || !identity.identified() || identity.UID != own || identity.Session != leader || identity.Group != leader {
+		t.Fatalf("test setup: the test child %s, pid %d, was read at its start as %+v (read: %v), want its start time, this test's uid %d, and the session and process group of the leader %d",
+			role, pid, identity, ok, own, leader)
+	}
+	t.Logf("test child %s: pid %d, read by the leader at its start: started %d clock ticks after boot, uid %d, session %d, process group %d, parent %d",
+		role, pid, identity.Start, identity.UID, identity.Session, identity.Group, identity.Parent)
+	*c = append(*c, installedEndChild{role: role, pid: pid, stat: identity, seen: true})
+	stat, alive := statOf(pid)
+	if !alive || stat.Start != identity.Start {
+		t.Logf("test child %s: pid %d, ended and reaped when this test read it", role, pid)
+		return procStat{}
+	}
+	t.Logf("test child %s: pid %d, still there when this test read it: state %s, command %q", role, pid, stat.State, stat.program())
+	return stat
+}
+
+func installedEndBorn(t *testing.T, path string) map[int]procStat {
+	t.Helper()
+	read, _ := os.ReadFile(path)
+	born := map[int]procStat{}
+	for line := range strings.SplitSeq(strings.TrimSpace(string(read)), "\n") {
+		words := strings.SplitN(line, " ", 3)
+		if len(words) != 3 {
+			continue
+		}
+		pid, err := strconv.Atoi(words[0])
+		if err != nil {
+			t.Fatalf("%s holds %q, which names no pid", path, line)
+		}
+		uid, err := strconv.Atoi(words[1])
+		if err != nil {
+			uid = -1
+		}
+		if stat, ok := statFrom([]byte(words[2]), uid, ""); ok {
+			born[pid] = stat
+		}
+	}
+	return born
 }
 
 func (c installedEndChildren) left() []string {
@@ -201,7 +259,7 @@ func TestTheInstalledEndEndsEveryGroupOfItsSessionAndNoOtherSession(t *testing.T
 	environ := hostEnviron(t, productBoundsEnv)
 	dir := t.TempDir()
 	pids, input := filepath.Join(dir, "pids"), filepath.Join(dir, "input")
-	signals, started := filepath.Join(dir, "signals"), filepath.Join(dir, "children")
+	signals, started, born := filepath.Join(dir, "signals"), filepath.Join(dir, "children"), filepath.Join(dir, "born")
 	if err := syscall.Mkfifo(input, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +270,7 @@ func TestTheInstalledEndEndsEveryGroupOfItsSessionAndNoOtherSession(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	target := exec.Command("sh", "-c", aTargetSessionWithTwoGroups, "target", pids, input, legion, string(run), signals, started)
+	target := exec.Command("sh", "-c", aTargetSessionWithTwoGroups, "target", pids, input, legion, string(run), signals, started, born)
 	target.Env = environ
 	target.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := target.Start(); err != nil {
@@ -274,12 +332,13 @@ func TestTheInstalledEndEndsEveryGroupOfItsSessionAndNoOtherSession(t *testing.T
 	})
 	var children installedEndChildren
 	leaderStat := children.record(t, "the target session's leader", leader)
-	if stat := children.record(t, "the run helper the leader started and killed", roles["run_helper"][0]); stat.State != "" {
+	atStart := installedEndBorn(t, born)
+	if stat := children.recordBorn(t, "the run helper the leader started and killed", roles["run_helper"][0], atStart, leader); stat.State != "" {
 		t.Errorf("the run helper, pid %d, reads %+v once the leader killed it, want it ended and reaped", roles["run_helper"][0], stat)
 	}
 	children.record(t, "the target session's second process group", group)
 	controlStat := children.record(t, "the separate session of the same user", control)
-	children.record(t, "the leader's first waiter", roles["waiter"][0])
+	children.recordBorn(t, "the leader's first waiter", roles["waiter"][0], atStart, leader)
 	if own := os.Getuid(); controlStat.UID != own || leaderStat.UID != own {
 		t.Fatalf("test setup: the separate session's process runs as uid %d and the target's leader as uid %d, want both as this test's uid %d", controlStat.UID, leaderStat.UID, own)
 	}
@@ -338,8 +397,9 @@ func TestTheInstalledEndEndsEveryGroupOfItsSessionAndNoOtherSession(t *testing.T
 		return stat, !ok || stat.Start != controlStat.Start
 	})
 	t.Logf("the separate session's process, pid %d, was killed by this test and reaped after it outlived the end", control)
+	atStart = installedEndBorn(t, born)
 	for _, waiter := range installedEndRoles(t, started)["waiter"][1:] {
-		children.record(t, "a later waiter of the leader", waiter)
+		children.recordBorn(t, "a later waiter of the leader", waiter, atStart, leader)
 	}
 	testwait.Until(t, "every test child to be ended and reaped (the last read lists those still there)", func() (string, bool) {
 		left := children.left()
