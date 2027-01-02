@@ -7,14 +7,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // EndedAge is the age from which a message below its store's first number has ended by age: the 72
 // hours for which the stores keep every message, less an hour for the clocks.
 const EndedAge = 71 * time.Hour
-
-const listWriteHeader = "Envoy-List-Write"
 
 // Subject is the subject of slice's note in the stream of native.FanoutBucket.
 func Subject(slice int) (string, error) {
@@ -178,7 +177,7 @@ func isNoted(store Store, note native.FanoutSign, standing Message) bool {
 	case store == Mailboxes:
 		return isNotedCopy(note, standing)
 	case note.WriteID != "":
-		return only(standing.Header, listWriteHeader) == note.WriteID
+		return listentry.WriteOf(standing.Subject, standing.Header) == note.WriteID
 	case !standing.isStoredAt(note.StoredAt):
 		return false
 	case note.PublicationDigest == "":
