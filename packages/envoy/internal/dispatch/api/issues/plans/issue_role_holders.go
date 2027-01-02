@@ -84,7 +84,7 @@ var v1RoleHolderShape = roleHolderShape[issueRoleHolders]{oneSessionPerRole: tru
 
 var sessionRoleHolderShape = roleHolderShape[legionkit.IssueRoleHolderSet]{oneSessionPerRole: false, answer: sessionRoleHoldersAnswer}
 
-func foldWins(a, b legionkit.IssueRoleHolderSetRecord) bool {
+func foldWins(a, b model.IssueRoleHolderSetRecord) bool {
 	if a.WorksStep != b.WorksStep {
 		return a.WorksStep
 	}
@@ -94,7 +94,7 @@ func foldWins(a, b legionkit.IssueRoleHolderSetRecord) bool {
 	return a.Session > b.Session
 }
 
-func foldRoleHolders(records []legionkit.IssueRoleHolderSetRecord) []model.IssueRoleHolderRecord {
+func foldRoleHolders(records []model.IssueRoleHolderSetRecord) []model.IssueRoleHolderRecord {
 	winner := make(map[string]int, len(records))
 	for index, holder := range records {
 		if best, named := winner[holder.Role]; !named || foldWins(holder, records[best]) {
@@ -298,20 +298,20 @@ func putIssueRoleHoldersFrom[A any](
 	routing.WriteJSON(w, http.StatusOK, shape.answer(legionkit.IssueRoleHolderSet{Issue: issue, Holders: records}, revision))
 }
 
-func roleHoldersToStore(entries []legionkit.IssueRoleHolderSetEntry, before []legionkit.IssueRoleHolderSetRecord, now time.Time) []legionkit.IssueRoleHolderSetRecord {
+func roleHoldersToStore(entries []legionkit.IssueRoleHolderSetEntry, before []model.IssueRoleHolderSetRecord, now time.Time) []model.IssueRoleHolderSetRecord {
 	kept := make(map[roleSession]time.Time, len(before))
 	for _, holder := range before {
 		kept[roleSession{holder.Role, holder.Session}] = holder.RecordedAt
 	}
-	records := make([]legionkit.IssueRoleHolderSetRecord, len(entries))
+	records := make([]model.IssueRoleHolderSetRecord, len(entries))
 	for index, holder := range entries {
 		at, ok := kept[roleSession{holder.Role, holder.Session}]
 		if !ok {
 			at = now
 		}
-		records[index] = legionkit.IssueRoleHolderSetRecord{Role: holder.Role, Session: holder.Session, Claim: holder.Claim, WorksStep: holder.WorksStep, RecordedAt: at}
+		records[index] = model.IssueRoleHolderSetRecord{Role: holder.Role, Session: holder.Session, Claim: holder.Claim, WorksStep: holder.WorksStep, RecordedAt: at}
 	}
-	slices.SortFunc(records, func(a, b legionkit.IssueRoleHolderSetRecord) int {
+	slices.SortFunc(records, func(a, b model.IssueRoleHolderSetRecord) int {
 		return legionkit.CompareRoleHolderOrder(a.Role, a.Session, b.Role, b.Session)
 	})
 	return records

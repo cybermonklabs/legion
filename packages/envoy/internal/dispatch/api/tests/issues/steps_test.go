@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/ciphertoken"
+	ops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -400,7 +401,7 @@ func readStepConversations(t *testing.T, handler http.Handler, version, issue, l
 	}) {
 		t.Fatalf("v2 Steps and step-tasks disagree on the recorded runs: %+v, %+v", steps, tasks)
 	}
-	runs := apitest.DecodeBody[apiissues.IssueRuns](t, get(base+"/runs?include=conversation_sessions"))
+	runs := apitest.DecodeBody[ops.IssueRuns](t, get(base+"/runs?include=conversation_sessions"))
 	if got, want := sortedRunIDs(runs.Runs), sortedStepIDs(steps.Items); !slices.Equal(got, want) {
 		t.Fatalf("v2 runs answers the runs %v, want those of v2 Steps %v", got, want)
 	}

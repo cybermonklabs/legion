@@ -95,7 +95,6 @@ const (
 		"and ask for no past time."
 )
 
-// undatedRunMembers is every member of a taken run whose value at a past time a run can have no record of.
 var undatedRunMembers = []string{
 	"agent", "end_commit", "ended_at", "model", "pull_request", "rating", "rating_reason", "repo", "report", "result", "session",
 	"start_commit", "summary", "type",

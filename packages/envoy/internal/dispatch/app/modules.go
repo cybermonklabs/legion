@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -67,12 +68,22 @@ type Built struct {
 var modules = []Module{
 	{Name: core.ModuleAPI, Build: rowsOf(api.Bindings)},
 	{Name: core.ModuleV1Legacy, Build: rowsOf(api.V1LegacyBindings)},
-	{Name: "issues", Build: issueRuns, Served: []string{"GET /issues/{key}/runs"}},
-	{Name: "priorities", Build: priorities, Served: []string{
+	{Name: "issues", Build: operationsOf(issues.RunOperations), Served: []string{"GET /issues/{key}/runs"}},
+	{Name: "priorities", Build: operationsOf(issues.PriorityOperations), Served: []string{
 		"GET /priorities", "POST /priorities", "PATCH /priorities/{id}", "DELETE /priorities/{id}",
 	}},
 }
 
 func rowsOf(bindings func(core.Deps) []core.Route) func(core.Deps) Built {
 	return func(deps core.Deps) Built { return Built{Rows: bindings(deps)} }
+}
+
+func operationsOf(bind func(server func() *core.Server) []routing.Binding) func(core.Deps) Built {
+	return func(core.Deps) Built {
+		var server *core.Server
+		return Built{
+			Operations: bind(func() *core.Server { return server }),
+			Background: func(background *api.Background) { server = background.Server },
+		}
+	}
 }

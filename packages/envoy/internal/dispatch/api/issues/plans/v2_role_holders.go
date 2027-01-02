@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"net/http"
 	"slices"
@@ -48,7 +49,7 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *core.Server, key stri
 	if !apiform.ChangesNothing(sent.Sorted(), storedSession.AsInput(sent.Actor), apiform.NoSetterRecorded, "") {
 		return false, zero, nil
 	}
-	if slices.ContainsFunc(storedSession.Holders, func(holder legionkit.IssueRoleHolderSetRecord) bool {
+	if slices.ContainsFunc(storedSession.Holders, func(holder model.IssueRoleHolderSetRecord) bool {
 		return holder.DaemonProven != daemonProven
 	}) {
 		return false, zero, nil

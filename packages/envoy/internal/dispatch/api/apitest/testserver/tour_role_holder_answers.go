@@ -11,7 +11,7 @@ import (
 )
 
 func SameRoleHolderSetAnswer(left, right legionkit.IssueRoleHolderSetForTest) bool {
-	return left.Issue == right.Issue && slices.EqualFunc(left.Holders, right.Holders, func(a, b legionkit.IssueRoleHolderSetRecordForTest) bool {
+	return left.Issue == right.Issue && slices.EqualFunc(left.Holders, right.Holders, func(a, b model.IssueRoleHolderSetRecord) bool {
 		return a.Role == b.Role && a.Session == b.Session && a.Claim == b.Claim && a.WorksStep == b.WorksStep && a.RecordedAt.Equal(b.RecordedAt)
 	})
 }

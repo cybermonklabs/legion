@@ -1982,7 +1982,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A caller rule that is judged late (`GateCallerRuleLate`) stands behind it, so there they get `RESTRICTED_MEMBER`, also where the rule admits no person.
   Everyone else meets the route's own class.
   Before the page or the command calls such a route, it loses the mark and answers a limited member with what they may see.
-  A route without the mark leaves out of a limited member's answer each part whose own route has it, as `GET /api/v2/issues/{key}/runs` does with an issue's attestations and role holders (`readFullMemberParts`, `internal/dispatch/api/issues/issue_runs.go`).
+  `GET /api/v2/issues/{key}/runs` has no mark and leaves the issue's attestations and role holders out of a limited member's answer (`readFullMemberParts`, `internal/dispatch/api/issues/issue_runs.go`).
 
 - A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/platform/routing/policy.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/usecases/request_keys.go`).
 

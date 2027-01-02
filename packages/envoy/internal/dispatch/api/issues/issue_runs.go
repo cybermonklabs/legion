@@ -24,13 +24,13 @@ import (
 const runConversationsMember = "conversation_sessions"
 
 type madeRun struct {
-	run     IssueRun
+	run     ops.IssueRun
 	made    time.Time
 	undated []string
 }
 
 type issueRunsSnapshot struct {
-	answer        IssueRuns
+	answer        ops.IssueRuns
 	viewing       context.Context
 	conversations stepConversations
 }
@@ -146,29 +146,29 @@ func (s *Server) readFullMemberParts(ctx context.Context, tx pgx.Tx, read *issue
 	return err
 }
 
-func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at *time.Time) (IssueRuns, error) {
+func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at *time.Time) (ops.IssueRuns, error) {
 	steps, err := workflowstore.IssueStepsByWriter(ctx, tx, key, core.RunSeen(ctx), nil)
 	if err != nil {
-		return IssueRuns{}, err
+		return ops.IssueRuns{}, err
 	}
 	plans, err := workflowstore.IssuesPlans(ctx, tx, []string{key})
 	if err != nil {
-		return IssueRuns{}, err
+		return ops.IssueRuns{}, err
 	}
 	versions := plans[key].Versions
 	if err := RedactVisiblePlanVersions(ctx, tx, versions); err != nil {
-		return IssueRuns{}, err
+		return ops.IssueRuns{}, err
 	}
 	native, err := workflowstore.IssueNativeRuns(ctx, tx, key, project, at, versions, core.ReferenceSeen(ctx))
 	if err != nil {
-		return IssueRuns{}, err
+		return ops.IssueRuns{}, err
 	}
-	read := IssueRuns{Issue: key, Tasks: []IssueRunTask{}}
+	read := ops.IssueRuns{Issue: key, Tasks: []ops.IssueRunTask{}}
 	steps, carried := workflowstore.WithNativeEnds(steps, nativeRecordsOf(native))
 	tasks := IssueStepTasks(key, versions, steps).Tasks
 	for _, task := range tasks {
 		if task.Planned != nil {
-			read.Tasks = append(read.Tasks, IssueRunTask{Task: task.Task, Document: task.Document, Needs: task.Needs, Planned: task.Planned})
+			read.Tasks = append(read.Tasks, ops.IssueRunTask{Task: task.Task, Document: task.Document, Needs: task.Needs, Planned: task.Planned})
 		}
 	}
 	ends := map[string]workflowstore.NativeRun{}
@@ -192,7 +192,7 @@ func nativeRecordsOf(native []workflowstore.NativeRun) []model.StepRecord {
 	return records
 }
 
-func orderedIssueRuns(ctx context.Context, steps []workflowstore.StepRead, positional []model.StepRecord, ends map[string]workflowstore.NativeRun, native []workflowstore.NativeRun) []IssueRun {
+func orderedIssueRuns(ctx context.Context, steps []workflowstore.StepRead, positional []model.StepRecord, ends map[string]workflowstore.NativeRun, native []workflowstore.NativeRun) []ops.IssueRun {
 	made := make(map[string]time.Time, len(steps))
 	for _, step := range steps {
 		made[step.ID] = step.MadeAt
@@ -200,17 +200,17 @@ func orderedIssueRuns(ctx context.Context, steps []workflowstore.StepRead, posit
 	runs := make([]madeRun, 0, len(positional)+len(native))
 	for _, record := range positional {
 		end := ends[record.ID]
-		runs = append(runs, madeRun{run: IssueRun{StepRecord: record, Summary: end.Summary}, made: made[record.ID], undated: end.Undated})
+		runs = append(runs, madeRun{run: ops.IssueRun{StepRecord: record, Summary: end.Summary}, made: made[record.ID], undated: end.Undated})
 	}
 	for _, run := range native {
 		if _, recorded := made[run.ID]; !recorded && !run.OfItsStep {
-			runs = append(runs, madeRun{run: IssueRun{StepRecord: run.StepRecord, Summary: run.Summary}, made: *run.StartedAt, undated: run.Undated})
+			runs = append(runs, madeRun{run: ops.IssueRun{StepRecord: run.StepRecord, Summary: run.Summary}, made: *run.StartedAt, undated: run.Undated})
 		}
 	}
 	slices.SortFunc(runs, func(left, right madeRun) int {
 		return cmp.Or(left.made.Compare(right.made), strings.Compare(left.run.ID, right.run.ID))
 	})
-	ordered := make([]IssueRun, len(runs))
+	ordered := make([]ops.IssueRun, len(runs))
 	place := asof.ElementsOf("/runs")
 	for index, made := range runs {
 		ordered[index] = made.run

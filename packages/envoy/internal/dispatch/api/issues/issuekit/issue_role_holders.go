@@ -6,7 +6,7 @@ import (
 
 	ops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
@@ -19,7 +19,7 @@ type IssueRoleHolder struct {
 	Session string `json:"session" required:"true"`
 }
 
-func SeenRoleHolders(ctx context.Context, s *core.Server, q core.Queryer, holders []legionkit.IssueRoleHolderSetRecord) ([]legionkit.IssueRoleHolderSetRecord, error) {
+func SeenRoleHolders(ctx context.Context, s *core.Server, q core.Queryer, holders []model.IssueRoleHolderSetRecord) ([]model.IssueRoleHolderSetRecord, error) {
 	sessions := make([]string, len(holders))
 	for index, holder := range holders {
 		sessions[index] = holder.Session
@@ -28,5 +28,5 @@ func SeenRoleHolders(ctx context.Context, s *core.Server, q core.Queryer, holder
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(holders, func(holder legionkit.IssueRoleHolderSetRecord) bool { return hidden(holder.Session) }), nil
+	return slices.DeleteFunc(holders, func(holder model.IssueRoleHolderSetRecord) bool { return hidden(holder.Session) }), nil
 }
