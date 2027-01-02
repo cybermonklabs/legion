@@ -252,6 +252,13 @@ func RunEndingSQL(run string) string {
 	return `(select last.sequence from (` + LastPartSQL("part.sequence, part.name", run) + `) last where last.name in (` + TerminalFrameNamesSQL + `))`
 }
 
+// RunEndedSQL is true once the run whose uuid is the SQL expression run has stored a terminal frame.
+// It reads the index graph_tuples_answer_endings, where RunEndingSQL reads the newest part. It is no exists, because
+// the planner can turn that into a join and read the endings of every run.
+func RunEndedSQL(run string) string {
+	return `coalesce((select true from going_request_parts part where part.request_id = (` + run + `)::text and part.name in (` + TerminalFrameNamesSQL + `) limit 1), false)`
+}
+
 // RunNextSequenceSQL is the sequence the next frame of the run whose uuid is the SQL expression run
 // takes: one past its newest (LastPartSQL), and 1 for a run that has stored none. The frame path
 // reads it once it holds the run's node (api's goingNextFrame), so it is the sequence the run's

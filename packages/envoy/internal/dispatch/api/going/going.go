@@ -337,7 +337,7 @@ var goingOverdueRuns = `
 	select r.id
 	from going_request_facts r
 	where ` + goingRunPastGrace("coalesce($1::timestamptz, now())") + `
-	  and ` + graphstore.RunEndingSQL("r.id") + ` is null
+	  and not ` + graphstore.RunEndedSQL("r.id") + `
 	order by r.ends_at, r.id
 	limit $2`
 
