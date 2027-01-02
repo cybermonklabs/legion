@@ -1310,6 +1310,56 @@ test("a refusal during a check that fails does not make the next check run again
   });
 });
 
+// Fails if the refusal of a check's own status read makes a later check run twice: the check
+// that runs again after a refusal is refused, and that refusal drops the answer, but each later
+// check counts only the refusals that come after its own reads are sent. Control: the reopen check
+// of a later answer that the server serves reads its status once.
+test("a check that the server refuses does not make a later check run again", async () => {
+  let mode: "ask" | "lag" | "refuse" | "serve" = "ask";
+  const lagged = Promise.withResolvers<Response>();
+  const sent = replaceFetch(({ path }) => {
+    if (path === "/api/overview")
+      return json({ error: { code: "access_denied", message: accessMessage } }, 403);
+    if (path === "/api/ask/status" && mode === "lag") {
+      mode = "refuse";
+      return lagged.promise;
+    }
+    if (path === "/api/ask/status" && mode === "refuse")
+      return json({ error: { code: "access_denied", message: accessMessage } }, 403);
+    return json({ id: firstJob, status: "complete", elapsedMs: 900, answer });
+  });
+  const statusReads = () => sent.filter(({ path }) => path === "/api/ask/status").length;
+  const page = renderDrawer({ selection });
+  ask("How many issues are in scope?");
+  await page.findByText(answer.text);
+  mode = "lag";
+  page.request({ selection }, false);
+  page.request({ selection });
+  await waitFor(() => expect(statusReads()).toBe(1));
+  const overview = z.strictObject({ receipt: receiptSchema });
+  await act(() =>
+    expect(
+      readActivity("/api/overview", overview, selection, new AbortController().signal)
+    ).rejects.toThrow(accessMessage)
+  );
+  await act(async () => {
+    lagged.resolve(json({ id: firstJob, status: "complete", elapsedMs: 900, answer }));
+    await lagged.promise;
+  });
+  await waitFor(() => expect(statusReads()).toBe(2));
+  await waitFor(() => expect(page.queryAllByText(answer.text).length).toBe(0));
+  mode = "serve";
+  ask("How many issues are in scope?");
+  await page.findByText(answer.text);
+  const before = statusReads();
+  page.request({ selection }, false);
+  page.request({ selection });
+  await page.findByText(answer.text);
+  await waitFor(() => expect(page.queryByText("Checking saved answers…") === null).toBe(true));
+  await act(async () => {});
+  expect({ reopenStatusReads: statusReads() - before }).toEqual({ reopenStatusReads: 1 });
+});
+
 // Fails if a transcript response is shown without the contract check.
 test("a malformed transcript response shows an error", async () => {
   replaceFetch(() => json({ entries: [] }));
