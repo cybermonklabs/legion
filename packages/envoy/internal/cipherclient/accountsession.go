@@ -493,16 +493,17 @@ func Unanswered(err error) bool {
 }
 
 // Denied reports a request the broker's policy refused: a request it denied, or a name its policy
-// does not serve to the caller (PROFILE_REFUSED, SERVED_ONLY_AS_PROFILES) or does not know
-// (UNKNOWN_SECRET). The same request gets the same answer until the policy changes. A refused
-// session, a request held for an approver and an outage are none.
+// does not serve to the caller (PROFILE_REFUSED, SERVED_ONLY_AS_PROFILES). The same request gets the
+// same answer until the policy changes. A refused session, a request held for an approver, an
+// outage and UNKNOWN_SECRET are none: the broker also answers UNKNOWN_SECRET for a name it could not
+// reread from its store.
 func Denied(err error) bool {
 	var refusal *SessionRefusal
 	switch {
 	case errors.As(err, new(*RequestDeniedError)):
 		return true
 	case errors.As(err, &refusal):
-		return refusal.Code == "PROFILE_REFUSED" || refusal.Code == "SERVED_ONLY_AS_PROFILES" || refusal.Code == "UNKNOWN_SECRET"
+		return refusal.Code == "PROFILE_REFUSED" || refusal.Code == "SERVED_ONLY_AS_PROFILES"
 	}
 	return false
 }

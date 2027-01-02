@@ -309,16 +309,21 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 	if moved {
 		return moved, err
 	}
+	if errors.Is(err, errUnrecordedStagingSend) {
+		return false, err
+	}
 	if reason := stagingStallReason(s, dbNow); reason != "" {
 		last := ""
 		if err != nil {
 			last = err.Error()
-			b.log().Warn("dispatch: merge bot: transition could not move before ending stalled staging", "repo", s.Repo, "error", err)
 		}
 		if s.SHA != "" && len(s.Pushes) > 0 && s.Pushes[len(s.Pushes)-1].SentAt.IsZero() {
 			if sent, marked, sentErr := b.sentPastBudget(ctx, s, s.Pushes[len(s.Pushes)-1], last); sent {
 				return marked, sentErr
 			}
+		}
+		if err != nil {
+			b.log().Warn("dispatch: merge bot: transition could not move before ending stalled staging", "repo", s.Repo, "error", err)
 		}
 		ended, endErr := b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.endMode(s), b.departureIssueChanges(s))
 		b.retireBuild(s, ended, endErr)

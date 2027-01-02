@@ -460,27 +460,31 @@ other rules the push breaks still counts, and it clips the error of any other fa
 bytes. The staging ends `workflows_refused` in the same step, with no 30-minute wait for a stall,
 where GitHub refuses the push also with the `_WORKFLOWS` profile, or where the broker's policy
 denies the `_WORKFLOWS` grant: it denies the request, as for a requester the policy does not list,
-or answers `PROFILE_REFUSED`, `SERVED_ONLY_AS_PROFILES` or `UNKNOWN_SECRET`. This holds for the
-second send, and for a build or a push that takes that profile from the start. The end stores
+or answers `PROFILE_REFUSED` or `SERVED_ONLY_AS_PROFILES`. This holds for the second send, and for
+a build or a push that takes that profile from the start. An `UNKNOWN_SECRET` answer ends no
+staging, as the broker also gives it for a name it could not reread from its store. The end stores
 GitHub's refusal, or the denied grant, as its reason and tells no issue, and its members wait out
 the infrastructure cooldown of "Holds and cooldowns". The end applies only while the staging is not
 built or its last push is still unsent: where another pod built the staging or recorded its send
 of the same push in between, the staging goes on. Where the broker does not decide on the
 `_WORKFLOWS` grant, as where it does not answer in an outage of its proxy, refuses the bot's
-session, or holds the request for an approver, or where the send with the `_WORKFLOWS` profile
-fails for another reason than GitHub's refusal, the build or push waits and a later step tries it
-again. Where that happens after GitHub refused the plain push in the same step and the push's
-30-minute send budget has ended, the staging ends `workflows_refused`, not `stalled`. Its reason
-begins `workflows push not sent within its 30-minute send budget:` with the last failure, then
-GitHub's refusal.
+session, holds the request for an approver, or answers `UNKNOWN_SECRET`, or where the send with the
+`_WORKFLOWS` profile fails for another reason than GitHub's refusal, the build or push waits and a
+later step tries it again. Where that happens after GitHub refused the plain push in the same step
+and the push's 30-minute send budget has ended, the staging ends `workflows_refused`, not
+`stalled`. Its reason begins `workflows push not sent within its 30-minute send budget:` with the
+last failure, then GitHub's refusal.
 
-Before it ends a staging whose push is still unsent at the end of the push's send budget, whatever
-profile the push takes, the bot reads the push's ref. Where the ref holds the staged commit, as
-where the worker pushed and its answer was lost, the bot logs `the staging push's ref holds the
-staged commit though no send was confirmed` at WARN, records the push as sent, and the staging
-goes on. Otherwise it logs `the staging push was not sent within its 30-minute send budget` at WARN
-with the ref's head or the read's error, and the staging ends. A failed read ends the staging as a
-ref at another commit does.
+Before it ends a staging at the end of the send budget of a push that is still unsent, whatever
+profile the push takes, the bot reads the push's ref. A denial of the `_WORKFLOWS` grant ends the
+staging without this read. Where the ref holds the staged commit, as where the worker pushed and
+its answer was lost, the bot records the push as sent, logs `the staging push's ref holds the
+staged commit though no send was confirmed` at WARN, and the staging goes on. Otherwise it logs
+`the staging push was not sent within its 30-minute send budget` at WARN with the ref's head or the
+read's error, and the staging ends. A failed read ends the staging as a ref at another commit does.
+Where the bot knows that the push reached its ref, from the worker's answer or from this read, but
+cannot record it as sent, the staging does not end in that step, and a later step sends or reads
+again.
 
 Ended staging refs become eligible for deletion after **6 hours**, measured from `ended_at` with
 database time. Every intended ref of those recorded stagings is checked for deletion, including
