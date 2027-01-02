@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func onlyService(t *testing.T) *sidesRig {
@@ -283,11 +284,13 @@ func (r *sidesRig) mailOf(t *testing.T, role string) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	subject, err := native.RoleMailboxSubject(name.Project, name.Role)
+	mailbox, err := native.RoleMailboxSubject(name.Project, name.Role)
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := r.harness.client.JS().StreamInfo(native.RoleMailboxStream, &natsgo.StreamInfoRequest{SubjectsFilter: subject + ".>"})
+	stream := topology.RoleMailStreamOf(name.Project, name.Role)
+	copiesOf := stream.Prefix() + strings.TrimPrefix(mailbox, native.RoleMailboxPrefix) + ".>"
+	info, err := r.harness.client.JS().StreamInfo(stream.Name(), &natsgo.StreamInfoRequest{SubjectsFilter: copiesOf})
 	if err != nil {
 		t.Fatal(err)
 	}

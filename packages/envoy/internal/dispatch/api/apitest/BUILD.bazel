@@ -677,6 +677,7 @@ go_library(
         "//packages/envoy/consumernames",
         "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/envoybus",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
