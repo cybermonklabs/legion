@@ -66,7 +66,7 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 		return err
 	}
 	if taskSlotTakes(slot, pending) {
-		if pending && slot.Ready && saved.ReadinessRevision < slot.ReadinessRevision {
+		if pending && taskTakeStale(slot, saved) {
 			refused, err := w.sendTaskTake(ctx, client, saved)
 			if err != nil || !refused {
 				return err
@@ -112,6 +112,10 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 
 func taskSlotLaunchReady(slot dispatch.WorkflowTaskSlot) bool {
 	return slot.LaunchReady && slot.Attempt != "" && slot.ClosedAt == nil && !slot.Cancelled
+}
+
+func taskTakeStale(slot dispatch.WorkflowTaskSlot, take store.SavedTaskTake) bool {
+	return slot.Ready && take.ReadinessRevision < slot.ReadinessRevision
 }
 
 func taskSlotTakes(slot dispatch.WorkflowTaskSlot, pending bool) bool {
