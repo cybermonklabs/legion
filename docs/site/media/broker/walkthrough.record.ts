@@ -385,7 +385,7 @@ test("record the broker walkthrough's raw footage", async ({ browser }) => {
         /approve only if the code matches this terminal/,
         "where to enter the code"
       );
-      await sleep(2_500);
+      await sleep(4_000);
     });
 
     await browserSection(browser, "b1-machine.webm", rig.dispatchUrl, async (page, hold, mark) => {
@@ -443,7 +443,7 @@ test("record the broker walkthrough's raw footage", async ({ browser }) => {
       requestId = (await waitForScreen(printed.requestWaiting, "the pending request"))[1];
       await waitForScreen(printed.approvePage, "the request's page on the broker");
       mark("waiting");
-      await sleep(3_000);
+      await sleep(3_500);
     });
 
     await terminalSection("t4-ran.cast", async (markTerminal) => {
@@ -463,13 +463,13 @@ test("record the broker walkthrough's raw footage", async ({ browser }) => {
           const row = dispatch.inboxRequest(page);
           await expect(row).toBeVisible();
           mark("inbox");
-          await sleep(3_500);
+          await sleep(5_000);
           await row.evaluate((link) => link.removeAttribute("target"));
           await clickVisibly(page, row);
           await expect(broker.requestReason(page)).toBeVisible();
           await expect(broker.signedIn(page)).toBeVisible();
           mark("record");
-          await sleep(9_000);
+          await sleep(11_000);
           await clickVisibly(page, broker.approve(page));
           mark("approve");
           markTerminal("approve");
