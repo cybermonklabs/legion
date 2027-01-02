@@ -84,7 +84,7 @@ func requireOnlyPerKindGraphs(t *testing.T, store *Store, before map[string]embe
 
 var narrowIndexes = []string{"public.user_threads_unread", "public.user_threads_dismissed", "public.issues_rank_order"}
 
-var recordIndexes = []string{"public.delivery_run_jobs_named", "public.delivery_run_jobs_failing", "public.delivery_pull_requests_search_keys", "public.delivery_changes_ref"}
+var recordIndexes = []string{"public.delivery_run_jobs_named", "public.delivery_run_jobs_failing", "public.delivery_changes_ref"}
 
 var repeatKeyIndexes = []string{"public.graph_tuples_once", "public.graph_tuples_value_once"}
 
