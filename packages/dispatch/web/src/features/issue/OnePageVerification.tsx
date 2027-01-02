@@ -9,10 +9,12 @@ import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { checkWhenWords } from "../issue-page/attribute-words";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
+import { FramedReference } from "../refs/DispatchPicture";
 import { buildIssuePath } from "../refs/page-routes";
 import {
   Check,
   type ChecksPlace,
+  type ScreenshotProps,
   type UnreadableProps,
   VerificationTab,
   type WhenProps,
@@ -20,6 +22,14 @@ import {
 
 function WhenWords({ when }: WhenProps): ReactNode {
   return checkWhenWords(when);
+}
+
+function ScreenshotPicture({ reference }: ScreenshotProps): ReactNode {
+  return (
+    <span className="block w-full" data-testid="verification-result-picture">
+      <FramedReference reference={reference} />
+    </span>
+  );
 }
 
 function RetryLine({ error, failure, held, retry, retrying }: UnreadableProps): ReactNode {
@@ -91,6 +101,7 @@ function ChildChecks({ active, childKey }: { active: boolean; childKey: string }
           {checks.map((check) => (
             <Check
               Run={CopiedRun}
+              Screenshot={ScreenshotPicture}
               When={WhenWords}
               active={active}
               check={check}
@@ -118,6 +129,7 @@ export function OnePageVerification(props: RoleDocumentTabProps): ReactNode {
       <VerificationTab
         {...props}
         Run={CopiedRun}
+        Screenshot={ScreenshotPicture}
         Unreadable={RetryLine}
         When={WhenWords}
         useLanding={useLandOnFirstCheck}
