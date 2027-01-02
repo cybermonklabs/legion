@@ -23,9 +23,12 @@ content_decision=''
 pre_build_script=''
 bump_args=()
 npm_packages=()
+resolve_public_only=false
 while [ "$#" -gt 0 ]; do
   case $1 in
     --npm) npm_packages+=("${2:?npm package name}"); shift 2 ;;
+    --force-patch) content_decision=changed; shift ;;
+    --resolve-public-only) resolve_public_only=true; shift ;;
     --patch-path) bump_args+=("$1" "${2:?patch path}"); shift 2 ;;
     --content-decision) content_decision=${2:?changed or unchanged}; shift 2 ;;
     --pre-build) pre_build_script=${2:?pre-build script}; shift 2 ;;
@@ -98,8 +101,8 @@ read_release() {
 skip_release() {
   local superseded=$1
   printf 'skip=true\nsuperseded=%s\nversion=\nprevious=%s\nnotes=false\n' "$superseded" "$previous"
-  if (( plugin_count )); then
-    if [ "$superseded" = true ]; then
+  if (( plugin_count )) || $resolve_public_only; then
+    if [ "$superseded" = true ] || { $resolve_public_only && [ -z "${base:-}" ]; }; then
       printf 'resolved_version=\n'
     else
       printf 'resolved_version=%s\n' "$previous"
@@ -398,4 +401,4 @@ if [ "$fragment_count" -gt 0 ]; then
 fi
 printf 'skip=false\nsuperseded=false\nversion=%s\nprevious=%s\ntag=%s\nnotes=%s\n' \
   "$version" "$previous" "$prefix$version" "$has_notes"
-if (( plugin_count )); then printf 'resolved_version=%s\n' "$version"; fi
+if (( plugin_count )) || $resolve_public_only; then printf 'resolved_version=%s\n' "$version"; fi

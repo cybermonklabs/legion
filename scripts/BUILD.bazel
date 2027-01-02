@@ -1220,6 +1220,7 @@ exports_files(
         "go-third-party-notices.sh",
     ],
     visibility = [
+        "//:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
     ],

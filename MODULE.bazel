@@ -782,3 +782,13 @@ go_release_platforms_repository(
         "//:.github/go-release-targets.json": "envoy",
     },
 )
+
+deb_package(
+    name = "bash_3_2",
+    executables = {"bash": "bin/bash"},
+    library_roots = [
+        "lib",
+        "usr/lib",
+    ],
+    lock = "//bazel/deb:bash-3.2.lock.json",
+)
