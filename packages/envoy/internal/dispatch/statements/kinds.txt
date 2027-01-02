@@ -90,7 +90,7 @@ node/attribute node | one field that the nodes of a type can have, with the form
 node/block text | one part of a document, such as a paragraph, a heading or a table | kind block
 node/callout text | a part of a document that stands out as a note or a warning | kind block
 node/check text | how to find out whether a requirement is met: what to run, and what must come out | kind check
-node/comment text | what somebody wrote about an issue, a document or a question, or a change of words that they propose | kind comment
+node/comment text | what somebody wrote about an issue, a document or a question, or to a project, a session or a role, or a change of words that they propose | kind comment
 node/comment_block text | one part of a comment | until every part of a text is a block, then INFRA-10504 deletes it | into node/block
 node/component node | one part of the architecture of a repository, with the paths of its code | kind component
 node/conclusion judgement | why the code and its specification differ, and which of the two is wrong | kind block
