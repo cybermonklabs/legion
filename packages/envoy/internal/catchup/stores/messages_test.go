@@ -21,7 +21,7 @@ import (
 // listPublishTime is the publish time of a list write in these tests. A list write's publish time also covers its last
 // read of the log before its entry goes out, so this one has room for that read when the read's first ask goes
 // unanswered (infoWait) and its second ask answers (infoAgainWait).
-const listPublishTime = 2 * (infoWait + infoAgainWait)
+const listPublishTime = 100 * time.Millisecond
 
 func TestAFirstListTakesOnlyAConfirmationOfTheLog(t *testing.T) {
 	t.Parallel()
