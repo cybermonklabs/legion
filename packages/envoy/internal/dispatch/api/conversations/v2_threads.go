@@ -553,14 +553,7 @@ func (s *Server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	trees := texttrees.Wanted(r)
 	etag := s.issueCommentsV2ETag(who, key, artifact, basis, fmt.Sprintf("limit=%d\noffset=%d", query.Limit, query.Offset), trees)
 	conversationkit.Of(s.Server).AnswerCommentListV2(w, r, commentListV2Route, key, etag, basis, func() (any, error) {
-		listed, err := conversationkit.Of(s.Server).CommentPageV2(r.Context(), core.EveryReader, who, owner, artifact, query.PageQuery)
-		if err != nil {
-			return nil, err
-		}
-		reader := s.ReadDisplayTrees(r.Context(), trees)
-		reads := texttrees.ShapedComments(listed.Items, reader)
-		reader.Resolve()
-		return core.NewPage(reads, listed.Total, query.PageQuery), nil
+		return conversationkit.Of(s.Server).CommentListPageV2(r.Context(), who, owner, artifact, key, trees, basis, query.PageQuery)
 	})
 }
 

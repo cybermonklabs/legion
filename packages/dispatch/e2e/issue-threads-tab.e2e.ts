@@ -1,6 +1,6 @@
 /** @stack real
  *  Which threads an issue holds, their order by last activity, where a comment's link lands and
- *  what a reply stores are the server's: its paged thread reads (`order=activity`, narrowed by
+ *  what a reply stores are the server's: its paged thread reads (narrowed by
  *  `author` and `person`), the viewer's unread replies, its single reads of a comment and a
  *  message, and the comment a reply writes. */
 
@@ -762,11 +762,7 @@ const SHELL_POLL = "/api/v1/credential-requests";
 
 const AGENT_POLL = "/api/v2/agents/states";
 
-const ONE_THREAD_READS: readonly string[] = [
-  "/api/v1/asks/:id",
-  "/api/v1/comments/:id",
-  "/api/v1/messages/:id",
-];
+const ONE_THREAD_READS: readonly string[] = ["/api/v1/asks/:id", "/api/v2/comments/:id"];
 
 // SLOW(>=2s): it seeds 21 threads and loads their Threads tab four times at two widths.
 test("Show more of the Threads tab is the page's shared control, its last page gives the focus to the first new row, by key and by pointer, and on a phone its press area is its own; words selected in that row's open thread go into its reply box by Quote reply", async ({
@@ -968,7 +964,7 @@ test("a first load of the Threads tab reads one page of each kind of thread, no 
     });
     const threadReads = traffic.requests
       .map((sent) => new URL(sent.path, "http://dispatch"))
-      .filter((url) => /^\/api\/v1\/issues\/[^/]+\/(asks|comments|messages)$/u.test(url.pathname));
+      .filter((url) => /^\/api\/v[12]\/issues\/[^/]+\/(asks|comment-threads)$/u.test(url.pathname));
     expect
       .soft(
         threadReads.filter((url) => url.searchParams.has("before")).map(String),
@@ -1282,7 +1278,8 @@ test("on a phone Back returns to the list's place and to the row that was opened
     const lastRow = ids[32] ?? "";
     const lastTop = await rowTop(page, lastRow);
     const nextPage = (url: URL) =>
-      url.pathname === `/api/v1/issues/${issue.key}/comments` && url.searchParams.has("before");
+      url.pathname === `/api/v2/issues/${issue.key}/comment-threads` &&
+      url.searchParams.has("before");
     await page.route(nextPage, (route) =>
       route.fulfill({ json: { error: "unavailable" }, status: 503 })
     );
@@ -1379,14 +1376,14 @@ test("on a phone Back shows the opened row where it stood, though a thread arriv
     await expect(list(page)).toHaveCount(0);
 
     const firstPage = (url: URL) =>
-      url.pathname === `/api/v1/issues/${key}/comments` && !url.searchParams.has("before");
+      url.pathname === `/api/v2/issues/${key}/comment-threads` && !url.searchParams.has("before");
     const newest: string[] = [];
     page.on("response", async (response) => {
       if (!firstPage(new URL(response.url())) || response.status() !== 200) return;
       const answer = (await response.json()) as {
-        readonly threads: readonly { readonly comment: { readonly id: string } }[];
+        readonly items: readonly { readonly id: string }[];
       };
-      newest.push(answer.threads[0]?.comment.id ?? "");
+      newest.push(answer.items[0]?.id ?? "");
     });
     const arrived = await createComment(key, {
       body: "A thread that arrives while another is open.",
@@ -3130,7 +3127,7 @@ async function expectAgentsListTheirThreads(
     await expect(list(page).locator("[data-issue-threads-more]")).toHaveCount(0);
 
     const agentComments = (url: URL) =>
-      url.pathname === `/api/v1/issues/${seeded.key}/comments` &&
+      url.pathname === `/api/v2/issues/${seeded.key}/comment-threads` &&
       url.searchParams.get("person") === "none";
     await page.route(agentComments, (route) =>
       route.fulfill({ json: { code: "INTERNAL", error: "no answer" }, status: 500 })
@@ -3194,7 +3191,7 @@ test("a reply that a thread's failed read leaves out is not marked read, and whe
     const first = pane(page).locator(`[data-inbox-thread-turn="${root.id}"]`);
     await expect(first).toBeVisible();
 
-    const read = (url: URL) => url.pathname === `/api/v1/comments/${root.id}`;
+    const read = (url: URL) => url.pathname === `/api/v2/comments/${root.id}`;
     await page.route(read, (route) =>
       route.fulfill({ json: { error: "unavailable" }, status: 503 })
     );
@@ -3240,7 +3237,8 @@ test("a failed read of one kind of thread leaves the other threads in the list, 
   try {
     const page = await alice.newPage();
     const comments = (url: URL) =>
-      url.pathname === `/api/v1/issues/${issue.key}/comments` && !url.searchParams.has("before");
+      url.pathname === `/api/v2/issues/${issue.key}/comment-threads` &&
+      !url.searchParams.has("before");
     await page.route(comments, (route) =>
       route.fulfill({ json: { error: "unavailable" }, status: 503 })
     );
@@ -4473,7 +4471,7 @@ test("a thread opened in the Threads tab draws its first line while its read is 
       const page = await alice.newPage();
       let answered = Promise.withResolvers<"refused" | "read">();
       await page.route(
-        (url) => url.pathname === `/api/v1/comments/${root.id}`,
+        (url) => url.pathname === `/api/v2/comments/${root.id}`,
         async (route) =>
           (await answered.promise) === "refused"
             ? route.fulfill({ json: { code: "OVERLOADED", error: "unavailable" }, status: 503 })

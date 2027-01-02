@@ -119,7 +119,7 @@ test("a gone comment's line under Spec, drawn after the reader opened Details an
   const read = Promise.withResolvers<void>();
   let held = 0;
   await page.route(
-    (url) => url.pathname === `/api/v1/comments/${GONE}`,
+    (url) => url.pathname === `/api/v2/comments/${GONE}`,
     async (route) => {
       held += 1;
       await read.promise;

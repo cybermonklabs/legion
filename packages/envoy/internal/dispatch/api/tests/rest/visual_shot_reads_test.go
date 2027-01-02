@@ -180,7 +180,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/agents/{session_id}/messages":        "/api/v1/agents/planner/messages",
 		"/api/v1/artifacts/{id}":                      "/api/v1/artifacts/" + c.spec,
 		"/api/v1/artifacts/{id}/asks":                 "/api/v1/artifacts/" + c.runbook + "/asks",
-		"/api/v1/artifacts/{id}/comments":             "/api/v1/artifacts/" + c.runbook + "/comments",
+		"/api/v2/artifacts/{id}/comments":             "/api/v2/artifacts/" + c.runbook + "/comments",
 		"/api/v1/artifacts/{id}/text":                 "/api/v1/artifacts/" + c.spec + "/text",
 		"/api/v1/asks/{id}":                           "/api/v1/asks/" + c.ask,
 		"/api/v1/credential-requests":                 "/api/v1/credential-requests?approver=me",
@@ -189,7 +189,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/issues/{key}":                        "/api/v1/issues/" + c.issue,
 		"/api/v1/issues/{key}/artifacts":              "/api/v1/issues/" + c.issue + "/artifacts",
 		"/api/v1/issues/{key}/asks":                   "/api/v1/issues/" + c.issue + "/asks?thread=1",
-		"/api/v1/issues/{key}/comments":               "/api/v1/issues/" + c.issue + "/comments",
+		"/api/v2/issues/{key}/comments":               "/api/v2/issues/" + c.issue + "/comments",
 		"/api/v1/issues/{key}/coverage":               "/api/v1/issues/" + c.issue + "/coverage",
 		"/api/v1/issues/{key}/decisions":              "/api/v1/issues/" + c.issue + "/decisions",
 		"/api/v1/issues/{key}/events":                 "/api/v1/issues/" + c.issue + "/events",
@@ -488,7 +488,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 			t.Errorf("GET %s: status=%d body=%s, want 200: the read must answer for its statements to be its handler's", target, response.Code, response.Body.String())
 			continue
 		}
-		if pattern == "/api/v1/reference-reads" {
+		if pattern == "/api/v2/reference-reads" {
 			requireEveryMemberAnswered(t, target, response)
 		}
 		violations, seen := shotWriteViolations(shotReadChannel, "GET "+pattern, ran)

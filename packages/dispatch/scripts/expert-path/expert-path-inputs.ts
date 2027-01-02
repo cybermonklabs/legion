@@ -35,6 +35,7 @@ export const ROUTES = {
   issue: "/api/v1/issues/{key}",
   ...DISPATCH_TIMING_GET_ROUTES,
   askAnswer: TIMED_WRITE_ROUTES[TIMING_MARK.askAnswer],
+  issueComment: TIMED_WRITE_ROUTES[TIMING_MARK.issueComment],
   sendV2: "/api/v2/agents/{session_id}/messages",
   accept: "/api/v1/messages/{id}/deliveries/{attempt}/accept",
   acceptV2: "/api/v2/messages/{id}/deliveries/{attempt}/state",
@@ -329,8 +330,7 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
         break;
       case ROUTES.issue:
       case ROUTES.issueComments: {
-        const prefix = "/api/v1/issues/";
-        const suffix = route.slice(`${prefix}{key}`.length);
+        const [prefix = "", suffix = ""] = route.split("{key}");
         if (!path.startsWith(prefix) || !path.endsWith(suffix)) return;
         issue = text(
           path.slice(prefix.length, path.length - suffix.length).toUpperCase(),
@@ -346,10 +346,10 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
         if (!text(/^\/api\/v1\/asks\/([^/]+)$/.exec(path)?.[1], uuidPattern)) return;
         break;
       case ROUTES.comment:
-        if (!text(/^\/api\/v1\/comments\/([^/]+)$/.exec(path)?.[1], uuidPattern)) return;
+        if (!text(/^\/api\/v2\/comments\/([^/]+)$/.exec(path)?.[1], uuidPattern)) return;
         break;
       case ROUTES.artifactComments:
-        if (!text(/^\/api\/v1\/artifacts\/([^/]+)\/comments$/.exec(path)?.[1], uuidPattern)) return;
+        if (!text(/^\/api\/v2\/artifacts\/([^/]+)\/comments$/.exec(path)?.[1], uuidPattern)) return;
         break;
       default:
         return;
@@ -363,7 +363,7 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
       )?.toLowerCase();
       if (askId === undefined) return;
       kind = "write";
-    } else if (route === ROUTES.issueComments && status === 201) {
+    } else if (route === ROUTES.issueComment && status === 201) {
       issue = text(
         /^\/api\/v1\/issues\/([^/]+)\/comments$/.exec(path)?.[1]?.toUpperCase(),
         issuePattern

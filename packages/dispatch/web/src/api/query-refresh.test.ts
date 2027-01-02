@@ -403,6 +403,82 @@ test("a test of a first load's data runs on the response that lands, and fetches
   }
 });
 
+test("an event during a first load that answers 404 reads the record once more, and another failure does not", async () => {
+  const queryClient = newClient();
+  const answer = (status: number) => (fetch: number) =>
+    fetch === 1 ? Promise.reject(new ApiError(status, { error: "no answer" })) : "the block";
+  const missing = servedQuery(queryClient, ["block", "missing"], 300, answer(404));
+  const refused = servedQuery(queryClient, ["block", "refused"], 300, answer(500));
+  const other = servedQuery(queryClient, ["block", "other"], 300, answer(404));
+  try {
+    await advance(100);
+    refreshQueries(queryClient, [
+      { queryKey: ["block"], when: (_data, query) => query.queryKey[1] !== "other" },
+    ]);
+    await advance(3_000);
+
+    expect(missing.starts).toEqual([0, MIN_REFETCH_INTERVAL_MS]);
+    expect(queryClient.getQueryData<string>(["block", "missing"])).toBe("the block");
+    expect(refused.starts).toEqual([0]);
+    expect(other.starts).toEqual([0]);
+  } finally {
+    missing.stop();
+    refused.stop();
+    other.stop();
+  }
+});
+
+test.each([
+  ["while nothing renders it", 1_200, 0],
+  ["just before the last of what renders it goes", 300, 200],
+])(
+  "a record that answered 404 and is then announced %s is read when something renders it again",
+  async (_when, announcedAt, leftAfter) => {
+    const queryClient = newClient();
+    const starts: Record<string, number> = { announced: 0, other: 0 };
+    const draw = (name: string) =>
+      new QueryObserver(queryClient, {
+        queryFn: () => {
+          starts[name] = (starts[name] ?? 0) + 1;
+          return starts[name] === 1
+            ? Promise.reject(new ApiError(404, { error: "no such block" }))
+            : Promise.resolve("the block");
+        },
+        queryKey: ["block", name],
+        retry: false,
+        retryOnMount: false,
+      }).subscribe(() => {});
+    const announce = () =>
+      refreshQueries(queryClient, [{ exact: true, queryKey: ["block", "announced"] }]);
+    const drawn = [draw("announced"), draw("other")];
+    const leave = () => {
+      for (const stop of drawn.splice(0)) stop();
+    };
+    try {
+      if (leftAfter === 0) {
+        await advance(100);
+        leave();
+        await advance(announcedAt - 100);
+        announce();
+      } else {
+        await advance(announcedAt);
+        announce();
+        await advance(leftAfter);
+        leave();
+      }
+      await advance(2_000);
+      expect(starts).toEqual({ announced: 1, other: 1 });
+
+      drawn.push(draw("announced"), draw("other"));
+      await advance(100);
+      expect(starts).toEqual({ announced: 2, other: 1 });
+      expect(queryClient.getQueryData<string>(["block", "announced"])).toBe("the block");
+    } finally {
+      leave();
+    }
+  }
+);
+
 test("a read left inside the second after a fetch an event landed in still owes that event when it is rendered again", async () => {
   const queryClient = newClient();
   const key = ["issue-summary", "CORE-1"];

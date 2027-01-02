@@ -1095,7 +1095,7 @@ test("a document item that reaches the phone's review sheet after the reader's f
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 844, width: 390 });
-    const commentsRead = `/api/v1/artifacts/${handbook.artifact.id}/comments`;
+    const commentsRead = `/api/v2/artifacts/${handbook.artifact.id}/comments`;
     let held = 0;
     await page.route(
       (url) => url.pathname === commentsRead,

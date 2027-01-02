@@ -68,7 +68,8 @@ func TestTimedCommentListGetsAFreshIDWhenNotModified(t *testing.T) {
 	t.Parallel()
 	logged, logger := apitest.ServerLog()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger})
-	_, comments, _ := apitest.ListTargets(t, handler, "TIMED", 1)
+	key, _, _ := apitest.ListTargets(t, handler, "TIMED", 1)
+	comments := "/api/v2/issues/" + key + "/comments"
 	before := len(apitest.AccessLines(t, logged))
 
 	first := testserver.ListRead(t, handler, comments, apitest.ListReadOptions{Timed: true})

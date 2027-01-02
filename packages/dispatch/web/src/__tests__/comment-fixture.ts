@@ -7,8 +7,14 @@ import type {
   MessageThreadPage,
   MessageWithTrees,
 } from "@legion/contracts";
+import type {
+  CommentReadV2,
+  CommentWithTrees as CommentWithTreesV2,
+  PageOfCommentThreadLogItemV2,
+} from "@legion/contracts/dispatch-api-v2";
 
 import type { AgentCommentRow } from "../api/read-shapes";
+import type { CommentRead } from "../api/types";
 import { rootOf } from "../features/conversation/conversation-model";
 import { compareTimestamps } from "../lib/timestamps";
 
@@ -156,4 +162,25 @@ export function agentRow(read: AgentConversationRead): AgentCommentRow {
     ...(root.send_request_key === undefined ? {} : { send_request_key: root.send_request_key }),
     unread: read.unread ?? false,
   };
+}
+
+const inAnswer = (comment: CommentWithTrees): CommentWithTreesV2 => ({
+  ...comment,
+  deliveries: comment.deliveries as CommentWithTreesV2["deliveries"],
+});
+
+export const commentAnswer = ({ comment, replies }: CommentRead): CommentReadV2 => ({
+  ...inAnswer(comment),
+  replies: replies?.map(inAnswer) ?? null,
+});
+
+export function commentThreadsAnswer({
+  remaining,
+  threads,
+}: CommentThreadPage): PageOfCommentThreadLogItemV2 {
+  const items = (threads ?? []).map(({ last_activity_at, ...thread }) => ({
+    ...commentAnswer(thread),
+    last_activity_at,
+  }));
+  return { items, limit: items.length, offset: 0, total: items.length + remaining };
 }

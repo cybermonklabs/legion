@@ -1,7 +1,7 @@
 /** @stack real
  *  What each thread of an issue lists under is the server's decision: which threads a person wrote
  *  in or no person wrote in (`person=`), each thread's last activity and its page position
- *  (`order=activity`, `before`, `remaining`), which threads the reader wrote in and has not read
+ *  (`before`, `remaining`), which threads the reader wrote in and has not read
  *  (`me/replies` and its read marks), the reader's last read of the issue and the event log past
  *  it, and the records each write the rows send is stored as, which a recording would freeze. */
 
@@ -364,7 +364,7 @@ function threadReads(requests: readonly ApiRequest[], ids: ReadonlySet<string>):
     .filter((sent) => sent.method === "GET")
     .map((sent) => new URL(sent.path, "http://dispatch").pathname)
     .filter((path) => {
-      const id = /^\/api\/v1\/(?:asks|comments)\/([^/]+)$/.exec(path)?.[1];
+      const id = /^\/api\/(?:v1\/asks|v2\/comments)\/([^/]+)$/.exec(path)?.[1];
       return id !== undefined && ids.has(id);
     });
 }
@@ -717,7 +717,7 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
     const authored = reads.requests
       .filter((sent) => sent.method === "GET")
       .map((sent) => new URL(sent.path, "http://dispatch"))
-      .filter((url) => /\/(comments|asks)$/.test(url.pathname));
+      .filter((url) => /\/(comment-threads|asks)$/.test(url.pathname));
     expect(
       authored.length > 0 && authored.every((url) => url.searchParams.get("author") === READER),
       "Mine reads a page with no author="
@@ -739,7 +739,7 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
     expect(
       routes.some(
         (url) =>
-          url.pathname === `/api/v1/issues/${key}/comments` &&
+          url.pathname === `/api/v2/issues/${key}/comment-threads` &&
           url.searchParams.get("person") === "none"
       ),
       "Agents sends no read with person=none"
@@ -980,19 +980,17 @@ test.skip("a reply with a quote begins its own record, and a thread on a deleted
 }, async ({ browser }) => {
   await phase(browser, seedThreads, async (page, seed) => {
     const page1 = await readAs<{
-      readonly threads: readonly {
-        readonly comment: {
-          readonly id: string;
-          readonly node_anchor?: { readonly node?: { readonly state?: string } };
-        };
+      readonly items: readonly {
+        readonly id: string;
+        readonly node_anchor?: { readonly node?: { readonly state?: string } };
       }[];
-    }>(`/api/v1/issues/${seed.key}/comments?order=activity&person=in&limit=20&node_anchor=true`);
-    const gone = page1.threads.filter((row) => row.comment.node_anchor?.node?.state === "gone");
+    }>(`/api/v2/issues/${seed.key}/comment-threads?person=in&limit=20&node_anchor=true`);
+    const gone = page1.items.filter((row) => row.node_anchor?.node?.state === "gone");
     expect(gone.length, "the seed holds no thread on a node deleted in Graph").toBeGreaterThan(0);
     await loadThreads(page, seed.key);
     await drawEveryPage(page, "All");
-    for (const { comment } of gone) {
-      const row = threadRow(page, comment.id);
+    for (const { id } of gone) {
+      const row = threadRow(page, id);
       await expect(
         row.locator(SELECTORS.gone),
         "a row on a deleted node draws no words for it"
@@ -1001,7 +999,7 @@ test.skip("a reply with a quote begins its own record, and a thread on a deleted
         row.locator(SELECTORS.mark),
         "a row on a deleted node draws no mark"
       ).toHaveCount(1);
-      await openRow(page, seed.key, comment.id);
+      await openRow(page, seed.key, id);
       await expect(openedRecord(page).locator(SELECTORS.gone)).toHaveText(GONE_NODE);
       await expect(openedRecord(page).locator(SELECTORS.nodeLink)).toHaveCount(0);
       await page.goBack();
@@ -1713,12 +1711,9 @@ test("addresses of a comment on Outline text open its thread and focus the named
 }) => {
   await phase(browser, seedThreads, async (page, seed) => {
     const { text, textReply } = seed.comments;
-    const read = await page.request.get(`/api/v1/comments/${text}`);
+    const read = await page.request.get(`/api/v2/comments/${text}`);
     expect(read.status()).toBe(200);
-    const {
-      comment: { anchor_block: position, ...comment },
-      ...envelope
-    } = await read.json();
+    const { anchor_block: position, ...comment } = await read.json();
     expect(comment.anchor?.quote).toBe("merges them by last activity");
     expect(position?.id).toBe(comment.anchor.block_id);
     expect(position?.id).not.toBe("r1");
@@ -1806,12 +1801,12 @@ test("addresses of a comment on Outline text open its thread and focus the named
       await composer.getByRole("button", { name: "Cancel reply" }).click();
     }
 
-    const readsPosition = (url: URL) => url.pathname === `/api/v1/comments/${text}`;
+    const readsPosition = (url: URL) => url.pathname === `/api/v2/comments/${text}`;
     const failPosition = (route: Route) =>
       route.fulfill({
         json: {
-          ...envelope,
-          comment: { ...comment, anchor_block_error: "DOC_SERVICE_UNAVAILABLE" },
+          ...comment,
+          anchor_block_error: "DOC_SERVICE_UNAVAILABLE",
         },
       });
     await page.route(readsPosition, failPosition);
@@ -1856,7 +1851,7 @@ test("addresses of a comment on Outline text open its thread and focus the named
     await createComment(seed.key, { body: reply, reply_to: text });
     await expectQueriesSettled(page, traffic, async () => {
       expect(await (await refreshed).json()).toMatchObject({
-        comment: { anchor_block_error: "DOC_SERVICE_UNAVAILABLE" },
+        anchor_block_error: "DOC_SERVICE_UNAVAILABLE",
       });
     });
     await expect(card.getByText(reply, { exact: true })).toBeVisible();
@@ -2488,7 +2483,7 @@ test.describe("Spec refused reply recovery", () => {
       await linkThirdRequirement(key, spec);
       await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
       await refuseNestedOutlineReply(page, seed, words);
-      const commentsPath = `/api/v1/issues/${key}/comments`;
+      const commentsPath = `/api/v2/issues/${key}/comments`;
       const traffic = watchApiRequests(page);
       const held = await holdRequests(page, "GET", new RegExp(`${literal(commentsPath)}(?:\\?|$)`));
       try {
@@ -2677,7 +2672,7 @@ test("a late Outline position read restores a refused reply without taking focus
     const { text } = seed.comments;
     const refusedWords = "These refused words belong in the margin.";
     await refuseNestedOutlineReply(page, seed, refusedWords);
-    const positionPath = `/api/v1/comments/${text}`;
+    const positionPath = `/api/v2/comments/${text}`;
     const traffic = watchApiRequests(page);
     const held = await holdRequests(page, "GET", endsWith(positionPath));
     try {
@@ -2701,10 +2696,8 @@ test("a late Outline position read restores a refused reply without taking focus
         const read = await response;
         expect(read.status()).toBe(200);
         expect(await read.json()).toMatchObject({
-          comment: {
-            id: text,
-            anchor_block: { path: expect.arrayContaining([expect.objectContaining({ id: "r1" })]) },
-          },
+          id: text,
+          anchor_block: { path: expect.arrayContaining([expect.objectContaining({ id: "r1" })]) },
         });
         await expectRefusedMarginReply(form, refusedWords);
       });
@@ -2929,7 +2922,7 @@ test("a late text comment position answer keeps the reader's zoom", async ({ bro
   await phase(browser, seedThreads, async (page, seed) => {
     const { text } = seed.comments;
     await gotoIssue(page, presetPath(seed.key, "conversation"));
-    const path = `/api/v1/comments/${text}`;
+    const path = `/api/v2/comments/${text}`;
     const traffic = watchApiRequests(page);
     const held = await holdRequests(page, "GET", endsWith(path));
 
@@ -2952,9 +2945,7 @@ test("a late text comment position answer keeps the reader's zoom", async ({ bro
         const response = await answered;
         expect(response.status()).toBe(200);
         expect(await response.json()).toMatchObject({
-          comment: {
-            anchor_block: { path: expect.arrayContaining([expect.objectContaining({ id: "r1" })]) },
-          },
+          anchor_block: { path: expect.arrayContaining([expect.objectContaining({ id: "r1" })]) },
         });
       });
       await expect(outside).toHaveCount(0);
@@ -2973,7 +2964,7 @@ test("a late text comment position answer keeps the Focus branch choice from Con
 }) => {
   await phase(browser, seedThreads, async (page, seed) => {
     await gotoIssue(page, presetPath(seed.key, "conversation"));
-    const path = `/api/v1/comments/${seed.comments.text}`;
+    const path = `/api/v2/comments/${seed.comments.text}`;
     const traffic = watchApiRequests(page);
     const held = await holdRequests(page, "GET", endsWith(path));
     try {
@@ -3004,10 +2995,8 @@ test("a late text comment position answer keeps the Focus branch choice from Con
         const read = await response;
         expect(read.status()).toBe(200);
         expect(await read.json()).toMatchObject({
-          comment: {
-            id: seed.comments.text,
-            anchor_block: { path: expect.arrayContaining([expect.objectContaining({ id: "r1" })]) },
-          },
+          id: seed.comments.text,
+          anchor_block: { path: expect.arrayContaining([expect.objectContaining({ id: "r1" })]) },
         });
       });
       await expect(outside).toHaveCount(0);
@@ -3235,8 +3224,7 @@ const THREADS_READS = {
     url.searchParams.getAll("include").includes("check_in") &&
     url.searchParams.get("exclude") === "artifacts",
   comments: (url: URL, key: string) =>
-    url.pathname === `/api/v1/issues/${key}/comments` &&
-    url.searchParams.get("order") === "activity" &&
+    url.pathname === `/api/v2/issues/${key}/comment-threads` &&
     url.searchParams.get("person") === "in" &&
     url.searchParams.get("limit") === "20" &&
     !url.searchParams.has("before") &&
@@ -3585,7 +3573,7 @@ test("a cold load of /threads/<id> stays within 40 requests, for a record past A
       const paths = reads.requests
         .filter((sent) => sent.method === "GET")
         .map((sent) => new URL(sent.path, "http://dispatch").pathname);
-      for (const lookup of [`/api/v1/asks/${load.id}`, `/api/v1/comments/${load.id}`]) {
+      for (const lookup of [`/api/v1/asks/${load.id}`, `/api/v2/comments/${load.id}`]) {
         expect(
           paths.filter((path) => path === lookup).length,
           `a cold load of ${load.what} sends ${lookup} other than once`
@@ -3593,7 +3581,7 @@ test("a cold load of /threads/<id> stays within 40 requests, for a record past A
       }
       if (load.thread !== null) {
         expect(
-          paths.filter((path) => path === `/api/v1/comments/${load.thread}`).length,
+          paths.filter((path) => path === `/api/v2/comments/${load.thread}`).length,
           `a cold load of ${load.what} reads its thread other than once`
         ).toBe(1);
       }
@@ -3769,7 +3757,7 @@ test("a message address whose turn lands after Tab keeps the focus on the reader
     const released = Promise.withResolvers<void>();
     let held = 0;
     await page.route(
-      (url) => url.pathname === `/api/v1/issues/${seed.key}/comments`,
+      (url) => url.pathname === `/api/v2/issues/${seed.key}/comments`,
       async (route) => {
         if (route.request().method() === "GET") {
           held += 1;

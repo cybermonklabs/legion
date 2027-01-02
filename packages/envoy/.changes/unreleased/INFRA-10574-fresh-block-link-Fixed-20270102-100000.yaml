@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In Dispatch's pages, a link to a block that was written moments ago works as soon as the server holds the block. Before, when the page drew the link before the server had saved the document, the link's words stayed plain text until a person loaded the page again.
+time: 2027-01-02T10:00:00Z
+custom:
+  Issue: INFRA-10574

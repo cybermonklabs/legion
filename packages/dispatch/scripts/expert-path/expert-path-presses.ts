@@ -113,7 +113,7 @@ function historicalPressStep(
 ): PressStep | undefined {
   if (row.kind === "read") return "inbox-open";
   if (row.askId !== undefined) return issuePressStep("answer", askIssues?.get(row.askId), issues);
-  if (row.route === ROUTES.issueComments && row.kind === "write")
+  if (row.route === ROUTES.issueComment && row.kind === "write")
     return issuePressStep("comment", row.issue, issues);
   if (row.route === ROUTES.live && row.kind === "send") return "live-send";
 }

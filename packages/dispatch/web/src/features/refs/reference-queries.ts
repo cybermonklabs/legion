@@ -27,7 +27,7 @@ import {
 import { useContext } from "react";
 import { ApiError, api, isNoRoute, isNotOfferedYet } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
-import { routeUrl } from "../../api/paths";
+import { type PathsOf, type Result, routeUrl } from "../../api/paths";
 import { owesRefresh } from "../../api/query-refresh";
 import { isDocumentBlock, itemOfBlock } from "./block-reference";
 import { ReferenceReadsHeld } from "./reference-reads-held";
@@ -80,19 +80,21 @@ export const REFERENCE_READ = {
   retryOnMount: notAnsweredMissing,
 } as const;
 
-interface SingleReadMarks {
+interface SingleReadMarks<Path extends PathsOf<"get">> {
+  readonly answer?: (body: Result<Path, "get">) => unknown;
   readonly enables?: true;
   readonly unannounced?: true;
 }
 
-export function singleRead(
-  pattern: string,
+export function singleRead<Path extends PathsOf<"get">>(
+  pattern: Path,
   params: Readonly<Record<string, string | undefined>>,
   query?: Readonly<Record<string, string | undefined>>,
-  { enables, unannounced }: SingleReadMarks = {}
+  { answer, enables, unannounced }: SingleReadMarks<Path> = {}
 ): {
   meta?: {
     readonly referenceRead: string;
+    readonly referenceReadAnswer?: unknown;
     readonly referenceReadEnables?: true;
     readonly referenceReadUnannounced?: true;
   };
@@ -102,6 +104,7 @@ export function singleRead(
   return {
     meta: {
       referenceRead: routeUrl(pattern, params, query),
+      ...(answer === undefined ? {} : { referenceReadAnswer: answer }),
       ...(enables === undefined ? {} : { referenceReadEnables: enables }),
       ...(unannounced === undefined ? {} : { referenceReadUnannounced: unannounced }),
     },
@@ -115,6 +118,7 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
   const read = options.meta?.referenceRead;
   if (together === undefined || typeof read !== "string") return options;
   const enables = options.meta?.referenceReadEnables === true;
+  const answer = options.meta?.referenceReadAnswer as ((body: unknown) => unknown) | undefined;
   const freshness =
     options.meta?.referenceReadUnannounced === true
       ? {}
@@ -149,7 +153,8 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
           );
         if (sibling !== undefined) return sibling.state.data;
       }
-      return together.read(read, enables, refresh);
+      const body = together.read(read, enables, refresh);
+      return answer === undefined ? body : body.then(answer);
     },
   } as TOptions;
 }

@@ -1,6 +1,10 @@
-import type { Actor, AskRead, CommentWithTrees, IssueAskRow, MyReplyRow } from "@legion/contracts";
+import type { Actor, AskRead, IssueAskRow, MyReplyRow } from "@legion/contracts";
+import {
+  DEFAULT_THREAD_PAGE_LIMIT,
+  MAX_THREAD_PAGE_LIMIT,
+} from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
-import type { MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
+import type { CommentWithTrees, MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 import { hasContainerDirective } from "@legion/proof-editor/markdown-directives";
 import type { Result } from "../../../web/src/api/paths";
 import { compareTimestamps, isTimestamp } from "../../../web/src/lib/timestamps";
@@ -15,7 +19,7 @@ import {
   UnmodelledQuery,
   UnmodelledRequest,
 } from "../endpoint";
-import { closeWithdrawal, scenarioIssue } from "../issue-state";
+import { closeWithdrawal, heldIssue } from "../issue-state";
 import { type AskThread, canonicalLogin, replyStore, type ThreadReply, type World } from "../world";
 import { agentStates } from "./agents";
 
@@ -332,100 +336,92 @@ const ID_PREFIX = /^[0-9a-f-]{8,}$/iu;
 const commentDetail: Endpoint = {
   answer: (world, ask) => {
     const { id } = named(commentDetail, ask);
-    if (!UUID.test(id)) {
-      if (ID_PREFIX.test(id)) throw new UnmodelledRequest("comment id prefixes are not modelled");
-      const error = "comment id must be a whole uuid or a unique prefix of 8 characters or more";
-      return answers({ code: "COMMENT_ID_INPUT", error }, 400);
+    if (ID_PREFIX.test(id) && !UUID.test(id)) {
+      throw new UnmodelledRequest("comment id prefixes are not modelled");
     }
     const canonical = id.toLowerCase();
     for (const thread of world.threads) {
       const given = repliesOf(world, thread).find((held) => held.id === canonical);
       if (given === undefined) continue;
-      const read: Result<"/api/v1/comments/{id}", "get"> = {
-        comment: reply(thread, given),
+      const read: Result<"/api/v2/comments/{id}", "get"> = {
+        ...reply(thread, given),
         replies: [],
       };
       return answers(read);
     }
-    return answers({ code: "NOT_FOUND", error: "not found" }, 404);
+    return refusal("COMMENT_NOT_FOUND", `no comment has the id ${id}`, 404);
   },
   method: "GET",
-  path: "/api/v1/comments/{id}",
+  path: "/api/v2/comments/{id}",
 };
 
-const THREAD_PAGE_KEYS = ["order", "limit", "before", "author", "person"];
-
-const THREAD_PAGE_VALUES: Record<string, string> = {
-  author: "one non-empty login or session ID",
+const THREAD_PAGE_VALUES: Readonly<Record<string, RegExp>> = {
+  author: /\S/u,
   before:
-    "one position: a UTC timestamp with six fractional digits and Z, a comma, and a lower-case UUID",
-  limit: "one integer from 1 to 100",
-  order: "activity",
-  person: "one value: in or none",
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z,[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u,
+  person: /^(in|none)$/u,
 };
 
-const POSITION =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z,[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
-
-function threadPageProblem(query: URLSearchParams): string | undefined {
-  const invalid = (key: string) => `${key} must be ${THREAD_PAGE_VALUES[key]}`;
-  const repeated = THREAD_PAGE_KEYS.find((key) => query.getAll(key).length > 1);
-  if (repeated !== undefined) return invalid(repeated);
-  if (!query.has("order")) {
-    const early = THREAD_PAGE_KEYS.slice(1).find((key) => query.has(key));
-    if (early === undefined) return undefined;
-    return `${early} must be absent without order=activity; with it, ${THREAD_PAGE_VALUES[early]}`;
-  }
-  if (query.get("order") !== "activity") return invalid("order");
-  const limit = query.get("limit");
-  if (
-    limit !== null &&
-    !(/^[+-]?\d+$/u.test(limit) && Number(limit) >= 1 && Number(limit) <= 100)
-  ) {
-    return invalid("limit");
-  }
-  const before = query.get("before");
-  if (before !== null && !POSITION.test(before)) return invalid("before");
-  if (query.get("author") === "") return invalid("author");
-  const person = query.get("person");
-  if (person !== null && person !== "in" && person !== "none") return invalid("person");
-  return undefined;
-}
-
-type IssueComments = Result<"/api/v1/issues/{key}/comments", "get">;
+const issueCommentThreads: Endpoint = {
+  answer: (world, ask) => {
+    heldIssue(world, named(issueCommentThreads, ask).key);
+    for (const [name, form] of Object.entries(THREAD_PAGE_VALUES)) {
+      const value = singleQuery(ask, name);
+      if (value !== undefined && !form.test(value)) {
+        throw new UnmodelledRequest(`the server refuses ${name}=${value}`);
+      }
+    }
+    const limit = singleQuery(ask, "limit") ?? String(DEFAULT_THREAD_PAGE_LIMIT);
+    if (!/^\d+$/u.test(limit) || Number(limit) < 1 || Number(limit) > MAX_THREAD_PAGE_LIMIT) {
+      return refusal(
+        "INVALID_LIMIT",
+        `limit must be one integer from 1 to ${MAX_THREAD_PAGE_LIMIT}`,
+        400
+      );
+    }
+    return answers({
+      items: [],
+      limit: Number(limit),
+      offset: 0,
+      total: 0,
+    } satisfies Result<"/api/v2/issues/{key}/comment-threads", "get">);
+  },
+  method: "GET",
+  path: "/api/v2/issues/{key}/comment-threads",
+  queries: ["artifact", "author", "before", "limit", "person"],
+};
 
 const issueComments: Endpoint = {
   answer: (world, ask) => {
-    const { key } = named(issueComments, ask);
-    if (scenarioIssue(world, key) === undefined) {
-      throw new UnmodelledRequest("issue absent from the fixture");
-    }
-    const threads = world.threads.filter((held) => held.issue.key === key);
-    const problem = threadPageProblem(ask.query);
-    if (problem !== undefined) return answers({ code: "INVALID_QUERY", error: problem }, 400);
-    if (ask.query.has("order")) {
-      const page: IssueComments = { before: null, remaining: 0, threads: [] };
-      return answers(page);
-    }
-    if ((singleQuery(ask, "artifact") ?? "").trim() !== "") return answers([]);
-    const listed: IssueComments = threads
+    const issue = heldIssue(world, named(issueComments, ask).key);
+    const limit = Number(singleQuery(ask, "limit") ?? "50");
+    const offset = Number(singleQuery(ask, "offset") ?? "0");
+    const onDocument = (singleQuery(ask, "artifact") ?? "").trim() !== "";
+    const listed = world.threads
+      .filter((held) => !onDocument && held.issue.key === issue.key)
       .flatMap((thread) => repliesOf(world, thread).map((given) => reply(thread, given)))
       .sort(
         (left, right) =>
           compareTimestamps(left.created_at, right.created_at) ||
           (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
       );
-    return answers(listed);
+    return answers({
+      items: listed.slice(offset, offset + limit),
+      limit,
+      offset,
+      total: listed.length,
+    } satisfies Result<"/api/v2/issues/{key}/comments", "get">);
   },
   method: "GET",
-  path: "/api/v1/issues/{key}/comments",
-  queries: ["artifact", "author", "before", "limit", "order", "person"],
+  path: "/api/v2/issues/{key}/comments",
+  queries: ["artifact", "limit", "offset"],
 };
 
 export const threadEndpoints: readonly Endpoint[] = [
   askDetail,
   agentStates,
   commentDetail,
+  issueCommentThreads,
   issueComments,
 ];
 

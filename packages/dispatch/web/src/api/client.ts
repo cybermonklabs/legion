@@ -91,9 +91,11 @@ import {
   type WritePressRoute,
 } from "../lib/browser-timings";
 import { beginRead, endRead } from "../lib/read-observation";
+import { commentRead, commentThreadPage } from "./comment-pages";
 import type { DeleteRoute } from "./delete-routes";
 import { noteDispatchTime } from "./dispatch-clock";
 import { noteEndedRoute } from "./event-compatibility";
+import { everyComment } from "./every-comment";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -114,6 +116,7 @@ import { reachable, routeOf, unreachable } from "./reachability";
 import { type ReadContext, readContext, sameRead, waitForStart } from "./read-purpose";
 import type { AgentCommentRow, DispatchUser, ProjectDefaultAssignee } from "./read-shapes";
 import { webRequestHeaders } from "./request-context";
+import type { CommentRead } from "./types";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
@@ -506,7 +509,7 @@ export function isNotOfferedYet(error: unknown): boolean {
   );
 }
 
-type ThreadPageQuery<P extends PathsOf<"get">> = Omit<Query<P, "get">, "order">;
+type AskThreadQuery = Omit<Query<"/api/v1/issues/{key}/asks", "get">, "order">;
 
 type AskThreadPageWithThreads = Omit<AskThreadPage, "threads"> & {
   threads: (AskThreadRow & IssueAskThreadRow)[] | null;
@@ -974,7 +977,7 @@ export function retryAfterDelayMs(value: string | null | undefined): number | un
     : undefined;
 }
 
-type ReferenceReadsPage = Json200<Op<"/api/v1/reference-reads", "get">>;
+type ReferenceReadsPage = Json200<Op<"/api/v2/reference-reads", "get">>;
 
 type ReferenceReadMember = NonNullable<ReferenceReadsPage["items"]>[number];
 
@@ -2117,16 +2120,10 @@ export class DispatchApiClient {
 
   listAskThreads(
     key: string,
-    query: ThreadPageQuery<"/api/v1/issues/{key}/asks"> & { thread: "1" }
+    query: AskThreadQuery & { thread: "1" }
   ): Promise<AskThreadPageWithThreads>;
-  listAskThreads(
-    key: string,
-    query?: ThreadPageQuery<"/api/v1/issues/{key}/asks">
-  ): Promise<AskThreadPage>;
-  async listAskThreads(
-    key: string,
-    query: ThreadPageQuery<"/api/v1/issues/{key}/asks"> = {}
-  ): Promise<AskThreadPage> {
+  listAskThreads(key: string, query?: AskThreadQuery): Promise<AskThreadPage>;
+  async listAskThreads(key: string, query: AskThreadQuery = {}): Promise<AskThreadPage> {
     const answer = await this.read(
       "/api/v1/issues/{key}/asks",
       { key },
@@ -2200,37 +2197,20 @@ export class DispatchApiClient {
     await this.send(askFollowerRequest(id, sessionId), bounds);
   }
 
-  async listComments(
-    key: string,
-    artifact?: string,
-    press?: NamedPress
-  ): Promise<CommentWithTrees[]> {
-    const answer = await this.#inboxRead(
-      DISPATCH_TIMING_GET_ROUTES.issueComments,
-      { key },
-      { artifact },
-      press
+  listComments(key: string, artifact?: string, signal?: AbortSignal): Promise<CommentWithTrees[]> {
+    return everyComment((page) =>
+      this.read("/api/v2/issues/{key}/comments", { key }, { artifact, ...page }, { signal })
     );
-    return Array.isArray(answer)
-      ? answer
-      : (answer.threads ?? []).flatMap(({ comment, replies }) => [comment, ...(replies ?? [])]);
   }
 
   async listCommentThreads(
     key: string,
-    query: ThreadPageQuery<"/api/v1/issues/{key}/comments"> = {},
-    whole?: (comments: CommentWithTrees[]) => CommentThreadPage,
+    query: Omit<QueryParams<Op<"/api/v2/issues/{key}/comment-threads", "get">>, "offset"> = {},
     signal?: AbortSignal
   ): Promise<CommentThreadPage> {
-    const answer = await this.read(
-      "/api/v1/issues/{key}/comments",
-      { key },
-      { ...query, order: "activity" },
-      { signal }
+    return commentThreadPage(
+      await this.read("/api/v2/issues/{key}/comment-threads", { key }, query, { signal })
     );
-    if (!Array.isArray(answer)) return answer;
-    if (whole === undefined) throw notOfferedYetError();
-    return whole(answer);
   }
 
   createComment(
@@ -2245,10 +2225,12 @@ export class DispatchApiClient {
     );
   }
 
-  getComment(id: string, press?: NamedPress, signal?: AbortSignal) {
-    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.comment, { id }, undefined, press, {
-      signal,
-    });
+  async getComment(id: string, press?: NamedPress, signal?: AbortSignal): Promise<CommentRead> {
+    return commentRead(
+      await this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.comment, { id }, undefined, press, {
+        signal,
+      })
+    );
   }
 
   resolveComment(id: string, bounds: WriteBounds) {
@@ -2603,8 +2585,10 @@ export class DispatchApiClient {
     return this.post("/api/v1/artifacts/{id}/asks", { id }, input, bounds);
   }
 
-  listArtifactComments(id: string, press?: NamedPress) {
-    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.artifactComments, { id }, undefined, press);
+  listArtifactComments(id: string, signal?: AbortSignal): Promise<CommentWithTrees[]> {
+    return everyComment((page) =>
+      this.read("/api/v2/artifacts/{id}/comments", { id }, page, { signal })
+    );
   }
 
   createArtifactComment(
@@ -2659,7 +2643,7 @@ export class DispatchApiClient {
     const same = sameRead();
     if (!this.#referenceReadsRouteAbsent) {
       try {
-        return await this.read("/api/v1/reference-reads", {}, { read: [...reads] });
+        return await this.read("/api/v2/reference-reads", {}, { read: [...reads] });
       } catch (error) {
         if (!isNotOfferedYet(error)) throw error;
         this.#referenceReadsRouteAbsent = true;

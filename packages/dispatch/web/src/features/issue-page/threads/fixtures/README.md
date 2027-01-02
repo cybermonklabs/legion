@@ -1,8 +1,10 @@
 # Threads fixtures
 
-Answers of the real Dispatch server, captured whole for the unit tests of Threads
-(dispatch://INFRA-5704). The unit tests read server shapes only
-from these files. Do not edit a file by hand: capture it again with its command below.
+Answers of the real Dispatch server, captured whole for the unit tests of Threads.
+The unit tests read server shapes only from these files.
+The comment files hold the form of `/api/v1`: `commentAnswer` and `commentThreadsAnswer` in
+`web/src/__tests__/comment-fixture.ts` turn them into the form of `/api/v2`, which the page reads.
+Do not edit a file by hand: capture it again with its command below.
 
 - **Commit**: `d8c74fdb236d8b9080defc9eadd4dcdab3db80ac` (the stack base B), with the seed
   `seedThreads({ second: true })` of `packages/dispatch/e2e/issue-page-threads.ts` added in the
@@ -61,9 +63,8 @@ its process id once the last answer was read, and the scratch directory deleted.
 | `messages-none-author.json` | the same, with `&author=alice` | `MessageThreadPage`: no thread. |
 | `asks-thread.json` | `/api/v1/issues/$KEY/asks?order=activity&thread=1&limit=20` | `AskThreadPage` whose rows carry `thread`: 12 asks, the open ask that waits on the reader among them. |
 | `asks-thread-author.json` | the same, with `&author=alice` | `AskThreadPage`: the 12 asks the reader answered or replied in. |
-| `comments-bare.json` | `/api/v1/issues/$KEY/comments` | The bare list an older build answers: an array of 37 comments. |
 | `messages-bare.json` | `/api/v1/issues/$KEY/messages` | The bare list: an array of 18 `MessageRead`. |
-| `asks-bare.json` | `/api/v1/issues/$KEY/asks` | The bare list: an array of 12 `IssueAskRow`. |
+| `asks-bare.json` | `/api/v1/issues/$KEY/asks` | The bare list an older build answers: an array of 12 `IssueAskRow`. |
 | `events.json` | `/api/v1/issues/$KEY/events?order=desc&limit=200` | An array of the seeded issue's 112 events, newest first. |
 | `events-past-200.json` | `/api/v1/issues/$SECOND_KEY/events?order=desc&limit=200` | An array of 200 events of the second issue, newest first, every one past the reader's `last_read_seq` of that issue (2, in `me-state.json`): one `message.answered` in the note's thread, which the reader did not write in, and 199 `comment.created`. |
 | `replies-unread.json` | `/api/v1/me/replies?issue=$KEY&state=unread` | `MyRepliesResponse`: 6 rows, `total` 6. One row's `root_author` is the Legion daemon's session (`legion-daemon:<PROJECT>`), and two rows are threads of two records (the post, and the reader's message the tester quoted). |

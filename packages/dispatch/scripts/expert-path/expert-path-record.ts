@@ -1,5 +1,5 @@
 import { PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
-import { ROUTES, stamp, TimingError, timestamp, type Window } from "./expert-path-inputs";
+import { stamp, TimingError, timestamp, type Window } from "./expert-path-inputs";
 import {
   BOUND,
   BUILD_UNKNOWN,
@@ -216,26 +216,44 @@ const CURRENT: RecordFormat = {
   deliverySplit: true,
 };
 
+const ASK_READ = "/api/v1/asks/{id}";
+
+const V2_COMMENT_READS = {
+  agent: "/api/v2/agents/{session_id}/comments",
+  comment: "/api/v2/comments/{id}",
+} as const;
+
+const V1_COMMENT_READS = {
+  comment: "/api/v1/comments/{id}",
+  issueComments: "/api/v1/issues/{key}/comments",
+  artifactComments: "/api/v1/artifacts/{id}/comments",
+} as const;
+
 const MESSAGE_ROUTES = {
   agent: "/api/v1/agents/{session_id}/messages",
   issue: "/api/v1/issues/{key}/messages",
   issueThread: "/api/v1/issues/{key}/messages/{id}",
 } as const;
 
-function messageSteps(...threadReads: readonly string[]) {
-  const reads = [
-    ROUTES.ask,
-    ROUTES.issueComments,
-    MESSAGE_ROUTES.issue,
-    ROUTES.artifactComments,
-    MESSAGE_ROUTES.agent,
-    ...threadReads,
-  ];
+function inboxOpenReading(reads: readonly string[]) {
   return {
     "inbox-open": {
       ...currentRule("inbox-open"),
       serverParts: reads.map((route) => `Server GET ${route}`),
     },
+  };
+}
+
+function messageSteps(...threadReads: readonly string[]) {
+  return {
+    ...inboxOpenReading([
+      ASK_READ,
+      V1_COMMENT_READS.issueComments,
+      MESSAGE_ROUTES.issue,
+      V1_COMMENT_READS.artifactComments,
+      MESSAGE_ROUTES.agent,
+      ...threadReads,
+    ]),
     "live-send": {
       ...currentRule("live-send"),
       serverParts: [`Server POST ${MESSAGE_ROUTES.agent}`],
@@ -249,11 +267,34 @@ const BEFORE_FOCUSED_COMMENT: RecordFormat = {
 };
 const BEFORE_FOCUSED_MESSAGE: RecordFormat = {
   ...CURRENT,
-  steps: { ...CURRENT.steps, ...messageSteps(ROUTES.comment) },
+  steps: { ...CURRENT.steps, ...messageSteps(V1_COMMENT_READS.comment) },
 };
 const BEFORE_DIRECT_POSTS: RecordFormat = {
   ...CURRENT,
-  steps: { ...CURRENT.steps, ...messageSteps(ROUTES.comment, MESSAGE_ROUTES.issueThread) },
+  steps: {
+    ...CURRENT.steps,
+    ...messageSteps(V1_COMMENT_READS.comment, MESSAGE_ROUTES.issueThread),
+  },
+};
+const BEFORE_V2_COMMENT_READ: RecordFormat = {
+  ...CURRENT,
+  steps: {
+    ...CURRENT.steps,
+    ...inboxOpenReading([ASK_READ, ...Object.values(V1_COMMENT_READS), V2_COMMENT_READS.agent]),
+  },
+};
+const BEFORE_V2_COMMENT_LISTS: RecordFormat = {
+  ...CURRENT,
+  steps: {
+    ...CURRENT.steps,
+    ...inboxOpenReading([
+      ASK_READ,
+      V2_COMMENT_READS.comment,
+      V1_COMMENT_READS.issueComments,
+      V1_COMMENT_READS.artifactComments,
+      V2_COMMENT_READS.agent,
+    ]),
+  },
 };
 
 function earlierPress(title: string, serverParts: readonly string[] = []): StepRule {
@@ -303,7 +344,9 @@ const FORMATS = new Map<string | undefined, RecordFormat>([
   ["5", BEFORE_FOCUSED_COMMENT],
   ["6", BEFORE_FOCUSED_MESSAGE],
   ["7", BEFORE_DIRECT_POSTS],
-  ["8", CURRENT],
+  ["8", BEFORE_V2_COMMENT_READ],
+  ["9", BEFORE_V2_COMMENT_LISTS],
+  ["10", CURRENT],
 ]);
 
 function partAllowed({ kind, serverParts, requestParts }: StepRule, part: string): boolean {
@@ -563,7 +606,7 @@ export function validateRows(
 }
 
 const FORMAT_PREFIX = "Timing report format:";
-const FORMAT = `${FORMAT_PREFIX} 8.`;
+const FORMAT = `${FORMAT_PREFIX} 10.`;
 const HEADER =
   "| Step | Part | Cohort | Browser asset | UTC window (end exclusive) | Count | Median (ms) | p90 (ms) | Max (ms) | Source | Cause |";
 const DASH = "—";
