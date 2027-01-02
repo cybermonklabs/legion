@@ -120,7 +120,7 @@ export function fakeInboxServer(socketPath: string): { server: Server; listening
 
 export function deliveryFixture(overrides?: Partial<DispatchDelivery>): DispatchDelivery {
   return {
-    resource: "message",
+    resource: "comment",
     id: "msg_fixture",
     attempt: 1,
     mode: "aside",

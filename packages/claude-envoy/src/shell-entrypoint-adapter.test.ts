@@ -6,7 +6,7 @@ import { SHELL_COMMAND_REPORT_TEXT } from "@legion/contracts/agent-stream"
 import { type RenderInboundResult, renderInbound } from "@legion/envoy-client/delivery"
 import { createCommandScope, type RunningShellCommand } from "@legion/envoy-client/shell-host"
 import { until } from "@legion/test-fixtures/wait"
-import { personSendFrame } from "../tests/dispatch-frames"
+import { personPostFrame } from "../tests/dispatch-frames"
 import { NO_TRANSCRIPT } from "../tests/no-transcript"
 import { type ClaudeStop, createClaudeStop } from "./claude-stop"
 import { codexCardNotifier, createCodexShellHostAdapter } from "./codex/codex-server"
@@ -544,8 +544,8 @@ describe("router shellCommand wiring control", () => {
       taken: async () => undefined,
       dispatch: async () =>
         ({
-          acceptMessageDelivery: async () => ({
-            message_id: MESSAGE_ID,
+          acceptCommentDelivery: async () => ({
+            comment_id: MESSAGE_ID,
             body: "!printf router_control",
             delivery: "steer",
           }),
@@ -565,10 +565,10 @@ describe("router shellCommand wiring control", () => {
   }
 
   function shellDelivery(): RenderInboundResult {
-    const raw = personSendFrame({
+    const raw = personPostFrame({
       session: SESSION,
       eventId: "evt-shell",
-      messageId: MESSAGE_ID,
+      postId: MESSAGE_ID,
       body: "!printf router_control",
     })
     return renderInbound(raw, SESSION, DIRECT)
@@ -596,8 +596,8 @@ describe("router shellCommand wiring control", () => {
       taken: async () => undefined,
       dispatch: async () =>
         ({
-          acceptMessageDelivery: async () => ({
-            message_id: MESSAGE_ID,
+          acceptCommentDelivery: async () => ({
+            comment_id: MESSAGE_ID,
             body: "!printf router_control",
             delivery: "steer",
           }),
