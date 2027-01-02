@@ -30,6 +30,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/dynamic"
@@ -83,6 +85,7 @@ type pendingNativeProof struct {
 	model                    *releaseModel
 	sessions                 *ompsessions.Conn
 	authority                *pendingNativeDispatch
+	acks                     *eventlinetest.Lines
 	releaseSibling           func()
 	original                 *runtime.Locator
 	siblingPID               pendingNativeProcess
@@ -221,6 +224,9 @@ func newPendingNativeProof(t *testing.T, name string) *pendingNativeProof {
 		return &pendingNativeRuntime{Runtime: rt, proof: p}, nil
 	}
 	p.boot = func() { r.d = startDaemonLoggingFor(t, t, r.cfg, o, slog.New(r.daemon)) }
+	if name == "no-restart" || name == "lost-notification-restart" {
+		p.acks = eventlinetest.Install(t, eventline.Daemon, r.cfg.Project+"-pending-native-start", time.Hour)
+	}
 	p.seed()
 	p.boot()
 	r.awaitReady(sibling)
@@ -347,8 +353,9 @@ type pendingNativeRuntime struct {
 }
 
 type pendingNativeCut struct {
-	Location runtime.Locator
-	At       time.Time
+	Location     runtime.Locator
+	At           time.Time
+	CurrentReads int32
 }
 
 func (r *pendingNativeRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
@@ -390,7 +397,7 @@ func (r *pendingNativeRuntime) start(ctx context.Context, spec runtime.SpawnSpec
 			if err := check(ctx); err != nil {
 				return err
 			}
-			checked = &pendingNativeCut{Location: prepared, At: time.Now()}
+			checked = &pendingNativeCut{Location: prepared, At: time.Now(), CurrentReads: p.authority.currentReads.Load()}
 			if p.name == "lost-pending-start" && prepared.Sandbox != nil {
 				select {
 				case p.dropped <- *checked:
@@ -625,6 +632,7 @@ func (p *pendingNativeProof) run() {
 	if err := pendingNativePodCheck(oldPod.PodUID, oldOwner, livePod.PodUID, liveOwner, p.name == "no-room-restart"); err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("pod placement during %s: original UID=%s current UID=%s Sandbox owner=%s", p.name, oldPod.PodUID, livePod.PodUID, liveOwner)
 	if p.name != "no-room-restart" && p.onlyProcess(oldPod, p.r.token(p.issue, claim.RoleImplementer)) != p.siblingPID {
 		t.Fatal("the original working sibling changed process across the tester's start")
 	}
@@ -646,12 +654,6 @@ func (p *pendingNativeProof) run() {
 			t.Fatal("the pod observer accepted a replacement while the sibling was working")
 		}
 		p.observed("premature-pod-replacement")
-	}
-	if p.name == "lost-notification-restart" {
-		if p.authority.historyCount.Load() != 0 || p.authority.currentReads.Load() == 0 {
-			t.Fatalf("recovery after the lost wake read authenticated current workflow %d times and requested history %d times",
-				p.authority.currentReads.Load(), p.authority.historyCount.Load())
-		}
 	}
 }
 
@@ -748,6 +750,15 @@ func (p *pendingNativeProof) checkStarted(plan dispatch.WorkflowPlan, want pendi
 		p.t.Fatalf("independent process %d has generation %d but the claim records %d", process.PID, process.Generation, held.Generation)
 	}
 	cut := p.requireStartCut(got, held.Locator.Sandbox)
+	if p.name == "lost-notification-restart" {
+		history := p.authority.historyCount.Load()
+		if history != 0 || cut.CurrentReads == 0 {
+			p.t.Fatalf("recovery after the lost wake read authenticated current workflow %d times before start and requested history %d times",
+				cut.CurrentReads, history)
+		}
+		p.t.Logf("lost-notification recovery read authenticated current workflow %d times before the process start and requested history %d times",
+			cut.CurrentReads, history)
+	}
 	if first := p.model.turnsOf(token, time.Time{})[0]; !first.at.After(cut.At) || !first.opens || !strings.Contains(first.prompt, pendingNativeTaskText) {
 		p.t.Fatalf("the initial model request does not follow the original launch authorization: %+v", first)
 	}
@@ -899,15 +910,16 @@ func (p *pendingNativeProof) dispatchWake(want pendingNativeAuthority) (jetstrea
 	}
 	defer conn.Close(context.Background())
 	var event scratchEvent
-	p.r.await("Dispatch to publish the added tester's committed task wake", pendingNativeWait, func() bool {
-		err := conn.QueryRow(ctx, `select id, seq, type, actor, payload from events
-			where issue_key=$1 and type=$2 and payload->>'task' in ($3,$4) order by id asc limit 1`,
-			p.issue, report.TaskChangedEvent, want.Task, pendingNativeTester).Scan(&event.ID, &event.Seq, &event.Type, &event.Actor, &event.Payload)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			p.t.Fatal(err)
-		}
-		return err == nil
-	})
+	err = conn.QueryRow(ctx, `select id, seq, type, actor, payload from events where id = (
+		select e.id from workflow_task_take_requests taken join events e
+			on e.issue_key = taken.issue_key and e.xmin = taken.xmin
+		where taken.issue_key=$1 and taken.request_id=$2::uuid and taken.attempt=$3::uuid
+			and taken.task_key=$4 and taken.team_run=$5::uuid and e.type=$6 and e.payload->>'task'=$7
+	)`, p.issue, want.Request, want.Attempt, want.Task, want.Team, report.TaskChangedEvent, pendingNativeTester).
+		Scan(&event.ID, &event.Seq, &event.Type, &event.Actor, &event.Payload)
+	if err != nil {
+		p.t.Fatalf("read the wake Dispatch wrote with take request %s for attempt %s: %v", want.Request, want.Attempt, err)
+	}
 	subject := dispatchSubject(p.r.cfg.Project+"."+p.issue, event.Type)
 	var message *jetstream.RawStreamMsg
 	p.r.await("the exact Dispatch event on the scratch stream", pendingNativeWait, func() bool {
@@ -963,11 +975,16 @@ func (p *pendingNativeProof) consumerAck(stream jetstream.Stream) uint64 {
 	return info.AckFloor.Stream
 }
 
+func (p *pendingNativeProof) daemonAck(message *jetstream.RawStreamMsg) map[string]any {
+	name := consumernames.DaemonConsumerName(p.r.cfg.Project, consumernames.DaemonDispatch)
+	return restartHandoffAck(p.acks.Entries(p.t), name, message.Subject, message)
+}
+
 func (p *pendingNativeProof) loseWake(want pendingNativeAuthority) {
 	p.t.Helper()
 	stream, message := p.dispatchWake(want)
 	seq := message.Sequence
-	if p.consumerAck(stream) >= seq {
+	if p.consumerAck(stream) >= seq || p.daemonAck(message) != nil {
 		p.t.Fatal("the disconnected daemon already acknowledged the wake to be lost")
 	}
 	ctx := p.t.Context()
@@ -983,17 +1000,26 @@ func (p *pendingNativeProof) loseWake(want pendingNativeAuthority) {
 func (p *pendingNativeProof) repeatWake(want pendingNativeAuthority) {
 	p.t.Helper()
 	stream, message := p.dispatchWake(want)
-	p.r.await("the daemon to acknowledge the original Dispatch wake", pendingNativeWait, func() bool { return p.consumerAck(stream) >= message.Sequence })
+	p.r.await("the daemon to acknowledge the original Dispatch wake", pendingNativeWait, func() bool {
+		return p.consumerAck(stream) >= message.Sequence && p.daemonAck(message) != nil
+	})
 	resume := p.pauseDispatchDelivery()
 	defer resume()
 	seq := p.publishRepeat(message)
-	if p.consumerAck(stream) >= seq {
+	republished, err := stream.GetMsg(p.t.Context(), seq)
+	if err != nil || republished.Subject != message.Subject || !bytes.Equal(republished.Data, message.Data) {
+		p.t.Fatalf("read back the exact original wake at the repeat's stream sequence %d: %v", seq, err)
+	}
+	if p.consumerAck(stream) >= seq || p.daemonAck(republished) != nil {
 		p.t.Fatal("the paused Dispatch consumer already acknowledged the publisher-only repeat")
 	}
 	p.observed("publisher-only-repeat")
 	resume()
-	p.r.await("the daemon to acknowledge the exact repeat", pendingNativeWait, func() bool { return p.consumerAck(stream) >= seq })
-	p.t.Logf("daemon acknowledged the original Dispatch wake %d and the repeat %d", message.Sequence, seq)
+	p.r.await("the daemon to acknowledge the exact repeat", pendingNativeWait, func() bool {
+		return p.consumerAck(stream) >= seq && p.daemonAck(republished) != nil
+	})
+	p.t.Logf("daemon acknowledgement for take request %s attempt %s binding %s: original %v repeat %v",
+		want.Request, want.Attempt, want.Binding, p.daemonAck(message), p.daemonAck(republished))
 }
 
 func (p *pendingNativeProof) pauseDispatchDelivery() func() {

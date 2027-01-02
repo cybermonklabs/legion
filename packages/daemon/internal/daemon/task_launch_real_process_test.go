@@ -375,7 +375,9 @@ func TestTaskBootRecoveryPreservesAnIssuedGenerationWhenTheFinderMisses(t *testi
 				if _, err := os.Stat(panes.taken(issue)); !os.IsNotExist(err) {
 					t.Fatalf("the never-issued task's process marker should be absent: %v", err)
 				}
-				if out, err := panes.tmux("list-panes", "-a", "-F", "#{pane_pid}"); err == nil || !strings.Contains(out, "no server running") {
+				out, err := panes.tmux("list-panes", "-a", "-F", "#{pane_pid}")
+				missingSocket := strings.HasPrefix(out, "error connecting to ") && strings.HasSuffix(strings.TrimSpace(out), "(No such file or directory)")
+				if err == nil || !strings.HasPrefix(out, "no server running") && !missingSocket {
 					t.Fatalf("the never-issued reservation left a tmux server or an unreadable pane count: output=%q error=%v", out, err)
 				}
 				t.Logf("%s binding=%s claim-generation=%d->%d bound-generation=%d->%d pid=0 start-ticks=0 physical-panes=0",
