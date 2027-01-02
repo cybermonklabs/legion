@@ -268,7 +268,7 @@ func TestCheckMaintenanceDoesNotGrantDirectRequestWorkAccess(t *testing.T) {
 	contentWant(t, database, `select count(*)::text from check_states_owed`, "0")
 	for _, function := range []string{
 		"check_states_owe_ci_attesters(text[])",
-		"merge_window_workflow_rows()",
+		"graph_merge_window_rows()",
 		"check_states_owe_ci_role_holders()",
 	} {
 		var definer, pinned, public, request bool

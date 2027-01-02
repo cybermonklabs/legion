@@ -286,6 +286,8 @@ podview_metric_cache
 podview_metric_refreshes
 post_body_history
 priority_members
+priority_nodes
+priority_tuples
 project_access
 project_access_changes
 project_controllers
@@ -411,6 +413,7 @@ user_threads
 word_questions
 workflow_launch_task_texts
 workflow_merge_inclusions
+workflow_nodes
 workflow_people_waits
 workflow_plan_cancellation_answers
 workflow_run_launch_seals
@@ -437,5 +440,6 @@ workflow_task_readiness_repositories
 workflow_task_slots
 workflow_task_take_requests
 workflow_task_waits
+workflow_tuples
 write_suggestions
 writing_check_events
