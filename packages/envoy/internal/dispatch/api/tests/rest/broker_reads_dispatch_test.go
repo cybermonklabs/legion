@@ -14,7 +14,7 @@ import (
 func brokerIssuePath(issue string) string { return "/api/v2/issues/" + issue + "?exclude=artifacts" }
 
 func brokerSpecPath(issue string) string {
-	return "/api/v2/issues/" + issue + "/artifacts?slug=spec&include=text"
+	return "/api/v2/artifacts?issue=" + issue + "&slug=spec&include=text"
 }
 
 func brokerAskPath(ask string) string { return "/api/v2/asks/" + ask }
@@ -32,7 +32,7 @@ func (f judgeDispatchFixture) issueExchange(t *testing.T, issue string) apitest.
 
 func (f judgeDispatchFixture) specExchange(t *testing.T, issue string) apitest.BrokerExchange {
 	t.Helper()
-	return f.judgeExchange(t, brokerSpecPath(issue), apitest.Members{"items": {"slug": nil, "kind": nil, "markdown": nil}})
+	return f.judgeExchange(t, brokerSpecPath(issue), apitest.Members{"items": {"issue_key": nil, "slug": nil, "kind": nil, "markdown": nil}})
 }
 
 func (f judgeDispatchFixture) askExchange(t *testing.T, ask string) apitest.BrokerExchange {
@@ -163,4 +163,14 @@ func TestTheProjectReadsOfTheBrokerAnswerAsTheOldRoutesDid(t *testing.T) {
 	}
 	apitest.HoldBrokerExchanges(t, "packages/envoy/internal/cipher/projectaccess/testdata/dispatch-answers.json",
 		append(exchanges, f.membershipExchange(t, "NOSUCH", apitest.BrokerTestPerson))...)
+}
+
+func TestTheAccessAccountIsRefusedAtTheListOfDocuments(t *testing.T) {
+	t.Parallel()
+	f := newJudgeDispatchFixture(t)
+	issue := f.rig.Issue(t, apitest.BrokerTestProject, "A spec", map[string]any{"spec": "# A spec"})
+	response := apitest.AgentRequest(t, f.rig.Handler, http.MethodGet, brokerSpecPath(issue), nil, f.issuer.MintMethod(t, apitest.ServiceTokenAudience))
+	if body := apitest.DecodeBody[map[string]any](t, response); response.Code != http.StatusUnauthorized || body["code"] != "UNAUTHORIZED" {
+		t.Errorf("the access account at the spec answered %d %v, want 401 UNAUTHORIZED", response.Code, body["code"])
+	}
 }

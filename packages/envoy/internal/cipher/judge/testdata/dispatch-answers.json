@@ -12,11 +12,12 @@
   },
   {
     "caller": "judge",
-    "request": "GET /api/v2/issues/BRK-1/artifacts?slug=spec&include=text",
+    "request": "GET /api/v2/artifacts?issue=BRK-1&slug=spec&include=text",
     "status": 200,
     "body": {
       "items": [
         {
+          "issue_key": "BRK-1",
           "kind": "doc",
           "markdown": "# Public fixture\n\nThe model may read this.\n",
           "slug": "spec"
