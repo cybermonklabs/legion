@@ -524,7 +524,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 	sentTo := ""
 	onIssueAlone := comment.IssueKey != nil && comment.AskID == nil && comment.Anchor == nil
 	if direct == nil && actor.Kind == "user" && onIssueAlone && len(input.Mentions) == 1 && input.Delivery != nil {
-		sentTo = input.Mentions[0].Target
+		sentTo = start.addresses.Of(input.Mentions[0].Target)
 	}
 	for index, mention := range resolvedMentions {
 		if err := core.QueueExec(ledger, `
