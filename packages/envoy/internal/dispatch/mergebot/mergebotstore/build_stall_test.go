@@ -404,3 +404,39 @@ func TestABuildReadStampKeepsTheLastStampForAMinute(t *testing.T) {
 		t.Fatalf("a stamp 61 seconds after the last one gave %v; want one after %v", renewed, first)
 	}
 }
+
+// A push whose GitHub run's completion is stored keeps its stamp: a bot that read the run before
+// another bot stored its completion stamps nothing, so the stamp stays the stalled end's progress
+// as read after the completion. The control: before the completion, the same stamp is stored.
+func TestABuildReadStampLeavesAPushWhoseRunCompleted(t *testing.T) {
+	t.Parallel()
+	s, p, g := pushStaging(t)
+	read := func() *time.Time {
+		t.Helper()
+		var at *time.Time
+		if err := p.QueryRow(t.Context(), `select build_read_at from merge_bot_staging_pushes where repo=$1 and staging=$2 and n=1`, g.Repo, g.ID).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	if err := s.RecordBuildRead(t.Context(), g.Repo, g.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	first := read()
+	if first == nil {
+		t.Fatal("UNKNOWN: a good read of the bound run before its completion left no stamp; the stamp cannot be judged")
+	}
+	if ok, err := s.RecordStagingCompletion(t.Context(), g.Repo, g.ID, 1, 101); !ok || err != nil {
+		t.Fatalf("RecordStagingCompletion = %v, %v", ok, err)
+	}
+	if _, err := p.Exec(t.Context(), `update merge_bot_staging_pushes set build_read_at=build_read_at-interval '61 seconds' where repo=$1 and staging=$2 and n=1`, g.Repo, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	aged := read()
+	if err := s.RecordBuildRead(t.Context(), g.Repo, g.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if after := read(); after == nil || !after.Equal(*aged) {
+		t.Fatalf("a stamp after the run's completion moved the stamp from %v to %v; want it kept", aged, after)
+	}
+}

@@ -1,7 +1,8 @@
 kind: Fixed
 body: |-
   `GET /api/v2/merge-bot/staging` no longer shows a build Job as running after the bot deleted it,
-  or after its run got a result of none: it shows the Job with `end` `lost` and a `lost_reason`.
+  or when its run has a result of none and the Job has not completed: it shows the Job with `end`
+  `lost` and a `lost_reason`. A Job that completed stays complete.
 time: 2027-01-02T03:16:42Z
 custom:
   Issue: INFRA-7964

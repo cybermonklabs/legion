@@ -129,13 +129,20 @@ type countedChanges struct {
 }
 
 func (c *countedChanges) Changes(ctx context.Context, repo string, number int, head string) (mergebot.MemberChange, error) {
-	c.mu.Lock()
-	c.reads++
 	if c.planted {
-		c.reads++
+		c.count1()
+		if _, err := c.StagingReads.Changes(ctx, repo, number, head); err != nil {
+			return mergebot.MemberChange{}, err
+		}
 	}
-	c.mu.Unlock()
+	c.count1()
 	return c.StagingReads.Changes(ctx, repo, number, head)
+}
+
+func (c *countedChanges) count1() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reads++
 }
 
 func (c *countedChanges) count() int {
@@ -201,6 +208,12 @@ func startedLongAgoBuildRig(t *testing.T, edit func(*mergebot.BuildTester), brok
 	t.Helper()
 	r, tester, _, s := sentBuildRigWith(t, edit)
 	r.b.BuildTester = broken(t, tester)
+	admitPlanAgo(t, r, s, admittedAgo)
+	return r, s
+}
+
+func admitPlanAgo(t *testing.T, r *stagingRig, s mergebot.Staging, admittedAgo string) {
+	t.Helper()
 	plan := ""
 	for _, e := range buildEventsOf(t, r, s, 1) {
 		if e.Kind == mergebot.BuildJobIntent && e.Role == mergebot.BuildRolePlan {
@@ -214,7 +227,6 @@ func startedLongAgoBuildRig(t *testing.T, edit func(*mergebot.BuildTester), brok
 		Kind: mergebot.BuildJobAdmitted, Job: plan, Worker: "dispatch", At: r.dbTimeAgo(t, admittedAgo)}); err != nil {
 		t.Fatal(err)
 	}
-	return r, s
 }
 
 func noBuildTester(*testing.T, *mergebot.BuildTester) *mergebot.BuildTester { return nil }
@@ -270,12 +282,56 @@ func TestStagingStartedGitHubRunThatAnotherBotReadsIsNotLostAtItsLimit(t *testin
 		t.Fatalf("the good read of the bound run left no stamp: %+v", s)
 	}
 	r.b.StagingGitHub = &failingRunReads{StagingReads: r.g, failing: true, reads: map[int64]int{}}
+	counted := &countedStagingWrites{StagingStore: r.s}
+	r.b.Stagings = counted
 	r.ageSendAndRead(t, s, 1, "6 hours 31 minutes", "1 minute")
 	r.step(t)
 	wantWaiting(t, r, "6 hours 31 minutes after the send and a minute after another bot's good read,")
+	if stamps, unended := counted.counts(); stamps != 0 || unended != 0 {
+		t.Fatalf("a pass whose read failed stamped %d reads and tried %d losses; want neither, as the bot's own limit holds", stamps, unended)
+	}
 	r.ageSendAndRead(t, s, 1, "6 hours 31 minutes", "31 minutes")
 	r.step(t)
 	wantRanAgain(t, r, unendedRunWork, mergebot.PushOutsideCancel)
+	if _, unended := counted.counts(); unended != 1 {
+		t.Fatalf("UNKNOWN: the loss went through %d counted store calls; the counter did not see it", unended)
+	}
+}
+
+// A bot stamps a good read of a bound GitHub run at most once a minute (BuildReadStampEvery), and
+// never after the run's completion is stored: a later stamp would move the stalled end's progress.
+func TestStagingStartedGitHubRunStampsAGoodReadOnceAMinuteUntilItCompletes(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+	r.step(t)
+	s := r.first(t)
+	if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || s.Pushes[0].BuildReadAt.IsZero() {
+		t.Fatalf("the good read of the bound run left no stamp: %+v", s)
+	}
+	counted := &countedStagingWrites{StagingStore: r.s}
+	r.b.Stagings = counted
+	r.step(t)
+	if stamps, _ := counted.counts(); stamps != 0 {
+		t.Fatalf("a pass within a minute of the last stamp stamped %d times; want none", stamps)
+	}
+	r.ageSendAndRead(t, s, 1, "10 minutes", "2 minutes")
+	r.step(t)
+	if stamps, _ := counted.counts(); stamps != 1 {
+		t.Fatalf("a pass 2 minutes after the last stamp stamped %d times; want one", stamps)
+	}
+	r.g.jobs[100] = greenStagingJobs()
+	r.b.StagingGitHub = failingRunJobs{r.g}
+	r.step(t)
+	if got := r.first(t); len(got.Pushes) != 1 || got.Pushes[0].CompletedAt.IsZero() {
+		t.Fatalf("UNKNOWN: the run's completion was not stored, so the stamp after it cannot be judged: %+v; logs %s", got, r.logs.String())
+	}
+	r.ageSendAndRead(t, s, 1, "10 minutes", "2 minutes")
+	before, _ := counted.counts()
+	r.step(t)
+	if after, _ := counted.counts(); after != before {
+		t.Fatalf("a pass after the run's completion was stored stamped %d times; want none", after-before)
+	}
 }
 
 type failingRunJobs struct{ mergebot.StagingReads }
@@ -290,30 +346,68 @@ func (failingLastGroup) LastGroup(context.Context, string) (mergebot.Group, bool
 	return mergebot.Group{}, false, errors.New("the database gave no answer to the last group")
 }
 
-type failingCompletionRecord struct{ mergebot.StagingStore }
+type failingStagingWrites struct {
+	mergebot.StagingStore
+	completion bool
+}
 
-func (failingCompletionRecord) RecordStagingCompletion(context.Context, string, uuid.UUID, int, int64) (bool, error) {
-	return false, errors.New("the database gave no answer to the completion")
+func (failingStagingWrites) RecordBuildRead(context.Context, string, uuid.UUID, int) error {
+	return errors.New("the database gave no answer to the read stamp")
+}
+
+func (f failingStagingWrites) RecordStagingCompletion(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error) {
+	if f.completion {
+		return false, errors.New("the database gave no answer to the completion")
+	}
+	return f.StagingStore.RecordStagingCompletion(ctx, repo, id, n, run)
+}
+
+type countedStagingWrites struct {
+	mergebot.StagingStore
+	mu              sync.Mutex
+	stamps, unended int
+}
+
+func (c *countedStagingWrites) RecordBuildRead(ctx context.Context, repo string, id uuid.UUID, n int) error {
+	c.mu.Lock()
+	c.stamps++
+	c.mu.Unlock()
+	return c.StagingStore.RecordBuildRead(ctx, repo, id, n)
+}
+
+func (c *countedStagingWrites) ObserveUnendedTest(ctx context.Context, repo string, id uuid.UUID, n int, run int64, work, reason string, build *mergebot.UnendedBuild) (bool, error) {
+	c.mu.Lock()
+	c.unended++
+	c.mu.Unlock()
+	return c.StagingStore.ObserveUnendedTest(ctx, repo, id, n, run, work, reason, build)
+}
+
+func (c *countedStagingWrites) counts() (stamps, unended int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stamps, c.unended
 }
 
 // A GitHub staging run 6 hours 31 minutes after its send is lost only where the pass's own read of
-// the run failed and no bot read it well for 30 minutes. A pass that read the run as in progress
-// stamps its good read, and the run gets the second wait, also where the read of its jobs then
-// fails. A pass that failed before it read the run (the last group), or that read the run complete
-// and could not record the completion, did not find the run unreadable, and loses nothing; the next
-// pass records that end and passes the staging.
+// the run failed and no bot read it well for 30 minutes. A pass that read the run as in progress and
+// then failed to read its jobs, a pass that failed before it read the run (the last group), and a
+// pass that read the run complete and could not record the completion did not find the run
+// unreadable, and lose nothing, also where the stamp of their good read fails, so no stamp holds the
+// run; the next pass records that end and passes the staging.
 func TestStagingStartedGitHubRunIsLostOnlyWhereItsOwnReadFails(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		break_ func(*stagingRig)
-		then   func(*testing.T, *stagingRig)
+		name, failure string
+		break_        func(*stagingRig)
+		then          func(*testing.T, *stagingRig)
 	}{
-		{name: "read_in_progress_and_the_jobs_read_fails", break_: func(r *stagingRig) { r.b.StagingGitHub = failingRunJobs{r.g} }},
-		{name: "the_last_group_read_fails", break_: func(r *stagingRig) { r.b.Store = failingLastGroup{r.s} }},
-		{name: "read_complete_and_the_completion_record_fails", break_: func(r *stagingRig) {
+		{name: "read_in_progress_and_the_jobs_read_fails", failure: "GitHub gave no answer to the jobs read", break_: func(r *stagingRig) {
+			r.b.StagingGitHub = failingRunJobs{r.g}
+		}},
+		{name: "the_last_group_read_fails", failure: "the database gave no answer to the last group", break_: func(r *stagingRig) { r.b.Store = failingLastGroup{r.s} }},
+		{name: "read_complete_and_the_completion_record_fails", failure: "the database gave no answer to the completion", break_: func(r *stagingRig) {
 			r.g.jobs[100] = greenStagingJobs()
-			r.b.Stagings = failingCompletionRecord{r.s}
+			r.b.Stagings = failingStagingWrites{StagingStore: r.s, completion: true}
 		}, then: func(t *testing.T, r *stagingRig) {
 			r.b.Stagings = r.s
 			r.step(t)
@@ -331,11 +425,15 @@ func TestStagingStartedGitHubRunIsLostOnlyWhereItsOwnReadFails(t *testing.T) {
 			if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || !s.Pushes[0].CompletedAt.IsZero() {
 				t.Fatalf("the push did not bind its running run: %+v", s)
 			}
+			r.b.Stagings = failingStagingWrites{StagingStore: r.s}
 			row.break_(r)
 			r.ageSend(t, s, 1, "6 hours 31 minutes")
 			r.step(t)
 			if got := r.first(t); got.Verdict != "" || len(got.Pushes) != 1 || len(got.Pushes[0].Cancelled) != 0 {
 				t.Fatalf("6 hours 31 minutes after the send the run was lost: %+v; logs %s", got, r.logs.String())
+			}
+			if !strings.Contains(r.logs.String(), row.failure) {
+				t.Fatalf("UNKNOWN: the pass did not fail with %q, so the row tested nothing; logs %s", row.failure, r.logs.String())
 			}
 			if row.then != nil {
 				row.then(t, r)
@@ -564,6 +662,7 @@ func TestStagingStartedBuildPassTheJournalHoldsWaitsForABotWithATester(t *testin
 			t.Parallel()
 			r, tester, _, s := sentBuildRig(t)
 			r.b.BuildTester = nil
+			admitPlanAgo(t, r, s, "9 hours 30 minutes")
 			r.appendAgedBuildEvent(t, mergebot.BuildEvent{Repo: stagingRepo, Staging: s.ID, Push: 1,
 				Kind: mergebot.BuildResult, Result: "passed", TargetReportsDigest: strings.Repeat("a", 64)}, "31 minutes")
 			r.ageSend(t, s, 1, "9 hours 31 minutes")

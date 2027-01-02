@@ -122,25 +122,31 @@ func TestMergeBotStagingShowsARefusedJobAsLost(t *testing.T) {
 }
 
 // A Job that the bot deleted, or a Job of a run whose result is none, does not show as running: it
-// shows as lost, with a reason.
+// shows as lost, with a reason. The controls: a Job that completed first stays complete, and a Job of
+// a run with no result yet stays running.
 func TestMergeBotStagingShowsADeletedJobAsLost(t *testing.T) {
 	t.Parallel()
+	const limit = "the build had no result within its test limit"
+	complete := mergebot.BuildEvent{Kind: mergebot.BuildEvidence, Job: "plan", Digest: strings.Repeat("a", 64)}
 	for _, row := range []struct {
-		name string
-		last mergebot.BuildEvent
+		name, end, reason string
+		last              []mergebot.BuildEvent
 	}{
-		{"deleted", mergebot.BuildEvent{Kind: mergebot.BuildJobDeleted, Job: "plan", Name: "plan-x", UID: "uid-m"}},
-		{"result_of_none", mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "none", Reason: "the build had no result within its test limit"}},
+		{"deleted", "lost", "the bot deleted the Job", []mergebot.BuildEvent{{Kind: mergebot.BuildJobDeleted, Job: "plan", Name: "plan-x", UID: "uid-m"}}},
+		{"result_of_none", "lost", limit, []mergebot.BuildEvent{{Kind: mergebot.BuildResult, Result: "none", Reason: limit}}},
+		{"result_of_none_with_no_reason", "lost", "the run had no result", []mergebot.BuildEvent{{Kind: mergebot.BuildResult, Result: "none"}}},
+		{"control_complete_then_deleted", "complete", "", []mergebot.BuildEvent{complete, {Kind: mergebot.BuildJobDeleted, Job: "plan", Name: "plan-x", UID: "uid-m"}}},
+		{"control_complete_then_result_of_none", "complete", "", []mergebot.BuildEvent{complete, {Kind: mergebot.BuildResult, Result: "none", Reason: limit}}},
+		{"control_running_with_no_result", "running", "", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			events := []mergebot.BuildEvent{
+			events := append([]mergebot.BuildEvent{
 				{Kind: mergebot.BuildJobIntent, Job: "plan", Token: "t", Role: mergebot.BuildRolePlan, Arch: "amd64"},
 				{Kind: mergebot.BuildJobCreated, Job: "plan", Name: "plan-x", UID: "uid-m"},
-				row.last,
-			}
-			if job := delivery.MergeBotBuildRunOfForTest(events, nil).Jobs[0]; job.End != "lost" || job.LostReason == "" {
-				t.Fatalf("the Job projects as %+v; want it lost with a reason", job)
+			}, row.last...)
+			if job := delivery.MergeBotBuildRunOfForTest(events, nil).Jobs[0]; job.End != row.end || job.LostReason != row.reason {
+				t.Fatalf("the Job projects as %+v; want end %q with reason %q", job, row.end, row.reason)
 			}
 		})
 	}

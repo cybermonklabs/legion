@@ -807,8 +807,8 @@ that lands stays in flight; where any bot read the run or the build within the l
 a Job of the push's journal has not reached its own end; and where the journal's first result is a
 pass or a failure, or a result of none written, by the database's clock, within the last 30 minutes.
 The push keeps a pass or a failure, however old: a bot with a build tester acts on it at its next
-pass, also a bot with no worker reader, as the tester reads the journal first, and the push does
-not run again. A result of none that no bot acted on within 30 minutes stays the push's result,
+pass, as on any result it reads, also a bot with no worker reader, as the tester reads the journal
+first. A result of none that no bot acted on within 30 minutes stays the push's result,
 and the push runs again. A result, a start of a Job or a read written while the loss holds the
 staging's row comes after the lost work, and the store then refuses the push's verdict. A Job's
 intent and its create take the staging's row too, and the store refuses both, writing nothing,
@@ -1231,7 +1231,7 @@ A version in which the Job is complete or failed stays against a later version o
 From the start of the manager's watch until the tester has read from the journal the runs that have no result, it also keeps the last version of each Job that the manager deletes, and after that read it keeps those versions only for the runs it read.
 A Job that the manager places on a cluster that `workers` does not name is refused: the tester journals `job_refused` with a reason that names that cluster and the workers, deletes the Job, and the run has no result, so the bot tests again.
 `GET /api/v2/merge-bot/staging` shows such a Job with `end` `lost` and that reason in `lost_reason`.
-It also shows as `lost` a Job that the bot deleted before it completed, with `lost_reason` `the bot deleted the Job`, and each Job that had not completed when its run got a result of none, with that result's reason.
+It also shows as `lost` a Job that the bot deleted before it completed, with `lost_reason` `the bot deleted the Job`, and each Job that has not completed in a run whose result is none, with that result's reason (`the run had no result` where the result has none).
 The tester journals the worker's copy of the Job, each pod it sees with the unique identifier of the pod's owner, and each pod's end with its containers' exit codes and termination messages, and journals the end again at each later change of the pod's phase or of its `test` container's end, so the record outlives the worker's cleanup.
 PostgreSQL's `jsonb` holds no NUL character, so the journal keeps each NUL in the text of an event's payload, such as a termination message or the log a cause copies, as U+FFFD.
 A pod's end that differs from the journaled one only there is the same end.
