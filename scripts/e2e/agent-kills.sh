@@ -19,7 +19,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 writes='["message","start","wait","end","turn","report"]'
 
 # kills_reading ISSUE DIR: what the readings say, for judge_kills. An agent works again when it calls a tool, or when it
-# begins the turn for which it waited.
+# begins the turn for which it waited. The disk of the pod has the reports of its other agents too.
 # shellcheck disable=SC2016
 kills_reading() {
   local file files=()
@@ -28,7 +28,7 @@ kills_reading() {
     def slow: .kind == "call" and (.text | contains("agent-kills-call"));
     $kills[0] as $kills | $talk[0] as $talk |
     [$work[0].attempts[] | select(.definition.role == "implementer")] as $attempts |
-    [$saved[0].reports[] | . + {at: (.saved_at | sub("[.][0-9]+"; "") | fromdateiso8601)}] as $reports |
+    [$saved[0].reports[] | select(.attempt | IN($attempts[].id)) | . + {at: (.saved_at | sub("[.][0-9]+"; "") | fromdateiso8601)}] as $reports |
     [$published[0][] | select(.status != null and .status < 300
       and (.to | test("^notifications[.]role[.]legion-[a-z0-9-]+-" + ($issue | ascii_downcase) + "-architect$")))] as $told |
     {kills: [$kills[] | {step, pids: (.pids | length), who, late: (.late // false)}],
@@ -76,7 +76,7 @@ self_test() {
   trap 'rm -rf "$work"' EXIT
   put() { printf '%s' "$2" >"$work/$1.json"; }
   call() { printf '{"at":%s,"id":"c%s","kind":"call","text":"{\\"command\\":\\"%s\\"}"}' "$1" "$1" "$2"; }
-  local report='{"saved_at":"1970-01-01T01:00:00.5Z","answer":"{}"}' attempt='{"id":"T","definition":{"role":"implementer"},"report":{"id":"r"}}'
+  local report='{"attempt":"T","saved_at":"1970-01-01T01:00:00.5Z","answer":"{}"}' attempt='{"id":"T","definition":{"role":"implementer"},"report":{"id":"r"}}'
   local silent='{"to":"notifications.role.legion-smoke-x-1-architect","key":"s","status":200,"payload":{"reason":"it ended that turn without an answer too"}}'
   local finished='{"to":"notifications.role.legion-smoke-x-1-architect","key":"f","status":200,"payload":{"kind":"phase-finished"}}' kind
   good() {
@@ -114,8 +114,9 @@ self_test() {
   expect daemon "" kills "$(jq -c 'map(.pids = [])' "$work/kills.json")"
   expect agent "the work was given 2 times" work "{\"attempts\":[$attempt,{\"id\":\"U\",\"definition\":{\"role\":\"implementer\"},\"report\":null}]}"
   expect agent "Dispatch has 0 reports" work '{"attempts":[{"id":"T","definition":{"role":"implementer"},"report":null}]}'
+  expect agent "" saved "{\"reports\":[${report//'"T"'/'"P"'},$report,${report//'"T"'/'"R"'}],\"waits\":[]}"
   expect agent "reported the task 2 times" saved "{\"reports\":[$report,$report],\"waits\":[]}"
-  expect agent "1 reports wait on the disk" saved "{\"reports\":[$report,{\"saved_at\":\"1970-01-01T01:00:00Z\",\"answer\":null}],\"waits\":[]}"
+  expect agent "1 reports wait on the disk" saved "{\"reports\":[$report,{\"attempt\":\"T\",\"saved_at\":\"1970-01-01T01:00:00Z\",\"answer\":null}],\"waits\":[]}"
   expect agent "did nothing for 15 minutes after the kill at: message" talk "[$(call 1950 agent-kills-call),$(call 3100 agent-kills-call)]"
   expect agent "after the kill at: message, start, wait, end, turn" talk "[$(call 900 agent-kills-call)]"
   expect agent "" talk "[$(call 1100 agent-kills-call),$(call 1600 'dispatch task start'),$(call 2100 agent-kills-call),$(call 3450 agent-kills-call)]"
@@ -168,7 +169,8 @@ working() {
 settled() {
   works_now && keep saved saved && keep turns turns &&
     jq -e 'any(.attempts[]; .definition.role == "implementer" and .report != null)' "$dir/work.json" >/dev/null &&
-    jq -e '.reports != [] and all(.reports[]; .answer != null)' "$dir/saved.json" >/dev/null &&
+    jq -e --slurpfile work "$dir/work.json" '[$work[0].attempts[] | select(.definition.role == "implementer") | .id] as $ids
+      | [.reports[] | select(.attempt | IN($ids[]))] | . != [] and all(.[]; .answer != null)' "$dir/saved.json" >/dev/null &&
     jq -e 'all(.[]; .open == null)' "$dir/turns.json" >/dev/null
 }
 
