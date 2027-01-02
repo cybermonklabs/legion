@@ -5,6 +5,7 @@ package testserver
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -28,6 +29,28 @@ func ReadOnlyProbePath(pattern string) string {
 	return path
 }
 
+var ownerProbes = map[routing.ProjectPath]string{
+	routing.ProjectPathIssue:   "TEST-1",
+	routing.ProjectPathProject: "TEST",
+	routing.ProjectPathSession: "s1",
+	routing.ProjectPathNone:    "00000000-0000-0000-0000-000000000001",
+}
+
+// ReadOnlyProbeTarget is ReadOnlyProbePath of route, and query behind it. Where the query of route names
+// what it works on by owner keys, it sends the first of them. A key that names an issue or a project names
+// TEST-1 or TEST, which the server has to hold.
+func ReadOnlyProbeTarget(route core.ApiRouteForTest, query string) string {
+	if route.Owner.In == routing.PartQuery {
+		key := route.Owner.Keys[0]
+		query = strings.TrimSuffix(url.Values{key.Name: {ownerProbes[key.Of]}}.Encode()+"&"+query, "&")
+	}
+	path := ReadOnlyProbePath(route.Pattern)
+	if query == "" {
+		return path
+	}
+	return path + "?" + query
+}
+
 func (token ReadOnlyWalkToken) Presenting(t *testing.T, caller *BrokerCaller, method, path string, body any) *http.Request {
 	t.Helper()
 	if token.Personal {
@@ -39,7 +62,7 @@ func (token ReadOnlyWalkToken) Presenting(t *testing.T, caller *BrokerCaller, me
 // Probe asks for route where table serves it (AtPublicAddress).
 func (token ReadOnlyWalkToken) Probe(t *testing.T, caller *BrokerCaller, table []core.ApiRouteForTest, route core.ApiRouteForTest) *http.Request {
 	t.Helper()
-	asked := AtPublicAddress(t, table, route, ReadOnlyProbePath(route.Pattern), RouteProbePayload(route))
+	asked := AtPublicAddress(t, table, route, ReadOnlyProbeTarget(route, ""), RouteProbePayload(route))
 	request := token.Presenting(t, caller, asked.Method, asked.Target, asked.Body)
 	if slices.Contains(routing.PatternWildcards(route.Pattern), "session_id") {
 		request.SetPathValue("session_id", apitest.RouteProbePath("{session_id}"))
