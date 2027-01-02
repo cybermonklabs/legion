@@ -263,6 +263,8 @@ The `t` chords of the [Issue](#issue) keys and the `g` chords of the [Global](#g
 | `←` | Fold the row, or go to the row above it |
 | `→` | Unfold the row, or go to the first row under it |
 | `o` | Fold the row, or unfold it |
+| `Shift+←` | Fold each row under the row that has rows under it |
+| `Shift+→` | Unfold the row and every row under it |
 | `z` | Unfold every row you folded |
 | `Enter` | Answer the open question; on a post, write a new row beside it; on any other row, write a new row under it |
 | `Tab` / `Shift+Tab` | Put the row, or the row being written, one level in / one level out |

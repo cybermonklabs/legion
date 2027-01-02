@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Dispatch's conversation tree keeps the rows you fold. They stay folded after a reload, when you come back to the issue, when you open a comment or a question from the page, and in a new tab, for you on that issue in that browser. A first visit opens every row. An address to a row, or a question that waits on you, opens the path to it for that visit; your folds come back when you open the issue without it.
+  A row's menu has Fold all under it, which folds each row under it that has rows under it, and Unfold all under it. Shift+Left and Shift+Right do the same from the keyboard.
+time: 2027-01-02T03:33:51Z
+custom:
+  Issue: INFRA-1253

@@ -22,6 +22,8 @@ export type BulletAct =
   | "reopen"
   | "delete"
   | "fold"
+  | "foldUnder"
+  | "unfoldUnder"
   | "zoom";
 
 export interface BulletItem {

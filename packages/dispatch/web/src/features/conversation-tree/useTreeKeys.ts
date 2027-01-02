@@ -23,6 +23,7 @@ export interface TreeKeys {
   readonly editing: false | "proposal" | "own";
   readonly enter: () => void;
   readonly folded: ReadonlySet<string>;
+  readonly foldUnder: (id: string) => void;
   readonly leave: () => void;
   readonly next: () => void;
   readonly list: HTMLElement | null;
@@ -37,6 +38,8 @@ export interface TreeKeys {
   readonly startEdit: (row: TreeRow) => void;
   readonly toggleFold: (id: string, open?: boolean) => void;
   readonly tree: AssembledTree;
+  readonly unfoldAll: () => void;
+  readonly unfoldUnder: (id: string) => void;
   readonly moveRow: (id: string, way: "indent" | "outdent") => void;
   readonly zoom: string | null;
   readonly zoomTo: (id: string | null) => void;
@@ -266,13 +269,30 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     },
     {
       effect: "moves nothing",
+      id: "tree-fold-under",
+      keys: "Shift+ArrowLeft",
+      label: "Fold all under the row",
+      run: () => {
+        const row = current();
+        if (row !== undefined) keys().foldUnder(row.id);
+      },
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-unfold-under",
+      keys: "Shift+ArrowRight",
+      label: "Unfold all under the row",
+      run: () => {
+        const row = current();
+        if (row !== undefined) keys().unfoldUnder(row.id);
+      },
+    },
+    {
+      effect: "moves nothing",
       id: "tree-unfold-all",
       keys: "z",
       label: "Unfold every row you folded",
-      run: () => {
-        const { folded, toggleFold } = keys();
-        for (const id of folded) toggleFold(id, true);
-      },
+      run: () => keys().unfoldAll(),
     },
     {
       effect: "moves the reader",
