@@ -410,8 +410,10 @@ func (b *closedBench) ruleOf(table string) string {
 	switch {
 	case table == "search_items":
 		return b.searchItemsRule()
-	case table == "search_items_bm25_terms" || table == "search_items_unwritten" || table == "search_items_queue":
+	case table == "search_items_bm25_terms" || table == "search_items_unwritten":
 		return fmt.Sprintf(`exists (select from public.search_items s where s.kind = %[1]s.kind and s.id = %[1]s.id)`, pgx.Identifier{table}.Sanitize())
+	case table == "search_items_queue":
+		return `exists (select from public.search_items s where s.kind = search_items_queue.kind and s.id = search_items_queue.item_id)`
 	case table == "search_item_lengths":
 		return "true"
 	default:
