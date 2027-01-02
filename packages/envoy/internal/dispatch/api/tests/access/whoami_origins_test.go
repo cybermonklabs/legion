@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -60,7 +61,7 @@ func TestTheAPIWhoamiNamesTheOriginsAuthWhoamiNames(t *testing.T) {
 			t.Fatalf("NewDeps: %v", err)
 		}
 		mux := http.NewServeMux()
-		background := api.Register(mux, t.Context(), deps)
+		background := app.MountAPI(mux, t.Context(), deps)
 		testcleanup.Add(t, background.Wait)
 		return mux
 	}

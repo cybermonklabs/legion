@@ -4,6 +4,7 @@ package access_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -251,7 +253,15 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	})
 
 	t.Run("refusal-codes", func(t *testing.T) {
-		_, document := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
+		files, err := app.RenderOpenAPI()
+		if err != nil {
+			t.Fatalf("render the documents: %v", err)
+		}
+		at := slices.IndexFunc(files, func(file api.OpenAPIFile) bool { return file.Path == api.OpenAPIV2DocumentPath })
+		var document apitest.OpenAPIDocumentForTest
+		if err := json.Unmarshal(files[at].Bytes, &document); err != nil {
+			t.Fatalf("read the document of /api/v2: %v", err)
+		}
 		operation := func(path string) apitest.OpenAPIOperationForTest {
 			row, exists := document.Paths[path]["get"]
 			if !exists || row.RefusalCodes == nil {

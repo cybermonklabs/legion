@@ -6,8 +6,8 @@
     },
     "cut": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "kind": {
@@ -24,8 +24,8 @@
         null
       ],
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "origins": {
@@ -37,14 +37,14 @@
     },
     "person": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "project": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "project_lost": {
@@ -53,8 +53,8 @@
     },
     "project_scope": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "scopes": {
@@ -68,14 +68,14 @@
     },
     "service": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "session": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "sign_in_required": {
