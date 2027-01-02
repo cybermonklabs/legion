@@ -345,13 +345,13 @@ export function AskRecipients({
       }}
     >
       {disclosure ? (
-        <div className={`flex text-sm font-medium ${textMutedOnSurface}`}>
+        <div className={`flex ${opened ? "pb-1" : ""} ${textMutedOnSurface}`}>
           <DisclosureButton
             data-ask-reaches=""
-            dense
             onClick={() => setOpened((shown) => !shown)}
             open={opened}
             ref={reachesRef}
+            size="foot"
           >
             <span className="hidden max-md:contents">
               <Icon name="people" />

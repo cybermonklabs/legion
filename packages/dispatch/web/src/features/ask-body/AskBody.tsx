@@ -107,7 +107,7 @@ import {
 import type { AskPalette, AskTextRenderer, TextMarks } from "./ask-text";
 import { BlockQuestionSlot, useBlockQuestionPlacement } from "./block-question";
 import { EarlierApproval } from "./EarlierApproval";
-import { HeldFoot, HeldFootBox, ReplySent, useReplySent } from "./held-foot";
+import { FOOT_CONTROLS, HeldFoot, HeldFootBox, ReplySent, useReplySent } from "./held-foot";
 import { useQuestionHeading } from "./question-heading";
 import { BlockInstructionsSlot, RewriteInstructionsBox } from "./RewriteInstructionsBox";
 import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
@@ -659,7 +659,7 @@ export function AskBody({
       </fieldset>
     ) : changing ? (
       <div
-        className={framed ? "flex flex-wrap items-center gap-x-2 gap-y-3" : "flex gap-2"}
+        className={framed ? FOOT_CONTROLS : "flex gap-2"}
         data-ask-box-controls={framed ? "" : undefined}
       >
         {framed ? <AskReaches ask={displayedAsk} thread={threadQuery.data} /> : null}
@@ -695,9 +695,7 @@ export function AskBody({
     ) : framed ? (
       <div
         className={
-          approvalFoot === undefined
-            ? "flex flex-wrap items-center gap-x-2 gap-y-3"
-            : "@container/ask-foot flex flex-wrap items-center gap-x-2 gap-y-3"
+          approvalFoot === undefined ? FOOT_CONTROLS : `@container/ask-foot ${FOOT_CONTROLS}`
         }
         data-ask-box-controls=""
       >

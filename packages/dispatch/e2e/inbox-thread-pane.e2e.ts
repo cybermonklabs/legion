@@ -659,10 +659,11 @@ test("by touch at 1280 px, in the drawer, a tap on the lower edge of the fold of
   }
 });
 
-// SLOW(>=2s): seed a question with three replies and a reference, and open it in the drawer.
-test("by touch at 1280 px, in the drawer, the folds of a question's earlier replies and of its references share no press", async ({
+// SLOW(>=2s): seed a question with three replies and a reference, and open it and its recipients in the drawer.
+test("by touch at 1280 px, in the drawer, the folds of a question's earlier replies, of its references and of its recipients share no press", async ({
   browser,
 }) => {
+  await setLiveSessions([{ ...THREAD_SESSION, title: "Bo" }]);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Replay budget" });
   const ask = await createAsk(
@@ -703,13 +704,27 @@ test("by touch at 1280 px, in the drawer, the folds of a question's earlier repl
     await references.scrollIntoViewIfNeeded();
     await expect(replies, "the fold of earlier replies").toBeInViewport({ ratio: 1 });
     await expectClearPresses(replies.or(references), "in the question's card");
-    await expectClearPresses(card.locator("[data-ask-reaches]"), "in the card's foot");
     const repliesBox = await replies.boundingBox();
     const referencesBox = await references.boundingBox();
     if (repliesBox === null || referencesBox === null) throw new Error("a fold has no box");
     const between = referencesBox.y - repliesBox.y - repliesBox.height;
     expect(between, "the references' fold stands under the other").toBeGreaterThan(0);
     expect(between, "nothing else stands between the two folds").toBeLessThan(32);
+
+    const reaches = card.locator("[data-ask-reaches]");
+    await expectClearPresses(reaches, "in the card's foot");
+    await reaches.tap();
+    const unfollow = card
+      .getByRole("list", { name: "Followers" })
+      .getByRole("button", { name: "Unfollow" });
+    await expect(unfollow).toBeVisible();
+    const reachesBox = await reaches.boundingBox();
+    const unfollowBox = await unfollow.boundingBox();
+    if (reachesBox === null || unfollowBox === null) throw new Error("a button has no box");
+    expect(unfollowBox.x, "Unfollow of a short name stands under Reaches").toBeLessThan(
+      reachesBox.x + reachesBox.width
+    );
+    await expectClearPresses(reaches.or(unfollow), "in the open list of recipients");
   } finally {
     await alice.close();
   }

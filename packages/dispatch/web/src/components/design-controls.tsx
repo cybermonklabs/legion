@@ -13,3 +13,5 @@ export const dsGhostControlOn = `${ghostControlFace} ${tableFilterActive} ${dsGh
 export const dsPageGhostControl = `${ghostControlBox} refused:cursor-not-allowed refused:text-page-quiet`;
 
 export const dsControlBox = `ds-control inline-flex ${dsHeight} items-center rounded-md px-3 text-sm`;
+
+export const foldLine = "flex items-center any-pointer-coarse:min-h-11";

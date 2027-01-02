@@ -1535,12 +1535,13 @@ test("an approval card offers the same actions at 1280, 1024 and 1023 px", async
   expect(named[1023], "1023 px against 1280 px").toEqual(named[1280]);
 });
 
-// SLOW(>=2s): one approval request seeded, then its foot read at 1024 and 1280.
-test("at 1024 and 1280 px the approval's foot holds its box, then Reaches and every button on one line inside the pane", async ({
+// SLOW(>=2s): one approval request seeded, then its foot read at 375, 1024 and 1280.
+test("at 375, 1024 and 1280 px the approval's foot holds its box, then Reaches and every button on one line inside the pane", async ({
   page,
 }) => {
+  await drawInAppTypeface(page);
   const { id } = await seedApproval();
-  for (const width of [1024, 1280]) {
+  for (const width of [375, 1024, 1280]) {
     const card = await openCard(page, width, id);
     const controls = heldFoot(card).locator("[data-ask-box-controls]");
     await expect(controls.locator("[data-approval-request-approve]")).toBeVisible();
@@ -1583,6 +1584,25 @@ test("at 1024 and 1280 px the approval's foot holds its box, then Reaches and ev
     );
     expect(row.footSpills, `${width} px: the foot scrolls sideways`).toBe(false);
   }
+});
+
+// SLOW(>=2s): one question seeded and answered from its foot at 320 px.
+test("at 320 px Reply sent stands whole in the foot of a question, on the line of its controls", async ({
+  page,
+}) => {
+  await drawInAppTypeface(page);
+  const { id } = await seedQuestion();
+  const foot = heldFoot(await openCard(page, 320, id));
+  await expect(foot.locator("[data-ask-reaches]")).toHaveText("Reaches 1");
+  await foot.getByRole("textbox").first().fill("Is that measured?");
+  await foot.getByRole("button", { exact: true, name: "Ask back" }).click();
+  const said = foot.getByRole("status").filter({ hasText: "Reply sent" });
+  await expect(said).toBeVisible();
+  expect(await said.evaluate((words) => words.scrollWidth - words.clientWidth), "cut").toBe(0);
+  const line = await boxOf(said, "Reply sent");
+  const reaches = await boxOf(foot.locator("[data-ask-reaches]"), "Reaches");
+  expect(line.top, "below the top of Reaches").toBeGreaterThanOrEqual(reaches.top);
+  expect(line.bottom, "above the bottom of Reaches").toBeLessThanOrEqual(reaches.bottom);
 });
 
 const REWRITE_WIDTHS = [390, 1024, 1440] as const;
