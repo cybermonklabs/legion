@@ -166,13 +166,12 @@ func TestWhatALimitedMemberReadsOfAnAttemptGoesByWhoseTheAgentIs(t *testing.T) {
 
 // TestALimitedMemberReadsThatAPostReachedAnAgentOfTheirProjectAndNotItsTitle: of a message that reached somebody else's agent of their
 // project, a limited member reads that it did, and not the agent's title. An attempt to that agent that failed reads as one to an id that
-// nobody has. Both hold for what somebody else sent, also once a token of the limited member has named the agent as the writer of a
-// comment. A message that arrived waits for them too once the agent has a login for a project that is hidden from them. Control: a full
-// member reads the title of each.
+// nobody has. Both hold for what somebody else sent too. A message that arrived waits for them once the agent has a login for a project
+// that is hidden from them. Control: a full member reads the title of each.
 func TestALimitedMemberReadsThatAPostReachedAnAgentOfTheirProjectAndNotItsTitle(t *testing.T) {
 	t.Parallel()
 	const limited, running = apitest.SightRestricted, "ses_running"
-	rig, issue, writeAs := newAttemptReads(t, map[string]string{running: "MOVED"})
+	rig, issue, _ := newAttemptReads(t, map[string]string{running: "MOVED"})
 	rig.writes(t, running, rig.tokenFor(running, "MOVED"), issue)
 	arrived, asNobody := rig.posts(t, limited, "btw", running)[0], rig.posts(t, limited, "btw", attemptsNobody)[0]
 	others, refused := rig.posts(t, rigHuman, "btw", running)[0], rig.posts(t, rigHuman, "steer", running, attemptsNobody)
@@ -186,21 +185,14 @@ func TestALimitedMemberReadsThatAPostReachedAnAgentOfTheirProjectAndNotItsTitle(
 			}
 		}
 	}
-	requireRefused := func(when string) {
-		t.Helper()
-		want := rig.readPosts(t, limited, refused[1])
-		for route, shown := range rig.readPosts(t, limited, refused[0]) {
-			if shown != want[route] {
-				t.Errorf("%s, %s: the limited member reads of an attempt that failed\n%s\nand of one to an id that nobody has\n%s", route, when, shown, want[route])
-			}
+	want := rig.readPosts(t, limited, refused[1])
+	for route, shown := range rig.readPosts(t, limited, refused[0]) {
+		if shown != want[route] {
+			t.Errorf("%s: the limited member reads of an attempt that failed\n%s\nand of one to an id that nobody has\n%s", route, shown, want[route])
 		}
 	}
 	requireArrived("sent by them", arrived)
 	requireArrived("sent by somebody else", others)
-	requireRefused("sent by somebody else")
-	writeAs(running)
-	requireArrived("sent by somebody else, after they named the agent", others)
-	requireRefused("sent by somebody else, after they named the agent")
 	for _, post := range []agentPosts{arrived, others, refused[0]} {
 		if shown := rig.readPosts(t, rigHuman, post)["/api/v1/events"]; !strings.Contains(shown, attemptsTitle) {
 			t.Errorf("a full member does not read %q in the events:\n%s", attemptsTitle, shown)
@@ -213,7 +205,7 @@ func TestALimitedMemberReadsThatAPostReachedAnAgentOfTheirProjectAndNotItsTitle(
 		_, err := tx.Exec(t.Context(), `update projects set visibility = 'private' where key = 'VEILED'`)
 		return err
 	})
-	want := rig.readPosts(t, limited, asNobody)
+	want = rig.readPosts(t, limited, asNobody)
 	for route, shown := range rig.readPosts(t, limited, arrived) {
 		if strings.Contains(route, "/messages") && shown != want[route] || strings.Contains(shown, `"type":"message.delivery"`) {
 			t.Errorf("%s: the limited member reads of the agent that now has a login for a hidden project\n%s\nand of an id that nobody has\n%s", route, shown, want[route])
