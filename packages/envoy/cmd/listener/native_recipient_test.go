@@ -130,6 +130,13 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 	registered(endedStays)
 	registered(endedBackStays)
 	registered(endedReaped)
+	for _, sessionID := range []string{ended, endedStays, endedReaped} {
+		stillConnected, err := rig.harness.client.Conn.Subscribe(bus.DeliverSubject(sessionID), func(message *natsgo.Msg) { _ = message.Respond(nil) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = stillConnected.Unsubscribe() })
+	}
 	for _, sessionID := range []string{endedReaped, ended, endedBack, endedStays, endedBackStays} {
 		if side := records.delivery.askSide(testwait.Context(t), sessionID, &sessionpath.Told{Path: "ended"}).Side; side != sessionpath.NotOld {
 			t.Fatalf("the side of %s, whose path has ended, is %d", sessionID, side)

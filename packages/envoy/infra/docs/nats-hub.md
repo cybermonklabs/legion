@@ -1253,8 +1253,10 @@ with it reads the stored paths and ends the old path, once and for every copy. F
   new release has started, and again before you set the value. A session of that time can have no stored
   path, and then no start names it as left.
 - Every copy of the listener runs a release that refuses a session whose path has ended, with the reason
-  `path_ended`. An older one goes on serving a session that had gone back to the old path and was then
-  ended.
+  `path_ended`, and counts it as gone from then on. The changelog names the two as changes of their own.
+  An older one goes on serving a session that had gone back to the old path and was then ended. One with
+  the first change alone keeps the messages to an ended session on the old path for up to an hour, and
+  does not tell Legion's daemon of them.
 - Every pod whose program beside the agent is `envoy-agent` runs a release whose `envoy-agent` knows the
   reason `path_ended`. The one of this release does not yet: it only logs the reason and asks again, and
   its agent does not hear that no message comes any more.

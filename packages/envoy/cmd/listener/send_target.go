@@ -214,7 +214,7 @@ func decideSend(ctx context.Context, d *listenerDeps, target *sendTarget, duty s
 	var decision sendDecision
 	if !target.hasEntry {
 		heard, probeErr := relayUnprobed, error(nil)
-		if target.recorded && !target.onNewPath() {
+		if target.recorded && !target.onNewPath() && !target.away.left {
 			heard, probeErr = duty.probe(ctx)
 		}
 		target.judged = judgeSession(sessionReading{heard: heard, undeclared: !listenerwire.DeclaresDeliveryMode(target.known.Capabilities)})

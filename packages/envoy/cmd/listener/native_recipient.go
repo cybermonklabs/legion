@@ -43,6 +43,7 @@ const nobodysSession = "ses_nobody"
 
 type nativeRecipient struct {
 	path   recipientPath
+	left   bool
 	asked  bool
 	unread bool
 	logged bool
@@ -96,6 +97,12 @@ func (n *nativeRecipients) look(ctx context.Context, sessionID string, entry ses
 		side = n.delivery.askSide(ctx, sessionID, nil)
 		found.asked, found.unread = true, side.Unanswered
 	}
+	found.left = side.Side == sessionpath.NotOld || entry.ServedElsewhere()
+	unread := func(err error) nativeRecipient {
+		notKnown := n.pathUnread(sessionID, err)
+		notKnown.left = found.left
+		return notKnown
+	}
 	if side.CameBack {
 		return found
 	}
@@ -103,20 +110,20 @@ func (n *nativeRecipients) look(ctx context.Context, sessionID string, entry ses
 	found.logged = true
 	switch {
 	case err != nil:
-		return n.pathUnread(sessionID, err)
+		return unread(err)
 	case side.Moved:
 	case last != nil && last.Kind() == listentry.MoveEnd:
 		return found
 	case last != nil, side.Side == sessionpath.NotOld && !side.Word, side.Side == sessionpath.NotKnown && side.Lack == sessionpath.LacksSide:
 	case side.Side == sessionpath.NotKnown:
-		return n.pathUnread(sessionID, &sideNotKnownError{lack: side.Lack})
+		return unread(&sideNotKnownError{lack: side.Lack})
 	default:
 		return found
 	}
 	found.path, found.last = onNewPath, last
 	if last != nil {
 		if found.entry, err = last.registration(sessionID, n.clock.Now()); err != nil {
-			return n.pathUnread(sessionID, err)
+			return unread(err)
 		}
 	}
 	return found
