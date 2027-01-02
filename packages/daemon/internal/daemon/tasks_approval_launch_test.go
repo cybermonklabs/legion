@@ -3,6 +3,9 @@ package daemon
 import (
 	"bytes"
 	"cmp"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -35,7 +39,12 @@ import (
 // force-push of the same tree, a rebase onto a moved main, a commit by the reviewing agent, a
 // commit by a person) makes Dispatch return join, and the daemon launches join, review, test and
 // accept again, once each, at the new head. A new base branch, a dismissed approval and a request
-// for changes make the daemon launch nothing, and every original receipt stands.
+// for changes make the daemon launch nothing, and every original receipt stands. Then the merger
+// merges the pull request at its current head, and a signed pull_request webhook of the merge goes
+// to a real Envoy listener. A merge into main is protected: Dispatch finalizes it with that head and
+// merge commit, takes the merger's report and delivers join's current attempt. In case 4 the merge
+// goes into release: Dispatch finalizes it as not protected, refuses the merger's report of it and
+// does not deliver join's attempt.
 func TestOnlyANewPullHeadMakesTheDaemonRelaunchThePlannedPasses(t *testing.T) {
 	t.Parallel()
 	for _, c := range []approvalLaunchCase{
@@ -109,6 +118,7 @@ func TestOnlyANewPullHeadMakesTheDaemonRelaunchThePlannedPasses(t *testing.T) {
 			if c.after != nil {
 				c.after(s, moved)
 			}
+			s.land(moved)
 		})
 	}
 }
@@ -139,6 +149,7 @@ type approvalLaunchScenario struct {
 	r        *tasksRig
 	client   *dispatch.HTTPClient
 	provider *pgx.Conn
+	listener *idleRigListener
 	branch   string
 	base     string
 	head     string
@@ -156,7 +167,10 @@ func newApprovalLaunchScenario(t *testing.T) *approvalLaunchScenario {
 	t.Helper()
 	origin := t.TempDir()
 	worker := startApprovalConflictWorker(t, origin)
+	var listener *idleRigListener
 	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
+		listener = startIdleRigListener(t, r.cfg.NatsURLs[0], "approval-launch", "ENVOY_WEBHOOKS=github",
+			"ENVOY_GITHUB_WEBHOOK_SECRET="+findingWebhookSecret, "ENVOY_REVIEWER_APP_ID=1")
 		r.holdArchitectPrompt = func(p shimwire.Prompt) bool {
 			line, _, _ := strings.Cut(p.Message, "\n")
 			return strings.HasPrefix(line, "Work on task ") && strings.HasSuffix(line, " of "+r.key+" as acceptance.")
@@ -170,7 +184,7 @@ func newApprovalLaunchScenario(t *testing.T) *approvalLaunchScenario {
 			t.Fatal(err)
 		}
 	}, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=1s", "DISPATCH_MERGE_WINDOW_WORKER_URL="+worker)
-	s := &approvalLaunchScenario{r: r, client: client, branch: claim.IssueBranch(r.key) + ".join",
+	s := &approvalLaunchScenario{r: r, client: client, listener: listener, branch: claim.IssueBranch(r.key) + ".join",
 		first: map[string]attestationTask{}, receipts: map[string]report.Receipt{}}
 	s.base = r.repo.Head(t, "main")
 	s.head = r.repo.Commit(t, s.branch, map[string]string{"join.txt": "the delivered change\n"}, "Deliver the change")
@@ -573,6 +587,169 @@ func (s *approvalLaunchScenario) requireNothingRelaunched() {
 		liveRepo, s.pull).Scan(&head, &base); err != nil || head != s.head || base != want {
 		t.Fatalf("after the event the provider mirror holds pull #%d at %s on %s (%v), want %s on %s", s.pull, head, base, err, s.head, want)
 	}
+}
+
+type approvalLaunchFinal struct {
+	Repository string `json:"repository"`
+	Number     int    `json:"number"`
+	Head       string `json:"head"`
+	Merge      string `json:"merge"`
+	State      string `json:"state"`
+	Base       string `json:"base"`
+	Protected  bool   `json:"protected"`
+}
+
+func (s *approvalLaunchScenario) land(head string) {
+	t := s.r.t
+	t.Helper()
+	s.mu.Lock()
+	base := cmp.Or(s.pullBase, "main")
+	s.mu.Unlock()
+	view := s.view()
+	join := typedPlanSlot(t, view, "join")
+	merger := s.takeMerger(view, join.Key, head)
+	protected := base == "main"
+	var merged string
+	if protected {
+		merged, _ = finishFindingMerge(s.r, s.client, s.listener, merger, s.branch, head, s.pull)
+	} else {
+		merged = s.mergeInto(base, merger, head)
+	}
+	finals := s.finalized()
+	if len(finals) != 1 || !strings.EqualFold(finals[0].Repository, liveRepo) || finals[0].Number != s.pull || finals[0].Head != head ||
+		finals[0].Merge != merged || finals[0].State != "merged" || finals[0].Base != base || finals[0].Protected != protected {
+		t.Fatalf("Dispatch recorded the finalized pull #%d as %+v, want one event merged at %s into %s as %s with protected=%t",
+			s.pull, finals, head, base, merged, protected)
+	}
+	var read struct {
+		State  string `json:"state"`
+		Merged bool   `json:"merged"`
+		Merge  string `json:"merge_commit_sha"`
+		Head   struct {
+			SHA string `json:"sha"`
+		} `json:"head"`
+		Base struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
+	}
+	s.r.hub("join", http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, s.pull), nil, http.StatusOK, &read)
+	if read.State != "closed" || !read.Merged || read.Merge != merged || read.Head.SHA != head || read.Base.Ref != base {
+		t.Fatalf("the stand-in reads pull #%d back as %+v, want it closed and merged at %s into %s as %s", s.pull, read, head, base, merged)
+	}
+	var attempt dispatch.WorkflowAttempt
+	delivered := func() bool {
+		view = s.view()
+		attempt = attestationAttempt(t, view, join.Attempt)
+		return attempt.Delivered
+	}
+	if protected && !testwait.Holds(stepRecordsWait, testwait.Poll, delivered) || !protected && delivered() {
+		t.Fatalf("join's attempt %s is %+v after pull #%d merged at %s into %s as %s, want delivered=%t; pull requests %+v",
+			join.Attempt, attempt, s.pull, head, base, merged, protected, view.PullRequests)
+	}
+	if !slices.ContainsFunc(view.PullRequests, func(p dispatch.WorkflowPull) bool {
+		return strings.EqualFold(p.Repository, liveRepo) && p.Number == s.pull && p.State == "merged" && p.Head == head &&
+			p.Merge == merged && p.Base == base && p.Protected == protected
+	}) || attempt.Report == nil || attempt.Report.Commit != head {
+		t.Fatalf("Dispatch holds pull requests %+v and join's attempt %+v, want pull #%d merged at %s into %s as %s with protected=%t",
+			view.PullRequests, attempt, s.pull, head, base, merged, protected)
+	}
+	if kept := head == s.head; kept != (join.Attempt == s.first["join"].start.Run) || kept && attempt.Report.ID != s.receipts["join"].ID {
+		t.Fatalf("join's attempt %s with receipt %s merged at %s, want the original attempt %s with receipt %s only while the head stays %s",
+			join.Attempt, attempt.Report.ID, head, s.first["join"].start.Run, s.receipts["join"].ID, s.head)
+	}
+	t.Logf("pull #%d merged at %s into %s as %s: Dispatch recorded %+v; join's attempt %s delivered=%t", s.pull, head, base, merged, finals[0], join.Attempt, attempt.Delivered)
+}
+
+func (s *approvalLaunchScenario) takeMerger(view dispatch.WorkflowSnapshot, join, head string) attestationTask {
+	t := s.r.t
+	t.Helper()
+	var id string
+	for _, slot := range view.Tasks {
+		if slot.Role == string(claim.RoleMerger) && slot.Serves != nil && *slot.Serves == join {
+			id = slot.ID
+		}
+	}
+	if id == "" {
+		t.Fatalf("the plan has no merger of join %s: %+v", join, view.Tasks)
+	}
+	return takeAttestationTask(s.r, s.client, id, claim.RoleMerger, head, s.pull)
+}
+
+func (s *approvalLaunchScenario) finalized() []approvalLaunchFinal {
+	t := s.r.t
+	t.Helper()
+	var finals []approvalLaunchFinal
+	for _, event := range scratchEventsOf(t, s.r.dispatch.base, s.r.key) {
+		var final approvalLaunchFinal
+		if event.Type != "pull_request.finalized" {
+			continue
+		}
+		if err := json.Unmarshal(event.Payload, &final); err != nil {
+			t.Fatal(err)
+		}
+		if final.Number == s.pull {
+			finals = append(finals, final)
+		}
+	}
+	return finals
+}
+
+func (s *approvalLaunchScenario) mergeInto(base string, merger attestationTask, head string) string {
+	t := s.r.t
+	t.Helper()
+	path := fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, s.pull)
+	var pull map[string]any
+	s.r.hub("merge", http.MethodGet, path, nil, http.StatusOK, &pull)
+	merged := mergeAttestationInput(s.r, base, s.branch)
+	s.r.hub("merge", http.MethodPatch, path, map[string]string{"state": "closed"}, http.StatusOK, nil)
+	s.r.githubMu.Lock()
+	s.r.merged[s.pull] = merged
+	s.r.githubMu.Unlock()
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	pull["state"], pull["merged"], pull["merge_commit_sha"] = "closed", true, merged
+	pull["merged_at"], pull["closed_at"], pull["updated_at"] = now, now, now
+	pull["user"] = map[string]any{"login": "fixture-worker", "type": "User"}
+	payload, err := json.Marshal(map[string]any{
+		"action": "closed", "number": s.pull, "pull_request": pull,
+		"repository": map[string]any{"id": attestationRepositoryID, "full_name": liveRepo,
+			"name": "widgets", "default_branch": "main", "owner": map[string]string{"login": "acme"}},
+		"installation": map[string]int{"id": 77}, "sender": map[string]string{"login": "fixture-worker", "type": "User"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := hmac.New(sha256.New, []byte(findingWebhookSecret))
+	mac.Write(payload)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, s.listener.url+"/webhook/github", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-GitHub-Event", "pull_request")
+	request.Header.Set("X-GitHub-Delivery", "land-"+base+"-"+s.r.key)
+	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("Envoy webhook of %s#%d merged into %s = %d %s", liveRepo, s.pull, base, response.StatusCode, body)
+	}
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to record the merge into "+base+" from the webhook", func() bool {
+		return slices.ContainsFunc(s.finalized(), func(final approvalLaunchFinal) bool { return final.Merge == merged })
+	})
+	_, err = merger.send(t, s.client, report.Facts{Summary: "Merged the change.", Commit: head,
+		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: s.pull, MergeCommit: merged}})
+	requireAttestationRefusal(t, err, http.StatusBadRequest, "RUN_REPORT_INPUT", "the merger report must match the assigned pull request's protected merge")
+	merger.worker.endTurn()
+	if a := attestationAttempt(t, s.view(), merger.start.Run); a.Report != nil {
+		t.Fatalf("the merger's attempt %s recorded %+v for the merge into %s, want no report", merger.start.Run, a.Report, base)
+	}
+	t.Logf("Dispatch refused the merger's report of attempt %s launch %d at %s merged into %s as %s: %v",
+		merger.start.Run, merger.start.Launch, head, base, merged, err)
+	return merged
 }
 
 func startApprovalConflictWorker(t *testing.T, origin string) string {
