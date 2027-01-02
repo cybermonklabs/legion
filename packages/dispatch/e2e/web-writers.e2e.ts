@@ -15,6 +15,7 @@ import {
   setSessionStopped,
 } from "./agents";
 import {
+  attemptsOf as listedAttempts,
   claimIssue,
   createAgentMessage,
   createBroadcast,
@@ -149,10 +150,10 @@ test("the search bar's new issue posts its first words as a comment of the new i
     const key = new URL(page.url()).pathname.split("/")[2] ?? "";
     await expect
       .poll(async () =>
-        (await listComments(key)).map(({ body, deliveries, mentions }) => ({
-          attempts: (deliveries ?? []).map(({ delivery, target }) => ({ delivery, target })),
-          body,
-          mentions: (mentions ?? []).map((mention) => mention.target),
+        (await listComments(key)).map((comment) => ({
+          attempts: listedAttempts(comment).map(({ delivery, target }) => ({ delivery, target })),
+          body: comment.body,
+          mentions: comment.mentions.map((mention) => mention.target),
         }))
       )
       .toEqual([{ attempts: [{ delivery: "aside", target }], body: words, mentions: [target] }]);
