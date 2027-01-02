@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A pull request review now reaches the session that holds the branch's role when the daemon sends it,
+  also when that session is not the one the task launched.
+  Before, the review went to the architect of the tree whenever another session held the branch's role.
+  When Envoy refuses a send because the role moved to another live session, the daemon asks Envoy whether
+  it stored the earlier send; if it did not, the daemon sends the review once to the new holder under a new key.
+  With no holder, or with a holder that is not live, the review still goes to the architect.
+time: 2027-01-02T11:50:18Z
+custom:
+  Issue: INFRA-3570
