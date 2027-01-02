@@ -372,6 +372,7 @@ type twoDocuments struct {
 
 func newTwoDocuments(t *testing.T, w testserver.CommandWitness) twoDocuments {
 	t.Helper()
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry schedule")
 	created := apitest.CreateIssueRequest(t, w.Alice, map[string]any{
 		"project": apitest.CommandWitnessProject, "title": "Ferry rules", "spec": "# Spec\n\nThe ferry leaves at nine.\n"})
 	apitest.RequireCommandStatus(t, "create the issue of the spec", created, http.StatusCreated)
