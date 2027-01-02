@@ -59,16 +59,26 @@ func conversationNodeShown(alias string) string {
 			and not ` + conversationWithdrawn(alias) + `)`
 }
 
-// ConversationHoldsNodeSQL is true where the conversation read of the issue bound at $1, with
-// criteria, lists a requirement, a check or a criterion for the reader whose credential is bound at
-// $2 and whose viewer at $3: a node of the issue's current, asserted of_issue that the read shows
-// (conversationNodeShown). The issue read answers it as conversation_nodes.
-var ConversationHoldsNodeSQL = `exists (
+// ConversationHoldsNodeSQL is true where the conversation read of the issue bound at $1, without
+// criteria, lists a requirement or a check for the reader whose credential is bound at $2 and whose
+// viewer at $3: a node of the issue's current, asserted of_issue that the read shows
+// (conversationNodeShown). A criterion does not count, as that read lists none. The issue read
+// answers it as conversation_nodes.
+var ConversationHoldsNodeSQL = conversationHoldsNode(`'` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `'`)
+
+// ConversationHoldsNodeWithCriteriaSQL is ConversationHoldsNodeSQL for the conversation read with
+// criteria: it is true where that read lists a requirement, a check or a criterion. The issue read
+// answers it as conversation_nodes where its include= names criteria.
+var ConversationHoldsNodeWithCriteriaSQL = conversationHoldsNode(conversationSpecKinds)
+
+func conversationHoldsNode(kinds string) string {
+	return `exists (
 	select from (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
-	`t.to_kind = '`+graphstore.KindIssue+`' and t.to_id = $1 and t.kind = '`+graphstore.TupleOfIssue+`'
-		and t.from_kind in (`+conversationSpecKinds+`)`) + `) o
+		`t.to_kind = '`+graphstore.KindIssue+`' and t.to_id = $1 and t.kind = '`+graphstore.TupleOfIssue+`'
+		and t.from_kind in (`+kinds+`)`) + `) o
 	join graph_nodes n on n.kind = o.from_kind and n.id = o.from_id
 	where o.asserted and ` + conversationNodeShown("n") + `)`
+}
 
 func conversationNodeWithdrawn(alias string) string {
 	return `(case when ` + alias + `.state = '` + graphstore.StateGone + `' and ` + alias + `.kind in (` + conversationSpecKinds + `)

@@ -45,7 +45,7 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		Artifacts: artifacts, Progress: wants("progress"), Blocks: wants("blocks"), PlanNeeds: wants("plan_needs"),
 		Children: wants("children"), CommentCount: wants("comment_count"), DesignGates: wants("design_gates"),
 		ReferencedByCount: wants("referenced_by_count"), PullRequest: wants("pull_request"), ApprovalGate: wants("approval_gate"),
-		ConversationNodes: wants("conversation_nodes"),
+		ConversationNodes: wants("conversation_nodes"), ConversationCriteria: wants("criteria"),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.IssueNotFound, "no issue %s", key))

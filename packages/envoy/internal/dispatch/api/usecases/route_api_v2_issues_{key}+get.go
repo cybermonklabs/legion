@@ -58,8 +58,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"project's order, or one line for its primary document, with no step, where the project gates none or the " +
 			"issue is a child in its project, with artifact_id and approval null where that document does not exist, and " +
 			"approval in the shape a row of artifacts carries; conversation_nodes, whether its conversation tree (GET " +
-			"/api/v2/issues/{key}/tree?view=conversation&include=criteria) holds a requirement, a check or a criterion in any state, except one that its own writer withdrew: " +
-			"posts and asks do not count, and a node the caller cannot see is not counted; and legion, " +
+			"/api/v2/issues/{key}/tree?view=conversation) holds a requirement or a check in any state, except one that its own writer withdrew: " +
+			"posts, asks and criteria do not count, and a node the caller cannot see is not counted; criteria adds no member, and beside " +
+			"conversation_nodes makes it whether the tree read with include=criteria holds a requirement, a check or a criterion, " +
+			"counted the same way; and legion, " +
 			"its Legion state from what the Legion intake recorded of the daemon of its project, the body a " +
 			"/ws/live legion_issue view of it carries. In legion, configured is whether that project names a Legion " +
 			"daemon, state is null where the daemon does not record the issue, read is the newest read of the daemon, " +
