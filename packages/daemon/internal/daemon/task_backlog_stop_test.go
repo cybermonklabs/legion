@@ -885,6 +885,10 @@ func (e *backlogStopEvent) IssueEvent(_ context.Context, issue string, id int64)
 	return e.raw, true, nil
 }
 
+func (*backlogStopEvent) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
+	return dispatch.Issue{Key: key, Status: "in_progress", HandedOver: true}, nil
+}
+
 func (*backlogStopEvent) ListChildren(context.Context, string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
