@@ -152,6 +152,7 @@ type Pass struct {
 
 	mu       sync.Mutex
 	sessions map[string]*session
+	on       map[string]*session
 	arrived  []*session
 	ownTurns uint64
 	readSeq  uint64
@@ -164,7 +165,7 @@ type Pass struct {
 func New(cfg Config, d Dependencies) *Pass {
 	cfg = cfg.withDefaults()
 	log, _ := look.ParseIdentity(cfg.LogID)
-	return &Pass{cfg: cfg, d: d, stream: log.Stream, pace: newPace(cfg), wake: make(chan struct{}, 1), ownDue: make(chan struct{}, 1), sessions: make(map[string]*session)}
+	return &Pass{cfg: cfg, d: d, stream: log.Stream, pace: newPace(cfg), wake: make(chan struct{}, 1), ownDue: make(chan struct{}, 1), sessions: make(map[string]*session), on: make(map[string]*session)}
 }
 
 // Join brings a session that is behind, or brings it again: its mail starts at mark.LogSeq, which counts
@@ -187,6 +188,7 @@ func (p *Pass) Join(name string, mark native.FanoutBehind, turn uint64) error {
 	s := newSession(name, mark, turn, p.cfg.Clock.Now())
 	s.after = p.passes
 	s.near = mark.Reason == native.FanoutBehindMailWaited && mark.LogSeq+p.cfg.JoinDistance >= mark.ListLogSeq && mark.LogSeq <= mark.ListLogSeq+p.cfg.JoinDistance
+	delete(p.on, name)
 	p.sessions[name] = s
 	p.arrived = append(p.arrived, s)
 	p.wakeUp(s)
@@ -197,11 +199,8 @@ func (p *Pass) Join(name string, mark native.FanoutBehind, turn uint64) error {
 func (p *Pass) Values() Values {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	v := Values{Behind: len(p.sessions), Passes: p.passes, Blocks: p.blocks}
+	v := Values{Behind: len(p.sessions), OnPass: len(p.on), Passes: p.passes, Blocks: p.blocks}
 	for _, s := range p.sessions {
-		if s.on {
-			v.OnPass++
-		}
 		if at := s.owedSince(p.readSeq, p.readAt); s.late() && at != 0 && (v.Late == 0 || at < v.Late) {
 			v.Late = at
 		}

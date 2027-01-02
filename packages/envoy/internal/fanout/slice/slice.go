@@ -40,6 +40,9 @@ type Config struct {
 	RecordsID string
 	// Window is how many log messages above its place the slice reads: 10,000.
 	Window int
+	// FullFor is how long the slice has read as far ahead as it may while nothing was completed at its place,
+	// before it sets the sessions aside that hold it there: 5 s.
+	FullFor time.Duration
 	// RowWrites is how many sessions' rows are written at once: 64.
 	RowWrites int
 	// QuietReads is how many quiet sessions' newest copies are read at once before their first row write, and how
@@ -63,6 +66,9 @@ type Config struct {
 func (c Config) withDefaults() Config {
 	if c.Window <= 0 {
 		c.Window = logread.DefaultWindow
+	}
+	if c.FullFor <= 0 {
+		c.FullFor = 5 * time.Second
 	}
 	if c.RowWrites <= 0 {
 		c.RowWrites = 64

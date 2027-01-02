@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/slice/core.go
++++ b/packages/envoy/internal/fanout/slice/core.go
+@@ -337,7 +337,7 @@
+ 	if c.full.madeRoom {
+ 		return
+ 	}
+-	if rest := c.cfg.FullFor - c.clock().since(c.full.since); rest > 0 {
++	if rest := c.cfg.FullFor - c.clock().since(c.full.since); rest > c.cfg.FullFor {
+ 		if !c.full.waits {
+ 			c.full.waits = true
+ 			time.AfterFunc(rest, func() { c.r.queue.put(func() { c.full.waits = false }) })

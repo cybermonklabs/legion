@@ -42,13 +42,14 @@ type core struct {
 	sessions         map[string]*session
 	front            *frontier
 
-	arrived        []route.Message
-	retrying       bool
-	read, applied  uint64
-	log, mail      *reading
-	limit, roomFor uint64
-	stand          *native.FanoutStop
-	ending         *ending
+	arrived       []route.Message
+	retrying      bool
+	read, applied uint64
+	log, mail     *reading
+	limit         uint64
+	full          fullWindow
+	stand         *native.FanoutStop
+	ending        *ending
 
 	rowsOpen int
 	rowQueue []*session
@@ -110,6 +111,12 @@ type core struct {
 	forged    forgedLine
 	stoodAt   map[string]uint64
 	step      time.Duration
+}
+
+type fullWindow struct {
+	next            uint64
+	since           moment
+	madeRoom, waits bool
 }
 
 func newCore(r *Runner) *core {
@@ -321,10 +328,23 @@ func (c *core) pump() {
 
 func (c *core) makeRoom() {
 	from := c.front.p.LogSeq
-	if c.read < from+uint64(c.cfg.Window) || c.roomFor == from+1 || len(c.short) > 0 {
+	if c.read < from+uint64(c.cfg.Window) || len(c.short) > 0 {
 		return
 	}
-	c.roomFor = from + 1
+	if c.full.next != from+1 {
+		c.full.next, c.full.since, c.full.madeRoom = from+1, c.clock(), false
+	}
+	if c.full.madeRoom {
+		return
+	}
+	if rest := c.cfg.FullFor - c.clock().since(c.full.since); rest > 0 {
+		if !c.full.waits {
+			c.full.waits = true
+			time.AfterFunc(rest, func() { c.r.queue.put(func() { c.full.waits = false }) })
+		}
+		return
+	}
+	c.full.madeRoom = true
 	half := from + uint64(c.cfg.Window+1)/2
 	for _, s := range c.sessions {
 		if s.holdsUpTo(half) {

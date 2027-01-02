@@ -628,7 +628,7 @@ type running struct {
 
 func (r *rig) runner(start Start, set func(*Config, *Dependencies)) *running {
 	r.t.Helper()
-	cfg := Config{Slice: r.slice, RecordsID: fanouttest.FixtureRecordsID, PlaceEvery: 20 * time.Millisecond, RetryEvery: 20 * time.Millisecond}
+	cfg := Config{Slice: r.slice, RecordsID: fanouttest.FixtureRecordsID, FullFor: 20 * time.Millisecond, PlaceEvery: 20 * time.Millisecond, RetryEvery: 20 * time.Millisecond}
 	d := Dependencies{
 		Log: r.js, Mailboxes: r.js, State: r.states, Writer: r.writer(r.conn, copywrite.Config{}),
 		OwnCopies: r.ownCopies(look.NewJudge()), Look: r.look(r.stores), Lists: rigLists{}, Visible: fanouttest.FixtureVisibility{},

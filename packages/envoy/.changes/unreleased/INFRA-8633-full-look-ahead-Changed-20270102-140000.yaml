@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  After a takeover, fan-out no longer sets sessions aside whose copies only wait for their turn. It reads at
+  most 10,000 messages ahead. Once it had, it set each session aside that held it there, and such a session
+  waited for its turn in the paced passes over the old log. Now it does so only after it has completed
+  nothing for 5 seconds. So a session whose copy the mailboxes' server does not answer holds the others up
+  for 5 seconds longer.
+time: 2027-01-02T14:00:00Z
+custom:
+  Issue: INFRA-8633

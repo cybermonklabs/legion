@@ -228,7 +228,9 @@ Any other row ends `Run` with `ErrRowContradicts`.
 
 A copy that the mailboxes refuse puts its session behind at once.
 A full mailbox store therefore stops no slice, and a session without mail stays untouched.
-A copy that is slow, or that the copy writer still repeats for want of an answer, puts its session behind when the slice has read its whole look-ahead.
+A copy that is slow, or that the copy writer still repeats for want of an answer, puts its session behind when the slice has read its whole look-ahead and then completed no message at its place for `Config.FullFor`.
+With each message completed there, that time starts again.
+After a takeover the look-ahead is full at once, although the store answers every copy, and a session set aside then waits for its turn in the paced passes over the old log.
 The mark names the first message whose copy is not stored, and the list that counts there.
 A mark's number never moves without its list.
 Where the slice does not know the list that counts at the new number, a lowered mark goes no lower than its own list counts, and a raised one names the next list that the slice knows, from which the pass finds the one that counts.

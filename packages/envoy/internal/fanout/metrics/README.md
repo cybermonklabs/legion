@@ -19,7 +19,7 @@ Every series has the label `partition`, the decimal number of the slice.
 
 | `cause` of a session set aside | What made the slice set it aside |
 | --- | --- |
-| `window_full` | The slice had read as far ahead of the session's oldest open copy as it may |
+| `window_full` | The slice had read as far ahead of the session's oldest open copy as it may, and no message was completed at its place for 5 seconds |
 | `mailbox_refuses` | The mailbox store refused a copy |
 | `copy_unclear` | Nothing said whether a copy stands: the mailbox contradicts the newest one, or the writer ended without an answer |
 | `rights_unreadable` | The rights or lists that decide whether the session may have a message could not be read |

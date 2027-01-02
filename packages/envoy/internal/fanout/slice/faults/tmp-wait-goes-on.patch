@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/fanout/slice/core.go
++++ b/packages/envoy/internal/fanout/slice/core.go
+@@ -332,7 +332,10 @@
+ 		return
+ 	}
+ 	if c.full.next != from+1 {
+-		c.full.next, c.full.since, c.full.madeRoom = from+1, c.clock(), false
++		if c.full.next == 0 {
++			c.full.since = c.clock()
++		}
++		c.full.next, c.full.madeRoom = from+1, false
+ 	}
+ 	if c.full.madeRoom {
+ 		return

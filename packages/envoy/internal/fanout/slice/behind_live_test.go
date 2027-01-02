@@ -229,6 +229,86 @@ func (v unreadableRights) Judge(j route.Judgement) visible.Verdict {
 	return v.Visibility.Judge(j)
 }
 
+func TestASliceThatStartsFarBehindSetsNobodyAsideWhileTheStoreAnswers(t *testing.T) {
+	const window, sessions = 16, 50
+	rig := newRig(t)
+	rig.servedOnce(sessions)
+	var mail []uint64
+	for n := range sessions {
+		mail = append(mail, rig.mail(rig.name(n), "while nobody serves the slice"))
+	}
+	run := rig.served(rig.take("second"), func(cfg *Config, _ *Dependencies) { cfg.Window, cfg.FullFor = window, time.Minute })
+	release := make(chan struct{})
+	var releasing sync.Once
+	defer releasing.Do(func() { close(release) })
+	run.holds.afterCopy = func(string, uint64) { <-release }
+	run.begin()
+	run.reads(mail[window-1])
+	run.inCore(func() {})
+	releasing.Do(func() { close(release) })
+	for n, seq := range mail {
+		rig.untilCopied(rig.name(n), seq)
+	}
+	if aside := run.Counts().SetAside; len(aside) != 0 {
+		t.Errorf("a slice that starts %d messages behind, and reads %d ahead, set sessions aside: %v", sessions, window, aside)
+	}
+}
+
+func TestAFullLookAheadSetsASessionAsideOnlyOnceItsPlaceStoodStill(t *testing.T) {
+	const window = 4
+	rig := newRig(t)
+	slow, silent, other := rig.name(0), rig.name(1), rig.name(2)
+	for _, session := range []string{slow, silent, other} {
+		rig.list(session)
+	}
+	var marks <-chan marked
+	run := rig.runner(rig.start("first"), func(cfg *Config, d *Dependencies) {
+		cfg.Window, cfg.FullFor = window, 5*time.Minute
+		marks = tellMarks(d)
+	})
+	var clocks twoClocks
+	run.core.clock = clocks.now
+	answers := map[string]chan struct{}{slow: make(chan struct{}), silent: make(chan struct{})}
+	defer close(answers[silent])
+	run.holds.afterCopy = func(session string, _ uint64) {
+		if answer := answers[session]; answer != nil {
+			<-answer
+		}
+	}
+	run.begin()
+	full := func(last uint64) {
+		t.Helper()
+		run.reads(last)
+		run.inCore(func() {})
+	}
+	passes := func(minutes int) {
+		t.Helper()
+		clocks.run.Add(int64(time.Duration(minutes) * time.Minute))
+		run.inCore(func() {})
+		run.inCore(func() {})
+	}
+	late, owed := rig.mail(slow, "answered late"), rig.mail(silent, "never answered")
+	rig.mail(other, "above both")
+	full(rig.mail(other, "fills the look-ahead"))
+	passes(4)
+	close(answers[slow])
+	rig.passed(late)
+	last := rig.mail(other, "fills it again")
+	full(last)
+	passes(4)
+	if aside := run.Counts().SetAside; len(aside) != 0 {
+		t.Fatalf("4 minutes after the slice's place moved, with 5 to wait, it set sessions aside: %v", aside)
+	}
+	passes(2)
+	if m := testwait.Receive(t, "the silent session to be marked", marks); m.session != silent || m.mark.LogSeq != owed {
+		t.Fatalf("%s is marked with %+v, want %s at message %d", m.session, m.mark, silent, owed)
+	}
+	rig.passed(last)
+	if got, want := run.Counts().SetAside, map[string]int64{"window_full": 1}; !maps.Equal(got, want) {
+		t.Errorf("the slice set aside %v, want %v", got, want)
+	}
+}
+
 func TestASlowCopyHoldsTheSliceOnlyUpToItsLookAhead(t *testing.T) {
 	rig := newRig(t)
 	slow, other, unreadable := rig.name(0), rig.name(1), rig.name(2)

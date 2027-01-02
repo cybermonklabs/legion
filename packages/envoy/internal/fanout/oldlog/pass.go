@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -203,8 +204,8 @@ func (p *Pass) givesWay(next uint64) bool {
 	for _, s := range p.sessions {
 		waits = waits || s.near && s.waits(readable, now) && s.from > next+p.cfg.JoinDistance
 	}
-	for _, s := range p.sessions {
-		if waits && s.on {
+	if waits {
+		for _, s := range p.on {
 			s.after = p.passes + 1
 		}
 	}
@@ -252,6 +253,9 @@ func (p *Pass) boardBy(ctx context.Context, routes *route.State, s *session, ent
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	s.on, s.noRights, s.prepaid, s.after = true, false, false, p.passes+1
+	if p.sessions[s.name] == s {
+		p.on[s.name] = s
+	}
 	return true
 }
 
@@ -299,7 +303,8 @@ func (p *Pass) follow(ctx context.Context, routes *route.State, m route.Message,
 	}
 	for _, s := range follows {
 		p.mu.Lock()
-		s.on, s.from, s.fromAt = false, m.Seq+1, m.StoredAt
+		p.leaveLocked(s)
+		s.from, s.fromAt = m.Seq+1, m.StoredAt
 		p.mu.Unlock()
 		p.boardBy(ctx, routes, s, entries, err)
 	}
@@ -323,7 +328,8 @@ func (p *Pass) give(m route.Message, verdict route.Verdict, owes func(name strin
 	p.mu.Lock()
 	for _, name := range verdict.Behind {
 		if s := owes(name, m.Seq); s != nil {
-			s.on, s.from, s.fromAt = false, m.Seq, m.StoredAt
+			p.leaveLocked(s)
+			s.from, s.fromAt = m.Seq, m.StoredAt
 			s.noRights, s.notBefore = true, p.cfg.Clock.Now().Add(p.cfg.RetryEvery)
 		}
 	}
@@ -354,7 +360,8 @@ func (p *Pass) give(m route.Message, verdict route.Verdict, owes func(name strin
 		s := p.sessions[name]
 		sessions[i] = s
 		if s.unwritten >= p.cfg.Unwritten {
-			s.on, s.from, s.fromAt = false, m.Seq+1, m.StoredAt
+			p.leaveLocked(s)
+			s.from, s.fromAt = m.Seq+1, m.StoredAt
 		}
 	}
 	p.mu.Unlock()
@@ -397,7 +404,8 @@ func (p *Pass) handBack(ctx context.Context, through uint64) (uint64, error) {
 			return read, nil
 		}
 		p.mu.Lock()
-		s.on, s.joined = false, joined
+		p.leaveLocked(s)
+		s.joined = joined
 		if err != nil || len(s.handed) == 0 {
 			p.dropLocked(s)
 		}
@@ -452,12 +460,13 @@ func (p *Pass) beginPass() {
 func (p *Pass) endPass() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, s := range p.sessions {
-		if s.on && p.readSeq >= s.from {
+	for _, s := range p.on {
+		if p.readSeq >= s.from {
 			s.from, s.fromAt = p.readSeq+1, p.readAt
 		}
 		s.on = false
 	}
+	clear(p.on)
 	p.readSeq, p.readAt = 0, 0
 }
 
@@ -494,29 +503,25 @@ func (p *Pass) owes(name string, seq uint64) *session {
 func (p *Pass) empty() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, s := range p.sessions {
-		if s.on {
-			return false
-		}
-	}
-	return true
+	return len(p.on) == 0
 }
 
 func (p *Pass) boarded() []*session {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	var on []*session
-	for _, s := range p.sessions {
-		if s.on {
-			on = append(on, s)
-		}
+	return slices.SortedFunc(maps.Values(p.on), func(a, b *session) int { return cmp.Compare(a.name, b.name) })
+}
+
+func (p *Pass) leaveLocked(s *session) {
+	s.on = false
+	if p.on[s.name] == s {
+		delete(p.on, s.name)
 	}
-	slices.SortFunc(on, func(a, b *session) int { return cmp.Compare(a.name, b.name) })
-	return on
 }
 
 func (p *Pass) dropLocked(s *session) {
 	if p.sessions[s.name] == s {
 		delete(p.sessions, s.name)
+		delete(p.on, s.name)
 	}
 }
