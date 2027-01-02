@@ -400,6 +400,12 @@ func (s *nestedScenario) addJoinAndRefuseOtherVersions() (string, composedPull) 
 			{"task": "j", "reason": "The first join lacks the second input."},
 			{"task": "j-check", "reason": "It checked the join that lacks the second input."},
 		}
+		const tag = "nested-first-join"
+		git.Run(f.gitHome.Dir(), "git", "update-ref", "refs/tags/"+tag, s.wrongPull.head)
+		f.pullObservations.Store("/repos/"+composedSourceRepo+"/git/ref/tags/"+tag,
+			map[string]any{"ref": "refs/tags/" + tag, "object": map[string]string{"type": "commit", "sha": s.wrongPull.head}})
+		body["archives"] = []report.TaskArchive{{Task: f.workflow("first-join-archive", s.child.Key).slot(t, "j").Key,
+			Repository: composedSourceRepo, Tag: tag, Commit: s.wrongPull.head}}
 	}
 	f.selectAs("child-plan-with-join", s.childTeam, s.child.Key, s.childPlan, body, http.StatusOK)
 	selected := f.workflow("child-join-selected", s.child.Key)

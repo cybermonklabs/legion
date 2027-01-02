@@ -134,6 +134,7 @@ func composedNestedAcceptance(t *testing.T) {
 	owner := composedTaskAs(composedReviewOwner, "acceptance", "j-check")
 	owner["agent"], owner["attests"] = "owner", []string{"j-check"}
 	pull := n.joined("accepted", owner)
+	f.workerRuntimes[f.home].ScriptPodRepository(f.home.architectToken(n.child.Key), composedSourceRepo)
 	f.home.boot()
 	n.admit()
 	prompts := f.watchOwnerPrompts(n.child.Key)
@@ -280,11 +281,15 @@ func composedNestedFreshCopies(t *testing.T) {
 	if closed := f.readClose("cancelled-child", cancelled.child.Key); closed.State != "closed" || closed.Disposition == nil || *closed.Disposition != "cancelled" {
 		t.Fatalf("the parent's architect did not cancel the child: %s, %+v", answer, closed)
 	}
+	var seen string
 	if testwait.Holds(2*time.Second, testwait.Poll, func() bool {
 		h := f.workflow("cancelled-child-parent", cancelled.parent.Key).slot(t, "h")
-		return h.Ready || h.Attempt != "" || nestedDelegated(f, "cancelled-child-delegated", cancelled.parent.Key, cancelled.child.Key).ChildClosedSeq != nil
+		delegated := nestedDelegated(f, "cancelled-child-delegated", cancelled.parent.Key, cancelled.child.Key)
+		slots, _ := json.Marshal(map[string]any{"h": h, "f": delegated})
+		seen = string(slots)
+		return h.Ready || h.Attempt != "" || delegated.State == "done" || delegated.ChildClosedSeq != nil
 	}) {
-		t.Fatal("the cancelled child completed the delegated task f or started h")
+		t.Fatalf("the cancelled child completed the delegated task f or started h: %s", seen)
 	}
 	f.finish(append(twice.starts, cancelled.starts...), twice.receipts)
 }
