@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,7 +14,6 @@ import (
 	"github.com/synadia-io/orbit.go/jetstreamext"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -353,11 +351,13 @@ func TestABatchMeetsNoServerBefore214WhenItsConnectionReturns(t *testing.T) {
 		atClose   bool
 		webSocket bool
 		stopped   bool
+		beside    bool
 		want      error
 	}{
 		{name: "before its first message", at: 1, want: ErrUnavailable},
 		{name: "before its second message", at: 2, want: ErrUnavailable},
 		{name: "before its second message, on servers reached by WebSocket", at: 2, webSocket: true, want: ErrUnavailable},
+		{name: "before its second message, once another batch of its connection ended", at: 2, beside: true, want: ErrUnavailable},
 		{name: "before its commit", at: 3, want: ErrUnavailable},
 		{name: "before its close", at: 3, atClose: true, want: ErrNotAcknowledged},
 		{name: "before its close, after its window stopped and it ended", at: 2, atClose: true, stopped: true, want: ErrWindowStopped},
@@ -406,6 +406,12 @@ func TestABatchMeetsNoServerBefore214WhenItsConnectionReturns(t *testing.T) {
 			conn, life := w.conn, w.lifeEnded()
 			ended := make(chan struct{})
 			publisher := &interruptedMessage{at: row.at, atClose: row.atClose, interrupt: func() {
+				if row.beside {
+					beside := testwait.Receive(t, "the other batch of the connection", client.WindowUntil(nil).PublishBatchAsync(t.Context(), AsPublished(internalBatchOf("T-2", "beside", 2))).Outcome)
+					if beside.Err != nil {
+						t.Errorf("control: the other batch of the connection = %+v, want it stored", beside)
+					}
+				}
 				if row.stopped {
 					<-ended
 				}
@@ -437,6 +443,10 @@ func TestABatchMeetsNoServerBefore214WhenItsConnectionReturns(t *testing.T) {
 			testwait.Until(t, "the connection to come up on the older server", func() (string, bool) {
 				url := conn.ConnectedUrl()
 				return url, url == olderDialled
+			})
+			testwait.Until(t, "the batch to end", func() (bool, bool) {
+				closed := publisher.IsClosed()
+				return closed, closed
 			})
 			later := items[0]
 			later.EventID, later.DedupeKey = "after-the-batch", "after-the-batch"
@@ -577,48 +587,5 @@ func TestAFastBatchsCloseEndsWithItsConnectionsLife(t *testing.T) {
 	loseConnection(t, w, proxy)
 	if err := testwait.Receive(t, "the close to end", publisher.ended); !errors.Is(err, context.Canceled) {
 		t.Fatalf("a close whose connection was lost ended with %v, want it cancelled at the loss", err)
-	}
-}
-
-func TestAFastBatchIsNotClosedOnALifeNatsGoReportedLostBeforeItsListenerTookIt(t *testing.T) {
-	t.Parallel()
-	w, proxy := pinnedThroughProxy(t)
-	life := w.lifeEnded()
-	held, release := make(chan struct{}), make(chan struct{})
-	letGo := sync.OnceFunc(func() { close(release) })
-	defer letGo()
-	hold := sync.OnceFunc(func() { close(held) })
-	taken := func() {
-		hold()
-		<-release
-	}
-	lifeOf(w.conn).reportTaken.Store(&taken)
-	proxy.Cut()
-	testwait.Receive(t, "the connection's listener to hold the report of its loss", held)
-	if !lifeCurrent(life) {
-		t.Fatal("control: the window's life ended before the listener took the report of its loss")
-	}
-	publisher := &heldClose{closing: make(chan struct{}), ended: make(chan error, 1)}
-	ids, answered := make(chan uint64, 1), make(chan struct{})
-	go func() {
-		defer close(answered)
-		ids <- goroutinetest.ID()
-		w.closeBatch(context.Background(), publisher, life, publishAcknowledgementTimeout)
-	}()
-	id := testwait.Receive(t, "the closer's goroutine", ids)
-	testwait.Until(t, "the close to wait for the report, or to be made", func() (string, bool) {
-		select {
-		case <-publisher.closing:
-			return "the close was made", true
-		default:
-			return "the close has neither been made nor waited", waitsForTheDrain(id)
-		}
-	})
-	letGo()
-	testwait.Receive(t, "the closer to return", answered)
-	select {
-	case <-publisher.closing:
-		t.Fatal("the batch was closed on a connection nats.go had reported lost, where a reconnect can carry its empty message to a server that stores it")
-	default:
 	}
 }

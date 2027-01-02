@@ -254,6 +254,13 @@ func (s *roleSend) keptByAnEarlierTry() (*keptRoleCopy, error) {
 			if errors.Is(err, nats.ErrMsgNotFound) {
 				break
 			}
+			var awaited *keptWalkAwaited
+			if errors.As(err, &awaited) {
+				cfg.roleKeepDrains.walks.ask(awaited)
+				if awaitKeptLane(ctx, cfg.clk(), time.Time{}, awaited.news) {
+					continue
+				}
+			}
 			if err != nil {
 				return nil, fmt.Errorf("read role %s's kept messages: %w", s.role, err)
 			}
@@ -293,7 +300,9 @@ func (s *roleSend) behindKept(ctx context.Context) bool {
 		s.older = nil
 		return false
 	}
-	s.older = older
+	if s.older == nil || older.err == nil {
+		s.older = older
+	}
 	if !s.handingOver && !older.claimed {
 		s.handingOver = startKeptRoleDrainWhereNoneRuns(*s.d.delivery, s.role)
 	}
@@ -306,15 +315,24 @@ func (s *roleSend) readOlderKept(ctx context.Context) (*olderKept, error) {
 	if err != nil || !head.left {
 		return nil, err
 	}
+	if s.older != nil && s.older.err == nil && s.older.stored.Sequence <= head.cursor.Kept {
+		s.older = nil
+	}
 	stored, searched, err := nextKeptCopyOn(ctx, cfg, lane, head.cursor.Kept, s.searched)
 	s.searched = searched
+	claimed := head.cursor.ClaimOutstanding(head.written, s.d.delivery.now)
+	var awaited *keptWalkAwaited
+	if errors.As(err, &awaited) {
+		cfg.roleKeepDrains.walks.ask(awaited)
+		return &olderKept{claimed: claimed, err: err}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	if checked, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data); refusal == "" && bus.MsgIDKey(checked.Envelope()) == bus.MsgIDKey(s.item) {
 		return nil, nil
 	}
-	return &olderKept{stored: stored, claimed: head.cursor.ClaimOutstanding(head.written, s.d.delivery.now)}, nil
+	return &olderKept{stored: stored, claimed: claimed}, nil
 }
 
 func (s *roleSend) passUnreadKept(err error) {

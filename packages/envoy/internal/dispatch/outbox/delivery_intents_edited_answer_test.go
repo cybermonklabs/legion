@@ -422,7 +422,7 @@ func TestAnIntentPastItsWindowTriesAgainAfterTheDatabaseFailedOnce(t *testing.T)
 		`create sequence settle_tries`,
 		`create function fail_first_settle() returns trigger language plpgsql as $$ begin
 			if nextval('settle_tries') = 1 then
-				raise exception 'the server is shutting down' using errcode = '57P01';
+				raise exception 'the server is shutting down' using errcode = 'admin_shutdown';
 			end if;
 			return new;
 		end $$`,

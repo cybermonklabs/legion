@@ -20,12 +20,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
 	servedRole     = "legion-test-planner"
+	controllerRole = "legion-test-controller"
 	roleHolder     = "s-role-holder"
 	keptEnvelope   = "kept-copy-envelope"
 	receiptTimeout = "The listener didn't answer within the send window; the message may already have been delivered."
@@ -45,6 +47,15 @@ func holds(session string, capabilities ...string) http.HandlerFunc {
 	}
 }
 
+// holdsNoLonger answers that role's holder is session, which is gone.
+func holdsNoLonger(session string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"role": servedRole, "holder": session, "holder_state": envoy.StateGone, "last_seen": apitest.ReadAsBeforeLastSeen,
+		})
+	}
+}
+
 // postRig relays posts to a role that nobody holds and that a daemon answers for, so the listener keeps
 // each one. The listener runs during before it answers.
 type postRig struct {
@@ -52,6 +63,7 @@ type postRig struct {
 	database    *store.Store
 	server      *api.ServerForTest
 	issue       string
+	listener    string
 	during      func()
 	publishKeys chan string
 }
@@ -83,6 +95,7 @@ func newPostRig(t *testing.T) *postRig {
 		})
 	}))
 	testcleanup.Add(t, listener.Close)
+	rig.listener = listener.URL
 	var deps core.Deps
 	rig.handler, rig.database, deps = testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun})
 	rig.server = testserver.DirectServer(deps)
@@ -125,7 +138,7 @@ func (rig *postRig) endKept(t *testing.T, post listenerwire.DispatchPost, forwar
 func (rig *postRig) onDocument(t *testing.T, post listenerwire.DispatchPost) model.Artifact {
 	t.Helper()
 	document := testserver.CreateProjectDocument(t, rig.handler, "TEST", "Notes "+post.ID, "For the role.\n")
-	rig.Exec(t, `update comments set issue_key = null, artifact_id = $2 where id = $1`, post.ID, document.ID)
+	facts.ExecItems(t, rig.database.Pool, `update comments set issue_key = null, artifact_id = $2 where id = $1`, post.ID, document.ID)
 	return document
 }
 
@@ -251,12 +264,27 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 			`, post.ID, written, firstTried)
 		}
 	}
+	lostAfterAFailedTry := func(t *testing.T, rig *postRig, post listenerwire.DispatchPost) {
+		rig.Exec(t, `
+			update delivery_intents set attempt_count = 1, last_error = 'envoy listener: no answer', first_tried_at = now() where post_id = $1
+		`, post.ID)
+		rig.Exec(t, `
+			create function refuse_the_record() returns trigger language plpgsql as $$ begin raise exception 'the process is gone'; end $$;
+			create trigger refuse_the_record before update of state on delivery_intents for each row execute function refuse_the_record()
+		`)
+		if err := testserver.RelayOnce(t, rig.server, rig.database, post.ID); err == nil || !strings.Contains(err.Error(), "the process is gone") {
+			t.Fatalf("the relay that cannot record its send answered %v, want the record's failure", err)
+		}
+		rig.Exec(t, `drop trigger refuse_the_record on delivery_intents`)
+		neverAnswered("25 hours", "24 hours")(t, rig, post)
+	}
 	const (
 		sendAgain = "To deliver it, find the session that should hold this role, and send it the work again."
 		lookFirst = rolesend.MayHaveArrivedAdvice
 	)
 	for _, row := range []struct {
 		name      string
+		role      string
 		arrange   func(*testing.T, *postRig, listenerwire.DispatchPost)
 		want      string
 		wantState string
@@ -276,9 +304,16 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 			pastTheLimit(0, "")(t, rig, post)
 		}, want: "Dispatch did not deliver POST to the role `ROLE`. It was never tried, and Dispatch stopped at STOPPED: " +
 			"it could not be sent within 24 hours of its write. " + sendAgain},
-		{name: "first tried in its first day, and never answered", arrange: neverAnswered("25 hours", "24 hours"), wantState: model.IntentQueued},
-		{name: "first tried after its first day, and never answered", arrange: neverAnswered("70 hours", "40 hours"), wantState: model.IntentQueued},
-		{name: "first try with no answer beyond the duplicate window", arrange: neverAnswered("110 hours", "75 hours"), wantState: model.IntentPending},
+		{name: "first tried in its first day, and never answered", arrange: neverAnswered("25 hours", "24 hours"),
+			want: "Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
+				"no try was answered within 24 hours of its write. " + lookFirst},
+		{name: "a failed try, then one whose record was lost", arrange: lostAfterAFailedTry,
+			want: "Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
+				"no try was answered within 24 hours of its write. " + lookFirst},
+		{name: "first tried after its first day, and never answered", arrange: neverAnswered("73 hours", "40 hours"),
+			want: "Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
+				"no try was answered within 72 hours of its write. " + lookFirst},
+		{name: "a controller's first try with no answer beyond the duplicate window", role: controllerRole, arrange: neverAnswered("110 hours", "75 hours"), wantState: model.IntentPending},
 		{name: "tried by a build that did not record when", arrange: pastTheLimit(3, "envoy listener: no answer"),
 			want: "Dispatch did not deliver POST to the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED: " +
 				"envoy listener: no answer. " + sendAgain},
@@ -291,7 +326,12 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 				t.Parallel()
 				rig := newPostRig(t)
 				kind, _, onDocument := strings.Cut(place, " on ")
-				post := rig.Seed(t, kind)
+				var post listenerwire.DispatchPost
+				if row.role != "" {
+					post = testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, kind, "role:"+row.role).Post
+				} else {
+					post = rig.Seed(t, kind)
+				}
 				owner, about := rig.issue, "dispatch://"+rig.issue
 				if onDocument {
 					document := rig.onDocument(t, post)
@@ -350,6 +390,18 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestATryWithoutACauseMayHaveArrived(t *testing.T) {
+	t.Parallel()
+	rig := newPostRig(t)
+	post := rig.Seed(t, listenerwire.DispatchPostComment)
+	rig.Exec(t, `update comment_deliveries set session_id = 's-gone' where comment_id = $1`, post.ID)
+	rig.Exec(t, `update delivery_intents set first_tried_at = now() where post_id = $1`, post.ID)
+	requireRelayed(t, rig.server, post.ID)
+	if got := core.DerefForTest(testserver.IntentOfPost(t, rig.database, post.ID).LastError); got != rolesend.UnconfirmedCause {
+		t.Errorf("the mention reads %q, want %q", got, rolesend.UnconfirmedCause)
 	}
 }
 

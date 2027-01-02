@@ -58,7 +58,7 @@ func reportsConnected(conn *nats.Conn) bool {
 func (c *Client) unreadBeforeSend(ctx context.Context, conn *nats.Conn) error {
 	if err := ctx.Err(); err != nil {
 		if c.lockHeld(ctx) && reportsConnected(conn) {
-			return err
+			return windowEndedBeforePublish{err}
 		}
 		return reconnectWaitEnded(ctx)
 	}
@@ -123,6 +123,17 @@ func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFu
 		}
 	}()
 	return bounded, func() { cancel(nil) }
+}
+
+func (w connWatch) takesTurn(ctx context.Context, turn chan<- struct{}) bool {
+	waits, stop := w.bound(ctx)
+	defer stop()
+	select {
+	case turn <- struct{}{}:
+		return true
+	case <-waits.Done():
+		return false
+	}
 }
 
 // EndsWithConnection returns ctx, ended also once the connection that conn now has is lost or
@@ -378,6 +389,13 @@ func (c *Client) unsentAtLoss(ctx context.Context, conn *nats.Conn, subject stri
 		return fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, true))
 	}
 	return Reconnecting(nats.ErrConnectionReconnecting)
+}
+
+func (c *Client) endedBeforeSend(ctx context.Context, conn *nats.Conn, subject string) error {
+	if ctx.Err() != nil {
+		return c.unreadBeforeSend(ctx, conn)
+	}
+	return c.unsentAtLoss(ctx, conn, subject)
 }
 
 func (c *Client) refusedAtSend(subject string, err error) error {

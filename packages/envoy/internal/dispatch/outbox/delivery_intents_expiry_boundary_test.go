@@ -242,7 +242,7 @@ func TestAQueuedDeliberatePostRetriesItsLateFirst503AfterRestart(t *testing.T) {
 
 func TestDeliberateMailToAnAlreadyVacantRoleWaitsForItsFirstHolder(t *testing.T) {
 	t.Parallel()
-	const role, holder = "unclaimed-reviewer", "s-first-holder"
+	role, holder := contracts.ControllerRoleToken("unclaimed"), "s-first-holder"
 	clock := clocktest.Held()
 	listener := newStandInListener(t, map[string]string{holder: answersStored}, nil)
 	rig := newRelayRig(t, listener, func(input *api.DepsInput) { input.Clock = clock })
@@ -295,7 +295,8 @@ func TestVacantRoleKeepsDeliberateMailThroughItsOriginalWindow(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			const role, oldHolder, nextHolder = "vacant-reviewer", "s-before-gap", "s-after-gap"
+			role := contracts.ControllerRoleToken("vacant")
+			const oldHolder, nextHolder = "s-before-gap", "s-after-gap"
 			clock := clocktest.Held()
 			started := clock.Now()
 			listener := newStandInListenerWithRefusal(t, map[string]string{
@@ -464,7 +465,8 @@ func TestDeliberateRoleRetryKeepsTheOriginalKeyAndAttemptHistory(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			const role, former, successor = "returning-reviewer", "s-forgotten-holder", "s-current-holder"
+			role := contracts.ControllerRoleToken("returning")
+			const former, successor = "s-forgotten-holder", "s-current-holder"
 			listener := newStandInListener(t, map[string]string{former: answersRoleNotKept, successor: answersStored},
 				map[string]string{role: former})
 			clock := clocktest.Held()

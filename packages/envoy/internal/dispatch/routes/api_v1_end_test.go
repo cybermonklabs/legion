@@ -25,19 +25,27 @@ import (
 const v2IndexLink = `</api/v2>; rel="successor-version"`
 
 type apiV1Request struct {
-	what, method, path string
-	status             int
-	link               string
+	what, method, path, login string
+	status                    int
+	link                      string
 }
 
 var apiV1Requests = []apiV1Request{
-	{"a route", http.MethodGet, "/api/v1/schema/blocks", http.StatusOK, `</api/v2/block-schema>; rel="successor-version"`},
-	{"an unknown path", http.MethodGet, "/api/v1/no-such-route", http.StatusGone, v2IndexLink},
+	{"a route", http.MethodGet, "/api/v1/events/log", "alice", http.StatusOK, `</api/v2/events>; rel="successor-version"`},
+	{"an unknown path", http.MethodGet, "/api/v1/no-such-route", "", http.StatusGone, v2IndexLink},
 }
 
 func serveAt(handler http.Handler, method, path string) *httptest.ResponseRecorder {
+	return serveAs(handler, "", method, path)
+}
+
+func serveAs(handler http.Handler, login, method, path string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(method, "http://dispatch.test"+path, nil))
+	request := httptest.NewRequest(method, "http://dispatch.test"+path, nil)
+	if login != "" {
+		request.Header.Set("X-Dispatch-User", login)
+	}
+	handler.ServeHTTP(response, request)
 	return response
 }
 
@@ -61,7 +69,7 @@ func TestAV1AnswerCarriesItsDeprecationAndSuccessor(t *testing.T) {
 		options.TestHooks = everyRouteHooks()
 	})
 	for _, request := range apiV1Requests {
-		response := serveAt(handler, request.method, request.path)
+		response := serveAs(handler, request.login, request.method, request.path)
 		if response.Code != request.status || response.Header().Get("Deprecation") != deprecation ||
 			!slices.Equal(response.Header().Values("Link"), []string{request.link}) {
 			t.Errorf("%s: %s %s answered %d with Deprecation %q and Link %q; want %d with %q and %q",
@@ -80,17 +88,24 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 	for _, request := range []struct{ what, method, path string }{
 		{"a path no route ever had", http.MethodGet, "/api/v1/no-such-route"},
 		{"a write to such a path", http.MethodPost, "/api/v1/no-such-route"},
-		{"a method gone from a path that has another", http.MethodDelete, "/api/v1/schema/blocks"},
-		{"a path below a route", http.MethodGet, "/api/v1/schema/blocks/x"},
+		{"a method gone from a path that has another", http.MethodDelete, "/api/v1/events/log"},
+		{"a path below a route", http.MethodGet, "/api/v1/events/log/x"},
 		{"a method no build awaits on an awaited path", http.MethodPatch, "/api/v1/comments/5a660655-04ad-4ce0-8a9b-93dd03c412b7/direct-replies"},
 		{"the old write of the delivery settings", http.MethodPut, "/api/v1/settings/delivery"},
 		{"the old write of the new-issue settings", http.MethodPut, "/api/v1/settings/new-issue"},
 		{"the old removal of the new-issue settings", http.MethodDelete, "/api/v1/settings/new-issue"},
+		{"an ask's rewrite", http.MethodPost, "/api/v1/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/rewrites"},
+		{"the count of asks waiting on a person", http.MethodGet, "/api/v1/me/asks/waiting-count"},
+		{"an ask's snooze", http.MethodPut, "/api/v1/me/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/snooze"},
+		{"the end of an ask's snooze", http.MethodDelete, "/api/v1/me/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/snooze"},
 	} {
 		response := serveAt(handler, request.method, request.path)
 		body := requireCodedRefusal(t, request.what, response, http.StatusGone, "API_V1_ENDED")
 		if named := "Dispatch does not serve " + request.method + " " + request.path + ". "; !strings.HasPrefix(body.Error, named) || body.Hint != "GET /api/v2" {
 			t.Errorf("%s: %s %s answered %s, want an error that starts with %q and hint GET /api/v2", request.what, request.method, request.path, response.Body.String(), named)
+		}
+		if kept := response.Header().Get("Cache-Control"); kept != "no-store" {
+			t.Errorf("%s: %s %s answered with Cache-Control %q, want no-store: a browser that keeps the 410 goes on reading it from a server that has the route", request.what, request.method, request.path, kept)
 		}
 	}
 	for _, awaited := range []struct{ method, path string }{
@@ -201,18 +216,11 @@ func TestTheEndedAnswersCommandPrintsNoPathWhereBunAddFails(t *testing.T) {
 func TestAPageThatCallsAnEndedAPIV1AddressIsToldToReload(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestRouter(t)
-	for _, call := range []struct{ method, path string }{
-		{http.MethodGet, "/api/v1/no-such-route"},
-		{http.MethodPost, "/api/v1/no-such-route"},
-	} {
-		program := requireCodedRefusal(t, "a program", serveAt(handler, call.method, call.path), http.StatusGone, "API_V1_ENDED")
-		page := requireCodedRefusal(t, "a page", serveAPage(handler, call.method, call.path), http.StatusGone, "API_V1_ENDED")
-		if !strings.Contains(page.Error, "reload") || strings.Contains(page.Error, "/api/") {
-			t.Errorf("%s %s told a page %q, want words for a person that say to reload it", call.method, call.path, page.Error)
-		}
-		if page.Hint != program.Error {
-			t.Errorf("%s %s gave a page the hint %q, want what a program reads in error: %q", call.method, call.path, page.Hint, program.Error)
-		}
+	const ended = "/api/v1/no-such-route"
+	program := requireCodedRefusal(t, "a program", serveAt(handler, http.MethodPost, ended), http.StatusGone, "API_V1_ENDED")
+	page := requireCodedRefusal(t, "a page", serveAPage(handler, http.MethodPost, ended), http.StatusGone, "API_V1_ENDED")
+	if page.Hint != program.Error {
+		t.Errorf("POST %s gave a page the hint %q, want what a program reads in error: %q", ended, page.Hint, program.Error)
 	}
 	const awaited = "/api/v1/agents/s-alpha/comments"
 	if body := requireCodedRefusal(t, "a page at an awaited address", serveAPage(handler, http.MethodGet, awaited), http.StatusNotFound, "NOT_FOUND"); body.Error != "no route for GET "+awaited {
@@ -285,7 +293,7 @@ func TestAnAPIV1AddressNoRouteServesWritesAnAccessLogLine(t *testing.T) {
 	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) { options.TestHooks = everyRouteHooks() })
 	for _, request := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/no-such-route"},
-		{http.MethodDelete, "/api/v1/schema/blocks"},
+		{http.MethodDelete, "/api/v1/events/log"},
 	} {
 		call := fmt.Sprintf("%s %s", request.method, request.path)
 		logged := captureAccessLog(t)

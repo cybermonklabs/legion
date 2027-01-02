@@ -108,6 +108,15 @@ func heldKeeper() (*clocktest.Fake, ConnectOption) {
 	return keeps, WithKeepClock(keeps)
 }
 
+func controllerDeliveryGateOn() ConnectOption {
+	return WithEnvironment(func(key string) (string, bool) {
+		if key == ControllerDeliveryGateEnvVar {
+			return "on", true
+		}
+		return "", false
+	})
+}
+
 func firstKeeperPass(t *testing.T, client *Client, keeps *clocktest.Fake) {
 	t.Helper()
 	period := keeps.Now().Add(defaultKeepInterval)
@@ -248,6 +257,76 @@ func TestAStreamOfTheGenerationBeforeKeepsAllowBatched(t *testing.T) {
 			if row.retention == nats.InterestPolicy {
 				if _, err := js.ConsumerInfo(Stream, previous); !errors.Is(err, nats.ErrConsumerNotFound) {
 					t.Fatalf("after the start and a keeper pass the generation before's retention durable %s reads %v, want it deleted", previous, err)
+				}
+			}
+		})
+	}
+}
+
+// TestAStreamEitherGenerationElevenBuildWroteTakesBothChanges holds a stream that a build of
+// generation 11 wrote, with the private wake subject (PrivateLegionWakeSubjects) and no allow_atomic,
+// or with allow_atomic and no wake subject, at limits or interest retention, to this build's stream
+// after a start with the controller delivery gate on, and at interest retention the step that takes
+// the retention durable on (HoldRetention): every carried subject, allow_batched and allow_atomic
+// on, and a generation past 11. A build of generation 11 leaves only a stream of a higher
+// generation alone (newerBuild), and its write drops the change that the other build of generation
+// 11 made.
+func TestAStreamEitherGenerationElevenBuildWroteTakesBothChanges(t *testing.T) {
+	t.Parallel()
+	const priorGeneration = 11
+	wake := PrivateLegionWakeSubjects()
+	for _, row := range []struct {
+		name      string
+		wake      bool
+		atomic    bool
+		retention nats.RetentionPolicy
+	}{
+		{name: "with the wake subject at limits retention", wake: true, retention: nats.LimitsPolicy},
+		{name: "with allow_atomic at limits retention", atomic: true, retention: nats.LimitsPolicy},
+		{name: "with the wake subject at interest retention", wake: true, retention: nats.InterestPolicy},
+		{name: "with allow_atomic at interest retention", atomic: true, retention: nats.InterestPolicy},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url, conn, js := ownServer(t)
+			before := parseConnectOptions([]ConnectOption(nil)).streamConfig()
+			before.Retention = row.retention
+			before.Subjects = slices.DeleteFunc(slices.Clone(before.Subjects), func(subject string) bool { return subject == wake && !row.wake })
+			before.Metadata = map[string]string{
+				streamGenerationKey: strconv.Itoa(priorGeneration),
+				StreamIDMetadataKey: "made-at-generation-11",
+			}
+			if row.atomic {
+				before.Metadata[controllerDeliveryAtomicMetadata] = "1"
+			}
+			if _, err := js.AddStream(&before); err != nil {
+				t.Fatalf("make the stream as a build of generation %d wrote it: %v", priorGeneration, err)
+			}
+			changeServedStream(t, conn, func(config *jetstream.StreamConfig) {
+				config.AllowBatchPublish = true
+				config.AllowAtomicPublish = row.atomic
+			})
+			_, held := heldKeeper()
+			interest := row.retention == nats.InterestPolicy
+			client := startOwning(t, url, held, controllerDeliveryGateOn(), WithInterestRetention(interest))
+			if interest {
+				client.HoldRetention()
+			}
+			got := servedConfig(t, conn)
+			if generation := MetadataGeneration(got.Metadata, streamGenerationKey); generation <= priorGeneration {
+				t.Fatalf("after the upgrade the stream is generation %d, want past %d: a build of generation %d takes it as its own, and its write drops the other build's change",
+					generation, priorGeneration, priorGeneration)
+			}
+			if want := slices.Sorted(slices.Values(streamCarriedSubjects)); !slices.Equal(slices.Sorted(slices.Values(got.Subjects)), want) {
+				t.Fatalf("after the upgrade the stream carries %v, want %v", got.Subjects, want)
+			}
+			if !got.AllowBatchPublish || !got.AllowAtomicPublish || got.Metadata[controllerDeliveryAtomicMetadata] != "1" {
+				t.Fatalf("after the upgrade the stream serves allow_batched %t and allow_atomic %t with the atomic mark %q, want both on and the mark 1",
+					got.AllowBatchPublish, got.AllowAtomicPublish, got.Metadata[controllerDeliveryAtomicMetadata])
+			}
+			if interest {
+				if _, err := js.ConsumerInfo(Stream, RetentionDurable); err != nil {
+					t.Fatalf("after the upgrade the retention durable %s: %v", RetentionDurable, err)
 				}
 			}
 		})

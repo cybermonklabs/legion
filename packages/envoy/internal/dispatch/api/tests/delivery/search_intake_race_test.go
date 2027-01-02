@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -163,7 +164,7 @@ func searchIntakeRetriesClaimRead(t *testing.T, offline bool) {
 	lookupErr := errors.New("temporary controller claim read failure")
 	var claimsUnavailable, failedRead atomic.Bool
 	var guardedReads atomic.Int32
-	publisher := api.NewAgentPublishRecorder()
+	publisher := conversations.NewAgentPublishRecorder()
 	sessionEntry := readAsBeforeSession{capabilities: []string{"aside"}}
 	if offline {
 		sessionEntry.answer = readAsBeforeNoLiveSession
@@ -767,8 +768,7 @@ func TestSearchIntakeDowngradePreservesSettledHistory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = rig.database.Pool.Exec(t.Context(), string(data))
-		return err
+		return storetest.RunScript(t.Context(), rig.database.Pool, string(data))
 	}
 	for _, direction := range []string{"down", "up"} {
 		if err := migrate(direction); err != nil {

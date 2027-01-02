@@ -360,7 +360,7 @@ func (c *Client) PublishAutomaticEnvelopeUntil(ctx context.Context, session, sub
 
 func (c *Client) automaticDeliveryDeadline(deadline func() time.Time) func() error {
 	return func() error {
-		if deadline != nil && !c.windowTime().Now().Before(deadline()) {
+		if deadline != nil && !c.windowClock.Now().Before(deadline()) {
 			return ErrWindowDeadline
 		}
 		return nil

@@ -356,6 +356,7 @@ func TestProcessBatchRefusesToMarkStaleContentEmbedded(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update issues set title = $1 where key = 'STAL-1'`, "Changed title"); err != nil {
 		t.Fatalf("update title: %v", err)
 	}
+	enqueueIssueFixture(t, database.Pool, "STAL-1")
 	succeeded, permanent, err := commitEmbeddings(ctx, deps, []pendingRow{stale}, [][]float32{oneVector()})
 	if err != nil {
 		t.Fatalf("commitEmbeddings: %v", err)
@@ -367,7 +368,7 @@ func TestProcessBatchRefusesToMarkStaleContentEmbedded(t *testing.T) {
 		t.Errorf("pending after a stale commit = %d, want 1 (the new text is still unembedded)", got)
 	}
 	var snapshot string
-	if err := database.Pool.QueryRow(ctx, `select text_snapshot from embeddings where kind = 'issue' and id = 'STAL-1'`).Scan(&snapshot); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select text_snapshot from embedding_queue where kind = 'issue' and id = 'STAL-1'`).Scan(&snapshot); err != nil {
 		t.Fatalf("read snapshot: %v", err)
 	}
 	if snapshot != "Changed title" {
@@ -416,12 +417,14 @@ func TestRetryRowsMarksARowDeadAfterRepeatedPermanentFailuresAndStopsRetrying(t 
 	if _, err := database.Pool.Exec(ctx, `update issues set title = $1 where key = 'DEAD-1'`, "Recovered title"); err != nil {
 		t.Fatalf("update title: %v", err)
 	}
-	enqueueLegacyFixtures(t, database)
+	stop := headCoverageWorker(t, database, nil)()
+	waitForHeadCoverage(t, database)
+	stop()
 	if err := database.Pool.QueryRow(ctx, `select dead, dead_model from embedding_queue where kind = 'issue' and id = 'DEAD-1'`).Scan(&dead, &deadModel); err != nil {
 		t.Fatalf("read dead after recovery write: %v", err)
 	}
 	if dead || deadModel != nil {
-		t.Errorf("dead = %t, dead_model = %v after the row's own text changed; embeddings_enqueue should have cleared both", dead, deadModel)
+		t.Errorf("dead = %t, dead_model = %v after the row's own text changed; want both cleared", dead, deadModel)
 	}
 }
 
@@ -631,6 +634,8 @@ func TestProcessBatchNeverMarksARowPermanentWhenItsContextEndsMidBisection(t *te
 	}
 }
 
+const reservationUpdate = "update embeddings_rate_limit"
+
 func TestReserveTokensSharesItsBudgetAcrossConnections(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -648,12 +653,16 @@ func TestReserveTokensSharesItsBudgetAcrossConnections(t *testing.T) {
 
 	fake := newQueueClock(t, database)
 	start := fake.Now()
+	reservation := storetest.NewRunningStatements(reservationUpdate)
+	reserving := storetest.TracedStore(t, database, reservation)
 	reserved := make(chan struct{})
 	go func() {
 		defer close(reserved)
-		reserveTokens(ctx, Deps{Store: database, Clock: fake}, 2, ceiling)
+		reserveTokens(ctx, Deps{Store: reserving, Clock: fake}, 2, ceiling)
 	}()
-	storetest.WaitForLockWaiters(t, seed, 1)
+	if _, _, early := storetest.WaitForRunningQueuedBehind(t, seed, reservation, reserved); early {
+		t.Fatal("the reservation returned before it queued behind the seeded deficit's lock")
+	}
 	var seeded time.Time
 	if err := seed.QueryRow(ctx, `update embeddings_rate_limit set last_refill_at = clock_timestamp() returning last_refill_at`).Scan(&seeded); err != nil {
 		t.Fatalf("stamp the deficit's refill time: %v", err)
@@ -1016,7 +1025,7 @@ func TestProcessBatchStillDeadLettersAGenuinelyPoisonedRowAmongHealthyOnes(t *te
 	}
 	var dead bool
 	if err := database.Pool.QueryRow(context.Background(),
-		`select dead from embeddings where kind = 'issue' and id = 'POIS-4'`,
+		`select dead from embedding_queue where kind = 'issue' and id = 'POIS-4'`,
 	).Scan(&dead); err != nil {
 		t.Fatalf("read POIS-4: %v", err)
 	}
@@ -1433,8 +1442,9 @@ func TestRunReturnsWhenItsContextEndsDuringAStatement(t *testing.T) {
 	fake := newQueueClock(t, database)
 	loop := newScanLoop(fake)
 	parked := make(chan struct{})
+	scans := storetest.NewRunningStatements("where not q.dead and q.next_attempt_at <= now()")
 	stop := loop.start(t, ctx, withBeforeCoverageWait(t, Deps{
-		Store:    database,
+		Store:    storetest.TracedStore(t, database, scans),
 		Embedder: newSyncEmbedder(configuredIdentity),
 	}, closeOnceSettled(parked)))
 	testwait.Receive(t, "Run's coverage loop to report itself parked", parked)
@@ -1454,7 +1464,7 @@ func TestRunReturnsWhenItsContextEndsDuringAStatement(t *testing.T) {
 		t.Fatalf("the scan loop rests after the test's signal, want the scan the signal earns armed")
 	}
 	loop.fire(wait)
-	storetest.WaitForLockWaiters(t, hold, 1)
+	storetest.WaitForRunningQueuedBehind[struct{}](t, hold, scans, nil)
 
 	stop()
 	requireNoTimer(t, fake)

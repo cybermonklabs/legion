@@ -3,6 +3,8 @@ import {
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENCY_KEY_IN_FLIGHT,
+  USER_TURN_ACCEPT_TIMEOUT_MS,
 } from "@legion/contracts";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { type DispatchDelivery, renderInbound } from "@legion/envoy-client/delivery";
@@ -23,7 +25,6 @@ import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
   type RetainedUserTurnRequest,
-  USER_TURN_ACCEPT_TIMEOUT_MS,
   type UserTurnAcceptFrame,
   type UserTurnRefusal,
 } from "./accept-user-turn";
@@ -783,6 +784,81 @@ describe("a person's direct post", () => {
         },
       },
     ]);
+  });
+
+  // If this test fails because it is brittle, delete it.
+  test("a late take whose first answer is lost is the turn whenever Dispatch accepts it, up to the end that the take names", async () => {
+    const travelMs = 20;
+    for (const [frame, id, limitMs] of [
+      [personSends("Ship it?"), "message_id", USER_TURN_ACCEPT_TIMEOUT_MS.message],
+      [personPosts("Ship it?"), "comment_id", USER_TURN_ACCEPT_TIMEOUT_MS.comment],
+    ] as const) {
+      const lostTimes = [limitMs - 2_000 - 4 * travelMs];
+      for (let lostAt = 0; lostAt < limitMs - 1_000; lostAt += 250) lostTimes.push(lostAt);
+      for (const lostAt of lostTimes) {
+        let at = 0;
+        let prefer: string | undefined;
+        let acceptedAt = 0;
+        const now = spyOn(performance, "now").mockImplementation(() => at);
+        const fetchImpl = (async (_input: string | URL | Request, init?: RequestInit) => {
+          at += travelMs;
+          if (prefer === undefined) {
+            prefer = new Headers(init?.headers).get("Prefer") ?? "";
+            acceptedAt = at + Number(prefer.slice("wait=".length)) * 1_000 - 1_000;
+            at = Math.max(at, lostAt);
+            return connectionLost();
+          }
+          const response =
+            at < acceptedAt
+              ? Response.json(
+                  { code: IDEMPOTENCY_KEY_IN_FLIGHT, error: "still running" },
+                  { status: 409, headers: { "Retry-After": "1" } }
+                )
+              : Response.json({ body: "Ship it.", delivery: "steer", [id]: MESSAGE, attempt: 1 });
+          response.headers.set(
+            IDEMPOTENCY_KEY_HEADER,
+            new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER) ?? ""
+          );
+          at += travelMs;
+          return response;
+        }) as typeof fetch;
+        const session = host({
+          dispatch: async (deadlineMs) =>
+            new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
+              deadlineMs,
+              writeRetry: {
+                ...DISPATCH_WRITE_RETRY,
+                pause: async (ms) => {
+                  at += ms;
+                  if (at >= limitMs) throw new DOMException("timed out", "TimeoutError");
+                },
+              },
+            }),
+        });
+        try {
+          const accepted = await acceptUserTurn({
+            ...session,
+            rendered: renderInbound(frame, SESSION, DIRECT),
+            frame: {
+              storedAt: "2026-12-03T04:05:06.123456789Z",
+              receivedAtMonotonicMs: 0,
+              claimFirstHandling: () => ({
+                token: "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+                key: crypto.randomUUID(),
+              }),
+            },
+          });
+          expect({ lostAt, prefer, turn: taken(accepted)?.turn.messageId }).toEqual({
+            lostAt,
+            prefer: expect.stringMatching(/^wait=\d+$/),
+            turn: MESSAGE,
+          });
+          expect(at).toBeLessThan(limitMs);
+        } finally {
+          now.mockRestore();
+        }
+      }
+    }
   });
 
   // If this test fails because it is brittle, delete it.

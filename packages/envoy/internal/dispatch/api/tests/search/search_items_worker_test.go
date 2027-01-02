@@ -23,10 +23,11 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -65,7 +66,7 @@ func searchItemVisibleTo(t *testing.T, database *store.Store, key searchItemKey,
 	var visible bool
 	if err := database.Pool.QueryRow(context.Background(), `
 		select exists (select 1 from search_items s where s.kind = $1 and s.id = $2 and `+
-		refs.VisibleEnd(core.SearchRowKindsForTest, "s.node_kind", "s.node_id", true, "$3")+`)`,
+		refs.VisibleEnd(searchkit.SearchRowKindsForTest, "s.node_kind", "s.node_id", true, "$3")+`)`,
 		key.kind, key.id, refs.VisibilityArg(who)).Scan(&visible); err != nil {
 		t.Fatalf("read %s %s through its node as %s: %v", key.kind, key.id, who.ID, err)
 	}
@@ -119,13 +120,13 @@ func writeBesideALockedTable(t *testing.T, database *store.Store, key searchItem
 
 // A write of a searched item reaches search_items through the dispatch_events notification its
 // queue row's statement sends (events.EventsChannel), and through no timer of the worker's. The worker's
-// loop runs as RunSearchItemsWorker runs it, on a wake on events.EventsChannel of a listener hub of the
-// test's own (hubtest.Wakes), as configureWakes registers the worker's, with its gap and its
-// retries on the real clock. Its boot pass, and the one pass the hub's LISTEN gives its wake
-// (pglisten.Hub.Wake), each end, the second in a rest, a wait that holds no timer. A comment
-// written on SRCH-1, which appends no event, then wakes it: the pass after it ends in a rest, and
-// the comment's row is in search_items as the live tables give it, which only that pass can have
-// written.
+// loop runs as RunSearchItemsWorker runs it, with its gap and its retries on the real clock, but on a
+// wake on events.EventsChannel of a listener hub of the test's own (hubtest.Wakes). A server wakes it
+// on events.SearchQueueChannel instead, with no notification (cmd/dispatch's configureWakes). Its boot
+// pass, and the one pass the hub's LISTEN gives its wake (pglisten.Hub.Wake), each end, the second in
+// a rest, a wait that holds no timer. A comment written on SRCH-1, which appends no event, then wakes
+// it: the pass after it ends in a rest, and the comment's row is in search_items as the live tables
+// give it, which only that pass can have written.
 //
 // Negative controls: with the queue's trigger notifying another channel than dispatch_events, or
 // with the worker woken on another channel than the one the trigger notifies, no pass comes after
@@ -1287,7 +1288,7 @@ func TestEachSearchableWriteLogsItsCommitOnceItHasReturned(t *testing.T) {
 			searchItemsSQL(`insert into commit_fails values (1)`),
 		})
 	})
-	if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.UniqueViolation {
+	if !store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
 		t.Fatalf("the transaction whose commit breaks a deferred unique constraint ended with %v, want the commit's unique violation", err)
 	}
 	if stamped != 1 {
@@ -1302,15 +1303,19 @@ func TestEachSearchableWriteLogsItsCommitOnceItHasReturned(t *testing.T) {
 		}
 	}
 
-	apitest.SeedExec(t, database, "set the database's client_min_messages to warning", `do $$ begin execute format('alter database %I set client_min_messages = warning', current_database()); end $$`)
+	if err := storetest.RunScript(ctx, database.Pool, `do $$ begin execute format('alter database %I set client_min_messages = warning', current_database()); end $$`); err != nil {
+		t.Fatalf("set the database's client_min_messages to warning: %v", err)
+	}
 	quiet := storetest.SecondProcess(t, database)
 	heard := searchItemKey{"comment", uuid.NewString()}
-	if err := pgx.BeginFunc(ctx, quiet.Pool, func(tx pgx.Tx) error {
-		if err := searchItemsRun(ctx, tx, []searchItemsStatement{insertSearchComment(heard.id, "A comment on a quiet database.")}); err != nil {
-			return err
-		}
-		return pgmigrate.Exec(ctx, tx, pgmigrate.Migration{Version: 1, Name: "0001_warns.up.sql",
-			SQL: `do $$ begin raise warning 'two transactions are still open'; end $$;`}, nil)
+	if err := quiet.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			if err := searchItemsRun(ctx, tx, []searchItemsStatement{insertSearchComment(heard.id, "A comment on a quiet database.")}); err != nil {
+				return err
+			}
+			return pgmigrate.Exec(ctx, tx, pgmigrate.Migration{Version: 1, Name: "0001_warns.up.sql",
+				SQL: `do $$ begin raise warning 'two transactions are still open'; end $$;`}, nil)
+		})
 	}); err != nil {
 		t.Fatalf("write a comment, then run a migration that warns, on a database that sends no notice: %v", err)
 	}

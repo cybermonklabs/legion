@@ -101,6 +101,23 @@ func controllerDeliveryGateUnavailable(item contracts.Envelope, subject string) 
 		item.ControllerDelivery, item.EventID, subject, bus.ControllerDeliveryGateEnvVar)
 }
 
+func (d destination) chainKey(event *batchEvent) string {
+	key := d.orderKey(event)
+	if d.intent != nil {
+		return key
+	}
+	subject := outboxSubjectKey(key)
+	for _, other := range event.destinationsOf {
+		if other.intent == nil || event.delivered.has(other.subject) {
+			continue
+		}
+		if otherKey := other.orderKey(event); otherKey != key && outboxSubjectKey(otherKey) == subject {
+			return otherKey
+		}
+	}
+	return key
+}
+
 func classifyPlannedSessionCopy(send *chainSend, item contracts.Envelope) contracts.Envelope {
 	if send.dest.forward != nil || item.ControllerDelivery != "" || !bus.RequiresControllerDeliveryClass(send.dest.subject, item) {
 		return item

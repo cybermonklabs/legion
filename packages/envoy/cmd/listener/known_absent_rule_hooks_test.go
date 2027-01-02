@@ -301,8 +301,8 @@ func TestAStrangerRenewsNothingThroughAnOutageWhileTheSessionsRecordCannotBeRead
 				renews, missed bool
 			}{
 				{"a stranger's registration", stranger, 0, false, false},
-				{"the session's own registration", owner, 0, true, false},
 				{"the session's own registration, with its entry unread", owner, math.MaxInt, false, true},
+				{"the session's own registration", owner, 0, true, false},
 				{"a stranger's registration, with the first read of the entry failed", stranger, 1, false, true},
 			} {
 				if registration.unread > 0 {
@@ -323,6 +323,7 @@ func TestAStrangerRenewsNothingThroughAnOutageWhileTheSessionsRecordCannotBeRead
 					fake.Advance(c.rig.deps.registrationBudgetOr() / outageReadShare)
 				}
 				requireStatus(t, testwait.Receive(t, "the answer to "+registration.name, answered), http.StatusServiceUnavailable, registration.name)
+				entries.disarm()
 				after := s.state(t, c)
 				if renewed := after.UpdatedAt > before.UpdatedAt && after.Presence > before.Presence; renewed != registration.renews {
 					t.Errorf("%s moved the entry's time from %d to %d and the presence record from %d to %d, want both renewed: %t",
@@ -410,6 +411,8 @@ func refusedAfterANewerOne(t *testing.T, newer []string, unread bool, answer int
 // topic, the session registers with INFRA as well. The topic stays, and an event stored before the
 // pass ends arrives. Where the entry cannot be read after the removal, the pass stores the
 // topic again, and a later one removes it. In the control no registration comes, and the topic leaves.
+// The known-session record is completed from the row while the topic is out of it, and holds the topic
+// after the pass where the row does.
 func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -443,7 +446,7 @@ func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 			c.rig.repositories.answer("INFRA", "acme/priv", "acme/two")
 			c.rig.tick(t)
 
-			var held atomic.Bool
+			var held, released, completed atomic.Bool
 			removing, letGo := make(chan struct{}), make(chan struct{})
 			release := sync.OnceFunc(func() { close(letGo) })
 			t.Cleanup(release)
@@ -452,6 +455,14 @@ func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 					if key == accessSession && held.CompareAndSwap(false, true) {
 						close(removing)
 						<-letGo
+					}
+				}
+				rows.after = func(write observedBucketWrite) {
+					if write.key != accessSession || !released.Load() || !completed.CompareAndSwap(false, true) {
+						return
+					}
+					if err := reconcileFollowedTopics(testwait.Context(t), c.rig.deps, accessSession, nil, true); err != nil {
+						t.Errorf("complete the session's record from the row without the topic: %v", err)
 					}
 				}
 			})
@@ -467,11 +478,19 @@ func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 			if row.unread {
 				reads.arm(accessSession, refusedRead, nil)
 			}
+			released.Store(true)
 			release()
 			testwait.Eventually(t, "the pass to end", func() bool { return c.rig.reader.passes.Load() > passes })
+			if !completed.Load() {
+				t.Fatal("the pass removed no topic")
+			}
 
 			if topics := bucketInterestRow(t, c.rig.harness.client, accessSession).Topics; slices.Contains(topics, edgeRowTwo) != (row.registers || row.unread) {
 				t.Fatalf("the session follows %v after the pass; want %s among them: %t", topics, edgeRowTwo, row.registers || row.unread)
+			}
+			record, found, err := c.rig.deps.known.Read(testwait.Context(t), accessSession)
+			if err != nil || !found || slices.Contains(record.Topics, edgeRowTwo) != (row.registers || row.unread) {
+				t.Fatalf("the known-session record holds topics %v after the pass (found %t, %v); want %s among them: %t", record.Topics, found, err, edgeRowTwo, row.registers || row.unread)
 			}
 			if row.unread {
 				reads.disarm()
@@ -484,5 +503,37 @@ func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 				requireFrames(t, c.standIn.receive(t, 1), stored)
 			}
 		})
+	}
+}
+
+func TestAStrangerIsJudgedByTheStoredEntryWhileTheListenersCopyIsBehind(t *testing.T) {
+	t.Parallel()
+	for _, listener := range storelessListeners {
+		for _, request := range []sessionRequest{interestDeletionRequest, unsubscribeRequest} {
+			t.Run(listener.String()+"/"+request.name, func(t *testing.T) {
+				t.Parallel()
+				c := listener.start(t)
+				other := listener.beside(t, c)
+				c.reopenSessions(t, func(kv bus.KeyValue) bus.KeyValue { return kv })
+				owner, stranger := ownerOf(c), strangerTo(t)
+				s, projects := storelessSession{"ses_storeless_behind", []string{"OSS", "PRIV"}}, []string{"OSS"}
+				ownToken := owner.token(c, s.id, s.projects...)
+				s.startWith(t, c, ownToken)
+				keyless := session.NewAdmissionToken("", "")
+				s.admittedAs(t, c, keyless)
+				copied := func() string {
+					entry, _ := c.rig.deps.sessions.Get(s.id)
+					return entry.AdmissionToken
+				}
+				testwait.Until(t, "the entry without a key to reach the listener's copy", func() (string, bool) { return copied(), copied() == keyless })
+				c.rig.deps.sessions.StopWatch()
+				listener.lose(t, c, other)
+				requireStatus(t, s.registers(t, other, owner, ownToken, s.projects...), http.StatusOK, "the session's registration through the other listener")
+				if held := copied(); held != keyless {
+					t.Fatalf("UNKNOWN: the listener's copy holds the session's entry under %q, want the earlier one under %q", held, keyless)
+				}
+				request.requireRefused(t, c, stranger, stranger.token(c, s.id, projects...), s, projects)
+			})
+		}
 	}
 }

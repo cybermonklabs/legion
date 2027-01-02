@@ -17,13 +17,13 @@ func (p *PgVersioned) appendUpdateTxClass(ctx context.Context, tx pgx.Tx, room s
 	return version, err
 }
 
-func (p *PgVersioned) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (persistence.Version, int, error) {
+func (p *PgVersioned) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (persistence.Version, []BrowserUpdate, error) {
 	return p.appendUpdatesTx(ctx, tx, room, updates, appendBrowser, flush, true)
 }
 
-func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room string, updates []BrowserUpdate, kind appendKind, flush *RoomFlush, roomLocked bool) (persistence.Version, int, error) {
+func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room string, updates []BrowserUpdate, kind appendKind, flush *RoomFlush, roomLocked bool) (persistence.Version, []BrowserUpdate, error) {
 	if err := ctx.Err(); err != nil {
-		return 0, 0, err
+		return 0, nil, err
 	}
 	pending := pendingRoomOf(ctx, tx, room)
 	var kept *appendGateRead
@@ -37,7 +37,7 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 	}
 	if !roomLocked && pending == nil {
 		if err := lockDocumentRoom(ctx, tx, room); err != nil {
-			return 0, 0, err
+			return 0, nil, err
 		}
 	}
 	var read appendGateRead
@@ -45,18 +45,18 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 	if kept != nil {
 		read = *kept
 	} else if read, err = readAppendGate(ctx, tx, room, nil); err != nil {
-		return 0, 0, err
+		return 0, nil, err
 	}
 	if pending == nil {
 		var recovered *int64
 		if read.pruneCeiling != nil {
 			ceiling, recovering, err := p.recoverPruneTx(ctx, tx, room)
 			if err != nil {
-				return 0, 0, err
+				return 0, nil, err
 			}
 			recovered = ceilingOf(ceiling, recovering)
 			if read, err = readAppendGate(ctx, tx, room, recovered); err != nil {
-				return 0, 0, err
+				return 0, nil, err
 			}
 		}
 		pending = recordPendingRoom(ctx, tx, room, read.historyHead(), read.deletes, recovered)
@@ -64,29 +64,32 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 	read = read.after(pending)
 	cursor, err := resolvedAppendingCursor(ctx, room, flush)
 	if err != nil {
-		return 0, 0, err
+		return 0, nil, err
 	}
 	head, admitted := read.latest, len(updates)
 	if cursor != nil {
 		var replaced bool
 		head, admitted, replaced, err = gateAppend(ctx, p.logger, tx, room, cursor, kind, updates, read, p.maxPendingItems, p.closeMargin)
 		if err != nil {
-			return 0, 0, err
+			return 0, nil, err
 		}
 		if replaced {
 			p.markRunReplaced(room, roomCursorFrom(ctx), flush)
 		}
 	}
 	updates = updates[:admitted]
+	if cursor != nil && kind == appendBrowser {
+		updates = countUnmeasured(updates, cursor, head)
+	}
 	if err := checkSocketProjectAccess(ctx, tx, room, flush, updates); err != nil {
-		return 0, 0, err
+		return 0, nil, err
 	}
 	plan, err := p.appendWrites(ctx, tx, tx, room, head, updates, true)
 	if err != nil {
-		return 0, 0, err
+		return 0, nil, err
 	}
 	if err := plan.send(ctx, tx); err != nil {
-		return 0, 0, err
+		return 0, nil, err
 	}
 	if plan.announces {
 		handRoomSignals(ctx, tx, headSignal(room, read.generation, int64(plan.last)))
@@ -98,7 +101,7 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 			pending.changed = pending.changed || appended.ContentChanged
 		}
 	}
-	return persistence.Version(head + 1), len(updates), nil
+	return persistence.Version(head + 1), updates, nil
 }
 
 func (p *PgVersioned) markRunReplaced(room string, cursor *roomCursor, flush *RoomFlush) {

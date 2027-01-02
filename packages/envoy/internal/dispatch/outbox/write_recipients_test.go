@@ -860,7 +860,7 @@ func TestAFailedRecipientLookupLeavesAnotherOwnersRouteAvailable(t *testing.T) {
 				_, _ = eventDestinations(item, want)
 			}
 			if tc.name == "carried approval" {
-				read, err := loadLookups(ctx, database.Pool, want)
+				read, err := loadLookups(ctx, database.Pool, nil, want)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -873,7 +873,7 @@ func TestAFailedRecipientLookupLeavesAnotherOwnersRouteAvailable(t *testing.T) {
 			}
 			fault := errors.New("one recipient statement refused")
 			db := &refusedRecipientQuery{Queryer: database.Pool, part: tc.queryPart, err: fault}
-			found, err := loadLookups(ctx, db, want)
+			found, err := loadLookups(ctx, db, nil, want)
 			if err != nil || db.hits != 1 {
 				t.Fatalf("batch lookup hit the planted fault %d times and returned %v, want the other reads retained", db.hits, err)
 			}

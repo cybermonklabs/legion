@@ -102,7 +102,7 @@ function presentedSchemas(page: Page, artifact: string): string[] {
 function schemaReads(page: Page): string[] {
   const reads: string[] = [];
   page.on("request", (request) => {
-    if (new URL(request.url()).pathname === "/api/v1/schema/blocks") {
+    if (new URL(request.url()).pathname === "/api/v2/block-schema") {
       reads.push(request.url());
     }
   });
@@ -325,10 +325,8 @@ test("a person page lists what they authored and what reached them", async ({
   try {
     const page = await alice.newPage();
     await page.goto("/");
-    await page
-      .getByRole("complementary", { name: "Navigation" })
-      .getByRole("link", { name: "alice", exact: true })
-      .click();
+    await page.getByRole("button", { name: "Dispatch", exact: true }).click();
+    await page.getByRole("menuitem", { name: "alice", exact: true }).click();
     await expect(page).toHaveURL("/people/alice");
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("alice");
 

@@ -214,7 +214,7 @@ func TestReadinessRetentionKeepsReadinessAfterDispatchAcknowledges(t *testing.T)
 func TestAStartCreatesItsRetentionDurableBeforeItWritesTheStream(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
-	const added = "notifications.whatsapp.>"
+	added := PrivateLegionWakeSubjects()
 	older := interestStream{
 		generation: streamConfigGeneration - 1,
 		replicas:   1,
@@ -251,11 +251,67 @@ func TestAStartCreatesItsRetentionDurableBeforeItWritesTheStream(t *testing.T) {
 	if created > updated {
 		t.Fatalf("requests %v: the stream was written before %s was created", order, RetentionDurable)
 	}
-	ack, err := js.Publish("notifications.whatsapp.chat.message", []byte("added"))
+	ack, err := js.Publish("private.PUB.notifications.legion.wake", []byte("added"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	requireStored(t, js, append(stored, ack.Sequence))
+}
+
+// TestAGatedStartLeavesTheGenerationToTheRetentionDurable holds that a start with the controller
+// delivery gate on (ControllerDeliveryGateEnvVar), over an interest-retention stream of a lower
+// generation before this generation's retention durable (RetentionDurable) exists, turns allow_atomic
+// on and leaves the stream's generation and subjects as they were, with no retention durable made;
+// the step that takes the retention durable on (HoldRetention) then makes the durable and raises the
+// stream to this generation with allow_atomic kept. A stream stamped with this generation before its
+// durable exists is no longer left to the durable, so the next write adds a subject no durable keeps.
+func TestAGatedStartLeavesTheGenerationToTheRetentionDurable(t *testing.T) {
+	t.Parallel()
+	wake := PrivateLegionWakeSubjects()
+	for _, row := range []struct {
+		name     string
+		settings interestStream
+	}{
+		{name: "main's generation 11", settings: interestStream{generation: 11, replicas: 1, subjects: streamCarriedSubjects}},
+		{name: "generation 10 without the wake subject", settings: interestStream{generation: 10, replicas: 1,
+			subjects: slices.DeleteFunc(slices.Clone(streamCarriedSubjects), func(subject string) bool { return subject == wake })}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url, conn, js := ownServer(t)
+			lower := lowerRetentionDurable()
+			lower.Durable = RetentionDurableName(row.settings.generation)
+			stored := interestStreamOfGeneration(t, js, row.settings, lower)
+			_, held := heldKeeper()
+			client := startOwning(t, url, held, controllerDeliveryGateOn(), WithInterestRetention(true))
+			got := servedConfig(t, conn)
+			if !got.AllowAtomicPublish || got.Metadata[controllerDeliveryAtomicMetadata] != "1" {
+				t.Fatalf("after the gated start the stream serves allow_atomic %t with the atomic mark %q, want it on and the mark 1",
+					got.AllowAtomicPublish, got.Metadata[controllerDeliveryAtomicMetadata])
+			}
+			if generation := MetadataGeneration(got.Metadata, streamGenerationKey); generation != row.settings.generation {
+				t.Fatalf("after the gated start the stream is generation %d, want %d until %s exists", generation, row.settings.generation, RetentionDurable)
+			}
+			if want := slices.Sorted(slices.Values(row.settings.subjects)); !slices.Equal(slices.Sorted(slices.Values(got.Subjects)), want) {
+				t.Fatalf("after the gated start the stream carries %v, want %v until %s exists", got.Subjects, want, RetentionDurable)
+			}
+			if _, err := js.ConsumerInfo(Stream, RetentionDurable); !errors.Is(err, nats.ErrConsumerNotFound) {
+				t.Fatalf("after the gated start the retention durable %s reads %v, want it absent", RetentionDurable, err)
+			}
+			client.HoldRetention()
+			if _, err := js.ConsumerInfo(Stream, RetentionDurable); err != nil {
+				t.Fatalf("after the retention step the retention durable %s: %v", RetentionDurable, err)
+			}
+			got = servedConfig(t, conn)
+			if generation := MetadataGeneration(got.Metadata, streamGenerationKey); generation != streamConfigGeneration || !got.AllowAtomicPublish {
+				t.Fatalf("after the retention step the stream is generation %d with allow_atomic %t, want %d and on", generation, got.AllowAtomicPublish, streamConfigGeneration)
+			}
+			if want := slices.Sorted(slices.Values(streamCarriedSubjects)); !slices.Equal(slices.Sorted(slices.Values(got.Subjects)), want) {
+				t.Fatalf("after the retention step the stream carries %v, want %v", got.Subjects, want)
+			}
+			requireStored(t, js, stored)
+		})
+	}
 }
 
 func TestALowerRetentionDurableMadeAgainIsDeletedAtTheNextStart(t *testing.T) {
@@ -402,6 +458,16 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestADifferingRetentionDurableIsNotUpdatedAndBlocksTheSwitch(t *testing.T) {
 	t.Parallel()
+	for _, row := range clocksOfAStart {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			requireDifferingRetentionDurableKept(t, row.stands, row.options(t)...)
+		})
+	}
+}
+
+func requireDifferingRetentionDurableKept(t *testing.T, clockStands bool, options ...ConnectOption) {
+	t.Helper()
 	cluster, js := startClusterJetStream(t)
 	cfg := *streamCfg
 	cfg.Replicas = 1
@@ -415,8 +481,19 @@ func TestADifferingRetentionDurableIsNotUpdatedAndBlocksTheSwitch(t *testing.T) 
 	if _, err := js.AddConsumer(Stream, &durable); err != nil {
 		t.Fatal(err)
 	}
+	creates := testnats.StartUnansweredRelayOn(t, cluster.URLs()[0], jsAPI("CONSUMER.CREATE", Stream, RetentionDurable))
 	logs := captureLogs()
-	startHoldingRetention(t, cluster, answered(t, WithInterestRetention(true), WithLogger(logs.logger))...)
+	options = append(options, WithInterestRetention(true), WithLogger(logs.logger))
+	started := runCall(func() (*Client, error) { return ConnectOwningStream([]string{creates.URL()}, options...) })
+	client, err := started.await(t, "the start beside the differing durable to end")
+	if err != nil {
+		t.Fatalf("start beside the differing durable: %v", err)
+	}
+	t.Cleanup(client.Close)
+	testwait.Returns(t, "holding retention beside the differing durable", client.HoldRetention)
+	if sent := creates.Sent(); sent < 2 || clockStands && sent != 2 {
+		t.Fatalf("creates sent = %d, want 2: one in each of the start's two steps, and none after a refusal", sent)
+	}
 	info, err := js.ConsumerInfo(Stream, durable.Durable)
 	if err != nil {
 		t.Fatal(err)

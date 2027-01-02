@@ -45,7 +45,7 @@ func NewUnsubscribeIssue(t testing.TB, in UnsubscribeIssue, project, title strin
 	var made struct {
 		Key string `json:"key"`
 	}
-	send(t, http.MethodPost, in.Dispatch+"/api/v1/issues", in.person, map[string]any{
+	send(t, http.MethodPost, in.Dispatch+"/api/v2/issues", in.person, map[string]any{
 		"project": project, "title": title, "force": true,
 	}).decode(t, http.StatusCreated, &made)
 	in.Key = made.Key
@@ -55,7 +55,7 @@ func NewUnsubscribeIssue(t testing.TB, in UnsubscribeIssue, project, title strin
 // RouteTo makes session the issue's route.
 func (i UnsubscribeIssue) RouteTo(t testing.TB, session string) {
 	t.Helper()
-	send(t, http.MethodPatch, i.Dispatch+"/api/v1/issues/"+i.Key, i.person, map[string]string{
+	send(t, http.MethodPatch, i.Dispatch+"/api/v2/issues/"+i.Key, i.person, map[string]string{
 		"route": "session:" + session,
 	}).decode(t, http.StatusOK, new(struct{}))
 }
@@ -230,7 +230,7 @@ func (i UnsubscribeIssue) RequireEnded(t testing.TB, when, session string, follo
 // event to be published.
 func (i UnsubscribeIssue) Touch(t testing.TB) string {
 	t.Helper()
-	answer := send(t, http.MethodPatch, i.Dispatch+"/api/v1/issues/"+i.Key, i.person, map[string]string{"title": i.Key + " touched"})
+	answer := send(t, http.MethodPatch, i.Dispatch+"/api/v2/issues/"+i.Key, i.person, map[string]string{"title": i.Key + " touched"})
 	if answer.Status != http.StatusOK {
 		t.Fatalf("write a later event on %s: %s", i.Key, answer)
 	}

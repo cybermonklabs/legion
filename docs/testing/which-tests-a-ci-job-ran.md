@@ -2,7 +2,8 @@
 
 On a GitHub pull request, the required `ci` check runs the changed modules' vets and the small, non-manual tests in each changed Bazel package.
 The comparison base's `.github/scripts/ci-required.py` also lists the checks that `CONTRIBUTING.md`, under "Pull requests and merging", says it adds to every pull request.
-A build or test failure stops that job's remaining tests.
+A build failure stops that job's remaining tests.
+A test failure does not: the job's other selected tests still run within its time limit.
 On a split pull request, the other groups continue.
 Only tests that finish have results.
 The nearest `BUILD` or `BUILD.bazel` above a changed path determines its package, including for deletions and both sides of a rename.
@@ -19,10 +20,18 @@ Remove a label from `KNOWN_FAILURES` with its repair.
 To take one of the checks that the selector adds to every pull request out while it fails on `main`, follow `CONTRIBUTING.md`.
 The required check fails if a required test from the comparison base still exists under the same rule label but is no longer a small, non-manual test.
 Keep a small test at that label and add larger coverage under a new label, or first get an exception for that exact label reviewed and merged separately in `DEMOTION_EXCEPTIONS` on `main`.
-The check reports removed or renamed tests without blocking the change, except the tests that `RELATED_TESTS` names, which `CONTRIBUTING.md` says how to remove or rename.
-When the change selects `//:gazelle_test` or the architecture notes test, the check fails if the selected label is missing or is not a small, non-manual test.
-An entry in `DEMOTION_EXCEPTIONS` does not exempt either label from that check.
-To rename one of these tests on purpose, use two merges: the first adds the new test beside the old one and changes `GAZELLE_TEST` or `NOTE_CHECK` in `.github/scripts/ci-required.py`, and the second removes the old one.
+The check reports removed or renamed tests without blocking the change, except for the tests that `RELATED_TESTS` names and the Gazelle and architecture notes tests described below.
+`CONTRIBUTING.md` says how to remove or rename a test in `RELATED_TESTS`.
+When a change selects a test that `RELATED_TESTS` names (`CONTRIBUTING.md` says which changes select them), the check also fails if the change removes that test's package, unless `DEMOTION_EXCEPTIONS` names that test, or if Bazel does not list that test as a small, non-manual test.
+It also fails if a change selects the census part and the census package does not exist.
+Bazel need not list a label that `DEMOTION_EXCEPTIONS` names.
+The census part's own check fails unless the part ran `TestTheIssueKeyCensusPartsHoldEveryRow` by that name.
+The selector requires a small, non-manual test at the Gazelle and architecture notes labels when it selects them.
+It also refuses to remove or demote an existing small test at either label when its own package changes.
+An entry in `DEMOTION_EXCEPTIONS` does not exempt either test, and an entry in `KNOWN_FAILURES` omits it from the run without removing this protection.
+To rename one, first add the new test beside the old one and change `GAZELLE_TEST` or `NOTE_CHECK` in `.github/scripts/ci-required.py`.
+For a Gazelle rename, update the failure log reader in `packages/envoy/cmd/merge-bot-check/failed_target_records.go` in that first merge to read the new label as well as the old one.
+Remove the old test in the second merge.
 For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
 They reject `FLAKY` and retries even when the final attempt passed.
 The first `package-part` job of the required check, or `ci` when the run has no parts, checks the test inventory against the comparison base.
@@ -34,7 +43,9 @@ The separate `Full CI` workflow is not required for merging.
 It leaves out the shards of the daemon test that `RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py` names, because one GitHub runner cannot finish them before its time limit.
 Its log warns that they are not judged and need the build service, and `not-judged.txt` in `bazel-bep-larger` lists them.
 It runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added to a pull request that is not a draft; a later push alone starts no run, so to test a later head, add the `full-ci` label.
-Its first job, `Find an earlier Full CI run`, removes that label (if it cannot, its log warns; remove the label and add it again) and skips `Larger package tests` when an earlier run of the same merge commit of the head and base is still running or has a result, and names that run; if it cannot read the earlier runs, the tests run.
+On a draft, and when a label other than `full-ci` is added, no job of `Full CI` runs, even if the pull request has the label.
+On the events above, when the pull request carries that label, the first job, `Find an earlier Full CI run`, removes it (if it cannot, its log warns; remove the label and add it again) and skips `Larger package tests` when an earlier run of the same merge commit of the head and base is still running or has a result, and names that run; if it cannot read the earlier runs, the tests run.
+Without the label, that job skips and `Larger package tests` starts at once.
 After merging, `Main cache` checks the test inventory and selects the affected targets, including small tests omitted from the required check.
 It also runs the affected shards of the daemon test, at most 14 to a job, in the jobs `runner-bound-1` to `runner-bound-K`.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.

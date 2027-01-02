@@ -144,7 +144,7 @@ func TestTheOwnerLockGateContractOverlapsThePreviousReleasesFleetOperations(t *t
 	pooled.Release()
 	runner.locking.Timeout = 30 * time.Second
 	finished := startOwnerLockGateContract(t, ctx, runner)
-	if err, early := awaitBlockedBy(t, database, marker.Conn().PgConn().PID(), pid, finished); early {
+	if err, early := awaitBlockedBy(t, database, BackendPID(marker), pid, finished); early {
 		t.Fatalf("the actual DROP did not overlap the operations: %v", err)
 	}
 	var dropping, fleetLock bool

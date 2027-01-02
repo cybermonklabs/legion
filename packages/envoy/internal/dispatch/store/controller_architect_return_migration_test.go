@@ -17,10 +17,7 @@ func TestArchitectReturnRollbackRefusesWithoutBrokerEvidence(t *testing.T) {
 	require.NoError(t, database.Pool.QueryRow(ctx, `select count(*) from outbox_architect_returns`).Scan(&returns))
 	require.Zero(t, returns)
 
-	tx, err := database.Pool.Begin(ctx)
-	require.NoError(t, err)
-	defer tx.Rollback(ctx)
-	_, err = tx.Exec(ctx, string(down))
+	err = runScript(ctx, database, string(down))
 	require.True(t, ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState),
 		"an empty return table gives no evidence about copies held only by JetStream: %v", err)
 }
@@ -47,13 +44,7 @@ func TestArchitectReturnRollbackWaitsForTheReopenedEvent(t *testing.T) {
 
 	rollback := func() error {
 		t.Helper()
-		tx, err := database.Pool.Begin(ctx)
-		require.NoError(t, err)
-		defer tx.Rollback(ctx)
-		if _, err := tx.Exec(ctx, string(down)); err != nil {
-			return err
-		}
-		return tx.Commit(ctx)
+		return runScript(ctx, database, string(down))
 	}
 	require.True(t, ReadSQLState(rollback()).Is(pgerrcode.ObjectNotInPrerequisiteState), "an unprocessed return must survive rollback")
 	_, err = database.Pool.Exec(ctx, `update outbox_architect_returns set processed_at = now() where event_id = $1`, eventID)

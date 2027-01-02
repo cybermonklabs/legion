@@ -793,7 +793,7 @@
     ]
   },
   {
-    "row": "a role mention answered 404 role_not_kept that reached its duplicate window",
+    "row": "a role mention answered 404 role_not_kept past the role holder wait",
     "v1_deliveries": [
       {
         "comment_id": "00000000-0000-4000-8000-000000000001",
@@ -804,7 +804,7 @@
         "envelope_id": null,
         "duplicate": false,
         "state": "failed",
-        "error": "no holder for role mention-unkept; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender. The relay stopped after 72 hours; its event was not published",
+        "error": "no holder for role mention-unkept; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender",
         "resolve_error": null,
         "reply_id": null,
         "created_at": "2026-01-01T00:00:01Z",
@@ -822,7 +822,7 @@
         "envelope_id": null,
         "duplicate": false,
         "state": "failed",
-        "error": "no holder for role mention-unkept; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender. The relay stopped after 72 hours; its event was not published",
+        "error": "no holder for role mention-unkept; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender",
         "resolve_error": null,
         "reply_id": null,
         "created_at": "2026-01-01T00:00:01Z",
@@ -838,7 +838,7 @@
           "proven": true
         },
         "payload": {
-          "error": "no holder for role mention-unkept; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender. The relay stopped after 72 hours; its event was not published",
+          "error": "no holder for role mention-unkept; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender",
           "state": "failed",
           "ask_id": null,
           "target": "role:mention-unkept",
@@ -2056,7 +2056,7 @@
     ]
   },
   {
-    "row": "a role message answered 404 role_not_kept that reached its duplicate window",
+    "row": "a role message answered 404 role_not_kept past the role holder wait",
     "v1_deliveries": [
       {
         "message_id": "00000000-0000-4000-8000-000000000001",
@@ -2066,7 +2066,7 @@
         "envelope_id": null,
         "duplicate": false,
         "state": "failed",
-        "error": "no holder for role message-unkept; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender. The relay stopped after 72 hours; its event was not published",
+        "error": "no holder for role message-unkept; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender",
         "reply_id": null,
         "created_at": "2026-01-01T00:00:01Z",
         "requested_by": {
@@ -2089,7 +2089,7 @@
         "envelope_id": null,
         "duplicate": false,
         "state": "failed",
-        "error": "no holder for role message-unkept; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender. The relay stopped after 72 hours; its event was not published",
+        "error": "no holder for role message-unkept; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender",
         "reply_id": null,
         "created_at": "2026-01-01T00:00:01Z",
         "requested_by": {
@@ -2111,7 +2111,7 @@
           "proven": true
         },
         "payload": {
-          "error": "no holder for role message-unkept; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender. The relay stopped after 72 hours; its event was not published",
+          "error": "no holder for role message-unkept; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender",
           "state": "failed",
           "title": "unkept",
           "target": "role:message-unkept",
@@ -2584,7 +2584,6 @@
       "edited_at": null,
       "deleted_at": null,
       "deleted_by": null,
-      "suggestion": null,
       "created_at": "2026-01-01T00:00:01Z",
       "mentions": [
         {
@@ -2609,6 +2608,7 @@
           "created_at": "2026-01-01T00:00:02Z"
         }
       ],
+      "suggestion": null,
       "reply_block": null,
       "advice": {
         "issue_status": "triage",
@@ -2729,7 +2729,6 @@
       "edited_at": null,
       "deleted_at": null,
       "deleted_by": null,
-      "suggestion": null,
       "created_at": "2026-01-01T00:00:01Z",
       "mentions": [
         {
@@ -2754,6 +2753,7 @@
           "created_at": "2026-01-01T00:00:02Z"
         }
       ],
+      "suggestion": null,
       "reply_block": null,
       "advice": {
         "issue_status": "triage",

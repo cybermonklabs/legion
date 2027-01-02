@@ -30,12 +30,9 @@ func kvOperation(header nats.Header) nats.KeyValueOp {
 	return nats.KeyValuePut
 }
 
-func refuseCrossed(asked, answered string) error {
-	if answered != asked {
-		return fmt.Errorf("the read of %s was answered with the newest message of %s", asked, answered)
-	}
-	return nil
-}
+// ErrOtherAnswer is wrapped by the error of a request whose answer names another stream, subject or number
+// than the request does. A server can, very rarely, give one request the answer of another.
+var ErrOtherAnswer = errors.New("the answer belongs to another request")
 
 func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
 	js, err := JetStreamOn(kv.streams.Conn())
@@ -60,7 +57,7 @@ func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStrea
 		storedThenServers := message.Header.Values(nats.JSSubject)
 		answered = storedThenServers[len(storedThenServers)-1]
 	}
-	return message, refuseCrossed(subject, answered)
+	return message, refuseOutside(subject, answered)
 }
 
 type leaderEntry struct {
@@ -261,7 +258,7 @@ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyVa
 	if err != nil {
 		return nil, kv.leaderReadError(key, 0, err)
 	}
-	if err := refuseCrossed("$KV."+kv.Bucket()+"."+key, message.Subject); err != nil {
+	if err := refuseOutside("$KV."+kv.Bucket()+"."+key, message.Subject); err != nil {
 		return nil, kv.leaderReadError(key, 0, err)
 	}
 	return kv.entryOf(key, message), nil
@@ -315,12 +312,14 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 	}
 	conn, stream := kv.streams.Conn(), "KV_"+kv.Bucket()
 	return leaderGet(kv.owner, ctx, kv.owner.ownBucketReadTimeout(), stream, func(ctx context.Context) (*storedAnswer, error) {
-		return namedRead(namedRequests{conn: conn}, []nats.JSOpt{nats.Context(ctx)}, func(...nats.JSOpt) (*storedAnswer, error) {
-			answer, err := conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), request)
-			if err != nil {
-				return nil, err
-			}
-			return readStoredMessage[storedAnswer](stream, answer.Data)
+		return watchedOn(ctx, kv.owner, conn, func() (*storedAnswer, error) {
+			return namedRead(namedRequests{conn: conn, unwatched: true}, []nats.JSOpt{nats.Context(ctx)}, func(...nats.JSOpt) (*storedAnswer, error) {
+				answer, err := conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), request)
+				if err != nil {
+					return nil, err
+				}
+				return readStoredMessage[storedAnswer](stream, answer.Data)
+			})
 		})
 	})
 }

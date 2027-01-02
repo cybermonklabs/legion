@@ -1,40 +1,53 @@
 import { setTimeout as pause } from "node:timers/promises";
-import { ControllerFeedEventPayloadSchema } from "@legion/contracts";
+import {
+  ControllerFeedEventPayloadSchema,
+  canonicalTopic,
+  ROLE_TOPIC_PREFIX,
+  roleProject,
+  roleSubject,
+} from "@legion/contracts";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { InboundEnvelope } from "@legion/envoy-client/delivery";
 import { DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { customEntries } from "@legion/pi-shared/custom-entry";
 import { z } from "zod";
 
-const manifestHeader = z
-  .object({
-    type: z.literal("controller.feed"),
-    payload: z.object({ parts: z.unknown() }).passthrough(),
-    project: z.string().min(1),
-  })
-  .passthrough();
+const manifestHeader = /* @__PURE__ */ lazySchema("manifestHeader", () =>
+  z
+    .object({
+      type: z.literal("controller.feed"),
+      payload: z.object({ parts: z.unknown() }).passthrough(),
+      project: z.string().min(1),
+    })
+    .passthrough()
+);
 
-const manifestShape = manifestHeader.extend({
-  id: z.number().int().positive(),
-  project: z.string().min(1),
-  actor: z.object({ kind: z.literal("system"), id: z.literal("controller-feed") }),
-  payload: z.object({
-    project: z.string(),
-    parts: z.object({
-      changes: z.number().int().positive(),
-      text_bytes: z.number().int().positive(),
+const manifestShape = /* @__PURE__ */ lazySchema("manifestShape", () =>
+  manifestHeader.extend({
+    id: z.number().int().positive(),
+    project: z.string().min(1),
+    actor: z.object({ kind: z.literal("system"), id: z.literal("controller-feed") }),
+    payload: z.object({
+      project: z.string(),
+      parts: z.object({
+        changes: z.number().int().positive(),
+        text_bytes: z.number().int().positive(),
+      }),
     }),
-  }),
-});
+  })
+);
 
 type FeedManifest = { envelope: InboundEnvelope; event: z.infer<typeof manifestShape> };
 export type ControllerFeed = { role: string; manifest?: FeedManifest };
 
 export const CONTROLLER_FEED_WRITTEN_ENTRY = "envoy-controller-feed-written";
 
-const ControllerFeedWrittenData = z.object({
-  session_id: z.string(),
-  digest: z.string().regex(/^[a-f0-9]{64}$/),
-});
+const ControllerFeedWrittenData = /* @__PURE__ */ lazySchema("ControllerFeedWrittenData", () =>
+  z.object({
+    session_id: z.string(),
+    digest: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+);
 
 export function readWrittenControllerFeeds(
   entries: readonly unknown[],
@@ -51,11 +64,13 @@ export function readWrittenControllerFeeds(
 export function readControllerFeed(
   envelope: InboundEnvelope | undefined
 ): ControllerFeed | "invalid" | undefined {
+  const topic = envelope?.topic === undefined ? "" : canonicalTopic(envelope.topic).canonical;
+  const lane = topic.startsWith(ROLE_TOPIC_PREFIX) ? topic.slice(topic.lastIndexOf(".") + 1) : "";
   if (
     envelope?.source !== "dispatch" ||
     envelope.payload === undefined ||
-    !envelope.topic?.startsWith("notifications.role.legion-") ||
-    !envelope.topic.endsWith("-controller")
+    !lane.startsWith("legion-") ||
+    !lane.endsWith("-controller")
   ) {
     return undefined;
   }
@@ -68,7 +83,7 @@ export function readControllerFeed(
   const header = manifestHeader.safeParse(data);
   if (!header.success) return undefined;
   const role = `legion-${header.data.project.toLowerCase()}-controller`;
-  if (envelope.topic !== `notifications.role.${role}`) return "invalid";
+  if (topic !== roleSubject(roleProject(role), role)) return "invalid";
   if (!Object.hasOwn(header.data.payload, "parts")) return { role };
   const manifest = manifestShape.safeParse(data);
   if (!manifest.success) return "invalid";
@@ -84,11 +99,13 @@ export function readControllerFeed(
 }
 
 const partSize = 16 << 10;
-const partShape = z.object({
-  offset: z.number().int().nonnegative(),
-  total_bytes: z.number().int().positive(),
-  data: z.string().max(Math.ceil(partSize / 3) * 4),
-});
+const partShape = /* @__PURE__ */ lazySchema("partShape", () =>
+  z.object({
+    offset: z.number().int().nonnegative(),
+    total_bytes: z.number().int().positive(),
+    data: z.string().max(Math.ceil(partSize / 3) * 4),
+  })
+);
 
 async function readPartWhileOpen(
   read: () => Promise<unknown>,

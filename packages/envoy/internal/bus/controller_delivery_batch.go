@@ -157,7 +157,7 @@ func (w *window) untilDeadline(parent context.Context) (context.Context, context
 	if w.deadline == nil {
 		return ctx, func() { cancel(nil) }
 	}
-	timer := w.client.windowTime().NewTimerAt(w.deadline())
+	timer := w.client.windowClock.NewTimerAt(w.deadline())
 	go func() {
 		defer timer.Stop()
 		for {

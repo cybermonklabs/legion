@@ -100,7 +100,7 @@ func newProvisioningCredential(parent, token string) (remote, error) {
 		}, 0, [][2]string{
 			{"credential.helper", ""},
 			{"credential.https://github.com.helper", ""},
-			{"credential.https://github.com.helper", "!" + shellprefix.Literal(helper)},
+			{"credential.https://github.com.helper", "!sh " + shellprefix.Literal(helper)},
 		}),
 	}, nil
 }

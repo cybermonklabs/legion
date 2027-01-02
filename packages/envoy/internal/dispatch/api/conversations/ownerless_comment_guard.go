@@ -22,3 +22,11 @@ func (s *Server) actsAsSession(r *http.Request, supplied *model.Actor) bool {
 	core.NoteActorSession(r, noted, supplied)
 	return true
 }
+
+func (s *Server) RefuseMissingMessage(w http.ResponseWriter, r *http.Request, q core.Queryer, missing error) {
+	refusal, err := core.MissingMessageRefusal(r.Context(), q, r.PathValue("id"), missing)
+	if err == nil {
+		err = refusal
+	}
+	s.WriteMissingMessage(w, r, err)
+}

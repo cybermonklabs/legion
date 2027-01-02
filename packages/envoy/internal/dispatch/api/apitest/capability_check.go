@@ -52,6 +52,17 @@ var CallerTokenStatement = NormalizedStatement(`
 	from agent_read_tokens
 	where token_hash = $1`)
 
+var FenceReadStatement = NormalizedStatement(`select epoch, raised_at, raised_by from legion_fences where project_key = $1`)
+
+var FenceStepGateStatement = NormalizedStatement(`
+	select state.wrote, state.isolation,
+		(case when state.wrote and state.isolation = 'read committed'
+			then pg_advisory_xact_lock_shared($1, hashtext($2::text)) end) is not null as gated
+	from (select txid_current_if_assigned() is not null as wrote,
+		current_setting('transaction_isolation') as isolation) as state`)
+
+var FenceStepReadStatement = NormalizedStatement(`select coalesce((select epoch from legion_fences where project_key = $1), 0)`)
+
 var CallerProofStatement = NormalizedStatement(`insert into dpop_proofs (jti, htu, expires_at) values ($1, $2, $3)
 	on conflict (jti, htu) do update set expires_at = excluded.expires_at
 	where dpop_proofs.expires_at <= coalesce($4::timestamptz, now())

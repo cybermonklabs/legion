@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -50,6 +51,7 @@ type refusalReads struct {
 	conn           *nats.Conn
 	unwatched      bool
 	createsMissing bool
+	heard          *errorWatch
 }
 
 func refusalCall[T any](r refusalReads, ctx context.Context, send func(refusalReads) (T, error)) (T, error) {
@@ -61,7 +63,10 @@ func refusalCall[T any](r refusalReads, ctx context.Context, send func(refusalRe
 }
 
 func refusedVia[T any](r refusalReads, subjects []string, send func() (T, error)) (T, error) {
-	return refusedBy(r.owner, subjects, send)
+	if r.owner == nil || r.heard == nil {
+		return refusedBy(r.owner, subjects, send)
+	}
+	return refusedByRecord(r.owner, func(time.Time) error { return r.owner.deniedSend(subjects[0], r.heard) }, send, nil, subjects...)
 }
 
 func (r refusalReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
@@ -341,15 +346,9 @@ func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, conf
 	}
 	conn := c.Connection()
 	beforeHeldStateRead(conn)
-	var version string
-	if c.lockHeld(ctx) {
-		read, answered := readHeldWithin(ctx, true, conn, conn.ConnectedServerVersion)
-		if !answered {
-			return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, c.unreadBeforeSend(ctx, conn))
-		}
-		version = read
-	} else {
-		version = conn.ConnectedServerVersion()
+	version, answered := readHeldWithin(ctx, c.lockHeld(ctx), conn, conn.ConnectedServerVersion)
+	if !answered {
+		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, c.unreadBeforeSend(ctx, conn))
 	}
 	subject := consumerCreateSubject(version, stream, &config)
 	reply, err := c.requestConfirmed(ctx, subject, data)

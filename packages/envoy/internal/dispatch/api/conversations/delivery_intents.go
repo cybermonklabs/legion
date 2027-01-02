@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -18,20 +19,24 @@ type retriedIntent struct {
 }
 
 func (s *Server) commitRetryIntent(
-	ctx context.Context, tx pgx.Tx, intent core.DeliveryIntentInsert, eventID *int64, eventSeq int64, claimedAt time.Time,
+	ctx context.Context, tx pgx.Tx, intent conversationkit.DeliveryIntentInsert, eventID *int64, eventSeq int64, claimedAt time.Time,
 ) (retriedIntent, error) {
-	id, inserted, err := core.InsertDeliveryIntentTx(ctx, tx, intent, eventID, eventSeq, claimedAt)
+	unread, err := conversationkit.CopyControllerBound(ctx, tx, &intent)
 	if err != nil {
 		return retriedIntent{}, err
+	}
+	id, inserted, err := conversationkit.InsertDeliveryIntentTx(ctx, tx, intent, eventID, eventSeq, claimedAt)
+	if err != nil {
+		return retriedIntent{}, err
+	}
+	if unread && inserted {
+		conversationkit.LogUnreadControllerBound(id, intent)
 	}
 	committed := retriedIntent{intentID: id, write: core.DeliveryWrite{PostKind: intent.PostKind, PostID: intent.PostID}}
 	if inserted {
 		committed.write.IntentIDs = []string{id}
 	}
-	if s.BeforeDeliveryCommit == nil {
-		return committed, nil
-	}
-	return committed, s.BeforeDeliveryCommit(ctx, tx, committed.write)
+	return committed, s.Hooks.RunBeforeDeliveryCommit(ctx, tx, committed.write)
 }
 
 func (s *Server) loadMentionRetryEvent(ctx context.Context, q core.Queryer, comment model.Comment, target string) (*int64, int64, error) {

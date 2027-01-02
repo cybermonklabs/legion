@@ -163,7 +163,7 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 		return ciGapFinding{position: stored}, nil, nil
 	}
 	finding := findCIGaps(stored, reading, now)
-	watchLoss := positionKey == bus.DispatchCIDurable || positionKey == bus.DispatchCICopiesPosition
+	watchLoss := positionKey == bus.DispatchCICopiesPosition
 	if !watchLoss {
 		finding.gaps = nil
 	}

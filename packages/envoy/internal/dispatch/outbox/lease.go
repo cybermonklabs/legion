@@ -126,8 +126,6 @@ type Outbox struct {
 	// without blocking, so wakes that come while one is pending fold into it.
 	wake     chan struct{}
 	rankWake chan struct{}
-
-	architectReturnsWake chan struct{}
 	// intentWake is the one-slot wake channel of the intent pass, which runs beside the scan
 	// (signalIntents): a dispatch_delivery_intents notice, every batch that got as far as its
 	// record (publishBatch, whose doc holds what such a record frees for the pass), and a new
@@ -187,9 +185,6 @@ func New(deps Deps) *Outbox {
 		standbyWake: make(chan struct{}, 1),
 		clock:       clock.Real(),
 		unsent:      newOldestUnsent(clock.Real()),
-	}
-	if deps.ControllerDeliveryGate {
-		o.architectReturnsWake = make(chan struct{}, 1)
 	}
 	if deps.Clock != nil {
 		o.clock = deps.Clock
@@ -251,12 +246,10 @@ func (o *Outbox) OneAtATime() bool {
 // own NATS connection changing; a standby probing a connection that does not answer probes it
 // again holdRetry later. The events the holder writes and publishes never wake a standby, so a
 // standby sends no statement per event. A holder scans on each of its own wakes (wake) until the
-// hold is lost, NATS is lost (natsLost) or ctx ends: every insert of events (a LISTEN on
-// events.EventsChannel, whose every new connection signals too, to catch up what it missed, and
-// Deps.Events, which needs no notification), this
-// process's own commits (the events broker, which still reaches the outbox while the LISTEN
-// connection redials), the NATS connection changing (the prompt resend of the events a lost
-// connection released), and the holder's one retry timer, armed to the earliest back-off due
+// hold is lost, NATS is lost (natsLost) or ctx ends: every commit of an event (Deps.Events, or
+// without it the notification of events.EventsChannel and, for this process's own commits, the
+// events broker), each new LISTEN connection, the NATS connection changing (the prompt resend of
+// the events a lost connection released), and the holder's one retry timer, armed to the earliest back-off due
 // (nextRetry), which the intent pass beside it is no part of (nextIntentPass). With the controller
 // delivery gate on, the holder also scans on the expiry tick to find architects that became eligible
 // without an event wake. The expiry notices are read every keptExpiryReadEvery, and the intent pass
@@ -292,8 +285,11 @@ func (o *Outbox) Run(ctx context.Context) {
 		wg.Go(func() { o.deps.RunRankOrders(ctx, o.rankWake) })
 	}
 	wg.Go(func() { o.listen(ctx) })
-	wg.Go(func() { o.wakeOnCommits(ctx) })
-	wg.Go(func() { o.wakeOnLog(ctx) })
+	if o.deps.Events != nil {
+		wg.Go(func() { o.wakeOnLog(ctx) })
+	} else {
+		wg.Go(func() { o.wakeOnCommits(ctx) })
+	}
 	if o.deps.Publisher != nil {
 		changed := o.deps.Publisher.ConnectionChanged()
 		wg.Go(func() { o.wakeOnConnectionChange(ctx, changed) })
@@ -336,15 +332,25 @@ func (o *Outbox) signalStandby() {
 	}
 }
 
-// listen holds the outbox's LISTEN connection until ctx ends: an insert of events by any process
-// wakes the holder, an insert of delivery intents its intent pass, and the release of the
-// publisher hold the standby. Every new connection wakes all three, since a notification sent
-// while it had none is not reported.
+// ArchitectReturnsPayload is the payload on events.EventsChannel of a commit that returns an architect
+// copy, whose event the outbox then reopens. A process that wakes Deps.Events for every commit with no
+// notification on that channel passes this one on to it (pglisten.Hub.OnPayload).
+const ArchitectReturnsPayload = architectReturnsWakePayload
+
+// listen holds the outbox's LISTEN connection until ctx ends: an insert of delivery intents by any
+// process wakes the holder's intent pass, and the release of the publisher hold the standby. An
+// insert of events wakes the holder only without Deps.Events, since a commit would otherwise wake it
+// twice. Every new connection wakes all three, since a notification sent while it had none is not
+// reported.
 func (o *Outbox) listen(ctx context.Context) {
+	channels := []string{intentsChannel, "dispatch_rank_orders", duty.HoldReleasedChannel}
+	if o.deps.Events == nil {
+		channels = append(channels, events.EventsChannel)
+	}
 	listener := &pglisten.Listener{
 		Owner:    "dispatch",
 		Dial:     o.deps.Listen,
-		Channels: []string{events.EventsChannel, intentsChannel, "dispatch_rank_orders", duty.HoldReleasedChannel},
+		Channels: channels,
 		OnConnected: func() {
 			o.signal()
 			o.signalRankOrders()
@@ -354,11 +360,6 @@ func (o *Outbox) listen(ctx context.Context) {
 		},
 		OnNotify: func(channel, payload string) {
 			switch {
-			case channel == events.EventsChannel && payload == architectReturnsWakePayload:
-				select {
-				case o.architectReturnsWake <- struct{}{}:
-				default:
-				}
 			case channel == events.EventsChannel:
 				o.signal()
 			case channel == "dispatch_rank_orders":
@@ -701,7 +702,7 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 	reads, endReads := context.WithCancel(poolguard.ForConcurrentWorker(ctx))
 	defer endReads()
 	reader.Go(func() { o.unsent.readEvery(reads, cmp.Or(o.deps.UnsentReads, o.deps.Store.Pool)) })
-	due, expiriesDue := true, false
+	due, expiriesDue, returnsDue := true, false, false
 	for {
 		if !o.deps.Publisher.Connected() {
 			if disconnected == nil {
@@ -714,7 +715,8 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 				disconnected, disconnectedFor = nil, nil
 			}
 			var fullReturns, failedReturns bool
-			if o.deps.ControllerDeliveryGate && (due || expiriesDue) {
+			if o.deps.ControllerDeliveryGate && (due || expiriesDue || returnsDue) {
+				returnsDue = false
 				count, held, err := o.reopenArchitectReturns(ctx, hold)
 				switch {
 				case ctx.Err() != nil:
@@ -730,7 +732,7 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 				}
 			}
 			if due {
-				end := o.scan(ctx, hold)
+				end, woken := o.scanNotingWake(ctx, hold)
 				switch {
 				case ctx.Err() != nil:
 					return stopping
@@ -748,7 +750,7 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 					return natsLost
 				}
 				fullFeeds := o.passControllerFeedCustody(ctx, hold)
-				due, expiriesDue = fullExpiries || fullFeeds || fullReturns, false
+				due, expiriesDue, returnsDue = fullExpiries || fullFeeds || fullReturns, false, woken
 				if retryTimer != nil {
 					retryTimer.Stop()
 					retryTimer, retryDue = nil, nil
@@ -798,8 +800,6 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 			due = true
 		case <-o.wake:
 			due = true
-		case <-o.architectReturnsWake:
-			due = true
 		case <-controllerClaims.ready:
 			o.makeControllerFeedsDue(ctx, controllerClaims.take())
 			due = true
@@ -819,11 +819,11 @@ type scanEnd struct {
 	fenced, natsLost, failed, noWake bool
 }
 
-// scan reads and publishes batches under hold until there is nothing more to send. The batches
+// scanNotingWake reads and publishes batches under hold until there is nothing more to send. The
 // run side by side, concurrentBatches of them at most: scan starts one at once, another whenever
-// the batch that returned published anything or was full, and another at every wake that reaches
-// it while batches run - an owner a batch gave back (lanes), an insert of events, a reconnect.
-// Each batch leaves the owners the others hold alone (readBatch), so a batch waiting for a role
+// the batch that returned published anything or was full, and another at every wake that reaches it
+// while batches run - an owner a batch gave back (lanes), an insert of events, a reconnect. Each
+// batch leaves the owners the others hold alone (readBatch), so a batch waiting for a role
 // forward's acknowledgement holds back its own owners' later events and nothing else, while another
 // owner's batch is read, sent and recorded beside it.
 //
@@ -833,17 +833,17 @@ type scanEnd struct {
 // statement failed also end the batches still running (their context), so a hold that must go to
 // another process is not held by a send waiting out a connection that will not come back; each
 // stops its window there, records what NATS answered before that stop, settles every other send
-// that went out lost and releases it, whatever answer comes after. It returns why it stopped, once
-// every batch it started has returned, each fenced by the hold's deadline itself, and, where a
-// batch's own failure ended it, once every probe that the others left unanswered has answered or
-// one of them finds NATS lost (probeFails). A wake it took and did not use is given back
-// (signal), so the scan serve starts next sees it, and so is one spent on a batch that read past
-// the owners the others held, however that batch ended, when the scan stopped before reading them
-// again: that wake may be a reconnect's, which a batch releasing its events for the new connection
-// waits on. Every batch that sent anything is logged as a sent batch with this process's instance,
-// the span of event ids it sent, how many events it sent at least one envelope of (sent) and how
-// many it marked published (published).
-func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
+// that went out lost and releases it, whatever answer comes after. It returns why it stopped, and
+// whether it took a wake (o.wake), once every batch it started has returned, each fenced by the
+// hold's deadline itself, and, where a batch's own failure ended it, once every probe that the
+// others left unanswered has answered or one of them finds NATS lost (probeFails). A wake it took
+// and did not use is given back (signal), so the scan serve starts next sees it, and so is one
+// spent on a batch that read past the owners the others held, however that batch ended, when the
+// scan stopped before reading them again: that wake may be a reconnect's, which a batch releasing
+// its events for the new connection waits on. Every batch that sent anything is logged as a sent
+// batch with this process's instance, the span of event ids it sent, how many events it sent at
+// least one envelope of (sent) and how many it marked published (published).
+func (o *Outbox) scanNotingWake(ctx context.Context, hold fence) (scanEnd, bool) {
 	deps := o.deps
 	deps.lanes = newLanes(o.signal)
 	deps.lanes.laneHooks = o.laneHooks
@@ -856,7 +856,7 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	done := make(chan ranBatch, concurrentBatches)
 	var end scanEnd
 	var unansweredProbes []*lateProbe
-	inflight, due, stop, missed := 0, true, false, false
+	inflight, due, stop, missed, woken := 0, true, false, false, false
 	for {
 		if due && !stop && inflight < concurrentBatches {
 			due = false
@@ -891,11 +891,11 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 			if due || missed {
 				o.signal()
 			}
-			return end
+			return end, woken
 		}
 		select {
 		case <-o.wake:
-			due = true
+			due, woken = true, true
 		case ran := <-done:
 			inflight--
 			batch := ran.batch
