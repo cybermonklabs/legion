@@ -433,7 +433,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			}
 			namedInAWorld := func(name string) bool {
 				for k := range worlds {
-					if classes[k] < 0 || slices.Contains(unreadIn[k], name) {
+					if classes[k] < 0 || classes[k] == NotJudged && slices.Contains(unreadIn[k], name) {
 						return true
 					}
 				}
