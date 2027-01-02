@@ -49,12 +49,39 @@ const (
 	rollAskerSession    = "roll-asker"
 	rollWriterSession   = "roll-writer"
 	rollHeldSession     = "roll-held"
+	rollToldSession     = "roll-told"
+
+	rollBesides = 12
 
 	rollWriteWithin = 3 * time.Second
 	rollWaitWithin  = 20 * time.Second
 )
 
 const rollCommentIDFillMigration = 20270101061119
+
+const (
+	rollPrevious = "previous"
+	rollCurrent  = "current"
+)
+
+const sendsOfAttemptsSQL = `
+	select coalesce(d.comment_id, i.post_id)::text, coalesce(d.target, i.target), coalesce(d.attempt, i.attempt), coalesce(d.send_key, ''),
+		i.state is not distinct from 'pending' or d.send_key is not null and d.send_ended_at is null,
+		row(d.send_event_id, d.send_event_owner, d.send_event_seq, d.send_key, d.send_queued_at, d.send_tries, d.send_first_tried_at, d.send_next_try_at,
+			d.send_last_error, d.send_holder, d.send_holder_epoch, d.send_ended_at, coalesce(d.send_outcome, 'pending'), d.send_receipt_event_id)::text,
+		row(i.event_id, i.event_owner, i.event_seq, i.dedupe_id, i.created_at, i.attempt_count, i.first_tried_at, i.next_attempt_at,
+			i.last_error, i.holder_at_send, i.holder_epoch_at_send, i.settled_at, i.state, i.receipt_event_id)::text
+	from comment_deliveries d full join delivery_intents i on i.post_id = d.comment_id and i.target = d.target and i.attempt = d.attempt
+	where coalesce(d.comment_id, i.post_id) = any($1::uuid[])
+	order by 1, 2, 3`
+
+type rollSend struct {
+	Post, Target       string
+	Attempt            int64
+	Key                string
+	Waits              bool
+	OnAttempt, InQueue string
+}
 
 const rollAboutAComment = `(type like 'comment.%' and type <> 'comment.delivery')`
 
@@ -108,28 +135,51 @@ const rollSeedAgentsComments = `
 
 type rollListener struct {
 	intentListener
-	holding string
+	urls    map[string]string
+	holding map[string]bool
 	held    chan struct{}
 }
 
 func startRollListener(t *testing.T) *rollListener {
 	t.Helper()
-	l := &rollListener{held: make(chan struct{}, 1)}
-	server := httptest.NewServer(http.HandlerFunc(l.answer))
-	t.Cleanup(server.Close)
-	l.url = server.URL
+	l := &rollListener{urls: map[string]string{}, holding: map[string]bool{}, held: make(chan struct{}, 8)}
+	for _, build := range []string{rollPrevious, rollCurrent} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { l.answer(build, w, r) }))
+		t.Cleanup(server.Close)
+		l.urls[build] = server.URL
+	}
 	return l
+}
+
+func (l *rollListener) envOf(build string) map[string]string {
+	env := l.quickSweepEnv()
+	env["ENVOY_URL"] = l.urls[build]
+	return env
+}
+
+func (l *rollListener) sentBy(build string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	sent := 0
+	for _, send := range l.answered {
+		if send.by == build {
+			sent++
+		}
+	}
+	return sent
 }
 
 func rollHolderOf(role string) string { return "holder-of-" + role }
 
-func (l *rollListener) holdAnswerTo(session string) {
+func (l *rollListener) holdAnswersTo(sessions ...string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.holding = session
+	for _, session := range sessions {
+		l.holding[session] = true
+	}
 }
 
-func (l *rollListener) answer(w http.ResponseWriter, r *http.Request) {
+func (l *rollListener) answer(build string, w http.ResponseWriter, r *http.Request) {
 	role, named := strings.CutPrefix(r.URL.Path, "/v1/roles/")
 	switch {
 	case r.Method == http.MethodGet && named:
@@ -139,13 +189,13 @@ func (l *rollListener) answer(w http.ResponseWriter, r *http.Request) {
 			"capabilities": []string{"steer", "aside", "btw"},
 		})
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-		l.store(w, r)
+		l.store(build, w, r)
 	default:
 		l.serve(w, r)
 	}
 }
 
-func (l *rollListener) store(w http.ResponseWriter, r *http.Request) {
+func (l *rollListener) store(build string, w http.ResponseWriter, r *http.Request) {
 	var send struct {
 		TargetSession  string `json:"target_session"`
 		IdempotencyKey string `json:"idempotency_key"`
@@ -159,12 +209,10 @@ func (l *rollListener) store(w http.ResponseWriter, r *http.Request) {
 	duplicate := slices.ContainsFunc(l.answered, func(prior intentSend) bool {
 		return prior.key == send.IdempotencyKey && prior.recipient == send.TargetSession
 	})
-	l.answered = append(l.answered, intentSend{key: send.IdempotencyKey, recipient: send.TargetSession, duplicate: duplicate})
+	l.answered = append(l.answered, intentSend{key: send.IdempotencyKey, recipient: send.TargetSession, duplicate: duplicate, by: build})
 	envelope := fmt.Sprintf("envelope-%d", len(l.answered))
-	hold := send.TargetSession == l.holding
-	if hold {
-		l.holding = ""
-	}
+	hold := l.holding[send.TargetSession]
+	delete(l.holding, send.TargetSession)
 	l.mu.Unlock()
 	if hold {
 		l.held <- struct{}{}
@@ -283,7 +331,7 @@ func (r *deliveryRoll) tellTroublesOnFailure(t *testing.T, process *dispatchProc
 
 func (r *deliveryRoll) startRollPrevious(t *testing.T) *dispatchProcess {
 	t.Helper()
-	previous := r.startPrevious(t, r.listener.quickSweepEnv())
+	previous := r.startPrevious(t, r.listener.envOf(rollPrevious))
 	r.tellTroublesOnFailure(t, previous)
 	t.Logf("delivery-roll previous=%q", r.previousName())
 	return previous
@@ -303,7 +351,7 @@ func (r *deliveryRoll) awaitSent(t *testing.T) {
 	untilWithin(t, rollWaitWithin, testwait.Poll, "no event to be left unsent and no mention to be left owed", func() (string, bool) {
 		var unsent, owed int
 		if err := r.database.Pool.QueryRow(ctx, `select (select count(*) from event_delivery where `+unpublishedEventPredicate+`),
-			(select count(*) from delivery_intents where state = 'pending')`).Scan(&unsent, &owed); err != nil {
+			(`+owedSendsSQL+`)`).Scan(&unsent, &owed); err != nil {
 			t.Fatalf("count the unsent events and the owed mentions: %v", err)
 		}
 		return fmt.Sprintf("%d events unsent, %d mentions owed", unsent, owed), unsent == 0 && owed == 0
@@ -316,8 +364,8 @@ func (r *deliveryRoll) killDuringSend(t *testing.T, previous, current *dispatchP
 	if current.loggedLine(outboxHoldTookLine) {
 		t.Errorf("the %s took the right to send while the %s ran, so an event sent before the kill can be of either", r.buildName(current), r.previousName())
 	}
-	r.listener.holdAnswerTo(rollHeldSession)
-	r.load.mention(previous, "previous", "session:"+rollHeldSession, rollHeldSession, false)
+	r.listener.holdAnswersTo(rollHeldSession)
+	r.load.mention(previous, rollPrevious, "session:"+rollHeldSession, rollHeldSession, false)
 	untilWithin(t, rollWaitWithin, testwait.Poll, "the listener to hold back the answer to the "+r.previousName()+"'s send", func() (int, bool) {
 		return len(r.listener.held), len(r.listener.held) > 0
 	})
@@ -336,7 +384,9 @@ func (r *deliveryRoll) ageAgentsRowsPastTheCleanUp(t *testing.T) {
 }
 
 type rollPost struct {
-	id, build, target, recipient, reaches string
+	id, build, target, recipient, reaches, reason string
+	follows, onNoIssue                            bool
+	attempts                                      int
 }
 
 type rollWrite struct {
@@ -356,14 +406,16 @@ type rollLoad struct {
 	mu      sync.Mutex
 	posts   []rollPost
 	asked   []rollPost
+	routes  []string
 	answers map[string]int
+	besides map[string]int
 	writes  []rollWrite
 	faults  []string
 }
 
 func newRollLoad(t *testing.T, listener *rollListener, process *dispatchProcess) *rollLoad {
 	t.Helper()
-	l := &rollLoad{listener: listener, answers: map[string]int{}}
+	l := &rollLoad{listener: listener, answers: map[string]int{}, besides: map[string]int{}}
 	project := uniqueProjectKey(t, "DR")
 	process.createProject(t, project, "Delivery across a roll")
 	l.plain, _ = process.createIssueIn(t, project, "Mentions across a roll", "")
@@ -397,32 +449,44 @@ func (l *rollLoad) write(process *dispatchProcess, build, what, path string, bod
 		return "", false
 	}
 	header.Set("Idempotency-Key", fmt.Sprintf("roll-%d", l.serial.Add(1)))
-	id, landed = l.send(process, build, what, path, string(encoded), header, false)
+	id, landed = l.post(process, build, what, path, string(encoded), header, false)
 	if !landed || !repeat {
 		return id, landed
 	}
-	again, landed := l.send(process, build, what, path, string(encoded), header, true)
+	again, landed := l.post(process, build, what, path, string(encoded), header, true)
 	if landed && again != id {
 		l.fault("the repeat of %s on the %s build answers %s, want %s, the write that it repeats", what, build, again, id)
 	}
 	return id, landed
 }
 
-func (l *rollLoad) send(process *dispatchProcess, build, what, path, body string, header http.Header, repeat bool) (id string, landed bool) {
+func (l *rollLoad) send(process *dispatchProcess, build, what, method, path, body string, header http.Header, want int, repeat bool) (answer httpAnswer, landed bool) {
 	began := time.Now()
-	answer, err := process.trySend(http.MethodPost, path, body, header)
+	answer, err := process.trySend(method, path, body, header)
 	took := time.Since(began)
 	l.mu.Lock()
 	l.writes = append(l.writes, rollWrite{build: build, what: what, began: began, took: took, repeat: repeat})
 	l.mu.Unlock()
+	switch {
+	case err != nil:
+		l.fault("%s on the %s build (repeat %t): %v", what, build, repeat, err)
+	case answer.status != want:
+		l.fault("%s on the %s build (repeat %t): %s", what, build, repeat, answer)
+	default:
+		return answer, true
+	}
+	return answer, false
+}
+
+func (l *rollLoad) post(process *dispatchProcess, build, what, path, body string, header http.Header, repeat bool) (id string, landed bool) {
+	answer, landed := l.send(process, build, what, http.MethodPost, path, body, header, http.StatusCreated, repeat)
+	if !landed {
+		return "", false
+	}
 	var written struct {
 		ID string `json:"id"`
 	}
 	switch {
-	case err != nil:
-		l.fault("%s on the %s build (repeat %t): %v", what, build, repeat, err)
-	case answer.status != http.StatusCreated:
-		l.fault("%s on the %s build (repeat %t): %s", what, build, repeat, answer)
 	case repeat && answer.header.Get(contracts.IdempotencyReplayedHeader) == "":
 		l.fault("the repeat of %s on the %s build was written again: %s", what, build, answer)
 	case json.Unmarshal(answer.body, &written) != nil || written.ID == "":
@@ -443,7 +507,10 @@ func (l *rollLoad) wrote(post rollPost) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.posts = append(l.posts, post)
-	if post.target != "" {
+	switch {
+	case post.reason == model.RecipientReasonRoute:
+		l.routes = append(l.routes, post.id)
+	case post.target != "" && !post.onNoIssue:
 		l.asked = append(l.asked, post)
 	}
 }
@@ -453,19 +520,20 @@ func (l *rollLoad) mention(process *dispatchProcess, build, target, recipient st
 		"body": "A mention across the roll", "mentions": []map[string]string{{"target": target}},
 	}, asUser(dispatchTestLogin), repeat)
 	if landed {
-		l.wrote(rollPost{id: id, build: build, target: target, recipient: recipient})
+		l.wrote(rollPost{id: id, build: build, target: target, recipient: recipient, attempts: 1})
 	}
 }
 
-func (l *rollLoad) comment(process *dispatchProcess, build, issue, reaches string, fields map[string]any, header http.Header, repeat bool) {
+func (l *rollLoad) comment(process *dispatchProcess, build, issue string, reached rollPost, fields map[string]any, header http.Header, repeat bool) {
 	body := map[string]any{"body": "A comment across the roll"}
 	maps.Copy(body, fields)
-	if id, landed := l.write(process, build, "a comment that reaches "+reaches, "/api/v2/issues/"+issue+"/comments", body, header, repeat); landed {
-		l.wrote(rollPost{id: id, build: build, reaches: reaches})
+	if id, landed := l.write(process, build, "a comment that reaches "+reached.reaches, "/api/v2/issues/"+issue+"/comments", body, header, repeat); landed {
+		reached.id, reached.build = id, build
+		l.wrote(reached)
 	}
 }
 
-func (l *rollLoad) post(process *dispatchProcess, build string, n int64) {
+func (l *rollLoad) writeOne(process *dispatchProcess, build string, n int64) {
 	round, repeat := n/rollKinds, n%3 == 0
 	switch n % rollKinds {
 	case 0:
@@ -473,32 +541,140 @@ func (l *rollLoad) post(process *dispatchProcess, build string, n int64) {
 		l.mention(process, build, "session:"+session, session, repeat)
 	case 1:
 		if round%2 == 0 {
-			l.comment(process, build, l.routed, rollRoutedSession, nil, asUser(dispatchTestLogin), repeat)
+			l.comment(process, build, l.routed, rollPost{reaches: rollRoutedSession, reason: model.RecipientReasonRoute}, nil, asUser(dispatchTestLogin), repeat)
 			return
 		}
-		l.comment(process, build, l.asks, rollAskerSession, map[string]any{
+		l.comment(process, build, l.asks, rollPost{reaches: rollAskerSession, reason: model.RecipientReasonFollower}, map[string]any{
 			"ask_id": l.question, "actor": map[string]string{"kind": "session", "id": rollWriterSession},
 		}, agentBearer(), repeat)
 	case 2:
 		role := fmt.Sprintf("roll-role-%d", round%5)
 		l.mention(process, build, "role:"+role, rollHolderOf(role), repeat)
 	case 3:
-		l.comment(process, build, l.threads, rollFollowerSession, map[string]any{"reply_to": l.roots}, asUser(dispatchTestLogin), repeat)
+		l.comment(process, build, l.threads, rollPost{reaches: rollFollowerSession, reason: model.RecipientReasonAuthor, follows: true},
+			map[string]any{"reply_to": l.roots}, asUser(dispatchTestLogin), repeat)
 	}
 }
 
-func (l *rollLoad) answerOne(process *dispatchProcess, build string, repeat bool) {
+func (l *rollLoad) writeBeside(process *dispatchProcess, build string, n int64) {
+	switch n % rollBesides {
+	case 2:
+		l.message(process, build)
+	case 5:
+		l.broadcast(process, build)
+	case 8:
+		l.retryOne(process, build)
+	case 11:
+		l.changeOne(process, build)
+	}
+}
+
+func (l *rollLoad) wroteBeside(kind, build string) {
 	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.besides[kind+"_"+build]++
+}
+
+func (l *rollLoad) message(process *dispatchProcess, build string) {
+	id, landed := l.write(process, build, "a direct message", "/api/v1/issues/"+l.plain+"/messages", map[string]any{
+		"body": "A message across the roll", "delivery": "aside", "target": "session:" + rollToldSession,
+	}, asUser(dispatchTestLogin), false)
+	if landed {
+		l.wroteBeside("messages", build)
+		l.wrote(rollPost{id: id, build: build, target: "session:" + rollToldSession, recipient: rollToldSession, attempts: 1})
+	}
+}
+
+func (l *rollLoad) broadcast(process *dispatchProcess, build string) {
+	sessions := []string{intentSessionOne, intentSessionTwo}
+	body, err := json.Marshal(map[string]any{"body": "A broadcast across the roll", "delivery": "aside", "session_ids": sessions})
+	if err != nil {
+		l.fault("encode a broadcast: %v", err)
+		return
+	}
+	answer, landed := l.send(process, build, "a broadcast", http.MethodPost, "/api/v2/broadcasts", string(body),
+		asKeyed(dispatchTestLogin, fmt.Sprintf("roll-%d", l.serial.Add(1))), http.StatusCreated, false)
+	if !landed {
+		return
+	}
+	var written struct {
+		Recipients []struct {
+			SessionID string `json:"session_id"`
+			Message   struct {
+				ID string `json:"id"`
+			} `json:"message"`
+		} `json:"recipients"`
+	}
+	if err := json.Unmarshal(answer.body, &written); err != nil || len(written.Recipients) != len(sessions) {
+		l.fault("a broadcast on the %s build names not its %d sessions: %s (%v)", build, len(sessions), answer, err)
+		return
+	}
+	l.wroteBeside("broadcasts", build)
+	for _, copied := range written.Recipients {
+		l.wrote(rollPost{id: copied.Message.ID, build: build, target: "session:" + copied.SessionID, recipient: copied.SessionID, attempts: 1, onNoIssue: true})
+	}
+}
+
+func (l *rollLoad) retryOne(process *dispatchProcess, build string) {
+	asked, found := l.takeAsked()
+	if !found {
+		return
+	}
+	body, err := json.Marshal(map[string]any{"delivery": "steer", "target": asked.target})
+	if err != nil {
+		l.fault("encode a Retry: %v", err)
+		return
+	}
+	if _, landed := l.send(process, build, "the Retry of a mention of "+asked.target, http.MethodPost, "/api/v1/comments/"+asked.id+"/deliveries", string(body),
+		asKeyed(dispatchTestLogin, fmt.Sprintf("roll-%d", l.serial.Add(1))), http.StatusCreated, false); !landed {
+		return
+	}
+	l.wroteBeside("retries", build)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.posts[slices.IndexFunc(l.posts, func(post rollPost) bool { return post.id == asked.id })].attempts++
+}
+
+func (l *rollLoad) changeOne(process *dispatchProcess, build string) {
+	l.mu.Lock()
+	if len(l.routes) == 0 {
+		l.mu.Unlock()
+		return
+	}
+	comment := "/api/v2/comments/" + l.routes[0]
+	l.routes = l.routes[1:]
+	l.mu.Unlock()
+	for _, change := range []struct{ what, method, path, body string }{
+		{"the edit of a comment", http.MethodPatch, comment, `{"body":"An edited comment across the roll"}`},
+		{"the resolve of a comment", http.MethodPut, comment + "/state", `{"state":"resolved"}`},
+		{"the deletion of a comment", http.MethodDelete, comment, ""},
+	} {
+		if _, landed := l.send(process, build, change.what, change.method, change.path, change.body, asUser(dispatchTestLogin), http.StatusOK, false); !landed {
+			return
+		}
+	}
+	l.wroteBeside("changes", build)
+}
+
+func (l *rollLoad) takeAsked() (asked rollPost, found bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	at := slices.IndexFunc(l.asked, func(post rollPost) bool {
 		return post.recipient != rollHeldSession && len(l.listener.storedOf(post.id)) != 0
 	})
 	if at < 0 {
-		l.mu.Unlock()
+		return rollPost{}, false
+	}
+	asked = l.asked[at]
+	l.asked = slices.Delete(l.asked, at, at+1)
+	return asked, true
+}
+
+func (l *rollLoad) answerOne(process *dispatchProcess, build string, repeat bool) {
+	asked, found := l.takeAsked()
+	if !found {
 		return
 	}
-	asked := l.asked[at]
-	l.asked = slices.Delete(l.asked, at, at+1)
-	l.mu.Unlock()
 	if _, landed := l.write(process, build, "the answer of "+asked.recipient, "/api/v2/comments/"+asked.id+"/replies", map[string]any{
 		"actor": map[string]string{"kind": "session", "id": asked.recipient}, "attempt": 1, "target": asked.target, "body": "An answer across the roll",
 	}, agentBearer(), repeat); landed {
@@ -510,12 +686,20 @@ func (l *rollLoad) answerOne(process *dispatchProcess, build string, repeat bool
 
 func (l *rollLoad) readers() map[string][]string {
 	readers := map[string][]string{}
-	for _, post := range l.posts {
-		if post.reaches != "" {
-			readers[post.id] = []string{post.reaches}
-		}
+	for id, post := range l.reached() {
+		readers[id] = []string{post.reaches}
 	}
 	return readers
+}
+
+func (l *rollLoad) reached() map[string]rollPost {
+	reached := map[string]rollPost{}
+	for _, post := range l.posts {
+		if post.reaches != "" {
+			reached[post.id] = post
+		}
+	}
+	return reached
 }
 
 type rollShare struct {
@@ -539,7 +723,8 @@ func (l *rollLoad) start(t *testing.T, process *dispatchProcess, build string, p
 					}
 				default:
 				}
-				l.post(process, build, n)
+				l.writeOne(process, build, n)
+				l.writeBeside(process, build, n)
 				l.answerOne(process, build, n%3 == 1)
 				select {
 				case <-ctx.Done():
@@ -591,12 +776,20 @@ type rollRow struct {
 	Addressee string
 	Words     bool
 	Comment   string
+	Reason    string
+	Place     int
+	Follows   bool
+}
+
+func (row rollRow) stored() rollRow {
+	row.Comment = ""
+	return row
 }
 
 func (r *deliveryRoll) rows(t *testing.T) []rollRow {
 	t.Helper()
 	found, err := r.database.Pool.Query(testwait.Context(t), `
-		select r.event_id, r.addressee_kind, r.addressee, r.person_words, coalesce(r.comment_id::text, '')
+		select r.event_id, r.addressee_kind, r.addressee, r.person_words, coalesce(r.comment_id::text, ''), r.reason, r.place, r.follows_thread
 		from event_recipients r join events e on e.id = r.event_id
 		where e.issue_key = any($1) order by r.event_id, r.place`, r.load.issues())
 	if err != nil {
@@ -641,7 +834,14 @@ func (r *deliveryRoll) events(t *testing.T, currentAlone, currentStops time.Time
 	return events
 }
 
-func (r *deliveryRoll) requireWrites(t *testing.T, migrating, migrated time.Time) {
+func (r *deliveryRoll) requireWritesDuringTheMigrations(t *testing.T, migrating, migrated time.Time) {
+	t.Helper()
+	writes, repeats := r.load.writesBetween(rollPrevious, migrating, migrated)
+	r.wantAtLeast(t, "writes_during_the_migrations", writes, 1)
+	r.wantAtLeast(t, "repeats_during_the_migrations", repeats, 1)
+}
+
+func (r *deliveryRoll) requireWrites(t *testing.T, began time.Time) {
 	t.Helper()
 	sorts := map[string]int{}
 	for _, post := range r.load.posts {
@@ -651,14 +851,14 @@ func (r *deliveryRoll) requireWrites(t *testing.T, migrating, migrated time.Time
 		}
 		sorts[sort+post.build]++
 	}
-	for _, build := range []string{"previous", "current"} {
+	for _, build := range []string{rollPrevious, rollCurrent} {
 		r.wantAtLeast(t, "mentions_"+build, sorts["mentions_"+build], rollOfEachSort)
 		r.wantAtLeast(t, "comments_"+build, sorts["comments_"+build], rollOfEachSort)
 		r.wantAtLeast(t, "answers_"+build, r.load.answers[build], 1)
+		for _, kind := range []string{"messages_", "broadcasts_", "retries_", "changes_"} {
+			r.wantAtLeast(t, kind+build, r.load.besides[kind+build], 1)
+		}
 	}
-	writes, repeats := r.load.writesBetween("previous", migrating, migrated)
-	r.wantAtLeast(t, "writes_during_the_migrations", writes, 1)
-	r.wantAtLeast(t, "repeats_during_the_migrations", repeats, 1)
 	r.wantNone(t, "writes_refused", "each write and each repeat is answered 201", r.load.faults)
 
 	var slowest time.Duration
@@ -666,7 +866,7 @@ func (r *deliveryRoll) requireWrites(t *testing.T, migrating, migrated time.Time
 	for _, write := range r.load.writes {
 		slowest = max(slowest, write.took)
 		if write.took > rollWriteWithin {
-			late = append(late, fmt.Sprintf("%s on the %s build waited %v, from %v after the migrations began", write.what, write.build, write.took, write.began.Sub(migrating)))
+			late = append(late, fmt.Sprintf("%s on the %s build waited %v, from %v after the load began", write.what, write.build, write.took, write.began.Sub(began)))
 		}
 	}
 	r.counted(t, "writes", len(r.load.writes))
@@ -678,32 +878,84 @@ func (r *deliveryRoll) requireWrites(t *testing.T, migrating, migrated time.Time
 		t.Fatalf("count the comments: %v", err)
 	}
 	r.counted(t, "comments_stored", comments)
-	if want := 1 + len(r.load.posts) + r.load.answers["previous"] + r.load.answers["current"]; comments != want {
+	onIssues := slices.DeleteFunc(slices.Clone(r.load.posts), func(post rollPost) bool { return post.onNoIssue })
+	if want := 1 + len(onIssues) + r.load.answers[rollPrevious] + r.load.answers[rollCurrent]; comments != want {
 		t.Errorf("the database holds %d comments, want %d: the thread's first, and each post and answer once", comments, want)
 	}
 }
 
-func (r *deliveryRoll) requireMentionsStoredOnce(t *testing.T) {
+func (r *deliveryRoll) requireEachAttemptStoredOnce(t *testing.T) (repeated int) {
 	t.Helper()
 	var wrong []string
-	mentions, repeated := 0, 0
+	attempts, sent, keys := 0, 0, map[string]int{}
 	for _, post := range r.load.posts {
 		if post.target == "" {
 			continue
 		}
-		mentions++
-		sends, stored := r.listener.sendsOf(post.id), r.listener.storedOf(post.id)
-		repeated += len(sends) - len(stored)
-		if len(stored) != 1 || stored[0].recipient != post.recipient {
-			wrong = append(wrong, fmt.Sprintf("comment %s of the %s build, a mention of %s: stored %+v, want once for %s", post.id, post.build, post.target, stored, post.recipient))
+		attempts += post.attempts
+		stored := map[string]int{}
+		for _, send := range r.listener.sendsOf(post.id) {
+			sent++
+			keys[send.key]++
+			if !send.duplicate {
+				stored[send.key]++
+			}
+			if send.recipient != post.recipient {
+				wrong = append(wrong, fmt.Sprintf("post %s of the %s build for %s went to %s", post.id, post.build, post.recipient, send.recipient))
+			}
+		}
+		if len(stored) != post.attempts || slices.ContainsFunc(slices.Collect(maps.Values(stored)), func(times int) bool { return times != 1 }) {
+			wrong = append(wrong, fmt.Sprintf("post %s of the %s build for %s has %d attempts and is stored as %v, want one key for each attempt, and each once",
+				post.id, post.build, post.target, post.attempts, stored))
 		}
 	}
-	r.counted(t, "mentions", mentions)
-	r.wantAtLeast(t, "mention_sends_repeated_after_the_kill", repeated, 1)
-	r.wantNone(t, "mentions_not_stored_once", "the listener stores each mention once", wrong)
+	r.counted(t, "attempts", attempts)
+	r.counted(t, "sends", sent)
+	r.counted(t, "most_sends_of_one_key", slices.Max(append(slices.Collect(maps.Values(keys)), 0)))
+	r.wantNone(t, "posts_not_stored_once", "the listener stores each attempt of a post once, under one key", wrong)
+	return sent - attempts
 }
 
-func (r *deliveryRoll) requireEventsInStreamOnce(t *testing.T, js natsgo.JetStreamContext, head uint64, events []rollEvent) {
+func (r *deliveryRoll) requireAttemptsAndQueueAlike(t *testing.T) {
+	t.Helper()
+	var posts []string
+	attempts := 0
+	for _, post := range r.load.posts {
+		if post.target != "" {
+			posts = append(posts, post.id)
+			attempts += post.attempts
+		}
+	}
+	found, err := r.database.Pool.Query(testwait.Context(t), sendsOfAttemptsSQL, posts)
+	if err != nil {
+		t.Fatalf("read the attempts and the queue: %v", err)
+	}
+	sends, err := pgx.CollectRows(found, pgx.RowToStructByPos[rollSend])
+	if err != nil {
+		t.Fatalf("read the attempts and the queue: %v", err)
+	}
+	var waiting, different, unsent []string
+	for _, send := range sends {
+		at := fmt.Sprintf("post %s to %s, attempt %d", send.Post, send.Target, send.Attempt)
+		if send.Waits {
+			waiting = append(waiting, at)
+		}
+		if send.OnAttempt != send.InQueue {
+			different = append(different, fmt.Sprintf("%s: the attempt holds %s, and its row in the queue %s", at, send.OnAttempt, send.InQueue))
+		}
+		if !slices.ContainsFunc(r.listener.storedOf(send.Post), func(stored intentSend) bool { return stored.key == send.Key }) {
+			unsent = append(unsent, fmt.Sprintf("%s under the key %q", at, send.Key))
+		}
+	}
+	r.wantNone(t, "attempts_that_wait", "the sending of each attempt has ended", waiting)
+	r.wantNone(t, "attempts_unlike_their_row", "an attempt and its row in the queue hold the same", different)
+	r.wantNone(t, "keys_that_the_listener_never_took", "the listener took each attempt under the key that the attempt holds", unsent)
+	if len(sends) != attempts {
+		t.Errorf("the posts of the load have %d attempts, want %d", len(sends), attempts)
+	}
+}
+
+func (r *deliveryRoll) requireEventsInStreamOnce(t *testing.T, js natsgo.JetStreamContext, head uint64, events []rollEvent) (currentOnly int) {
 	t.Helper()
 	stored := map[string]map[string]int{}
 	for _, message := range readStreamMessagesFrom(t, js, head) {
@@ -714,7 +966,7 @@ func (r *deliveryRoll) requireEventsInStreamOnce(t *testing.T, js natsgo.JetStre
 	}
 	readers := r.load.readers()
 	var unsent, wrong []string
-	comments, copies, currentOnly := 0, 0, 0
+	comments, copies := 0, 0
 	for _, event := range events {
 		if !event.Sent {
 			unsent = append(unsent, fmt.Sprintf("event %d, %s of comment %s", event.ID, event.Type, event.Comment))
@@ -752,9 +1004,9 @@ func (r *deliveryRoll) requireEventsInStreamOnce(t *testing.T, js natsgo.JetStre
 	r.counted(t, "events", len(events))
 	r.counted(t, "comment_events", comments)
 	r.counted(t, "copies_in_the_stream", copies)
-	r.wantAtLeast(t, "comment_events_sent_by_the_current_build_alone", currentOnly, 1)
 	r.wantNone(t, "events_unsent", "each event is recorded as sent", unsent)
 	r.wantNone(t, "events_not_in_the_stream_once", "the stream holds each comment's event once on its issue's subject with the project, at most once on the one without it and only from the previous build, and once for each session that the load wrote it for", wrong)
+	return currentOnly
 }
 
 func rollSessionsOf(subjects []string) []string {
@@ -767,14 +1019,19 @@ func rollSessionsOf(subjects []string) []string {
 	return sessions
 }
 
-func (r *deliveryRoll) requireRows(t *testing.T, events []rollEvent, atMigration []rollRow) {
+type rollSessionsWithARow struct {
+	ofCurrent, ofAgentsBefore, ofAgentsByCurrent int
+}
+
+func (r *deliveryRoll) requireRows(t *testing.T, events []rollEvent, atMigration []rollRow) (sessions rollSessionsWithARow) {
 	t.Helper()
 	rows := r.rows(t)
-	recorded, older := map[string]bool{}, map[string]bool{}
+	recorded, older, stored := map[string]bool{}, map[string]bool{}, map[string]rollRow{}
 	place := func(event int64, kind, addressee string) string {
 		return fmt.Sprintf("event %d, %s %s", event, kind, addressee)
 	}
 	for _, row := range atMigration {
+		stored[place(row.Event, row.Kind, row.Addressee)] = row.stored()
 		if row.Comment == "" && row.Words && row.Kind == model.RecipientKindSession {
 			older[place(row.Event, row.Kind, row.Addressee)] = true
 		}
@@ -785,18 +1042,24 @@ func (r *deliveryRoll) requireRows(t *testing.T, events []rollEvent, atMigration
 			comments[event.ID] = event
 		}
 	}
-	readers := r.load.readers()
-	var unnamed, misjudged, strangers []string
+	readers, reached := r.load.readers(), r.load.reached()
+	var unnamed, misjudged, strangers, changed, misfiled []string
 	without := 0
 	for _, row := range rows {
 		at := place(row.Event, row.Kind, row.Addressee)
 		recorded[at] = true
+		if before, ok := stored[at]; ok && row.stored() != before {
+			changed = append(changed, fmt.Sprintf("%s: %+v, want %+v as before the migrations", at, row.stored(), before))
+		}
 		event, about := comments[row.Event]
 		if !about {
 			continue
 		}
 		if row.Kind != model.RecipientKindSession || !slices.Contains(readers[event.Comment], row.Addressee) {
 			strangers = append(strangers, fmt.Sprintf("%s, %s of comment %s, want the sessions %v", at, event.Type, event.Comment, readers[event.Comment]))
+		}
+		if want := reached[event.Comment]; row.Reason != want.reason || row.Place != 1 || row.Follows != want.follows {
+			misfiled = append(misfiled, fmt.Sprintf("%s, %s: reason %s, place %d, follows_thread %t, want %s, 1 and %t", at, event.Type, row.Reason, row.Place, row.Follows, want.reason, want.follows))
 		}
 		if words := event.ByPerson && model.PersonWordsEvent("user", event.Type); row.Words != words {
 			misjudged = append(misjudged, fmt.Sprintf("%s, %s: person_words %t, want %t", at, event.Type, row.Words, words))
@@ -813,26 +1076,27 @@ func (r *deliveryRoll) requireRows(t *testing.T, events []rollEvent, atMigration
 	r.counted(t, "rows_from_before_the_migrations_with_no_comment_id", without)
 	r.wantNone(t, "rows_without_their_comment_id", "each row written after the migrations, and each older one that a clean-up could delete, names its comment", unnamed)
 	r.wantNone(t, "rows_with_wrong_person_words", "person_words is true for a person's new comment alone", misjudged)
+	r.wantNone(t, "rows_changed_by_the_migrations", "a row from before the migrations keeps its reason, place, follows_thread and person_words", changed)
+	r.wantNone(t, "rows_with_another_reason_or_place", "a comment's row says why and in which place the comment reaches its one session, and whether that session follows the thread", misfiled)
 	r.wantNone(t, "rows_of_others", "a comment's event has a row for no one but the sessions that the load wrote it for", strangers)
 
 	var lost []string
-	byCurrent, late := 0, 0
-	agentsBeforeKill, agentsByCurrent, agentsLate := 0, 0, 0
+	late, agentsLate := 0, 0
 	for _, event := range events {
 		if !event.About {
 			continue
 		}
 		for _, session := range readers[event.Comment] {
 			if event.ByCurrent {
-				byCurrent++
+				sessions.ofCurrent++
 			}
 			byAgent := !event.ByPerson && event.Type == model.CommentCreated.Type()
 			if recorded[place(event.ID, model.RecipientKindSession, session)] {
 				switch {
 				case byAgent && event.BeforeKill:
-					agentsBeforeKill++
+					sessions.ofAgentsBefore++
 				case byAgent && event.ByCurrent:
-					agentsByCurrent++
+					sessions.ofAgentsByCurrent++
 				}
 				continue
 			}
@@ -846,29 +1110,38 @@ func (r *deliveryRoll) requireRows(t *testing.T, events []rollEvent, atMigration
 			}
 		}
 	}
-	r.wantAtLeast(t, "sessions_that_the_current_build_sent_to", byCurrent, 1)
 	r.counted(t, "sessions_that_the_previous_build_sent_to_without_a_row", late)
-	r.wantAtLeast(t, "sessions_of_agents_comments_with_a_row_previous", agentsBeforeKill, 1)
-	r.wantAtLeast(t, "sessions_of_agents_comments_with_a_row_current", agentsByCurrent, 1)
 	r.counted(t, "sessions_of_agents_comments_without_a_row_previous", agentsLate)
 	r.wantNone(t, "sessions_without_a_row", "each session that the current build sent to has its row, and each of a person's new comment too whichever build sent it", lost)
+	return sessions
 }
 
 func (r *deliveryRoll) requireStoredRows(t *testing.T) {
 	t.Helper()
 	var persons, agents, named int
 	if err := r.database.Pool.QueryRow(testwait.Context(t), `
-		select count(*) filter (where r.person_words), count(*) filter (where not r.person_words),
+		select count(*) filter (where r.person_words and r.reason = 'published'
+				and r.place = array_position(s.published_destinations, 'notifications.agent.' || r.addressee) and not r.follows_thread),
+			count(*) filter (where not r.person_words and r.reason = 'route' and r.place = 1 and not r.follows_thread),
 			count(*) filter (where not r.person_words and r.comment_id::text = e.payload ->> 'id')
-		from event_recipients r join events e on e.id = r.event_id where e.issue_key is null and r.addressee like 'seeded-%'`).Scan(&persons, &agents, &named); err != nil {
+		from event_recipients r join events e on e.id = r.event_id join event_delivery_state s on s.id = e.id where e.issue_key is null and r.addressee like 'seeded-%'`).Scan(&persons, &agents, &named); err != nil {
 		t.Fatalf("count the seeded rows: %v", err)
 	}
 	r.counted(t, "stored_rows_of_persons", persons)
 	r.counted(t, "stored_rows_of_agents", agents)
 	r.counted(t, "stored_rows_of_agents_with_their_comment_id", named)
 	if persons != rollPersonRecipients || agents != rollAgentRecipients || named != rollAgentRecipients {
-		t.Errorf("after the last clean-up the table holds %d rows of persons' comments and %d of agents', %d of these with their comment's id; want %d, %d and %d",
+		t.Errorf("after the last clean-up the table holds %d rows of persons' comments and %d of agents' as they were written, and %d of agents' with their comment's id; want %d, %d and %d",
 			persons, agents, named, rollPersonRecipients, rollAgentRecipients, rollAgentRecipients)
+	}
+}
+
+func (r *deliveryRoll) requireNoDeadlockSince(t *testing.T, before int64) {
+	t.Helper()
+	ended := rollDeadlocks(t, r.database) - before
+	r.counted(t, "deadlocks", int(ended))
+	if ended != 0 {
+		t.Errorf("PostgreSQL ended %d statement(s) on a deadlock, want none", ended)
 	}
 }
 
@@ -893,15 +1166,15 @@ func TestTwoBuildsKeepEachPostThroughTheMigrations(t *testing.T) {
 	roll.load = newRollLoad(t, roll.listener, previous)
 	roll.ended(t, "start_previous")
 
-	first := roll.load.start(t, previous, "previous", 2*rollOfEachSort)
+	first := roll.load.start(t, previous, rollPrevious, 2*rollOfEachSort)
 	migrating := time.Now()
 	roll.migrateLane(t, roll.executable)
 	migrated, atMigration := time.Now(), roll.rows(t)
 	roll.ended(t, "migrate")
-	current := roll.startCurrent(t, roll.listener.quickSweepEnv())
+	current := roll.startCurrent(t, roll.listener.envOf(rollCurrent))
 	roll.tellTroublesOnFailure(t, current)
 	roll.ended(t, "start_current")
-	beside := roll.load.start(t, current, "current", rollOfEachSort)
+	beside := roll.load.start(t, current, rollCurrent, rollOfEachSort)
 	beside.finish(t)
 	first.finish(t)
 	roll.ended(t, "both_write")
@@ -909,20 +1182,20 @@ func TestTwoBuildsKeepEachPostThroughTheMigrations(t *testing.T) {
 	roll.killDuringSend(t, previous, current)
 	currentAlone := roll.databaseNow(t)
 	roll.ended(t, "kill_previous")
-	second := roll.load.start(t, current, "current", rollOfEachSort)
+	second := roll.load.start(t, current, rollCurrent, rollOfEachSort)
 	roll.awaitLine(t, current, outboxHoldTookLine)
 	roll.ended(t, "current_takes_the_right")
 	second.finish(t)
 	roll.ended(t, "current_writes")
 
 	roll.ageAgentsRowsPastTheCleanUp(t)
-	previous = roll.startPrevious(t, roll.listener.quickSweepEnv())
+	previous = roll.startPrevious(t, roll.listener.envOf(rollPrevious))
 	roll.tellTroublesOnFailure(t, previous)
 	roll.ended(t, "restart_previous")
 	currentStops := roll.databaseNow(t)
 	stop(t, current)
 	roll.ended(t, "stop_current")
-	roll.load.start(t, previous, "previous", rollKinds).finish(t)
+	roll.load.start(t, previous, rollPrevious, rollKinds).finish(t)
 	roll.awaitLine(t, previous, outboxHoldTookLine)
 	roll.awaitSent(t)
 	roll.awaitLine(t, previous, rollMaintenancePassLine)
@@ -930,16 +1203,17 @@ func TestTwoBuildsKeepEachPostThroughTheMigrations(t *testing.T) {
 	stop(t, previous)
 	roll.ended(t, "stop_previous")
 
-	roll.requireWrites(t, migrating, migrated)
-	roll.requireMentionsStoredOnce(t)
+	roll.requireWrites(t, migrating)
+	roll.requireWritesDuringTheMigrations(t, migrating, migrated)
+	roll.wantAtLeast(t, "sends_repeated_after_the_kill", roll.requireEachAttemptStoredOnce(t), 1)
+	roll.requireAttemptsAndQueueAlike(t)
 	events := roll.events(t, currentAlone, currentStops)
-	roll.requireEventsInStreamOnce(t, js, head, events)
-	roll.requireRows(t, events, atMigration)
+	roll.wantAtLeast(t, "comment_events_sent_by_the_current_build_alone", roll.requireEventsInStreamOnce(t, js, head, events), 1)
+	sessions := roll.requireRows(t, events, atMigration)
+	roll.wantAtLeast(t, "sessions_that_the_current_build_sent_to", sessions.ofCurrent, 1)
+	roll.wantAtLeast(t, "sessions_of_agents_comments_with_a_row_previous", sessions.ofAgentsBefore, 1)
+	roll.wantAtLeast(t, "sessions_of_agents_comments_with_a_row_current", sessions.ofAgentsByCurrent, 1)
 	roll.requireStoredRows(t)
-	ended := rollDeadlocks(t, roll.database)
-	roll.counted(t, "deadlocks", int(ended-deadlocks))
-	if ended != deadlocks {
-		t.Errorf("PostgreSQL ended %d statement(s) on a deadlock, want none", ended-deadlocks)
-	}
+	roll.requireNoDeadlockSince(t, deadlocks)
 	roll.ended(t, "checks")
 }
