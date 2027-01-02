@@ -3297,16 +3297,19 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The index asks the leader for the first message of that minute without a subject, and begins at its number, so the server reads only that minute for it, however old the lists are and however close together they were written.
   Where the leader gives no such message, the reading begins anew, as after any start that fails.
   An earlier list that comes after a later one of the same session does not count.
-  All lists are read once each session has an answer and the reader has brought each list that waited for it when it was made.
-  Until then `Follows` says yes at once, and the other questions wait their second.
+  Until each session has an answer, `Follows` says yes at once, and the other questions wait their second.
+  After that, no answer is proven before the reader has come to the end of the log once: the server counts with each delivery how many lists still wait for the reader, so an old state of the leader cannot end that wait.
   A session whose list gets no answer is asked for again by itself, a second later in the first comparison and a minute later after it, and each topic counts as followed meanwhile.
+  One round of these questions ends after 30 seconds, and the next one asks only for the sessions that are still missing.
   The index makes that comparison at the start of each reading, again each second until one has succeeded, and then each minute: it asks for the list of each session that the leader names and that it holds none of, and waits for a second at most until it has read as far as the newest list.
   Where a comparison fails, the leader names the newest list and does not return it, or the reader is behind that list at two comparisons in a row, one WARN says why, and the next one comes only after a comparison has succeeded.
   A reader that is behind and has brought no list for a minute begins anew, and each new reading has a WARN of its own.
-  While the index cannot read or decode the newest list of any session, each topic counts as followed, until that session stores a readable list or the log drops this one; the index names no such session, and one WARN in each reading does.
-  The same holds for each list that the leader named as the newest and that the reader passed over, whatever became of the question that asked, and in the next reading too.
+  While the index cannot read or decode the newest list of any session, each topic counts as followed, until that session stores a readable list or the log drops this one; the index names no such session, and a WARN does, for each list that it cannot decode and once in each reading for a session whose list the leader does not return.
+  The same holds for each list that the leader named as the newest and that the reader passed over, as long as the log holds it, whatever became of the question that asked, and in the next reading too.
   Once the leader returns the newest list again after it did not, the index reads all lists anew, because its reader can have passed over one; only a comparison or a question that names sessions finds that out.
   Two lists escape this, where the reader was never given a list and another session's list follows before the leader has named it to a question or a comparison: a list of a session that the index holds an earlier list of, until the next reading of all lists, and the first list of a session, until the next comparison that succeeds, about a minute.
+  A third one escapes it where a server that is cut off from the others still answers as the leader: a list that the others hold by then, that it lacks, and that the reader has not brought yet.
+  A listener whose server is cut off gets no write through either, so the delivery fails and comes again.
   Each time it has read every newest list anew, it also forgets a session whose list the log no longer gave it, as after the log was replaced.
 
 - To answer a check settlement request, the listener reads retained or live settlements through a temporary JetStream pull consumer on `ENVOY_NOTIFICATIONS` and matches the exact repository, pull request and full head SHA.
