@@ -433,13 +433,24 @@ func TestTheOrderOfTheControllerNamesNoIssue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := controllerSpec(t)
-	spec.Backend, spec.AgentProgram, spec.Model = runtime.BackendClaude, shimwire.AgentProgramClaudeCode, "the-model"
-	start := launcherCommand(launchOf(t, r, spec), r)
-	if start.Agent == nil || start.Agent.Role != string(claim.RoleController) || start.Agent.RoleType != string(claim.RoleController) || start.Agent.Issue != "" {
-		t.Fatalf("the order of the controller is %+v, want one with its role and without an issue", start.Agent)
-	}
-	if err := start.Validate(); err != nil {
-		t.Errorf("the order was refused: %v", err)
+	for backend, program := range map[runtime.Backend]string{
+		runtime.BackendClaude: shimwire.AgentProgramClaudeCode,
+		runtime.BackendOmp:    shimwire.AgentProgramOhMyPi,
+	} {
+		t.Run(program, func(t *testing.T) {
+			spec := controllerSpec(t)
+			spec.Backend, spec.AgentProgram, spec.Model = backend, program, "the-model"
+			start := launcherCommand(launchOf(t, r, spec), r)
+			if start.Agent == nil || start.Agent.Program != program || start.Agent.Role != string(claim.RoleController) ||
+				start.Agent.RoleType != string(claim.RoleController) || start.Agent.Issue != "" {
+				t.Fatalf("the order of the controller is %+v, want one of %s with its role and without an issue", start.Agent, program)
+			}
+			if token := shimwire.EnvValue(start.Env, bootTokenKey+"_FILE"); token == "" {
+				t.Error("the order names no file of the boot token, with which `legion controller` logs in")
+			}
+			if err := start.Validate(); err != nil {
+				t.Errorf("the order was refused: %v", err)
+			}
+		})
 	}
 }
