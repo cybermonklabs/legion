@@ -6,6 +6,7 @@ import (
 	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -37,5 +38,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.ControllerClearNotTheDaemonOrAPerson, Code: apicode.RoleHolderForbidden},
 		},
 		RefusalForm: routing.RefusalProblem,
+		Going: goingapi.Declared{Own: goingapi.OwnAccess, Picks: map[string]any{"session": nil},
+			Heading: "Clear the Legion controller of {key}: its writes stop for the whole project until its daemon publishes again",
+			Unfilled: map[string]string{
+				"status_session": "a clear sends none, so that it takes the null of session",
+				"revision":       "only the daemon sends a revision, and Dispatch ignores one that a person sends",
+			}},
 	}
 })

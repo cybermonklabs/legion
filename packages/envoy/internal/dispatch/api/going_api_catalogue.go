@@ -168,6 +168,7 @@ func goingAPIOperations(
 		Query:         query,
 		BodyRequired:  emitted.RequestBody != nil && emitted.RequestBody.RequestBody != nil && emitted.RequestBody.RequestBody.Required != nil && *emitted.RequestBody.RequestBody.Required,
 		Keyed:         usecases.KeyedMethod(route) && !route.AnswerHoldsSecret && route.KeyedFor == nil,
+		Picks:         route.Going.Picks,
 		QueryDefaults: route.Going.QueryDefaults,
 		Own:           goingAPIOwn(route),
 		Auto:          route.Going.Auto,
@@ -199,6 +200,7 @@ func goingAPIOperations(
 		Copied:        goingAPICopied(route.Going.Copied),
 		Leaves:        route.Going.Leaves,
 		Unfilled:      route.Going.Unfilled,
+		New:           route.Going.New,
 	}
 	if shared.Leaves != goingapi.LeavesNothing && shared.Undo.Made() {
 		return nil, nil, fmt.Errorf("its declaration says what an Undo leaves of it (%s), and gives it an Undo", shared.Leaves)
@@ -251,6 +253,7 @@ func goingAPIArms(
 		operation.Name = name
 		operation.Body = raw
 		operation.Picks = map[string]any{member: value}
+		maps.Copy(operation.Picks, shared.Picks)
 		operation.Needs = arm.Needs
 		operation.Own = cmp.Or(arm.Own, shared.Own)
 		operation.Auto = arm.Auto

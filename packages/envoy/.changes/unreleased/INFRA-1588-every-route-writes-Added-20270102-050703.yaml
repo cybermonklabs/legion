@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The command bar can record your acceptance of an issue you are the assignee of (`PUT /api/v2/issues/{key}/steps/{id}`) and the commits of that acceptance (`PUT /api/v2/issues/{key}/steps/{id}/commit-set`), and can clear a project's Legion controller (`PUT /api/v2/projects/{key}/controller` with a null session). Each of these changes waits for your approval in every mode and has no Undo. The clear's row says that the controller's writes stop for the whole project until its daemon publishes again.
+time: 2027-01-02T05:07:03Z
+custom:
+  Issue: INFRA-1588

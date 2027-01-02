@@ -14,6 +14,8 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -467,6 +469,10 @@ func (f *filler) pathSlots() []slot {
 			continue
 		}
 		name = strings.TrimSuffix(name, "}")
+		if name == f.operation.New {
+			f.path[name] = uuid.NewString()
+			continue
+		}
 		noun := cmp.Or(f.catalogue.Noun(f.operation.Pattern, name), f.operation.Words[name], pageNouns[segments[at-1]])
 		if noun == "" {
 			noun = f.followed(segments[at])

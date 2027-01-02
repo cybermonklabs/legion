@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -43,5 +44,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:         &routing.IDRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
 		Refusals:    stepWriteRefusals(),
 		RefusalForm: routing.RefusalProblem,
+		Going: goingapi.Declared{Own: goingapi.OwnApproval, Row: "Record the commits of your acceptance", Picks: goingAcceptancePicks, Words: goingAcceptanceWords,
+			Example: "my acceptance of this issue accepts commit 9f2e1c0", Unfilled: goingAcceptanceUnfilled("fix_check", "type", "agent")},
 	}
 })

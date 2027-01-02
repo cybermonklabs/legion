@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -40,5 +41,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:         &routing.IDRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
 		Refusals:    stepWriteRefusals(),
 		RefusalForm: routing.RefusalProblem,
+		Going: goingapi.Declared{Own: goingapi.OwnApproval, Row: "Record your acceptance of", Picks: goingAcceptancePicks, New: "id", Words: goingAcceptanceWords,
+			Leaves: goingapi.LeavesMade, Example: "record that I accept the pull request of this issue: passed",
+			Unfilled: goingAcceptanceUnfilled("type", "agent", "session", "model", "set_model", "profile", "answers", "returned_to", "report", "start_ordinal")},
 	}
 })
