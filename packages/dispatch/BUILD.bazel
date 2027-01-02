@@ -752,6 +752,15 @@ bun_test(
 )
 
 bun_test(
+    name = "e2e_agents_test",
+    size = "small",
+    srcs = ["e2e/agents.test.ts"],
+    bun_args = ["e2e/agents.test.ts"],
+    data = _LANE_DATA,
+    script = "test:harness",
+)
+
+bun_test(
     name = "harness_listeners_test",
     size = "small",
     srcs = ["e2e/harness-listeners.test.ts"],

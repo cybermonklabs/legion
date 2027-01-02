@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
 import { chromium, type FullConfig, type FullProject, firefox, webkit } from "@playwright/test";
 
-import { resetFakeEnvoy, setLiveSessions } from "./agents";
-import { devSignInPath, listAgents, sessionCookieFrom } from "./api";
+import { listAgentsOnceEnvoyAnswers, resetFakeEnvoy, setLiveSessions } from "./agents";
+import { devSignInPath, sessionCookieFrom } from "./api";
 import { buildChromiumNetlinkLibrary } from "./chromium-network";
 import { openCliTranspilerCache } from "./cli-transpiler-cache";
 import { busRunOf, stubProjectNames } from "./configurations";
@@ -98,14 +98,16 @@ async function checkStack(stack: Stack, count: number): Promise<void> {
     for (const target of targets) {
       const pinned = target === undefined ? "" : ` pinned to Dispatch ${target.toUpperCase()}`;
       const refusal = `The Dispatch e2e harness cannot start: ${url}${which}${pinned}`;
-      const agents = await listAgents({ as: "agent", baseUrl: url, process: target }).catch(
-        (error: unknown) => {
-          throw new Error(
-            `${refusal} did not list its agents, so this run cannot tell whether it reads ${fake}: ` +
-              (error instanceof Error ? error.message : String(error))
-          );
-        }
-      );
+      const agents = await listAgentsOnceEnvoyAnswers({
+        as: "agent",
+        baseUrl: url,
+        process: target,
+      }).catch((error: unknown) => {
+        throw new Error(
+          `${refusal} did not list its agents, so this run cannot tell whether it reads ${fake}: ` +
+            (error instanceof Error ? error.message : String(error))
+        );
+      });
       if (!agents.some((agent) => agent.session_id === sentinel.session_id)) {
         throw new Error(
           `${refusal} does not list the session this run put in ${fake}, so it reads another ` +

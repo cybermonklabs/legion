@@ -52,7 +52,7 @@ interface SessionHeaders {
 
 const seedActor: Actor = { kind: "session", id: "e2e-seed" };
 
-interface ApiOptions {
+export interface ApiOptions {
   actor?: Actor;
   as?: "agent" | "user";
   baseUrl?: string;
