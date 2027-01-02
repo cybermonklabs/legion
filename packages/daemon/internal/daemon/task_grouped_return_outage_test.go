@@ -43,8 +43,12 @@ func TestGroupedTaskReportsDoNotReturnWorkDuringDaemonOutage(t *testing.T) {
 		t.Run([]string{"tester_first", "reviewer_first"}[first], func(t *testing.T) {
 			t.Parallel()
 			mux := http.NewServeMux()
-			front := httptest.NewServer(mux)
-			t.Cleanup(front.Close)
+			front := prepareDaemonTemplateAlongside(t, func() *httptest.Server {
+				prepareScratchDispatchTemplate(t, scratchDispatchRoot(t, ""))
+				front := httptest.NewServer(mux)
+				t.Cleanup(front.Close)
+				return front
+			})
 			setup := prepareGroupedReturn(t, "DISPATCH_PROOF_ORIGINS="+front.URL)
 			r, client := setup.rig, setup.client
 			a, b, j := setup.a, setup.b, setup.join

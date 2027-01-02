@@ -1504,9 +1504,8 @@ func newScratchDispatch(t *testing.T, root, binary, database, home string) *scra
 	}
 }
 
-func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
+func scratchDispatchRoot(t *testing.T, root string) string {
 	t.Helper()
-	root := options.root
 	if root == "" {
 		root = os.Getenv(testbuild.RootEnv)
 	}
@@ -1517,6 +1516,12 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	if err != nil {
 		t.Fatalf("resolve repository root: %v", err)
 	}
+	return root
+}
+
+func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
+	t.Helper()
+	root := scratchDispatchRoot(t, options.root)
 	binary, database := options.binary, options.database
 	switch {
 	case binary == "" && database != "":
