@@ -124,6 +124,7 @@ _EVENTSTORE_APPLY_TESTS = {
     "eventstore_apply_rollback_test": "TestEventStoreFailedApplyRestoresRuntime",
     "eventstore_interrupted_apply_test": "TestEventStoreInterruptedApplyPreservesRollbackFiles",
     "eventstore_backup_timer_recovery_test": "TestEventStoreRollbackResumesTheBackupTimer",
+    "eventstore_apply_sign_in_test": "TestEventStoreApplySignsInToNATSBeforeItStopsTheReader",
 }
 
 go_test(
