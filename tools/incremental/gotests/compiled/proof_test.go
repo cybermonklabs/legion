@@ -66,6 +66,17 @@ func rows(n int) []func() func() string {
 	return []func() func() string{row([]string{"one"}), row([]string{"two", "three"}), row(nil)}
 }
 
+// Here each call gives a constant, so the functions in the two copies can differ.
+func columns() []func() func() string {
+	column := func(name string, wide int) func() func() string {
+		return func() func() string {
+			text := name + fmt.Sprint(wide*wide)
+			return func() string { return text + name }
+		}
+	}
+	return []func() func() string{column("one", 1), column("two and more", 1<<40)}
+}
+
 func twice(n int) int { return 2 * n }
 
 func kind(v any) (text string) {
@@ -93,7 +104,7 @@ func Both(m map[string]int) int {
 	large[len(m)] = aa.One
 	kind(named{square: square{2}, name: "n"})
 	kind(&named{})
-	for _, row := range rows(3) {
+	for _, row := range append(rows(3), columns()...) {
 		kind(row()())
 	}
 	return a.Use(m) + b.Use(m) + table["a"](first)
@@ -142,10 +153,15 @@ func built(t *testing.T, arch, plain string) (work, program, list string) {
 		t.Fatal(err)
 	}
 	defer func() { _ = out.Close() }()
-	cmd := exec.Command("go", "test", "-c", "-vet=off", "-work", "-ldflags=-w", "-gcflags=all=-dwarf=false -S=2", "-gcflags="+plain+"=-dwarf=false -S=2 -l", "-asmflags=all=-S=2",
-		"-o", program, ".")
+	args := []string{"test", "-c", "-vet=off", "-work", "-ldflags=-w", "-gcflags=all=-dwarf=false -S=2", "-gcflags=" + plain + "=-dwarf=false -S=2 -l", "-asmflags=all=-S=2"}
+	arch, race := strings.CutSuffix(arch, " race")
+	cgo := "0"
+	if race {
+		args, cgo = append(args, "-race"), "1"
+	}
+	cmd := exec.Command("go", append(args, "-o", program, ".")...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, out, out
-	cmd.Env = append(cmd.Environ(), "GOTMPDIR="+work, "GOWORK=off", "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch)
+	cmd.Env = append(cmd.Environ(), "GOTMPDIR="+work, "GOWORK=off", "CGO_ENABLED="+cgo, "GOOS=linux", "GOARCH="+arch)
 	if err := cmd.Run(); err != nil {
 		text, _ := os.ReadFile(list)
 		t.Fatalf("%v\n%s", err, text[max(0, len(text)-4000):])
@@ -183,7 +199,7 @@ func held(t *testing.T, work, program string, every bool, spoil func(p *Program)
 
 // Each symbol of each file, those of Go's own packages too, is held against the compiler's listing and against the program.
 func TestEachSymbolIsAsTheCompilerListsItAndAsTheProgramHasIt(t *testing.T) {
-	for _, arch := range []string{"amd64", "arm64"} {
+	for _, arch := range []string{"amd64", "arm64", "amd64 race"} {
 		t.Run(arch, func(t *testing.T) {
 			work, program, list := built(t, arch, "ex/a")
 			p := held(t, work, program, true, nil)
@@ -368,7 +384,7 @@ func TestEachCopyThatTheProgramCanHaveCounts(t *testing.T) {
 func TestTwoFunctionsOfOneNameAreBothFound(t *testing.T) {
 	work, program, _ := built(t, "amd64", "ex/a")
 	home := func(f *Function) []string {
-		if strings.HasPrefix(f.Name, "ex.rows") {
+		if twins(f.Name) {
 			return []string{"ex.rows"}
 		}
 		return nil
@@ -380,11 +396,11 @@ func TestTwoFunctionsOfOneNameAreBothFound(t *testing.T) {
 	}
 	of := map[string][]int{}
 	for i := range p.functions {
-		if f := &p.functions[i]; strings.HasPrefix(f.Name, "ex.rows") && p.proof.at[f.node] != 0 {
+		if f := &p.functions[i]; twins(f.Name) && p.proof.at[f.node] != 0 {
 			of[f.Name] = append(of[f.Name], f.node)
 		}
 	}
-	tried := 0
+	tried, apart := 0, 0
 	for name, nodes := range of {
 		t.Logf("%s stands at %d places", name, len(nodes))
 		if len(nodes) < 2 {
@@ -403,6 +419,7 @@ func TestTwoFunctionsOfOneNameAreBothFound(t *testing.T) {
 				t.Errorf("two functions called %s have one place", name)
 			}
 			places[p.proof.at[n]] = true
+			apart = max(apart, len(places))
 			tried++
 			changed := held(t, work, program, false, func(p *Program) {
 				o, i := p.at(n)
@@ -413,9 +430,14 @@ func TestTwoFunctionsOfOneNameAreBothFound(t *testing.T) {
 			}
 		}
 	}
-	if tried < 2 {
-		t.Error("UNKNOWN: no two functions have one name here")
+	if tried < 2 || apart < 2 {
+		t.Errorf("UNKNOWN: %d functions share a name here, and %d of them stand at places of their own", tried, apart)
 	}
+}
+
+// twins says whether a function is one of those that the compiler makes twice under one name.
+func twins(name string) bool {
+	return strings.HasPrefix(name, "ex.rows") || strings.HasPrefix(name, "ex.columns")
 }
 
 // What each thread has for itself stands at one distance for all. A function that reaches elsewhere is named.
@@ -541,13 +563,18 @@ func TestNoByteOfAFileChangesWithoutAWord(t *testing.T) {
 		}
 	}
 	from := rand.New(rand.NewPCG(9656, 1))
-	tried, lines, left := 0, 0, 0
+	tried, lines, left, counted := 0, 0, 0, 0
+	every := func(*Function) []string { return []string{"all"} }
+	right, err := first.Say(every)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for range 1000 {
 		if tried-left >= 100 && lines >= 40 {
 			break
 		}
 		n := in[from.IntN(len(in))]
-		said := ""
+		said, numbered := "", false
 		p := held(t, work, program, false, func(p *Program) {
 			o, i := p.at(n)
 			of, at := o.content(i), 0
@@ -558,6 +585,8 @@ func TestNoByteOfAFileChangesWithoutAWord(t *testing.T) {
 					return
 				}
 				lines++
+				numbered = at == 19 && refAt(of[15:]).pkg == builtin
+				said = fmt.Sprintf(" in the line of kind %d that leads to %s", binary.LittleEndian.Uint16(of[5:]), o.calls(refAt(of[15:])))
 			} else {
 				at = from.IntN(len(of))
 				for what := range o.places(i) {
@@ -568,18 +597,24 @@ func TestNoByteOfAFileChangesWithoutAWord(t *testing.T) {
 			}
 			of[at]++
 			tried++
-			said = fmt.Sprintf("byte %d of %d for %s of %s", at, len(of), o.name(i), o.pkg)
+			said = fmt.Sprintf("byte %d of %d for %s of %s%s", at, len(of), o.name(i), o.pkg, said)
 		})
 		switch {
 		case said == "" || len(p.proof.against) > 0:
 		case p.proof.at[n] == 0:
 			// What names it has another copy, and that one is taken now.
 			left++
+		case numbered:
+			// A number of Go's own list that nothing else here names cannot be held against the program. So it has to count itself.
+			counted++
+			if now, err := p.Say(every); err != nil || now.Code["all"] == right.Code["all"] {
+				t.Errorf("%s is another one, and it does not count (%v)", said, err)
+			}
 		default:
 			t.Errorf("%s is another one, and nobody says so", said)
 		}
 	}
-	t.Logf("%d bytes changed, %d of them in lines, and %d in what was no longer taken", tried, lines, left)
+	t.Logf("%d bytes changed, %d of them in lines, %d in what was no longer taken, and %d are numbers that count themselves", tried, lines, left, counted)
 	if tried-left < 50 || lines < 20 {
 		t.Error("UNKNOWN: this shows too little")
 	}

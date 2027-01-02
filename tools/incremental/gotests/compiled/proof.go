@@ -33,8 +33,9 @@ type proof struct {
 	taken map[uint64]bool
 	// tried are answers of fits.
 	tried map[try]bool
-	// builtins are where the functions stand that the compiler calls by a number.
+	// builtins are where the functions stand that the compiler calls by a number, and numbers are these numbers by place.
 	builtins map[uint32]uint64
+	numbers  map[uint64]uint32
 	// known says which lines of the program's table of functions stand for a function of these files.
 	known []bool
 	// What was compared: symbols that are instructions, other ones with a name in the program, and those without one, their bytes, places that the linker
@@ -82,7 +83,7 @@ const (
 // prove looks for all functions of the project's own files in the program, and for what each package does at its start, and for all that those name.
 // Where whole is true it does so with every function of every file.
 func (p *Program) prove(l *linked, whole bool) *proof {
-	v := &proof{p: p, l: l, whole: whole, at: make([]uint64, len(p.of)), against: map[int]error{}, tried: map[try]bool{}, builtins: map[uint32]uint64{}, known: make([]bool, l.functions.number)}
+	v := &proof{p: p, l: l, whole: whole, at: make([]uint64, len(p.of)), against: map[int]error{}, tried: map[try]bool{}, builtins: map[uint32]uint64{}, numbers: map[uint64]uint32{}, known: make([]bool, l.functions.number)}
 	for _, o := range p.objects {
 		if !o.own && !whole {
 			continue
@@ -594,14 +595,17 @@ func (v *proof) means(o *object, r ref, at uint64, table bool) error {
 		return errNowhere
 	case builtin:
 		// The version of Go fixes which function of its package runtime, or which type that is part of the language, has which number. So the number counts, and
-		// nothing is looked up.
+		// nothing is looked up. Two numbers never stand for one of them.
 		if was, is := v.builtins[r.i]; is && was != at {
 			return errElsewhere
+		}
+		if was, is := v.numbers[at]; is && was != r.i {
+			return errNamed
 		}
 		if !v.l.runtimes[at] && (at < v.l.types || at >= v.l.typesEnd) {
 			return errNamed
 		}
-		v.builtins[r.i] = at
+		v.builtins[r.i], v.numbers[at] = at, r.i
 		return nil
 	case none:
 		if name := o.byName(r); name != nil {
