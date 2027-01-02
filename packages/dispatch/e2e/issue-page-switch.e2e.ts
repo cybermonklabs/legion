@@ -287,7 +287,7 @@ test("with the setting on, an issue's loading, failure, absence and refused addr
   await expect(failure).toBeVisible();
   if (isPhone) await assertPageFits(page);
   await page.unroute(issueRead);
-  await failure.getByRole("button", { name: "Retry" }).click();
+  await failure.locator("xpath=..").getByRole("button", { name: "Retry" }).click();
   await expect(heading).toHaveText(issue.title);
 
   const missing = `${project}-999`;
