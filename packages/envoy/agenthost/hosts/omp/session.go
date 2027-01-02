@@ -233,6 +233,7 @@ func (s *session) Deliver(ctx context.Context, m abi.Message, settled func(abi.E
 		return fmt.Errorf("send frame of message %s: %w", m.ID, err)
 	}
 	s.frames = append(s.frames, f)
+	settled(abi.Evidence{Status: abi.Applied})
 	return nil
 }
 
