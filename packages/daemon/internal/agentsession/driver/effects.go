@@ -176,8 +176,8 @@ func (s *session) runTool(call core.CallID) error {
 	if len(s.d.cfg.ToolSecrets) != 0 {
 		maps.Copy(run.Env, s.d.cfg.ToolSecrets)
 		run.SecretEnv = slices.Sorted(maps.Keys(s.d.cfg.ToolSecrets))
+		s.ownSession(run.Env)
 	}
-	s.ownSession(run.Env)
 	runErr := ex.Run(s.ctx(), run)
 	switch {
 	case runErr == nil, errors.Is(runErr, sessionlog.ErrCancelled), errors.Is(runErr, sessionlog.ErrStarted),

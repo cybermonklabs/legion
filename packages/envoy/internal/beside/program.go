@@ -115,12 +115,14 @@ func Run(ctx context.Context, s Settings) error {
 	dial := func(ctx context.Context) (io.ReadWriteCloser, error) {
 		return new(net.Dialer).DialContext(ctx, "unix", s.Socket)
 	}
-	var conversation sink = NewConversation(dial, s.Log)
+	var conversation sink
 	if h := s.Harness; h != nil {
 		s.Viewed = false
 		conversation = NewSubmitter(func(ctx context.Context) (io.ReadWriteCloser, error) {
 			return new(net.Dialer).DialContext(ctx, "tcp", h.Gateway)
 		}, h.Token, h.Session, s.Log)
+	} else {
+		conversation = NewConversation(dial, s.Log)
 	}
 	ended := make(chan error, 1)
 	go func() {
@@ -248,6 +250,7 @@ type link struct {
 	elsewhere time.Time
 	mu        sync.Mutex
 	asked     asked
+	saying    map[string]bool
 	trouble   error
 }
 

@@ -49,12 +49,11 @@ type Submitter struct {
 
 type submission struct {
 	Message
-	settled     []func(string)
-	sending     bool
-	sent        bool
-	picturesOut bool
-	failures    int
-	after       time.Time
+	settled  []func(string)
+	sending  bool
+	sent     bool
+	failures int
+	after    time.Time
 }
 
 // NewSubmitter returns a Submitter that dials the gateway with dial, logs in with token and submits to session.
@@ -70,7 +69,7 @@ func (s *Submitter) FirstTurn(context.Context) error { return nil }
 
 // Sources says that the Submitter does not know the conversation's sources.
 func (s *Submitter) Sources() json.RawMessage {
-	return json.RawMessage(`{"kind":"incomplete","sessions":[]}`)
+	return json.RawMessage(`{"kind":"` + legionacp.SourcesIncomplete + `","sessions":[]}`)
 }
 
 // Put hands over a message and returns at once. settled runs once, when the conversation's log has the message, or
@@ -91,11 +90,11 @@ func (s *Submitter) Put(m Message, settled func(refused string)) {
 func (s *Submitter) TakeBack(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	one := s.find(id)
-	if one == nil || one.sending || one.sent {
+	i := s.index(id)
+	if i < 0 || s.open[i].sending || s.open[i].sent {
 		return false
 	}
-	s.open = slices.DeleteFunc(s.open, func(each *submission) bool { return each == one })
+	s.open = slices.Delete(s.open, i, i+1)
 	s.change()
 	return true
 }
@@ -104,10 +103,12 @@ func (s *Submitter) TakeBack(id string) bool {
 func (s *Submitter) Forget(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if one := s.find(id); one != nil && one.sending {
-		return false
+	if i := s.index(id); i >= 0 {
+		if s.open[i].sending {
+			return false
+		}
+		s.open = slices.Delete(s.open, i, i+1)
 	}
-	s.open = slices.DeleteFunc(s.open, func(one *submission) bool { return one.ID == id })
 	s.change()
 	return true
 }
@@ -222,33 +223,7 @@ func (s *Submitter) submit(ctx context.Context, conn *acpclient.Conn, rw io.Clos
 		s.tried(one)
 	}
 	if err != nil {
-		code, answered := refusalCode(err)
-		switch {
-		case (code == legionacp.ErrInvalidParams || code == legionacp.ErrPromptTooLarge) && s.leavePicturesOut(one):
-			s.log.Warn("the harness refuses a message's pictures, and the message goes again without them", "session", s.session, "message", one.ID, "error", err)
-			s.later(one, 0)
-			return nil
-		case slices.Contains(finalRefusals, code):
-			s.log.Warn("the harness refuses a message for good", "session", s.session, "message", one.ID, "code", code, "error", err)
-			s.settle(one, code)
-			if code == legionacp.ErrSessionEnded || code == legionacp.ErrSessionNotFound {
-				return fmt.Errorf("%w: the gateway says %s", ErrSessionEnded, code)
-			}
-			return nil
-		case code == legionacp.ErrForbidden:
-			s.later(one, quarantineWait)
-			s.log.Warn("the harness forbids a message now, and it waits", "session", s.session, "message", one.ID, "error", err)
-			return nil
-		case answered:
-			s.later(one, longestWait)
-			s.log.Warn("the harness does not take a message now", "session", s.session, "message", one.ID, "code", code, "error", err)
-			return nil
-		case errors.Is(err, errGatewayStalled):
-			s.failed(one, stallWait, true)
-			return err
-		}
-		s.failed(one, 0, false)
-		return err
+		return s.notTaken(one, err)
 	}
 	var result legionacp.SubmitResult
 	if err := json.Unmarshal(raw, &result); err != nil || result.Seq <= 0 {
@@ -265,31 +240,56 @@ func (s *Submitter) submit(ctx context.Context, conn *acpclient.Conn, rw io.Clos
 	return nil
 }
 
+func (s *Submitter) notTaken(one *submission, err error) error {
+	code, answered := refusalCode(err)
+	switch {
+	case (code == legionacp.ErrInvalidParams || code == legionacp.ErrPromptTooLarge) && s.leavePicturesOut(one):
+		s.log.Warn("the harness refuses a message's pictures, and the message goes again without them", "session", s.session, "message", one.ID, "error", err)
+		s.later(one, 0)
+		return nil
+	case slices.Contains(finalRefusals, code):
+		s.log.Warn("the harness refuses a message for good", "session", s.session, "message", one.ID, "code", code, "error", err)
+		s.settle(one, code)
+		if code == legionacp.ErrSessionEnded || code == legionacp.ErrSessionNotFound {
+			return fmt.Errorf("%w: the gateway says %s", ErrSessionEnded, code)
+		}
+		return nil
+	case code == legionacp.ErrForbidden:
+		s.later(one, quarantineWait)
+		s.log.Warn("the harness forbids a message now, and it waits", "session", s.session, "message", one.ID, "error", err)
+		return nil
+	case answered:
+		s.later(one, longestWait)
+		s.log.Warn("the harness does not take a message now", "session", s.session, "message", one.ID, "code", code, "error", err)
+		return nil
+	case errors.Is(err, errGatewayStalled):
+		s.failed(one, stallWait, true)
+		return err
+	}
+	s.failed(one, 0, false)
+	return err
+}
+
 func (s *Submitter) leavePicturesOut(one *submission) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if one.picturesOut {
+	first := slices.IndexFunc(one.Blocks, func(block acp.ContentBlock) bool { return block.Image != nil })
+	if first < 0 {
 		return false
 	}
-	blocks := make([]acp.ContentBlock, 0, len(one.Blocks))
-	changed := false
-	for _, block := range one.Blocks {
-		if block.Image == nil {
-			blocks = append(blocks, block)
-			continue
+	blocks := slices.Clone(one.Blocks)
+	for i := first; i < len(blocks); i++ {
+		if blocks[i].Image != nil {
+			blocks[i] = acp.TextBlock("(The harness could not take a picture of this message. Its link is in the text.)")
 		}
-		changed = true
-		blocks = append(blocks, acp.TextBlock("(The harness could not take a picture of this message. Its link is in the text.)"))
 	}
-	if changed {
-		one.Blocks, one.picturesOut = blocks, true
-	}
-	return changed
+	one.Blocks = blocks
+	return true
 }
 
 func refusalCode(err error) (string, bool) {
-	var re *acp.RequestError
-	if !errors.As(err, &re) || re == nil {
+	re, ok := errors.AsType[*acp.RequestError](err)
+	if !ok || re == nil {
 		return "", false
 	}
 	var data legionacp.ErrorData
@@ -367,11 +367,13 @@ func (s *Submitter) settle(one *submission, refused string) {
 	}
 }
 
+func (s *Submitter) index(id string) int {
+	return slices.IndexFunc(s.open, func(one *submission) bool { return one.ID == id })
+}
+
 func (s *Submitter) find(id string) *submission {
-	for _, one := range s.open {
-		if one.ID == id {
-			return one
-		}
+	if i := s.index(id); i >= 0 {
+		return s.open[i]
 	}
 	return nil
 }

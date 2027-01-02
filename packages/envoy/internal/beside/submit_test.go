@@ -116,6 +116,7 @@ func (g *gateway) serve(c *hubClient) {
 				continue
 			}
 			c.reply(asked.ID, result, refusal)
+		case acp.ProtocolMethodCancelRequest:
 		default:
 			g.t.Errorf("the program sent %s", asked.Method)
 		}

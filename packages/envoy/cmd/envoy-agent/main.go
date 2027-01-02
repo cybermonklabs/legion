@@ -75,7 +75,7 @@ func harness(gateway, tokenFile, session, role string) (*beside.HarnessSettings,
 	if err != nil {
 		return nil, fmt.Errorf("-harness-gateway %q: %w", gateway, err)
 	}
-	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+	if !net.ParseIP(host).IsLoopback() {
 		return nil, fmt.Errorf("-harness-gateway %q is not a loopback address", gateway)
 	}
 	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
