@@ -25,7 +25,8 @@ type SpanSource interface {
 // (AgentName empty for an agent of Legion), the span's ID and its parent's, its kind (SpanGateway, SpanModel,
 // SpanTool, SpanAgent or SpanCompaction), the model's, tool's or agent's name, when it started and
 // ended, when the store stored it, whether it ended in an error and of which type, the kind of wait
-// of a tool call, the issue and role the session worked on, and what the gateway recorded of a
+// of a tool call and whether it ran as a background job (Async: "true", "false", or "" where the
+// harness did not say), the issue and role the session worked on, and what the gateway recorded of a
 // model call it carried: its cost in dollars and its tokens, each nil where it recorded none.
 type Span struct {
 	SessionID    string
@@ -40,6 +41,7 @@ type Span struct {
 	IsError      bool
 	ErrorType    string
 	WaitKind     string
+	Async        string
 	Issue        string
 	Role         string
 	Cost         *float64
