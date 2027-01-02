@@ -123,4 +123,19 @@ Closed: #22171 had landed the same file on main.
 - Eight rows of bazel/test-case-exceptions.tsv name no test, already in the group: not ours.
 - main ee3381f43097 (12:58Z) does not hold g0102-5b (22525e23fb32). merge base 0e626e1a1f20. Files changed on both sides: chain-files.txt and main-files.txt (not pushed).
 - GitHub reports conflicts with main on #20148 (d25a01fdebef) and #22573 (5311d24188b4), 13:01Z.
+- Architect 13:08Z (4d02f51b7eed): #20148 pushes as soon as g0102-5b is on main; verdict at that head. implementer-7 merges main into #22573: read store/migration_locks_test.go and store/README.md there (the mark nowait, and the reading of lock_form_migrations.d/).
 - At the pushed head of #20148: main now also brings #17319 (kept_text, document_block_text_store) and #22250 (key fill); run readers.py on main's range too.
+
+## 13:14Z: #22573, merge of main read before its push
+- ba237d5c2e72 (scratch/INFRA-10507-lock-form-directory; parents 5311d24188b4 and main 133bd5829f4): read whole, no finding. Told implementer-7 (01a2cf7b-d505-7337-86ce-ffa575002d03): the WHOLE store_test and both vets on this tree, since key_columns_reader_test.go uses readLockFormMigrations. At the pushed head: compare the tree with ba237d5c2e72, check the runs, submit_review approve with pull_request 22573 and the full head. No handoff for it.
+
+## 13:45Z, 2 January: #22573 is done for me; the whole of #21499 is read
+
+- #22573: whole `store_test` green at `ba237d5c2e72` (30 of 30, run 20270102T131505Z-ba237d5c2e72-cdd8). The architect gave it `READY` on the approval of 07:01Z (message 12ddc9008a47bbe40e99b2a12e502cd4): submit nothing more.
+- #21499 at `53c2def9cbb6a135dbfb6295179fbd6d2c75a57c`, base `c3816b2fe3f4`: all ten migrations, all non-test Go and every changed test are read. No blocking finding. Nothing was run here, no structure audit.
+  - Smaller (a): `store/table_statements.txt:381` does not name the `scope` rows of `refs_forms_owed`.
+  - Smaller (b): the log line `dispatch: block index reads a document's whole scope` (`docs/scope.go`) now comes from the forms duty.
+  - Smaller (c): `refs.ForgetDocument` no longer deletes the removed document's `scope` row in `refs_grammar_owed`, though the new triggers still write it, and `assertNoRowNamesTheDocument` no longer looks there. The id of a removed document stays until second-wave drops the table. No reader in this build; the older build passes over it.
+  - Checked and sound: `questionMap` and `ScopeChange.Keep` for a document that is gone; no `*-ref-repair` mark outside migrations; the deleted tests `TestAWriteLeavesNothingOwed` and `TestADocumentVersionLeavesItsScopeOwed` are covered by `TestAWriteLeavesNothingOwedInTheFormsQueue`.
+  - Deep review: subagent DeepReview21499, started 13:38Z.
+- #20148: long run 20270102T124134Z-97387af8ef5c-b054 (on g0102-5b): 18 of 556 targets red. What I need at the real head went to the implementer at 13:43Z (d30a925bb32d2b6d681e69fd51cf9e49): the two open causes (`closes_test` shard 1, `dispatch_test` shard 15), the nine time limits and the seven others green at the head, or red on `main` too. One line on top of what I read: `legion_fence_activation` leaves `store/storetest/trigger_function_indexes_test.go`, because of migration 20270101033000.
