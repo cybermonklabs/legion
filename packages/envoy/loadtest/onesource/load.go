@@ -51,6 +51,8 @@ type Judged struct {
 	Asked map[string]int64 `json:"asked,omitempty"`
 }
 
+func (u Ungated) unasked() bool { return u.Why == noRequest || u.Why == notInLoad }
+
 // Ungated is a p95 or a p99 that the judge does not hold to its limit, with the word for it. It has a
 // value only where the hour held requests of it.
 type Ungated struct {

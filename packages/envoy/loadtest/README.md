@@ -1158,7 +1158,9 @@ A call counts with what it takes alone where another family or another judged ro
 For a family, each route counts by its share of the load.
 A statement that the server sends only after its answer, or that a trigger and the server both send, stands aside from the sum.
 The result lists each, and where one request causes over a tenth more of it, or only the later build sends it, a person decides.
-A family or a route without a request in the hour, or whose number the judge took no limit for because a part of the load stands in for another service, is judged by the same rule for one request where the program can send it, and is for a person where it cannot.
+A family or a route without a request in the hour, or whose number the judge took no limit for because a part of the load stands in for another service, is judged by its requests alone where the program can send it, and is for a person where it cannot.
+Without a request in the hour it fails by the rule that part 3 has for requests alone: over a tenth and over ten pages more, or over a tenth and over 5 ms longer.
+The result marks each such family that takes over a tenth longer and passes, and the run is not judged where so many of them do that it is no chance.
 Where the program can send under nine tenths of a family alone, as with websockets, every statement of the database is held to the same rule: the family passes if none of them got dearer, and a person decides if one did.
 The result names each statement that got dearer, that runs another plan or that only one build sends, however small it is, and the time of the whole request beside the sum.
 

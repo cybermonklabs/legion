@@ -93,6 +93,8 @@ type world struct {
 	ids                                         map[onesource.Build][]string
 	inPlan                                      string
 	toldAt                                      time.Time
+	rare                                        map[onesource.Build][]float64
+	rareAside                                   map[onesource.Build]map[string]onesource.Sends
 }
 
 func newWorld() *world {
@@ -364,7 +366,12 @@ func (w *world) Hour(_ context.Context, build onesource.Build, name string) (one
 	if !w.dropped || !w.empty {
 		hour.Numbers = append(hour.Numbers, followed)
 	}
-	hour.Ungated, hour.Light, hour.LeftOut = w.ungated, w.light, w.unsent
+	hour.Ungated, hour.Light, hour.LeftOut = slices.Clone(w.ungated), w.light, w.unsent
+	for i, work := range w.rare[build] {
+		name := fmt.Sprintf("a rare family %d", i)
+		hour.Ungated = append(hour.Ungated, onesource.Ungated{Name: "p95 of " + name, Subject: name, Limit: 300, Why: "the hour held no request of it"}, onesource.Ungated{Name: "p99 of " + name, Subject: name, Limit: 1000, Why: "the hour held no request of it"})
+		hour.Requests[name] = onesource.Taken{Calls: map[string]float64{name: 1}, Alone: map[string]onesource.Cost{name: {Pages: 100, WorkMs: work}}, Aside: w.rareAside[build]}
+	}
 	if taken, sent := hour.Requests[subject]; sent {
 		taken.Aside = w.beyond[build]
 		hour.Requests[subject] = taken
@@ -2531,6 +2538,57 @@ func TestWhatTheSumsLeaveOutReachesAPersonWhereItIsNewOrGotDearer(t *testing.T) 
 		}
 		if named := strings.Contains(out, `"what":"a statement that the sums leave out is new or got dearer","of":"`+subject+`"`); named != (c.why != "") || !strings.Contains(out, `"why":"`+c.why+`"`) && c.why != "" {
 			t.Errorf("%s: the log of part 2 names it: %v; want %q", c.name, named, c.why)
+		}
+	}
+}
+
+func TestFamiliesWithoutARequestThatAreSlowerTogetherAreNoChance(t *testing.T) {
+	t.Parallel()
+	same := []float64{1, 1, 1, 1, 1, 1, 1, 1}
+	for _, c := range []struct {
+		name            string
+		head            []float64
+		exit            int
+		longer, shorter int
+	}{
+		{"none differs", same, 0, 0, 0},
+		{"four of eight take over a tenth longer", []float64{1.2, 1.2, 1.2, 1.2, 1, 1, 1, 1}, 0, 4, 0},
+		{"five of eight do", []float64{1.2, 1.2, 1.2, 1.2, 1.2, 1, 1, 1}, onesource.NotJudged, 5, 0},
+		{"five do and two take over a tenth less", []float64{1.2, 1.2, 1.2, 1.2, 1.2, 0.8, 0.8, 1}, 0, 5, 2},
+		{"one takes over 5 ms longer", []float64{9, 1, 1, 1, 1, 1, 1, 1}, onesource.PartFailed, 1, 0},
+	} {
+		w := newWorld()
+		w.rare = map[onesource.Build][]float64{onesource.Original: same, onesource.Graph: c.head}
+		out := w.passes(t, usual())
+		want := fmt.Sprintf(`"families":8,"over_a_tenth_longer":%d,"over_a_tenth_shorter":%d,"chance":%v`, c.longer, c.shorter, c.exit != onesource.NotJudged)
+		if said := strings.Join(w.result().NotPassed, "; "); w.exit != c.exit || !strings.Contains(out, want) || strings.Contains(said, "it is no chance") != (c.exit == onesource.NotJudged) || w.result().PartTwoPassed != (c.exit == 0) {
+			t.Errorf("%s: it ends with %d because of %q, and the log lacks %s; want %d", c.name, w.exit, said, want, c.exit)
+		}
+	}
+}
+
+func TestWhatTheSumsLeaveOutOfARareFamilyIsHeldToTheRuleForRequestsAlone(t *testing.T) {
+	t.Parallel()
+	const rare = "a rare family 0"
+	before := map[string]onesource.Sends{"7": {Calls: 1, Pages: 50, WorkMs: 1}}
+	for _, c := range []struct {
+		name   string
+		after  map[string]onesource.Sends
+		within []string
+		exit   int
+	}{
+		{"it takes as much", before, nil, 0},
+		{"it takes over a tenth more, but under ten pages and 5 ms", map[string]onesource.Sends{"7": {Calls: 1, Pages: 56, WorkMs: 1.5}}, []string{rare}, 0},
+		{"only the head sends a small one", map[string]onesource.Sends{"7": before["7"], "8": {Calls: 1, Pages: 3, WorkMs: 0.1}}, []string{rare}, 0},
+		{"it takes over a tenth and over ten pages more", map[string]onesource.Sends{"7": {Calls: 1, Pages: 61, WorkMs: 1}}, nil, onesource.NotJudged},
+		{"it takes over a tenth and over 5 ms longer", map[string]onesource.Sends{"7": {Calls: 1, Pages: 50, WorkMs: 6.5}}, nil, onesource.NotJudged},
+	} {
+		w := newWorld()
+		w.rare = map[onesource.Build][]float64{onesource.Original: {1}, onesource.Graph: {1}}
+		w.rareAside = map[onesource.Build]map[string]onesource.Sends{onesource.Original: before, onesource.Graph: c.after}
+		w.passes(t, usual())
+		if r := w.result(); w.exit != c.exit || !slices.Equal(r.AsideWithin, c.within) {
+			t.Errorf("%s: it ends with %d because of %q, and within the rule is %q; want %d and %q", c.name, w.exit, r.NotPassed, r.AsideWithin, c.exit, c.within)
 		}
 	}
 }

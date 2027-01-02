@@ -246,6 +246,9 @@ func ofUngated(original, head []Hour, one Ungated, confirmed map[string]string) 
 	if !known {
 		return v
 	}
+	if one.unasked() {
+		request = request.ranAlone()
+	}
 	v.Open = false
 	switch v = v.by(byAlone, []Request{request}); {
 	case !v.Pass:
@@ -691,7 +694,11 @@ func readsMore(loss *Loss, before, after Item, pages func(Sends) float64) (more 
 }
 
 func morePagesThan(before, after Item) bool {
-	return after.Pages > (1+tenth)*before.Pages && after.Pages > before.Pages+pagesMargin
+	return overPages(before.Pages, after.Pages)
+}
+
+func overPages(before, after float64) bool {
+	return after > (1+tenth)*before && after > before+pagesMargin
 }
 
 func uncompared(all, kept []Item, left []Loss) (out []string) {

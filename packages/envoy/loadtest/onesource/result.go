@@ -22,6 +22,8 @@ type Result struct {
 	Unsent   map[string]string  `json:"routes_that_the_load_leaves_out,omitempty"`
 	Unfilled map[Build][]string `json:"steps_of_the_key_fill_that_nobody_filled,omitempty"`
 
+	Rare Rare `json:"families_without_a_request"`
+
 	Trial    bool     `json:"a_trial,omitempty"`
 	OfATrial []string `json:"options_of_a_trial,omitempty"`
 	Late     []string `json:"loads_not_ready,omitempty"`
@@ -69,6 +71,8 @@ type Result struct {
 	Worked   map[Build]Used               `json:"worked,omitempty"`
 
 	Aside map[string][]Pair `json:"left_out_of_the_sums,omitempty"`
+
+	AsideWithin []string `json:"left_out_of_the_sums_and_within_the_rule_for_requests_alone,omitempty"`
 
 	Jobs map[Build]map[string][]Due `json:"jobs,omitempty"`
 	Old  map[string][]string        `json:"hours_with_old_work,omitempty"`
@@ -209,6 +213,10 @@ func (r *Result) judge(options Options, head Build) {
 		add(NotJudged, "part 3 did not name a list without its indexes, so it does not count")
 		r.PartThreePassed = false
 	}
+	if !alone && !r.Rare.byChance() {
+		add(NotJudged, "so many of the families without a request in the hour take over a tenth longer that it is no chance")
+		r.PartTwoPassed = false
+	}
 	if machines := r.machines(partTwoIs); !alone && machines != asFast && slices.ContainsFunc(judged(r.PartTwo), func(v Verdict) bool { return v.By == otherwise[machines] }) {
 		add(NotJudged, "part 2: "+uncertain[machines])
 	}
@@ -240,7 +248,7 @@ func (r *Result) judge(options Options, head Build) {
 	if options.WholeLoad && slices.Contains(slices.Collect(maps.Values(r.Unsent)), "") {
 		add(NotJudged, "the load leaves out a route of which nobody has confirmed that it touches no table of ours")
 	}
-	if slices.ContainsFunc(slices.Collect(maps.Values(r.Aside)), dearerIn) {
+	if r.dearerAside() {
 		add(NotJudged, "a statement that the sums leave out is new or got dearer, and a person has to decide")
 	}
 	r.OfATrial = options.OfATrial
@@ -402,6 +410,7 @@ func (r *run) judgeTwo(h *Half) {
 	}
 	result.speeds(r.log, partTwoIs, fastestIn(original), fastestIn(ours))
 	result.PartTwo = bySpeed(result.PartTwo, result.machines(partTwoIs))
+	result.Rare = rareIn(result.PartTwo)
 	if result.Tried = slices.Clone(h.Tried); first != h {
 		result.Tried = slices.Concat(first.Tried, h.Tried)
 	}
@@ -414,6 +423,7 @@ func (r *run) judgeTwo(h *Half) {
 	result.Light = slices.Compact(slices.Sorted(slices.Values(result.Light)))
 	plansAtStart(result.PartTwo, after)
 	result.Aside = leftOutOf(original, ours)
+	result.AsideWithin = asideWithin(result.Aside, original, ours)
 	result.Uncompared = result.uncompared(before, nil)
 	result.holds(before, after)
 	for build, hours := range map[Build][]Hour{Original: original, head: ours} {
@@ -429,6 +439,32 @@ func (r *run) judgeTwo(h *Half) {
 	h.Result = result
 	r.sayPartTwo(result)
 	r.sayBackground(result)
+}
+
+func asideWithin(aside map[string][]Pair, original, head []Hour) (within []string) {
+	var unasked []Word
+	for _, one := range ungatedIn(slices.Concat(original, head)) {
+		if one.unasked() {
+			unasked = append(unasked, Word(one.Subject))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(aside)) {
+		route := head[len(head)-1].Requests[name].Route
+		rare := slices.ContainsFunc(unasked, func(one Word) bool { return one == Word(name) || one == Word(route.Name) || one == Word(route.Family) })
+		if rare && dearerIn(aside[name]) && !worseAside(aside[name]) {
+			within = append(within, name)
+		}
+	}
+	return within
+}
+
+func (r *Result) dearerAside() bool {
+	for name, pairs := range r.Aside {
+		if dearerIn(pairs) && !slices.Contains(r.AsideWithin, name) {
+			return true
+		}
+	}
+	return false
 }
 
 func leftOutOf(original, head []Hour) map[string][]Pair {
@@ -816,6 +852,7 @@ func (r *run) sayLoss(what Word, loss Loss) {
 
 func (r *run) sayPartTwo(result *Result) {
 	r.log.verdicts(result.PartTwo)
+	r.log.Say("the families without a request in the hour, each judged by the rule for requests alone", Count("families", result.Rare.Families), Count("over_a_tenth_longer", result.Rare.Longer), Count("over_a_tenth_shorter", result.Rare.Shorter), Yes("chance", result.Rare.byChance()))
 	for _, build := range slices.Sorted(maps.Keys(result.Warm)) {
 		for _, over := range result.Warm[build] {
 			r.log.Say("over its limit while the run warmed the memory, which nobody judges", Name("build", Word(build)), Name("number", Word(over.Number)), Count("value", over.Value), Count("limit", over.Limit), Count("minutes", over.Minutes))
@@ -858,6 +895,9 @@ func (r *run) sayPartTwo(result *Result) {
 				r.log.pair("a statement that the sums leave out is new or got dearer", Word(name), pair)
 			}
 		}
+	}
+	for _, name := range result.AsideWithin {
+		r.log.Say("no request of the hour asked for it, and what the sums leave out is within the rule for requests alone", Name("of", Word(name)))
 	}
 	for _, name := range result.Late {
 		r.log.Say("a load was not ready in time and got a second try", Name("hour", Word(name)))

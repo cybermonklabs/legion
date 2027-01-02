@@ -634,7 +634,9 @@ func TestANumberThatNoHourHoldsToItsLimitIsJudgedByTheRequestAlone(t *testing.T)
 		left          int
 	}{
 		{"no request came, and alone it takes as much", one, nil, nil, map[string]float64{"issue of GET /issue": 10}, map[string]float64{"issue of GET /issue": 11}, true, false, alone, 0},
-		{"no request came, and alone it takes more", one, nil, nil, map[string]float64{"issue of GET /issue": 10}, map[string]float64{"issue of GET /issue": 12}, false, false, alone, 0},
+		{"no request came, and alone it takes over a tenth more, but under 5 ms", one, nil, nil, map[string]float64{"issue of GET /issue": 10}, map[string]float64{"issue of GET /issue": 12}, true, false, alone, 0},
+		{"no request came, and alone it takes over a tenth and over 5 ms more", one, nil, nil, map[string]float64{"issue of GET /issue": 10}, map[string]float64{"issue of GET /issue": 16}, false, false, alone, 0},
+		{"a stand-in can have made it, and alone it takes over a tenth more", map[string]int64{"GET /issue": 9}, &above, &above, map[string]float64{"issue of GET /issue": 10}, map[string]float64{"issue of GET /issue": 12}, false, false, alone, 0},
 		{"no request came, and the program sends one of its two routes", nobodyAsked, nil, nil, map[string]float64{"issue of GET /issue": 10}, map[string]float64{"issue of GET /issue": 10}, false, true, nobody, 1},
 		{"no request came, and the program sends none", one, nil, nil, nil, nil, false, true, nobody, 0},
 		{"a stand-in can have made it, and alone it takes as much", map[string]int64{"GET /issue": 9}, &above, &above, map[string]float64{"issue of GET /issue": 10}, map[string]float64{"issue of GET /issue": 10}, true, false, alone, 0},
@@ -649,6 +651,31 @@ func TestANumberThatNoHourHoldsToItsLimitIsJudgedByTheRequestAlone(t *testing.T)
 			if left = len(got[0].Requests[0].LeftOut); left != c.left {
 				t.Errorf("%s: it names %d routes that it leaves out; want %d", c.name, left, c.left)
 			}
+		}
+	}
+	for why, pass := range map[onesource.Word]bool{"the load leaves out every route of it": true, "the judge gives it no limit": false} {
+		original, head := ungatedRuns(one, nil, map[string]float64{"issue of GET /issue": 10}), ungatedRuns(one, nil, map[string]float64{"issue of GET /issue": 12})
+		for i := range head {
+			original[i].Ungated[0].Why, head[i].Ungated[0].Why = why, why
+		}
+		if got := onesource.JudgeRuns(original, head, nil); len(got) != 1 || got[0].Pass != pass || got[0].Requests[0].Alone != pass {
+			t.Errorf("%s, and alone it takes 2 ms more: %+v; want pass %v", why, got, pass)
+		}
+	}
+	for pages, pass := range map[float64]bool{109: true, 111: false, 9: true} {
+		costs := map[string]float64{"issue of GET /issue": 1}
+		original, head := ungatedRuns(one, nil, costs), ungatedRuns(one, nil, costs)
+		for i := range head {
+			was, is := original[i].Requests["issue"], head[i].Requests["issue"]
+			was.Alone, is.Alone = map[string]onesource.Cost{"issue": {Pages: 100, WorkMs: 1}}, map[string]onesource.Cost{"issue": {Pages: pages, WorkMs: 1.2}}
+			if pages < 10 {
+				was.Alone["issue"] = onesource.Cost{Pages: 1, WorkMs: 1}
+			}
+			original[i].Requests["issue"], head[i].Requests["issue"] = was, is
+		}
+		got := onesource.JudgeRuns(original, head, nil)
+		if len(got) != 1 || got[0].Pass != pass || got[0].Open || !got[0].Requests[0].Alone || !got[0].Requests[0].Longer {
+			t.Errorf("with %v pages: %+v; want pass %v, and the mark that it takes over a tenth longer", pages, got, pass)
 		}
 	}
 	original, head := ungatedRuns(one, nil, nil), ungatedRuns(one, nil, nil)

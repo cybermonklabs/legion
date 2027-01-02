@@ -3,6 +3,7 @@ package onesource
 import (
 	"cmp"
 	"maps"
+	"math"
 	"slices"
 )
 
@@ -92,6 +93,10 @@ type Request struct {
 
 	Differ []Pair `json:"differ,omitempty"`
 	Aside  []Pair `json:"aside,omitempty"`
+
+	Alone  bool `json:"by_the_rule_for_requests_alone,omitempty"`
+	Longer bool `json:"over_a_tenth_longer,omitempty"`
+	both   bool
 }
 
 // Pair is one statement that the two builds do not send or run alike.
@@ -349,10 +354,23 @@ func compared(of Word, before, after sent) Request {
 			r.Differ = append(r.Differ, pair)
 		}
 	}
-	r.Uncounted = slices.ContainsFunc(r.Differ, func(pair Pair) bool { return pair.Why == neverCounted })
-	r.Pass = len(before.each) > 0 && len(after.each) > 0 && r.PagesHead <= (1+tenth)*r.PagesOriginal && r.WorkHeadMs <= (1+tenth)*r.WorkOriginalMs
-	r.Pass, r.Uncounted = r.Pass && !r.Uncounted, r.Pass && r.Uncounted
+	r.both, r.Longer = len(before.each) > 0 && len(after.each) > 0, r.WorkHeadMs > (1+tenth)*r.WorkOriginalMs
+	return r.judged(!r.Longer && r.PagesHead <= (1+tenth)*r.PagesOriginal)
+}
+
+func (r Request) judged(within bool) Request {
+	uncounted := slices.ContainsFunc(r.Differ, func(pair Pair) bool { return pair.Why == neverCounted })
+	r.Pass, r.Uncounted = r.both && within && !uncounted, r.both && within && uncounted
 	return r
+}
+
+func (r Request) ranAlone() Request {
+	r.Alone = true
+	return r.judged(!worseAlone(r.PagesOriginal, r.PagesHead, r.WorkOriginalMs, r.WorkHeadMs))
+}
+
+func worseAlone(pages, pagesHead, work, workHead float64) bool {
+	return overPages(pages, pagesHead) || longerThan(work, workHead)
 }
 
 func differ(original, head Sends, there, here bool) Word {
@@ -450,7 +468,68 @@ func (p Pair) dearer() bool { return p.Why == onlyHead || p.Why == moreTogether 
 
 func dearerIn(aside []Pair) bool { return slices.ContainsFunc(aside, Pair.dearer) }
 
-func (r Request) dearerAside() bool { return dearerIn(r.Aside) }
+func (r Request) dearerAside() bool {
+	if !r.Alone {
+		return dearerIn(r.Aside)
+	}
+	return worseAside(r.Aside)
+}
+
+func worseAside(aside []Pair) bool {
+	var was, is Sends
+	for _, pair := range aside {
+		if pair.Original != nil {
+			was = was.and(*pair.Original)
+		}
+		if pair.Head != nil {
+			is = is.and(*pair.Head)
+		}
+	}
+	pages, work := was.takes()
+	pagesHead, workHead := is.takes()
+	return worseAlone(pages, pagesHead, work, workHead)
+}
+
+// Rare counts the families that the hours held no request of, and in which of them the later build takes over a
+// tenth longer, or the original one.
+type Rare struct {
+	Families int `json:"families"`
+	Longer   int `json:"over_a_tenth_longer"`
+	Shorter  int `json:"over_a_tenth_shorter"`
+}
+
+func rareIn(verdicts []Verdict) (rare Rare) {
+	seen := map[Word]bool{}
+	for _, v := range verdicts {
+		for _, one := range v.Requests {
+			if !one.Alone || seen[one.Of] {
+				continue
+			}
+			seen[one.Of] = true
+			rare.Families++
+			if one.Longer {
+				rare.Longer++
+			}
+			if one.WorkOriginalMs > (1+tenth)*one.WorkHeadMs {
+				rare.Shorter++
+			}
+		}
+	}
+	return rare
+}
+
+func (r Rare) byChance() bool {
+	n, share, ways := r.Longer+r.Shorter, 0.0, 1.0
+	for k := range n + 1 {
+		if k >= r.Longer {
+			share += ways
+		}
+		ways *= float64(n-k) / float64(k+1)
+	}
+	return share >= rareByChance*math.Pow(2, float64(n))
+}
+
+const rareByChance = 0.05
 
 func weighed(hours []Hour, weights map[string]float64, common map[string]bool) sent {
 	var parts []Taken

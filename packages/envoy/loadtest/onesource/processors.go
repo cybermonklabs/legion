@@ -135,7 +135,8 @@ func (l *Log) verdicts(all []Verdict) {
 		for _, r := range v.Requests {
 			l.Say("what one request takes", Name("number", Word(v.Number)), Name("of", r.Of), Yes("pass", r.Pass), Count("pages_original", r.PagesOriginal), Count("pages_head", r.PagesHead),
 				Count("work_original_ms", r.WorkOriginalMs), Count("work_head_ms", r.WorkHeadMs),
-				Count("request_original_ms", r.RequestOriginalMs), Count("request_head_ms", r.RequestHeadMs), Count("share", r.Share), Count("statements_that_differ", len(r.Differ)))
+				Count("request_original_ms", r.RequestOriginalMs), Count("request_head_ms", r.RequestHeadMs), Count("share", r.Share), Count("statements_that_differ", len(r.Differ)),
+				Yes("by_the_rule_for_requests_alone", r.Alone), Yes("over_a_tenth_longer", r.Longer))
 			for _, pair := range r.Differ {
 				l.pair("a statement that the builds do not send or run alike", r.Of, pair)
 			}
