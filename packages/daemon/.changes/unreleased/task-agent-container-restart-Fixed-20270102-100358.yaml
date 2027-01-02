@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  A task agent whose container restarts in its pod, such as one whose microVM died, now starts
+  again in that pod. The daemon did not record when it started a task agent's process. So it could
+  not tell that the restart came after that start, and waited for the old process until someone
+  deleted the pod or the daemon started again. It now records each such start, and each process
+  that it takes over from an earlier daemon.
+time: 2027-01-02T10:03:58Z
+custom:
+    Issue: task-agent-container-restart
