@@ -466,6 +466,14 @@ function showNewest(view: HTMLElement): void {
   view.scrollTop += newestOffset(view) ?? 0;
 }
 
+// While the view follows new output it places itself. The browser's scroll anchoring would move
+// it as well when text above its anchor grows, and onViewScroll reads any move the view did not
+// make as the person's own scroll: following stopped and New reply showed with the person at the
+// end. Anchoring comes back while the person reads higher up, where it holds their place.
+function browserAnchors(view: HTMLElement, anchors: boolean): void {
+  view.style.overflowAnchor = anchors ? "" : "none";
+}
+
 const PILL_ROOM_PX = 48;
 
 function footCover(view: HTMLElement): number {
@@ -1093,6 +1101,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const followNewest = useCallback(() => {
     const view = viewRef.current;
     if (view === null || !following.current) return;
+    browserAnchors(view, false);
     if (landsAtEnd.current) view.scrollTop = view.scrollHeight;
     else showNewest(view);
     placedAt.current = newestOffset(view);
@@ -1103,14 +1112,22 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     const view = viewRef.current;
     if (view === null || placedAt.current === undefined) return;
     if (viewSize(view) !== placedSize.current) {
-      followNewest();
-      return;
+      if (following.current) {
+        followNewest();
+        return;
+      }
+      // The view changed size while the person reads higher up: take the new size, so this
+      // scroll and the next are still read as the person's, and the end still loses New reply.
+      placedSize.current = viewSize(view);
     }
     const now = newestOffset(view);
     const top = view.scrollTop;
     if (now !== undefined && Math.abs(now - placedAt.current) <= 1) placedTop.current = top;
     else if (now !== undefined && Math.abs(top - placedTop.current) <= 1) placedAt.current = now;
-    else following.current = false;
+    else {
+      following.current = false;
+      browserAnchors(view, true);
+    }
     if (following.current) return;
     if (view.scrollHeight > view.clientHeight && pillLift(view) === undefined) {
       following.current = true;
