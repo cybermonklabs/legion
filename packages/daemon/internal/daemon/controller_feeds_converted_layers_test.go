@@ -1,10 +1,15 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
@@ -99,6 +104,17 @@ var (
 	_ runtime.ProjectPods     = (*convertedWithAll)(nil)
 	_ taskway.Launcher        = (*convertedWithAll)(nil)
 )
+
+func convertedRuntimeFactory(project string, base runtime.Runtime, wraps []func(string, runtime.Runtime) runtime.Runtime) runtimeFactory {
+	composed, err := composeConvertedRuntime(project, base, wraps)
+	if err == nil {
+		return fakeRuntime(composed, &built{}).runtime
+	}
+	return func(context.Context, *stream.Listener, string, appauth.Source, appauth.RoleApps,
+		func(context.Context, string) (ghrepo.Repository, string, error), *store.Store, func() []ghrepo.Repository, func() bool) (runtime.Runtime, error) {
+		return nil, err
+	}
+}
 
 func composeConvertedRuntime(project string, base runtime.Runtime, wraps []func(string, runtime.Runtime) runtime.Runtime) (runtime.Runtime, error) {
 	layers := []runtime.Runtime{base}

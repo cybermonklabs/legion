@@ -42,7 +42,7 @@ var _ = convertedStep{
 		own, other := newPodProject(t, s.a), newPodProject(t, s.b)
 		theControllerActsOnlyOnThePodsOfItsOwnProject(t, own, other)
 	},
-}.toPodsTest()
+}.inOwnProjectTest()
 
 var controlledPodsOf sync.Map
 

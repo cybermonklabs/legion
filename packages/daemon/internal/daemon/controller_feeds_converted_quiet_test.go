@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-var _ = convertedStep{order: 40, name: "daemon_notices_stay_off_the_controller", prepare: quietPrepare, run: quietStep}.toNoticesTest()
+var _ = convertedStep{order: 40, name: "daemon_notices_stay_off_the_controller", prepare: quietPrepare, run: quietStep}.inOwnProjectTest()
 
 var quietRuntimes sync.Map
 

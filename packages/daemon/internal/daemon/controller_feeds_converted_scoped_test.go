@@ -29,7 +29,7 @@ const scopedQuiet = 2 * time.Second
 
 var _ = convertedStep{order: 50, name: "the facts that name no issue", run: (*convertedFeeds).scopedFacts}.add()
 
-var _ = convertedStep{order: 99, name: "a release of one project", prepare: scopedReleasePods, run: (*convertedFeeds).releaseOfOneProject}.toPodsTest()
+var _ = convertedStep{order: 99, name: "a release of one project", prepare: scopedReleasePods, run: (*convertedFeeds).releaseOfOneProject}.inOwnProjectTest()
 
 func (s *convertedFeeds) scopedFacts(t *testing.T) {
 	unowned := s.a.rig.create(asSession, "Write the upgrade notes", nil)
