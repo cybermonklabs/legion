@@ -62,12 +62,10 @@ func composedExistingPullRequest(t *testing.T) {
 	bump := r.botPull("deps/x")
 	authored := r.issueFor(bump, "Bump x to its next release")
 	bump.issue = authored.Key
-	review := composedTaskAs("review", "reviewer")
-	review["repository"], review["pull_request"], review["merges"] = composedSourceRepo, bump.number, true
-	accept := composedTaskAs(composedReviewOwner, "acceptance", "review")
-	accept["agent"], accept["attests"] = "owner", []string{"review"}
-	if status, answer := r.selectOwnerPlan("authored-plan", authored.Key, f.document(authored.Key, "review", composedReviewOwner), review, accept); status != http.StatusOK {
-		t.Fatalf("Dispatch refused the owner's plan of a review and an owner acceptance with no implementer: HTTP %d %s", status, answer)
+	steps := map[string]any{"id": "t", "steps": []string{"reviewer", "acceptance:owner"}, "repository": composedSourceRepo, "pull_request": bump.number}
+	if status, answer := r.selectOwnerPlan("authored-plan", authored.Key, f.document(authored.Key, "t"), steps); status != http.StatusOK {
+		t.Fatalf("Dispatch refused the owner's plan of one task that names %s#%d with the steps reviewer and acceptance:owner and no implementer: HTTP %d %s",
+			composedSourceRepo, bump.number, status, answer)
 	}
 
 	fix := f.issue(f.home, "Fix y through the contributor repository", "backlog", "")
@@ -75,12 +73,9 @@ func composedExistingPullRequest(t *testing.T) {
 	person.issue = fix.Key
 	f.home.patch(fix.Key, asPerson, map[string]any{"external_links": []map[string]string{{"url": existingPullURL(composedSourceRepo, person.number)}}})
 	r.observe(f.gitHome, composedSourceRepo, 81, "opened", person, existingPerson())
-	work := composedOutsideTask("work")
-	work["repository"] = existingContributorRepo
-	check := composedTaskAs("review", "reviewer", "work")
-	check["attests"] = []string{"work"}
-	if status, answer := r.selectOwnerPlan("contributor-plan", fix.Key, f.document(fix.Key, "work", "review"), work, check); status != http.StatusOK {
-		t.Fatalf("UNKNOWN: Dispatch refused the plan of the contributor change: HTTP %d %s", status, answer)
+	work := map[string]any{"id": "u", "steps": []string{"implementer", "reviewer", "acceptance:owner"}}
+	if status, answer := r.selectOwnerPlan("contributor-plan", fix.Key, f.document(fix.Key, "u"), work); status != http.StatusOK {
+		t.Fatalf("UNKNOWN: Dispatch refused the plan of one task with the steps implementer, reviewer and acceptance:owner: HTTP %d %s", status, answer)
 	}
 
 	second := r.botPull("deps/y")
