@@ -139,7 +139,9 @@ func TestDecisionJournalUsesObservedConflictAtTheCurrentBase(t *testing.T) {
 // has its own name, so a kind never reads as another, as either of those, or as the "" that Store
 // reads for a row of an earlier build. The journal also records whether the window still waits for
 // the conflict worker's answer for the pull request, so a pass that found the answer differs from
-// one that waits for it while both leave the pull request unread.
+// one that waits for it while both leave the pull request unread. A pull request with no admission
+// that the merge bot may land all the same, since git decides its conflict, reads
+// "without_admission", so a later pass that does not judge it for another fact differs.
 func TestDecisionJournalRecordsTheAdmissionAtTheHead(t *testing.T) {
 	t.Parallel()
 	p := PullRequest{Number: 1, Head: "head", BaseRef: "main"}
@@ -177,6 +179,31 @@ func TestDecisionJournalRecordsTheAdmissionAtTheHead(t *testing.T) {
 			t.Errorf("verdict kinds %d and %d share the journal name %q", other, kind, name)
 		}
 		names[name] = kind
+	}
+	unreadConflict := PullRequestVerdict{Number: 1, Kind: NotJudged, Unread: []string{conflictResultOf(1)}}
+	for _, row := range []struct {
+		name     string
+		verdict  PullRequestVerdict
+		conflict string
+		kept     bool
+		want     string
+	}{
+		{"waits only for its conflict result", unreadConflict, MergeableUnknown, false, "without_admission"},
+		{"lacks another fact too", PullRequestVerdict{Number: 1, Kind: NotJudged, Unread: []string{conflictResultOf(1), "the delivery rank of #1"}}, MergeableUnknown, false, "none"},
+		{"free while GitHub gives no conflict result", PullRequestVerdict{Number: 1, Kind: Free}, MergeableUnknown, false, "without_admission"},
+		{"free where GitHub answers that it conflicts with nothing", PullRequestVerdict{Number: 1, Kind: Free}, MergeableYes, false, "none"},
+		{"at a head that the window keeps", unreadConflict, MergeableUnknown, true, "none"},
+	} {
+		p := PullRequest{Number: 1, Head: "head", BaseRef: "main", GitHubReadiness: &GitHubReadiness{Head: "head", BaseRef: "main", Base: "base", Conflict: row.conflict}}
+		s := Snapshot{DefaultBranch: "main", BaseSHA: "base", PullRequests: []PullRequest{p}}
+		e := Evaluation{Heads: []HeadVerdict{{Head: p.Head, Kept: row.kept, PullRequests: []PullRequestVerdict{row.verdict}}}}
+		if got := JournalDecisions(s, e)[1].Admission; got != row.want {
+			t.Errorf("%s: the journal records the admission %q, want %q", row.name, got, row.want)
+		}
+		s.Bot = &BotFacts{Unread: "the merge bot's staging"}
+		if got := JournalDecisions(s, e)[1].Admission; got != "repository_unread" {
+			t.Errorf("%s with the merge bot's facts unread: the journal records the admission %q, want repository_unread", row.name, got)
+		}
 	}
 	for _, pending := range []bool{false, true} {
 		s := Snapshot{DefaultBranch: "main", BaseSHA: "base", PullRequests: []PullRequest{p}}

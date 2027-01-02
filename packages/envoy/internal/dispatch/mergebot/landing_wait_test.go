@@ -1497,10 +1497,6 @@ func TestMergeBotWarnsOfALandingThatItsModeLeavesOpen(t *testing.T) {
 	}
 }
 
-// movingWindowInput records a new window input before each read of it, as the merge window did
-// on 2027-01-01: it judged a new input about every 2 s, on two replicas in turn, which is sooner
-// than a landing goes from the evaluation it holds to the reads of its guards. still stops it, with
-// the pending input cleared, so the recorded input is again the one the evaluation judged.
 type movingWindowInput struct {
 	landingStore
 	r     *stagingRig
@@ -1592,8 +1588,6 @@ func (w *waitingLanding) conflictReadPending(numbers ...int) {
 	w.windowReads(numbers, mergewindow.PullRequestVerdict{Kind: mergewindow.NotJudged, ConflictReadPending: true})
 }
 
-// peerReadPending has the window read a fact of another pull request that decides each of numbers,
-// a read that the window's own GitHubReadBound ends (PeerReadUntil).
 func (w *waitingLanding) peerReadPending(numbers ...int) {
 	w.windowReads(numbers, mergewindow.PullRequestVerdict{Kind: mergewindow.NotJudged, PeerReadUntil: w.now.Add(mergewindow.GitHubReadBound)})
 }
@@ -1608,8 +1602,6 @@ func (w *waitingLanding) windowReads(numbers []int, verdict mergewindow.PullRequ
 	}
 }
 
-// judgeFree gives each of numbers the window's verdict Free at its head, beside its admission, so
-// the window's pass records a decision of it in the decision journal.
 func (w *waitingLanding) judgeFree(numbers ...int) {
 	e := &w.readiness.Evaluation
 	for _, number := range numbers {
@@ -1618,10 +1610,6 @@ func (w *waitingLanding) judgeFree(numbers ...int) {
 	}
 }
 
-// windowJournal records in the decision journal (merge_window_decisions), before each read of it,
-// what the window's pass records of the rig's evaluation (mergewindow.JournalDecisions), as the
-// pass does before it hands the bot that evaluation, and over that what a later pass, of either
-// replica, records of each number in later; a later decision with no verdict is no row.
 type windowJournal struct {
 	landingStore
 	w     *waitingLanding
@@ -1638,10 +1626,13 @@ func (s windowJournal) WindowDecisions(ctx context.Context, repo string, numbers
 		if d.Verdict == "" {
 			continue
 		}
-		if _, err := s.w.p.Exec(ctx, `insert into merge_window_decisions (repo,number,head,verdict,mergeable) values ($1,$2,$3,$4,$5)`,
-			repo, number, d.Head, d.Verdict, d.Mergeable); err != nil {
+		if _, err := s.w.p.Exec(ctx, `insert into merge_window_decisions (repo,number,head,verdict,mergeable,admission,conflict_read_pending)
+			values ($1,$2,$3,$4,$5,$6,$7)`, repo, number, d.Head, d.Verdict, d.Mergeable, d.Admission, d.ConflictReadPending); err != nil {
 			return nil, err
 		}
+	}
+	if _, err := s.w.p.Exec(ctx, `update merge_window_decision_inputs set admission_decided_at=decided_at where repo=$1`, repo); err != nil {
+		return nil, err
 	}
 	return s.landingStore.WindowDecisions(ctx, repo, numbers)
 }
@@ -1652,125 +1643,142 @@ func (w *waitingLanding) journalWindow() windowJournal {
 	return journal
 }
 
+type r6Landing struct {
+	*waitingLanding
+	journal windowJournal
+	judged  mergewindow.Evaluation
+}
+
+func newR6Landing(t *testing.T, pending func(*waitingLanding)) r6Landing {
+	t.Helper()
+	w := newWaitingLanding(t, 3)
+	r := r6Landing{waitingLanding: w, journal: w.journalWindow(), judged: w.readiness.Evaluation}
+	r.judged.Admissions, r.judged.Heads = slices.Clone(r.judged.Admissions), slices.Clone(r.judged.Heads)
+	pending(w)
+	w.step(t)
+	w.stepAfter(t, mergebot.LandingWaitLimit-time.Second)
+	w.requireOpen(t, "before the limit,")
+	return r
+}
+
+func conflictPending(numbers ...int) func(*waitingLanding) {
+	return func(w *waitingLanding) { w.conflictReadPending(numbers...) }
+}
+
 // Spec R6: a member whose readiness fact GitHub has not answered for 10 minutes leaves, as a member
 // that conflicts with the new main does, if GitHub answers the other members. The merge window waits
 // for the conflict worker's answer with no bound of its own, so the landing bounds it: the member
-// leaves at LandingWaitLimit, also while the last recorded group takes every member, and the others
-// merge. Controls: where the window reads the conflicts of every member, no member is answered, and
-// nobody leaves; where a later evaluation answers the member before the limit, or a later pass of
-// the other replica has the answer in the decision journal, also one that still does not judge the
-// member for another fact, nobody leaves; where the others answered
-// at the last ask but the evaluation the bot holds at the limit reads them as pending, nobody
-// leaves; where a later pass no
-// longer reads a member that answered as ready, nobody leaves until the bot holds that pass; a read
-// of another pull request's facts, which the window's GitHubReadBound ends, takes nobody out at the
-// landing's limit.
+// leaves at LandingWaitLimit, also while the last recorded group takes every member.
 func TestAMemberWhoseConflictTheWindowStillReadsLeavesAtTheLimit(t *testing.T) {
+	t.Parallel()
+	r := newR6Landing(t, conflictPending(2))
+	r.stepAfter(t, time.Second)
+	if left := departures(t, r.stagingRig, r.staging); len(left) == 0 {
+		t.Fatalf("after %s with the window still reading #2's conflicts and #1 and #3 answered, nobody left, and the landing called %v\n%s",
+			mergebot.LandingWaitLimit, r.g.merges(), r.logs.String())
+	}
+	r.requireLeft(t, 2, "no merge for 10 minutes: the merge window still reads whether #2 conflicts")
+}
+
+// The control of spec R6: where the window reads the conflicts of every member, no member is
+// answered, and nobody leaves, also after two limits.
+func TestNoMemberLeavesWhereTheWindowReadsTheConflictsOfEveryMember(t *testing.T) {
+	t.Parallel()
+	r := newR6Landing(t, conflictPending(1, 2, 3))
+	r.stepAfter(t, time.Second)
+	r.stepAfter(t, mergebot.LandingWaitLimit)
+	r.requireOpen(t, "after two limits, with no member answered,")
+	r.requireMerges(t, "with no member answered")
+}
+
+// A member whose conflict answer a later judgment has stays at the limit, and merges with the
+// others once the bot holds that answer: where a later evaluation answers it, where a later pass of
+// the other replica has the answer in the decision journal, and where that pass has the answer but
+// still does not judge the member for another fact, its rank.
+func TestAMemberWhoseConflictALaterJudgmentAnswersStaysAtTheLimit(t *testing.T) {
 	for _, row := range []struct {
-		name                                        string
-		pending                                     []int
-		answered, laterAnswers, laterPeer, peerRead bool
-		othersStop, laterUnread                     bool
-		leaves                                      bool
+		name   string
+		answer func(*testing.T, r6Landing)
 	}{
-		{name: "the other members are answered", pending: []int{2}, leaves: true},
-		{name: "no member is answered", pending: []int{1, 2, 3}},
-		{name: "a later evaluation answers it", pending: []int{2}, answered: true},
-		{name: "a later pass of the other replica answers it", pending: []int{2}, laterAnswers: true},
-		{name: "a later pass answers it but reads its rank as unread", pending: []int{2}, laterUnread: true},
-		{name: "a later pass no longer reads an answered member", pending: []int{2}, laterPeer: true, leaves: true},
-		{name: "the window bounds a read of another pull request's facts", pending: []int{2}, peerRead: true},
-		{name: "the others stop answering after the last ask", pending: []int{1}, othersStop: true},
+		{"a later evaluation answers it", func(_ *testing.T, r r6Landing) { r.readiness.Evaluation = r.judged }},
+		{"a later pass of the other replica answers it", func(t *testing.T, r r6Landing) {
+			later := mergewindow.JournalDecisions(r.readiness.Snapshot, r.readiness.Evaluation)[2]
+			if later.Verdict != "unread" {
+				t.Fatalf("control: the evaluation decides %+v of #2, want unread", later)
+			}
+			later.Verdict = "free"
+			r.journal.later[2] = later
+		}},
+		{"a later pass answers it but reads its rank as unread", func(t *testing.T, r r6Landing) {
+			held := mergewindow.JournalDecisions(r.readiness.Snapshot, r.readiness.Evaluation)[2]
+			e := r.readiness.Evaluation
+			e.Heads = slices.Clone(e.Heads)
+			for i, h := range e.Heads {
+				h.PullRequests = slices.Clone(h.PullRequests)
+				for j, v := range h.PullRequests {
+					if v.Number == 2 {
+						h.PullRequests[j].ConflictReadPending, h.PullRequests[j].Unread = false, []string{"the delivery rank of #2"}
+					}
+				}
+				e.Heads[i] = h
+			}
+			later := mergewindow.JournalDecisions(r.readiness.Snapshot, e)[2]
+			if held.Verdict != "unread" || later.Head != held.Head || later.Verdict != held.Verdict || later.Mergeable != held.Mergeable {
+				t.Fatalf("control: the evaluation decides %+v of #2 and the later pass %+v; want the same head, verdict unread and conflict result", held, later)
+			}
+			r.journal.later[2] = later
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			w := newWaitingLanding(t, 3)
-			journal := w.journalWindow()
-			judged := w.readiness.Evaluation
-			judged.Admissions, judged.Heads = slices.Clone(judged.Admissions), slices.Clone(judged.Heads)
-			if row.peerRead {
-				w.peerReadPending(row.pending...)
-			} else {
-				w.conflictReadPending(row.pending...)
+			r := newR6Landing(t, conflictPending(2))
+			row.answer(t, r)
+			r.stepAfter(t, time.Second)
+			if left := departures(t, r.stagingRig, r.staging); len(left) != 0 {
+				t.Fatalf("a member answered at the limit left: %+v\n%s", left, r.logs.String())
 			}
-			w.step(t)
-			w.stepAfter(t, mergebot.LandingWaitLimit-time.Second)
-			w.requireOpen(t, "before the limit,")
-			if row.othersStop {
-				w.conflictReadPending(2, 3)
-			}
-			if row.answered {
-				w.readiness.Evaluation = judged
-			}
-			if row.laterAnswers {
-				later := mergewindow.JournalDecisions(w.readiness.Snapshot, w.readiness.Evaluation)[2]
-				if later.Verdict != "unread" {
-					t.Fatalf("control: the evaluation decides %+v of #2, want unread", later)
-				}
-				later.Verdict = "free"
-				journal.later[2] = later
-			}
-			if row.laterPeer {
-				journal.later[1] = mergewindow.JournalDecision{Head: "head-1", Verdict: "unread"}
-			}
-			if row.laterUnread {
-				held := mergewindow.JournalDecisions(w.readiness.Snapshot, w.readiness.Evaluation)[2]
-				e := w.readiness.Evaluation
-				e.Heads = slices.Clone(e.Heads)
-				for i, h := range e.Heads {
-					h.PullRequests = slices.Clone(h.PullRequests)
-					for j, v := range h.PullRequests {
-						if v.Number == 2 {
-							h.PullRequests[j].ConflictReadPending, h.PullRequests[j].Unread = false, []string{"the delivery rank of #2"}
-						}
-					}
-					e.Heads[i] = h
-				}
-				later := mergewindow.JournalDecisions(w.readiness.Snapshot, e)[2]
-				if held.Verdict != "unread" || later.Head != held.Head || later.Verdict != held.Verdict || later.Mergeable != held.Mergeable {
-					t.Fatalf("control: the evaluation decides %+v of #2 and the later pass %+v; want the same head, verdict unread and conflict result", held, later)
-				}
-				journal.later[2] = later
-			}
-			w.stepAfter(t, time.Second)
-			if row.laterPeer {
-				if left := departures(t, w.stagingRig, w.staging); len(left) != 0 {
-					t.Fatalf("#2 left while a later pass reads answered #1 as unread: %+v\n%s", left, w.logs.String())
-				}
-				delete(journal.later, 1)
-				w.step(t)
-			}
-			switch {
-			case row.answered || row.laterAnswers || row.laterUnread:
-				if left := departures(t, w.stagingRig, w.staging); len(left) != 0 {
-					t.Fatalf("a member answered at the limit left: %+v\n%s", left, w.logs.String())
-				}
-				delete(journal.later, 2)
-				w.readiness.Evaluation = judged
-				w.landAll(t)
-				w.requireMerges(t, "once a later evaluation answers #2", "merge #1 head-1", "merge #2 head-2", "merge #3 head-3")
-				return
-			case row.othersStop:
-				w.requireOpen(t, "at the limit of #1, with #2 and #3 answered at the last ask a second ago and pending now,")
-				w.requireMerges(t, "with no member answered now")
-				return
-			case row.peerRead:
-				w.requireOpen(t, "at the limit, with the window's own read bound 5 minutes away and every member in the last group,")
-				w.requireMerges(t, "while the window reads another pull request's facts for #2")
-				return
-			case !row.leaves:
-				w.stepAfter(t, mergebot.LandingWaitLimit)
-				w.requireOpen(t, "after two limits, with no member answered,")
-				w.requireMerges(t, "with no member answered")
-				return
-			}
-			if left := departures(t, w.stagingRig, w.staging); len(left) == 0 {
-				t.Fatalf("after %s with the window still reading #2's conflicts and #1 and #3 answered, nobody left, and the landing called %v\n%s",
-					mergebot.LandingWaitLimit, w.g.merges(), w.logs.String())
-			}
-			w.requireLeft(t, 2, "no merge for 10 minutes: the merge window still reads whether #2 conflicts")
+			delete(r.journal.later, 2)
+			r.readiness.Evaluation = r.judged
+			r.landAll(t)
+			r.requireMerges(t, "once a later evaluation answers #2", "merge #1 head-1", "merge #2 head-2", "merge #3 head-3")
 		})
 	}
+}
+
+// Where a later pass no longer reads a member that answered as ready, the member whose conflict
+// answer is pending stays at the limit until the bot holds that pass, and then leaves.
+func TestAMemberStaysWhileALaterPassNoLongerReadsAnAnsweredMember(t *testing.T) {
+	t.Parallel()
+	r := newR6Landing(t, conflictPending(2))
+	r.journal.later[1] = mergewindow.JournalDecision{Head: "head-1", Verdict: "unread"}
+	r.stepAfter(t, time.Second)
+	if left := departures(t, r.stagingRig, r.staging); len(left) != 0 {
+		t.Fatalf("#2 left while a later pass reads answered #1 as unread: %+v\n%s", left, r.logs.String())
+	}
+	delete(r.journal.later, 1)
+	r.step(t)
+	r.requireLeft(t, 2, "no merge for 10 minutes: the merge window still reads whether #2 conflicts")
+}
+
+// A read of another pull request's facts, which the window's GitHubReadBound ends, takes nobody out
+// at the landing's limit.
+func TestAReadOfAnotherPullRequestsFactsTakesNobodyOutAtTheLimit(t *testing.T) {
+	t.Parallel()
+	r := newR6Landing(t, func(w *waitingLanding) { w.peerReadPending(2) })
+	r.stepAfter(t, time.Second)
+	r.requireOpen(t, "at the limit, with the window's own read bound 5 minutes away and every member in the last group,")
+	r.requireMerges(t, "while the window reads another pull request's facts for #2")
+}
+
+// Where the others answered at the last ask but the evaluation the bot holds at the limit reads
+// them as pending, nobody leaves.
+func TestNobodyLeavesWhereTheOthersStopAnsweringAfterTheLastAsk(t *testing.T) {
+	t.Parallel()
+	r := newR6Landing(t, conflictPending(1))
+	r.conflictReadPending(2, 3)
+	r.stepAfter(t, time.Second)
+	r.requireOpen(t, "at the limit of #1, with #2 and #3 answered at the last ask a second ago and pending now,")
+	r.requireMerges(t, "with no member answered now")
 }
 
 // A member keeps a time of its own for the conflict worker's answer: where it waited first for a
@@ -2105,4 +2113,27 @@ func TestAMemberLeavesAtTheLimitWhileAnotherMemberWaitsNowAndThen(t *testing.T) 
 			w.requireLeft(t, 2, "no merge for 10 minutes: the merge window still reads whether #2 conflicts")
 		})
 	}
+}
+
+// A member's time is for the one kind of fact that it waits for. A member that waited for its
+// conflict answer, then for its pull request, as GitHub did not answer the read of it, waits the
+// whole limit for the answer when it lacks it again.
+func TestAMemberWaitsTheWholeLimitForItsConflictAnswerAgainAfterAnotherFactOfItsOwn(t *testing.T) {
+	w := newWaitingLanding(t, 3)
+	w.journalWindow()
+	w.conflictReadPending(1)
+	w.step(t)
+	w.stepAfter(t, 6*time.Minute)
+	w.requireOpen(t, "6 minutes into #1's wait for its conflict answer,")
+	restore := w.unreadPullRequest(1)
+	w.stepAfter(t, time.Minute)
+	w.requireOpen(t, "while GitHub does not answer the read of #1,")
+	restore()
+	w.step(t)
+	w.stepAfter(t, 3*time.Minute)
+	w.requireOpen(t, "10 minutes after #1 first lacked its conflict answer, 3 minutes into its second wait for it,")
+	w.stepAfter(t, mergebot.LandingWaitLimit-3*time.Minute-time.Second)
+	w.requireOpen(t, "a second before the limit of #1's second wait,")
+	w.stepAfter(t, time.Second)
+	w.requireLeft(t, 1, "no merge for 10 minutes: the merge window still reads whether #1 conflicts")
 }

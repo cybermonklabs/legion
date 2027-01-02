@@ -47,7 +47,7 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 	switch {
 	case err == errPeerReadPending:
 		reason := fmt.Sprintf("the merge window still reads whether #%d conflicts with another pull request", member.Number)
-		if windowReadsConflict(seen.evaluation, member) {
+		if _, conflict := windowReadPending(seen.evaluation, member, b.now()); conflict {
 			return nil, nil, gitHubWait(member, factConflictRead, reason, nil)
 		}
 		return nil, nil, memberWait(member, reason, nil)
@@ -75,17 +75,6 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 	return checks, nil, nil
 }
 
-// windowReadsConflict is whether e waits only for the conflict worker's answer of m at its head
-// (ConflictReadPending), a wait with no bound of the window's own. A read of a peer's fact
-// (PeerReadUntil) ends at the window's GitHubReadBound instead.
-func windowReadsConflict(e mergewindow.Evaluation, m Member) bool {
-	return slices.ContainsFunc(e.Heads, func(h mergewindow.HeadVerdict) bool {
-		return h.Head == m.Head && slices.ContainsFunc(h.PullRequests, func(v mergewindow.PullRequestVerdict) bool {
-			return v.Number == m.Number && v.Kind == mergewindow.NotJudged && v.ConflictReadPending
-		})
-	})
-}
-
 var factsThatDispatchJudges = []string{LeftOutFactDefaultBranch, LeftOutFactRank, LeftOutFactIssueResults, LeftOutFactOwnCI}
 
 func noWindowVerdict(member Member, e mergewindow.Evaluation) *landWait {
@@ -103,15 +92,6 @@ func noWindowVerdict(member Member, e mergewindow.Evaluation) *landWait {
 
 func noConflictAtGitHub(pr mergewindow.PullRequest) bool {
 	return pr.GitHubReadiness.AssumingNoConflict() == pr.GitHubReadiness
-}
-
-func windowPermitsLandingWithoutAdmission(e mergewindow.Evaluation, pr mergewindow.PullRequest) bool {
-	return slices.ContainsFunc(e.Heads, func(h mergewindow.HeadVerdict) bool {
-		return h.Head == pr.Head && !h.Kept && slices.ContainsFunc(h.PullRequests, func(v mergewindow.PullRequestVerdict) bool {
-			return v.Number == pr.Number && (v.AwaitsOnlyItsConflictResult() || v.ConflictsOnlyWithBase() ||
-				v.Kind == mergewindow.Free && !noConflictAtGitHub(pr))
-		})
-	})
 }
 
 func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest []Member, prs map[int]mergewindow.PullRequest) (func(context.Context) error, error) {
@@ -217,17 +197,6 @@ func landingIssueKey(rank mergewindow.DeliveryRank) string {
 	return ""
 }
 
-// windowJudgedCurrent answers whether a landing may post or merge members on seen. Where the merge
-// window began to read the facts seen judged at or after the staging's passed verdict, both in
-// database time (Evaluation.InputReadAt, Staging.TestedAt), a later pass of either replica must
-// record in the decision journal what seen's pass recorded of each member (windowDecidesAsSeen).
-// The window judges a new input every few seconds on a busy repository, on each replica in turn,
-// so the recorded input has almost always moved on by the time the landing reads it, while its
-// decision of a member in flight changes only with that member's facts or with a fact of the whole
-// repository: no pull request outside its group holds a member of a group in flight
-// (mergewindow's window.ask). The guards compare each member's own facts, issue, CI records,
-// rules and base with seen as well. An evaluation read before the verdict, or one with no read
-// time (from a window of an earlier build), still needs the recorded input.
 func (l *landing) windowJudgedCurrent(ctx context.Context, seen evaluated, members []Member) error {
 	if at := seen.evaluation.InputReadAt; !at.IsZero() && !l.s.TestedAt.IsZero() && !at.Before(l.s.TestedAt) {
 		return l.windowDecidesAsSeen(ctx, seen, members)
@@ -242,11 +211,6 @@ func (l *landing) windowJudgedCurrent(ctx context.Context, seen evaluated, membe
 	return nil
 }
 
-// windowDecidesAsSeen answers whether the decision journal records now, of each of members, the
-// head, verdict and GitHub conflict result that seen's pass recorded (mergewindow.JournalDecisions).
-// A later pass that decides otherwise of one, such as a pass that reads the repository as unread
-// after GitHubReadBound, or one that has the conflict worker's answer, stops the landing until the
-// bot holds an evaluation that decides the same.
 func (l *landing) windowDecidesAsSeen(ctx context.Context, seen evaluated, members []Member) error {
 	numbers := make([]int, len(members))
 	for i, m := range members {

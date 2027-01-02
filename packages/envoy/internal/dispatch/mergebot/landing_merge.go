@@ -82,6 +82,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			if l.clock.memberWaits[m.Number].readiness {
 				delete(l.clock.memberWaits, m.Number)
 			}
+			l.clock.answers = l.clock.answers.forget(m.Number)
 			targets = append(targets, memberGroupTargets{member: m, checks: checks})
 		}
 		if guardErr != nil {

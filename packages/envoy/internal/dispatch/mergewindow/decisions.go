@@ -27,6 +27,7 @@ const (
 	journalUnread           = "unread"
 	journalNotAdmitted      = "none"
 	journalRepositoryUnread = "repository_unread"
+	journalWithoutAdmission = "without_admission"
 )
 
 var journalAdmissionKinds = map[VerdictKind]string{
@@ -41,11 +42,13 @@ type decision struct {
 	peerReadUntil time.Time
 }
 
-func journalAdmission(s Snapshot, e Evaluation, number int, head string) string {
-	i := slices.IndexFunc(e.Admissions, func(a Admission) bool { return a.Number == number && a.Head == head })
+func journalAdmission(s Snapshot, e Evaluation, p PullRequest) string {
+	i := slices.IndexFunc(e.Admissions, func(a Admission) bool { return a.Number == p.Number && a.Head == p.Head })
 	switch {
 	case i < 0 && (s.Unread != "" || s.Bot != nil && s.Bot.Unread != ""):
 		return journalRepositoryUnread
+	case i < 0 && e.PermitsLandingWithoutAdmission(p):
+		return journalWithoutAdmission
 	case i < 0:
 		return journalNotAdmitted
 	}
@@ -53,6 +56,20 @@ func journalAdmission(s Snapshot, e Evaluation, number int, head string) string 
 		return name
 	}
 	return "kind_" + strconv.Itoa(int(e.Admissions[i].Kind))
+}
+
+// PermitsLandingWithoutAdmission is whether a merge bot that lands p may merge it at its head
+// without an admission of e, since git decides its conflict: e's verdict of p at that head waits
+// only for GitHub's conflict result for p, conflicts only with the base, or frees p while GitHub
+// does not answer that p conflicts with nothing. A verdict at a head that e keeps
+// (HeadVerdict.Kept) permits nothing.
+func (e Evaluation) PermitsLandingWithoutAdmission(p PullRequest) bool {
+	return slices.ContainsFunc(e.Heads, func(h HeadVerdict) bool {
+		return h.Head == p.Head && !h.Kept && slices.ContainsFunc(h.PullRequests, func(v PullRequestVerdict) bool {
+			return v.Number == p.Number && (v.AwaitsOnlyItsConflictResult() || v.ConflictsOnlyWithBase() ||
+				v.Kind == Free && p.GitHubReadiness != nil && p.GitHubReadiness.Conflict != MergeableYes)
+		})
+	})
 }
 
 func boundPeerReads(ctx context.Context, lease *pgxpool.Conn, s Snapshot, e Evaluation, now time.Time) (time.Time, error) {
@@ -222,8 +239,10 @@ func (v PullRequestVerdict) unreadFacts() []string {
 // the conflict worker's answer for it (ConflictReadPending). Admission is the kind of the admission
 // the pass gave it at that head ("free", "waits_for_cap" and the other verdict kinds in snake case);
 // where the pass gave it none, "repository_unread" if the pass read the repository or the merge
-// bot's facts as unread, and "none" otherwise. A pass never writes an empty Admission: Store reads
-// one for a row that a writer of an earlier build wrote or changed, which no evaluation matches.
+// bot's facts as unread, "without_admission" if the verdict lets the merge bot land it all the same
+// (Evaluation.PermitsLandingWithoutAdmission), and "none" otherwise. A pass never writes an empty
+// Admission: Store reads one for a row that a writer of an earlier build wrote or changed, which no
+// evaluation matches.
 type JournalDecision struct {
 	Head, Verdict, Mergeable, Admission string
 	ConflictReadPending                 bool
@@ -254,7 +273,7 @@ func decisionsOf(s Snapshot, e Evaluation) []decision {
 				continue
 			}
 			d := decision{number: v.Number, holders: []HeadRef{}, peerReadUntil: v.PeerReadUntil, JournalDecision: JournalDecision{
-				Head: p.Head, Verdict: journalFree, Admission: journalAdmission(s, e, v.Number, p.Head), ConflictReadPending: v.ConflictReadPending}}
+				Head: p.Head, Verdict: journalFree, Admission: journalAdmission(s, e, p), ConflictReadPending: v.ConflictReadPending}}
 			if s.Unread == "" {
 				base := s.BaseSHA
 				if p.BaseRef != s.DefaultBranch {
