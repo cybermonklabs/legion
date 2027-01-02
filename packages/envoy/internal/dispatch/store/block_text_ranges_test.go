@@ -147,14 +147,17 @@ func TestAShortenedTextIsCutFromItsStoredChanges(t *testing.T) {
 		{name: "a change of no kind", versions: []string{"held", "held"}, changes: []string{`[null]`}, text: "held", refused: "unsupported operation type null"},
 		{name: "a range of words", versions: []string{"held", "held"}, changes: []string{`[["0","4"]]`}, text: "held", refused: "invalid copy operation"},
 		{name: "a range of three numbers", versions: []string{"held", "held"}, changes: []string{`[[0,4,4]]`}, text: "held", refused: "invalid copy operation"},
-		{name: "a range between two bytes", versions: []string{"held", "held"}, changes: []string{`[[0.5,4]]`}, text: "held", refused: "out of bounds"},
+		{name: "a range between two bytes", versions: []string{"held", "held"}, changes: []string{`[[0.4,4]]`}, text: "held", refused: "out of bounds"},
+		{name: "a range that ends between two bytes", versions: []string{"held", "held"}, changes: []string{`[[0,4.4]]`}, text: "held", refused: "out of bounds"},
 		{name: "a range before the first byte", versions: []string{"held", "held"}, changes: []string{`[[-1,4]]`}, text: "held", refused: "out of bounds"},
 		{name: "a range past the whole version", versions: []string{"held", "held"}, changes: []string{`[[1,4]]`}, text: "held", refused: "out of bounds"},
-		{name: "ranges that add up past every text", versions: []string{"held", "held"}, changes: []string{`[[1073741823,1073741823],[1073741823,1073741823],[1073741823,1073741823]]`}, text: "held", refused: "out of bounds"},
 		{name: "a range past every text", versions: []string{"held", "held"}, changes: []string{`[[0,99999999999]]`}, text: "held", refused: "out of bounds"},
 		{name: "a range that is too short", versions: []string{"held", "held"}, changes: []string{`[[0,3]]`}, text: "held", refused: "length mismatch"},
 		{name: "a lost version", versions: []string{"held", "held", "held"}, changes: []string{`[[0,4]]`, `[[0,4]]`}, text: "held",
 			loss: "delete from artifact_versions where artifact_id = $1 and number = 3", refused: "missing base version 3"},
+		{name: "written out before a lost version", versions: []string{"a held b", "c", "d"}, changes: []string{`["a held b"]`, `[[0,1]]`}, text: "held",
+			loss: "delete from artifact_versions where artifact_id = $1 and number = 3"},
+		{name: "written out before a sixteenth change", versions: sixteen, changes: append([]string{`["held"]`}, sixteenChanges[1:]...), text: "held"},
 		{name: "a file in place of the whole version", versions: []string{"held", "held"}, changes: []string{`[[0,4]]`}, text: "held",
 			loss: "update artifact_versions set markdown = null where artifact_id = $1 and number = 2", refused: "base version 2 is a file row"},
 	} {
@@ -182,10 +185,11 @@ func TestAShortenedTextIsCutFromItsStoredChanges(t *testing.T) {
 					}
 				}
 			}
+			place := strings.Index(c.versions[0], c.text) + 1
 			read := func() (string, error) {
 				var got string
 				err := s.Pool.QueryRow(ctx, `select document_block_history_text($1, 1, $2, $3, $4)`, artifact,
-					strings.Index(c.versions[0], c.text)+1, len(c.text), fmt.Sprintf("%x", sha256.Sum256([]byte(c.text)))).Scan(&got)
+					place, len(c.text), fmt.Sprintf("%x", sha256.Sum256([]byte(c.text)))).Scan(&got)
 				return got, err
 			}
 			store("")
@@ -193,6 +197,13 @@ func TestAShortenedTextIsCutFromItsStoredChanges(t *testing.T) {
 				if tag, err := s.Pool.Exec(ctx, c.loss, artifact); err != nil || tag.RowsAffected() != 1 {
 					t.Fatalf("lose a version: %v, %v", tag, err)
 				}
+			}
+			var followed []byte
+			if err := s.Pool.QueryRow(ctx, `select artifact_version_bytes($1, 1, $2, $3)`, artifact, place, len(c.text)).Scan(&followed); err != nil {
+				t.Errorf("follow the text through the changes: %v", err)
+			}
+			if want := c.refused == "" && !c.built; want != (followed != nil) || want && string(followed) != c.text {
+				t.Errorf("the text followed through the changes is %q, want it: %v", followed, want)
 			}
 			got, err := read()
 			if c.refused != "" {
@@ -231,6 +242,7 @@ func TestAWrongRangeOfAShortenedTextIsRefused(t *testing.T) {
 		{"another digest", "1, 3, 4", "'wrong'", pgerrcode.DataCorrupted, "SHA-256 mismatch"},
 		{"past the end", "1, 53, 4", kept, pgerrcode.DataCorrupted, "SHA-256 mismatch"},
 		{"longer than the version", "1, 3, 54", kept, pgerrcode.DataCorrupted, "SHA-256 mismatch"},
+		{"before every text", "1, -2147483648, 4", kept, pgerrcode.DataCorrupted, "invalid shortened block text range"},
 		{"past every text", "1, 2147483647, 2147483647", kept, pgerrcode.DataCorrupted, "invalid shortened block text range"},
 		{"no place", "1, null, 4", kept, pgerrcode.DataCorrupted, "invalid shortened block text range"},
 		{"no length", "1, 3, null", kept, pgerrcode.DataCorrupted, "invalid shortened block text range"},

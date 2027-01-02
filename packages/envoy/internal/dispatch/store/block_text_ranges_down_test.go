@@ -21,6 +21,9 @@ func TestBlockTextRangeMigrationsCanBeReversedWithoutLosingText(t *testing.T) {
 		t.Fatalf("migration %d is missing", version)
 		return nil
 	}
+	if err := run(20270102131500); err != nil {
+		t.Fatalf("reverse the function of the walk: %v", err)
+	}
 	if err := run(20261229071436); err != nil {
 		t.Fatalf("reverse validation: %v", err)
 	}
@@ -34,13 +37,12 @@ func TestBlockTextRangeMigrationsCanBeReversedWithoutLosingText(t *testing.T) {
 	if err := run(20261229071435); err != nil {
 		t.Fatalf("reverse key creation: %v", err)
 	}
-	if err := run(20261229071434); err == nil {
-		t.Fatal("range rollback accepted a shortened row")
+	refusal := ReadSQLState(run(20261229071434)).PgError()
+	if refusal == nil || refusal.Hint == "" {
+		t.Fatalf("range rollback with a shortened row: %v, want a refusal that says how to restore it", refusal)
 	}
-	if _, err := s.Pool.Exec(ctx, `update document_block_texts b set kept_text = h.text
-		from document_block_history h where b.artifact_id = h.artifact_id and b.block_id = h.block_id
-		and b.version = h.version and b.artifact_id = $1`, artifact); err != nil {
-		t.Fatal(err)
+	if _, err := s.Pool.Exec(ctx, refusal.Hint); err != nil {
+		t.Fatalf("restore the text with the refusal's own statement: %v", err)
 	}
 	if err := run(20261229071434); err != nil {
 		t.Fatalf("reverse ranges after restoration: %v", err)

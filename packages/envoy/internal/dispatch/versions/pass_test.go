@@ -172,6 +172,36 @@ func requireTexts(t *testing.T, q versions.Querier, artifactID string, texts []s
 	}
 }
 
+func requireCuts(t *testing.T, q versions.Querier, artifactID string, texts []string) {
+	t.Helper()
+	var numbers, places, lengths []int
+	for i, text := range texts {
+		if text == fileVersion {
+			continue
+		}
+		for _, cut := range [][2]int{{0, len(text)}, {len(text) / 3, 2 * len(text) / 3}, {len(text) - 1, len(text)}} {
+			if cut[0] >= 0 && cut[0] < cut[1] {
+				numbers, places, lengths = append(numbers, i+1), append(places, cut[0]+1), append(lengths, cut[1]-cut[0])
+			}
+		}
+	}
+	rows, err := q.Query(context.Background(), `select c.number, c.place, c.length, artifact_version_bytes($1::uuid, c.number, c.place, c.length)
+		from unnest($2::integer[], $3::integer[], $4::integer[]) as c (number, place, length)`, artifactID, numbers, places, lengths)
+	if err != nil {
+		t.Fatalf("follow bytes through the stored changes: %v", err)
+	}
+	var number, place, length int
+	var got []byte
+	if _, err := pgx.ForEachRow(rows, []any{&number, &place, &length, &got}, func() error {
+		if want := texts[number-1][place-1 : place-1+length]; string(got) != want {
+			t.Errorf("%d bytes from byte %d of version %d are %q through the stored changes, want %q", length, place, number, got, want)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("follow bytes through the stored changes: %v", err)
+	}
+}
+
 func insertFileVersion(t *testing.T, db *store.Store, artifactID string, number int) {
 	t.Helper()
 	if _, err := db.Pool.Exec(context.Background(), `
@@ -348,6 +378,7 @@ func TestThePassTurnsEachOlderVersionIntoADeltaAndKeepsEveryRead(t *testing.T) {
 				}
 			}
 			requireTexts(t, db.Pool, d.id, d.texts)
+			requireCuts(t, db.Pool, d.id, d.texts)
 			numbers := make([]int, len(d.texts))
 			for i := range numbers {
 				numbers[i] = i + 1
