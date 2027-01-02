@@ -84,9 +84,9 @@ type SearchIndexUpkeep struct {
 //
 // Without upkeep.JoinsInSteps it makes the joins inside writes rarer and does not end them. The indexes then
 // keep pg_textsearch's default, under which a write that spills joins segments itself unless a step of
-// another session runs or waits on that index. Such a join holds the search items lock, so nothing else is
-// written until it ends, and the role's default ends a long one unfinished (store.RoleStatementTimeout). A
-// pass then also writes the indexes out, before its joins and after each of their steps
+// another session runs or waits on that index. Such a join holds the search items lock, so where the worker
+// has one writer nothing else is written until it ends, and the role's default ends a long one unfinished
+// (store.RoleStatementTimeout). A pass then also writes the indexes out, before its joins and after each of their steps
 // (searchIndexWriteOut).
 //
 // With upkeep.JoinsInSteps each pass, after its look for a session that waits for a step, sets the option

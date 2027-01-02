@@ -391,3 +391,66 @@ func TestAnItemThatALimitEndsAloneHoldsUpNoWriter(t *testing.T) {
 		t.Errorf("after the item is written one may be tried again at %s, want none", at)
 	}
 }
+
+// A batch that finds an item that a writer of another process holds looks for it again: it answers more
+// where it wrote others, and then as where that process holds the lease, so its loop passes again after
+// searchItemsWorkerRetry. Nothing tells it that the other process ended and left the item.
+//
+// Negative control: a batch that answers as over an empty queue leaves the item until the next write.
+func TestAnItemThatAnotherProcessHoldsIsLookedForAgain(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := searchItemsWithComments(t, "held", "free")
+	_, writers := searchItemsProcess(t, database, 2, func(*pgxpool.Config) {})
+	other, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Rollback(context.Background()) }()
+	item := SearchItemKey{Kind: "comment"}
+	if err := other.QueryRow(ctx, `select id::text from comments where body = 'held'`).Scan(&item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if locked, err := lockEachSearchItem(ctx, other, map[SearchItemKey][]int64{item: nil}); err != nil || len(locked) != 1 {
+		t.Fatalf("the other process locked %v (%v), want the comment", locked, err)
+	}
+	type answer struct {
+		taken      int
+		more, held bool
+	}
+	for _, want := range []answer{{1, true, true}, {}} {
+		var got answer
+		got.taken, got.more, got.held, err = writers[0].TryDrainSearchItemsQueue(ctx, versions.HeadForm)
+		if err != nil || got != want {
+			t.Fatalf("a batch beside the held comment answered %+v (%v), want %+v", got, err, want)
+		}
+	}
+	if err := other.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireBatchOf(t, "the batch after the other process ended", startSearchItemsBatch(ctx, writers[0]), 1)
+	requireCommentsInTheSearchTable(t, database, "at the end", "free", "held")
+}
+
+// An item that a limit of the server ended alone is waited for no longer once the queue is empty, as
+// where another process wrote it.
+//
+// Negative control: where the group keeps it, the first writer reads the empty queue each second.
+func TestNoItemIsWaitedForOverAnEmptyQueue(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := searchItemsTheLimitEnds(t, 0, "slow")
+	_, writers := searchItemsProcess(t, database, 2, func(*pgxpool.Config) {})
+	requireBatchOf(t, "the batch that a limit ends", startSearchItemsBatch(ctx, writers[0]), 0)
+	if writers[1].RetryAt().IsZero() {
+		t.Fatal("no item waits after a limit ended its write")
+	}
+	seedSearchItemsExec(t, database, "the limit's end", `drop trigger limit_ends_a_batch on search_items`)
+	drainSearchItems(t, database)
+	if queued, err := writers[0].SearchItemsQueued(ctx); err != nil || queued {
+		t.Fatalf("the queue holds a row (%v, %v) after another process wrote the item", queued, err)
+	}
+	if at := writers[1].RetryAt(); !at.IsZero() {
+		t.Errorf("over an empty queue an item may be tried again at %s, want none", at)
+	}
+}

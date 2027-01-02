@@ -159,12 +159,16 @@ func twoSearchItemsOfEachKind() []queuedSearchItem {
 	return items
 }
 
-type heldSearchItemsBatch struct {
+type heldSearchComment struct {
 	key       searchItemKey
 	holder    pgx.Tx
 	holderPID int32
-	first     *searchWorkerProcess
-	firstPID  int32
+}
+
+type heldSearchItemsBatch struct {
+	heldSearchComment
+	first    *searchWorkerProcess
+	firstPID int32
 }
 
 func holdASearchItemsBatch(t *testing.T, database *store.Store) *heldSearchItemsBatch {
@@ -174,40 +178,78 @@ func holdASearchItemsBatch(t *testing.T, database *store.Store) *heldSearchItems
 
 func holdASearchItemsBatchOf(t *testing.T, database *store.Store, first *searchWorkerProcess, run func(context.Context, *store.Store)) *heldSearchItemsBatch {
 	t.Helper()
-	ctx := context.Background()
-	key := searchItemKey{"comment", uuid.NewString()}
-	searchItemsCommit(t, database, "store the comment whose row the test holds",
-		[]searchItemsStatement{insertSearchComment(key.id, "A comment whose row the test holds.")})
-	apitest.DrainSearchItems(t, ctx, database)
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the comment's row: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
-	var holderPID int32
-	if err := holder.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holderPID); err != nil {
-		t.Fatalf("read the holding transaction's backend: %v", err)
-	}
-	locked, err := holder.Exec(ctx, `select 1 from search_items where kind = $1 and id = $2 for update`, key.kind, key.id)
-	if err != nil || locked.RowsAffected() != 1 {
-		t.Fatalf("hold the comment's row of search_items: locked %d rows, %v; want 1", locked.RowsAffected(), err)
-	}
-	searchItemsCommit(t, database, "change the comment whose row the test holds", []searchItemsStatement{
-		searchItemsSQL(`update comments set body = $2, edited_at = now() where id = $1`, key.id, "A comment whose row the test holds, changed."),
-	})
+	comment := holdSearchComments(t, database, 1)[0]
 	first.start(t, run)
-	firstPID := testwait.Until(t, "the first process's worker batch to queue behind the test's hold of the comment's row", func() (int32, bool) {
-		pid := blockedSearchWorkerBackend(t, database, first.application, holderPID)
-		return pid, pid != 0
-	})
-	return &heldSearchItemsBatch{key: key, holder: holder, holderPID: holderPID, first: first, firstPID: firstPID}
+	return &heldSearchItemsBatch{heldSearchComment: comment, first: first, firstPID: comment.batchBehind(t, database, first)}
 }
 
-func (h *heldSearchItemsBatch) Release(t *testing.T) {
+// holdSearchComments stores count comments and their rows of search_items, holds each row in a transaction
+// of its own, and then queues a change of each, the oldest first.
+func holdSearchComments(t *testing.T, database *store.Store, count int) []heldSearchComment {
+	t.Helper()
+	ctx := context.Background()
+	held := make([]heldSearchComment, count)
+	for i := range held {
+		held[i].key = searchItemKey{"comment", uuid.NewString()}
+		searchItemsCommit(t, database, "store the comment whose row the test holds",
+			[]searchItemsStatement{insertSearchComment(held[i].key.id, "A comment whose row the test holds.")})
+	}
+	apitest.DrainSearchItems(t, ctx, database)
+	for i := range held {
+		holder, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the transaction that holds the comment's row: %v", err)
+		}
+		testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+		held[i].holder = holder
+		if err := holder.QueryRow(ctx, `select pg_backend_pid()`).Scan(&held[i].holderPID); err != nil {
+			t.Fatalf("read the holding transaction's backend: %v", err)
+		}
+		locked, err := holder.Exec(ctx, `select 1 from search_items where kind = $1 and id = $2 for update`, held[i].key.kind, held[i].key.id)
+		if err != nil || locked.RowsAffected() != 1 {
+			t.Fatalf("hold the comment's row of search_items: locked %d rows, %v; want 1", locked.RowsAffected(), err)
+		}
+	}
+	for _, comment := range held {
+		searchItemsCommit(t, database, "change the comment whose row the test holds", []searchItemsStatement{
+			searchItemsSQL(`update comments set body = $2, edited_at = now() where id = $1`, comment.key.id, "A comment whose row the test holds, changed."),
+		})
+	}
+	return held
+}
+
+func (h *heldSearchComment) batchBehind(t *testing.T, database *store.Store, process *searchWorkerProcess) int32 {
+	t.Helper()
+	return testwait.Until(t, "a batch of "+process.application+" to queue behind the test's hold of the comment's row", func() (int32, bool) {
+		pid := blockedSearchWorkerBackend(t, database, process.application, h.holderPID)
+		return pid, pid != 0
+	})
+}
+
+func (h *heldSearchComment) Release(t *testing.T) {
 	t.Helper()
 	if err := h.holder.Commit(context.Background()); err != nil {
 		t.Fatalf("let the comment's row go: %v", err)
 	}
+}
+
+func (h *heldSearchComment) endTheBatchBehind(t *testing.T, database *store.Store, pid int32) {
+	t.Helper()
+	ctx := context.Background()
+	var ended bool
+	if err := database.Pool.QueryRow(ctx, `
+		select pg_terminate_backend(pid) from pg_stat_activity
+		 where datname = current_database() and pid = $1 and $2::int = any(pg_blocking_pids(pid))`,
+		pid, h.holderPID).Scan(&ended); err != nil || !ended {
+		t.Fatalf("end the session of the batch, backend %d: ended %v, %v", pid, ended, err)
+	}
+	testwait.Until(t, "the batch's backend to leave pg_stat_activity", func() (int, bool) {
+		var left int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity where datname = current_database() and pid = $1`, pid).Scan(&left); err != nil {
+			t.Fatalf("read whether backend %d is gone: %v", pid, err)
+		}
+		return left, left == 0
+	})
 }
 
 // Two processes' search items workers on one database never queue on each other. One process's
@@ -282,6 +324,40 @@ func TestAWakeReachesTheWriterThatIsFree(t *testing.T) {
 	held.Release(t)
 	if state, ok := awaitSearchItem(t, database, held.key); !ok || !strings.Contains(state.text, "changed") {
 		t.Errorf("the comment's row after the hold went is %+v (held %v); want its changed text", state, ok)
+	}
+}
+
+// Two writers of one worker stand inside their batches. The first one's ends and it finds nothing more that
+// is free, so it rests. Then the other one's session ends, and its row stays in the queue. Nothing is
+// written and nothing wakes the worker, and the first writer writes the row.
+//
+// Negative control: where the end of the other writer's batch signals nobody, the row waits for the next
+// write, since a writer that is not the first starts nothing without the lease.
+func TestTheFirstWriterWritesWhatAnotherWritersFailedBatchLeft(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedSearchItemsParent(t, database)
+	worker := newSearchWorkerProcess(t, database, "search-worker-of-two")
+	worker.database.SearchItemsWriters = 2
+	comments := holdSearchComments(t, database, 2)
+	worker.start(t, runUnwokenSearchItemsWorker)
+	comments[0].batchBehind(t, database, worker)
+	other := comments[1].batchBehind(t, database, worker)
+	tries := worker.statements.tries.Load()
+	comments[0].Release(t)
+	testwait.Until(t, "the first writer to find nothing more that is free", func() (int, bool) {
+		if worker.statements.tries.Load() == tries {
+			return 0, false
+		}
+		busy := waitingSearchWorkerBackends(t, database, worker.application, fmt.Sprintf("pid <> %d and state <> 'idle'", other))
+		return busy, busy == 0
+	})
+	comments[1].endTheBatchBehind(t, database, other)
+	comments[1].Release(t)
+	for _, comment := range comments {
+		if state, ok := awaitSearchItem(t, database, comment.key); !ok || !strings.Contains(state.text, "changed") {
+			t.Errorf("the comment's row is %+v (held %v); want its changed text", state, ok)
+		}
 	}
 }
 
@@ -412,20 +488,7 @@ func TestTheSearchQueueDrainsWithinItsBoundAfterTheProcessHoldingItsBatchStops(t
 		keys = append(keys, item.key)
 	}
 
-	var ended bool
-	if err := database.Pool.QueryRow(ctx, `
-		select pg_terminate_backend(pid) from pg_stat_activity
-		 where datname = current_database() and pid = $1 and $2::int = any(pg_blocking_pids(pid))`,
-		held.firstPID, held.holderPID).Scan(&ended); err != nil || !ended {
-		t.Fatalf("end the session of the first process's batch, backend %d: ended %v, %v", held.firstPID, ended, err)
-	}
-	testwait.Until(t, "the first process's batch backend to leave pg_stat_activity", func() (int, bool) {
-		var left int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity where datname = current_database() and pid = $1`, held.firstPID).Scan(&left); err != nil {
-			t.Fatalf("read whether backend %d is gone: %v", held.firstPID, err)
-		}
-		return left, left == 0
-	})
+	held.endTheBatchBehind(t, database, held.firstPID)
 	held.first.stop()
 	released := time.Now()
 	held.Release(t)

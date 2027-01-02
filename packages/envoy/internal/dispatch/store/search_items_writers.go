@@ -91,9 +91,15 @@ func (s *Store) NewSearchItemsWriters(retry duty.Backoff) []*SearchItemsWriter {
 	return group.writers
 }
 
-// SearchItemsQueued is Store.SearchItemsQueued.
+// SearchItemsQueued is Store.SearchItemsQueued. An empty queue also ends the wait of each item that a
+// limit of the server ended alone, since another process wrote it.
 func (w *SearchItemsWriter) SearchItemsQueued(ctx context.Context) (bool, error) {
-	return w.store.SearchItemsQueued(ctx)
+	queued, err := w.store.SearchItemsQueued(ctx)
+	if err == nil && !queued {
+		w.files = 1
+		w.group.forgetEnded()
+	}
+	return queued, err
 }
 
 // Rests answers whether this writer starts nothing now: it is not the process's first, and no batch of
@@ -103,8 +109,17 @@ func (w *SearchItemsWriter) Rests() bool {
 	return w.group.writers[0] != w && !w.group.leased()
 }
 
-// Woken is signalled when rows wait that another writer of the process left, and by Wake.
+// Woken is signalled when rows wait that another writer of the process left, and by Wake. The process's
+// first writer is also signalled at the end of each batch of another one: that writer starts nothing
+// more once it holds no lease (Rests), whatever its batch left in the queue.
 func (w *SearchItemsWriter) Woken() <-chan struct{} { return w.woken }
+
+func (w *SearchItemsWriter) signal() {
+	select {
+	case w.woken <- struct{}{}:
+	default:
+	}
+}
 
 // Wake tells the process's other writers that rows joined the queue, where one of its writers holds the
 // worker's lease.
@@ -145,12 +160,8 @@ func (g *searchItemsWriters) lease(own bool) bool {
 
 func (g *searchItemsWriters) wakeOthers(than *SearchItemsWriter) {
 	for _, writer := range g.writers {
-		if writer == than {
-			continue
-		}
-		select {
-		case writer.woken <- struct{}{}:
-		default:
+		if writer != than {
+			writer.signal()
 		}
 	}
 }
@@ -196,6 +207,12 @@ func (g *searchItemsWriters) written(items []SearchItemKey) {
 	}
 }
 
+func (g *searchItemsWriters) forgetEnded() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	clear(g.ended)
+}
+
 func (g *searchItemsWriters) endedAlone(item SearchItemKey, now time.Time) (wait time.Duration) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -223,6 +240,9 @@ const searchItemEndedAloneLine = "dispatch: a limit of the database server ended
 // An item that a limit of the server ends alone goes to the queue's end, and no writer of the process
 // takes it until its wait is over (RetryAt), a later write of it included. The batch logs that and
 // answers more and no error, so the writer goes on with the other items.
+//
+// Where only items wait that writers of another process hold, the batch answers held false, as where
+// that process holds the lease: nothing tells this one that the other ended without writing them.
 func (w *SearchItemsWriter) TryDrainSearchItemsQueue(ctx context.Context, form versions.Form) (taken int, more, held bool, err error) {
 	batch, held, took, err := w.drainBatch(ctx, form)
 	if !held || err != nil && (len(batch.items) == 0 || !endedByAServerLimit(ctx, err)) {
@@ -233,7 +253,7 @@ func (w *SearchItemsWriter) TryDrainSearchItemsQueue(ctx context.Context, form v
 	}
 	if len(batch.items) == 0 {
 		w.files = 1
-		return 0, false, true, nil
+		return 0, false, !batch.refused, nil
 	}
 	next := nextSearchItemsQueueBatch(batch.asked, batch.counted(), took)
 	if err != nil {
@@ -273,6 +293,9 @@ func (w *SearchItemsWriter) drainBatch(ctx context.Context, form versions.Form) 
 	defer func() {
 		chose()
 		g.release(own, batch.items)
+		if first := g.writers[0]; first != w && (len(batch.items) > 0 || batch.refused) {
+			first.signal()
+		}
 	}()
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
@@ -344,6 +367,7 @@ type chosenSearchItems struct {
 
 	ofFiles, filesWait, othersWait bool
 	crowd, ofOldest                bool
+	refused                        bool
 }
 
 func (c chosenSearchItems) counted() int {
@@ -354,7 +378,7 @@ func (c chosenSearchItems) counted() int {
 }
 
 func (c chosenSearchItems) more() bool {
-	return c.counted() >= c.asked || !c.ofFiles && (c.othersWait || c.filesWait)
+	return c.counted() >= c.asked || c.refused || !c.ofFiles && (c.othersWait || c.filesWait)
 }
 
 func (w *SearchItemsWriter) choose(ctx context.Context, tx pgx.Tx, form versions.Form, fileText bool) (chosen chosenSearchItems, err error) {
@@ -364,6 +388,7 @@ func (w *SearchItemsWriter) choose(ctx context.Context, tx pgx.Tx, form versions
 	if g.oldestNext {
 		oldest = w.oldest
 	}
+	refused := false
 	for {
 		chosen = chosenSearchItems{}
 		rows, err := tx.Query(ctx, chosenSearchItemsQueryOf(form, fileText), searchItemNames(beside), w.rows, w.files, w.filesFirst, SearchItemsBatchBytes, oldest)
@@ -380,11 +405,12 @@ func (w *SearchItemsWriter) choose(ctx context.Context, tx pgx.Tx, form versions
 			return chosenSearchItems{}, fmt.Errorf("choose from the search items queue: %w", err)
 		}
 		if len(ids) == 0 {
-			return chosenSearchItems{}, nil
+			return chosenSearchItems{refused: refused}, nil
 		}
 		if chosen.items, err = lockEachSearchItem(ctx, tx, ids); err != nil {
 			return chosenSearchItems{}, err
 		}
+		refused = refused || len(chosen.items) < len(ids)
 		if len(chosen.items) > 0 {
 			for _, item := range chosen.items {
 				chosen.ids = append(chosen.ids, ids[item]...)
@@ -396,7 +422,7 @@ func (w *SearchItemsWriter) choose(ctx context.Context, tx pgx.Tx, form versions
 			beside = append(beside, item)
 		}
 	}
-	chosen.ofOldest = chosen.crowd && oldest > 0
+	chosen.refused, chosen.ofOldest = refused, chosen.crowd && oldest > 0
 	switch {
 	case chosen.ofFiles:
 		chosen.asked = w.files
