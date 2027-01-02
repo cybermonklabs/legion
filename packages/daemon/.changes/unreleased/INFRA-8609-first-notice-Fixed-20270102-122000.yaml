@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  An agent that takes its tasks with `dispatch task start` hears of its first task up to 30 seconds sooner.
+  The agent registers with the daemon some seconds before it registers with Envoy, and Envoy refuses a message in between.
+  The daemon now sends a refused message again after 5 seconds, six times, and then every 30 seconds as before.
+  The daemon's log warns of such a refusal only when the six tries did not help.
+  The log also no longer warns that the daemon cannot reconcile issue "" when the controller connects or ends a turn.
+time: 2027-01-02T12:20:00Z
+custom:
+    Issue: INFRA-8609

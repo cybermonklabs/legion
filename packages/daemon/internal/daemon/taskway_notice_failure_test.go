@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -273,7 +274,7 @@ func (e *unknownToEnvoy) send(_ context.Context, m notify.Message) error {
 		during()
 	}
 	if !knows {
-		return errors.New("listener returned 404 Not Found: no live session " + m.Target)
+		return fmt.Errorf("listener returned 404 Not Found: no live session %s: %w", m.Target, notify.ErrRefused)
 	}
 	e.took++
 	if !e.kept[m.IdempotencyKey] {
@@ -299,6 +300,7 @@ func TestAnAgentWhoseSessionEnvoyDidNotKnowHearsOfItsTaskOnce(t *testing.T) {
 		then   func(*testing.T, *taskNoticeRig, *unknownToEnvoy) *taskNoticeRig
 		within time.Duration
 		cause  string
+		warns  bool
 	}{
 		"the session registers": {then: func(_ *testing.T, r *taskNoticeRig, e *unknownToEnvoy) *taskNoticeRig {
 			e.knows = true
@@ -322,7 +324,13 @@ func TestAnAgentWhoseSessionEnvoyDidNotKnowHearsOfItsTaskOnce(t *testing.T) {
 			r.passes(time.Minute)
 			e.knows = true
 			return r
-		}, within: taskNoticeRetry, cause: "the send before it failed"},
+		}, within: taskNoticeRetry, cause: "the send before it failed", warns: true},
+		"the session registers with the daemon before the first send, and with Envoy after it": {first: func(r *taskNoticeRig, _ *unknownToEnvoy) {
+			r.notices.registered(r.token)
+		}, then: func(_ *testing.T, r *taskNoticeRig, e *unknownToEnvoy) *taskNoticeRig {
+			e.knows = true
+			return r
+		}, within: taskNoticePace, cause: "the send before it failed"},
 		"the session registers while a send is out that Envoy refuses": {first: func(r *taskNoticeRig, e *unknownToEnvoy) {
 			e.during = func() {
 				e.knows = true
@@ -355,6 +363,9 @@ func TestAnAgentWhoseSessionEnvoyDidNotKnowHearsOfItsTaskOnce(t *testing.T) {
 			if lines := strings.Count(logs.String(), "told an agent that its task waits"); envoy.took != 1 || lines != 1 {
 				t.Errorf("Envoy took %d sends, and the log has %d lines for them, want one and one:\n%s", envoy.took, lines, logs)
 			}
+			if warned := strings.Contains(logs.String(), "level=WARN"); warned != c.warns {
+				t.Errorf("the log warns of an agent that Envoy did not know yet: %t, want %t:\n%s", warned, c.warns, logs)
+			}
 			sends := envoy.sends
 			rig.notices.registered(rig.token)
 			rig.passes(6 * time.Hour)
@@ -362,6 +373,24 @@ func TestAnAgentWhoseSessionEnvoyDidNotKnowHearsOfItsTaskOnce(t *testing.T) {
 				t.Errorf("a registration after Envoy took the message, and six hours, brought %d more sends, want none", envoy.sends-sends)
 			}
 		})
+	}
+}
+
+func TestTheDaemonWarnsOfAnAgentThatEnvoyDoesNotComeToKnow(t *testing.T) {
+	t.Parallel()
+	rig, envoy, logs := newNoticeRigOf(t), &unknownToEnvoy{kept: map[string]bool{}}, &syncBuffer{}
+	rig.notices.send, rig.notices.log = envoy.send, slog.New(slog.NewTextHandler(logs, nil))
+	rig.passes(taskNoticeRetry)
+	if strings.Contains(logs.String(), "level=WARN") {
+		t.Errorf("the log warns within %s of the first send:\n%s", taskNoticeRetry, logs)
+	}
+	sends := envoy.sends
+	rig.passes(10 * taskNoticeRetry)
+	if got := envoy.sends - sends; got < 10 || got > 11 {
+		t.Errorf("after the first %s the daemon sent the message %d times in %s, want once in %s", taskNoticeRetry, got, 10*taskNoticeRetry, taskNoticeRetry)
+	}
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "could not tell an agent that its task waits") {
+		t.Errorf("the log does not warn of an agent that Envoy still does not know:\n%s", logs)
 	}
 }
 
