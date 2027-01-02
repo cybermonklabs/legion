@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { copyText } from "../lib/clipboard";
 
@@ -17,8 +17,13 @@ export function useCopyFeedback(): {
     const timeout = window.setTimeout(() => setStatus("idle"), 1500);
     return () => window.clearTimeout(timeout);
   }, [status]);
+  const presses = useRef(0);
   const copy = (text: string) => {
-    void copyText(text).then((copied) => setStatus(copied ? "copied" : { failed: text }));
+    presses.current += 1;
+    const press = presses.current;
+    void copyText(text).then((copied) => {
+      if (press === presses.current) setStatus(copied ? "copied" : { failed: text });
+    });
   };
   const reset = () => setStatus("idle");
   return { copy, reset, status };
