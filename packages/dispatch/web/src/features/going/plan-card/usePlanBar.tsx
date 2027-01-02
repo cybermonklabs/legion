@@ -167,6 +167,7 @@ export interface BarHint {
 }
 
 export interface BarAsk {
+  readonly key: string;
   readonly level: RunLevel;
   readonly line: RunLine;
   readonly mode: ApprovalMode | undefined;
@@ -176,6 +177,7 @@ export interface BarAsk {
 
 export interface PlanBar {
   readonly ask: (asked: BarAsk) => void;
+  readonly asking: string | undefined;
   readonly head: { readonly title: string } | undefined;
   readonly box:
     | {
@@ -1768,11 +1770,19 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     openNow.current(wanted, asNew);
   }, [wantedOpen]);
 
-  const askFromOutside = ({ level: asked, line, mode: chosen, place, words: said }: BarAsk) => {
+  const askFromOutside = ({
+    key,
+    level: asked,
+    line,
+    mode: chosen,
+    place,
+    words: said,
+  }: BarAsk) => {
     keepWaiting(shownNow.current);
     begin(freshFacts());
     start({
       continues: undefined,
+      key,
       earlier: [],
       level: asked,
       line,
@@ -1860,6 +1870,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   if (shown === undefined) {
     return {
       ask: askFromOutside,
+      asking: undefined,
       askBelow: doLeads ? askRow : undefined,
       box: undefined,
       foot: onTop === row ? undefined : row,
@@ -2148,6 +2159,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     );
   return {
     ask: askFromOutside,
+    asking:
+      shown.id === undefined && shown.error === undefined && !shown.stopped
+        ? ticket.key
+        : undefined,
     askBelow: undefined,
     head: {
       title:

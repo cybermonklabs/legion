@@ -59,6 +59,17 @@ const placeShape = shape.record({
 });
 
 const storedShape = shape.record({
+  ask: shape.optional(
+    shape.record({
+      key: shape.string,
+      level: shape.oneOf("deep", "fast", "standard"),
+      line: shape.oneOf("ask", "do"),
+      login: shape.string,
+      mode: shape.optional(shape.oneOf("ask", "auto_review")),
+      place: placeShape,
+      words: shape.string,
+    })
+  ),
   run: shape.optional(
     shape.record({
       earlier: shape.array(shape.string),
@@ -70,9 +81,15 @@ const storedShape = shape.record({
   width: shape.oneOf("side", "wide"),
 });
 
+type StoredAsk = Omit<PanelAsk, "kind"> & { readonly login: string };
+
 let state: PanelState = CLOSED;
 
 let shows: PanelRun | undefined;
+
+let asking: StoredAsk | undefined;
+
+let signedIn: string | undefined;
 
 let resumed = false;
 
@@ -85,7 +102,7 @@ function stored(next: PanelState): void {
     return;
   }
   try {
-    storage?.setItem(STORED, JSON.stringify({ run: shows, width: next.width }));
+    storage?.setItem(STORED, JSON.stringify({ ask: asking, run: shows, width: next.width }));
   } catch {}
 }
 
@@ -97,6 +114,7 @@ function told(next: PanelState): void {
 
 export function panelShows(run: PanelRun | undefined): void {
   const moved = run?.id !== shows?.id || run?.earlier.join("\n") !== shows?.earlier.join("\n");
+  if (run !== undefined) asking = undefined;
   shows = run;
   if (state.open) stored(state);
   if (moved) for (const listener of listeners) listener();
@@ -106,25 +124,45 @@ export function panelRun(): PanelRun | undefined {
   return state.open ? shows : undefined;
 }
 
+export function panelAskEnded(key: string): void {
+  if (asking?.key !== key) return;
+  asking = undefined;
+  if (state.open) stored(state);
+}
+
 export function resumePanel(login: string): void {
+  signedIn = login;
   if (resumed) return;
   resumed = true;
   const storage = pageStorage();
   const kept = storage === undefined ? undefined : readEntry(storage, STORED);
   if (!storedShape(kept)) return;
-  if (kept.run !== undefined && kept.run.login !== login) {
+  const owner = kept.run?.login ?? kept.ask?.login;
+  if (owner !== undefined && owner !== login) {
     removeEntry(storage, STORED);
     return;
   }
   const run = kept.run;
+  const ask = run === undefined ? kept.ask : undefined;
   shows = run;
+  asking = ask;
   told({
     generation: state.generation + 1,
     open: true,
     taking:
-      run === undefined
-        ? undefined
-        : { key: newSendKey(), kind: "run", run: { ...run, draft: "", typed: "" } },
+      run !== undefined
+        ? { key: newSendKey(), kind: "run", run: { ...run, draft: "", typed: "" } }
+        : ask === undefined
+          ? undefined
+          : {
+              key: ask.key,
+              kind: "ask",
+              level: ask.level,
+              line: ask.line,
+              mode: ask.mode,
+              place: ask.place,
+              words: ask.words,
+            },
     width: kept.width,
   });
 }
@@ -156,10 +194,13 @@ export function askInPanel({
   readonly words: string;
 }): void {
   shows = undefined;
+  const key = newSendKey();
+  asking =
+    signedIn === undefined ? undefined : { key, level, line, login: signedIn, mode, place, words };
   told({
     ...state,
     open: true,
-    taking: { key: newSendKey(), kind: "ask", level, line, mode, place, words },
+    taking: { key, kind: "ask", level, line, mode, place, words },
   });
 }
 
@@ -168,16 +209,19 @@ export function keepAtSide(run: KeptRun): void {
     run.place === undefined
       ? undefined
       : { earlier: run.earlier ?? [], id: run.id, login: run.login, place: run.place };
+  asking = undefined;
   told({ ...state, open: true, taking: { key: newSendKey(), kind: "run", run } });
 }
 
 export function newConversation(): void {
   shows = undefined;
+  asking = undefined;
   told({ ...state, generation: state.generation + 1, open: true, taking: undefined });
 }
 
 export function closePanel(): void {
   shows = undefined;
+  asking = undefined;
   told({ ...state, open: false, taking: undefined });
 }
 
@@ -191,6 +235,8 @@ export function dockPanel(): void {
 
 export function resetPanel(): void {
   shows = undefined;
+  asking = undefined;
+  signedIn = undefined;
   resumed = false;
   told(CLOSED);
 }
