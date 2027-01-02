@@ -10,6 +10,7 @@ const (
 	priorityInIndexVersion     = 20270101054300
 	advancesIndexVersion       = 20270101054400
 	movedLinksIndexVersion     = 20270101054500
+	movedLinksInIndexVersion   = 20270102051855
 )
 
 func TestTheWorkRecordIndexBuildsHoldOffNoWriteOfTheGraph(t *testing.T) {
@@ -39,6 +40,11 @@ func TestTheWorkRecordIndexBuildsHoldOffNoWriteOfTheGraph(t *testing.T) {
 		beside: link("issue", "CORE-3", "advances", "priority", "priority-1"),
 	}, {
 		version: movedLinksIndexVersion, index: "graph_tuples_moved_links", table: "graph_tuples",
+		seed:   []string{link("step", "step-1", "part_of", "issue", "CORE-1"), link("comment", "comment-1", "authored_by", "person", "alice")},
+		older:  []string{link("step", "step-2", "part_of", "issue", "CORE-2")},
+		beside: link("step", "step-3", "part_of", "issue", "CORE-3"),
+	}, {
+		version: movedLinksInIndexVersion, index: "graph_tuples_moved_links_in", table: "graph_tuples",
 		seed:   []string{link("step", "step-1", "part_of", "issue", "CORE-1"), link("comment", "comment-1", "authored_by", "person", "alice")},
 		older:  []string{link("step", "step-2", "part_of", "issue", "CORE-2")},
 		beside: link("step", "step-3", "part_of", "issue", "CORE-3"),

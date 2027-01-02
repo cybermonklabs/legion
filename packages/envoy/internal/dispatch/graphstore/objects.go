@@ -170,3 +170,15 @@ func ThreadParties(rootAuthor model.Actor, rootTarget *string) []string {
 	}
 	return parties
 }
+
+// CommentScope is the project, or the parties, of a comment's node (CommentFacts): the project of
+// the issue or the document it belongs to, the session of the conversation whose file it is on
+// (SessionScope), and for a comment on neither, a post of a direct conversation, the parties of its
+// conversation as ThreadParties reads a message's: its thread head's author, and the conversation's
+// session as the target (`session:<direct session>`).
+func CommentScope(project, fileSession, directSession string, head model.Actor) (string, []string) {
+	if directSession == "" {
+		return SessionScope(project, fileSession)
+	}
+	return "", ThreadParties(head, new(PartySession(directSession)))
+}

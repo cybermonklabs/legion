@@ -1,0 +1,3 @@
+tmux agent-machine.ts --config /etc/legion-config/legion.yaml --program omp
+tmux agent-machine.ts --config /etc/legion-config/legion.yaml --program claude-code
+tmux agent-machine.ts --config /etc/legion-config/legion.yaml --program codex
