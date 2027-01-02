@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -475,20 +476,39 @@ type filteredWorld struct {
 	registry *metrics.Registry
 	clock    *clocktest.Fake
 	rows     []filteredRow
+	searches *atomic.Int64
 
 	mu       sync.Mutex
 	depth    int
 	exact    int64
 	passRows int64
 	events   []core.MeaningFilteredEvent
-	searches int
+}
+
+func openFilteredDatabase(t *testing.T) *store.Store {
+	t.Helper()
+	database := storetest.OpenFilled(t, filteredBaseFilled(t))
+	markMeaningVectorGraphsResident(t, database)
+	return database
 }
 
 func newFilteredWorld(t *testing.T) *filteredWorld {
 	t.Helper()
-	database := storetest.OpenFilled(t, filteredBaseFilled(t))
-	markMeaningVectorGraphsResident(t, database)
-	w := &filteredWorld{database: database, registry: metrics.New(), clock: clocktest.New(time.Now()), depth: filteredDepth}
+	w := serveFilteredWorld(t, openFilteredDatabase(t), new(atomic.Int64))
+	w.readRows(t)
+	return w
+}
+
+func (w *filteredWorld) beside(t *testing.T) *filteredWorld {
+	t.Helper()
+	lane := serveFilteredWorld(t, w.database, w.searches)
+	lane.rows = w.rows
+	return lane
+}
+
+func serveFilteredWorld(t *testing.T, database *store.Store, searches *atomic.Int64) *filteredWorld {
+	t.Helper()
+	w := &filteredWorld{database: database, registry: metrics.New(), clock: clocktest.New(time.Now()), depth: filteredDepth, searches: searches}
 	options := filteredServerOptions(t, database)
 	options.Metrics, options.Clock = w.registry, w.clock
 	w.handler, _, w.deps, w.served = testserver.NewRegisteredTestServer(t, options)
@@ -511,7 +531,6 @@ func newFilteredWorld(t *testing.T) *filteredWorld {
 		defer w.mu.Unlock()
 		w.events = append(w.events, event)
 	}
-	w.readRows(t)
 	return w
 }
 
@@ -728,10 +747,9 @@ func (w *filteredWorld) searchHeld(t *testing.T, of filteredSearchOf, hold func(
 func (w *filteredWorld) prepare(t *testing.T, of filteredSearchOf) *filteredRunning {
 	t.Helper()
 	w.mu.Lock()
-	w.searches++
 	w.exact, w.passRows, w.events = of.exact, cmp.Or(of.rows, filteredAmpleRows), nil
-	searches := w.searches
 	w.mu.Unlock()
+	searches := w.searches.Add(1)
 	kinds, known := search.ParseSearchKindsForTest(strings.Split(of.kind, "+"))
 	if !known {
 		t.Fatalf("no search kind %q", of.kind)
