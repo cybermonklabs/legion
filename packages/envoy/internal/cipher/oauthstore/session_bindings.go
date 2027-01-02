@@ -366,6 +366,49 @@ func (s *Store) HolderEnrollment(ctx context.Context, session, holder, thumbprin
 	return enrollment, nil
 }
 
+// NameRegistered reports whether session is the name of a pod's or a pane's session, or of a session that
+// anybody but the person principal ever enrolled. An enrollment from before carry_principal goes by the
+// person that it acted for.
+func (s *Store) NameRegistered(ctx context.Context, session, principal string) (registered bool, err error) {
+	err = s.db(ctx).QueryRow(ctx, `select exists (select from pod_session_registrars where session_name = $1)
+		or exists (select from pane_session_registrars where session_name = $1)
+		or exists (select from enrollments where session_id = $1
+			and coalesce(carry_principal, 'person:' || lower(operator collate "C"), '') <> $2)`,
+		session, principal).Scan(&registered)
+	if err != nil {
+		return false, fmt.Errorf("read who registered a session name: %w", err)
+	}
+	return registered, nil
+}
+
+// AnotherKeyHolds reports whether a live enrollment or a live access token of session is bound to another
+// key than the one whose thumbprint is jkt, or to none.
+func (s *Store) AnotherKeyHolds(ctx context.Context, session, jkt string) (another bool, err error) {
+	token := func(row, live string) string {
+		return ` or exists (select from ` + row + ` where request #>> '{session,extra,session}' = $1
+			and coalesce(request #>> '{session,jwk_thumbprint}', '') <> $2 and ` + live + `)`
+	}
+	err = s.db(ctx).QueryRow(ctx, `select exists (select from enrollments where session_id = $1 and thumbprint <> $2
+			and revoked_at is null and enrollment_lease_live(lease_expires_at))`+
+		token("oauth_access_tokens a", `a.active and a.expires_at > now() and (select origin.live from `+originSQL("a.request")+` origin)`)+
+		token("oauth_narrowed_access_tokens n", NarrowedLive), session, jkt).Scan(&another)
+	if err != nil {
+		return false, fmt.Errorf("read the keys that hold a session name: %w", err)
+	}
+	return another, nil
+}
+
+// LockSessionName has each transaction that gives a session's name to somebody new take its turn: the
+// registration of a pod and of a pane, an enrollment, and the token for a session that Dispatch asks for.
+// They write different tables, so without it each could find the name free in the other's. A transaction
+// takes it after the locks of serviceends and accesscount and before the name's rows.
+func (s *Store) LockSessionName(ctx context.Context, session string) error {
+	if _, err := s.db(ctx).Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('session-name ' || $1, 0))`, session); err != nil {
+		return fmt.Errorf("lock the session name: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) SetSessionHandovers(handovers []SessionHandover) {
 	declared := make(map[string]SessionHandover, len(handovers))
 	for _, handover := range handovers {

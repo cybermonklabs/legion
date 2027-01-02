@@ -654,6 +654,13 @@ type Config struct {
 	// BROKER_PROJECT_ACCESS_URL, which builds the hold: true without it, the start is refused, since
 	// that broker would hold nobody. Anything strconv.ParseBool does not read is refused.
 	HoldRequiresDeadline bool
+	// BROKER_AGENT_TOKEN_SESSIONS: true lets POST /v1/session-tokens give a session on a machine of a
+	// person's own a token of the hub, for an agent token of that person's that Dispatch has checked. Unset
+	// or false, the route gives no token: a request with a body that it can read, for a person whom Dispatch
+	// does not hold, gets 409 NATIVE_PATH_REQUIRED. The operator's guide says what has to hold before it is
+	// true. It needs BROKER_PROJECT_ACCESS_URL: true without it, the start is refused, since the broker could
+	// not ask what the person may see. Anything strconv.ParseBool does not read is refused.
+	AgentTokenSessions bool
 	// BROKER_AZURE_TOKEN_FILE: the path of the broker pod's projected ServiceAccount token, which
 	// the one secret BROKER_AZURE_LOGIN_SECRET names releases, and no other azure-login secret,
 	// default /var/run/secrets/azure/tokens/azure-identity-token. Read only on release, not at
@@ -3466,6 +3473,12 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.HoldRequiresDeadline && cfg.ProjectAccessURL == "" {
 		return Config{}, errors.New("BROKER_HOLD_REQUIRES_DEADLINE is true and BROKER_PROJECT_ACCESS_URL is not set: the deadline rules the hold of refused people, which a broker builds only when it has a Dispatch to ask, so with no URL it holds nobody; set BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE, or unset BROKER_HOLD_REQUIRES_DEADLINE")
+	}
+	if cfg.AgentTokenSessions, err = onOffSetting("BROKER_AGENT_TOKEN_SESSIONS", getenv("BROKER_AGENT_TOKEN_SESSIONS")); err != nil {
+		return Config{}, err
+	}
+	if cfg.AgentTokenSessions && cfg.ProjectAccessURL == "" {
+		return Config{}, errors.New("BROKER_AGENT_TOKEN_SESSIONS is true and BROKER_PROJECT_ACCESS_URL is not set: a session gets a token only once Dispatch has said what its person may see, so with no URL none gets one; set BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE, or unset BROKER_AGENT_TOKEN_SESSIONS")
 	}
 	if cfg.SessionAccountPairs, err = parseSessionAccountPairs("BROKER_SESSION_ACCOUNT_PAIRS", getenv("BROKER_SESSION_ACCOUNT_PAIRS")); err != nil {
 		return Config{}, err
