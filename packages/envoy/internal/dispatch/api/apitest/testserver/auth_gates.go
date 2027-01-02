@@ -66,7 +66,7 @@ var UnmarkedGates = []string{
 	"left join check_results result on result.id = listed.id",
 	"select number from pull_request_former_heads",
 	"select project_key from issues where repo = $1 and project_key is not null",
-	"select members from merge_bot_stagings where repo=$1 and id=any($2)",
+	"select s.members from merge_bot_stagings s where s.repo=$1 and ",
 	"select coalesce(bool_and(newest.login = $2), false) from",
 	"c.number, 1 as depth",
 	core.PullRequestIssuesSQLForTest,

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -172,7 +173,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 	testcleanup.Add(t, envoy.Close)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		Metrics: metrics.New(), Tracer: gates, EnvoyURL: envoy.URL, PushPublicKey: apitest.PushTestPublicKey,
-		PodView: &apitest.FakePodReader{BindingsField: map[string]podview.Binding{"ses-of-a-pod": {Owner: person}}}, AgentStream: agentstream.NewMemory(), Serve: gates.Serve,
+		PodView: &apitest.FakePodReader{BindingsField: map[string]podview.Binding{"ses-of-a-pod": {Owner: person}}}, AgentStream: agentstream.NewMemory(), Serve: gates.Serve, Register: apptest.RegisterModules,
 	}, apitest.ServeDelegationForTest)
 	caller := testserver.NewBrokerCaller(t)
 	scoped := apitest.LiveNamedToken(caller.Jkt)
@@ -457,6 +458,8 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 			Send: asPerson(http.MethodGet, "/api/v2/going-requests/"+uuid.NewString()+"/stream", nil)},
 		{What: "a person's read of a day of the merge bot's journal", Gate: "delivery.readMergeBotStagingMembers", Status: http.StatusOK,
 			Send: asPerson(http.MethodGet, "/api/v2/merge-bot/journal?repo=acme/widgets&day=2026-12-07", nil)},
+		{What: "a person's read of a page of the merge bot's stagings", Gate: "delivery.readMergeBotDayMembers", Status: http.StatusOK,
+			Send: asPerson(http.MethodGet, "/api/internal/merge-bot/staging?repo=acme/widgets&day=2026-12-07", nil)},
 		{What: "a person's read of a commit's checks through the GitHub proxy", Gate: "api.GitHubReader.pullRequestsAt", Status: http.StatusOK, Send: checksOfCommit},
 		{What: "the projects of that commit's repository", Gate: "api.GitHubReader.hidesRepository", Status: http.StatusOK, Send: checksOfCommit},
 		{What: "a person's read of a pull request through the GitHub proxy", Gate: "sightkit.PullRequestSights", Status: http.StatusOK,

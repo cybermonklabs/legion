@@ -3,12 +3,14 @@ package delivery
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -71,6 +73,14 @@ func readMergeBotStagingMembers(ctx context.Context, reads core.MergeBotJournalR
 	}
 	defer core.AuthTimeOf(ctx).Span()()
 	return reads.StagingMembers(ctx, repo, stagings)
+}
+
+func readMergeBotDayMembers(ctx context.Context, records mergebotstore.Reader, viewer model.Viewer, repo string, day time.Time, byEnd bool) ([]mergebot.Member, error) {
+	if access.SeesEveryRow(viewer) {
+		return nil, nil
+	}
+	defer core.AuthTimeOf(ctx).Span()()
+	return records.DayStagingMembers(ctx, repo, day, byEnd)
 }
 
 func mergeBotSightOf(viewer model.Viewer, hidden map[int]bool, ranked []mergebot.Member) mergeBotSight {
