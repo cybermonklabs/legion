@@ -570,7 +570,7 @@ func (w *Writer) posted(ctx context.Context, q store.Queryer, repo string, post 
 // settleMarks deletes the marks a round served in full. A mark whose head failed keeps its place
 // until the later of the publisher's retry time and 2^failures seconds (at most five minutes), with
 // one failure more. An issue whose success the publisher found superseded is marked again, due now.
-func (w *Writer) settleMarks(ctx context.Context, q store.Queryer, works []*issueWork) error {
+func (w *Writer) settleMarks(ctx context.Context, q *pgxpool.Conn, works []*issueWork) error {
 	now := w.now()
 	var done []int64
 	for _, work := range works {

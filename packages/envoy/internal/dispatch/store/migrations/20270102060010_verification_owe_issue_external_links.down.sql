@@ -1,0 +1,3 @@
+drop trigger verification_owe_issue_external_links_insert on issue_external_links;
+drop trigger verification_owe_issue_external_links_update on issue_external_links;
+drop trigger verification_owe_issue_external_links_delete on issue_external_links;
