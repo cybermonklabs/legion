@@ -1,0 +1,12 @@
+--- a/tests/models/agentsession/protocol_executor.qnt
++++ b/tests/models/agentsession/protocol_executor.qnt
+@@ -307,7 +307,8 @@
+     inbox' = inbox,
+     newest' = newestWith(cmd),
+     busyCall' = busyCall, busyEpoch' = busyEpoch, records' = records, keptProofs' = keptProofs,
+-    keepGw, keepLease, keepDrivers, keepLog, keepCrashes, keepGhost, keepSeq,
++    keepGw, keepLease, keepLog, keepCrashes, keepGhost, keepSeq,
++    setDriver(cmd.driver, cmd.epoch, "reconciled", drvSent.get(cmd.driver), drvKilled.get(cmd.driver), cmd.calls),
+   }
+ 
+   action keepGateProof(c: str): bool = all {

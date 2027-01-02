@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/protocol_reaper.qnt
 +++ b/tests/models/agentsession/protocol_reaper.qnt
-@@ -136,7 +136,7 @@
+@@ -227,7 +227,7 @@ module protocol_reaper {
      val r = cgroupReceipt(i, k)
      all {
        not(drainIssued.contains(r)),

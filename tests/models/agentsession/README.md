@@ -33,7 +33,7 @@ And `step` takes `stepWeighted`'s branches with its weights.
 
 | Model | Harness |
 | --- | --- |
-| The log | The session's events, in seq order. Each action that appends commits in one transaction. In `protocol` the log is the summary below. |
+| The log | The session's events, in sequence order. In `protocol` the log is the summary below. |
 | `leaseEpoch`, `leaseLive` | The session row's `lease_epoch` and whether `lease_expires_at > clock_timestamp()`. |
 | `fenceOk` | The fenced `Write` predicate: the writer's epoch is the row's, and the lease has not expired. |
 | `clientSend`, `gwCommit`, `gwAck` | A client sends a delivery; the gateway's `AppendInput`, idempotent by delivery id; the acknowledgement. `u1` is sent twice. |
@@ -46,26 +46,29 @@ And `step` takes `stepWeighted`'s branches with its weights.
 | `sendRun`, `sendKill` | `RunTool` and `KillTool`: commands to the executor, which may arrive in any order. |
 | `pause`, `driverFenced`, `driverCrash`, `expireOrphan` | A holder stops renewing and its lease runs out while it still acts; a refused write tells it; a driver crashes; a crashed holder's lease runs out. |
 | `exRun`, `exStart` | A `Run`'s two steps. First a starting record, `toolwrap` holding the tool at its gate, and the fenced `tool_started` write; then the go line, which releases the tool and makes the record running. The executor handles one command at a time per session, so nothing else of the session runs between them. A tool starts when it is released: from then on it runs whatever happens to the executor. A `Run` of a call that already has a record is refused. |
-| `newest` | The newest epoch the executor has seen for the session, kept in a file of the session's. Each command older than it (`Run`, `Kill`, `Reconcile`) is refused; a newer one becomes the newest. A driver whose `Reconcile` is refused has lost its lease. |
-| `exReconcile`, `exKill`, `procExit`, `exCollect`, `exForget` | `Reconcile` from the records; `Kill`: a running call's group is stopped and recorded cancelled, and a starting call's `toolwrap` is killed, which keeps the gate shut, and recorded not started; a process exit; `AppendResult` from an exited record (ok, cancelled or not started); the record's deletion once the log holds the call's result. The model's `not_started` result is, in the executor, a `tool_result` with status `error` and the text "the tool did not run: its executor ended before it released the tool" (`ending` in `executor/watch.go`); the model's `cancelled` is status `cancelled`. |
-| `exCrash`, `exRunCrash`, `machineLost` | The executor restarts and loses its memory; the records, `toolwrap` and the epoch file stay. A crash inside a `Run` after the fenced write comes after the go line (the tool runs, record running) or before it (`toolwrap` holds the tool at its gate, record starting); `exRunCrash` is a crash after the spawn and before the fenced write. At the restart the executor scans its records: it follows each starting record whose `toolwrap` lives, and drops each one whose `toolwrap` died while it was down (the crash's `dropped` set), which then counts as no record. The machine dies with its processes, records and epoch file. |
+| `newest` | The newest epoch the executor has seen for the session, kept in a file. Each `Run`, `Kill` or `Reconcile` older than it is refused. A newer command advances it. A stale `Reconcile` tells the driver its lease moved. |
+| `exReconcile`, `exReconcileFails`, `exKill`, `procExit`, `exCollect`, `exForget` | `Reconcile` answers Exited for a recordless call whose kept proof it settles. A settlement error retains its proof and leaves the driver reconciling. `Kill` cancels a running group or kills a starting wrapper at its gate. The follower records a proven gate result when it collects a result or finds one already recorded; the proof closes a right that was never consumed and leaves a consumed right to its handoff, the drain or a fence. |
+| `exCrash`, `exRunCrash`, `machineLost` | A restart preserves the record directory and epoch file. `exCrash` can interrupt a `Run` on either side of the release, and `exRunCrash` interrupts it before the fenced write. Losing a `.json` alone adds no proof. Losing the directory also drops its kept proofs and epoch. |
 | `toolwrapGateClosed`, `toolwrapDie` | A followed `toolwrap` that holds its tool at the gate reads the end of its input and records the call not started, or dies and the follower's `markLost` records the call not started. Both give not started: the record never said running, so the tool never ran. |
+| `keepGateProof`, `keepNoForkProof`, `exResumeProof`, `exReleaseFails` | The executor can keep proof for a specific attempt in its `.attempt` file and remove the `.json`. Startup recovery and the Stop pre-pass use the newest observed epoch. A kept proof writes its attempt's `not_started` or preserves an existing result, and the same transaction can settle the incarnation's evidence. A gate proof is the executor's word, so it closes only a right that was never consumed (`no_fork`): a consumed right became a child and closes by a handoff, the drain or a fence. A proven release failure after `tool_started` ends the call through this door while its actual start count stays zero; like a release, the supervisor's end hands the consumed right off to the child the reaper made. |
 
 
 ## Launch tickets, retirement and the drain
 
-Every fork-capable admission takes a durable ticket before anything forks, and a stop closes those
-tickets before it believes an empty cgroup.
+Every fork-capable admission takes a durable ticket before anything forks.
+The drain waits for outside rights to close.
+An authenticated reaper report closes the inside rights that its own incarnation's challenge covers.
 
 | Model | Harness |
 | --- | --- |
-| `reserveLaunch(c)` | `ReserveToolAttempt`: the accepted reservation commits `launch_reserved` with its own log sequence, binds the admission to the executor incarnation, generation and cgroup instance, and raises the reservation watermark (`lastReserve`). An empty `c` is the reaper or helper launch kind, which plans no call. |
-| `dupReserveLaunch(t)` | The same `AttemptID` reserved again: the log returns the receipt it already holds. No watermark, and no second fork right. |
-| `claimLaunch(t)` | The single-use consume. One designated launcher takes the fork right once; a second claim, a revoked ticket, a sealed admission and a fenced incarnation all refuse it. |
-| `handoffLaunch(t)` | The launcher proves the child exists and hands it over, which closes the right and makes the child a tracked process. A call's fork carries its own start record, so only the reaper and helper kind takes this path. |
+| `reserveLaunch(c)` | `ReserveToolAttempt` commits `launch_reserved` under the current lease epoch. The row binds the incarnation, generation and cgroup, and raises `lastReserve`. Calls and helpers need a recorded reaper generation. |
+| `dupReserveLaunch(t)` | An exact repeat needs current executor credentials and, for a call, the current workspace. It returns the original receipt without another row or fork right, even after lease expiry. |
+| `claimLaunch(t)` | The current registration can consume its designated fork right once, before any seal. A call or helper consumes through the matching handed-off reaper. |
+| `handoffLaunch(t)`, `adoptHandoff(t)` | A successful handoff closes a consumed right and names its child. A helper forks through a live reaper. Release hands off a call after `tool_started`. A replacement executor can adopt the child that an older reaper already cloned. |
 | `abortLaunch(t)` | The launcher proves no process was forked, which closes the right. A launcher that cannot prove it leaves the right open. |
-| `cgroupRetired(i, k)` | Pending request `k` retires incarnation `i`'s instance. Retirement seals admission for that incarnation: no reservation and no claim passes it, and every reservation no launcher consumed is revoked. Each pending request retires under its own request and head (`retirements`). |
-| `confirmDrained(i, k)` | `ConfirmDrained`, under the stop's own serialization and only once every matching fork right is closed. The log mints the challenge (`DrainID` and cutoff) bound to this session, pending request `k`, incarnation, instance and that request's retirement. |
+| `closeExecFailed(t, leaf)` | An inside call or helper that cloned without leaving a named child can close on its own positive, empty leaf. The generation's cgroup and an absent leaf give no such evidence. |
+| `cgroupRetired(i, k)` | Pending request `k` seals incarnation `i`'s current cgroup instance. Retirement revokes its unconsumed reservations and refuses new reservations and claims for that instance. Each request records its own retirement and head (`retirements`). |
+| `confirmDrained(i, k)`, `confirmReaperDrained(i, k)` | The challenge requires closed outside rights in its scope and snapshots the reservations it covers. A matching reaper observation from the owning incarnation closes its covered inside rights at the `processes_ended` sequence. |
 | `cgroupKill(i, k)`, `cgroupObserveEmpty(i, k)` | The kill through the pinned handle and the populated-zero read, both of which need request `k`'s challenge first. An observation taken before its challenge cannot be relabelled later. |
 
 Stop requests overlap, as `stoptree.go`'s `requestStop` lets them: `stopRequest` adds the next
@@ -78,11 +81,25 @@ one request's answer can never stand for another's. An answer that arrives after
 settled the incarnation is accepted and settles nothing again. The runs
 `overlappingStopsLaterAnswerFirstTest`, `overlappingStopsEarlierAnswerFirstTest` and
 `overlappingStopsGroupChallengesTest` cover both answer orders, both completion orders, the
-refused replay of an answer with another cutoff, and one launch and one settlement throughout.
+refused replay of an answer with another cutoff, and one settlement throughout.
 
-An exact duplicate reservation returns the receipt the first one got. The model represents that
-receipt by its binding and its watermark: `dupReserveLaunch` leaves `lastReserve`, `reservedLaunch`
-and `claimedLaunch` as they are, so the duplicate adds no admission and no right.
+The first reaper reservation for an incarnation uses generation 1.
+The log accepts the next generation after recorded loss, an authenticated generation drain, or discharge.
+Discharge requires closed rights and a cutoff that covers all starts, including a generation with zero starts.
+The executor selects the next generation only after recorded loss or an authenticated generation drain.
+Otherwise it retries the cached generation with the same attempt.
+An idle reaper drain carries request 0, requires all its tickets to be closed, and yields to a new Stop until its answer is accepted.
+
+A `calls_fenced` row discharges consumed tickets and revokes untouched reservations of its incarnation in the same transaction.
+Unchallenged reports, relayed reports, cgroup reports, loss and retirement leave consumed rights open.
+Cgroup requests can name a retired kernel ID first recorded under a different incarnation on the same host.
+
+An exact retry returns the original receipt without adding a log row or advancing `lastReserve`.
+The designated launcher can still consume the receipt's right if it is open and unspent.
+`exRun` and `exRunCrash` take that right without writing another `launch_reserved`.
+The log returns `ErrAttemptOpen` (`P1026`) for a fresh attempt while an earlier right is open or a handed-off child may still open its gate.
+A retry with retained gate proof can close the earlier attempt and record `not_started`.
+Without that proof the driver can settle a missing call as `may_have_run` while the ticket stays unresolved.
 
 A crash loses records, not children. `exCrash` and `exRunCrash` drop the start records their
 `dropped` set names and leave the forked processes alive, because a crashed executor kills nothing.
@@ -97,7 +114,7 @@ restart. The old incarnation keeps its generations, its reaper (a child, which a
 kill), its live children and its reports, so its obligations are discharged under its own number.
 A reservation an `exRunCrash` committed belongs to the incarnation that wrote it.
 
-`exRunCrash` is a new admission: it commits the reservation and consumes the right in one step.
+`exRunCrash` takes a fork right, writing a reservation only for a fresh admission.
 A Stop closes admission, because the log refuses a new reservation and a consume once a Stop is
 pending (P1006), so `exRunCrash` is enabled only while no Stop is pending. Work admitted before the Stop keeps its
 crashes. `exRunCrash` taken before `stopRequest` reaches the same state as a reservation, the Stop
@@ -108,18 +125,13 @@ admitted before the Stop is `dupReserveLaunch`, which writes nothing and checks 
 `canSpawn` true. `consumedRightSurvivesStopTest` keeps a consumed right open through the Stop, and
 `unconsumedReservationRevokedByStopTest` shows the Stop revoking an unconsumed one.
 
-A Run opens the session's generation before the log decides the call's own reservation, as
-`executor/admit.go`'s `openGeneration` does before `admitLaunch`. So a Run whose call the log
-refuses (a result exists, the call started, its turn was cancelled) may already have opened the
-generation: that is `exRunOpensOnly`, one reaper-kind `launch_reserved` under the Run's epoch and
-nothing for the call. It happens only when no generation is open and the reaper-kind reservation
-itself is allowed. The executor's own refusals (a stale epoch, an existing record) come first and
-open nothing, and so do the reaper reservation's refusals (a lease that is not live, a pending
-Stop, the spawn rules, the bound, `ErrStaleGeneration`). `runAdmits` is the call's decision and
-`runOpensGeneration` the generation's; `exRun` takes every Run the second does not open.
+`exRun` and `exRunCrash` record the reaper reservation before any call reservation when a Run opens a generation.
+The reaper reservation is consumed and handed off before the call can consume its right.
+`exRunOpensOnly` writes the reaper reservation when the subsequent call reservation is refused.
+A retained proof for an earlier attempt can also append a result after that reaper reservation.
+An unrecoverable executor refusal before opening the generation writes no reservation.
 
-The bound on admissions is one per call per incarnation: `reserveLaunch` requires
-`lastReserve.get(currentInc) < CALLS.size()`, which keeps the watermark inside `TypeOK`'s range.
+`lastReserve` counts every fresh reservation, including the reaper and the first call in each generation.
 
 ## Sequences and counts
 
@@ -308,6 +320,7 @@ They show that the properties are not vacuous (the witnesses), that a planted fa
 They sample the model, not the Go code: `TestSimulation` in `packages/daemon/internal/agentsession/sim` runs the real log, driver and executor under fault schedules and replays the model's runs against them.
 
 The Go replay archive keeps all 200 sampled traces at seed `0x1234`. Five fixed prefixes cover `exRunCrash`, `resendReconcile`, `toolwrapDie`, `toolwrapGateClosed` and a late `exRun` after `settleLostRun` under the live lease. [`quint-replay-sample.sh`](../../../packages/daemon/internal/agentsession/sim/quint-replay-sample.sh) chooses the shortest matching prefixes from pinned pools. Every test part checks the same action census; each trace is replayed by one part.
+Searching the 200-trace toolwrap pools in ascending seed order from `0xA33` through `0xA34`, `0xA34` is the first seed that reaches both `toolwrapDie` and `toolwrapGateClosed`.
 
 ## Scripted runs and the defect random runs missed
 
@@ -363,6 +376,11 @@ The patches in [`faults/`](faults/) change the protocol modules or `agentsession
 | `serial-stop-requests` | A Stop request is refused while another is pending. | `NoTurnFromInputAfterStop`, in `overlappingStopsLaterAnswerFirstTest`, `overlappingStopsEarlierAnswerFirstTest` and `overlappingStopsGroupChallengesTest` |
 | `run-crash-admits-during-stop` | `exRunCrash` admits during a pending Stop whenever the instance is not yet retired. | `NoLaunchAfterSeal`, in `runCrashDuringStopAdmitsNothingTest` |
 | `fence-leaves-open-calls` | A fence leaves a planned call of the fenced incarnation with no result. | `FenceClosesOpenCalls`, in `reaperLossThenFenceClosesCallTest` |
+| `group-kill-erases-outside-reaper` | The cgroup kill ends every process of the instance and marks the reaper dead, although the reaper runs outside the instance's cgroup. | `NoLiveProcessAtStopComplete`, in `helperCanForkAfterCgroupReportTest` |
+| `proof-ignores-named-handoff` | A no-fork proof is refused for an attempt whose right was handed off, once the lease has expired. | `MayHaveRunOnlyWithoutRecord`, in `adoptedHandoffSettlesAfterLeaseExpiresTest` |
+| `unchallenged-report-discharges-claimed-right` | A reaper report that answers no drain challenge discharges the rights it covers. | `NoLiveProcessAtStopComplete`, in `unchallengedReaperReportDoesNotCloseRightTest` |
+| `handoff-escapes-drain` | An incarnation settles while a handed-off right has no drain-answering report and no group evidence. | `NoLiveProcessAtStopComplete`, in `handedOffCallWaitsForDrainTest` |
+| `gate-proof-closes-consumed-right` | A gate proof closes a consumed right. Only the child's adoption, the drain or a fence may close it. | `NoLiveProcessAtStopComplete`, in `followerKeepsConsumedRightWhenCollectingTest` and `followerKeepsConsumedRightUnderExistingResultTest` |
 
 Each `//tests/models:control_agentsession_inductive_*` target applies one patch from [`proof-controls/`](proof-controls/) and runs that obligation with Apalache. It requires a counterexample to that obligation, including the second state for a failed preservation step. A timeout or missing verdict fails the target. Separately, `//tests/models:agentsession_proof_controls_apply` checks that each control and every registered fault still apply. Each hunk must match exactly one place in its file, the place git applies it, and all its edits must lie in one module. In a file with more than one module, and wherever git applies a hunk off its stated line, the hunk's header must name that module exactly. Each section of a patch edits a different file, the one git checks for it, and a patch holds nothing else but git headers and `#` comments before its first section, so a binary section or a second section for one file is refused. A `\ No newline at end of file` marker must end its side of the last hunk in its section, since git joins the marked line to any later line of that side; Here and wherever a control or fault patch is applied (`control-run.sh` and the models runner), git runs with whitespace ignoring and fixing off, no inherited `GIT_` variable, no user or system config, no attributes file, and no repository (`GIT_DIR` names a path under `/dev/null`, which cannot exist), so neither git's settings nor the checkout's attributes, such as `text` or `core.autocrlf`, can move a hunk or change the edit. `control-run.sh` applies each patch to private copies of the files, puts each result in place by a rename from a new file beside it, and on exit, or after the summary fault, restores the saved files byte for byte the same way instead of reversing the patch, whose reverse the check does not place. Before each put, it checks again that every path is still a regular model file reached through real directories; if it cannot restore the files, it fails and keeps the saved originals. A patch may not declare a mode other than a regular file's, and a model file may not be a symlink outside `bazel test`, since git patches a link as a link; under `bazel test` the controls run in a `cp -RL` copy, where every file is regular. No hunk may create or delete a file, name two different files, change a file's mode or name, edit a line outside every module, or add or remove a line where a module starts or ends, so no control can move a fault's edit into another module. So that the module of each line is exact, the check refuses a model file that breaks the layout these files use: each module starts with `module NAME {` and ends with `}` alone, both at column 0, with no block comments, no string that continues on a later line, no carriage return before the end of a line, and no code between modules. The check ignores the text inside strings and `//` comments. Quint accepts other layouts; this check does not. Finally, whatever git's parsing does, the check applies each patch to a copy of the files git checked and compares each file before and after: it must hold the same modules in the same order and keep the layout, its text outside every module must not change, and exactly one module must change, the one the section's hunk headers name.
 
@@ -383,7 +401,7 @@ The properties hold for this protocol, so the Go code must keep each rule the mo
 - `Reconcile` reports a call whose record says starting and whose `toolwrap` lives as live, and reports it missing only once that `toolwrap` is gone.
 - `Kill` of a starting call kills its `toolwrap` and records the call not started, so its result reaches the log; a call whose tool was released is recorded cancelled. Not started is reported only for a tool that was never released.
 - The executor deletes a call's record once the log holds the call's result. A later `Reconcile` of that call answers missing, so a driver reconciles, and marks may-have-run, only calls whose result the log does not hold.
-- A driver sends `Run` for a call at most once in its lease epoch, and never once the log holds the call's `tool_started`. A retried `Run` whose first try reached `toolwrap` starts the tool twice.
+- A driver sends `Run` for a call at most once in its lease epoch and only until the log holds the call's `tool_started`. A retried reservation returns the original receipt, and a launcher can consume its fork right only once.
 - During ordinary recovery, a driver that acquires a session with started calls and no result waits for `Reconcile` and resends it when a restarted executor drops it. A fenced driver may settle a started call without an outcome after registration expiry or an unconfirmed stop, even if its record still exists.
 - `AppendResult` commits nothing for a call that already has a `tool_result`, a `may_have_run` one included.
 - A compaction covers to an exchange boundary: no call whose reply is before it has its result after it.
@@ -395,8 +413,7 @@ The properties hold for this protocol, so the Go code must keep each rule the mo
 - Time: a session lease runs out by `pause` or `expireOrphan`. Executor-registration expiry and an unconfirmed stop are modeled as inputs to the settlement action; neither heartbeat intervals nor stop retry timing are modeled.
 - The executor's process start time check against a reused pid, and the 30-second bound on `toolwrap`'s answer.
 - The executor's `markLost`: a running record whose `toolwrap` and tool are both gone becomes exited with its end unknown, and its result has status `error`. The model has no action for it; such a call is still recorded exited, so no property depends on it.
-- A release failure inside a live `Run`: `toolwrap` ends before the go line, the executor removes the record, and the call is then missing, so the next driver marks it may-have-run. The model has no action for it; marking a call that never ran as may-have-run is conservative, so no property depends on it.
-- A `Reconcile` that reaches a starting record after its `toolwrap` died and before the follower's `markLost` drops the record and reports the call missing, so the driver marks it may-have-run. The model has no action for that race, in which the follower loses; marking a call that never ran as may-have-run is conservative, so no property depends on it.
+- The replay uses the session's fixed workspace directory. The full model includes the new recovery actions. The replay projection drives the actions its harness can reproduce.
 - Deadlines, provider errors and fallbacks, documents, subagents and the child-end outbox, Envoy, and ACP streaming.
 - A compaction covers to the newest boundary that splits no pair; the core may choose an older one.
 - The proof covers this instance's bounds, not every number of drivers, calls, deliveries, epochs and crashes.

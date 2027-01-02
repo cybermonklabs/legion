@@ -1,0 +1,11 @@
+--- a/tests/models/agentsession/protocol_executor.qnt
++++ b/tests/models/agentsession/protocol_executor.qnt
+@@ -163,7 +163,7 @@
+       val retryConsumed = launchOpen(tkt)
+       val earlierAttempt = runTicketUnreserved(cmd.call) and fenceOk(cmd.epoch) and
+         reservableCall(cmd.call) and callAttemptBlocksAnother(cmd.call)
+-      proofSettlements(Set(cmd.call), cmd.epoch).filter(t => earlierAttempt or (retryConsumed and t == tkt))
++      Set()
+     }
+ 
+   def proofSettledIncarnations(proofs: Set[Process]): Set[int] =

@@ -91,9 +91,12 @@ module protocol_state {
   pure val GENERATIONS = 1.to(CALLS.size() + MAX_CRASHES)
   type Generation = { inc: int, generation: int, instance: int }
   type Process = { call: str, inc: int, generation: int, instance: int }
+  pure val HELPER = "helper"
+  type TicketEvent = { ticket: Process, kind: str, seq: int, leaf: int }
   // A reaper challenge is one `stop_drains` row: the Stop request it was issued for, the
   // incarnation and the generation. Its report carries all three.
   type ReaperReport = { inc: int, generation: int, request: int, cutoff: int }
+  type ReaperDrain = { report: ReaperReport, covers: int, answered: bool }
   type CgroupReport = { inc: int, instance: int, request: int, cutoff: int }
   type Death = { inc: int, instance: int }
   var currentInc: int
@@ -109,6 +112,7 @@ module protocol_state {
   var callGeneration: str -> int
   var callInstance: str -> int
   var physicalLive: Set[Process]
+  var keptProofs: Set[Process]
   var instance: int -> int
   var retired: Set[int]
   // One `cgroup_retired` row per Stop request that retired an instance: the incarnation, the
@@ -150,6 +154,9 @@ module protocol_state {
   // the same call in a later generation cannot move an earlier generation's figure.
   type StartMark = { gen: Generation, seq: int }
   var genStarts: Set[StartMark]
+  var ticketEvents: Set[TicketEvent]
+  var reaperDrains: Set[ReaperDrain]
+  var drainedGenerations: Set[Generation]
 
   // A generation that committed no start reports 0; that answer is recorded, not dropped.
   def startSeqOf(g: Generation): int =
@@ -166,14 +173,40 @@ module protocol_state {
   // `lastStart` counts starts instead, so the two are never compared.
   def lastStartSeqOf(i: int): int =
     usedGenerations.filter(g => g.inc == i).fold(0, (acc, g) => max(acc, startSeqOf(g)))
-  action keepSeq = all { rowSeq' = rowSeq, genStarts' = genStarts }
-  // One transaction's rows: `k` of them, none of which is a start.
-  action advanceLog(k: int): bool = all { rowSeq' = rowSeq + k, genStarts' = genStarts }
-  // A transaction whose last row is the `tool_started` of generation `g`.
+  action keepSeq = advanceLog(0)
+
+  action advanceLog(k: int): bool = writeRows(k, Set())
+
+  action writeRows(k: int, events: Set[TicketEvent]): bool = all {
+    rowSeq' = rowSeq + k, genStarts' = genStarts,
+    ticketEvents' = ticketEvents.union(events),
+    reaperDrains' = reaperDrains, drainedGenerations' = drainedGenerations,
+  }
+
+  action reserveRow(t: Process): bool = writeRows(1, Set(reservationEvent(t)))
+
+  def reservationEvent(t: Process): TicketEvent =
+    { ticket: t, kind: "reserved", seq: rowSeq + 1, leaf: 0 }
+
   action advanceLogStart(k: int, g: Generation): bool = all {
     rowSeq' = rowSeq + k,
-    genStarts' = genStarts.union(Set({ gen: g, seq: rowSeq + k })),
+    genStarts' = if (k == 0) genStarts else genStarts.union(Set({ gen: g, seq: rowSeq + k })),
+    reaperDrains' = reaperDrains, drainedGenerations' = drainedGenerations,
   }
+
+  def coveredBy(ts: Set[Process]): int =
+    ticketEvents.filter(e => e.kind == "reserved" and ts.contains(e.ticket))
+      .fold(0, (n, e) => max(n, e.seq))
+
+  def dischargeMarks(ts: Set[Process], covers: int): Set[TicketEvent] =
+    ticketEvents.filter(e => e.kind == "reserved" and ts.contains(e.ticket) and
+      e.seq <= covers and e.ticket.call != "" and launchOpen(e.ticket))
+      .map(e => { ticket: e.ticket, kind: "discharged", seq: rowSeq + 1, leaf: 0 })
+
+  def fenceMarks(i: int): Set[TicketEvent] =
+    reservedLaunch.filter(t => t.inc == i and not(closedLaunch.contains(t)))
+      .map(t => { ticket: t, kind: if (claimedLaunch.contains(t)) "discharged" else "revoked",
+        seq: rowSeq + 1, leaf: 0 })
 
   def deathsIn(i: int): Set[Death] = pendingDeath.filter(d => d.inc == i)
 
@@ -186,18 +219,20 @@ module protocol_state {
   action keepGw = all { pending' = pending, toAck' = toAck, acked' = acked, sends' = sends, cancelSent' = cancelSent }
   action keepLease = all { leaseEpoch' = leaseEpoch, leaseLive' = leaseLive }
   action keepDrivers = all { drvEpoch' = drvEpoch, drvPhase' = drvPhase, drvSent' = drvSent, drvKilled' = drvKilled, drvMissing' = drvMissing }
-  action keepEx = all { inbox' = inbox, busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest, records' = records }
+  action keepExCore = all { inbox' = inbox, busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest, records' = records }
+  action keepEx = all { keepExCore, keptProofs' = keptProofs }
   action keepStopCore = all { pendingStops' = pendingStops, stopCount' = stopCount, stopCut' = stopCut, childrenDone' = childrenDone, completing' = completing }
   action keepStopInputs = all { waitingInputs' = waitingInputs, stopInputs' = stopInputs, settlingInputs' = settlingInputs, settledInputs' = settledInputs, consumedInputs' = consumedInputs, retryNeeded' = retryNeeded }
   action keepModel = all { sentAttempts' = sentAttempts, pendingAttempts' = pendingAttempts, modelCharges' = modelCharges, badModelAfterStop' = badModelAfterStop }
   action keepStopNonModelHistory = all { refusedBefore' = refusedBefore, completedAfterRefusal' = completedAfterRefusal, stoppedOnce' = stoppedOnce, continuedAfterCompletion' = continuedAfterCompletion, badTurnAfterCut' = badTurnAfterCut, stopCancelledTurns' = stopCancelledTurns, completedWithFence' = completedWithFence, fenceClosedCalls' = fenceClosedCalls, oldReportRedelivered' = oldReportRedelivered }
   action keepStopHistory = all { keepStopNonModelHistory, keepModel }
   action keepStop = all { keepStopCore, keepStopInputs, keepStopHistory }
-  action keepLaunchCore = all {
-    reservedLaunch' = reservedLaunch, claimedLaunch' = claimedLaunch, closedLaunch' = closedLaunch,
+  action keepLaunchExceptClosed = all {
+    reservedLaunch' = reservedLaunch, claimedLaunch' = claimedLaunch,
     dupLaunch' = dupLaunch, badLaunch' = badLaunch, badDrain' = badDrain, drainIssued' = drainIssued,
     lastReserve' = lastReserve, drainCovers' = drainCovers,
   }
+  action keepLaunchCore = all { keepLaunchExceptClosed, closedLaunch' = closedLaunch }
   action keepLaunchWithoutSettled = all { keepLaunchCore, pendingDeath' = pendingDeath }
   action keepLaunch = all {
     keepLaunchWithoutSettled,
@@ -283,8 +318,25 @@ module protocol_state {
   // into. Reserving an identical admission again is a duplicate: the same receipt, no new right.
   def launchOpen(t: Process): bool = claimedLaunch.contains(t) and not(closedLaunch.contains(t))
 
+  def handedOffAttempt(t: Process): bool =
+    ticketEvents.exists(e => e.ticket == t and e.kind == "handoff")
+
+  def attemptMayHaveChild(t: Process): bool =
+    not(closedLaunch.contains(t)) or handedOffAttempt(t)
+
+  def handoffMark(t: Process): TicketEvent =
+    { ticket: t, kind: "handoff", seq: rowSeq, leaf: 0 }
+
+  // A call that forked has a tracked child. Its inside right can still be unresolved for another
+  // reservation, while the drain already knows which process it must cover.
+  def callChildTracked(t: Process): bool =
+    if (CALLS.contains(t.call)) trackedProcess(t, t.call) else false
+
+  def outsideLaunchOpen(t: Process): bool =
+    launchOpen(t) and not(callChildTracked(t))
+
   def openRights(i: int, n: int): Set[Process] =
-    claimedLaunch.filter(t => t.inc == i and t.instance == n and not(closedLaunch.contains(t)))
+    reservedLaunch.filter(t => t.inc == i and t.instance == n and t.call == "" and not(closedLaunch.contains(t)))
 
   def sealedAdmission(i: int): bool = stopPending and retired.contains(i)
 
@@ -295,7 +347,7 @@ module protocol_state {
   def watermarkOf(i: int): int = max(lastStart.get(i), lastReserve.get(i))
 
   def openRightsIn(i: int): Set[Process] =
-    claimedLaunch.filter(t => t.inc == i and not(closedLaunch.contains(t)))
+    claimedLaunch.filter(t => t.inc == i and outsideLaunchOpen(t))
 
   // The discharge of one incarnation, read against a given evidence and closure state, so that
   // the transition which completes it can settle in the same step.
@@ -310,11 +362,22 @@ module protocol_state {
   def startsInGeneration(g: Generation): int =
     CALLS.filter(c => callInc.get(c) == g.inc and callGeneration.get(c) == g.generation and startedIn(c)).size()
 
+  // The rights of incarnation i handed off to a child. The child is a process the log cannot see
+  // end, so only an authenticated empty that answers a drain challenge of the right's generation,
+  // or group evidence for its instance, discharges it; a report that answers no challenge does not
+  // (`agentsession_settle_reaper`, #21936 at e0f869fc, stop.up.sql lines 1833-1855). A fence
+  // discharges it through `fenced`.
+  def handedOffOf(i: int): Set[Process] =
+    ticketEvents.filter(e => e.kind == "handoff" and e.ticket.inc == i).map(e => e.ticket)
+
+  def handoffCoveredIn(t: Process, rd: Set[ReaperReport], ca: Set[CgroupReport]): bool =
+    rd.exists(r => r.inc == t.inc and r.generation == t.generation and reaperDrains.exists(d => d.report == r)) or
+      ca.exists(r => r.inc == t.inc and r.instance == t.instance)
+
   def dischargedAfter(i: int, rd: Set[ReaperReport], ca: Set[CgroupReport], cl: Set[Process], live: Set[Process], pd: Set[Death]): bool = all {
     watermarkOf(i) > 0,
     generationsOf(i).forall(g => genCoveredIn(g, rd, ca)),
-    // Every reservation, not only the consumed ones: an open reservation can still be consumed
-    // and forked, so a settlement over it would cover a generation that has yet to start.
+    handedOffOf(i).forall(t => handoffCoveredIn(t, rd, ca)),
     reservedLaunch.filter(t => t.inc == i and not(cl.contains(t))) == Set(),
     not(live.exists(p => p.inc == i)),
     // A death is an operating system event, not evidence. While one of this incarnation's
@@ -335,6 +398,72 @@ module protocol_state {
     if (ca.exists(r => r.inc == i and lost.exists(g => g.inc == i and g.instance == r.instance)))
       "session_cgroup"
     else "generations"
+
+  def trackedAttempt(c: str): Process =
+    { call: c, inc: callInc.get(c), generation: callGeneration.get(c), instance: callInstance.get(c) }
+
+  def gateDeaths(c: str): Set[Death] =
+    if (physicalLive.contains(trackedAttempt(c))) Set({ inc: callInc.get(c), instance: callInstance.get(c) }) else Set()
+
+  def proofAllowed(t: Process, epoch: int): bool = {
+    val c = t.call
+    val authorized = planned(c) and reservedLaunch.contains(t) and
+      t.inc <= currentInc and not(fenced.contains(currentInc))
+    val mayWrite = if (finished(c)) true
+      else if (starts.get(c) != 0) false
+      else if (startedIn(c)) true
+      else (fenceOk(epoch) or launchOpen(t) or handedOffAttempt(t)) and
+        not(reservedLaunch.exists(other => other.call == c and other != t and attemptMayHaveChild(other)))
+    // A restart on this host can speak for its predecessor's file. A committed start binds
+    // the call to the same attempt even when it already has a result.
+    authorized and (not(startedIn(c)) or trackedProcess(t, c)) and mayWrite
+  }
+
+  // A gate proof is the executor's word. It writes the call's not_started result and closes a
+  // right never consumed (no_fork), but never a consumed right: that one became a child, and it
+  // closes only by a handoff, which owes the drain's evidence, or by the drain or a fence. This
+  // follows the decision that no gate proof closes a consumed right, and `supervisor.handoff` in
+  // executor/executor.go at #21936 e0f869fc ("The log never closes a consumed right on the gate's
+  // proof, which is this executor's word").
+  def proofCloses(ps: Set[Process]): Set[Process] = ps.filter(t => not(claimedLaunch.contains(t)))
+
+  def proofSettlements(calls: Set[str], epoch: int): Set[Process] =
+    keptProofs.filter(t => calls.contains(t.call) and records.get(t.call) == "none" and proofAllowed(t, epoch))
+
+  def proofResults(ps: Set[Process]): Set[str] = ps.map(t => t.call).filter(c => not(finished(c)))
+
+  def settlesOnClose(i: int, closed: Set[Process]): bool =
+    closed.exists(t => t.inc == i and not(closedLaunch.contains(t))) and
+      settledThrough.get(i) < watermarkOf(i) and
+      dischargedAfter(i, reportsDelivered, cgroupAccepted, closedLaunch.union(closed), physicalLive, pendingDeath)
+
+  action settleProofs(ps: Set[Process], deaths: Set[Death]): bool = settleProofsHandingOff(ps, Set(), deaths)
+
+  // The proofs' results, and the rights `handedOff` closed as handoffs in the same transaction.
+  action settleProofsHandingOff(ps: Set[Process], handedOff: Set[Process], deaths: Set[Death]): bool =
+    if (ps == Set() and handedOff == Set()) all {
+      keptProofs' = keptProofs, keepLog, keepLaunchCore, keepSeq,
+      settledThrough' = settledThrough, settledBasis' = settledBasis, pendingDeath' = deaths,
+    }
+    else {
+      val writes = proofResults(ps)
+      val closes = proofCloses(ps).union(handedOff)
+      val settles = closes.map(t => t.inc).filter(i => settlesOnClose(i, closes))
+      all {
+        keptProofs' = keptProofs.exclude(ps),
+        results' = CALLS.mapBy(c => results.get(c) + (if (writes.contains(c)) 1 else 0)),
+        statuses' = CALLS.mapBy(c => if (writes.contains(c)) Set("not_started") else statuses.get(c)),
+        unreachableSettled' = unreachableSettled,
+        keepInputs, keepTurns, keepPlans, keepStarted, keepWriter, keepCheckpoint,
+        closedLaunch' = closedLaunch.union(closes),
+        settledThrough' = INCARNATIONS.mapBy(i => if (settles.contains(i)) watermarkOf(i) else settledThrough.get(i)),
+        settledBasis' = INCARNATIONS.mapBy(i => if (settles.contains(i)) basisWith(i, cgroupAccepted) else settledBasis.get(i)),
+        reservedLaunch' = reservedLaunch, claimedLaunch' = claimedLaunch, dupLaunch' = dupLaunch,
+        badLaunch' = badLaunch, badDrain' = badDrain, drainIssued' = drainIssued,
+        lastReserve' = lastReserve, drainCovers' = drainCovers, pendingDeath' = deaths,
+        writeRows(writes.size() + settles.size(), handedOff.map(t => handoffMark(t))),
+      }
+    }
 
   def logEmpty: bool = rowSeq == 0
 

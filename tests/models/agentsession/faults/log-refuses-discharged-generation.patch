@@ -1,0 +1,11 @@
+--- a/tests/models/agentsession/protocol_executor.qnt
++++ b/tests/models/agentsession/protocol_executor.qnt
+@@ -47,7 +47,7 @@
+   // The log can also accept a successor once every right of the predecessor is closed and no
+   // start falls after its last drain. The executor asks for a successor only on its own evidence.
+   def nextGenerationAllowed(i: int): bool =
+-    gen.get(i) == 0 or generationLost(i) or generationDrained(i) or generationDischarged(i)
++    gen.get(i) == 0 or generationLost(i) or generationDrained(i)
+ 
+   // The reaper a Run opens when the session has no open generation on this incarnation.
+   def runReaperTicket: Process =

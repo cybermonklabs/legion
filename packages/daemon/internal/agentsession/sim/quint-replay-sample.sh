@@ -23,7 +23,9 @@ sample() {
 }
 sample 0x1234 "$scratch/random"
 sample 0x51a7 "$scratch/lease"
-sample 0xA33 "$scratch/toolwrap"
+# In an ascending search from 0xA33, seed 0xA34 is the first 200-trace pool
+# that reaches both toolwrapDie and toolwrapGateClosed.
+sample 0xA34 "$scratch/toolwrap"
 # The original three pools miss the retry after the executor loses a reconciliation request.
 sample 0x9156 "$scratch/reconcile" 800
 printf '%s --main=agentsession --step=replayStep %s --seed=0x1234\n' "$model" "${bounds[*]}" > "$scratch/random/options.txt"

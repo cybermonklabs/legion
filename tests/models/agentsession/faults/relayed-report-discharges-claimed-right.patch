@@ -1,0 +1,12 @@
+--- a/tests/models/agentsession/protocol_reaper.qnt
++++ b/tests/models/agentsession/protocol_reaper.qnt
+@@ -155,8 +155,7 @@
+     reaperDrains.filter(d => d.report == r and not(d.answered))
+ 
+   def drainedReportMarks(r: ReaperReport): Set[TicketEvent] =
+-    if (r.inc != currentInc) Set()
+-    else pendingReaperDrain(r).fold(Set(), (acc, d) => acc.union(dischargeMarks(reaperTickets(r), d.covers)))
++    pendingReaperDrain(r).fold(Set(), (acc, d) => acc.union(dischargeMarks(reaperTickets(r), d.covers)))
+ 
+   action deliverDrainedReportOne(r: ReaperReport): bool = all {
+     reportsSent.contains(r),

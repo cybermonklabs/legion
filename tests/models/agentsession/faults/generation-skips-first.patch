@@ -1,0 +1,12 @@
+# generation-skips-first refutes firstGenerationStartsAtOneTest.
+--- a/tests/models/agentsession/protocol_executor.qnt
++++ b/tests/models/agentsession/protocol_executor.qnt
+@@ -12,7 +12,7 @@
+     drainedGenerations.exists(g => g.inc == i and g.generation == gen.get(i))
+ 
+   def nextGeneration(i: int): int =
+-    if (gen.get(i) == 0) 1
++    if (gen.get(i) == 0) 2
+     else if (generationLost(i) or generationDrained(i)) gen.get(i) + 1
+     else gen.get(i)
+   def nextInstance(i: int): int = if (retired.contains(i)) instance.get(i) + 1 else instance.get(i)

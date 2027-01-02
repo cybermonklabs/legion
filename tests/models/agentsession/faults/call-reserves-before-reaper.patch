@@ -1,0 +1,11 @@
+--- a/tests/models/agentsession/protocol_executor.qnt
++++ b/tests/models/agentsession/protocol_executor.qnt
+@@ -632,7 +632,7 @@ module protocol_executor {
+     requested.in(GENERATIONS),
+     not(stopPending), c == "" or not(retired.contains(currentInc)),
+     if (c == "") requested == gen.get(currentInc) + 1 and nextGenerationAllowed(currentInc)
+-    else gen.get(currentInc) > 0 and requested == launchGeneration(c) and not(generationDrained(currentInc)),
++    else requested == launchGeneration(c) and not(generationDrained(currentInc)),
+     val tkt = { call: c, inc: currentInc, generation: requested, instance: launchInstance(c) }
+     all {
+       not(reservedLaunch.contains(tkt)),

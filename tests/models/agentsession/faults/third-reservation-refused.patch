@@ -1,0 +1,11 @@
+--- a/tests/models/agentsession/protocol_executor.qnt
++++ b/tests/models/agentsession/protocol_executor.qnt
+@@ -84,7 +84,7 @@
+   // started or which has a result, under the lease, a pending Stop and the spawn rules.
+   def runAdmits(cmd: Cmd): bool =
+     val c = cmd.call
+-    runTicketAvailable(c) and
++    runTicketAvailable(c) and (not(runTicketUnreserved(c)) or lastReserve.get(currentInc) < CALLS.size()) and
+     all {
+       not(stale(cmd)),
+       records.get(c) == "none",

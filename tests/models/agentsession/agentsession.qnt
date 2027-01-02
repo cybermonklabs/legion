@@ -173,11 +173,34 @@ module agentsession {
   def oCallEntries(calls: Set[str], e: Entry): List[Entry] =
     CALL_ORDER.select(c => calls.contains(c)).foldl([], (l, c) => l.append({ ...e, call: c }))
 
+  def oEvidenceEntry(i: int): Entry =
+    { ...NO_ENTRY, kind: "evidence_settled", author: "executor",
+      inc: i, coveredThrough: P::watermarkOf(i), basis: P::basisIn(i) }
+
+  def oProofRows(proofs: Set[Process]): List[Entry] =
+    CALL_ORDER.foldl({ closed: Set(), rows: [] }, (acc, c) => {
+      val selected = proofs.filter(t => t.call == c)
+      val closed = acc.closed.union(P::proofCloses(selected))
+      val result = oCallEntries(P::proofResults(selected), { ...NO_ENTRY, kind: "tool_result",
+        author: "executor", status: "not_started" })
+      val evidence = selected.fold([], (rows, t) =>
+        if (P::settlesOnClose(t.inc, closed) and not(P::settlesOnClose(t.inc, acc.closed)))
+          rows.append(oEvidenceEntry(t.inc)) else rows)
+      { closed: closed, rows: acc.rows.concat(result).concat(evidence) }
+    }).rows
+
   // The durable reservation of one admission. A Run writes it in its own transaction under the
-  // Run's epoch; a standalone reaper or helper reservation has no Run, and carries 0.
-  def oLaunchRow(c: str, inst: int, epoch: int): Entry =
+  // Run's epoch. A standalone reservation uses the current lease epoch.
+  def oLaunchRow(c: str, g: int, inst: int, epoch: int): Entry =
     { ...NO_ENTRY, kind: "launch_reserved", author: "executor", call: c, epoch: epoch,
-      inc: P::currentInc, generation: P::nextGeneration(P::currentInc), instance: inst }
+      inc: P::currentInc, generation: g, instance: inst }
+
+  def oRunReservations(cmd: Cmd): List[Entry] =
+    val i = P::currentInc
+    val g = P::nextGeneration(i)
+    val inst = P::nextInstance(i)
+    val reaper = if (P::runOpensGeneration(cmd)) [oLaunchRow("", g, inst, cmd.epoch)] else []
+    if (P::runTicketUnreserved(cmd.call)) reaper.append(oLaunchRow(cmd.call, g, inst, cmd.epoch)) else reaper
 
   // The start of call c's tool under a Run of epoch e. afterCancel: the tool_started this start
   // follows committed after its turn's cancel_applied.
@@ -272,6 +295,8 @@ module agentsession {
   val NoTurnFromInputAfterStop = P::NoTurnFromInputAfterStop
   val NoLiveProcessAtStopComplete = P::NoLiveProcessAtStopComplete
   val NoStartInRetiredInstance = P::NoStartInRetiredInstance
+  val GenerationAdmissionFollowsEvidence = P::GenerationAdmissionFollowsEvidence
+  val NoToolLeftByDischargedGeneration = P::NoToolLeftByDischargedGeneration
   val NoUnticketedFork = P::NoUnticketedFork
   val NoLaunchAfterSeal = P::NoLaunchAfterSeal
   val NoUnchallengedDrain = P::NoUnchallengedDrain
@@ -462,10 +487,10 @@ module agentsession {
     val c = cmd.call
     val writes = not(P::stale(cmd)) and P::records.get(c) == "none" and P::fenceOk(cmd.epoch) and
       not(oCancelled(oTurnOf(c))) and not(oStartedIn(c)) and not(oFinished(c)) and
-      not(P::stopPending) and P::canSpawn(P::currentInc)
-    log' = if (writes) log
-      .append(oLaunchRow(c, P::nextInstance(P::currentInc), cmd.epoch))
-      .append({ ...NO_ENTRY, kind: "tool_started", author: "executor", call: c, epoch: cmd.epoch }) else log,
+      not(P::stopPending) and P::canSpawn(P::currentInc) and P::runTicketAvailable(c) and P::runHasReaper(cmd)
+    log' = if (writes) log.concat(oRunReservations(cmd))
+      .append({ ...NO_ENTRY, kind: "tool_started", author: "executor", call: c, epoch: cmd.epoch })
+      else log.concat(oProofRows(P::runRecoveryProofs(cmd))),
     startList' = startList,
   }
 
@@ -473,7 +498,8 @@ module agentsession {
   // Run's epoch, and nothing for the call.
   action exRunOpensOnly(cmd: Cmd): bool = all {
     P::exRunOpensOnly(cmd),
-    log' = log.append(oLaunchRow("", P::nextInstance(P::currentInc), cmd.epoch)),
+    log' = log.append(oLaunchRow("", P::nextGeneration(P::currentInc), P::nextInstance(P::currentInc), cmd.epoch))
+      .concat(oProofRows(P::runRecoveryProofs(cmd))),
     startList' = startList,
   }
 
@@ -487,7 +513,29 @@ module agentsession {
 
   action toolwrapDie(c: str): bool = all { P::toolwrapDie(c), keepHistory }
 
-  action exReconcile(cmd: Cmd): bool = all { P::exReconcile(cmd), keepHistory }
+  action keepGateProof(c: str): bool = all { P::keepGateProof(c), keepHistory }
+
+  action keepNoForkProof(t: Process, cmd: Cmd): bool = all { P::keepNoForkProof(t, cmd), keepHistory }
+
+  action exResumeProof(c: str): bool = all {
+    P::exResumeProof(c),
+    log' = log.concat(oProofRows(P::proofSettlements(Set(c), P::newest))),
+    startList' = startList,
+  }
+
+  action exReleaseFails: bool = all {
+    P::exReleaseFails,
+    log' = log.concat(oProofRows(Set(P::trackedAttempt(P::busyCall)))),
+    startList' = startList,
+  }
+
+  action exReconcile(cmd: Cmd): bool = all {
+    P::exReconcile(cmd),
+    log' = if (P::keptProofs == Set()) log else log.concat(oProofRows(P::reconcileProofs(cmd))),
+    startList' = startList,
+  }
+
+  action exReconcileFails(cmd: Cmd): bool = all { P::exReconcileFails(cmd), keepHistory }
 
   action exKill(cmd: Cmd): bool = all { P::exKill(cmd), keepHistory }
 
@@ -500,7 +548,8 @@ module agentsession {
         (if (e.call == c) P::records.get(c) == "ok" else oStatuses(e.call).contains("ok"))) and
       CALLS.forall(other => oTurnOf(other) != t or other == c or oFinished(other))
     val result = { ...NO_ENTRY, kind: "tool_result", author: "executor", call: c, status: P::records.get(c), epoch: oStartedEpoch(c) }
-    val ending = if (ends) [{ ...oDriverEntry("turn_ended", P::leaseEpoch), turn: t, status: "done" }] else []
+    val ending = oCollectionEvidence(c).concat(
+      if (ends) [{ ...oDriverEntry("turn_ended", P::leaseEpoch), turn: t, status: "done" }] else [])
     all {
       ends implies P::leaseLive,
       P::exCollectEnding(c, ends),
@@ -509,7 +558,16 @@ module agentsession {
     }
   }
 
-  action exForget(c: str): bool = all { P::exForget(c), keepHistory }
+  def oCollectionEvidence(c: str): List[Entry] = {
+    val i = P::callInc.get(c)
+    if (P::settlesOnClose(i, P::proofCloses(P::collectedProof(c)))) [oEvidenceEntry(i)] else []
+  }
+
+  action exForget(c: str): bool = all {
+    P::exForget(c),
+    log' = log.concat(oCollectionEvidence(c)),
+    startList' = startList,
+  }
 
   action exCrashWith(released: bool, dropped: Set[str]): bool = all {
     P::exCrashWith(released, dropped),
@@ -525,7 +583,7 @@ module agentsession {
   // A crash after the reservation and before the start: the reservation row stays committed.
   action exRunCrash(cmd: Cmd, dropped: Set[str]): bool = all {
     P::exRunCrash(cmd, dropped),
-    log' = log.append(oLaunchRow(cmd.call, P::nextInstance(P::currentInc), cmd.epoch)),
+    log' = log.concat(oRunReservations(cmd)),
     startList' = startList,
   }
 
@@ -582,7 +640,40 @@ module agentsession {
       inc: i, generation: P::gen.get(i), request: P::stopCount }),
     startList' = startList,
   }
-  action endProcesses(i: int): bool = all { P::endProcesses(i), keepHistory }
+  action endProcesses(i: int): bool = all {
+    P::endProcesses(i),
+    log' = log.concat(oProofRows(P::proofSettlements(CALLS, P::newest))),
+    startList' = startList,
+  }
+  action confirmReaperDrained(i: int, k: int): bool = all { P::confirmReaperDrained(i, k), keepHistory }
+
+  action endIdleGeneration(i: int): bool = all {
+    P::endIdleGeneration(i),
+    log' = log.concat(oProofRows(P::proofSettlements(CALLS, P::newest))),
+    startList' = startList,
+  }
+
+  action deliverDrainedReportOne(r: ReaperReport): bool = all {
+    P::deliverDrainedReportOne(r),
+    val marks = P::drainedReportMarks(r)
+    val closes = P::closedLaunch.union(marks.map(e => e.ticket))
+    val cleared = P::pendingDeath.filter(d => not(P::answeredBy(d, r)))
+    val settles = marks != Set() and P::settledThrough.get(r.inc) < P::watermarkOf(r.inc) and
+      P::dischargedAfter(r.inc, P::reportsDelivered.union(Set(r)), P::cgroupAccepted, closes, P::physicalLive, cleared)
+    all {
+      log' = log.append({ ...NO_ENTRY, kind: "processes_ended", author: "executor",
+        inc: r.inc, generation: r.generation, cutoff: r.cutoff, request: r.request,
+        drainId: if (r.request == 0) 3 else r.request,
+      }).concat(if (settles) [oEvidenceEntry(r.inc)] else []),
+      startList' = startList,
+    },
+  }
+
+  action deliverDrainedReport: bool = all {
+    P::reaperDrains != Set(),
+    nondet d = P::reaperDrains.oneOf()
+    deliverDrainedReportOne(d.report),
+  }
   action deliverReport: bool = all {
     P::reportsSent != Set(),
     nondet r = P::reportsSent.oneOf()
@@ -612,11 +703,20 @@ module agentsession {
   }
   action deliverCgroupReportOne(r: CgroupReport): bool = all {
     P::deliverCgroupReportOne(r),
-    log' = if (P::cgroupAccepted.contains(r) or not(P::cgroupReportAccepted(r))) log else
-      log.append({ ...NO_ENTRY, kind: "processes_ended", author: "executor",
-        inc: r.inc, instance: r.instance, request: r.request, cutoff: r.cutoff,
-        drainId: r.request }),
-    startList' = startList,
+    val marks = P::groupDischargeMarks(r)
+    val ca = P::cgroupAccepted.union(Set(r))
+    val closes = P::closedLaunch.union(marks.map(e => e.ticket))
+    val cleared = P::pendingDeath.exclude(Set({ inc: r.inc, instance: r.instance }))
+    val settles = marks != Set() and P::settledThrough.get(r.inc) < P::watermarkOf(r.inc) and
+      P::dischargedAfter(r.inc, P::reportsDelivered, ca, closes, P::physicalLive, cleared)
+    all {
+      log' = if (P::cgroupAccepted.contains(r) or not(P::cgroupReportAccepted(r))) log else
+        log.append({ ...NO_ENTRY, kind: "processes_ended", author: "executor",
+          inc: r.inc, instance: r.instance, request: r.request, cutoff: r.cutoff,
+          drainId: r.request,
+        }).concat(if (settles) [{ ...oEvidenceEntry(r.inc), basis: P::basisWith(r.inc, ca) }] else []),
+      startList' = startList,
+    },
   }
   // The challenge is a private row of the drain, so the log carries none of it. Its only public
   // trace is the drain id a challenged observation echoes.
@@ -625,21 +725,41 @@ module agentsession {
   // watermark is discharged. Only this row, or an authenticated fence, clears the core's wait.
   action settleEvidence(i: int): bool = all {
     P::settleEvidence(i),
-    log' = log.append({ ...NO_ENTRY, kind: "evidence_settled", author: "executor",
-      inc: i, coveredThrough: P::watermarkOf(i), basis: P::basisIn(i) }),
+    log' = log.append(oEvidenceEntry(i)),
     startList' = startList,
   }
   // Every accepted admission commits its reservation before anything forks. The ticket's later
   // transitions are row updates of that reservation, not events of their own.
-  action reserveLaunch(c: str): bool = all {
-    P::reserveLaunch(c),
-    log' = log.append(oLaunchRow(c, P::instance.get(P::currentInc), 0)),
+  action reserveLaunch(c: str): bool = reserveLaunchAt(c, P::launchGeneration(c))
+
+  action reserveLaunchAt(c: str, g: int): bool = all {
+    P::reserveLaunchAt(c, g),
+    log' = log.append(oLaunchRow(if (c == P::HELPER) "" else c, g, P::launchInstance(c), P::leaseEpoch)),
     startList' = startList,
   }
-  action dupReserveLaunch(t: Process): bool = all { P::dupReserveLaunch(t), keepHistory }
+  action reserveLaunchIn(c: str, g: int, id: P::Death): bool = all {
+    P::reserveLaunchIn(c, g, id),
+    log' = log.append(oLaunchRow(if (c == P::HELPER) "" else c, g, P::launchInstance(c), P::leaseEpoch)),
+    startList' = startList,
+  }
+  action dupReserveLaunch(t: Process): bool = dupReserveLaunchWithWorkspace(t, true)
+  action dupReserveLaunchWithWorkspace(t: Process, matches: bool): bool =
+    all { P::dupReserveLaunchWithWorkspace(t, matches), keepHistory }
   action claimLaunch(t: Process): bool = all { P::claimLaunch(t), keepHistory }
-  action handoffLaunch(t: Process): bool = all { P::handoffLaunch(t), keepHistory }
-  action abortLaunch(t: Process): bool = all { P::abortLaunch(t), keepHistory }
+  action handoffLaunch(t: Process): bool = handoffLaunchWithChild(t, true)
+  action handoffLaunchWithChild(t: Process, valid: bool): bool =
+    all { P::handoffLaunchWithChild(t, valid), keepHistory }
+  action adoptHandoff(t: Process): bool = all { P::adoptHandoff(t), keepHistory }
+  action abortLaunch(t: Process): bool = all {
+    P::abortLaunch(t),
+    log' = if (P::settlesOnClose(t.inc, Set(t))) log.append(oEvidenceEntry(t.inc)) else log,
+    startList' = startList,
+  }
+  action closeExecFailed(t: Process, leaf: int): bool = all {
+    P::closeExecFailed(t, leaf),
+    log' = if (P::settlesOnClose(t.inc, Set(t))) log.append(oEvidenceEntry(t.inc)) else log,
+    startList' = startList,
+  }
   action fenceExecutor(d: str, i: int): bool = all {
     P::fenceExecutor(d, i),
     val closed = CALLS.filter(c => P::callInc.get(c) == i and oPlanned(c) and not(oFinished(c)))
@@ -705,16 +825,24 @@ module agentsession {
   action reaperStep =
     nondet i = P::INCARNATIONS.oneOf()
     nondet d = DRIVERS.oneOf()
-    nondet k = P::REQUESTS.oneOf()
-    any { reaperDies(i), processesLost(i), endProcesses(i), deliverReport, cgroupRetired(i, k), confirmDrained(i, k), settleEvidence(i), cgroupKill(i, k), cgroupObserveEmpty(i, k), cgroupEnded(i, k), deliverCgroupReport, fenceExecutor(d, i) }
+    nondet k = P::REQUESTS.union(Set(0)).oneOf()
+    any {
+      reaperDies(i), processesLost(i), endProcesses(i), endIdleGeneration(i), confirmReaperDrained(i, k),
+      deliverReport, deliverDrainedReport, cgroupRetired(i, k), confirmDrained(i, k), settleEvidence(i),
+      cgroupKill(i, k), cgroupObserveEmpty(i, k), cgroupEnded(i, k), deliverCgroupReport, fenceExecutor(d, i),
+    }
 
   action launchStep = any {
-    nondet c = CALLS.union(Set("")).oneOf()
+    nondet c = CALLS.union(Set("", P::HELPER)).oneOf()
     reserveLaunch(c),
     all {
       P::reservedLaunch != Set(),
       nondet t = P::reservedLaunch.oneOf()
-      any { dupReserveLaunch(t), claimLaunch(t), handoffLaunch(t), abortLaunch(t) },
+      nondet leaf = 1.to(4).oneOf()
+      any {
+        all { not(P::dupLaunch.contains(t)), dupReserveLaunch(t) },
+        claimLaunch(t), handoffLaunch(t), adoptHandoff(t), abortLaunch(t), closeExecFailed(t, leaf),
+      },
     },
   }
   action modelStep =
@@ -724,7 +852,24 @@ module agentsession {
     nondet metered = Bool.oneOf()
     nondet estimated = Bool.oneOf()
     any { sendModel(d, a), finishStoppedAttempt(d, a, usage, metered, estimated) }
-  action progress = any { gatewayStep, driverStep, executorStep, expireOrphan, stopStep, reaperStep, modelStep, launchStep }
+  action proofRecoveryStep = any {
+    exReleaseFails,
+    all {
+      P::inbox != Set(),
+      nondet cmd = P::inbox.oneOf()
+      exReconcileFails(cmd),
+    },
+    all {
+      P::reservedLaunch != Set(),
+      P::inbox != Set(),
+      nondet t = P::reservedLaunch.oneOf()
+      nondet cmd = P::inbox.oneOf()
+      keepNoForkProof(t, cmd),
+    },
+    nondet c = CALLS.oneOf()
+    any { keepGateProof(c), exResumeProof(c) },
+  }
+  action progress = any { gatewayStep, driverStep, executorStep, proofRecoveryStep, expireOrphan, stopStep, reaperStep, modelStep, launchStep }
 
   action fault = any {
     gwCrash,
@@ -911,6 +1056,7 @@ module agentsession {
       .then(startTurn("d1"))
       .then(replyWith("d1", Set("c1")))
       .then(sendRun("d1", "c1"))
+      .then(bookReaper(1, 1))
       .then(pause("d1"))
       .then(acquire("d2"))
       .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
@@ -1002,8 +1148,8 @@ module agentsession {
       .then(gwCancel)
       .then(applyCancel("d1"))
       .then(exRun({ kind: "run", call: "c2", calls: Set(), epoch: 1, driver: "d1" }))
-      .expect(not(oStartedIn("c2")) and P::records.get("c2") == "none" and P::lastReserve.get(1) == 1 and
-        P::gen.get(1) == 1 and countIn(log, e => e.kind == "launch_reserved") == 1 and Agrees)
+      .expect(not(oStartedIn("c2")) and P::records.get("c2") == "none" and P::lastReserve.get(1) == 2 and
+        P::gen.get(1) == 1 and countIn(log, e => e.kind == "launch_reserved") == 2 and Agrees)
 
   // The executor crashes after it wrote the go line for c1 and before the Run ended. toolwrap
   // releases the tool; the next driver's Reconcile reports c1 live, and its result comes; c1 is
@@ -1255,7 +1401,7 @@ module agentsession {
       .then(procExit("c1"))
       .then(exCollect("c1"))
       .then(compact("d1"))
-      .expect(oCheckpointCoversCall and oCheckpointKeepsPairs and log[7].covers == 7)
+      .expect(oCheckpointCoversCall and oCheckpointKeepsPairs and log[8].covers == 8)
       .expect(Agrees)
 
   action twoEndingResults =
@@ -1502,8 +1648,9 @@ module agentsession {
       .then(exCollect("c1"))
       .then(stopRequest)
       .then(cancelForStop("d1"))
+      .then(confirmReaperDrained(1, 1))
       .then(endProcesses(1))
-      .then(deliverReportOne({ inc: 1, generation: 1, request: 1, cutoff: P::cutoffOf(1, 1) }))
+      .then(deliverDrainedReportOne({ inc: 1, generation: 1, request: 1, cutoff: P::cutoffOf(1, 1) }))
       .then(childrenComplete)
       .then(tryComplete("d1"))
       .then(completeStop("d1", P::stopCount))
@@ -1533,6 +1680,9 @@ module agentsession {
       .then(exCollect("c1"))
       .then(stopRequest)
       .then(cancelForStop("d1"))
+      // The reaper runs outside the instance, so the group kill below cannot end it: this
+      // generation's own report is what ends it.
+      .then(endProcesses(1))
       .then(cgroupRetired(1, P::stopCount))
       .then(confirmDrained(1, P::stopCount))
       .then(cgroupKill(1, P::stopCount))
@@ -1542,6 +1692,9 @@ module agentsession {
       .then(childrenComplete)
       .then(tryComplete("d1"))
       .then(completeStop("d1", P::stopCount))
+      .then(reserveLaunch(""))
+      .then(claimLaunch({ call: "", inc: 1, generation: 2, instance: 2 }))
+      .then(handoffLaunch({ call: "", inc: 1, generation: 2, instance: 2 }))
       .then(clientSend("u2"))
       .then(gwCommit("u2"))
       .then(startTurn("d1"))
@@ -1553,7 +1706,7 @@ module agentsession {
       .then(cancelForStop("d1"))
       // The receipt the first stop issued, at the log head retirement then stood on. The second
       // stop's instance is 2, so this one covers nothing.
-      .then(deliverCgroupReportOne({ inc: 1, instance: 1, request: 1, cutoff: 11 }))
+      .then(deliverCgroupReportOne({ inc: 1, instance: 1, request: 1, cutoff: 12 }))
       .expect(P::instance.get(1) == 2 and P::hasPhysical("c2") and not(P::exitEvidence) and P::NoLiveProcessAtStopComplete and Agrees)
 
   run replacementReaperCannotCoverLostGenerationTest =
@@ -1594,15 +1747,17 @@ module agentsession {
       .then(clientSend("u1"))
       .then(gwCommit("u1"))
       .then(startTurn("d1"))
-      .then(replyWith("d1", Set("c1")))
+      .then(replyWith("d1", Set("c1", "c2")))
       .then(sendRun("d1", "c1"))
       .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }, Set()))
       .then(machineLost)
       .then(pause("d1"))
       .then(acquire("d2"))
-      .then(sendRun("d2", "c1"))
-      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 2, driver: "d2" }))
-      .expect(P::physicalLive.size() == 2)
+      .then(sendRun("d2", "c2"))
+      .then(exRun({ kind: "run", call: "c2", calls: Set(), epoch: 2, driver: "d2" }))
+      .expect(P::physicalLive == Set({ call: "", inc: 1, generation: 1, instance: 1 },
+        { call: "", inc: 3, generation: 1, instance: 1 }, { call: "c1", inc: 1, generation: 1, instance: 1 },
+        { call: "c2", inc: 3, generation: 1, instance: 1 }) and Agrees)
 
   run toolStartRecordsReaperTest =
     init
@@ -1614,7 +1769,7 @@ module agentsession {
       .then(sendRun("d1", "c1"))
       .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
       .expect(P::gen.get(1) == 1 and P::lastStart.get(1) == 1 and P::hasPhysical("c1") and
-        P::claimedLaunch == Set({ call: "c1", inc: 1, generation: 1, instance: 1 }) and P::NoUnticketedFork)
+        P::claimedLaunch == Set(callRight, { ...callRight, call: "" }) and P::NoUnticketedFork)
 
   // The executor crashes after the fork and before the start record commits. The child stays
   // alive and unaccounted: only the kill, not the record loss, ends it.
@@ -1628,7 +1783,7 @@ module agentsession {
       .then(sendRun("d1", "c1"))
       .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }, Set("c1")))
       .expect(P::records.get("c1") == "none" and P::hasPhysical("c1") and
-        P::claimedLaunch == Set({ call: "c1", inc: 1, generation: 1, instance: 1 }) and P::NoUnticketedFork)
+        P::claimedLaunch == Set(callRight, { ...callRight, call: "" }) and P::NoUnticketedFork)
       .then(stopRequest)
       .then(cancelForStop("d1"))
       .then(cgroupRetired(1, P::stopCount))
@@ -1637,6 +1792,11 @@ module agentsession {
       .then(cgroupObserveEmpty(1, P::stopCount))
       .then(cgroupEnded(1, P::stopCount))
       .then(deliverCgroupReportOne(P::cgroupReceipt(1, P::stopCount)))
+      // The kill ends the call's process in the instance and leaves the reaper, which the
+      // executor starts outside it, so only the fence below ends this incarnation's own reaper.
+      .expect(P::physicalLive == Set({ ...callRight, call: "" }) and P::callAttemptOpen("c1") and
+        not(P::exitEvidence))
+      .then(fenceExecutor("d1", 1))
       .expect(P::physicalLive == Set() and P::exitEvidence and P::Holds)
 
   // The same crash, read from the driver: a lost record settles nothing while that child lives.
@@ -1665,9 +1825,11 @@ module agentsession {
       .then(startTurn("d1"))
       .then(replyWith("d1", Set("c1")))
       .then(sendRun("d1", "c1"))
+      .then(bookReaper(1, 1))
       .then(reserveLaunch("c1"))
-      .expect(P::lastReserve.get(1) == 1 and P::lastStart.get(1) == 0 and
-        P::reservedLaunch == Set({ call: "c1", inc: 1, generation: 1, instance: 1 }) and P::claimedLaunch == Set())
+      .expect(P::lastReserve.get(1) == 2 and P::lastStart.get(1) == 0 and
+        P::reservedLaunch == Set(callRight, { ...callRight, call: "" }) and
+        P::claimedLaunch == Set({ ...callRight, call: "" }))
       .then(stopRequest)
       .then(cancelForStop("d1"))
       .then(cgroupRetired(1, P::stopCount))
@@ -1675,7 +1837,7 @@ module agentsession {
       // The public cutoff is the last tool_started, which is none here; the reservation coverage
       // stays private to the drain.
       .expect(P::drainIssued == Set(P::cgroupReceipt(1, P::stopCount)) and
-        P::drainCovers.get(1) == 1 and P::NoLaunchAfterSeal and P::NoUnchallengedDrain and P::Holds)
+        P::drainCovers.get(1) == 2 and P::NoLaunchAfterSeal and P::NoUnchallengedDrain and P::Holds)
 
   // No launcher takes a fork right after the seal.
   run lateForkRefusedAfterSealTest =
@@ -1686,11 +1848,12 @@ module agentsession {
       .then(startTurn("d1"))
       .then(replyWith("d1", Set("c1")))
       .then(sendRun("d1", "c1"))
+      .then(bookReaper(1, 1))
       .then(reserveLaunch("c1"))
       .then(stopRequest)
       .then(cancelForStop("d1"))
       .then(cgroupRetired(1, P::stopCount))
-      .expect(P::sealedAdmission(1) and P::claimedLaunch == Set())
+      .expect(P::sealedAdmission(1) and P::claimedLaunch == Set({ ...callRight, call: "" }))
       .then(claimLaunch({ call: "c1", inc: 1, generation: 1, instance: 1 }).fail())
 
   // The same admission reserved twice returns the receipt the log already holds: no second
@@ -1703,30 +1866,25 @@ module agentsession {
       .then(startTurn("d1"))
       .then(replyWith("d1", Set("c1")))
       .then(sendRun("d1", "c1"))
+      .then(bookReaper(1, 1))
       .then(reserveLaunch("c1"))
       .then(dupReserveLaunch({ call: "c1", inc: 1, generation: 1, instance: 1 }))
-      .expect(P::lastReserve.get(1) == 1 and P::lastStart.get(1) == 0 and P::claimedLaunch == Set() and
+      .expect(P::lastReserve.get(1) == 2 and P::lastStart.get(1) == 0 and
+        P::claimedLaunch == Set({ ...callRight, call: "" }) and
         P::dupLaunch == Set({ call: "c1", inc: 1, generation: 1, instance: 1 }) and P::Holds)
       .then(claimLaunch({ call: "c1", inc: 1, generation: 1, instance: 1 }))
-      .expect(P::claimedLaunch == Set({ call: "c1", inc: 1, generation: 1, instance: 1 }) and P::NoLaunchAfterSeal)
+      .expect(P::claimedLaunch == Set(callRight, { ...callRight, call: "" }) and P::NoLaunchAfterSeal)
       .then(claimLaunch({ call: "c1", inc: 1, generation: 1, instance: 1 }).fail())
 
-  // A consumed ticket whose outcome nobody knows blocks the challenge, so no empty observation
-  // can be taken, let alone tagged.
+  // A reaper's outside right still belongs to a launcher that could fork through the drain.
   run openRightBlocksDrainTest =
     init
       .then(acquire("d1"))
-      .then(clientSend("u1"))
-      .then(gwCommit("u1"))
-      .then(startTurn("d1"))
-      .then(replyWith("d1", Set("c1")))
-      .then(sendRun("d1", "c1"))
-      .then(reserveLaunch("c1"))
-      .then(claimLaunch({ call: "c1", inc: 1, generation: 1, instance: 1 }))
+      .then(reserveLaunch(""))
+      .then(claimLaunch({ call: "", inc: 1, generation: 1, instance: 1 }))
       .then(stopRequest)
-      .then(cancelForStop("d1"))
       .then(cgroupRetired(1, P::stopCount))
-      .expect(P::openRights(1, 1) == Set({ call: "c1", inc: 1, generation: 1, instance: 1 }))
+      .expect(P::openRights(1, 1) == Set({ call: "", inc: 1, generation: 1, instance: 1 }))
       .then(confirmDrained(1, P::stopCount).fail())
 
   // The kill and the observation cannot run before their challenge.
@@ -1738,6 +1896,7 @@ module agentsession {
       .then(startTurn("d1"))
       .then(replyWith("d1", Set("c1")))
       .then(sendRun("d1", "c1"))
+      .then(bookReaper(1, 1))
       .then(reserveLaunch("c1"))
       .then(claimLaunch({ call: "c1", inc: 1, generation: 1, instance: 1 }))
       .then(stopRequest)
@@ -1755,6 +1914,7 @@ module agentsession {
       .then(startTurn("d1"))
       .then(replyWith("d1", Set("c1")))
       .then(sendRun("d1", "c1"))
+      .then(bookReaper(1, 1))
       .then(reserveLaunch("c1"))
       .then(claimLaunch({ call: "c1", inc: 1, generation: 1, instance: 1 }))
       .then(stopRequest)
@@ -1782,6 +1942,7 @@ module agentsession {
       .then(exCollect("c1"))
       .then(stopRequest)
       .then(cancelForStop("d1"))
+      .then(endProcesses(1))
       .then(cgroupRetired(1, P::stopCount))
       .then(confirmDrained(1, P::stopCount))
       .then(cgroupKill(1, P::stopCount))
@@ -1861,7 +2022,7 @@ module agentsession {
       .then(cgroupObserveEmpty(1, P::stopCount))
       .then(cgroupEnded(1, P::stopCount))
       .then(deliverCgroupReportOne(P::cgroupReceipt(1, P::stopCount)))
-      .expect(P::exitEvidence and P::settledThrough.get(1) == 2 and
+      .expect(P::exitEvidence and P::settledThrough.get(1) == 4 and
         P::settledBasis.get(1) == "session_cgroup" and P::Holds)
       .then(childrenComplete)
       .then(tryComplete("d1"))
@@ -1926,9 +2087,10 @@ module agentsession {
       .then(exCollect("c1"))
       .then(stopRequest)
       .then(cancelForStop("d1"))
+      .then(confirmReaperDrained(1, 1))
       .then(endProcesses(1))
-      .then(deliverReportOne({ inc: 1, generation: 1, request: 1, cutoff: P::cutoffOf(1, 1) }))
-      .expect(P::reportsDelivered != Set() and P::exitEvidence and P::settledThrough.get(1) == 1)
+      .then(deliverDrainedReportOne({ inc: 1, generation: 1, request: 1, cutoff: P::cutoffOf(1, 1) }))
+      .expect(P::reportsDelivered != Set() and P::exitEvidence and P::settledThrough.get(1) == 2)
       .then(childrenComplete)
       .then(tryComplete("d1"))
       .then(completeStop("d1", P::stopCount))
@@ -1981,7 +2143,7 @@ module agentsession {
       .then(replyWith("d1", Set("c1", "c2")))
       .then(sendRun("d1", "c1"))
       .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
-      .expect(P::cutoffOf(1, 1) == 7 and P::rowSeq == 7)
+      .expect(P::cutoffOf(1, 1) == 8 and P::rowSeq == 8)
       .then(exStart)
       .then(procExit("c1"))
       .then(exCollect("c1"))
@@ -1989,20 +2151,20 @@ module agentsession {
       .then(sendRun("d1", "c2"))
       .then(exRun({ kind: "run", call: "c2", calls: Set(), epoch: 1, driver: "d1" }))
       .then(exStart)
-      .expect(P::cutoffOf(1, 1) == 11 and P::lastStart.get(1) == 2 and P::rowSeq == log.length())
+      .expect(P::cutoffOf(1, 1) == 12 and P::lastStart.get(1) == 2 and P::rowSeq == log.length())
       .then(stopRequest)
       .then(cancelForStop("d1"))
       .then(endProcesses(1))
-      .expect(P::reportsSent == Set({ inc: 1, generation: 1, request: 1, cutoff: 11 }))
+      .expect(P::reportsSent == Set({ inc: 1, generation: 1, request: 1, cutoff: 12 }))
       // The start count is not a cutoff, and neither is a number above every row the log holds.
       // The log issued no such challenge, so neither is a report anyone can deliver.
       .expect(not(P::reportsSent.contains({ inc: 1, generation: 1, request: 1, cutoff: 2 })) and
-        not(P::reportsSent.contains({ inc: 1, generation: 1, request: 1, cutoff: 15 })))
-      .then(deliverReportOne({ inc: 1, generation: 1, request: 1, cutoff: 11 }))
-      .expect(P::reportsDelivered == Set({ inc: 1, generation: 1, request: 1, cutoff: 11 }) and Agrees)
+        not(P::reportsSent.contains({ inc: 1, generation: 1, request: 1, cutoff: 16 })))
+      .then(deliverReportOne({ inc: 1, generation: 1, request: 1, cutoff: 12 }))
+      .expect(P::reportsDelivered == Set({ inc: 1, generation: 1, request: 1, cutoff: 12 }) and Agrees)
 
-  // Each generation keeps its own last start. Generation 2 starts `c2` at sequence 20 long after
-  // generation 1 started `c1` at 6, and generation 1's number does not move with it: the record
+  // Each generation keeps its own last start. Generation 2 starts `c2` at sequence 21 long after
+  // generation 1 started `c1` at 7, and generation 1's number does not move with it: the record
   // is keyed by the generation's identity, not by where a call sits now.
   run eachGenerationKeepsItsOwnStartTest =
     init
@@ -2018,22 +2180,23 @@ module agentsession {
       .then(exCollect("c1"))
       .then(stopRequest)
       .then(cancelForStop("d1"))
+      .then(confirmReaperDrained(1, 1))
       .then(endProcesses(1))
-      .then(deliverReportOne({ inc: 1, generation: 1, request: 1, cutoff: 6 }))
+      .then(deliverDrainedReportOne({ inc: 1, generation: 1, request: 1, cutoff: 7 }))
       .then(childrenComplete)
       .then(tryComplete("d1"))
       .then(completeStop("d1", P::stopCount))
       .then(reserveLaunch(""))
       .then(claimLaunch({ call: "", inc: 1, generation: 2, instance: 1 }))
       .then(handoffLaunch({ call: "", inc: 1, generation: 2, instance: 1 }))
-      .expect(P::gen.get(1) == 2 and P::cutoffOf(1, 2) == 0 and P::cutoffOf(1, 1) == 6)
+      .expect(P::gen.get(1) == 2 and P::cutoffOf(1, 2) == 0 and P::cutoffOf(1, 1) == 7)
       .then(clientSend("u2"))
       .then(gwCommit("u2"))
       .then(startTurn("d1"))
       .then(replyWith("d1", Set("c2")))
       .then(sendRun("d1", "c2"))
       .then(exRun({ kind: "run", call: "c2", calls: Set(), epoch: 1, driver: "d1" }))
-      .expect(P::cutoffOf(1, 2) == 20 and P::cutoffOf(1, 1) == 6 and
+      .expect(P::cutoffOf(1, 2) == 21 and P::cutoffOf(1, 1) == 7 and
         P::callGeneration.get("c2") == 2 and Agrees)
 
   // A generation that started nothing answers 0, and that answer is recorded rather than dropped.
@@ -2053,8 +2216,9 @@ module agentsession {
       .then(exCollect("c1"))
       .then(stopRequest)
       .then(cancelForStop("d1"))
+      .then(confirmReaperDrained(1, 1))
       .then(endProcesses(1))
-      .then(deliverReportOne({ inc: 1, generation: 1, request: 1, cutoff: 6 }))
+      .then(deliverDrainedReportOne({ inc: 1, generation: 1, request: 1, cutoff: 7 }))
       .then(childrenComplete)
       .then(tryComplete("d1"))
       .then(completeStop("d1", P::stopCount))
@@ -2065,15 +2229,14 @@ module agentsession {
       .then(endProcesses(1))
       .expect(P::reportsSent.contains({ inc: 1, generation: 2, request: 2, cutoff: 0 }))
       // Generation 1's number answers nothing for generation 2: the log never issued it here.
-      .expect(not(P::reportsSent.contains({ inc: 1, generation: 2, request: 2, cutoff: 6 })))
+      .expect(not(P::reportsSent.contains({ inc: 1, generation: 2, request: 2, cutoff: 7 })))
       .then(deliverReportOne({ inc: 1, generation: 2, request: 2, cutoff: 0 }))
       .expect(P::reportsDelivered.contains({ inc: 1, generation: 2, request: 2, cutoff: 0 }) and Agrees)
 
   // A crash restart registers a new incarnation over the same record directory. Incarnation 1
   // keeps its generation, its reaper, its live child and the record of `c1`; the next Run is
-  // admitted under incarnation 2, generation 1, and its reservation row says so. A replay of
-  // incarnation 1's reservation is not a restart: it returns the receipt the log holds, writes no
-  // row and leaves the incarnation, the watermark and the generation as they are.
+  // admitted under incarnation 2, generation 1, and its reservation row says so. A credential
+  // from the old incarnation no longer returns a receipt.
   run restartOpensNewIncarnationTest =
     init
       .then(acquire("d1"))
@@ -2086,7 +2249,7 @@ module agentsession {
       .then(exCrashWith(false, Set()))
       .expect(P::currentInc == 2 and P::reaperAlive.get(1) and P::gen.get(1) == 1 and
         P::usedGenerations == Set({ inc: 1, generation: 1, instance: 1 }) and
-        P::physicalLive == Set({ call: "c1", inc: 1, generation: 1, instance: 1 }) and
+        P::physicalLive == Set(callRight, { ...callRight, call: "" }) and
         P::records.get("c1") == "starting")
       .then(sendRun("d1", "c2"))
       .then(exRun({ kind: "run", call: "c2", calls: Set(), epoch: 1, driver: "d1" }))
@@ -2094,10 +2257,10 @@ module agentsession {
         P::physicalLive.contains({ call: "c1", inc: 1, generation: 1, instance: 1 }) and
         log[log.length() - 2].kind == "launch_reserved" and log[log.length() - 2].inc == 2 and
         P::Holds and Agrees)
-      .then(dupReserveLaunch({ call: "c1", inc: 1, generation: 1, instance: 1 }))
-      .expect(P::currentInc == 2 and P::lastReserve.get(1) == 1 and P::lastReserve.get(2) == 1 and
+      .expect(P::currentInc == 2 and P::lastReserve.get(1) == 2 and P::lastReserve.get(2) == 2 and
         P::gen.get(1) == 1 and P::gen.get(2) == 1 and log[log.length() - 1].kind == "tool_started" and
         P::Holds and Agrees)
+      .then(dupReserveLaunch(callRight).fail())
 
   // Two Stop requests on one generation. Stop 1's challenge is answered and its stop completes.
   // Stop 2 is a new request, but the generation's reaper is gone and nothing started since, so no
@@ -2117,11 +2280,13 @@ module agentsession {
       .then(exCollect("c1"))
       .then(stopRequest)
       .then(cancelForStop("d1"))
+      // The release handed c1's right off to its child, so only the drain's answer settles it.
+      .then(confirmReaperDrained(1, 1))
       .then(endProcesses(1))
       // The one point a second report under the same identity could appear: checked on its own so
       // a failure here names the identity check and nothing else.
       .expect(P::ReportIdentityUnique)
-      .then(deliverReportOne({ inc: 1, generation: 1, request: 1, cutoff: 6 }))
+      .then(deliverDrainedReportOne({ inc: 1, generation: 1, request: 1, cutoff: 7 }))
       .then(childrenComplete)
       .then(tryComplete("d1"))
       .then(completeStop("d1", P::stopCount))
@@ -2133,7 +2298,7 @@ module agentsession {
       .then(childrenComplete)
       .then(tryComplete("d1"))
       .then(completeStop("d1", P::stopCount))
-      .expect(not(P::stopPending) and P::reportsSent == Set({ inc: 1, generation: 1, request: 1, cutoff: 6 }) and
+      .expect(not(P::stopPending) and P::reportsSent == Set({ inc: 1, generation: 1, request: 1, cutoff: 7 }) and
         P::ReportIdentityUnique and P::Holds and Agrees)
 
   // Two Stops pending at once (`stoptree.go`, `requestStop` appends to `stop_pending`). Each
@@ -2163,21 +2328,24 @@ module agentsession {
       .then(stopRequest)
       // The second request keeps the first one's cut and takes the input that waited since.
       .expect(P::pendingStops == Set(1, 2) and P::stopInputs == Set("u2") and Agrees)
+      // The release handed c1's right off to its child: each request challenges the reaper.
+      .then(confirmReaperDrained(1, 1))
+      .then(confirmReaperDrained(1, 2))
       .then(endProcesses(1))
-      .expect(P::reportsSent == Set({ inc: 1, generation: 1, request: 1, cutoff: 6 },
-          { inc: 1, generation: 1, request: 2, cutoff: 6 }) and P::ReportIdentityUnique)
-      .then(deliverReportOne({ inc: 1, generation: 1, request: 2, cutoff: 6 }))
-      .expect(P::exitEvidence and P::settledThrough.get(1) == 1)
-      .then(deliverReportOne({ inc: 1, generation: 1, request: 1, cutoff: 6 }))
-      .expect(P::settledThrough.get(1) == 1 and countIn(log, e => e.kind == "processes_ended") == 2)
+      .expect(P::reportsSent == Set({ inc: 1, generation: 1, request: 1, cutoff: 7 },
+          { inc: 1, generation: 1, request: 2, cutoff: 7 }) and P::ReportIdentityUnique)
+      .then(deliverDrainedReportOne({ inc: 1, generation: 1, request: 2, cutoff: 7 }))
+      .expect(P::exitEvidence and P::settledThrough.get(1) == 2)
+      .then(deliverDrainedReportOne({ inc: 1, generation: 1, request: 1, cutoff: 7 }))
+      .expect(P::settledThrough.get(1) == 2 and countIn(log, e => e.kind == "processes_ended") == 2)
       .then(childrenComplete)
       .then(tryComplete("d1"))
       .then(completeStop("d1", 2))
       .expect(P::pendingStops == Set(1) and P::settledInputs.contains("u2") and Agrees)
       .then(tryComplete("d1"))
       .then(completeStop("d1", 1))
-      .expect(not(P::stopPending) and P::lastReserve.get(1) == 1 and
-        countIn(log, e => e.kind == "launch_reserved") == 1 and P::ReportIdentityUnique and P::Holds and Agrees)
+      .expect(not(P::stopPending) and P::lastReserve.get(1) == 2 and
+        countIn(log, e => e.kind == "launch_reserved") == 2 and P::ReportIdentityUnique and P::Holds and Agrees)
 
   // The other order. The earlier request's answer settles the incarnation, and both Stops
   // complete on it, the earlier first. The later request's answer keeps its own identity while it
@@ -2198,9 +2366,13 @@ module agentsession {
       .then(stopRequest)
       .then(stopRequest)
       .then(cancelForStop("d1"))
+      // The release handed c1's right off to its child, so the earlier request challenges the
+      // reaper and its answer settles the incarnation. The later request's answer stays the
+      // unchallenged observation below.
+      .then(confirmReaperDrained(1, 1))
       .then(endProcesses(1))
-      .then(deliverReportOne({ inc: 1, generation: 1, request: 1, cutoff: 6 }))
-      .expect(P::exitEvidence and P::settledThrough.get(1) == 1)
+      .then(deliverDrainedReportOne({ inc: 1, generation: 1, request: 1, cutoff: 7 }))
+      .expect(P::exitEvidence and P::settledThrough.get(1) == 2)
       .then(childrenComplete)
       .then(tryComplete("d1"))
       .then(completeStop("d1", 1))
@@ -2208,14 +2380,14 @@ module agentsession {
       .then(tryComplete("d1"))
       .then(completeStop("d1", 2))
       .expect(not(P::stopPending) and
-        P::reportsSent.contains({ inc: 1, generation: 1, request: 2, cutoff: 6 }) and
-        not(P::reportsDelivered.contains({ inc: 1, generation: 1, request: 2, cutoff: 6 })) and
-        // The altered replay: the generation's own start is 6, so another cutoff is refused.
-        not(P::reportAccepted({ inc: 1, generation: 1, request: 2, cutoff: 5 })) and
-        P::reportAccepted({ inc: 1, generation: 1, request: 2, cutoff: 6 }))
-      .then(deliverReportOne({ inc: 1, generation: 1, request: 2, cutoff: 6 }))
-      .expect(P::settledThrough.get(1) == 1 and countIn(log, e => e.kind == "processes_ended") == 2 and
-        P::lastReserve.get(1) == 1 and countIn(log, e => e.kind == "launch_reserved") == 1 and
+        P::reportsSent.contains({ inc: 1, generation: 1, request: 2, cutoff: 7 }) and
+        not(P::reportsDelivered.contains({ inc: 1, generation: 1, request: 2, cutoff: 7 })) and
+        // An observation with the wrong cutoff cannot answer the generation's start at 7.
+        not(P::reportAccepted({ inc: 1, generation: 1, request: 2, cutoff: 6 })) and
+        P::reportAccepted({ inc: 1, generation: 1, request: 2, cutoff: 7 }))
+      .then(deliverReportOne({ inc: 1, generation: 1, request: 2, cutoff: 7 }))
+      .expect(P::settledThrough.get(1) == 2 and countIn(log, e => e.kind == "processes_ended") == 2 and
+        P::lastReserve.get(1) == 2 and countIn(log, e => e.kind == "launch_reserved") == 2 and
         P::ReportIdentityUnique and P::Holds and Agrees)
 
   // Each pending request retires the instance under its own head, so the two group challenges
@@ -2236,6 +2408,7 @@ module agentsession {
       .then(exCollect("c1"))
       .then(stopRequest)
       .then(cancelForStop("d1"))
+      .then(endProcesses(1))
       .then(cgroupRetired(1, 1))
       .then(stopRequest)
       .then(cgroupRetired(1, 2))
@@ -2250,19 +2423,19 @@ module agentsession {
       .expect(not(P::cgroupReportAccepted({ ...P::cgroupReceipt(1, 2), cutoff: P::cgroupReceipt(1, 1).cutoff })) and
         P::cgroupReportAccepted(P::cgroupReceipt(1, 2)))
       .then(deliverCgroupReportOne(P::cgroupReceipt(1, 2)))
-      .expect(P::exitEvidence and P::settledThrough.get(1) == 1 and P::settledBasis.get(1) == "generations")
+      .expect(P::exitEvidence and P::settledThrough.get(1) == 2 and P::settledBasis.get(1) == "generations")
       .then(cgroupKill(1, 1))
       .then(cgroupObserveEmpty(1, 1))
       .then(cgroupEnded(1, 1))
       .then(deliverCgroupReportOne(P::cgroupReceipt(1, 1)))
-      .expect(P::settledThrough.get(1) == 1 and countIn(log, e => e.kind == "processes_ended") == 2)
+      .expect(P::settledThrough.get(1) == 2 and countIn(log, e => e.kind == "processes_ended") == 2)
       .then(childrenComplete)
       .then(tryComplete("d1"))
       .then(completeStop("d1", 1))
       .then(tryComplete("d1"))
       .then(completeStop("d1", 2))
-      .expect(not(P::stopPending) and P::lastReserve.get(1) == 1 and
-        countIn(log, e => e.kind == "launch_reserved") == 1 and P::Holds and Agrees)
+      .expect(not(P::stopPending) and P::lastReserve.get(1) == 2 and
+        countIn(log, e => e.kind == "launch_reserved") == 2 and P::Holds and Agrees)
 
   // A crash during a Run admits in the step itself, so a pending Stop refuses it (P1006) even
   // where the generation rule would admit: here generation 1's reaper is alive. The refusal is
@@ -2301,7 +2474,7 @@ module agentsession {
       .then(stopRequest)
       .expect(P::openRightsIn(1) == Set({ call: "c2", inc: 1, generation: 1, instance: 1 }))
       .then(dupReserveLaunch({ call: "c2", inc: 1, generation: 1, instance: 1 }))
-      .expect(P::lastReserve.get(1) == 2 and countIn(log, e => e.kind == "launch_reserved") == 2 and
+      .expect(P::lastReserve.get(1) == 3 and countIn(log, e => e.kind == "launch_reserved") == 3 and
         P::openRightsIn(1) == Set({ call: "c2", inc: 1, generation: 1, instance: 1 }) and P::Holds and Agrees)
 
   // A reservation no launcher consumed before the Stop is revoked by it. Its replay during the
@@ -2321,7 +2494,7 @@ module agentsession {
       .expect(P::closedLaunch.contains({ call: "c2", inc: 1, generation: 1, instance: 1 }) and
         not(P::claimedLaunch.contains({ call: "c2", inc: 1, generation: 1, instance: 1 })))
       .then(dupReserveLaunch({ call: "c2", inc: 1, generation: 1, instance: 1 }))
-      .expect(P::lastReserve.get(1) == 2 and countIn(log, e => e.kind == "launch_reserved") == 2 and
+      .expect(P::lastReserve.get(1) == 3 and countIn(log, e => e.kind == "launch_reserved") == 3 and
         P::closedLaunch.contains({ call: "c2", inc: 1, generation: 1, instance: 1 }) and P::openRightsIn(1) == Set() and
         P::Holds and Agrees)
       .then(claimLaunch({ call: "c2", inc: 1, generation: 1, instance: 1 }).fail())
@@ -2373,7 +2546,7 @@ module agentsession {
       .then(cgroupEnded(1, P::stopCount))
       .then(deliverCgroupReportOne(P::cgroupReceipt(1, P::stopCount)))
       .expect(P::physicalLive == Set() and P::exitEvidence and
-        P::settledThrough.get(1) == 2 and P::settledBasis.get(1) == "session_cgroup")
+        P::settledThrough.get(1) == 3 and P::settledBasis.get(1) == "session_cgroup")
       .then(childrenComplete)
       .then(tryComplete("d1"))
       .then(completeStop("d1", P::stopCount))
@@ -2435,8 +2608,9 @@ module agentsession {
       .then(reaperDies(1))
       .then(processesLost(1))
       .then(settleUnreachable("d1", "c1", "registration_expired"))
+      .then(reserveLaunch(""))
       .then(reserveLaunch("c2"))
-      .expect(P::lastReserve.get(1) == 2 and P::lastStart.get(1) == 1 and P::lost != Set())
+      .expect(P::lastReserve.get(1) == 4 and P::lastStart.get(1) == 1 and P::lost != Set())
       .then(stopRequest)
       .then(cancelForStop("d1"))
       .then(cgroupRetired(1, P::stopCount))
@@ -2447,7 +2621,7 @@ module agentsession {
       .then(cgroupObserveEmpty(1, P::stopCount))
       .then(cgroupEnded(1, P::stopCount))
       .then(deliverCgroupReportOne(P::cgroupReceipt(1, P::stopCount)))
-      .expect(P::exitEvidence and P::settledThrough.get(1) == 2 and
+      .expect(P::exitEvidence and P::settledThrough.get(1) == 4 and
         P::settledBasis.get(1) == "session_cgroup" and P::Holds)
 
   // The same run, carried past the aggregate: it clears the wait and the stop completes.
@@ -2466,13 +2640,14 @@ module agentsession {
       .then(compact("d1"))
       .then(stopRequest)
       .then(cancelForStop("d1"))
+      .then(endProcesses(1))
       .then(cgroupRetired(1, P::stopCount))
       .then(confirmDrained(1, P::stopCount))
       .then(cgroupKill(1, P::stopCount))
       .then(cgroupObserveEmpty(1, P::stopCount))
       .then(cgroupEnded(1, P::stopCount))
       .then(deliverCgroupReportOne(P::cgroupReceipt(1, P::stopCount)))
-      .expect(P::exitEvidence and P::settledThrough.get(1) == 1 and
+      .expect(P::exitEvidence and P::settledThrough.get(1) == 2 and
         P::settledBasis.get(1) == "generations" and P::Holds)
       .then(childrenComplete)
       .then(tryComplete("d1"))
@@ -2489,6 +2664,7 @@ module agentsession {
       .then(startTurn("d1"))
       .then(replyWith("d1", Set("c1")))
       .then(sendRun("d1", "c1"))
+      .then(bookReaper(1, 1))
       .then(reserveLaunch("c1"))
       .then(stopRequest)
       .then(cancelForStop("d1"))
@@ -2497,8 +2673,1069 @@ module agentsession {
       .then(cgroupKill(1, P::stopCount))
       .then(cgroupObserveEmpty(1, P::stopCount))
       .then(exCrashWith(false, Set()))
-      .expect(P::physicalLive == Set() and P::EmptyAfterChallenge and P::NoLaunchAfterSeal and P::Holds)
+      .expect(P::physicalLive == Set({ call: "", inc: 1, generation: 1, instance: 1 }) and
+        P::EmptyAfterChallenge and P::NoLaunchAfterSeal and P::Holds)
       .then(reserveLaunch("c2").fail())
+
+  // The group chain of a stop whose reaper the log cannot reach. A reaper that still answers
+  // ends through its own report (`stopLiveReaperGroup`): it is outside the instance the kill ends.
+  action stopReaperGroup = stopRequest
+    .then(cgroupRetired(1, 1))
+    .then(confirmDrained(1, 1))
+    .then(cgroupKill(1, 1))
+    .then(cgroupObserveEmpty(1, 1))
+    .then(cgroupEnded(1, 1))
+    .then(deliverCgroupReportOne(P::cgroupReceipt(1, 1)))
+    .then(childrenComplete)
+    .then(tryComplete("d1"))
+    .then(completeStop("d1", 1))
+    .expect(P::Inv and Agrees and not(P::stopPending) and P::retired.contains(1))
+
+  action stopLiveReaperGroup = stopRequest
+    .then(endProcesses(1))
+    .then(cgroupRetired(1, 1))
+    .then(confirmDrained(1, 1))
+    .then(cgroupKill(1, 1))
+    .then(cgroupObserveEmpty(1, 1))
+    .then(cgroupEnded(1, 1))
+    .then(deliverCgroupReportOne(P::cgroupReceipt(1, 1)))
+    .then(childrenComplete)
+    .then(tryComplete("d1"))
+    .then(completeStop("d1", 1))
+    .expect(P::Inv and Agrees and not(P::stopPending) and P::retired.contains(1))
+
+  action reaperGroupStopped = init
+    .then(acquire("d1"))
+    .then(reserveLaunch(""))
+    .then(claimLaunch({ call: "", inc: 1, generation: 1, instance: 1 }))
+    .then(handoffLaunch({ call: "", inc: 1, generation: 1, instance: 1 }))
+    .then(stopLiveReaperGroup)
+
+  run retiredUnstartedReaperAdvancesGenerationTest = init
+    .then(acquire("d1"))
+    .then(reserveLaunch(""))
+    .then(stopReaperGroup)
+    .expect(P::closedLaunch.contains({ call: "", inc: 1, generation: 1, instance: 1 }) and
+      not(P::reaperAlive.get(1)) and P::usedGenerations == Set())
+    .then(reserveLaunch(""))
+    .expect(all {
+      val receipt = log[log.length() - 1]
+      receipt.kind == "launch_reserved" and receipt.inc == 1 and receipt.generation == 2 and receipt.instance == 2,
+      P::gen.get(1) == 2,
+    })
+    .then(claimLaunch({ call: "", inc: 1, generation: 2, instance: 2 }))
+    .then(handoffLaunch({ call: "", inc: 1, generation: 2, instance: 2 }))
+    .expect(P::Inv and Agrees and P::physicalLive == Set({ call: "", inc: 1, generation: 2, instance: 2 }))
+
+  run retiredReaperInstanceRefusesClaimTest = reaperGroupStopped
+    .then(reserveLaunch(""))
+    .expect(P::Inv and Agrees and P::reservedLaunch.contains({ call: "", inc: 1, generation: 2, instance: 2 }))
+    .then(claimLaunch({ call: "", inc: 1, generation: 2, instance: 1 }).fail())
+
+  run continuedReaperUsesFreshInstanceTest = reaperGroupStopped
+    .then(reserveLaunch(""))
+    .expect(all {
+      val receipt = log[log.length() - 1]
+      receipt.kind == "launch_reserved" and receipt.inc == 1 and receipt.generation == 2 and receipt.instance == 2,
+    })
+    .then(claimLaunch({ call: "", inc: 1, generation: 2, instance: 2 }))
+    .then(handoffLaunch({ call: "", inc: 1, generation: 2, instance: 2 }))
+    .expect(all {
+      P::Inv, Agrees, P::instance.get(1) == 2,
+      P::cgroupKilled.exists(r => r.inc == 1 and r.instance == 1),
+      P::physicalLive == Set({ call: "", inc: 1, generation: 2, instance: 2 }),
+    })
+
+  run retiredInstanceRefusesCallReservationTest = reaperGroupStopped
+    .then(clientSend("u1"))
+    .then(gwCommit("u1"))
+    .then(startTurn("d1"))
+    .then(replyWith("d1", Set("c1")))
+    .expect(P::Inv and Agrees and P::retired.contains(1) and P::planned("c1") and not(P::finished("c1")))
+    .then(reserveLaunch("c1").fail())
+
+  run replacementRejectsRetiredKernelCgroupIDTest = reaperGroupStopped
+    .then(clientSend("u1"))
+    .then(gwCommit("u1"))
+    .then(startTurn("d1"))
+    .then(replyWith("d1", Set("c1")))
+    .then(sendRun("d1", "c1"))
+    .then(exCrashWith(false, Set()))
+    .expect(P::currentInc == 2 and P::gen.get(2) == 0 and P::leaseLive and not(P::retired.contains(2)) and Agrees)
+    .then(reserveLaunchIn("", 1, { inc: 1, instance: 1 }).fail())
+
+  // Stop CI run 53211088016, trace_3, before its rejected step 20.
+  action cancelledRunWithOpenGeneration =
+    init
+      .then(acquire("d1"))
+      .then(clientSend("u2"))
+      .then(pause("d1"))
+      .then(driverFenced("d1"))
+      .then(gwCrash)
+      .then(clientSend("u1"))
+      .then(clientSend("u1"))
+      .then(acquire("d1"))
+      .then(gwCommit("u1"))
+      .then(gwAck("u1"))
+      .then(startTurn("d1"))
+      .then(compact("d1"))
+      .then(replyWith("d1", Set("c1", "c2")))
+      .then(sendRun("d1", "c2"))
+      .then(exRun({ kind: "run", call: "c2", calls: Set(), epoch: 2, driver: "d1" }))
+      .then(sendRun("d1", "c1"))
+      .then(gwCancel)
+      .then(exStart)
+      .then(applyCancel("d1"))
+      .expect(oCancelled(1) and P::reaperAlive.get(1) and P::fenceOk(2) and Agrees)
+
+  run cancelledRunCrashWithOpenGenerationRefusesReservationTest =
+    cancelledRunWithOpenGeneration
+      .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 2, driver: "d1" }, Set()).fail())
+
+  run cancelledRunWithOpenGenerationWritesNoReservationTest =
+    cancelledRunWithOpenGeneration
+      .then(exRun({ ...firstRun, epoch: 2 }))
+      .expect(oCancelled(1) and not(oStartedIn("c1")) and P::records.get("c1") == "none" and
+        P::lastReserve.get(1) == 2 and not(P::reservedLaunch.contains(callRight)) and Agrees)
+
+  run cancelledCallRefusesStandaloneReservationTest =
+    cancelledRunWithOpenGeneration
+      .then(reserveLaunch("c1").fail())
+
+  // Stop CI run 53211088016, trace_9, before its rejected step 17.
+  action cancelledRunWithoutOpenGeneration =
+    init
+      .then(acquire("d1"))
+      .then(clientSend("u2"))
+      .then(clientSend("u1"))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(compact("d1"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set()))
+      .then(gwAck("u1"))
+      .then(gwCommit("u2"))
+      .then(gwAck("u2"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c1", "c2")))
+      .then(gwCancel)
+      .then(sendRun("d1", "c2"))
+      .then(applyCancel("d1"))
+      .expect(oCancelled(2) and not(P::reaperAlive.get(1)) and P::fenceOk(1) and Agrees)
+
+  run cancelledRunCrashWithoutOpenGenerationRefusesCallReservationTest =
+    cancelledRunWithoutOpenGeneration
+      .then(exRunCrash({ kind: "run", call: "c2", calls: Set(), epoch: 1, driver: "d1" }, Set()).fail())
+
+  run cancelledRunWithoutOpenGenerationWritesOnlyReaperReservationTest =
+    cancelledRunWithoutOpenGeneration
+      .then(exRunOpensOnly({ ...firstRun, call: "c2" }))
+      .expect(oCancelled(2) and not(oStartedIn("c2")) and P::records.get("c2") == "none" and
+        P::reservedLaunch == Set({ ...callRight, call: "" }) and P::lastReserve.get(1) == 1 and Agrees)
+
+  action queuedRunBeforeReservation =
+    init
+      .then(acquire("d1"))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c1")))
+      .then(sendRun("d1", "c1"))
+
+  run expiredLeaseRefusesRunCrashReservationTest =
+    queuedRunBeforeReservation
+      .then(bookReaper(1, 1))
+      .then(pause("d1"))
+      .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }, Set()).fail())
+
+  run cancelledRunCrashCanConsumeAnExactUnspentReceiptTest =
+    reservedProofPrefix
+      .then(gwCancel)
+      .then(applyCancel("d1"))
+      .expect(oCancelled(1) and not(P::claimedLaunch.contains(callRight)))
+      .then(exRunCrash(firstRun, Set()))
+      .expect(P::currentInc == 2 and P::lastReserve.get(1) == 2 and P::launchOpen(callRight) and
+        not(oStartedIn("c1")) and countIn(log, r => r.kind == "launch_reserved" and r.call == "c1") == 1 and Agrees)
+
+  run expiredLeaseRefusesStandaloneReaperReservationTest =
+    queuedRunBeforeReservation
+      .then(pause("d1"))
+      .then(reserveLaunch("").fail())
+
+  run settledRunRefusesCrashReservationTest =
+    queuedRunBeforeReservation
+      .then(settleLostRun("d1", "c1"))
+      .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }, Set()).fail())
+
+  run duplicateTicketCountedByCrashProbeTest =
+    queuedRunBeforeReservation
+      .then(bookReaper(1, 1))
+      .then(reserveLaunch("c1"))
+      .then(claimLaunch({ call: "c1", inc: 1, generation: 1, instance: 1 }))
+      .expect(P::lastReserve.get(1) == 2 and Agrees)
+      .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }, Set()).fail())
+
+  action queuedRunWithReservedTicket =
+    init
+      .then(acquire("d1"))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c1", "c2")))
+      .then(sendRun("d1", "c1"))
+      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+      .then(exStart)
+      .then(sendRun("d1", "c2"))
+      .then(reserveLaunch("c2"))
+
+  run duplicateTicketCountedByRunProbeTest =
+    queuedRunWithReservedTicket
+      .then(claimLaunch({ call: "c2", inc: 1, generation: 1, instance: 1 }))
+      .then(exRun({ kind: "run", call: "c2", calls: Set(), epoch: 1, driver: "d1" }))
+      .expect(P::lastReserve.get(1) == 3 and not(oStartedIn("c2")) and
+        countIn(log, r => r.kind == "launch_reserved" and r.call == "c2") == 1 and Agrees)
+
+  run duplicateCallCanOpenOnlyReaperTest =
+    queuedRunBeforeReservation
+      .then(exRunCrash(firstRun, Set("c1")))
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .then(sendRun("d2", "c1"))
+      .then(exRunOpensOnly({ ...firstRun, epoch: 2, driver: "d2" }))
+      .expect(P::lastReserve.get(1) == 2 and P::lastReserve.get(2) == 1 and
+        P::reaperAlive.get(2) and not(oStartedIn("c1")) and
+        countIn(log, r => r.kind == "launch_reserved" and r.call == "c1") == 1 and
+        log[log.length() - 1].kind == "launch_reserved" and log[log.length() - 1].call == "" and Agrees)
+
+  run runConsumesUnusedReceiptTest =
+    queuedRunWithReservedTicket
+      .then(exRun({ kind: "run", call: "c2", calls: Set(), epoch: 1, driver: "d1" }))
+      .expect(P::lastReserve.get(1) == 3 and oStartedIn("c2") and
+        P::callAttemptOpen("c2") and
+        countIn(log, r => r.kind == "launch_reserved" and r.call == "c2") == 1 and Agrees)
+      .then(exStart)
+      .expect(P::records.get("c2") == "running" and
+        P::closedLaunch.contains({ call: "c2", inc: 1, generation: 1, instance: 1 }) and Agrees)
+
+  run runCrashConsumesUnusedReceiptTest =
+    queuedRunWithReservedTicket
+      .then(exRunCrash({ kind: "run", call: "c2", calls: Set(), epoch: 1, driver: "d1" }, Set()))
+      .expect(P::lastReserve.get(1) == 3 and not(oStartedIn("c2")) and P::currentInc == 2 and
+        P::claimedLaunch.contains({ call: "c2", inc: 1, generation: 1, instance: 1 }) and P::callAttemptOpen("c2") and
+        countIn(log, r => r.kind == "launch_reserved" and r.call == "c2") == 1 and Agrees)
+
+  run runRefusesRevokedReceiptTest =
+    queuedRunWithReservedTicket
+      .then(stopRequest)
+      .expect(P::closedLaunch.contains({ call: "c2", inc: 1, generation: 1, instance: 1 }) and
+        not(P::claimedLaunch.contains({ call: "c2", inc: 1, generation: 1, instance: 1 })))
+      .then(exRun({ kind: "run", call: "c2", calls: Set(), epoch: 1, driver: "d1" }))
+      .expect(P::lastReserve.get(1) == 3 and not(oStartedIn("c2")) and
+        not(P::claimedLaunch.contains({ call: "c2", inc: 1, generation: 1, instance: 1 })) and Agrees)
+
+  run runWaitsForReaperHandoffTest =
+    queuedRunBeforeReservation
+      .then(reserveLaunch(""))
+      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+      .expect(not(oStartedIn("c1")) and P::reservedLaunch == Set({ call: "", inc: 1, generation: 1, instance: 1 }) and Agrees)
+      .then(claimLaunch({ call: "", inc: 1, generation: 1, instance: 1 }))
+      .then(handoffLaunch({ call: "", inc: 1, generation: 1, instance: 1 }))
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .then(sendRun("d2", "c1"))
+      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 2, driver: "d2" }))
+      .expect(oStartedIn("c1") and P::reservedLaunch.contains({ call: "c1", inc: 1, generation: 1, instance: 1 }) and Agrees)
+
+  run standaloneReservationRecordsLeaseEpochTest = init
+    .then(acquire("d1"))
+    .then(pause("d1"))
+    .then(acquire("d2"))
+    .then(reserveLaunch(""))
+    .expect(log[log.length() - 1] == { ...NO_ENTRY, kind: "launch_reserved", author: "executor",
+      epoch: 2, inc: 1, generation: 1, instance: 1 } and Agrees)
+
+  action launchEndingToolInFirstGeneration = init
+    .then(acquire("d1"))
+    .then(clientSend("u1"))
+    .then(gwCommit("u1"))
+    .then(startTurn("d1"))
+    .then(replyWithEnding("d1", Set("c1"), "c1"))
+    .then(sendRun("d1", "c1"))
+    .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+    .then(exStart)
+
+  action finishTurnThenLoseReaper = procExit("c1")
+    .then(exCollect("c1"))
+    .expect(oStatuses("c1") == Set("ok") and oTurnEnded(1) and oRunning == 0 and
+      P::gen.get(1) == 1 and P::reaperAlive.get(1) and not(P::stopPending) and
+      P::reservedLaunch != Set() and P::reservedLaunch == P::closedLaunch and Agrees)
+    .then(reaperDies(1))
+    .expect(not(P::reaperAlive.get(1)) and P::gen.get(1) == 1 and
+      P::lost == Set() and P::reportsSent == Set() and Agrees)
+
+  run replacementAfterClosedTurnStillRequiresFenceTest =
+    launchEndingToolInFirstGeneration
+      .then(finishTurnThenLoseReaper)
+      .then(processesLost(1))
+      .expect(not(P::stopPending) and P::lost == Set({ inc: 1, generation: 1, instance: 1 }) and
+        countIn(log, r => r.kind == "processes_lost" and r.inc == 1 and r.generation == 1 and r.request == 0) == 1 and Agrees)
+      .then(clientSend("u2"))
+      .then(gwCommit("u2"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c2")))
+      .then(sendRun("d1", "c2"))
+      .then(exRun({ kind: "run", call: "c2", calls: Set(), epoch: 1, driver: "d1" }))
+      .then(exStart)
+      .expect(P::currentInc == 1 and P::gen.get(1) == 2 and P::reaperAlive.get(1) and
+        P::physicalLive.contains({ call: "c2", inc: 1, generation: 2, instance: 1 }) and Agrees)
+      .then(stopRequest)
+      .then(cancelForStop("d1"))
+      // A shared scope cannot supply cgroup evidence for generation 1.
+      .expect(P::stopPending and P::reaperAlive.get(1) and P::lost == Set({ inc: 1, generation: 1, instance: 1 }) and
+        not(P::exitEvidence) and not(P::settledIn(1)) and P::reportsSent == Set() and P::cgroupAccepted == Set() and Agrees)
+      .then(fenceExecutor("d1", 1))
+      .expect(P::fenced.contains(1) and P::physicalLive == Set() and P::exitEvidence and
+        not(P::reaperAlive.get(1)) and P::reportsDelivered == Set() and Agrees)
+      .then(childrenComplete)
+      .then(tryComplete("d1"))
+      .then(completeStop("d1", 1))
+      .expect(not(P::stopPending) and P::stopCompletedAfterFence and P::NoLiveProcessAtStopComplete and Agrees)
+
+  run crashBeforeReaperLossRecordedStillRequiresFenceTest =
+    launchEndingToolInFirstGeneration
+      // A pending Reconcile lets the executor crash after the result commits and the reaper dies.
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .then(finishTurnThenLoseReaper)
+      .expect(P::inbox.contains({ kind: "reconcile", call: "", calls: Set("c1"), epoch: 2, driver: "d2" }))
+      .then(exCrashWith(false, Set()))
+      .expect(P::currentInc == 2 and not(P::reaperAlive.get(1)) and not(P::reaperAlive.get(2)) and
+        P::gen.get(2) == 0 and P::lost == Set() and P::reportsSent == Set() and Agrees)
+      .then(resendReconcile("d2"))
+      .then(exReconcile({ kind: "reconcile", call: "", calls: Set(), epoch: 2, driver: "d2" }))
+      .then(markMayHaveRun("d2"))
+      .expect(P::drvPhase.get("d2") == "active" and P::results.get("c1") == 1 and Agrees)
+      .then(stopRequest)
+      .expect(P::stopPending and not(P::reaperAlive.get(1)) and P::lost == Set() and not(P::exitEvidence))
+      // This is the durable loss record written by the next executor's coverLost path.
+      .then(processesLost(1))
+      .expect(P::lost == Set({ inc: 1, generation: 1, instance: 1 }) and
+        countIn(log, r => r.kind == "processes_lost" and r.inc == 1 and r.generation == 1 and r.request == 1) == 1 and
+        P::reportsSent == Set() and P::cgroupAccepted == Set() and not(P::exitEvidence) and Agrees)
+      .then(childrenComplete)
+      .expect(P::quiescent and not(P::completionReady("d2")))
+      .then(fenceExecutor("d2", 1))
+      .expect(P::fenced.contains(1) and P::physicalLive == Set() and P::exitEvidence and P::results.get("c1") == 1 and Agrees)
+      .then(tryComplete("d2"))
+      .then(completeStop("d2", 1))
+      .expect(not(P::stopPending) and P::stopCompletedAfterFence and P::NoLiveProcessAtStopComplete and Agrees)
+
+  run unresolvedAttemptAfterMachineLossRefusesNewRunTest =
+    queuedRunBeforeReservation
+      .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }, Set()))
+      .then(machineLost)
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .then(sendRun("d2", "c1"))
+      .expect(P::currentInc == 3 and P::records.get("c1") == "none" and P::fenceOk(2) and not(P::stopPending) and Agrees)
+      .then(exRunOpensOnly({ kind: "run", call: "c1", calls: Set(), epoch: 2, driver: "d2" }))
+      .expect(not(oStartedIn("c1")) and not(oFinished("c1")) and
+        countIn(log, r => r.kind == "launch_reserved" and r.call == "c1") == 1 and
+        log[log.length() - 1].kind == "launch_reserved" and log[log.length() - 1].call == "" and
+        P::callAttemptOpen("c1") and P::reaperAlive.get(3) and Agrees)
+      .then(settleLostRun("d2", "c1"))
+      .expect(oStatuses("c1") == Set("may_have_run") and P::callAttemptOpen("c1") and not(P::stopPending) and Agrees)
+      .then(replyWith("d2", Set()))
+      .expect(oTurnEnded(1) and P::callAttemptOpen("c1") and Agrees)
+
+  run abortedAttemptAllowsRunInNewIncarnationTest =
+    queuedRunBeforeReservation
+      .then(reserveLaunch(""))
+      .then(claimLaunch({ call: "", inc: 1, generation: 1, instance: 1 }))
+      .then(handoffLaunch({ call: "", inc: 1, generation: 1, instance: 1 }))
+      .then(reserveLaunch("c1"))
+      .then(claimLaunch({ call: "c1", inc: 1, generation: 1, instance: 1 }))
+      .then(abortLaunch({ call: "c1", inc: 1, generation: 1, instance: 1 }))
+      .expect(P::closedLaunch.contains({ call: "c1", inc: 1, generation: 1, instance: 1 }) and not(P::hasPhysical("c1")) and Agrees)
+      .then(exCrashWith(false, Set()))
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .then(sendRun("d2", "c1"))
+      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 2, driver: "d2" }))
+      .expect(P::currentInc == 2 and oStartedIn("c1") and P::physicalLive.contains({ call: "c1", inc: 2, generation: 1, instance: 1 }) and
+        countIn(log, r => r.kind == "launch_reserved" and r.call == "c1") == 2 and Agrees)
+
+  action runHeldBeforeRelease =
+    queuedRunBeforeReservation
+      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+
+  run keptProofOnResumeTest =
+    queuedRunBeforeReservation
+      .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }, Set()))
+      .then(keepGateProof("c1"))
+      .then(pause("d1"))
+      .expect(P::records.get("c1") == "none" and P::callAttemptOpen("c1") and not(P::leaseLive))
+      .then(exResumeProof("c1"))
+      // The proof writes not_started and closes nothing: the consumed right became a child, and
+      // it stays open for the adoption, the drain or a fence.
+      .expect(oStatuses("c1") == Set("not_started") and P::callAttemptOpen("c1") and P::keptProofs == Set() and
+        not(oStartedIn("c1")) and startList.length() == 0 and Agrees)
+
+  run keptProofOnReconcileTest =
+    runHeldBeforeRelease
+      .then(exCrashWith(false, Set()))
+      .then(keepGateProof("c1"))
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .then(exReconcile({ kind: "reconcile", call: "", calls: Set("c1"), epoch: 2, driver: "d2" }))
+      .expect(P::drvMissing.get("d2") == Set() and P::records.get("c1") == "none" and
+        oStatuses("c1") == Set("not_started") and log[log.length() - 1].epoch == 0 and Agrees)
+      .then(markMayHaveRun("d2"))
+      .expect(oResults("c1") == 1 and oStatuses("c1") == Set("not_started"))
+
+  run keptProofOnEndProcessesTest =
+    queuedRunBeforeReservation
+      .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }, Set()))
+      .then(keepGateProof("c1"))
+      .then(stopRequest)
+      .then(endProcesses(1))
+      .expect(oStatuses("c1") == Set("not_started") and P::callAttemptOpen("c1") and
+        P::reportsSent != Set() and not(P::exitEvidence) and Agrees)
+      // The surviving reaper's report is relayed for an earlier incarnation and discharges
+      // nothing (stop.up.sql 1146-1148); the fence of that incarnation closes the right.
+      .then(fenceExecutor("d1", 1))
+      .expect(not(P::callAttemptOpen("c1")) and P::fenced.contains(1) and P::exitEvidence and Agrees)
+
+  pure val callRight = { call: "c1", inc: 1, generation: 1, instance: 1 }
+
+  action reservedProofPrefix =
+    queuedRunBeforeReservation.then(bookReaper(1, 1)).then(reserveLaunch("c1"))
+
+  pure val firstRun: Cmd = { kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }
+
+  run keptReservedProofNeedsLiveLeaseTest =
+    reservedProofPrefix
+      .then(keepNoForkProof(callRight, firstRun))
+      .then(pause("d1"))
+      .expect(P::callAttemptOpen("c1") and not(oFinished("c1")))
+      .then(exResumeProof("c1").fail())
+
+  run keptReservedProofNeedsCurrentEpochTest =
+    reservedProofPrefix
+      .then(keepNoForkProof(callRight, firstRun))
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .expect(P::leaseLive and P::leaseEpoch == 2 and P::newest == 1)
+      .then(exResumeProof("c1").fail())
+
+  run keptReservedProofWithLiveLeaseTest =
+    reservedProofPrefix
+      .then(keepNoForkProof(callRight, firstRun))
+      .then(exResumeProof("c1"))
+      .expect(not(oStartedIn("c1")) and P::closedLaunch.contains(callRight) and
+        oStatuses("c1") == Set("not_started") and Agrees)
+
+  // The follower forgets the record under the existing result, and the gate's proof closes no
+  // consumed right: the right stays open until the fence of its incarnation.
+  run followerKeepsConsumedRightUnderExistingResultTest =
+    runHeldBeforeRelease
+      .then(exCrashWith(false, Set()))
+      .then(toolwrapGateClosed("c1"))
+      .then(settleUnreachable("d1", "c1", "registration_expired"))
+      .expect(P::callAttemptOpen("c1") and oStatuses("c1") == Set("may_have_run"))
+      .then(exForget("c1"))
+      .expect(P::callAttemptOpen("c1") and P::records.get("c1") == "none" and
+        oStatuses("c1") == Set("may_have_run") and oResults("c1") == 1 and Agrees)
+      .then(stopRequest)
+      .then(fenceExecutor("d1", 1))
+      .expect(not(P::callAttemptOpen("c1")) and oResults("c1") == 1 and P::exitEvidence and Agrees)
+
+  run retryingRunSettlesOlderGateProofTest =
+    queuedRunBeforeReservation
+      .then(exRunCrash(firstRun, Set()))
+      .then(keepGateProof("c1"))
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .then(sendRun("d2", "c1"))
+      .then(exRunOpensOnly({ ...firstRun, epoch: 2, driver: "d2" }))
+      .expect(P::callAttemptOpen("c1") and oStatuses("c1") == Set("not_started") and
+        P::keptProofs == Set() and P::lastReserve.get(2) == 1 and Agrees)
+      // The earlier attempt's consumed right stays open; the fence of its incarnation closes it.
+      .then(stopRequest)
+      .then(fenceExecutor("d2", 1))
+      .expect(not(P::callAttemptOpen("c1")) and P::fenced.contains(1) and Agrees)
+
+  run reconcileRetriesProofSettlementErrorTest =
+    runHeldBeforeRelease
+      .then(exCrashWith(false, Set()))
+      .then(keepGateProof("c1"))
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .then(exReconcileFails({ kind: "reconcile", call: "", calls: Set("c1"), epoch: 2, driver: "d2" }))
+      .expect(P::drvPhase.get("d2") == "reconciling" and P::drvMissing.get("d2") == Set() and
+        P::keptProofs == Set(callRight) and not(oFinished("c1")) and Agrees)
+      .then(exReconcile({ kind: "reconcile", call: "", calls: Set("c1"), epoch: 2, driver: "d2" }))
+      .expect(P::drvMissing.get("d2") == Set() and P::keptProofs == Set() and oStatuses("c1") == Set("not_started") and Agrees)
+
+  run endProcessesSettlesProofWithNoDrainTest =
+    queuedRunBeforeReservation
+      .then(exRunCrash(firstRun, Set()))
+      .then(keepGateProof("c1"))
+      .then(reaperDies(1))
+      .expect(not(P::stopPending) and not(P::reaperAlive.get(1)) and P::callAttemptOpen("c1"))
+      .then(endProcesses(1))
+      .expect(P::reportsSent == Set() and P::keptProofs == Set() and P::callAttemptOpen("c1") and
+        oStatuses("c1") == Set("not_started") and Agrees)
+      .then(stopRequest)
+      .then(fenceExecutor("d1", 1))
+      .expect(not(P::callAttemptOpen("c1")) and P::exitEvidence and Agrees)
+
+  run adoptedHandoffStillBlocksRetryTest =
+    queuedRunBeforeReservation
+      .then(exRunCrash(firstRun, Set("c1")))
+      .then(adoptHandoff(callRight))
+      .expect(P::closedLaunch.contains(callRight) and not(oStartedIn("c1")) and not(oFinished("c1")))
+      .then(bookReaper(2, 1))
+      .then(reserveLaunch("c1").fail())
+
+  run adoptedHandoffSettlesAfterLeaseExpiresTest =
+    queuedRunBeforeReservation
+      .then(exRunCrash(firstRun, Set()))
+      .then(adoptHandoff(callRight))
+      .then(keepGateProof("c1"))
+      .then(pause("d1"))
+      .expect(P::keptProofs == Set(callRight) and P::closedLaunch.contains(callRight) and
+        not(P::leaseLive) and not(oStartedIn("c1")) and not(oFinished("c1")) and Agrees)
+      .then(exResumeProof("c1"))
+      .expect(P::keptProofs == Set() and oStatuses("c1") == Set("not_started") and P::Inv and Agrees)
+
+  action preForkStop =
+    queuedRunBeforeReservation
+      .then(reserveLaunch(""))
+      .then(claimLaunch({ ...callRight, call: "" }))
+      .then(handoffLaunch({ ...callRight, call: "" }))
+      .then(reserveLaunch("c1"))
+      .then(claimLaunch(callRight))
+
+  action reaperReportBeforeForkProof =
+    stopRequest
+      .then(endProcesses(1))
+      .then(deliverReportOne({ inc: 1, generation: 1, request: 1, cutoff: 0 }))
+      .expect(P::callAttemptOpen("c1") and P::settledThrough.get(1) == 0)
+
+  // A kept proof under an existing result writes nothing and closes no consumed right. The
+  // launcher's abort, which proves no clone was made, closes it and settles the incarnation.
+  run keptProofKeepsConsumedRightUnderExistingResultTest =
+    preForkStop
+      .then(settleLostRun("d1", "c1"))
+      .then(reaperReportBeforeForkProof)
+      .then(keepNoForkProof(callRight, firstRun))
+      .then(pause("d1"))
+      .then(exResumeProof("c1"))
+      .expect(oResults("c1") == 1 and oStatuses("c1") == Set("may_have_run") and P::keptProofs == Set() and
+        P::settledThrough.get(1) == 0 and P::callAttemptOpen("c1") and
+        countIn(log, e => e.kind == "evidence_settled") == 0 and Agrees)
+      .then(abortLaunch(callRight))
+      .expect(oResults("c1") == 1 and P::settledThrough.get(1) == 2 and P::closedLaunch.contains(callRight) and
+        log[log.length() - 1].kind == "evidence_settled" and Agrees)
+
+  run keptProofCommitsResultBeforeEvidenceTest =
+    preForkStop
+      .then(reaperReportBeforeForkProof)
+      .then(keepNoForkProof(callRight, firstRun))
+      .then(exResumeProof("c1"))
+      .expect(oResults("c1") == 1 and oStatuses("c1") == Set("not_started") and
+        P::settledThrough.get(1) == 0 and P::callAttemptOpen("c1") and
+        log[log.length() - 1].kind == "tool_result" and Agrees)
+      // The launcher's abort closes the right; the evidence row follows the committed result.
+      .then(abortLaunch(callRight))
+      .expect(P::settledThrough.get(1) == 2 and P::closedLaunch.contains(callRight) and
+        log[log.length() - 2].kind == "tool_result" and
+        log[log.length() - 1].kind == "evidence_settled" and Agrees)
+
+  run releaseFailsAfterToolStartedTest =
+    runHeldBeforeRelease
+      .expect(P::claimedLaunch.contains(callRight) and P::callAttemptOpen("c1"))
+      .then(exReleaseFails)
+      .expect(oStartedIn("c1") and oStatuses("c1") == Set("not_started") and
+        startList.length() == 0 and P::busyCall == "" and P::records.get("c1") == "none" and
+        not(P::callAttemptOpen("c1")) and P::pendingDeath == Set({ inc: 1, instance: 1 }) and Agrees)
+
+  // The supervisor's end hands the consumed right off to the child the reaper made, and its gate
+  // proof writes not_started and closes nothing (executor/executor.go at #21936 e0f869fc). The
+  // handoff owes the drain's evidence for that child's generation: a report that answers no
+  // challenge leaves the incarnation owed and the stop waiting (`agentsession_settle_reaper`,
+  // stop.up.sql lines 1833-1855).
+  run handedOffCallWaitsForDrainTest =
+    runHeldBeforeRelease
+      .then(exReleaseFails)
+      .expect(P::handedOffAttempt(callRight) and P::closedLaunch.contains(callRight) and
+        oStatuses("c1") == Set("not_started") and P::settledThrough.get(1) == 0 and Agrees)
+      .then(stopRequest)
+      .then(cancelForStop("d1"))
+      .then(endProcesses(1))
+      .then(deliverReportOne(P::reaperReceipt(1, 1)))
+      .expect(P::reportsDelivered.contains(P::reaperReceipt(1, 1)) and P::pendingDeath == Set() and
+        P::physicalLive == Set() and P::settledThrough.get(1) == 0 and not(P::exitEvidence) and Agrees)
+
+  run handedOffCallSettlesOnDrainTest =
+    runHeldBeforeRelease
+      .then(exReleaseFails)
+      .then(stopRequest)
+      .then(cancelForStop("d1"))
+      .then(confirmReaperDrained(1, 1))
+      .expect(not(P::exitEvidence))
+      .then(endProcesses(1))
+      .then(deliverDrainedReportOne(P::reaperReceipt(1, 1)))
+      .expect(P::settledThrough.get(1) > 0 and P::exitEvidence and Agrees)
+      .then(childrenComplete)
+      .then(tryComplete("d1"))
+      .then(completeStop("d1", 1))
+      .expect(not(P::stopPending) and P::NoLiveProcessAtStopComplete and Agrees)
+
+  run keptProofSurvivesAnotherRestartTest =
+    runHeldBeforeRelease
+      .then(exCrashWith(false, Set()))
+      .then(keepGateProof("c1"))
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .then(exCrashWith(false, Set()))
+      .expect(P::currentInc == 3 and P::records.get("c1") == "none")
+      .then(exResumeProof("c1"))
+      .expect(oStatuses("c1") == Set("not_started") and Agrees)
+
+  run keptProofLostWithDirectoryTest =
+    runHeldBeforeRelease
+      .then(exCrashWith(false, Set()))
+      .then(keepGateProof("c1"))
+      .then(machineLost)
+      .expect(P::keptProofs == Set() and not(oFinished("c1")))
+      .then(exResumeProof("c1").fail())
+
+  run callHandoffFollowsToolStartedTest =
+    runHeldBeforeRelease
+      .expect(oStartedIn("c1") and P::claimedLaunch.contains(callRight) and P::callAttemptOpen("c1"))
+      .then(exStart)
+      .expect(P::closedLaunch.contains(callRight) and startList.length() == 1 and Agrees)
+
+  run closeDuringRunKeepsConsumedRightTest =
+    runHeldBeforeRelease
+      .then(exCrashWith(false, Set()))
+      .expect(P::callAttemptOpen("c1") and startList.length() == 0 and oStartedIn("c1") and Agrees)
+
+  run unknownGenerationRetriesOriginalAttemptTest =
+    openFirstReaper
+      .then(reaperDies(1))
+      .expect(P::runReaperTicket == { ...callRight, call: "" } and
+        P::nextGeneration(1) == 1 and P::nextGenerationAllowed(1) and not(P::canSpawn(1)))
+      .then(dupReserveLaunch({ ...callRight, call: "" }))
+      .expect(P::lastReserve.get(1) == 1 and Agrees)
+
+  run legacyReportDoesNotAdvanceGenerationTest =
+    launchEndingToolInFirstGeneration
+      .then(procExit("c1"))
+      .then(exCollect("c1"))
+      .then(stopRequest)
+      .then(endProcesses(1))
+      .then(deliverReportOne({ inc: 1, generation: 1, request: 1, cutoff: P::cutoffOf(1, 1) }))
+      .expect(P::reportsDelivered != Set() and P::nextGeneration(1) == 1 and
+        P::nextGenerationAllowed(1) and not(P::canSpawn(1)) and Agrees)
+
+  run drainedGenerationRetiresWithoutLossTest =
+    launchEndingToolInFirstGeneration
+      .then(procExit("c1"))
+      .then(exCollect("c1"))
+      .then(stopRequest)
+      .then(confirmReaperDrained(1, 1))
+      .then(endProcesses(1))
+      .then(deliverDrainedReportOne({ inc: 1, generation: 1, request: 1, cutoff: P::cutoffOf(1, 1) }))
+      .expect(P::lost == Set() and P::nextGeneration(1) == 2 and P::nextGenerationAllowed(1) and Agrees)
+      .then(processesLost(1).fail())
+
+  run challengedReaperReportClosesInsideRightTest =
+    preForkStop
+      .then(stopRequest)
+      .then(confirmReaperDrained(1, 1))
+      .then(endProcesses(1))
+      .then(deliverDrainedReportOne({ inc: 1, generation: 1, request: 1, cutoff: 0 }))
+      .expect(P::closedLaunch.contains(callRight) and
+        P::ticketEvents.exists(e => e.ticket == callRight and e.kind == "discharged" and
+          log[e.seq - 1].kind == "processes_ended") and P::settledThrough.get(1) == 2 and Agrees)
+
+  run unchallengedReaperReportDoesNotCloseRightTest =
+    preForkStop
+      .then(reaperReportBeforeForkProof)
+      .expect(P::callAttemptOpen("c1") and not(P::nextGenerationAllowed(1)) and Agrees)
+
+  // Loss, retirement and a report that answers no challenge discharge nothing (#21936 at
+  // a5eecd74, stop.up.sql lines 1146-1152): the inside right stays owed through each.
+  run lossPreservesInsideRightTest =
+    preForkStop
+      .then(reaperDies(1))
+      .then(processesLost(1))
+      .expect(P::lost == Set({ inc: 1, generation: 1, instance: 1 }) and P::callAttemptOpen("c1") and
+        not(P::ticketEvents.exists(e => e.ticket == callRight and e.kind == "discharged")) and Agrees)
+
+  run retirementPreservesInsideRightTest =
+    preForkStop
+      .then(stopRequest)
+      .then(cgroupRetired(1, 1))
+      .expect(P::retired.contains(1) and P::callAttemptOpen("c1") and
+        not(P::ticketEvents.exists(e => e.ticket == callRight and e.kind == "discharged")) and Agrees)
+
+  // An idle drain (request 0) names no stop, so it covers nothing that is still open: the log
+  // refuses its challenge while an inside right of the generation is open, and issues it once
+  // that right has closed through its own abort.
+  run idleDrainRefusesOpenInsideRightTest =
+    preForkStop
+      .expect(P::callAttemptOpen("c1") and not(P::stopPending) and P::reaperAlive.get(1))
+      .then(confirmReaperDrained(1, 0).fail())
+
+  run idleDrainAfterInsideRightClosesTest =
+    preForkStop
+      .then(abortLaunch(callRight))
+      .then(confirmReaperDrained(1, 0))
+      .expect(P::reaperDrains.exists(d => d.report == P::reaperReceipt(1, 0)) and
+        not(P::callAttemptOpen("c1")) and Agrees)
+
+  run challengedCgroupReportPreservesInsideRightTest =
+    preForkStop
+      .then(stopRequest)
+      .then(endProcesses(1))
+      .then(cgroupRetired(1, 1))
+      .then(confirmDrained(1, 1))
+      .then(cgroupKill(1, 1))
+      .then(cgroupObserveEmpty(1, 1))
+      .then(cgroupEnded(1, 1))
+      .then(deliverCgroupReportOne(P::cgroupReceipt(1, 1)))
+      .expect(P::callAttemptOpen("c1") and P::settledThrough.get(1) == 0 and
+        not(P::ticketEvents.exists(e => e.ticket == callRight and e.kind == "discharged")) and Agrees)
+      .then(abortLaunch(callRight))
+      .expect(not(P::callAttemptOpen("c1")) and P::settledThrough.get(1) == 2 and Agrees)
+
+  run relayedReaperReportPreservesInsideRightTest =
+    preForkStop
+      .then(exCrashWith(false, Set()))
+      .then(stopRequest)
+      .then(confirmReaperDrained(1, 1))
+      .then(endProcesses(1))
+      .then(deliverDrainedReportOne({ inc: 1, generation: 1, request: 1, cutoff: 0 }))
+      .expect(P::reportsDelivered != Set() and P::callAttemptOpen("c1") and P::settledThrough.get(1) == 0 and Agrees)
+
+  run handoffRefusesUnconsumedTicketTest =
+    init
+      .then(acquire("d1"))
+      .then(reserveLaunch(""))
+      .then(handoffLaunch({ ...callRight, call: "" }).fail())
+
+  run handoffRequiresChildIdentityTest =
+    init
+      .then(acquire("d1"))
+      .then(reserveLaunch(""))
+      .then(claimLaunch({ ...callRight, call: "" }))
+      .then(handoffLaunchWithChild({ ...callRight, call: "" }, false).fail())
+
+  run fenceDischargesConsumedTicketTest =
+    preForkStop
+      .then(stopRequest)
+      .then(endProcesses(1))
+      .then(fenceExecutor("d1", 1))
+      .expect(P::closedLaunch.contains(callRight) and
+        P::ticketEvents.exists(e => e.ticket == callRight and e.kind == "discharged" and
+          log[e.seq - 1].kind == "calls_fenced") and Agrees)
+
+  run fenceDischargesReaperBeforeHandoffTest =
+    init
+      .then(acquire("d1"))
+      .then(reserveLaunch(""))
+      .then(claimLaunch({ ...callRight, call: "" }))
+      .then(stopRequest)
+      .expect(P::usedGenerations == Set() and P::openRights(1, 1) != Set())
+      .then(fenceExecutor("d1", 1))
+      .expect(P::openRights(1, 1) == Set() and P::nextGeneration(2) == 1 and
+        P::ticketEvents.exists(e => e.ticket == { ...callRight, call: "" } and e.kind == "discharged" and
+          log[e.seq - 1].kind == "calls_fenced") and Agrees)
+
+  run cloneWithReapedLeafClosesTicketTest =
+    preForkStop
+      .then(closeExecFailed(callRight, 2))
+      .expect(P::closedLaunch.contains(callRight) and
+        P::ticketEvents.exists(e => e.ticket == callRight and e.kind == "exec_failed" and e.leaf == 2) and
+        not(oFinished("c1")) and Agrees)
+
+  run standaloneFailedExecLeavesTicketOpenTest =
+    preForkStop
+      .expect(P::callAttemptOpen("c1"))
+      .then(closeExecFailed(callRight, 0).fail())
+
+  run instanceItselfIsNotAReapedLeafTest =
+    preForkStop
+      .expect(P::callAttemptOpen("c1"))
+      .then(closeExecFailed(callRight, 1).fail())
+
+  run firstGenerationStartsAtOneTest =
+    init
+      .then(acquire("d1"))
+      .expect(P::gen.get(1) == 0 and P::nextGeneration(1) == 1 and P::nextGenerationAllowed(1))
+      .then(reserveLaunch(""))
+      .expect(P::reservedLaunch == Set({ ...callRight, call: "" }) and Agrees)
+
+  run lostGenerationSelectsSuccessorTest =
+    launchEndingToolInFirstGeneration
+      .then(finishTurnThenLoseReaper)
+      .then(processesLost(1))
+      .expect(P::nextGeneration(1) == 2 and P::nextGenerationAllowed(1) and Agrees)
+      .then(reserveLaunch(""))
+      .expect(P::reservedLaunch.contains({ ...callRight, call: "", generation: 2 }) and Agrees)
+
+  action openFirstReaper =
+    init
+      .then(acquire("d1"))
+      .then(reserveLaunch(""))
+      .then(claimLaunch({ ...callRight, call: "" }))
+      .then(handoffLaunch({ ...callRight, call: "" }))
+
+  run dischargedPathRefusesUnreportedToolTest =
+    runHeldBeforeRelease
+      .then(exStart)
+      .expect(P::physicalLive.contains(callRight) and P::closedLaunch.contains(callRight) and
+        P::reportsDelivered == Set() and P::nextGeneration(1) == 1 and Agrees)
+      .then(reserveLaunchAt("", 2).fail())
+
+  run dischargedGenerationLogAcceptsSuccessorTest =
+    openFirstReaper
+      .expect(P::nextGeneration(1) == 1 and not(P::generationLost(1)) and
+        not(P::generationDrained(1)) and P::physicalLive == Set({ ...callRight, call: "" }))
+      .then(reserveLaunchAt("", 2))
+      .expect(P::gen.get(1) == 2 and P::NoToolLeftByDischargedGeneration and P::Inv and Agrees)
+      .then(reserveLaunchAt(P::HELPER, 1).fail())
+
+  run retiredUnstartedReaperAllowsThirdReservationTest =
+    init
+      .then(acquire("d1"))
+      .then(reserveLaunch(""))
+      .then(stopReaperGroup)
+      .then(reserveLaunch(""))
+      .then(claimLaunch({ ...callRight, call: "", generation: 2, instance: 2 }))
+      .then(handoffLaunch({ ...callRight, call: "", generation: 2, instance: 2 }))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c1")))
+      .then(sendRun("d1", "c1"))
+      .then(exRun(firstRun))
+      .expect(P::lastReserve.get(1) == 3 and oStartedIn("c1") and P::Inv and Agrees)
+
+  run helperCannotForkAfterGenerationReportedTest =
+    openFirstReaper
+      .then(reserveLaunch(P::HELPER))
+      .then(claimLaunch({ ...callRight, call: P::HELPER }))
+      .then(stopRequest)
+      .then(endProcesses(1))
+      .expect(P::Inv and Agrees and P::launchOpen({ ...callRight, call: P::HELPER }))
+      .then(handoffLaunch({ ...callRight, call: P::HELPER }).fail())
+
+  run helperCanForkAfterCgroupReportTest =
+    openFirstReaper
+      .then(reserveLaunch(P::HELPER))
+      .then(claimLaunch({ ...callRight, call: P::HELPER }))
+      .then(stopRequest)
+      .then(cgroupRetired(1, 1))
+      .then(confirmDrained(1, 1))
+      .then(cgroupKill(1, 1))
+      .then(cgroupObserveEmpty(1, 1))
+      .then(cgroupEnded(1, 1))
+      .then(deliverCgroupReportOne(P::cgroupReceipt(1, 1)))
+      .expect(P::Inv and Agrees and P::reaperAlive.get(1) and
+        P::launchOpen({ ...callRight, call: P::HELPER }) and not(P::exitEvidence))
+      .then(handoffLaunch({ ...callRight, call: P::HELPER }))
+      .expect(P::physicalLive.contains({ ...callRight, call: P::HELPER }) and
+        P::closedLaunch.contains({ ...callRight, call: P::HELPER }) and not(P::exitEvidence) and P::Inv and Agrees)
+
+  action bookReaper(i: int, g: int): bool =
+    reserveLaunch("")
+      .then(claimLaunch({ call: "", inc: i, generation: g, instance: 1 }))
+      .then(handoffLaunch({ call: "", inc: i, generation: g, instance: 1 }))
+
+  action replaceIdleReaper(i: int, g: int): bool =
+    confirmReaperDrained(i, 0)
+      .then(endIdleGeneration(i))
+      .then(deliverDrainedReportOne({ inc: i, generation: g, request: 0, cutoff: P::cutoffOf(i, g) }))
+      .then(bookReaper(i, g + 1))
+
+  action reportForOverlappingStop(i: int, k: int): bool =
+    deliverDrainedReportOne(P::reaperReceipt(i, k))
+      .then(deliverReportOne(P::reaperReceipt(i, k)))
+      .then(cgroupRetired(i, k))
+      .then(confirmDrained(i, k))
+      .then(cgroupKill(i, k))
+      .then(cgroupObserveEmpty(i, k))
+      .then(cgroupEnded(i, k))
+      .then(deliverCgroupReportOne(P::cgroupReceipt(i, k)))
+
+  action drainForOverlappingStops(i: int): bool =
+    confirmReaperDrained(i, 1)
+      .then(confirmReaperDrained(i, 2))
+      .then(endProcesses(i))
+      .then(reportForOverlappingStop(i, 1))
+      .then(reportForOverlappingStop(i, 2))
+      .then(fenceExecutor("d2", i))
+
+  action overlappingStopReportPrefix =
+    openFirstReaper
+      .then(replaceIdleReaper(1, 1))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c1")))
+      .then(sendRun("d1", "c1"))
+      .then(exRun(firstRun))
+      .then(exStart)
+      .then(procExit("c1"))
+      .then(exCollect("c1"))
+      .then(replyWith("d1", Set()))
+      .then(compact("d1"))
+      .then(confirmReaperDrained(1, 0))
+      .then(endIdleGeneration(1))
+      .then(deliverDrainedReportOne({ inc: 1, generation: 2, request: 0, cutoff: P::cutoffOf(1, 2) }))
+      .then(clientSend("u2"))
+      .then(gwCommit("u2"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c2")))
+      .then(sendModel("d1", "a1"))
+      .then(sendRun("d1", "c2"))
+
+  run duplicateReportsCommitOneRowPerChallengeTest =
+    overlappingStopReportPrefix
+      .then(exRun({ ...firstRun, call: "c2" }))
+      .then(exCrashWith(false, Set()))
+      .then(gwCancel)
+      .then(applyCancel("d1"))
+      .then(bookReaper(2, 1))
+      .then(replaceIdleReaper(2, 1))
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .then(exCrashWith(false, Set()))
+      .then(resendReconcile("d2"))
+      .then(exReconcile({ kind: "reconcile", call: "", calls: Set("c2"), epoch: 2, driver: "d2" }))
+      .then(markMayHaveRun("d2"))
+      .then(bookReaper(3, 1))
+      .then(replaceIdleReaper(3, 1))
+      .then(stopRequest)
+      .then(stopRequest)
+      .then(finishStoppedAttempt("d2", "a1", 1, true, false))
+      .then(drainForOverlappingStops(1))
+      .then(drainForOverlappingStops(2))
+      .then(drainForOverlappingStops(3))
+      .then(childrenComplete)
+      .then(tryComplete("d2"))
+      .then(completeStop("d2", 1))
+      .then(tryComplete("d2"))
+      .then(completeStop("d2", 2))
+      .expect(countIn(log, r => r.kind == "processes_ended" and r.request != 0 and r.instance == 0) == 6 and
+        P::pendingStops == Set() and P::Inv and Agrees)
+
+  run refusesLegacyBeforeChallengedDeliveryTest =
+    preForkStop
+      .then(stopRequest)
+      .then(confirmReaperDrained(1, 1))
+      .then(endProcesses(1))
+      .then(deliverReportOne(P::reaperReceipt(1, 1)).fail())
+
+  run noCallReservationWithoutRecordedGenerationTest =
+    queuedRunBeforeReservation
+      .then(reserveLaunch("c1").fail())
+
+  run claimRefusesPriorIncarnationReaperTest =
+    queuedRunBeforeReservation
+      .then(reserveLaunch(""))
+      .then(exCrashWith(false, Set()))
+      .then(claimLaunch({ ...callRight, call: "" }).fail())
+
+  run insideRightNeedsHandedOffReaperTest =
+    queuedRunBeforeReservation
+      .then(reserveLaunch(""))
+      .then(reserveLaunch("c1"))
+      .then(claimLaunch(callRight).fail())
+
+  run replayReceiptRefusesPriorIncarnationTest =
+    queuedRunBeforeReservation
+      .then(reserveLaunch(""))
+      .then(exCrashWith(false, Set()))
+      .then(dupReserveLaunch({ ...callRight, call: "" }).fail())
+
+  run receiptRechecksCallWorkspaceAfterLeaseExpiresTest =
+    reservedProofPrefix
+      .then(pause("d1"))
+      .then(dupReserveLaunch(callRight))
+      .then(dupReserveLaunch(callRight))
+      .expect(P::lastReserve.get(1) == 2 and not(P::leaseLive) and P::dupLaunch == Set(callRight) and Agrees)
+      .then(dupReserveLaunchWithWorkspace(callRight, false).fail())
+
+  run firstRunRecordsReaperBeforeCallTest =
+    runHeldBeforeRelease
+      .expect(P::closedLaunch.contains({ ...callRight, call: "" }) and P::callAttemptOpen("c1") and
+        log[log.length() - 3].kind == "launch_reserved" and log[log.length() - 3].call == "" and
+        log[log.length() - 2].kind == "launch_reserved" and log[log.length() - 2].call == "c1" and Agrees)
+
+  run firstRunCrashRecordsReaperBeforeCallTest =
+    queuedRunBeforeReservation
+      .then(exRunCrash(firstRun, Set()))
+      .expect(P::closedLaunch.contains({ ...callRight, call: "" }) and P::callAttemptOpen("c1") and
+        log[log.length() - 2].kind == "launch_reserved" and log[log.length() - 2].call == "" and
+        log[log.length() - 1].kind == "launch_reserved" and log[log.length() - 1].call == "c1" and Agrees)
+
+  // The follower collects the gate's not_started, and the proof closes no consumed right: the
+  // right stays open until the fence of its incarnation.
+  run followerKeepsConsumedRightWhenCollectingTest =
+    queuedRunBeforeReservation
+      .then(exRunCrash(firstRun, Set()))
+      .then(toolwrapGateClosed("c1"))
+      .expect(P::callAttemptOpen("c1"))
+      .then(exCollect("c1"))
+      .expect(P::callAttemptOpen("c1") and oStatuses("c1") == Set("not_started") and Agrees)
+      .then(stopRequest)
+      .then(fenceExecutor("d1", 1))
+      .expect(not(P::callAttemptOpen("c1")) and oStatuses("c1") == Set("not_started") and P::exitEvidence and Agrees)
+
+  run idleDrainSelectsSuccessorOnlyAfterDeliveryTest =
+    openFirstReaper
+      .then(confirmReaperDrained(1, 0))
+      .then(endIdleGeneration(1))
+      .expect(P::nextGeneration(1) == 1 and not(P::canSpawn(1)))
+      .then(deliverDrainedReportOne({ inc: 1, generation: 1, request: 0, cutoff: 0 }))
+      .expect(P::nextGeneration(1) == 2 and P::generationDrained(1) and P::lost == Set() and Agrees)
+
+  run drainedCachedGenerationRefusesCallReservationTest =
+    openFirstReaper
+      .then(confirmReaperDrained(1, 0))
+      .then(endIdleGeneration(1))
+      .then(deliverDrainedReportOne({ inc: 1, generation: 1, request: 0, cutoff: 0 }))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c1")))
+      .expect(P::leaseLive and P::reservableCall("c1") and P::canSpawn(1))
+      .then(reserveLaunch("c1").fail())
+
+  run stopSupersedesIdleDrainTest =
+    openFirstReaper
+      .then(confirmReaperDrained(1, 0))
+      .then(endIdleGeneration(1))
+      .then(stopRequest)
+      .expect(P::reaperDrains == Set() and P::nextGeneration(1) == 1 and Agrees)
+      .then(deliverDrainedReportOne({ inc: 1, generation: 1, request: 0, cutoff: 0 }).fail())
+
+  run clonedHelperCanCloseOnEmptyLeafTest =
+    init
+      .then(acquire("d1"))
+      .then(reserveLaunch(""))
+      .then(claimLaunch({ ...callRight, call: "" }))
+      .then(handoffLaunch({ ...callRight, call: "" }))
+      .then(reserveLaunch(P::HELPER))
+      .then(claimLaunch({ ...callRight, call: P::HELPER }))
+      .then(closeExecFailed({ ...callRight, call: P::HELPER }, 2))
+      .expect(P::closedLaunch.contains({ ...callRight, call: P::HELPER }) and Agrees)
 }
 
 // The module of the sampled runs: the witnesses, the holds again on Quint's evaluator, and the
@@ -2522,6 +3759,8 @@ module agentsessionSim {
   val NoTurnFromInputAfterStop = P::NoTurnFromInputAfterStop
   val NoLiveProcessAtStopComplete = P::NoLiveProcessAtStopComplete
   val NoStartInRetiredInstance = P::NoStartInRetiredInstance
+  val GenerationAdmissionFollowsEvidence = P::GenerationAdmissionFollowsEvidence
+  val NoToolLeftByDischargedGeneration = P::NoToolLeftByDischargedGeneration
   val NoUnticketedFork = P::NoUnticketedFork
   val NoLaunchAfterSeal = P::NoLaunchAfterSeal
   val NoUnchallengedDrain = P::NoUnchallengedDrain
@@ -2569,6 +3808,8 @@ module agentsessionTlc {
   val NoTurnFromInputAfterStop = P::NoTurnFromInputAfterStop
   val NoLiveProcessAtStopComplete = P::NoLiveProcessAtStopComplete
   val NoStartInRetiredInstance = P::NoStartInRetiredInstance
+  val GenerationAdmissionFollowsEvidence = P::GenerationAdmissionFollowsEvidence
+  val NoToolLeftByDischargedGeneration = P::NoToolLeftByDischargedGeneration
   val NoUnticketedFork = P::NoUnticketedFork
   val NoLaunchAfterSeal = P::NoLaunchAfterSeal
   val NoUnchallengedDrain = P::NoUnchallengedDrain
@@ -2597,7 +3838,7 @@ module agentsessionTlc {
   val View = (
     (P::pending, P::toAck, P::acked, P::sends, P::cancelSent, P::leaseEpoch, P::leaseLive),
     (P::drvEpoch, P::drvPhase, P::drvSent, P::drvKilled, P::drvMissing),
-    (P::inbox, P::busyCall, P::busyEpoch, P::newest, P::records),
+    (P::inbox, P::busyCall, P::busyEpoch, P::newest, P::records, P::keptProofs),
     (P::inputs, P::unseen, P::turns, P::turnOver, P::cancelAsked, P::cancelledTurns),
     (P::planTurn, P::replyNo, P::plannedBefore, P::doneBefore, P::plans),
     (P::startEpoch, P::startCancelled, P::results, P::statuses, P::maxEpoch, P::unfenced, P::unreachableSettled),
@@ -2611,7 +3852,8 @@ module agentsessionTlc {
      (P::reportsSent, P::reportsDelivered, P::fenced, P::callInc, P::callGeneration, P::callInstance, P::physicalLive),
      (P::instance, P::retired, P::retirements, P::cgroupKilled, P::cgroupEmpty, P::cgroupSent, P::cgroupAccepted, P::badStopComplete, P::badRetiredStart),
      (P::reservedLaunch, P::claimedLaunch, P::closedLaunch, P::dupLaunch, P::badLaunch, P::badDrain, P::drainIssued),
-     (P::lastReserve, P::drainCovers, P::settledThrough, P::settledBasis, P::rowSeq, P::genStarts)),
+     (P::lastReserve, P::drainCovers, P::settledThrough, P::settledBasis, P::rowSeq, P::genStarts,
+      P::ticketEvents, P::reaperDrains, P::drainedGenerations)),
   )
   // Every driver-keyed map, and each command's driver, with d1 and d2 swapped.
   val Swapped = (
@@ -2623,7 +3865,7 @@ module agentsessionTlc {
       P::drvKilled.keys().mapBy(d => P::drvKilled.get(swap(d))),
       P::drvMissing.keys().mapBy(d => P::drvMissing.get(swap(d))),
     ),
-    (P::inbox.map(m => { ...m, driver: swap(m.driver) }), P::busyCall, P::busyEpoch, P::newest, P::records),
+    (P::inbox.map(m => { ...m, driver: swap(m.driver) }), P::busyCall, P::busyEpoch, P::newest, P::records, P::keptProofs),
     View._4, View._5, View._6, View._7, View._8,
   )
 

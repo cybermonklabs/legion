@@ -1,0 +1,11 @@
+--- a/tests/models/agentsession/protocol_executor.qnt
++++ b/tests/models/agentsession/protocol_executor.qnt
+@@ -509,7 +509,7 @@ module protocol_executor {
+   def runCrashPicks(cmd: Cmd): Set[Set[str]] = startingIn(runCrashRecords(cmd)).powerset()
+ 
+   def reservableCall(c: str): bool =
+-    planned(c) and not(cancelled(turnOf(c))) and not(startedIn(c)) and not(finished(c))
++    planned(c) and not(startedIn(c)) and not(finished(c))
+ 
+   // An unresolved right may still fork. A handed-off child can have an unopened gate.
+   def callAttemptOpen(c: str): bool =

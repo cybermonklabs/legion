@@ -1,0 +1,12 @@
+# generation-reuses-lost refutes lostGenerationSelectsSuccessorTest.
+--- a/tests/models/agentsession/protocol_executor.qnt
++++ b/tests/models/agentsession/protocol_executor.qnt
+@@ -13,7 +13,7 @@
+ 
+   def nextGeneration(i: int): int =
+     if (gen.get(i) == 0) 1
+-    else if (generationLost(i) or generationDrained(i)) gen.get(i) + 1
++    else if (generationDrained(i)) gen.get(i) + 1
+     else gen.get(i)
+   def nextInstance(i: int): int = if (retired.contains(i)) instance.get(i) + 1 else instance.get(i)
+   // The admission a Run command would take: one call, this incarnation, and the generation and
