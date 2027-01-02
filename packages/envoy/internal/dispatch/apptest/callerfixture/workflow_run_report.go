@@ -7,5 +7,6 @@ import (
 )
 
 const (
-	ReportWriteRow = "PUT /api/v2" + apitest.RunReportSubmissionPattern
+	ReportWriteRow         = "PUT /api/v2" + apitest.RunReportSubmissionPattern
+	InternalReportWriteRow = "POST /api/internal" + apitest.RunReportSubmissionPattern
 )

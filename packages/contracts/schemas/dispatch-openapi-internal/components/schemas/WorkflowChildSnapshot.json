@@ -29,11 +29,11 @@
     }
   },
   "required": [
+    "task_key",
+    "labeled",
     "issue",
     "status",
-    "open",
-    "task_key",
-    "labeled"
+    "open"
   ],
   "type": "object"
 }
