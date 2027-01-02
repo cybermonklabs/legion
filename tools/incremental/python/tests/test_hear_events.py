@@ -210,7 +210,7 @@ def test_after_a_load_a_look_is_no_more_than_pythons_own(tmp_path: pathlib.Path,
 CRATE = pathlib.Path(__file__).parent.parent
 READS_MANY = """
 import concurrent.futures, contextlib, functools, importlib, json, os, pathlib, shutil, struct, subprocess, sys
-import threading, types
+import threading, time, types
 has_table, library, stages, given = json.loads(sys.argv[1])
 import incremental_python
 import incremental_watch as watch
@@ -327,6 +327,33 @@ for at, names in [(".", ["table.txt"]), ("data", ["one.txt", "two.txt"]), ("..",
     {}
     reads(*names)
 """
+# The system leaves a process in its directory where somebody gives that another name. What is then at the old one is another.
+AS_IT_IS_RENAMED = """
+def goes():
+    for name in "first", "second", "third", "fourth":
+        if name == "third":
+            {}
+        open(name).read()
+os.chdir(at)
+{}
+os.chdir("..")
+"""
+RENAMES = "mv ../data ../moved; mkdir ../data; for name in third fourth; do printf decoy > ../data/$name; done"
+BY_A_PROGRAM = f"subprocess.run(['sh', '-c', {RENAMES!r}], check=True)"
+BY_OTHERS = """by_others(os.rename, root + "/data", root + "/moved")"""
+RENAMED = {
+    "by a program": ("data", AS_IT_IS_RENAMED.format(BY_A_PROGRAM, "goes()")),
+    "by somebody else": ("data", AS_IT_IS_RENAMED.format(BY_OTHERS, "goes()")),
+    "by somebody else, and made anew": (
+        "data",
+        AS_IT_IS_RENAMED.format(
+            BY_OTHERS + "; by_others(shutil.copytree, root + '/moved', root + '/data')", "goes()"
+        ),
+    ),
+    "by the stage": ("data", AS_IT_IS_RENAMED.format("os.rename('../data', '../moved')", "goes()")),
+    "with one above it": ("data/deep", AS_IT_IS_RENAMED.format(BY_OTHERS, "goes(); os.chdir('..')")),
+    "as a thread reads": ("data", AS_IT_IS_RENAMED.format(BY_OTHERS, "in_a_thread(goes)")),
+}
 # Each is what one stage after the other does, all of them in one process. `reads` opens first.txt and then the others from one
 # place in its code, so that the table has these.
 STAGES = {
@@ -439,6 +466,15 @@ STAGES = {
         "while C.fts_read(walk): here()\n"
         "C.fts_close(walk)",
     ],
+    **{
+        f"from a directory that is renamed {how}": [
+            f"at = {at!r}\n"
+            "for name in 'first', 'second', 'third', 'fourth': by_others(put, f'{at}/{name}', name)\n"
+            "by_others(time.sleep, 0.05)",
+            text,
+        ]
+        for how, (at, text) in RENAMED.items()
+    },
     "and then written": ["reads('table.txt'); put('table.txt', 'new')"],
     "and then added to": ["reads('table.txt'); put('table.txt', 'new', 'a')"],
     "and then changed in place": ["reads('table.txt'); put('table.txt', 'new', 'r+')"],
@@ -755,6 +791,16 @@ has_look.value = 1
 """
     (_, record), _, _ = records_of(project("one"), library, [hands_out_slots, comes_last], has_table=True)
     assert record["as_of"] == {"data/one.txt": False}
+
+
+@pytest.mark.parametrize("how", RENAMED)
+def test_what_is_read_from_a_renamed_directory_is_named_where_it_is(how: str, project: Any, library: str) -> None:
+    at, _ = RENAMED[how]
+    stages = STAGES[f"from a directory that is renamed {how}"]
+    (_, record), _, _ = records_of(project("one"), library, stages, has_table=True)
+    now = at.replace("data", "moved")
+    assert {f"{now}/third", f"{now}/fourth"} <= {*record["files"]}
+    assert not {f"{at}/third", f"{at}/fourth"} & {*record["files"]}
 
 
 def test_a_file_that_only_an_import_read_is_named_beside_the_others_of_its_directory(

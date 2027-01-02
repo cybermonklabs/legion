@@ -54,9 +54,6 @@ type Beside = (u32, Vec<(Py<PyAny>, Py<PyAny>, c_int)>);
 /// `watch_look` of the library that hears C code: looks past that library, and tells it that the next open of this name which
 /// Python announces is one of which nothing more has to be found out. 0 where no regular file is at the name itself.
 type LookAt = unsafe extern "C" fn(*const c_char, *mut i64) -> c_int;
-/// `watch_moves` of that library: another number each time that the directory of this process can be another one than before,
-/// and 0 where nobody can tell.
-type Moves = unsafe extern "C" fn() -> u64;
 /// `watch_waits` of that library: as `watch_look`, but the look is the one that Python makes of what it opens then. 0 where
 /// nobody could hear that.
 type Waits = unsafe extern "C" fn(*const c_char, *const Slot) -> c_int;
@@ -64,7 +61,6 @@ type Waits = unsafe extern "C" fn(*const c_char, *const Slot) -> c_int;
 #[derive(Clone, Copy)]
 struct Library {
     look: LookAt,
-    moves: Moves,
     waits: Waits,
 }
 
@@ -194,8 +190,6 @@ struct Table {
     late: Vec<Taken>,
     way: Vec<usize>,
     path: String,
-    /// The directory of this process with a slash behind it, and what `Moves` said as it was asked for.
-    here: (u64, String),
 }
 
 impl Table {
@@ -430,28 +424,23 @@ fn is_odd(path: &[u8]) -> bool {
     })
 }
 
-/// The directory of this process, with a slash behind it.
-fn directory() -> Option<String> {
-    let mut room = [0u8; 4096];
-    // SAFETY: it writes no more than it is told that there is room for, with a zero at the end.
-    let at = unsafe { libc::getcwd(room.as_mut_ptr().cast(), room.len()) };
-    if at.is_null() || room[0] != b'/' {
-        return None;
-    }
-    let path = CStr::from_bytes_until_nul(&room).ok()?.to_str().ok()?;
-    Some(format!("{path}/"))
-}
-
-/// Puts the whole path of `name` into `path`, as `_places.whole` gives it, where `here` is the directory of this process, with
-/// `moves` as the library has it now. Not where that takes a look at what is on the way, or where the name cannot be one of a
-/// file.
-fn whole(name: &str, path: &mut String, here: &mut (u64, String), moves: u64) -> Option<()> {
+/// Puts the whole path of `name` into `path`, as `_places.whole` gives it. Not where that takes a look at what is on the way,
+/// or where the name cannot be one of a file.
+fn whole(name: &str, path: &mut String) -> Option<()> {
     path.clear();
     if !name.starts_with('/') {
-        if moves == 0 || here.0 != moves {
-            *here = (moves, directory()?);
+        // Asked for each name: whoever renames the directory of this process, or one above it, moves it without a word.
+        let mut room = MaybeUninit::<[c_char; 4096]>::uninit();
+        // SAFETY: it writes no more than it is told that there is room for, with a zero at the end.
+        let here = unsafe {
+            let at = libc::getcwd(room.as_mut_ptr().cast(), size_of_val(&room));
+            (!at.is_null()).then(|| CStr::from_ptr(at))?.to_str().ok()?
+        };
+        if !here.starts_with('/') {
+            return None;
         }
-        path.push_str(&here.1);
+        path.push_str(here);
+        path.push('/');
     }
     path.push_str(name);
     if is_odd(path.as_bytes()) {
@@ -600,9 +589,7 @@ impl Reads {
         hook: *mut c_void,
     ) -> Option<bool> {
         let (text, name) = unsafe { self.plain_name(given)? };
-        // SAFETY: it takes nothing and cannot fail.
-        let moves = locked(&self.library).map_or(0, |library| unsafe { (library.moves)() });
-        whole(name, &mut table.path, &mut table.here, moves)?;
+        whole(name, &mut table.path)?;
         let path = std::mem::take(&mut table.path);
         let is_heard = unsafe { self.puts_down(table, py, &path, text, new, hook) };
         table.path = path;
@@ -846,18 +833,17 @@ impl Reads {
     }
 
     /// From now on, with nothing known, for a stage that the callers of this start. `library` has the addresses of the library's
-    /// `watch_look`, `watch_moves` and `watch_waits`, None where there is none.
-    fn begins(&self, py: Python, library: Option<(usize, usize, usize)>) {
+    /// `watch_look` and `watch_waits`, None where there is none.
+    fn begins(&self, py: Python, library: Option<(usize, usize)>) {
         let table = Table {
             outer: outer(py),
             ..Table::default()
         };
         let before = std::mem::replace(&mut *locked(&self.table), table);
         // SAFETY: the host gives the addresses of these functions, and the library stays loaded.
-        *locked(&self.library) = library.map(|(look, moves, waits)| unsafe {
+        *locked(&self.library) = library.map(|(look, waits)| unsafe {
             Library {
                 look: std::mem::transmute::<usize, LookAt>(look),
-                moves: std::mem::transmute::<usize, Moves>(moves),
                 waits: std::mem::transmute::<usize, Waits>(waits),
             }
         });

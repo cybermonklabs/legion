@@ -3060,14 +3060,6 @@ static __thread struct {
     int flags;
 } walking __attribute__((tls_model("initial-exec")));
 
-// How often this process went into another directory, for whoever keeps the name of the one where it is; and how many of the
-// calls that go into one have not ended.
-static _Atomic uint64_t moves = 1, moving;
-static void moves_on(void) { atomic_fetch_add(&moving, 1); }
-static void has_moved(void) { atomic_fetch_add(&moves, 1), atomic_fetch_sub(&moving, 1); }
-/// Another number each time that the directory of this process can be another one than before. 0 where nobody can tell.
-OUT uint64_t watch_moves(void) { return atomic_load(&moving) ? 0 : atomic_load(&moves); }
-
 static int walked(const char *path, int flag, int answer, const struct FTW *f) {
     int goes_there = f && (walking.flags & FTW_CHDIR);
     const char *at = goes_there ? path + f->base : path;
@@ -3085,10 +3077,9 @@ static int walk_new(const char *path, const struct stat *s, int flag, struct FTW
 }
 #define WALK(function_, flags_, path_, ...) \
     __typeof__(walking) before = walking; \
-    moves_on(); \
     walking.function = (void *)function_, walking.flags = flags_; \
     int answer = real_(path_, __VA_ARGS__); \
-    walking = before, has_moved(); \
+    walking = before; \
     if (answer == -1) failed_at(errno, 0, 0, AT_FDCWD, path_, NULL); \
     else note_at('l', LOOKS, AT_FDCWD, path_, NULL); \
     return answer
@@ -3136,7 +3127,6 @@ ENTRY(fts_read, MUCH)
 ENTRY(fts64_read, MUCH)
 FTSENT *fts_read(FTS *f) {
     REAL(fts_read, NULL);
-    if (!(f->fts_options & FTS_NOCHDIR)) moves_on();  // for good: nobody hears where it goes as it ends
     FTSENT *e = real_(f);
     if (e && e->fts_info == FTS_D) note_at('d', LISTS, AT_FDCWD, e->fts_accpath, NULL);
     else if (e && is_shut(e->fts_info, e->fts_errno)) note_rights(X_OK, 0, 0, 0, AT_FDCWD, e->fts_accpath, NULL);
@@ -3146,7 +3136,6 @@ FTSENT *fts_read(FTS *f) {
 }
 FTSENT64 *fts64_read(FTS64 *f) {
     REAL(fts64_read, NULL);
-    if (!(f->fts_options & FTS_NOCHDIR)) moves_on();
     FTSENT64 *e = real_(f);
     if (e && e->fts_info == FTS_D) note_at('d', LISTS, AT_FDCWD, e->fts_accpath, NULL);
     else if (e && is_shut(e->fts_info, e->fts_errno)) note_rights(X_OK, 0, 0, 0, AT_FDCWD, e->fts_accpath, NULL);
@@ -3429,14 +3418,12 @@ int remove(const char *p) {
 // chdir: the directory, l, where it worked, by its path from the directory that it left, which is read before; where it
 // failed, what that depended on.
 static char *chdir_leaves(void) {
-    moves_on();
     char *room = listening() ? take_room() : NULL;
     if (room && (K2(SYS_getcwd, room, PATH_MAX) <= 0 || room[0] != '/')) give_room(room), room = NULL;
     return room;
 }
 static long went_into(long answer, char *left, const char *path, const void *from) {
     int error = errno;
-    has_moved();
     if (answer == 0 && left && path && *path == '/') note_at('l', 0, AT_FDCWD, path, from);
     else if (answer == 0 && left && path && *path) {
         size_t at = strlen(left), size = strnlen(path, PATH_MAX);
@@ -3453,14 +3440,6 @@ int chdir(const char *p) {
     REAL(chdir, -1);
     char *left = chdir_leaves();
     return (int)went_into(real_(p), left, p, FROM);
-}
-ENTRY(fchdir, LITTLE)
-int fchdir(int fd) {
-    REAL(fchdir, -1);
-    moves_on();
-    int answer = real_(fd);
-    has_moved();
-    return answer;
 }
 
 // The calls that are alike, one row each, in the order of their names: the function; the number of the kernel's call that
@@ -3882,9 +3861,7 @@ long watched_syscall(long number, ...) {
     int at = row && row->at >= 0 ? (int)a[row->at] : AT_FDCWD;
     const char *path = !row ? NULL : row->path >= 0 ? (const char *)a[row->path] : ".";
     if (row && NAMES_BEFORE(row->as)) names_before(at, path, 0, from);
-    if (number == SYS_fchdir) moves_on();
     long answer = kernel_answer(K6(number, a[0], a[1], a[2], a[3], a[4], a[5]));
-    if (number == SYS_fchdir) has_moved();
     int error = errno;
     if (row) heard(row->as, answer, at, path, from);
     switch (number) {
@@ -4296,7 +4273,7 @@ static const struct stand_in stand_ins[] = {
     STAND(creat), STAND(creat64), STAND(dlmopen), STAND(dlopen), {"dlsym", (void *)watch_dlsym}, STAND(dup2),
     STAND(eaccess), STAND(euidaccess),
     STAND(execl), STAND(execle), STAND(execlp), STAND(execv), STAND(execve), STAND(execveat), STAND(execvp),
-    STAND(execvpe), STAND(faccessat), STAND(fchdir), STAND(fchmodat), STAND(fchownat), STAND(fclose), STAND(fdopendir), STAND(fexecve),
+    STAND(execvpe), STAND(faccessat), STAND(fchmodat), STAND(fchownat), STAND(fclose), STAND(fdopendir), STAND(fexecve),
     STAND(fopen), STAND(fopen64), STAND(freopen), STAND(freopen64), STAND(fstat), STAND(fstat64), STAND(fstatat), STAND(fstatat64),
     STAND(ftok), STAND(fts64_read), STAND(fts_read), STAND(ftw), STAND(ftw64), STAND(futimesat), STAND(getdents64),
     STAND(getdirentries), STAND(getdirentries64), STAND(getenv), STAND(getxattr), STAND(glob), STAND(glob64),
