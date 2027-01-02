@@ -9,6 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func limitedMemberFixture(t *testing.T) *answersFixture {
@@ -212,6 +214,76 @@ func TestACursorCarriesNoTimeOfALimitedMembersEventThatItsReadersLoginDoesNotGet
 	} {
 		if got := f.positionFor(t, reader.of); !got.Unsettled.Equal(reader.want) {
 			t.Errorf("%s gets Unsettled %v, want %v", reader.name, got.Unsettled, reader.want)
+		}
+	}
+}
+
+// TestALimitedMembersAgentReadsTheSameAnswersInARequest: an agent's login holds back the words of other limited members, and a
+// limited member's request finds none of them in people.
+func TestALimitedMembersAgentReadsTheSameAnswersInARequest(t *testing.T) {
+	t.Parallel()
+	f := limitedMemberFixture(t)
+	f.exec(`insert into people (email, member_kind) values ('carol', 'restricted')`)
+	f.exec(`insert into project_access (project_key, principal_kind, principal, added_by) values ('AN', 'person', 'carol', $1)`, f.encode(alice))
+	f.exec(`insert into session_owners (session_id, login) values ($1, 'carol')`, answersReader)
+	at, week, topic := f.now.Add(-time.Hour), f.now.Add(-7*24*time.Hour), agentTopic(answersReader)
+	f.event(issueOwner("AN-1"), "issue.updated", alice, map[string]any{}, at.Add(-time.Minute))
+	f.send()
+	before := f.positionFor(t, *model.ServerViewer)
+	commentOf := map[string]string{}
+	wroteAt := map[string]time.Time{bob.ID: at.Add(10 * time.Minute), alice.ID: at.Add(20 * time.Minute)}
+	for _, person := range []model.Actor{bob, alice} {
+		comment := f.comment(fixtureComment{issue: "AN-1", author: person, body: "A comment.", at: wroteAt[person.ID]})
+		f.commentCreated(comment, topic)
+		commentOf[person.ID] = comment.ID
+	}
+	f.send()
+	newest := f.newest(t)
+
+	sees := []string{"AN"}
+	ctx := store.WithViewer(t.Context(), store.Viewer{Person: "carol", Session: answersReader, Sees: sees})
+	for where, pool := range map[string]*store.Pool{"on the server's pool": f.database.Pool, "in a request": storetest.Request(t, f.database).Pool} {
+		for _, login := range []struct {
+			names   []string
+			authors []string
+			first   string
+		}{{[]string{"AN"}, []string{alice.ID, bob.ID}, bob.ID}, {[]string{}, []string{alice.ID}, alice.ID}} {
+			viewer := model.Viewer{Person: "carol", Session: answersReader, Restricted: true, Sees: sees, LoginProjects: login.names}
+			var want []string
+			for _, author := range login.authors {
+				want = append(want, commentOf[author])
+			}
+			slices.Sort(want)
+			for name, read := range map[string]func() ([]model.SessionAnswer, error){
+				"at the present": func() ([]model.SessionAnswer, error) {
+					return List(ctx, pool, viewer, answersReader, week, false, false)
+				},
+				"with a cursor": func() ([]model.SessionAnswer, error) {
+					_, items, err := ListAsOf(ctx, pool, viewer, answersReader, newest, week, week, false, false)
+					return items, err
+				},
+				"after a cursor": func() ([]model.SessionAnswer, error) {
+					change, err := Changes(ctx, pool, viewer, answersReader, false, before, newest, week, false, false)
+					return change.Changed, err
+				},
+			} {
+				items, err := read()
+				if err != nil {
+					t.Fatalf("%s, %s, a login that names %q: %v", where, name, login.names, err)
+				}
+				var listed []string
+				for _, item := range items {
+					listed = append(listed, item.ID)
+				}
+				slices.Sort(listed)
+				if !slices.Equal(listed, want) {
+					t.Errorf("%s, %s, a login that names %q lists %v, want the comments %v of %q", where, name, login.names, listed, want, login.authors)
+				}
+			}
+			position, err := PositionAt(ctx, pool, viewer, newest, week)
+			if err != nil || !position.Unsettled.Equal(wroteAt[login.first]) {
+				t.Errorf("%s, a login that names %q gets Unsettled %v (%v), want %v, the time of %s's comment", where, login.names, position.Unsettled, err, wroteAt[login.first], login.first)
+			}
 		}
 	}
 }

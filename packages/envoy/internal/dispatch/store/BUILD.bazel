@@ -39,6 +39,7 @@ _TABLE_CLASSES = [
     "TestACommentBlockWithoutItsStampLockKeepsTheFormerProject",
     "TestAForeignKeyHoldsTheItemOfEachEntryThatSaysSo",
     "TestARefusedTableIsShownTheTablesNamedLikeIt",
+    "TestARequestHoldsThreeColumnsOfPeopleAndNoSignInToken",
     "TestARestampTakesRowsInTheOrderOfTheServersStatements",
     "TestATableStatementIsRefused",
     "TestCheckInRowSecurityHidesTheIssueFromAnOutsider",

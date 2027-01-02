@@ -59,6 +59,7 @@ go_library(
         "request_hooks_nohooks.go",
         "request_hooks_testhooks.go",
         "request_indexes.go",
+        "request_people.go",
         "request_plans.go",
         "request_roles.go",
         "request_rows.go",
@@ -154,6 +155,7 @@ go_test(
         "release_states_test.go",
         "request_evidence_test.go",
         "request_indexes_test.go",
+        "request_people_test.go",
         "request_rows_test.go",
         "row_security_on_test.go",
         "sent_test.go",
@@ -176,6 +178,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",

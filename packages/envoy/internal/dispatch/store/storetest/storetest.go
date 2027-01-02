@@ -1711,6 +1711,9 @@ func runPackage(most, fewest int, run func(processes int) int, makeTemplates fun
 	code = templatesBeside.end(code)
 	clones.print(os.Stderr, tests)
 	bound := testdb.TeardownDeadline(started)
+	if !checkPeopleReads(os.Stderr) {
+		code = max(code, 1)
+	}
 	if !checkRequestIndexes(bound, os.Stderr) {
 		code = max(code, 1)
 	}

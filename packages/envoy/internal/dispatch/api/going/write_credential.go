@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // CredentialStandsOn judges the credential of r as its next request would find it, for a write that
@@ -31,23 +32,25 @@ func (s *Server) CredentialStandsOn(ctx context.Context, tx pgx.Tx, r *http.Requ
 	asking, cancel := s.Clock().WithTimeout(ctx, core.CommitAnswerBound)
 	defer cancel()
 	presented, token := core.PresentedCredential(&s.Deps, r)
-	switch presented {
-	case core.CredentialBrokerToken:
-		return s.BrokerCallerStands(ctx, asking, tx, r)
-	case core.CredentialPersonalToken:
-		return core.PersonalTokenStands(ctx, tx, token)
-	case core.CredentialServiceToken:
-		_, _, err := s.ServiceTokenActor(r.WithContext(asking), token)
-		return err
-	case core.CredentialSignIn:
-		switch people := s.Deps.Identity.(type) {
-		case identity.CookieIdentity:
-			return s.cookieStands(ctx, tx, people, r)
-		case identity.IAPIdentity:
-			return people.Stands(r.WithContext(asking))
+	return store.AsOwner(ctx, tx, store.OwnerJudgesCredential, func(tx pgx.Tx) error {
+		switch presented {
+		case core.CredentialBrokerToken:
+			return s.BrokerCallerStands(ctx, asking, tx, r)
+		case core.CredentialPersonalToken:
+			return core.PersonalTokenStands(ctx, tx, token)
+		case core.CredentialServiceToken:
+			_, _, err := s.ServiceTokenActor(r.WithContext(asking), token)
+			return err
+		case core.CredentialSignIn:
+			switch people := s.Deps.Identity.(type) {
+			case identity.CookieIdentity:
+				return s.cookieStands(ctx, tx, people, r)
+			case identity.IAPIdentity:
+				return people.Stands(r.WithContext(asking))
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 func (s *Server) cookieStands(ctx context.Context, tx pgx.Tx, people identity.CookieIdentity, r *http.Request) error {

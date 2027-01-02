@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The database roles of a request, `dispatch_app` and `dispatch_open`, read only the email, the name and
+  the member kind of a person, and write nothing in `people`. Under the row policies, a limited member's
+  request finds their own row there alone. No request reads the sign-in tokens in `people` and
+  `github_connections`. No answer of the API changes, and servers of the release before go on working
+  beside this one.
+time: 2027-01-02T02:15:00Z
+custom:
+  Issue: INFRA-10022
