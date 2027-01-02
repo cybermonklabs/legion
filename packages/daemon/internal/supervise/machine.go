@@ -1236,10 +1236,16 @@ func (m *Machine) AdoptTaskProcess(ctx context.Context, generation uint64, loc r
 			return err
 		}
 		m.armBoot()
+		m.launchStarted()
 		return nil
 	}
 	m.armBoot()
+	m.launchStarted()
 	return m.persist(ctx)
+}
+
+func (m *Machine) launchStarted() bool {
+	return m.deps.LaunchStarted != nil && m.deps.LaunchStarted(m.current())
 }
 
 type taskProcessPreparation struct{}
@@ -1474,11 +1480,12 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 		m.claim.LaunchProfile = profile.profile
 		m.claim.SessionRun.Backend, m.claim.SessionRun.Role = profile.backend, m.claim.Role
 		m.armBoot()
-		if err := m.persist(starting); err != nil {
-			return err
+		recorded := m.launchStarted()
+		err := m.persist(starting)
+		if recorded || err == nil {
+			profile.recorded.Store(true)
 		}
-		profile.recorded.Store(true)
-		return nil
+		return err
 	}
 	preparationRefused := errors.Is(err, errTaskPreparation) ||
 		errors.Is(err, runtime.ErrPreviousTreeInUse) || errors.Is(err, runtime.ErrLaunchOfLeftTree)
@@ -3011,10 +3018,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.log.Info("supervise: launched", "generation", m.claim.Generation, "incarnation", loc.Incarnation,
 				"resumed", way != wayNone, "resumedBy", string(way))
 			m.podStarted(hold, loc)
-			recorded := false
-			if m.deps.LaunchStarted != nil {
-				recorded = m.deps.LaunchStarted(m.current())
-			}
+			recorded := m.launchStarted()
 			err := m.persist(starting)
 			if recorded || err == nil {
 				profile.recorded.Store(true)
