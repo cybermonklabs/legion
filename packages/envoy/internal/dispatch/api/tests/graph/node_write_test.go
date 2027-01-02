@@ -704,6 +704,40 @@ func TestANodeThatCannotBeReadBackIsNotStored(t *testing.T) {
 	}
 }
 
+// TestANodeWriteRefusesAQueryAndLeavesItsKeyFree sends the address a query that it does not take: a past time, a
+// key that it does not declare, and three that do not decode. Each is refused and stores nothing, and the same
+// Idempotency-Key then writes the node at the address without a query.
+func TestANodeWriteRefusesAQueryAndLeavesItsKeyFree(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewReasoningRig(t)
+	lens := rig.Invoke(rig.Spec, graphstore.LensKindPreMortem, "alice", nil)
+	write := nodeWritesUnder(nodeWriteIssue{key: rig.Issue, lens: lens.Address, check: rig.Check})[0]
+	const pastTime = "as_of=2026-01-02T03:04:05.123456789Z"
+	for at, sent := range []struct{ query, code string }{
+		{pastTime, apicode.QueryKeyUnknown.Name()},
+		{"nonsense=1", apicode.QueryKeyUnknown.Name()},
+		{pastTime + "%", apicode.InvalidInput.Name()},
+		{"as_of=%zz", apicode.InvalidInput.Name()},
+		{pastTime + ";x", apicode.InvalidInput.Name()},
+	} {
+		send := func(path string) *httptest.ResponseRecorder {
+			return apitest.KeyedRequest(t, rig.Handler, http.MethodPost, path, write.body(rig.Issue), "bob", fmt.Sprintf("node-query-%d", at))
+		}
+		before := nodeRowsNow(t, rig.Database)
+		refused := send(nodesPath + "?" + sent.query)
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refused.Code != http.StatusBadRequest || refusal.Code != sent.code {
+			t.Errorf("a node sent with the query %q: %d %s, want 400 %s", sent.query, refused.Code, refused.Body.String(), sent.code)
+		}
+		if rows, events := before.written(t, rig.Database); len(rows) != 0 || events != 0 {
+			t.Errorf("a node sent with the query %q stores %d events and %q, want nothing", sent.query, events, rows)
+		}
+		written := send(nodesPath)
+		if rows, _ := before.written(t, rig.Database); written.Code != http.StatusCreated || apitest.Replayed(written) || len(rows) == 0 {
+			t.Errorf("the key of the query %q, sent without it: %d, replayed %t, %d rows, %s, want the node written", sent.query, written.Code, apitest.Replayed(written), len(rows), written.Body.String())
+		}
+	}
+}
+
 // TestAKeptNodeIsNotRepeatedToATokenOfAnotherProject repeats a job's write with a token of the same
 // job, which shares the job's keys, for another project: the private project's node does not go to it,
 // and an open project's goes as the kind's own address gives it.
