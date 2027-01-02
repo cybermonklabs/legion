@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -41,10 +43,11 @@ func TestGroupedTaskReportsDoNotReturnWorkDuringDaemonOutage(t *testing.T) {
 	t.Parallel()
 	for _, first := range []int{0, 1} {
 		t.Run([]string{"tester_first", "reviewer_first"}[first], func(t *testing.T) {
+			t.Parallel()
 			mux := http.NewServeMux()
 			front := httptest.NewServer(mux)
 			t.Cleanup(front.Close)
-			setup := prepareGroupedReturn(t, "DISPATCH_PROOF_ORIGINS="+front.URL)
+			setup := prepareGroupedReturnWith(t, groupedReturnOptions{ci: true, close: true}, "DISPATCH_PROOF_ORIGINS="+front.URL)
 			r, client := setup.rig, setup.client
 			a, b, j := setup.a, setup.b, setup.join
 			joined, pull := j.Commit, setup.pull
@@ -61,8 +64,10 @@ func TestGroupedTaskReportsDoNotReturnWorkDuringDaemonOutage(t *testing.T) {
 				t.Fatal("the tester and reviewer must have separate sessions from each other and from the three producers")
 			}
 
+			passGroupedReturnCI(t, setup, joined, 1)
 			recordAttestationCheck(r, joined, "fail")
 			check := awaitAttestationCheck(r, client, joined, "no", "fail")
+			requireGroupedReturnOpen(t, setup, "while its check stands failed at the first join")
 			checks := []struct {
 				task  attestationTask
 				facts report.Facts
@@ -71,9 +76,12 @@ func TestGroupedTaskReportsDoNotReturnWorkDuringDaemonOutage(t *testing.T) {
 				{reviewer, report.Facts{Summary: "Review found that A omits the required input validation.", Commit: joined, Verdict: "fail", FailedTasks: []string{"a"}, Body: "{}"}},
 			}
 			var receipts [2]report.Receipt
+			var waiting dispatch.WorkflowSnapshot
+			withheld := make(map[int64]bool)
 			for _, i := range []int{first, 1 - first} {
 				if i != first {
 					r.d.stop()
+					removeGroupedReportWakes(t, r, setup.provider, receipts[first], withheld)
 				}
 				candidate := checks[i]
 				receipt, err := candidate.task.send(t, client, candidate.facts)
@@ -83,7 +91,8 @@ func TestGroupedTaskReportsDoNotReturnWorkDuringDaemonOutage(t *testing.T) {
 				}
 				receipts[i] = receipt
 				if i == first {
-					requireNoGroupedReturn(t, readTypedPlan(t, client, r.key), a.Run, "while the other checker was still running")
+					waiting = readTypedPlan(t, client, r.key)
+					requireNoGroupedReturn(t, waiting, a.Run, "while the other checker was still running")
 					candidate.task.worker.endTurn()
 				}
 			}
@@ -103,29 +112,41 @@ func TestGroupedTaskReportsDoNotReturnWorkDuringDaemonOutage(t *testing.T) {
 			}
 			requireNoGroupedReturn(t, view, a.Run, "while the daemon was down after both reports")
 			requireAttestationResult(t, view, "b", b)
-			removeGroupedReportWakes(t, r, setup.provider, receipts[1-first], make(map[int64]bool))
+			removeGroupedReportWakes(t, r, setup.provider, receipts[1-first], withheld)
+			decided := decideGroupedReturn(t, r, waiting, view, a.Run, receipts)
 
-			requests := loseFirstGroupedReturnReply(r, a.Run, mux, front.URL)
+			returns := interceptGroupedReturns(r, mux, front.URL)
 			proxied := typedPlanDispatchClient(t, r.cfg)
 			requireNoGroupedReturn(t, readTypedPlan(t, proxied, r.key), a.Run, "before the restarted daemon sends the return")
+			r.restartAttestation()
+			firstReturn := returns.await(t, "the restarted daemon's first return request", 1)[0]
+			var sent report.TaskTake
+			decidedPath := "/api/v2/issues/" + r.key + "/tasks/" + decided.Task + "/take"
+			if json.Unmarshal([]byte(firstReturn.input), &sent) != nil || firstReturn.path != decidedPath || firstReturn.query != "return=true" ||
+				sent.Retry == nil || sent.Retry.Attempt != decided.Attempt || sent.Retry.Round == nil || sent.Retry.Round.ID != decided.Retry.Round ||
+				!slices.Equal(sent.Retry.Findings, decided.Retry.Findings) {
+				t.Fatalf("the restarted daemon's first return request went to %s?%s with %s, want the decided return of task %s attempt %s in round %s with findings %v",
+					firstReturn.path, firstReturn.query, firstReturn.input, decided.Task, decided.Attempt, decided.Retry.Round, decided.Retry.Findings)
+			}
+			returns.answers(t, "the committed answer to the lost return reply", 1)
+			r.d.stop()
+			returns.reopen()
 			r.restartAttestation()
 			testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "one return of A after daemon restart", func() bool {
 				view = readTypedPlan(t, client, r.key)
 				id := typedPlanSlot(t, view, "a").Attempt
 				return id != "" && id != a.Run
 			})
-			replayed := testwait.Until(t, "a replay of the daemon's lost committed return reply", func() ([]groupedReturnHTTP, bool) {
-				seen := requests()
-				return seen, len(seen) >= 2
-			})
+			replayed := returns.answers(t, "a replay of the daemon's lost committed return reply", 2)
 			var grant report.TaskGrant
 			original, replay := replayed[0], replayed[1]
-			if original.status != http.StatusOK || original != replay ||
-				json.Unmarshal([]byte(original.answer), &grant) != nil || grant.Attempt != typedPlanSlot(t, view, "a").Attempt ||
-				len(original.input) == 0 {
-				t.Fatalf("the daemon did not replay the identical saved request and committed answer: first %+v, replay %+v", original, replay)
+			if len(replayed) != 2 || original.status != http.StatusOK || original.restarted || !replay.restarted ||
+				original.path != replay.path || original.query != replay.query || original.input != replay.input ||
+				original.answer != replay.answer || original.status != replay.status || original.input != firstReturn.input ||
+				json.Unmarshal([]byte(original.answer), &grant) != nil || grant.Attempt != typedPlanSlot(t, view, "a").Attempt {
+				t.Fatalf("the restarted daemon did not replay the identical saved request and committed answer: first %+v, then %+v", original, replayed[1:])
 			}
-			t.Logf("Replayed the original return request and exact committed answer for attempt %s", grant.Attempt)
+			t.Logf("Replayed the original return request and exact committed answer for attempt %s after restarting the requesting daemon", grant.Attempt)
 			view = readTypedPlan(t, client, r.key)
 			repair := attestationAttempt(t, view, typedPlanSlot(t, view, "a").Attempt)
 			if groupedReturnAttempts(view) != 2 || repair.Previous != a.Run || len(repair.Findings) != 2 ||
@@ -143,7 +164,16 @@ func TestGroupedTaskReportsDoNotReturnWorkDuringDaemonOutage(t *testing.T) {
 			}
 			checks[1-first].task.worker.endTurn()
 			requireAttestationResult(t, view, "b", b)
+			requireGroupedReturnOpen(t, setup, "after the return of A")
 			finishGroupedReturn(t, setup, repair.ID, receipts)
+			for _, seen := range returns.all() {
+				var take report.TaskTake
+				if seen.path != decidedPath || json.Unmarshal([]byte(seen.input), &take) != nil || take.Retry == nil ||
+					take.Retry.Attempt != a.Run || take.RequestID != sent.RequestID {
+					t.Fatalf("the daemon sent the return %s?%s with %s for %s, want only request %s returning A's attempt %s",
+						seen.path, seen.query, seen.input, r.key, sent.RequestID, a.Run)
+				}
+			}
 		})
 	}
 }
@@ -292,21 +322,25 @@ func removeGroupedReportWakes(t *testing.T, r *tasksRig, database *pgx.Conn, rec
 		}
 		subject := dispatchSubject(r.cfg.Project+"."+receipt.Issue, event.Type)
 		message := testwait.Until(t, "committed event "+event.factID()+" on "+subject, func() (*jetstream.RawStreamMsg, bool) {
-			m, err := stream.GetLastMsgForSubject(ctx, subject)
-			if err != nil {
-				return nil, false
+			for next := uint64(1); ; {
+				m, err := stream.GetMsg(ctx, next, jetstream.WithGetMsgSubject(subject))
+				if err != nil {
+					return nil, false
+				}
+				var envelope struct {
+					Source  string `json:"source"`
+					EventID string `json:"event_id"`
+					Payload string `json:"payload"`
+				}
+				var seen scratchEvent
+				if json.Unmarshal(m.Data, &envelope) == nil && envelope.Source == "dispatch" &&
+					envelope.EventID == event.factID() &&
+					json.Unmarshal([]byte(envelope.Payload), &seen) == nil && seen.Type == event.Type &&
+					seen.ID == event.ID && seen.Seq == event.Seq && seen.Actor == event.Actor {
+					return m, true
+				}
+				next = m.Sequence + 1
 			}
-			var envelope struct {
-				Source  string `json:"source"`
-				EventID string `json:"event_id"`
-				Payload string `json:"payload"`
-			}
-			var seen scratchEvent
-			exact := json.Unmarshal(m.Data, &envelope) == nil && envelope.Source == "dispatch" &&
-				envelope.EventID == event.factID() &&
-				json.Unmarshal([]byte(envelope.Payload), &seen) == nil && seen.Type == event.Type &&
-				seen.ID == event.ID && seen.Seq == event.Seq && seen.Actor == event.Actor
-			return m, exact
 		})
 		if err := stream.DeleteMsg(ctx, message.Sequence); err != nil {
 			t.Fatalf("withhold committed event %d from %s at stream sequence %d: %v", event.ID, subject, message.Sequence, err)
@@ -321,23 +355,31 @@ func removeGroupedReportWakes(t *testing.T, r *tasksRig, database *pgx.Conn, rec
 }
 
 type groupedReturnHTTP struct {
-	input, answer string
-	status        int
+	path, query, input, answer string
+	status                     int
+	restarted                  bool
 }
 
-func loseFirstGroupedReturnReply(r *tasksRig, failed string, mux *http.ServeMux, front string) func() []groupedReturnHTTP {
+type groupedReturnProxy struct {
+	mu        sync.Mutex
+	sent      []groupedReturnHTTP
+	answered  []groupedReturnHTTP
+	release   chan struct{}
+	restarted atomic.Bool
+}
+
+func interceptGroupedReturns(r *tasksRig, mux *http.ServeMux, front string) *groupedReturnProxy {
 	r.t.Helper()
 	origin, err := url.Parse(r.cfg.DispatchURL)
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	type requestKey struct{}
-	var mu sync.Mutex
-	var requests []groupedReturnHTTP
+	p := &groupedReturnProxy{release: make(chan struct{})}
 	lost := errors.New("drop the committed grouped return reply")
 	proxy := httputil.NewSingleHostReverseProxy(origin)
 	proxy.ModifyResponse = func(response *http.Response) error {
-		input, monitored := response.Request.Context().Value(requestKey{}).(string)
+		seen, monitored := response.Request.Context().Value(requestKey{}).(groupedReturnHTTP)
 		if !monitored {
 			return nil
 		}
@@ -347,10 +389,11 @@ func loseFirstGroupedReturnReply(r *tasksRig, failed string, mux *http.ServeMux,
 			return err
 		}
 		response.Body = io.NopCloser(bytes.NewReader(answer))
-		mu.Lock()
-		defer mu.Unlock()
-		requests = append(requests, groupedReturnHTTP{input: input, answer: string(answer), status: response.StatusCode})
-		if len(requests) == 1 {
+		seen.answer, seen.status = string(answer), response.StatusCode
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.answered = append(p.answered, seen)
+		if len(p.answered) == 1 {
 			return lost
 		}
 		return nil
@@ -366,8 +409,9 @@ func loseFirstGroupedReturnReply(r *tasksRig, failed string, mux *http.ServeMux,
 		}
 		http.Error(w, "test proxy could not reach Dispatch", http.StatusBadGateway)
 	}
+	prefix := "/api/v2/issues/" + r.key + "/tasks/"
 	mux.HandleFunc("/", func(w http.ResponseWriter, request *http.Request) {
-		if request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/take") {
+		if request.Method == http.MethodPost && strings.HasPrefix(request.URL.Path, prefix) && strings.HasSuffix(request.URL.Path, "/take") {
 			payload, err := io.ReadAll(request.Body)
 			_ = request.Body.Close()
 			if err != nil {
@@ -376,18 +420,55 @@ func loseFirstGroupedReturnReply(r *tasksRig, failed string, mux *http.ServeMux,
 			}
 			request.Body = io.NopCloser(bytes.NewReader(payload))
 			var input report.TaskTake
-			if json.Unmarshal(payload, &input) == nil && input.Retry != nil && input.Retry.Attempt == failed {
-				request = request.WithContext(context.WithValue(request.Context(), requestKey{}, string(payload)))
+			if request.URL.Query().Has("return") || json.Unmarshal(payload, &input) == nil && input.Retry != nil {
+				seen := groupedReturnHTTP{path: request.URL.Path, query: request.URL.RawQuery, input: string(payload), restarted: p.restarted.Load()}
+				p.mu.Lock()
+				p.sent = append(p.sent, seen)
+				hold := len(p.answered) != 0
+				p.mu.Unlock()
+				if hold {
+					select {
+					case <-p.release:
+					case <-request.Context().Done():
+						return
+					}
+					seen.restarted = p.restarted.Load()
+				}
+				request = request.WithContext(context.WithValue(request.Context(), requestKey{}, seen))
 			}
 		}
 		proxy.ServeHTTP(w, request)
 	})
 	r.cfg.DispatchURL = front
-	return func() []groupedReturnHTTP {
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Clone(requests)
-	}
+	return p
+}
+
+func (p *groupedReturnProxy) reopen() {
+	p.restarted.Store(true)
+	close(p.release)
+}
+
+func (p *groupedReturnProxy) all() []groupedReturnHTTP {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.sent)
+}
+
+func (p *groupedReturnProxy) await(t *testing.T, what string, count int) []groupedReturnHTTP {
+	t.Helper()
+	return testwait.Until(t, what, func() ([]groupedReturnHTTP, bool) {
+		seen := p.all()
+		return seen, len(seen) >= count
+	})
+}
+
+func (p *groupedReturnProxy) answers(t *testing.T, what string, count int) []groupedReturnHTTP {
+	t.Helper()
+	return testwait.Until(t, what, func() ([]groupedReturnHTTP, bool) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return slices.Clone(p.answered), len(p.answered) >= count
+	})
 }
 
 type groupedReturnSetup struct {
@@ -397,12 +478,32 @@ type groupedReturnSetup struct {
 	join     report.Receipt
 	pull     int
 	provider *pgx.Conn
+	ci       bool
+	listener *idleRigListener
 }
+
+type groupedReturnOptions struct{ ci, close bool }
+
+const groupedBuildCheck = "build-proof"
 
 func prepareGroupedReturn(t *testing.T, dispatchEnv ...string) groupedReturnSetup {
 	t.Helper()
+	return prepareGroupedReturnWith(t, groupedReturnOptions{}, dispatchEnv...)
+}
+
+func prepareGroupedReturnWith(t *testing.T, options groupedReturnOptions, dispatchEnv ...string) groupedReturnSetup {
+	t.Helper()
 	env := append([]string{"DISPATCH_TEST_CREATE_STAGED=1"}, dispatchEnv...)
-	r, client := newAttestationRig(t, env...)
+	var listener *idleRigListener
+	var configure func(*tasksRig)
+	if options.close {
+		configure = func(r *tasksRig) {
+			listener = startIdleRigListener(t, r.cfg.NatsURLs[0], "grouped-return", "ENVOY_WEBHOOKS=github",
+				"ENVOY_GITHUB_WEBHOOK_SECRET="+findingWebhookSecret, "ENVOY_REVIEWER_APP_ID=1")
+			r.cfg.EnvoyURL = listener.url
+		}
+	}
+	r, client := newConfiguredAttestationRig(t, configure, env...)
 	branch := claim.IssueBranch(r.key)
 	branchA, branchB, joinedBranch := branch+".a", branch+".b", branch+".join"
 	base := r.repo.Head(t, "main")
@@ -414,10 +515,33 @@ func prepareGroupedReturn(t *testing.T, dispatchEnv ...string) groupedReturnSetu
 		t.Fatalf("join %s does not contain both independent input commits %s and %s", joined, headA, headB)
 	}
 	provider, pull := attestationPull(r, joinedBranch, joined, base)
-	verification := r.document("verification.md", `:::check{#joined-proof when="before_merge" surface="cli" run="check joined inputs" negative_control="Broken input A fails the check."}
+	checks := `:::check{#joined-proof when="before_merge" surface="cli" run="check joined inputs" negative_control="Broken input A fails the check."}
 Both inputs work together in the joined tree.
 :::
-`)
+`
+	if options.ci {
+		if _, err := provider.Exec(t.Context(), `insert into ci_lane_controls
+			(generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, serving, backfill_completed_at)
+			values (1, 'activate', 'event-fixture', 'event-fixture', now() - interval '1 hour', 0, 0, 'lane-control:1:event-fixture', '{}', true, now())`); err != nil {
+			t.Fatalf("activate the scratch CI event record: %v", err)
+		}
+		checks += `
+:::check{#` + groupedBuildCheck + ` when="before_merge" surface="cli" negative_control="A broken build fails." ci_check="build"}
+The joined tree builds.
+:::
+`
+	}
+	if options.ci || options.close {
+		required := []string{}
+		if options.ci {
+			required = []string{"build"}
+		}
+		if _, err := provider.Exec(t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+			values ($1, 'main', $2, $3, now())`, liveRepo, base, required); err != nil {
+			t.Fatalf("record main's required checks %v: %v", required, err)
+		}
+	}
+	verification := r.document("verification.md", checks)
 	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
 	planBlock := "dispatch://" + r.key + "/artifact/plan-md#b-"
 	producerRefs := planBlock + "a " + planBlock + "b"
@@ -492,7 +616,7 @@ Review A and B on J's revision.
 	requireAttestationResult(t, view, "a", firstA)
 	requireAttestationResult(t, view, "b", firstB)
 	requireAttestationResult(t, view, "j", j)
-	return groupedReturnSetup{rig: r, client: client, a: firstA, b: firstB, join: j, pull: pull, provider: provider}
+	return groupedReturnSetup{rig: r, client: client, a: firstA, b: firstB, join: j, pull: pull, provider: provider, ci: options.ci, listener: listener}
 }
 
 func finishGroupedReturn(t *testing.T, setup groupedReturnSetup, returned string, reports [2]report.Receipt) {
@@ -502,6 +626,7 @@ func finishGroupedReturn(t *testing.T, setup groupedReturnSetup, returned string
 	if worker.start.Run != returned {
 		t.Fatalf("the implementer received %s, want the one returned attempt %s", worker.start.Run, returned)
 	}
+	requireGroupedReturnBrief(t, setup, worker, returned, reports)
 	branch := claim.IssueBranch(r.key)
 	repaired := r.repo.Commit(t, branch+".a", map[string]string{"a.txt": "corrected input A\n"}, "Correct A from both findings")
 	joined := mergeAttestationInput(r, branch+".join", branch+".a")
@@ -533,6 +658,9 @@ func finishGroupedReturn(t *testing.T, setup groupedReturnSetup, returned string
 			t.Logf("Check sets and pulls after the observation failed: checks %+v, pulls %+v", snapshot.Checks, snapshot.PullRequests)
 		}
 	}()
+	if setup.ci {
+		passGroupedReturnCI(t, setup, joined, 2)
+	}
 	recordAttestationCheck(r, joined, "pass")
 	check := awaitAttestationCheck(r, client, joined, "yes", "")
 	tested := tester.submit(t, client, report.Facts{Summary: "The exact corrected join passes its check.", Commit: joined, Body: "{}"})
@@ -562,6 +690,74 @@ func finishGroupedReturn(t *testing.T, setup groupedReturnSetup, returned string
 	requireAttestationResult(t, view, "b", setup.b)
 	t.Logf("Repaired %s, joined it with retained report %s at %s on pull %d, and recorded tester %s and reviewer %s",
 		a.ID, setup.b.ID, joined, setup.pull, tested.ID, reviewed.ID)
+	if setup.listener == nil {
+		return
+	}
+	requireGroupedReturnOpen(t, setup, "after the corrected checks pass and before the corrected join is delivered")
+	merger := takeAttestationTask(r, client, fmt.Sprintf("generated/merger/%d/%s", view.Plan.Generation, typedPlanSlot(t, view, "j").Key),
+		claim.RoleMerger, joined, setup.pull)
+	merged, _ := finishFindingMerge(r, client, setup.listener, merger, branch+".join", joined, setup.pull)
+	var closed dispatch.CloseState
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to close "+r.key+" as verified once the corrected join merged with passing checks", func() bool {
+		var err error
+		closed, err = client.ReadCloseState(t.Context(), r.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return closed.State == "closed" && closed.Disposition == "verified" && closed.Request != nil
+	})
+	t.Logf("Dispatch closed %s as verified at revision %d after merge %s of pull %d at %s: request %+v",
+		r.key, closed.Revision, merged, setup.pull, joined, closed.Request)
+}
+
+func passGroupedReturnCI(t *testing.T, setup groupedReturnSetup, head string, run int) {
+	t.Helper()
+	r := setup.rig
+	recordRetroCI(t, setup.provider, r.key, head, claim.IssueBranch(r.key)+".join", run, "success")
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the passing build at "+head, func() bool {
+		return slices.ContainsFunc(readTypedPlan(t, setup.client, r.key).Checks, func(set dispatch.WorkflowCheckSet) bool {
+			return set.Current && set.Repository == liveRepo && set.Head == head && slices.ContainsFunc(set.Checks, func(check dispatch.WorkflowCheck) bool {
+				return check.ID == groupedBuildCheck && check.State == "yes" && check.CI == "success" && check.Cursor > 0
+			})
+		})
+	})
+	t.Logf("The required build %s passed at head %s (provider run %d)", groupedBuildCheck, head, run)
+}
+
+func requireGroupedReturnOpen(t *testing.T, setup groupedReturnSetup, when string) {
+	t.Helper()
+	key := setup.rig.key
+	state, err := setup.client.ReadCloseState(t.Context(), key)
+	if err != nil || state.Issue != key || state.State != "open" || state.Disposition != "" ||
+		!slices.ContainsFunc(state.Blockers, func(blocker dispatch.CloseBlocker) bool { return blocker.Rule == "CLOSE_PULL_REQUEST_OPEN" }) {
+		t.Fatalf("Dispatch did not keep %s open %s while its joined pull was undelivered: %+v (%v)", key, when, state, err)
+	}
+	t.Logf("%s stays open %s: blockers %+v", key, when, state.Blockers)
+}
+
+func requireGroupedReturnBrief(t *testing.T, setup groupedReturnSetup, worker attestationTask, returned string, reports [2]report.Receipt) {
+	t.Helper()
+	r := setup.rig
+	view := readTypedPlan(t, setup.client, r.key)
+	var once []string
+	for _, receipt := range reports {
+		source := attestationAttempt(t, view, receipt.Run)
+		once = append(once, fmt.Sprintf("Report %s from task %s at revision %s.", receipt.ID, source.TaskKey, receipt.Facts.Commit),
+			fmt.Sprintf("Report receipt %s (attempt %s, launch %d).", receipt.ID, receipt.Run, receipt.Launch), receipt.Facts.Summary)
+	}
+	for _, text := range once {
+		if n := strings.Count(worker.message, text); n != 1 {
+			t.Errorf("the implementer session %s of A got %q %d times, want exactly one:\n%s", worker.saved.Session, text, n, worker.message)
+		}
+	}
+	_, encoded, _ := strings.Cut(worker.message, "\n\nTask report identity: ")
+	encoded, _, _ = strings.Cut(encoded, "\n")
+	var identity reportTaskIdentity
+	if err := json.Unmarshal([]byte(encoded), &identity); err != nil || identity.Issue != r.key || identity.Run != returned ||
+		worker.worker.issue != r.key || worker.saved.Issue != r.key {
+		t.Fatalf("the brief of A does not name returned attempt %s in source issue %s: %+v (%v)\n%s", returned, r.key, identity, err, worker.message)
+	}
+	t.Logf("The implementer session %s of A got each of the two findings one time in %s for returned attempt %s", worker.saved.Session, r.key, returned)
 }
 
 func reportGroupedReturnJoin(r *tasksRig, client *dispatch.HTTPClient, head string, pull int, previous, a, b string) report.Receipt {
@@ -642,6 +838,40 @@ func groupedReturnAttempts(view dispatch.WorkflowSnapshot) int {
 		}
 	}
 	return count
+}
+
+func decideGroupedReturn(t *testing.T, r *tasksRig, waiting, settled dispatch.WorkflowSnapshot, failed string, receipts [2]report.Receipt) taskgraph.Action {
+	t.Helper()
+	ctx := t.Context()
+	w := &workflowRuntime{pool: r.st.Pool(), bootStore: r.st, records: record.NewStore(), dispatchProject: r.cfg.Project,
+		projectID: string(r.project), log: quietLogger(), now: time.Now}
+	team, err := r.st.TaskTeamRun(ctx, r.key)
+	if err != nil || team == "" {
+		t.Fatalf("read the team run of %s: %q (%v)", r.key, team, err)
+	}
+	returns := func(snapshot dispatch.WorkflowSnapshot) []taskgraph.Action {
+		local, err := w.readTaskIssueFacts(ctx, snapshot, team)
+		if err != nil {
+			t.Fatal(err)
+		}
+		facts, _, _ := taskGraphInputs(snapshot, local, team, time.Now())
+		return slices.DeleteFunc(taskgraph.Decide(facts), func(action taskgraph.Action) bool { return action.Kind != taskgraph.Return })
+	}
+	if early := returns(waiting); len(early) != 0 {
+		t.Fatalf("with one checker still running at revision %d the daemon's decision returned %+v", waiting.Revision, early)
+	}
+	decided := returns(settled)
+	findings := []string{receipts[0].ID, receipts[1].ID}
+	slices.Sort(findings)
+	if len(settled.FailureRounds) != 1 || len(decided) != 1 || decided[0].Task != typedPlanSlot(t, settled, "a").Key ||
+		decided[0].Attempt != failed || decided[0].Retry == nil || decided[0].Retry.Round != settled.FailureRounds[0].ID ||
+		!slices.Equal(slices.Sorted(slices.Values(decided[0].Retry.Findings)), findings) || len(decided[0].Retry.CI) != 0 {
+		t.Fatalf("the daemon's decision on revision %d returned %+v, want only A's attempt %s in round %+v with findings %v",
+			settled.Revision, decided, failed, settled.FailureRounds, findings)
+	}
+	t.Logf("The daemon's decision on the outage snapshots: nothing at revision %d, then %+v at revision %d",
+		waiting.Revision, *decided[0].Retry, settled.Revision)
+	return decided[0]
 }
 
 func TestARefusedTaskReturnTellsTheExecutingArchitectWhyAndIsNotSentAgain(t *testing.T) {
