@@ -14,10 +14,14 @@ for old, new in (
     ),
     (
         """- `--paths` has the value of `BROKER_NATS_PATHS_LET_IN`, where that is set.
-  Without it""",
-        """- `--paths` has the value of `BROKER_NATS_PATHS_LET_IN`, where that is set.
-  Leave it out where `BROKER_NATIVE_NATS_URLS` is set, since those servers always let `native` in.
-  Without it""",
+  Without it the command expects a session on each of the two paths.
+""",
+        """- `--paths` names the paths on which the stack lets sessions in: `legacy`, `native` or `legacy,native`.
+  Without it the command expects a session on each of the two.
+  - Where `BROKER_NATIVE_NATS_URLS` is set too, leave it out, whatever `BROKER_NATS_PATHS_LET_IN` says: the servers of that second list always let `native` in.
+  - Where `BROKER_NATS_URLS` alone is set and its servers do not have `accountLayout: native`, give the value of `BROKER_NATS_PATHS_LET_IN`, where that is set.
+  - Where `BROKER_NATS_URLS` alone is set and its servers have `accountLayout: native`, give `native`.
+""",
     ),
     (
         """and where one could not read the hold.

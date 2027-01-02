@@ -88,3 +88,19 @@ The log of a run is `gs://theorem-build-io/out/legion/<run>/pod.log`, also when 
 - Two stored faults on `ends.go` are written anew, since their lines changed: `nats-cut-answers-kept-in-memory` and `nats-cut-row-closes-at-the-logins-end`. They still have to be run once.
 - Runs: `run7.sh` in `alone/p2/scripts`, cases `s4` (all), `s4r1` (four faults at once), `s4r2` (the hand-over as it was). The trees of the faulty variants are `alone/s4/red1` and `red2`.
 - Description: `small4/body.md`.
+
+
+## Part 4's repair is done (12:30Z on 2 January 2027)
+
+- **Green head: `cba6f0ea2db94b9ec1175f8723ab1c8dbe997f3a`** on `e0b235759b7e`, named to Main. Runs: `20270102T121509Z-cba6f0ea2db9-ce34` (the head), `20270102T113408Z-7f657f448aaa-4322` (all labels, two steps before), red `20270102T114918Z-06ee2aaea86f-30ca` and `20270102T121802Z-8930e191a69a-a68a`.
+- `b50b97ebf86dc960bcf1dc7f41a5ca36bb5dd839` does not compile. Never use it.
+- Description: `part4/body.md`, with `@MAIN@` and `@HEAD@` for Main.
+
+## `small-repairs-4`, 12:50Z
+
+- **The order of Main:** #23156 lands first. It moves `cmd/cipherd/connection_cut.go` to `internal/cipher/natslogin/cut.go`. So the count in the log is a commit of its own (`952fac246c446d46d0bc3de2a8a54afcbe75b064`, `refs/keep/alone2-s4D5`, branch `legion/INFRA-9351.wip-small4-count`), which moves onto #23156 later. The pull request goes without it where it would wait for it. Its two rewritten stored faults (`nats-cut-answers-kept-in-memory`, `nats-cut-row-closes-at-the-logins-end`) have to be run once then.
+- **The four other commits** stand on a join of `main` (`5f7afceaa3d`) with the heads of #23032, #23205 and #23319: `3f62983830bc3f01ef82c2f393eb1050367acb69` (`refs/keep/alone2-s4E6`) on `legion/INFRA-9351.wip-small4-1`. Once the three are on `main`, `small4/onto.sh` moves the commits, without its fourth join. #23156's head `e5ee9f61ba12` has conflicts with that `main`.
+- All of it ran green at `bd6f87d5e2b2` (`20270102T115601Z-bd6f87d5e2b2-bc0c`) but for `//:ci_selector_dropped_tests_test`, a timeout at 60.1 s.
+- **The stored fault `nats-people-ends-one-read-at-a-time`:** the test held the first read of `nats_ended` that came. The broker's own login for the cut reads that table too and signs in at the start. `small4/edit_e.py` has the test hold the read that names the first service's pod. The stop's stand has no such login. A scratch form that counts the rounds is on `legion/INFRA-9351.wip-small4-diag`, `run12.sh ediag`. The test is in `cipherd_ended_rights_test`, not in the shards of `cipherd_test`.
+- Description: `small4/body.md`, with `@RUNS@`.
+- Part 6 has the head `645943bf65a37e175c17f919b1298a1d42739664` now. `natscallout.StartJudge` takes the decide function last, `natslogin.startFirst` takes the login, and `store.Store` holds a `*store.DB`. 13 A has to follow when it moves.

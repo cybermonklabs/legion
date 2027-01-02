@@ -497,8 +497,29 @@ change(
 """,
         """                    BROKER_NATS_PATHS_LET_IN has them: legacy,native (the
                     default) or legacy. Leave it out where
-                    BROKER_NATIVE_NATS_URLS is set, since those servers always
-                    let native in.
+                    BROKER_NATIVE_NATS_URLS is set too, and give native where
+                    BROKER_NATS_URLS names the new servers alone.
+""",
+    ),
+    (
+        """	expected := []signinlog.Who{signinlog.SessionOn("legacy")}
+	switch *paths {
+	case "legacy":
+	case "legacy,native":
+		expected = append(expected, signinlog.SessionOn("native"))
+	default:
+		return wrong("--paths takes legacy,native or legacy")
+	}
+""",
+        """	var expected []signinlog.Who
+	switch *paths {
+	case "legacy,native", "legacy", "native":
+		for path := range strings.SplitSeq(*paths, ",") {
+			expected = append(expected, signinlog.SessionOn(path))
+		}
+	default:
+		return wrong("--paths takes legacy,native, legacy or native")
+	}
 """,
     ),
     (

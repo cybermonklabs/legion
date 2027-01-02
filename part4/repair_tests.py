@@ -78,7 +78,7 @@ func TestEachExitCode(t *testing.T) {
         """	named := signinlog.Who{Name: "listener/a", User: "service"}
 """,
         """	calledNative := func(program string) signinlog.Line {
-		return session(program, "UCALLED", 2*minute, func(l *signinlog.Line) { l.Name, l.Path = "session/native", "" })
+		return session(program, "UCALLED", 2*minute, func(l *signinlog.Line) { l.Name, l.User, l.Path = "session/native", "", "" })
 	}
 	newLinkAt := func(program, link string) signinlog.Line {
 		return session(program, "UNEW", 2*minute, func(l *signinlog.Line) { l.Link = link })
@@ -109,6 +109,30 @@ func TestEachExitCode(t *testing.T) {
 
 change(
     E + "cmd/envoy-admin/hub_test.go",
+    (
+        """	for name, row := range map[string]struct {
+		args []string
+""",
+        """	onNative := func(name, program string) string {
+		return file(name, strings.ReplaceAll(logOf(program, "r1", 0), `"path":"legacy"`, `"path":"native"`))
+	}
+	native := []string{"--cipher", onNative("cipher-native", "cipher"), "--judge", onNative("judge-native", "envoy-login")}
+	for name, row := range map[string]struct {
+		args []string
+""",
+    ),
+    (
+        """		"a difference":               {""",
+        """		"native alone":               {append([]string{"--paths", "native"}, native...), 0, "result: the two decide the same\\n"},
+		"native alone, not told":     {native, 3, "not compared with a yes of both: session/legacy\\n"},
+		"a difference":               {""",
+    ),
+    (
+        """		"native alone":           {with("--paths", "native"), 2, "--paths takes legacy,native or legacy"},
+""",
+        """		"an unknown path":        {with("--paths", "new"), 2, "--paths takes legacy,native, legacy or native"},
+""",
+    ),
     (
         """		"no file of names":       {""",
         """		"names of no file":       {with("--paths", "legacy", "--expect", ""), 2, "--expect needs a value"},
