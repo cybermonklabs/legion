@@ -1325,8 +1325,30 @@ async function togglePriority(
   const option = priorityPicker(page).getByRole("option", { name: title });
   await expect(priorityPicker(page).getByRole("option")).toHaveCount(1);
   await expect(option).toHaveAttribute("aria-selected", String(!ticks));
+  await option.evaluate((element) => {
+    const log = ((window as unknown as { __pp?: string[] }).__pp ??= []);
+    log.push(`${Math.round(performance.now())} TEST before Enter aria-selected=${element.getAttribute("aria-selected")} active=${document.activeElement?.getAttribute("aria-label")}`);
+    const box = element.closest('[role="listbox"]');
+    new MutationObserver((records) => {
+      for (const record of records) {
+        const target = record.target as Element;
+        log.push(`${Math.round(performance.now())} MUT ${record.type} ${record.attributeName ?? ""} on ${target.getAttribute("role") ?? target.tagName} "${target.textContent?.slice(0, 30)}" -> ${record.attributeName === null ? `+${record.addedNodes.length}/-${record.removedNodes.length}` : target.getAttribute(record.attributeName)}`);
+      }
+    }).observe(box?.parentElement ?? document.body, { attributeFilter: ["aria-selected"], attributes: true, childList: true, subtree: true });
+    document.addEventListener("keydown", (event) => log.push(`${Math.round(performance.now())} KEY ${event.key} on ${(event.target as Element).getAttribute("aria-label")} prevented=${event.defaultPrevented}`), true);
+    document.addEventListener("keydown", (event) => log.push(`${Math.round(performance.now())} KEY-bubble ${event.key} prevented=${event.defaultPrevented}`));
+  });
   await page.keyboard.press("Enter");
-  await expect(option).toHaveAttribute("aria-selected", String(ticks));
+  try {
+    await expect(option).toHaveAttribute("aria-selected", String(ticks), { timeout: 5000 });
+  } catch (error) {
+    const log = await page.evaluate(() => (window as unknown as { __pp?: string[] }).__pp ?? ["no log"]);
+    throw new Error(`PROBE-PRIO ${String(error).slice(0, 300)}\n${log.slice(-80).join("\n")}`);
+  }
+  if (ticks) {
+    const log = await page.evaluate(() => (window as unknown as { __pp?: string[] }).__pp ?? ["no log"]);
+    console.log(`PROBE-PRIO-OK\n${log.slice(-30).join("\n")}`);
+  }
   await page.keyboard.press("Escape");
   await expect(priorityPicker(page), "Escape left the picker open").toHaveCount(0);
 }
