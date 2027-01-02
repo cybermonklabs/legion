@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The `turn` frame of the agent stream can carry `silent`: the agent's program has stopped answering, and its view says so.
+time: 2026-12-31T08:23:10Z
+custom:
+  Issue: INFRA-8609

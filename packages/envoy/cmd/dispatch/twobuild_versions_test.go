@@ -240,7 +240,6 @@ const owedWork = `
 	       (select count(*) from document_block_versions where version is null),
 	       (select count(*) from block_grammar_owed),
 	       (select count(*) from comment_block_state where owed_at is not null)
-	         + (select count(*) from message_block_state where owed_at is not null)
 	         + (select count(*) from ask_block_state where owed_at is not null),
 	       (select count(*) from refs where from_kind = 'artifact' and excerpt_version is null),
 	       (select count(*) from refs r
@@ -272,7 +271,7 @@ func awaitNothingOwed(t *testing.T, database *store.Store) {
 			t.Fatalf("list the documents owed their windows: %v", err)
 		}
 		windows := len(owed)
-		for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
+		for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemAsk} {
 			items, err := refs.ItemsOwedWindows(ctx, database.Pool, kind, "", 1)
 			if err != nil {
 				t.Fatalf("list the %ss owed their windows: %v", kind, err)
@@ -1015,9 +1014,9 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 			}
 			formerFiles++
 			from := strconv.Itoa(number)
-			for _, target := range []string{
-				"/api/v1/artifacts/" + document.id + "/changes?" + url.Values{"from": {from}, "to": {last}}.Encode(),
-				"/api/v2/artifacts/" + document.id + "/changes?" + url.Values{"version_from": {from}, "version_to": {last}}.Encode(),
+			for target, code := range map[string]string{
+				"/api/v1/artifacts/" + document.id + "/changes?" + url.Values{"from": {from}, "to": {last}}.Encode():                 "NOT_DOCUMENT",
+				"/api/v2/artifacts/" + document.id + "/changes?" + url.Values{"version_from": {from}, "version_to": {last}}.Encode(): "INVALID_INPUT",
 			} {
 				answer := current.send(t, http.MethodGet, target, "", asUser(dispatchTestLogin))
 				var refusal struct {
@@ -1025,9 +1024,9 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 					Error string `json:"error"`
 				}
 				if err := json.Unmarshal(answer.body, &refusal); err != nil || answer.status != http.StatusBadRequest ||
-					refusal.Code != "NOT_DOCUMENT" || !strings.Contains(refusal.Error, "version "+from) {
-					t.Errorf("the %s answers GET %s, a change set from %s version %s, which stores a file, with %d %s; want 400 NOT_DOCUMENT naming version %s",
-						builds.currentName(), target, document.name, from, answer.status, abbreviatedBody(answer.body), from)
+					refusal.Code != code || !strings.Contains(refusal.Error, "version "+from) {
+					t.Errorf("the %s answers GET %s, a change set from %s version %s, which stores a file, with %d %s; want 400 %s naming version %s",
+						builds.currentName(), target, document.name, from, answer.status, abbreviatedBody(answer.body), code, from)
 				}
 			}
 		}

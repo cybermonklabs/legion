@@ -131,7 +131,7 @@ var pairCalls = []pairCall{
 		return source.History(ctx, pairSession, contracts.AgentStreamHistoryProbe)
 	}},
 	{"interrupt", func(ctx context.Context, source agentstream.Source) (agentstream.Frame, error) {
-		return source.Interrupt(ctx, ctx, pairSession, "turn")
+		return source.Interrupt(ctx, ctx, pairSession, "turn", "")
 	}},
 }
 
@@ -234,7 +234,7 @@ func (r *pairRig) interrupt(t *testing.T) <-chan string {
 	answered := make(chan string, 1)
 	go func() {
 		ctx := testwait.Context(t)
-		frame, err := r.pair.Interrupt(ctx, ctx, pairSession, "turn")
+		frame, err := r.pair.Interrupt(ctx, ctx, pairSession, "turn", "")
 		if err != nil {
 			frame = agentstream.Frame(err.Error())
 		}

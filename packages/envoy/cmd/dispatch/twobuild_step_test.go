@@ -21,7 +21,7 @@ import (
 
 const rollbackFloorBuildVariable = "DISPATCH_ROLLBACK_FLOOR_BUILD"
 
-const rollbackFloorRelease = "9e0815693078eba7e6fe1b0866ff832db26866f0"
+const rollbackFloorRelease = "42f3fd732fbc027913c1fac3ba204dd153ce5044"
 
 func openRollbackFloorBuild(t *testing.T) previousBuild {
 	t.Helper()
@@ -281,10 +281,4 @@ func candidateWithLaneMigration(t *testing.T, name, sql string) twoBuildExecutab
 	}
 	candidate.path = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Flags: []string{"-tags", serverTag, "-overlay", overlay}})
 	return candidate
-}
-
-func (b *twoBuilds) migrateLane(t *testing.T, binary twoBuildExecutable) {
-	t.Helper()
-	page := lanePage(t)
-	requireLaneMigrate(t, b.database, page, startLaneMigrate(t, binary, b.databaseURL(t), page, nil))
 }

@@ -352,7 +352,6 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		r.rt.daemonURL = r.countCompletionArrivals(r.cfg.DaemonURL)
 	}
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, ""
-	r.dispatch.acceptProofsAt(r.cfg.DispatchURL)
 	r.rt.environment = append(r.rt.environment, sharedScratchBroker().withDaemonIdentity([]string{"DISPATCH_TOKEN_BROKER=1"})...)
 	r.rt.overlays = func(token claim.Token) []string {
 		token = r.drivenToken(token)

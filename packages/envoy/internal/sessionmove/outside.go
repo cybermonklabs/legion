@@ -1,7 +1,7 @@
-// Package sessionmove moves a session from the listener's path to the native one. The session's
-// record says at each moment who serves it and what comes next, so a run that is cut anywhere is
-// gone on with by the next one. The package reaches the network only through Records, OldSide and
-// SignIn.
+// Package sessionmove moves a session from the listener's path to the native one, and back. The
+// session's record says at each moment who serves it and what comes next, so a run that is cut
+// anywhere is gone on with by the next one. The package reaches the network only through Records,
+// OldSide, NewSide and SignIn.
 package sessionmove
 
 import (
@@ -51,7 +51,9 @@ type Records interface {
 // place in this log stands, and Lost says why. PlaceErr and ListErr are why the place and the topics
 // could not be read: PlaceErr is ErrChanging while an operation on the session's consumer has not
 // ended, and ErrOldEnd while nobody can tell whether the log lost the message at the place. Lanes
-// holds each of Topics that is a controller's notice lane.
+// holds each of Topics that is a controller's notice lane. TopicsStay is the number of the stay for which the
+// listener took Topics over from the session's record, 0 where it took none, and Told what it has told the agent of a
+// way back.
 type OldState struct {
 	Log               string
 	First             uint64
@@ -60,12 +62,23 @@ type OldState struct {
 	PlaceErr, ListErr error
 	Topics            []string
 	Lanes             map[string]Lane
+	TopicsStay        uint64
+	Told              Told
 }
 
-// Place is the last number of the log that the old side has settled.
+// Told is the listener's note that its letter to the agent about the return with the number Stay is out, with the two
+// times that the letter names (native.TransferStart.MissingSince). It is zero while the letter is still to be sent.
+type Told struct {
+	Stay                   uint64
+	LostSince, WentToSince time.Time
+}
+
+// Place is the last number of the log that the old side has settled. Stay is the number of the stay that it belongs
+// to, and 0 where it names none.
 type Place struct {
 	Seq    uint64
 	Source native.StartSource
+	Stay   uint64
 }
 
 // Lane is how many messages the log holds for a notice lane, or why nobody can tell.
@@ -75,10 +88,13 @@ type Lane struct {
 }
 
 // OldSide reads what the listener's path holds of a session, and changes nothing. Look fails where the
-// log itself could not be read, and Gone says whether the session has no consumer any more.
+// log itself could not be read, and Gone says whether the session has no consumer any more. CanName says
+// whether the path can make a consumer for a session with that id, and Brings whether it brings the topic to it.
 type OldSide interface {
 	Look(ctx context.Context, sessionID string) (OldState, error)
 	Gone(ctx context.Context, sessionID string) (bool, error)
+	CanName(sessionID string) bool
+	Brings(sessionID, topic string) bool
 }
 
 // The answers for a session's path beside the two sides.

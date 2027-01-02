@@ -166,10 +166,7 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	cgroupRoot := ""
 	var helper, reaper string
 	if endpoint.socket != "" {
-		if ef.trustReadOnlyUnmapped {
-			return errors.New("--trust-read-only-unmapped is refused on a host: the service's reapers trust only what root owns")
-		}
-		if helper, reaper, err = hostExecutorBinaries(ef.toolwrap, ef.toolreap); err != nil {
+		if helper, reaper, err = hostExecutorBinaries(ef.toolwrap, ef.toolreap, ef.trustReadOnlyUnmapped); err != nil {
 			return err
 		}
 		cgroupRoot = host.cgroupRoot

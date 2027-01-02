@@ -1,19 +1,18 @@
 import { afterEach, beforeEach, expect, spyOn } from "bun:test";
-import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor } from "@testing-library/react";
-import { http, type RequestHandler } from "msw";
-import type { ComponentProps, ReactNode } from "react";
-import { MemoryRouter, useLocation } from "react-router-dom";
-
-import { api } from "../api/client";
 import type {
   Artifact,
   ArtifactText,
   DocumentRead,
   IssueAskRow,
   IssueDecisions,
-} from "../api/types";
+} from "@legion/contracts";
+import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, type RenderResult, render, waitFor } from "@testing-library/react";
+import { http, type RequestHandler } from "msw";
+import type { ComponentProps, ReactNode } from "react";
+import { BrowserRouter, useLocation } from "react-router-dom";
+import { api } from "../api/client";
 import type { ComposerAnchor } from "../features/conversation/composer-model";
 import { type DocumentToolbar, ProofDocument } from "../features/doc/ProofDocument";
 import { DocumentRuntime } from "../features/doc/runtime";
@@ -224,7 +223,7 @@ export function renderProofDocument({
       version?: number;
     } = {}
   ) => (
-    <MemoryRouter>
+    <BrowserRouter>
       <QueryClientProvider client={queryClient}>
         <DocumentRuntime.Provider value={fake.runtime}>
           <MarginProvider>
@@ -253,7 +252,7 @@ export function renderProofDocument({
           </MarginProvider>
         </DocumentRuntime.Provider>
       </QueryClientProvider>
-    </MemoryRouter>
+    </BrowserRouter>
   );
   const cachedText = queryClient.getQueryData<Partial<ArtifactText>>([
     "artifact",

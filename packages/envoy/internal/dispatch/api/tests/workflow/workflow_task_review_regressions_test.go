@@ -1129,6 +1129,7 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 	selectionRecipients := map[string]string{
 		consumer.Issue.Key: core.LegionProjectOfForTest(consumer.Issue.Key),
 		source.Issue.Key:   core.LegionProjectOfForTest(source.Issue.Key),
+		holder.Issue.Key:   privateProject,
 	}
 	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), selection, selectionRecipients)
 	recordSubject := contracts.DispatchRecordSubject(core.LegionProjectOfForTest(source.Issue.Key), source.Issue.Key, model.PlanRecordedEventType)
@@ -1659,7 +1660,7 @@ func TestOutsideTaskGrantRecoveryRequiresSourceApproval(t *testing.T) {
 	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	source.SetPlan(t, apitest.GraphTask("work"))
 	apitest.PublishGatedSteps(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), []string{model.GatedStepSpec})
-	apitest.WantStatus(t, "record the original source's required design", source.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
+	apitest.WantStatus(t, "record the original source's required design", source.Call(t, http.MethodPatch, "", source.Daemon, map[string]any{
 		"design_gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": source.Issue.Document, "holds": true}},
 	}), http.StatusOK)
 	version := apitest.ApproveAdviceDocument(t, source.Handler, source.Issue.Document)

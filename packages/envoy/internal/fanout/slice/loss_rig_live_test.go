@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -43,7 +44,7 @@ func (r *running) reads(seq uint64) {
 	r.r.t.Helper()
 	testwait.Until(r.r.t, fmt.Sprintf("the slice to read message %d", seq), func() (int64, bool) {
 		read := r.Counts().Read
-		return read, lookStart(r.from.Place).Seq+uint64(read) >= seq
+		return read, look.StartOf(r.from.Place).Seq+uint64(read) >= seq
 	})
 }
 
@@ -288,4 +289,19 @@ func (l *toldLog) begin(start Start) *running {
 	l.run = l.rig.runner(start, func(_ *Config, d *Dependencies) { d.Look = l.look(l.rig.stores) })
 	l.run.begin()
 	return l.run
+}
+
+func (r *rig) loseSince(snap testnats.StreamSnapshot) {
+	r.t.Helper()
+	members := make([]*nats.Conn, len(r.cluster.Servers))
+	for i, server := range r.cluster.Servers {
+		members[i] = testnats.Connect(r.t, server.URL())
+		defer members[i].Close()
+	}
+	if err := r.raw.DeleteStream(bus.Stream, nats.Context(r.ctx)); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := testnats.RestoreStream(r.ctx, r.conn, bus.Stream, snap, members...); err != nil {
+		r.t.Fatal(err)
+	}
 }

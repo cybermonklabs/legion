@@ -141,13 +141,13 @@ func TestAnAnswerAboutAnotherStreamIsAnUnavailableRead(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			require.ErrorContains(t, read(bus.JetStreamAPI{Requests: &streamAnswers{t: t, replies: []string{other}}}), "S_OTHER")
+			require.ErrorContains(t, read(bus.JetStreamAPI{Requests: &streamAnswers{t: t, replies: []string{other, other}}}), "S_OTHER")
 		})
 	}
 }
 
 func TestANewestReadingCannotReturnAnotherSubject(t *testing.T) {
-	answers := &streamAnswers{t: t, replies: []string{`{"message":{"subject":"s.other","seq":7,"data":"eA=="}}`}}
+	answers := &streamAnswers{t: t, replies: []string{`{"message":{"subject":"s.other","seq":7,"data":"eA=="}}`, `{"message":{"subject":"s.other","seq":7,"data":"eA=="}}`}}
 	got, err := bus.LastValue(t.Context(), bus.JetStreamAPI{Requests: answers}, "S", "s.a", "test")
 	require.ErrorIs(t, err, bus.ErrOtherAnswer)
 	require.Zero(t, got)
@@ -201,6 +201,8 @@ func TestAChangingSubjectIndexNeverCountsAsWhole(t *testing.T) {
 	for _, second := range []string{
 		`{"config":{"name":"S","metadata":{"envoy_stream_id":"store-b"}},"state":{"last_seq":9,"subjects":{"s.b":1}},"total":2,"cluster":{"leader":"n1"}}`,
 		`{"config":{"name":"S","metadata":{"envoy_stream_id":"store-a"}},"state":{"last_seq":10,"subjects":{"s.b":1}},"total":2,"cluster":{"leader":"n1"}}`,
+		`{"config":{"name":"S","metadata":{"envoy_stream_id":"store-a"}},"state":{"last_seq":9},"total":1,"cluster":{"leader":"n1"}}`,
+		`{"config":{"name":"S","metadata":{"envoy_stream_id":"store-a"}},"state":{"last_seq":9},"total":2,"cluster":{"leader":"n1"}}`,
 	} {
 		answers := &streamAnswers{t: t, replies: []string{first, second}}
 		subjects, _, err := bus.ListSubjectsInfo(t.Context(), bus.JetStreamAPI{Requests: answers}, "S", "s.>")

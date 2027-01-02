@@ -1,6 +1,6 @@
 import type { Mode } from "./config.ts";
 import { field, stringField } from "./json.ts";
-import type { DispatchGet } from "./source.ts";
+import { type DispatchGet, getOk, Unreadable } from "./source.ts";
 
 export type GhGet = (path: string) => Promise<{ status: number; body: unknown }>;
 
@@ -29,13 +29,129 @@ function regexText(text: string): string {
 }
 
 export function askRef(row: unknown, id: string): string | null {
-  const owner = field(row, "owner");
-  const key = stringField(field(owner, "issue"), "key");
-  if (key !== "") return `dispatch://${key}/ask/${id}`;
-  const document = field(owner, "document");
-  const project = stringField(document, "project");
-  const slug = stringField(document, "slug");
-  return project !== "" && slug !== "" ? `dispatch://${project}/artifact/${slug}/ask/${id}` : null;
+  const ref = stringField(row, "ref");
+  return ref.startsWith("dispatch://") && ref.endsWith(`/ask/${id}`) ? ref : null;
+}
+
+function cutAtMicroseconds(value: string): string | null {
+  const stamp = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/.exec(
+    value
+  );
+  if (stamp === null) return null;
+  const seconds = Date.parse(`${stamp[1]}${stamp[3]}`);
+  if (!Number.isFinite(seconds)) return null;
+  return `${seconds}:${(stamp[2] ?? "").padEnd(6, "0").slice(0, 6)}`;
+}
+
+const ASK_PAGE_SIZE = 200;
+const ASK_SCAN_ATTEMPTS = 3;
+const ASK_PAGE_MEMBERS = ["/items", "/total", "/limit", "/offset", "/as_of"];
+type AskMember = "ref" | "created_at" | "question" | "waiting_on_person";
+
+interface OpenAsks {
+  items: unknown[];
+  asOf: string | null;
+}
+
+export async function readOpenAsks(
+  get: DispatchGet,
+  project: string,
+  at: string | null = null,
+  requiredAtCut: readonly AskMember[] = []
+): Promise<OpenAsks> {
+  const query = new URLSearchParams({
+    project,
+    state: "open",
+    limit: String(ASK_PAGE_SIZE),
+    sort: "created_at",
+  });
+  const cut = at === null ? null : cutAtMicroseconds(at);
+  if (at !== null) {
+    if (cut === null) throw new Unreadable(`open asks in ${project}: invalid as_of ${at}`);
+    query.set("as_of", at);
+  }
+  const required =
+    cut === null
+      ? undefined
+      : [
+          ...ASK_PAGE_MEMBERS,
+          ...["id", ...requiredAtCut].flatMap((member) => [
+            `/items/*/${member}`,
+            `/asks/*/${member}`,
+          ]),
+        ];
+  for (let attempt = 0; attempt < ASK_SCAN_ATTEMPTS; attempt++) {
+    const result = await scanOpenAsks(get, query, cut, required);
+    if (result !== null) return result;
+  }
+  throw new Unreadable(`open asks kept changing in ${project}`);
+}
+
+async function scanOpenAsks(
+  get: DispatchGet,
+  query: URLSearchParams,
+  cut: string | null,
+  requiredAtCut: readonly string[] | undefined
+): Promise<OpenAsks | null> {
+  const rows = new Map<string, unknown>();
+  let lastId: string | undefined;
+  let expectedTotal: number | undefined;
+  let latestAsOf: string | null | undefined;
+  for (;;) {
+    const overlap = cut === null && lastId !== undefined ? 1 : 0;
+    const offset = rows.size - overlap;
+    query.set("offset", String(offset));
+    const path = `/api/v2/asks?${query}`;
+    const body = await getOk(get, path, requiredAtCut);
+    const items = field(body, "items");
+    const total = field(body, "total");
+    const limit = field(body, "limit");
+    if (
+      !Array.isArray(items) ||
+      typeof total !== "number" ||
+      !Number.isSafeInteger(total) ||
+      total < 0 ||
+      typeof limit !== "number" ||
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > ASK_PAGE_SIZE ||
+      field(body, "offset") !== offset ||
+      items.length > limit
+    ) {
+      throw new Unreadable(`${path} answered an incomplete ask page`);
+    }
+    if (expectedTotal !== undefined && total !== expectedTotal) {
+      if (cut === null) return null;
+      throw new Unreadable(`${path} changed the ask total from ${expectedTotal} to ${total}`);
+    }
+    expectedTotal = total;
+    if (offset + items.length > total || (items.length <= overlap && rows.size < total)) {
+      throw new Unreadable(`${path} answered an incomplete ask page`);
+    }
+    if (overlap === 1 && stringField(items[0], "id") !== lastId) return null;
+
+    const asOf = stringField(body, "as_of");
+    if (cut !== null && cutAtMicroseconds(asOf) !== cut) {
+      throw new Unreadable(
+        `${path} answered as_of ${asOf || "missing"} instead of ${query.get("as_of")}`
+      );
+    }
+    if (asOf === "") latestAsOf = null;
+    else if (
+      latestAsOf === undefined ||
+      (latestAsOf !== null && Date.parse(asOf) > Date.parse(latestAsOf))
+    ) {
+      latestAsOf = asOf;
+    }
+    for (const row of items.slice(overlap)) {
+      const id = stringField(row, "id");
+      if (id === "" || rows.has(id))
+        throw new Unreadable(`${path} gave a missing or repeated ask id`);
+      rows.set(id, row);
+      lastId = id;
+    }
+    if (rows.size === total) return { items: [...rows.values()], asOf: latestAsOf ?? null };
+  }
 }
 
 function askCovering(
@@ -53,7 +169,7 @@ function askCovering(
     return x < y ? -1 : x > y ? 1 : 0;
   };
   const matching = rows
-    .filter((row) => stringField(row, "waiting_on_person") === ownerEmail)
+    .filter((row) => field(row, "waiting_on_person") === ownerEmail)
     .filter((row) => names.test(stringField(row, "question")))
     .sort((a, b) => order(a, b, "created_at") || order(a, b, "id"));
   for (const row of matching) {
@@ -97,9 +213,16 @@ export async function reviewCoverage(
   const { mode, project } = await input.modeOf(pr.owner, pr.repo);
 
   const rows: unknown[] = [];
-  for (const p of new Set([project, input.recordsProject].filter((v): v is string => v !== null))) {
-    const path = `/api/v1/asks/open?project=${p}`;
-    rows.push(...listOf(await ok(get, path), "asks", path));
+  try {
+    for (const p of new Set(
+      [project, input.recordsProject].filter((v): v is string => v !== null)
+    )) {
+      const { items } = await readOpenAsks(get, p);
+      for (const row of items) rows.push(row);
+    }
+  } catch (error) {
+    if (!(error instanceof Unreadable)) throw error;
+    throw new CoverageUnreadable(error.message);
   }
   const ask = askCovering(pr, rows, input.ownerEmail);
 

@@ -117,12 +117,17 @@
           "role": "reviewer",
           "agent": "reviewer",
           "claim": "legion-legion-legion-208-reviewer",
+          "lastMovedAt": "2126-09-22T17:24:00Z",
           "phaseEntryRole": "reviewer",
           "counts": {
             "pass": 0
           }
         }
-      ]
+      ],
+      "plan": {
+        "version": 0,
+        "source": "default"
+      }
     },
     "LEGION-209": {
       "key": "LEGION-209",

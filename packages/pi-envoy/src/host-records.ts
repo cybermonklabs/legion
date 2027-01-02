@@ -17,6 +17,7 @@ import {
   createRecordProjection,
   type DurableEffect,
   type DurableReceipt,
+  decodeHostRecord,
   type FoundRow,
   type HostRead,
   type HostRecord,
@@ -39,7 +40,7 @@ import {
 } from "@legion/pi-shared/dispatch-user-turn";
 import { LoopSlice } from "@legion/pi-shared/loop-slice";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
-import { storedFacts, storedTag, stringField } from "@legion/pi-shared/read-once";
+import { STORED_SOURCE, storedFacts, storedTag, stringField } from "@legion/pi-shared/read-once";
 import { confirmSessionSave } from "@legion/pi-shared/subagent-session";
 import { COMMAND_RECEIPT_ENTRY } from "./dispatch-command-receipts";
 import {
@@ -92,6 +93,8 @@ const ENTRIES_BEFORE_FIRST_USE: Readonly<Record<string, true>> = {
   thinking_level_change: true,
 };
 
+const START_OF_PROGRAM_ENTRY = "session_activation";
+
 type EntryLocation = Extract<RowReference["location"], { kind: "entry" }>;
 
 export function entryLocation(row: RowReference): EntryLocation {
@@ -111,6 +114,17 @@ export function entryReceipt(row: RowReference): DurableReceipt {
 const entryId = (entry: unknown, ordinal: number): string =>
   stringField(entry, "id") ?? `entry-${ordinal}`;
 
+/** @internal Whether the model has put out nothing since this row, and no `/clear` has hidden it. */
+export function isUnreadRow(branch: readonly unknown[], row: RowReference): boolean {
+  const { entryId: id } = entryLocation(row);
+  const last = branch.findLast((entry) => {
+    if (stringField(entry, "id") === id || stringField(entry, "type") === "reset_boundary")
+      return true;
+    return stringField(field(entry, "message"), "role") === "assistant";
+  });
+  return stringField(last, "id") === id;
+}
+
 function entryRow(binding: Binding, entry: object, ordinal: number): RowReference {
   return {
     binding,
@@ -124,17 +138,35 @@ function entryTime(entry: unknown): number | undefined {
   return Number.isNaN(at) ? undefined : at;
 }
 
-export function cardIdentity(sessionId: string, card: object): HandledIdentity | undefined {
-  if (stringField(card, "customType") !== ENVOY_MESSAGE) return undefined;
-  const { details } = storedFacts(card);
-  const content: unknown = "content" in card ? card.content : undefined;
-  const kept = HandledIdentitySchema.safeParse(details?.envoyIdentity);
+export function storedCardIdentity(
+  sessionId: string,
+  details: unknown,
+  content: () => unknown
+): HandledIdentity | undefined {
+  const kept = HandledIdentitySchema.safeParse(field(details, "envoyIdentity"));
   if (kept.success) return { ...kept.data, sessionId };
-  if (details?.localNotice !== undefined) return undefined;
-  const printed = identityFromCard({ sessionId, journalId: sessionId }, cardText(content));
+  if (field(details, "localNotice") !== undefined) return undefined;
+  const printed = identityFromCard({ sessionId, journalId: sessionId }, cardText(content()));
   if (printed === undefined) return undefined;
-  const dedupeKey = stringField(details, "dedupe_key");
-  return legacyCardIdentity(printed, dedupeKey);
+  return legacyCardIdentity(printed, stringField(details, "dedupe_key"));
+}
+
+const knownCardIdentities = new WeakMap<object, HandledIdentity | null>();
+
+export function cardIdentity(sessionId: string, card: object): HandledIdentity | undefined {
+  const source: unknown = Reflect.get(card, STORED_SOURCE);
+  const stored = typeof source === "object" && source !== null ? source : card;
+  let identity = knownCardIdentities.get(stored);
+  if (identity === undefined) {
+    identity =
+      (stringField(stored, "customType") === ENVOY_MESSAGE
+        ? storedCardIdentity(sessionId, storedFacts(stored).details, () =>
+            Reflect.get(stored, "content")
+          )
+        : undefined) ?? null;
+    knownCardIdentities.set(stored, identity);
+  }
+  return identity === null ? undefined : { ...identity, sessionId };
 }
 
 function endedSubagentMessages(identity: unknown): readonly HandledIdentity[] {
@@ -395,7 +427,8 @@ export function createEntryRecords(
       stepRecords(into, entry, ordinal);
       return;
     }
-    if (!Object.hasOwn(ENTRIES_BEFORE_FIRST_USE, type)) into.used = true;
+    if (!Object.hasOwn(ENTRIES_BEFORE_FIRST_USE, type) && customType !== START_OF_PROGRAM_ENTRY)
+      into.used = true;
     if (type === "custom") {
       const receipt = customData(entry, COMMAND_RECEIPT_ENTRY);
       if (
@@ -831,6 +864,32 @@ export function createEntryRecords(
 
 function reasonOf(read: Exclude<HostRead<unknown>, { kind: "found" }>): string {
   return read.kind === "unavailable" ? read.reason : "the journal no longer lists the entry";
+}
+
+export interface SavedPosts {
+  readonly typed: readonly HandledIdentity[];
+  readonly stopped: readonly HandledIdentity[];
+}
+
+const STOP_ENDS: readonly unknown[] = ["withdrawn", "stop-not-known"];
+
+export function savedPosts(branch: readonly unknown[], sessionId: string): SavedPosts {
+  const typed: HandledIdentity[] = [];
+  const stopped: HandledIdentity[] = [];
+  for (const stored of branch.flatMap((entry) => hostRecordsFromEntry(entry) ?? [])) {
+    const isAttempt = field(stored, "kind") === "acceptance-attempt";
+    const outcome = field(field(stored, "payload"), "outcome");
+    if (!isAttempt && !STOP_ENDS.includes(field(outcome, "kind"))) continue;
+    const decoded = decodeHostRecord(stored);
+    const record = decoded.kind === "found" ? decoded.value.record : undefined;
+    if (record?.sessionId !== sessionId) continue;
+    if (record.kind === "completion") stopped.push(record.payload.identity);
+    else if (record.kind === "acceptance-attempt") {
+      const { identity, stoppedAt } = record.payload;
+      (stoppedAt === undefined ? typed : stopped).push(identity);
+    }
+  }
+  return { typed, stopped };
 }
 
 export function recordedCardTimes(entry: unknown): readonly (readonly [string, number])[] {

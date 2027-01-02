@@ -52,6 +52,7 @@ func refusedWith(answer *ResolvedMention) SendOutcome {
 
 type resolvedDelivery struct {
 	project        string
+	private        bool
 	target         ResolvedMention
 	route          string
 	post           listenerwire.DispatchPost
@@ -103,7 +104,6 @@ func (s *Server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery
 
 const (
 	audienceUnreadText  = "could not read the receiving session's audience"
-	noLoginForPostText  = "not sent: no login of this session names a project that gives it this post"
 	noLoginForShownText = "not sent: this post shows words of an invited person, and this agent does not work in a project where it may read them. " +
 		"Write to it in a post of its own."
 )
@@ -122,7 +122,7 @@ func (s *Server) loginFailure(ctx context.Context, d resolvedDelivery) string {
 	case !lacks:
 		return ""
 	case d.byLimited:
-		return noLoginForPostText
+		return listenerwire.NoLoginForPost
 	}
 	return noLoginForShownText
 }
@@ -205,7 +205,7 @@ func (s *Server) sendPrepared(ctx context.Context, d PreparedDelivery) SendOutco
 	if target.redirect == nil {
 		input.Role = routeRole(d.route)
 	}
-	input.DirectSend, input.Project = d.directSend, d.project
+	input.DirectSend, input.Project, input.Private = d.directSend, d.project, d.private
 	input.LimitPassed = d.sendLimitPassed
 	sentAt := time.Now()
 	send, err := s.Deps.Envoy.Send(ctx, input)

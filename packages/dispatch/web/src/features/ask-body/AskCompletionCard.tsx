@@ -1,9 +1,8 @@
+import type { Ask, AskAnswerWithTrees, AskEditWithTrees, AskWithTrees } from "@legion/contracts";
 import { actorActText } from "@legion/contracts/actor-label";
 import { Button, PaletteScope } from "@legion/design/ui";
 import { Fragment, type ReactNode, useCallback } from "react";
 import { Link } from "react-router-dom";
-
-import type { Ask, AskAnswerWithTrees, AskEditWithTrees, AskWithTrees } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import {
   calloutSuccessBg,
@@ -23,9 +22,11 @@ import {
   linkHoverText,
   linkText,
   pageInkText,
+  pageMutedText,
   pageQuietText,
   pressClearanceAbove,
   textMutedOnSurface,
+  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { type DocumentOwner, issueArtifactItemPath } from "../refs/routes";
@@ -62,6 +63,7 @@ const TONES = {
     link: `${linkText} ${linkHoverText}`,
     quiet: textMutedOnSurface,
     resolved: card,
+    settled: textSecondaryOnSurface,
     warning: inlineWarningText,
   },
   page: {
@@ -72,6 +74,7 @@ const TONES = {
     link: pageInkText,
     quiet: pageQuietText,
     resolved: `${pageHairBorder} ${pagePaperBg}`,
+    settled: pageMutedText,
     warning: pageStateText.waiting,
   },
 } as const;
@@ -382,7 +385,7 @@ function AnsweredAsk({
             <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
           )}
           {inBlock ? null : framed ? (
-            <div className={`${FRAMED_QUESTION} ${tones.ink}`} {...heading}>
+            <div className={`${FRAMED_QUESTION} ${tones.settled}`} {...heading}>
               <div className="flow-root">
                 {renderText({
                   markdown: ask.question,

@@ -1,9 +1,9 @@
 import { expect, mock, spyOn, test } from "bun:test";
+import type { InboxRow } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { ApiError, api } from "../../api/client";
 import { myInboxCountQuery } from "../../api/queries";
-import type { InboxRow } from "../../api/types";
 import { renderApp } from "../../app-sign-out-fixture";
 import { pushDeviceQuery } from "./browser-push";
 import { PushBrowser } from "./PushBrowser";

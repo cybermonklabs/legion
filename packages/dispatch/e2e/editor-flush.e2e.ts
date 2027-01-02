@@ -4,14 +4,13 @@
  *  write, and as the page reloads, navigates away or its tab closes, each ending in a saved row,
  *  the document, or input the page shows as not saved */
 import { setTimeout as sleep } from "node:timers/promises";
-
+import type { Artifact } from "@legion/contracts";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
 import { DOCUMENT_DELETED_CLOSE_CODE } from "@legion/contracts/dispatch-api-limits";
-import type { Artifact } from "../web/src/api/types";
 import { SAVE_BOUND_MS } from "../web/src/features/shell/save-before-reload";
 import { baseUrl, createIssue, createIssueArtifact, createProject, dashboardOrigin } from "./api";
 import { documentEditor, documentTransport, placeCaretAtEnd } from "./editor";
-import { serveNextBuild } from "./foot-floats";
+import { offerReload, serveNextBuild } from "./foot-floats";
 import {
   holdPersistence,
   holdTextReads,
@@ -436,11 +435,6 @@ test("safe delete: flush: refused save: input IndexedDB refuses meets a 4410 clo
     await alice.close();
   }
 });
-
-async function offerReload(page: Page): Promise<void> {
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(page.getByRole("status", { name: "A new version is available" })).toBeVisible();
-}
 
 for (const input of INPUTS) {
   // SLOW(>=2s): the page offers its Reload, and the press reloads it once the store answers.

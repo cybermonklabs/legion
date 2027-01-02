@@ -241,6 +241,143 @@ func logLines(logs string, what string) []string {
 	return lines
 }
 
+func TestSpawnCredentialMintFailureStartsNoProcess(t *testing.T) {
+	t.Parallel()
+	mintErr := errors.New("credential mint failed")
+	f := newFakeServerRuntime(t, func(context.Context, string, claim.Role, ghrepo.Repository) (ghconfig.Bundle, error) {
+		return ghconfig.Bundle{}, mintErr
+	}, nil)
+	spec := f.spec(t, claim.RoleTester)
+
+	_, err := f.Spawn(t.Context(), spec)
+	if !errors.Is(err, runtime.ErrNoProcessStarted) {
+		t.Errorf("Spawn error = %v, want it to match ErrNoProcessStarted", err)
+	}
+	if !errors.Is(err, mintErr) {
+		t.Errorf("Spawn error = %v, want it to retain the mint failure", err)
+	}
+	if opened(f.argvs) || slices.ContainsFunc(f.argvs, func(argv []string) bool { return verb(argv) == "new-session" }) {
+		t.Errorf("tmux received a pane start after the mint failed: %q", f.argvs)
+	}
+}
+
+func TestSpawnCredentialFailureChecksTrackedPane(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, want string
+		listing    result
+	}{
+		{name: "live", want: "is still running in pane", listing: result{stdout: "%1 4242\n"}},
+		{name: "unverified", want: "cannot tell whether", listing: result{exitCode: 1, stderr: "server not responding"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mintErr := errors.New("credential mint failed")
+			failMint := false
+			f := newFakeServerRuntime(t, func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+				if failMint {
+					return ghconfig.Bundle{}, mintErr
+				}
+				return staticCredential(ctx, issue, role, repo)
+			}, nil)
+			spec := f.spec(t, claim.RoleTester)
+			loc, err := f.Spawn(t.Context(), spec)
+			if err != nil || !opened(f.argvs) || loc.Tmux == nil || loc.Tmux.Pane != "%1" {
+				t.Fatalf("first Spawn = %+v, %v, want the tracked fake pane %%1", loc, err)
+			}
+			readProc := f.readProc
+			f.readProc = func(path string) ([]byte, error) {
+				if path == "/proc/4242/cmdline" {
+					return []byte(strings.Join(shimArgv(), "\x00") + "\x00"), nil
+				}
+				return readProc(path)
+			}
+			run := f.run
+			f.run = func(ctx context.Context, argv []string) (result, error) {
+				if verb(argv) == "list-panes" && slices.Contains(argv, "%1") {
+					return tc.listing, nil
+				}
+				return run(ctx, argv)
+			}
+			failMint = true
+			before := len(f.argvs)
+			_, err = f.Spawn(t.Context(), spec)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || errors.Is(err, runtime.ErrNoProcessStarted) {
+				t.Errorf("second Spawn error = %v, want %q without ErrNoProcessStarted", err, tc.want)
+			}
+			if calls := f.argvs[before:]; opened(calls) || slices.ContainsFunc(calls, func(argv []string) bool { return verb(argv) == "new-session" }) {
+				t.Errorf("the second Spawn issued a pane creation command: %q", calls)
+			}
+		})
+	}
+}
+
+func TestSpawnFileSetupFailureStartsNoProcess(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, path, operation string
+	}{
+		{name: "boot secret", operation: "write the LEGION_BOOT_TOKEN file"},
+		{name: "system prompt", path: runtime.SystemPromptFile, operation: "write the system prompt file"},
+		{name: "GitHub credential", path: claim.GHDirSuffix, operation: "write the github credential"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeServerRuntime(t, staticCredential, nil)
+			spec := f.spec(t, claim.RoleTester)
+			blocked := runtime.SecretFilePath(f.stateDir, string(spec.Claim))
+			switch tc.name {
+			case "system prompt":
+				blocked = runtime.SecretFilePath(f.stateDir, runtime.ClaimFile(spec.Claim, tc.path))
+			case "GitHub credential":
+				blocked = runtime.SecretFilePath(f.stateDir, string(spec.Claim)+tc.path)
+			}
+			if tc.name == "GitHub credential" {
+				if err := os.MkdirAll(filepath.Dir(blocked), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.MkdirAll(blocked, 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			_, err := f.Spawn(t.Context(), spec)
+			if err == nil || !strings.Contains(err.Error(), tc.operation) {
+				t.Fatalf("Spawn error = %v, want a failure during %s", err, tc.operation)
+			}
+			if opened(f.argvs) || slices.ContainsFunc(f.argvs, func(argv []string) bool { return verb(argv) == "new-session" }) {
+				t.Fatalf("tmux received a pane start after file setup failed: %q", f.argvs)
+			}
+			if !errors.Is(err, runtime.ErrNoProcessStarted) {
+				t.Errorf("Spawn error = %v, want it to match ErrNoProcessStarted", err)
+			}
+		})
+	}
+}
+
+func TestSpawnWithLostPaneReplyLeavesStartAmbiguous(t *testing.T) {
+	t.Parallel()
+	replyErr := errors.New("new-window reply lost")
+	f := newFakeServerRuntime(t, staticCredential, nil)
+	run := f.run
+	f.run = func(ctx context.Context, argv []string) (result, error) {
+		res, err := run(ctx, argv)
+		if verb(argv) == "new-window" && err == nil && res.exitCode == 0 {
+			return result{}, replyErr
+		}
+		return res, err
+	}
+	spec := f.spec(t, claim.RoleTester)
+
+	_, err := f.Spawn(t.Context(), spec)
+	if !opened(f.argvs) || !errors.Is(err, replyErr) {
+		t.Fatalf("Spawn error = %v, want the lost reply from a pane start recorded by tmux", err)
+	}
+	if errors.Is(err, runtime.ErrNoProcessStarted) {
+		t.Errorf("Spawn error = %v, want the process start to remain ambiguous", err)
+	}
+}
+
 func TestARuntimeWithoutACredentialFunctionSpawnsPanesWithNoGhFiles(t *testing.T) {
 	t.Parallel()
 	var logs strings.Builder

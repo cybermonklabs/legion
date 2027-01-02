@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The labels of a project (`GET /api/v2/projects/{key}/labels`) are read on the server's request pool, where the row policies hold the read while row security is on or a member is limited. No answer changes. A route moves there by setting `OnRequestPool` in its declaration.
+time: 2027-01-01T19:00:00Z
+custom:
+  Issue: INFRA-10018

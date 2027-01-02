@@ -557,7 +557,7 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 		return 0
 	})
 
-	checkWrite("a source's re-import, delete then insert (architecture/importer.go)", func(tx pgx.Tx) int64 {
+	checkWrite("a source's re-import, delete then insert (architecture/components.go)", func(tx pgx.Tx) int64 {
 		mustExec(t, tx, `delete from components where project_key = $1 and source_id = 1`, project)
 		for _, id := range []string{"new-a", "new-b", "new-c"} {
 			insertComponent(t, tx, project, id, 906)

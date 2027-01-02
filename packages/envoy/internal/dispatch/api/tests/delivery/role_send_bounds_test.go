@@ -52,7 +52,7 @@ func TestARoleSendThatNeverLeavesRestoresItsUntriedWindow(t *testing.T) {
 				post := rig.seed(t, kind)
 				if row.connectedOnly {
 					if _, err := rig.database.Pool.Exec(t.Context(),
-						`update message_deliveries set connected_only = $2 where message_id = $1`,
+						`update comment_deliveries set connected_only = $2 where comment_id = $1`,
 						post.ID, model.ConnectedOnlyColumn(true)); err != nil {
 						t.Fatalf("make the message only for a running session: %v", err)
 					}
@@ -247,7 +247,7 @@ func TestANotSentRoleSendClearsItsFirstTryOnlyUnderItsPublisherHold(t *testing.T
 				post := rig.seed(t, kind)
 				if row.tried {
 					if _, err := rig.database.Pool.Exec(t.Context(),
-						`update delivery_intents set first_tried_at = created_at where post_id = $1`, post.ID); err != nil {
+						`update delivery_intents set first_tried_at = created_at, comment_relay_first_tried_at = created_at where post_id = $1`, post.ID); err != nil {
 						t.Fatalf("record the earlier try: %v", err)
 					}
 				}
@@ -383,7 +383,7 @@ func TestARoleTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 				post := rig.seed(t, kind)
 				if row.connectedOnly {
 					if _, err := rig.database.Pool.Exec(t.Context(),
-						`update message_deliveries set connected_only = $2 where message_id = $1`,
+						`update comment_deliveries set connected_only = $2 where comment_id = $1`,
 						post.ID, model.ConnectedOnlyColumn(true)); err != nil {
 						t.Fatalf("make the message only for a running session: %v", err)
 					}
@@ -487,7 +487,7 @@ func TestARoleTryWhoseFirstTryChangedBeforeItsSendIsLeftAlone(t *testing.T) {
 				if !replaced {
 					t.Fatal("the relay did not compare its claimed first try before sending")
 				}
-				wantOutcome, wantAttempt := model.IntentOutcome{LeftToLaterRelease: true, Unsent: true}, recordedAttempt{state: model.DeliveryStatePending}
+				wantOutcome, wantAttempt := model.IntentOutcome{Unsent: true}, recordedAttempt{state: model.DeliveryStatePending}
 				if atWrite != wantAttempt {
 					t.Errorf("at the first-try write the attempt is %+v, want %+v, which names nobody before the send", atWrite, wantAttempt)
 				}
@@ -515,13 +515,13 @@ func TestAPostDeletedBeforeItsSendTurnIsNotSent(t *testing.T) {
 	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
-			stamp := storetest.NewStatementGate()
-			rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) { input.Tracer = stamp })
+			clockRead := storetest.NewStatementGate()
+			rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) { input.Tracer = clockRead })
 			post := rig.seed(t, kind)
 			rig.reads.set(holds(roleHolder, "steer"))
 			rig.sender.tell(rolesend.Answer{Outcome: rolesend.Delivered, Holder: roleHolder})
 			var deleted bool
-			stamp.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) {
+			clockRead.Arm(readsTheSendClock, func(context.Context, *pgx.Conn) {
 				deleted = true
 				if response := apitest.DispatchRequest(t, rig.handler, http.MethodDelete, "/api/v1/"+kind+"s/"+post.ID, nil, "alice"); response.Code != http.StatusOK {
 					t.Errorf("delete the %s before its send: status=%d body=%s", kind, response.Code, response.Body.String())
@@ -529,7 +529,7 @@ func TestAPostDeletedBeforeItsSendTurnIsNotSent(t *testing.T) {
 			})
 			outcome, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), testserver.IntentOfPost(t, rig.database, post.ID), nil, model.Fence{})
 			if !deleted {
-				t.Fatal("the relay did not reach the first-try write")
+				t.Fatal("the relay did not read the clock before its first-try write")
 			}
 			if err != nil || !outcome.Unsent {
 				t.Errorf("the relay answered %+v (%v), want it to say that it made no send", outcome, err)

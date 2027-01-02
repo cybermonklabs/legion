@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    A message that a person's stop held back no longer gets the answer `stopped` while the next turn
+    already runs but has not asked the model yet. Its repeat now waits for the first request of that
+    turn, and then gets `started` when the conversation shows the message.
+time: 2027-01-02T03:17:48Z
+custom:
+    Issue: INFRA-8609

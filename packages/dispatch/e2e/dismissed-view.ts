@@ -1,6 +1,5 @@
+import type { MyRepliesResponse } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
-
-import type { MyRepliesResponse } from "../web/src/api/types";
 import { isDismissedPage, pageIds } from "./dismissed-seed";
 import { frameAndTask } from "./focus";
 import { inboxList } from "./inbox-pane";
