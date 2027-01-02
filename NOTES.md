@@ -151,3 +151,5 @@ Read a finished run: `gcloud storage cat gs://theorem-build-io/out/legion/<run>/
 - R4: composed_workflows_test passes at 92571ae954 (run 20270102T072212Z-92571ae9541d-aaeb).
 - $TMPDIR/bin/fails.py <log> lists the failed tests by name and target. It shows no target whose tests all pass and that broke a time cap: look for "cap 60 s" too.
 - joined-all2: all 66 labels at 813d98c1b3 (vet clean), started 07:42Z.
+- 07:54Z: jc-*: daemon_joined_checks_first_test passes in 3 of 3 on main a81f3478b3 and 3 of 3 on 813d98c1b3. In joined-all1 it was slow, not stuck: the log moves through all 39 seconds.
+- #22551: approved, ci and merge-window green at 5c1a12f0d4. The architect is asked to have it merged. Next: base of #22562 to main, join main, push once, full run at that head, fill last.md, tell the reviewer where it differs from 5747266007.
