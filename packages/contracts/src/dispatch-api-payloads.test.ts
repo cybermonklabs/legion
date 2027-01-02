@@ -8,6 +8,7 @@ import {
   AskEditEventPayloadSchema,
   AskEventPayloadSchema,
   AskFollowerEventPayloadSchema,
+  AskOpenedEventPayloadSchema,
   AskSchema,
   CheckStateChangedEventPayloadSchema,
   CommentEventPayloadSchema,
@@ -19,6 +20,7 @@ import {
   WrittenAskEditEventPayloadSchema,
   WrittenAskEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
+  WrittenAskOpenedEventPayloadSchema,
   WrittenCommentDeliverySchema,
   WrittenCommentEventPayloadSchema,
   WrittenMessageEventPayloadSchema,
@@ -281,7 +283,7 @@ test("both ask.opened codecs keep the approval recipient and accept its omission
     edited_at: null,
     approval: { artifact_id: "artifact-42", name: "spec.md", version: 3, requested_version: 3 },
   };
-  for (const schema of [WrittenAskEventPayloadSchema, AskEventPayloadSchema]) {
+  for (const schema of [WrittenAskOpenedEventPayloadSchema, AskOpenedEventPayloadSchema]) {
     const received = schema.parse({ ...opened, waiting_on_person: "reviewer@example.test" });
     expect(received).toHaveProperty("waiting_on_person", "reviewer@example.test");
     expect(schema.parse(opened)).not.toHaveProperty("waiting_on_person");

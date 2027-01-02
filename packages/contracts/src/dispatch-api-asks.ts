@@ -320,7 +320,6 @@ export const askScopeFields = /* @__PURE__ */ lazySchema("askScopeFields", () =>
 
 export const askEventPayloadFields = /* @__PURE__ */ lazySchema("askEventPayloadFields", () => ({
   ...askFields,
-  waiting_on_person: z.string().optional(),
   ...referenceChangesFields,
   ...threadLoginsFields,
   restored: z.boolean().optional(),
@@ -337,6 +336,17 @@ export const WrittenAskEventPayloadSchema = /* @__PURE__ */ lazySchema(
 );
 
 export type AskEventPayload = z.output<typeof WrittenAskEventPayloadSchema>;
+
+const askOpenedRecipientFields = /* @__PURE__ */ lazySchema("askOpenedRecipientFields", () => ({
+  waiting_on_person: z.string().optional(),
+}));
+
+export const WrittenAskOpenedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "WrittenAskOpenedEventPayloadSchema",
+  () => z.strictObject({ ...askEventPayloadFields, ...askOpenedRecipientFields }).readonly()
+);
+
+export type AskOpenedEventPayload = z.output<typeof WrittenAskOpenedEventPayloadSchema>;
 
 export const AskAnsweredEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "AskAnsweredEventPayloadSchema",
@@ -475,7 +485,6 @@ const inboundAskEventPayloadFields = /* @__PURE__ */ lazySchema(
     asked_of: askFields.asked_of.optional(),
     asked_of_by: askFields.asked_of_by.optional(),
     asked_of_at: askFields.asked_of_at.optional(),
-    waiting_on_person: askEventPayloadFields.waiting_on_person,
     thread_logins: threadLoginsFields.thread_logins,
     scope_artifact_id: askScopeFields.scope_artifact_id,
     under: askEventPayloadFields.under,
@@ -490,6 +499,11 @@ export const AskEventPayloadSchema = /* @__PURE__ */ lazySchema("AskEventPayload
       edited_by: z.never().optional(),
     })
   )
+);
+
+export const AskOpenedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "AskOpenedEventPayloadSchema",
+  () => z.intersection(AskEventPayloadSchema, z.object(askOpenedRecipientFields))
 );
 
 export const AskEditEventPayloadSchema = /* @__PURE__ */ lazySchema(
