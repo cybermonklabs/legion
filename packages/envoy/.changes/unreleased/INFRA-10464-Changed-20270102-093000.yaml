@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  GET /api/v2/artifacts/{id} answers a fault in its own query, such as version=0 or an unknown include=, with 400 INVALID_INPUT. The code was INVALID_QUERY. An unknown key stays 400 QUERY_KEY_UNKNOWN, and every other answer is as it was.
+time: 2027-01-02T09:30:00Z
+custom:
+  Issue: INFRA-10464

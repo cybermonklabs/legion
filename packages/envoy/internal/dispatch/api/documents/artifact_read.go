@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchops/artifacts"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -22,113 +23,94 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type artifactReadV2Query struct {
-	core.AsOfQuery `dispatch:"private"`
-	Version        *int     `query:"version" min:"1" max:"2147483647"`
-	Include        []string `query:"include,comma" enum:"text,blocks,task_identities"`
-}
-
-func (query artifactReadV2Query) includes(part string) bool {
-	return slices.Contains(query.Include, part)
-}
-
-// ArtifactReadV2 is one artifact as GET /api/v2/artifacts/{id} answers it: its row, and the version
-// that the request asks for.
-type ArtifactReadV2 struct {
-	documentkit.ArtifactV2
-	SelectedVersion *model.Version `json:"selected_version,omitempty"`
-}
-
-func (query artifactReadV2Query) declareReadBound(w http.ResponseWriter, r *http.Request) {
-	switch {
-	case query.Version != nil:
-		httpanswer.DeclareReadBound(w, artifactVersionReadBound)
-	case query.includes("text") || query.includes("blocks"):
-		core.DeclareReadBoundAtCut(w, r, artifactTextAtCutReadBound)
+func (h artifactHandlers) get(ctx context.Context, in *artifacts.GetInput) (*artifacts.GetOutput, error) {
+	s := &Server{Server: h.server()}
+	request, _ := routing.RequestOf(ctx)
+	if in.Version.Set {
+		httpanswer.DeclareReadBound(request.Writer(), artifactVersionReadBound)
+	} else if _, atCut := asof.CutFrom(ctx); atCut && (in.Includes("text") || in.Includes("blocks")) {
+		httpanswer.DeclareReadBound(request.Writer(), artifactTextAtCutReadBound)
 	}
-}
-
-func (s *Server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
-	query := core.V2Query[artifactReadV2Query](r)
-	query.declareReadBound(w, r)
 	var shape core.ReadShape
-	shape.List("include", query.Include)
-	shape.Given("version", query.Version != nil)
-	core.NoteReadShape(r.Context(), shape)
-	if query.includes("task_identities") && (query.Version == nil || !query.includes("blocks")) {
-		core.WriteError(w, r, apicode.InvalidInput, "include=task_identities goes with include=blocks and version=<number>")
-		return
+	shape.List("include", in.Include)
+	shape.Given("version", in.Version.Set)
+	core.NoteReadShape(ctx, shape)
+	if in.Includes("task_identities") && (!in.Version.Set || !in.Includes("blocks")) {
+		return nil, core.Errorf(apicode.InvalidInput, "include=task_identities goes with include=blocks and version=<number>")
 	}
 	answer := s.liveArtifact
-	if query.Version != nil {
+	if in.Version.Set {
 		answer = s.artifactAtVersion
 	}
-	read, err := answer(r, query)
+	read, err := answer(ctx, request.Headers, in)
+	if errors.Is(err, errUnseenArtifact) && core.ViewerHidesRows(ctx) {
+		answered := request.Writer().Header()
+		answered["Vary"] = slices.DeleteFunc(answered["Vary"], func(name string) bool { return name == contracts.DispatchAsksHeader })
+	}
 	if err != nil {
-		s.writeArtifactReadError(w, r, err)
-		return
+		return nil, artifactReadError(ctx, err)
 	}
+	output := &artifacts.GetOutput{Body: read}
 	if read.Retired {
-		w.Header().Set(contracts.DispatchDocumentRetiredHeader, contracts.DispatchDocumentRetiredValue)
+		output.Retired = contracts.DispatchDocumentRetiredValue
 	}
-	routing.WriteJSON(w, http.StatusOK, read)
+	return output, nil
 }
 
 var errUnseenArtifact = errors.New("the caller does not see the artifact")
 
-func (s *Server) writeArtifactReadError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, errUnseenArtifact) {
-		err = core.ArtifactNotFound()
-		if core.ViewerHidesRows(r.Context()) {
-			code, message := apiaccess.SightNotFound(routing.ProjectPathArtifact, nil)
-			err = core.Errorf(code, "%s", message)
-			w.Header()["Vary"] = slices.DeleteFunc(w.Header()["Vary"], func(name string) bool { return name == contracts.DispatchAsksHeader })
-		}
+func artifactReadError(ctx context.Context, err error) error {
+	if !errors.Is(err, errUnseenArtifact) {
+		return err
 	}
-	s.WriteArtifactRowsError(w, r, err)
+	if !core.ViewerHidesRows(ctx) {
+		return core.ArtifactNotFound()
+	}
+	code, message := apiaccess.SightNotFound(routing.ProjectPathArtifact, nil)
+	return core.Errorf(code, "%s", message)
 }
 
-func (s *Server) liveArtifact(r *http.Request, query artifactReadV2Query) (ArtifactReadV2, error) {
-	ctx, rows, err := s.readArtifactRows(r, func(context.Context, core.Queryer, model.Artifact) error { return nil })
+func (s *Server) liveArtifact(ctx context.Context, header http.Header, in *artifacts.GetInput) (artifacts.ArtifactReadV2, error) {
+	ctx, rows, err := s.readArtifactRows(ctx, in.ID, func(context.Context, core.Queryer, model.Artifact) error { return nil })
 	if err != nil {
-		return ArtifactReadV2{}, err
+		return artifacts.ArtifactReadV2{}, err
 	}
-	live := ArtifactIncludeOf(query.Include)
-	row, err := s.ArtifactRowV2(ctx, r, rows.artifact, rows.heads, live)
+	live := ArtifactIncludeOf(in.Include)
+	row, err := s.ArtifactRowV2(ctx, header, rows.artifact, rows.heads, live)
 	if outside, ok := errors.AsType[*core.OutsideSchemaDocument](err); ok {
 		outside.DeleteCount = &rows.deletes
 	}
 	if rows.artifact.Kind == "doc" && (live.Text || live.Blocks) {
 		err = cmp.Or(s.artifactStillSeen(ctx, rows.artifact.ID), err)
 	}
-	return ArtifactReadV2{ArtifactV2: row}, err
+	return artifacts.ArtifactReadV2{ArtifactV2: row}, err
 }
 
-func (s *Server) artifactAtVersion(r *http.Request, query artifactReadV2Query) (ArtifactReadV2, error) {
+func (s *Server) artifactAtVersion(ctx context.Context, header http.Header, in *artifacts.GetInput) (artifacts.ArtifactReadV2, error) {
 	var version model.Version
 	var text *ArtifactVersionText
-	ctx, rows, err := s.readArtifactRows(r, func(ctx context.Context, q core.Queryer, artifact model.Artifact) (err error) {
-		version, text, err = s.readSelected(ctx, q, artifact, query)
+	ctx, rows, err := s.readArtifactRows(ctx, in.ID, func(ctx context.Context, q core.Queryer, artifact model.Artifact) (err error) {
+		version, text, err = s.readSelected(ctx, q, artifact, in)
 		return err
 	})
 	if err != nil {
-		return ArtifactReadV2{}, err
+		return artifacts.ArtifactReadV2{}, err
 	}
-	row, err := s.ArtifactRowV2(ctx, r, rows.artifact, rows.heads, documentkit.ArtifactV2Include{})
+	row, err := s.ArtifactRowV2(ctx, header, rows.artifact, rows.heads, documentkit.ArtifactV2Include{})
 	if err != nil {
-		return ArtifactReadV2{}, err
+		return artifacts.ArtifactReadV2{}, err
 	}
-	read := ArtifactReadV2{ArtifactV2: row, SelectedVersion: &version}
+	read := artifacts.ArtifactReadV2{ArtifactV2: row, SelectedVersion: &version}
 	if text == nil {
 		return read, nil
 	}
 	read.Blocks = text.Blocks
-	if query.includes("text") {
-		if err := s.drawVersion(ctx, r, rows.artifact.ID, text); err != nil {
-			return ArtifactReadV2{}, err
+	if in.Includes("text") {
+		if err := s.drawVersion(ctx, header, rows.artifact.ID, text); err != nil {
+			return artifacts.ArtifactReadV2{}, err
 		}
 		settled := false
-		read.Markdown, read.MarkdownTree, read.Version, read.Unsettled = &text.Markdown, text.MarkdownTree, query.Version, &settled
+		read.Markdown, read.MarkdownTree, read.Version, read.Unsettled = &text.Markdown, text.MarkdownTree, &in.Version.Value, &settled
 	}
 	return read, nil
 }
@@ -139,25 +121,24 @@ type artifactRows struct {
 	heads    map[string]documentkit.ArtifactHead
 }
 
-func (s *Server) readArtifactRows(r *http.Request, beside func(ctx context.Context, q core.Queryer, artifact model.Artifact) error) (ctx context.Context, rows artifactRows, err error) {
+func (s *Server) readArtifactRows(ctx context.Context, named string, beside func(ctx context.Context, q core.Queryer, artifact model.Artifact) error) (seen context.Context, rows artifactRows, err error) {
 	rows.heads = make(map[string]documentkit.ArtifactHead, 1)
 	var approve func()
-	if err := s.readSeenArtifact(r, &ctx, func(b *pgx.Batch, id string) {
+	if err := s.readSeenArtifact(ctx, named, &seen, func(b *pgx.Batch, id string) {
 		queueArtifactRow(b, artifactRowStatement, id, &rows.artifact, &rows.deletes)
 		documentkit.QueueHeads(b, []string{id}, rows.heads)
 	}, func(q core.Queryer, last *pgx.Batch) error {
-		approve = documentkit.QueueHeadApprovals(ctx, last, []*model.Artifact{&rows.artifact}, rows.heads)
-		return beside(ctx, q, rows.artifact)
+		approve = documentkit.QueueHeadApprovals(seen, last, []*model.Artifact{&rows.artifact}, rows.heads)
+		return beside(seen, q, rows.artifact)
 	}); err != nil {
-		return ctx, rows, err
+		return seen, rows, err
 	}
 	approve()
-	return ctx, rows, nil
+	return seen, rows, nil
 }
 
-func (s *Server) readSeenArtifact(r *http.Request, seen *context.Context, queue func(b *pgx.Batch, id string), read func(q core.Queryer, last *pgx.Batch) error) error {
-	ctx := r.Context()
-	id, err := core.SeenArtifactID(ctx, r.PathValue("id"))
+func (s *Server) readSeenArtifact(ctx context.Context, named string, seen *context.Context, queue func(b *pgx.Batch, id string), read func(q core.Queryer, last *pgx.Batch) error) error {
+	id, err := core.SeenArtifactID(ctx, named)
 	if err != nil {
 		return err
 	}
@@ -243,11 +224,11 @@ func missingVersion(err error, artifact model.Artifact, number int) error {
 	return err
 }
 
-func (s *Server) readSelected(ctx context.Context, q core.Queryer, artifact model.Artifact, query artifactReadV2Query) (model.Version, *ArtifactVersionText, error) {
-	number := *query.Version
+func (s *Server) readSelected(ctx context.Context, q core.Queryer, artifact model.Artifact, in *artifacts.GetInput) (model.Version, *ArtifactVersionText, error) {
+	number := in.Version.Value
 	if artifact.Kind == "doc" {
 		text, held, err := s.readDocumentVersion(ctx, q, artifact, number, ArtifactVersionOptions{
-			Blocks: query.includes("blocks"), TaskIdentities: query.includes("task_identities"),
+			Blocks: in.Includes("blocks"), TaskIdentities: in.Includes("task_identities"),
 		})
 		if err != nil {
 			return model.Version{}, nil, missingVersion(err, artifact, number)
@@ -255,7 +236,7 @@ func (s *Server) readSelected(ctx context.Context, q core.Queryer, artifact mode
 		if held {
 			return text.Version, &text, nil
 		}
-		if query.includes("text") || query.includes("blocks") {
+		if in.Includes("text") || in.Includes("blocks") {
 			holdsBytes, err := versionHoldsBytes(ctx, q, artifact.ID, number)
 			if err != nil {
 				return model.Version{}, nil, err

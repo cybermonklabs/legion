@@ -135,7 +135,7 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			err = read(pool)
 		}
 		if err == nil && held {
-			err = s.drawVersion(ctx, r, artifact.ID, &answer)
+			err = s.drawVersion(ctx, r.Header, artifact.ID, &answer)
 		}
 		if err != nil {
 			refuse(err)
@@ -190,8 +190,8 @@ func (s *Server) readDocumentVersion(ctx context.Context, q core.Queryer, artifa
 	return ArtifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}, true, nil
 }
 
-func (s *Server) drawVersion(ctx context.Context, r *http.Request, artifactID string, answer *ArtifactVersionText) (err error) {
-	reader := s.readVersionDisplayTrees(ctx, texttrees.Wanted(r))
+func (s *Server) drawVersion(ctx context.Context, header http.Header, artifactID string, answer *ArtifactVersionText) (err error) {
+	reader := s.readVersionDisplayTrees(ctx, texttrees.WantedBy(header))
 	reader.Text(&answer.MarkdownTree, answer.Markdown)
 	reader.Resolve()
 	if answer.MarkdownTree != nil {
