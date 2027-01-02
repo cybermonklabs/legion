@@ -3,17 +3,23 @@
 // each delivered in the window, what it cost, and how its agent time splits, with the comparison of
 // two selections that the request names.
 //
-// The issues, their labels and the pull requests credited to them come from Dispatch's own
-// PostgreSQL; the agent time, the tool calls and the model calls come from the store's hour rows
-// of the experiment's span sessions (activity.ExperimentStore), read once for each experiment over
-// the window, with the scope checked again between reads. The parts of the agent time are the
+// The issues and their labels come from Dispatch's own PostgreSQL; the agent time, the tool calls
+// and the model calls come from the store's hour rows of the experiment's span sessions
+// (activity.ExperimentStore), read for each experiment over the window, with the scope checked
+// again before each read. A read the store refuses is made again as two reads of the window's
+// halves, split on a whole hour, down to one hour and at most maxStoreReads reads for each
+// experiment. The merged pull requests come only from the store's merge facts, which the reader
+// does not read yet, so they are null beside the reason not_read. The parts of the agent time are the
 // framework's groups of the span states: work is model and tool_work; waiting is message_wait,
 // parked and poll_loop; stalled, interrupted, and outside_classifier (no_spans) are one state
 // each; unknown is every other state; and the CI, merge queue and person waits are null, because
 // no record the reader may read gives them. A figure of the store is null beside its reason when
 // the deployment sets no telemetry reader, the project is private, the store refuses the read or
 // gives rows it cannot hold, the store left out a session the viewer may not see (so no figure is
-// a total), or the window starts before the store's span rows are complete; never 0. The grader's counts are always null: Dispatch reads no grader count of an experiment.
+// a total), or the window starts before the store's span rows are complete; never 0. The cost is
+// null when a model call in the window has no price. When the store's rows are complete only to a
+// time before the window's end, the figures are as read and read_short gives that time. The
+// grader's counts are always null: Dispatch reads no grader count of an experiment.
 //
 // The comparison follows the framework: each selection is cut into four periods of equal length,
 // the spread of a measure is the range of its values over the periods, and a difference is real
@@ -32,7 +38,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/activity"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 // Reader is the reader of by=experiment over store. A nil store is a deployment with no telemetry
@@ -54,10 +59,6 @@ const labelIssuesStatement = `
 select i.key from issues i
 where i.key = any($1::text[]) and $2 = any(i.labels)
 order by i.key collate "C"`
-
-const pullsStatement = `
-select h.state, h.merged_at from pull_request_heads h
-where h.issue_key = any($1::text[]) and ` + delivery.HeadWinsItsSpellings
 
 func experimentRow(label string, issues int) activity.IssueRow {
 	id := strings.TrimPrefix(label, activity.ExperimentLabelPrefix)
@@ -89,7 +90,7 @@ func readExperiments(ctx context.Context, read activity.Read, store activity.Exp
 		}
 	} else {
 		numbers := slices.Contains(request.Include, activity.IncludeNumbers)
-		sources, err := readSources(ctx, read, numbers)
+		sources, err := readSources(ctx, read)
 		if err != nil {
 			return answer, err
 		}
@@ -129,7 +130,7 @@ type labelled struct {
 	issueKeys []string
 }
 
-func readSources(ctx context.Context, read activity.Read, numbers bool) ([]labelled, error) {
+func readSources(ctx context.Context, read activity.Read) ([]labelled, error) {
 	var sources []labelled
 	for _, label := range read.Request.Labels {
 		rows, err := read.DB.Query(ctx, labelIssuesStatement, read.Scope.Issues, label)
@@ -145,19 +146,6 @@ func readSources(ctx context.Context, read activity.Read, numbers bool) ([]label
 		}
 		s := labelled{source: source{id: strings.TrimPrefix(label, activity.ExperimentLabelPrefix), issues: len(keys),
 			cut: read.Now}, issueKeys: keys}
-		if numbers {
-			rows, err := read.DB.Query(ctx, pullsStatement, keys)
-			if err != nil {
-				return nil, fmt.Errorf("read the pull requests of label %s: %w", label, err)
-			}
-			if s.pulls, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (pull, error) {
-				var p pull
-				err := row.Scan(&p.state, &p.mergedAt)
-				return p, err
-			}); err != nil {
-				return nil, fmt.Errorf("read the pull requests of label %s: %w", label, err)
-			}
-		}
 		sources = append(sources, s)
 	}
 	return sources, nil
@@ -194,13 +182,8 @@ func readHours(ctx context.Context, read activity.Read, store activity.Experimen
 			sources[i].unknown = unknown
 			continue
 		}
-		if _, err := read.Recheck(ctx); err != nil {
-			return telemetry, err
-		}
-		hours, err := store.ExperimentHours(ctx, read.Scope, sources[i].id, sources[i].issueKeys, read.Request.Window)
-		if err == nil {
-			err = checkRows(hours.Rows)
-		}
+		reads := 0
+		hours, err := readSplit(ctx, read, store, sources[i], read.Request.Window, &reads)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return telemetry, errors.Join(ctxErr, err)
@@ -266,4 +249,49 @@ func page(rows []activity.IssueRow, limit, offset int) []activity.IssueRow {
 		rows = rows[:limit]
 	}
 	return rows
+}
+
+const maxStoreReads = 15
+
+func readSplit(ctx context.Context, read activity.Read, store activity.ExperimentStore, s labelled, w activity.Window,
+	reads *int) (activity.ExperimentHours, error) {
+	scope, err := read.Recheck(ctx)
+	if err != nil {
+		return activity.ExperimentHours{}, err
+	}
+	*reads++
+	hours, err := store.ExperimentHours(ctx, scope, s.id, s.issueKeys, w)
+	if err == nil {
+		err = checkRows(hours.Rows)
+	}
+	if err == nil || ctx.Err() != nil {
+		return hours, err
+	}
+	mid := w.From.Add(w.To.Sub(w.From) / 2).Truncate(hour)
+	if !mid.After(w.From) {
+		mid = w.From.Truncate(hour).Add(hour)
+	}
+	if !mid.Before(w.To) || *reads+2 > maxStoreReads {
+		return hours, err
+	}
+	first, err := readSplit(ctx, read, store, s, activity.Window{From: w.From, To: mid}, reads)
+	if err != nil {
+		return first, err
+	}
+	second, err := readSplit(ctx, read, store, s, activity.Window{From: mid, To: w.To}, reads)
+	if err != nil {
+		return second, err
+	}
+	return joinHours(first, second), nil
+}
+
+func joinHours(a, b activity.ExperimentHours) activity.ExperimentHours {
+	out := activity.ExperimentHours{Rows: append(slices.Clip(a.Rows), b.Rows...), HidesSessions: a.HidesSessions || b.HidesSessions}
+	if a.DataFrom != nil && b.DataFrom != nil {
+		out.DataFrom = new(maxTime(*a.DataFrom, *b.DataFrom))
+	}
+	if a.DataTo != nil && b.DataTo != nil {
+		out.DataTo = new(minTime(*a.DataTo, *b.DataTo))
+	}
+	return out
 }

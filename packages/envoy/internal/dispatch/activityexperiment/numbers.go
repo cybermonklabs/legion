@@ -18,12 +18,16 @@ const (
 	reasonPrivateProject = "private_project"
 	reasonCostInvalid    = "cost_invalid"
 	reasonSessionsHidden = "sessions_hidden"
+	reasonUnpriced       = "unpriced_call"
+	reasonNotRead        = "not_read"
+	reasonReadShort      = "read_short"
 )
 
 var (
 	waitNotRecorded = activity.Unknown{Reason: reasonNotRecorded, Detail: "no record the reader may read gives this wait"}
 	toolWorkUnknown = activity.Unknown{Reason: reasonNotRecorded, Detail: "the session hours give no tool work by class"}
 	noGraderData    = activity.Unknown{Reason: reasonNoGraderData, Detail: "Dispatch reads no grader count of the experiment"}
+	mergesNotRead   = activity.Unknown{Reason: reasonNotRead, Detail: "The merge facts are never read."}
 )
 
 type group struct {
@@ -64,17 +68,11 @@ func part(parts activity.Parts, name string) *int64 {
 
 func stamp(at time.Time) string { return at.UTC().Format(time.RFC3339Nano) }
 
-type pull struct {
-	state    string
-	mergedAt *time.Time
-}
-
 type source struct {
 	id      string
 	issues  int
 	hours   activity.ExperimentHours
 	unknown *activity.Unknown
-	pulls   []pull
 	cut     time.Time
 }
 
@@ -285,12 +283,14 @@ func costOf(calls []activity.ExperimentCall) cost {
 	for _, call := range calls {
 		if call.Unpriced {
 			out.unpriced++
-			continue
 		}
-		if out.unknown != nil {
+		switch {
+		case out.unknown != nil:
 			continue
-		}
-		if !(call.USD >= 0) || math.IsInf(call.USD, 1) {
+		case call.Unpriced:
+			out.unknown = activity.NewUnknown(reasonUnpriced, "a model call in the window has no price")
+			continue
+		case !(call.USD >= 0) || math.IsInf(call.USD, 1):
 			out.unknown = activity.NewUnknown(reasonCostInvalid, "a priced model call gives a cost that is negative or not a number")
 			continue
 		}
@@ -308,33 +308,9 @@ func costOf(calls []activity.ExperimentCall) cost {
 	return out
 }
 
-func (s source) delivered(w activity.Window) activity.Delivered {
-	merged := 0
-	var last *time.Time
-	open := 0
-	for _, p := range s.pulls {
-		switch {
-		case p.state == "open":
-			open++
-		case p.state == "merged" && p.mergedAt != nil && w.Holds(*p.mergedAt):
-			merged++
-			if at := p.mergedAt.UTC(); last == nil || at.After(*last) {
-				last = &at
-			}
-		}
-	}
-	return activity.Delivered{MergedPulls: &merged, LastMergedAt: last, OpenPulls: open,
-		PointsUnknown: new(noGraderData), FunctionsUnknown: new(noGraderData)}
-}
-
-func (s source) merges(w activity.Window) int {
-	merged := 0
-	for _, p := range s.pulls {
-		if p.state == "merged" && p.mergedAt != nil && w.Holds(*p.mergedAt) {
-			merged++
-		}
-	}
-	return merged
+func delivered() activity.Delivered {
+	return activity.Delivered{MergedPullsUnknown: new(mergesNotRead), PointsUnknown: new(noGraderData),
+		FunctionsUnknown: new(noGraderData)}
 }
 
 func hoursOf(w activity.Window) []activity.Window {
@@ -347,7 +323,7 @@ func hoursOf(w activity.Window) []activity.Window {
 
 func (s source) numbers(w activity.Window) activity.ExperimentNumbers {
 	if u := s.unknownFor(w); u != nil {
-		return s.unknownNumbers(w, u)
+		return unknownNumbers(u)
 	}
 	var inside []*inWindow
 	for _, sess := range sessionsOf(s.hours.Rows) {
@@ -357,18 +333,24 @@ func (s source) numbers(w activity.Window) activity.ExperimentNumbers {
 	}
 	n := activity.ExperimentNumbers{
 		Sessions:         &activity.SessionCounts{},
-		Delivered:        s.delivered(w),
+		Delivered:        delivered(),
 		PartsUnknown:     partsUnknown(nil),
 		ToolsWorkUnknown: new(toolWorkUnknown),
 		Roles:            []activity.RoleNumbers{},
 		Tools:            []activity.ToolNumbers{},
 		Hours:            []activity.HourNumbers{},
 	}
-	if at := s.dataTo(); at != nil {
-		n.DataTo = at
-	} else {
+	switch at := s.dataTo(); {
+	case at == nil:
 		n.DataToUnknown = activity.NewUnknown(reasonNoReadMark,
 			"The store gives no time through which its span rows hold every span that arrived.")
+		n.ReadShort = activity.NewUnknown(reasonReadShort, "The session records and the model calls come with no time of reading.")
+	case at.Before(w.To):
+		n.DataTo = at
+		n.ReadShort = activity.NewUnknown(reasonReadShort,
+			"The session records and the model calls are read only through "+stamp(*at)+".")
+	default:
+		n.DataTo = at
 	}
 	states := map[string]time.Duration{}
 	var calls []activity.ExperimentCall
@@ -467,24 +449,23 @@ func (s source) numbers(w activity.Window) activity.ExperimentNumbers {
 				sessions++
 			}
 		}
-		merges := s.merges(h)
-		if len(hourStates) == 0 && len(hourCalls) == 0 && merges == 0 {
+		if len(hourStates) == 0 && len(hourCalls) == 0 {
 			continue
 		}
 		ms := stateMs(hourStates)
 		hc := costOf(hourCalls)
 		n.Hours = append(n.Hours, activity.HourNumbers{Hour: h.From.Truncate(hour), OpenMs: new(openMs(ms)), States: ms,
-			USD: hc.usd, USDUnknown: hc.unknown, ModelCalls: new(hc.calls), Unpriced: new(hc.unpriced), Merges: merges,
-			Sessions: new(sessions)})
+			USD: hc.usd, USDUnknown: hc.unknown, ModelCalls: new(hc.calls), Unpriced: new(hc.unpriced),
+			MergesUnknown: new(mergesNotRead), Sessions: new(sessions)})
 	}
 	return n
 }
 
-func (s source) unknownNumbers(w activity.Window, u *activity.Unknown) activity.ExperimentNumbers {
-	n := activity.ExperimentNumbers{
+func unknownNumbers(u *activity.Unknown) activity.ExperimentNumbers {
+	return activity.ExperimentNumbers{
 		SessionsUnknown:  u,
 		DataToUnknown:    u,
-		Delivered:        s.delivered(w),
+		Delivered:        delivered(),
 		Cost:             activity.Cost{USDUnknown: u, CallsUnknown: u},
 		OpenMsUnknown:    u,
 		PartsUnknown:     partsUnknown(u),
@@ -494,10 +475,4 @@ func (s source) unknownNumbers(w activity.Window, u *activity.Unknown) activity.
 		ToolsWorkUnknown: new(toolWorkUnknown),
 		Hours:            []activity.HourNumbers{},
 	}
-	for _, h := range hoursOf(w) {
-		if merges := s.merges(h); merges > 0 {
-			n.Hours = append(n.Hours, activity.HourNumbers{Hour: h.From.Truncate(hour), USDUnknown: u, Merges: merges})
-		}
-	}
-	return n
 }

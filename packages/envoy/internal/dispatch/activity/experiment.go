@@ -45,10 +45,10 @@ type ExperimentRow struct {
 // ExperimentNumbers are what an experiment delivered in the window, what it cost, and how its agent
 // time splits. A figure that is not known is null beside the Unknown that says why, never 0.
 // DataTo is the time through which the store's span rows hold every span that arrived; a figure
-// of the store counts nothing later. Parts are the framework's groups of the span states, and the
+// of the store counts nothing later, and ReadShort says so when that time is before the window's
+// end or unknown. Parts are the framework's groups of the span states, and the
 // three waits no record gives are always null. Roles come first by work, then by role; Tools by
-// time, then by class; Hours hold each UTC hour of the window with agent time, a model call or a
-// merge.
+// time, then by class; Hours hold each UTC hour of the window with agent time or a model call.
 type ExperimentNumbers struct {
 	Sessions         *SessionCounts   `json:"sessions"`
 	SessionsUnknown  *Unknown         `json:"sessions_unknown"`
@@ -56,6 +56,7 @@ type ExperimentNumbers struct {
 	LastSeen         *time.Time       `json:"last_seen"`
 	DataTo           *time.Time       `json:"data_to"`
 	DataToUnknown    *Unknown         `json:"data_to_unknown"`
+	ReadShort        *Unknown         `json:"read_short"`
 	Delivered        Delivered        `json:"delivered"`
 	Cost             Cost             `json:"cost"`
 	OpenMs           *int64           `json:"open_ms"`
@@ -78,13 +79,13 @@ type SessionCounts struct {
 	Subagents int `json:"subagents"`
 }
 
-// Delivered is what the experiment delivered: the pull requests credited to its issues that merged
-// in the window, the last of those merges, the ones open at the cut, and the grader's counts.
+// Delivered is what the experiment delivered: the pull requests of the experiment that merged in
+// the window, the last of those merges, and the grader's counts. The merges come only from the
+// store's merge facts, which no reader reads yet, so they are null beside the reason not_read.
 type Delivered struct {
 	MergedPulls        *int       `json:"merged_pulls"`
 	MergedPullsUnknown *Unknown   `json:"merged_pulls_unknown"`
 	LastMergedAt       *time.Time `json:"last_merged_at"`
-	OpenPulls          int        `json:"open_pulls"`
 	Points             *int       `json:"points"`
 	PointsUnknown      *Unknown   `json:"points_unknown"`
 	Functions          *int       `json:"functions"`
@@ -148,15 +149,16 @@ type ToolNumbers struct {
 
 // HourNumbers are the numbers of one UTC hour of the window, clipped to the window.
 type HourNumbers struct {
-	Hour       time.Time        `json:"hour"`
-	OpenMs     *int64           `json:"open_ms"`
-	States     map[string]int64 `json:"states"`
-	USD        *float64         `json:"usd"`
-	USDUnknown *Unknown         `json:"usd_unknown"`
-	ModelCalls *int             `json:"model_calls"`
-	Unpriced   *int             `json:"unpriced"`
-	Merges     int              `json:"merges"`
-	Sessions   *int             `json:"sessions"`
+	Hour          time.Time        `json:"hour"`
+	OpenMs        *int64           `json:"open_ms"`
+	States        map[string]int64 `json:"states"`
+	USD           *float64         `json:"usd"`
+	USDUnknown    *Unknown         `json:"usd_unknown"`
+	ModelCalls    *int             `json:"model_calls"`
+	Unpriced      *int             `json:"unpriced"`
+	Merges        *int             `json:"merges"`
+	MergesUnknown *Unknown         `json:"merges_unknown"`
+	Sessions      *int             `json:"sessions"`
 }
 
 // Comparison compares two selections as the framework's comparison says: Form is two_selections
@@ -196,7 +198,7 @@ type SelectionFigures struct {
 	PointsReason     *string       `json:"points_reason"`
 	Functions        *int          `json:"functions"`
 	FunctionsReason  *string       `json:"functions_reason"`
-	Merges           int           `json:"merges"`
+	Merges           *int          `json:"merges"`
 	MergesReason     *string       `json:"merges_reason"`
 	WorkMs           *int64        `json:"work_ms"`
 	WorkMsReason     *string       `json:"work_ms_reason"`

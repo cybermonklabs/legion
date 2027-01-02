@@ -41,7 +41,7 @@ func smallestOpenHours(form string) map[string]int {
 
 func (s source) figures(w activity.Window) activity.SelectionFigures {
 	n := s.numbers(w)
-	var sessionsShort, callsShort, mergesShort *string
+	var sessionsShort, callsShort *string
 	if u := s.unknownFor(w); u != nil {
 		sessionsShort, callsShort = new(u.Detail), new(u.Detail)
 	} else if at := s.dataTo(); at == nil {
@@ -50,9 +50,6 @@ func (s source) figures(w activity.Window) activity.SelectionFigures {
 	} else if at.Before(w.To) {
 		sessionsShort = new("The session records are read only through " + stamp(*at) + ".")
 		callsShort = new("The model calls are read only through " + stamp(*at) + ".")
-	}
-	if s.cut.Before(w.To) {
-		mergesShort = new("The merged pull requests are read only through " + stamp(s.cut) + ".")
 	}
 	usdReason := callsShort
 	if usdReason == nil && n.Cost.USD == nil && n.Cost.USDUnknown != nil {
@@ -65,7 +62,7 @@ func (s source) figures(w activity.Window) activity.SelectionFigures {
 	return activity.SelectionFigures{
 		From: w.From, To: w.To,
 		PointsReason: new(noGraderData.Detail), FunctionsReason: new(noGraderData.Detail),
-		Merges: *n.Delivered.MergedPulls, MergesReason: mergesShort,
+		Merges: n.Delivered.MergedPulls, MergesReason: new(mergesNotRead.Detail),
 		WorkMs: n.Parts.Work, WorkMsReason: sessionsShort,
 		USD: n.Cost.USD, USDReason: usdReason,
 		OpenMs: n.OpenMs, OpenMsReason: sessionsShort,
@@ -86,10 +83,10 @@ type measureFn struct {
 
 func mergeRate(s activity.SelectionFigures) value {
 	rate := func() *float64 {
-		if s.WorkMs == nil || *s.WorkMs == 0 {
+		if s.Merges == nil || s.WorkMs == nil || *s.WorkMs == 0 {
 			return nil
 		}
-		return new(float64(s.Merges) / (float64(*s.WorkMs) / float64(hour.Milliseconds())))
+		return new(float64(*s.Merges) / (float64(*s.WorkMs) / float64(hour.Milliseconds())))
 	}
 	switch {
 	case s.MergesReason != nil:
@@ -275,7 +272,9 @@ func compare(form string, a source, wa activity.Window, b source, wb activity.Wi
 				sel activity.Selection
 			}{{"baseline", A}, {"compared", B}} {
 				if side.sel.OpenMs == nil {
-					continue
+					reason = new(fmt.Sprintf("The measure needs %s hours of agent time open in each selection; the %s selection's agent time open is unknown.",
+						thousands(int64(need)), side.who))
+					break
 				}
 				if open := float64(*side.sel.OpenMs) / float64(hour.Milliseconds()); open < float64(need) {
 					reason = new(fmt.Sprintf("The measure needs %s hours of agent time open in each selection; the %s selection has %s.",
