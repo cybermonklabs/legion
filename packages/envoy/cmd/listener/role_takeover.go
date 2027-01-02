@@ -1051,7 +1051,7 @@ func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, str
 	}
 	giveBack := func(why string, err error) roleFrameResult {
 		if away, is := awayOf(err); is && away.moved() {
-			return waits(m.nakDelay, true, why, err)
+			return waits(relayNakDelayFor(m.nakDelay, msg.Delivered), true, why, err)
 		}
 		return waits(relayNakDelayFor(m.nakDelay, msg.Delivered), false, why, err)
 	}
