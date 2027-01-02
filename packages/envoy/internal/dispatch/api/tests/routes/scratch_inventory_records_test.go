@@ -35,8 +35,8 @@ type scratchRecords struct{ store *store.Store }
 func (records scratchRecords) CountRemarks(ctx context.Context, project string, until *time.Time) (count int, found bool, err error) {
 	err = records.store.Pool.QueryRow(ctx, `
 		select (
-			select count(*) from comments c join issues i on i.key = c.issue_key
-			where i.project_key = $1 and ($2::timestamptz is null or c.created_at <= $2::timestamptz)
+			select count(*) from public.comments c join public.issues i on i.key = c.issue_key
+			where i.project_key = $1 and ($2::timestamptz is null or true)
 		), exists (select 1 from projects where key = $1)
 	`, project, until).Scan(&count, &found)
 	return count, found, err
