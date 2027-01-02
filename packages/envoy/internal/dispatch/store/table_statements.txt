@@ -288,9 +288,9 @@ merge_bot_target_report_chunks observation | the parts of the report that the bu
 merge_bot_tells event | that the merge bot told an issue why its pull request left a test commit, or why the test gave no decision
 merge_bot_tree_checks judgement | whether the files of a commit were tested already, so that its checks may pass without a new run | until no running release reads it, then INFRA-10507 deletes it
 merge_bot_tree_claims duty | when the merge bot last looked for tested files, in the older form | until its values are compared with merge_bot_marks, then INFRA-10022 deletes it | into merge_bot_marks
-merge_group_cancel_calls event | the last call to GitHub that cancels a run of a merge group, one for each run, and its answer
-merge_group_cancel_events observation | the reports of GitHub that decide whether a run of a merge group is cancelled
-merge_group_cancel_runs observation | the workflow runs of a merge group that may have to be cancelled | until ci_workflow_runs holds its rows, then INFRA-10510 deletes it | into ci_workflow_runs
+merge_group_cancel_calls event | the last call to GitHub that cancels a run of a merge group, one for each run, and its answer | until no running release names the table, then INFRA-10510 deletes it
+merge_group_cancel_events observation | the reports of GitHub that decide whether a run of a merge group is cancelled | until no running release names the table, then INFRA-10510 deletes it
+merge_group_cancel_runs observation | the workflow runs of a merge group that may have to be cancelled | until no running release names the table, then INFRA-10510 deletes it
 merge_window_base_force_pushes observation | when each base branch was last replaced, made or deleted, or may have been, so that older file lists no longer count
 merge_window_base_moves_owed duty | the branches whose move could not be stored when GitHub reported it, so that older file lists still have to be marked as out of date
 merge_window_decision_inputs judgement | for each repository, a digest of the facts on which the merge window's last decisions rest, with their number and time

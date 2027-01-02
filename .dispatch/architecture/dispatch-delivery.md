@@ -35,7 +35,6 @@ paths:
   - packages/envoy/internal/dispatch/mergewindow
   - packages/envoy/internal/dispatch/mergebot
   - packages/envoy/internal/dispatch/prclose
-  - packages/envoy/mergegroupcancel
   - packages/envoy/internal/dispatch/api/apicode/delivery_codes.go
   - packages/envoy/internal/dispatch/api/apicode/delivery_conditions.go
   - packages/envoy/internal/contracts/github_authority_event.go
@@ -58,9 +57,6 @@ paths:
   - packages/envoy/cmd/dispatch/merge_window_ci_gate_test.go
   - packages/envoy/cmd/dispatch/merge_bot_sizes_test.go
   - packages/envoy/cmd/dispatch/merge_bot_stacks_test.go
-  - packages/envoy/cmd/dispatch/merge_group_cancel_settings_test.go
-  - packages/envoy/cmd/dispatch/settings_delivery.go
-  - packages/envoy/cmd/dispatch/settings_delivery_test.go
   - packages/envoy/internal/dispatch/api/apitest/routedrives/module_delivery.go
   - packages/envoy/internal/dispatch/api/testdata/issue_key_census/delivery.txt
   - packages/envoy/internal/dispatch/api/tests/sight/module_delivery_test.go
