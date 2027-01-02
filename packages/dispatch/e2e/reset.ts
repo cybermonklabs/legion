@@ -528,7 +528,7 @@ const kept: Readonly<Record<string, Kept>> = {
   workflow_step_fill: {
     class: "server",
     reason:
-      "the singleton that migration inserts to track the step order fill. Readiness requires this row to say the fill is done",
+      "the one row of the step order fill, which has ended. The release before reads it in readiness, which requires it to say the fill is done",
   },
   workflow_task_attempt_keys_fill: {
     class: "server",
@@ -538,7 +538,7 @@ const kept: Readonly<Record<string, Kept>> = {
   anchor_artifact_spelling_fill: {
     class: "server",
     reason:
-      "the anchor spelling fill's one row (migration 20261228205500), its counts and its done state, which its migration inserts: without it the fill stops for good (docs.ErrAnchorArtifactSpellingFillGone), and an anchor whose document id is spelled in a legacy form stays outside every reader of that document's anchors",
+      "the anchor spelling fill's one row (migration 20261228205500). The fill has ended, and only an earlier release reads the row",
   },
   file_text_backlog_turn: {
     class: "server",
@@ -558,7 +558,7 @@ const kept: Readonly<Record<string, Kept>> = {
   meaning_vectors_stale_sweep: {
     class: "server",
     reason:
-      "the one row of the sweep of vector copies an earlier release left unreadable (migration 20261222230009), its cursor and whether it is done, which its migration inserts: without it each maintenance pass's sweep fails on its first read (internal/dispatch/store/meaning_vectors_stale_sweep.go)",
+      "the one row of the sweep of vector copies that an earlier release left unreadable (migration 20261222230009). The sweep has ended, and only an earlier release reads the row",
   },
   meaning_vectors_residency_epochs: {
     class: "server",
