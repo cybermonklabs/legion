@@ -1,5 +1,5 @@
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
-import { Kind } from "@legion/design/forms";
+import { Sign } from "@legion/design/forms";
 import { DisclosureButton, PaletteScope } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useRef, useState } from "react";
@@ -11,6 +11,7 @@ import { ListMoreControl } from "../../../components/ShowMore";
 import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
 import { pageRowHoverBg } from "../../../theme/classes";
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
+import { artifactSign } from "../../artifacts/artifact-signs";
 import { GitHubLink, isPullRequestLink } from "../../issue/GitHubLink";
 import {
   ADD_SOURCE_PATH,
@@ -255,23 +256,21 @@ function FilesRow({ issue }: { issue: IssueDetails }): ReactNode {
               <div className="flex w-full min-w-0 flex-col" ref={filePages.list}>
                 {artifacts.slice(0, filePages.drawn).map((artifact) => (
                   <Link
-                    className={`grid w-full grid-cols-[minmax(0,1fr)_auto] items-baseline gap-2 rounded-md p-1 text-sm ${pageInkText} ${pageRowHoverBg}`}
+                    className={`grid w-full grid-cols-[16px_minmax(0,1fr)_auto] items-baseline gap-2 rounded-md p-1 text-sm ${pageInkText} ${pageRowHoverBg}`}
                     key={artifact.id}
                     to={buildIssuePath({ key: issue.key, kind: "artifact", slug: artifact.slug })}
                   >
+                    <span aria-hidden="true" className={pageQuietText}>
+                      <Sign
+                        className="inline-block size-4 align-middle"
+                        sign={artifactSign(artifact.kind)}
+                      />
+                    </span>
                     <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
                       {artifact.name}
                     </span>
                     <span className={`whitespace-nowrap ${pageQuietText}`} {...pageChrome}>
-                      <Kind
-                        value={
-                          artifact.kind === "doc"
-                            ? { kind: "document", word: FILE_WORDS.doc }
-                            : artifact.kind === "image"
-                              ? { kind: "image", word: FILE_WORDS.image }
-                              : { kind: "file", word: FILE_WORDS.file }
-                        }
-                      />
+                      {FILE_WORDS[artifactSign(artifact.kind)]}
                       {artifact.versions === null || artifact.versions.length === 0 ? null : (
                         <span {...authorText}> v{artifact.versions.length}</span>
                       )}

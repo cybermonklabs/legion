@@ -97,6 +97,7 @@ import {
   BLOCKED_BY_REFUSALS,
   CONTROL_LABELS,
   DUE_DATE_REFUSALS,
+  FILE_WORDS,
   NODE_TYPE_NAMES,
   STATE_LINES,
 } from "../page-words";
@@ -5407,6 +5408,41 @@ test.each(TAKEN_AWAY)(
     }
   }
 );
+
+test("each file in Details has the sign and the word of its kind, and the sign is hidden from a screen reader", async () => {
+  const user = userEvent.setup();
+  const { getIssue, restore } = stubIssueApi();
+  const noted = withNotes(2);
+  const artifacts = (noted.artifacts ?? []).map((artifact, index) => ({
+    ...artifact,
+    kind: ["doc", "image", "file"][index] ?? artifact.kind,
+  }));
+  getIssue.mockResolvedValue({ ...noted, artifacts });
+  const { unmount } = renderDetails();
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: `${PROPERTY_LABELS.files} ${artifacts.length}` })
+    );
+    const files = within(await screen.findByTestId("issue-files")).getAllByRole("link");
+    expect(
+      files.map((file) => {
+        const sign = file.querySelector("svg");
+        return {
+          hidden: sign?.getAttribute("aria-hidden"),
+          sign: sign?.getAttribute("data-sign"),
+          word: file.lastElementChild?.firstChild?.textContent,
+        };
+      })
+    ).toEqual([
+      { hidden: "true", sign: "document", word: FILE_WORDS.document },
+      { hidden: "true", sign: "image", word: FILE_WORDS.image },
+      { hidden: "true", sign: "file", word: FILE_WORDS.file },
+    ]);
+  } finally {
+    unmount();
+    restore();
+  }
+});
 
 test("a stale approval of the primary document draws Approve of its latest version and Request changes, before and after a request for it waits on the reader", async () => {
   const { getIssue, pinReads, restore } = stubIssueApi();
