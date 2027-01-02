@@ -14,8 +14,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: routing.SightPath,
 		Read:  core.ReadNoHistory,
 		Description: core.ThreadLogText(
-			"List an issue's message threads by their last activity. A message thread is a root message and every message under it at "+
-				"any depth. Each item is the thread as GET /api/v2/issues/{key}/messages answers it, and last_activity_at.",
+			"List an issue's message threads by their last activity. The list holds each thread whose first post was a message, was "+
+				"sent to a recipient through a message route, is a person's comment on the issue whose request names one recipient in "+
+				"mentions and gives a delivery, or is a notice of Dispatch to a task's session. A thread comes with every reply, whether or "+
+				"not the reply was a message. Every other comment thread is on GET /api/v2/issues/{key}/comment-threads alone. Each item is "+
+				"the thread as GET /api/v2/issues/{key}/messages answers it, and last_activity_at.",
 			"person=in keeps each thread with an entry a person wrote, and each thread whose root has no target. person=none keeps each "+
 				"thread whose root targets an agent, as role:<name> or session:<id>, and that holds no entry a person wrote. Neither value "+
 				"keeps a thread whose root the Legion daemon of the issue's project wrote, the session legion-daemon:<PROJECT> "+

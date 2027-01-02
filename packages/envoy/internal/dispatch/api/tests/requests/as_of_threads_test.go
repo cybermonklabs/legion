@@ -522,8 +522,8 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 // duplicate) are given. An attempt its receipt dates is given whole. The comment is a reply in an
 // open ask's thread, so the ask's read, the issue's ask list with its threads and the inbox leave
 // out the same members of it. A message is a comment, so the message's attempt is stored as the
-// comment's is, and the message is marked moved, as the bridge marks each message of the release
-// before, so the issue's message list holds it.
+// comment's is, and the message is marked moved, as each message of the release before is,
+// so the issue's message list holds it.
 func TestADeliveryWhoseStateNoEventDatesIsNamedAbsent(t *testing.T) {
 	t.Parallel()
 	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASOS")
@@ -928,7 +928,7 @@ func requireNoMoreOfALongerLog(t *testing.T, targetOn func(issue string) string,
 	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
 	read := func(target string) apitest.RowsRead {
 		t.Helper()
-		took := recorder.ReadAtTheCut(t, handler, database, target, cut, "events", "comment_deliveries", "message_deliveries")
+		took := recorder.ReadAtTheCut(t, handler, database, target, cut, "events", "comment_deliveries")
 		if took.Rows > most {
 			t.Errorf("GET %s as of the cut read %.0f rows, want at most %.0f:\n%s", target, took.Rows, most, strings.Join(took.Scans, "\n"))
 		}
@@ -969,7 +969,7 @@ func requireNoMoreOfALongerLog(t *testing.T, targetOn func(issue string) string,
 		}); err != nil {
 			t.Fatalf("lengthen the log: %v", err)
 		}
-		vacuum(" events, comments, comment_deliveries, messages, message_deliveries")
+		vacuum(" events, comments, comment_deliveries")
 	}
 	vacuum("")
 	lengthen()
