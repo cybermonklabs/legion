@@ -36,6 +36,18 @@ const (
 	where ` + gitHubItemOfLink + ` = any((select $3::text[])::text[])`
 )
 
+// GitHubRepositoriesOfLinks answers the repositories, each owner/name in lower case, whose pull requests or issues links
+// name. It takes the links that PullRequestSights takes, so a caller judges each link that can hold a pull request.
+func GitHubRepositoriesOfLinks(ctx context.Context, q store.Queryer, links []string) ([]string, error) {
+	rows, err := q.Query(ctx, `
+		select distinct regexp_replace(`+gitHubItemOfLink+`, '(\.git)?/(issues|pull)/[0-9]+$', '')
+		from unnest($1::text[]) as link(url) where `+gitHubItemOfLink+` is not null`, links)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 // RepositoryPullRequestSights reads the PullRequestSight of numbers in repository, which is owner/name in
 // any letter case. A number that no row speaks of is not among them. It reads nothing, and answers none,
 // for a viewer who sees every project.

@@ -81,6 +81,11 @@ func (s *Server) ReadIssueCreate(ctx context.Context, q core.Queryer, caller cor
 	}
 	if input.External != "" {
 		existing, err := resolveIssueRefOn(ctx, q, create.external.reference)
+		if err != nil || !core.IssueKeySeen(ctx)(existing) {
+			if err := refuseOtherRepositories(ctx, q, nil, []string{create.external.link.URL}, passedOnByParent(create.ParentKey, input.Project)); err != nil {
+				return IssueCreate{}, err
+			}
+		}
 		if err == nil {
 			create.Existing = existing
 			return create, nil
@@ -129,6 +134,9 @@ func (s *Server) ReadIssueCreate(ctx context.Context, q core.Queryer, caller cor
 		return IssueCreate{}, err
 	}
 	if create.repo, _, err = core.ParseIssueRepo(input.Repo, "repo", apicode.InvalidIssue); err != nil {
+		return IssueCreate{}, err
+	}
+	if err := refuseOtherRepositories(ctx, q, create.repo, nil, passedOnByParent(create.ParentKey, input.Project)); err != nil {
 		return IssueCreate{}, err
 	}
 	if create.dueDate, _, err = ParseIssueDueDate(input.DueDate); err != nil {

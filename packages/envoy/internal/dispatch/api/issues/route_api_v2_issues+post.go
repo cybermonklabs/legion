@@ -29,6 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the parent's assignee when the parent is of the issue's own project, or the project's default "+
 			"assignee. unassigned true creates the issue with a null assignee; it cannot be combined with a non-null assignee. "+
 			issuekit.LimitedCreateDescription+
+			issuekit.LimitedRepositoryDescription+
 			"With DISPATCH_ISSUE_CREATE_SCOPE on, issue creation needs person or issue-create on the authenticated "+
 			"credential, and issue-create without person on a credential that names one project creates only in that "+
 			"project. Holding neither scope, or issue-create without person on a credential that names another project, "+

@@ -85,7 +85,10 @@ func (s *Server) readOpeningImport(ctx context.Context, repository *string, open
 		return nil
 	}
 	if viewer, limited := core.RestrictedPersonViewer(ctx); limited {
-		if isDefault, err := issues.ProjectsDefaultToRepository(ctx, s.Deps.Store.Pool, viewer.Sees, *repository); err != nil || !isDefault {
+		stop := core.AuthTimeOf(ctx).Span()
+		isDefault, err := issues.ProjectsDefaultToRepository(ctx, s.Deps.Store.Pool, viewer.Sees, *repository)
+		stop()
+		if err != nil || !isDefault {
 			return err
 		}
 	}

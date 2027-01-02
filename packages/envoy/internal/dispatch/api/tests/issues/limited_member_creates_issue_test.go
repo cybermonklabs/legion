@@ -33,8 +33,9 @@ const (
 	creatorsUnknownPerson = "nobody-knows@example.com"
 	creatorsGoal          = "goal-of-the-company"
 	nearCopyTitle         = "Astrolabe calibration drifts after a reseat"
-	heldByTheUnseen       = "example/held#1"
-	heldByTheSeen         = "example/held#2"
+	seenDefault           = "example/held"
+	heldByTheUnseen       = seenDefault + "#1"
+	heldByTheSeen         = seenDefault + "#2"
 )
 
 type limitedCreates struct {
@@ -59,6 +60,7 @@ func newLimitedCreates(t *testing.T, private bool) limitedCreates {
 	f.PrivateProjectRig = testserver.NewPrivateProjectRig(t, options)
 	const seen, unseen = apitest.BrokerTestProject, apitest.PrivateTestProject
 	f.CreateProject(t, limitedCreatorsOther)
+	testserver.SetDefaultRepository(t, f.Handler, seen, seenDefault)
 	testserver.SeedMember(t, f.Database, f.Deps, creatorsStranger, "full", "")
 	for _, project := range []string{seen, limitedCreatorsOther} {
 		testserver.SeedMember(t, f.Database, f.Deps, limitedCreator, "restricted", project)
@@ -113,7 +115,9 @@ type limitedCreatorCall struct {
 	limitedCreates
 	unseen  []string
 	holdsP0 bool
+	version string
 	send    func(body map[string]any) *httptest.ResponseRecorder
+	sendTo  func(method, path string, body map[string]any) *httptest.ResponseRecorder
 }
 
 const (
@@ -130,25 +134,28 @@ func (f limitedCreates) inEachRowSecurityState(t *testing.T, callers []string, c
 				name    string
 				unseen  []string
 				holdsP0 bool
-				send    func(t *testing.T, body map[string]any) *httptest.ResponseRecorder
+				send    func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder
 			}{
-				{atTheirSignIn, []string{f.unseen}, true, func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
-					return apitest.DispatchRequest(t, f.Handler, http.MethodPost, path, body, limitedCreator)
+				{atTheirSignIn, []string{f.unseen}, true, func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
+					return apitest.DispatchRequest(t, f.Handler, method, path, body, limitedCreator)
 				}},
-				{withTheirToken, []string{f.unseen, f.others}, false, func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
+				{withTheirToken, []string{f.unseen, f.others}, false, func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
 					body["actor"] = map[string]any{"kind": "session", "id": "0f1e2d3c4b5a6978"}
-					return apitest.AgentRequest(t, f.Handler, http.MethodPost, path, body, f.token)
+					return apitest.AgentRequest(t, f.Handler, method, path, body, f.token)
 				}},
 			} {
 				if !slices.Contains(callers, caller.name) {
 					continue
 				}
 				t.Run(strings.Join([]string{state.Name, version, caller.name}, "/"), func(t *testing.T) {
-					check(limitedCreatorCall{t, f, caller.unseen, caller.holdsP0, func(body map[string]any) *httptest.ResponseRecorder {
+					check(limitedCreatorCall{t, f, caller.unseen, caller.holdsP0, version, func(body map[string]any) *httptest.ResponseRecorder {
 						t.Helper()
 						whole := map[string]any{"project": apitest.BrokerTestProject, "title": "A new issue", "force": true}
 						maps.Copy(whole, body)
-						return caller.send(t, whole)
+						return caller.send(t, http.MethodPost, path, whole)
+					}, func(method, path string, body map[string]any) *httptest.ResponseRecorder {
+						t.Helper()
+						return caller.send(t, method, path, body)
 					}})
 				})
 			}
