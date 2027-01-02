@@ -52,7 +52,7 @@ func typedAndAdded(saved, text string) string {
 	return strings.Replace(saved, "Last ", text+"Last ", 1) + "\nAdded.\n"
 }
 
-func TestACodecWithoutAnAnswerStoresNothing(t *testing.T) {
+func TestASettlementWithoutAnAnswerStoresNothing(t *testing.T) {
 	t.Parallel()
 	for name, cause := range map[string]error{"it is not available": doctext.ErrUnavailable, "it passes its limit": doctext.ErrLimit} {
 		t.Run(name, func(t *testing.T) {
