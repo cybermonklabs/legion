@@ -498,6 +498,20 @@ var callerHandlerChecks = []callerHandlerCheck{
 			defer func() { api.ServerDepsForTest(v.w.Served).OutageIssueProjects = prior }()
 			return v.Send(t, callerSendRekeyed(v.built.Send), v.built.Target)
 		}},
+	{code: apicode.CloseCallerForbidden, check: "the verified close's hold of a proven session to the current architect of the issue or of an issue above it in its Legion tree (authorizeVerifiedClose)",
+		why:     "the issue closer's rule admits every proven session of the issue's project, and only the close's transaction reads which sessions the Legion daemon published as the architects of the issue's tree",
+		mounts:  []string{"POST /api/v2/issues/{key}/close"},
+		witness: callerMounted{mount: "POST /api/v2/issues/{key}/close"},
+		admit: func(t *testing.T, v callerVary) callerfixture.CallerReply {
+			built := v.fresh(t)
+			key := v.mount.PathValue(built.Send.Target, "{key}")
+			v.Exec(t, `delete from issue_role_session_holders where issue_key = $1 and role = 'architect'`, key)
+			v.Exec(t, `insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at, daemon_proven)
+				values ($1, 'architect', $2, $3, true, now(), true)
+				on conflict (issue_key, session) do update set role = excluded.role, claim = excluded.claim, works_step = true, daemon_proven = true`,
+				key, v.credentialActor(t, built).ID, testserver.ClaimTokenOf(key, "architect"))
+			return v.Send(t, built.Send, built.Target)
+		}},
 	{code: apicode.CheckInOtherSession, check: "the reminder's hold of the caller to the session the check-in names (recordCheckInReminder)",
 		why:     "the bearer rule admits every bearer credential that proves or names a session, and only the record's transaction reads, under the issue's lock and the check-in's row lock, which session the check-in names",
 		mounts:  []string{"POST /api/v2/issues/{key}/check-in/reminders"},
