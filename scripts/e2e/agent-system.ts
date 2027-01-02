@@ -343,6 +343,7 @@ async function start() {
   return {
     addresses: {
       ...described(services),
+      services: processes.takeOrders({ broker }),
       broker: { url: broker.url, log: broker.log },
       ...(hub && { hub: hub.described }),
       github: { url: github.url, log: github.log, repository: github.repository },

@@ -23,9 +23,11 @@ In each case three messages go to it: a person's comment that mentions its role,
 |`idle`|The messages come one by one to an agent without a turn|Each starts a turn and is in the conversation once|
 |`busy`|The messages come while the agent runs a command|Each is in the conversation once, in the turn of the command|
 |`stop`|A person stops the turn in which a command runs|The turn ends as cancelled, the command is gone, and the next message gets a turn|
-|`send`|The agent runs `envoy send` to the controller's session|The message is in the controller's conversation once|
+|`send`|The agent runs `envoy send` to the session of the issue's planner|The message is in the planner's conversation once|
 |`killed`|The messages come right after SIGKILL to `envoy-agent`|Each is in the conversation once|
 |`pod`|The messages come after the deletion of the pod|Each is in the conversation of the next pod once|
+|`server`|Envoy's NATS servers, its listener and the broker stop and start again, and messages are sent while they are away and right after|Each message that was taken is in the conversation once, and no refused one is there twice|
+|`stopped`|A person moves the issue to Backlog, so the daemon stops its agents; the messages are sent then, and the issue goes back|Each is in the conversation of the next agent once|
 |`move`|`envoy-admin session move` moves the session to its mailbox while others write to it|Each message from before, during and after the move is in the conversation once|
 
 `move` runs with `--mail moves` alone, and the other cases run with the two other ways.
@@ -34,15 +36,15 @@ In each case three messages go to it: a person's comment that mentions its role,
 
 A case is UNKNOWN when its control does not hold.
 
-- The count gives 1 for a message that came, 0 for words that nobody sent, and 2 for words that were sent twice.
+- The count gives 1 for words that the script says to the agent at Legion's launcher, without Envoy, 0 for words that nobody sent, and 2 for words that were said twice.
 
 - A message that comes after the turn does not count as in the turn.
 
 - A turn that nobody stopped does not count as stopped.
 
-- The messages of `killed` and `pod` leave while the program or the pod is gone.
+- The messages of `killed`, `pod`, `stopped` and `server` leave while the program, the pod or the servers are gone.
 
-- A message that the script holds back counts as lost in `move`.
+- A message that the script holds back counts as lost in `pod`, `stopped`, `server` and `move`.
 
 - With `--mail mailbox`, the mailbox of the session holds messages, and with `--mail listener` it holds none.
 

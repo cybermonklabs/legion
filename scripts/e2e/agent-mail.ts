@@ -42,7 +42,7 @@ type Line = {
   stop?: string;
 };
 type Talk = { program: string; session: string; log: string; lines: Line[] };
-type Found = { wrong: string[]; control: string[]; seen: string[] };
+type Found = { wrong: string[]; control: string[]; counts: string };
 
 const root = resolve(import.meta.dir, "../..");
 const here = import.meta.dir;
@@ -55,6 +55,13 @@ function times(lines: Line[], text: string): number {
   return lines
     .filter((line) => gives(line, text))
     .reduce((sum, line) => sum + line.text.split(text).length - 1, 0);
+}
+/** The name of a word, without its random part. */
+const nameOf = (text: string) => text.slice(0, -14);
+/** How often each of the words came, and for words of one name how many words came so often. */
+function countsOf(lines: Line[], all: string[]): string {
+  const groups = Map.groupBy(all, (text) => `${nameOf(text)} ${times(lines, text)}`);
+  return [...groups].map(([key, { length }]) => (length > 1 ? `${key} (${length} messages)` : key)).join(", ");
 }
 const lost = (lines: Line[], all: string[]) => all.filter((text) => times(lines, text) === 0);
 const doubled = (lines: Line[], all: string[]) => all.filter((text) => times(lines, text) > 1);
@@ -101,6 +108,7 @@ function selfTest() {
     ["a word that came twice in one line", times([line(1, "user", "a a")], "a"), 2],
     ["the lost words", lost(lines, ["first", "never"]).join(), "never"],
     ["the doubled words", doubled(lines, ["first", "twice"]).join(), "twice"],
+    ["the counts", countsOf([line(1, "user", "a-1234567890123 ")], ["a-1234567890123", "b-1234567890123", "b-1234567890124"]), "a 1, b 0 (2 messages)"],
     ["a word in the same turn", inOneTurn(lines, "first", "third"), true],
     ["a word in a later turn", inOneTurn(lines, "first", "twice"), false],
     ["a word that never came", inOneTurn(lines, "first", "never"), false],
@@ -186,6 +194,7 @@ type System = {
   listener: { url: string; token_file: string };
   broker: { url: string };
   hub?: Mail;
+  services?: { url: string; names: string[] };
   kubernetes: { kubectl: string; namespace: string };
   daemon: { config: string; operatorTokenFile: string };
 };
@@ -215,18 +224,22 @@ class Agent {
     return [this.system.kubernetes.kubectl, "--namespace", this.system.kubernetes.namespace, ...words];
   }
 
-  async pod(): Promise<{ name: string; uid: string }> {
-    const label =
-      this.role === "controller" ? "legion.dev/role=controller" : `legion.dev/issue=${this.issue}`;
+  async pods(): Promise<{ name: string; uid: string }[]> {
+    const label = `legion.dev/issue=${this.issue}`;
     const { items } = JSON.parse(
       await run(this.kubectl("get", "pods", "--selector", label, "--output", "json"))
     );
-    const live = items.filter(
-      (pod: { metadata: { deletionTimestamp?: string }; status: { phase: string } }) =>
-        !pod.metadata.deletionTimestamp && pod.status.phase === "Running"
-    );
+    return items
+      .filter(
+        (pod: { metadata: { deletionTimestamp?: string }; status: { phase: string } }) =>
+          !pod.metadata.deletionTimestamp && pod.status.phase === "Running"
+      )
+      .map(({ metadata: { name, uid } }: { metadata: { name: string; uid: string } }) => ({ name, uid }));
+  }
+  async pod() {
+    const live = await this.pods();
     if (live.length !== 1) throw new Error(`the ${this.role} has ${live.length} pods that run`);
-    return { name: live[0].metadata.name, uid: live[0].metadata.uid };
+    return live[0];
   }
 
   async inPod(words: string[], stdin?: string): Promise<string> {
@@ -234,9 +247,16 @@ class Agent {
     return run(this.kubectl("exec", "-i", name, "-c", "roles", "--", ...words), stdin);
   }
 
+  private client = async (verb: string, ...words: string[]) =>
+    this.inPod(
+      ["bun", "run", "-", verb, await this.place(), ...words],
+      join(here, "agent-roles-client.ts")
+    );
+  /** Writes to the agent at Legion's launcher, without Envoy. */
+  say = (text: string) => this.client("say", text);
+
   async read(): Promise<Talk> {
-    const client = join(here, "agent-roles-client.ts");
-    const said = await this.inPod(["bun", "run", "-", "read", this.role], client);
+    const said = await this.client("read");
     writeFileSync(join(this.dir, `conversation-${this.role}.json`), said);
     return JSON.parse(said);
   }
@@ -256,6 +276,12 @@ class Agent {
     );
   }
 
+  /** The name of the agent's place in the pod, which ends the token of its claim. */
+  private async place(): Promise<string> {
+    const { token } = await this.claim();
+    return token.slice(token.indexOf(`-${this.issue.toLowerCase()}-`) + this.issue.length + 2);
+  }
+
   async claim(): Promise<Claim> {
     const { bind } = Bun.YAML.parse(readFileSync(this.system.daemon.config, "utf8")) as {
       bind: string;
@@ -267,9 +293,7 @@ class Agent {
     if (!answer.ok) throw new Error(`the daemon's claims: HTTP ${answer.status}`);
     const { claims } = (await answer.json()) as { claims: (Claim & { issue?: string })[] };
     const own = claims.findLast(
-      (each) =>
-        each.role === this.role &&
-        (this.role === "controller" || each.token.includes(this.issue.toLowerCase()))
+      (each) => each.role === this.role && each.token.includes(`-${this.issue.toLowerCase()}-`)
     );
     if (!own?.session) throw new Error(`the ${this.role} has no session`);
     return own;
@@ -289,9 +313,15 @@ class Agent {
     });
   }
 
-  private async post(base: string, path: string, headers: Record<string, string>, body: unknown) {
+  private async post(
+    base: string,
+    path: string,
+    headers: Record<string, string>,
+    body: unknown,
+    method = "POST"
+  ) {
     const answer = await fetch(`${base}${path}`, {
-      method: "POST",
+      method,
       headers: { "content-type": "application/json", ...headers },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(60_000),
@@ -301,21 +331,31 @@ class Agent {
       join(this.dir, "sent.jsonl"),
       `${JSON.stringify({ at: now(), path, body, status: answer.status, answer: text.slice(0, 1500) })}\n`
     );
-    if (!answer.ok) throw new Error(`POST ${path}: HTTP ${answer.status}: ${text.slice(0, 400)}`);
+    if (!answer.ok) throw new Error(`${method} ${path}: HTTP ${answer.status}: ${text.slice(0, 400)}`);
     return JSON.parse(text);
   }
-  asPerson(path: string, body: unknown) {
+  asPerson(path: string, body: unknown, method?: string) {
     return this.post(
       this.system.dispatch.url,
       path,
       { "x-dispatch-user": this.system.person },
-      body
+      body,
+      method
     );
+  }
+  /** Moves the issue, as a person. */
+  async setStatus(status: string) {
+    const path = `/api/v2/issues/${this.issue}`;
+    const headers = { "x-dispatch-user": this.system.person };
+    const { last_seq } = (await (
+      await fetch(`${this.system.dispatch.url}${path}`, { headers })
+    ).json()) as { last_seq: number };
+    await this.asPerson(path, { status, expected_sequence: last_seq }, "PATCH");
   }
 
   /** The ways in which others write to an agent. */
-  async write(kind: Kind, text: string): Promise<void> {
-    const { session, token } = await this.claim();
+  async write(kind: Kind, text: string, to?: Claim): Promise<void> {
+    const { session, token } = to ?? (await this.claim());
     if (kind === "person")
       await this.asPerson(`/api/v2/agents/${session}/messages`, { body: text, delivery: "steer" });
     else if (kind === "role")
@@ -332,6 +372,25 @@ class Agent {
         },
         { target_session: session, source: "agent", source_session: "agent-mail", message: text }
       );
+  }
+
+  /** Writes one message of each kind at the same time, and says which ones were taken and which refused. */
+  async writeAll(name: string, to?: Claim) {
+    const sent: string[] = [];
+    const refused: string[] = [];
+    await Promise.all(
+      kinds.map(async (kind) => {
+        const text = word(`${name}-${kind}`);
+        await this.write(kind, `${text}: answer OK.`, to).then(
+          () => sent.push(text),
+          (error) => {
+            refused.push(text);
+            this.note(`${text} is refused:`, String(error).slice(0, 300));
+          }
+        );
+      })
+    );
+    return { sent: sent.sort(), refused };
   }
 
   /** Waits until each of the words came, and some time more, in which a second copy could come. */
@@ -377,6 +436,12 @@ const once = (lines: Line[], all: string[]) => [
   ...named(doubled(lines, all), "came more than once"),
 ];
 const holds = (is: boolean, text: string) => (is ? [] : [text]);
+/** A message that the script holds back is a lost one. */
+function heldBack(lines: Line[], sent: string[]) {
+  const text = word("held-back");
+  const missing = lost(lines, [...sent, text]);
+  return holds(missing.includes(text), "a message that was held back counts as there");
+}
 
 async function idle(agent: Agent): Promise<Found> {
   await agent.idle();
@@ -391,20 +456,19 @@ async function idle(agent: Agent): Promise<Found> {
       ...holds(endOf(lines, sent[at]) !== undefined, `no turn for ${sent[at]}`)
     );
   }
-  const twice = word("idle-twice");
-  const never = word("idle-never");
-  for (const _ of [1, 2]) {
-    await agent.write("person", `${twice}: answer OK.`);
+  const [said, twice, never] = ["idle-said", "idle-twice", "idle-never"].map(word);
+  for (const text of [said, twice, twice]) {
+    await agent.say(`${text}: answer OK.`);
     await agent.idle();
   }
-  const { lines } = await agent.gets([twice], 240);
+  const { lines } = await agent.read();
   return {
     wrong,
-    seen: sent,
+    counts: countsOf(lines, sent),
     control: [
-      ...holds(times(lines, sent[1]) === 1, "a word that came is not counted"),
+      ...holds(times(lines, said) === 1, `a word said once counts ${times(lines, said)}`),
       ...holds(times(lines, never) === 0, "a word that nobody sent is counted"),
-      ...holds(times(lines, twice) === 2, `a word sent twice counts ${times(lines, twice)}`),
+      ...holds(times(lines, twice) === 2, `a word said twice counts ${times(lines, twice)}`),
     ],
   };
 }
@@ -443,7 +507,7 @@ async function busy(agent: Agent): Promise<Found> {
         "came in another turn"
       ),
     ],
-    seen: sent,
+    counts: countsOf(lines, sent),
     control: [
       ...holds(ran, "the command had ended before the messages were sent"),
       ...holds(times(after.lines, later) === 1, "the message after the turn did not come"),
@@ -456,10 +520,9 @@ async function killed(agent: Agent): Promise<Found> {
   const talk = await agent.idle();
   const before = await agent.programs();
   if (before.length === 0) throw new Error("no envoy-agent runs beside the agent");
-  const sent = kinds.map((kind) => word(`killed-${kind}`));
   await agent.inPod(["sh", "-c", `kill -KILL ${before.map(({ pid }) => pid).join(" ")}`]);
   const gone = Date.now();
-  await Promise.all(kinds.map((kind, at) => agent.write(kind, `${sent[at]}: answer OK.`)));
+  const { sent, refused } = await agent.writeAll("killed");
   const wrote = Date.now() - gone;
   const again = await until("the next envoy-agent", 120, async () => {
     const found = (await agent.programs()).filter(({ pid }) => !before.some((old) => old.pid === pid));
@@ -468,8 +531,8 @@ async function killed(agent: Agent): Promise<Found> {
   agent.note("killed", before, "then", again, `the messages were sent within ${wrote} ms`);
   const { lines } = await agent.gets(sent, 600, 30);
   return {
-    wrong: once(lines, sent),
-    seen: sent,
+    wrong: [...named(refused, "refused"), ...once(lines, sent)],
+    counts: countsOf(lines, sent),
     control: [
       ...holds(lost(talk.lines, sent).length === sent.length, "a word counts before it is sent"),
       ...holds(wrote < 5000, `the messages were sent ${wrote} ms after the kill`),
@@ -480,21 +543,106 @@ async function killed(agent: Agent): Promise<Found> {
 async function pod(agent: Agent, staging: (...words: string[]) => Promise<string>): Promise<Found> {
   await agent.idle();
   const before = await agent.pod();
-  const sent = kinds.map((kind) => word(`pod-${kind}`));
   await staging("do", agent.issue, "end-pod");
   const hasNone = await agent.pod().then(
     ({ uid }) => uid !== before.uid,
     () => true
   );
-  await Promise.all(kinds.map((kind, at) => agent.write(kind, `${sent[at]}: answer OK.`)));
+  const { sent, refused } = await agent.writeAll("pod");
   await until("the next pod", 900, async () =>
     (await agent.pod()).uid !== before.uid ? true : undefined
   );
   const { lines } = await agent.gets(sent, 900, 30);
   return {
-    wrong: once(lines, sent),
-    seen: sent,
-    control: holds(hasNone, "the pod still ran when the messages were sent"),
+    wrong: [...named(refused, "refused"), ...once(lines, sent)],
+    counts: countsOf(lines, sent),
+    control: [
+      ...holds(hasNone, "the pod still ran when the messages were sent"),
+      ...heldBack(lines, sent),
+    ],
+  };
+}
+
+/** A person moves the issue to Backlog, so the daemon stops its agents, and back. */
+async function stopped(agent: Agent): Promise<Found> {
+  await agent.idle();
+  const [claim, before] = [await agent.claim(), await agent.pod()];
+  await agent.setStatus("backlog");
+  await until("the end of the pod", 600, async () =>
+    (await agent.pods()).length === 0 ? true : undefined
+  );
+  const { sent, refused } = await agent.writeAll("stopped", claim);
+  await Bun.sleep(20_000);
+  const isGone = (await agent.pods()).length === 0;
+  await agent.setStatus("todo");
+  await until("the next pod", 900, async () =>
+    (await agent.pod()).uid !== before.uid ? true : undefined
+  );
+  const { session } = await until("the next agent", 600, async () => {
+    const next = await agent.claim();
+    return (await agent.read()).lines.length > 0 ? next : undefined;
+  });
+  agent.note("the session was", claim.session, "and is", session);
+  const { lines } = await agent.gets(sent, 900, 30);
+  return {
+    wrong: [...named(refused, "refused"), ...once(lines, sent)],
+    counts: countsOf(lines, sent),
+    control: [
+      ...holds(isGone, "a pod ran when the messages were sent"),
+      ...heldBack(lines, sent),
+    ],
+  };
+}
+
+/** Envoy's NATS servers, its listener and the secrets broker stop and start again. */
+async function server(agent: Agent, system: System): Promise<Found> {
+  const { url, names } = system.services ?? { url: "", names: [] };
+  const order = async (name: string, what: "stop" | "start") => {
+    const answer = await fetch(`${url}/${name}/${what}`, { method: "POST" });
+    if (!answer.ok) throw new Error(`${what} ${name}: ${(await answer.text()).slice(0, 500)}`);
+  };
+  const servers = names.filter((name) => /^nats/.test(name));
+  const inOrder = [...servers, "broker", "listener"];
+  await agent.idle();
+  const claim = await agent.claim();
+  for (const name of inOrder.toReversed()) await order(name, "stop");
+  const away = [
+    await fetch(`${system.listener.url}/readyz`).then(
+      () => false,
+      () => true
+    ),
+    await agent.inMailbox().then(
+      () => false,
+      () => true
+    ),
+  ];
+  const during = await agent.writeAll("down", claim);
+  await Bun.sleep(20_000);
+  const others = names.filter((name) => !inOrder.includes(name));
+  for (const name of [...inOrder, ...others]) await order(name, "start");
+  const back = Date.now();
+  const after: string[] = [];
+  const tried = [...during.refused];
+  for (const kind of kinds)
+    await until(`a message of the kind ${kind} that is taken`, 180, async () => {
+      const text = word(`up-${kind}`);
+      tried.push(text);
+      await agent.write(kind, `${text}: answer OK.`, claim);
+      tried.pop();
+      after.push(text);
+      return true;
+    });
+  agent.note(`the messages after the start were taken within ${Date.now() - back} ms`);
+  const sent = [...during.sent, ...after];
+  const { lines } = await agent.gets(sent, 900, 60);
+  return {
+    wrong: [...once(lines, sent), ...named(doubled(lines, tried), "refused and came twice")],
+    counts: `${countsOf(lines, sent)}; refused while the servers were away or started: ${tried.map(nameOf).join(", ") || "none"}`,
+    control: [
+      ...holds(away[0], "the listener answered after its stop"),
+      ...holds(away[1], "the NATS servers answered after their stop"),
+      ...heldBack(lines, sent),
+    ],
   };
 }
 
@@ -558,7 +706,7 @@ async function stop(agent: Agent, system: System, dir: string): Promise<Found> {
         ...holds(left.length === 0, "the command of the turn still runs"),
         ...once(later.lines, [after]),
       ],
-      seen: [first, after],
+      counts: countsOf(later.lines, [after]),
       control: [
         ...holds(endOf(whole, ran.first) !== undefined, "the turn without a stop has no end"),
         ...holds(!isStopped(whole, ran.first), "a turn without a stop counts as stopped"),
@@ -589,7 +737,7 @@ async function send(agent: Agent, other: Agent): Promise<Found> {
   const after = await other.gets([twice], 180);
   return {
     wrong: once(lines, [one]),
-    seen: [one],
+    counts: countsOf(lines, [one]),
     control: [
       ...holds(times(after.lines, never) === 0, "a word that nobody sent is counted"),
       ...holds(
@@ -657,7 +805,6 @@ async function move(agent: Agent, system: System, dir: string): Promise<Found> {
   for (const kind of kinds) await writes(kind, "last");
   const last = await agent.gets([...sent], 600, 30);
   const mailAfter = await agent.inMailbox();
-  const back = word("held-back");
   return {
     wrong: [
       ...holds(code === 0, `the move ended with ${code}: ${said.slice(-300)}`),
@@ -666,20 +813,20 @@ async function move(agent: Agent, system: System, dir: string): Promise<Found> {
       ...named(lost(lines, sent).filter((text) => !text.startsWith("last")), "late"),
       ...holds((mailAfter ?? 0) > (mailBefore ?? 0), "the mailbox of the session took nothing"),
     ],
-    seen: [`${sent.length} messages, ${during} of them during the move`],
+    counts: countsOf(last.lines, sent),
     control: [
       ...holds(startedOld, "the messages before the move did not come over the listener"),
       ...holds(mailBefore === 0, `the mailbox held ${mailBefore} messages before the move`),
       ...holds(during > 0, "nothing was sent during the move"),
-      ...holds(
-        lost(last.lines, [...sent, back]).includes(back),
-        "a message that was held back counts as there"
-      ),
+      ...heldBack(last.lines, sent),
     ],
   };
 }
 
-const casesOf = { listener: ["idle", "busy", "stop", "send", "killed", "pod"], moves: ["move"] };
+const casesOf = {
+  listener: ["idle", "busy", "stop", "send", "killed", "pod", "server", "stopped"],
+  moves: ["move"],
+};
 const casesFor = (mail: string, only?: string) =>
   (mail === "moves" ? casesOf.moves : casesOf.listener).filter(
     (name) => !only || only.split(",").includes(name)
@@ -690,6 +837,7 @@ async function playCases(program: Program, mail: string, out: string, only?: str
   mkdirSync(out, { recursive: true });
   const runner = (...words: string[]) =>
     run([process.execPath, join(here, "staging-run.ts"), ...words, "--run-dir", join(out, "run")]);
+  process.env.STAGING_RUN_MANIFEST = join(out, "run/manifest.json");
   const staging = (...words: string[]) =>
     run([process.execPath, join(here, "agent-staging.ts"), ...words]);
   const names = casesFor(mail, only);
@@ -725,19 +873,21 @@ async function playCases(program: Program, mail: string, out: string, only?: str
         idle: () => idle(own),
         busy: () => busy(own),
         stop: () => stop(own, system, dir),
-        send: () => send(own, new Agent(system, own.issue, "controller", dir)),
+        send: () => send(own, new Agent(system, own.issue, "planner", dir)),
         killed: () => killed(own),
         pod: () => pod(own, staging),
+        server: () => server(own, system),
+        stopped: () => stopped(own),
         move: () => move(own, system, dir),
       }[name as "idle"];
-      const { wrong, control, seen } = await play();
+      const { wrong, control, counts } = await play();
       const way = await own.inMailbox().catch(() => undefined);
       if (mail === "mailbox" && !way) control.push("the mailbox of the session holds nothing");
       if (mail === "listener" && way) control.push(`the mailbox holds ${way} messages`);
       keepRow(
         name,
         control.length > 0 ? "UNKNOWN" : wrong.length > 0 ? "FAIL" : "PASS",
-        wrong.join("; ") || `each came once: ${seen.join(", ")}`,
+        [counts, ...wrong].join("; "),
         control.join("; ") || "ok"
       );
     } catch (error) {
@@ -761,7 +911,7 @@ async function playAll(
       const settings = {
         controller: "daemon",
         acp_roles: roles,
-        worker_backends: { architect: program, controller: program },
+        worker_backends: { architect: program },
       };
       writeFileSync(join(dir, "settings.yaml"), Bun.YAML.stringify(settings, null, 2));
       const only = options.only ? ["--only", options.only] : [];

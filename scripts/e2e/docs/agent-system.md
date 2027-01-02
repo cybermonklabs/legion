@@ -62,6 +62,8 @@ Each way but `open` also runs fan-out, catch-up and the role service.
 `hub` in the addresses has the servers, the seed of a user who may do everything, and what a move needs.
 [`agent-mail.ts`](agent-mail.md) plays its cases on these ways.
 
+`services.url` in the addresses takes `POST /NAME/stop` and `POST /NAME/start` for the services that `services.names` lists, so a case can take one away.
+
 ## The pass-through
 
 `agent-staging.ts serve` runs as a pod of its own before Dispatch, the listener, the model and the daemon, as it does on staging.

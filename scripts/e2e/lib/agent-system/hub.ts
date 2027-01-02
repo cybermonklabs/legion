@@ -171,7 +171,7 @@ export async function startHub(own: HubSettings) {
     listenerMachines: ["agent-system", "agent-system-dispatch"],
     newSessions: way === "mailbox" ? "native" : "legacy",
     services: {
-      "listener/agent-system/*": own.listener,
+      "webhook-listener/agent-system/*": own.listener,
       "dispatch/agent-system-dispatch/*": own.dispatch,
       "daemon/-/-": own.daemon,
       "catchup-answer/-/*": party("catchup"),

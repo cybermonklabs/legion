@@ -12,6 +12,7 @@ export type Start = {
   onEnd?: (code: number | null) => void;
 };
 type Running = Start & { process: Bun.Subprocess };
+export type Service = { stop: () => Promise<unknown>; start: () => Promise<unknown> };
 
 export const tell = (...words: unknown[]) =>
   console.error(`${new Date().toISOString()} agent-system:`, ...words);
@@ -68,6 +69,7 @@ export async function freePort(host = "127.0.0.1"): Promise<number> {
 
 export class Processes {
   private readonly running = new Map<string, Running>();
+  private readonly known = new Map<string, Start>();
   private ending = false;
   constructor(readonly logs: string) {
     mkdirSync(logs, { recursive: true });
@@ -85,6 +87,7 @@ export class Processes {
     closeSync(output);
     const mine = { ...start, process: child };
     this.running.set(name, mine);
+    this.known.set(name, start);
     let ended = false;
     child.exited.then((code) => {
       ended = true;
@@ -116,6 +119,41 @@ export class Processes {
     if (!own) throw new Error(`${name} does not run`);
     await this.stop(name);
     await this.start(name, own);
+  }
+
+  /**
+   * Takes POST /NAME/stop and POST /NAME/start at the URL that it gives, for a case without some of the services.
+   * A start of a service that runs changes nothing, and a start ends when the service is healthy.
+   */
+  takeOrders(others: Record<string, Service>) {
+    const own = (name: string): Service | undefined => {
+      const start = this.known.get(name);
+      if (!start) return others[name];
+      const isRunning = () => this.running.has(name);
+      return {
+        stop: () => this.stop(name),
+        start: async () => (isRunning() ? undefined : await this.start(name, start)),
+      };
+    };
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      idleTimeout: 0,
+      fetch: async (request) => {
+        const [, name, order] = new URL(request.url).pathname.split("/");
+        const service = own(name);
+        if (request.method !== "POST" || !service || (order !== "stop" && order !== "start"))
+          return new Response("no such order\n", { status: 404 });
+        try {
+          await service[order]();
+          tell(`${name}: ${order} by an order`);
+          return new Response("done\n");
+        } catch (error) {
+          return new Response(`${error}\n`, { status: 500 });
+        }
+      },
+    });
+    return { url: server.url.origin, names: [...this.known.keys(), ...Object.keys(others)] };
   }
 
   async end() {
