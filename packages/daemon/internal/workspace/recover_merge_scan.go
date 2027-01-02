@@ -216,6 +216,7 @@ func matchesConflictedTree(batch string, candidates []collectedMerge, trees stri
 		if err != nil || size < 0 || size >= len(rest) || rest[size] != '\n' {
 			return nil, fmt.Errorf("Git did not return the full merge commit %s", candidate.revision)
 		}
+		header, _, _ := strings.Cut(rest[:size], "\n\n")
 		batch = rest[size+1:]
 		for line := range strings.Lines(header) {
 			if strings.TrimSuffix(line, "\n") == "jj:trees "+trees {
