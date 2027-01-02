@@ -640,7 +640,7 @@ Both functions take the pool from their caller, and a route gives them the syste
 A page's events are read in one transaction, whose viewer is fixed (`WithViewer`), and so is each snapshot of a Legion view.
 Whom the `thread_logins` of a page may name, the events that the server reads, which events the reader may see and what the events name are read by other statements.
 Positions, counts and the check for a gap stay on the system pool, because a hidden row is no gap.
-A question whose answer turns round when a row is hidden stays with the owner too: on the system pool, or in the reader's transaction under an owner rule (`OwnerReadsAskOpenings`, `OwnerCountsAskMentions`, `OwnerReadsPostMarks`, `OwnerFiltersIssueKeys`, `OwnerCountsIssueRuns`).
+A question whose answer turns round when a row is hidden stays with the owner too: on the system pool, or in the reader's transaction under an owner rule (`OwnerReadsAskOpenings`, `OwnerCountsAskMentions`, `OwnerReadsPostMarks`, `OwnerFiltersIssueKeys`, `OwnerCountsIssueRuns`, `OwnerJudgesChecks`).
 An issue's priority is such a question, because it can come from a hidden issue above: on the request pool the board reads it once more as the owner (`resolvePriorities`), and leaves out whose it is.
 Where row security is on or a person is limited, the pool's statements run in the database role of requests, which the policies hold.
 In every other state they run as the tables' owner, since this build is of step 1 (`buildStep`).
@@ -1780,7 +1780,7 @@ It counts a column of each table it joins (`rowsCounted`), so that PostgreSQL dr
 
 A search reads each large slice in a statement of its own, because one statement over every partition would have one plan, which the planner can turn into a sort of every row.
 Keep `force_custom_plan` on these statements and name their projects as values: a generic plan locks every partition, so a rebuild of a graph that the search does not walk would wait for it.
-PostgreSQL prunes no partition by a value it takes from a row, nor by an `or` of two `= any` tests, so the candidate statement and the own-window probe (`meaningVectorArmFinds`) name the projects in one array beside the join's own project test, which looks redundant and is not.
+PostgreSQL prunes no partition by a value it takes from a row, nor by an `or` of two `= any` tests, so the candidate statement names the projects in one array beside the join's own project test, which looks redundant and is not.
 Near-duplicate vectors can end a walk before its limit whatever its settings, so a short walk does not show that a slice holds no more rows.
 Test whether a rebuild swapped the graph both in the walk's statement and after it: a test in an earlier statement can still see the old graph once after a swap, and only the later one sees a swap that came once the walk was planned.
 Keep the `+ 0` on the distance in the exact read of `embeddings` at a past time, because the planner can answer an order by the bare distance from the kind's graph, which is an approximate walk.

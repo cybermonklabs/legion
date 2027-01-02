@@ -567,9 +567,9 @@ function BarRow({
         heading
           ? HEADING_ROW
           : `${CARD_ROW} ${CARD_PLACE[summary === "open" ? "head" : (member ?? "alone")]}`
-      } ${summary === undefined || focused ? "" : "bg-page-mark"} ${
+      } ${focused ? pageFocusedRow : summary === undefined ? "" : "bg-page-mark"} ${
         summary === undefined ? pageLineBorder : pageHairBorder
-      } ${focused ? pageFocusedRow : ""}`}
+      }`}
       {...marks}
       data-plan-member={member}
       data-plan-summary={summary}
