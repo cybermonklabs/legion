@@ -27,13 +27,13 @@ func CompiledOn(searchPath, name string) string {
 		if !filepath.IsAbs(dir) {
 			continue
 		}
-		path := filepath.Join(dir, name)
-		info, err := os.Stat(path)
+		candidate := filepath.Join(dir, name)
+		info, err := os.Stat(candidate)
 		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
 			continue
 		}
-		if _, compiled, err := Kind(path); err == nil && compiled {
-			return path
+		if _, compiled, err := Kind(candidate); err == nil && compiled {
+			return candidate
 		}
 	}
 	return ""
