@@ -243,7 +243,7 @@ async function start() {
     {
       ...settings,
       dispatchEnv: { ...broker.dispatchEnv, ...github.dispatchEnv, ...settings.dispatchEnv },
-      listenerEnv: { ...broker.listenerEnv, ...settings.listenerEnv },
+      listenerEnv: { ...broker.listenerEnv, ...github.listenerEnv, ...settings.listenerEnv },
     },
     stores
   );

@@ -1,4 +1,5 @@
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { answers, freePort, type Processes, run, tell, until } from "./processes";
 
@@ -92,17 +93,41 @@ async function makeDatabases(postgres: string): Promise<Services["databases"]> {
 
 export const near = (listen: string) => (listen === "0.0.0.0" ? "127.0.0.1" : listen);
 
+/** natsd takes loopback alone, so a run that pods reach gets a door in front of it. */
+async function natsPort(listen: string, port: number): Promise<number> {
+  if (listen === near(listen)) return port;
+  const behind = await freePort();
+  const door = createServer((client) => {
+    const server = connect(behind, "127.0.0.1");
+    for (const [one, other] of [
+      [client, server],
+      [server, client],
+    ]) {
+      one.on("error", () => other.destroy());
+      one.on("close", () => other.destroy());
+      one.pipe(other);
+    }
+  });
+  await new Promise<void>((resolve, reject) => {
+    door.once("error", reject);
+    door.listen(port, listen, resolve);
+  });
+  door.unref();
+  return behind;
+}
+
 /** Starts PostgreSQL and NATS, which every other service needs. */
 export async function startStores(settings: ServicesSettings) {
   const { processes, built, directory, listen, ports } = settings;
   const postgres = settings.postgres ?? (await startPostgres(processes, directory));
   const store = join(directory, "nats");
   const nats = `nats://${near(listen)}:${ports.nats}`;
+  const natsAt = `${await natsPort(listen, ports.nats)}`;
   const ready = () => run([join(built, "bin/fixturebuckets"), "-url", nats, "-ci-evidence", "-private-projects"]);
   const [databases] = await Promise.all([
     makeDatabases(postgres),
     processes.start("nats", {
-      argv: [join(built, "bin/natsd"), "-a", listen, "-p", `${ports.nats}`, "-store_dir", store],
+      argv: [join(built, "bin/natsd"), "-a", near(listen), "-p", natsAt, "-store_dir", store],
       healthy: ready,
     }),
   ]);
