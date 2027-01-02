@@ -158,7 +158,7 @@ func (r *realRun) tellBeside(number int, ch realChange, got uploaded) {
 	tell("BESIDE", fields...)
 }
 
-func (r *realRun) tellChange(kind string, number int, ch realChange, route, why word, pieces, longest int, notes map[string]int, all routes) {
+func (r *realRun) tellChange(kind string, number int, ch realChange, route, why word, pieces, longest int, asGiven bool, notes map[string]int, all routes) {
 	all.count[route]++
 	if stretch := stretchOf(notes); stretch != "" && route != "part" && route != "part_of_the_block" {
 		all.stretch[stretch]++
@@ -167,9 +167,30 @@ func (r *realRun) tellChange(kind string, number int, ch realChange, route, why 
 		all.goSpelled[route]++
 	}
 	span, changed, places := changeSize(ch.old, ch.new)
+	paragraph := changedParagraph(ch)
 	tell("CHANGE", field{"kind", word(kind)}, field{"doc", ch.doc}, field{"change", number}, field{"alone", ch.alone}, field{"bytes", len(ch.new)},
 		field{"document", ch.size}, field{"block", wordOf(ch.was.Type)}, field{"route", route}, field{"why", why},
-		field{"span", span}, field{"changed", changed}, field{"places", places}, field{"pieces", pieces}, field{"longest", longest}, field{"go_wrote", ch.goWrote}, field{"go_spelled", ch.goSpelled}, field{"stretch", stretchOf(notes)})
+		field{"span", span}, field{"changed", changed}, field{"places", places}, field{"pieces", pieces}, field{"longest", longest}, field{"go_wrote", ch.goWrote}, field{"go_spelled", ch.goSpelled}, field{"stretch", stretchOf(notes)},
+		field{"paragraph", len(paragraph)}, field{"signs", strings.ContainsAny(paragraph, `\_*[]<>~&`)}, field{"backslash", strings.Contains(paragraph, `\`)}, field{"as_given", asGiven})
+}
+
+// changedParagraph is the new line, or the new cell of a table, with the first letter that changed.
+func changedParagraph(ch realChange) string {
+	at := commonPrefix(ch.old, ch.new)
+	from := strings.LastIndexByte(ch.new[:at], '\n') + 1
+	line := lineOf(ch.new, []int{from}, 0)
+	if end := strings.IndexByte(line, '\n'); end >= 0 {
+		line = line[:end]
+	}
+	if ch.was.Type != "table" {
+		return line
+	}
+	for _, cell := range cellsOf(line) {
+		if at-from <= cell.to+1 {
+			return line[cell.from:cell.to]
+		}
+	}
+	return line
 }
 
 // stretchOf says why a change was not made in a stretch of its block.
@@ -239,14 +260,14 @@ func (r *realRun) edits(h *history, found, changes []realChange, alone bool, ans
 			if before := found[index]; (goReader{}).read(before.stored.withText(before.block, before.new), newClock()).err == nil {
 				goTakes++
 			}
-			r.tellChange("edit", index+1, ch, "none", p.plan.why, 0, 0, notes, all)
+			r.tellChange("edit", index+1, ch, "none", p.plan.why, 0, 0, false, notes, all)
 			continue
 		}
 		route := word("whole_block")
 		if got.cut {
 			route = "part"
 		}
-		r.tellChange("edit", index+1, ch, route, p.plan.why, got.pieces, got.longest, notes, all)
+		r.tellChange("edit", index+1, ch, route, p.plan.why, got.pieces, got.longest, got.text == ch.new, notes, all)
 		p.answer = got
 		answers[index].edit = &p
 		plans = append(plans, p)
@@ -342,7 +363,7 @@ func (r *realRun) uploads(h *history, found, changes []realChange, alone bool, a
 				case got.cut > 0:
 					route = "part_of_the_block"
 				}
-				r.tellChange("upload", index+1, ch, route, wordOf(got.whole), got.pieces, got.longest, took.notes, all)
+				r.tellChange("upload", index+1, ch, route, wordOf(got.whole), got.pieces, got.longest, strings.TrimSpace(strings.Join(got.texts, "\n\n")) == strings.TrimSpace(text), took.notes, all)
 				if route == "parts" {
 					r.tellBeside(index+1, ch, got)
 				}

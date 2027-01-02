@@ -6,6 +6,7 @@ import {
   EngineHost,
   type EngineRequest,
   type Inside,
+  type Seat,
   sameTree,
   type WrittenPart,
 } from "../src/engine-host.js";
@@ -86,6 +87,7 @@ const BLOCKS: readonly ((line: () => string) => string)[] = [
   (line) => `1. ${line()}\n2. ${line()}`,
   (line) => `> ${line()}\n>\n> ${line()}`,
   (line) => `:::callout{kind="note" title="T"}\n${line()}\n:::`,
+  (line) => `- [ ] ${line()}\n\n  - ${line()}\n\n- [x] ${line()}`,
   (line) => `| ${line()} | b |\n| --- | --- |\n| ${line()} | ${line()} |`,
 ];
 
@@ -141,17 +143,44 @@ function stretchOf({ markdown, doc }: Stored, first: string, last: string): Stre
       to: text.indexOf(` ${last}`) + 1,
     });
     if (!flat.includes(`${first} `)) return;
-    const inside = {
+    const inside: Inside = {
       starts: false,
       ends: false,
       nested: block.type.name !== "paragraph",
-      cell: block.type.name === "table",
+      seat: block.type.name === "table" ? "cell" : "line",
       markdown: "",
     };
     const [inner, written] = [between(flat), between(markdown)];
     found.push({ line: node, start: position + 1, inner, written, inside });
   });
   return found[0] as Stretch;
+}
+
+function seatOf(doc: ProseMirrorNode, position: number): Seat {
+  const place = doc.resolve(position);
+  if (place.parent.type.name.startsWith("table_")) return "cell";
+  if (place.parent.type.name !== "list_item" || place.index() > 0) return "line";
+  const { checked } = place.parent.attrs;
+  return checked === null ? "item" : checked ? "done task" : "open task";
+}
+
+function wholeOf({ markdown, doc }: Stored, first: string): Stretch | undefined {
+  let found: Stretch | undefined;
+  doc.descendants((line, position) => {
+    if (line.type.name !== "paragraph" || !line.textContent.startsWith(first)) return;
+    const seat = seatOf(doc, position);
+    const from = markdown.indexOf(first);
+    const rest = /^.*/.exec(markdown.slice(from))?.[0] ?? "";
+    const to = from + (seat === "cell" ? rest.search(/ \|/) : rest.length);
+    found ??= {
+      line,
+      start: position + 1,
+      inner: { from: 0, to: line.content.size },
+      written: { from, to },
+      inside: { starts: true, ends: true, nested: position > 0, seat, markdown: "" },
+    };
+  });
+  return found;
 }
 
 function changeInside(
@@ -231,7 +260,7 @@ const inside = (given: Partial<Inside>): Inside => ({
   starts: false,
   ends: false,
   nested: true,
-  cell: false,
+  seat: "line",
   markdown: " one ",
   block: paragraphOf(" one "),
   ...given,
@@ -265,11 +294,11 @@ describe("a stretch of a paragraph", () => {
 
   test.each([
     ["a line break in a heading", " one\ntwo ", { nested: true }],
-    ["the border of a cell", " one | two ", { nested: true, cell: true }],
+    ["the border of a cell", " one | two ", { nested: true, seat: "cell" }],
     ["a list", "- one ", { nested: true, starts: true }],
     ["a lone code sign", " the `road ", {}],
     ["the end of a link", " the road](u) ", {}],
-  ])("is not taken by itself with %s", (_, markdown, given) => {
+  ] as const)("is not taken by itself with %s", (_, markdown, given) => {
     const own = inside({ nested: false, ...given });
     expect(answer({ op: "upload", parts: [{ markdown, inside: own }] }).same).toBe(false);
   });
@@ -472,7 +501,7 @@ describe("a stretch of a paragraph", () => {
     [{ starts: false, ends: false }, " one ", " one | two ", false],
     [{ starts: true, ends: true }, "one", "", true],
   ])("may begin or end where its cell does: %p, %p to %p", (open, old, markdown, same) => {
-    const own = inside({ ...open, cell: true, markdown: old, block: paragraphOf(old) });
+    const own = inside({ ...open, seat: "cell", markdown: old, block: paragraphOf(old) });
     const got = answer({ op: "upload", parts: [{ markdown, inside: own }] });
     const text = `${open.starts ? "" : " "}${markdown.trim()}${open.ends ? "" : " "}`;
     expect(got).toMatchObject(same ? { same, markdown: text } : { same });
@@ -553,6 +582,129 @@ describe("a stretch of a paragraph", () => {
     }
     expect(taken["edit blocks"]).toBeGreaterThan(85);
     expect(taken.upload).toBeGreaterThan(35);
+  });
+});
+
+describe("a whole paragraph", () => {
+  const typed = ':::callout{kind="note" title="T"}\none road\n:::';
+
+  test.each([
+    ["- one road\n\n  - gate", "one river", true],
+    ["- one road\n\n  - gate", "one river\\", true],
+    ["- one road\n\n  - gate", "one river  ", true],
+    ["- one road\n\n  - gate", "1. one", false],
+    ["- one road\n\n  - gate", " one", false],
+    ["- one road\n\n  - gate", "", false],
+    ["- one road\n\n  gate", "one\n\n  river", false],
+    ["- gate\n\n  one road", "one river\\", true],
+    ["- gate\n\n  one road", "one river  ", true],
+    ["- gate\n\n  one road", "", false],
+    ["- gate\n\n  one road", "[x]: https://example.test", false],
+    ["- [ ] one road\n- [x] gate", "one [x] river", true],
+    ["- [ ] one road\n- [x] gate", "[x] river", false],
+    ["- [x] one road\n\n  - gate", "one river\\", true],
+    ["- [x] one road\n\n  - gate", "", false],
+    ["> gate\n>\n> one road", "one river\\", true],
+    ["> gate\n>\n> one road", "one\n> ***", false],
+    ["> gate\n>\n> one road", "***", false],
+    [typed, "one **river** `gate`", true],
+    [typed, ":::", false],
+    ["| a | b |\n| --- | --- |\n| one road | gate |", "one \\| river", true],
+    ["| a | b |\n| --- | --- |\n| one road | gate |", "one | river", false],
+    ["| a | b |\n| --- | --- |\n| one road | gate |", "", true],
+  ])("is read and written by itself as in its block: %j to %j", (text, by, taken) => {
+    const on = stored(text);
+    const own = wholeOf(on, "one road") as Stretch;
+    const changes = [{ ...own.written, with: by }];
+    const cut = changeInside("upload", on, own, changes);
+    expect(cut !== undefined).toBe(taken);
+    if (cut === undefined) return;
+    const whole = changeWhole("upload", on, changes);
+    expect(cut.markdown).toBe(whole?.markdown as string);
+    expect(whole !== undefined && sameTree(cut.block, whole.block)).toBe(true);
+  });
+
+  test.each([
+    ["a blank before it", " one road"],
+    ["a blank behind it", "one road "],
+    ["another paragraph's text", "one gate"],
+    ["the sign of its item", "- one road"],
+    ["a mark", "**one road**"],
+  ])("is not taken if its place holds %s", (_, markdown) => {
+    const block = paragraphOf("one road");
+    const changes = [{ from: 4, to: 4, with: " river" }];
+    for (const seat of ["line", "item", "open task", "cell"] as const) {
+      const own = inside({ starts: true, ends: true, seat, markdown, block });
+      expect(
+        answer({ op: "upload", parts: [{ markdown: "one river", inside: own }] }).same
+      ).toBe(false);
+      expect(answer({ op: "edit blocks", blocks: [{ block, changes, inside: own }] }).same).toBe(
+        false
+      );
+    }
+  });
+
+  test.each(["  ", "\t", " "])(
+    "keeps blanks that an edit puts in front of it as its block does: %j",
+    (blanks) => {
+      const on = stored("- one road\n- a gate\n\n  1. river");
+      const own = wholeOf(on, "a gate") as Stretch;
+      const changes = [{ from: own.start, to: own.start, with: `${blanks}the` }];
+      const whole = changeWhole("edit blocks", on, changes);
+      const cut = changeInside("edit blocks", on, own, changes);
+      expect(cut?.markdown ?? whole?.markdown).toBe(whole?.markdown as string);
+      expect(cut === undefined || sameTree(cut.block, (whole as Written).block)).toBe(true);
+    }
+  );
+
+  test("may call a footnote that is defined outside", () => {
+    const block = paragraphOf("one road");
+    const own = inside({ starts: true, ends: true, seat: "item", markdown: "one road", block });
+    for (const footnotes of [["note"], []]) {
+      const parts = [{ markdown: "one_a road[^note]", footnotes, inside: own }];
+      const got = answer({ op: "upload", parts });
+      const known = footnotes.length > 0;
+      expect(got.markdown).toMatch(known ? / road\[\^note]$/ : / road\\?\[\^note]$/);
+      expect(nodesOf(got.content).child(0).childCount).toBe(known ? 2 : 1);
+    }
+  });
+
+  test("gives the same block as the whole one, wherever the changes stand", () => {
+    const random = generator(20270103);
+    const pick: Pick = (items) =>
+      items[Math.floor(random() * items.length)] as (typeof items)[number];
+    let marks = 0;
+    const mark = () => `m${++marks}`;
+    const taken: Record<string, number> = {};
+    for (let round = 0; round < 90; round++) {
+      marks = 0;
+      const on = stored(blockOf(pick, mark));
+      const own = wholeOf(on, `m${Math.floor(random() * (marks / 6)) * 6 + 1} `);
+      if (own === undefined) continue;
+      const { start, line, written } = own;
+      for (const [op, within] of [
+        ["edit blocks", { from: start, to: start + line.content.size }],
+        ["upload", written],
+      ] as const) {
+        for (let turn = 0; turn < 3; turn++) {
+          const changes = changesIn(within, pick([1, 1, 2, 3]), pick, random);
+          const cut = changeInside(op, on, own, changes);
+          if (cut === undefined) continue;
+          const name = `${op}, ${own.inside.seat}`;
+          taken[name] = (taken[name] ?? 0) + 1;
+          const whole = changeWhole(op, on, changes);
+          const about = `${op} ${JSON.stringify(changes)} in ${on.markdown}`;
+          expect({ about, markdown: cut.markdown }).toEqual({
+            about,
+            markdown: whole?.markdown as string,
+          });
+          const same = whole !== undefined && sameTree(cut.block, whole.block);
+          expect({ about, same }).toEqual({ about, same: true });
+        }
+      }
+    }
+    expect(Object.keys(taken)).toHaveLength(10);
+    expect(Math.min(...Object.values(taken))).toBeGreaterThan(4);
   });
 });
 

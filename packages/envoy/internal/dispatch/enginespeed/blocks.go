@@ -307,7 +307,7 @@ func askBlocks(engine *mdengine.Engine, op string, given []blockGiven, c *clock)
 			shares[index] = share{windows, asked}
 			for _, w := range shares[index].windows {
 				paragraph, text := w.cut(one.text)
-				own := &inside{Starts: w.starts, Ends: w.ends, Nested: w.nested, Cell: w.p.inCell, Markdown: text}
+				own := &inside{Starts: w.starts, Ends: w.ends, Nested: w.nested, Seat: w.p.seat, Markdown: text}
 				if op == "upload blocks" {
 					own.Block = blockJSON(paragraph)
 				}
@@ -328,7 +328,7 @@ func askBlocks(engine *mdengine.Engine, op string, given []blockGiven, c *clock)
 		for index, one := range given {
 			own := shares[index]
 			answered := got[min(own.first, len(got)):min(own.first+len(own.windows), len(got))]
-			if len(own.windows) > 0 && !slices.ContainsFunc(answered, func(part writtenPart) bool { return !part.Same }) {
+			if len(own.windows) > 0 && !slices.ContainsFunc(answered, func(part writtenPart) bool { return !part.Same }) && !getsShort(own.windows, answered) {
 				out[index] = one.withWindows(own.windows, answered)
 				for _, w := range own.windows {
 					for _, where := range w.endsIn() {
@@ -369,6 +369,30 @@ func askBlocks(engine *mdengine.Engine, op string, given []blockGiven, c *clock)
 		}
 	})
 	return out, failures, nil
+}
+
+// longFrom is the size from which the comparison hands over stretches of a paragraph.
+var longFrom = 1 << 30
+
+// getsShort says whether a paragraph that gave a stretch is not long any more. Then the engine writes it
+// otherwise.
+func getsShort(windows []*window, answered []writtenPart) bool {
+	sizes := map[*pmdoc.Node]int{}
+	for index, w := range windows {
+		if w.whole {
+			continue
+		}
+		if _, is := sizes[w.p.node]; !is {
+			sizes[w.p.node] = w.size
+		}
+		sizes[w.p.node] += len(answered[index].Markdown) - (w.written.to - w.written.from)
+	}
+	for _, size := range sizes {
+		if size < windowsFrom {
+			return true
+		}
+	}
+	return false
 }
 
 func askChanged(engine *mdengine.Engine, r request, c *clock) ([]writtenPart, error) {
@@ -676,6 +700,28 @@ func (w *writer) misplace(at border, flat, text string) border {
 	return moved
 }
 
+// misplacedSeat moves one end of a paragraph's place by a few bytes, or both.
+func (w *writer) misplacedSeat(at span, text string) span {
+	by := func() int { return w.random.IntN(13) - 6 }
+	switch w.random.IntN(3) {
+	case 0:
+		at.from += by()
+	case 1:
+		at.to += by()
+	default:
+		at.from, at.to = at.from+by(), at.to+by()
+	}
+	at.from = min(max(at.from, 0), len(text))
+	at.to = min(max(at.to, at.from), len(text))
+	for at.from > 0 && at.from < len(text) && !utf8.RuneStart(text[at.from]) {
+		at.from--
+	}
+	for at.to < len(text) && !utf8.RuneStart(text[at.to]) {
+		at.to++
+	}
+	return at
+}
+
 // misplaced moves the borders of the edges, and says whether the change of the tree or of the text
 // still stands between them.
 func (w *writer) misplaced(e *edges, text string, change span, upload bool) bool {
@@ -699,11 +745,11 @@ func (w *writer) misplaced(e *edges, text string, change span, upload bool) bool
 // the Go copy's spelling. If moved, the borders of the windows are put where they do not
 // belong. With only a kind of place, it takes that kind's blocks and changes, and prints no sums.
 func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int, moved bool, only *kind) map[string]int {
-	holdersFrom, windowsFrom = 1, 1
+	holdersFrom, windowsFrom, seatsFrom, seatsShare = 1, longFrom, 1, 0
 	w := &writer{random: rand.New(rand.NewPCG(seed, 11))}
-	moveBorders = nil
+	moveBorders, moveSeat = nil, nil
 	if moved {
-		moveBorders = w.misplaced
+		moveBorders, moveSeat = w.misplaced, w.misplacedSeat
 	}
 	canonical := func(text string, footnotes []string) (writtenBlock, error) {
 		got, err := ask(engine, request{Op: "upload", Parts: []part{{Markdown: text, Footnotes: footnotes}}})

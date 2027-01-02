@@ -163,7 +163,7 @@ func (s *subject) uploadWhole(r reader, text string, c *clock) uploaded {
 
 // smallBlock is the size in bytes up to which a block is read whole, with its neighbours, rather
 // than searched for a piece.
-const smallBlock = 1024
+const smallBlock = 256
 
 // nextOf is the new text of the one stored block that a stretch changes, if no line around it changes.
 func (s *subject) nextOf(text string, place stretch) (string, bool) {

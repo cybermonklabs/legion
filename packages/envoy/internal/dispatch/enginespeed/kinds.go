@@ -134,6 +134,36 @@ var kinds = []kind{
 		needless := []string{"", "", `\!`, `\#`, `\,`, `\` + sign, `a\_b`}[w.random.IntN(7)]
 		return strings.TrimSpace(needless + " " + sign + w.word())
 	}), false},
+	{"a paragraph with a nested list directly under it", "of a whole paragraph first in an item", func(w *writer) string {
+		return "- " + w.cell() + "\n  - " + w.cell() + "\n  - " + w.cell() + "\n- " + w.cell() + "\n  1. " + w.cell()
+	}, lineEnds, false},
+	{"the first paragraph of an item with a box", "of a whole paragraph first in an item with a box", func(w *writer) string {
+		return "- [ ] " + w.cell() + "\n- [x] " + w.cell() + "\n\n  " + w.cell() + "\n- [ ] " + w.cell() + "\n  - [x] " + w.cell()
+	}, lineEnds, false},
+	{"a later paragraph of an item", "of a whole paragraph later in an item", func(w *writer) string {
+		return "1. " + w.cell() + "\n\n   " + w.cell() + "\n\n   " + w.cell() + "\n\n2. " + w.cell() + "\n\n   - " + w.cell() + "\n\n   " + w.cell()
+	}, lineEnds, false},
+	{"a paragraph of a quotation", "of a whole paragraph in a quotation", func(w *writer) string {
+		return "> " + w.cell() + "\n>\n> " + w.cell() + "\n>\n> > " + w.cell()
+	}, lineEnds, false},
+	{"a paragraph of a typed block", "of a whole paragraph in another block", func(w *writer) string {
+		return w.typedBlock(func(bool) string { return w.cell() })
+	}, lineEnds, false},
+	{"a whole cell", "of a whole paragraph in a cell", tableWith((*writer).cell), cellEnds(false), false},
+	{"short paragraphs that stand several times", "pieces", func(w *writer) string {
+		few := []string{w.word(), w.words(2), "**" + w.word() + "**", "x & y", "x y", "[" + w.word() + "](https://example.com/" + w.word() + ")"}
+		one := func() string { return few[w.random.IntN(len(few))] }
+		few = append(few, few[0]+" "+few[1], "`"+few[0]+"`", few[1]+".")
+		switch w.random.IntN(4) {
+		case 0:
+			return w.table(func() (string, string) { return one(), one() })
+		case 1:
+			return ":::callout{#c7 kind=\"note\" title=\"" + few[0] + "\"}\n" + one() + "\n\n" + one() + "\n\n<p>\n" + few[0] + "\n</p>\n\n" + one() + "\n:::"
+		case 2:
+			return "> " + one() + "\n>\n> " + one() + "\n>\n> " + one() + "\n>\n> " + one()
+		}
+		return "- " + one() + "\n  - " + one() + "\n  - " + one() + "\n- " + one() + "\n\n  " + one() + "\n- " + one()
+	}, nil, false},
 	{"spellings that the file would not write", "changes", func(w *writer) string {
 		return w.withBareSign([]string{"*", "**", "_", "__", "~~", "~"}[w.random.IntN(6)], w.beside(w.phrase()))
 	}, atPhrase(func(w *writer) string { return w.turning([]string{"*", "**", "_", "__"}[w.random.IntN(4)], w.word()) }), true},
@@ -245,6 +275,39 @@ func atPhrase(by func(w *writer) string) func(w *writer, op string, block *pmdoc
 		sign := " " + []string{"*", "**", "_", "__"}[w.random.IntN(4)] + w.word()
 		return []oneChange{change, {end, end, sign}}
 	}
+}
+
+// atLineEnds are texts that an upload puts at the beginning or at the end of a line, or for all of it.
+var atLineEnds = []string{"\\", `\\`, "  ", " ", "", "[ ] ", "[x] ", "1. ", "# ", "- ", "> ", "***", "---", "===", ":::", "|", "[^note]", "[^none]", "[x]: https://example.com", "[x]", "`", "<!-- ", " -->", "<br>", "\t", "    "}
+
+// lineEnds changes the first or the last letters of a paragraph, or all of them.
+func lineEnds(w *writer, op string, block *pmdoc.Node, text string) []oneChange {
+	lines := textblocksOf(block)
+	if op == "upload blocks" {
+		lines = nil
+		for index, from := range lineStarts(text) {
+			line := lineOf(text, lineStarts(text), index)
+			if size := len(line) - len(strings.TrimLeft(line, "0123456789. ->[x]")); size < len(line) && !strings.HasPrefix(line, ":::") {
+				lines = append(lines, span{from + size, from + len(strings.TrimRight(line, "\n"))})
+			}
+		}
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	line, added := lines[w.random.IntN(len(lines))], atLineEnds[w.random.IntN(len(atLineEnds))]
+	letters := min(w.random.IntN(8), line.to-line.from)
+	switch w.random.IntN(5) {
+	case 0:
+		return []oneChange{{line.from, line.to, added}}
+	case 1:
+		return []oneChange{{line.from, line.from + letters, added + w.word()}}
+	case 2:
+		return []oneChange{{line.from, line.from, added}}
+	case 3:
+		return []oneChange{{line.to - letters, line.to, w.word() + added}}
+	}
+	return []oneChange{{line.to, line.to, added}}
 }
 
 // cellsOf gives the letters of each cell of a table's text, which stand between its upright lines.

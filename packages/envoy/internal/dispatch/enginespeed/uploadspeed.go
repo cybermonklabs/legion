@@ -75,7 +75,7 @@ var signs = []func(w *writer) string{
 func smallDocuments() []uploadDocument {
 	w := &writer{random: rand.New(rand.NewPCG(10564, 32))}
 	var out []uploadDocument
-	for _, size := range []int{1000, 2000, 4000} {
+	for _, size := range []int{1000, 2000, 4000, 600} {
 		for _, with := range []bool{false, true} {
 			var blocks []string
 			for range 12 {
@@ -183,7 +183,7 @@ func measureUploads(engine *mdengine.Engine, documents []uploadDocument, only st
 		}
 		samples := map[string][]sample{}
 		first := map[string]time.Duration{}
-		kinds, differ, whys, cut := map[string]int{}, map[string]int{}, map[string]int{}, 0
+		kinds, differ, whys, cut, asGiven := map[string]int{}, map[string]int{}, map[string]int{}, 0, 0
 		slow := map[string]time.Duration{}
 		for turn := range count + 1 {
 			block := targets[w.random.IntN(len(targets))]
@@ -206,6 +206,9 @@ func measureUploads(engine *mdengine.Engine, documents []uploadDocument, only st
 				if arm.name == "engine" {
 					slow[kind] = max(slow[kind], took.wall)
 				}
+			}
+			if results["engine"].markdown == text {
+				asGiven++
 			}
 			if results["engine"].cut > 0 {
 				cut++
@@ -240,6 +243,6 @@ func measureUploads(engine *mdengine.Engine, documents []uploadDocument, only st
 			report(fmt.Sprintf("upload %d, start %d", index+1, start), arm.name, samples[arm.name])
 		}
 		tell("VALUE", field{"kind", word("upload")}, field{"doc", index + 1}, field{"start", start}, field{"value", p95["engine"] - (p95["go 1"]+p95["go 2"])/2}, field{"control", p95["go 1"] - p95["go 2"]})
-		fmt.Printf("ANSWERS upload %d, start %d: %d uploads, %d from a piece or rows; kinds %v; %v; compared with the whole text: %v; differ: %v; slowest of a kind: %v\n", index+1, start, count+1, cut, kinds, whys, compare, differ, slow)
+		fmt.Printf("ANSWERS upload %d, start %d: %d uploads, %d from a piece or rows, %d come out as they were given; kinds %v; %v; compared with the whole text: %v; differ: %v; slowest of a kind: %v\n", index+1, start, count+1, cut, asGiven, kinds, whys, compare, differ, slow)
 	}
 }

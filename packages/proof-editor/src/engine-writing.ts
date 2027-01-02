@@ -1,13 +1,13 @@
 import type { BlockSchema } from "./block-schema.js";
 import { BLOCK_ID_NODES } from "./editor/schema/block-ids.js";
 import { createHeadlessProof, type HeadlessProofEditor } from "./lib-headless.js";
-import { ServerWriting } from "./server-writing.js";
+import { type Escapes, ServerWriting } from "./server-writing.js";
 import { withNamedBlocks } from "./written-blocks.js";
 
 export interface EngineWriting {
   readonly editor: HeadlessProofEditor;
   readonly topLines: () => number[];
-  readonly withEveryEscape: <Result>(write: () => Result) => Result;
+  readonly withEscapes: <Result>(escapes: Escapes, write: () => Result) => Result;
 }
 
 export async function createEngineWriting(
@@ -24,6 +24,6 @@ export async function createEngineWriting(
   return {
     editor,
     topLines: () => writing.trace.topLines(),
-    withEveryEscape: (write) => writing.withEveryEscape(write),
+    withEscapes: (escapes, write) => writing.withEscapes(escapes, write),
   };
 }

@@ -21,6 +21,9 @@ type window struct {
 	starts  bool
 	ends    bool
 	nested  bool
+	// whole says that the window is a whole paragraph, and size is how many bytes its text has if not.
+	whole   bool
+	size    int
 	changes []oneChange
 }
 
@@ -28,7 +31,8 @@ type inside struct {
 	Starts bool `json:"starts"`
 	Ends   bool `json:"ends"`
 	Nested bool `json:"nested"`
-	Cell   bool `json:"cell"`
+	// Seat is where the paragraph stands: "line", "cell", "item", "open task" or "done task".
+	Seat string `json:"seat"`
 	// Markdown and Block are what is stored of the stretch. An edit brings the block itself.
 	Markdown string          `json:"markdown"`
 	Block    json.RawMessage `json:"block,omitempty"`
@@ -40,6 +44,9 @@ var windowsFrom = 4096
 
 // moveBorders moves the borders that were found, for a comparison with wrong ones.
 var moveBorders func(e *edges, text string, change span, upload bool) bool
+
+// moveSeat moves the place of a whole paragraph that was found, for a comparison with wrong ones.
+var moveSeat func(place span, text string) span
 
 const (
 	// tried is how many blanks are looked for in the text on each side of a change.
@@ -59,6 +66,8 @@ type paragraphAt struct {
 	flat   string
 	runs   []run
 	inCell bool
+	seat   string
+	where  string
 	broken bool
 	values *seeker
 	seeker *seeker
@@ -74,7 +83,7 @@ type run struct {
 const leaf = "\ufffc"
 
 func paragraphOf(node *pmdoc.Node, start int, inCell bool) *paragraphAt {
-	p := &paragraphAt{node: node, start: start, inCell: inCell}
+	p := &paragraphAt{node: node, start: start, inCell: inCell, seat: "line", where: "by itself"}
 	var flat strings.Builder
 	at, size := 0, 0
 	for _, child := range node.Children {
@@ -100,25 +109,33 @@ func paragraphOf(node *pmdoc.Node, start int, inCell bool) *paragraphAt {
 // paragraphsIn gives the paragraphs and headings of a block, or only the one that holds the position.
 func paragraphsIn(block *pmdoc.Node, position int) []*paragraphAt {
 	var out []*paragraphAt
-	var walk func(node *pmdoc.Node, at int, inCell bool)
-	walk = func(node *pmdoc.Node, at int, inCell bool) {
+	var ancestors []*pmdoc.Node
+	var walk func(node *pmdoc.Node, at, index int)
+	walk = func(node *pmdoc.Node, at, index int) {
 		if node.Type == "paragraph" || node.Type == "heading" {
-			out = append(out, paragraphOf(node, at+1, inCell))
+			inCell := len(ancestors) > 0 && strings.HasPrefix(ancestors[len(ancestors)-1].Type, "table_")
+			p := paragraphOf(node, at+1, inCell)
+			if len(ancestors) > 0 {
+				p.seat, p.where = seatOf(ancestors, index)
+			}
+			out = append(out, p)
 			return
 		}
 		at++
-		for _, child := range node.Children {
+		ancestors = append(ancestors, node)
+		defer func() { ancestors = ancestors[:len(ancestors)-1] }()
+		for index, child := range node.Children {
 			if child.Type == "text" {
 				return
 			}
 			size := sizeOf(child)
 			if position < 0 || position > at && position < at+size {
-				walk(child, at, strings.HasPrefix(node.Type, "table_"))
+				walk(child, at, index)
 			}
 			at += size
 		}
 	}
-	walk(block, 0, false)
+	walk(block, 0, 0)
 	return out
 }
 
@@ -590,63 +607,40 @@ func (p *paragraphAt) around(given blockGiven, change oneChange, from, to int, f
 	return e, change, ""
 }
 
-// windowsOf gives the windows that hold the changes of a block, or why one of them stands in none.
+// seatsFrom is the size in bytes of a list, a quotation or a table from which its changed paragraphs are
+// handed over by themselves, if they are less than half of it.
+var seatsFrom = smallBlock
+
+// seatsShare says for which share of a small block its paragraphs are not handed over by themselves.
+var seatsShare = 2
+
+// windowsOf gives the windows that hold the changes of a block, or why one of them stands in none. A
+// paragraph that is long and whose text is known gives a stretch, and each other one inside a block
+// gives itself.
 func windowsOf(given blockGiven, op string) ([]*window, string) {
-	if given.change.uncut || len(given.text) < windowsFrom {
+	nested := given.block.Type != "paragraph"
+	switch {
+	case given.change.uncut, !nested && len(given.text) < windowsFrom, len(given.text) < seatsFrom:
 		return nil, "small"
-	}
-	if !given.known {
+	case !nested && !given.known:
 		return nil, "the_text_is_not_known"
 	}
-	nested := given.block.Type != "paragraph"
-	var all *paragraphs
-	if op == "upload blocks" {
-		all = paragraphsOf(given.block)
+	var s *seats
+	if nested {
+		s = seatsOf(given.block, given.text)
 	}
+	f := &finder{given: given, op: op, seats: s, at: placesOf(given.text)}
 	var out []*window
-	text, at, own := seekerOf(given.text), placesOf(given.text), lettersOf(given.block)
 	for _, change := range given.change.Changes {
-		var e *edges
-		var why string
-		if op == "upload blocks" {
-			if len(all.each) == 0 {
-				return nil, noParagraph
-			}
-			from := at.byteOf(change.From)
-			e, change, why = edgesOfUpload(given, text, all, change, from, at.byteOf(change.To))
-		} else {
-			var earlier *window
-			if len(out) > 0 {
-				earlier = out[len(out)-1]
-			}
-			e, why = edgesOfEdit(given, text, change, earlier)
+		var earlier *window
+		if len(out) > 0 {
+			earlier = out[len(out)-1]
 		}
-		if why == "" && !e.untilOnce(text, own) {
-			why = twice
-		}
-		if why == "" && moveBorders != nil {
-			at := span{change.From, change.To}
-			if op == "upload blocks" {
-				at.from, at.to = bytesAt(given.text, at.from, at.to)
-			} else {
-				at = span{e.p.byteAt(at.from - e.p.start), e.p.byteAt(at.to - e.p.start)}
-			}
-			if !moveBorders(e, given.text, at, op == "upload blocks") {
-				why = "no_wrong_border"
-			}
-		}
-		if why == "" && e.first.written > e.last.written {
-			why = "outside_the_borders"
-		}
+		w, why := f.windowOf(change, earlier)
 		if why != "" {
 			return nil, why
 		}
-		first, last := e.first, e.last
-		if !e.ends {
-			last = border{last.inner + 1, last.written + 1}
-		}
-		w := &window{p: e.p, inner: span{first.inner, last.inner}, written: span{first.written, last.written}, starts: e.starts, ends: e.ends, nested: nested, changes: []oneChange{change}}
-		for last := len(out) - 1; last >= 0 && out[last].written.to > w.written.from; last-- {
+		for last := len(out) - 1; last >= 0 && out[last].overlaps(w); last-- {
 			if !out[last].join(w) {
 				return nil, "two_stretches_cross"
 			}
@@ -654,17 +648,156 @@ func windowsOf(given blockGiven, op string) ([]*window, string) {
 		}
 		out = append(out, w)
 	}
+	size := 0
 	for _, w := range out {
-		if moveBorders != nil && !own.holdOnce(w.p.flat[w.inner.from:w.inner.to]) {
+		if moveBorders != nil && !w.whole && !f.letters().holdOnce(w.p.flat[w.inner.from:w.inner.to]) {
 			return nil, twice
 		}
-		w.count(at, op)
+		size += w.written.to - w.written.from
+		w.count(f.at, op)
+	}
+	if nested && len(given.text) < windowsFrom && seatsShare*size > len(given.text) {
+		return nil, "most_of_the_block"
 	}
 	return out, ""
 }
 
+// finder looks for the windows of one block.
+type finder struct {
+	given blockGiven
+	op    string
+	seats *seats
+	at    *places
+	text  *seeker
+	all   *paragraphs
+	own   *letters
+}
+
+func (f *finder) letters() letters {
+	if f.own == nil {
+		own := lettersOf(f.given.block)
+		f.own = &own
+	}
+	return *f.own
+}
+
+func (f *finder) windowOf(change oneChange, earlier *window) (*window, string) {
+	size := len(f.given.text)
+	if f.seats != nil {
+		w, why := f.seatOf(change)
+		if why != "" {
+			return nil, why
+		}
+		if size = w.written.to - w.written.from; size < windowsFrom || !f.given.known {
+			return w, ""
+		}
+	}
+	w, why := f.stretchOf(change, earlier)
+	if w != nil {
+		w.size = size
+	}
+	return w, why
+}
+
+// seatOf gives the whole paragraph that holds a change.
+func (f *finder) seatOf(change oneChange) (*window, string) {
+	var p *paragraphAt
+	var place span
+	if f.op == "upload blocks" {
+		from, to := f.at.byteOf(change.From), f.at.byteOf(change.To)
+		if strings.Contains(f.given.text[from:to]+change.With, "\n") {
+			return nil, "a_line_break"
+		}
+		var ok bool
+		if p, place, ok = f.seats.holding(from, to); !ok {
+			return nil, noParagraph
+		}
+		if moveSeat != nil {
+			if place = moveSeat(place, f.given.text); from < place.from || from > place.to {
+				return nil, "no_wrong_border"
+			}
+		}
+		if to > place.to {
+			if change, ok = change.movedLeft(f.given.text, from, to, to-place.to); !ok {
+				return nil, "outside_the_borders"
+			}
+		}
+	} else {
+		index := slices.IndexFunc(f.seats.each, func(p *paragraphAt) bool {
+			return change.From >= p.start && change.To <= p.start+sizeOf(p.node)-2
+		})
+		if index < 0 {
+			return nil, noParagraph
+		}
+		var ok bool
+		if place, ok = f.seats.place(index); !ok {
+			return nil, "no_place"
+		}
+		p = f.seats.each[index]
+		if moveSeat != nil {
+			place = moveSeat(place, f.given.text)
+		}
+	}
+	return &window{p: p, inner: span{0, len(p.flat)}, written: place, starts: true, ends: true, nested: true, whole: true, changes: []oneChange{change}}, ""
+}
+
+// stretchOf gives the stretch of a long paragraph that holds a change.
+func (f *finder) stretchOf(change oneChange, earlier *window) (*window, string) {
+	given, op := f.given, f.op
+	if f.text == nil {
+		f.text = seekerOf(given.text)
+	}
+	var e *edges
+	var why string
+	if op == "upload blocks" {
+		if f.all == nil {
+			f.all = paragraphsOf(given.block)
+		}
+		if len(f.all.each) == 0 {
+			return nil, noParagraph
+		}
+		from := f.at.byteOf(change.From)
+		e, change, why = edgesOfUpload(given, f.text, f.all, change, from, f.at.byteOf(change.To))
+	} else {
+		e, why = edgesOfEdit(given, f.text, change, earlier)
+	}
+	if why == "" && !e.untilOnce(f.text, f.letters()) {
+		why = twice
+	}
+	if why == "" && moveBorders != nil {
+		at := span{change.From, change.To}
+		if op == "upload blocks" {
+			at.from, at.to = bytesAt(given.text, at.from, at.to)
+		} else {
+			at = span{e.p.byteAt(at.from - e.p.start), e.p.byteAt(at.to - e.p.start)}
+		}
+		if !moveBorders(e, given.text, at, op == "upload blocks") {
+			why = "no_wrong_border"
+		}
+	}
+	if why == "" && e.first.written > e.last.written {
+		why = "outside_the_borders"
+	}
+	if why != "" {
+		return nil, why
+	}
+	first, last := e.first, e.last
+	if !e.ends {
+		last = border{last.inner + 1, last.written + 1}
+	}
+	return &window{p: e.p, inner: span{first.inner, last.inner}, written: span{first.written, last.written}, starts: e.starts, ends: e.ends, nested: given.block.Type != "paragraph", changes: []oneChange{change}}, ""
+}
+
+// overlaps says whether a later window begins before this one ends, or is of the same whole paragraph.
+func (w *window) overlaps(next *window) bool {
+	return w.written.to > next.written.from || w.whole && next.whole && w.p.node == next.p.node
+}
+
 // endsIn says at which special places a window ends.
 func (w *window) endsIn() []string {
+	if w.whole {
+		return []string{"of a whole paragraph " + w.p.where}
+	}
 	var out []string
 	marked := func(at int) bool {
 		return slices.ContainsFunc(w.p.runs, func(one run) bool {
