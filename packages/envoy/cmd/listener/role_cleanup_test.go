@@ -240,7 +240,7 @@ func (r *sidesRig) readsInterestsOn(t *testing.T, url string, options ...store.O
 	}
 	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
-	registry.GuardRoles(r.deps.sides.serves, r.deps.sides.namesHolder)
+	registry.GuardRoles(r.deps.sides.serves, r.deps.sides.namesHolder, storeMoves{r.deps.sides})
 	r.deps.registry, r.deps.lists.registry, r.deps.delivery.registry, r.relays.registry = registry, registry, registry, registry
 	r.rebuildRoutes()
 }

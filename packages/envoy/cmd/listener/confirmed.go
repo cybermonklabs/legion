@@ -737,7 +737,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 }
 
 func (send *roleSend) toHolder(ctx context.Context, retention bus.Keep, receiptProject string) {
-	d, record, item, role, vouched, arrived := send.d, send.record, send.item, send.role, send.vouched, send.arrived
+	d, item, role, vouched, arrived := send.d, send.item, send.role, send.vouched, send.arrived
 	if err := d.tooLargeToPublish(send.item, bus.StoredMsgID(send.item), d.client.TooLargeToPublishAs); err != nil {
 		send.refused(err)
 		return
