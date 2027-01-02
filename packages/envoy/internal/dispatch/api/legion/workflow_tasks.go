@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 
+	"maps"
 	"net/http"
 	"slices"
 
@@ -152,6 +153,7 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 
 func holdTaskWaitReasonsToSight(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow, waits []workflowstore.WorkflowWait, reader core.IssueWriter) error {
 	var reasons []*string
+	shown := map[string][]*string{}
 	for _, wait := range waits {
 		if wait.TaskWait == nil {
 			continue
@@ -160,11 +162,23 @@ func holdTaskWaitReasonsToSight(ctx context.Context, q store.Queryer, workflow *
 		if attempt := workflow.Attempt(wait.TaskWait.Attempt); attempt != nil {
 			runner = cmp.Or(attempt.TeamProject, runner)
 		}
-		if !reader.ProvesProjectDaemon(runner) {
-			reasons = append(reasons, &wait.TaskWait.WaitingOn)
+		task := wait.TaskWait
+		task.ShownWaitingOn = task.WaitingOn
+		if reader.ProvesProjectDaemon(runner) {
+			shown[runner] = append(shown[runner], &task.ShownWaitingOn)
+		} else {
+			reasons = append(reasons, &task.WaitingOn, &task.ShownWaitingOn)
 		}
 	}
-	return core.HoldWaitReasonsToSight(ctx, q, reasons)
+	if err := core.HoldWaitReasonsToSight(ctx, q, reasons); err != nil {
+		return err
+	}
+	for _, runner := range slices.Sorted(maps.Keys(shown)) {
+		if err := core.HoldWaitReasonsTo(ctx, q, model.Viewer{Restricted: true, Sees: []string{runner}}, shown[runner]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // A take may acquire the executing issue's native plan in the same transaction.

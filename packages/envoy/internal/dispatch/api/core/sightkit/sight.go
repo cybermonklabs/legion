@@ -224,6 +224,25 @@ func HiddenIssueKeys(ctx context.Context, q store.Queryer, keys []string) (map[s
 	if err != nil {
 		return nil, err
 	}
+	return hiddenAmong(keys, seen), nil
+}
+
+// HiddenIssueKeysOf is HiddenIssueKeys of viewer in place of the request's viewer.
+func HiddenIssueKeysOf(ctx context.Context, q store.Queryer, viewer model.Viewer, keys []string) (map[string]bool, error) {
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	if access.SeesEveryRow(viewer) || len(keys) == 0 {
+		return map[string]bool{}, nil
+	}
+	defer AuthTimeOf(ctx).Span()()
+	seen, err := seenIssueKeysOf(ctx, q, viewer, keys)
+	if err != nil {
+		return nil, err
+	}
+	return hiddenAmong(keys, seen), nil
+}
+
+func hiddenAmong(keys, seen []string) map[string]bool {
 	hidden := make(map[string]bool, len(keys))
 	for _, key := range keys {
 		hidden[key] = true
@@ -231,7 +250,7 @@ func HiddenIssueKeys(ctx context.Context, q store.Queryer, keys []string) (map[s
 	for _, key := range seen {
 		delete(hidden, key)
 	}
-	return hidden, nil
+	return hidden
 }
 
 func ReferenceSeen(ctx context.Context) func(project string) bool {

@@ -38,6 +38,10 @@
     "session": {
       "type": "string"
     },
+    "shown_waiting_on": {
+      "description": "The reason as this reader may show it to anyone who reads its answers: waiting_on, held for the daemon that runs the wait to what a limited member of that daemon's project may see. Absent: show Wait reason withheld in its place.",
+      "type": "string"
+    },
     "task_key": {
       "type": "string"
     },

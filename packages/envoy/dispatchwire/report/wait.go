@@ -7,6 +7,9 @@ const (
 	StateViewHeader   = "Legion-State-View"
 )
 
+// WaitReasonWithheld stands in place of a wait's reason that its reader may not show.
+const WaitReasonWithheld = "Wait reason withheld"
+
 type TaskWaitCandidates struct {
 	Issues []string `json:"issues" nullable:"false"`
 }
@@ -56,16 +59,17 @@ type TaskWaitEnd struct {
 }
 
 type TaskWait struct {
-	ID         string        `json:"id"`
-	Task       string        `json:"task_key"`
-	Attempt    string        `json:"attempt"`
-	Launch     uint64        `json:"launch"`
-	Session    string        `json:"session"`
-	WaitingOn  string        `json:"waiting_on"`
-	WakeAt     time.Time     `json:"wake_at"`
-	OwnJob     *bool         `json:"own_job,omitempty"`
-	DeclaredAt time.Time     `json:"declared_at"`
-	EndedAt    *time.Time    `json:"ended_at,omitempty"`
-	EndReason  WaitEndReason `json:"end_reason,omitempty" enum:"deadline,matched,interrupted,agent_ended,operator_retry"`
-	Current    bool          `json:"current"`
+	ID             string        `json:"id"`
+	Task           string        `json:"task_key"`
+	Attempt        string        `json:"attempt"`
+	Launch         uint64        `json:"launch"`
+	Session        string        `json:"session"`
+	WaitingOn      string        `json:"waiting_on"`
+	ShownWaitingOn string        `json:"shown_waiting_on,omitempty" description:"The reason as this reader may show it to anyone who reads its answers: waiting_on, held for the daemon that runs the wait to what a limited member of that daemon's project may see. Absent: show Wait reason withheld in its place."`
+	WakeAt         time.Time     `json:"wake_at"`
+	OwnJob         *bool         `json:"own_job,omitempty"`
+	DeclaredAt     time.Time     `json:"declared_at"`
+	EndedAt        *time.Time    `json:"ended_at,omitempty"`
+	EndReason      WaitEndReason `json:"end_reason,omitempty" enum:"deadline,matched,interrupted,agent_ended,operator_retry"`
+	Current        bool          `json:"current"`
 }
