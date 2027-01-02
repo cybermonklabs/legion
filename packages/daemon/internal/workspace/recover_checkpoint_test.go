@@ -1,6 +1,8 @@
 package workspace
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -160,5 +162,95 @@ func TestIssueProvisionDropsKilledRecoveryAfterAGitCommit(t *testing.T) {
 	}
 	if resulting, err := copy.readRecovery(copyRecoveryFile); err != nil || resulting.Operation != "" {
 		t.Errorf("the next launch left a checkpoint: %+v (%v)", resulting, err)
+	}
+}
+
+func TestIssueProvisionKeepsUnsnapshottedEditsAfterRefusedMergeEdit(t *testing.T) {
+	for _, row := range []struct {
+		edit, diff string
+	}{
+		{edit: "none"},
+		{edit: "added", diff: "A role.txt"},
+		{edit: "changed", diff: "M tracked.txt"},
+		{edit: "deleted", diff: "D tracked.txt"},
+	} {
+		t.Run(row.edit, func(t *testing.T) {
+			t.Parallel()
+			run, req := newLocalRunner(t), provisionRequest(t)
+			working, err := Provision(t.Context(), run, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFiles(t, working.Dir, map[string]string{"tracked.txt": "before collection\n"})
+			writer, merge := resolvedStaleMerge(t, working)
+			copy := staleWorkspace{t.Context(), run, working}
+			recorded, err := copy.checkoutOperation()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := copy.keepMerge(recorded); err != nil {
+				t.Fatal(err)
+			}
+			wantParents, err := copy.gitParents(merge)
+			if err != nil || len(wantParents) != 2 {
+				t.Fatalf("the original merge's parents = %v (%v), want two", wantParents, err)
+			}
+			change, err := copy.read("log", "--no-graph", "-r", byCommitID(merge), "-T", "change_id")
+			if err != nil || change == "" {
+				t.Fatalf("read the original merge's change ID: %q (%v)", change, err)
+			}
+			runSetup(t, writer, "jj", "op", "abandon", "..@-")
+			runSetup(t, writer, "jj", "util", "gc", "--expire=now")
+			writeFiles(t, working.Dir, map[string]string{"tracked.txt": "edit before recovery\n"})
+			refusals := 0
+			blocked := answeringRunner{Runner: run, answer: func(command Command) (Result, bool) {
+				if !commandWith(command.Argv, "jj", "edit") {
+					return Result{}, false
+				}
+				refusals++
+				return Result{ExitCode: 1, Stderr: "injected refusal of the final merge edit"}, true
+			}}
+			if opened, err := Provision(t.Context(), blocked, req); err != nil || opened.Dir != working.Dir {
+				t.Fatalf("the first launch = %q (%v), want %s", opened.Dir, err, working.Dir)
+			}
+			if state, err := copy.readRecovery(copyRecoveryFile); err != nil || state.Merge != merge || state.Operation != recorded || refusals != 1 {
+				t.Fatalf("after refusing the final edit, checkpoint = %+v (%v), refusals = %d", state, err, refusals)
+			}
+			successor := commitOf(t, working.Dir, "@-")
+			if successor == merge || successor == "" {
+				t.Fatalf("the first launch did not leave the child of a recovered successor: %q", successor)
+			}
+			if diff, err := copy.read("diff", "--summary", "--from", "@-", "--to", "@"); err != nil || diff != "" {
+				t.Fatalf("the recovery child was not empty before the role's work: %q (%v)", diff, err)
+			}
+			switch row.edit {
+			case "added":
+				writeFiles(t, working.Dir, map[string]string{"role.txt": "added by the role\n"})
+			case "changed":
+				writeFiles(t, working.Dir, map[string]string{"tracked.txt": "changed by the role\n"})
+			case "deleted":
+				if err := os.Remove(filepath.Join(working.Dir, "tracked.txt")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			files := readRecoveredFiles(t, working.Dir)
+			if opened, err := Provision(t.Context(), run, req); err != nil || opened.Dir != working.Dir {
+				t.Fatalf("the next launch = %q (%v), want %s", opened.Dir, err, working.Dir)
+			}
+			assertRecoveredFiles(t, working.Dir, files)
+			at := commitOf(t, working.Dir, "@")
+			if parents, err := copy.gitParents(at); err != nil || !slices.Equal(parents, wantParents) {
+				t.Errorf("the reopened merge's parents = %v (%v), want %v", parents, err, wantParents)
+			}
+			if now, err := copy.read("log", "--no-graph", "-r", "@", "-T", "change_id"); err != nil || now != change {
+				t.Errorf("the reopened merge's change ID = %q (%v), want %s", now, err, change)
+			}
+			if diff, err := copy.read("diff", "--summary", "--from", byCommitID(successor), "--to", "@"); err != nil || diff != row.diff {
+				t.Errorf("the reopened merge contains %q (%v) relative to its earlier successor, want %q", diff, err, row.diff)
+			}
+			if state, err := copy.readRecovery(copyRecoveryFile); err != nil || state.Operation != "" {
+				t.Errorf("the next launch left a checkpoint: %+v (%v)", state, err)
+			}
+		})
 	}
 }

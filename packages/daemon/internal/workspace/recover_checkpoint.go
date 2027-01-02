@@ -304,7 +304,7 @@ func (copy staleWorkspace) recoverCollectedHead(state copyRecovery) error {
 				return err
 			}
 			if restored {
-				return copy.editRecoveredMerge(state)
+				return copy.squashAndEditRecoveredMerge(state, parents)
 			}
 		}
 	}
@@ -316,7 +316,11 @@ func (copy staleWorkspace) recoverCollectedHead(state copyRecovery) error {
 			return err
 		}
 	}
-	if err := copy.runCollectedStep(state, "squash", "--from", "@", "--into", byCommitID(state.Merge), "--use-destination-message"); err != nil {
+	return copy.squashAndEditRecoveredMerge(state, state.Merge)
+}
+
+func (copy staleWorkspace) squashAndEditRecoveredMerge(state copyRecovery, merge string) error {
+	if err := copy.runCollectedStep(state, "squash", "--from", "@", "--into", byCommitID(merge), "--use-destination-message"); err != nil {
 		return err
 	}
 	return copy.editRecoveredMerge(state)
