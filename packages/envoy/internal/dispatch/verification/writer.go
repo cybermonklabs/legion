@@ -107,7 +107,7 @@ func (w *Writer) CatchUp(ctx context.Context) error {
 		}
 		if _, err := tx.Exec(ctx, `
 			delete from verification_owed o
-			where exists (select 1 from verification_owed n where n.issue_key = o.issue_key and n.id > o.id)`); err != nil {
+			where exists (select 1 from verification_owed n where n.issue_key = o.issue_key and n.id < o.id)`); err != nil {
 			return fmt.Errorf("keep each issue's newest mark: %w", err)
 		}
 		tag, err := tx.Exec(ctx, `
