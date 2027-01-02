@@ -356,13 +356,18 @@ function issueUnits(key: string): Unit[] {
     {
       unit: `issue-asks/${key}`,
       async read(config, rate, spend) {
-        const asks = await get<ApiAsk[] | null>(
-          config,
-          `/api/v1/issues/${encoded}/asks`,
-          rate,
-          spend
+        const asks = await everyRow(
+          ({ limit, offset }) =>
+            get<ListPage<ApiAsk>>(
+              config,
+              `/api/v2/issues/${encoded}/asks?limit=${limit}&offset=${offset}`,
+              rate,
+              spend
+            ),
+          (ask) => ask.id,
+          `The asks of ${key} kept changing while they were read. Run the census again.`
         );
-        return { texts: askTexts(asks ?? []) };
+        return { texts: askTexts(asks) };
       },
     },
     {
