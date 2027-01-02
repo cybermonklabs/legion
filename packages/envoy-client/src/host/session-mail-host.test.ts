@@ -4831,24 +4831,28 @@ describe("what a start gives back", () => {
     }
   );
 
-  test("the ask for a topic that Envoy's list lacks is no new ask of the agent", async () => {
-    const world = new World(follows("alerts", "deploys"), {
-      kind: "follow-change",
-      payload: { operation: "change", added: { asked: ["deploys"] }, removed: {} },
-    });
-    const { host } = (await world.start()).mail;
-    const askedAt = async () => savedFollows(await world.view()).lastAskAt.get("deploys");
-    const before = await askedAt();
-    await world.pass(1_000);
-    await host.save(news({ list: list("alerts") }));
-    expect({ isKnown: before !== undefined, now: await askedAt(), asked: handedTo(world) }).toEqual(
-      {
-        isKnown: true,
-        now: before,
-        asked: ["follow deploys"],
-      }
-    );
-  });
+  test.each([
+    { topic: "with a saved ask keeps its time", asked: ["deploys"] },
+    { topic: "without one gets none", asked: [] },
+  ])(
+    "the ask for a topic that Envoy's list lacks is no new ask of the agent: a topic $topic",
+    async ({ asked }) => {
+      const world = new World(follows("alerts", "deploys"), {
+        kind: "follow-change",
+        payload: { operation: "change", added: { asked }, removed: {} },
+      });
+      const { host } = (await world.start()).mail;
+      const askedAt = async () => savedFollows(await world.view()).lastAskAt.get("deploys");
+      const before = await askedAt();
+      await world.pass(1_000);
+      await host.save(news({ list: list("alerts") }));
+      expect({
+        isKnown: before !== undefined,
+        now: await askedAt(),
+        asked: handedTo(world),
+      }).toEqual({ isKnown: asked.length > 0, now: before, asked: ["follow deploys"] });
+    }
+  );
 
   test("a topic that Envoy's list lacks is not asked for again, by a list or a registration, where the listener has answered for the ask", async () => {
     const world = new World(follows("alerts", "deploys"));

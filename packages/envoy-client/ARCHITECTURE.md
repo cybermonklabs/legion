@@ -298,8 +298,8 @@ Each host supplies the session identity, working directory and shell environment
 - Each follow and each removal of a topic takes the next number of its process (`createTopicTurns` in `src/host/removals.ts`), and both spellings of an issue's topic share one.
   A request ends a follow only where the topic was not followed again since that removal, and an answer of the listener ends a saved unfollow only where it was not followed again since the call was sent.
   The check and the change are one step.
-  A topic that is taken over from another process of the session takes no number, since only its follow time can say whether a removal is the later word (`takeOver`).
-  It stays where a removal was asked for no more than `FOLLOW_CLOCK_ALLOWANCE_MS` after it, since a topic too many is better than a lost one.
+  A topic that another process of the session brought takes no number here, since only the saved time of its ask can say whether a removal is the later word.
+  It stays where a removal was asked for no more than `FOLLOW_CLOCK_ALLOWANCE_MS` after that ask, since a topic too many is better than a lost one.
   A call of the agent is counted from when it is asked for, not from when its turn comes.
   In Oh My Pi a follow that was carried out keeps the number of its ask beside the one of its landing, the agent's unfollow compares with the former at its turn, and what it ends gets a new number then.
   A follow that the program makes for a role, a notice or a start is no ask of the agent, so an unfollow that waits does not leave the topic to it.
@@ -423,6 +423,9 @@ Each host supplies the session identity, working directory and shell environment
   The report to Dispatch waits for the listener's confirmation, and no message waits for the question, the unfollow or the report.
   Every page of open requests is read before a report goes out, since each report moves the later rows up.
 
+- A person's request can come before Envoy's first list, and it says nothing about the topics that it does not name.
+  So its follow change does not count as a list (`givesList` in `src/host/saved-follows.ts`), since a follow that still waits for Envoy would otherwise end at the next start.
+
 - A follow counts as later than a person's request where the host made it after Dispatch's `created_at` of the request, with `FOLLOW_CLOCK_ALLOWANCE_MS` for the difference of the two clocks.
   So a topic that the agent follows within two seconds after a person asked to remove it can still be ended by that removal, whichever of the two reaches the session first.
   The agent then sees the removal as a message after the answer to its follow, and a later follow stays.
@@ -435,16 +438,52 @@ Each host supplies the session identity, working directory and shell environment
   The native path saves no relay position, so at a start the time comes from the saved line with the name that the agent used (`lastAskAt` of `savedFollows`).
   That line counts for each topic that the name stands for, and the time in a relay position counts where it is later.
   A saved line with a name has the time of the ask, also where the line waits for the relay's position, since a request from between the two would otherwise count as older.
-  A process that brings topics back after another one's removal saves them all in one write, each with its own time, so a stop during that save leaves none of them out.
-  Four lines still have the time of their writing: that of a follow made while an earlier follow is being saved, that of a name from the native path that is saved once more on the relay, that of a repeated follow on Oh My Pi's relay (`followAlways`), and that of the names that a session hands over to the native path (`saveAsked`).
-  At a start, a saved ask that lies ahead of the clock counts as now, and the time in a relay position does not, so that on the relay a start with a clock that is behind keeps the topic.
-  Three orders with a wrong clock still end wrongly.
+  A process that brings topics back after another one's removal saves them all in one write, each with its own time, so a stop of the process leaves out all of them or none.
+  A crash of the machine inside that write can leave the first of them alone in the file of Claude Code.
+  The times are taken when the save is asked for, and asks from several times become several lines of one write (`linesByAsk`).
+  A name whose ask is not known, such as one from an older file, gets a line with the time 0 and not with the time of its writing.
+  On the native path an ask for names that the session was asked for before saves one more such line for each of them (`saveRepeatedAsk`).
+  On Oh My Pi's relay all names of one ask share a line (`followAlways`).
+  Claude Code saves none on the relay, so there only the first ask counts after a start and for another process.
+  Claude Code and Codex save such a line also where only another process had saved the name, since a request from between the two asks would otherwise end the topic there.
+  The ask does not wait for the line of `saveRepeatedAsk`, a failed save is only logged, and each line is written only while the saved list still holds its name and no line has the time of that ask for it yet.
+  No such ask is left out because another one was saved shortly before, since a request from between the two would end the topic after a start.
+  A topic that a role asked for has no name, so its line lists it as `unnamed`, and the time counts in the same way.
+  On the native path this holds for the topic of a task subagent too, since there the session has one list for both.
+  A topic that only Envoy's list brought has no ask, so an older request ends it, in a running process as after a start.
+  A move to another session, but not a fork, forgets the times of the follows (`forgetFollowTimes`), since the next session restores its own.
+
+- A follow has three times, and only the ask decides about a person's request.
+  The time in a relay position says from when mail counts, and the time of the line that took a topic out says when it was left.
+  A request is judged in the step that saves its removal (`claimIn`), by the asks that the records hold at that moment (`lastAskAt`) and by those of this process (`isAskedAfter`).
+  So no process keeps a time of another one in memory, and an ask that the other one has just saved counts.
+  The first try does not know the saved asks, so where they change the answer it saves nothing, and the next try has them.
+  A saved ask counts only where it is later than the one of this process.
+  The line that this process saved has exactly its own time, and the rule for another process's ask would keep a topic that a person asked to end a second later.
+  A saved ask that lies ahead of the clock counts as made when this process began, since every new request would be older than it.
+  Once the clock has passed the time of such an ask, it counts with that time again.
+  Where Envoy's list leaves a topic out, the time of its ask stays, since nobody here ended the topic, and the list can bring it back.
+  An unfollow of the agent and a person's removal forget it where the saved list holds the topic.
+
+- At a start, a saved ask that lies ahead of the clock counts as now, and the time in a relay position does not, so that on the relay a start with a clock that is behind keeps the topic.
+  Five orders with a wrong clock still end wrongly.
   On the native path, after a follow with a clock that ran ahead, a request from before the next start is passed over after that start.
   On the native path, a start with a clock that is behind ends a topic by a request from before the follow.
-  On the relay, after a follow with a clock that ran ahead, requests are passed over until the clock has caught up.
-  An ask for a name that the agent has asked for already saves no line on that path, so after a start only the first ask counts.
-  A topic that only a role or Envoy's list brought has no such line, so an older request still ends it after a start.
-  A move to another session, but not a fork, forgets the times of the follows (`forgetFollowTimes`), since the next session restores its own.
+  After a follow on the relay with a clock that ran ahead, requests are passed over until the clock has caught up, also after a start on the native path.
+  On the relay, a request from between two follows ends the topic after a start with a clock that is behind that request.
+  Where the clock goes back by more than the time since a follow, a topic that one of two processes leaves comes back through the other one.
+
+- Some orders still end wrongly.
+  An ask that another process has not saved yet does not count, so a request that is carried out before that save can end the topic.
+  A line from an older release can have the time of its writing, so a request from between the ask and that line is passed over.
+  After the clock was set back, a saved ask from before counts as the later one where another process made it, or this one before its last start.
+  On the native path, a request from between the agent's ask and a later one of its task subagent leaves the topic to both.
+  A role that is claimed while Envoy's list already has its topic asks for nothing, so that topic has no time.
+  While Envoy's list lacks a topic, an unsubscribe of the agent saves nothing, and a person's removal is saved without an end of the ask.
+  So where the list then brings the topic back, a request from before the ask leaves it.
+  After a saved ask that lay ahead of the clock, a request from between the start of the process and that time leaves the topic once the clock has passed it.
+  A removal counts from the person's request, which can be up to `FOLLOW_CLOCK_ALLOWANCE_MS` before the follow that it ends, so the start of that follow can count for the next one of the topic, and mail from between the two is shown after a start.
+  Where two processes of a session run, one can save an older list of Envoy's after the other has saved a newer one, and a topic that was followed in between goes with no word to the agent.
 
 - Handled identities stay for the conversation's lifetime without count eviction.
   One function, `repeats` (`src/host/identity.ts`), decides whether a copy is a message that a host with records already holds: against the records, a delivery in work, a line whose record a crash lost, and a line of an earlier release.
@@ -606,6 +645,7 @@ Each host supplies the session identity, working directory and shell environment
   In Oh My Pi an unfollow of the agent or of a person ends that time sooner, once the listener has confirmed it.
   Only a follow after such an end moves the time forward: a second process can follow a topic that is still followed, and a message from before its follow must still be shown.
   From then on the time of the ended follow no longer counts, also where a process that has not read of the end saves it once more.
+  Oh My Pi saves the position of a new follow before its line, so at that line a time from the leave or later counts as the one of the new follow.
 
 - A topic that the agent asked for by its own name stays when the agent removes `<topic>.>`, until the agent names the topic itself (`src/host/followed-topics.ts`).
   In Oh My Pi the agent's unfollow changes nothing until its turn, so one that is stopped before then leaves every topic and every name as it was.

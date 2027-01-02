@@ -86,16 +86,17 @@ import { savedFollows } from "./saved-follows";
 import type { SessionGiven, SessionMailHost, SessionMailOptions } from "./session-mail";
 import {
   changedOnRelay,
-  changeOfNames,
   type ListedTopics,
+  linesOfNames,
+  linesOfWishes,
   listOfLibraryAfter,
   lossNotice,
   lostProjectsNotice,
-  type NativeStep,
+  type NativeLine,
+  type OwnAsks,
   savedListOf,
   splitByAsk,
   stepOfNews,
-  stepOfWishes,
   topicOrder,
   wholeListStep,
 } from "./session-mail-news";
@@ -363,6 +364,7 @@ type NewRecord = {
   [Kind in HostRecordKind]: {
     readonly kind: Kind;
     readonly payload: HostRecordPayloads[Kind];
+    readonly at?: number | undefined;
   };
 }[HostRecordKind];
 type GapGiven = Extract<NewsGiven, { readonly kind: "gap" }>;
@@ -594,8 +596,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     may: ((current: RecordView) => boolean) | undefined,
     ...news: readonly NewRecord[]
   ): Promise<boolean> => {
-    const saved = news.map(({ kind, payload }) =>
-      hostRecord(binding, kind, payload, now(), newId())
+    const saved = news.map(({ kind, payload, at = now() }) =>
+      hostRecord(binding, kind, payload, at, newId())
     );
     return (await ask(savesOnce(records, binding, saved, may))).kind !== "refused";
   };
@@ -818,8 +820,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     );
     if (request !== undefined) await bound(removals.carryOut(request), signal);
   };
-  const keep = async (step: NativeStep): Promise<void> => {
-    await append(step);
+  const keep = async (...lines: readonly NativeLine[]): Promise<void> => {
+    await append(...lines);
     showOwed();
   };
   const atLibrary = new Set<string>();
@@ -2301,8 +2303,16 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     await Promise.allSettled([...queued].map((placed) => placed.takeBack()));
     await Promise.allSettled(writes);
   };
-  const change: OpenSessionMail["change"] = (wanted, handOn, when) =>
-    inOrder(async () => {
+  const ownAsks = (names: readonly string[], topics = names): OwnAsks => {
+    const asks = new Map(topics.map((topic) => [topic, setup.removals?.lastAskAt(topic)]));
+    return { names, askedAt: (topic) => asks.get(topic) };
+  };
+  const change: OpenSessionMail["change"] = (wanted, handOn, when) => {
+    const asks = ownAsks(
+      setup.removals?.followed.asked() ?? [],
+      wanted.map(({ topic }) => topic)
+    );
+    return inOrder(async () => {
       const wishes = wanted.filter(({ topic }) => topic !== "");
       const refused = wanted.flatMap(({ topic }) => (topic === "" ? [topic] : []));
       if (wishes.length === 0) return { refused };
@@ -2311,11 +2321,12 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         when === "unless-asked" ? splitByAsk(current, wishes) : { open: [], unasked: wishes };
       handOnce(open, handOn);
       if (unasked.length === 0) return { refused };
-      const { step, changes } = stepOfWishes(current, unasked, newId);
-      await keep(step);
+      const { lines, changes } = linesOfWishes(current, unasked, newId, asks);
+      await keep(...lines);
       handOnce(changes, handOn);
       return { refused };
     });
+  };
   if (setup.removals !== undefined) {
     removals = createNativeRemovals(setup.removals, {
       binding,
@@ -2406,12 +2417,14 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     options,
     removals,
     change,
-    saveAsked: (asked) =>
-      inOrder(async () => {
-        const payload = changeOfNames(await view(), asked, askedBefore);
-        if (payload !== undefined) await append({ kind: "follow-change", payload });
+    saveAsked(asked) {
+      const asks = ownAsks(asked);
+      return inOrder(async () => {
+        const lines = linesOfNames(await view(), asks, askedBefore);
+        if (lines.length > 0) await append(...lines);
         askedBefore = asked;
-      }),
+      });
+    },
     releaseRole: roles.release,
     tellGrant: roles.tellGrant,
     claimUnderWay: roles.claimUnderWay,

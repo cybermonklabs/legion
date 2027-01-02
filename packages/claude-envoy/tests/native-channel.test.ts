@@ -41,7 +41,7 @@ const channelFor = (envoy: StandInEnvoy, parts: Partial<NativeChannelHost> = {})
       followed: new FollowedTopics(),
       turns: createTopicTurns(),
       isFollowed: () => false,
-      isFollowedAfter: () => false,
+      lastAskAt: () => undefined,
       inTurn: (_topics, ask) => ask(),
       takeOut: async () => undefined,
       log: () => undefined,

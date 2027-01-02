@@ -51,6 +51,12 @@ export class FollowedTopics extends Set<string> {
     return [...this.#asked.keys()];
   }
 
+  askedAmong(named: readonly string[]): readonly string[] {
+    return [...new Set(named.map(normalizeSubscriptionTopic))].filter((topic) =>
+      this.#asked.has(topic)
+    );
+  }
+
   ask(named: Iterable<string>, turn = 0): boolean {
     const before = this.#asked.size;
     for (const topic of named) {
