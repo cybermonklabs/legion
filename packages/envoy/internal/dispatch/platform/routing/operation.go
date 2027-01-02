@@ -50,7 +50,7 @@ type Operation[I, O any] struct {
 
 // BodyForm is what the input's type does not state of the body (RequestBody): the arms of a union with
 // the kind of their choice and whether the request can leave it out, where the input's Body is an any;
-// and, of each body, that the handler checks its text, that no log may hold it, and that an upload's
+// and, of each body, that the handler checks its text, that no log may hold it, and that its text or
 // bytes go into a document.
 type BodyForm struct {
 	Kind          BodyKind

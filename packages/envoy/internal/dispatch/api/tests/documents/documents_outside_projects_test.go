@@ -25,20 +25,39 @@ func TestADocumentOutsideTheCallersProjectsAnswersAsNone(t *testing.T) {
 	}
 	const none = "00000000-0000-4000-8000-00000000c0de"
 	for _, request := range []struct {
+		status       int
 		method, rest string
 		body         any
 	}{
-		{http.MethodGet, "/spec-form", nil},
-		{http.MethodGet, "/spec-form?version=1", nil},
-		{http.MethodGet, "/spec-form?version=one", nil},
-		{http.MethodGet, "/spec-form?version=0", nil},
-		{http.MethodGet, "/spec-form?number=1", nil},
-		{http.MethodPatch, "", map[string]any{"name": "Renamed notes"}},
-		{http.MethodPatch, "", map[string]any{"name": 1}},
-		{http.MethodPatch, "?number=1", map[string]any{"name": "Renamed notes"}},
-		{http.MethodDelete, "", nil},
-		{http.MethodDelete, "", map[string]any{"actor": 1}},
-		{http.MethodDelete, "?number=1", nil},
+		{http.StatusNotFound, http.MethodGet, "/spec-form", nil},
+		{http.StatusNotFound, http.MethodGet, "/spec-form?version=1", nil},
+		{http.StatusNotFound, http.MethodGet, "/spec-form?version=one", nil},
+		{http.StatusNotFound, http.MethodGet, "/spec-form?version=0", nil},
+		{http.StatusNotFound, http.MethodGet, "/spec-form?number=1", nil},
+		{http.StatusBadRequest, http.MethodGet, "/spec-form?session=%FF", nil},
+		{http.StatusBadRequest, http.MethodGet, "/spec-form?version=%00", nil},
+		{http.StatusNotFound, http.MethodPatch, "", map[string]any{"name": "Renamed notes"}},
+		{http.StatusNotFound, http.MethodPatch, "", map[string]any{"name": 1}},
+		{http.StatusNotFound, http.MethodPatch, "?number=1", map[string]any{"name": "Renamed notes"}},
+		{http.StatusNotFound, http.MethodDelete, "", nil},
+		{http.StatusNotFound, http.MethodDelete, "", map[string]any{"actor": 1}},
+		{http.StatusNotFound, http.MethodDelete, "?number=1", nil},
+		{http.StatusNotFound, http.MethodGet, "/changes?version_from=1&version_to=2", nil},
+		{http.StatusNotFound, http.MethodGet, "/changes?version_from=x&version_to=2", nil},
+		{http.StatusNotFound, http.MethodGet, "/changes?version_from=1", nil},
+		{http.StatusNotFound, http.MethodGet, "/changes?number=1", nil},
+		{http.StatusBadRequest, http.MethodGet, "/changes?session=%FF", nil},
+		{http.StatusBadRequest, http.MethodGet, "/changes?version_from=%00&version_to=2", nil},
+		{http.StatusNotFound, http.MethodGet, "/blocks/nothing", nil},
+		{http.StatusNotFound, http.MethodGet, "/blocks/cd34ab12", nil},
+		{http.StatusNotFound, http.MethodGet, "/blocks/nothing?number=1", nil},
+		{http.StatusNotFound, http.MethodGet, "/blocks/nothing?%zz", nil},
+		{http.StatusBadRequest, http.MethodGet, "/blocks/nothing?session=%FF", nil},
+		{http.StatusBadRequest, http.MethodGet, "/blocks/nothing?session=%00", nil},
+		{http.StatusNotFound, http.MethodPost, "/rebuilds", map[string]any{}},
+		{http.StatusNotFound, http.MethodPost, "/rebuilds", map[string]any{"markdown": "Rebuilt.\n"}},
+		{http.StatusNotFound, http.MethodPost, "/rebuilds", map[string]any{"markdown": 1}},
+		{http.StatusNotFound, http.MethodPost, "/rebuilds?number=1", map[string]any{}},
 	} {
 		send := func(id, login string) *httptest.ResponseRecorder {
 			return f.Send(t, request.method, "/api/v2/artifacts/"+id+request.rest, request.body, login)
@@ -47,13 +66,13 @@ func TestADocumentOutsideTheCallersProjectsAnswersAsNone(t *testing.T) {
 			hidden, absent := document[:length], none[:length]
 			for _, login := range []string{apitest.AccessRestricted, apitest.AccessFull} {
 				held, missing := send(hidden, login), send(absent, login)
-				if held.Code != http.StatusNotFound || missing.Code != http.StatusNotFound ||
+				if held.Code != request.status || missing.Code != request.status ||
 					strings.ReplaceAll(held.Body.String(), hidden, absent) != missing.Body.String() || !maps.EqualFunc(held.Header(), missing.Header(), slices.Equal) {
-					t.Errorf("%s %s%s with the body %v as %s: %d %v %s, want the 404 of no document: %d %v %s", request.method, hidden, request.rest, request.body, login,
-						held.Code, held.Header(), held.Body.String(), missing.Code, missing.Header(), missing.Body.String())
+					t.Errorf("%s %s%s with the body %v as %s: %d %v %s, want %d as for no document: %d %v %s", request.method, hidden, request.rest, request.body, login,
+						held.Code, held.Header(), held.Body.String(), request.status, missing.Code, missing.Header(), missing.Body.String())
 				}
 			}
-			if owned := send(hidden, apitest.AccessOwner); owned.Code == http.StatusNotFound {
+			if owned := send(hidden, apitest.AccessOwner); strings.Contains(owned.Body.String(), "ARTIFACT_NOT_FOUND") {
 				t.Errorf("%s %s%s with the body %v as the project's owner: %d %s, want an answer of the document", request.method, hidden, request.rest, request.body,
 					owned.Code, owned.Body.String())
 			}

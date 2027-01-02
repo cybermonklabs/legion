@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `GET /api/v2/artifacts/{id}/changes`, `GET /api/v2/artifacts/{id}/blocks/{block_id}` and
+  `POST /api/v2/artifacts/{id}/rebuilds` answer an input that they cannot read with `400 INVALID_INPUT`,
+  and `GET /api/v2/openapi.json` says what each input holds. The code was `INVALID_QUERY` for a version
+  number and `INVALID_JSON` for a body. A request with two faults, such as an id that no document has and a
+  wrong version number, can get the refusal of the other one. The addresses at `/api/v1` answer as before.
+time: 2027-01-02T07:15:00Z
+custom:
+  Issue: INFRA-10583
