@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useState } from "react";
 
 import { api } from "../../api/client";
 import type { Artifact, Version } from "../../api/types";
@@ -63,44 +63,42 @@ function MediaPlayer({
   name: string;
   type: string;
 }): ReactNode {
-  const [source, setSource] = useState<{ blob: Blob; type: string; url: string }>();
-  const [failed, setFailed] = useState<string>();
-  const [ready, setReady] = useState<string>();
+  const [failed, setFailed] = useState<Blob>();
+  const [ready, setReady] = useState<Blob>();
+  const play = useCallback(
+    (node: HTMLMediaElement | null) => {
+      if (node === null) return;
+      const url = URL.createObjectURL(new Blob([blob], { type }));
+      node.src = url;
+      return () => URL.revokeObjectURL(url);
+    },
+    [blob, type]
+  );
 
-  useEffect(() => {
-    if (failed !== undefined) return;
-    const url = URL.createObjectURL(new Blob([blob], { type }));
-    setSource({ blob, type, url });
-    return () => URL.revokeObjectURL(url);
-  }, [blob, type, failed]);
-
-  const url =
-    source !== undefined && source.blob === blob && source.type === type ? source.url : undefined;
-  if (url === undefined) {
-    return <FileLine words={loading(name)} />;
+  if (failed !== undefined) {
+    return <FileLine words={failed === blob ? unplayable : loading(name)} />;
   }
-  if (failed === url) return <FileLine words={unplayable} />;
   const events = {
-    onError: () => setFailed(url),
-    onLoadedMetadata: () => setReady(url),
+    onError: () => setFailed(blob),
+    onLoadedMetadata: () => setReady(blob),
   };
   return kind === "video" ? (
     <video
       {...events}
       className="w-full rounded-lg"
       controls
-      data-file-view-drawn={ready === url ? "" : undefined}
+      data-file-view-drawn={ready === blob ? "" : undefined}
       preload="metadata"
-      src={url}
+      ref={play}
     />
   ) : (
     <audio
       {...events}
       className="w-full"
       controls
-      data-file-view-drawn={ready === url ? "" : undefined}
+      data-file-view-drawn={ready === blob ? "" : undefined}
       preload="metadata"
-      src={url}
+      ref={play}
     />
   );
 }
