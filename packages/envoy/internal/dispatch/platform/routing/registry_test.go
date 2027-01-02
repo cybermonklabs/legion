@@ -168,6 +168,23 @@ func (inlineSchema) Schema(huma.Registry) *huma.Schema {
 	return &huma.Schema{Type: huma.TypeString, Enum: []any{"left", "right"}}
 }
 
+type statedState string
+
+func (statedState) JSONSchemaBytes() ([]byte, error) {
+	return []byte(`{"type":"string","enum":["open","done"]}`), nil
+}
+
+func (statedState) InlineJSONSchema() {}
+
+type inPlaceHolder struct {
+	State  statedState            `json:"state"`
+	Maybe  *statedState           `json:"maybe"`
+	Listed []statedState          `json:"listed"`
+	Mapped map[string]statedState `json:"mapped"`
+	Said   string                 `json:"said" description:"What was said."`
+	Both   string                 `json:"both" doc:"The text of doc." description:"The text of description."`
+}
+
 type twoTyped struct {
 	Value any `json:"value"`
 }
@@ -248,6 +265,26 @@ func TestTheRegistryKeepsTheDocumentsSchemaRules(t *testing.T) {
 		}
 		if strings.Contains(message, "duplicate name") {
 			t.Errorf("the refusal %q is Huma's own, want the namer's before it", message)
+		}
+	})
+
+	t.Run("Schemas stated in place, and the tag description", func(t *testing.T) {
+		registry := NewRegistry(nil)
+		registry.Schema(reflect.TypeFor[inPlaceHolder](), true, "")
+		const state = `{"type": "string", "enum": ["open", "done"]}`
+		for _, member := range []string{"state", "maybe"} {
+			requireJSON(t, "the member "+member, property(t, registry, "InPlaceHolder", member), state)
+		}
+		listed, mapped := property(t, registry, "InPlaceHolder", "listed"), property(t, registry, "InPlaceHolder", "mapped")
+		requireJSON(t, "what the list holds", listed["items"], state)
+		requireJSON(t, "what the map holds", mapped["additionalProperties"], state)
+		for member, want := range map[string]string{"said": "What was said.", "both": "The text of doc."} {
+			if got := property(t, registry, "InPlaceHolder", member)["description"]; got != want {
+				t.Errorf("the member %s has the text %v, want %q", member, got, want)
+			}
+		}
+		if len(registry.Map()) != 1 {
+			t.Errorf("the registry holds %v, want the holder alone", names(registry))
 		}
 	})
 
