@@ -1450,12 +1450,12 @@ Oh My Pi and Claude Code plugins shows them too.
 
 ### Live, unresponsive, gone
 
-A session's `state` is computed from `last_seen`, the time of its last registration or accepted liveness renewal.
+A session's `state` is computed from `last_seen` alone, the time of its last registration or accepted liveness renewal.
 
 | State | What it means |
 | --- | --- |
 | `live` | Its latest registration or liveness renewal is within `ENVOY_SESSION_LIVE_WINDOW` (5 minutes by default). |
-| `unresponsive` | Its latest registration or liveness renewal is older than the live window and within `ENVOY_SESSION_GONE_HORIZON` (1 hour by default). It keeps its role and issue claims, and messages sent to it are stored until it answers again. |
+| `unresponsive` | Its latest registration or liveness renewal is older than the live window and within `ENVOY_SESSION_GONE_HORIZON` (1 hour by default). It keeps its role and issue claims. Envoy stores its messages and waits for the same session to answer. |
 | `gone` | Its latest registration or liveness renewal is older than the gone horizon, or Envoy has no record of it. |
 
 The listener keeps a copy of the session records. `GET /v1/sessions` answers from that copy and
@@ -1482,9 +1482,17 @@ An accepted renewal answers `204` and requests no relay, creates or changes no c
 The listener updates an existing session's last-seen time and renews only claims held by that process at their stated epochs.
 An outdated epoch on a claim of that process is reported in a `409` response with `role_refusals`.
 
-After a DELETE removes the session entry, renewal can still keep an existing legacy claim from an unnamed contender or the reaper while its process renews.
-Role lookup can still report that legacy holder as lapsed.
-A successor that names the old session as its predecessor can claim the role after the DELETE.
+An explicit renewal of a legacy claim remains effective after DELETE removes the session entry.
+It protects the claim from an unnamed contender or the reaper through its live window.
+The process can keep renewing during an outage.
+While the reservation holds and delivery is unavailable, `GET /v1/roles/<role>` returns `404` with reason `holder_reserved`, the current holder and epoch, and `reserved_until` in Unix milliseconds.
+The `envoy_role_get` tool shows the expiry and the holder a successor can name as its predecessor.
+A named successor can take over through the predecessor rule.
+
+A handoff DELETE with `retain_presence=1` and `client_instance_id` leaves that process's presence at its existing timestamp.
+The listener returns `400` if the request omits `client_instance_id`.
+During `/clear`, a channel can request this after a successful renewal so the role service continues to see the same holder through the live window.
+An ordinary DELETE removes presence when it ends the registration.
 For a role the role service serves, the listener writes presence after DELETE only if the service reports that the same session, process, and epoch still hold the role.
 If takeover lands between that holder read and the presence write, the write can refresh the former process's presence.
 The former process can then appear live for one live window.
@@ -1500,7 +1508,8 @@ The reaper applies this rule to claims with or without a client instance.
 A marked hand-back can be reaped after its renewal lapses even while the session is live.
 The reaper runs every `ENVOY_ROLE_CLAIM_REAP_INTERVAL` (5 minutes by default) on its own schedule.
 Lookup, publish, and failed-delivery operations leave the claim in place.
-After the daemon deletes a stopped process's registration, a successor can replace its claim immediately by naming that session as its predecessor.
+After the daemon deletes a stopped process's registration, an unnamed contender can take over once any explicit liveness renewal expires.
+A successor that names the former session as its predecessor can take over immediately.
 
 A role claim names its session and the client instance that holds it.
 A soft claim by a second process under the same session id receives `409` while the holder continues renewing the claim.

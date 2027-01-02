@@ -335,6 +335,7 @@ export const envoyToolSpecs = [
     description:
       "Find a role's holder. Read `holder_state` and `last_seen` when Envoy returns them. " +
       "A refusal may name a holder that is not live. Envoy can report `unclaimed` if you cannot see the holder. " +
+      "A `holder_reserved` refusal gives the reservation's expiry and the session a successor can name as its predecessor. " +
       "A lookup never releases a claim. " +
       SESSION_STATE_GUIDE,
     arguments: (schema) => ({ role: schema.string() }),

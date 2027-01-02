@@ -1,6 +1,8 @@
 kind: Fixed
 body: |-
   A session can renew its registration and existing role claims over HTTP while its relay is unavailable during `/clear`.
+  A renewal can keep the old role live after the handoff removes its delivery registration. A named successor can still take over immediately.
+  A lookup reports when a legacy role's reservation expires while its holder has no live delivery registration.
   Renewal leaves delivery alone and requires the current token to admit every project in a stored broker registration.
 time: 2027-01-02T09:11:29Z
 custom:

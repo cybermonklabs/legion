@@ -656,6 +656,7 @@
 ["TestLivenessRenewalRefusesStaleEpochAndAdoptsNoClaim"]	270
 ["TestLivenessRenewalRequiresAuthorityAfterDelete"]	270
 ["TestLivenessRenewalRequiresTheRegisteredProcess"]	270
+["TestLivenessRenewalSurvivesDeliveryDelete"]	270
 ["TestMergeStateFormerNameSubscriberReceivesExactlyOneCanonicalNotice"]	270
 ["TestMergeStateMixedCaseCurrentNameDeliversToFormerSubscriber"]	270
 ["TestMergeStateMoveRetainsSentAndQueuedIdentity"]	270
@@ -736,6 +737,7 @@
 ["TestSenderLimitSenders"]	270
 ["TestSenderLimitSettings"]	270
 ["TestSendsToAnUnresponsiveRecipientAreCountedOnlyWhenStored"]	270
+["TestServiceRolePresenceAcrossHandoffDelete"]	270
 ["TestSessionConsumerABrandNewSessionReceivesAMessageStoredForItBeforeItRegistered"]	270
 ["TestSessionConsumerAtTheStreamsConsumerLimitIsRefusedAndWritesNothing"]	270
 ["TestSessionConsumerAwaySessionReceivesEachMessageOnceOnReturn"]	270

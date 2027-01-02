@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/presence"
+	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/testnatscallout"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -534,19 +535,38 @@ func (r *sidesRig) edgeBeside(t *testing.T, project string) *sidesRig {
 	return edge
 }
 
-type groupsAhead struct {
+type clockedRoleGroups struct {
 	roleservice.GroupRecords
-	ahead *atomic.Int64
+	at func(time.Time) time.Time
 }
 
-func (g groupsAhead) Read(ctx context.Context) (roleservice.Groups, error) {
+func (g clockedRoleGroups) Read(ctx context.Context) (roleservice.Groups, error) {
 	read, err := g.GroupRecords.Read(ctx)
-	read.StoreTime = read.StoreTime.Add(time.Duration(g.ahead.Load()))
+	read.StoreTime = g.at(read.StoreTime)
+	return read, err
+}
+
+type establishedRolePresence struct {
+	roleservice.Presence
+}
+
+func (p establishedRolePresence) Read(ctx context.Context, session, process string) (rolelease.Presence, error) {
+	read, err := p.Presence.Read(ctx, session, process)
+	if err == nil {
+		read.Since = read.Since.Add(-time.Hour)
+	}
 	return read, err
 }
 
 // serviceOnAClock moves the clock of the groups' stores with that of the service, which takes no claim where the two differ.
 func (r *sidesRig) serviceOnAClock(t *testing.T) (later func(time.Duration)) {
+	t.Helper()
+	ahead := &atomic.Int64{}
+	r.serviceWithClock(t, func(at time.Time) time.Time { return at.Add(time.Duration(ahead.Load())) }, false)
+	return func(d time.Duration) { ahead.Add(int64(d)) }
+}
+
+func (r *sidesRig) serviceWithClock(t *testing.T, at func(time.Time) time.Time, establishedPresence bool) {
 	t.Helper()
 	r.stop()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -558,15 +578,17 @@ func (r *sidesRig) serviceOnAClock(t *testing.T) (later func(time.Duration)) {
 			return natsgo.Connect(r.url, natsgo.CustomInboxPrefix(inbox), natsgo.NoReconnect())
 		}
 	}
-	ahead := &atomic.Int64{}
 	shifts := &server.Shifts{
 		Calls: dial(natsgrant.RoleServiceInbox), Stores: dial(natsgrant.RoleStorageInbox),
 		Left: func(context.Context, *natsgo.Conn) (time.Duration, error) { return time.Hour, nil },
 	}
 	shifts.Open = func(ctx context.Context, conn *natsgo.Conn, seen *rolestore.Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
 		stores, end, err := rolestore.Open(ctx, conn, seen, signals, logger)
-		stores.Groups = groupsAhead{stores.Groups, ahead}
-		shifts.Options.Now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+		stores.Groups = clockedRoleGroups{stores.Groups, at}
+		if establishedPresence {
+			stores.Presence = establishedRolePresence{stores.Presence}
+		}
+		shifts.Options.Now = func() time.Time { return at(time.Now()) }
 		return stores, end, err
 	}
 	ctx, stop := context.WithCancel(context.Background())
@@ -589,7 +611,6 @@ func (r *sidesRig) serviceOnAClock(t *testing.T) (later func(time.Duration)) {
 		defer response.Body.Close()
 		return r.serviceLogs.String(), response.StatusCode == http.StatusOK
 	})
-	return func(d time.Duration) { ahead.Add(int64(d)) }
 }
 
 func TestASoftClaimAcrossAnEdgeListenerAndTheServiceWaitsUntilTheHolderIsSilent(t *testing.T) {

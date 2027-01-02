@@ -60,6 +60,7 @@ type Resolution struct {
 	HolderHandedBack       bool
 	HolderEpoch            uint64
 	HolderClaimedAt        int64
+	LivenessRenewedAt      int64
 }
 
 type Step uint8
@@ -166,6 +167,7 @@ func ResolveHolder(ctx context.Context, claims ClaimStore, sessions SessionLooku
 		HolderHandedBack:       claim.HandedBack,
 		HolderEpoch:            claim.HolderEpoch(),
 		HolderClaimedAt:        claim.ClaimedAt,
+		LivenessRenewedAt:      claim.LivenessRenewedAt,
 	}
 	if state == session.Live {
 		resolved.State = Live

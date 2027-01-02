@@ -2351,6 +2351,39 @@ describe("EnvoyClient", () => {
     expect(gone.lastSeen).toBeUndefined();
   });
 
+  test("a role lookup reports the reservation and its expiry after the holder's DELETE", async () => {
+    const expires = 1_700_000_300_000;
+    const message =
+      `role reviewer is reserved for ses_ended until ${new Date(expires).toISOString()}. ` +
+      "A successor can claim it by naming that session as its predecessor.";
+    const recorded = recordFetch([
+      Response.json(
+        {
+          error: message,
+          reason: "holder_reserved",
+          holder: "ses_ended",
+          holder_state: "gone",
+          claim_released: false,
+          reserved_until: expires,
+        },
+        { status: 404 }
+      ),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+
+    const refusal = await client.getRole("reviewer").catch((error: unknown) => error);
+
+    expect(refusal).toBeInstanceOf(EnvoyApiError);
+    expect(refusal).toMatchObject({
+      message: `${message} (reason: holder_reserved)`,
+      reason: "holder_reserved",
+      holder: "ses_ended",
+      sessionState: "gone",
+      claimReleased: false,
+      reservedUntil: expires,
+    });
+  });
+
   // If this test fails because it is brittle, delete it.
   test("a refused send says whether the session is unresponsive or gone", async () => {
     const recorded = recordFetch([

@@ -686,6 +686,7 @@ type RoleRefusal struct {
 	ClaimRevision    uint64       `json:"claim_revision"`
 	ClaimedAt        int64        `json:"claimed_at,omitempty"`
 	LastSeen         *int64       `json:"last_seen,omitempty"`
+	ReservedUntil    int64        `json:"reserved_until,omitempty"`
 	ClaimReleased    *bool        `json:"claim_released,omitempty"`
 	Answering        bool         `json:"answering,omitempty"`
 }

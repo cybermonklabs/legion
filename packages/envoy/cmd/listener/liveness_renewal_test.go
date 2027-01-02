@@ -293,6 +293,58 @@ func TestLivenessRenewalKeepsRoleThroughClear(t *testing.T) {
 	requireStatus(t, r.take(clearChallenger, clearOtherProcess, ""), http.StatusOK, "take the role once the renewal lapses")
 }
 
+func TestLivenessRenewalSurvivesDeliveryDelete(t *testing.T) {
+	for _, named := range []bool{false, true} {
+		name := "unnamed contender"
+		if named {
+			name = "named successor"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newClearRenewRig(t, storelessListener{})
+			before := r.seed()
+			r.register(clearChallenger, clearOtherProcess)
+			clk := r.rig.harness.sessionClock
+			requireStatus(t, r.renew(clearProcess, before.HolderEpoch()), http.StatusNoContent, "renew before the old delivery registration is deleted")
+			expires := clk.Now().Truncate(time.Millisecond).Add(session.LiveWindow)
+			r.stop()
+			if named {
+				requireStatus(t, r.take(clearChallenger, clearOtherProcess, clearHolder), http.StatusOK, "take from the named predecessor immediately after DELETE")
+				return
+			}
+			requireStatus(t, r.take(clearChallenger, clearOtherProcess, ""), http.StatusConflict, "refuse an unnamed contender immediately after DELETE")
+			token := r.owner.token(r.accessCase, clearChallenger, "INFRA")
+			take := func() *httptest.ResponseRecorder {
+				return r.rig.call(t, http.MethodPost, token, "/v1/roles/set",
+					`{"session_id":"`+clearChallenger+`","client_instance_id":"`+clearOtherProcess+`","role":"`+clearRole+`","soft":true}`)
+			}
+			lookup := func(reason string, until int64) {
+				t.Helper()
+				answer := r.rig.call(t, http.MethodGet, token, "/v1/roles/"+clearRole, "")
+				requireStatus(t, answer, http.StatusNotFound, "look up the old holder")
+				var result struct {
+					Reason        string `json:"reason"`
+					Holder        string `json:"holder"`
+					HolderEpoch   uint64 `json:"holder_epoch"`
+					ReservedUntil int64  `json:"reserved_until"`
+				}
+				err := json.Unmarshal(answer.Body.Bytes(), &result)
+				if err != nil || result.Reason != reason || result.Holder != clearHolder ||
+					result.HolderEpoch != before.HolderEpoch() || result.ReservedUntil != until {
+					t.Errorf("role lookup = %+v (%v), want %s for %s at epoch %d with reserved_until %d",
+						result, err, reason, clearHolder, before.HolderEpoch(), until)
+				}
+			}
+			lookup("holder_reserved", expires.UnixMilli())
+			clk.Set(expires.Add(-time.Millisecond))
+			requireStatus(t, take(), http.StatusConflict, "refuse an unnamed contender one millisecond before renewal expires")
+			lookup("holder_reserved", expires.UnixMilli())
+			clk.Set(expires)
+			lookup("holder_lapsed", 0)
+			requireStatus(t, take(), http.StatusOK, "let an unnamed contender take the role when renewal expires")
+		})
+	}
+}
+
 func TestLivenessRenewalAllowsPredecessorTakeover(t *testing.T) {
 	for _, process := range []string{clearProcess, clearOtherProcess} {
 		name := "same process"
@@ -377,6 +429,9 @@ func TestLivenessRenewalRefusesRevokedRegistrationScope(t *testing.T) {
 	answer := send(narrow, clearRenewPath, clearRenewBody(t, clearHolder, clearProcess, role, held.HolderEpoch()))
 	if answer.Code != http.StatusForbidden {
 		t.Errorf("renewal with a revoked registered project: status %d (%s), want 403", answer.Code, answer.Body.String())
+	}
+	if !strings.Contains(answer.Body.String(), "register again with the current project scope") {
+		t.Errorf("scope refusal did not direct the caller to register again: %s", answer.Body.String())
 	}
 	after, found, err := sessions.ReadEntry(t.Context(), clearHolder)
 	if err != nil || !found || after.UpdatedAt != before.UpdatedAt || !reflect.DeepEqual(after.Projects, before.Projects) ||

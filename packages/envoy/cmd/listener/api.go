@@ -925,7 +925,13 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			writeJSONError(w, http.StatusForbidden, refusal, "session_id")
 			return
 		}
-		conditions := session.DeleteConditions{ClientInstanceID: strings.TrimSpace(r.URL.Query().Get("client_instance_id"))}
+		query := r.URL.Query()
+		conditions := session.DeleteConditions{ClientInstanceID: strings.TrimSpace(query.Get("client_instance_id"))}
+		retainPresence := query.Get("retain_presence") == "1"
+		if retainPresence && conditions.ClientInstanceID == "" {
+			writeJSONError(w, http.StatusBadRequest, "retain_presence requires client_instance_id", "client_instance_id")
+			return
+		}
 		if named {
 			if !valid {
 				writeJSONError(w, http.StatusBadRequest,
@@ -982,6 +988,9 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			return
 		}
 		stopPresence := func() {
+			if retainPresence {
+				return
+			}
 			switch {
 			case conditions.ClientInstanceID != "":
 				d.presence.stopped(ctx, sessionID, conditions.ClientInstanceID, endedAt)

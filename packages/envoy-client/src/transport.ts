@@ -141,6 +141,7 @@ const ErrorWireSchema = /* @__PURE__ */ lazySchema("ErrorWireSchema", () =>
     holder_state: SessionStateSchema.optional(),
     last_seen: z.number().int().optional(),
     claim_released: z.boolean().optional(),
+    reserved_until: z.number().int().positive().optional(),
     retry_after_seconds: z.number().int().positive().optional(),
   })
 );
@@ -597,6 +598,7 @@ export type PublishResult = {
 };
 
 function refusalStateText(parsed: z.infer<typeof ErrorWireSchema>): string {
+  if (parsed.reason === "holder_reserved") return "";
   const state = parsed.holder_state ?? parsed.state;
   if (state === undefined) return "";
   const who = parsed.holder === undefined ? "That session" : `Holder ${parsed.holder}`;
@@ -618,6 +620,7 @@ export class EnvoyApiError extends Error {
   readonly sessionState: SessionState | undefined;
   readonly lastSeen: number | undefined;
   readonly claimReleased: boolean | undefined;
+  readonly reservedUntil: number | undefined;
   readonly retryAfterSeconds: number | undefined;
   readonly refused: readonly string[] | undefined;
   readonly notSent: boolean;
@@ -668,6 +671,7 @@ export class EnvoyApiError extends Error {
     this.sessionState = parsed?.holder_state ?? parsed?.state;
     this.lastSeen = parsed?.last_seen;
     this.claimReleased = parsed?.claim_released;
+    this.reservedUntil = parsed?.reserved_until;
     this.retryAfterSeconds = parsed?.retry_after_seconds;
     this.refused = parsed?.refused;
     this.afterUnanswered = shown.afterUnanswered === true;

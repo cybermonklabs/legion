@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -559,6 +561,134 @@ func TestLivenessRenewalKeepsAServiceRoleUntilTheProcessStops(t *testing.T) {
 				return
 			}
 			requireStatus(t, claim(otherToken, sidesOther, clearOtherProcess, ""), http.StatusConflict, "refuse a contender while the original process renews")
+		})
+	}
+}
+
+func TestServiceRolePresenceAcrossHandoffDelete(t *testing.T) {
+	for _, row := range []struct {
+		name, query               string
+		person, process, previous string
+		deleteStatus, claimStatus int
+		keepsPresence, expires    bool
+	}{
+		{
+			name: "unnamed contender", query: "?client_instance_id=" + clearProcess + "&retain_presence=1",
+			person: sidesAnother, process: clearOtherProcess,
+			deleteStatus: http.StatusOK, claimStatus: http.StatusConflict, keepsPresence: true, expires: true,
+		},
+		{
+			name: "named successor", query: "?client_instance_id=" + clearProcess + "&retain_presence=1",
+			person: sidesPerson, process: clearProcess, previous: sidesHolder,
+			deleteStatus: http.StatusOK, claimStatus: http.StatusOK, keepsPresence: true,
+		},
+		{
+			name: "ordinary DELETE", query: "?client_instance_id=" + clearProcess,
+			person: sidesAnother, process: clearOtherProcess,
+			deleteStatus: http.StatusOK, claimStatus: http.StatusOK,
+		},
+		{
+			name: "retain without process", query: "?retain_presence=1",
+			person: sidesAnother, process: clearOtherProcess,
+			deleteStatus: http.StatusBadRequest, claimStatus: http.StatusConflict, keepsPresence: true,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := onlyService(t)
+			serviceClock := clocktest.New(time.Now())
+			r.serviceWithClock(t, func(time.Time) time.Time { return serviceClock.Now() }, true)
+			oldToken := r.register(t, sidesHolder, clearProcess, "INFRA")
+			otherToken := signSidesSession(t, r.broker, r.caller.JKT(), sidesOther, row.person, "", "INFRA")
+			r.heartbeat(t, otherToken, sidesOther, row.process)
+			requireStatus(t, r.claimRole(t, oldToken, "/v1/roles/set", map[string]any{
+				"session_id": sidesHolder, "client_instance_id": clearProcess, "role": sidesRole, "soft": true,
+			}), http.StatusOK, "take the service role")
+			held := r.storedHolder(t, sidesRole)
+			if held.session != sidesHolder || held.process != clearProcess || held.epoch == 0 {
+				t.Fatalf("the initial lease is %+v, want %s's process %s", held, sidesHolder, clearProcess)
+			}
+			kv, err := r.harness.client.JS().KeyValue(native.PresenceBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, err := native.PresenceKey(sidesHolder, clearProcess)
+			if err != nil {
+				t.Fatal(err)
+			}
+			presence := func() natsgo.KeyValueEntry {
+				t.Helper()
+				entry, err := kv.Get(key)
+				if errors.Is(err, natsgo.ErrKeyNotFound) {
+					return nil
+				}
+				if err != nil {
+					t.Fatalf("read presence %s: %v", key, err)
+				}
+				return entry
+			}
+			initial := presence()
+			if initial == nil {
+				t.Fatal("the holder has no presence before renewal")
+			}
+			listenerClock := r.harness.sessionClock
+			listenerClock.Advance(max(0, initial.Created().Sub(listenerClock.Now())) + time.Millisecond)
+			body := clearRenewBody(t, sidesHolder, clearProcess, sidesRole, held.epoch)
+			requireStatus(t, r.call(t, http.MethodPost, oldToken, clearRenewPath, body), http.StatusNoContent, "renew before the delivery registration is deleted")
+			renewed := presence()
+			if renewed == nil || renewed.Revision() <= initial.Revision() {
+				t.Fatal("the preflight renewal did not refresh the holder's presence")
+			}
+			renewedAt := renewed.Created()
+			listenerClock.Advance(max(0, renewedAt.Sub(listenerClock.Now())) + time.Millisecond)
+			serviceClock.Set(renewedAt.Add(time.Millisecond))
+
+			deleted := r.call(t, http.MethodDelete, oldToken, "/v1/sessions/"+sidesHolder+row.query, "")
+			requireStatus(t, deleted, row.deleteStatus, "delete the holder's delivery registration")
+			entry, err := r.deps.sessions.RefreshFromLeader(t.Context(), sidesHolder)
+			if row.deleteStatus == http.StatusOK {
+				var answer listenerwire.DeleteSessionResponse
+				decodeErr := json.Unmarshal(deleted.Body.Bytes(), &answer)
+				if decodeErr != nil || answer.Deleted == nil || !*answer.Deleted || !errors.Is(err, natsgo.ErrKeyNotFound) {
+					t.Fatalf("the delivery registration after DELETE is %+v (%v), want it deleted; response %s (%v)", entry, err, deleted.Body, decodeErr)
+				}
+			} else if err != nil || entry.ClientInstanceID != clearProcess {
+				t.Fatalf("the delivery registration after refused DELETE is %+v (%v), want the original process", entry, err)
+			}
+			after := presence()
+			switch {
+			case row.keepsPresence && after == nil:
+				t.Error("DELETE removed the holder's renewed presence")
+			case row.keepsPresence && (after.Revision() != renewed.Revision() || !after.Created().Equal(renewedAt)):
+				t.Errorf("presence after DELETE has revision %d at %s, want revision %d at %s", after.Revision(), after.Created(), renewed.Revision(), renewedAt)
+			case !row.keepsPresence && after != nil:
+				t.Error("ordinary DELETE kept the holder's renewed presence")
+			}
+
+			fields := map[string]any{"session_id": sidesOther, "client_instance_id": row.process, "role": sidesRole, "soft": true}
+			if row.previous != "" {
+				fields["previous_session_id"] = row.previous
+			}
+			claim := func(status int, when string) {
+				t.Helper()
+				requireStatus(t, r.claimRole(t, otherToken, "/v1/roles/set", fields), status, "soft claim "+when)
+				got := r.storedHolder(t, sidesRole)
+				if status == http.StatusConflict && got != held {
+					t.Errorf("lease after refusal %s = %+v, want %+v", when, got, held)
+				}
+				if status == http.StatusOK && (got.session != sidesOther || got.process != row.process || got.epoch <= held.epoch) {
+					t.Errorf("lease after claim %s = %+v, want %s's process %s at an epoch above %d", when, got, sidesOther, row.process, held.epoch)
+				}
+			}
+			claim(row.claimStatus, "immediately after DELETE")
+			if row.expires {
+				expiresAt := renewedAt.Add(5 * time.Minute)
+				serviceClock.Set(expiresAt.Add(-time.Millisecond))
+				claim(http.StatusConflict, "one millisecond before the presence expires")
+				serviceClock.Set(expiresAt)
+				claim(http.StatusConflict, "at five minutes of presence age")
+				serviceClock.Set(expiresAt.Add(time.Nanosecond))
+				claim(http.StatusOK, "at the first non-live instant")
+			}
 		})
 	}
 }

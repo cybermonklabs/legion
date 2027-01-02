@@ -681,12 +681,10 @@ func (r *Registry) RenewClaimLiveness(ctx context.Context, role, sessionID, inst
 			return !claim.HandedBack && claim.HeldByClaimant(sessionID, instance) && claim.HolderEpoch() == holderEpoch
 		},
 		prepare: func(ctx context.Context, claim RoleClaim) (func() (uint64, error), error) {
-			if registeredAt == 0 {
-				claim.LivenessRenewedAt = r.now().UnixMilli()
-			} else {
+			if registeredAt != 0 {
 				claim.RenewedAt = registeredAt
-				claim.LivenessRenewedAt = 0
 			}
+			claim.LivenessRenewedAt = r.now().UnixMilli()
 			data, err := encodeRoleClaim(claim)
 			if err != nil {
 				return nil, err
@@ -702,8 +700,18 @@ func (r *Registry) RenewClaimLiveness(ctx context.Context, role, sessionID, inst
 }
 
 func (r *Registry) ClaimLivenessRenewedWithin(claim RoleClaim, liveWindow time.Duration) bool {
-	return !claim.HandedBack && claim.LivenessRenewedAt > 0 && liveWindow > 0 &&
-		r.now().Sub(time.UnixMilli(claim.LivenessRenewedAt)) < liveWindow
+	return !claim.HandedBack && !r.ActiveLivenessRenewalExpiry(claim.LivenessRenewedAt, liveWindow).IsZero()
+}
+
+func (r *Registry) ActiveLivenessRenewalExpiry(renewedAt int64, liveWindow time.Duration) time.Time {
+	if renewedAt <= 0 || liveWindow <= 0 {
+		return time.Time{}
+	}
+	expiry := time.UnixMilli(renewedAt).Add(liveWindow)
+	if r.now().Before(expiry) {
+		return expiry
+	}
+	return time.Time{}
 }
 
 type RenewalFailure struct {

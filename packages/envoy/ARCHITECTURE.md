@@ -437,6 +437,10 @@ The six share one module, which pins their dependency versions, and one image; t
   The listener decides everything else about a send that it is handed as if that caller had called its route, so a message's id, its kept copy, the sender's budget, the refusal for a private project, the notices and the wake have one owner; Dispatch's message alone is stored as Dispatch sent it.
   Of such a send the service records nothing, because the stream already drops a repeat of the same id: where no answer comes, the caller repeats the send under that id, and a second record could only disagree with the stream.
   Any number of its processes serve side by side: they share nothing but the stores, where each write names the revision that it was decided on.
+  During `/clear`, a channel can renew the old session before deleting its delivery registration.
+  A legacy role keeps the renewal timestamp with the exact claim across the delete.
+  The handoff DELETE can retain the exact process's presence without changing its timestamp, so a service-owned role stays live through the same interval.
+  An ordinary DELETE removes presence as it ends the registration.
   After the listener deletes a registration, a renewal reads the exact role holder before refreshing that process's presence.
   A takeover between the read and the presence write can make the former process appear live for one live window.
   The lease and presence are separate keys in separate buckets without a shared transaction, so a conditional presence write cannot detect the lease change.
@@ -3616,6 +3620,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Envoy carries the epoch so that Dispatch and the daemon can check a former holder's effects against it, and each listed Envoy route refuses an older stated epoch as `superseded`.
   A registration compares no epoch where it ends a session's claim of a role that its token may not hold: that is the token's rule, and no effect of a holder.
   An answer carries a claim's epoch only where it names that claim's holder, so an edge listener tells no epoch of a holder it hides.
+  A liveness renewal uses the exact process and epoch of the existing claim and leaves them in place.
 
 - A role claim closes publication admission at the bus update boundary before returning from its bounded write.
   If the close precedes admission, no later callback can publish; if admission precedes the close, an unanswered write may still take effect.
@@ -3861,7 +3866,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   theorem-session's watch, in another repository, also reads the bucket, by its stream info and stream message get alone (`natsgrant.SessionWatch`, `cmd/cipherd/README.md`), and makes no consumer of it.
   When its list is complete, and how it reads a key, is in `cmd/cipherd/README.md`.
 
-- Every listener but an edge one and the one beside Dispatch holds requests to the private projects their broker token names on `/v1/roles/set`, `/v1/roles/set-if-holder`, `/v1/roles/{role}`, `/v1/messages/publish`, `/v1/interests/subscribe`, `/v1/interests/unsubscribe`, `/v1/sessions`, `/v1/sessions/{session_id}`, `/v1/sessions/{session_id}/successors`, `/v1/registry/{session_id}` (stopped sessions included), `/v1/interests/`, `/v1/interests/{session_id}`, `/v1/legion/agents`, `/v1/legion/agents/sessions/{session_id}`, `/v1/legion/agents/roles/{role_token}` and `/v1/messages/send` (stopped sessions and the Legion hand-off included).
+- Every listener but an edge one and the one beside Dispatch holds requests to the private projects their broker token names on `/v1/roles/set`, `/v1/roles/set-if-holder`, `/v1/roles/{role}`, `/v1/messages/publish`, `/v1/interests/subscribe`, `/v1/interests/unsubscribe`, `/v1/sessions`, `/v1/sessions/renew`, `/v1/sessions/{session_id}`, `/v1/sessions/{session_id}/successors`, `/v1/registry/{session_id}` (stopped sessions included), `/v1/interests/`, `/v1/interests/{session_id}`, `/v1/legion/agents`, `/v1/legion/agents/sessions/{session_id}`, `/v1/legion/agents/roles/{role_token}` and `/v1/messages/send` (stopped sessions and the Legion hand-off included).
   Wildcard interests stay accepted, one for the records of every project such as `notifications.dispatch.record.>` among them; an explicit private-project topic still requires that project.
   The relay judges each outgoing frame against `envoy_private_projects` and the session's replicated registration entry, including the envelope on its own agent subject.
   Whether a list, a send or a role check shows a session goes by the projects that session's token named, refused ones included, and its caller is judged by the projects Dispatch still allows the caller's token; neither reads a check time.
@@ -3882,6 +3887,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   During a Dispatch outage its existing token path can retain access for up to 25 minutes; no edge listener is deployed, and its freshness rule must be repaired before deployment.
 
 - Before a registration changes anything of the session (its entry, its consumer, its relay, a role claim it releases or renews), the listener reads the session's known-session record from the bucket's leader (`session.KnownSessions.AdmitRegistration`).
+  A liveness renewal checks the recorded session authority and, for a stored broker registration, all the registered projects before touching the session or claim.
   Three registrations write before that admission, and none of them changes the recorded principal.
   The renewal through an outage (`edgeTopicHold.renewThroughOutage`, `cmd/listener/project_scope.go`) first checks from the session's known-session record, and from the session's entry where the record names no key or cannot be read, whether the caller may register the session (`registrationAuthorityInOutage`, `cmd/listener/mail_authorization.go`), and records no missed renewal of the session's roles for a caller that it refuses.
   The other two are first judged as the admission would judge them (`session.KnownSessions.JudgeRegistration`).

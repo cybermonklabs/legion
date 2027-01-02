@@ -77,6 +77,13 @@ func livenessRenewalHandler(d *listenerDeps, machineID string, logger *logging.L
 			writeSessionMutationError(ctx, w, errRegistrationContinuity)
 			return
 		}
+		caller, bound := brokerCaller(r)
+		if found && bound && slices.ContainsFunc(entry.Projects, func(project string) bool {
+			return !slices.Contains(caller.Projects, project)
+		}) {
+			writeJSONError(w, http.StatusForbidden, "the credential no longer admits every project in the registration. To renew it, register again with the current project scope")
+			return
+		}
 		projects := known.ScopeProjects()
 		if found {
 			projects = entry.Projects
@@ -145,11 +152,6 @@ func renewalAuthorized(r *http.Request, entry session.SessionEntry, found bool, 
 	caller, bound := brokerCaller(r)
 	principal := requestPrincipal(r)
 	if found && entry.BrokerToken != bound {
-		return false
-	}
-	if found && bound && slices.ContainsFunc(entry.Projects, func(project string) bool {
-		return !slices.Contains(caller.Projects, project)
-	}) {
 		return false
 	}
 	if !recorded {
