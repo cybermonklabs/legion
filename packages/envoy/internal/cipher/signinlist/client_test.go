@@ -124,10 +124,10 @@ func (l *signedList) signsBeyond(t *testing.T, numbers ...int) (saved []signinen
 	return saved
 }
 
-// replace puts an end of kind in the place of entry number and leaves the later ones.
-func (l *signedList) replace(number int, kind signinends.Kind) {
+// replace puts an end of record in the place of entry number and leaves the later ones.
+func (l *signedList) replace(number int, kind signinends.Kind, record string) {
 	taken := l.service.Rewind(number - 1)
-	l.service.End(kind, fmt.Sprintf("token-%d", number))
+	l.service.End(kind, record)
 	l.service.Return(taken[1:])
 }
 
@@ -381,7 +381,7 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 			l := signed(t, 2)
 			before := l.applied(t)
 			saved := l.signsBeyond(t, 9, 12)
-			l.replace(row.replaced, "token")
+			l.replace(row.replaced, "token", fmt.Sprintf("token-%d", row.replaced))
 			l.grow(13)
 			l.requireRound(t, signinends.ErrBroken)
 			l.requireAlert(t, row.why)
@@ -412,8 +412,8 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 			l := signed(t, 2)
 			before := l.applied(t)
 			saved := l.signsBeyond(t, 9, 12)
-			l.replace(row.unknown, signinendstest.UnknownKind)
-			l.replace(row.replaced, "token")
+			l.replace(row.unknown, signinendstest.UnknownKind, fmt.Sprintf("token-%d", row.unknown))
+			l.replace(row.replaced, "token", fmt.Sprintf("token-%d", row.replaced))
 			l.grow(13)
 			for range 2 {
 				l.requireRound(t, signinends.ErrBroken)
@@ -443,6 +443,90 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 			l.requireCut(t, 13, true)
 		})
 	}
+	for name, row := range map[string]struct {
+		applied        int
+		signed         []int
+		gap            bool
+		changes        func(*signedList)
+		stored, beyond int
+	}{
+		"signed-and-of-that-kind": {2, []int{9, 12}, false, func(l *signedList) {
+			l.replace(9, signinendstest.UnknownKind, "room-9")
+		}, 13, 14},
+		"signed-and-behind-that-kind": {4, []int{9, 12}, true, func(l *signedList) {
+			l.replace(5, signinendstest.UnknownKind, "room-5")
+			l.replace(9, "token", "token-9")
+		}, 6, 7},
+		"applied-and-of-that-kind": {9, nil, true, func(l *signedList) {
+			l.replace(9, signinendstest.UnknownKind, "room-9")
+		}, 10, 11},
+		"applied-and-behind-that-kind": {9, nil, true, func(l *signedList) {
+			l.replace(1, signinendstest.UnknownKind, "room-1")
+			l.replace(2, "token", "token-30")
+			l.replace(9, "token", "token-9")
+		}, 30, 10},
+	} {
+		t.Run("a-saved-position-that-an-unknown-kind-hides-is-compared-once-the-kind-is-known/"+name, func(t *testing.T) {
+			l := signed(t, row.applied)
+			before := l.applied(t)
+			saved := l.signsBeyond(t, row.signed...)
+			grows := func(to int) {
+				l.grow(to)
+				if row.gap {
+					l.service.Forget(int64(to))
+				}
+			}
+			row.changes(l)
+			grows(13)
+			saved = append(saved, l.service.Position())
+			if _, err := l.read(t.Context()); !errors.As(err, new(*signinends.UnsupportedKindError)) || errors.Is(err, signinends.ErrBroken) {
+				t.Fatalf("the read of the list ended with %v, want an unknown kind and no doubt", err)
+			}
+			if text := l.logged.String(); strings.Count(text, unknownKindMessage) != 1 || strings.Contains(text, doubtedMessage) {
+				t.Errorf("the log does not tell of the unknown kind once, and of no doubt:\n%s", text)
+			}
+			if got := l.start(t); got.Doubted || !got.Broken || !slices.Equal(got.Seen, saved) || l.applied(t) != before {
+				t.Errorf("the list is at %v, confirmed for %q, want the stop after the gap, %v signed and %q", got, l.applied(t), saved, before)
+			}
+			l.requireOpen(t, false)
+			l.requireCut(t, row.stored, true)
+			l.requireCut(t, row.beyond, false)
+
+			l.restart(t)
+			l.service.Learn("person")
+			grows(14)
+			l.requireRound(t, signinends.ErrBroken)
+			l.requireAlert(t, "entry 9 has another ID than before")
+			if got := l.start(t); !got.Doubted || l.applied(t) != before {
+				t.Errorf("the list is at %v, confirmed for %q, want it in doubt at %q", got, l.applied(t), before)
+			}
+			l.requireCut(t, row.stored, true)
+			l.requireCut(t, row.beyond, false)
+			l.requireCut(t, 14, false)
+			l.requireStopLasts(t)
+			l.requireCut(t, 14, true)
+		})
+	}
+	t.Run("a-good-reply-during-the-operators-stop-adds-its-end-and-renews-nothing", func(t *testing.T) {
+		l := signed(t, 9)
+		before := l.applied(t)
+		taken := l.service.Rewind(5)
+		l.requireRound(t, signinends.ErrBroken)
+		l.service.Return(taken)
+		for number := 10; number <= 11; number++ {
+			l.restart(t)
+			l.grow(number)
+			l.requireRound(t, signinends.ErrBroken)
+			l.requireCut(t, number, true)
+			if got := l.start(t); !got.Doubted || l.applied(t) != before {
+				t.Errorf("the list is at %v, confirmed for %q, want it in doubt at %q", got, l.applied(t), before)
+			}
+			if left := l.standing(t, 0).Left; left != 0 {
+				t.Errorf("a login during the stop lets a session in for %v, want none", left)
+			}
+		}
+		l.requireCommandOpens(t)
+	})
 	t.Run("another-entry-at-the-applied-number-stops-the-list", func(t *testing.T) {
 		l := signed(t, 1)
 		l.service.Rewind(0)

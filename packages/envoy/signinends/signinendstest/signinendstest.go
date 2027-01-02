@@ -101,7 +101,8 @@ func (s *Service) Learn(kind signinends.Kind) {
 	})
 }
 
-// Forget has the service answer no request any more that names a position before number.
+// Forget has the service answer no request any more that names a position before number, and compare none of these with
+// its list.
 func (s *Service) Forget(number int64) { s.change(func() { s.kept = number }) }
 
 // Skip has each later reply to Changes lack its first entry.
@@ -177,10 +178,10 @@ func (s *Service) follows(after signinends.Position) error {
 	switch {
 	case after.History != s.history:
 		return s.restart(signinclient.ReasonHistory)
-	case after.Number > int64(len(s.entries)), after.Number > 0 && s.entries[after.Number-1].ID != after.EntryID:
-		return s.restart(signinclient.ReasonConflict)
 	case after.Number < min(s.kept, int64(len(s.entries))):
 		return s.restart(signinclient.ReasonGap)
+	case after.Number > int64(len(s.entries)), after.Number > 0 && s.entries[after.Number-1].ID != after.EntryID:
+		return s.restart(signinclient.ReasonConflict)
 	}
 	return s.fault
 }
