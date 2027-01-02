@@ -13,7 +13,7 @@
 
 **Not proven:** @@NOT@@
 
-Chain: this stands on #22664 (`legion/INFRA-10582.project-calls` at `0ee247d02530ed1451bf01505536115a34993cb5`). It stays a draft until production serves the three addresses, since a daemon that calls them before that reads no order.
+Chain: this stands on #22664 (`legion/INFRA-10582.project-calls` at `0ee247d02530ed1451bf01505536115a34993cb5`). It is ready for review. The merge train holds it until production serves the three addresses, since a daemon that calls them before that reads no order.
 
 ## Contract change census
 
