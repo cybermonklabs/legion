@@ -455,6 +455,73 @@ func TestACloseThatWaitsForABranchReadAndForACheckIsRefusedForTheCheck(t *testin
 	testserver.WantCloseRefused(t, r.close(t, uuid.NewString()), apicode.CloseCheckPending, "d1")
 }
 
+// A close refused for its check while its merge waits for a read of the default branch is judged
+// again at its repeat, as main judges a repeated refusal at once. The project's criteria gate stops
+// the check from counting and leaves the issue's revision as it was, so the same request is sent
+// again. The repeat reads the branch once, as a first close does: where GitHub answers, it closes at
+// the repeat, not after the pass's next read; where the read fails, it returns the first refusal,
+// and a further repeat within the hour reads nothing.
+func TestARepeatOfARefusedCloseReadsTheBranchItsMergeWaitsFor(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status int
+		closes bool
+	}{
+		{name: "GitHub answers the branch", status: http.StatusOK, closes: true},
+		{name: "the read fails", status: http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBranchWaitRig(t, false)
+			r.answering(tc.status, "main")
+			apitest.PublishGatedSteps(t, r.Handler, r.Project, []string{})
+			r.Verification(t, ":::check{#d1}\nThe work holds.\n:::\n")
+			r.merge(t, 71, 0, apitest.HeadCommit, apitest.MergeCommit, r.Issue)
+			request, revision := uuid.NewString(), r.Revision(t)
+			closeReading := func(what string, reads int32) *httptest.ResponseRecorder {
+				t.Helper()
+				before := r.reads.Load()
+				response := r.Close(t, testserver.TourPerson("alice"), request, revision)
+				r.contract.HoldStatusOrDefault(t, r.route, response)
+				if got := r.reads.Load() - before; got != reads {
+					t.Fatalf("%s read %s %d times, want %d: %d %s", what, r.repo, got, reads, response.Code, response.Body.String())
+				}
+				return response
+			}
+			refused := closeReading("the close refused for its check", 0)
+			testserver.WantCloseRefused(t, refused, apicode.CloseCheckPending, "d1")
+			if again := closeReading("the repeat while the check counts", 0); !sameCloseRecord(again, refused) {
+				t.Fatalf("the repeat while the check counts answered %d %s, want the first refusal %s", again.Code, again.Body, refused.Body)
+			}
+			apitest.PublishGatedSteps(t, r.Handler, r.Project, []string{model.GatedStepCriteria})
+			if moved := r.Revision(t); moved != revision {
+				t.Fatalf("UNKNOWN: the gated steps write moved %s from revision %d to %d, so no repeat is judged again", r.Issue, revision, moved)
+			}
+			repeat := closeReading("the repeat once the check stops counting", 1)
+			if !tc.closes {
+				if !sameCloseRecord(repeat, refused) {
+					t.Fatalf("the repeat whose read failed answered %d %s, want the first refusal %s", repeat.Code, repeat.Body, refused.Body)
+				}
+				if again := closeReading("a further repeat within the hour", 0); !sameCloseRecord(again, refused) {
+					t.Fatalf("a further repeat answered %d %s, want the first refusal %s", again.Code, again.Body, refused.Body)
+				}
+				if records, status := r.CloseRecords(t), r.Status(t); records != 1 || status == "done" {
+					t.Fatalf("the repeats left %d close records and status %s, want the one refusal and the issue open", records, status)
+				}
+				return
+			}
+			testserver.WantClosed(t, repeat, core.CloseOutcomeClosedForTest)
+			if again := closeReading("the repeat after the close", 0); !sameCloseRecord(again, repeat) {
+				t.Fatalf("the repeat after the close answered %d %s, want the close %s", again.Code, again.Body, repeat.Body)
+			}
+			if events, records := r.Events(t, "issue.closed"), r.CloseRecords(t); events != 1 || records != 1 {
+				t.Fatalf("the repeats left %d issue.closed events and %d close records, want one of each", events, records)
+			}
+		})
+	}
+}
+
 // A write of the repository's default branch that commits after the close read its delivery and
 // before it read the merges' wait makes the close judge again: here the branch becomes trunk with a
 // fresh read, so the merge into main does not deliver.
