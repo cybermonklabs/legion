@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchops/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -29,8 +30,13 @@ func (s *Server) WithDocumentWriter(w http.ResponseWriter, r *http.Request) (*ht
 	if !ok {
 		return r, false
 	}
+	return r.WithContext(s.DocumentWriterContext(r.Context(), caller)), true
+}
+
+// DocumentWriterContext is the context in which caller writes a document's content.
+func (s *Server) DocumentWriterContext(ctx context.Context, caller model.Actor) context.Context {
 	reader := func(ctx context.Context) (model.Actor, error) { return s.GraphReader(ctx, caller) }
-	return r.WithContext(docs.WithPointerCaller(r.Context(), caller, reader)), true
+	return docs.WithPointerCaller(ctx, caller, reader)
 }
 
 //carry:part upload_destination.go
@@ -61,13 +67,7 @@ func (s *Server) CommitArtifactVersionEvent(
 	return event, nil
 }
 
-type EditArtifactInput struct {
-	Ops          []model.EditOp          `json:"ops"`
-	Summary      string                  `json:"summary"`
-	Precondition *model.EditPrecondition `json:"precondition"`
-	Actor        *model.Actor            `json:"actor"`
-	DeleteCount  *int64                  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the batch was made at; absent is 0. A batch is refused 409 DOCUMENT_DELETED_SINCE_READ when made at a count below the document's, and 400 DELETE_COUNT_NOT_READ when it names a count above it, which no read printed. From a page of an earlier build, either is refused 409 EARLIER_PAGE_REFUSED. No refusal stores anything."`
-}
+type EditArtifactInput = documents.EditArtifactInput
 
 type jsonMember struct {
 	Null bool `json:"-" dispatch:"private"`

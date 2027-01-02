@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchops/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -207,9 +208,4 @@ func movedApprovalArtifacts(
 	return byID, nil
 }
 
-type DocumentWriteAdvice struct {
-	*displaymodel.DocumentBlocks
-	*displaymodel.EditBlocks
-	SupersededApproval   *displaymodel.SupersededApproval   `json:"superseded_approval,omitempty"`
-	MovedApprovalRequest *displaymodel.MovedApprovalRequest `json:"moved_approval_request,omitempty"`
-}
+type DocumentWriteAdvice = documents.DocumentWriteAdvice

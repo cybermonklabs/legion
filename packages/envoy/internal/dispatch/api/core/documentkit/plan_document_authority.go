@@ -52,7 +52,6 @@ func PlanDocumentWriteRefusal(ctx context.Context, q core.Queryer, writer core.I
 }
 
 func (s *Server) RequirePlanDocumentWrite(r *http.Request, tx pgx.Tx, artifact model.Artifact, author model.Actor) error {
-	ctx := r.Context()
 	caller, _, ok := core.AdmittedCallerOf(r)
 	if !ok {
 		return core.ErrNoAdmittedCaller
@@ -61,6 +60,11 @@ func (s *Server) RequirePlanDocumentWrite(r *http.Request, tx pgx.Tx, artifact m
 	if err != nil {
 		return err
 	}
+	return RequirePlanWriteBy(r.Context(), tx, artifact, writer)
+}
+
+// RequirePlanWriteBy is RequirePlanDocumentWrite for a writer that the caller has made.
+func RequirePlanWriteBy(ctx context.Context, tx pgx.Tx, artifact model.Artifact, writer core.IssueWriter) error {
 	managed, err := PlanDocumentWriteRefusal(ctx, tx, writer, artifact)
 	if err != nil || !managed {
 		return err

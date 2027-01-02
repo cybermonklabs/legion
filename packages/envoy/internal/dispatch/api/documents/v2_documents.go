@@ -353,10 +353,6 @@ func (s *Server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request,
 	conversationkit.Of(s.Server).ValidateAndWriteComment(w, r, owner, core.V2Body[core.CommentInput](r), recovery)
 }
 
-func (s *Server) editArtifactV2(w http.ResponseWriter, r *http.Request) {
-	s.ApplyEdits(w, r, core.V2Body[documentkit.EditArtifactInput](r), core.V2BodyBytes(r), model.RemovalNeedsToken)
-}
-
 func (s *Server) createArtifactPlanReviewV2(w http.ResponseWriter, r *http.Request) {
 	s.recordPlanReview(w, r, core.V2Body[CreatePlanReviewInput](r))
 }

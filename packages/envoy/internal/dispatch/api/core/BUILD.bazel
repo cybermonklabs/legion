@@ -349,7 +349,6 @@ go_library(
         "v2_logs.go",
         "v2_me.go",
         "v2_projects.go",
-        "v2_refusals.go",
         "v2_threads.go",
         "visible_sessions.go",
         "wirekit_names.go",

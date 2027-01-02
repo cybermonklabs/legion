@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch serves `POST /api/v2/artifacts/{id}/edits` as a Huma operation of the module `documents`, in place of a row of its route table. An edit that Dispatch takes is answered as before, and so is each refusal of what it asks for. A fault in the request's own form is `400 INVALID_INPUT` in place of `INVALID_JSON` or `INVALID_QUERY`. A body that names a member twice is refused, and a member whose name is in the wrong case counts as unknown.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-10464

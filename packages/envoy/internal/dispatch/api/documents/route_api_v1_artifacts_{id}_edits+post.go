@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchops/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -32,7 +33,7 @@ var RoutePostV1ArtifactsIdEdits = core.DeclareRoute(core.RouteDecl{
 		"and be longer than before. It also refuses an increase in rendered Markdown weight if the result " +
 		core.RouteDescriptionNumbers.Sprintf("exceeds %d weighted elements. ", pmdoc.MaxDocumentElements) +
 		"These Markdown size refusals return 413 CAP_EXCEEDED, put the reason in error and write nothing. " +
-		editDecodeCapDescription + " Other decode-cap refusals return 413 CAP_EXCEEDED and write nothing. " +
+		documents.EditDecodeCapDescription + " Other decode-cap refusals return 413 CAP_EXCEEDED and write nothing. " +
 		core.PlanDocumentWriteText("An edit of") + " " +
 		core.PointerIndexOwedDescription,
 	Handler:       func(s *core.Server, w http.ResponseWriter, r *http.Request) { Of(s).EditArtifact(w, r) },

@@ -90,19 +90,6 @@ func FitsIntegerColumn[N int | int64](number N) bool {
 	return number <= MaxIntegerColumn
 }
 
-// EditArtifactResponseV2 is the answer to an edit on /api/v2. The document's token lets its reader remove
-// any text of the document, so only a sender that proved a read of the document gets it.
-type EditArtifactResponseV2 struct {
-	Applied         int                           `json:"applied"`
-	Changed         bool                          `json:"changed"`
-	LostOps         []int                         `json:"lost_ops"`
-	Token           string                        `json:"token,omitempty" description:"The document's token after the edit. Absent unless the edit carried the document's token in precondition.document."`
-	UnchangedOps    []int                         `json:"unchanged_ops"`
-	Version         *model.Version                `json:"version"`
-	Written         string                        `json:"written"`
-	UnguardedBlocks []model.EditBlockPrecondition `json:"unguarded_blocks,omitempty"`
-}
-
 func ArtifactIssueKey(artifact model.Artifact) string {
 	if artifact.IssueKey == nil {
 		return ""
