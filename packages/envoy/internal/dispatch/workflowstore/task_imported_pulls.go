@@ -84,7 +84,7 @@ func ImportedPullsToRead(ctx context.Context, q store.Queryer, issue string) ([]
 }
 
 func (w *TaskWorkflow) convertedMergerOccupies(source *TaskAttempt) bool {
-	pull := ResultPullRequest(source)
+	pull := w.RecordedResultPull(source)
 	if pull == nil {
 		return false
 	}
