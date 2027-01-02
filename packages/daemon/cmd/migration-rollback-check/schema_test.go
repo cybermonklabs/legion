@@ -784,7 +784,8 @@ func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *te
 // that a string creates, also on a table that the string then moves to public. Their controls pass: a
 // PRIMARY KEY of a new name, one of a temporary table, and one of a temporary table that a string
 // creates. A previous daemon with no Go source, with only a test file, or with only a Go file under
-// testdata, fails the check, which then cannot read these names.
+// testdata, fails the check, which then cannot read these names. A case says whether the previous
+// release has the Go source, and the error that check fails with, if any.
 func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 	const previous = daemon + "/internal/store/migrations/20260101000000_previous.up.sql"
 	const source = "package store\n\n" +
@@ -831,12 +832,10 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 	refuses := func(name string) []refusal { return []refusal{{"CREATE", table(name), createsRunTimeName(name)}} }
 	for _, tc := range []struct {
 		name, sql string
-		// source is whether the previous release has the Go source.
-		source  bool
-		refused []refusal
-		// want is an error that check fails with.
-		want  string
-		extra map[string]string
+		source    bool
+		refused   []refusal
+		want      string
+		extra     map[string]string
 	}{
 		{"a table of the name of an index that the previous daemon builds", architect, true, []refusal{{"CREATE", architect, createsRunTimeName("claims_architect")}}, "", nil},
 		{"a table of the name of another index that it builds", stopped, true, []refusal{{"CREATE", stopped, createsRunTimeName("claims_release_stopped")}}, "", nil},
@@ -947,14 +946,14 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 // or renames a constraint of a table in public to that name, which PostgreSQL gives the index of a
 // PRIMARY KEY, UNIQUE or EXCLUDE constraint too. Each statement refuses for its own reason too, so the
 // test wants its refusal to hold the reason of a name that the previous daemon gives at run time. Their
-// controls, the same statements with a new name, refuse without that reason.
+// controls, the same statements with a new name, refuse without that reason. A case gives the name
+// whose reason its refusal holds, or none.
 func TestARenameOrAMoveToANameThePreviousDaemonGivesAtRunTimeRefusesForIt(t *testing.T) {
 	const previous = daemon + "/internal/store/migrations/20260101000000_previous.up.sql"
 	const source = "package store\n\nconst build = `create index concurrently if not exists claims_architect on claims (token)`\n"
 	for _, tc := range []struct {
 		name, sql string
-		// gives is the name whose reason the refusal holds, or "" for none.
-		gives string
+		gives     string
 	}{
 		{"a rename of a table", "create table probe (id integer);\nalter table probe rename to claims_architect;", "claims_architect"},
 		{"control: a rename of a table to a new name", "create table probe (id integer);\nalter table probe rename to probe_renamed;", ""},

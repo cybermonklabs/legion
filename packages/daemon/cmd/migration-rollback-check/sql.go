@@ -1060,10 +1060,11 @@ func previousNames(files map[string]string) (map[string]bool, error) {
 }
 
 // publicNames applies one statement of a previous migration to names, the relations and types in
-// public; to indexes, the table of each index that a CREATE INDEX or a named PRIMARY KEY, UNIQUE or
-// EXCLUDE constraint made, and of each sequence that an identity column named with SEQUENCE NAME, by
-// the schema and the name of the index or the sequence; and to temporary, the relations and types that
-// the migration made in pg_temp. It adds each name that the statement creates, or renames or moves a
+// public; to indexes, the table of each index that a CREATE INDEX made, and of each index of a named
+// PRIMARY KEY, UNIQUE or EXCLUDE constraint and each sequence that an identity column named with
+// SEQUENCE NAME that a CREATE TABLE or an ALTER TABLE made with its table (createdRelations), by the
+// schema and the name of the index or the sequence; and to temporary, the relations and types that the
+// migration made in pg_temp. It adds each name that the statement creates, or renames or moves a
 // relation or type to, with no schema or in public, and removes each that it drops, renames or moves
 // away. A name with no schema that temporary holds is the one in pg_temp, which PostgreSQL searches
 // first, so a DROP, rename or move of it, or an index on it, leaves public as it is. Such an index or
@@ -1156,9 +1157,6 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 			remove(schema, index[1])
 		}
 	}
-	// own records the index or sequence schema.name, which goes with its table, table, and adds its name,
-	// unless its schema has that name already, where the statement fails or, with IF NOT EXISTS, does
-	// nothing.
 	own := func(schema, name, table string) {
 		_, indexed := indexes[[2]string{schema, name}]
 		taken := indexed || schema == "public" && names[name] || schema == "pg_temp" && temporary[name]
@@ -1167,9 +1165,6 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 			add(schema, name)
 		}
 	}
-	// owned records what a CREATE TABLE or an ALTER TABLE creates with its table rel (createdRelations):
-	// the index of each named PRIMARY KEY, UNIQUE or EXCLUDE constraint, and the sequence that an
-	// identity column names with SEQUENCE NAME.
 	owned := func(rel *pgquery.RangeVar) {
 		for _, created := range createdRelations(stmt, temporary) {
 			if created.name != rel.GetRelname() || created.schema != rel.GetSchemaname() {
