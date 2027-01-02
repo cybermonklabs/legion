@@ -22,6 +22,7 @@ import {
   createComment,
   createIssue,
   createProject,
+  listMyReplies,
   patchIssue,
   requestApproval,
   rewriteAsk,
@@ -729,12 +730,16 @@ async function seedTitled(
     ask("a question", question.id),
     ask("a decision", decision.id),
     ask("an approval", approval.id),
-    {
-      ...ask("a question's thread", asked.id),
-      card: "article",
-      dismisses: true,
-      row: replyRowId(asked.id),
-    },
+    ...(owned
+      ? []
+      : [
+          {
+            ...ask("a question's thread", asked.id),
+            card: "article",
+            dismisses: true,
+            row: replyRowId(asked.id),
+          },
+        ]),
     {
       ...ask("a thread", thread),
       assigns: false,
@@ -975,12 +980,23 @@ const TITLE_WIDTHS = [1024, 1146, 1440, 1920, 2560] as const;
 
 for (const of of ["an issue with no owner", "an issue with no priority"]) {
   for (const pointer of ["mouse", "finger"] as const) {
-    // SLOW(>=2s): ten items seeded, the five of one issue each opened once with one pointer and read at five widths.
+    // SLOW(>=2s): nine items seeded, the five or four of one issue each opened once with one pointer and read at five widths.
     test(`a long title keeps at least 30% of the head on its one line, with every control beside it, in the reading pane from 1024 to 2560 px, on ${of}, with a ${pointer}`, async ({
       browser,
     }, testInfo) => {
       const items = (await seedLongTitles()).filter(({ at }) => at.endsWith(` of ${of}`));
-      expect(items.length, `the items seeded on ${of}`).toBe(5);
+      expect(items.length, `the items seeded on ${of}`).toBe(
+        of === "an issue with no owner" ? 5 : 4
+      );
+      const listed = ((await listMyReplies({ kind: ["reply"] })).rows ?? []).map(
+        ({ thread_id }) => thread_id
+      );
+      expect(
+        items
+          .filter(({ row, thread }) => row === replyRowId(thread) && !listed.includes(thread))
+          .map(({ at }) => at),
+        `the Reply threads seeded on ${of} that the Reply list leaves out, so that the reading pane opens another item`
+      ).toEqual([]);
       const numbers: Record<string, number> = {};
       const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
       try {
@@ -1811,7 +1827,7 @@ const HEAD_PLACES = {
   urgency: "[data-ask-head-urgency]",
 } as const;
 
-// SLOW(>=2s): ten items seeded, the asks nobody owns each opened at two widths until nothing is redrawn for a second.
+// SLOW(>=2s): nine items seeded, the asks nobody owns each opened at two widths until nothing is redrawn for a second.
 test("nothing in the head of an ask nobody owns moves between its first drawing and the settled one, with Assign to me beside Snooze and in More", async ({
   page,
 }, testInfo) => {
