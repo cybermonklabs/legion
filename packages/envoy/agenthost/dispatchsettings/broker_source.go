@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"regexp"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -23,6 +24,16 @@ type subjectSource interface {
 type personSource interface {
 	subjectSource
 	person() string
+}
+
+type spendingSource interface {
+	subjectSource
+	spend(ctx context.Context, leastLife time.Duration, trade func(subjectToken) error) error
+}
+
+type keyedSource interface {
+	key() (*dpopKey, error)
+	thumbprint() (string, error)
 }
 
 type jsNamedError interface {

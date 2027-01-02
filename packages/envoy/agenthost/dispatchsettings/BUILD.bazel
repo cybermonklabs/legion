@@ -4,6 +4,7 @@ go_library(
     name = "dispatchsettings",
     srcs = [
         "broker.go",
+        "broker_devicelogin_stub.go",
         "broker_dpop.go",
         "broker_errors.go",
         "broker_keys.go",
