@@ -924,6 +924,8 @@ func MeaningQueueCancelsForTest(v *meaningQueue) *[]context.CancelFunc { return 
 
 func MeaningQueueChangedForTest(v *meaningQueue) **sync.Cond { return &v.changed }
 
+var MeaningQueueAnswersForTest = (*meaningQueue).answers
+
 var MeaningQueueDegradedForTest = (*meaningQueue).degraded
 
 func MeaningQueueHelpersHeldForTest(v *meaningQueue) *atomic.Int64 { return &v.helpersHeld }
@@ -1037,10 +1039,13 @@ type MeaningItemFieldsForTest struct {
 	Project string
 	Copies  int64
 	Cold    bool
+	// Untested makes a walk or an exact read that runs no test on its rows, and Rows are what an item of a part reads.
+	Untested bool
+	Rows     []meaningRow
 }
 
 func NewMeaningItemForTest(f MeaningItemFieldsForTest) *meaningItem {
-	return &meaningItem{kind: f.Kind, arm: f.Arm, project: f.Project, copies: f.Copies, cold: f.Cold}
+	return &meaningItem{kind: f.Kind, arm: f.Arm, project: f.Project, copies: f.Copies, cold: f.Cold, untested: f.Untested, rows: f.Rows}
 }
 
 type MeaningItemAnswerFieldsForTest struct {
@@ -1331,6 +1336,8 @@ var MeaningVectorReachedForTest = meaningVectorReached
 var MeaningVectorReadProjectsForTest = meaningVectorReadProjects
 
 const MeaningVectorRowsBatchForTest = meaningVectorRowsBatch
+
+const MeaningRowsItemForTest = meaningRowsItem
 
 const MeaningWalkItemForTest = meaningWalkItem
 

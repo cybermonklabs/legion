@@ -129,6 +129,7 @@ go_test(
         "search_kind_test.go",
         "search_meaning_before_arms_test.go",
         "search_meaning_bound_test.go",
+        "search_meaning_cut_first_test.go",
         "search_meaning_fill_record_test.go",
         "search_meaning_filtered_admission_test.go",
         "search_meaning_filtered_budget_test.go",
