@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
-// idleLauncherRuns says that the launcher runs the claim, and that its agent is idle with its session open.
 func idleLauncherRuns(c supervise.Claim) *taskwayRuns {
 	runs := launcherRuns([]supervise.Claim{c})
 	runs.agents.Took(c.Token, taskway.AgentState{Connection: 1, Generation: c.Generation, Session: c.Session, Conversation: c.Session})

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
 func (s *supervision) reconcilePodUpdates(ctx context.Context, claims []supervise.Claim) {
@@ -330,7 +331,7 @@ func (s *supervision) roundTerms(group []supervise.Claim, round string) string {
 }
 
 func (s *supervision) completePodUpdate(ctx context.Context, issue string, snapshot, group []supervise.Claim, round, pod, reasons string, clock roundClock) (*podReplacement, bool) {
-	reading := s.readReplacement(group, round, clock)
+	reading := s.readReplacement(ctx, group, round, clock)
 	switch reading.wait {
 	case waitsForPause:
 		s.log.Info("supervise: a project's pause holds the pod of this update round; the replacement waits for the hold to end",
@@ -373,12 +374,13 @@ type replacementReading struct {
 
 // roundHolds are what keep the pod of an update round, each with no time limit. A started agent keeps
 // it while its task is unfinished, between turns and in a declared wait too (unfinishedTask), whether
-// the role uses the plugin or the launcher runs it. A turn, a machine's decision and the background work
-// a role that uses the plugin reports keep it as well. An agent that the launcher runs keeps it in a
-// turn and until the end of its last turn has come, which the launcher sends only after Dispatch
-// answered each report that the turn saved; a launcher says in its state whether it still holds such
-// an end, so a daemon that restarted keeps the pod for it too. Until its launcher has said its state to
-// this daemon, as after a restart, such an agent keeps it as a turn would.
+// the role uses the plugin or the launcher runs it. A turn, a machine's decision and background work
+// keep it as well: the work a role that uses the plugin reports, and a job of an agent that the launcher
+// runs, which its launcher is asked for. An agent that the launcher runs keeps it in a turn and until the
+// end of its last turn has come, which the launcher sends only after Dispatch answered each report that
+// the turn saved; a launcher says in its state whether it still holds such an end, so a daemon that
+// restarted keeps the pod for it too. Until its launcher has said its state to this daemon, as after a
+// restart, and while its launcher does not say whether a job runs, such an agent keeps it as a turn would.
 type roundHolds struct {
 	tasks      []string
 	deciding   []string
@@ -418,7 +420,7 @@ func (h roundHolds) refusal() string {
 		named = append(named, "the turn of "+strings.Join(h.working, ", ")+" runs now")
 	}
 	if len(h.unread) > 0 {
-		named = append(named, "the launcher of "+strings.Join(h.unread, ", ")+" has not said to this daemon whether a turn runs")
+		named = append(named, "the launcher of "+strings.Join(h.unread, ", ")+" has not said to this daemon whether a turn or a background job runs")
 	}
 	if len(h.reports) > 0 {
 		named = append(named, "the launcher of "+strings.Join(h.reports, ", ")+" holds the end of a turn that this daemon has not saved, "+
@@ -430,8 +432,9 @@ func (h roundHolds) refusal() string {
 	return strings.Join(named, "; ")
 }
 
-func (s *supervision) readRoundHolds(group []supervise.Claim, round string, clock roundClock) roundHolds {
+func (s *supervision) readRoundHolds(ctx context.Context, group []supervise.Claim, round string, clock roundClock) roundHolds {
 	holds := roundHolds{working: workingClaims(group)}
+	var idle []supervise.Claim
 	for _, c := range group {
 		name := roundClaimName(c.Role, c.Token)
 		if m, ok := s.supervisor.Machine(c.Token); ok && m.Deciding() != nil {
@@ -449,6 +452,8 @@ func (s *supervision) readRoundHolds(group []supervise.Claim, round string, cloc
 				holds.unread = append(holds.unread, name)
 			case clock.runs.owesTurnEnd(c.Token, c.Generation):
 				holds.reports = append(holds.reports, name)
+			case runsInItsPod(c) && clock.runs.sessionOpen(c.Token, c.Generation):
+				idle = append(idle, c)
 			}
 			continue
 		}
@@ -456,6 +461,18 @@ func (s *supervision) readRoundHolds(group []supervise.Claim, round string, cloc
 			holds.reports = append(holds.reports, name)
 		}
 		holds.background.weigh(c)
+	}
+	launcher, answers := s.runtime.(agentAdmissions)
+	if !answers || holds.hold() {
+		return holds
+	}
+	for _, c := range idle {
+		run, _ := clock.runs.livingRun(c.Token)
+		if err := holds.background.weighLaunched(ctx, launcher, c, run); err != nil && !errors.Is(err, runtime.ErrOrderNotTaken) {
+			s.log.Warn("supervise: the launcher did not say whether its idle agent runs a background job, so the pod of the update round is kept",
+				"claim", c.Token, "generation", c.Generation, "round", round, "error", err)
+			holds.unread = append(holds.unread, roundClaimName(c.Role, c.Token))
+		}
 	}
 	return holds
 }
@@ -508,7 +525,7 @@ func (c roundClock) held() bool {
 	return c.paused
 }
 
-func (s *supervision) readReplacement(group []supervise.Claim, round string, clock roundClock) replacementReading {
+func (s *supervision) readReplacement(ctx context.Context, group []supervise.Claim, round string, clock roundClock) replacementReading {
 	through, reached := podProcess(group, round)
 	switch {
 	case !reached:
@@ -516,7 +533,7 @@ func (s *supervision) readReplacement(group []supervise.Claim, round string, clo
 	case clock.held():
 		return replacementReading{wait: waitsForPause}
 	}
-	if holds := s.readRoundHolds(group, round, clock); holds.hold() {
+	if holds := s.readRoundHolds(ctx, group, round, clock); holds.hold() {
 		return replacementReading{wait: waitsForHolds, holds: holds}
 	}
 	if _, split := groupPod(group); split {
@@ -565,7 +582,7 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 		return
 	}
 	group := s.noticeGroup(claimsOf(claims, issue))
-	reading := s.readReplacement(group, round, s.roundClockNow())
+	reading := s.readReplacement(ctx, group, round, s.roundClockNow())
 	switch reading.wait {
 	case waitsForPause:
 		s.log.Info("supervise: a project's pause holds this update round's pod now the sweep has reached its replacement; nothing was replaced and the round stays open",
@@ -873,7 +890,7 @@ func (s *supervision) readReplacementEligibility(ctx context.Context, issue, rou
 	if turned := turnsSince(group, at); len(turned) > 0 {
 		return nil, fmt.Errorf("%w: %s started a turn after the replacement decision began", errReplacementNotDue, strings.Join(turned, ", "))
 	}
-	if holds := s.readRoundHolds(group, round, clock); holds.hold() {
+	if holds := s.readRoundHolds(ctx, group, round, clock); holds.hold() {
 		return nil, fmt.Errorf("%w: %s", errReplacementNotDue, holds.refusal())
 	}
 	return group, nil
@@ -1056,7 +1073,7 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	// Each other claim that records a process in the pod keeps it above. What the launching claim's own
 	// run left there keeps it as at a sweep, as the end of a turn that its launcher still holds for a
 	// report with no final answer; its decision is this launch and holds nothing.
-	held := s.readRoundHolds(launching, round, clock)
+	held := s.readRoundHolds(ctx, launching, round, clock)
 	held.deciding = nil
 	if held.hold() {
 		return s.keepAtLaunch(issue, round, token, held.refusal())
@@ -2226,8 +2243,9 @@ func workingClaims(group []supervise.Claim) []string {
 }
 
 // backgroundHold is the background work that the last activity report of a role that uses the plugin
-// names. A report that has not come holds nothing: only work that a report names holds the pod, so a
-// role whose plugin never reports after a turn keeps no pod without limit.
+// names, and what the launcher of an idle agent says that the agent runs. A report that has not come
+// holds nothing: only work that a report names holds the pod, so a role whose plugin never reports after
+// a turn keeps no pod without limit.
 type backgroundHold struct {
 	running map[string][]string
 }
@@ -2257,10 +2275,32 @@ func (h *backgroundHold) weigh(c supervise.Claim) {
 	if c.RunsNothing() || c.ActivityAt.IsZero() || !c.ActivityBackground {
 		return
 	}
+	h.add(c, c.ActivityKinds)
+}
+
+func (h *backgroundHold) weighLaunched(ctx context.Context, launcher agentAdmissions, c supervise.Claim, run taskway.Run) error {
+	status, err := readAdmission(ctx, launcher, c.Token, run)
+	if err != nil {
+		return err
+	}
+	var kinds []string
+	if status.TurnOpen {
+		kinds = append(kinds, "turn")
+	}
+	if status.JobsRunning {
+		kinds = append(kinds, "job")
+	}
+	if len(kinds) > 0 {
+		h.add(c, kinds)
+	}
+	return nil
+}
+
+func (h *backgroundHold) add(c supervise.Claim, kinds []string) {
 	if h.running == nil {
 		h.running = map[string][]string{}
 	}
-	h.running[roundClaimName(c.Role, c.Token)] = c.ActivityKinds
+	h.running[roundClaimName(c.Role, c.Token)] = kinds
 }
 
 func podProcess(group []supervise.Claim, round string) (supervise.Claim, bool) {

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
@@ -30,7 +29,7 @@ type issuePods interface {
 	IssueSandbox(issue string) (name string, present bool)
 	runtime.IssuePodReader
 	runtime.IssueVolumeReader
-	AgentAdmission(ctx context.Context, token claim.Token, podUID string, generation uint64) (shimwire.LauncherAdmissionStatus, error)
+	agentAdmissions
 }
 
 var _ issuePods = (*sandbox.Runtime)(nil)
@@ -169,7 +168,7 @@ func (w *workflowRuntime) launcherSaysWork(ctx context.Context, agent launcherAg
 	if !w.agentRuns.stateTold(agent.token, agent.run.Generation) || w.agentRuns.owesTurnEnd(agent.token, agent.run.Generation) {
 		return claim.WorkUnreported
 	}
-	status, err := w.idleRuntime.AgentAdmission(ctx, agent.token, agent.run.PodUID, agent.run.Generation)
+	status, err := readAdmission(ctx, w.idleRuntime, agent.token, agent.run)
 	switch {
 	case err != nil:
 		w.log.Warn("left pod close: the launcher did not say whether its agent still works, so the pod is kept",

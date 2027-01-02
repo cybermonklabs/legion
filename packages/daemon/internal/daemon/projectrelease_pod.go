@@ -27,8 +27,8 @@ func (r *projectReleaser) takePod(ctx context.Context, run *releaseRun, pod *rel
 }
 
 // releaseHolds are what keep a pod from the release's stop. A started agent's unfinished task keeps it
-// with no time limit (unfinishedTask); a turn and the background work a role reports keep it up to the
-// release's bound, when the stop cuts them.
+// with no time limit (unfinishedTask); a turn and background work, which a role reports or the launcher of
+// an idle agent says, keep it up to the release's bound, when the stop cuts them.
 type releaseHolds struct {
 	tasks      []string
 	inTurn     bool
@@ -127,11 +127,23 @@ func (r *projectReleaser) logHold(run *releaseRun, pod *releasePod, held release
 
 func (r *projectReleaser) background(ctx context.Context, claims []supervise.ClaimView) backgroundHold {
 	var hold backgroundHold
+	launcher, answers := r.pods.(agentAdmissions)
 	for _, view := range claims {
 		if view.Locator == nil || view.Gone() {
 			continue
 		}
 		c := view.Claim
+		if r.agentRuns.ordered(c.Token, c.Generation) {
+			if !answers || !r.agentRuns.sessionOpen(c.Token, c.Generation) {
+				continue
+			}
+			run, _ := r.agentRuns.livingRun(c.Token)
+			if err := hold.weighLaunched(ctx, launcher, c, run); err != nil {
+				r.log.Warn("project release: the launcher did not say whether its idle agent runs a background job; the claim counts as one with no report, which holds nothing",
+					"claim", c.Token, "generation", c.Generation, "error", err)
+			}
+			continue
+		}
 		report, _, err := r.store.ClaimActivity(ctx, c.Token, c.Generation)
 		if err != nil {
 			r.log.Warn("project release: read the activity report of a claim of the pod; the claim counts as one with no report, which holds nothing",
