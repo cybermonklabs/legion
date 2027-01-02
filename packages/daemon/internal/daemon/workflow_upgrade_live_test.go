@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/ciphertest"
@@ -42,7 +43,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
-	"github.com/google/uuid"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -77,10 +77,11 @@ type releasedAgent struct {
 // TestAnUpgradeKeepsTheRunningWorkOfTheEarlierBuildLive runs legion-v35.2.2 (build A) until a child of a
 // waiting parent has a registered plan whose implementation has reported and whose review is live and waits
 // on a deadline. Dispatch is upgraded, and the candidate (build B) boots over A's store. The import of the
-// child is held at its Dispatch commit while the live reviewer reports, B stops, and the import is rolled
-// back. B boots again, Dispatch commits the import and its answer is lost on the way. B boots twice more: the
-// replay gets the first answer, the review report is used once, the next task starts once, and the
-// identities, the history, the deadline and the accepted result match what A recorded.
+// child is held at its Dispatch commit while the live reviewer reports under its original attempt, and B
+// stops with its import call open. B boots again, Dispatch answers the import and its answer is lost on the
+// way. B boots twice more: each replay gets the answer of the one import Dispatch committed, nothing is
+// imported twice, the live reviewer is not started again, and the identities, the history and the deadline
+// match what A recorded.
 func TestAnUpgradeKeepsTheRunningWorkOfTheEarlierBuildLive(t *testing.T) {
 	u := earlierTree(t, true)
 	a, w, relay := u.a, u.child, u.relay
@@ -138,8 +139,8 @@ func TestAnUpgradeKeepsTheRunningWorkOfTheEarlierBuildLive(t *testing.T) {
 	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool { return !held() }) {
 		t.Fatal("the held import transaction did not end when B stopped")
 	}
-	if _, found := taskAttemptOf(u.snapshot(w), u.source.run); found || len(u.dispatchRows(`select issue_key from workflow_task_imports where issue_key = $1`, w)) != 0 {
-		t.Fatalf("the interrupted import of %s left its import or the original review %s in Dispatch", w, u.source.run)
+	if imported := u.rows(`select (imported_at is not null)::text from task_workflow_imports where issue = $1`, w); len(imported) != 1 || imported[0] != "false" {
+		t.Fatalf("B recorded the import of %s that it stopped before it had an answer: %v", w, imported)
 	}
 	release()
 	relay.dropImport.Store(true)
@@ -173,15 +174,40 @@ func TestAnUpgradeKeepsTheRunningWorkOfTheEarlierBuildLive(t *testing.T) {
 			t.Fatalf("recovery %d: B did not receive the answer of the import of %s", recovery, w)
 		}
 		answered = relay.answers(w)
-		if kept := u.source.attemptIn(t, u.snapshot(w)); !u.source.launchedOnce(kept, u.reviewer.session) {
+		var kept dispatch.WorkflowAttempt
+		if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool {
+			kept = u.source.attemptIn(t, u.snapshot(w))
+			return u.source.launchedOnce(kept, u.reviewer.session)
+		}) {
 			t.Fatalf("recovery %d: the original review %s lost its launch %d of %s: %+v", recovery, u.source.run, u.source.launch, u.reviewer.session, kept)
+		}
+		if reviews := slices.DeleteFunc(slices.Clone(u.snapshot(w).Attempts), func(at dispatch.WorkflowAttempt) bool { return at.Task != original.Task }); len(reviews) != 1 {
+			t.Fatalf("recovery %d: the task %s of %s holds the attempts %+v, want the original review %s alone", recovery, original.Task, w, reviews, u.source.run)
 		}
 		b.stop()
 	}
 	if got := launchesOf(rt, u.reviewer.token); len(got) != 0 {
 		t.Errorf("B started the live reviewer of %s again: %+v", w, got)
 	}
-	if len(answered) < 2 || slices.ContainsFunc(answered[1:], func(replayed string) bool { return replayed != answered[0] }) {
+	stored := u.dispatchRows(`select jsonb_build_object('import_id', import_id, 'plan_id', plan_id)::text from workflow_task_imports where issue_key = $1`, w)
+	if len(stored) != 1 {
+		t.Fatalf("Dispatch holds the imports %v of %s, want one", stored, w)
+	}
+	type receipt struct {
+		ImportID string `json:"import_id"`
+		PlanID   string `json:"plan_id"`
+	}
+	var first receipt
+	if err := json.Unmarshal([]byte(stored[0]), &first); err != nil || first.ImportID == "" || first.PlanID == "" {
+		t.Fatalf("read the import of %s that Dispatch committed: %s: %v", w, stored[0], err)
+	}
+	for i, replayed := range answered {
+		var got receipt
+		if err := json.Unmarshal([]byte(replayed), &got); err != nil || got != first {
+			t.Errorf("answer %d of the import of %s is %s, want the receipt %+v of the import Dispatch committed", i+1, w, replayed, first)
+		}
+	}
+	if len(answered) < 3 || slices.ContainsFunc(answered[1:], func(replayed string) bool { return replayed != answered[0] }) {
 		t.Errorf("the replays of the import of %s answered %q, want each the first committed answer", w, answered)
 	}
 	u.step("done")
@@ -189,9 +215,10 @@ func TestAnUpgradeKeepsTheRunningWorkOfTheEarlierBuildLive(t *testing.T) {
 
 // TestTheUpgradedStoreServesTheWaitingTreeAndBothClientsLive boots the candidate (build B) once over the
 // store that build A left, with Dispatch upgraded. It reads the parent link and the child's view of its
-// original work, starts an unrelated new issue, repeats the takes of the running, finished and unstarted
-// tasks and the report of the live reviewer, refuses an equivalent fresh selection and positional plan writes
-// of a new generation with plan and custody unchanged.
+// original work, starts an unrelated new issue, and repeats the takes of the running, finished and unstarted
+// tasks. Positional plan writes of a new generation are refused with plan and custody unchanged. Once the
+// imported team run holds the plan task, a fresh selection of the equivalent plan is refused, and the imported
+// plan keeps its running review.
 func TestTheUpgradedStoreServesTheWaitingTreeAndBothClientsLive(t *testing.T) {
 	u := earlierTree(t, false)
 	a, w, p := u.a, u.child, u.parent
@@ -313,18 +340,44 @@ func TestTheUpgradedStoreServesTheWaitingTreeAndBothClientsLive(t *testing.T) {
 			t.Errorf("the positional plan write of a new generation through %s answered %d %s, want 400 PLAN_INPUT", version, status, body)
 		}
 	}
-	fresh := uuid.NewString()
-	status, body := dispatchAnswerWithClient(t, daemonClient, a.board.base, http.MethodPut, "/api/v2/issues/"+w+"/plans/"+fresh,
-		map[string]any{"actor": map[string]string{"kind": "session", "id": dispatch.DaemonSession(cfg.Project)}, "source": "default",
-			"generation": child.Plan.Generation, "tasks": []map[string]any{{"id": "build", "role": "implementer", "merges": false},
-				{"id": "docs", "role": "implementer", "merges": false}}},
-		func(*http.Request) {})
-	u.step("fresh selection at Dispatch = %d %s", status, body)
-	if status != http.StatusForbidden && status != http.StatusConflict {
-		t.Errorf("Dispatch answered the fresh selection %s of %s while its imported plan runs with %d %s, want 403 or 409", fresh, w, status, body)
-	}
 	if after := u.custody(w); after != held {
 		t.Errorf("the refused writes changed the plan or custody of %s:\nbefore %s\nafter  %s", w, held, after)
+	}
+	if child.PlanTask == nil {
+		t.Fatalf("the imported workflow of %s shows no plan task", w)
+	}
+	status, body := dispatchAnswerWithClient(t, daemonClient, a.board.base, http.MethodPost, "/api/v2/issues/"+w+"/tasks/"+url.PathEscape(child.PlanTask.ID)+"/take",
+		map[string]any{"team_run": original.TeamRun, "request_id": uuid.NewString(), "readiness_revision": child.PlanTask.ReadinessRevision}, func(*http.Request) {})
+	u.step("take of the plan task by the imported team run = %d %s", status, body)
+	if status != http.StatusOK {
+		t.Fatalf("Dispatch refused the take of the plan task of %s by its imported team run %s: %d %s", w, original.TeamRun, status, body)
+	}
+	selected := u.custody(w)
+	var equivalent []map[string]any
+	for _, task := range child.Plan.Tasks {
+		needs := task.Needs
+		if needs == nil {
+			needs = []string{}
+		}
+		equivalent = append(equivalent, map[string]any{"id": task.ID, "role": task.Role, "needs": needs, "attests": task.Attests, "merges": false})
+	}
+	fresh := uuid.NewString()
+	status, body = dispatchAnswerWithClient(t, daemonClient, a.board.base, http.MethodPut, "/api/v2/issues/"+w+"/plans/"+fresh,
+		map[string]any{"actor": map[string]string{"kind": "session", "id": dispatch.DaemonSession(cfg.Project)}, "source": child.Plan.Source,
+			"artifact_id": child.Plan.ArtifactID, "version": child.Plan.Version, "generation": child.Plan.Generation, "tasks": equivalent},
+		func(*http.Request) {})
+	u.step("fresh selection of the equivalent plan = %d %s", status, body)
+	if status != http.StatusForbidden {
+		t.Errorf("Dispatch answered the fresh selection %s of %s while its plan task is held with %d %s, want 403", fresh, w, status, body)
+	}
+	if after := u.custody(w); after != selected {
+		t.Errorf("the refused selection changed the plan or custody of %s:\nbefore %s\nafter  %s", w, selected, after)
+	}
+	if stored := u.dispatchRows(`select id::text from workflow_nodes where kind = 'plan' and id::text = $1`, fresh); len(stored) != 0 {
+		t.Errorf("the refused selection stored the plan %s of %s", fresh, w)
+	}
+	if now := u.snapshot(w); now.Plan == nil || now.Plan.ID != child.Plan.ID || !slices.ContainsFunc(now.Tasks, func(s dispatch.WorkflowTaskSlot) bool { return s.Attempt == u.source.run }) {
+		t.Errorf("after the refused selection %s holds the plan %+v and the tasks %+v, want the imported plan %s with the original review %s", w, now.Plan, now.Tasks, child.Plan.ID, u.source.run)
 	}
 
 	u.step("done; spawns %v", spawnedClaims(rt))
@@ -588,6 +641,12 @@ func earlierTree(t *testing.T, relayed bool) *upgradeTree {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = u.pool.Close(context.Background()) })
+	if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
+		return len(u.rows(`select delivery_id::text from pending_task_deliveries where claim_token = $1 and confirmed_at is null`, string(u.reviewer.token))) == 0
+	}) {
+		a.dump("the source records", u.child, u.parent)
+		t.Fatalf("A did not record that its live reviewer %s took its task", u.reviewer.token)
+	}
 	if err := u.pool.QueryRow(t.Context(), `select r.record->>'id', c.generation from step_starts r join claims c on c.token = r.claim
 		where r.issue = $1 and r.role = 'reviewer' and r.run = 'open'`, u.child).Scan(&u.source.run, &u.source.launch); err != nil {
 		a.dump("the source records", u.child, u.parent)
@@ -718,7 +777,7 @@ func (a *releasedLegion) dump(when string, issues ...string) {
 		t.Fatal(err)
 	}
 	defer pool.Close(context.Background())
-	for _, table := range []string{"issues", "plan_tasks", "plan_steps", "step_starts", "claims", "declared_waits"} {
+	for _, table := range []string{"issues", "plan_tasks", "plan_steps", "step_starts", "claims", "declared_waits", "pending_task_deliveries"} {
 		var rows string
 		if err := pool.QueryRow(t.Context(), `select coalesce(jsonb_agg(to_jsonb(r))::text, '[]') from `+table+` r`).Scan(&rows); err != nil {
 			t.Logf("probe %s: read %s: %v", when, table, err)
