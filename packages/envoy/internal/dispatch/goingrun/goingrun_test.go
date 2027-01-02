@@ -662,3 +662,42 @@ func TestDispatchReasonKnowsEachReasonThisPackageWritesAndNoOther(t *testing.T) 
 		}
 	}
 }
+
+// TestAClaimRaisesTheShapeOfARunThePreviousReleaseQueued claims runs saved at shape 1, the shape of
+// the release before, which notes no sources. An Ask run and an Auto-review run with nothing stored
+// go to their mode's shape, so a build that claims only shape 1 takes neither once it waits again. A
+// run with a step saved at shape 1 keeps it, since nothing notes where that step came from.
+func TestAClaimRaisesTheShapeOfARunThePreviousReleaseQueued(t *testing.T) {
+	t.Parallel()
+	ctx, pool := t.Context(), storetest.Open(t).Pool
+	const previousShape = 1
+	for _, tc := range []struct {
+		name, mode string
+		saved      bool
+		want       int
+	}{
+		{"an Ask run with nothing stored", ModeAsk, false, AskShape},
+		{"an Auto-review run with nothing stored", ModeAutoReview, false, AutoReviewShape},
+		{"an Ask run with a step saved at shape 1", ModeAsk, true, previousShape},
+	} {
+		run := createTestRun(t, pool, "alice")
+		execTest(t, pool, `update going_runs set shape = $2, mode = $3 where id = $1`, run.ID, previousShape, tc.mode)
+		if tc.saved {
+			execTest(t, pool, `insert into going_run_steps (run_id, step, kind, body, note) values ($1, 1, 'model', '{}', 'Read')`, run.ID)
+		}
+		claimed := claimTestRun(t, pool, "head", run.ID)
+		if err := ReleaseClaim(ctx, pool, run.ID, claimed.LeaseToken); err != nil {
+			t.Fatal(err)
+		}
+		var shape int
+		if err := pool.QueryRow(ctx, `select shape from going_runs where id = $1`, run.ID).Scan(&shape); err != nil {
+			t.Fatal(err)
+		}
+		if claimed.Shape != tc.want || shape != tc.want {
+			t.Errorf("%s: the claim answered shape %d and the queued run holds %d; want %d", tc.name, claimed.Shape, shape, tc.want)
+		}
+		if err := Stop(ctx, pool, run.ID, atSignIn("alice"), "the next case"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
