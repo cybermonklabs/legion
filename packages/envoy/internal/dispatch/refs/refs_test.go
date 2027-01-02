@@ -446,25 +446,11 @@ func replaceAndStamp(t *testing.T, database *store.Store, fromKind, fromID, body
 	}
 }
 
-func recordReferenceEvents(t *testing.T, database *store.Store) (first, second int64) {
-	t.Helper()
-	for seq, id := range []*int64{&first, &second} {
-		if err := database.Pool.QueryRow(context.Background(), `
-			insert into events (seq, type, actor, payload, notify)
-			values ($1, 'comment.created', '{"kind":"user","id":"alice"}', '{}', false)
-			returning id
-		`, seq+1).Scan(id); err != nil {
-			t.Fatalf("record event %d: %v", seq+1, err)
-		}
-	}
-	return first, second
-}
-
 func TestReplaceReconcilesAndStampPreservesSurvivingProvenance(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	const comment = "00000000-0000-4000-8000-0000000000c1"
-	firstEvent, secondEvent := recordReferenceEvents(t, database)
+	const firstEvent, secondEvent = 1, 2
 	replaceAndStamp(t, database, "comment", comment, "see dispatch://CORE-1 and dispatch://CORE-1/ask/keep and dispatch://CORE-1/ask/keep", firstEvent, nil)
 	first := readProvenance(t, database, "comment", comment)
 	if len(first) != 2 {
@@ -500,7 +486,7 @@ func TestReplaceCreatesANewEdgeAtItsWritesNowWhenGivenNoMoment(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	const comment = "00000000-0000-4000-8000-0000000000c1"
-	firstEvent, secondEvent := recordReferenceEvents(t, database)
+	const firstEvent, secondEvent = 1, 2
 	write := func(body string, eventID int64) time.Time {
 		t.Helper()
 		tx, err := database.Pool.Begin(ctx)
@@ -557,8 +543,7 @@ func TestReplaceKeepsAnEdgeOfANodeKindThisBuildDoesNotKnow(t *testing.T) {
 		t.Fatalf("commit fixture: %v", err)
 	}
 
-	event, _ := recordReferenceEvents(t, database)
-	replaceAndStamp(t, database, "comment", comment, "now see dispatch://CORE-1", event, nil)
+	replaceAndStamp(t, database, "comment", comment, "now see dispatch://CORE-1", 1, nil)
 	var targets []string
 	for _, row := range readProvenance(t, database, "comment", comment) {
 		targets = append(targets, row.ToKind+"/"+row.ToID)

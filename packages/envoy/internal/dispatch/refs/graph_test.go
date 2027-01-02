@@ -254,12 +254,16 @@ func edgeStatementRows(t *testing.T, q store.Queryer, statement recordedStatemen
 func requireListedRows(t *testing.T, q store.Queryer, read edgesRead) {
 	t.Helper()
 	got, kinds := edgeStatementRows(t, q, read.statement)
-	for _, key := range read.hidden {
+	listed, hidden := read.listed, read.hidden
+	if read.query.Kind == string(ItemMessage) {
+		listed, hidden = asComments(listed), asComments(hidden)
+	}
+	for _, key := range hidden {
 		if slices.Contains(got, key) {
 			t.Errorf("the in statement lists %s, which the fixture wrote as a row no read lists", key)
 		}
 	}
-	want := slices.Clone(read.listed)
+	want := slices.Clone(listed)
 	slices.SortFunc(want, func(left, right edgeKey) int {
 		return cmp.Or(cmp.Compare(right.createdAt, left.createdAt), strings.Compare(left.kind, right.kind),
 			strings.Compare(left.otherKind, right.otherKind), strings.Compare(left.otherID, right.otherID),
@@ -273,6 +277,20 @@ func requireListedRows(t *testing.T, q store.Queryer, read edgesRead) {
 			t.Errorf("the in statement answers %s with the dependency kind %q, which only a depends_on edge carries", got[index], *kind)
 		}
 	}
+}
+
+// asComments names each message of keys as the comment of the same id, which a read of a message answers with.
+func asComments(keys []edgeKey) []edgeKey {
+	named := slices.Clone(keys)
+	for index, key := range named {
+		if key.otherKind == string(ItemMessage) {
+			named[index].otherKind = string(ItemComment)
+		}
+		if block, ok := strings.CutPrefix(key.atBlock, string(ItemMessage)+"/"); ok {
+			named[index].atBlock = string(ItemComment) + "/" + block
+		}
+	}
+	return named
 }
 
 // edgeRowsDifference names how got differs from want: the rows only one of them holds, or, when
