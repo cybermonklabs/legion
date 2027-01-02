@@ -180,7 +180,7 @@ func privateChildFactWaitsForArchitect(t *testing.T, next string, vacant bool) {
 		fact.ID).Scan(&owed, &reached, &published); err != nil {
 		t.Fatal(err)
 	}
-	ownerTopics := []string{"notifications.dispatch.issue.TT-1.child.status", "notifications.dispatch.issue.TT.TT-1.child.status"}
+	ownerTopics := []string{contracts.DispatchIssueSubject("TT", "TT-1", "child.status")}
 	topics := func() []string {
 		var got []string
 		for sequence := uint64(1); ; {

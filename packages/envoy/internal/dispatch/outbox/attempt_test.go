@@ -257,43 +257,52 @@ func TestAStaleBatchDoesNotLogAnAlreadyRecordedSessionRefusal(t *testing.T) {
 
 func TestAFormerPublisherCannotSettleAReturnedArchitectFact(t *testing.T) {
 	t.Parallel()
+	for _, mode := range deliveryWriteModes() {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			formerPublisherCannotSettleAReturnedArchitectFact(t, mode)
+		})
+	}
+}
+
+// formerPublisherCannotSettleAReturnedArchitectFact writes the event's published copies through the
+// relation its delivery mode writes, so the return reopens the event's state and moves the version
+// that fences the former publisher's record.
+func formerPublisherCannotSettleAReturnedArchitectFact(t *testing.T, mode string) {
+	t.Helper()
 	ctx := t.Context()
 	database := storetest.Open(t)
+	deliveryWriteActivate(t, database, mode)
 	event := seedRoutedCommentReply(t, database, events.NewBroker())
 	deps := Deps{Store: database, ControllerDeliveryGate: true}
 	const returned = "notifications.agent.old_architect"
 	const retained = "notifications.dispatch.issue.T-1"
 
-	var version string
-	err := database.Pool.QueryRow(ctx, `
-		update event_delivery_state set published_destinations = $2 where id = $1 returning xmin::text
-	`, event.ID, []string{retained, returned}).Scan(&version)
-	if err != nil || version == "" {
-		t.Fatalf("read the original event version: %q, %v", version, err)
+	if _, err := database.Pool.Exec(ctx, `update `+deliveryWriteRelation(mode)+` set published_destinations = $2 where id = $1`,
+		event.ID, []string{retained, returned}); err != nil {
+		t.Fatalf("record the event's published copies: %v", err)
 	}
+	version := deliveryVersion(t, database, event.ID)
 	former := holding(t, deps).instance
 	current := holding(t, deps)
-	_, err = database.Pool.Exec(ctx, `
+	if _, err := database.Pool.Exec(ctx, `
 		insert into outbox_architect_returns (stream_id, stream_sequence, event_id, subject)
 		values ('stream', 6, $1, $2)
-	`, event.ID, returned)
-	if err != nil {
+	`, event.ID, returned); err != nil {
 		t.Fatal(err)
 	}
 	if count, held, err := current.reopenArchitectReturns(ctx, unfenced{}); count != 1 || !held || err != nil {
 		t.Fatalf("reopen the returned event under the next hold: count %d, held %t, error %v", count, held, err)
 	}
+	if reopened := deliveryVersion(t, database, event.ID); reopened == version {
+		t.Fatalf("the return left the event's delivery version at %s, so no record can be fenced on it", version)
+	}
 	stale := outcome{id: event.ID, rowVersion: version, state: published, reached: []string{returned}}
 	if held, _, err := recordBatch(ctx, deps, []outcome{stale}, former, graphWrite{}); held || err != nil {
 		t.Fatalf("write the old publisher's stored results: held %t, error %v", held, err)
 	}
-	var destinations []string
-	var unpublished bool
-	err = database.Pool.QueryRow(ctx, `
-		select published_destinations, published_at is null from event_delivery where id = $1
-	`, event.ID).Scan(&destinations, &unpublished)
-	if err != nil || !unpublished || len(destinations) != 1 || destinations[0] != retained {
-		t.Fatalf("after the late record: destinations %v, unpublished %t, error %v", destinations, unpublished, err)
+	if row := readDelivery(t, database, event.ID); row.publishedAt != nil || !slices.Equal(row.destinations, []string{retained}) {
+		t.Fatalf("after the late record: destinations %v, published at %v", row.destinations, row.publishedAt)
 	}
 }
 
