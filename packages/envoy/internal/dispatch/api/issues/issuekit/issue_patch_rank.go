@@ -3,7 +3,6 @@ package issuekit
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -12,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
-	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -43,7 +41,7 @@ func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (Issu
 		if !waited {
 			noConnection = time.Time{}
 		} else if s.Clock().Now().Sub(noConnection) >= core.CloseSampleAge {
-			return IssueWriteResult{}, fmt.Errorf("open the transaction of the close of %s: %w", call.Key, connwait.Refuse(ctx, true))
+			break
 		} else {
 			_ = s.Clock().Sleep(ctx, core.CloseConnectionRetryDelay)
 		}

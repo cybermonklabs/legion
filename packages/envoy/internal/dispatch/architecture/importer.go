@@ -242,7 +242,7 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 	i.runAfterCalledAt()
 	for {
 		if read := i.ended.backgroundFor(key); read != nil {
-			joined, leave := read.shared.Join(ctx)
+			joined, leave := ctx, func() {}
 			i.runAfterFlightTaken()
 			select {
 			case <-joined.Done():
