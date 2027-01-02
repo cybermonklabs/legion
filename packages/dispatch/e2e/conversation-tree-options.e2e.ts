@@ -295,8 +295,6 @@ test.describe("with a keyboard", () => {
     const { ask, key } = await askWithOptions(page, "Tab makes an option");
     const question = rowOf(page, `ask/${ask}`);
     await question.locator("[data-tree-words]").click();
-    await expect(question).toHaveAttribute("aria-selected", "true");
-    await page.keyboard.press("e");
     await expect(question.locator("textarea").first()).toBeFocused();
     await page.keyboard.press("End");
     await page.keyboard.press("Enter");

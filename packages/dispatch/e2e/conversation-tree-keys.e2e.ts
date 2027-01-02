@@ -131,7 +131,6 @@ async function caretIn(page: Page, way: Way, id: string, words: string, at: numb
     await page.touchscreen.tap(start.x + 3, start.y + start.height / 2);
   } else {
     await row.locator("[data-tree-words]").click();
-    await page.keyboard.press("e");
   }
   const editor = page.locator(`[data-tree-editor="${id}"]`);
   await expect(editor).toBeFocused();

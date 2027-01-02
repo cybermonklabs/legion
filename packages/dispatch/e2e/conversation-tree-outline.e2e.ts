@@ -142,7 +142,7 @@ test("tree-zoom: . zooms the tree to the row, the breadcrumb says where it stand
   await expect(ruleRow).toBeVisible();
   await expect(crumbs(page)).toHaveCount(0);
 
-  await ruleRow.click();
+  await ruleRow.focus();
   await expect(ruleRow).toHaveAttribute("aria-selected", "true");
   await ruleRow.press(".");
   await expect(rowOf(page, `comment/${post}`)).toHaveCount(0);
@@ -447,7 +447,7 @@ async function openPickUnder(
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   const ruleRow = rowOf(page, nodeRow(rule.address));
   await expect(ruleRow).toBeVisible();
-  await ruleRow.click();
+  await ruleRow.focus();
   await ruleRow.press("Enter");
   const field = page.locator("[data-tree-line]").getByRole("textbox").first();
   await expect(field).toBeVisible();
@@ -611,7 +611,7 @@ test("tree-check-after-check: #check typed in a row opened under a check makes i
   const firstRow = rowOf(page, nodeRow(first.address));
   await expect(firstRow).toBeVisible();
   const level = await firstRow.getAttribute("aria-level");
-  await firstRow.click();
+  await firstRow.focus();
   await firstRow.press("Enter");
   const line = page.locator("[data-tree-line]");
   const field = line.getByRole("textbox").first();
@@ -688,7 +688,7 @@ test("tree-pick: [[ in a row offers this tree's own rows, and a press on one wit
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   const ruleRow = rowOf(page, nodeRow(rule.address));
   await expect(ruleRow).toBeVisible();
-  await ruleRow.click();
+  await ruleRow.focus();
   await ruleRow.press("Enter");
   const field = page.locator("[data-tree-line]").getByRole("textbox").first();
   await expect(field).toBeVisible();
@@ -721,7 +721,7 @@ test.describe("with a finger", () => {
     await page.goto(`/issues/${key}/conversation?conversation=tree`);
     const first = rowOf(page, `comment/${above}`);
     await expect(first).toBeVisible();
-    await first.click();
+    await first.focus();
     await first.press("Enter");
     const line = page.locator("[data-tree-line]").getByRole("textbox").first();
     await expect(line).toBeVisible();
@@ -823,7 +823,7 @@ for (const { height, line, touch, width } of FIELD_STATES) {
       const above = rowOf(page, `comment/${first}`);
       const below = rowOf(page, `comment/${last}`);
       await expect(below).toBeVisible();
-      await above.click();
+      await above.focus();
       const aboveTop = await topOf(above);
       const oneLine = (await wordsPlace(above.locator(".dispatch-markdown"))).height;
 

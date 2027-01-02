@@ -59,11 +59,11 @@ export function sourcePlace(source: string, drawn: string, at: number): number {
   if (source === drawn) return at;
   const words = wordsIn(drawn);
   const sources = wordsIn(source);
-  let index = words.findLastIndex((word) => word.start <= at);
-  for (; index >= 0; index -= 1) {
+  for (let index = words.length - 1; index >= 0; index -= 1) {
     const word = words[index];
+    if (word === undefined || word.start > at) continue;
     const found = sameWord(words, index, sources);
-    if (word === undefined || found === undefined) continue;
+    if (found === undefined) continue;
     let place = found.start + Math.min(at, word.end) - word.start;
     for (let next = word.end; next < at && source[place] === drawn[next]; next += 1) place += 1;
     return place;

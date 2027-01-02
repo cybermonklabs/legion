@@ -255,6 +255,7 @@ These work while the focus is in an issue's conversation tree: the Conversation 
 `Enter`, the digits, `a`, `e` and `r` act on the selected row.
 `Tab`, `Shift+Tab`, the move keys and `Delete` act on the selected row, or on every row taken in with `Shift+↓` and `Shift+↑`; when one of those rows may not take the act, none does.
 The keys written "in a row's words" or "in an option" work while you write there.
+A press on the words of a row you may edit opens them, with the caret where you pressed; a press beside the words, or one with `Shift` held, only selects the row.
 The `t` chords of the [Issue](#issue) keys and the `g` chords of the [Global](#global) keys work from a row too; any other letter that the tree does not use does nothing there.
 
 | Keys | Action |

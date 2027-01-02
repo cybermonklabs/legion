@@ -103,6 +103,17 @@ async function tapWords(page: Page, row: Locator, words: string): Promise<void> 
   await page.touchscreen.tap(start.x + 3, start.y + start.height / 2);
 }
 
+async function tapAfterWords(page: Page, row: Locator, words: string): Promise<void> {
+  const end = await row.getByText(words).evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const line = [...range.getClientRects()].at(-1);
+    return line === undefined ? null : { x: line.right - 1, y: line.top + line.height / 2 };
+  });
+  if (end === null) throw new Error(`the words "${words}" are not drawn`);
+  await page.touchscreen.tap(end.x, end.y);
+}
+
 async function questionAbovePost(page: Page, title: string): Promise<{ id: string; post: string }> {
   const key = await newIssue(title);
   const top = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
@@ -685,7 +696,7 @@ test("tree-touch-edit-own: one tap on the words of the person's own post opens i
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   const row = rowOf(page, `comment/${post}`);
   const field = row.locator("[data-tree-editor]");
-  await tapWords(page, row, words);
+  await tapAfterWords(page, row, words);
   await expect(field).toBeFocused();
   await page.keyboard.press("Shift+Enter");
   await page.keyboard.type("A second line.");
@@ -970,7 +981,7 @@ test.describe("on a phone 390 px wide", () => {
   });
 
   // SLOW(>=2s): one page load; one tap on an own post's words, words typed, then a reload.
-  test("tree-touch-own-tap: one tap on the words of the person's own post puts the caret at their end within the tap; the words typed there are stored and read back after a reload", async ({
+  test("tree-touch-own-tap: one tap at the end of the words of the person's own post puts the caret there within the tap; the words typed there are stored and read back after a reload", async ({
     page,
   }) => {
     const key = await newIssue("An own post edited on a phone");
@@ -981,7 +992,7 @@ test.describe("on a phone 390 px wide", () => {
     await expect(row).toBeVisible();
     await nothingFocused(page);
     await watchTapFocus(page);
-    await tapWords(page, row, words);
+    await tapAfterWords(page, row, words);
     expect(await focusInTap(page), "the caret is in the post within the tap's own event").toBe(
       "TEXTAREA"
     );
@@ -1011,7 +1022,7 @@ test.describe("on a phone 390 px wide", () => {
     await page.goto(`/issues/${key}/conversation`);
     const row = rowOf(page, `comment/${post}`);
     await expect(rowOf(page, `comment/${theirs}`)).toBeVisible();
-    await tapWords(page, row, words);
+    await tapAfterWords(page, row, words);
     const field = row.locator("[data-tree-editor]");
     await expect(field).toBeFocused();
     await page.keyboard.type(" Typed on a phone.");

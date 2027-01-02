@@ -150,7 +150,7 @@ function topOf(page: Page, id: string): Promise<number> {
 }
 
 async function selectRow(page: Page, id: string): Promise<void> {
-  await rowOf(page, id).locator("[data-tree-words]").click();
+  await rowOf(page, id).focus();
   await expect(rowOf(page, id)).toHaveAttribute("aria-selected", "true");
 }
 

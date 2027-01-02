@@ -539,7 +539,7 @@ for (const what of ["proposal", "question"] as const) {
     await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
     const editor = page.locator(`[data-tree-editor="${id}"]`);
     const [first, second] = ["The first change of this row.", "The second change of this row."];
-    await rowOf(page, id).locator("[data-tree-words]").click();
+    await rowOf(page, id).focus();
     for (const words of [first, second]) {
       await page.keyboard.press("e");
       await expect(editor).toBeFocused();
@@ -584,7 +584,6 @@ for (const what of ["post", "question"] as const) {
     const words = ["The first change.", "The second change.", "The third change."] as const;
     const edit = async (text: string) => {
       await rowOf(page, id).locator("[data-tree-words]").click();
-      await page.keyboard.press("e");
       await expect(editor).toBeFocused();
       await editor.fill(text);
       await page.keyboard.press("Escape");
@@ -620,7 +619,7 @@ const TYPED = "Each write is read back once.";
 
 interface GoingOn {
   readonly situation: "after-pause" | "answer-held";
-  readonly way: "click-e" | "arrows-e" | "enter-enter";
+  readonly way: "click" | "arrows-e" | "enter-enter";
   readonly leave: "Escape" | "Enter";
   readonly pause: number;
   readonly hold: number;
@@ -631,7 +630,7 @@ type Meant =
   | { readonly under: string; readonly edits?: undefined };
 
 const GOING_ON: readonly GoingOn[] = [
-  { hold: 1_000, leave: "Escape", pause: 120, situation: "answer-held", way: "click-e" },
+  { hold: 1_000, leave: "Escape", pause: 120, situation: "answer-held", way: "click" },
   { hold: 1_000, leave: "Escape", pause: 120, situation: "answer-held", way: "enter-enter" },
   { hold: 0, leave: "Enter", pause: 2_000, situation: "after-pause", way: "arrows-e" },
 ];
@@ -680,10 +679,10 @@ async function goOn(page: Page, seeded: Seeded, going: GoingOn): Promise<Meant> 
       .locator('[data-tree-row][data-tree-kind="post"]')
       .first()
       .getAttribute("data-tree-row")) ?? "";
-  if (going.way === "click-e") {
+  if (going.way === "click") {
     await first.locator("[data-tree-words]").getByText(WORDS.first).click();
     await between();
-    await page.keyboard.press("e");
+    await page.keyboard.press("End");
     await between();
     await typing(` ${TYPED}`);
     return { edits: rowIdOf(seeded.first.address), was: WORDS.first };
@@ -743,7 +742,7 @@ for (const going of GOING_ON) {
     expect(await storedText(seeded.key, rowIdOf(seeded.second.address))).toBe(OTHER);
     await expect(refusedRow.locator("[data-tree-words]")).toHaveText(REFUSED);
     await expect(refusedRow).toContainText(CHANGED);
-    if (going.way === "click-e") {
+    if (going.way === "click") {
       await expect(act(refusedRow, "Accept")).toHaveCount(0);
       await expect(act(refusedRow, "Reject")).toHaveCount(0);
       await expect(act(refusedRow, "Edit")).toHaveCount(1);
@@ -857,7 +856,6 @@ for (const what of ["post", "question"] as const) {
     const draft = "These words were typed before the page was closed.";
     await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
     await rowOf(page, id).locator("[data-tree-words]").click();
-    await page.keyboard.press("e");
     const editor = page.locator(`[data-tree-editor="${id}"]`);
     await expect(editor).toBeFocused();
     await editor.fill(draft);
@@ -911,7 +909,6 @@ for (const what of ["post", "requirement"] as const) {
       );
       await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
       await rowOf(page, id).locator("[data-tree-words]").click();
-      await page.keyboard.press("e");
       const editor = page.locator(`[data-tree-editor="${id}"]`);
       await expect(editor).toBeFocused();
       await editor.fill(words);
@@ -957,8 +954,9 @@ for (const what of ["saved", "new"] as const) {
         }
       );
       await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
-      await rowOf(page, id).locator("[data-tree-words]").click();
-      await page.keyboard.press(what === "saved" ? "e" : "Enter");
+      if (what === "saved") await rowOf(page, id).locator("[data-tree-words]").click();
+      else await rowOf(page, id).focus();
+      await page.keyboard.press(what === "saved" ? "End" : "Enter");
       const field =
         what === "saved"
           ? page.locator(`[data-tree-editor="${id}"]`)
@@ -997,7 +995,6 @@ test("tree-edit-closed-deleted: a draft in a saved post that is deleted while th
   const draft = "These words were typed before the page was closed.";
   await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
   await rowOf(page, id).locator("[data-tree-words]").click();
-  await page.keyboard.press("e");
   await expect(page.locator(`[data-tree-editor="${id}"]`)).toBeFocused();
   await page.locator(`[data-tree-editor="${id}"]`).fill(draft);
   const context = page.context();
@@ -1046,7 +1043,6 @@ async function leaveWith(tab: Page, id: string, words: string): Promise<void> {
   await tab.bringToFront();
   const editor = tab.locator(`[data-tree-editor="${id}"]`);
   await rowOf(tab, id).locator("[data-tree-words]").click();
-  await tab.keyboard.press("e");
   await expect(editor).toBeFocused();
   await editor.fill(words);
   await tab.keyboard.press("Escape");
@@ -1080,7 +1076,6 @@ for (const what of ["post", "question", "requirement", "check"] as const) {
     const editor = page.locator(`[data-tree-editor="${id}"]`);
     for (const words of ["The first words of one person.", "Other words, typed over them."]) {
       await rowOf(page, id).locator("[data-tree-words]").click();
-      await page.keyboard.press("e");
       await expect(editor).toBeFocused();
       await page.keyboard.press("ControlOrMeta+a");
       await page.keyboard.type(words, { delay: 14 });
@@ -1135,7 +1130,6 @@ test("tree-edit-open-tab: words typed into a saved question in a tab whose field
   const editor = typing.locator(`[data-tree-editor="${id}"]`);
   const open = async () => {
     await rowOf(typing, id).locator("[data-tree-words]").click();
-    await typing.keyboard.press("e");
     await expect(editor).toBeFocused();
   };
 
@@ -1250,7 +1244,6 @@ for (const what of ["post", "question"] as const) {
     });
     const editor = page.locator(`[data-tree-editor="${id}"]`);
     await rowOf(page, id).locator("[data-tree-words]").click();
-    await page.keyboard.press("e");
     await expect(editor).toBeFocused();
     await editor.fill(mine);
     if (what === "post") await editComment(made, { body: theirs });
@@ -1345,7 +1338,7 @@ test("tree-edit-again-alone: one person leaves a proposal, opens it again while 
   await page.waitForTimeout(120);
   await rowOf(page, seeded.first).locator("[data-tree-words]").getByText(WORDS.first).click();
   await page.waitForTimeout(120);
-  await page.keyboard.press("e");
+  await page.keyboard.press("End");
   await page.waitForTimeout(120);
   await page.keyboard.type(` ${TYPED}`, { delay: 100 });
   await page.keyboard.press("Escape");
@@ -2021,7 +2014,6 @@ for (const what of ["post", "question", "requirement", "check"] as const) {
     const earlier = "Words of the earlier build.";
     await page.goto(path);
     await rowOf(page, id).locator("[data-tree-words]").click();
-    await page.keyboard.press("e");
     const editor = page.locator(`[data-tree-editor="${id}"]`);
     await expect(editor).toBeFocused();
     await editor.fill(draft);

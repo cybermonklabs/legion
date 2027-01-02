@@ -239,7 +239,7 @@ async function openFailsWhen(page: Page, title: string): Promise<{ field: Locato
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   const ruleRow = page.locator(`[data-tree-row="${rule}"]`);
   await expect(ruleRow).toBeVisible();
-  await ruleRow.click();
+  await ruleRow.focus();
   await ruleRow.press("Enter");
   const words = rowWords(page);
   await expect(words).toBeFocused();
