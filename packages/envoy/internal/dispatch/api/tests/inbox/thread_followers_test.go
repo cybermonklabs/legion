@@ -448,6 +448,7 @@ func TestAFollowOfTheFixtureIsStoredAsTheCommandStoresIt(t *testing.T) {
 				if fits {
 					f.FollowThread(t, "/api/v1", method, root, session)
 				} else {
+					apitest.SeedExec(t, f.Database, "a spec whose stored author is past the bound", `update artifacts set created_by = jsonb_build_object('kind', 'session', 'id', $2::text) where issue_key = $1 and is_primary`, f.Issue, session)
 					answer := apitest.DispatchRequest(t, f.Handler, method, "/api/v1/comments/"+root+"/followers/"+session, nil, "alice")
 					apitest.WantStatus(t, method+" of "+name, answer, http.StatusNoContent)
 				}
