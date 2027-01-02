@@ -2,15 +2,16 @@
 # package: ./natslayout/verify/
 # must fail: TestTheVerifierRefusesEachHoleAtNative/a-sessions-call-as-a-service
 # must fail: TestTheVerifierRefusesEachHoleAtNative/a-sessions-call-into-another-account
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-follower-asks-the-role-service
 --- a/packages/envoy/natslayout/verify/native_rules.go
 +++ b/packages/envoy/natslayout/verify/native_rules.go
-@@ -347,6 +347,9 @@
+@@ -386,6 +386,9 @@
  }
  
  func catchupSessionImportAtNative(j *judge) {
 +	if j.onNewServers() {
 +		return
 +	}
- 	var calls []string
- 	for _, service := range sessionServices {
- 		calls = append(calls, service.calls)
+ 	reached := func(subjects ...string) bool {
+ 		return slices.ContainsFunc(subjects, func(subject string) bool {
+ 			return slices.ContainsFunc(sessionServices, func(service sessionServiceRow) bool { return natsgrant.SubjectsOverlap(subject, service.calls) })
