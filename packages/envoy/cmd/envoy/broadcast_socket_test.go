@@ -21,7 +21,7 @@ func TestCommandBroadcastPreWriteSessionThatIsNotAUUID(t *testing.T) {
 			scriptMessages(r)
 			r.Listener.Script(http.MethodGet, "/v1/sessions", wholeList(sessionB))
 			problem := expectFailure(t, rigEnvoy(t, r, "omp", "hello", "session", "broadcast", "--message-file", "-", "--json"), 1, "BROADCAST_INCOMPLETE")
-			if detail, _ := problem["detail"].(string); !strings.Contains(detail, sessionB+": INVALID_SOCKET_SESSION") {
+			if detail, _ := problem["detail"].(string); !strings.Contains(detail, sessionB+": failed (INVALID_SOCKET_SESSION)") {
 				t.Errorf("problem %v; want the step of %s refused with INVALID_SOCKET_SESSION", problem, sessionB)
 			}
 			steps, _ := problem["steps"].([]any)

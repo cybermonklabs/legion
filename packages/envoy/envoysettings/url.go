@@ -2,6 +2,7 @@ package envoysettings
 
 import (
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -13,7 +14,19 @@ var defaultPorts = map[string]int{"http": 80, "https": 443}
 var domainProfile = idna.New(idna.MapForLookup(), idna.BidiRule(), idna.Transitional(false), idna.CheckHyphens(false),
 	idna.CheckJoiners(true), idna.StrictDomainName(false), idna.VerifyDNSLength(false))
 
-func httpOrigin(input string) (origin string, ok bool) {
+func httpOrigin(input string) (string, bool) {
+	listener, ok := parseListener(input)
+	return origin(listener), ok
+}
+
+func origin(listener *url.URL) string {
+	if listener == nil {
+		return ""
+	}
+	return listener.Scheme + "://" + listener.Host
+}
+
+func parseListener(input string) (*url.URL, bool) {
 	input = strings.TrimFunc(input, func(r rune) bool { return r <= ' ' })
 	input = strings.Map(func(r rune) rune {
 		if r == '\t' || r == '\n' || r == '\r' {
@@ -23,29 +36,37 @@ func httpOrigin(input string) (origin string, ok bool) {
 	}, input)
 	scheme, rest, found := strings.Cut(input, ":")
 	if !found || !validScheme(scheme) {
-		return "", false
+		return nil, false
 	}
 	scheme = strings.ToLower(scheme)
 	defaultPort, special := defaultPorts[scheme]
 	if !special {
-		return "", false
+		return nil, false
 	}
-	authority := strings.TrimLeft(rest, `/\`)
+	authority, tail := strings.TrimLeft(rest, `/\`), ""
 	if end := strings.IndexAny(authority, `/\?#`); end >= 0 {
-		authority = authority[:end]
+		authority, tail = authority[:end], authority[end:]
 	}
+	var user *url.Userinfo
 	if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+		name, password, hasPassword := strings.Cut(authority[:at], ":")
+		switch {
+		case hasPassword:
+			user = url.UserPassword(percentDecode(name), percentDecode(password))
+		case name != "":
+			user = url.User(percentDecode(name))
+		}
 		authority = authority[at+1:]
 	}
 	hostText, port := authority, ""
 	if strings.HasPrefix(hostText, "[") {
 		end := strings.IndexByte(hostText, ']')
 		if end < 0 {
-			return "", false
+			return nil, false
 		}
 		if after := hostText[end+1:]; after != "" {
 			if after[0] != ':' {
-				return "", false
+				return nil, false
 			}
 			port = after[1:]
 		}
@@ -55,25 +76,102 @@ func httpOrigin(input string) (origin string, ok bool) {
 	}
 	host, ok := parseHost(hostText)
 	if !ok {
-		return "", false
+		return nil, false
 	}
-	origin = scheme + "://" + host
 	if port != "" {
 		if strings.Trim(port, "0123456789") != "" {
-			return "", false
+			return nil, false
 		}
 		n := 0
 		for _, digit := range port {
 			n = n*10 + int(digit-'0')
 			if n > 65535 {
-				return "", false
+				return nil, false
 			}
 		}
 		if n != defaultPort {
-			origin += ":" + strconv.Itoa(n)
+			host += ":" + strconv.Itoa(n)
 		}
 	}
-	return origin, true
+	beforeFragment, fragment, _ := strings.Cut(tail, "#")
+	path, query, hasQuery := strings.Cut(beforeFragment, "?")
+	path = strings.TrimRight(strings.ReplaceAll(path, `\`, "/"), "/")
+	listener, err := url.Parse(scheme + "://" + host + path)
+	if err != nil || listener.Host != host {
+		return nil, false
+	}
+	listener.User, listener.RawQuery, listener.Fragment, listener.ForceQuery = user, query, fragment, hasQuery && query == ""
+	return listener, true
+}
+
+func proxyFor(listener *url.URL, get func(string) string) *url.URL {
+	host := listener.Hostname()
+	if isLoopback(host) || noProxy(host, first(get, "no_proxy", "NO_PROXY")) {
+		return nil
+	}
+	value := ""
+	switch listener.Scheme {
+	case "http":
+		value = get("http_proxy")
+	case "https":
+		value = first(get, "https_proxy", "HTTPS_PROXY")
+	}
+	if value == "" {
+		value = first(get, "all_proxy", "ALL_PROXY")
+	}
+	if value == "" {
+		return nil
+	}
+	if !strings.Contains(value, "://") {
+		value = "http://" + value
+	}
+	proxy, err := url.Parse(value)
+	if err != nil || proxy.Host == "" {
+		return nil
+	}
+	return proxy
+}
+
+func first(get func(string) string, names ...string) string {
+	for _, name := range names {
+		if value := strings.TrimSpace(get(name)); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func isLoopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.IsLoopback()
+}
+
+func noProxy(host, list string) bool {
+	addr, addrErr := netip.ParseAddr(host)
+	for _, entry := range strings.Split(list, ",") {
+		entry = strings.ToLower(strings.Trim(strings.TrimSpace(entry), "[]"))
+		switch {
+		case entry == "":
+		case entry == "*":
+			return true
+		case addrErr == nil:
+			if prefix, err := netip.ParsePrefix(entry); err == nil && prefix.Contains(addr) {
+				return true
+			}
+			if other, err := netip.ParseAddr(entry); err == nil && other == addr {
+				return true
+			}
+		default:
+			entry = strings.TrimPrefix(entry, ".")
+			if host == entry || strings.HasSuffix(host, "."+entry) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func validScheme(scheme string) bool {

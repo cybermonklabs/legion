@@ -3,7 +3,10 @@
 
 package native
 
-import "regexp"
+import (
+	"regexp"
+	"sync"
+)
 
 // RoleChainProtocol is the protocol a chain request and its answer carry. Generated from
 // ROLE_CHAIN_PROTOCOL.
@@ -62,4 +65,4 @@ const (
 
 // roleChainContinuationPattern is a continuation: 1 to RoleChainContinuationMaxBytes characters of
 // base64url, no padding. Generated from ROLE_CHAIN_CONTINUATION_PATTERN.
-var roleChainContinuationPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,256}$`)
+var roleChainContinuationPattern = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[A-Za-z0-9_-]{1,256}$`) })
