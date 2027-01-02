@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -229,6 +230,49 @@ func TestARefusalThatNoRepeatCanPlaceIsAWordOfTheHub(t *testing.T) {
 			_, err := RequestConfirmedOnConn(testwait.Context(t), conn, subject, nil)
 			if !errors.Is(err, ErrPublishUncertain) || errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrUnanswered) {
 				t.Errorf("the request whose subject the grant refuses while it waits says %v, want the hub's refusal, which nobody can place, and no word that nobody answered it", err)
+			}
+		})
+	}
+}
+
+func TestAReadOnAConnectionNoClientOwnsIsSentAgainForItsDefiniteRefusal(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, subject string
+		read          func(ctx context.Context, conn *nats.Conn) error
+	}{
+		{"a confirmed request", "$JS.API.STREAM.MSG.GET.KV_refused", func(ctx context.Context, conn *nats.Conn) error {
+			_, err := RequestConfirmedOnConn(ctx, conn, "$JS.API.STREAM.MSG.GET.KV_refused", []byte(`{"last_by_subj":"$KV.refused.key"}`))
+			return err
+		}},
+		{"the served config of a stream", "$JS.API.STREAM.INFO.KV_refused", func(ctx context.Context, conn *nats.Conn) error {
+			_, err := ServedStreamConfig(ctx, conn, "KV_refused")
+			return err
+		}},
+		{"the epoch of a stream", "$JS.API.STREAM.INFO.REFUSED", func(ctx context.Context, conn *nats.Conn) error {
+			_, _, err := StreamEpochFromLeader(ctx, conn, "REFUSED")
+			return err
+		}},
+		{"a page of consumer names", StreamConsumerNamesSubject, func(ctx context.Context, conn *nats.Conn) error {
+			_, err := consumerNamesOn(nil, conn)(ctx, 0)
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			seed, public := testnats.User(t)
+			grant := testnats.StartNkeyGranted(t, public, "_INBOX.>")
+			conn, err := testnats.ConnectSeed(t, grant.URL, seed)
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(conn.Close)
+			err = row.read(testwait.Context(t), conn)
+			if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) {
+				t.Fatalf("%s whose subject the grant refuses says %v, want ErrPublishDenied from its repeat on a connection with the login of its own, and not ErrPublishUncertain", row.name, err)
+			}
+			if want := `Permissions Violation for Publish to "` + row.subject + `"`; !strings.Contains(err.Error(), want) {
+				t.Fatalf("the refused read of %s says %v, want it to name %q", row.name, err, want)
 			}
 		})
 	}

@@ -403,6 +403,7 @@ type Client struct {
 	messageIDKey                *MessageIDKey
 	connectionSettings          nats.Option
 	dialer                      *socks5Dialer
+	dialsAs                     func(ctx context.Context, own nats.Option) (*nats.Conn, error)
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
 	requestAcknowledgementWait  func(timeout time.Duration, deadline time.Time) (context.Context, context.CancelFunc)

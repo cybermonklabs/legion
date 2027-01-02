@@ -78,7 +78,7 @@ func ServedStreamConfig(ctx context.Context, conn *nats.Conn, stream string) (je
 		}
 		return config, RefuseOtherStream(stream, config.Name)
 	}, nil, subject)
-	return answeredDefinitely(ctx, owner, config, err, func(ctx context.Context, nc *nats.Conn) (jetstream.StreamConfig, error) {
+	return answeredDefinitely(ctx, definiteOwner(owner, conn), config, err, func(ctx context.Context, nc *nats.Conn) (jetstream.StreamConfig, error) {
 		answer, err := askDefinitely(ctx, nc, &nats.Msg{Subject: subject}, nil)
 		if err != nil {
 			return jetstream.StreamConfig{}, err

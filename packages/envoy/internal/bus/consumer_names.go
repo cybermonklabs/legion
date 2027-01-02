@@ -57,7 +57,7 @@ func consumerNamesOn(owner *Client, conn *nats.Conn) consumerNamesPages {
 		answer, err := refusedByMatch(owner, conn, subjectIs(StreamConsumerNamesSubject), func() (*nats.Msg, error) {
 			return conn.RequestWithContext(ctx, StreamConsumerNamesSubject, request)
 		}, nil, StreamConsumerNamesSubject)
-		answer, err = answeredDefinitely(ctx, owner, answer, err, func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+		answer, err = answeredDefinitely(ctx, definiteOwner(owner, conn), answer, err, func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
 			return askDefinitely(ctx, nc, &nats.Msg{Subject: StreamConsumerNamesSubject, Data: request}, nil)
 		})
 		if err != nil {
