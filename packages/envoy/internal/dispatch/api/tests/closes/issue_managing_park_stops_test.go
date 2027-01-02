@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -32,7 +33,7 @@ type heldIssuePatch struct {
 
 func newHeldIssuePatch(t *testing.T) heldIssuePatch {
 	t.Helper()
-	return heldIssuePatch{testserver.NewTourContract(t), testserver.TableRoute(t, "PATCH /api/v2/issues/{key}")}
+	return heldIssuePatch{testserver.NewTourContract(t), apptest.TableRoute(t, "PATCH /api/v2/issues/{key}")}
 }
 
 func (patch heldIssuePatch) Hold(t *testing.T, response *httptest.ResponseRecorder) *httptest.ResponseRecorder {
