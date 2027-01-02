@@ -4376,3 +4376,23 @@ func TestTheOverlayStartsThePreviousChainWithTheCandidatesWaysBack(t *testing.T)
 		t.Errorf("injectReplayWaysBack of a Run with no t.Helper() = %v, want its refusal", err)
 	}
 }
+
+// red12, not for merge: the surplus row on main, before point 1. Main's writeReplayWaysBack takes
+// neither the names nor the number of new migrations that the check found.
+func TestASurplusMigrationInTheCandidatesDirectoryStopsTheReplay(t *testing.T) {
+	t.Parallel()
+	const kept = "20261224031758_task_preparation_removed.up.sql"
+	const firstReading = "20270101045242_outbox_first_reading.up.sql"
+	const sandbox = "20270101050546_task_launch_sandbox_worktree.up.sql"
+	previous, disagreeing := t.TempDir(), t.TempDir()
+	writeTree(t, previous, map[string]string{kept: "-- begin;\n-- select 1;\n-- commit;\nselect 1;\n"})
+	writeTree(t, disagreeing, map[string]string{firstReading: "-- begin;\n-- select 1;\n-- commit;\nselect 1;\n",
+		sandbox: "-- begin;\n-- select 1;\n-- commit;\nselect 1;\n"})
+	// The check found firstReading alone.
+	if err := writeReplayWaysBack(disagreeing, previous); err == nil {
+		t.Errorf("writeReplayWaysBack with 2 new migrations where the check found 1 of them = <nil>, want a refusal")
+	}
+	if _, err := os.Lstat(filepath.Join(disagreeing, replayWaysBack)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("writeReplayWaysBack with 2 new migrations where the check found 1 of them wrote the ways back: %v", err)
+	}
+}
