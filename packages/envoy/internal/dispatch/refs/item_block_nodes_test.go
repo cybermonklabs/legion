@@ -129,7 +129,7 @@ func TestAnItemsLinkStandsAtTheBlockThatHoldsIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("count CORE-2 backlinks: %v", err)
 	}
-	if want := map[string]int{"CORE-2": 3}; !reflect.DeepEqual(counts, want) {
+	if want := map[string]int{"CORE-2": 4}; !reflect.DeepEqual(counts, want) {
 		t.Errorf("CORE-2's backlink count = %v; want %v", counts, want)
 	}
 

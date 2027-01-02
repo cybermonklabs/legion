@@ -116,6 +116,7 @@ func readContentPolicyProbe(ctx context.Context, tx pgx.Tx, probe contentPolicyP
 func seedContentPolicyProbes(t *testing.T, database *Store, required map[string]bool) []contentPolicyProbe {
 	t.Helper()
 	ctx := t.Context()
+	letClosedTablesTakeRows(t, database)
 	seedContentProjects(t, database)
 	contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values
 		('KEYCASE-3', 'SEEDA', 3, 'authorized link target', '00000000000000000003', '{"kind":"user","id":"carol"}'),

@@ -44,7 +44,7 @@ func TestTheHeldDocumentReadProbesEachMembersNodeOnce(t *testing.T) {
 		node.SourceEvent = cause
 		nodes = append(nodes, node)
 		tuples = append(tuples, graphstore.Tuple{
-			FromKind: BlockNodeKind, FromID: address, Kind: graphstore.LinkPartOf, ToKind: "artifact", ToID: document,
+			FromKind: BlockNodeKind, FromID: address, Kind: graphstore.LinkCopiedFrom, ToKind: graphstore.KindAsk, ToID: "77777777-7777-4777-8777-7777777777a1",
 			At: at, Who: who, SourceEvent: cause, Asserted: true,
 		})
 		if index%2 == 0 {
