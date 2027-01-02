@@ -100,7 +100,7 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 	case natsgrant.KindSessionWatch:
 		grant = natsgrant.SessionWatch()
 	case natsgrant.KindBuckets:
-		grant = natsgrant.Buckets()
+		grant = natsgrant.BucketsCreate()
 	case natsgrant.KindRoleService:
 		grant = natsgrant.RoleService()
 	case natsgrant.KindFanoutAnswer:

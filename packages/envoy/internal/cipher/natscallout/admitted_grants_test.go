@@ -197,6 +197,11 @@ func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 				var clients []natslayout.Occupant
 				for _, occupant := range occupants {
 					decision, user, refused := r.placed(t, occupant, tag)
+					if occupant == serviceOccupant(config.NATSBuckets) && phase != natsgrant.OperatorPhaseReleased {
+						require.NotNil(t, refused, "%+v under %s", occupant, phase)
+						require.Equal(t, labelBucketsUnreleased, refused.Label, "%+v under %s", occupant, phase)
+						continue
+					}
 					require.Nil(t, refused, "%+v under %s", occupant, phase)
 					if user.Audience != "CLIENTS" {
 						continue

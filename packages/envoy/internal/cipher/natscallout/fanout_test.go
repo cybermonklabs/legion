@@ -256,7 +256,7 @@ func TestNoLoginReachesFanoutButItsOwners(t *testing.T) {
 					_, user, refused := login.rig.answered(t, req)
 					if refused != nil {
 						byStep := login.notAtAStep && tag != "" && refused.Label == labelPathTryAgain
-						if i < placed && !byStep && refused.Label != labelOperatorNotHeld && refused.Label != labelConnectionCutHeld {
+						if i < placed && !byStep && refused.Label != labelOperatorNotHeld && refused.Label != labelConnectionCutHeld && refused.Label != labelBucketsUnreleased {
 							t.Errorf("the test cannot get the rights of the login %s/%s, %s: %s", occupant.Kind, occupant.User, login.name, refused.Reason)
 						}
 						continue

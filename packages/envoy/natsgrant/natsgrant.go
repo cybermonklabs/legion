@@ -1220,21 +1220,19 @@ func Topology() Permissions {
 	return built(Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}})
 }
 
-// BucketsInbox is the reply prefix of envoy-infra buckets, which its grant alone subscribes.
+// BucketsInbox is the reply prefix of envoy-infra buckets, which its grants alone subscribe.
 const BucketsInbox = "_INBOX_envoy_buckets"
 
-// Buckets is the grant of envoy-infra buckets, which makes an absent operator-managed bucket
-// (bus.CopiedBuckets) and restores one after its check: the account's JetStream info, the info of the
-// notification stream, and for each such bucket its stream's info, create and restore and the restore's
-// chunks. It updates and deletes no stream and reaches no message.
-func Buckets() Permissions {
+// BucketsCreate is the grant that the auth service answers the buckets Job with, whose
+// envoy-infra buckets create makes each absent operator-managed bucket (bus.CopiedBuckets): the
+// account's JetStream info, the info of the notification stream, and for each such bucket its
+// stream's info and create. It holds no restore and no restore chunk, updates and deletes no stream
+// and reaches no message. It is the static grant of envoy-infra buckets (buckets.Grant) less its
+// restores.
+func BucketsCreate() Permissions {
 	publish := []string{jsAPI + "INFO", jsAPI + "STREAM.INFO." + bus.Stream}
 	for _, bucket := range bus.CopiedBuckets() {
-		stream := "KV_" + bucket
-		for _, verb := range []string{"INFO", "CREATE", "RESTORE"} {
-			publish = append(publish, jsAPI+"STREAM."+verb+"."+stream)
-		}
-		publish = append(publish, "$JS.SNAPSHOT.RESTORE."+stream+".*")
+		publish = append(publish, jsAPI+"STREAM.INFO.KV_"+bucket, jsAPI+"STREAM.CREATE.KV_"+bucket)
 	}
 	return built(Permissions{Publish: publish, Subscribe: []string{BucketsInbox + ".>"}})
 }

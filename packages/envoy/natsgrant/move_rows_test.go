@@ -83,12 +83,10 @@ func TestGlobalSourceMoveRowsAreTheAdditions(t *testing.T) {
 
 // No grant this package builds but the held operator's publishes a moved store's row: neither the
 // operator's released or prepared grant, nor a phase outside the three, nor any other grant of
-// the table, judged by nats-server's matcher on a subject each row matches. The exceptions are the
+// the table, judged by nats-server's matcher on a subject each row matches. The one exception is the
 // delete of the role-lease bucket and that of the outcomes bucket, two of the role service's stores
 // (natsgrant.RoleServiceStores), which the operator's released and prepared grants hold too, that of
-// its user in a store account among them, and no other grant; and the restore of the interest bucket
-// and its chunks, which Buckets() holds to restore an operator-managed bucket and which the auth
-// service refuses while the writer hold is held.
+// its user in a store account among them, and no other grant.
 func TestTheMovedStoreRowsAreHeldOnly(t *testing.T) {
 	t.Parallel()
 	grants := grantTable(t)
@@ -96,8 +94,6 @@ func TestTheMovedStoreRowsAreHeldOnly(t *testing.T) {
 	outsideTheHold := map[string][]string{
 		"$JS.API.STREAM.DELETE.KV_envoy_role_leases":   {"Operator(released)", "Operator(prepare)", "OperatorReleasedIn(released)"},
 		"$JS.API.STREAM.DELETE.KV_envoy_role_outcomes": {"Operator(released)", "Operator(prepare)", "OperatorReleasedIn(released)"},
-		"$JS.API.STREAM.RESTORE.KV_envoy_interests":    {"Buckets()"},
-		"$JS.SNAPSHOT.RESTORE.KV_envoy_interests.*":    {"Buckets()"},
 	}
 	for _, store := range movedStores {
 		t.Run(store, func(t *testing.T) {

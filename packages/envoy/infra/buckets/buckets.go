@@ -62,8 +62,14 @@ const InboxPrefix = natsgrant.BucketsInbox
 const connectionName = "envoy-infra-buckets"
 
 func Grant() (publish, subscribe []string) {
-	grant := natsgrant.Buckets()
-	return grant.Publish, grant.Subscribe
+	publish = []string{"$JS.API.INFO", "$JS.API.STREAM.INFO." + bus.Stream}
+	for _, bucket := range bus.CopiedBuckets() {
+		for _, verb := range []string{"INFO", "CREATE", "RESTORE"} {
+			publish = append(publish, "$JS.API.STREAM."+verb+".KV_"+bucket)
+		}
+		publish = append(publish, "$JS.SNAPSHOT.RESTORE.KV_"+bucket+".*")
+	}
+	return publish, []string{InboxPrefix + ".>"}
 }
 
 const recreateRefusal = `envoy-infra buckets recreate: refused: recreate deletes no bucket outside the writer hold, envoy-infra hold,

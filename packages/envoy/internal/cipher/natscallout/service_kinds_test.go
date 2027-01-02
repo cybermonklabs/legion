@@ -16,24 +16,29 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 var bucketsJob = serviceOccupant(config.NATSBuckets)
 
-// bucketsStreamCalls are the stream create and restore of each operator-managed bucket, written by
-// hand apart from natsgrant.Buckets.
-func bucketsStreamCalls() []string {
+// bucketsStreamCreates are the stream create of each operator-managed bucket, written by hand apart
+// from natsgrant.BucketsCreate.
+func bucketsStreamCreates() []string {
 	var calls []string
 	for _, bucket := range bus.CopiedBuckets() {
-		calls = append(calls, "$JS.API.STREAM.CREATE.KV_"+bucket, "$JS.API.STREAM.RESTORE.KV_"+bucket)
+		calls = append(calls, "$JS.API.STREAM.CREATE.KV_"+bucket)
 	}
 	return calls
 }
 
-func TestTheBucketsJobKeepsItsStreamCreateAndRestoreWhereAnotherServiceLosesThem(t *testing.T) {
+// The buckets Job keeps the stream create of each operator-managed bucket with
+// BROKER_NATS_STREAMS_OPERATOR_MADE on and off, at no step and at each step, and its answer holds no
+// restore: no stream restore and no restore chunk, of any stream. A listener entry in the same broker
+// loses its stream calls with the setting on and keeps them with it off, the control.
+func TestTheBucketsJobKeepsItsStreamCreateAndGetsNoRestore(t *testing.T) {
 	t.Parallel()
 	require.NotEmpty(t, bus.CopiedBuckets())
-	require.NotEqual(t, natsgrant.Buckets(), natsgrant.ForCallout(natsgrant.Buckets()), "the setting could take nothing from the buckets grant")
+	require.NotEqual(t, natsgrant.BucketsCreate(), natsgrant.ForCallout(natsgrant.BucketsCreate()), "the setting could take nothing from the buckets grant")
 	for _, operatorMade := range []bool{false, true} {
 		t.Run(fmt.Sprintf("streams operator-made %t", operatorMade), func(t *testing.T) {
 			t.Parallel()
@@ -43,14 +48,16 @@ func TestTheBucketsJobKeepsItsStreamCreateAndRestoreWhereAnotherServiceLosesThem
 			for _, tags := range [][]string{nil, {firstHoldTag}, {containmentTag}} {
 				decision, user, refused := r.placed(t, bucketsJob, tags...)
 				require.Nil(t, refused, "from a server tagged %q", tags)
-				require.Equal(t, natsgrant.Buckets(), decision.Grant, "from a server tagged %q", tags)
+				require.Equal(t, natsgrant.BucketsCreate(), decision.Grant, "from a server tagged %q", tags)
 				require.Equal(t, r.services[0].Name(), user.Name)
-				for _, call := range bucketsStreamCalls() {
+				for _, allowed := range user.Pub.Allow {
+					require.NotContains(t, allowed, "RESTORE", "from a server tagged %q", tags)
+				}
+				for _, call := range bucketsStreamCreates() {
 					require.Contains(t, []string(user.Pub.Allow), call, "from a server tagged %q", tags)
 					require.NotContains(t, []string(user.Pub.Deny), call, "from a server tagged %q", tags)
 				}
 				require.NotContains(t, []string(user.Pub.Deny), "$JS.API.STREAM.CREATE.>")
-				require.NotContains(t, []string(user.Pub.Deny), "$JS.API.STREAM.RESTORE.>")
 			}
 
 			other, _, refused := r.placed(t, serviceOccupant(config.NATSListener))
@@ -67,7 +74,11 @@ func TestTheBucketsJobKeepsItsStreamCreateAndRestoreWhereAnotherServiceLosesThem
 	}
 }
 
-func TestTheBucketsJobIsRefusedWhileTheHoldReadsHeldOrCannotBeRead(t *testing.T) {
+// The buckets Job is admitted only while the writer hold reads released, a broker with no hold view
+// included, which reads released: it is placed in CLIENTS at each step and in the broker's account at
+// no step. While the hold reads prepare or held it is refused buckets_not_released, and while the
+// row is missing or cannot be read, hold_unknown.
+func TestTheBucketsJobIsAdmittedOnlyWhileTheHoldIsReleased(t *testing.T) {
 	t.Parallel()
 	inPhase := func(phase natsgrant.OperatorPhase) func(*testing.T, *placementRig) {
 		return func(t *testing.T, r *placementRig) { r.setPhase(t, phase) }
@@ -77,9 +88,9 @@ func TestTheBucketsJobIsRefusedWhileTheHoldReadsHeldOrCannotBeRead(t *testing.T)
 		refused string
 	}{
 		"released":  {set: inPhase(natsgrant.OperatorPhaseReleased)},
-		"prepare":   {set: inPhase(natsgrant.OperatorPhasePrepare)},
-		"not-read":  {set: func(_ *testing.T, r *placementRig) { r.deps.Hold = nil }},
-		"held":      {set: inPhase(natsgrant.OperatorPhaseHeld), refused: labelBucketsHeld},
+		"no-view":   {set: func(_ *testing.T, r *placementRig) { r.deps.Hold = nil }},
+		"prepare":   {set: inPhase(natsgrant.OperatorPhasePrepare), refused: labelBucketsUnreleased},
+		"held":      {set: inPhase(natsgrant.OperatorPhaseHeld), refused: labelBucketsUnreleased},
 		"no-row":    {set: func(_ *testing.T, r *placementRig) { r.hold.set(holdAnswer{}) }, refused: labelHoldUnknown},
 		"no-answer": {set: func(_ *testing.T, r *placementRig) { r.hold.set(holdAnswer{err: errors.New("no answer")}) }, refused: labelHoldUnknown},
 	} {
@@ -142,6 +153,7 @@ func TestTheClickHouseUserIsRoutedByItsPassword(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "clickhouse/"+jwtRequest.UserNkey, decision.Name)
 		require.Equal(t, natsgrant.ForCallout(natsgrant.ClickHouse()), decision.Grant)
+		require.False(t, decision.Drawn)
 	})
 	t.Run("both forms are placed in ClickHouse's account at each step", func(t *testing.T) {
 		t.Parallel()
@@ -176,4 +188,34 @@ func TestAPlatformTokenOfAnAccountNotListedForTheUserIsRefused(t *testing.T) {
 	asService := serviceRequest(string(config.NATSClickHouse) + "-token")
 	_, err = Decide(t.Context(), r.deps, r.services, asService)
 	requireNotListed(t, err, "service not listed: "+reader)
+}
+
+// Both new service logins have their length drawn as every other service login, and ClickHouse's
+// reader on its NATS user JWT keeps its whole length: each answer is issued through admit once with
+// no draw and once with a draw of 0, and the two users end at different times for the buckets Job
+// and the reader's platform token alone.
+func TestTheNewServiceLoginsAreDrawnAndTheClickHouseJWTIsNot(t *testing.T) {
+	t.Parallel()
+	r := newPlacementRig(t, config.NATSBuckets, config.NATSClickHouse)
+	r.setPhase(t, natsgrant.OperatorPhaseReleased)
+	for name, row := range map[string]struct {
+		req   Request
+		drawn bool
+	}{
+		"buckets":          {r.request(t, bucketsJob, nil), true},
+		"clickhouse-token": {r.clickHouseToken(), true},
+		"clickhouse-jwt":   {r.request(t, clickHouseOccupant, nil), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			decision, err := Decide(t.Context(), r.deps, r.services, row.req)
+			require.NoError(t, err)
+			require.Equal(t, row.drawn, decision.Drawn)
+			whole, refused := admit(placementAccount, fixtureInventory(t), natslevel.Newest(), row.req, decision, nil, r.deps.now(), nil)
+			require.Nil(t, refused)
+			least, refused := admit(placementAccount, fixtureInventory(t), natslevel.Newest(), row.req, decision, nil, r.deps.now(), func() float64 { return 0 })
+			require.Nil(t, refused)
+			require.Equal(t, row.drawn, least.Expires < whole.Expires, "the user ends at %d with no draw and at %d with a draw of 0", whole.Expires, least.Expires)
+		})
+	}
 }

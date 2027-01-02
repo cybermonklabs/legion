@@ -23,7 +23,7 @@ import (
 )
 
 func streamOwners() map[string]bool {
-	owners := map[string]bool{"Topology()": true, "Buckets()": true, "Operator(held)": true, "OperatorHeldIn(ENVOY_NOTIFICATIONS)": true}
+	owners := map[string]bool{"Topology()": true, "BucketsCreate()": true, "Operator(held)": true, "OperatorHeldIn(ENVOY_NOTIFICATIONS)": true}
 	for _, name := range listenerStreamOwners() {
 		owners[name] = true
 	}

@@ -96,7 +96,7 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 		case natsgrant.KindSessionWatch:
 			grant = natsgrant.SessionWatch()
 		case natsgrant.KindBuckets:
-			grant = natsgrant.Buckets()
+			grant = natsgrant.BucketsCreate()
 		case natsgrant.KindRoleService:
 			grant = natsgrant.RoleService()
 		case natsgrant.KindRoleStorage:
