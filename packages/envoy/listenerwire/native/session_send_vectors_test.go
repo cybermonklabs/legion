@@ -18,6 +18,7 @@ type sendVectors struct {
 	Senders      map[string]sendVectorSender `json:"senders"`
 	Agent        []sendVector                `json:"agent"`
 	Role         []sendVector                `json:"role"`
+	Team         []sendVector                `json:"team"`
 	AgentReplies []sendReplyVector           `json:"agent_replies"`
 	RoleReplies  []sendReplyVector           `json:"role_replies"`
 	Sizes        []struct {
@@ -62,6 +63,7 @@ type sendVector struct {
 		Project      string `json:"project"`
 		Role         string `json:"role"`
 		DeliveryMode string `json:"delivery_mode"`
+		Topic        string `json:"topic"`
 	} `json:"to"`
 	Said struct {
 		Text         string          `json:"text"`
@@ -113,6 +115,7 @@ func readSendVectors(t *testing.T) sendVectors {
 	readVectors(t, "session-send", &vectors)
 	atLeast(t, "session sends to an agent", len(vectors.Agent), 51)
 	atLeast(t, "session sends to a role", len(vectors.Role), 14)
+	atLeast(t, "session sends to a team", len(vectors.Team), 20)
 	atLeast(t, "answers of the stream", len(vectors.AgentReplies), 24)
 	atLeast(t, "answers of the role service", len(vectors.RoleReplies), 17)
 	atLeast(t, "session send sizes", len(vectors.Sizes), 6)
@@ -154,6 +157,16 @@ func (v sendVector) check(t *testing.T, send native.SessionSend, err error) {
 	}
 }
 
+func (v sendVector) checkStored(t *testing.T, send native.SessionSend, err error) {
+	t.Helper()
+	v.check(t, send, err)
+	if v.Want != nil {
+		var body string
+		require.NoError(t, json.Unmarshal(v.Want.Body, &body))
+		require.Equal(t, body, string(send.Body))
+	}
+}
+
 func TestSessionSendsToAnAgentVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readSendVectors(t)
@@ -161,12 +174,19 @@ func TestSessionSendsToAnAgentVectors(t *testing.T) {
 		t.Run(row.Name, func(t *testing.T) {
 			t.Parallel()
 			send, err := native.AgentSend(vectors.sender(t, row.Sender), native.AgentSendTarget{Session: row.To.Session, Project: row.To.Project}, row.said(), native.SessionSendNames(row.Names))
-			row.check(t, send, err)
-			if row.Want != nil {
-				var body string
-				require.NoError(t, json.Unmarshal(row.Want.Body, &body))
-				require.Equal(t, body, string(send.Body))
-			}
+			row.checkStored(t, send, err)
+		})
+	}
+}
+
+func TestSessionSendsToATeamVectors(t *testing.T) {
+	t.Parallel()
+	vectors := readSendVectors(t)
+	for _, row := range vectors.Team {
+		t.Run(row.Name, func(t *testing.T) {
+			t.Parallel()
+			send, err := native.TeamSend(vectors.sender(t, row.Sender), row.To.Topic, row.said(), native.SessionSendNames(row.Names))
+			row.checkStored(t, send, err)
 		})
 	}
 }

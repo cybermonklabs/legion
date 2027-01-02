@@ -3,7 +3,11 @@
 
 package native
 
-// SessionSendStream is the stream that takes a message to an agent. Generated from SESSION_SEND_STREAM.
+// TeamTopicPrefix begins the topics that every agent of a team can follow and write to. Generated from
+// TEAM_TOPIC_PREFIX.
+const TeamTopicPrefix = "notifications.team."
+
+// SessionSendStream is the stream that takes a message to an agent or a team. Generated from SESSION_SEND_STREAM.
 const SessionSendStream = "ENVOY_NOTIFICATIONS"
 
 // HeaderNatsExpectedStream is the header by which a send asks for that stream. Generated from

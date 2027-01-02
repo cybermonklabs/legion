@@ -11,6 +11,7 @@ import {
   SESSION_SEND_REFUSALS,
   SESSION_SEND_STREAM,
   SESSION_SEND_WAITS,
+  TEAM_TOPIC_PREFIX,
 } from "../src/envoy-native-session-send";
 import { goWordList } from "./gen-go-words";
 
@@ -20,7 +21,11 @@ export function renderEnvoyNativeSessionSendGo(): string {
 
 package native
 
-// SessionSendStream is the stream that takes a message to an agent. Generated from SESSION_SEND_STREAM.
+// TeamTopicPrefix begins the topics that every agent of a team can follow and write to. Generated from
+// TEAM_TOPIC_PREFIX.
+const TeamTopicPrefix = ${JSON.stringify(TEAM_TOPIC_PREFIX)}
+
+// SessionSendStream is the stream that takes a message to an agent or a team. Generated from SESSION_SEND_STREAM.
 const SessionSendStream = ${JSON.stringify(SESSION_SEND_STREAM)}
 
 // HeaderNatsExpectedStream is the header by which a send asks for that stream. Generated from

@@ -18,33 +18,22 @@ import { isTaskSubagentAddress, taskSubagentOwner } from "./envoy-native-task-su
 import { isRandomId, isWellFormedText, objectText, quoted, textBytes } from "./envoy-native-text";
 import { tokenAnswerContextId } from "./envoy-native-token";
 import { goTrimSpace } from "./go-blank";
+import { PROGRAM_TOPIC_PREFIX } from "./publisher-source";
 import { agentSubject, NO_PROJECT, roleSubject, SUBJECT_MAX_BYTES } from "./subject";
 
-/** The stream that takes a message to an agent, and the header by which a send asks for it. */
 export const SESSION_SEND_STREAM = "ENVOY_NOTIFICATIONS";
 export const NATS_EXPECTED_STREAM_HEADER = "Nats-Expected-Stream";
 
-/** How long a program waits for the answer to one try. Without one it keeps the message and tries again. */
+export const TEAM_TOPIC_PREFIX = "notifications.team.";
+
 export const SESSION_SEND_ANSWER_WAIT_MS = 10_000;
-/** The pause after the first try without an answer. Each later pause is twice as long, up to the most. */
 export const SESSION_SEND_PAUSE_FIRST_MS = 1_000;
 export const SESSION_SEND_PAUSE_MAX_MS = 30_000;
-/** How long a program that closes goes on trying to store what it keeps. Its caller can name a shorter time. */
 export const SESSION_SEND_CLOSE_WAIT_MS = 660_000;
-/** What a program keeps at most. It refuses a message that finds no room, and drops none that it keeps. */
 export const SESSION_SEND_KEPT_MAX = 1_000;
 export const SESSION_SEND_KEPT_MAX_BYTES = 16_777_216;
-/** The most bytes of the key by which a sender names its message, such as the one of an earlier try. */
 export const SESSION_SEND_KEY_MAX_BYTES = 256;
 
-/**
- * Why a message is not stored and never will be: no program sends it again. The first seven are the form's
- * own, before anything goes out. `outside_grant` and `uncaptured` are the hub's word, `role_service` is a
- * request that the role service does not take, and `full` and `closing` are the program's.
- *
- * A message to a role is also refused for a reason of `ROLE_SEND_REFUSALS` or `ROLE_ENDED_REASONS`, in the
- * role service's word. `too_large` is the same word in both.
- */
 export const SESSION_SEND_REFUSALS = [
   "sender",
   "not_allowed",
@@ -61,10 +50,6 @@ export const SESSION_SEND_REFUSALS = [
 ] as const;
 export type SessionSendRefusal = (typeof SESSION_SEND_REFUSALS)[number];
 
-/**
- * Why nobody knows yet whether a message is stored: the program keeps it and sends the same bytes again under
- * the same id. An answer that says to wait has the role service's word, one of `ROLE_UNAVAILABLE_REASONS`.
- */
 export const SESSION_SEND_WAITS = [
   "unavailable",
   "stream_full",
@@ -77,18 +62,15 @@ export const SESSION_SEND_WAITS = [
 ] as const;
 export type SessionSendWait = (typeof SESSION_SEND_WAITS)[number];
 
-/** The first words of the two lines that a program writes to its log, which an alert counts. */
 export const SESSION_SEND_LINES = {
   kept: "Envoy send kept:",
   stored: "Envoy send stored:",
 } as const;
 
-/** The line for a message that the program begins to keep, or that is stored after the program kept it. */
 export function sessionSendLine(state: keyof typeof SESSION_SEND_LINES, id: string): string {
   return `${SESSION_SEND_LINES[state]} ${id}`;
 }
 
-/** A message that the form does not take. Nothing of it went out. `message` never holds the message's text. */
 export class SessionSendRefused extends Error {
   constructor(
     readonly reason: SessionSendRefusal,
@@ -98,14 +80,6 @@ export class SessionSendRefused extends Error {
   }
 }
 
-/**
- * The session that sends. `rights` is the authority of its token. `subagent` is the address of its task
- * subagent where that one speaks.
- *
- * The rest is what the reader sees of the sender. A message says it only where its subject names every project
- * of the rights, so that whoever copies it can keep the name of a private project from a reader.
- * A machine, a directory or a title that has no UTF-8 encoding stays out.
- */
 export interface SessionSender {
   readonly session: string;
   readonly subagent?: string;
@@ -116,7 +90,6 @@ export interface SessionSender {
   readonly roles?: readonly string[];
 }
 
-/** What the agent says. A text of more than one line, or of more than 160 characters, goes out whole beside its summary. */
 export interface SessionSendText {
   readonly text: string;
   readonly in_reply_to?: string;
@@ -126,19 +99,12 @@ export interface SessionSendText {
   readonly expires_at?: number;
 }
 
-/**
- * The names of one message. `id` is random, 32 lowercase hexadecimal digits, and stays with the message for
- * every try: the stream drops a second message with it for 72 hours, and nobody else can know it before the
- * first is stored. `key` is the sender's own name for the message, and `id` where it has none. `at` is the
- * time in milliseconds.
- */
 export interface SessionSendNames {
   readonly id: string;
   readonly key?: string;
   readonly at: number;
 }
 
-/** One message as it goes out, the same bytes at every try. */
 export interface SessionSend {
   readonly id: string;
   readonly publication_id: string;
@@ -151,7 +117,6 @@ const SUMMARY_MAX = 160;
 const CONTROL = /\p{Cc}/u;
 const TAKEOVER_TARGET = "takeover";
 
-/** The first line of `text` that is not blank, at most 160 characters with the ellipsis. */
 export function oneLineSummary(text: string): string {
   const line = text
     .split("\n")
@@ -263,35 +228,15 @@ function envelopeText(
   return text;
 }
 
-/**
- * A message to an agent, which the session stores in the log itself. `to.project` is one of the session's own
- * projects or `_`. Where the caller names none it is the only project of the session's rights, and `_` for a
- * session with none or with several. It changes nothing for the agent that gets the message.
- *
- * It refuses a message whose reader could not be handed it whole: what counts is its text as the one JSON
- * string of a mailbox copy, at most `COPY_TEXT_MAX_BYTES`.
- */
-export function agentSend(
+function storedSend(
   sender: SessionSender,
-  to: { readonly session: string; readonly project?: string },
   said: SessionSendText,
-  names: SessionSendNames
+  names: SessionSendNames,
+  project: string,
+  subject: string,
+  dedupeKey: string
 ): SessionSend {
-  checkSender(sender);
-  const key = keyOf(names);
-  const project = projectOf(sender.rights, to.project);
-  const target = to.session;
-  const ofSubagent = isTaskSubagentAddress(target);
-  if (
-    !isSubjectToken(target) ||
-    target === TAKEOVER_TARGET ||
-    (ofSubagent && taskSubagentOwner(target) === undefined)
-  ) {
-    refused("target", "the target is no address of an agent");
-  }
-  const subject = agentSubject(project, target);
   if (textBytes(subject).length > SUBJECT_MAX_BYTES) refused("target", "the address is too long");
-  const dedupeKey = `agent.${target}.${key}`;
   const body = envelopeText(sender, said, names, subject, dedupeKey, stampOf(sender, project));
   const bytes = textBytes(quoted(body)).length;
   if (bytes > COPY_TEXT_MAX_BYTES) {
@@ -310,10 +255,54 @@ export function agentSend(
   };
 }
 
-/**
- * A message to a role, which the session asks the role service to store. The service judges the role's project
- * by the session's rights, and writes the sender, the times and the ids of the message itself.
- */
+export function agentSend(
+  sender: SessionSender,
+  to: { readonly session: string; readonly project?: string },
+  said: SessionSendText,
+  names: SessionSendNames
+): SessionSend {
+  checkSender(sender);
+  const key = keyOf(names);
+  const project = projectOf(sender.rights, to.project);
+  const target = to.session;
+  if (
+    !isSubjectToken(target) ||
+    target === TAKEOVER_TARGET ||
+    (isTaskSubagentAddress(target) && taskSubagentOwner(target) === undefined)
+  ) {
+    refused("target", "the target is no address of an agent");
+  }
+  const subject = agentSubject(project, target);
+  return storedSend(sender, said, names, project, subject, `agent.${target}.${key}`);
+}
+
+export function isTeamTopic(topic: string): boolean {
+  return (
+    topic.startsWith(TEAM_TOPIC_PREFIX) &&
+    !topic.startsWith(PROGRAM_TOPIC_PREFIX) &&
+    topic.slice(TEAM_TOPIC_PREFIX.length).split(".").every(isSubjectToken)
+  );
+}
+
+export function maySendToTeams(rights: CanonicalScope): boolean {
+  return roleScopeMaySend(rights) && rights.member === "full";
+}
+
+export function teamSend(
+  sender: SessionSender,
+  topic: string,
+  said: SessionSendText,
+  names: SessionSendNames
+): SessionSend {
+  checkSender(sender);
+  if (!maySendToTeams(sender.rights)) {
+    refused("not_allowed", "the token gives no right to send to a team's topic");
+  }
+  const key = keyOf(names);
+  if (!isTeamTopic(topic)) refused("target", "the topic is no team's");
+  return storedSend(sender, said, names, NO_PROJECT, topic, `publish.${key}`);
+}
+
 export function roleSend(
   sender: SessionSender,
   to: {
@@ -361,17 +350,12 @@ export function roleSend(
   };
 }
 
-/** What came back for one try: the NATS status of an answer without a body, or a service's error code. */
 export interface SessionSendReply {
   readonly status?: string;
   readonly error_code?: string;
   readonly body: string;
 }
 
-/**
- * What became of one try. After `stored` and `refused` the program forgets the message. After `again` it keeps
- * it, and waits at least `after_ms` where that is not 0. `repeat` says that an earlier try had stored it.
- */
 export type SessionSendOutcome =
   | {
       readonly outcome: "stored";
@@ -396,7 +380,6 @@ const LIMITS_REACHED = [
   "maximum messages per subject exceeded",
 ];
 
-/** What JetStream's error `code` with its `description` means for a publish: a refusal, or a wait. */
 export function publishErrorReason(
   code: number,
   description: string
@@ -417,7 +400,6 @@ export function publishErrorReason(
   }
 }
 
-/** Reads the stream's answer to `agentSend`. An answer that is not the stream's says nothing of the message. */
 export function agentSendOutcome(reply: SessionSendReply): SessionSendOutcome {
   if (reply.status === NO_RESPONDERS && reply.body === "") return again("unconfirmed");
   let answer: { stream?: unknown; seq?: unknown; duplicate?: unknown; error?: unknown } | null;
@@ -450,7 +432,6 @@ export function agentSendOutcome(reply: SessionSendReply): SessionSendOutcome {
 
 const REFUSED_REQUEST = ["400", "403", "409"];
 
-/** Reads the role service's answer to `roleSend`. An answer about another message says nothing of this one. */
 export function roleSendOutcome(
   publicationId: string,
   reply: SessionSendReply
@@ -490,13 +471,11 @@ export function roleSendOutcome(
   }
 }
 
-/** The pause before the next try, after `tries` tries without a word and an answer that asked for `after_ms`. */
 export function sessionSendPauseMs(tries: number, after_ms = 0): number {
   const own = SESSION_SEND_PAUSE_FIRST_MS * 2 ** (Math.max(tries, 1) - 1);
   return Math.max(Math.min(own, SESSION_SEND_PAUSE_MAX_MS), after_ms);
 }
 
-/** Whether a program that has `kept` messages of `keptBytes` bytes in all has room for one of `bytes` more. */
 export function sessionSendFits(kept: number, keptBytes: number, bytes: number): boolean {
   return kept < SESSION_SEND_KEPT_MAX && keptBytes + bytes <= SESSION_SEND_KEPT_MAX_BYTES;
 }

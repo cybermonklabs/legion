@@ -212,6 +212,24 @@ func (s SessionSender) envelope(said SessionSendText, names SessionSendNames, to
 	return body, nil
 }
 
+func (s SessionSender) stored(said SessionSendText, names SessionSendNames, project, subject, dedupeKey string) (SessionSend, error) {
+	if _, err := bounded(subject); err != nil {
+		return SessionSend{}, refuseSend(SessionSendRefusalTarget, "the address is too long")
+	}
+	body, err := s.envelope(said, names, subject, dedupeKey, s.stamp(project))
+	if err != nil {
+		return SessionSend{}, err
+	}
+	if size := len(appendJSONString(nil, string(body))); size > CopyTextMaxBytes {
+		return SessionSend{}, refuseSend(SessionSendRefusalTooLarge, "%d bytes as its reader gets it, more than %d", size, CopyTextMaxBytes)
+	}
+	publicationID := dedupeKey + ":" + subject + ":" + names.ID
+	return SessionSend{
+		ID: names.ID, PublicationID: publicationID, Subject: subject, Body: body,
+		Headers: Headers{{HeaderNatsMsgID, publicationID}, {HeaderNatsExpectedStream, SessionSendStream}},
+	}, nil
+}
+
 // AgentSend is a message to an agent, which the session stores in the log itself.
 //
 // It refuses a message whose reader could not be handed it whole: what counts is its text as the one JSON
@@ -232,23 +250,41 @@ func AgentSend(sender SessionSender, to AgentSendTarget, said SessionSendText, n
 	if !ValidSubjectToken(to.Session) || to.Session == takeoverTarget || strings.HasPrefix(to.Session, TaskSubagentPrefix) && !ofSubagent {
 		return SessionSend{}, refuseSend(SessionSendRefusalTarget, "the target is no address of an agent")
 	}
-	subject, err := bounded(agentTopicPrefix + project + "." + to.Session)
-	if err != nil {
-		return SessionSend{}, refuseSend(SessionSendRefusalTarget, "the address is too long")
+	return sender.stored(said, names, project, agentTopicPrefix+project+"."+to.Session, "agent."+to.Session+"."+key)
+}
+
+// IsTeamTopic reports whether topic is one that an agent can write to for every agent that follows it: a
+// team's, and no program's.
+func IsTeamTopic(topic string) bool {
+	parts, ok := strings.CutPrefix(topic, TeamTopicPrefix)
+	_, refused := RefusedSubjectPart(parts)
+	return ok && !refused && !strings.HasPrefix(topic, ProgramTopicPrefix)
+}
+
+// MaySendToTeams reports whether the authority lets a session write to a team's topic: only whoever may
+// follow one.
+func (a TokenAnswer) MaySendToTeams() bool {
+	return a.MaySend() && a.Member == TokenMemberFull
+}
+
+// TeamSend is a message to all who follow topic, which the session stores in the log itself. The topic is a
+// team's, notifications.team.<name> with more parts behind it where the team has them. AgentSendOutcome
+// reads the answer, and the size is bound as in AgentSend.
+func TeamSend(sender SessionSender, topic string, said SessionSendText, names SessionSendNames) (SessionSend, error) {
+	if err := sender.check(); err != nil {
+		return SessionSend{}, err
 	}
-	dedupeKey := "agent." + to.Session + "." + key
-	body, err := sender.envelope(said, names, subject, dedupeKey, sender.stamp(project))
+	if !sender.Rights.MaySendToTeams() {
+		return SessionSend{}, refuseSend(SessionSendRefusalNotAllowed, "the token gives no right to send to a team's topic")
+	}
+	key, err := names.key()
 	if err != nil {
 		return SessionSend{}, err
 	}
-	if size := len(appendJSONString(nil, string(body))); size > CopyTextMaxBytes {
-		return SessionSend{}, refuseSend(SessionSendRefusalTooLarge, "%d bytes as its reader gets it, more than %d", size, CopyTextMaxBytes)
+	if !IsTeamTopic(topic) {
+		return SessionSend{}, refuseSend(SessionSendRefusalTarget, "the topic is no team's")
 	}
-	publicationID := dedupeKey + ":" + subject + ":" + names.ID
-	return SessionSend{
-		ID: names.ID, PublicationID: publicationID, Subject: subject, Body: body,
-		Headers: Headers{{HeaderNatsMsgID, publicationID}, {HeaderNatsExpectedStream, SessionSendStream}},
-	}, nil
+	return sender.stored(said, names, noProject, topic, "publish."+key)
 }
 
 // RoleSend is a message to a role, which the session asks the role service to store. The service judges the
@@ -317,7 +353,9 @@ const (
 	// SessionSendStored is a message that the log holds. The program forgets it.
 	SessionSendStored SessionSendState = "stored"
 	// SessionSendRefusedForGood is a message that will never be stored. The program forgets it and tells
-	// the agent.
+	// the agent. The hub tells SessionSendRefusalOutsideGrant as an error of the connection, never as an
+	// answer, so the program finds the message by its subject. It happens to a message that was kept while
+	// the session's rights became fewer.
 	SessionSendRefusedForGood SessionSendState = "refused"
 	// SessionSendAgain is a try that says nothing of the message. The program keeps the message and sends
 	// the same bytes again.
@@ -371,8 +409,8 @@ func PublishErrorReason(code int, description string) (reason string, refused bo
 	return SessionSendWaitStreamError, false
 }
 
-// AgentSendOutcome reads the stream's answer to AgentSend. An answer that is not the stream's says nothing
-// of the message.
+// AgentSendOutcome reads the stream's answer to AgentSend or TeamSend. An answer that is not the stream's
+// says nothing of the message.
 func AgentSendOutcome(reply SessionSendReply) SessionSendOutcome {
 	if reply.Status == noRespondersStatus && len(reply.Body) == 0 {
 		return sendAgain(SessionSendWaitUnconfirmed)

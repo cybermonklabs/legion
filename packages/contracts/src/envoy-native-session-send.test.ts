@@ -18,6 +18,7 @@ import {
   sessionSendFits,
   sessionSendLine,
   sessionSendPauseMs,
+  teamSend,
 } from "./envoy-native-session-send";
 import { textBytes } from "./envoy-native-text";
 
@@ -43,6 +44,7 @@ const vectors = JSON.parse(
   senders: Record<string, SessionSender>;
   agent: SendRow<{ session: string; project?: string }>[];
   role: SendRow<{ project: string; role: string; delivery_mode?: RoleDeliveryMode }>[];
+  team: SendRow<{ topic: string }>[];
   sizes: { kind: "agent" | "role"; unit: string; most: number; bytes: number }[];
   agent_replies: ReplyRow[];
   role_replies: ReplyRow[];
@@ -70,6 +72,14 @@ function refusalOf(send: () => SessionSend): string {
 describe("a message to an agent", () => {
   test.each(vectors.agent)("$name", ({ sender, to, said, names, want, refused }) => {
     const send = () => agentSend(senderOf(sender), to, said, names);
+    if (want === undefined) expect(refusalOf(send)).toBe(refused ?? "");
+    else expect(send()).toEqual({ id: names.id, ...want } as SessionSend);
+  });
+});
+
+describe("a message to a team", () => {
+  test.each(vectors.team)("$name", ({ sender, to, said, names, want, refused }) => {
+    const send = () => teamSend(senderOf(sender), to.topic, said, names);
     if (want === undefined) expect(refusalOf(send)).toBe(refused ?? "");
     else expect(send()).toEqual({ id: names.id, ...want } as SessionSend);
   });

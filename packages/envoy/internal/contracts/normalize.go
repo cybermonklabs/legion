@@ -145,13 +145,6 @@ func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 // name, so no repository's subject has it.
 const GithubOrganizationSegment = "~organization"
 
-// githubRulesetWake is the readiness envelope of a repository_ruleset delivery: kind "ruleset", with
-// repo where a repository's ruleset changed and org where an organization's did. Dispatch reads a
-// branch's rules from GitHub where it decides on them, so the envelope carries no rules: it only
-// starts a decision of each repository the change can reach. A tag or push ruleset applies no rule
-// to a branch, so its delivery makes no envelope; one whose target the delivery omits is taken as a
-// branch ruleset. A body that holds a repository is a repository's ruleset, whatever the repository
-// is named.
 func githubRulesetWake(input GithubEnvelopeInput) (Envelope, bool) {
 	ruleset, ok := input.Body["repository_ruleset"].(map[string]any)
 	if !ok {
@@ -262,13 +255,6 @@ func withGithubBodyCopy(items []Envelope, item Envelope, input GithubEnvelopeInp
 	return append(items, item)
 }
 
-// githubBodyCopied reports whether a delivery of event that carries its body ends with the body
-// copy: a pull request, a review and a push, whose own envelopes carry a cut of it, so that the
-// copy is where the whole body is read. A retry of a delivery with a copy reads the envelope the
-// stream holds for it (package webhook), which a retry of a delivery without one never does. The
-// events are those githubbody cuts (its slimProjections; githubbody imports this package, so this
-// one cannot read them): where the two part, the webhook's tests of the cut kinds
-// (TestTheRouteProjectsRecordedGitHubBodies) or of the kinds without a copy (ctxServe) fail.
 func githubBodyCopied(event string) bool {
 	switch event {
 	case "pull_request", "pull_request_review", "push":
@@ -890,8 +876,6 @@ func githubRepo(body map[string]any) (string, string) {
 	return owner, repo
 }
 
-// githubRepoNamed is the owner and name of the repository a delivery's body holds, each empty where
-// the body names none.
 func githubRepoNamed(body map[string]any) (string, string) {
 	owner, repo, _ := strings.Cut(nestedString(body, "repository", "full_name"), "/")
 	if owner == "" || repo == "" {
