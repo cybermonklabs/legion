@@ -244,8 +244,9 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 
 // On a database whose graph_tuples is above the bound, the migrations record the small repeat key as
 // owed. The retirement then drops neither older key, and graph_tuples still refuses a repeated claim.
-// Once the job has built the small key, the retirement drops both, and the small key refuses it. The
-// way back drops the small key only once both older keys stand again.
+// Once the job has built the small key, the retirement drops both, and the small key refuses it. It
+// drops comments_artifact_id then too, whose replacement the same job builds. The way back drops the
+// small key only once both older keys stand again.
 func TestTheOlderRepeatKeysStandUntilTheOwedOneIsBuilt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -293,8 +294,9 @@ func TestTheOlderRepeatKeysStandUntilTheOwedOneIsBuilt(t *testing.T) {
 	if built, err := store.BuildOwedIndexes(ctx, nil, nil); err != nil || !slices.Contains(built, publicIndexes("graph_tuples_repeat_key")[0]) {
 		t.Fatalf("BuildOwedIndexes answered %q, %v; want graph_tuples_repeat_key among them", built, err)
 	}
-	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, repeatKeyIndexes) {
-		t.Fatalf("RetireIndexes once the build is done answered %q, %v; want %q", dropped, err, repeatKeyIndexes)
+	want := slices.Concat([]string{"public.comments_artifact_id"}, repeatKeyIndexes)
+	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, want) {
+		t.Fatalf("RetireIndexes once the build is done answered %q, %v; want %q", dropped, err, want)
 	}
 	claim("issue", "graph_tuples_repeat_key")
 	claim("value", "graph_tuples_repeat_key")
