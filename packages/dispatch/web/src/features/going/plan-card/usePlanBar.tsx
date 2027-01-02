@@ -151,6 +151,7 @@ export interface PlanBarInput {
   readonly dropChip?: () => void;
   readonly followsPage?: boolean;
   readonly inputRef: RefObject<HTMLTextAreaElement | null>;
+  readonly keepAsk?: (ask: BarAsk) => void;
   readonly keyOrTitle: boolean;
   readonly line: FirstLine;
   readonly login: string | undefined;
@@ -167,9 +168,12 @@ export interface BarHint {
 }
 
 export interface BarAsk {
+  readonly again?: boolean;
+  readonly continues?: string | undefined;
+  readonly earlier?: readonly string[];
   readonly key: string;
   readonly level: RunLevel;
-  readonly line: RunLine;
+  readonly line: RunLine | undefined;
   readonly mode: ApprovalMode | undefined;
   readonly place: RunPlace;
   readonly words: string;
@@ -215,6 +219,7 @@ interface Card {
 }
 
 interface Ticket {
+  readonly again?: boolean;
   readonly back: string | undefined;
   cancelled: boolean;
   ending?: Promise<string | undefined>;
@@ -296,6 +301,7 @@ function endedUnnamed(shown: Shown): boolean {
 }
 
 interface Start {
+  readonly again?: boolean;
   readonly back?: string;
   readonly carries?: boolean;
   readonly choices?: Choices;
@@ -350,6 +356,9 @@ const STOP_NOT_CONFIRMED =
 
 const STOP_NOT_CONFIRMED_AUTO =
   "Dispatch did not confirm the stop. If the run goes on, Auto-review makes the changes that pass review without asking you.";
+
+const CARRIED_ON_ALREADY =
+  "A newer run already carries this conversation on. Open it from History.";
 
 const QUOTED_AT_MOST = 60;
 
@@ -1351,6 +1360,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
 
   const start = ({
     after,
+    again,
     back,
     carries = false,
     choices,
@@ -1372,6 +1382,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     const card = cardNow.current;
     sentCount += 1;
     const ticket: Ticket = {
+      again,
       at: sentCount,
       back,
       cancelled: false,
@@ -1402,6 +1413,19 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       ticket,
     });
     const send = (id: string | undefined) => {
+      if (again === true && id !== undefined) {
+        input.keepAsk?.({
+          again,
+          continues: id,
+          earlier,
+          key,
+          level: ticket.level,
+          line,
+          mode: ticket.mode,
+          place,
+          words,
+        });
+      }
       const go = () => {
         if (!mayGo(ticket)) return Promise.reject(new Error(CLOSED_BEFORE_SENT));
         const continued = id === undefined || runIsGone(id) ? undefined : id;
@@ -1531,7 +1555,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           }
           return;
         }
-        if ((runNotLatest(error) || vanished) && followed !== undefined) {
+        const carriedOn = ticket.again === true && runNotLatest(error);
+        if ((runNotLatest(error) || vanished) && followed !== undefined && !carriedOn) {
           carryQueue(
             ticket,
             start({
@@ -1550,9 +1575,11 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           return;
         }
         const failed =
-          unseen === undefined
-            ? errorWords(error, "Dispatch could not start the change.")
-            : `You can no longer see ${unseen}, so this request cannot use it.`;
+          unseen !== undefined
+            ? `You can no longer see ${unseen}, so this request cannot use it.`
+            : carriedOn
+              ? CARRIED_ON_ALREADY
+              : errorWords(error, "Dispatch could not start the change.");
         const retryKey = refusedOutright(error) ? undefined : key;
         setShown((current) =>
           current?.ticket === ticket ? { ...current, error: failed, retryKey, unseen } : current
@@ -1778,6 +1805,9 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   }, [wantedOpen]);
 
   const askFromOutside = ({
+    again,
+    continues,
+    earlier: above,
     key,
     level: asked,
     line,
@@ -1788,9 +1818,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     keepWaiting(shownNow.current);
     begin(freshFacts());
     start({
-      continues: undefined,
+      again,
+      continues,
       key,
-      earlier: [],
+      earlier: above ?? [],
       level: asked,
       line,
       mode: chosen,
@@ -1950,6 +1981,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                 ticket,
                 start({
                   after: ticket.ending,
+                  again: true,
                   back: ticket.back,
                   choices: shown.choices,
                   place: shown.place,
@@ -1996,6 +2028,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                       carryQueue(
                         ticket,
                         start({
+                          again: ticket.again,
                           back: ticket.back,
                           choices: shown.choices,
                           place: shown.unseen === undefined ? shown.place : NO_PLACE,
@@ -2027,6 +2060,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                       label: ACTION_LABELS[endAction],
                       run: () =>
                         next({
+                          again: endAction !== "new",
                           choices: carryable(),
                           place: shown.place,
                           continues: endAction === "new" ? undefined : id,
@@ -2042,6 +2076,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                       label: CONTINUE_IN_DEEP,
                       run: () =>
                         next({
+                          again: true,
                           choices: carryable(),
                           place: shown.place,
                           continues: id,
@@ -2123,6 +2158,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             label: RETRY,
             run: () =>
               next({
+                again: true,
                 choices: carryable(),
                 place: shown.place,
                 continues: id,

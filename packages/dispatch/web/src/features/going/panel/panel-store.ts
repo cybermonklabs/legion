@@ -3,17 +3,20 @@ import { pageStorage, readEntry, removeEntry, shape } from "../../writes/tab-sto
 import { resumesOnItsOwn } from "../../writes/write-storage";
 import type { RunPlace } from "../plan-card/run-api";
 import type { KeptRun } from "../plan-card/run-store";
-import type { RunLine } from "../plan-card/usePlanBar";
+import type { BarAsk, RunLine } from "../plan-card/usePlanBar";
 import type { ApprovalMode } from "../RunControls";
 import type { RunLevel } from "../run-states";
 
 export type PanelWidth = "side" | "wide";
 
 export interface PanelAsk {
+  readonly again?: boolean;
+  readonly continues?: string | undefined;
+  readonly earlier?: readonly string[];
   readonly key: string;
   readonly kind: "ask";
   readonly level: RunLevel;
-  readonly line: RunLine;
+  readonly line: RunLine | undefined;
   readonly mode: ApprovalMode | undefined;
   readonly place: RunPlace;
   readonly words: string;
@@ -63,10 +66,13 @@ const placeShape = shape.record({
 const storedShape = shape.record({
   ask: shape.optional(
     shape.record({
+      again: shape.optional(shape.boolean),
       at: shape.optional(shape.number),
+      continues: shape.optional(shape.string),
+      earlier: shape.optional(shape.array(shape.string)),
       key: shape.string,
       level: shape.oneOf("deep", "fast", "standard"),
-      line: shape.oneOf("ask", "do"),
+      line: shape.optional(shape.oneOf("ask", "do")),
       login: shape.string,
       mode: shape.optional(shape.oneOf("ask", "auto_review")),
       place: placeShape,
@@ -133,6 +139,13 @@ export function panelAskEnded(key: string): void {
   if (state.open) stored(state);
 }
 
+export function keepPanelAsk(ask: BarAsk): void {
+  if (signedIn === undefined) return;
+  const at = asking?.key === ask.key ? asking.at : Date.now();
+  asking = { ...ask, at, login: signedIn };
+  if (state.open) stored(state);
+}
+
 export function resumePanel(login: string): void {
   signedIn = login;
   if (resumed) return;
@@ -146,7 +159,7 @@ export function resumePanel(login: string): void {
     return;
   }
   const run = kept.run;
-  const ask = run === undefined ? kept.ask : undefined;
+  const ask = run === undefined || kept.ask?.continues === run.id ? kept.ask : undefined;
   const pressed = ask?.at;
   const fresh =
     ask !== undefined && pressed !== undefined && resumesOnItsOwn(pressed)
@@ -155,23 +168,26 @@ export function resumePanel(login: string): void {
   shows = run;
   asking = fresh;
   told({
-    draft: fresh === undefined ? ask?.words : undefined,
+    draft: fresh === undefined && run === undefined ? ask?.words : undefined,
     generation: state.generation + 1,
     open: true,
     taking:
-      run !== undefined
-        ? { key: newSendKey(), kind: "run", run: { ...run, draft: "", typed: "" } }
-        : fresh === undefined
+      fresh !== undefined
+        ? {
+            again: fresh.again,
+            continues: fresh.continues,
+            earlier: fresh.earlier,
+            key: fresh.key,
+            kind: "ask",
+            level: fresh.level,
+            line: fresh.line,
+            mode: fresh.mode,
+            place: fresh.place,
+            words: fresh.words,
+          }
+        : run === undefined
           ? undefined
-          : {
-              key: fresh.key,
-              kind: "ask",
-              level: fresh.level,
-              line: fresh.line,
-              mode: fresh.mode,
-              place: fresh.place,
-              words: fresh.words,
-            },
+          : { key: newSendKey(), kind: "run", run: { ...run, draft: "", typed: "" } },
     width: kept.width,
   });
 }

@@ -25,6 +25,7 @@ import {
   panel,
   panelBox,
   planned,
+  runOf,
   type Shell,
   searchBox,
   startKeys,
@@ -1661,6 +1662,59 @@ async function heldAtTheSide(): Promise<{
     first.restore();
   }
 }
+
+const STEP_STOP =
+  "CALL_BUDGET: this run made the 24 model calls a standard run may; Continue starts a follow-up";
+
+async function continuedAtTheSide(): Promise<{
+  readonly keys: readonly (string | undefined)[];
+  readonly run: ChangeRun;
+  readonly stored: ReadonlyMap<string, string>;
+}> {
+  const first = openShell();
+  try {
+    await askAtTheSide();
+    const run: ChangeRun = { ...runOf(first, "run-1"), state: "stopped", stop_reason: STEP_STOP };
+    first.runs.set("run-1", run);
+    await give(first, "run-1", "end", { offers: ["continue"], state: "stopped" });
+    first.answers.set("POST /api/v2/going-runs", () => Promise.withResolvers<never>().promise);
+    await first.user.click(within(panel()).getByRole("button", { name: "Continue" }));
+    await flush();
+    return { keys: startKeys(first), run, stored: storedTab() };
+  } finally {
+    first.restore();
+  }
+}
+
+test("a Continue whose answer a reload cut off is sent again under its first key, on the run it continued", async () => {
+  const { keys, stored } = await continuedAtTheSide();
+  const shell = openShell({ signedIn: false, tab: stored });
+  try {
+    shell.signIn();
+    await flush();
+    expect(keys).toHaveLength(2);
+    expect(startKeys(shell)).toEqual([keys[1]]);
+    expect(shell.sent.at(-1)?.body).toEqual(expect.objectContaining({ continues: "run-1" }));
+  } finally {
+    shell.restore();
+  }
+});
+
+test("a Continue pressed longer ago than a kept write resumes on its own is not sent after a reload", async () => {
+  const { run, stored } = await continuedAtTheSide();
+  setSystemTime(Date.now() + KEPT_SEND_RESUME_MS + 1000);
+  const shell = openShell({ signedIn: false, tab: stored });
+  try {
+    shell.runs.set("run-1", run);
+    shell.signIn();
+    await flush();
+    expect(startKeys(shell)).toEqual([]);
+    expect(within(panel()).getByRole("button", { name: "Continue" })).toBeTruthy();
+  } finally {
+    setSystemTime();
+    shell.restore();
+  }
+});
 
 test("a question pressed just inside the time a kept write resumes on its own is asked again after a reload, once, under its key", async () => {
   const { keys, stored } = await heldAtTheSide();
