@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -344,6 +345,26 @@ func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
 	started = time.Now()
 	timings := make(map[string]retainedSuffixPhase)
 	migrationCtx := context.WithValue(context.Background(), retainedSuffixTimingKey{}, timings)
+	var originalRoleBody, normalizedRoleBody string
+	install := func(ctx context.Context, tx pgx.Tx) {
+		originalRoleBody = readRetainedRoleDefinition(t, ctx, tx)
+		const begin = "with served as materialized ("
+		const policy = `false = any(array[public.dispatch_rule_is_false(p.polqual), public.dispatch_rule_is_false(p.polwithcheck)])`
+		const known = `with known_false as materialized (
+		select regexp_replace(proargdefaults::text, ':location -?\d+', '') as expression
+		from pg_proc where oid = 'public.dispatch_rule_is_false(pg_node_tree, boolean)'::regprocedure
+	), served as materialized (`
+		const normalized = `('(' || regexp_replace(p.polqual::text, ':location -?\d+', '') || ')' <> (select expression from known_false)
+		or '(' || regexp_replace(p.polwithcheck::text, ':location -?\d+', '') || ')' <> (select expression from known_false))`
+		if strings.Count(originalRoleBody, begin) != 1 || strings.Count(originalRoleBody, policy) != 1 {
+			t.Fatal("cannot identify the live role reconciliation query for the timing trial")
+		}
+		normalizedRoleBody = strings.Replace(strings.Replace(originalRoleBody, begin, known, 1), policy, normalized, 1)
+		if _, err := tx.Exec(ctx, normalizedRoleBody); err != nil {
+			t.Fatalf("install the equivalent role query in the test database: %v", err)
+		}
+	}
+	migrationCtx = context.WithValue(migrationCtx, retainedRoleTrialKey{}, install)
 	if err := applyAboveWith(migrationCtx, database, shippedMigrations(t), release, latestVersion, (*Store).applyMigration); err != nil {
 		t.Fatal(err)
 	}
@@ -363,6 +384,48 @@ func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
 	started = time.Now()
 	retainedRevisionKeys(t, database, document, "", "deployment")
 	t.Logf("retained-document phase=check-keys ns=%d", time.Since(started).Nanoseconds())
+	verifyRetainedRoleTrial(t, database, originalRoleBody, normalizedRoleBody, timings["role-reconciliation"].calls)
+}
+
+func readRetainedRoleDefinition(t *testing.T, ctx context.Context, tx pgx.Tx) string {
+	t.Helper()
+	var definition string
+	if err := tx.QueryRow(ctx, `select pg_get_functiondef('public.dispatch_equal_request_roles()'::regprocedure)`).Scan(&definition); err != nil {
+		t.Fatal(err)
+	}
+	return definition
+}
+
+func verifyRetainedRoleTrial(t *testing.T, database *Store, original, normalized string, calls int) {
+	t.Helper()
+	if original == "" || normalized == "" || original == normalized || calls != 269 {
+		t.Fatalf("the role timing trial did not install the variant or complete the original 269 reconciliations: calls=%d", calls)
+	}
+	ctx := t.Context()
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `set local search_path = pg_catalog, pg_temp`); err != nil {
+		t.Fatal(err)
+	}
+	if readRetainedRoleDefinition(t, ctx, tx) != normalized {
+		t.Fatal("a later migration replaced the normalized role query in the timing trial")
+	}
+	_, body, found := strings.Cut(original, "for change in\n")
+	query, _, closed := strings.Cut(body, "\n  loop")
+	if !found || !closed {
+		t.Fatal("cannot identify the original catalog query for the final role check")
+	}
+	var pending []string
+	if err := tx.QueryRow(ctx, `select coalesce(array_agg(q.value order by q.value), '{}'::text[]) from (`+query+`) q(value)`).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("the original role query still wants these repairs: %q", pending)
+	}
+	t.Logf("RETAINED_ROLE_TIMING calls=%d final-original-repairs=%d", calls, len(pending))
 }
 
 // TestTheKeyFillFinishesEveryDocumentRevision: a revision outlives its document. So an old row can name a document that is
