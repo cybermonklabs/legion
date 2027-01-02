@@ -299,7 +299,7 @@ export function NameCell({
   ) : null;
   const first =
     to === undefined ? (
-      <div className="min-w-0 flex-1">{words}</div>
+      <div className="min-w-0 flex-1">{words}{under}</div>
     ) : (
       <Link
         aria-label={name}
@@ -321,7 +321,7 @@ export function NameCell({
           </div>
         ) : null}
       </div>
-      {to === undefined ? under : null}
+      {null}
     </>
   );
 }
