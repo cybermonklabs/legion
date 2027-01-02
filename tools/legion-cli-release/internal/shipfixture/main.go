@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 )
 
 func main() {
@@ -14,6 +15,9 @@ func main() {
 			os.Exit(2)
 		}
 		return
+	}
+	if slices.Equal(os.Args[1:], []string{"session", "view", "--self", "--json"}) {
+		os.Exit(fixtureSession())
 	}
 	if len(os.Args) != 2 {
 		os.Exit(2)
@@ -42,6 +46,46 @@ func main() {
 	default:
 		os.Exit(2)
 	}
+}
+
+func fixtureSession() int {
+	for _, entry := range os.Environ() {
+		if name, value, _ := strings.Cut(entry, "="); value == "inherited" {
+			fmt.Fprintln(os.Stderr, "fixture inherited", name)
+			return 2
+		}
+	}
+	parent, err := parentCommand()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	failure := os.Getenv("LEGION_TEST_SHIP_FAILURE")
+	host := slices.Contains([]string{"omp", "claude", "codex"}, parent) && failure != "host ignored"
+	mode := "plain"
+	if host {
+		mode = "host"
+	}
+	archive := filepath.Base(filepath.Dir(filepath.Dir(os.Args[0])))
+	if err := os.WriteFile(filepath.Join(os.Getenv("LEGION_TEST_SHIP_SESSIONS"), archive+"-"+mode), []byte(parent+"\n"), 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	if host && failure == "host stdout" {
+		fmt.Println("unexpected output")
+	}
+	switch {
+	case host && failure == "missing socket":
+		fmt.Fprintln(os.Stderr, `{"code":"UNKNOWN_IDENTITY"}`)
+	case host, failure == "plain seen as host":
+		fmt.Fprintln(os.Stderr, `{"code":"UNKNOWN_IDENTITY","message":"Set ENVOY_AGENT_SOCKET"}`)
+	default:
+		fmt.Fprintln(os.Stderr, `{"code":"NO_SESSION"}`)
+	}
+	if host && failure == "host exits 0" {
+		return 0
+	}
+	return 1
 }
 
 func standInForBuild(args []string) error {

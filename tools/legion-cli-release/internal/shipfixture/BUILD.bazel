@@ -4,7 +4,12 @@ all_files()
 
 go_library(
     name = "shipfixture_lib",
-    srcs = ["main.go"],
+    srcs = [
+        "main.go",
+        "parent_darwin.go",
+        "parent_linux.go",
+        "parent_other.go",
+    ],
     importpath = "github.com/sjawhar/legion/tools/legion-cli-release/internal/shipfixture",
     visibility = ["//visibility:private"],
 )
