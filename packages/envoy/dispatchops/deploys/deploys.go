@@ -1,19 +1,57 @@
-package delivery
+// Package deploys declares Dispatch's deploys: which build of each program of a repository runs, and who
+// recorded it.
+package deploys
 
 import (
 	"net/http"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
-	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/deploys", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightOpenOnly,
+// Operations is the module's set.
+var Operations = routing.NewSet("deploys", routing.Policy{
+	Resource: "deploys",
+	Kind:     routing.KindCollection,
+	Versions: routing.OnlyV2,
+})
+
+var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
+	Huma: huma.Operation{
+		Method: http.MethodGet,
+		Path:   "/deploys",
+		Description: "The programs' current deploys in the repository repo= names (owner/repo; any other value, " +
+			"none among them, is 400 DEPLOY_INPUT), ordered by program, each with its source, its writer, its " +
+			"workflow run attempt, known or unknown, and the generation, image_digest and config_fingerprint its " +
+			"sender gave, each absent where it gave none. program, origin_repository_id, run_id, run_attempt and " +
+			"record_key together read instead the one row that durable Apply key names, with its receipt and its " +
+			"order_outcome, and answer no row where the key holds none; any of the five without the others is 400 " +
+			"DEPLOY_INPUT. limit 1 to 200 (default 50) and offset; {items, total, " +
+			"limit, offset}.",
+	},
+	Policy: routing.Policy{
+		Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Sight:  routing.SightOpenOnly,
+		Read:   routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
+		Refusals: []apicode.Refusal{
+			{Condition: apicode.LimitOutOfBounds, Code: apicode.InvalidLimit},
+			{Condition: apicode.OffsetOutOfBounds, Code: apicode.InvalidOffset},
+			inputInvalid,
+		},
+	},
+})
+
+var Create = routing.Declare(Operations, routing.Operation[CreateInput, Answer]{
+	Huma: huma.Operation{
+		Method:        http.MethodPost,
+		Path:          "/deploys",
+		DefaultStatus: http.StatusCreated,
 		Description: "Record a program's deployed build: repo is the " +
 			"owner/repo the program is built from, program 1 to 64 lowercase letters, digits or hyphens, commit the " +
 			"build's commit, " + commitid.Words + ", and deployed_at no more than five minutes ahead (the " +
@@ -63,18 +101,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"instead of writing a second, answers 200 already_stored, and neither promotes nor demotes the current " +
 			"build. Before the deployment admits receipts, a post carrying apply_receipt is 409 " +
 			"DEPLOY_RECEIPTS_NOT_ADMITTED.",
-		Handler:  (&Server{Server: s}).createDeployV2,
-		Resource: "deploys", Kind: routing.KindCollection,
-		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: DeployInput{}},
-		Shape: core.RouteShape{
-			Status: http.StatusCreated, Response: model.Deploy{},
-			Also: []routing.StatusBody{{Status: http.StatusOK, Body: model.Deploy{}}},
-		},
+	},
+	Policy: routing.Policy{
+		Caller:       routing.Caller{Kind: routing.CallerSignedIn},
+		Sight:        routing.SightOpenOnly,
 		Scope:        routing.ScopeDeployment,
 		DeploysScope: true,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal,
-			{Condition: apicode.DeployInputInvalid, Code: apicode.DeployInput},
+			inputInvalid,
 			{Condition: apicode.DeployRecorderRowNotGranted, Code: apicode.DeploysOnlyToken},
 			{Condition: apicode.DeployCommitAbsent, Code: apicode.DeployCommitUnknown},
 			{Condition: apicode.DeployOlderThanCurrent, Code: apicode.DeployNotNewest},
@@ -83,5 +117,57 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.DeployReceiptKeyTaken, Code: apicode.DeployReceiptConflict},
 			{Condition: apicode.DeployReceiptsHeld, Code: apicode.DeployReceiptsNotAdmitted},
 		},
-	}
+	},
+	Answers: routing.AnswerForm{Also: []routing.StatusBody{{Status: http.StatusOK, Body: model.Deploy{}}}},
 })
+
+var inputInvalid = apicode.Refusal{Condition: apicode.DeployInputInvalid, Code: apicode.DeployInput}
+
+type ListInput struct {
+	routing.Chain
+	Limit              int    `query:"limit" minimum:"1" maximum:"200" default:"50"`
+	Offset             int    `query:"offset" minimum:"0" default:"0"`
+	Repo               string `query:"repo" allowEmptyValue:"true"`
+	Program            string `query:"program" allowEmptyValue:"true"`
+	OriginRepositoryID string `query:"origin_repository_id" allowEmptyValue:"true"`
+	RunID              string `query:"run_id" allowEmptyValue:"true"`
+	RunAttempt         string `query:"run_attempt" allowEmptyValue:"true"`
+	RecordKey          string `query:"record_key" allowEmptyValue:"true"`
+}
+
+type CreateInput struct {
+	routing.Chain
+	Body DeployInput
+}
+
+type ListAnswer struct {
+	Body dispatchwire.Page[model.Deploy]
+}
+
+// Answer is 201 with a deploy that the write stored, and 200 with one that was stored before it.
+type Answer struct {
+	Status int
+	Body   model.Deploy
+}
+
+type DeployInput struct {
+	Repo              string             `json:"repo" required:"true"`
+	Program           string             `json:"program" required:"true"`
+	Commit            string             `json:"commit" required:"true"`
+	DeployedAt        *time.Time         `json:"deployed_at"`
+	URL               string             `json:"url"`
+	Generation        *int64             `json:"generation"`
+	ImageDigest       *string            `json:"image_digest"`
+	ConfigFingerprint *string            `json:"config_fingerprint"`
+	ApplyReceipt      *ApplyReceiptInput `json:"apply_receipt"`
+}
+
+// ApplyReceiptInput is the run of a workflow that made a deploy, as the deploy's recorder proved it.
+type ApplyReceiptInput struct {
+	OriginRepositoryID string `json:"origin_repository_id" required:"true"`
+	RunID              string `json:"run_id" required:"true"`
+	RunAttempt         string `json:"run_attempt" required:"true"`
+	RecordKey          string `json:"record_key" required:"true"`
+	ArchiveDigest      string `json:"archive_digest" required:"true"`
+	Adopts             string `json:"adopts"`
+}

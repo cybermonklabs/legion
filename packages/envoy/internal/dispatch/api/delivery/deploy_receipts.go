@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 
+	"github.com/sjawhar/envoy/dispatchops/deploys"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -16,15 +17,6 @@ import (
 )
 
 var deployIdentifier = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
-
-type applyReceiptInput struct {
-	OriginRepositoryID string `json:"origin_repository_id" required:"true"`
-	RunID              string `json:"run_id" required:"true"`
-	RunAttempt         string `json:"run_attempt" required:"true"`
-	RecordKey          string `json:"record_key" required:"true"`
-	ArchiveDigest      string `json:"archive_digest" required:"true"`
-	Adopts             string `json:"adopts"`
-}
 
 type deployKeyQuery struct {
 	Program            string `query:"program"`
@@ -73,7 +65,7 @@ func receiptKeyOf(code apicode.Code, origin, run, attempt, recordKey string) (de
 	return key, nil
 }
 
-func receiptOf(input applyReceiptInput) (delivery.ApplyReceipt, error) {
+func receiptOf(input deploys.ApplyReceiptInput) (delivery.ApplyReceipt, error) {
 	receipt, err := receiptKeyOf(apicode.DeployReceiptInvalid, input.OriginRepositoryID, input.RunID, input.RunAttempt, input.RecordKey)
 	if err != nil {
 		return delivery.ApplyReceipt{}, err
@@ -92,7 +84,7 @@ func receiptOf(input applyReceiptInput) (delivery.ApplyReceipt, error) {
 	return receipt, nil
 }
 
-func (s *Server) recordReceiptDeploy(ctx context.Context, actor model.Actor, input DeployInput,
+func (s *Server) recordReceiptDeploy(ctx context.Context, actor model.Actor, input deploys.DeployInput,
 	record model.Deploy,
 ) (model.Deploy, bool, error) {
 	receipt, err := receiptOf(*input.ApplyReceipt)

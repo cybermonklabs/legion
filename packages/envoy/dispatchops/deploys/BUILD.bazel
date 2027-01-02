@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "deploys",
+    srcs = ["deploys.go"],
+    importpath = "github.com/sjawhar/envoy/dispatchops/deploys",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/commitid",
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+    ],
+)

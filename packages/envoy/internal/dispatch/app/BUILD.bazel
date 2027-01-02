@@ -10,6 +10,7 @@ go_library(
         "compose.go",
         "compose_testhooks.go",
         "declared.go",
+        "deploys.go",
         "huma.go",
         "modules.go",
         "modules_testhooks.go",
@@ -25,6 +26,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/core/requestkit",
+        "//packages/envoy/internal/dispatch/api/delivery",
         "//packages/envoy/internal/dispatch/app/docbuild",
         "//packages/envoy/internal/dispatch/app/humaconfig",
         "//packages/envoy/internal/dispatch/app/humadoc",
@@ -40,6 +42,7 @@ go_test(
         "absent_fields_test.go",
         "call_test.go",
         "declared_operation_test.go",
+        "deploys_test.go",
         "document_members_test.go",
         "huma_test.go",
         "main_test.go",
@@ -62,6 +65,7 @@ go_test(
     shared_inner = True,  # keep
     deps = [
         ":app",
+        "//packages/envoy/dispatchops/deploys",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
