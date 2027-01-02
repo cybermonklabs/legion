@@ -20,7 +20,6 @@ const (
 	LegionWorker Program = "the dispatch command of a Legion worker"
 
 	LegionTool   Program = "the plugins' legion tool"
-	PrivacyStore Program = "a store that holds a copy"
 )
 
 // InternalAddress is the address of a row under InternalPrefix. An empty Method or Pattern is the

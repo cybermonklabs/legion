@@ -56,9 +56,6 @@ var (
 	DefaultAssigneeNotOwner = Condition{"default assignee no full member who has signed in"}
 	// AccessListAtCapacity is a person added to an access list that names its most already.
 	AccessListAtCapacity = Condition{"project access list full"}
-	// MachineApprovalPending is a removal that owes a person's machine logins a revocation while an
-	// approval of theirs is being relayed to the secrets broker.
-	MachineApprovalPending = Condition{"machine login approval in flight during an access removal"}
 	// AdminMissing is a member route called by a person who is no administrator.
 	AdminMissing = Condition{"caller no administrator"}
 	// MemberInputInvalid is a member write naming a person by no email, or a kind that is neither
@@ -71,8 +68,7 @@ var (
 	// AccessAccountMissing is an access answer read by a caller that is no verified service
 	// account DISPATCH_ACCESS_ACCOUNTS names.
 	AccessAccountMissing   = Condition{"caller no access account"}
-	PrivacyStoreMissing    = Condition{"caller is not a listed privacy store or does not represent the named store"}
-	PrivacyRevisionNotOpen = Condition{"revision is not the project's open privacy preparation"}
+	PrivacyStoreMissing    = Condition{"caller is not a listed privacy store"}
 	// AccessPersonMissing is a read of a person's access answer that names no person.
 	AccessPersonMissing = Condition{"access answer names no person"}
 )

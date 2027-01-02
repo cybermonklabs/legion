@@ -33,10 +33,9 @@ const (
 // KeyPart is one component of a PostgreSQL advisory key. A pair of int4s and a bigint
 // occupy different key spaces, even where their bits are equal.
 type KeyPart struct {
-	Form      KeyForm
-	Number    int64
-	Text      string
-	Transform InputTransform
+	Form   KeyForm
+	Number int64
+	Text   string
 }
 
 type KeyForm uint8
@@ -54,10 +53,6 @@ const (
 	// HashInputSlot is the last 8 bits of the hashtext of an input: one of 256 keys.
 	HashInputSlot
 )
-
-type InputTransform uint8
-
-const LowerBTrim InputTransform = 1
 
 // Key has one bigint part, or two int4 parts when Second is nonzero.
 type Key struct {
@@ -176,8 +171,6 @@ const (
 	sessionOwnersTail = `
 		order by tied.login offset 0) as lost`
 	sessionOwnersExclusive      = sessionOwnersHead + `from unnest($1::text[]) as tied (login)` + sessionOwnersTail
-	machineLoginExclusive       = `select pg_advisory_xact_lock(hashtextextended('machine_login_approvals:' || lower(btrim($1)), 0))`
-	machineLoginTry             = `select pg_try_advisory_xact_lock(hashtextextended('machine_login_approvals:' || lower(btrim($1)), 0))`
 	accessGroupNameSQL          = `select pg_advisory_xact_lock(hashtextextended('access_group:' || $1, 0))`
 	slackChannelsSQL            = `select pg_advisory_xact_lock(hashtext('dispatch-slack-channel'), 0)`
 	groupOwnerSQL               = `select pg_advisory_xact_lock(hashtext('dispatch-group-owner'), hashtext($1))`
@@ -358,12 +351,6 @@ var (
 		ChanceMeeting: chance32,
 		KeyCapturedAt: "eca6403d",
 		Statements:    []Statement{{Exclusive, Transaction, sessionTieSQL}},
-	}
-	MachineLoginApprovals = Row{
-		Name: "machine-login-approvals", Key: single(KeyPart{Form: ExtendedHashInput, Text: "machine_login_approvals:", Transform: LowerBTrim}),
-		Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards: "A person's machine-login approvals in flight against revoking that person's grants.", ChanceMeeting: chance64,
-		Statements: []Statement{{Exclusive, Transaction, machineLoginExclusive}, {Tried, Transaction, machineLoginTry}},
 	}
 	AccessGroupName = Row{
 		Name: "access-group-name", Key: single(extendedHash("access_group:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -846,7 +833,7 @@ var (
 
 // Rows lists the key families, including those taken only in SQL. Do not mutate these rows.
 var Rows = []*Row{
-	&OwnerIssue, &OwnerArtifact, &OwnerProject, &SessionOwner, &SessionTie, &MachineLoginApprovals,
+	&OwnerIssue, &OwnerArtifact, &OwnerProject, &SessionOwner, &SessionTie,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
 	&DeploymentIssueDependencies, &DependencyTree, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
 	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgramSet, &DeployProgram, &DeliverySessionGroups,

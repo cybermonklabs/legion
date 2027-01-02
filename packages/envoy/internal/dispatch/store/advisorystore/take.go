@@ -73,15 +73,12 @@ func take(row *Row, mode Mode, scope Scope, key string, args ...any) Take {
 // order of its key form's parts: for a taker outside the registry, such as storetest, and for the
 // registry's own constructors whose statements bind their key inputs alone. It builds the key from
 // the key form. It panics where the row lists no statement of that mode and scope, where inputs
-// are not one for each input part of the key form, where a part folds its input in Postgres, and
-// where the statement binds anything but those inputs.
+// are not one for each input part of the key form, and where the statement binds anything but those
+// inputs.
 func TakeOf(row *Row, mode Mode, scope Scope, inputs ...string) Take {
 	t := take(row, mode, scope, strings.Join(inputs, ":"))
 	parts := []KeyPart{row.Key.First, row.Key.Second}
 	for _, part := range parts {
-		if part.Transform != 0 {
-			panic("advisorystore: a take of " + row.Name + " folds its input in Postgres; build it by its own constructor")
-		}
 		switch part.Form {
 		case HashInput, ExtendedHashInput:
 			if len(t.args) == len(inputs) {

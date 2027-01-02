@@ -65,13 +65,8 @@ func (t Take) Keys() []TakeKey {
 			continue
 		}
 		seen[text] = true
-		element := id.key
-		if transformed(id.row.Key) && t.keys == nil {
-			input = t.args[0].(string)
-			element = input
-		}
 		sql, args := keySQL(id.row.Key, input)
-		keys = append(keys, TakeKey{Text: text, SQL: sql, Args: args, row: id.row, member: id.key, input: element})
+		keys = append(keys, TakeKey{Text: text, SQL: sql, Args: args, row: id.row, member: id.key, input: id.key})
 	}
 	return keys
 }
@@ -99,10 +94,6 @@ func keyNumbers(key Key, input string) (first, second string) {
 	return keyPartSQL(key.First, input, "int4"), keyPartSQL(key.Second, input, "int4")
 }
 
-func transformed(key Key) bool {
-	return key.First.Transform != 0 || key.Second.Transform != 0
-}
-
 func keyPartSQL(part KeyPart, input, width string) string {
 	switch part.Form {
 	case Literal:
@@ -120,14 +111,10 @@ func keyPartSQL(part KeyPart, input, width string) string {
 }
 
 func hashed(part KeyPart, input string) string {
-	value := input
-	if part.Transform == LowerBTrim {
-		value = "lower(btrim(" + input + "))"
-	}
 	if part.Text == "" {
-		return value
+		return input
 	}
-	return quoted(part.Text) + " || " + value
+	return quoted(part.Text) + " || " + input
 }
 
 func quoted(text string) string {

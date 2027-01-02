@@ -24,7 +24,6 @@ type sightListedRoute struct {
 	account, query string
 	body           map[string]any
 	shows          []string
-	refused        apicode.Code
 	reason         string
 }
 
@@ -35,7 +34,6 @@ var sightListedRoutes = map[string]sightListedRoute{
 	"GET /api/v2/projects/{key}/membership":                 {account: apitest.TourAccessAccount, query: "?person=", shows: []string{"project"}, reason: "the secrets broker asks who may see a project before it hands out a credential for it"},
 	"GET /api/v2/access/projects/{key}/repositories":        {account: apitest.ProjectRepositoryReader, shows: []string{"project", "repositories[]"}, reason: "the secrets broker tells an edge listener the repositories of a project that is the listener's"},
 	"GET /api/v2/projects/{key}/privacy-state":              {account: apitest.PrivacyTestStoreSubject, shows: []string{"project"}, reason: "a store asks whether it has to hold the project back"},
-	"PUT /api/v2/projects/{key}/privacy-state/acks/{store}": {account: apitest.PrivacyTestStoreSubject, body: map[string]any{"revision": 1, "held": "held"}, refused: apicode.PrivacyRevisionStale, reason: "a store says that it holds the project back while it turns private, and HIDDEN is private already"},
 	"POST /api/v2/session-moves/consume":                    {account: apitest.SessionMoveWatch, body: map[string]any{"session_id": sightUUIDSession, "sandbox_uid": sightMovedSandbox, "person": apitest.SightControl}, reason: "the watch of the workspaces asks whose session moves into its sandbox, and gets the session and person that it named"},
 	"POST /api/v2/session-moves/assign":                     {account: apitest.SessionMoveWatch, body: map[string]any{"session_id": sightBothUUIDSession, "sandbox_uid": sightNextSandbox, "person": apitest.SightControl, "generation": time.Now().UTC().Format(time.RFC3339Nano)}, reason: "the watch of the workspaces says which sandbox a session moves to next, and gets the session and person that it named"},
 }
@@ -76,7 +74,6 @@ func (w *sightWalk) accounts(route core.ApiRouteForTest) {
 	if !opened {
 		return
 	}
-	path = strings.Replace(path, "/acks/x", "/acks/archive", 1)
 	call, response := ask(w.tour.ServiceTokens.MintAs(w.t, listed.account), listed)
 	if refusal := apitest.GateRefusalOf(response).Code; !taken(response) && !apitest.AnswersCode(refusal, listed.refused) || taken(response) && listed.refused.Name() != "" {
 		w.t.Errorf("%s answers %s %d %.300s, want it as sightListedRoutes says: refused with %q, or taken where that is empty", name, listed.account, response.Code, response.Body.String(), listed.refused.Name())

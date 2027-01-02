@@ -86,7 +86,7 @@ func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.PrivateSwitchUnavailable, "this Dispatch does not let the project be made private")
 		return
 	}
-	answer, ok := s.writeProjectAccess(w, r, by, "", func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
+	answer, ok := s.writeProjectAccess(w, r, by, func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
 		var answer model.ProjectAccess
 		var appended []model.Event
 		if input.Visibility != nil {
@@ -171,11 +171,7 @@ func (s *Server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request
 		s.writeAccessError(w, r, err)
 		return
 	}
-	removed := ""
-	if remove {
-		removed = person
-	}
-	answer, ok := s.writeProjectAccess(w, r, by, removed, func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
+	answer, ok := s.writeProjectAccess(w, r, by, func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
 		if !remove {
 			answer, event, err := access.AddPrincipal(ctx, tx, s.Deps.Events, key, access.PrincipalPerson, person, by)
 			if err != nil || event.ID == 0 {
@@ -183,18 +179,9 @@ func (s *Server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request
 			}
 			return answer, []model.Event{event}, nil
 		}
-		owes, err := access.RemovalOwes(ctx, tx, key, person)
-		if err != nil {
-			return model.ProjectAccess{}, nil, err
-		}
 		answer, event, err := access.RemovePrincipal(ctx, tx, s.Deps.Events, key, access.PrincipalPerson, person, by)
 		if err != nil {
 			return model.ProjectAccess{}, nil, err
-		}
-		if owes {
-			if err := store.RecordMachineLoginRevocation(ctx, tx, person); err != nil {
-				return model.ProjectAccess{}, nil, err
-			}
 		}
 		return answer, []model.Event{event}, nil
 	})
@@ -235,7 +222,7 @@ func (s *Server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by mode
 	return true
 }
 
-func (s *Server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by model.Actor, removed string,
+func (s *Server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by model.Actor,
 	write func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error)) (model.ProjectAccess, bool) {
 	ctx, key := r.Context(), r.PathValue("key")
 	tx, err := s.Begin(ctx)
@@ -244,7 +231,7 @@ func (s *Server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 		return model.ProjectAccess{}, false
 	}
 	defer tx.Rollback(ctx)
-	owner, err := access.LockForAccessWrite(ctx, tx, key, "", removed)
+	owner, err := access.LockForAccessWrite(ctx, tx, key, "")
 	if !s.mayChangeAccess(w, r, by, owner, err) {
 		return model.ProjectAccess{}, false
 	}
@@ -271,7 +258,6 @@ func (s *Server) writeAccessError(w http.ResponseWriter, r *http.Request, err er
 		{access.ErrPrincipalInput, apicode.ProjectAccessInput},
 		{access.ErrVisibilityInput, apicode.ProjectAccessInput},
 		{access.ErrListFull, apicode.AccessListFull},
-		{store.ErrMachineLoginApprovalInFlight, apicode.MachineLoginApprovalInFlight},
 	} {
 		if errors.Is(err, refusal.match) {
 			core.WriteError(w, r, refusal.code, err.Error())

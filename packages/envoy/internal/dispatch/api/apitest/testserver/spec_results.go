@@ -4,7 +4,6 @@ package testserver
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -70,7 +69,7 @@ func (r *SpecResultsRig) Post(t *testing.T, project, token string, body any) *ht
 	return r.Serve(r.Caller.Presenting(t, http.MethodPost, "/api/v1/projects/"+project+"/results", token, body))
 }
 
-func (r *SpecResultsRig) getResults(t *testing.T, project, commit, check string) (string, *httptest.ResponseRecorder) {
+func (r *SpecResultsRig) getResults(t *testing.T, project, commit, check string) *httptest.ResponseRecorder {
 	t.Helper()
 	path := "/api/v1/projects/" + project + "/results?commit=" + commit
 	if check != "" {
@@ -80,12 +79,12 @@ func (r *SpecResultsRig) getResults(t *testing.T, project, commit, check string)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
 	}
-	return path, response
+	return response
 }
 
 func (r *SpecResultsRig) Read(t *testing.T, commit, check string) []model.SpecCheckResult {
 	t.Helper()
-	_, response := r.getResults(t, apitest.SpecResultsProject, commit, check)
+	response := r.getResults(t, apitest.SpecResultsProject, commit, check)
 	return apitest.DecodeBody[struct {
 		Results []model.SpecCheckResult `json:"results"`
 	}](t, response).Results
@@ -121,21 +120,4 @@ func (r *SpecResultsRig) WorkflowsAsked() []string {
 	r.Github.Mu.Lock()
 	defer r.Github.Mu.Unlock()
 	return slices.Clone(r.Github.WorkflowsAsked)
-}
-
-func (r *SpecResultsRig) ReadWhole(t *testing.T, project, commit, check string) (map[string]json.RawMessage, []model.SpecCheckResult, []apitest.WireRunRead) {
-	t.Helper()
-	path, response := r.getResults(t, project, commit, check)
-	members := apitest.DecodeBody[map[string]json.RawMessage](t, response)
-	var results []model.SpecCheckResult
-	var reads []apitest.WireRunRead
-	for _, member := range []struct {
-		raw  json.RawMessage
-		into any
-	}{{members["results"], &results}, {members["run_reads"], &reads}} {
-		if err := json.Unmarshal(member.raw, member.into); err != nil {
-			t.Fatalf("GET %s: decode %s: %v", path, member.raw, err)
-		}
-	}
-	return members, results, reads
 }
