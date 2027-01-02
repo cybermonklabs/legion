@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -404,7 +403,7 @@ func (i *prodCTIssue) signed(mode string, tasks []map[string]any) (int, string) 
 	if attempt == "" && view.PlanTask != nil {
 		attempt = view.PlanTask.Attempt
 	}
-	id, group, generation := plan.PlanID(i.key, 1), "owner", int64(1)
+	id, group, generation := uuid.NewString(), "owner", int64(1)
 	if held := view.Plan; held != nil {
 		id, group, generation = held.ID, held.Group, held.Generation
 	}
