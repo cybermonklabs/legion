@@ -8,6 +8,7 @@ import {
   LegionPlanRegisterRequest,
   type LegionState,
 } from "@legion/contracts/legion-api";
+import { PLAN_ARCHIVE_RULE } from "@legion/envoy-client/dispatch-architect-command-list";
 import { resolveIssueDocumentId } from "@legion/envoy-client/dispatch-commands/document-targets";
 import type { DispatchClient, DispatchClientOptions } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
@@ -465,9 +466,8 @@ function toolSchema(pi: PiApi): unknown {
         z.object({ task: z.string(), repository: z.string(), tag: z.string(), commit: z.string() })
       )
       .describe(
-        "Use the workflow task key in task. The workflow read gives that key as tasks[].key. The archive is a remote tag that reaches the archive's commit. " +
-          "The tag must also reach the head of each undelivered pull request of the task. " +
-          "If the task has an undelivered work report, commit is that report's commit. Otherwise, commit is the head of an undelivered pull request of the task."
+        "Use the workflow task key in task. The workflow read, dispatch api --path /api/v2/issues/<issue>/workflow, gives that key as tasks[].key. " +
+          PLAN_ARCHIVE_RULE
       )
       .optional(),
     issues: z.array(z.string()).optional(),
@@ -697,11 +697,8 @@ export function createLegionTool(deps: {
         "Call `register_plan` with the new version and `{task, reason}` in `cancellations`. Use the authored task ID in `task`. " +
         "You can cancel a running check of unchanged work. Dispatch still needs a qualifying pass at merge. " +
         "Use `{task, binding}` in `transfers` to continue work under a new binding. " +
-        "When cancelling unmerged implementation, give `{task, repository, tag, commit}` in `archives`. Use the workflow task key in `task`. " +
-        "The workflow read, `dispatch api --path /api/v2/issues/<issue>/workflow`, gives that key as `tasks[].key`. " +
-        "The archive is a remote tag that reaches the archive's `commit`. " +
-        "The tag must also reach the head of each undelivered pull request of the task. " +
-        "If the task has an undelivered work report, `commit` is that report's commit. Otherwise, `commit` is the head of an undelivered pull request of the task.\n" +
+        "To keep the work of a cancelled task, give `{task, repository, tag, commit}` in `archives`. " +
+        "See the `archives` field for which commit to name and how to tag it.\n" +
         "  - Define a `plan_role` with its name as the block ID, its `type`, its `model` and its prompt as the block text. " +
         "Use a Dispatch block schema version at or above `plan_role`'s `creatable_since` in the manifest.\n" +
         "  - For a plan with ordered steps, use `.legion/roles/<role>.md` for a custom role the plan does not define. " +

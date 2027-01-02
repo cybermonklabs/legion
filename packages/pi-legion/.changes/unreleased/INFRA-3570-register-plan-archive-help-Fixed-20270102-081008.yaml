@@ -1,10 +1,7 @@
 kind: Fixed
 body: |-
-  The `register_plan` help says that the archive of a cancelled task is a remote tag that reaches
-  the archive's `commit`. The tag must also reach the head of each undelivered pull request of the
-  task. If the task has an undelivered work report, the archive's `commit` is that report's commit.
-  Otherwise, it is the head of an undelivered pull request of the task. The workflow read gives the
-  workflow task key as `tasks[].key`.
+  The cancellation help of `register_plan` explains which commit the archive must retain,
+  including pushed work before a report or pull request exists.
 time: 2027-01-02T08:10:08Z
 custom:
   Issue: INFRA-3570

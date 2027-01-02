@@ -1581,16 +1581,15 @@ If the entire unfinished child is no longer needed, the current managing archite
 A root's architect that fails at its acceptance is started again the same way, and the controller is told with a `worker-died`; where it fails at each start for a cause that stays, the controller asks whether to park the root.
 
 To cancel a task, remove it from the selected task-form plan's next version and call `register_plan` with that version and the removed task's ID and reason in `cancellations`.
-Only the architect that owns the issue's plan, or holds the issue's `@plan` task, can register that version.
+Once a team holds the issue's `@plan` task, registration requires that team's current architect.
+The team's proven daemon can register for that architect with the current plan attempt.
+Until the task is taken, the issue's current architect can register its plan, or the nearest parent issue's architect if the issue has none.
+The issue's project daemon can also register an untaken plan.
 The new version can have no tasks, and the issue still owes its existing verification checks.
 Move an issue with ordered steps to Backlog in Dispatch to pause its work and keep its plan tasks.
-Dispatch requires an archive for cancelled unmerged implementation.
-The archive is a remote tag that reaches the archive's `commit`.
-The tag must also reach the head of each undelivered pull request of the task.
-If the task has an undelivered work report, the archive's `commit` is that report's commit.
-Otherwise, the archive's `commit` is the head of an undelivered pull request of the task.
-Use the workflow task key in `archives[].task`.
-The workflow read, `dispatch api --path /api/v2/issues/<key>/workflow`, gives that key as `tasks[].key`.
+To keep the work of a cancelled task, give its archive in `archives`.
+See `dispatch plan register --help` under `--archives` for which commit to name and how to tag it.
+If a bound pull request is force-pushed, the tag must reach its new head and the old head for as long as Dispatch still records the old head.
 
 ## Which role made a commit
 
