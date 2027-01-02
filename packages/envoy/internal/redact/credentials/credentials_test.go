@@ -474,6 +474,69 @@ func TestJoinedSpansFindsANamedSecretAWordRunsInto(t *testing.T) {
 	}
 }
 
+// TestJoinedSpansFindsACurlOptionADeletedBlankJoined: a writer that deletes tabs and line breaks
+// (the broker's record.Sanitize) joins a curl option to the word before it or to its value, and
+// JoinedSpans hides the value in each such form: after a shell's \ whose line break the writer
+// deleted, for a short and a long option; after the word curl, another option or its value, or an
+// address, where a tab stood; and a long option's value (--proxy-user; gitleaks' curl-auth-user
+// reads -u and --user with no blank before their value), or a short option's value after another
+// option, where a tab stood between them. Spans alone misses these forms. The forms the writer
+// left readable to Spans stay hidden: after a \ and the blanks that indented the next line, and a
+// short option's value joined to it after a blank. The controls, where JoinedSpans finds nothing:
+// curl's options that take no credential and whose names start with the name of one that does,
+// addresses with -u, -b or a port in them, headers whose : has a blank after it, and
+// credentialstest.Readable. (The values are fixtures.)
+func TestJoinedSpansFindsACurlOptionADeletedBlankJoined(t *testing.T) {
+	t.Parallel()
+	login := strings.Join([]string{"name:", "Vq8mZt2", "Lk5"}, "")
+	cookie := strings.Join([]string{"sid=", "Rw4nXc7", "Pq2"}, "")
+	covers := func(found [][]int, text, value string) bool {
+		at := strings.Index(text, value)
+		return at >= 0 && spansCover(found, at, at+len(value))
+	}
+	for _, c := range []struct {
+		name, text, value string
+		spans             string
+	}{
+		{"a short option after a \\ whose line break was deleted", `curl https://x.test/a \-u ` + login, login, "misses"},
+		{"a long option after a \\ whose line break was deleted", `curl https://x.test/a \--user ` + login, login, "misses"},
+		{"a long option after the word curl", "curl--user " + login + " https://x.test/a", login, "misses"},
+		{"a short option after the word curl", "curl-u " + login + " https://x.test/a", login, "misses"},
+		{"a short option after another option's value", "curl -X POST-u " + login + " https://x.test/a", login, "misses"},
+		{"a long option after another option", "curl -s--user " + login + " https://x.test/a", login, "misses"},
+		{"a short option after an address", "curl https://x.test/a-u " + login, login, "misses"},
+		{"a cookie after the word curl", "curl-b " + cookie + " https://x.test/a", cookie, ""},
+		{"a long option's value", "curl --proxy-user" + login + " https://x.test/a", login, "misses"},
+		{"a short option's value after another option", "curl -s-u" + login + " https://x.test/a", login, "misses"},
+		{"a short option's value after another option's value", "curl -X POST-u" + login + " https://x.test/a", login, "misses"},
+		{"a short option after a \\ and the blanks that indented its line", `curl https://x.test/a \  -u ` + login, login, "hides"},
+		{"a short option's value after a blank", "curl -u" + login + " https://x.test/a", login, "hides"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if found := JoinedSpans(c.text); !covers(found, c.text, c.value) {
+				t.Errorf("JoinedSpans = %v in %q, want the value whole", found, c.text)
+			}
+			switch found := Spans(c.text); {
+			case c.spans == "misses" && covers(found, c.text, c.value):
+				t.Errorf("the control: Spans = %v finds the value in %q, so this form tests nothing of JoinedSpans", found, c.text)
+			case c.spans == "hides" && !covers(found, c.text, c.value):
+				t.Errorf("Spans = %v in %q, want the value whole, as before", found, c.text)
+			}
+		})
+	}
+	for _, text := range append([]string{
+		"curl-sS https://x.test/my-url",
+		"curl https://app-us1.example:8443/x",
+		"curl -sS https://x.test/sub-b -o page.html",
+		"curl --user-agent ua/1 --cookie-jar /tmp/j --cert-type pem --proxy-header X-Trace:1 https://x.test/sub-bucket?x=1",
+		`curl -H "X-Request-Id: 7" -H "Accept-Encoding: gzip" -H "X-GitHub-Api-Version: 2022" https://x.test/a`,
+	}, credentialstest.Readable()...) {
+		if found := JoinedSpans(text); found != nil {
+			t.Errorf("the control: JoinedSpans = %v in %q, want none", found, text)
+		}
+	}
+}
+
 func isLetterOrDigit(b byte) bool {
 	return b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
 }
