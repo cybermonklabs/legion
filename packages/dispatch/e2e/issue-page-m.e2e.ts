@@ -198,7 +198,7 @@ import { ask as placedAsk } from "./tree-arrivals";
 import { focusedTreeRow, focusTreeRow } from "./tree-row-focus";
 import { operate } from "./tree-store";
 import { assertPageFits } from "./unclipped";
-import { asUser } from "./users";
+import { asUser, signIn } from "./users";
 
 test.use({ conversation: "rule" });
 
@@ -7122,7 +7122,8 @@ test("a handoff page address opens its entry in the history @phone", async ({ br
     await alice.close();
   }
 
-  const bob = await asUser(browser, "bob");
+  const bob = await browser.newContext();
+  await signIn(bob, "bob", { conversation: "today" });
   try {
     const page = await bob.newPage();
     await page.goto(`/issues/${seeded.key}/handoffs/${seeded.today}`);
