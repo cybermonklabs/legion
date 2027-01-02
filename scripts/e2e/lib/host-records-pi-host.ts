@@ -66,6 +66,8 @@ export class PiHost extends Host {
   readonly storage: "file" | "sql";
   /** Extensions that Oh My Pi loads before the plugin, from the next start on. */
   extensionsBefore: readonly string[] = [];
+  /** Whether the next start runs Oh My Pi in a terminal, as a person does, and not behind its RPC. */
+  inATerminal = false;
   private readonly tools: readonly string[];
   private readonly skills: boolean;
   private locks = 0;
@@ -105,6 +107,7 @@ export class PiHost extends Host {
       root: this.root,
       plugin,
       extensionsBefore: this.extensionsBefore,
+      inATerminal: this.inATerminal,
       tools: this.tools,
       skills: this.skills,
       omp,
@@ -124,6 +127,11 @@ export class PiHost extends Host {
       bind: "127.0.0.1",
       controlPort: pod ? 8787 : 0,
     };
+  }
+  /** The keys of a person in the terminal. */
+  async types(text: string): Promise<void> {
+    const answer = await this.request("/type", { text });
+    assert(answer.ok, await answer.clone().text());
   }
   journalFile(session = this.id): string | undefined {
     const directory = join(this.root, "sessions");

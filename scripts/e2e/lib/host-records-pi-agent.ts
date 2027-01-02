@@ -103,8 +103,8 @@ writeFileSync(
 
 const argv = [
   omp,
-  ...(launch.print === undefined ? ["--mode", "rpc"] : ["--print"]),
-  ...(launch.print !== undefined || launch.envoyFile?.natsAuth === "broker" ? [] : ["--no-ui"]),
+  ...(launch.inATerminal === true ? [] : launch.print === undefined ? ["--mode", "rpc"] : ["--print"]),
+  ...(launch.inATerminal === true || launch.print !== undefined || launch.envoyFile?.natsAuth === "broker" ? [] : ["--no-ui"]),
   "--model",
   "anthropic/claude-haiku-4-5",
   "--thinking",
@@ -144,6 +144,46 @@ const env: NodeJS.ProcessEnv = {
   ...launch.environment,
 };
 const raw = `${root}/host-output.log`;
+if (launch.inATerminal === true) {
+  let seen = "";
+  const decoder = new TextDecoder();
+  const tty = new Bun.Terminal({
+    cols: 140,
+    rows: 45,
+    data(_terminal, bytes) {
+      seen = `${seen}${decoder.decode(bytes, { stream: true })}`.slice(-400_000);
+    },
+  });
+  const typed = Bun.spawn(argv, { cwd: `${root}/cwd`, env: { ...env, TERM: "xterm-256color", OMP_SKIP_SETUP: "1" }, terminal: tty });
+  const shown = (): string => seen.replace(new RegExp(`${String.fromCharCode(27)}(?:\\[[0-9;?<>=]*[ -/]*[@-~]|\\][^${String.fromCharCode(7)}]*?(?:${String.fromCharCode(7)}|${String.fromCharCode(27)}\\\\)|[@-Z_])`, "g"), "");
+  const person = Bun.serve({
+    hostname: launch.bind,
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      if (request.headers.get("x-host-records-run") !== run) return new Response(null, { status: 403 });
+      const url = new URL(request.url);
+      if (url.pathname === "/state") return Response.json({ pid: typed.pid, wrapperPid: process.pid, exited: typed.exitCode, session, screen: shown().slice(-4_000) });
+      if (url.pathname === "/files") {
+        const name = url.searchParams.get("name") ?? "";
+        if (name === "output") return new Response(shown());
+        const path = name === "events" ? `${root}/proof/events.jsonl` : `${root}/host-stderr.log`;
+        return existsSync(path) ? new Response(Bun.file(path)) : new Response(null, { status: 404 });
+      }
+      if (url.pathname === "/type") {
+        tty.write(String(((await request.json()) as Json).text));
+        return Response.json({ typed: true });
+      }
+      return new Response("Unknown proof operation", { status: 404 });
+    },
+  });
+  console.log(JSON.stringify({ ready: true, pid: typed.pid, port: person.port, session, omp: reported, proofControls }));
+  for (const signal of ["SIGTERM", "SIGINT"] as const) process.on(signal, () => typed.kill("SIGKILL"));
+  await typed.exited;
+  writeFileSync(`${root}/terminal.log`, shown(), { mode: 0o600 });
+  console.log(JSON.stringify({ exited: typed.exitCode, signal: typed.signalCode }));
+  process.exit(0);
+}
 if (launch.print !== undefined) {
   const startedAt = Date.now();
   const printed = Bun.spawn(argv, { cwd: `${root}/cwd`, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });

@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { AFTER_A_KILL_MS, arrives, inTheMailbox, judged, MAIL_MS, type NativeSession, relayFrames, rowsWith, shows, storesOf } from "./host-records-native-checks";
+import { AFTER_A_KILL_MS, ANY_LOSS, arrives, follows, inTheMailbox, judged, lossesIn, MAIL_MS, type NativeSession, relayFrames, rowsWith, shows, storesOf, told } from "./host-records-native-checks";
 import { isOnTheRelay } from "./host-records-native-moves";
 import { LATE_COPY_MS, marker } from "./host-records-pi-real-native";
 import { type Json, Refusal, until } from "./host-records-runtime";
@@ -171,5 +171,89 @@ export async function printsWithUnreadMail(session: NativeSession, prints: (word
   if (!((agentAfterMs[0] ?? 0) > 3_000)) throw new Refusal(`The prompt did not wait for the long start, so no wake had time to come first: ${JSON.stringify(steps)}`);
   assert.deepEqual(rows, [1, 1, 1], "A message does not show once");
   assert.deepEqual(ofOneMoreStart, { unread: 1, wakes: [] }, "One more start wakes the agent for a message that it has read");
+  assert.equal(frames, 0, "The relay carried a message");
+}
+
+/** Oh My Pi in a terminal, on the same conversation. */
+interface Terminal {
+  readonly starts: () => Promise<void>;
+  /** The person types `/clear`. Ends once the conversation has the line that it leaves there. */
+  readonly clears: () => Promise<Json>;
+  /** The next start is behind the RPC again. */
+  readonly isOver: () => void;
+}
+
+/**
+ * The wake's turn ends in an error of the model, so its message stays unread, and the person types Oh My Pi's own `/clear`. The session goes on, with
+ * what it follows. The model no longer sees the message, so no later start wakes the agent for it. Without the `/clear` the next start does.
+ */
+export async function clearsInPlace(session: NativeSession, model: { readonly refuses: (isRefusing: boolean) => void }, terminal: Terminal): Promise<void> {
+  const { relay } = session;
+  await session.begin();
+  const id = session.id();
+  const stores = await storesOf(session);
+  const issue = await follows(session);
+  const wakes = async (): Promise<number> => (await session.rows(id)).flatMap((row) => [...row.matchAll(WAKE)]).length;
+  const staysUnread = async (name: string, isCleared: boolean): Promise<{ readonly words: string; readonly asked: number; readonly wakes: number; readonly cleared: Json | null }> => {
+    const words = marker(name);
+    const goesOn = await session.heldTurn();
+    try {
+      await relay.agent(id, words);
+      await inTheMailbox(stores, words);
+      await Bun.sleep(REACHES_MS);
+      await session.stopInOrder();
+    } finally {
+      goesOn();
+    }
+    const atTheStop = [await rowsWith(session, id, words), session.requests(words)];
+    if (atTheStop[0] !== 1 || atTheStop[1] !== 0) throw new Refusal(`The program did not save the message unread as it stopped: ${atTheStop}`);
+    model.refuses(true);
+    try {
+      await terminal.starts();
+      await until("the wake to ask the model", () => (session.requests(words) > 0 ? true : undefined), WAKES_MS, session.log).catch((error: unknown) => {
+        throw new Refusal(`The start in the terminal does not wake the agent: ${String(error).slice(0, 900)}`);
+      });
+      await Bun.sleep(REACHES_MS);
+      const cleared = isCleared ? await terminal.clears() : null;
+      await Bun.sleep(REACHES_MS);
+      await session.stopInOrder();
+      return { words, asked: session.requests(words), wakes: await wakes(), cleared };
+    } finally {
+      terminal.isOver();
+      model.refuses(false);
+    }
+  };
+
+  const kept = await staysUnread("unread-and-no-clear", false);
+  await session.resume();
+  const wokenAgain = await until("the next start to wake the agent once more", () => (session.requests(kept.words) > kept.asked ? true : undefined), WAKES_MS, session.log).catch(() => false);
+  if (wokenAgain !== true) throw new Refusal(`A start after a wake that failed wakes nobody, so a /clear before it shows nothing: ${JSON.stringify(kept)}`);
+  await Bun.sleep(REACHES_MS);
+
+  const gone = await staysUnread("unread-at-the-clear", true);
+  await session.resume();
+  await Bun.sleep(STAYS_QUIET_MS);
+  const afterTheClear = { asked: session.requests(gone.words) - gone.asked, wakes: (await wakes()) - gone.wakes, session: session.id(), list: await stores.list() };
+  const later = marker("after-the-clear");
+  await relay.agent(id, later);
+  await shows(session, later, AFTER_A_KILL_MS);
+  const onTheTopic = marker("on-the-topic-after-the-clear");
+  await relay.commentIssue(issue, onTheTopic);
+  await shows(session, onTheTopic, MAIL_MS);
+  await until("the agent to read both", () => ([later, onTheTopic].every((words) => session.requests(words) > 0) ? true : undefined), MAIL_MS, session.log).catch(() => false);
+  await Bun.sleep(LATE_COPY_MS);
+  await session.capture("final-native");
+  const all = [kept.words, gone.words, later, onTheTopic];
+  const rows = await Promise.all(all.map((words) => rowsWith(session, id, words)));
+  const read = { later: session.requests(later), onTheTopic: session.requests(onTheTopic), goneAgain: session.requests(gone.words) - gone.asked };
+  const losses = lossesIn(ANY_LOSS, await told(session));
+  const frames = relayFrames(session, [id], all);
+  judged(session, "clears-in-place.jsonl", "native-clears-in-place", { kept, gone, afterTheClear, rows, read, losses, frames });
+  assert.deepEqual([afterTheClear.asked, afterTheClear.wakes], [0, 0], "A start wakes the agent for a message from before a /clear");
+  assert.equal(afterTheClear.list?.includes(issue), true, "The session no longer follows its topic after a /clear");
+  assert.deepEqual(rows, [1, 1, 1, 1], "A message does not show once");
+  assert(read.later > 0 && read.onTheTopic > 0, "The agent does not read a message that comes after the /clear");
+  assert.equal(read.goneAgain, 0, "The model still sees a message from before the /clear");
+  assert.deepEqual(losses, [], "The agent is told of a loss although nothing was lost");
   assert.equal(frames, 0, "The relay carried a message");
 }

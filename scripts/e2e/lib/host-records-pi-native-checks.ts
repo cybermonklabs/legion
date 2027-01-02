@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { endsUnreadOnNative, gapsOnNative, type NativeSession, originOnNative } from "./host-records-native-checks";
 import { quietCardsOnNative } from "./host-records-native-quiet";
 import { clearsTwice } from "./host-records-native-death";
-import { printsWithUnreadMail, wakesOnce } from "./host-records-native-wake";
+import { clearsInPlace, printsWithUnreadMail, wakesOnce } from "./host-records-native-wake";
 import { losesAProject, movesThereAndBack, stopsOnNative } from "./host-records-native-moves";
 import type { PiHost } from "./host-records-pi-host";
 import { clearsAndRegisters, marker, servicesOf } from "./host-records-pi-real-native";
@@ -181,4 +181,37 @@ async function prints(host: PiHost, words: string, slowMs: number): Promise<Json
 export const piPrintsWithUnreadMail = (scenarios: PiScenarios, dir: string): Promise<void> => {
   const session = piNative(scenarios, dir, UNHURRIED);
   return savesItsLog(session, (opened) => printsWithUnreadMail(opened, (words, slowMs) => prints(session.host, words, slowMs)));
+};
+
+const RESETS = /"type":"reset_boundary"/g;
+
+export const piClearsInPlace = (scenarios: PiScenarios, dir: string): Promise<void> => {
+  const session = piNative(scenarios, dir, UNHURRIED);
+  const { host } = session;
+  const resets = async (): Promise<number> => [...(await host.journal()).matchAll(RESETS)].length;
+  const clears = async (): Promise<Json> => {
+    const before = await resets();
+    await host.types("/clear");
+    await Bun.sleep(2_000);
+    for (let presses = 1; presses <= 3; presses += 1) {
+      await host.types("\r");
+      const isCleared = await until("the conversation to have the line of a /clear", async () => ((await resets()) > before ? true : undefined), 15_000).catch(() => false);
+      if (isCleared === true) return { presses, resets: (await resets()) - before };
+    }
+    throw new Refusal(`The terminal ran no /clear: ${String((await host.state()).screen).slice(-1_500)}`);
+  };
+  return savesItsLog(session, (opened) =>
+    clearsInPlace(
+      opened,
+      { refuses: (isRefusing) => void (scenarios.model.refusal = isRefusing ? 400 : undefined) },
+      {
+        starts: async () => {
+          host.inATerminal = true;
+          await host.start(true, undefined, false);
+        },
+        clears,
+        isOver: () => void (host.inATerminal = false),
+      }
+    )
+  );
 };
