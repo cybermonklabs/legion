@@ -559,3 +559,19 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+[
+    bun_test(
+        name = "measure_passes_%d_%d" % (passes, n),
+        size = "small",
+        srcs = ["src/host-records-native-stops.test.ts"],
+        bun_args = _TIMEOUT,
+        data = _TEST_DATA,
+        env = {"SETTLE_PASSES": str(passes)},
+        overlay = API_GENERATED,
+        script = None,
+        tags = ["cpu:6"],
+    )
+    for passes in [25, 20, 15, 10, 7, 5, 3]
+    for n in range(5)
+]
