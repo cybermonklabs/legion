@@ -10,11 +10,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -33,15 +35,15 @@ type IssueRunTask struct {
 	Planned  []model.PlannedStep     `json:"planned" nullable:"false"`
 }
 
-// IssueRuns is every run of the steps of an issue with the tasks of its newest plan, its
+// IssueRuns is every run of the steps of an issue with the tasks of its newest plan and, for a full member, its
 // attestations and the sessions that hold its roles.
 type IssueRuns struct {
 	Issue                string                               `json:"issue"`
 	Tasks                []IssueRunTask                       `json:"tasks" nullable:"false"`
 	Runs                 []model.StepRecord                   `json:"runs" nullable:"false"`
-	Attestations         []model.AttestationRecord            `json:"attestations" nullable:"false"`
-	Holders              []legionkit.IssueRoleHolderSetRecord `json:"holders" nullable:"false"`
-	HoldersRevision      int64                                `json:"holders_revision"`
+	Attestations         []model.AttestationRecord            `json:"attestations,omitzero" nullable:"false"`
+	Holders              []legionkit.IssueRoleHolderSetRecord `json:"holders,omitzero" nullable:"false"`
+	HoldersRevision      *int64                               `json:"holders_revision,omitempty"`
 	ConversationSessions *[]string                            `json:"conversation_sessions,omitempty"`
 	Next                 *string                              `json:"next" description:"Always null: an answer holds every run of the issue, and no run is left out."`
 }
@@ -97,10 +99,15 @@ func (s *Server) getIssueRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if conversations {
-		viewer, _ := core.ViewerFrom(read.viewing)
-		open, err := s.openStepConversations(read.viewing, w, viewer, read.conversations)
+		after, open, err := s.openStepConversations(read.viewing, w, read.conversations)
+		if err == nil && after != read.viewing {
+			if !(&apiaccess.Server{Server: s.Server}).RequireSeenRow(w, r.WithContext(after), routing.ProjectPathIssue) {
+				return
+			}
+			read, err = s.readIssueRuns(after, key, false)
+		}
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 			return
 		}
 		open = append([]string{}, open...)
@@ -136,6 +143,9 @@ func (s *Server) readIssueRuns(ctx context.Context, key string, conversations bo
 		if read.answer, err = issueRunsInSnapshot(ctx, tx, key, project, at); err != nil {
 			return err
 		}
+		if read.answer.Holders, err = s.seenRoleHolders(ctx, tx, read.answer.Holders); err != nil {
+			return err
+		}
 		viewer, _ := core.ViewerFrom(ctx)
 		if !conversations || viewer.Restricted {
 			return nil
@@ -144,14 +154,14 @@ func (s *Server) readIssueRuns(ctx context.Context, key string, conversations bo
 		if err != nil {
 			return err
 		}
-		read.conversations, err = recordedStepConversations(ctx, tx, viewer, read.answer.Runs, handoffs)
+		read.conversations, err = s.recordedStepConversations(ctx, tx, stepSessions(read.answer.Runs, handoffs))
 		return err
 	})
 	return read, err
 }
 
 func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at *time.Time) (IssueRuns, error) {
-	steps, err := workflowstore.IssueStepsByWriter(ctx, tx, key, core.RunSeen(ctx))
+	steps, err := workflowstore.IssueStepsByWriter(ctx, tx, key, core.RunSeen(ctx), nil)
 	if err != nil {
 		return IssueRuns{}, err
 	}
@@ -167,15 +177,7 @@ func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at
 	if err != nil {
 		return IssueRuns{}, err
 	}
-	attestations, err := workflowstore.IssueAttestations(ctx, tx, key)
-	if err != nil {
-		return IssueRuns{}, err
-	}
-	read := IssueRuns{Issue: key, Tasks: []IssueRunTask{}, Attestations: make([]model.AttestationRecord, len(attestations)),
-		Holders: []legionkit.IssueRoleHolderSetRecord{}}
-	for index, attestation := range attestations {
-		read.Attestations[index] = shownAttestation(ctx, attestation)
-	}
+	read := IssueRuns{Issue: key, Tasks: []IssueRunTask{}}
 	tasks := IssueStepTasks(key, versions, steps).Tasks
 	for _, task := range tasks {
 		if task.Planned != nil {
@@ -183,15 +185,29 @@ func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at
 		}
 	}
 	read.Runs = orderedIssueRuns(ctx, steps, StepRecordsOf(tasks), native)
+	viewer, _ := core.ViewerFrom(ctx)
+	if !viewer.Restricted {
+		attestations, err := workflowstore.IssueAttestations(ctx, tx, key)
+		if err != nil {
+			return IssueRuns{}, err
+		}
+		read.Attestations = make([]model.AttestationRecord, len(attestations))
+		for index, attestation := range attestations {
+			read.Attestations[index] = shownAttestation(ctx, attestation)
+		}
+	}
 	if at != nil {
 		asof.LeaveOut(ctx, "/holders", "/holders_revision")
+		return read, nil
+	}
+	if viewer.Restricted {
 		return read, nil
 	}
 	holders, revision, _, err := legionkit.ReadIssueRoleHolderSetRevised(ctx, tx, key)
 	if err != nil {
 		return IssueRuns{}, err
 	}
-	read.Holders, read.HoldersRevision = holders.Holders, revision
+	read.Holders, read.HoldersRevision = holders.Holders, &revision
 	return read, nil
 }
 

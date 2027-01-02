@@ -34,8 +34,8 @@ import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { writesOf } from "../writes/useWrites";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
-import { writesOf } from "../writes/write-store";
 import { DOCUMENT_READ_FAILED } from "./ApprovalDocumentPicks";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
@@ -2292,7 +2292,7 @@ function withReply(row: InboxRow): InboxRow {
 }
 
 for (const [state, settled] of [["open", {}], ...CLOSED_APPROVALS] as const) {
-  test(`an approval whose ask is ${state} draws its conversation above the documents it names, and the documents stand right after the thread whose line they repeat`, async () => {
+  test(`an approval whose ask is ${state} draws its conversation in the pane's foot, under the documents it names`, async () => {
     const { view } = renderApproval(withReply({ ...twoDocumentApproval(), ...settled }));
 
     try {
@@ -2302,14 +2302,12 @@ for (const [state, settled] of [["open", {}], ...CLOSED_APPROVALS] as const) {
         "[data-ask-documents]"
       );
       if (documents === null) throw new Error("the card draws the document outside its documents");
-      const before = documents.previousElementSibling;
       expect({
-        after: before === thread || thread.parentElement === before,
+        inFoot: thread.closest("[data-held-foot]") !== null,
         nested: thread.contains(documents) || documents.contains(thread),
-        ruled: thread.hasAttribute("data-ask-thread-ruled"),
         threadFirst:
           (thread.compareDocumentPosition(documents) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
-      }).toEqual({ after: true, nested: false, ruled: true, threadFirst: true });
+      }).toEqual({ inFoot: true, nested: false, threadFirst: false });
     } finally {
       view.unmount();
     }

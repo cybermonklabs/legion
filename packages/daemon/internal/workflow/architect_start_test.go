@@ -580,6 +580,59 @@ func TestTheArchitectTaskOfACarriedRootNamesThePhaseItStandsInAndItsGate(t *test
 	}
 }
 
+func TestTheArchitectBriefOfAContinuedIssueLinksItsEarlierMerge(t *testing.T) {
+	t.Parallel()
+	const want = "https://github.com/acme/widgets/pull/42"
+	for _, tc := range []struct {
+		name        string
+		followsRepo string
+		follows     int
+	}{
+		{name: "earlier merge", followsRepo: "acme/widgets", follows: 42},
+		{name: "no earlier merge"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool := migratedPool(t)
+			records := record.NewStore()
+			root := architectEntryRoot()
+			at := time.Unix(100, 0).UTC()
+			root.Generation, root.NextChange, root.NextChanges = 2, 2, 1
+			root.ReadmittedGeneration, root.ReadmittedSeq, root.ClosedOnChecksAt = 2, 2, &at
+			root.NextChangeFollows, root.NextChangeFollowsRepo = tc.follows, tc.followsRepo
+			seedIssue(t, pool, root)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				if _, err := records.PutMergeSnapshot(ctx, tx, root.Key, record.Merge{
+					Number: 57, Repo: root.Repo, Base: root.DefaultBranch, Head: "head-57", SHA: "merge-57", MergedAt: at,
+				}); err != nil {
+					return err
+				}
+				_, err := records.PutDefect(ctx, tx, record.Defect{Issue: root.Key, Generation: 1, CarriedBy: 2,
+					Kind: record.DefectKindRequest, Role: record.RequesterPerson, Text: "Handle the empty widget.", ReportedAt: at})
+				return err
+			})
+			stored := storedIssue(t, pool, root.Key)
+			var brief string
+			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+				start, err := ArchitectStartOf(ctx, tx, records, ghrepo.Renames{}, specGated, stored)
+				brief = ArchitectStartTask(start)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(brief, "Handle the empty widget.") {
+				t.Fatalf("continued issue brief omits its carried request: %q", brief)
+			}
+			if tc.follows > 0 && !strings.Contains(brief, want) {
+				t.Fatalf("continued issue brief = %q, want the earlier merged pull request %s", brief, want)
+			}
+			if tc.follows == 0 && strings.Contains(brief, "/pull/") || strings.Contains(brief, "/pull/57") {
+				t.Fatalf("continued issue brief links a pull request it does not follow: %q", brief)
+			}
+		})
+	}
+}
+
 func TestTheArchitectTaskIsNoneForARootPastAdmitted(t *testing.T) {
 	t.Parallel()
 	registered := registeredSpec()

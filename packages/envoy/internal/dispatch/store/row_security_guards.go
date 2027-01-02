@@ -25,26 +25,14 @@ func (l RowSecurityList) ownerGuardRowsFrom(name string, copied bool, read stamp
 			if err != nil {
 				return "", err
 			}
-			present := "exists (select from public.agent_sessions p where " + parent.On + ")"
-			if read != nil {
-				present = read.exists(parent, "")
-			}
-			rows = append(rows, "select '{}'::text[] as parties where ("+named+") and not "+present)
+			rows = append(rows, "select '{}'::text[] as parties where ("+named+") and not "+read.exists(parent, ""))
 		}
 		if parent.Second {
 			if above.HasTargets() {
-				row := "select p.target_parties as parties from public." + parent.Table + " p where " + parent.On + " and p.target_owner_required"
-				if read != nil {
-					row = read.rows(parent, "p.target_parties", "parties", "p.target_owner_required", stampParties)
-				}
-				rows = append(rows, row)
+				rows = append(rows, read.parties(parent, "p.target_parties", "p.target_owner_required"))
 			}
 		} else if l.HoldsOwner(parent.Table) {
-			row := "select p." + above.PartiesColumn() + " as parties from public." + parent.Table + " p where " + parent.On + " and p." + above.KeyColumn() + " is null and p." + above.OwnerColumn() + " is not null"
-			if read != nil {
-				row = read.rows(parent, "p."+above.PartiesColumn(), "parties", "p."+above.KeyColumn()+" is null and p."+above.OwnerColumn()+" is not null", stampParties)
-			}
-			rows = append(rows, row)
+			rows = append(rows, read.parties(parent, "p."+above.PartiesColumn(), "p."+above.KeyColumn()+" is null and p."+above.OwnerColumn()+" is not null"))
 		}
 	}
 	if len(rows) == 0 {
@@ -58,25 +46,24 @@ func ownerIntersection(rows string) string {
 		where not exists (select from (` + rows + `) required where not coalesce(candidates.person = any(required.parties), false)) order by person)`
 }
 
-func (l RowSecurityList) ownerGuard(name string, copying bool, read stampReader) (required, parties string, err error) {
+func (l RowSecurityList) ownerGuard(name string, read keyReader) (required, parties string, err error) {
 	live, err := l.ownerGuardRowsFrom(name, false, read)
 	if err != nil {
 		return "", "", err
 	}
-	copied := "select t.copied_parties as parties where t.copied_owner_required"
-	if !copying {
-		source, err := l.ownerGuardRowsFrom(name, true, read)
-		if err != nil {
-			return "", "", err
-		}
-		copied += " union all select parties from (" + source + ") source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null"
+	sources, err := read.unfilledCopies(func() (string, error) {
+		rows, err := l.ownerGuardRowsFrom(name, true, read)
+		return " union all select parties from (" + rows + ") source where t.copied_owner_required is null or array_position(t.copied_project_keys, null) is not null", err
+	})
+	if err != nil {
+		return "", "", err
 	}
-	rows := live + " union all " + copied
+	rows := live + " union all select t.copied_parties as parties where t.copied_owner_required" + sources
 	return "exists(select from (" + rows + ") required)", ownerIntersection(rows), nil
 }
 
 func (l RowSecurityList) copiedSourcesReady(name string) string {
-	return l.copiedSourcesReadyFrom(name, nil)
+	return l.copiedSourcesReadyFrom(name, inPlace{})
 }
 
 func (l RowSecurityList) copiedSourcesReadyFrom(name string, read stampReader) string {
@@ -102,7 +89,7 @@ func (l RowSecurityList) holdsNobody(edge RowSecurityParent) string {
 	switch {
 	case edge.Second && slices.Contains(l.reachableMarkers()[edge.Table], NobodyTarget):
 		return above.holdsMarker("p."+above.TargetColumn(), []string{NobodyTarget})
-	case !edge.Second && !above.TargetOnly && l.missingSource(above.Parents, nil) != "":
+	case !edge.Second && !above.TargetOnly && l.missingSource(above.Parents, inPlace{}) != "":
 		return "p." + above.KeyColumn() + " = '" + NobodyTarget + "'"
 	}
 	return ""
@@ -118,11 +105,7 @@ func (l RowSecurityList) missingSource(edges []RowSecurityParent, read stampRead
 		if edge.Required == "" || !l.gives(edge) {
 			continue
 		}
-		present := "exists (select from public." + edge.Table + " p where " + edge.On + ")"
-		if read != nil {
-			present = read.present(edge)
-		}
-		if one := "(" + edge.Required + ") and not " + present; !slices.Contains(missing, one) {
+		if one := "(" + edge.Required + ") and not " + read.present(edge); !slices.Contains(missing, one) {
 			missing = append(missing, one)
 		}
 	}
@@ -140,7 +123,7 @@ func (l RowSecurityList) missingCopy(name string, read stampReader) string {
 }
 
 func (l RowSecurityList) missesSource(name string) bool {
-	return l.missingSource(edgesThatCopy(l[name].edges(), false), nil) != "" || l.missingCopy(name, nil) != ""
+	return l.missingSource(edgesThatCopy(l[name].edges(), false), inPlace{}) != "" || l.missingCopy(name, inPlace{}) != ""
 }
 
 func (l RowSecurityList) missingTarget(name string, read stampReader) string {
@@ -173,11 +156,7 @@ func (l RowSecurityList) sourcesReady(parents []RowSecurityParent, copied bool, 
 		if held := l.holdsNobody(parent); copied && held != "" {
 			unready = "(" + unready + ") or " + held
 		}
-		exists := "exists (select from public." + parent.Table + " p where (" + parent.On + ") and (" + unready + "))"
-		if read != nil {
-			exists = read.exists(parent, unready)
-		}
-		ready = append(ready, "not "+exists)
+		ready = append(ready, "not "+read.unready(parent, unready))
 	}
 	if len(ready) == 0 {
 		return "true"

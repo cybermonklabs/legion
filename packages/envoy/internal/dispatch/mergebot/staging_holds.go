@@ -115,10 +115,12 @@ func splitByStagingHolds(members []Member, base string, holds []StagingMemberHol
 		i := slices.IndexFunc(holds, func(h StagingMemberHold) bool {
 			return h.OneMember && h.blocks(base, cooldowns) && sameStagingMembers(h.Members, []Member{m})
 		})
-		if i >= 0 {
+		lower, lowerHeld := blocked[m.Lower]
+		switch {
+		case i >= 0 && (!lowerHeld || !lower.Cooldown.Until.After(holds[i].Cooldown.Until)):
 			blocked[m.Number] = holds[i]
-		} else if h, held := blocked[m.Lower]; held {
-			blocked[m.Number] = h
+		case lowerHeld:
+			blocked[m.Number] = lower
 		}
 	}
 	if len(blocked) == 0 {

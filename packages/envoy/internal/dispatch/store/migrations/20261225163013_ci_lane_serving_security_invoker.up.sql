@@ -1,6 +1,0 @@
--- This view preserves its caller's privileges and row policies. The change waits for the open reads of the view, and
--- later reads wait behind it, so a try gives up after three seconds and the runner tries again. Each view has a file
--- of its own: a try that holds one view and waits for another could end in a deadlock, which is not tried again.
-set local lock_timeout = '3s';
-
-alter view public.ci_lane_serving set (security_invoker = on);
