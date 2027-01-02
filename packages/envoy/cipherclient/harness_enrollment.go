@@ -112,9 +112,7 @@ func harnessEnrollmentVerified(conn *tls.Conn, serverName string) error {
 
 // SignHarnessEnrollmentProof refuses a nil conn or one with zero fields. It re-checks that the
 // handshake is complete, is TLS 1.3 and has VerifiedChains. It signs POST target only when
-// target == broker (https, a host, no user, path, query or fragment; trailing slashes trimmed;
-// host case and port kept byte for byte, as today) + "/v1/harness-enrollments/" + claim + "/" +
-// HarnessEnrollmentNonce(conn.conn, claim).
+// target == HarnessEnrollmentTarget(broker, conn.Conn(), claim).
 //
 // It takes a HarnessEnrollmentClientConn rather than exporter bytes or a *tls.Conn, so that the
 // nonce it signs is that of a connection whose client end this process dialled and whose server
@@ -134,6 +132,26 @@ func SignHarnessEnrollmentProof(key *ecdsa.PrivateKey, enrollmentID, broker stri
 	if err := harnessEnrollmentVerified(conn.conn, conn.serverName); err != nil {
 		return "", fmt.Errorf("the harness enrollment proof refuses its connection: %w", err)
 	}
+	want, err := HarnessEnrollmentTarget(broker, conn.conn, claim)
+	if err != nil {
+		return "", err
+	}
+	if target != want {
+		return "", errors.New("the harness enrollment challenge does not name this broker, claim and connection")
+	}
+	return proof.Sign(key, enrollmentID, http.MethodPost, target, now)
+}
+
+// HarnessEnrollmentTarget is the one URL that a harness enrollment proof for broker, claim and
+// conn signs: broker (https, a host, no user, path, query or fragment; trailing slashes trimmed;
+// host case and port kept byte for byte) + "/v1/harness-enrollments/" + claim + "/" +
+// HarnessEnrollmentNonce(conn, claim). It refuses a broker, a claim or a connection that those
+// rules or HarnessEnrollmentNonce refuse.
+//
+// SignHarnessEnrollmentProof compares its target with this URL, and a caller that checks a
+// challenge's URL before it asks for a proof compares with it as well, so that no caller keeps a
+// copy of these rules that could drift from the signer's.
+func HarnessEnrollmentTarget(broker string, conn *tls.Conn, claim string) (string, error) {
 	base, ok := harnessEnrollmentBroker(broker)
 	if !ok {
 		return "", errors.New("the harness enrollment proof needs a configured HTTPS broker URL with no path")
@@ -141,14 +159,11 @@ func SignHarnessEnrollmentProof(key *ecdsa.PrivateKey, enrollmentID, broker stri
 	if !harnessEnrollmentClaim.MatchString(claim) {
 		return "", errors.New("the harness enrollment proof needs a valid claim, one that matches ^[a-z][a-z0-9-]{0,127}$")
 	}
-	nonce, err := HarnessEnrollmentNonce(conn.conn, claim)
+	nonce, err := HarnessEnrollmentNonce(conn, claim)
 	if err != nil {
 		return "", fmt.Errorf("the harness enrollment proof has no nonce for its connection: %w", err)
 	}
-	if target != base+"/v1/harness-enrollments/"+claim+"/"+nonce {
-		return "", errors.New("the harness enrollment challenge does not name this broker, claim and connection")
-	}
-	return proof.Sign(key, enrollmentID, http.MethodPost, target, now)
+	return base + "/v1/harness-enrollments/" + claim + "/" + nonce, nil
 }
 
 // HarnessEnrollmentNonce is the one nonce derivation, for either end (the verifier calls it on

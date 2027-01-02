@@ -580,6 +580,72 @@ func TestHarnessEnrollmentNonceRefusesTLS12AnIncompleteHandshakeNoConnectionAndA
 	}
 }
 
+func TestHarnessEnrollmentTargetIsTheURLTheSignerSigns(t *testing.T) {
+	t.Parallel()
+	key, err := proof.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pki := newHarnessPKI(t)
+	server, client := harnessDial(t, pki)
+	exported, err := client.Conn().ConnectionState().ExportKeyingMaterial(harnessLiteralLabel, []byte(harnessTestClaim), 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := base64.RawURLEncoding.EncodeToString(exported)
+	// The route is written out, so that a change of the package's route fails this test rather
+	// than being followed by it.
+	for _, c := range []struct{ broker, want string }{
+		{harnessTestBroker, "https://broker.example/v1/harness-enrollments/legion-demo-implementer/" + nonce},
+		{harnessTestBroker + "//", "https://broker.example/v1/harness-enrollments/legion-demo-implementer/" + nonce},
+		{"https://Broker.Example:8443", "https://Broker.Example:8443/v1/harness-enrollments/legion-demo-implementer/" + nonce},
+	} {
+		for end, conn := range map[string]*tls.Conn{"client": client.Conn(), "server": server} {
+			got, err := HarnessEnrollmentTarget(c.broker, conn, harnessTestClaim)
+			if err != nil || got != c.want {
+				t.Fatalf("the target for %q at the %s end = %q, %v; want %q", c.broker, end, got, err, c.want)
+			}
+		}
+		signed, err := SignHarnessEnrollmentProof(key, harnessTestEnrollment, c.broker, client, harnessTestClaim, c.want, time.Now())
+		if err != nil || signed == "" {
+			t.Fatalf("the signer refused the target HarnessEnrollmentTarget gave for %q: %v", c.broker, err)
+		}
+	}
+
+	_, client12 := harnessPair(t, harnessServerConfig(pki.daemon), &tls.Config{RootCAs: pki.roots, ServerName: harnessDaemonName, MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12})
+	const (
+		byBroker = "needs a configured HTTPS broker URL"
+		byClaim  = "needs a valid claim"
+		byNonce  = "has no nonce for its connection"
+	)
+	cases := []struct {
+		name   string
+		broker string
+		conn   *tls.Conn
+		claim  string
+		why    string
+	}{
+		{name: "no broker", broker: "", conn: client.Conn(), claim: harnessTestClaim, why: byBroker},
+		{name: "a plain HTTP broker", broker: "http://broker.example", conn: client.Conn(), claim: harnessTestClaim, why: byBroker},
+		{name: "a broker with a path", broker: harnessTestBroker + "/cipher", conn: client.Conn(), claim: harnessTestClaim, why: byBroker},
+		{name: "a broker with a user", broker: "https://user@broker.example", conn: client.Conn(), claim: harnessTestClaim, why: byBroker},
+		{name: "a broker with a query", broker: harnessTestBroker + "?claim=legion-demo-reviewer", conn: client.Conn(), claim: harnessTestClaim, why: byBroker},
+		{name: "a claim in upper case", broker: harnessTestBroker, conn: client.Conn(), claim: "Legion-Demo-Implementer", why: byClaim},
+		{name: "a claim that names a path", broker: harnessTestBroker, conn: client.Conn(), claim: "legion/../demo", why: byClaim},
+		{name: "no connection", broker: harnessTestBroker, conn: nil, claim: harnessTestClaim, why: byNonce},
+		{name: "a TLS 1.2 connection", broker: harnessTestBroker, conn: client12, claim: harnessTestClaim, why: byNonce},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			target, err := HarnessEnrollmentTarget(c.broker, c.conn, c.claim)
+			if target != "" || err == nil || !strings.Contains(err.Error(), c.why) {
+				t.Fatalf("target = %q, %v; want a refusal that says it %s", target, err, c.why)
+			}
+		})
+	}
+}
+
 func TestSignHarnessEnrollmentProofRefusesAndSignsNothingForAnyOtherTarget(t *testing.T) {
 	t.Parallel()
 	key, err := proof.NewKey()
