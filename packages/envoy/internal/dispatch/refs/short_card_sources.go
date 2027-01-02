@@ -27,14 +27,12 @@ func shortCardSourcesReadable(run string, viewer func() string) string {
 				where request_id = ` + run + ` and name = '` + contracts.GoingEventItem + `' and data->'owner' is not null
 			union all select 'comment', comment_id::text from going_request_posts
 				where request_id = ` + run + ` and comment_id is not null
-			union all select 'message', message_id::text from going_request_posts
-				where request_id = ` + run + ` and message_id is not null
 		) source where (case source.kind
 			when 'issue' then exists (select 1 from issues i where i.key = source.id)` + held(graphstore.KindIssue) + `
 			when 'document' then exists (select 1 from artifacts a where a.id = ` + id + `)` + held(graphstore.KindArtifact) + `
 			when 'ask' then exists (select 1 from asks a where a.id = ` + id + `)` + held(graphstore.KindAsk) + `
 			when 'comment' then exists (select 1 from comments c where c.id = ` + id + `)` + held(graphstore.KindComment) + `
-			when 'message' then exists (select 1 from messages m where m.id = ` + id + `)` + held(graphstore.KindMessage) + `
+			when 'message' then exists (select 1 from comments c where c.id = ` + id + `)` + held(graphstore.KindMessage) + `
 			when 'session' then ` + session + `
 			when 'project' then ` + project + `
 			else false end) is not true)`

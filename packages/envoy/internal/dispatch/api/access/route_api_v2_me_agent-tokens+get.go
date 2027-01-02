@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Going: goingapi.Declared{LeftOut: "it lists the person's own agent tokens, and the bar reads no credential"},
 
 		Method: http.MethodGet, Pattern: "/me/agent-tokens", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
-		Sight:      routing.SightOwn,
+		Sight: routing.SightOwn, OnRequestPool: true,
 		OwnerRules: []ownerrule.Rule{store.OwnerManagesPersonalTokens},
 		Read:       s.DeclaredRead("GET /api/v1/me/agent-tokens"),
 		Description: "The caller's personal agent tokens, newest first, each with its expires_at: " +

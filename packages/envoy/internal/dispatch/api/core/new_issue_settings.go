@@ -19,12 +19,11 @@ func (s *Server) ConfiguredNewIssue(ctx context.Context) (NewIssueSettings, erro
 }
 
 func (s *Server) storedNewIssueSettings(ctx context.Context) (NewIssueSettings, error) {
-	pool, err := s.ReadyPool()
-	if err != nil {
+	if _, err := s.ReadyPool(); err != nil {
 		return NewIssueSettings{}, err
 	}
 	var set NewIssueSettings
-	err = store.AsOwnerIn(ctx, pool, store.OwnerReadsNewIssueSettings, func(q store.Queryer) error {
+	err := store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerReadsNewIssueSettings, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `select label, session from new_issue_settings where singleton`).Scan(&set.Label, &set.Session)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {

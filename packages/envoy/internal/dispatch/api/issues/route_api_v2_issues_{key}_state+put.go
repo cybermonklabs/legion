@@ -11,7 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -19,7 +21,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Going: goingapi.Declared{Row: "Set the state of", Words: map[string]string{"expected_sequence": "sequence", "include_children": "with its sub-issues", "include_parent": "with its parent", "unlink_children": "unlinking its sub-issues"}, Arms: []goingapi.Arm{{Value: "backlog", Example: "put this and its sub-issues back in the backlog"}, {Value: "done", Example: "close DEMO-12 and everything under it"}, {Value: "icebox", Example: "move this and everything under it to the icebox"}, {Value: "in_progress", Example: "start this along with its sub-issues"}, {Value: "needs_review", Example: "send this and its sub-issues for review"}, {Value: "retro", Example: "move this to retro with its parent"}, {Value: "testing", Example: "mark this and its sub-issues ready for testing"}, {Value: "todo", Example: "move this to todo and unlink its sub-issues"}, {Value: "triage", Example: "send this and everything under it back to triage"}}, Same: "PATCH /issues/{key}", Beyond: []string{"include_children", "include_parent", "unlink_children"}, Evented: true},
 
 		Method: http.MethodPut, Pattern: "/issues/{key}/state", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight:      routing.SightPath,
+		OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
 		Description: "Set an issue's state, recording an optional reason in the same write as the state " +
 			"and any option moves, a bearer naming its session in actor. state: backlog puts it on the " +
 			"backlog; state: done closes it, withdrawing open asks and releasing its claim; every state " +

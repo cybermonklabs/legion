@@ -340,7 +340,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record alice's later run: %v", err)
 	}
-	removal := apitest.RequestForRun(t, handler, http.MethodDelete, "/api/v1/artifacts/"+removed.ID, nil, alice, later.ID)
+	removal := apitest.RequestForRun(t, handler, http.MethodDelete, "/api/v2/artifacts/"+removed.ID, nil, alice, later.ID)
 	if removal.Code != http.StatusNoContent {
 		t.Fatalf("remove the document %s under run %s's header: status=%d body=%s, want 204", removed.ID, later.ID, removal.Code, removal.Body.String())
 	}

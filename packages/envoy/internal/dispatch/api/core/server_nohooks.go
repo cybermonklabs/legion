@@ -6,7 +6,6 @@ import (
 	"context"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"net/http"
 )
 
@@ -23,10 +22,6 @@ func (*serverTestHooks) RunBeforeDeliveryCommit(context.Context, pgx.Tx, Deliver
 }
 
 func (*serverTestHooks) RunBeforeCommentCommit(context.Context, *docs.Ledger, pgx.Tx, string, *[]string) error {
-	return nil
-}
-
-func (*serverTestHooks) BeforeMessageCommit(context.Context, pgx.Tx, model.Message, []string) error {
 	return nil
 }
 
