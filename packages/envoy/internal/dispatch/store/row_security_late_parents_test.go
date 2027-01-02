@@ -54,7 +54,7 @@ var judgedEdges = []judgedEdge{
 		why:      "a request or a run that names nothing its writer can see keeps the keys that its writer decided",
 	},
 	{
-		children: []string{"going_events", "going_request_sources", "search_items", "write_suggestions"},
+		children: []string{"going_request_sources", "search_items", "write_suggestions"},
 		parents:  []string{"artifacts", "asks", "check_results", "comments", "components", "graph_nodes", "handoffs", "issues", "messages", "projects"},
 		why:      "the server makes the row from an item that it has read, and the item gives the row the keys that its node holds",
 	},

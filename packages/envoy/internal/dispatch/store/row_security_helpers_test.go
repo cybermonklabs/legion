@@ -328,17 +328,17 @@ func firstKeysPairs() []firstKeysPair {
 			changeNext:  firstKeysStatement{`update message_deliveries set state = 'failed', error = 'deleted', claimed_at = now() where message_id = $1 and state = 'pending'`, []any{firstKeysTwo}},
 		},
 		{
-			name: replyFramePair, table: "messages", onTheWay: []string{"going_request_posts", "going_request_sources"}, filled: 1, rows: 2,
+			name: replyRequestPair, table: "messages", onTheWay: []string{"going_request_posts", "going_request_sources"}, filled: 1, rows: 2,
 			plant: func(t *testing.T, database *Store) {
 				plantReplyToAnOldMessage(t, database, func() {
-					facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at) values ($1, $2::jsonb, 'SEEDA', 'question', now() + interval '1 hour')`, firstKeysThree, firstKeysCarol)
+					facts.Exec(t, database.Pool, `insert into going_requests (id, author, project) values ($1, $2::jsonb, 'SEEDA')`, firstKeysThree, firstKeysCarol)
 					changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'message', $2)`, firstKeysThree, firstKeysTwo)
 					changeRow(t, database, `insert into going_request_posts (request_id, message_id) values ($1, $2)`, firstKeysThree, firstKeysTwo)
 				})
 			},
 			change:      firstKeysStatement{`select 1 from going_requests where id = $1 for key share`, []any{firstKeysThree}},
 			otherWrites: firstKeysStatement{`update messages set body = 'a reply, edited', edited_at = now() where id = $1`, []any{firstKeysTwo}},
-			changeNext: firstKeysStatement{`insert into going_events (request_id, sequence, name, data) values ($1, 1, 'item', jsonb_build_object('kind', 'message', 'id', $2::text))`,
+			changeNext: firstKeysStatement{`insert into going_request_posts (request_id, message_id) values ($1, $2)`,
 				[]any{firstKeysThree, firstKeysTwo}},
 		},
 	}
@@ -385,7 +385,7 @@ const (
 
 const (
 	replyDeletionPair = "the deletion of a reply and the relay of its delivery"
-	replyFramePair    = "a frame that shows a reply and the edit of that reply"
+	replyRequestPair  = "a request that was given a reply and the edit of that reply"
 )
 
 const lostItem = "6e000000-0000-4000-8000-00000000000f"

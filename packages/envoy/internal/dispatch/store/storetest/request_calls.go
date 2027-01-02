@@ -416,8 +416,8 @@ const (
 	catalogueQueuedWindow = `insert into public.embedding_queue (kind, id, text_snapshot, content_hash)
 		values ('document_block', '` + catalogueArtifactID + `#b1', 'catalogueword', 'catalogue hash') on conflict do nothing`
 	catalogueRoster = `update public.route_roster set sessions = '[{"session_id":"cat-session"}]'`
-	catalogueGoing  = `insert into public.going_requests (id, author, project, words, ends_at)
-		values ('` + catalogueGoingRequestID + `', '{"kind":"user","id":"a"}', 'CAT', 'catalogue', now()) on conflict do nothing`
+	catalogueGoing  = `insert into public.going_requests (id, author, project)
+		values ('` + catalogueGoingRequestID + `', '{"kind":"user","id":"a"}', 'CAT') on conflict do nothing`
 	catalogueTree   = `insert into public.text_trees (sum, mode, version, tree) values ('\xca7a', 1, -1, '\x00') on conflict do nothing`
 	catalogueEvents = `insert into public.events (issue_key, seq, type, actor, payload, published_destinations, notify, created_at)
 		select event.issue_key, event.seq, event.type, jsonb_build_object('kind', event.actor_kind, 'id', event.actor), event.payload::jsonb, event.sent::text[],

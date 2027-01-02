@@ -153,7 +153,7 @@ func seedContentPolicyProbes(t *testing.T, database *Store, required map[string]
 		}
 		table := *tables[name]
 		table.columns = slices.Clone(table.columns)
-		if name == "asks" || name == "comments" || name == "ask_followers" {
+		if name == "asks" || name == "comments" {
 			table.columns = slices.DeleteFunc(table.columns, func(column seedColumn) bool { return column.name == "node_kind" || column.name == "node_address" })
 		}
 		needed[name] = &table

@@ -11,12 +11,14 @@ import (
 
 const itemsCompared = 20270101000200
 
-const fillUnwritten = `
+const copiesAsTheyStood = `
+	alter table public.asks add column answer jsonb, add column resolution jsonb;
+	create table public.ask_followers (ask_id uuid, session_id text, since timestamptz, node_kind text, node_address text);
 	set local session_replication_role = replica;
 	update public.asks a set answer = given.answer, resolution = given.resolution
-	from public.ask_answers given where given.ask_id = a.id and a.answer is null and a.resolution is null;
+	from public.ask_answers given where given.ask_id = a.id;
 	insert into public.ask_followers (ask_id, session_id, since, node_kind, node_address)
-	select ask_id, session_id, since, 'ask', ask_id::text from public.ask_follows on conflict do nothing;`
+	select ask_id, session_id, since, 'ask', ask_id::text from public.ask_follows;`
 
 // RequireItemsFollowTheGraph runs the migration that compares every comment, question, answer and
 // follower with the graph, and fails the test where it stops. The server writes no answer, resolution
@@ -32,7 +34,7 @@ func RequireItemsFollowTheGraph(t testing.TB, database *store.Store) {
 		t.Fatalf("connect to compare the items with the graph: %v", err)
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(t.Context())) }()
-	if _, err := conn.Exec(t.Context(), "begin;"+fillUnwritten+migrationText(t, itemsCompared)+";rollback"); err != nil {
+	if _, err := conn.Exec(t.Context(), "begin;"+copiesAsTheyStood+migrationText(t, itemsCompared)+";rollback"); err != nil {
 		t.Errorf("the comparison of the items with the graph stopped: %.2000v", err)
 	}
 }
