@@ -189,7 +189,9 @@ func architectNoticesNaming(r *tasksRig, issue, session, receipt string) []strin
 		t.Fatalf("connect to the scratch Dispatch database: %v", err)
 	}
 	defer func() { _ = db.Close(testwait.Context(t)) }()
-	rows, err := db.Query(t.Context(), `select body from messages where issue_key = $1 and target = $2 order by created_at`,
+	rows, err := db.Query(t.Context(), `
+		select c.body from comments c join delivery_intents i on i.post_kind = 'comment' and i.post_id = c.id
+		where c.issue_key = $1 and i.target = $2 order by c.created_at, c.id`,
 		issue, "session:"+session)
 	if err != nil {
 		t.Fatalf("read the messages to the architect %s: %v", session, err)
