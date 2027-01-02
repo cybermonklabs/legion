@@ -57,6 +57,11 @@ type harnessConfig struct {
 		Callers    []harnessCaller `yaml:"callers"`
 		ExecutorID string          `yaml:"executor_id"`
 	} `yaml:"gateway"`
+	MessageTurns struct {
+		RelayActor  string `yaml:"relay_actor"`
+		RoleOwner   string `yaml:"role_owner"`
+		DispatchURL string `yaml:"dispatch_url"`
+	} `yaml:"message_turns"`
 	Extensions yaml.Node `yaml:"extensions"`
 }
 
@@ -148,6 +153,9 @@ func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig, gateway *harnessF
 		{"executor-token-file", cfgString(cfg.Executor.TokenFile)},
 		{"agent", cfgString(cfg.Gateway.Agent)},
 		{"listen", cfgString(cfg.Gateway.Listen)},
+		{"relay-actor", cfgString(cfg.MessageTurns.RelayActor)},
+		{"role-owner", cfgString(cfg.MessageTurns.RoleOwner)},
+		{"reply-dispatch-url", cfgString(cfg.MessageTurns.DispatchURL)},
 		{"operator", cfg.Operators},
 		{"stdio-actor", cfgString(cfg.StdioActor)},
 		{"executor-id", cfgExecutorID(cmd.Name(), cfg)},

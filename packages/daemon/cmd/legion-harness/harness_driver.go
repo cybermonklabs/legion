@@ -400,14 +400,16 @@ func newHarnessRunCommand(stdout, stderr io.Writer) *cobra.Command {
 	var hf harnessFlags
 	var df driverFlags
 	var ef executorFlags
+	var turns messageTurnFlags
 	hf.register(cmd)
 	cmd.Flags().Lookup("executor-id").Usage = "the ID this run's executor registers under; local-<workdir hash>, or local-<workdir hash>-<n> while another run holds it, when empty"
 	df.register(cmd)
 	ef.register(cmd)
+	turns.register(cmd)
 	df.registerConfig(cmd, &hf)
 	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
-		if err := runHarness(ctx, hf, df, ef, cmd.InOrStdin(), stdout, logger); err != nil && ctx.Err() == nil {
+		if err := runHarness(ctx, hf, df, ef, turns, cmd.InOrStdin(), stdout, logger); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(stderr, "legion-harness run: %v\n", err)
 			return 1
 		}
@@ -416,8 +418,16 @@ func newHarnessRunCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executorFlags, stdin io.Reader, stdout io.Writer, logger *slog.Logger) error {
+func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executorFlags, turns messageTurnFlags, stdin io.Reader, stdout io.Writer, logger *slog.Logger) error {
 	identity, err := ef.toolIdentity()
+	if err != nil {
+		return err
+	}
+	actors, err := turns.actors()
+	if err != nil {
+		return err
+	}
+	messageTurns, err := turns.messageTurns(actors, os.Getenv)
 	if err != nil {
 		return err
 	}
@@ -490,14 +500,14 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	}
 	cfg.Activity = activity
 	cfg.MemoryBeside = driver.TogetherMemory
-	g, err := gateway.New(ctx, log, gateway.Options{
+	g, err := gateway.New(ctx, log, actors.gateway(gateway.Options{
 		Agent: hf.agent, Executor: hf.executorID, Version: dispatchRelease(), StdioActor: endpoint.stdioActor, Logger: logger,
 		Agents: cfg.Agents, Deployment: cfg.Deployment, Rules: cfg.Rules, SkillDirs: cfg.SkillDirs,
-	})
+	}))
 	if err != nil {
 		return err
 	}
-	d, err := driver.New(cfg, driver.WithLiveSink(g))
+	d, err := driver.New(cfg, driver.WithLiveSink(g), driver.WithMessageTurns(messageTurns))
 	if err != nil {
 		return err
 	}
@@ -548,13 +558,15 @@ func newHarnessDriverCommand(_, stderr io.Writer) *cobra.Command {
 	}
 	var dsnFile, toolUser string
 	var df driverFlags
+	var turns messageTurnFlags
 	cmd.Flags().StringVar(&dsnFile, "postgres-dsn-file", "", "the file holding the DSN of the harness's own Postgres database, reached directly, not through a transaction pooler, since the driver LISTENs")
 	cmd.Flags().StringVar(&toolUser, "tool-user", "", "validate the configured non-root Unix tool user at startup; in split mode the executor runs workspace tools")
 	df.register(cmd)
+	turns.register(cmd)
 	df.registerConfig(cmd, nil)
 	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
-		if err := runHarnessDriver(ctx, dsnFile, df, toolUser, logger); err != nil && ctx.Err() == nil {
+		if err := runHarnessDriver(ctx, dsnFile, df, turns, toolUser, logger); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(stderr, "legion-harness driver: %v\n", err)
 			return 1
 		}
@@ -563,12 +575,20 @@ func newHarnessDriverCommand(_, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-func runHarnessDriver(ctx context.Context, dsnFile string, df driverFlags, toolUser string, logger *slog.Logger) error {
+func runHarnessDriver(ctx context.Context, dsnFile string, df driverFlags, turns messageTurnFlags, toolUser string, logger *slog.Logger) error {
 	if _, err := harnessToolAccount(toolUser); err != nil {
 		return err
 	}
 	if dsnFile == "" {
 		return errors.New("--postgres-dsn-file names no file")
+	}
+	actors, err := turns.actors()
+	if err != nil {
+		return err
+	}
+	messageTurns, err := turns.messageTurns(actors, os.Getenv)
+	if err != nil {
+		return err
 	}
 	stopTracing, err := startTracing(ctx, "driver")
 	if err != nil {
@@ -594,7 +614,7 @@ func runHarnessDriver(ctx context.Context, dsnFile string, df driverFlags, toolU
 	activity, stopRelease := releaseIdleHeap(ctx, logger)
 	defer stopRelease()
 	cfg.Activity = activity
-	d, err := driver.New(cfg)
+	d, err := driver.New(cfg, driver.WithMessageTurns(messageTurns))
 	if err != nil {
 		return err
 	}

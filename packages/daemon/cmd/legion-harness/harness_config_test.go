@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/driver"
 )
 
 func TestHarnessConfigReadsTheRecordAndOutputDirs(t *testing.T) {
@@ -423,5 +424,78 @@ func TestHarnessToolSecretEnvRefusesAToolEnvName(t *testing.T) {
 	if _, err := flags.config(nil, nil, nil, logger); err == nil ||
 		!strings.Contains(err.Error(), name+" is set by both --tool-env and --tool-secret-env") {
 		t.Fatalf("%s given to both --tool-env and --tool-secret-env: got %v; want a refusal naming both flags", name, err)
+	}
+}
+
+// The message-turn keys reach the gateway's and the driver's flags from one source. The relay and
+// the role owner go together, each a service and never the same one, and a reply writer needs
+// them, a Dispatch URL that Post sends to and a machine identity that trades for each session's
+// token. Control: a valid configuration is accepted and names both actors.
+func TestHarnessMessageTurnsConfig(t *testing.T) {
+	t.Parallel()
+	cfg := writeFile(t, "turns.yaml", "harness:\n  message_turns:\n    relay_actor: service:envoy\n    role_owner: service:legion-harness\n"+
+		"    dispatch_url: https://dispatch.example\n")
+	for _, newCommand := range []func(io.Writer, io.Writer) *cobra.Command{newHarnessRunCommand, newHarnessDriverCommand, newHarnessGatewayCommand} {
+		cmd := newCommand(io.Discard, io.Discard)
+		if err := cmd.ParseFlags([]string{"--config", cfg}); err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.PreRunE(cmd, nil); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{"relay-actor": "service:envoy", "role-owner": "service:legion-harness", "reply-dispatch-url": "https://dispatch.example"}
+		if cmd.Name() == "gateway" {
+			delete(want, "reply-dispatch-url")
+			if cmd.Flags().Lookup("reply-dispatch-url") != nil {
+				t.Errorf("the gateway takes --reply-dispatch-url, which only a driver uses")
+			}
+		}
+		for flag, value := range want {
+			if got, err := cmd.Flags().GetString(flag); err != nil || got != value {
+				t.Errorf("%s --%s = %q, %v; want %q from harness.message_turns", cmd.Name(), flag, got, err, value)
+			}
+		}
+	}
+	trades := func(name string) string {
+		return map[string]string{"AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes", "AGENT_SECRETS_URL": "https://broker.example"}[name]
+	}
+	tokenFile := func(name string) string {
+		return map[string]string{"AGENT_SECRETS_MACHINE_IDENTITY": "token-file"}[name]
+	}
+	for _, tc := range []struct {
+		name   string
+		flags  messageTurnFlags
+		getenv func(string) string
+		refuse string
+		keyed  bool
+	}{
+		{"no flag", messageTurnFlags{}, trades, "", false},
+		{"relay alone", messageTurnFlags{relayActor: "service:envoy"}, trades, "together", false},
+		{"role owner alone", messageTurnFlags{roleOwner: "service:legion-harness"}, trades, "together", false},
+		{"no relay", messageTurnFlags{roleOwner: "service:legion-harness", dispatchURL: "https://dispatch.example"}, trades, "together", false},
+		{"no role owner", messageTurnFlags{relayActor: "service:envoy", dispatchURL: "https://dispatch.example"}, trades, "together", false},
+		{"no reply writer", messageTurnFlags{relayActor: "service:envoy", roleOwner: "service:legion-harness"}, trades, "", false},
+		{"the relay is the role owner", messageTurnFlags{relayActor: "service:envoy", roleOwner: "service:envoy"}, trades, "both name service:envoy", false},
+		{"a person relays", messageTurnFlags{relayActor: "person:a@example.com", roleOwner: "service:legion-harness"}, trades, "must name a service", false},
+		{"a reply writer without actors", messageTurnFlags{dispatchURL: "https://dispatch.example"}, trades, "needs --relay-actor", false},
+		{"plain http to another host", messageTurnFlags{relayActor: "service:envoy", roleOwner: "service:legion-harness", dispatchURL: "http://dispatch.example"}, trades, "neither https", false},
+		{"one session's token file", messageTurnFlags{relayActor: "service:envoy", roleOwner: "service:legion-harness", dispatchURL: "https://dispatch.example"}, tokenFile, "one session's token", false},
+		{"valid", messageTurnFlags{relayActor: "service:envoy", roleOwner: "service:legion-harness", dispatchURL: "https://dispatch.example"}, trades, "", true},
+	} {
+		actors, err := tc.flags.actors()
+		var turns driver.MessageTurns
+		if err == nil {
+			turns, err = tc.flags.messageTurns(actors, tc.getenv)
+		}
+		switch {
+		case tc.refuse == "" && err != nil:
+			t.Errorf("%s: refused %v; want the harness to start", tc.name, err)
+		case tc.refuse != "" && (err == nil || !strings.Contains(err.Error(), tc.refuse)):
+			t.Errorf("%s: got %v; want a refusal that says %q", tc.name, err, tc.refuse)
+		case err == nil && turns.KeyedReplies() != tc.keyed:
+			t.Errorf("%s: the driver's message turns %+v report keyed replies %t; want %t", tc.name, turns, turns.KeyedReplies(), tc.keyed)
+		case err == nil && tc.keyed && (turns.Relay.String() != "service:envoy" || turns.RoleOwner.String() != "service:legion-harness"):
+			t.Errorf("%s: the driver's message turns %+v; want the relay and the role owner", tc.name, turns)
+		}
 	}
 }
