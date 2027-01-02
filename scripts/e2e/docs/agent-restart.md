@@ -55,6 +55,10 @@ It stands before the agent starts, and the script says UNKNOWN when no call of t
 In the run `daemon-down` the daemon stops right after the call began and starts again after the cancel, and the architect must get the notice then.
 `architect-hangs` needs a project where the architect is in `acp_roles`; where it is not, the script exits 3.
 
+The case has two controls, each a patch under [`controls/hung-call/`](../controls/hung-call/) for a build of the launcher.
+With `one-limit.patch` a call that waits gets the limit of a tool call: the wait for the subagent in `slow-subagent` is cancelled after 2 minutes, and the run fails.
+With `no-new-turn.patch` no new turn tells the agent of a cancelled call: the agent of `tool-call-hangs` stays idle, and the run fails.
+
 The case `daemon-restart` has four runs, each with an issue of its own, in which a part of Legion ends while a command of the agent runs.
 Each command of Claude Code takes 4 minutes and has a time limit of its own, which the launcher reads.
 Each command of Oh My Pi takes 100 seconds, which is below the limit for a tool call.
