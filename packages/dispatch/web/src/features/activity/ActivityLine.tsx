@@ -1,3 +1,4 @@
+import { isEventType } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
@@ -126,6 +127,14 @@ export function ActivityLine({
   linkClassName?: string;
   oneLine?: boolean;
 }): ReactNode {
+  const type: string = event.type;
+  if (!isEventType(type)) {
+    return (
+      <span>
+        <SentenceParts oneLine={oneLine} parts={description} />
+      </span>
+    );
+  }
   switch (event.type) {
     case "artifact.created":
     case "artifact.renamed":
@@ -186,6 +195,8 @@ export function ActivityLine({
     case "block.invalid":
     case "block.repaired":
     case "check.state_changed":
+    case "check_in.changed":
+    case "check_in.reminded":
     case "child.added":
     case "child.removed":
     case "child.status":

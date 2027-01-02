@@ -428,7 +428,7 @@ function PlanChart({
   entries,
   onLanded,
   ...chart
-}: Omit<GanttChartProps, "layout" | "onLand"> & {
+}: Omit<GanttChartProps, "landActs" | "layout" | "onLand"> & {
   readonly addressActs?: RefObject<AbortController | undefined>;
   /** The issue's due date, `YYYY-MM-DD`, where it has one. */
   readonly due: string | undefined;
@@ -445,13 +445,20 @@ function PlanChart({
   const landingHold = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => landingHold.current?.abort(), []);
   const land = useCallback(
-    (row: HTMLElement, key: string) => {
+    (row: HTMLElement, key: string, acts: AbortSignal | undefined) => {
       onLanded(key);
-      landOnRow(row, landingHold, undefined, addressActs?.current?.signal);
+      landOnRow(row, landingHold, undefined, acts);
     },
-    [addressActs, onLanded]
+    [onLanded]
   );
-  return <GanttChart {...chart} layout={layout} onLand={land} />;
+  return (
+    <GanttChart
+      {...chart}
+      {...(addressActs === undefined ? {} : { landActs: addressActs })}
+      layout={layout}
+      onLand={land}
+    />
+  );
 }
 
 const UNREADABLE_LINES: Readonly<Record<PlanRead, string>> = {

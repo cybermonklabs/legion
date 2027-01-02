@@ -265,12 +265,9 @@ export function DecisionsFilterBody({
     if (entry !== undefined || restated !== undefined) return;
     setFootShown(true);
   }, [entryOfAddress, landingFollowing, partOf, reveal]);
-  const placeRow = useCallback(
-    (row: HTMLElement) => {
-      focusForFollowing(landingActs.current?.signal, row);
-    },
-    [landingActs]
-  );
+  const placeRow = useCallback((row: HTMLElement, signal: AbortSignal | undefined) => {
+    focusForFollowing(signal, row);
+  }, []);
   useLandingLifecycle({
     acts: landingActs,
     drawn: drawnRows,
@@ -293,23 +290,23 @@ export function DecisionsFilterBody({
   }, [drawn, onRevealDrawn, reveal, writeUps]);
 
   const footPlaced = useRef(false);
-  const placeFoot = useCallback((): boolean => {
-    const control = footControl.current;
-    if (!readsHeld || control === null) return false;
-    if (body.current?.querySelector(STOP_ROW) != null) return false;
-    focusForFollowing(addressActs?.current?.signal, control);
-    footPlaced.current = document.activeElement === control;
-    return true;
-  }, [addressActs, readsHeld]);
-  const passFocus = useCallback(
-    (event: FocusEvent<HTMLDivElement>) => {
-      if (event.target !== event.currentTarget) return;
-      const stopRow = body.current?.querySelector<HTMLElement>(STOP_ROW);
-      if (stopRow != null) stopRow.focus();
-      else placeFoot();
+  const placeFoot = useCallback(
+    (signal: AbortSignal | undefined): boolean => {
+      const control = footControl.current;
+      if (!readsHeld || control === null) return false;
+      if (body.current?.querySelector(STOP_ROW) != null) return false;
+      focusForFollowing(signal, control);
+      footPlaced.current = document.activeElement === control;
+      return true;
     },
-    [placeFoot]
+    [readsHeld]
   );
+  const passFocus = (event: FocusEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return;
+    const stopRow = body.current?.querySelector<HTMLElement>(STOP_ROW);
+    if (stopRow != null) stopRow.focus();
+    else placeFoot(addressActs?.current?.signal);
+  };
   const footReached = useRef(false);
   const footAgain = useRef<number | undefined>(undefined);
   useEffect(() => {
@@ -325,7 +322,7 @@ export function DecisionsFilterBody({
     }
     if (!readsHeld) return;
     footReached.current = true;
-    if (!placeFoot()) return;
+    if (!placeFoot(addressActs?.current?.signal)) return;
     footAgain.current = requestAnimationFrame(() => {
       footAgain.current = undefined;
       if (
@@ -333,7 +330,7 @@ export function DecisionsFilterBody({
         addressActs?.current?.signal.aborted !== true &&
         focusIsLoose(body.current)
       )
-        placeFoot();
+        placeFoot(addressActs?.current?.signal);
     });
   });
   useEffect(
@@ -348,7 +345,7 @@ export function DecisionsFilterBody({
     if (document.activeElement === footControl.current) tree.current?.focus();
   });
   useLayoutEffect(() => {
-    if (document.activeElement === tree.current) placeFoot();
+    if (document.activeElement === tree.current) placeFoot(addressActs?.current?.signal);
   });
   const footTaken = (): void => {
     footPlaced.current = false;

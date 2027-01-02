@@ -210,5 +210,5 @@ export function endWords(
     case "working":
       return undefined;
   }
-  return state satisfies never;
+  return undefined;
 }

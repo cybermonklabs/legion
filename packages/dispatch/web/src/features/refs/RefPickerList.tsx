@@ -209,7 +209,13 @@ export function DetailAndSeen({
   );
 }
 
-function RefRowDetail({ marks, row }: { marks?: AgentStateWords; row: RefPickerRow }): ReactNode {
+export function RefRowDetail({
+  marks,
+  row,
+}: {
+  marks?: AgentStateWords;
+  row: RefPickerRow;
+}): ReactNode {
   const tooltips = useTooltips();
   const { seen } = row;
   const seenLabel = useTickedReading(
