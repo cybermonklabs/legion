@@ -28,27 +28,8 @@ func ReportsWriteRecipients(route ApiRoute) bool {
 	return route.Method != http.MethodGet && !route.StoresNothing && !route.NoWriteRecipients && !route.TestHook.Marked()
 }
 
-type dryRunKey struct{}
-
-// WithDryRun marks ctx as the context of a dry run (KeyedRoute.DryRun), which makes no write that a
-// recipient reads: it stores nothing, or, for an ask create, only the record of its comparison.
-func WithDryRun(ctx context.Context) context.Context {
-	return context.WithValue(ctx, dryRunKey{}, true)
-}
-
-func isDryRun(ctx context.Context) bool {
-	dryRun, _ := ctx.Value(dryRunKey{}).(bool)
-	return dryRun
-}
-
 func (s *Server) NameWriteRecipients(next http.HandlerFunc, previous ...*model.WriteRecipients) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if isDryRun(r.Context()) {
-			// A dry run writes nothing, so it has no recipients to name, and its answer stays
-			// the one its route declares: a Prefer for recipients changes nothing.
-			next(w, r)
-			return
-		}
 		capture := &WriteEventCapture{Complete: w.Header().Get(contracts.IdempotencyReplayedHeader) != "?1"}
 		if len(previous) > 0 && previous[0] != nil {
 			capture.Ids, capture.Complete = previous[0].EventIDs, previous[0].Known

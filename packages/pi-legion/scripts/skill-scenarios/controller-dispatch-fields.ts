@@ -709,28 +709,6 @@ const SCOPED_BODY = [
     fields: exclusions(["words_revision", "write precondition, not the replacement"]),
   },
   {
-    match: routes([
-      ["POST", "/api/v1/artifacts/{id}/asks"],
-      ["POST", "/api/v1/issues/{key}/asks"],
-      ["PATCH", "/api/v1/asks/{id}"],
-      ["POST", "/api/v2/artifacts/{id}/asks"],
-      ["POST", "/api/v2/issues/{key}/asks"],
-      ["PATCH", "/api/v2/asks/{id}"],
-    ]),
-    fields: exclusions(["pictures.[].ref", "references to code, deployments or attachments"]),
-  },
-  {
-    match: routes([
-      ["POST", "/api/v2/artifacts/{id}/asks"],
-      ["POST", "/api/v2/issues/{key}/asks"],
-      ["PATCH", "/api/v2/asks/{id}"],
-    ]),
-    fields: exclusions([
-      "uploads.[].header uploads.[].mime uploads.[].name",
-      "the image uploads a dry run (dry_run=true) plans; a dry run records nothing",
-    ]),
-  },
-  {
     match: routes([["POST", "/api/v2/going-requests"]]),
     fields: exclusions(
       ["context.block context.path context.project", "unused context inputs on this route"],
@@ -852,14 +830,6 @@ const SCOPED_QUERY = [
       ["obsolete_receipt", "the obsolete report receipt's nonzero UUID"],
       ["result", "the launch retirement result (checkout_mismatch)"]
     ),
-  },
-  {
-    match: routes([
-      ["POST", "/api/v2/artifacts/{id}/asks"],
-      ["POST", "/api/v2/issues/{key}/asks"],
-      ["PATCH", "/api/v2/asks/{id}"],
-    ]),
-    fields: exclusions(["dry_run", "dry-run flag (true or false); a dry run records nothing"]),
   },
 ];
 export const UPLOAD_METADATA_FIELDS = ["name", "summary"] as const;

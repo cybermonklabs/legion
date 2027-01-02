@@ -77,7 +77,6 @@ go_library(
         "ask_block_mention.go",
         "ask_blocks.go",
         "ask_decline.go",
-        "ask_dry_run.go",
         "ask_edit.go",
         "ask_followers.go",
         "ask_kept_count.go",

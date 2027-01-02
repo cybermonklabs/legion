@@ -75,9 +75,6 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 				route = selected
 			}
 		}
-		if route.DryRun {
-			r = r.WithContext(core.WithDryRun(r.Context()))
-		}
 		if prepared == nil {
 			invocation, invocationErr := requestkit.ParseInvocation(r)
 			if invocationErr != nil {
@@ -86,7 +83,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			}
 			r = requestkit.WithInvocation(r, invocation)
 		}
-		if route.Unkeyed && !route.DryRun && requestkit.InvocationOf(r) != nil {
+		if route.Unkeyed && !route.NeverKeyed && requestkit.InvocationOf(r) != nil {
 			route = base
 		}
 		if !present {

@@ -170,7 +170,6 @@ const keptRequest = shape.record({
   anchor: shape.optional(keptAnchor),
   asWritten: shape.optional(shape.oneOf(true)),
   ask: keptAsk,
-  authoredQuestion: shape.optional(shape.oneOf(true)),
   commentRoutes: shape.optional(shape.oneOf(true)),
   draft: keptDraft,
   edit: shape.nullable(keptEdit),

@@ -134,11 +134,6 @@ var (
 
 var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", askEvents)
 
-// asksShadow is the asks table at a cut. The record of an ask's attachments (attached_*) is the one of
-// the cut only where no edit came after the cut, since each edit writes the record anew, even one that
-// keeps the question, and where it was written for the question of the cut (asks.QuestionSHA256),
-// since an earlier build's edit writes the question and leaves the record. Elsewhere the five columns
-// are null: no record is known for the cut.
 func asksShadow(cut string) string {
 	question, options := askWordingAt.question, askWordingAt.options
 	answer := jsonValue(`s.payload->'answer'`)
@@ -183,25 +178,13 @@ func asksShadow(cut string) string {
 		null::text as node_kind,
 		null::text as node_address,
 		a.project_key,
-		a.turn as turn,
-		case when atc.held then a.attached_ref end as attached_ref,
-		case when atc.held then a.attached_ref_at end as attached_ref_at,
-		case when atc.held then a.attached_pictures end as attached_pictures,
-		case when atc.held then a.attached_pictures_at end as attached_pictures_at,
-		case when atc.held then a.attached_question_sha256 end as attached_question_sha256
+		a.turn as turn
 	from public.asks a
 	cross join lateral (
 		select ev.payload from (` + askEvents("a.id") + `) ev
 		where ev.created_at <= ` + cut + `
 		order by ev.id desc limit 1
-	) s
-	cross join lateral (
-		select a.attached_question_sha256 = encode(sha256(convert_to(` + question + `, 'UTF8')), 'hex')
-			and not exists (
-				select from (` + askEvents("a.id") + `) ev
-				where ev.type = 'ask.edited' and ev.created_at > ` + cut + `
-			) as held
-	) atc`
+	) s`
 }
 
 func askFollowersShadow(cut string) string {

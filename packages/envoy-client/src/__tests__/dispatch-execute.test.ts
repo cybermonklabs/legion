@@ -442,7 +442,7 @@ describe("executeDispatchTool", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("sends the written question and its reference beside the rendered wording", async () => {
+  test("appends an ask ref to the question sent to Dispatch", async () => {
     const requests: unknown[] = [];
     const ref = "dispatch://DSP-41/message/message-1";
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -453,7 +453,7 @@ describe("executeDispatchTool", () => {
         id: "ask-1",
         issue_key: "DSP-41",
         urgency: "med",
-        question: `${changedReleaseQuestion}\n\nRef: ${ref}`,
+        question: body.question,
       });
     };
 
@@ -463,11 +463,7 @@ describe("executeDispatchTool", () => {
     );
 
     expect(requests).toEqual([
-      expect.objectContaining({
-        question: `${changedReleaseQuestion}\n\nRef: ${ref}`,
-        authored_question: changedReleaseQuestion,
-        ref,
-      }),
+      expect.objectContaining({ question: `${changedReleaseQuestion}\n\nRef: ${ref}` }),
     ]);
     expect(result.text).toStartWith(
       `Asked ask-1 on DSP-41 (urgency med): ${changedReleaseQuestion}\n\nRef: ${ref}\n`
@@ -746,7 +742,7 @@ describe("executeDispatchTool", () => {
     expect(linkFor("/projects/CORE", undefined)).toBe("/projects/CORE");
   });
 
-  test("sends an explicit ref even when the authored question cites it", async () => {
+  test("does not duplicate an ask ref already in the question", async () => {
     const requests: unknown[] = [];
     const ref = "dispatch://DSP-41/message/message-1";
     const question = `${changedReleaseQuestion}\n\nRef: ${ref}`;
@@ -769,46 +765,26 @@ describe("executeDispatchTool", () => {
 
     await executeAsk({ issue: "DSP-41", question, ref }, fetchImpl as typeof fetch);
 
-    expect(requests).toEqual([
-      expect.objectContaining({
-        question: `${question}\n\nRef: ${ref}`,
-        authored_question: question,
-        ref,
-      }),
-    ]);
+    expect(requests).toEqual([expect.objectContaining({ question })]);
   });
 
-  test("sends the options alongside the authored question and attached reference", async () => {
+  test("sends a question with its ref whole and throws Dispatch's own refusal of the pair", async () => {
     const ref = "dispatch://DSP-41/ask/ab";
-    const question = "Can this be shipped?";
-    const options = [{ label: "Yes", description: "The crew can follow the chart." }];
-    const requests: unknown[] = [];
+    const question = "x".repeat(DISPATCH_EVENT_BODY_MAX - 10);
+    const sent = `${question}\n\nRef: ${ref}`;
+    const refusal =
+      `question and options is 21 characters over the ${DISPATCH_EVENT_BODY_MAX}-character ` +
+      `limit (${DISPATCH_EVENT_BODY_MAX + 21}/${DISPATCH_EVENT_BODY_MAX})`;
+    const questions: unknown[] = [];
     const fetchImpl = async (_url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const body = JSON.parse(String(init?.body));
-      requests.push(body);
-      return response(
-        routeAnswer(
-          "POST /api/v2/issues/{key}/asks",
-          {
-            id: "ask-1",
-            issue_key: "DSP-41",
-            question: body.question,
-            urgency: "med",
-          },
-          201
-        )
-      );
+      questions.push(JSON.parse(String(init?.body)).question);
+      return response({ code: "CAP_EXCEEDED", error: refusal }, 400);
     };
 
-    await executeAsk({ issue: "DSP-41", question, ref, options }, fetchImpl as typeof fetch);
-    expect(requests).toEqual([
-      expect.objectContaining({
-        question: `${question}\n\nRef: ${ref}`,
-        authored_question: question,
-        ref,
-        options,
-      }),
-    ]);
+    await expect(
+      executeAsk({ issue: "DSP-41", question, ref }, fetchImpl as typeof fetch)
+    ).rejects.toThrow(refusal);
+    expect(questions).toEqual([sent]);
   });
 
   test("rejects an ask ref outside the dispatch scheme", async () => {
@@ -1202,11 +1178,7 @@ describe("executeDispatchTool", () => {
           ref: "dispatch://DSP-41/message/message-1",
         },
         assert: ({ body }) =>
-          expect(body).toMatchObject({
-            question: "Question\n\nRef: dispatch://DSP-41/message/message-1",
-            authored_question: "Question",
-            ref: "dispatch://DSP-41/message/message-1",
-          }),
+          expect(body["question"]).toBe("Question\n\nRef: dispatch://DSP-41/message/message-1"),
       },
       question: {
         args: { issue: "DSP-41", question: "A distinct question" },
@@ -1245,11 +1217,9 @@ describe("executeDispatchTool", () => {
       images: {
         args: { issue: "DSP-41", question: "Look at this", images: [picture] },
         assert: ({ body }) =>
-          expect(body).toMatchObject({
-            question: "Look at this\n\n![shot.png](dispatch://DSP-41/artifact/shot-png@v1)",
-            authored_question: "Look at this",
-            pictures: [{ name: "shot.png", ref: "dispatch://DSP-41/artifact/shot-png@v1" }],
-          }),
+          expect(body["question"]).toBe(
+            "Look at this\n\n![shot.png](dispatch://DSP-41/artifact/shot-png@v1)"
+          ),
       },
     };
 
@@ -1257,20 +1227,6 @@ describe("executeDispatchTool", () => {
       let request: { body: Record<string, unknown>; path: string } | undefined;
       const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const target = new URL(String(url));
-        // A current server: its ask edit takes the dry run, so the ask with a picture is checked
-        // by the create's dry run, which answers with the comparison's verdict.
-        if (target.pathname === "/api/v2") {
-          return response({
-            items: [
-              { method: "POST", path: "/api/v2/issues/{key}/asks", query: ["dry_run", "session"] },
-              { method: "PATCH", path: "/api/v2/asks/{id}", query: ["dry_run", "session"] },
-            ],
-          });
-        }
-        if (target.pathname.endsWith("/asks") && target.searchParams.get("dry_run") === "true") {
-          const tried = JSON.parse(String(init?.body)) as Record<string, unknown>;
-          return response({ id: tried["comparison"], outcome: "passed" });
-        }
         if (target.pathname === "/api/v2/issues/DSP-41") {
           return response({
             artifacts: [{ id: "artifact-spec", primary: true }],
@@ -8891,7 +8847,7 @@ describe("executeDispatchTool", () => {
   });
 
   test("an ask on one owner cites another issue's comment or an issue, as a citation only", async () => {
-    const asked: Array<{ path: string; question: unknown; authored: unknown; ref: unknown }> = [];
+    const asked: Array<{ path: string; question: unknown }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const target = new URL(String(url));
       if (target.pathname === "/api/v1/projects/CORE/artifacts/runbook-md") {
@@ -8899,17 +8855,8 @@ describe("executeDispatchTool", () => {
       }
       if (target.pathname === "/api/v1/projects/CORE/artifacts") return response([]);
       if (target.pathname.endsWith("/asks") && init?.method === "POST") {
-        const body = JSON.parse(String(init.body)) as {
-          question: string;
-          authored_question?: string;
-          ref: string;
-        };
-        asked.push({
-          path: target.pathname,
-          question: body.question,
-          authored: body.authored_question,
-          ref: body.ref,
-        });
+        const body = JSON.parse(String(init.body)) as { question: string };
+        asked.push({ path: target.pathname, question: body.question });
         const onProject = target.pathname.startsWith("/api/v2/artifacts/");
         return response({
           id: "ask-1",
@@ -8941,14 +8888,10 @@ describe("executeDispatchTool", () => {
       {
         path: "/api/v2/issues/DSP-41/asks",
         question: `${changedReleaseQuestion}\n\nRef: ${otherComment}`,
-        authored: changedReleaseQuestion,
-        ref: otherComment,
       },
       {
         path: "/api/v2/artifacts/artifact-runbook/asks",
         question: `${changedReleaseQuestion}\n\nRef: dispatch://DSP-42`,
-        authored: changedReleaseQuestion,
-        ref: "dispatch://DSP-42",
       },
     ]);
   });
@@ -9099,11 +9042,7 @@ describe("executeDispatchTool", () => {
 
     expect(requests).toEqual([expect.not.objectContaining({ anchor: expect.anything() })]);
     expect(requests).toEqual([
-      expect.objectContaining({
-        question: `${changedReleaseQuestion}\n\nRef: ${ref}`,
-        authored_question: changedReleaseQuestion,
-        ref,
-      }),
+      expect.objectContaining({ question: `${changedReleaseQuestion}\n\nRef: ${ref}` }),
     ]);
   });
 

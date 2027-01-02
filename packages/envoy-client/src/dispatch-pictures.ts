@@ -28,8 +28,6 @@ export interface LocalPicture {
   readonly path: string;
   readonly name: string;
   readonly file: Blob;
-  readonly size: number;
-  readonly head: Uint8Array;
 }
 
 export interface AgentArtifactRef {
