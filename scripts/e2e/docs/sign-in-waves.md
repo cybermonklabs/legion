@@ -27,6 +27,10 @@ bash scripts/e2e/sign-in-waves.sh --baseline <40-character-commit> --evidence-di
 
 - `--hangs` are the times in milliseconds for which the commits stand still, `0,200,500,1000` by default.
 
+- `--ended-rows` is how many ended pods and Google accounts, half of each, every side holds in its databases, from 0 to 200,000.
+  The default is 0.
+  None of them belongs to a session of the wave.
+
 - `--compile-only` builds everything and measures nothing.
 
 - `LEGION_WAVES_MORE="<name>=<commit> ..."` adds sides.
@@ -38,6 +42,10 @@ bash scripts/e2e/sign-in-waves.sh --baseline <40-character-commit> --evidence-di
 
 Each side has a real NATS server, databases of its own, a stand-in for Dispatch and two processes of the auth service in one queue group.
 Its sessions belong to 40 people, all of them full members.
+
+Every side cuts the connections of ended rights, since only such an auth service asks for the ended pods and accounts at a sign-in.
+So the baseline and each further side must know `BROKER_NATS_SERVER_NAMES` and a `connection-cut` entry of `BROKER_NATS_SERVICES`.
+The ended rows stand in `nats_ended` of the login's database, and on a side that has the table also in `service_ends` of the broker's database.
 
 - `legacy` is the baseline commit where it offers the mail path `legacy` alone.
 
@@ -82,6 +90,8 @@ It shows what a hang does to a sign-in that shares its commit with nobody.
 
 - In the plan `alone`, a hang of up to 500 ms refuses no session of the candidate.
 
+A wave is not measured, and the run fails, where a process did not log `NATS connection cut` with the `state` `on`, or where a table did not hold the ended rows right before the wave.
+
 A wave in which a process lost its connection to the hub, or the kernel dropped a connection, is not measured, and the run fails.
 The same holds for a wave with a hang that was over before the commits stopped, as a wave of a few hundred sessions is.
 The driver makes a small commit of its own every 10 ms.
@@ -103,6 +113,7 @@ It writes the verdict into the second file, prints the table and each missed lim
 ## The evidence
 
 - `events.jsonl` has one line for each wave, with the refusals by what the client was told and by the auth service's own reason.
+  `connection_cut` is the state of the cut that each process logged, and `ended_rows` the rows of each table of ended pods and accounts right before the wave.
   The script prints each of these lines at once, after the word `WAVES`, so the output of a run that was cut off still has its finished waves.
 
 - `summary.json` is the verdict with its table.

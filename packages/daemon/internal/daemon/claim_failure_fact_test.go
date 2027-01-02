@@ -75,6 +75,10 @@ func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 		t.Fatal("the failed planner carries no sentence, so the fact below proves nothing of the one the daemon applies")
 	}
 
+	if failed.FailedAt.IsZero() {
+		t.Fatal("the failed planner carries no failure time, so the fact below proves nothing of the one the daemon applies")
+	}
+
 	want := intake.ClaimFailed{Issue: issue, Role: claim.RolePlanner, Reason: failed.Failure,
 		Cause: supervise.CauseStalePlugin, Budgets: supervise.Budgets{LaunchFailures: 2}, Limits: limits}
 	var applied []intake.ClaimFailed
@@ -82,8 +86,13 @@ func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 		applied = facts.applied()
 		return len(applied) > 0
 	})
-	if len(applied) != 1 || applied[0] != want {
-		t.Fatalf("the workflow was told %+v, want exactly %+v: the cause, the counters the failure left and the limits they ran out against travel with the sentence", applied, want)
+	if len(applied) != 1 || !applied[0].FailedAt.Equal(failed.FailedAt) {
+		t.Fatalf("the workflow was told %+v, want one fact that names the failure time %s of the claim", applied, failed.FailedAt)
+	}
+	want.FailedAt = applied[0].FailedAt
+	if applied[0] != want {
+		t.Fatalf("the workflow was told %+v, want exactly %+v failed at %s: the cause, the counters the failure left, the limits they ran "+
+			"out against and the failure time travel with the sentence", applied, want, failed.FailedAt)
 	}
 }
 

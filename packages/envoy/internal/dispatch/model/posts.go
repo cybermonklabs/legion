@@ -70,8 +70,8 @@ func DeliveryTaken(state string) bool {
 // rule for the window that the agents' answers read is measured over and its sessions
 // (answerswindow.DeliveredPersonEvent and answerswindow.SessionsQuery), whose predicates test the
 // type alone and so hold for every ask.resolved, and the stored publication keys with their actor
-// test (PersonWordsSQL). PersonWordsEvent is its Go reading. event_delivery_schedule and the
-// legacy indexes spell the same list in SQL; a change of this list must update those predicates.
+// test (PersonWordsSQL). event_delivery_schedule and the index events_person_words_with_declines
+// spell the same list in SQL; a change of this list must update those predicates.
 const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')"
 
 // PersonWordsSQL is the actor-and-type condition of PersonWordsEventTypesSQL, over the events row
@@ -80,16 +80,6 @@ const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.c
 // because store cannot import model.
 func PersonWordsSQL(alias string) string {
 	return "(" + alias + ".actor->>'kind' = 'user' and " + alias + ".type in " + PersonWordsEventTypesSQL + ") is true"
-}
-
-// PersonWordsEvent reports whether an event of eventType that an actor of actorKind wrote holds
-// PersonWordsSQL's condition: a person's (actorKind "user") event of one of its types.
-func PersonWordsEvent(actorKind, eventType string) bool {
-	switch eventType {
-	case "ask.answered", "comment.created", "message.created", "message.answered", "ask.resolved":
-		return actorKind == "user"
-	}
-	return false
 }
 
 // CommentDelivery records one attempt to deliver a mention to its resolved session.

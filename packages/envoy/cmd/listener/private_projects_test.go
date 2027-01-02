@@ -122,6 +122,8 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	rig.deps.privateProjects = private
 	rig.deps.delivery.privateProjects = private.current
+	rig.deps.delivery.takeoverFaults = rig.harness.config.takeoverFaults
+	recordFreedRoles(rig.deps.registry, *rig.deps.delivery)
 	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
 	rig.deps.dispatchPrincipal = listenerListedSubject
 	rig.deps.wakes = newRigWakeReporter(t, rig.url)

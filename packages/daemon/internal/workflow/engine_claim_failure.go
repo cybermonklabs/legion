@@ -23,6 +23,9 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
+	if err := e.endRetroOfFailedClaim(ctx, tx, *issue, fact); err != nil || fact.RetroOnly {
+		return intake.Result{}, err
+	}
 	if fact.Role == claim.RoleArchitect {
 		if err := e.forgetOwnerTold(ctx, tx, *issue); err != nil {
 			return intake.Result{}, err
@@ -84,9 +87,6 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 				Kind: "worker-died", Role: fact.Role, Reason: lost + ": " + checkRoleFailedReason(fact, *check),
 			})
 		}
-	}
-	if ended, err := e.endRetroOfFailedClaim(ctx, tx, *issue, fact); err != nil || ended {
-		return intake.Result{}, err
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase == phase.Done {
 		return intake.Result{}, err

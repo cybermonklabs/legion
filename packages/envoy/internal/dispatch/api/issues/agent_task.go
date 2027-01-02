@@ -76,12 +76,17 @@ func (s *Server) agentTask(r *http.Request, writer core.IssueWriter) (task repor
 		return task, nil, err
 	}
 	waits := false
+	var refused error
 	var newest *workflowstore.SessionTaskLaunch
 	for i := range launches {
 		launch := &launches[i]
 		if sees, err := s.ReadsRow(r.Context(), routing.ProjectPathIssue, core.StepPath{"key": launch.Issue}); err != nil {
 			return task, nil, err
 		} else if !sees {
+			continue
+		}
+		if err := core.AuthorizeTaskWorker(writer, launch.TeamProject, session, launch.WorkerKey); err != nil {
+			refused = err
 			continue
 		}
 		if newest == nil || launch.BoundAt != nil && (newest.BoundAt == nil || launch.BoundAt.After(*newest.BoundAt)) {
@@ -101,6 +106,9 @@ func (s *Server) agentTask(r *http.Request, writer core.IssueWriter) (task repor
 		case !errors.Is(err, core.ErrReportStale) && !errors.Is(err, legionkit.ErrReportMissing):
 			return task, nil, err
 		}
+	}
+	if newest == nil && refused != nil {
+		return task, nil, refused
 	}
 	if waits || newest == nil || newest.Reported {
 		return task, nil, errNoTaskReady

@@ -260,16 +260,18 @@ func (r *runner) before(t *turn, unheard []*item) []acp.ContentBlock {
 			items, lines = append(items, it), append(lines, it.blocks[0].Text.Text)
 		}
 	}
-	if len(items) == 0 {
+	if len(items) == 0 && !slices.ContainsFunc(r.shells, r.unreported) {
 		return nil
 	}
-	note := []acp.ContentBlock{acp.TextBlock(strings.Join(lines, "\n"))}
 	t.notes = items
 	for _, it := range items {
 		it.tried = t
 		r.given(it, t, t.id, true)
 	}
-	return note
+	if lines = append(lines, r.shellReports(t)...); len(lines) == 0 {
+		return nil
+	}
+	return []acp.ContentBlock{acp.TextBlock(strings.Join(lines, "\n"))}
 }
 
 func (r *runner) insert(ctx context.Context) {

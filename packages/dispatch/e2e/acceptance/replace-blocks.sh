@@ -310,7 +310,7 @@ at_depth() {
 
 written() {
   local got
-  got="$(sed -n '/^Applied /,/^Document token: /p' "$3" | sed '1d;$d')"
+  got="$(sed -n '/^Applied /,/^Delete count: /p' "$3" | sed '1d;$d')"
   [[ "$got" == "$4" ]] ||
     fail "$1" "$2" "the answer reads $(printf '%q' "$got"), want $(printf '%q' "$4")"
   pass "$1" "$2"

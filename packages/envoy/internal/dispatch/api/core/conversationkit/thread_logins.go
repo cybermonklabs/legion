@@ -31,7 +31,7 @@ func DirectThreadLogins(ctx context.Context, tx pgx.Tx, message model.Message) (
 			from messages m join thread t on t.id = m.id
 			where t.in_reply_to is null
 		`, *message.InReplyTo).Scan(&kind, &id); err != nil {
-			return nil, fmt.Errorf("find the thread root's author of message %s: %w", message.ID, err)
+			return nil, fmt.Errorf("find the author of the thread root of message %s: %w", *message.InReplyTo, err)
 		}
 	}
 	login := model.CanonicalLogin(id)

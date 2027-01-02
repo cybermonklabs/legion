@@ -269,7 +269,7 @@ func newWritersRig(t *testing.T, options writersRigOptions) *writersRig {
 	}
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		EnvoyURL: envoyURL, EnvoyTimeout: apitest.PastTheRun, Clock: options.clock, AgentStream: options.agentStream,
-		RecipientsAtCommit: !options.atSend,
+		RecipientsByLookup: options.atSend,
 	})
 	const title = "Session answers"
 	issue := apitest.CreateInteractionIssue(t, handler, "ANS", title, "The issue's spec.")

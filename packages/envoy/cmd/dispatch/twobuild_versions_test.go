@@ -1015,9 +1015,9 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 			}
 			formerFiles++
 			from := strconv.Itoa(number)
-			for _, target := range []string{
-				"/api/v1/artifacts/" + document.id + "/changes?" + url.Values{"from": {from}, "to": {last}}.Encode(),
-				"/api/v2/artifacts/" + document.id + "/changes?" + url.Values{"version_from": {from}, "version_to": {last}}.Encode(),
+			for target, code := range map[string]string{
+				"/api/v1/artifacts/" + document.id + "/changes?" + url.Values{"from": {from}, "to": {last}}.Encode():                 "NOT_DOCUMENT",
+				"/api/v2/artifacts/" + document.id + "/changes?" + url.Values{"version_from": {from}, "version_to": {last}}.Encode(): "INVALID_INPUT",
 			} {
 				answer := current.send(t, http.MethodGet, target, "", asUser(dispatchTestLogin))
 				var refusal struct {
@@ -1025,9 +1025,9 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 					Error string `json:"error"`
 				}
 				if err := json.Unmarshal(answer.body, &refusal); err != nil || answer.status != http.StatusBadRequest ||
-					refusal.Code != "NOT_DOCUMENT" || !strings.Contains(refusal.Error, "version "+from) {
-					t.Errorf("the %s answers GET %s, a change set from %s version %s, which stores a file, with %d %s; want 400 NOT_DOCUMENT naming version %s",
-						builds.currentName(), target, document.name, from, answer.status, abbreviatedBody(answer.body), from)
+					refusal.Code != code || !strings.Contains(refusal.Error, "version "+from) {
+					t.Errorf("the %s answers GET %s, a change set from %s version %s, which stores a file, with %d %s; want 400 %s naming version %s",
+						builds.currentName(), target, document.name, from, answer.status, abbreviatedBody(answer.body), code, from)
 				}
 			}
 		}

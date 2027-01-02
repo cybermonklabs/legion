@@ -34,17 +34,21 @@ func (w *workflowRuntime) bootRelaunches(token claim.Token) bool {
 }
 
 func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState) {
+	w.terminalOf(c, state, false)
+}
+
+func (w *workflowRuntime) terminalOf(c supervise.Claim, state supervise.ClaimState, custody bool) {
 	ctx := pg.Worker(context.Background(), pg.ClassSupervise)
 	f := terminalFact(c, state)
 	if w.heldBack(f) {
 		return
 	}
-	err := w.applyLive(ctx, f, func(ctx context.Context) error { return w.applyTerminal(ctx, c, state) })
+	err := w.applyLive(ctx, f, func(ctx context.Context) error { return w.applyTerminalOf(ctx, c, state, custody) })
 	w.settleLive(ctx, terminalUnappliedLine, terminalFactFailedAlert, f, err)
 }
 
 func (w *workflowRuntime) terminalUnapplied(ctx context.Context, c supervise.Claim, state supervise.ClaimState, cause error) {
-	w.factUnapplied(ctx, terminalUnappliedLine, terminalFactFailedAlert, terminalFact(c, state), cause)
+	w.settleLive(ctx, terminalUnappliedLine, terminalFactFailedAlert, terminalFact(c, state), cause)
 }
 
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
@@ -59,15 +63,46 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 	if stopsChildArchitect(c) {
 		w.terminal(c, architectStopped)
 	}
-	if w.taskClaimObservation(c, state) {
+	custody, err := w.taskClaimCustody(c, state)
+	if err != nil {
+		if state == supervise.StateReady || supervise.IsGone(state) {
+			w.terminalUnapplied(pg.Worker(context.Background(), pg.ClassSupervise), c, state, err)
+		} else {
+			w.log.Warn(custodyUnreadLine, "claim", c.Token, "issue", c.Issue, "state", state, "error", err)
+		}
+		return
+	}
+	if custody && !w.failsAnOpenRetro(c, state) {
 		return
 	}
 	if state == supervise.StateWorking || supervise.IsGone(state) {
 		w.releaseStopped.settled(c.Token)
 	}
 	if state == supervise.StateReady || supervise.IsGone(state) {
-		w.terminal(c, state)
+		w.terminalOf(c, state, custody)
 	}
+}
+
+func (w *workflowRuntime) failsAnOpenRetro(c supervise.Claim, state supervise.ClaimState) bool {
+	if !supervise.IsGone(state) || !mayEndRetro(c) || w.bootStore == nil || w.life == nil {
+		return false
+	}
+	ctx := pg.Worker(w.life, pg.ClassSupervise)
+	open, err := w.bootStore.OpenRetroAgents(ctx, []claim.Token{c.Token})
+	if err != nil {
+		w.terminalUnapplied(ctx, c, state, fmt.Errorf("read whether the failed claim in task custody works an open retro: %w", err))
+		return false
+	}
+	return worksOpenRetro(open, c)
+}
+
+func mayEndRetro(c supervise.Claim) bool {
+	return c.Issue != ""
+}
+
+func worksOpenRetro(open map[store.RetroAgent]time.Time, c supervise.Claim) bool {
+	_, found := open[store.RetroAgent{Issue: c.Issue, Agent: c.Token}]
+	return found && mayEndRetro(c)
 }
 
 const architectStopped supervise.ClaimState = "stopped"
@@ -77,6 +112,10 @@ func stopsChildArchitect(c supervise.Claim) bool {
 }
 
 func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, state supervise.ClaimState) error {
+	return w.applyTerminalOf(ctx, c, state, false)
+}
+
+func (w *workflowRuntime) applyTerminalOf(ctx context.Context, c supervise.Claim, state supervise.ClaimState, custody bool) error {
 	if c.Role == claim.RoleController {
 		return nil
 	}
@@ -89,7 +128,9 @@ func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, 
 		}
 		fact = ready
 	case supervise.StateFailed, supervise.StateExhausted:
-		fact = intake.ClaimFailedOf(c, w.limits)
+		failed := intake.ClaimFailedOf(c, w.limits)
+		failed.RetroOnly = custody
+		fact = failed
 	case architectStopped:
 		fact = intake.ChildArchitectStopped{Issue: c.Issue, Claim: intake.NamedClaim(c), Generation: c.Generation}
 	default:

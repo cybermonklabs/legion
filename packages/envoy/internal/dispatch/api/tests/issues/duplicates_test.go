@@ -792,6 +792,7 @@ func TestTheVersionPassWakesNoSearchItemAndTheNewestTextIsReadAfterIt(t *testing
 		t.Fatalf("retitle %s: status=%d body=%s", issue.Key, retitled.Code, retitled.Body.String())
 	}
 	uploaded := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "Fifth, a mizzenmast.\n")
+	storetest.MakeVersionWords(t, database)
 	waiting = queued()
 	repack("with newer versions queued", 8)
 	if rows := queued(); rows != waiting {

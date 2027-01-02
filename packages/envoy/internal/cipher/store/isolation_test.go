@@ -75,6 +75,11 @@ func TestABrokerConnectionRunsAtReadCommittedOnARepeatableReadDatabase(t *testin
 	}
 	t.Cleanup(func() { listener.Close(context.Background()) })
 	read("the listener connection", "read committed", listener.QueryRow)
+	aside, err := st.Aside()
+	if err != nil {
+		t.Fatalf("open the pool beside the broker's: %v", err)
+	}
+	read("the pool beside the broker's", "read committed", aside.QueryRow)
 
 	reused, err := st.Pool.Acquire(ctx)
 	if err != nil {
@@ -103,6 +108,36 @@ func TestABrokerConnectionRunsAtReadCommittedOnARepeatableReadDatabase(t *testin
 		t.Errorf("a URL naming the isolation in upper case leaves %q under that name in the startup parameters, beside the setting's own", got)
 	}
 	read("the pool of a store whose URL named the isolation in upper case", "read committed", shouting.Pool.QueryRow)
+}
+
+func TestABrokerConnectionRunsWithoutJIT(t *testing.T) {
+	ctx := context.Background()
+	url := storetest.URL(t, "jit=on")
+	requireJIT := func(name, want string, conn storetest.Querier) {
+		t.Helper()
+		var jit string
+		if err := conn.QueryRow(ctx, `show jit`).Scan(&jit); err != nil || jit != want {
+			t.Errorf("%s runs with jit %q, %v; want %s", name, jit, err, want)
+		}
+	}
+	plain, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatalf("control: connect without the broker's settings: %v", err)
+	}
+	t.Cleanup(func() { plain.Close(context.Background()) })
+	requireJIT("control: a plain connection to the address", "on", plain)
+	st, err := store.Open(ctx, url)
+	if err != nil {
+		t.Fatalf("open the broker's store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	requireJIT("the broker's pool", "off", st.Pool)
+	listener, err := st.Listener(ctx)
+	if err != nil {
+		t.Fatalf("open the listener connection: %v", err)
+	}
+	t.Cleanup(func() { listener.Close(context.Background()) })
+	requireJIT("the listener connection", "off", listener)
 }
 
 // Brokers that start for the first time at once on a database whose default isolation is

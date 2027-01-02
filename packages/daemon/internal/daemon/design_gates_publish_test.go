@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/dispatchwire/documents"
 
@@ -327,8 +328,8 @@ func TestGateApprovalReachesDispatchHTTP(t *testing.T) {
 	t.Parallel()
 	const root, spec = "LEGION-730", "artifact-spec"
 	type publication struct {
-		Gates []dispatch.DesignGateDocument `json:"gates"`
-		Open  *bool                         `json:"open"`
+		Gates []dispatch.DesignGateDocument `json:"design_gates"`
+		Open  *bool                         `json:"design_gates_open"`
 		Actor dispatch.Actor                `json:"actor"`
 	}
 	received := make(chan publication, 2)
@@ -343,7 +344,7 @@ func TestGateApprovalReachesDispatchHTTP(t *testing.T) {
 		}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.Method != http.MethodPut || request.URL.Path != "/api/v1/issues/"+root+"/design-gates" {
+		if request.Method != http.MethodPatch || request.URL.Path != "/api/v2/issues/"+root {
 			t.Errorf("publication reached %s %s", request.Method, request.URL.Path)
 		}
 		var body publication
@@ -592,7 +593,7 @@ func TestGatePublicationExecutorSendsTheSetAndRetriesARefusal(t *testing.T) {
 	}
 	r.client.answers = []error{
 		fmt.Errorf("publish the design gates of %s: %w", issue, errors.New("Dispatch is down")),
-		&dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no route for PUT /api/v1/issues/" + issue + "/design-gates"},
+		&dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for PATCH /api/v2/issues/" + issue},
 		&dispatch.Error{Status: http.StatusNotFound, Message: "<html>404 Not Found</html>"},
 		&dispatch.Error{Status: http.StatusBadRequest, Code: "INVALID_ISSUE", Message: `"spec" names no document: artifact_id is the document that step's gate recorded`},
 		&dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound, Message: "issue not found"},
@@ -608,7 +609,7 @@ func TestGatePublicationExecutorSendsTheSetAndRetriesARefusal(t *testing.T) {
 		after time.Duration
 	}{
 		{what: "a Dispatch that is down", rows: 1},
-		{what: "the router's 404 NOT_FOUND of a Dispatch with no such route", rows: 1, after: time.Minute},
+		{what: "the router's 404 NO_ROUTE of a Dispatch with no such route", rows: 1, after: time.Minute},
 		{what: "a 404 with no code at all, from whatever stands in front of Dispatch", rows: 1, after: time.Minute},
 		{what: "the route's own 400 INVALID_ISSUE, which an operator repairs by changing the gate", rows: 1, after: time.Minute},
 		{what: "the 404 that names the issue as unknown", rows: 0, after: time.Minute},
@@ -630,4 +631,41 @@ func TestGatePublicationExecutorSendsTheSetAndRetriesARefusal(t *testing.T) {
 	if rows := outboxRows(t, r.pool); rows != 0 {
 		t.Fatalf("the outbox holds %d rows after the publication Dispatch took, want none", rows)
 	}
+}
+
+func TestTheGateADaemonPublishesIsTheOneTheMergeBotReads(t *testing.T) {
+	t.Parallel()
+	d := startScratchDispatchOn(t, scratchDispatchOptions{})
+	issue := createScratchDispatchIssue(t, d.base)
+	db, err := pgxpool.New(t.Context(), d.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	clock := func() time.Time { return now }
+	runner := &outbox{dispatchProject: gatePublishProject, pool: pool, records: records, now: clock,
+		dispatch:      dispatch.New(d.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, gatePublishProject, nil)),
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock}
+	for _, open := range []*bool{new(true), new(false), nil} {
+		enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.DesignGatesPublish{Issue: issue, Gates: []record.DesignGateDocument{}, Open: open}, now))
+		if err := runner.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if rows := outboxRows(t, pool); rows != 0 {
+			t.Fatalf("the outbox holds %d rows after Dispatch took the gate, want none", rows)
+		}
+		var read *bool
+		var present bool
+		err := db.QueryRow(t.Context(), `select open, open_present from design_gate_publications where issue=$1`, issue).Scan(&read, &present)
+		if err != nil || !present || !reflect.DeepEqual(read, open) {
+			t.Fatalf("the merge bot reads open=%s, present=%t, error %v after the daemon published open=%s", openWord(read), present, err, openWord(open))
+		}
+	}
+}
+
+func openWord(open *bool) string {
+	word, _ := json.Marshal(open)
+	return string(word)
 }

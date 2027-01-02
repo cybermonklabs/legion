@@ -81,7 +81,7 @@ const keptAtCc842b86: Rules<Kept> = {
   },
 };
 
-type Shown = "more" | "loading" | "failed" | "end";
+type Shown = "more" | "loading" | "failed" | "refused" | "end";
 
 class Spec {
   of: string | undefined;
@@ -91,7 +91,7 @@ class Spec {
   cursor: string | undefined;
   drawn = false;
   query: PagingQuery = "idle";
-  refused = false;
+  refused: false | "failed" | "refused" = false;
   attempt = 0;
   inFlight: string | undefined;
   inFlightByPress = false;
@@ -101,7 +101,7 @@ class Spec {
 
   shown(): Shown {
     if (this.inFlight !== undefined) return "loading";
-    if (this.refused) return "failed";
+    if (this.refused) return this.refused;
     return this.cursor === undefined ? "end" : "more";
   }
 
@@ -139,6 +139,7 @@ class Spec {
           this.inFlightByPress = false;
         } else if (event.cursor !== this.cursor) {
           this.pressed = undefined;
+          if (this.refused) this.refused = "failed";
           this.asked.delete(`${this.attempt}:${this.cursor}`);
         }
         this.cursor = event.cursor;
@@ -164,7 +165,7 @@ class Spec {
           this.waiting = true;
         } else {
           this.pressed = undefined;
-          this.refused = event.outcome === "failed";
+          this.refused = event.outcome === "landed" ? false : event.outcome;
         }
         this.inFlightByPress = false;
         break;
@@ -294,7 +295,7 @@ function sequence<State>(rules: Rules<State>, seed: number, length: number): Pag
         cursor: spec.inFlight,
         id: spec.inFlightId ?? 0,
         of: spec.of,
-        outcome: pick(["landed", "failed", "skipped"] as const),
+        outcome: pick(["landed", "failed", "refused", "skipped"] as const),
         type: "settled",
       });
       if (spec.flown.length > 0 && random() < 0.25) {
@@ -303,7 +304,7 @@ function sequence<State>(rules: Rules<State>, seed: number, length: number): Pag
           cursor: stale.cursor,
           id: stale.id,
           of: stale.of,
-          outcome: pick(["landed", "failed", "skipped"] as const),
+          outcome: pick(["landed", "failed", "refused", "skipped"] as const),
           type: "settled",
         });
       }
@@ -458,6 +459,27 @@ test("a list whose next page failed offers no page once its cursor goes, and off
   expect(after({ cursor: "1", id: 1, of: "A", outcome: "failed", type: "settled" })).toBe("failed");
   expect(after(seen(undefined))).toBe("end");
   expect(after(seen("1"))).toBe("failed");
+});
+
+test("a page that Dispatch refused stands refused until the list reaches another place", () => {
+  const seen = (cursor: string): PagingEvent => ({
+    cursor,
+    drawn: true,
+    of: "A",
+    query: "idle",
+    replaced: false,
+    type: "observed",
+  });
+  let state = pagingStart(undefined, "A");
+  const after = (event: PagingEvent) => {
+    state = pagingStep(state, event).state;
+    return pagingShown(state);
+  };
+  after(seen("1"));
+  const refused: PagingEvent = { cursor: "1", id: 1, of: "A", outcome: "refused", type: "settled" };
+  expect(after(refused)).toBe("refused");
+  expect(after({ ...seen("1"), drawn: false } as PagingEvent)).toBe("refused");
+  expect(after(seen("3"))).toBe("failed");
 });
 
 test("a load the live check skipped leaves its cursor askable at the next observation, where cc842b86 counted it as landed", () => {

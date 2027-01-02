@@ -149,8 +149,14 @@ func shimArgv() []string {
 	return []string{"/opt/legion", "worker-shim", "--path", "/state/bin:/usr/bin", "--dir", "/state/workspaces/LEGION-1", "--connect", "unix:///s", "--", "omp", "--mode", "rpc"}
 }
 
-func sudoArgv() []string {
-	return append([]string{"/usr/bin/sudo", "-n", "-E", "-H", "-u", "legion-pane", "--"}, shimArgv()...)
+func launcherArgv() []string {
+	return []string{"/opt/legion", "pane-host", "launcher", "--path", "/state/bin:/usr/bin", "--dir", "/state/workspaces/LEGION-1", "--connect", "unix:///s", "--", "claude"}
+}
+
+func sudoArgv() []string { return sudoOf(shimArgv()) }
+
+func sudoOf(program []string) []string {
+	return append([]string{"/usr/bin/sudo", "-n", "-E", "-H", "-u", "legion-pane", "--"}, program...)
 }
 
 func same(uid int) [4]int { return [4]int{uid, uid, uid, uid} }
@@ -246,11 +252,11 @@ func TestPaneShimCallersFindTheChildWithoutKernelLists(t *testing.T) {
 	t.Parallel()
 	const wrapper, shim = 4242, 4243
 	paneUID := paneUserAccount().UID
-	fixture := func(t *testing.T) *paneUserServer {
+	fixture := func(t *testing.T, program []string) *paneUserServer {
 		t.Helper()
 		s := newPaneUserServer(t, true, map[int]paneProc{
-			wrapper: {uids: same(os.Getuid()), argv: sudoArgv(), parent: 1, ticks: paneTicks, childrenErr: fs.ErrNotExist},
-			shim:    {uids: same(paneUID), argv: shimArgv(), parent: wrapper, ticks: paneTicks + 1},
+			wrapper: {uids: same(os.Getuid()), argv: sudoOf(program), parent: 1, ticks: paneTicks, childrenErr: fs.ErrNotExist},
+			shim:    {uids: same(paneUID), argv: program, parent: wrapper, ticks: paneTicks + 1},
 		})
 		listThreads := s.listProc
 		s.listProc = func(dir string) ([]string, error) {
@@ -266,29 +272,31 @@ func TestPaneShimCallersFindTheChildWithoutKernelLists(t *testing.T) {
 		return s
 	}
 
-	t.Run("retained pane", func(t *testing.T) {
-		s := fixture(t)
-		if err := s.reconcile(t); err != nil {
-			t.Fatalf("reconcile pane with wrapper UID %d and shim UID %d: %v", os.Getuid(), paneUID, err)
-		}
-		if err := s.CheckPaneUserHello(paneToken); err != nil {
-			t.Errorf("pane under the shim's UID refused its hello: %v", err)
-		}
-		if got := s.killed(); got != 0 {
-			t.Errorf("reconciliation attempted %d kills despite the shim running as the pane user", got)
-		}
-	})
-	t.Run("task scope peer", func(t *testing.T) {
-		s := fixture(t)
-		ctx := context.Background()
-		loc := paneLocator()
-		if err := s.VerifyTaskScopePeer(ctx, loc, shim); err != nil {
-			t.Errorf("verify shim peer PID %d: %v", shim, err)
-		}
-		if err := s.VerifyTaskScopePeer(ctx, loc, wrapper); err == nil || !strings.Contains(err.Error(), "another process") {
-			t.Errorf("verify wrapper PID %d = %v, want a different-process refusal", wrapper, err)
-		}
-	})
+	for name, program := range map[string][]string{"worker shim": shimArgv(), "launcher": launcherArgv()} {
+		t.Run(name+" in a retained pane", func(t *testing.T) {
+			s := fixture(t, program)
+			if err := s.reconcile(t); err != nil {
+				t.Fatalf("reconcile pane with wrapper UID %d and shim UID %d: %v", os.Getuid(), paneUID, err)
+			}
+			if err := s.CheckPaneUserHello(paneToken); err != nil {
+				t.Errorf("pane under the shim's UID refused its hello: %v", err)
+			}
+			if got := s.killed(); got != 0 {
+				t.Errorf("reconciliation attempted %d kills despite the shim running as the pane user", got)
+			}
+		})
+		t.Run(name+" as a task scope peer", func(t *testing.T) {
+			s := fixture(t, program)
+			ctx := context.Background()
+			loc := paneLocator()
+			if err := s.VerifyTaskScopePeer(ctx, loc, shim); err != nil {
+				t.Errorf("verify shim peer PID %d: %v", shim, err)
+			}
+			if err := s.VerifyTaskScopePeer(ctx, loc, wrapper); err == nil || !strings.Contains(err.Error(), "another process") {
+				t.Errorf("verify wrapper PID %d = %v, want a different-process refusal", wrapper, err)
+			}
+		})
+	}
 }
 
 func TestPaneUserCutoverReadsNoLaunchOfItsOwnAndNothingWithoutAPaneUser(t *testing.T) {
