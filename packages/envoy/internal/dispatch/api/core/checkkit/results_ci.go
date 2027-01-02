@@ -789,7 +789,7 @@ func (s *Server) issueCIHeads(ctx context.Context, issueKey, scope string, reade
 			}
 			return withNamedCommitHeads(heads, attributed, reader.at), true, nil
 		}
-		head, found, err := delivery.NewestPullRequestHead(ctx, s.Deps.Store.Pool, issueKey, reader.Answers)
+		head, found, err := delivery.NewestPullRequestHead(ctx, s.StoreOf(ctx).Pool, issueKey, reader.Answers)
 		if err != nil {
 			return nil, true, err
 		}

@@ -86,14 +86,20 @@ func RecordObservedTaskPullHead(ctx context.Context, tx pgx.Tx, broker *events.B
 	head.AttributionComplete = false
 	head.CheckedAt = nil
 	head.attributionCheck = nil
-	written, err := upsertPullRequestHeadInTx(ctx, tx, broker, head)
+	var written headWritten
+	err := store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) (err error) {
+		if written, err = upsertPullRequestHeadInTx(ctx, tx, broker, head); err != nil {
+			return err
+		}
+		// The import names this pull request and reads it by its number, so a result's commit read no
+		// longer holds back its identity.
+		if _, err := tx.Exec(ctx, endCommitReadMark, head.Repo, head.Number); err != nil {
+			return fmt.Errorf("end the commit read mark of %s#%d: %w", head.Repo, head.Number, err)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	// The import names this pull request and reads it by its number, so a result's commit read no
-	// longer holds back its identity.
-	if _, err := tx.Exec(ctx, endCommitReadMark, head.Repo, head.Number); err != nil {
-		return nil, fmt.Errorf("end the commit read mark of %s#%d: %w", head.Repo, head.Number, err)
 	}
 	return written.moved, nil
 }
