@@ -153,14 +153,14 @@ describe("which credential a session connects to NATS with", () => {
       throw new Error("no broker credential");
     expect(() => fromFile.broker.authenticator(undefined)).toThrow(
       new Error(
-        `envoy.natsAuth in ${config} is broker, but the NATS server sent no nonce to sign: it runs no auth service. Use a NATS server with broker authentication`
+        `envoy.natsAuth in ${config} is broker, but the NATS server sent no nonce to sign: it runs no auth service, so set NATS_AUTH=none for this hub`
       )
     );
     const fromVariable = await resolved({ ...env, NATS_AUTH: "broker" });
     if (!("kind" in fromVariable) || fromVariable.kind !== "broker")
       throw new Error("no broker credential");
     expect(() => fromVariable.broker.authenticator(undefined)).toThrow(
-      "NATS_AUTH is broker, but the NATS server sent no nonce to sign: it runs no auth service"
+      "NATS_AUTH is broker, but the NATS server sent no nonce to sign: it runs no auth service, so set NATS_AUTH=none for this hub"
     );
   });
 
@@ -333,7 +333,7 @@ describe("the broker token's authenticator", () => {
     expect(verifiedProof(again.sig).claims["nonce"]).toBe("nonce-2");
     for (const nonce of [undefined, ""]) {
       expect(() => credential.authenticator(nonce)).toThrow(
-        "NATS_AUTH is broker, but the NATS server sent no nonce to sign: it runs no auth service"
+        "NATS_AUTH is broker, but the NATS server sent no nonce to sign: it runs no auth service, so set NATS_AUTH=none for this hub"
       );
     }
     const late = credential.expiresAt().getTime() - (minted?.expiresAt ?? 0);
@@ -843,7 +843,7 @@ describe.skipIf(!envoyStackEnabled)(
               (late) => void late.close()
             )
           ).rejects.toThrow(
-            "NATS_AUTH is broker, but the NATS server sent no nonce to sign: it runs no auth service"
+            "NATS_AUTH is broker, but the NATS server sent no nonce to sign: it runs no auth service, so set NATS_AUTH=none for this hub"
           );
         } finally {
           await stopProcess(natsd, "SIGTERM");

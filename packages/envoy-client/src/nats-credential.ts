@@ -90,7 +90,7 @@ export interface ReadyOptions {
 }
 
 export function noAuthService(source: string): string {
-  return `${source} is broker, but the NATS server sent no nonce to sign: it runs no auth service. Use a NATS server with broker authentication`;
+  return `${source} is broker, but the NATS server sent no nonce to sign: it runs no auth service, so set ${NATS_AUTH_VAR}=none for this hub`;
 }
 
 export class NoSessionNamedError extends LoggableError {
