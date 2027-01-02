@@ -1013,6 +1013,11 @@ jobs:
         timeout-minutes: 2
         run: exec bash -e .github/scripts/ci-steps/slow-test-cases.sh
 
+      - name: Show the held differences between the server's and the editor's reading
+        if: *checked-out
+        timeout-minutes: 1
+        run: exec bash -e .github/scripts/ci-steps/held-markdown-differences.sh
+
       - name: Check for runner out-of-memory kills
         if: *report
         run: |

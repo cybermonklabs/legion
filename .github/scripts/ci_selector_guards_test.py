@@ -920,6 +920,45 @@ class RequiredTest(RequiredFixture):
                                  [tests for pattern, tests in readers.items()
                                   if rendered.keys() & tests.keys() and pattern.fullmatch(path)])
 
+    def change_base_paths(self, name):
+        module = (SCRIPT.parents[2] / 'MODULE.bazel').read_text()
+        repository = re.search(rf'^change_base\(\n    name = "{name}",\n.*?^\)$', module, re.M | re.S).group()
+        return re.findall(r'^        "([^"]+)",$', repository, re.M)
+
+    def test_the_install_of_the_base_has_each_file_that_the_package_files_name(self):
+        root = SCRIPT.parents[2]
+        package = json.loads((root / 'package.json').read_text())
+        named = {'bun.lock', 'package.json', *package['patchedDependencies'].values()}
+        for workspace in package['workspaces']:
+            named.add(f'{workspace}/package.json')
+            manifest = json.loads((root / workspace / 'package.json').read_text())
+            for field in ('dependencies', 'devDependencies', 'optionalDependencies'):
+                named.update(os.path.normpath(f'{workspace}/{version.removeprefix("file:")}')
+                             for version in manifest.get(field, {}).values() if version.startswith('file:'))
+        held = self.change_base_paths('pmdoc_editor_manifests')
+        self.assertEqual([], [path for path in sorted(named) if not any(
+            path == own or (own.endswith('/') and path.startswith(own)) for own in held)])
+
+    def test_what_a_copy_of_the_reading_is_built_from_selects_their_comparison(self):
+        selector = runpy.run_path(str(SCRIPT))
+        built_from = {path for name in ('pmdoc_base', 'pmdoc_editor_base', 'pmdoc_editor_manifests')
+                      for path in self.change_base_paths(name)}
+        self.assertEqual(sorted(built_from), list(selector['COMPARED_COPIES']))
+        compared = {'packages/envoy/internal/dispatch/pmdoc/gen': {'differential_against_base'}}
+        for path, expected in (
+            ('packages/envoy/internal/dispatch/pmdoc/lines.go', True), ('packages/envoy/go.mod', True),
+            ('packages/proof-editor/src/lib.ts', True), ('packages/contracts/src/dispatch/x.ts', True),
+            ('bun.lock', True), ('patches/micromark.patch', True),
+            ('packages/proof-editor/scripts/markdown-forms.ts', True),
+            ('packages/proof-editor/scripts/markdown-texts.ts', True),
+            ('packages/proof-editor/tests/paste.ts', False), ('packages/proof-editor/src', False),
+            ('packages/envoy/internal/dispatch/pmdocs/a.go', False), ('docs/bun.lock', False),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual([compared] * expected,
+                                 [tests for pattern, tests in selector['PATH_READERS'].items()
+                                  if compared.keys() & tests.keys() and pattern.fullmatch(path)])
+
     def test_a_change_of_dispatchs_routes_selects_the_test_of_the_served_ones(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
         api = 'packages/envoy/internal/dispatch/api'
