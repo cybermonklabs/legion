@@ -90,7 +90,12 @@ func writeReplayColumns(ctx context.Context, path string) error {
 			join pg_catalog.pg_class c on c.oid = a.attrelid
 			join pg_catalog.pg_namespace n on n.oid = c.relnamespace
 			where c.relkind in ('r', 'p', 'f') and a.attnum > 0 and not a.attisdropped
-				and n.nspname not in ('pg_catalog', 'information_schema')
+				and n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
+			union all
+			select c.relname, ''
+			from pg_catalog.pg_class c
+			join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+			where n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
 		`))
 		if err != nil {
 			return err
@@ -298,14 +303,13 @@ func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir
 	if len(added)+len(ifTableNew) > 0 && len(baseline.columns) == 0 {
 		catalogErr = fmt.Errorf("UNKNOWN: the replay read the columns of no test template on the untouched %s schema, so it cannot tell which columns the candidate migrations add", release)
 	} else {
-		tables := map[string]bool{}
-		for column := range baseline.columns {
-			table, _, _ := strings.Cut(column, ".")
-			tables[table] = true
-		}
 		ifTableNew = slices.DeleteFunc(slices.Clone(ifTableNew), func(column string) bool {
-			table, _, _ := strings.Cut(column, ".")
-			return tables[table]
+			for i, r := range column {
+				if r == '.' && baseline.columns[column[:i+1]] {
+					return true
+				}
+			}
+			return false
 		})
 		added = slices.DeleteFunc(slices.Clone(added), func(column string) bool { return baseline.columns[column] })
 	}

@@ -2480,9 +2480,9 @@ func goSubtestNames(t *testing.T, raw ...string) []string {
 // gave it that number, when no column the candidate adds has that numbered name, and the subtest for a
 // column whose name holds /, for which the replay makes no skip of its own. It runs the subtest of a
 // column that a migration adds if not exists when the untouched test template already has that column,
-// or, for CREATE TABLE IF NOT EXISTS, that column's table, and refuses as UNKNOWN when the untouched
-// run read the columns of no template. Each expected subtest name comes from go test. It runs no old
-// catalog assertion.
+// or, for CREATE TABLE IF NOT EXISTS, a relation of that column's table's name, also an index or
+// another relation with no column, and refuses as UNKNOWN when the untouched run read the columns of
+// no template. Each expected subtest name comes from go test. It runs no old catalog assertion.
 func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 	t.Parallel()
 	module := t.TempDir()
@@ -2547,13 +2547,16 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 			untouched: fields("claims.deaths"), migrated: fields("claims.deaths claims.tree_left"),
 			migration: ifNotExists, wantNotRun: []string{"claims.tree_left"}},
 		{name: "a column of a CREATE TABLE IF NOT EXISTS of a table the untouched schema has, whose subtest runs on the candidate-migrated schema alone, beside a column that ADD COLUMN IF NOT EXISTS adds",
-			untouched: fields("claims.deaths"), catalog: fields("claims.deaths pending_task_deliveries.claim_token"),
+			untouched: fields("claims.deaths"), catalog: fields("claims. claims.deaths pending_task_deliveries. pending_task_deliveries.claim_token"),
 			migrated:    fields("claims.deaths pending_task_deliveries.probe_ine_ghost pending_task_deliveries.probe_ine_new"),
 			migration:   "create table if not exists pending_task_deliveries (claim_token text primary key, probe_ine_ghost integer);\nalter table pending_task_deliveries add column if not exists probe_ine_new integer;",
 			wantUnknown: []int{1}, wantNotRun: []string{"pending_task_deliveries.probe_ine_new"}},
 		{name: "the columns of a CREATE TABLE IF NOT EXISTS of a table the untouched schema lacks",
 			untouched: fields("claims.deaths"), migrated: fields("claims.deaths goal_notes.due_at"),
 			migration: "create table if not exists goal_notes (id bigint primary key, due_at integer);", wantNotRun: []string{"goal_notes.due_at", "goal_notes.id"}},
+		{name: "a column of a CREATE TABLE IF NOT EXISTS whose table's name is an index of the untouched schema, whose subtest runs on the candidate-migrated schema alone",
+			untouched: fields("claims.deaths"), catalog: fields("claims. claims.deaths claims_tree."), migrated: fields("claims.deaths claims_tree.probe"),
+			migration: "create table if not exists claims_tree (probe integer);", wantUnknown: []int{1}},
 		{name: "a column the candidate adds when the untouched run read no template's columns",
 			untouched: fields("claims.deaths"), catalog: []string{}, migrated: fields("claims.deaths claims.tree_left"),
 			added: []string{"claims.tree_left"}, wantRefused: []string{noCatalog}, wantNotRun: []string{"claims.tree_left"}},
@@ -2888,12 +2891,12 @@ func TestTheReplayReadsTheColumnsOfEachUntouchedTemplateAsQuotedNames(t *testing
 	}
 }
 
-// TestTheReadColumnsHookWritesEachLiveColumnOfEachTable runs the checker's main() as a process with
+// TestTheReadColumnsHookWritesEachLiveColumnAndEachRelation runs the checker's main() as a process with
 // --read-columns, as the template hook runs it, on a PostgreSQL database that holds a table with a
 // live and a dropped column, a table with no column, a table in another schema, a view, an index and
-// a sequence. The file gets each live column of each table as a quoted <table>.<column> line, and
-// nothing else.
-func TestTheReadColumnsHookWritesEachLiveColumnOfEachTable(t *testing.T) {
+// a sequence. The file gets each live column of each table as a quoted <table>.<column> line, each
+// relation of any kind as a quoted <relation>. line, and nothing else.
+func TestTheReadColumnsHookWritesEachLiveColumnAndEachRelation(t *testing.T) {
 	t.Parallel()
 	testdb.RequireUnderBazel(t)
 	database := testdb.PlainDatabase(t, "rollback_columns")
@@ -2935,7 +2938,9 @@ func TestTheReadColumnsHookWritesEachLiveColumnOfEachTable(t *testing.T) {
 	}
 	got := strings.Split(strings.TrimSuffix(string(contents), "\n"), "\n")
 	slices.Sort(got)
-	if want := []string{`"kept.id"`, `"kept.note"`, `"remote.value"`}; !slices.Equal(got, want) {
+	want := []string{`"empty."`, `"kept."`, `"kept.id"`, `"kept.note"`, `"kept_ids."`, `"kept_mark."`, `"kept_note."`, `"kept_pkey."`, `"remote."`, `"remote.value"`}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
 		t.Errorf("migration-rollback-check --read-columns wrote %q, want %q", got, want)
 	}
 }
