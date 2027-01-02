@@ -2000,7 +2000,8 @@ A Dispatch removal is owed once the session has saved it or answered its message
 Where its process ended before that, the relay gives the message to the next process, so the judge asks for it only after that start.
 A host's search names the limits that its guides state (`limits`), each with its sentence, and the judge leaves out a find only where one of them covers it.
 The judge writes those 2 s itself and does not read the hosts' `FOLLOW_CLOCK_ALLOWANCE_MS`, so it finds a host that allows more.
-Neither host's search leaves out a loss, and new seeds of Claude Code's can still find one after a removal by Dispatch, so whoever runs it by hand compares a red order with that kind first.
+The search of Oh My Pi leaves out no loss, and Claude Code's only the one that its named limit covers.
+New seeds of Claude Code's can still find one after a removal by Dispatch, so whoever runs it by hand compares a red order with that kind first.
 `test/reference-host.test.ts` plants one fault at a time in a small host and names the row that fails for it.
 A `test.failing` row is a loss that a host still has.
 `HARNESS_EXPLORE_PRODUCT=1 bun test --timeout 800000 harness-explore` in the package of a host searches its schedules for more of them, which the suite does not do.

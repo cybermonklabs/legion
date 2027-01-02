@@ -7,6 +7,7 @@ import {
   judge,
   LATE_CALL_STAYS,
   type Observation,
+  OTHER_ASK_UNREAD,
   OTHER_END_UNSEEN,
   playSteps,
   removable,
@@ -1010,6 +1011,83 @@ describe("a limit that a guide names", () => {
       putBackByTheSameProcess: DEBT,
       putBackByTheNextProcess: DEBT,
     });
+  });
+
+  test("an unfollow of a wide form ends the topic that another process was asked for by name, until this one reads the saved list", () => {
+    const [BASE, WIDE] = [LEGACY, `${LEGACY}.>`];
+    const both = { named: [WIDE] };
+    const named = act("follow", "p1", 2, [BASE], { named: [BASE] });
+    const ended = (
+      parts: {
+        readonly limits?: Observation["limits"];
+        readonly acts?: readonly ScheduleEntry[];
+        readonly beat?: boolean;
+        readonly hosts?: Observation["hosts"];
+      } = {}
+    ) => {
+      const { acts = [start("p2"), named], beat = false } = parts;
+      const calls = beat ? 4 : 3;
+      return found({
+        schedule: [
+          start("p1"),
+          act("follow", "p1", 0, [BASE, WIDE], both),
+          ...acts,
+          act("unfollow", "p2", calls, [BASE, WIDE], both),
+          ...(parts.hosts === undefined ? [] : [crash("p1"), crash("p2"), start("p3")]),
+        ],
+        log: [
+          call(0, "p1", "subscribe", [BASE, WIDE]),
+          call(1, "p2", "subscribe", [BASE, WIDE]),
+          call(2, "p1", "subscribe", [BASE]),
+          ...(beat ? [call(3, "p2", "subscribe", [BASE, WIDE])] : []),
+          call(calls, "p2", "unsubscribe", [BASE, WIDE]),
+        ],
+        row: { topics: [AGENT, BRAVO] },
+        hosts: parts.hosts ?? [],
+        limits: parts.limits ?? [OTHER_ASK_UNREAD],
+      });
+    };
+    const LOST = [["followed-survives", topicIdentity(BASE)]];
+    const restarted = [{ process: "p3", followed: [AGENT] }];
+    expect({
+      unread: ended(),
+      unreadAndRestarted: ended({ hosts: restarted }),
+      hostWithoutTheLimit: ended({ limits: [], hosts: restarted }),
+      startedAfterTheAsk: ended({ acts: [named, start("p2")] }),
+      followedSince: ended({
+        acts: [start("p2"), named, act("follow", "p2", 3, [BRAVO], { named: [BRAVO] })],
+      }),
+      registeredSince: ended({ beat: true }),
+    }).toEqual({
+      unread: [],
+      unreadAndRestarted: [],
+      hostWithoutTheLimit: [["restart-follows-user", topicIdentity(BASE)], ...LOST],
+      startedAfterTheAsk: LOST,
+      followedSince: LOST,
+      registeredSince: LOST,
+    });
+  });
+
+  test("an unfollow of a wide form from before the other process's ask covers no loss of it", () => {
+    const [BASE, WIDE] = [LEGACY, `${LEGACY}.>`];
+    expect(
+      found({
+        schedule: [
+          start("p1"),
+          act("follow", "p1", 0, [BASE, WIDE], { named: [WIDE] }),
+          start("p2"),
+          act("unfollow", "p2", 1, [BASE, WIDE], { named: [WIDE], entriesAtEnd: 4 }),
+          act("follow", "p1", 1, [BASE], { named: [BASE] }),
+        ],
+        log: [
+          call(0, "p1", "subscribe", [BASE, WIDE]),
+          call(1, "p1", "subscribe", [BASE]),
+          call(2, "p2", "unsubscribe", [BASE, WIDE]),
+        ],
+        row: { topics: [AGENT] },
+        limits: [OTHER_ASK_UNREAD],
+      })
+    ).toEqual([["followed-survives", topicIdentity(BASE)]]);
   });
 
   test("a topic stays where another process left it by its own name and this one has not come back to the session since", () => {

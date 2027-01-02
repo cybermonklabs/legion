@@ -596,6 +596,37 @@ export const OTHER_END_UNSEEN: NamedLimit = {
   },
 };
 
+export const OTHER_ASK_UNREAD: NamedLimit = {
+  guide: "packages/claude-envoy/ARCHITECTURE.md",
+  sentence:
+    "Where the other process was asked by name for a topic that this one holds only through its wide form, and this one has not read that yet, an unsubscribe of the wide form here ends the topic in both.",
+  invariants: ["followed-survives", "restart-follows-user"],
+  covers: ({ schedule, log }, follow, topic) => {
+    const off = lastApplied(log, "unsubscribe", topic);
+    if (follow.kind !== "follow" || off === undefined) return false;
+    return schedule.some((entry, position) => {
+      if (entry.kind !== "unfollow" || entry.process !== off.process) return false;
+      if (position < follow.position || off.index < entry.calls) return false;
+      const hasReadSince = (act: Act | Removal, since: number): boolean =>
+        schedule
+          .slice(since, position)
+          .some(
+            ({ kind, process }) =>
+              process === entry.process &&
+              (kind === "start" || kind === "visit" || kind === "follow")
+          ) ||
+        log.some(
+          ({ process, op, index }) =>
+            process === entry.process &&
+            op === "subscribe" &&
+            index >= act.calls &&
+            index < entry.calls
+        );
+      return holds(endedAsRead(schedule, position, hasReadSince), topic);
+    });
+  },
+};
+
 function actsSettle({ schedule, drained }: Observation, report: Report): void {
   if (!drained) return;
   for (const entry of unsettled(schedule)) {
@@ -775,6 +806,7 @@ function restartFollowsUser(observation: Observation, report: Report): void {
       ) {
         continue;
       }
+      if (isNamedLimit(observation, "restart-follows-user", by, topic)) continue;
       report({
         invariant: "restart-follows-user",
         topic,
@@ -802,6 +834,7 @@ function followedSurvives(observation: Observation, report: Report): void {
     ) {
       continue;
     }
+    if (isNamedLimit(observation, "followed-survives", follow, topic)) continue;
     report({
       invariant: "followed-survives",
       topic,

@@ -5,6 +5,7 @@ import {
   explore,
   judge,
   type MailView,
+  OTHER_ASK_UNREAD,
   playSteps,
   recordStep,
   removable,
@@ -433,6 +434,7 @@ function openRun(run: number): ExploreRun {
           consumer: position,
         },
         mail: { frames: [...frames], cards: [...cards], answered: answered() },
+        limits: [OTHER_ASK_UNREAD],
         quiet,
         drained,
       }
@@ -529,6 +531,14 @@ describe("the explorer over Claude sessions in simulated processes", () => {
     for (const next of [[], ["start"]]) {
       expect(await playSteps(await opening(1), [...steps, ...next])).toEqual([])
     }
+  })
+
+  test("a topic that one process was asked for by name, and that the other one left by its wide form without having read that, is a limit that the guide names", async () => {
+    const steps = ["start", "p1:follow:base", "p2:unfollow:issue"]
+    expect(await playSteps(await opening(1), steps)).toEqual([])
+    const { guide, sentence } = OTHER_ASK_UNREAD
+    const text = await Bun.file(new URL(`../../../${guide}`, import.meta.url)).text()
+    expect(text).toContain(sentence)
   })
 
   test("both heartbeats of a process with a handoff file reach the listener during the drain, after a message was shown", async () => {
