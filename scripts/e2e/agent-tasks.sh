@@ -829,7 +829,8 @@ another_start() {
   gathered && jq -e --slurpfile count "$dir/count.json" '[.[] | select(.task != null)] | length > $count[0].starts' "$dir/starts.json" >/dev/null
 }
 first_gone() {
-  works_now && jq -e 'any(.tasks[]; .cancelled)' "$dir/work.json" >/dev/null && read_program=$(program_now) && [ -z "$read_program" ]
+  works_now && jq -en --slurpfile work "$dir/work.json" --slurpfile published "$dir/published.json" "$two_tasks"'
+    any($work[0].tasks[]; .key == $first.task_key and .cancelled)' >/dev/null && read_program=$(program_now) && [ -z "$read_program" ]
 }
 late_answer() { keep reports answered && jq -e --slurpfile disk "$dir/disk.json" '[$disk[0][] | select(.answer == null).attempt] as $late | any(.[]; (.attempt | IN($late[])) and .answer != null)' "$dir/answered.json" >/dev/null; }
 late_end() { gathered && wrong=$(judge_cancelled "$dir") && [[ $wrong != "the new task has no report" ]]; }
