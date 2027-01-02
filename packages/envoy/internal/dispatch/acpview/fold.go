@@ -502,7 +502,7 @@ func (f *fold) toolCall(l line, begins bool) {
 	if begins && c.row == nil {
 		c.startedAt, f.todo = l.came, nil
 		r := f.open
-		if r == nil || f.callEnded || r.size >= rowBytes {
+		if r == nil || f.callEnded || r.size >= rowBytes || l.at < r.at {
 			r = f.startReply(l)
 		}
 		c.row = r
