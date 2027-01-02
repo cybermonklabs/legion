@@ -64,10 +64,11 @@ func (v *Verifier) answerKey(r *http.Request, token string) [sha256.Size]byte {
 
 // answer is the answer about token for r, with the elapsed reading taken as it was asked for: the
 // service's own record's for a workload token (Sessions.Introspect), and the broker's for every
-// other (introspect).
-func (v *Verifier) answer(ctx context.Context, r *http.Request, token string) (Introspection, time.Duration, error) {
+// other (introspect), which serves tells that this holder is about to serve the token's session.
+// The broker never hears of a workload token, so serves says nothing about one.
+func (v *Verifier) answer(ctx context.Context, r *http.Request, token string, serves bool) (Introspection, time.Duration, error) {
 	if !v.takesWorkload(token) {
-		return v.introspect(ctx, token)
+		return v.introspect(ctx, token, serves)
 	}
 	if v.arm != nil {
 		var cancel context.CancelFunc

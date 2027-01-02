@@ -76,6 +76,10 @@ const (
 	ExtraProjectsRequired = "projects_required"
 )
 
+// AccountLacksPower is the code of the broker's 403 to an account whose name does not let it do what
+// it asks.
+const AccountLacksPower = "ACCOUNT_LACKS_POWER"
+
 // The names of a session's mail path (internal/cipher/sessionpath) in a token request, its answer and
 // an introspection.
 const (
@@ -641,9 +645,12 @@ type SessionPath struct {
 // rests on none. Request is the token's own. Credential is the machine login's, the Dispatch
 // sign-in's or the Google machine's. SignIn is a person's sign-in on a machine. Registration is a
 // session's registration for its pod, by the pod's uid and the session, or for its pane, by the
-// machine and the session.
+// machine and the session. Pod or Account is whose platform token was traded for the token, where an
+// end of the operator can name it, and Issued is the second in which Google made the account's.
 type TokenRecords struct {
 	Request, Credential, SignIn, Registration string
+	Pod, Account                              string
+	Issued                                    int64
 }
 
 // WorkloadAssignment is what a service's own record says of the assignment that a workload

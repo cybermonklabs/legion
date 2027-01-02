@@ -84,6 +84,7 @@ LEVEL_FOLLOW = [
     "TestLoginLevelFollowNamesEachKind",
     "TestLoginLevelFollowNamesWhomItAdmitted",
     "TestLoginLevelFollowShowsTheTag",
+    "TestLoginLevelHubAsksAJudgeToo",
     "TestLoginLevelHubGivesAnOlderServiceNothingBesideTheOthersOnOneServer",
 ]
 
@@ -96,6 +97,11 @@ LEVEL_MOVES = ["TestLoginLevelHubChangesALevel"]
 # its moves at once, in one round, inside a small test's deadline: its -test.parallel is at least the
 # number of its moves, and the 16 of natscallout_level_rolls_test leaves room for later levels.
 LEVEL_ROLLS = anchored(LEVEL_MOVES) + "/^level_"
+
+# keep
+# The moves that turn the judge's queue on or off, which natscallout_level_judge_moves_test runs and
+# natscallout_level_moves_test skips.
+LEVEL_JUDGE_MOVES = anchored(LEVEL_MOVES) + "/^judge_"
 
 # keep
 EACH_GRANT = [
@@ -1012,7 +1018,21 @@ go_test_part(
         "-test.run",
         anchored(LEVEL_MOVES),
         "-test.skip",
-        LEVEL_ROLLS,
+        LEVEL_ROLLS + "|" + LEVEL_JUDGE_MOVES,
+        "-test.parallel=4",
+    ],
+    data = ["//packages/envoy/infra/core:login_level_goldens"],
+    race = "on",
+)
+
+# keep
+go_test_part(
+    name = "natscallout_level_judge_moves_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        LEVEL_JUDGE_MOVES,
         "-test.parallel=4",
     ],
     data = ["//packages/envoy/infra/core:login_level_goldens"],

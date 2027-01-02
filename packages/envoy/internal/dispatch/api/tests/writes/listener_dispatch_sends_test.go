@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -344,17 +345,21 @@ func (try relayTry) String() string {
 }
 
 var (
-	messageTry = `
-		select d.session_id, d.state, d.error, i.attempt_count, i.last_error, not ` + model.DeliveryClaimFreeRowSQL("d") + `
-		from message_deliveries d
-		join delivery_intents i on i.post_kind = 'message' and i.post_id = d.message_id and i.attempt = d.attempt
-		where d.message_id = $1 and d.attempt = 1`
+	messageTry = messageTryAt(1)
 	mentionTry = `
 		select d.session_id, d.state, d.error, i.attempt_count, i.last_error, not ` + model.DeliveryClaimFreeRowSQL("d") + `
 		from comment_deliveries d
 		join delivery_intents i on i.post_kind = 'comment' and i.post_id = d.comment_id and i.target = d.target and i.attempt = d.attempt
 		where d.comment_id = $1 and d.target = $2 and d.attempt = 1`
 )
+
+func messageTryAt(attempt int) string {
+	return `
+		select d.session_id, d.state, d.error, i.attempt_count, i.last_error, not ` + model.DeliveryClaimFreeRowSQL("d") + `
+		from message_deliveries d
+		join delivery_intents i on i.post_kind = 'message' and i.post_id = d.message_id and i.attempt = d.attempt
+		where d.message_id = $1 and d.attempt = ` + strconv.Itoa(attempt)
+}
 
 func tried(try relayTry) bool { return try.attempt.State != "pending" || try.tries > 0 }
 

@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read original tasks held by this project's teams outside their own issue. The project's proven daemon reads current grants, including grants whose release is still closing, for source projects its credential can read.",
+    "description": "Read original tasks held by this project's teams outside their own issue. The project's proven daemon reads current grants, including grants whose release is still closing, for source projects its credential can read. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
     "operationId": "getApiV2ProjectsByKeyOutsideTaskGrants",
     "parameters": [
       {
@@ -130,6 +130,7 @@
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
       "REQUEST_TIMEOUT": 503,
+      "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "RUN_REPORT_FORBIDDEN": 403,
       "SIGNIN_UNAVAILABLE": 503,

@@ -364,18 +364,6 @@ type BitmapHeapScan struct {
 	BitmapIndexScans []Node
 }
 
-func (s BitmapHeapScan) OrOf(indexes ...string) bool {
-	if s.Bitmap.Type != "BitmapOr" {
-		return false
-	}
-	for _, index := range indexes {
-		if !slices.ContainsFunc(s.BitmapIndexScans, func(scan Node) bool { return scan.Index == index }) {
-			return false
-		}
-	}
-	return true
-}
-
 func BitmapHeapScans(t testing.TB, planJSON json.RawMessage, relation string) []BitmapHeapScan {
 	t.Helper()
 	nodes := planNodes(t, planJSON)

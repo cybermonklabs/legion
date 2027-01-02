@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -224,7 +224,7 @@ func (v *claimChanges) readsOneIssue() {
 		quadratic := viewBeside(t, store, view, quadraticMigrations[view], "_quadratic")
 		memory, err = readUnder(t, store, telemetrytest.Admin, "SELECT * FROM "+quadratic+claimChangesIssue, claimChangesReadLimit)
 		t.Logf("control: the quadratic events.%s of CLM-1: %d bytes at its peak, %v", view, memory, err)
-		if !telemetry.IsCode(err, 241) {
+		if !eventstoreaccess.IsCode(err, 241) {
 			t.Errorf("control: the quadratic events.%s of CLM-1 under max_memory_usage %d answered %v, want its memory limit (code 241)", view, claimChangesReadLimit, err)
 		}
 	}
@@ -237,7 +237,7 @@ func (v *claimChanges) selectsWithQuadratic(view string) {
 	restore := viewInPlace(t, store, view, quadraticMigrations[view])
 	memory, err := readUnder(t, store, telemetrytest.Schema, refreshSelect(t), claimChangesRefreshLimit)
 	t.Logf("control: the refresh's SELECT of the 20 issues with the quadratic events.%s: %d bytes at its peak, %v", view, memory, err)
-	if !telemetry.IsCode(err, 241) {
+	if !eventstoreaccess.IsCode(err, 241) {
 		t.Errorf("control: the refresh's SELECT with the quadratic events.%s under max_memory_usage %d answered %v, want its memory limit (code 241)", view, claimChangesRefreshLimit, err)
 	}
 	restore()
@@ -330,12 +330,12 @@ func refreshSelect(t *testing.T) string {
 
 // readUnder runs query as login under max_memory_usage limit, its answer discarded, and answers
 // the memory system.query_log gives it at its end, finished or failed, with the query's error.
-func readUnder(t *testing.T, store *telemetrytest.Store, login telemetry.Login, query string, limit int) (int, error) {
+func readUnder(t *testing.T, store *telemetrytest.Store, login eventstoreaccess.Login, query string, limit int) (int, error) {
 	t.Helper()
 	comment := "linear-" + uuid.NewString()
 	_, err := store.Client(login).Query(t.Context(), query+" FORMAT Null SETTINGS max_memory_usage = "+strconv.Itoa(limit)+
 		", query_plan_join_swap_table = 0, log_comment = '"+comment+"'")
-	var refused *telemetry.Error
+	var refused *eventstoreaccess.Error
 	if err != nil && !errors.As(err, &refused) {
 		t.Fatalf("%s as %s: %v", query, login.User, err)
 	}

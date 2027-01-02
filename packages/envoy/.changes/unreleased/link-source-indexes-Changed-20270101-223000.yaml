@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Two new indexes, `refs_to_source` and `comment_block_refs_to_source`, hold where a link to a node comes from, its kind and its time. The server builds them while it runs, and no write waits for them. The reads of a range of block ids can use them at once. The other reads of links follow in a later change, once the indexes stand. A save of 50 links takes about 1 ms more, until a later release drops the four indexes that they replace.
+time: 2027-01-01T22:30:00Z
+custom:
+  Issue: INFRA-7284

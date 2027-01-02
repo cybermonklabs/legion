@@ -245,7 +245,7 @@ func newTurnProcessOf(t *testing.T, database *store.Store, application string, c
 	return &turnProcess{
 		application: application, handler: handler, served: served, documents: documents, subscribe: deps.Events.Subscribe,
 		store: pooled, seen: database, observer: observer,
-		metrics: registry, requests: accesslog.NewObserver(registry, []string{http.MethodPost}),
+		metrics: registry, requests: accesslog.NewObserver(registry, []accesslog.TimedRoute{{Method: http.MethodPost}}),
 	}
 }
 
@@ -413,6 +413,14 @@ func (p *turnProcess) awaitPlaces(t *testing.T, what string, calls ...*turnCall)
 	return testwait.Until(t, what, func() (turnCount, bool) {
 		count := p.count(t, calls)
 		return count, len(count.Running) == 0
+	})
+}
+
+func (p *turnProcess) awaitOneAtLock(t *testing.T, what string, calls ...*turnCall) {
+	t.Helper()
+	testwait.Until(t, what, func() (turnCount, bool) {
+		count := p.count(t, calls)
+		return count, count.AtLock == 1 && count.InMemory == len(calls)-1
 	})
 }
 
