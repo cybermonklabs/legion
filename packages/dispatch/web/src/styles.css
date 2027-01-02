@@ -224,7 +224,6 @@ a {
 }
 
 [data-list-row] {
-  --color-block-meta-ink: var(--color-ink-muted-strong);
   --color-ink-muted: var(--color-ink-muted-strong);
 }
 
@@ -232,9 +231,8 @@ a {
   --tw-prose-counters: var(--color-ink-muted-strong);
 }
 
-[data-list-row] :is([role="listbox"], [role="menu"]) {
-  --color-ink-muted: var(--app-ink-muted);
-  --color-surface-hover: var(--app-surface-hover);
+[data-inbox-selected="true"]:hover time {
+  opacity: 0.5;
 }
 
 @media (hover: hover) {
