@@ -19,6 +19,8 @@ type StagingReads interface {
 	EventRuns(context.Context, string, string, string, string) ([]StagingRun, error)
 	EventRun(context.Context, string, string, string, int64) ([]StagingRun, error)
 	RunJobs(context.Context, string, int64) ([]RunJob, error)
+	BranchHead(ctx context.Context, repo, branch string) (string, error)
+	WorkflowsTree(ctx context.Context, repo, sha string) (string, error)
 }
 
 // StagingStore is the staging loop's conditional transitions and selection reads.
@@ -45,9 +47,11 @@ type StagingStore interface {
 	RecordStagingTimeout(ctx context.Context, repo string, id uuid.UUID, n int, run int64, jobs []string) (bool, error)
 	RecordBuildRead(ctx context.Context, repo string, id uuid.UUID, n int) error
 	ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (counts map[string]int, ok bool, err error)
+	ObserveUnendedTest(ctx context.Context, repo string, id uuid.UUID, n int, run int64, work, reason string, build *UnendedBuild) (bool, error)
 	EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict StagingVerdict, left []StagingLeft, halves [][]int, mode string) (bool, error)
 	EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, reason string, namesOnlyMembers bool, mode string, issues map[int]string) (bool, error)
 	EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expected StagingProgress, reason, mode string, issues map[int]string) (bool, error)
+	EndWorkflowsRefusedStaging(ctx context.Context, repo string, id uuid.UUID, expected StagingProgress, reason, mode string) (bool, error)
 	NextHalf(ctx context.Context, repo string, inspect StagingPullReader) (split Staging, members []int, ok bool, err error)
 	RecordedStagingPull(ctx context.Context, repo string, number int) (StagingPullFact, error)
 	// RetireStagingHalf retires an obsolete half and records, in the same transaction, the drop of

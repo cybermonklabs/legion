@@ -1,3 +1,4 @@
+import type { Agent, AgentPodRow } from "@legion/contracts";
 import {
   Checkbox,
   Chip,
@@ -7,8 +8,6 @@ import {
 } from "@legion/design/ui";
 import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
-
-import type { Agent, AgentPodRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";

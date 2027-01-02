@@ -143,7 +143,7 @@ func (s *commandSwitch) stop() (grace, delay time.Duration) {
 }
 
 func (s *commandSwitch) argv(op string) []string {
-	helper := []string{s.legion, "worker-shim", "host", op}
+	helper := []string{s.legion, "pane-host", op}
 	if s.sudo == "" {
 		return helper
 	}

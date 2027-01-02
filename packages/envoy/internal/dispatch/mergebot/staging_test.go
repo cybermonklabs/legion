@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -65,6 +66,23 @@ type stagingReads struct {
 	pullErr         error
 	pullErrs        map[int]error
 	attemptFailures map[int]map[int64]mergebot.RunFailures
+	mainHead        string
+	workflowsTrees  map[string]string
+}
+
+func (g *stagingReads) BranchHead(context.Context, string, string) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return cmp.Or(g.mainHead, "base"), nil
+}
+
+func (g *stagingReads) WorkflowsTree(_ context.Context, _ string, sha string) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if tree, held := g.workflowsTrees[sha]; held {
+		return tree, nil
+	}
+	return "workflows", nil
 }
 
 func (g *stagingReads) RunJobs(_ context.Context, _ string, run int64) ([]mergebot.RunJob, error) {
@@ -196,6 +214,9 @@ type stagingBuilder struct {
 	stopAfterSend bool
 	memberCommits bool             // each member gets a commit of its own, the last the staging's; else every commit is "sha"
 	runs          *stagingPushRuns // GitHub's push trigger: each push sent starts a run
+	refused       map[string]bool
+	failed        map[string]error
+	onRefuse      func()
 }
 
 func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
@@ -217,6 +238,15 @@ func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (c
 		g.sent = append(g.sent, req)
 		if req.ExpectSHA != out.SHA {
 			return out, errors.New("pushing another SHA")
+		}
+		if g.refused[req.Token] {
+			if g.onRefuse != nil {
+				g.onRefuse()
+			}
+			return conflicts.StageAnswer{}, &conflicts.WorkflowsRefusedError{Ref: req.Ref, Detail: stagingWorkflowsRefusal}
+		}
+		if err := g.failed[req.Token]; err != nil {
+			return conflicts.StageAnswer{}, err
 		}
 		if g.changed {
 			out.Changed = true
@@ -241,13 +271,22 @@ func (g *stagingBuilder) DeleteStagingRefs(_ context.Context, req conflicts.Dele
 }
 
 type stagingTokens struct {
-	onAccess func()
-	err      error
+	onAccess       func()
+	err            error
+	workflowsToken string
+	workflowsProxy *conflicts.Proxy
+	workflowsErr   error
 }
 
-func (g *stagingTokens) StagingAccess(context.Context, string, bool) (mergebot.StagingAccess, error) {
+func (g *stagingTokens) StagingAccess(_ context.Context, _ string, workflows bool) (mergebot.StagingAccess, error) {
 	if g.onAccess != nil {
 		g.onAccess()
+	}
+	if workflows && g.workflowsErr != nil {
+		return mergebot.StagingAccess{}, g.workflowsErr
+	}
+	if workflows && g.workflowsToken != "" {
+		return mergebot.StagingAccess{Token: g.workflowsToken, Proxy: g.workflowsProxy}, g.err
 	}
 	return mergebot.StagingAccess{Token: "test-token"}, g.err
 }
