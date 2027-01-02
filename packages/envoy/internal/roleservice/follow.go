@@ -43,6 +43,9 @@ func (e *Engine) endStop(ctx context.Context, stops map[contracts.CutoffGroup]se
 		delete(stops, group.name)
 		return
 	}
+	if e.stores != nil {
+		return
+	}
 	stop, seen := stops[group.name]
 	if !seen || stop.number != group.Number {
 		stops[group.name] = seenStop{group.Number, time.Now()}
