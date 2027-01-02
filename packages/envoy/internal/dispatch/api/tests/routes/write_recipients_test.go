@@ -59,7 +59,8 @@ type recipientFixture struct {
 	observeInterests                                                  func(context.Context)
 	holdInterests                                                     func(*http.Request)
 	recipientRoles
-	relay model.RelayFunc
+	relay            model.RelayFunc
+	ownSubjectEvents func(context.Context, []model.Event) (map[int64]model.Event, error)
 }
 
 type recipientTransport struct {
@@ -180,7 +181,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 	background := api.Register(mux, t.Context(), deps)
 	testcleanup.Add(t, background.Wait)
 	f.handler = mux
-	f.relay = background.RelayIntent
+	f.relay, f.ownSubjectEvents = background.RelayIntent, background.OwnSubjectEvents
 	f.write(t, "/api/v2/projects", map[string]any{"key": "RECIP", "name": "Recipients", "default_assignee": "alice"}, false)
 	issue := f.write(t, "/api/v1/issues", map[string]any{"project": "RECIP", "title": "Delivery audience", "spec": "# Example\n\nbefore\n"}, false)
 	f.issue, _ = issue["key"].(string)
@@ -536,7 +537,10 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 	publisher := &recipientPublisher{subjects: map[string][]string{}, actors: map[string]string{}, changed: make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
-	box := outbox.New(outbox.Deps{Store: &store.Store{Pool: pool}, Broker: f.broker, Publisher: publisher, Listen: f.db.Pool.Listener, Intents: f.relay})
+	box := outbox.New(outbox.Deps{
+		Store: &store.Store{Pool: pool}, Broker: f.broker, Publisher: publisher, Listen: f.db.Pool.Listener, Intents: f.relay,
+		OwnSubjectEvents: f.ownSubjectEvents,
+	})
 	go func() { defer close(done); box.Run(ctx) }()
 	defer func() { cancel(); <-done }()
 	testwait.Until(t, "write events published", func() (int, bool) {

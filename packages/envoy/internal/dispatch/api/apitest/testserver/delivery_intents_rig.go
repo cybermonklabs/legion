@@ -57,8 +57,9 @@ func runRelayOnWake(served *api.ServerForTest, publisher outbox.Publisher, wake 
 		Listen:     api.ServerDepsForTest(served).Store.Pool.Listener,
 		Events:     wake,
 		RoleClaims: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{},
-		Intents:         api.ServerBackgroundForTest(served).RelayIntent,
-		SessionCopyForm: api.ServerDepsForTest(served).SessionCopyForm,
+		Intents:          api.ServerBackgroundForTest(served).RelayIntent,
+		OwnSubjectEvents: api.ServerBackgroundForTest(served).OwnSubjectEvents,
+		SessionCopyForm:  api.ServerDepsForTest(served).SessionCopyForm,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})

@@ -589,6 +589,7 @@ A program that reads the stream itself finds the event only on the subject that 
 While a project is private, the message on an issue's or a project's own subject says what Dispatch's event lists answer to a reader who sees the public projects and the event's own, and no private one beside it.
 An event that the lists withhold from that reader, such as a child of an issue in another private project, has no message there.
 A session that follows the subject gets this text too, also where its login sees more: read the rest in Dispatch, or from the event lists with a login that sees both projects.
+It gets no `result.recorded` or `result.retracted` message of a result that an issue of the private project recorded, because the shorter text does not name that issue.
 
 Unlinked project documents and project settings keep their own subjects.
 

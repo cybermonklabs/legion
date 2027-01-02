@@ -4402,6 +4402,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The server makes the text with the lists' own functions, so a rule of the lists holds for the message without a second copy of it.
   It starts from the message that agents get of the event, which has lost the origins of hidden agents (`placedNotices`), so the text never says more than that message.
   An agent that follows such a subject gets this text too, also where it may see more: it reads the rest in Dispatch.
+  It gets no `result.recorded` or `result.retracted` of a hidden issue, since the text does not name that issue and the listener gives nobody a result that it cannot place.
   An event that the lists withhold from that reader has no message there, and neither has a `role.undelivered` whose event is of a project hidden from them.
   Where the text cannot be read, the copy fails like a send, because a message without its parent or its blockers would tell the daemon something wrong about the issue: the event is tried again, and the later events of its issue or project wait for it.
   Where one answer for several events fails, the outbox asks for each alone, so the events of one issue do not hold up those of another.

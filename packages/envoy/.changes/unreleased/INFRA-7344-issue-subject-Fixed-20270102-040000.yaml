@@ -3,7 +3,7 @@ body: |-
   While a project is private, the message on an issue's or a project's own subject, `notifications.dispatch.issue.<PROJECT>.<KEY>.<type>` or `notifications.dispatch.project.<PROJECT>.<type>`, says what the event lists answer to a reader of that project and of no private project beside it. Messages don't change while every project is public.
 
   - A program that reads the stream itself, past the listener, gets the shorter text, and no message for an event that the lists show as `event.withheld`. The text of an ask has no `referenced_by_count`, which the lists count for each reader. Let it read the events from the API with a login that sees both projects.
-  - A session that follows an issue or a project by its subject gets the shorter text too, also where its login sees the private project, and no `result.*` message of a result that an issue of the private project recorded. Its own copies, as the issue's claimant or as an author for example, don't change.
+  - A session that follows an issue or a project by its subject gets the shorter text too, also where its login sees the private project, and no `result.recorded` or `result.retracted` message of a result that an issue of the private project recorded. Its own copies, as the issue's claimant or as an author for example, don't change.
   - The author of `workflow.task.changed`, `workflow.report.accepted`, `handoff.recorded`, `artifact.created`, `artifact.renamed`, `artifact.version` and `artifact.removed` reads as Dispatch itself, `{"kind":"system","id":"dispatch"}`, where it is an agent of a private project.
 time: 2027-01-02T04:00:00Z
 custom:

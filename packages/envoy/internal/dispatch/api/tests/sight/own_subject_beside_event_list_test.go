@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -465,8 +466,8 @@ func TestAMessageOnItsOwnSubjectTellsItsProjectNothingOfAPrivateOne(t *testing.T
 		}
 	})
 
-	t.Run("the listener shows no agent more of it than of the whole message", func(t *testing.T) {
-		given := 0
+	t.Run("the listener shows no agent more of it than of the whole message, and keeps back only a hidden issue's results", func(t *testing.T) {
+		given, lost := 0, map[string][]string{}
 		for _, id := range messages.ids() {
 			item, sent := said[id]
 			if !sent {
@@ -477,6 +478,9 @@ func TestAMessageOnItsOwnSubjectTellsItsProjectNothingOfAPrivateOne(t *testing.T
 			} {
 				short, whole := heard(t, item, projects...), heard(t, messages.whole[id], projects...)
 				if short == nil {
+					if kind := messages.recorded[id].kind; whole != nil && !slices.Contains(lost[reader], kind) {
+						lost[reader] = append(lost[reader], kind)
+					}
 					continue
 				}
 				given++
@@ -494,6 +498,12 @@ func TestAMessageOnItsOwnSubjectTellsItsProjectNothingOfAPrivateOne(t *testing.T
 		}
 		if given == 0 {
 			t.Fatal("the listener gives no agent any of the messages, so nothing was compared")
+		}
+		for _, kinds := range lost {
+			slices.Sort(kinds)
+		}
+		if want := map[string][]string{"an agent of both projects": {"result.recorded", "result.retracted"}}; !reflect.DeepEqual(lost, want) {
+			t.Errorf("the listener gives the whole message and not the shorter one for %v, want %v", lost, want)
 		}
 	})
 }
