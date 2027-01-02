@@ -294,14 +294,15 @@ such record, no stop stands: start again at step 2.
    (`removed_sends` is not null) removed sends that may still reach GitHub. The count of the
    current stop is not enough: a resume keeps the counts on the record of the stop that it cleared,
    and a new stop starts a new record at zero.
-5. If any record removed sends, read the journal for each UTC day on which the bot landed in the
-   repository. For each merge that the journal does not show as confirmed with its commit, check on
+5. If any record removed sends, read the journal for every UTC day from the day of the bot's first
+   merge call in the repository to today, with no gap: a day with a merge call and no completed
+   merge counts too. For each merge that the journal does not show as confirmed with its commit, check on
    GitHub that its pull request is merged or closed, or that its head is no longer the head that the
    journal names. Each merge call of the bot names that head, and GitHub refuses the call on any
    other head. A `merge-bot` failure in the journal is not such proof: the call before it can still
    reach GitHub. Until each of those pull requests is merged, closed or pushed to, the handback is
    not confirmed: keep the requirement. You can close the pull request or push to its head to end
-   the risk. The pull requests that an earlier handback checked pass at once.
+   the risk.
 6. Right before you change the ruleset, run `dispatch merge-bot-stop` again and go on only on a
    `200`. It checks again that each registered Dispatch process obeys the stop and that no send of
    the bot that it reads is still out. Then find the record of the stop that stands and check that
