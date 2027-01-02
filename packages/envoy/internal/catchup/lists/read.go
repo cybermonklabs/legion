@@ -90,7 +90,8 @@ func (k *Keeper) read(ctx context.Context, c *call, session string) (*reading, e
 	if err != nil {
 		return nil, k.failed(session, "fan-out's row was not read", err)
 	}
-	r.Place, r.Row, r.RowStands, r.FanoutID = value, rowValue, row.Value.Data != nil, row.Info.ID
+	r.Place, r.Row, r.RowStands = value, rowValue, row.Value.Data != nil
+	r.FanoutID, r.FanoutRecovery = row.Info.ID, stores.RecoveryOf(row.Info)
 	if r.CopyAt, r.Copy, err = c.store.ReadListCopy(ctx, session); err != nil {
 		return nil, k.failed(session, "the copy of the list was not read", err)
 	}
@@ -108,11 +109,11 @@ func (k *Keeper) read(ctx context.Context, c *call, session string) (*reading, e
 }
 
 func (k *Keeper) identified(ctx context.Context, c *call, r *reading) (err error) {
-	if r.Log, err = c.store.ReadLogIdentity(ctx); err != nil {
-		return k.failed(r.Session, "the log's identity was not read", fromLog(err))
-	}
 	if r.Mailboxes, err = c.store.ReadMailboxIdentity(ctx); err != nil {
 		return k.failed(r.Session, "the mailboxes' identity was not read", err)
+	}
+	if r.Log, err = c.store.ReadLogIdentity(ctx); err != nil {
+		return k.failed(r.Session, "the log's identity was not read", fromLog(err))
 	}
 	return nil
 }

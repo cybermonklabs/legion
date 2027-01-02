@@ -13,8 +13,8 @@ import {
 } from "./agents";
 import {
   createAsk,
+  createComment,
   createIssue,
-  createMessage,
   createPriority,
   createProject,
   getIssue,
@@ -23,6 +23,7 @@ import {
   seedAgentStreamConversations,
   seedQueued,
 } from "./api";
+import { contrastOf, expectReadable } from "./contrast";
 import { setDefaultFont } from "./default-font";
 import { pressFaults } from "./design-audits";
 import {
@@ -35,13 +36,17 @@ import {
   filterPicker,
   listOf,
   listTrigger,
+  openDisplayChoices,
   openDisplayMenu,
+  openFilterPanel,
   pickFromList,
+  shutDisplayMenu,
 } from "./filters";
 import { blankPlaces, withFontlessPage } from "./fontless";
 import {
   discardPending,
   dismissBanner,
+  offerReload,
   openWithFloats,
   refuseChanges,
   refuseStartNext,
@@ -81,8 +86,18 @@ import {
   watchCell,
   watchShown,
 } from "./pick-writes";
+import { highlightedRow, refPicker } from "./ref-picker";
+import {
+  expectClear,
+  expectClearByTouch,
+  pinnedGrounds,
+  rowGround,
+  themeGround,
+} from "./row-grounds";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
+import { searchable } from "./search";
 import { navigateInApp } from "./sends";
+import { closeControlPanel } from "./table-controls";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -97,17 +112,19 @@ test("the project List's View menu offers every grouping, and each one bands the
   const table = page.getByRole("table", { name: "Project issues table" });
   await page.goto("/projects/CORE/issues");
   await expect(table.locator(`[data-issue-row="${issue.key}"]`)).toBeVisible();
-  const groupings = (await openDisplayMenu(page))
-    .getByRole("radiogroup", { exact: true, name: "Group by" })
-    .locator('input[type="radio"]');
-  await expect(groupings).toHaveCount(8);
-  expect(
-    await groupings.evaluateAll((inputs) =>
-      inputs.map((input) => (input as HTMLInputElement).value)
-    ),
-    "the View menu's Group by choices"
-  ).toEqual(["", "priority", "status", "assignee", "author", "claim", "created", "updated"]);
-  await page.keyboard.press("Escape");
+  const menu = await openDisplayMenu(page);
+  await openDisplayChoices(menu, "Group by");
+  const offered = ["", "priority", "status", "assignee", "author", "claim", "created", "updated"];
+  await expect(
+    page.getByRole("listbox", { name: "Group by options" }).getByRole("option")
+  ).toHaveCount(offered.length);
+  for (const grouping of offered) {
+    await expect(
+      displayChoice(menu, "Group by", grouping),
+      `the View menu's Group by does not offer "${grouping}"`
+    ).toHaveCount(1);
+  }
+  await shutDisplayMenu(page);
   const headings: readonly [string, string][] = [
     ["priority", "No priority"],
     ["status", "Todo"],
@@ -123,11 +140,8 @@ test("the project List's View menu offers every grouping, and each one bands the
       table.getByRole("button", { name: new RegExp(`^(?:Collapse|Expand) ${heading}, 1 issue$`) }),
       `?group=${grouping} bands the issue under its heading`
     ).toBeVisible();
-    await expect(
-      displayChoice(await openDisplayMenu(page), "Group by", grouping),
-      `?group=${grouping} is the View menu's ticked grouping`
-    ).toBeChecked();
-    await page.keyboard.press("Escape");
+    await expectDisplayChosen(await openDisplayMenu(page), "Group by", grouping);
+    await shutDisplayMenu(page);
   }
 });
 
@@ -267,8 +281,9 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
     );
     await page.getByRole("button", { name: "Board", exact: true }).click();
     await expect(
-      controlRow(page).getByRole("button", { name: "Remove Label: frontend filter" })
-    ).toBeVisible();
+      (await openFilterPanel(page)).getByRole("button", { name: "Filter by label" })
+    ).toHaveText("Labelsfrontend");
+    await closeControlPanel(page);
     await page.getByRole("button", { name: "List", exact: true }).click();
     await expect(filterPicker(page, "Labels")).toHaveAttribute(
       "aria-label",
@@ -741,8 +756,7 @@ test("with the update banner shown, every control of the selection bar takes a p
     const page = await context.newPage();
     await serveNextBuild(page);
     await page.goto("/projects/CORE/issues");
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(updateBanner(page)).toBeVisible();
+    await offerReload(page);
     await page.getByRole("checkbox", { name: `Select ${other.key}`, exact: true }).check();
     const bar = page.getByRole("toolbar");
     await expect(bar.getByRole("button")).toHaveText([
@@ -782,8 +796,7 @@ test("with the bar, the banner and Pending changes shown, the table's last row s
     await page.setViewportSize({ width: 1600, height: 1000 });
     await routeFloats(page, refused.key);
     await page.goto("/projects/CORE/issues");
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(page.getByRole("status", { name: "A new version is available" })).toBeVisible();
+    await offerReload(page);
     const select = (key: string) =>
       page.getByRole("checkbox", { name: `Select ${key}`, exact: true });
     await refuseStartNext(page, refused.key);
@@ -1350,7 +1363,7 @@ test("phone status labels are readable and closed issues load from the Status fi
   const testing = await createIssue({ project: "CORE", title: "Testing member" });
   await patchIssue(testing.key, { status: "testing" });
   const closed = await createIssue({ project: "CORE", title: "Completed member" });
-  await createMessage(closed.key, { body: "Finished this member." });
+  await createComment(closed.key, { body: "Finished this member." });
   await patchIssue(closed.key, { status: "done" });
   const context = await asUser(browser, "alice", { hasTouch: true });
   try {
@@ -1612,6 +1625,7 @@ test("an address that groups, sorts or filters by epic opens the list under its 
     await expect(columns.getByRole("checkbox", { name: /epic/i })).toHaveCount(0);
     await page.keyboard.press("Escape");
     const menu = await openDisplayMenu(page);
+    await openDisplayChoices(menu, "Group by");
     await expect(displayChoice(menu, "Group by", "assignee")).toHaveCount(1);
     await expect(displayChoice(menu, "Group by", "epic")).toHaveCount(0);
   } finally {
@@ -1621,14 +1635,27 @@ test("an address that groups, sorts or filters by epic opens the list under its 
 
 // SLOW(>=2s): a project seeded and its page loaded for one key press.
 // If this test fails because it is brittle, delete it.
-test("Escape closes a panel after a click on its own text", async ({ browser }) => {
+test("Escape closes a panel after a click on its own surface", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
     await page.goto("/projects/CORE/issues");
     const menu = await openDisplayMenu(page);
-    await menu.getByText("Group by", { exact: true }).click();
+    const spot = await menu.evaluate((panel) => {
+      const box = panel.getBoundingClientRect();
+      for (let y = box.top + 1; y < box.bottom; y += 2) {
+        for (let x = box.left + 1; x < box.right; x += 2) {
+          const hit = document.elementFromPoint(x, y);
+          if (hit === null || !panel.contains(hit)) continue;
+          if (hit.closest("button, a[href], input, [role='option']") !== null) continue;
+          return { x: x - box.left, y: y - box.top };
+        }
+      }
+      return null;
+    });
+    if (spot === null) throw new Error("the View panel has no surface of its own to click");
+    await menu.click({ position: spot });
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
     await expect(await displayTrigger(page)).toBeFocused();
@@ -1914,30 +1941,6 @@ function headingWords(control: Element) {
   return { cut, height: Math.round(box.height), outside, text: control.textContent ?? "" };
 }
 
-function triangleContrast(control: Element): number {
-  const pen = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
-  const triangle = control.querySelector("svg");
-  if (pen === null || triangle === null) throw new Error("no canvas, or no triangle to read");
-  let paper: Element | null = control;
-  while (paper !== null && getComputedStyle(paper).backgroundColor === "rgba(0, 0, 0, 0)") {
-    paper = paper.parentElement;
-  }
-  if (paper === null) throw new Error("nothing is painted behind the heading");
-  const light = (colour: string) => {
-    if (!CSS.supports("color", colour)) throw new Error(`no colour: "${colour}"`);
-    pen.fillStyle = colour;
-    pen.fillRect(0, 0, 1, 1);
-    const [red = 0, green = 0, blue = 0] = [...pen.getImageData(0, 0, 1, 1).data].map((value) => {
-      const part = value / 255;
-      return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
-    });
-    return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-  };
-  const ink = light(getComputedStyle(triangle).color);
-  const ground = light(getComputedStyle(paper).backgroundColor);
-  return (Math.max(ink, ground) + 0.05) / (Math.min(ink, ground) + 0.05);
-}
-
 // SLOW(>=2s): thirty-one issues seeded, read at three widths, two groupings and both schemes.
 test("a group heading shows every word of its name and its count, on more lines where one is too short, and its fold triangle stands out", async ({
   browser,
@@ -1988,9 +1991,142 @@ test("a group heading shows every word of its name and its count, on more lines 
       await page.reload();
       await expect(headingOf("Todo")).toBeVisible();
       expect(
-        await headingOf("Todo").evaluate(triangleContrast),
+        await contrastOf(headingOf("Todo").locator("svg").first()),
         `the triangle's contrast on its line in ${colorScheme}`
       ).toBeGreaterThanOrEqual(LEAST_CONTRAST);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+async function seedTableRows(): Promise<string> {
+  await createProject({ key: "CORE", name: "Core" });
+  await createIssue({ labels: ["bug"], project: "CORE", title: "Plain issue" });
+  const ranked = await createIssue({ priority: 1, project: "CORE", title: "Ranked issue" });
+  await patchIssue(ranked.key, { status: "in_progress" });
+  await createIssue({ parent: ranked.key, project: "CORE", title: "Issue that inherits" });
+  await createPriority({ owner: "alice", title: "First item" });
+  await createPriority({
+    description:
+      ':::callout{#note kind="note" title="Read this"}\nBody text.\n:::\n\n1. First step',
+    owner: "alice",
+    title: "Second item",
+  });
+  return ranked.key;
+}
+
+const TABLES = [
+  { count: 3, path: "/projects/CORE/issues?nofilter=1", rows: "[data-issue-row]" },
+  { count: 2, path: "/priorities", rows: "[data-priority-row]" },
+] as const;
+
+// SLOW(>=2s): load the issues table and the Priorities table in light and in dark.
+test("a table's row is grey under the mouse to its pinned edge, a button on it still shows the mouse, and every word can be read", async ({
+  browser,
+}) => {
+  await seedTableRows();
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1280 } });
+  try {
+    const page = await context.newPage();
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      for (const { count, path, rows } of TABLES) {
+        await page.goto(path);
+        const lines = page.locator(rows);
+        await expect(lines).toHaveCount(count);
+        const grey = await themeGround(page, "--color-surface-muted");
+        const white = await themeGround(page, "--color-surface");
+        const triangles = lines.getByRole("button", { name: /^(?:Open|Close) / });
+        if (path !== "/priorities")
+          await expect(lines.locator("[data-priority-source]")).toHaveCount(1);
+        for (let at = 0; at < count; at += 1) {
+          const where = `${path} in ${colorScheme}, row ${at + 1}`;
+          const line = lines.nth(at);
+          if (path === "/priorities") {
+            await line.getByRole("button", { name: /^Open / }).click();
+            await expect(line.getByRole("textbox", { name: "Description of " })).toHaveText(
+              [/^$/, /^callout/][at] ?? ""
+            );
+          }
+          await page.mouse.move(0, 0);
+          await expectClear(line, `${where} at rest`);
+          expect(await pinnedGrounds(line), `${where}, pinned cells at rest`).toEqual([white]);
+          await line.hover({ position: { x: 4, y: 4 } });
+          expect(await rowGround(line), `${where} under the mouse`).toBe(grey);
+          expect(await pinnedGrounds(line), `${where}, pinned cells under the mouse`).toEqual([
+            grey,
+          ]);
+          await expectReadable(line, `under the mouse, ${where}`);
+        }
+        if (path === "/priorities") {
+          const step = lines.last().getByRole("listitem");
+          const ink = await step.evaluate((item) => getComputedStyle(item, "::marker").color);
+          expect(
+            await contrastOf(step, ink),
+            `a list's number under the mouse in ${colorScheme}`
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+        const pressed = await themeGround(page, "--color-surface-muted-strong");
+        for (const triangle of await triangles.all()) {
+          await triangle.hover();
+          await expect
+            .poll(() => rowGround(triangle), { message: `${colorScheme}: a pointed button` })
+            .toBe(pressed);
+        }
+      }
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): load the Priorities table and wait for a search while a description is written.
+test("in dark the # list that opens in a priority's row keeps its own grey under the mouse, and its words can be read", async ({
+  browser,
+}) => {
+  await searchable("Ranked", "issue", await seedTableRows());
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1280 } });
+  try {
+    const page = await context.newPage();
+    await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+    await page.goto("/priorities");
+    const grey = await themeGround(page, "--color-surface-muted");
+    const line = page.locator("[data-priority-row]").first();
+    await line.getByRole("button", { name: /^Open / }).click();
+    await line.getByRole("textbox", { exact: true, name: "Description of #1" }).click();
+    await page.keyboard.type("#Ranked");
+    const references = refPicker(page);
+    const marked = highlightedRow(references);
+    await expect(marked).toContainText("Ranked issue");
+    expect(await rowGround(line), "the row under the mouse").toBe(grey);
+    await expect.poll(() => rowGround(marked), { message: "the marked reference" }).toBe(grey);
+    await expectReadable(references, "in the # list");
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): load the issues table and the Priorities table on a touch screen.
+test("by touch a table's row takes no grey, and its pinned cells hide what scrolls under them", async ({
+  browser,
+}) => {
+  await seedTableRows();
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    isMobile: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await context.newPage();
+    for (const { count, path, rows } of TABLES) {
+      await page.goto(path);
+      await expect(page.locator(rows)).toHaveCount(count);
+      const line = page.locator(rows).first();
+      await expectClearByTouch(line, `${path}: a row that is pointed at on a touch screen`);
+      expect(await pinnedGrounds(line), `${path}: its pinned cells`).toEqual([
+        await themeGround(page, "--color-surface"),
+      ]);
     }
   } finally {
     await context.close();

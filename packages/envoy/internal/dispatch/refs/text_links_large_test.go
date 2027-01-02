@@ -3,11 +3,13 @@ package refs
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -136,6 +138,42 @@ func TestTheCopiesOfOneCommitAddUpTheirTime(t *testing.T) {
 	}
 }
 
+// A transaction that changes the links of many texts in turn queues a call for each row, because a text has left
+// dispatch.text_links_queued by the time of its next row. Each call after the half second finds the mark there.
+func TestATransactionMarksATextOnce(t *testing.T) {
+	t.Parallel()
+	w := newLinkWorld(t)
+	comment := w.texts[4]
+	mark := `select ctid || ' ' || why || ' ' || detail || ' ' || (at = now()) from table_copy_open`
+	tx := w.begin(t)
+	w.exec(t, tx, `select set_config('dispatch.table_copies_spent', '501', true)`)
+	var marks []string
+	for _, target := range []string{"LNK-1", "LNK-2"} {
+		w.exec(t, tx, `set constraints all deferred`)
+		w.exec(t, tx, `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'issue', $2)`, comment.ID, target)
+		w.exec(t, tx, `set constraints all immediate`)
+		marks = append(marks, linesIn(t, tx, mark)...)
+	}
+	if len(marks) != 2 || marks[0] != marks[1] || !strings.HasSuffix(marks[0], " to_build commit true") {
+		t.Errorf("the two calls of a transaction left the marks %q, want the first one untouched by the second", marks)
+	}
+	w.exec(t, tx, `update table_copy_open set why = 'failed', detail = 'a refusal'`)
+	w.exec(t, tx, `set constraints all deferred`)
+	w.exec(t, tx, `delete from refs where from_id = $1`, comment.ID)
+	w.exec(t, tx, `set constraints all immediate`)
+	if after := linesIn(t, tx, `select why || ' ' || detail from table_copy_open`); !slices.Equal(after, []string{"to_build commit"}) {
+		t.Errorf("a call after a failed one left the marks %q, want to_build commit", after)
+	}
+	w.commit(t, tx)
+	next := w.begin(t)
+	w.exec(t, next, `select set_config('dispatch.table_copies_spent', '501', true)`)
+	w.exec(t, next, `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'issue', 'LNK-1')`, comment.ID)
+	w.exec(t, next, `set constraints all immediate`)
+	if after := linesIn(t, next, `select why || ' ' || detail || ' ' || (at = now()) from table_copy_open`); !slices.Equal(after, []string{"to_build commit true"}) {
+		t.Errorf("a call of the next transaction left the marks %q, want its own time", after)
+	}
+}
+
 // A step deletes 5,000 rows at most, and changes and adds 5,000 at most together. The next one goes on with the
 // same text at once. A save between two steps changes what is left to do.
 //
@@ -229,12 +267,12 @@ func TestTheJobCopiesALargeTextThatTheStatisticsTakeForASmallOne(t *testing.T) {
 	}
 }
 
-// Control: without enable_seqscan = off, a follow with these plans reads five tables from end to end.
+// Control: without enable_seqscan = off, a follow with these plans reads four tables from end to end.
 func TestTheFollowOfTextLinksReadsNoTableWhole(t *testing.T) {
 	t.Parallel()
 	w := newLinkWorld(t)
 	w.mustRun(t)
-	w.save(t, `vacuum analyze text_links, refs, block_refs, comment_block_refs, ask_block_refs, message_block_refs, document_blocks, graph_tuples, graph_nodes, events, table_copy_open`)
+	w.save(t, `vacuum analyze text_links, refs, block_refs, comment_block_refs, ask_block_refs, document_blocks, graph_tuples, graph_nodes, events, table_copy_open`)
 	w.withoutTriggers(t, func() {
 		for _, text := range w.texts {
 			w.linkBlocks(t, text, "NEW", 1, 3)
@@ -263,7 +301,7 @@ func TestTheFollowOfTextLinksReadsNoTableWhole(t *testing.T) {
 }
 
 // A trigger makes each row of the two slow texts take longer than a step may hold a text. One of them has an
-// owner, and the other one is a direct message.
+// owner, and the other one is a direct comment.
 //
 // Control: a fill without the limit holds each text until its rows are written, and one that ends at the
 // limit never comes to the texts behind it.
@@ -297,7 +335,8 @@ func TestTheJobGoesOnWithoutATextThatIsTooSlow(t *testing.T) {
 			t.Errorf("the log of the fill has to name the two slow texts and no other one, and is wrong for %s %s:\n%s", text.Kind, text.ID, logged.String())
 		}
 	}
-	want := []string{"comment " + slow[0].ID + " to_build slow", "message " + slow[1].ID + " to_build slow"}
+	want := []string{"comment " + slow[0].ID + " to_build slow", "comment " + slow[1].ID + " to_build slow"}
+	slices.Sort(want)
 	if open := w.open(t); !slices.Equal(open, want) {
 		t.Errorf("table_copy_open holds %q, want %q", open, want)
 	}
@@ -308,6 +347,84 @@ func TestTheJobGoesOnWithoutATextThatIsTooSlow(t *testing.T) {
 	}
 	w.save(t, `drop trigger slow_link on text_links`)
 	w.requireEqualAfterTheJob(t, "once both texts are fast")
+}
+
+// A direct comment has no owner, so the limit of a whole step does not count how long the fill holds it while an edit
+// of it waits. Neither of the two slow statements runs into the limit alone.
+//
+// Control: a fill that limits each statement for itself holds the comment for both and copies it.
+func TestTheStatementsThatHoldADirectCommentShareOneLimit(t *testing.T) {
+	t.Parallel()
+	w := newLinkWorld(t)
+	w.links.hold = time.Second
+	direct := w.texts[7]
+	w.withoutTriggers(t, func() { w.linkWholeText(t, direct, "LNK", 1, 1) })
+	w.save(t, `create or replace function public.text_links_large(of_kind text, of_id uuid) returns boolean language plpgsql
+		as $$ begin perform pg_sleep(0.6); return false; end $$`)
+	batch, started := w.begin(t), time.Now()
+	next, texts, _, err := w.links.Fill(t.Context(), batch, []byte(`{"walk": "texts", "kind": "comment"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var place textLinksFillPlace
+	if err := json.Unmarshal(next, &place); err != nil {
+		t.Fatal(err)
+	}
+	if want := []store.OpenTableCopyItem{leftToAgain(direct, "slow")}; texts != 0 || !slices.Equal(place.Left, want) {
+		t.Fatalf("the batch copied %d texts and leaves %v, want %v", texts, place.Left, want)
+	}
+	w.save(t, `update comments set body = 'edited' where id = $1`, direct.ID)
+	if waited := time.Since(started); waited > 3*time.Second {
+		t.Errorf("an edit of the comment waited %s for the fill, longer than a save may wait", waited)
+	}
+}
+
+// Control: a fill that gives the copy a limit of its own copies the document after 1.2 seconds, one that queues it before the
+// limit begins queues it twice, and one that leaves the limit of the document on ends the statement behind it.
+func TestTheQueueAndTheCopyOfADocumentShareOneLimit(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name              string
+		hold, queue, copy time.Duration
+		left              string
+	}{
+		{"longer than the limit together", time.Second, 600 * time.Millisecond, 600 * time.Millisecond, "slow"},
+		{"just within the limit", 4 * time.Second, 0, 2500 * time.Millisecond, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			w := newLinkWorld(t)
+			w.links.hold = test.hold
+			document := w.texts[1]
+			w.withoutTriggers(t, func() { w.linkBlocks(t, document, "LNK", 9, 9) })
+			w.save(t, `delete from refs_forms_owed`)
+			w.save(t, `create sequence queued`)
+			w.save(t, fmt.Sprintf(`create function slow_queue() returns trigger language plpgsql as $$ begin perform nextval('public.queued'), pg_sleep(%f); return new; end $$`, test.queue.Seconds()))
+			w.save(t, `create trigger slow_queue before insert on refs_forms_owed for each row execute function slow_queue()`)
+			w.save(t, fmt.Sprintf(`create or replace function public.text_links_large(of_kind text, of_id uuid) returns boolean language plpgsql
+				as $$ begin perform pg_sleep(%f); return false; end $$`, test.copy.Seconds()))
+			step := w.begin(t)
+			next, texts, _, err := w.links.Fill(t.Context(), step, []byte(`{"walk": "documents"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var place textLinksFillPlace
+			if err := json.Unmarshal(next, &place); err != nil {
+				t.Fatal(err)
+			}
+			var want []store.OpenTableCopyItem
+			if test.left != "" {
+				want = append(want, leftToAgain(document, test.left))
+			}
+			if texts != 1-len(want) || !slices.Equal(place.Left, want) {
+				t.Errorf("the step copied %d texts and leaves %v, want %v", texts, place.Left, want)
+			}
+			if queued := w.lines(t, `select last_value::text from queued where is_called`); !slices.Equal(queued, []string{"1"}) {
+				t.Errorf("the step queued the document %q times, want once", queued)
+			}
+			w.exec(t, step, `select pg_sleep(2)`)
+		})
+	}
 }
 
 // Control: a fill that lets the function leave the large texts marks both in one transaction.

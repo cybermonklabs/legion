@@ -18,7 +18,7 @@ import { historyLogKey } from "./history-log";
 import { IssuePins } from "./IssuePins";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { SHOW_MORE } from "./show-more-fixture";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueCommentsQuery } from "./useIssueTree";
 
 const KEY = "CORE-1";
 
@@ -50,7 +50,6 @@ test("a pinned comment that quotes two paragraphs is drawn by the first paragrap
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
   client.setQueryData(issueCommentsQuery(KEY).queryKey, [comment]);
-  client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
   const view = render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
@@ -76,7 +75,6 @@ test("a pin of an event its reader may no longer see draws no words of it and sa
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
   client.setQueryData(issueCommentsQuery(KEY).queryKey, []);
-  client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
   client.setQueryData(historyLogKey(KEY), {
     pageParams: [null],
     pages: [
@@ -118,7 +116,6 @@ test("after the connection is lost, an event pin says that its words load until 
   });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
   client.setQueryData(issueCommentsQuery(KEY).queryKey, []);
-  client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
   const updated = (title: string) =>
     ({
       actor: { id: "alice", kind: "user" },
@@ -195,7 +192,6 @@ test("after the connection is lost, one refused batch of event pins leaves the o
   });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
   client.setQueryData(issueCommentsQuery(KEY).queryKey, []);
-  client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
   const updated = (id: number) =>
     ({
       actor: { id: "alice", kind: "user" },

@@ -61,8 +61,10 @@ type Listed struct {
 type Stores interface {
 	// Row is a session's stored row, the zero one where none stands.
 	Row(ctx context.Context, session string) (native.FanoutRow, error)
-	// Recorded are the finished entries in a session's record, and none where it has no record.
-	Recorded(ctx context.Context, session string) ([]Listed, error)
+	// Recorded are the finished entries in a session's record that count in log. Where the record names entries and none
+	// counts, or is not compared with the log yet, they are the log's newest one. They are none where a compared session
+	// has no record.
+	Recorded(ctx context.Context, session string, log look.Ancestry) ([]Listed, error)
 	// Leads are the other sessions whose replacement chain can lead to a session, or could once, and beside
 	// ErrListUnreadable those of them that it could read.
 	Leads(ctx context.Context, session string) ([]string, error)
@@ -126,7 +128,7 @@ func (w *Walker) At(ctx context.Context, session string, mark native.FanoutBehin
 			if i := slices.IndexFunc(v.known, func(e Listed) bool { return e.Entry.WriteID == entry.WriteID }); i >= 0 {
 				entry.StoredAt = v.known[i].Entry.StoredAt
 			}
-			entry.FirstSeq, entry.Seq = cmp.Or(entry.FirstSeq, mark.ListLogSeq), mark.ListCountFrom
+			entry.FirstSeq, entry.Seq, entry.OwnSeq = cmp.Or(entry.FirstSeq, mark.ListLogSeq), mark.ListCountFrom, mark.ListLogSeq
 			entries = append(entries, entry)
 			follow(entry)
 			continue
@@ -212,7 +214,7 @@ func (w *walk) readKnown(ctx context.Context) error {
 	if w.row, err = w.stores.Row(ctx, w.name); err != nil {
 		return err
 	}
-	recorded, err := w.stores.Recorded(ctx, w.name)
+	recorded, err := w.stores.Recorded(ctx, w.name, w.ancestry)
 	if err != nil {
 		return err
 	}
@@ -287,7 +289,7 @@ func first(e Listed) uint64 { return cmp.Or(e.Entry.FirstSeq, e.Entry.Seq) }
 
 func inForce(e Listed, from uint64) *route.ListEntry {
 	entry := e.Entry
-	entry.FirstSeq = first(e)
+	entry.FirstSeq, entry.OwnSeq = first(e), e.Entry.Seq
 	entry.Seq = min(from, entry.FirstSeq)
 	return &entry
 }

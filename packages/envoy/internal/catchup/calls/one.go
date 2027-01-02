@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/copies"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/cicopy"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -164,7 +165,7 @@ func follows(own lists.State, names ...string) bool {
 }
 
 func (o *oneCall) inLog(ctx context.Context, log stores.Identity) (bus.StreamValue, bool, error) {
-	if o.asked.LogID != log.Name {
+	if !sameEntry(log, mailrules.LogPosition{LogID: o.asked.LogID, LogSeq: o.asked.LogSeq}) {
 		return bus.StreamValue{}, false, nil
 	}
 	return o.twice(ctx, "the reference is unread in the log", func() (bus.StreamValue, error) {

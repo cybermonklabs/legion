@@ -38,8 +38,8 @@ type TakenNames struct {
 	Stands  bool
 }
 
-// OpenNames lets a session take names again once its own list stands: its new one after a handover, or its old one where
-// the handover never came, as LeftClosed says. Nobody has counted a name of unfinished that n lacks, since it came while
+// OpenNames lets a session take names again once its own list stands after a handover, or where the handover never
+// came, as LeftClosed says. Nobody has counted a name of unfinished that n lacks, since it came while
 // n was closed: it goes in as the oldest, or counts in LeftOut and stands in out where there is no room. Without room one
 // of stated is passed over, since TakeNames takes it. now is the time of the first name.
 func OpenNames(own string, n Names, unfinished, stated []string, now int64) (next Names, out []string, write bool) {
@@ -80,11 +80,11 @@ func CloseNames(n Names, entry uint64) Names {
 	return n
 }
 
-// LeftClosed says that the handover for which n was closed never came: the session's own list still is its last entry,
-// and n was written more than a minute before now, while no takeover runs that long. now is a time before n was read, and
-// last was read after n, so that a handover that came late would stand there.
+// LeftClosed says that the handover for which n was closed never came: the session's last entry is another one, its
+// list or an end, or it has none, and n was written more than a minute before now, while no takeover runs that long.
+// now is a time before n was read, and last was read after n, so that a handover that came late would stand there.
 func LeftClosed(n Names, last *ListEntry, writtenAt, now int64) bool {
-	return n.ClosedAt != 0 && last != nil && last.Kind == "list" && now-writtenAt > takeoverOverMS
+	return n.ClosedAt != 0 && (last == nil || last.Kind != "handover") && now-writtenAt > takeoverOverMS
 }
 
 // NamesTaken is what became of the names. Open is false where they were closed: then nothing was taken.

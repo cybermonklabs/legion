@@ -1,7 +1,9 @@
 package session
 
 import (
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -456,6 +458,78 @@ func TestAFrontGapIsToldUnderItsOwnKeyWithEachLossBehindIt(t *testing.T) {
 	}
 }
 
+func noFrontAnswered(ExpiryKey) bool { return false }
+
+func reportUnder(e *KnownExpiry, key ExpiryKey) *ExpiryReport {
+	for _, report := range e.Reports {
+		if report.Key == key {
+			return &report
+		}
+	}
+	return nil
+}
+
+func TestAFrontGapThatItsFrameTellsLeavesTheRestOfTheRecordToBeTold(t *testing.T) {
+	t.Parallel()
+	front := func(sequence uint64) ExpiryKey {
+		return ExpiryKey{StreamID: FrontKeyStream(positionStream), Sequence: sequence}
+	}
+	first, second := front(9), front(12)
+	reported := func(fronts ...ExpiryKey) KnownExpiry {
+		var e KnownExpiry
+		for _, gone := range fronts {
+			e.ReportFront(anyExpiryAccess, gone, false, time.Time{})
+		}
+		return e
+	}
+	withLoss := KnownExpiry{}
+	withLoss.Lose(positionMail(3, positionAge))
+	withLoss.ReportFront(anyExpiryAccess, first, false, time.Time{})
+	for _, row := range []struct {
+		name    string
+		record  KnownExpiry
+		fronts  []ExpiryKey
+		pending bool
+		aside   []ExpiryKey
+		losses  int
+	}{
+		{"no front that a frame tells", reported(first), nil, true, nil, 0},
+		{"the one front", reported(first), []ExpiryKey{first}, false, []ExpiryKey{first}, 0},
+		{"both fronts", reported(first, second), []ExpiryKey{second, first}, false, []ExpiryKey{first, second}, 0},
+		{"one front of two", reported(first, second), []ExpiryKey{second}, true, []ExpiryKey{second}, 0},
+		{"a front whose report took in a loss", withLoss, []ExpiryKey{first}, true, []ExpiryKey{first}, 1},
+		{"a front that the record does not hold", reported(first), []ExpiryKey{second}, true, nil, 0},
+		{"a front whose report is not written yet", KnownExpiry{Notices: []ExpiryKey{first}}, []ExpiryKey{first}, false, []ExpiryKey{first}, 0},
+		{"another front whose report is not written yet", KnownExpiry{Notices: []ExpiryKey{first}}, []ExpiryKey{second}, true, nil, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if pending := row.record.PendingBeside(row.fronts); pending != row.pending {
+				t.Errorf("beside %+v the record %+v is pending %t, want %t", row.fronts, row.record, pending, row.pending)
+			}
+			e := row.record
+			report, fresh := e.ReportBeside(row.fronts, noFrontAnswered, anyExpiryAccess, ExpiryReportKey(7), time.Time{})
+			if told := report != nil; told != row.pending {
+				t.Fatalf("beside %+v the session is told %+v, want a notice: %t", row.fronts, report, row.pending)
+			}
+			if row.losses > 0 && (!fresh || len(report.Losses) != row.losses || len(report.Notices) != 0) {
+				t.Errorf("the notice beside the front is %+v (new: %t), want a new one of %d losses alone", report, fresh, row.losses)
+			}
+			for _, gone := range row.aside {
+				if report != nil && report.Key == gone {
+					t.Errorf("the session is told the front %+v, which its frame tells", gone)
+				}
+				want, got := reportUnder(&row.record, gone), reportUnder(&e, gone)
+				if want != nil {
+					want.Losses = want.Losses[:0]
+				}
+				if !reflect.DeepEqual(got, want) || !slices.Contains(e.Notices, gone) {
+					t.Errorf("the front %+v goes back with the report %+v, want %+v: a loss has one report; the record holds %+v", gone, got, want, e)
+				}
+			}
+		})
+	}
+}
+
 func TestALossIsToldWhereTheRelayRestartsDuringTheJudgement(t *testing.T) {
 	t.Parallel()
 	at := func(created time.Duration, position bus.SessionPosition, later time.Duration) bus.SessionPosition {
@@ -633,6 +707,364 @@ func TestAFrontGapWrittenAfterItsAnswerHoldsBackNoLaterLoss(t *testing.T) {
 			e.Lose(positionMail(11, positionAge))
 			if report, _ := e.Report(anyExpiryAccess, ExpiryReportKey(2), time.Time{}); (report != nil) != answered {
 				t.Fatalf("the later loss is told: %t, want %t, since the session has answered a message after the notice: %+v", report != nil, answered, e)
+			}
+		})
+	}
+}
+
+func positionFront(sequence uint64) ExpiryKey {
+	return ExpiryKey{StreamID: FrontKeyStream(positionStream), Sequence: sequence}
+}
+
+func toldAnHourAfterConfirming(e *KnownExpiry, front ExpiryKey, first uint64) *ExpiryReport {
+	e.Confirm(front)
+	e.Answer(ExpiryKey{})
+	later := positionRead(first, ExpiryProof{})
+	later.Now = positionNow.Add(ExpiryLossPatience)
+	e.Reconcile(later)
+	report, _ := e.Report(anyExpiryAccess, ExpiryReportKey(8), time.Time{})
+	return report
+}
+
+func TestALossThatARegistrationFindsBesideAFrontReportHasANoticeOfItsOwn(t *testing.T) {
+	t.Parallel()
+	gone := positionFront(4)
+	e := &KnownExpiry{StreamID: positionStream, Open: openAfter(2, positionAge)}
+	e.Reconcile(positionRead(5, ExpiryProof{}))
+	e.ReportFront(anyExpiryAccess, gone, false, time.Time{})
+	before := reportUnder(e, gone)
+	if before == nil || len(before.Losses) != 1 {
+		t.Fatalf("UNKNOWN: the front is reported by %+v, want it with the possible loss before it", before)
+	}
+	e.Reconcile(positionRead(6, ExpiryProof{}))
+	if report, _ := e.ReportBeside([]ExpiryKey{gone}, noFrontAnswered, anyExpiryAccess, ExpiryReportKey(7), time.Time{}); report != nil {
+		t.Fatalf("the registration tells %+v, want nothing: the possible losses are due in an hour", report)
+	}
+	if after := reportUnder(e, gone); !reflect.DeepEqual(after, before) {
+		t.Errorf("the front goes back with the report %+v, want what it covered before, %+v", after, before)
+	}
+	if report := toldAnHourAfterConfirming(e, gone, 6); report == nil || !slices.Equal(report.Losses, []ExpiryKey{{StreamID: AfterKeyStream(positionStream), Sequence: 5}}) {
+		t.Errorf("after the confirmation of the front the session is told %+v, want the possible loss at 5; the record holds %+v", report, e)
+	}
+}
+
+func TestAFrontReportThatIsWrittenAfterTheFrontMovedStandsForNoLoss(t *testing.T) {
+	t.Parallel()
+	for name, gone := range map[string]ExpiryKey{"the stream's front": positionFront(4), "a relay's own start": *StartKey(positionStream, positionNow)} {
+		for _, moved := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, moved: %t", name, moved), func(t *testing.T) {
+				t.Parallel()
+				e := &KnownExpiry{StreamID: positionStream, Open: openAfter(2, positionAge)}
+				if gone != positionFront(4) {
+					e.Confirm(positionFront(4))
+				}
+				first := uint64(5)
+				if moved {
+					first++
+				}
+				e.Reconcile(positionRead(first, ExpiryProof{}))
+				e.ReportFront(anyExpiryAccess, gone, false, time.Time{})
+				if report, fresh := e.Report(anyExpiryAccess, ExpiryReportKey(7), time.Time{}); report == nil || fresh || report.Key != gone {
+					t.Fatalf("beside the frame that carries the gap the session is told %+v (new: %t), want the notice under %+v", report, fresh, gone)
+				}
+				if report := toldAnHourAfterConfirming(e, gone, first); (report != nil) != moved {
+					t.Fatalf("after the confirmation of the gap through 4, with the front at %d at its write, the session is told %+v, want a notice of the possible loss: %t", first, report, moved)
+				}
+			})
+		}
+	}
+}
+
+func markedMail(sequence uint64) ExpiryCandidate {
+	mail := positionMail(sequence, positionAge)
+	mail.Shown = &ExpiryDelivery{Created: positionNow, Number: sequence}
+	return mail
+}
+
+func walkedRead(first, walked uint64) ExpiryRead {
+	read := positionRead(first, ExpiryProof{})
+	read.NotedFrom, read.NotedThrough = 1, walked
+	return read
+}
+
+func TestAFrontReportThatIsWrittenAfterTheFrontMovedStandsForALossThatEndsInItsGap(t *testing.T) {
+	t.Parallel()
+	passed := func(messages ...ExpiryCandidate) func(e *KnownExpiry) {
+		return func(e *KnownExpiry) {
+			for _, message := range messages {
+				e.Pass(message)
+			}
+		}
+	}
+	ofOtherRights := notedMail(5, positionAge)
+	ofOtherRights.AccessFacts.Projects = []string{"B"}
+	for _, row := range []struct {
+		name     string
+		first    uint64
+		record   func(e *KnownExpiry)
+		hidden   bool
+		reported []uint64
+		later    []uint64
+	}{
+		{"before the front moves", 5, passed(notedMail(4, positionAge)), false, []uint64{4}, nil},
+		{"a message that the walk named", 6, passed(notedMail(4, positionAge)), false, []uint64{4}, nil},
+		{"a message that was shown again", 6, func(e *KnownExpiry) {
+			e.Pass(notedMail(4, positionAge))
+			e.Show(markedMail(4))
+		}, false, []uint64{4}, nil},
+		{"a message behind an open set of its rights", 6, func(e *KnownExpiry) {
+			e.Open = openAfter(2, positionAge)
+			e.Pass(notedMail(4, positionAge))
+		}, false, []uint64{4}, nil},
+		{"a message with another behind it that is still stored", 6, passed(notedMail(4, positionAge), notedMail(6, positionAge)), false, []uint64{4}, nil},
+		{"a message and one after the gap of other rights", 6, passed(notedMail(4, positionAge), ofOtherRights), false, []uint64{4}, []uint64{5}},
+		{"a message after the gap alone", 6, passed(notedMail(5, positionAge)), false, nil, []uint64{5}},
+		{"a message that the session may not read", 6, passed(notedMail(4, positionAge)), true, nil, []uint64{4}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			gone := positionFront(4)
+			e := &KnownExpiry{StreamID: positionStream}
+			row.record(e)
+			e.Reconcile(walkedRead(row.first, row.first-1))
+			e.ReportFront(func(ExpiryAccessFacts) bool { return !row.hidden }, gone, false, time.Time{})
+			if reported := reportedBy(t, e, gone); !slices.Equal(reported, row.reported) {
+				t.Errorf("the gap through 4, with the front at %d at its write, stands for the losses at %v, want %v", row.first, reported, row.reported)
+			}
+			var later []uint64
+			if report := toldAnHourAfterConfirming(e, gone, row.first); report != nil {
+				later = sequencesOf(report.Losses)
+			}
+			if !slices.Equal(later, row.later) {
+				t.Errorf("after the confirmation of the gap through 4 the session is told of %v, want %v", later, row.later)
+			}
+		})
+	}
+}
+
+func sequencesOf(losses []ExpiryKey) []uint64 {
+	var sequences []uint64
+	for _, loss := range losses {
+		sequences = append(sequences, loss.Sequence)
+	}
+	return sequences
+}
+
+func reportedBy(t *testing.T, e *KnownExpiry, front ExpiryKey) []uint64 {
+	t.Helper()
+	report := reportUnder(e, front)
+	if report == nil {
+		t.Fatalf("UNKNOWN: the record holds the reports %+v, want one under %+v", e.Reports, front)
+	}
+	return sequencesOf(report.Losses)
+}
+
+func TestAFrontReportLeavesALossToBeToldThatCanStandForMailAfterItsGap(t *testing.T) {
+	t.Parallel()
+	named, unnamed := notedMail(4, positionAge), positionMail(4, positionAge)
+	notedSince := walkedRead(6, 5)
+	notedSince.NotedFrom = 6
+	caughtUp := walkedRead(6, 7)
+	caughtUp.Proof = ExpiryProof{From: 10, Through: 12, At: positionNow, CaughtUp: true}
+	stored := func(t *testing.T, e *KnownExpiry) {
+		t.Helper()
+		record, err := json.Marshal(e)
+		if err != nil {
+			t.Fatalf("UNKNOWN: encode the record: %v", err)
+		}
+		*e = KnownExpiry{}
+		if err := json.Unmarshal(record, e); err != nil {
+			t.Fatalf("UNKNOWN: decode the record: %v", err)
+		}
+	}
+	for _, row := range []struct {
+		name   string
+		lost   uint64
+		record func(e *KnownExpiry)
+		read   ExpiryRead
+		then   func(t *testing.T, e *KnownExpiry)
+	}{
+		{"a later message that is named behind it has left too", 4, func(e *KnownExpiry) {
+			e.Pass(named)
+			e.Pass(notedMail(5, positionAge))
+		}, walkedRead(6, 5), nil},
+		{"it takes in a later loss", 4, func(e *KnownExpiry) {
+			e.Pass(named)
+			e.Show(markedMail(4))
+			e.Pass(notedMail(5, positionAge))
+		}, walkedRead(6, 5), nil},
+		{"it takes in a later loss of which the last message is not known", 4, func(e *KnownExpiry) {
+			e.Pass(named)
+			e.Show(markedMail(4))
+			e.Pass(positionMail(5, positionAge))
+		}, walkedRead(6, 5), nil},
+		{"it takes in a later loss, and its own last message is not known", 3, func(e *KnownExpiry) {
+			e.Pass(positionMail(3, positionAge))
+			e.Show(markedMail(3))
+			e.Pass(named)
+		}, walkedRead(6, 5), nil},
+		{"it is lost once more, and the last message is not known", 4, func(e *KnownExpiry) { e.Pass(named) }, walkedRead(6, 5), func(_ *testing.T, e *KnownExpiry) { e.Lose(unnamed) }},
+		{"it takes in mail from before the start of the session's consumer", 4, func(e *KnownExpiry) {
+			e.Pass(named)
+			e.Pass(notedMail(7, positionAge))
+		}, caughtUp, nil},
+		{"the walk stands behind a message that has left", 4, func(e *KnownExpiry) { e.Pass(named) }, walkedRead(6, 4), nil},
+		{"a walker that notes nothing passed the mail behind it", 4, func(e *KnownExpiry) { e.Pass(named) }, notedSince, nil},
+		{"nothing says how far the walk has noted", 4, func(e *KnownExpiry) { e.Pass(named) }, positionRead(6, ExpiryProof{}), nil},
+		{"the walk has not noted what waits behind it", 4, func(e *KnownExpiry) { e.Pass(unnamed) }, walkedRead(6, 5), nil},
+		{"more messages wait behind it than the record names", 4, func(e *KnownExpiry) {
+			e.Pass(named)
+			for behind := range uint64(ExpiryBehindMost + 1) {
+				e.Pass(notedMail(7+behind, positionAge))
+			}
+		}, walkedRead(6, 40), nil},
+		{"a shown message with an open set beside it", 4, func(e *KnownExpiry) {
+			e.Pass(unnamed)
+			e.Show(markedMail(4))
+		}, walkedRead(6, 5), nil},
+		{"an older message took the place of the one behind it, and was answered", 4, func(e *KnownExpiry) {
+			e.Pass(named)
+			e.Pass(notedMail(5, positionAge))
+			e.Show(markedMail(4))
+			older := positionMail(3, positionAge)
+			e.Pass(older)
+			e.Answer(older.Key())
+		}, walkedRead(6, 5), nil},
+		{"another write found it", 4, func(e *KnownExpiry) { e.Pass(named) }, walkedRead(6, 5), stored},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			gone := positionFront(4)
+			e := &KnownExpiry{StreamID: positionStream}
+			row.record(e)
+			e.Reconcile(row.read)
+			if row.then != nil {
+				row.then(t, e)
+			}
+			if !slices.Equal(lossesOf(e), []uint64{row.lost}) {
+				t.Fatalf("UNKNOWN: the record holds the losses at %v, want the one at %d", lossesOf(e), row.lost)
+			}
+			e.ReportFront(anyExpiryAccess, gone, false, time.Time{})
+			if reported := reportedBy(t, e, gone); len(reported) > 0 {
+				t.Errorf("the gap through 4 stands for the losses at %v, want none: the one at %d can stand for mail that left after the frame", reported, row.lost)
+			}
+			if report := toldAnHourAfterConfirming(e, gone, row.read.First); report == nil || !slices.Equal(sequencesOf(report.Losses), []uint64{row.lost}) {
+				t.Errorf("after the confirmation of the gap through 4 the session is told %+v, want the loss that stands for the mail after it", report)
+			}
+		})
+	}
+}
+
+func TestAFrontThatTheSessionConfirmedBeforeItsReportLeavesItsLossesToBeTold(t *testing.T) {
+	t.Parallel()
+	other := ExpiryKey{StreamID: "an-earlier-report", Sequence: 1}
+	for _, row := range []struct {
+		name      string
+		confirmed ExpiryKey
+		stays     bool
+	}{
+		{"it confirmed that front", positionFront(4), false},
+		{"it confirmed a later front", positionFront(6), false},
+		{"it confirmed another notice", other, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := &KnownExpiry{StreamID: positionStream}
+			e.Lose(positionMail(2, positionAge))
+			e.Reports = []ExpiryReport{{Key: other, Losses: []ExpiryKey{positionMail(2, positionAge).Key()}}}
+			e.Lose(positionMail(3, positionAge))
+			e.ReportFront(anyExpiryAccess, positionFront(4), false, time.Time{})
+			before, fronts := reportUnder(e, positionFront(4)), []ExpiryKey{positionFront(4)}
+			if before == nil || !slices.Equal(before.Losses, []ExpiryKey{positionMail(3, positionAge).Key()}) {
+				t.Fatalf("UNKNOWN: the front is reported by %+v, want it with the loss of 3", before)
+			}
+			e.ConfirmBeside(fronts, row.confirmed)
+			after := reportUnder(e, positionFront(4))
+			if row.stays {
+				if !reflect.DeepEqual(after, before) || !e.Told || !slices.Equal(lossesOf(e), []uint64{3}) {
+					t.Fatalf("after the confirmation of %+v the record holds %+v, want the front with its loss, and the wait for a further notice", row.confirmed, e)
+				}
+				return
+			}
+			if after != nil || slices.Contains(e.Notices, positionFront(4)) {
+				t.Errorf("after the confirmation of %+v the record still holds the front: %+v", row.confirmed, e)
+			}
+			e.Confirm(other)
+			if report, fresh := e.ReportBeside(fronts, noFrontAnswered, anyExpiryAccess, ExpiryReportKey(7), time.Time{}); !fresh || !slices.Equal(report.Losses, before.Losses) {
+				t.Errorf("the session is told %+v (new: %t), want the loss of 3, which its confirmation did not name", report, fresh)
+			}
+		})
+	}
+}
+
+func TestTheWaitForAFurtherNoticeBesideAFrontThatItsFrameTells(t *testing.T) {
+	t.Parallel()
+	gone := positionFront(9)
+	for _, row := range []struct {
+		name     string
+		replaced bool
+		lost     bool
+		told     bool
+		answered bool
+		want     bool
+	}{
+		{"the session has answered nothing since", false, false, true, false, true},
+		{"the session has answered since", false, false, true, true, false},
+		{"the wait was over before", false, false, false, false, false},
+		{"a new notice is told", false, true, false, false, true},
+		{"a new notice is told, and the session has answered the front's frame", false, true, true, true, true},
+		{"a new notice is told on a record that was replaced unread", true, false, false, false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := &KnownExpiry{StreamID: positionStream}
+			if row.replaced {
+				e = e.replacedUnread(3)
+			}
+			e.ReportFront(anyExpiryAccess, gone, false, time.Time{})
+			if row.lost {
+				e.Lose(positionMail(11, positionAge))
+			}
+			e.Told = row.told
+			report, fresh := e.ReportBeside([]ExpiryKey{gone}, func(front ExpiryKey) bool { return row.answered && front == gone }, anyExpiryAccess, ExpiryReportKey(7), time.Time{})
+			if want := row.lost || row.replaced; (report != nil) != want || fresh != want {
+				t.Fatalf("beside the front the session is told %+v (new: %t), want a new notice: %t", report, fresh, want)
+			}
+			if reportUnder(e, gone) == nil {
+				t.Errorf("the record holds the reports %+v, want the front's back", e.Reports)
+			}
+			if e.Told != row.want {
+				t.Errorf("the record says that the session waits for its answer before a further notice: %t, want %t", e.Told, row.want)
+			}
+		})
+	}
+}
+
+func TestTheWaitForAFurtherNoticeEndsOnceTheSessionHasAnsweredEachFront(t *testing.T) {
+	t.Parallel()
+	earlier, later := positionFront(9), positionFront(12)
+	for _, row := range []struct {
+		name     string
+		answered []ExpiryKey
+		want     bool
+	}{
+		{"neither", nil, true},
+		{"the earlier one alone", []ExpiryKey{earlier}, true},
+		{"the later one alone", []ExpiryKey{later}, true},
+		{"both", []ExpiryKey{earlier, later}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := &KnownExpiry{StreamID: positionStream}
+			e.ReportFront(anyExpiryAccess, earlier, false, time.Time{})
+			e.ReportFront(anyExpiryAccess, later, false, time.Time{})
+			if !e.Told || reportUnder(e, earlier) == nil || reportUnder(e, later) == nil {
+				t.Fatalf("UNKNOWN: the record holds %+v, want both fronts reported and the wait for a further notice", e)
+			}
+			if report, _ := e.ReportBeside([]ExpiryKey{earlier, later}, func(front ExpiryKey) bool { return slices.Contains(row.answered, front) }, anyExpiryAccess, ExpiryReportKey(7), time.Time{}); report != nil {
+				t.Fatalf("beside the fronts the session is told %+v, want nothing", report)
+			}
+			if e.Told != row.want {
+				t.Errorf("the record says that the session waits for its answer before a further notice: %t, want %t", e.Told, row.want)
 			}
 		})
 	}

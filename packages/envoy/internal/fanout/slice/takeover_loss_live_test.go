@@ -15,7 +15,10 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/look"
+	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -142,6 +145,73 @@ func TestANewOwnerComparesEachNumberThatItsStoresName(t *testing.T) {
 				t.Errorf("the new owner read %d messages that nothing names between message %d and the place", n, below)
 			}
 		})
+	}
+}
+
+func (r *rig) recorded(seq uint64, change func(*route.ListEntry)) {
+	r.keeping.Lock()
+	defer r.keeping.Unlock()
+	for i := range r.stored {
+		if r.stored[i].Entry.Seq == seq {
+			change(&r.stored[i].Entry)
+		}
+	}
+}
+
+func TestAListGoesByItsWriteAndNotByTheTimeOfItsRecord(t *testing.T) {
+	r := newRig(t)
+	r.servedOnce(1)
+	session := r.name(1)
+	takes := func(what string) (Start, native.FanoutSign) {
+		t.Helper()
+		taken := r.takingBy(Config{Slice: r.slice, RecordsID: fanouttest.FixtureRecordsID, RetryEvery: 20 * time.Millisecond}, r.takeover(what))
+		if note, _ := r.notedBefore(r.goesOn(taken)); note.Seq != 0 {
+			return Start{}, note
+		}
+		return testwait.Receive(t, what, taken), native.FanoutSign{}
+	}
+	serves := func(what string) {
+		t.Helper()
+		start, note := takes(what)
+		if note.Seq != 0 {
+			t.Fatalf("%s: every slice stops at the note %+v, and the log lost nothing", what, note)
+		}
+		run := r.runner(start, nil)
+		run.begin()
+		seq := r.mail(session, what)
+		r.passed(seq)
+		r.untilCopied(session, seq)
+		run.stop()
+	}
+	list := r.list(session)
+	early := r.storedAt(bus.Stream, list).Add(-5 * time.Millisecond).UnixNano()
+	r.recorded(list, func(e *route.ListEntry) { e.StoredAt = early })
+	before := r.place()
+	serves("a list that was stored while nobody owned the slice")
+	row, _ := r.row(session)
+	row.List.StoredAt = early
+	r.store(session, row)
+	r.forget(r.placeKey())
+	serves("a row with such a time where the place is lost")
+	r.putPlace(before)
+	r.standsBehind(session, native.FanoutBehind{
+		LogID: r.logID, LogSeq: list, LogAt: early, List: r.entriesNow()[1].Raw, ListLogSeq: list, ListLogID: r.logID, ListWriteID: writeID(1),
+		ListCountFrom: list, Change: 1, Reason: native.FanoutBehindCopiesInLine,
+	})
+	if _, note := takes("a mark at the list's own number with such a time"); note.Seq != 0 {
+		t.Errorf("a mark at the list's own number with such a time leaves the note %+v", note)
+	}
+	r.keeping.Lock()
+	lists := r.stored
+	r.stored = lists[:1]
+	r.keeping.Unlock()
+	if _, note := takes("a row whose list the records lack"); note.Seq != 0 {
+		t.Errorf("a row whose list the records lack leaves the note %+v", note)
+	}
+	r.stored = lists
+	r.recorded(list, func(e *route.ListEntry) { e.WriteID = writeID(9) })
+	if _, note := takes("a record whose number another message has"); note.Seq != list || note.WriteID != writeID(9) {
+		t.Errorf("a record whose number another message has leaves the note %+v, want message %d and write %s", note, list, writeID(9))
 	}
 }
 
@@ -338,10 +408,15 @@ func TestALostLogKeyGoesByTheMessageThatThePlacesName(t *testing.T) {
 	}
 	kept := rig.stores.Log.Now.Loss
 	logID := rig.logID
+	session := rig.name(0)
+	mark := rig.owedMark(session, own.LogSeq)
+	mark.LogID = look.Identity{Stream: rig.stores.Log.Now.Stream, Loss: lossBefore}.String()
+	rig.standsBehind(session, mark)
+	var start Start
 	taken := 0
 	take := func() native.FanoutLoss {
 		taken++
-		rig.take(fmt.Sprintf("owner-%d", taken))
+		start = rig.take(fmt.Sprintf("owner-%d", taken))
 		loss, _ := rig.loss(native.FanoutLossStoreLog)
 		return loss
 	}
@@ -364,15 +439,30 @@ func TestALostLogKeyGoesByTheMessageThatThePlacesName(t *testing.T) {
 		before    string
 		through   uint64
 		throughAt time.Time
+		// older is the log's stream in the newest copy of the mailboxes before, where these have a new identity.
+		older string
 	}{
-		{"the_same_message", streamBefore, stands, rig.storedAt(bus.Stream, stands), true, lossBefore, stands, rig.storedAt(bus.Stream, stands)},
-		{"the_same_message_under_the_first_value", "", stands, rig.storedAt(bus.Stream, stands), true, "", stands, rig.storedAt(bus.Stream, stands)},
-		{"ended_by_its_age", streamBefore, aged, time.Now().Add(-73 * time.Hour), true, lossBefore, 0, time.Time{}},
-		{"another_message", streamBefore, stands, old, false, kept, 0, time.Time{}},
-		{"no_message", streamBefore, stands + 10, old, false, kept, 0, time.Time{}},
+		{"the_same_message", streamBefore, stands, rig.storedAt(bus.Stream, stands), true, "", stands, rig.storedAt(bus.Stream, stands), ""},
+		{"the_same_message_under_the_first_value", "", stands, rig.storedAt(bus.Stream, stands), true, "", stands, rig.storedAt(bus.Stream, stands), ""},
+		{"ended_by_its_age", streamBefore, aged, time.Now().Add(-73 * time.Hour), true, lossBefore, 0, time.Time{}, ""},
+		{"another_message", streamBefore, stands, old, false, kept, 0, time.Time{}, ""},
+		{"no_message", streamBefore, stands + 10, old, false, kept, 0, time.Time{}, ""},
+		{"the_same_message_where_both_stores_were_lost", streamBefore, stands, rig.storedAt(bus.Stream, stands), true, "", stands, rig.storedAt(bus.Stream, stands), streamBefore},
+		{"the_same_message_where_the_mailboxes_alone_were_lost", streamBefore, stands, rig.storedAt(bus.Stream, stands), true, lossBefore, stands, rig.storedAt(bus.Stream, stands), rig.stores.Log.Now.Stream},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rig.in(t)
+			if c.older != "" {
+				recovered = rig.storedAs(rig.foreign(), native.CopyHeader{
+					MailboxID: identity, LogID: look.Identity{Stream: c.older, Loss: lossBefore}.String(), LogSeq: 1, LogTime: 1, ListSeq: 1,
+					MessageID: messageID, Kind: native.SessionMailCopyKindMessage, Change: 1,
+				})
+				mailboxes := &lossOf{info: logread.Info{LogID: rig.stores.Mailboxes.Now.Stream}}
+				kept = (&losses{mailboxes: mailboxes}).renewal(lossBefore)
+				logID = look.Identity{Stream: rig.stores.Log.Now.Stream, Loss: kept}.String()
+				own.LogID = logID
+				rig.storedAs(rig.foreign(), native.CopyHeader{MailboxID: rig.mailboxID, LogID: logID, LogSeq: 1, LogTime: 1, ListSeq: 1, MessageID: messageID, Kind: native.SessionMailCopyKindMessage, Change: 1})
+			}
 			comesFrom(c.stream)
 			rig.forget(key)
 			place := native.FanoutPlace{LogID: logID, LogSeq: c.seq, LogAt: c.at.UnixNano(), MailboxID: rig.mailboxID, MailboxSeq: rig.lastOf(native.MailboxStream), Began: &native.FanoutBegan{LogID: logID}}
@@ -388,6 +478,9 @@ func TestALostLogKeyGoesByTheMessageThatThePlacesName(t *testing.T) {
 			loss := take()
 			if (loss.Value == kept) != c.value || loss.Before != c.before || loss.Through != c.through || !c.throughAt.IsZero() && loss.At != uint64(c.throughAt.UnixMilli()) {
 				t.Fatalf("the places name message %d of %s, and the log's key is rebuilt as %+v; the copies name the value %s", c.seq, c.at, loss, kept)
+			}
+			if owed := start.Behind[session].OwesSince != 0; c.through != 0 && owed != (c.before == "") {
+				t.Fatalf("a session whose mark counts under %s is owed a gap: %v, want that where the log lost messages since", lossBefore, owed)
 			}
 			if again := take(); again != loss {
 				t.Fatalf("before the first copy under the value the next owner changed the key from %+v to %+v", loss, again)

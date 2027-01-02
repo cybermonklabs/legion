@@ -47,7 +47,7 @@ const ties = (() => {
   const migration = readFileSync(
     join(
       import.meta.dir,
-      "../../packages/envoy/internal/dispatch/store/migrations/20270102040000_graph_ties.up.sql"
+      "../../packages/envoy/internal/dispatch/store/migrations/20270102070000_graph_ties.up.sql"
     ),
     "utf8"
   );

@@ -381,8 +381,8 @@ export function AskRecipients({
               text={subscribersQuery.isError || followersUnread ? "" : reachCount}
             />
           </span>
-          <span className={opened ? "rotate-180 max-md:hidden" : "max-md:hidden"}>
-            <Icon name="chevron-down" />
+          <span className="max-md:hidden">
+            <Icon name={opened ? "chevron-up" : "chevron-down"} />
           </span>
         </button>
       ) : (

@@ -1,6 +1,7 @@
 package fanoutcmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,16 +33,19 @@ const (
 var (
 	errTakesNoLead = errors.New("it does not take the lead")
 	errLeadMoved   = errors.New("the lead moved during the read")
+	errElsewhere   = errors.New("the connection is not to it")
 )
 
 // side is one set of the hub's servers, its record, and the operator's login there. It calls only what the
 // operator may: that holds no information of the mailboxes or of fan-out's bucket, so no call may ask for
-// it first. mover is the login that moves a lead, which can be the operator's.
+// it first. mover is the login that moves a lead, which can be the operator's. alone is for the one server of a
+// hub that has no cluster.
 type side struct {
 	conn    *nats.Conn
 	mover   *nats.Conn
 	js      nats.JetStreamContext
 	servers []string
+	alone   bool
 	sets    []topology.ServerSet
 	record  record
 }
@@ -72,6 +76,14 @@ func (h hub) close() {
 			s.mover.Close()
 		}
 	}
+}
+
+// needs is how many servers the check has to ask.
+func (s *side) needs() int {
+	if s.alone {
+		return 1
+	}
+	return hubServers
 }
 
 func (s *side) mayHold(stream string) bool {
@@ -160,40 +172,53 @@ func (h hub) end(ctx context.Context, n note) error {
 	return bucket.refusal(err)
 }
 
-// identities gives what shows the present identities of the log and of the mailboxes, and the hub's time.
-func (h hub) identities(ctx context.Context) (signkey.Identities, hubClock, error) {
+// told is what the hub says of itself: what shows the present identities of the log and of the mailboxes, its
+// time, and the servers that hold the log. The operator may not ask which ones hold the mailboxes.
+type told struct {
+	present    signkey.Identities
+	clock      hubClock
+	logHolders []string
+}
+
+func (h hub) identities(ctx context.Context) (t told, err error) {
 	log, err := h.of(bus.Stream)
 	if err != nil {
-		return signkey.Identities{}, hubClock{}, err
+		return told{}, err
 	}
 	mail, err := h.of(native.MailboxStream)
 	if err != nil {
-		return signkey.Identities{}, hubClock{}, err
+		return told{}, err
 	}
 	var info jetstream.StreamInfo
 	if err := log.ask(ctx, "STREAM.INFO."+bus.Stream, nil, &info); err != nil {
-		return signkey.Identities{}, hubClock{}, fmt.Errorf("read the log's identity: %w", err)
+		return told{}, fmt.Errorf("read the log's identity: %w", err)
 	}
-	told := hubClock{told: info.TimeStamp, heard: time.Now()}
+	t.clock = hubClock{told: info.TimeStamp, heard: time.Now()}
 	if err := bus.AnsweredByLeader(info.Cluster, info.Config.Replicas); err != nil {
-		return signkey.Identities{}, hubClock{}, fmt.Errorf("read the log's identity: %w", err)
+		return told{}, fmt.Errorf("read the log's identity: %w", err)
 	}
-	present := signkey.Identities{LogStream: info.Config.Metadata[bus.StreamIDMetadataKey]}
-	if present.LogStream == "" || told.told.IsZero() {
-		return signkey.Identities{}, hubClock{}, errors.New("read the log's identity: the log's leader names no identity or no time")
+	if info.Cluster != nil {
+		t.logHolders = append(t.logHolders, info.Cluster.Leader)
+		for _, peer := range info.Cluster.Replicas {
+			t.logHolders = append(t.logHolders, peer.Name)
+		}
+	}
+	t.present.LogStream = info.Config.Metadata[bus.StreamIDMetadataKey]
+	if t.present.LogStream == "" || t.clock.told.IsZero() {
+		return told{}, errors.New("read the log's identity: the log's leader names no identity or no time")
 	}
 	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer cancel()
 	newest, err := mail.js.GetLastMsg(native.MailboxStream, native.SessionMailboxPrefix+">", nats.Context(ctx))
 	if errors.Is(err, nats.ErrMsgNotFound) {
-		return present, told, nil
+		return t, nil
 	}
 	if err != nil {
-		return signkey.Identities{}, hubClock{}, fmt.Errorf("read the newest session copy: %w", mail.refusal(err))
+		return told{}, fmt.Errorf("read the newest session copy: %w", mail.refusal(err))
 	}
-	present.LogID, present.MailboxID = newest.Header.Get(native.HeaderLogID), newest.Header.Get(native.HeaderMailboxID)
-	present.CopiedAt = newest.Time
-	return present, told, nil
+	t.present.LogID, t.present.MailboxID = newest.Header.Get(native.HeaderLogID), newest.Header.Get(native.HeaderMailboxID)
+	t.present.CopiedAt = newest.Time
+	return t, nil
 }
 
 // term is the time for which a server provably leads a stream.
@@ -201,6 +226,11 @@ type term struct {
 	s              *side
 	stream, server string
 	proven         time.Time
+}
+
+// isFinal says whether no further try follows err.
+func isFinal(err error) bool {
+	return errors.Is(err, errTakesNoLead) || errors.Is(err, errElsewhere) || errors.Is(err, nats.ErrPermissionViolation)
 }
 
 // lead gives server the lead of stream.
@@ -212,7 +242,7 @@ func (s *side) lead(ctx context.Context, stream, server string) (*term, error) {
 		if leads {
 			return &term{s: s, stream: stream, server: server, proven: asked}, nil
 		}
-		if errors.Is(err, nats.ErrPermissionViolation) {
+		if isFinal(err) {
 			return nil, err
 		}
 		var refused *nats.APIError
@@ -230,8 +260,16 @@ func (s *side) lead(ctx context.Context, stream, server string) (*term, error) {
 }
 
 // leads asks the leader of stream to hand the lead to server, and says whether server had it already. Only
-// the leader answers, and it refuses a hand-over to itself by these words, without a turn.
+// the leader answers, and it refuses a hand-over to itself by these words, without a turn. A server that stands
+// alone refuses every hand-over and is the only one that answers on its connections, so there the name of the
+// connection's server says it.
 func (s *side) leads(ctx context.Context, stream, server string) (bool, error) {
+	if s.alone {
+		if connected := s.conn.ConnectedServerName(); connected != server {
+			return false, fmt.Errorf("%w, but to %s", errElsewhere, cmp.Or(connected, "none"))
+		}
+		return true, nil
+	}
 	request := map[string]any{"placement": map[string]string{"preferred": server}}
 	err := ask(ctx, s.mover, "STREAM.LEADER.STEPDOWN."+stream, request, &struct{}{})
 	var refused *nats.APIError
@@ -259,7 +297,7 @@ func (t *term) prove(ctx context.Context) error {
 func (s *side) show(ctx context.Context, stream, server string, sign native.FanoutSign) (signkey.Shown, error) {
 	for {
 		shown, err := s.showInTerm(ctx, stream, server, sign)
-		if err == nil || errors.Is(err, errTakesNoLead) || errors.Is(err, nats.ErrPermissionViolation) {
+		if err == nil || isFinal(err) {
 			return shown, err
 		}
 		if paused := clock.Real().Sleep(ctx, askPause); paused != nil {

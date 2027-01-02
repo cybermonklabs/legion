@@ -7,6 +7,7 @@ import { type BrowserContext, expect, type Page, type Route, type Worker } from 
 import { devSignInPath } from "./api";
 import type { FakePushSubscription } from "./fake-push";
 import { tabTo } from "./focus";
+import { offerReload } from "./foot-floats";
 import { webDistOf } from "./harness-processes";
 import { afterPress, captureControl, expectRetainedFocus, holdRequests } from "./held-press";
 import {
@@ -1010,10 +1011,7 @@ pushTest.describe("behind a cookie gate", () => {
         await symlink(join(source, "push-label.js"), join(dest, "push-label.js"));
         await rig.restart(dest);
         await page.clock.setFixedTime(Date.now() + 61_000);
-        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-        await expect(
-          page.getByRole("status", { name: "A new version is available" })
-        ).toBeVisible();
+        await offerReload(page);
         expect(responses.some((row) => row.path === "/api/v2/dashboard-builds")).toBe(true);
         expect(responses.filter((row) => row.fromWorker)).toEqual([]);
         const reload = page.waitForEvent("load");

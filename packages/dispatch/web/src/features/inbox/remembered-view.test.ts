@@ -35,6 +35,7 @@ test("an explicit Inbox address wins even when it names a default value", () => 
     "?q=word",
     "?show=done",
     "?show=done&answered_by=you",
+    "?label=ops",
   ]) {
     const route = parseInboxSearch(search);
     expect(withRemembered(route, kept, search), search).toBe(route);
@@ -44,4 +45,13 @@ test("an explicit Inbox address wins even when it names a default value", () => 
 test("an empty saved view leaves the original route intact", () => {
   const route = {};
   expect(withRemembered(route, {})).toBe(route);
+});
+
+test("a saved view keeps its labels, and one saved before Labels keeps every field it had", () => {
+  expect(narrowingOf(parseInboxSearch("v=1&priority=P1&label=Frontend&label=ops"))).toEqual({
+    filters: { label: ["Frontend", "ops"], priority: ["P1"] },
+  });
+  const before = narrowingOf(parseInboxSearch("urgency=high&group=project"));
+  expect(before).toEqual(kept);
+  expect(withRemembered({}, before, "")).toEqual(kept);
 });

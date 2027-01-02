@@ -29,6 +29,12 @@ go_library(
     ],
 )
 
+filegroup(
+    name = "migrations",
+    srcs = glob(["migrations/*.up.sql"]),
+    visibility = ["//packages/daemon/internal/platform/pg/lockorder:__pkg__"],
+)
+
 # keep
 CHECKPOINT_TEST = "TestLoadReadsTheNewestCheckpointAndTheTailOnly"
 

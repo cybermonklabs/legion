@@ -223,7 +223,13 @@ test("the compiled theme gives contrast to registered pairs and document links, 
     })
   );
   const documentLink = "--color-prose-link";
-  const documentBackgrounds = ["--color-canvas", "--color-surface", "--color-page-paper"];
+  const documentBackgrounds = [
+    "--color-canvas",
+    "--color-surface",
+    "--color-page-paper",
+    "--color-callout-success",
+    "--color-surface-muted",
+  ];
   const candidates = new Set<string>([
     `text-${documentLink.slice("--color-".length)}`,
     ...documentBackgrounds.map((background) => `bg-${background.slice("--color-".length)}`),

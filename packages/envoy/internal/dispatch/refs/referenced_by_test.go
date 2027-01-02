@@ -287,7 +287,7 @@ func referencedByArmNames() []string {
 			names = append(names, arm.String())
 		}
 	}
-	for _, source := range []string{"artifact", "ask", "comment", "message", "block", "ask_block", "comment_block", "message_block"} {
+	for _, source := range []string{"artifact", "ask", "comment", "block", "ask_block", "comment_block"} {
 		names = append(names, referencedByLinkArmName(source))
 	}
 	for _, arm := range backlinkArms["issue"] {
@@ -342,7 +342,9 @@ func TestEveryArmThatPointsAtAnIssueFeedsTheReferencedByCandidates(t *testing.T)
 // (packages/dispatch/web/src/features/refs/referenced-by-keys.ts), matches the fixture's
 // recorded web key (`key`) and the oracle's key, and the key the candidate read gives a link from
 // its ids names the same grouping: two shapes share a resolved key exactly where they share a
-// candidate key. The document attached to the issue and its block are one source by both.
+// candidate key. The document attached to the issue and its block are one source by both. The
+// shape of a message's block is the web's alone to key: this build names such a block at the
+// message's comment.
 func TestReferencedBySourceKeysAreTheDrawnGroups(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("testdata/referenced-by-source-shapes.json")
@@ -398,6 +400,9 @@ func TestReferencedBySourceKeysAreTheDrawnGroups(t *testing.T) {
 	for _, shape := range fixture.Shapes {
 		if shape.Key == "" {
 			t.Fatalf("%s: fixture entry has no key", shape.Shape)
+		}
+		if parent := shape.Edge.Node.Parent; parent != nil && parent.Kind == string(ItemMessage) {
+			continue
 		}
 		got := keyOf(shape.Shape, shape.Edge)
 		if got.resolved != shape.Key {

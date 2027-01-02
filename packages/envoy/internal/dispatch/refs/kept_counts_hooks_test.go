@@ -41,9 +41,15 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 		}},
 		{"a comment's citation of a part added, edited and removed", func(w *keptWorld) {
 			m, part := w.ids.message, "ask/"+w.ids.ask+"#p1"
+			before := w.liveOfEach(w.ids.ask)
 			w.change(marks, func() {
 				w.write(keptLinks(`('comment', $1, 'b1', 'mentions', 'ask_block', $2)`), m, part)
 			})
+			for i, count := range w.liveOfEach(w.ids.ask) {
+				if count != before[i]+1 {
+					w.t.Fatalf("after a moved post cites a part of the ask, %+v counts %d, want %d: its citation counted once", w.readers[i], count, before[i]+1)
+				}
+			}
 			w.change(marks, func() {
 				w.write(`update text_links set to_id = 'ask/' || $2 || '#p9' where from_id = $1::uuid and to_id = $3`, m, w.ids.ask, part)
 			})

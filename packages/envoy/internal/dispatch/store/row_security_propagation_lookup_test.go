@@ -312,7 +312,7 @@ func TestAPropagationUpdatesEachChildTableOnce(t *testing.T) {
 		classes RowSecurityList
 		tables  []string
 	}{
-		{name: "content-stage0", classes: contentSQLRegistry()},
+		{name: "content-final", classes: contentFinalRegistry()},
 		{name: "content", classes: contentNewestRegistry()},
 		{name: "graph", classes: graphPropagationClasses(), tables: graphRowSecurityTables},
 	} {

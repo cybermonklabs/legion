@@ -143,7 +143,6 @@ export interface ExploreOptions {
   readonly length: number;
   readonly seed: number;
   readonly stopAt?: (finding: Finding) => boolean;
-  readonly isKnown?: (kept: Kept) => boolean;
   readonly open: () => Promise<ExploreRun>;
 }
 
@@ -843,7 +842,6 @@ export async function explore(options: ExploreOptions): Promise<Exploration> {
     const seen = await playRun(await options.open(), length, judgedFrom, next);
     played += 1;
     for (const kept of seen) {
-      if (options.isKnown?.(kept) === true) continue;
       const shortest = found[kept.invariant] ?? [];
       found[kept.invariant] = shortest;
       keepShortest(shortest, kept);

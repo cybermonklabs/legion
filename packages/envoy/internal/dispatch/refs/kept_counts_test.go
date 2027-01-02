@@ -63,16 +63,15 @@ func newKeptWorld(t *testing.T) *keptWorld {
 	w.workers = [2]*KeptCounts{{Pool: w.pools[0]}, {Pool: w.pools[1]}}
 	id := w.ids
 	w.replica(`
+		insert into projects (key, name, default_assignee) values ('KEPT', 'KEPT project', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank) values ('KEPT-1', 'KEPT', 1, 'Kept', '{"kind":"user","id":"alice"}', 'U');
 		insert into asks (id, issue_key, author, question) values
 			($1::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which way?'), ($2::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which other way?'),
 			($3::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which bare way?'), ($4::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which source?');
 		insert into comments (id, issue_key, author, body) values ($5::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'A comment.');
-		insert into messages (id, issue_key, author, body) values ($6::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'A message.');
 		insert into artifacts (id, slug, name, kind, created_by, ref_key, project_key) values ($8::uuid, 'doc', 'Doc', 'doc', '{}', 'KEPT/doc', 'KEPT');
 		insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
 			values ($5::uuid, 'b1', 'comment/' || $5 || '#b1', 1, 'paragraph', 's', 'e', 1, now());
-		insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
-			values ($6::uuid, 'b1', 'message/' || $6 || '#b1', 1, 'paragraph', 's', 'e', now(), now());
 		insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at) values
 			($1::uuid, 'p1', 'ask/' || $1 || '#p1', 1, 'question', 's', 'e', 1, now()),
 			($1::uuid, 'p2', 'ask/' || $1 || '#p2', 2, 'option', 's', 'e', 1, now()),
@@ -309,6 +308,15 @@ func (w *keptWorld) requireReached(ask, when string) {
 	if !reached {
 		w.t.Fatalf("%s, no mark of ask %s stands and no pending row reaches it: %s", when, ask, w.state())
 	}
+}
+
+func (w *keptWorld) liveOfEach(ask string) []int {
+	w.t.Helper()
+	counts := make([]int, len(w.readers))
+	for i, who := range w.readers {
+		counts[i] = w.live(w.pools[0], who, []string{ask})[ask]
+	}
+	return counts
 }
 
 func (w *keptWorld) narrowTrigger(table, name string, narrow func(definition string) string) {

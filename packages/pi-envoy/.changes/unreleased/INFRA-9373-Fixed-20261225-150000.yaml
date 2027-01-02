@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  When Dispatch refuses the take of a person's direct Send or Aside with `409 ACCEPT_WITHDRAWN`,
+  because a Stop of this session withdrew it first, the session shows the post neither as its
+  turn nor as a card. The take is sent once, nothing is posted to Dispatch, and the frame is
+  recorded delivered, so a replay of it shows nothing either. Every other refusal of a take still
+  leaves the post a card.
+time: 2026-12-25T15:00:00Z
+custom:
+  Issue: INFRA-9373

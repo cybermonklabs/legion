@@ -390,7 +390,7 @@ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []stri
 		`l.created_at`, `case when l.block_id = '' then coalesce(doc.ref_key, '') else '' end`, `text_links l `+linkSources, LinkedTo("l", `'issue'`, nodeIDParam))
 	add(referencedByArm{kind: `r.kind`, fromKind: graphstore.AddressKindSQL(`r.from_kind`, `r.from_id`), fromID: edgeFrom("r"), row: sourceLives("r")},
 		`r.at`, `''`, `(`+graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.kind, t.from_kind, t.from_id, t.at, t.legacy_source_seq, t.asserted`,
-			`t.to_kind = 'issue' and t.to_id = `+nodeIDParam+` and `+storeTie("t"))+`) r`, `r.asserted`)
+			`t.to_kind = 'issue' and t.to_id = `+nodeIDParam+` and `+storeTie("t"))+`) r`, `r.asserted and `+releaseOneEdge("r"))
 	return arms
 }
 
@@ -568,11 +568,8 @@ func referencedByItemBlockTest(kind ItemKind) sourceNodeTest {
 	tables, _ := kind.tables()
 	return func(own func() string) string {
 		where := ""
-		if kind == ItemMessage {
-			where = ` and t.issue_key is not null`
-		}
 		if issue := own(); issue != "" {
-			where += ` and t.issue_key is distinct from ` + issue
+			where = ` and t.issue_key is distinct from ` + issue
 		}
 		return `exists (select 1 from ` + tables.items + ` t where t.id = coalesce(e.item, (select b.` + tables.item + ` from ` + tables.blocks + ` b
 			where b.node_id = e.other_id and ` + itemBlockCurrent + `))` + kind.andOwned("t") + where + ` offset 0)`

@@ -114,16 +114,25 @@ export async function natsSeedFromEnvironment(
 const NO_NATS_SERVER = "Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL)";
 const NO_NATS_CONNECTION = "this session opens no NATS connection";
 
+interface NatsInbound {
+  readonly natsUrls: readonly string[];
+  readonly natsServersSetting: string;
+  readonly natsCredential: NatsCredential;
+  readonly nativeServers?: NatsServers | undefined;
+  readonly nativeServersLeftOut?: string | undefined;
+}
+
+interface InboundFault {
+  readonly off: string;
+  readonly noSessionNamed?: true;
+  readonly chosen?: undefined;
+}
+
 export type EnvoyInbound =
-  | {
-      readonly natsUrls: readonly string[];
-      readonly natsServersSetting: string;
-      readonly natsCredential: NatsCredential;
-      readonly nativeServers?: NatsServers | undefined;
-      readonly nativeServersLeftOut?: string | undefined;
-    }
+  | NatsInbound
   | { readonly relaySetting: string; readonly relayCredential: RequestCredential }
-  | { readonly off: string; readonly noSessionNamed?: true };
+  | InboundFault
+  | { readonly off: string; readonly chosen: true; readonly view: NatsInbound | InboundFault };
 
 export interface PathServers {
   readonly relay: NatsServers;
@@ -433,14 +442,10 @@ export async function envoySettings(
   } catch (error) {
     return offWithError(messageFor(error));
   }
-  let inbound: EnvoyInbound;
-  if (options.nats === false) inbound = { off: NO_NATS_CONNECTION };
-  else if (choice !== undefined && choice.value !== "nats" && choice.value !== "listener") {
-    inbound = { off: `${choice.source} is neither nats nor listener` };
-  } else if (choice?.value === "listener") {
-    inbound = listenerInbound(choice.source, natsSetting, credential ?? { noBrokerRoute }, session);
-  } else if (relayServers === undefined) inbound = { off: NO_NATS_SERVER };
-  else {
+  const natsInbound = async (
+    asksPath: RelayAlone | undefined
+  ): Promise<NatsInbound | InboundFault> => {
+    if (relayServers === undefined) return { off: NO_NATS_SERVER };
     try {
       const brokerOnly = codexThread !== undefined;
       const nativeServersLeftOut =
@@ -449,13 +454,13 @@ export async function envoySettings(
           : nativeListLeftOut(env, section, config.path);
       const tokens =
         path &&
-        relayAlone?.({
+        asksPath?.({
           servers: relayServers,
           nativeLeftOut: nativeServersLeftOut,
           named: sharedTokenFunctions(env, session, path),
           silent: sharedTokenFunctions(env, session),
         });
-      inbound = {
+      return {
         natsUrls: relayServers.urls,
         natsServersSetting: relayServers.setting,
         natsCredential: await natsCredential(
@@ -470,12 +475,24 @@ export async function envoySettings(
         nativeServersLeftOut,
       };
     } catch (error) {
-      inbound =
-        error instanceof NoSessionNamedError
-          ? { off: messageFor(error), noSessionNamed: true }
-          : { off: messageFor(error) };
+      return error instanceof NoSessionNamedError
+        ? { off: messageFor(error), noSessionNamed: true }
+        : { off: messageFor(error) };
     }
-  }
+  };
+  let inbound: EnvoyInbound;
+  if (options.nats === false) inbound = { off: NO_NATS_CONNECTION };
+  else if (choice?.value === "off") {
+    inbound = {
+      off: `${choice.source} is off: Envoy's program beside the agent receives them`,
+      chosen: true,
+      view: await natsInbound(undefined),
+    };
+  } else if (choice !== undefined && choice.value !== "nats" && choice.value !== "listener") {
+    inbound = { off: `${choice.source} is none of nats, listener and off` };
+  } else if (choice?.value === "listener") {
+    inbound = listenerInbound(choice.source, natsSetting, credential ?? { noBrokerRoute }, session);
+  } else inbound = await natsInbound(relayAlone);
   const heartbeatMs = resolvedInterval(env.ENVOY_HEARTBEAT_MS, DEFAULT_HEARTBEAT_MS);
   const tmuxPlaceCacheMs = resolvedInterval(
     env.ENVOY_TMUX_PLACE_CACHE_MS,

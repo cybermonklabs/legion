@@ -162,7 +162,7 @@ func (c *core) rowLost(s *session, newest uint64) bool {
 	case s.named != nil:
 		var passed look.Known
 		if s.passed != nil {
-			passed = look.Known{LogID: c.logID, Seq: s.passed.Entry.Seq, StoredAt: s.passed.Entry.StoredAt}
+			passed = look.Known{LogID: c.logID, Seq: s.passed.Entry.Seq}
 		}
 		found := look.NewJudge().Row(*s.named, passed, look.Bounds{ID: c.logID, At: c.now()})
 		if found.Older {

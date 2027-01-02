@@ -82,6 +82,16 @@ harness_test(
 )
 
 harness_test(
+    name = "check_inventory_test",
+    size = "small",
+    src = "check-inventory.test.sh",
+    data = [
+        "check-inventory.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+)
+
+harness_test(
     name = "chromium_launcher_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",

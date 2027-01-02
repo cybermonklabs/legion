@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -79,7 +80,7 @@ func TestTheFillGoesOnBesideRandomSavesAndTheSweepOfOrphans(t *testing.T) {
 	t.Parallel()
 	w := newLinkWorld(t)
 	const orphans = `insert into refs (from_kind, from_id, to_kind, to_id)
-		select kind, gen_random_uuid()::text, 'issue', 'LNK-1' from generate_series(1, $1::int), unnest(array['comment', 'message']) kind`
+		select kind, gen_random_uuid()::text, 'issue', 'LNK-1' from generate_series(1, $1::int), unnest(array['comment', 'ask']) kind`
 	w.withoutTriggers(t, func() {
 		random := rand.New(rand.NewPCG(10504, 3))
 		for range 300 {
@@ -140,7 +141,7 @@ func TestTheFillLeavesATextToAnotherRoundWhereItCannotHoldIt(t *testing.T) {
 	w := newLinkWorld(t)
 	document, direct := w.texts[1], w.texts[7]
 	w.withoutTriggers(t, func() {
-		w.save(t, `insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id) values ($1, 'b1', '', 'issue', 'LNK-1')`, direct.ID)
+		w.save(t, `insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id) values ($1, 'b1', '', 'issue', 'LNK-1')`, direct.ID)
 		w.save(t, `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version) values ($1, 'gone', '', 'issue', 'LNK-1', 1)`, document.ID)
 	})
 	job := w.newJob()
@@ -152,20 +153,20 @@ func TestTheFillLeavesATextToAnotherRoundWhereItCannotHoldIt(t *testing.T) {
 	w.save(t, `insert into issues (key, project_key, number, title, created_by, rank) values ('LNK-0', 'LNK', 7, 'Earlier', '{"kind":"user","id":"alice"}', 'V')`)
 	w.save(t, `update artifacts set issue_key = 'LNK-0' where id = $1`, document.ID)
 	holder := w.begin(t)
-	w.exec(t, holder, `delete from message_block_refs where message_id = $1`, direct.ID)
+	w.exec(t, holder, `delete from comment_block_refs where comment_id = $1`, direct.ID)
 	for more := true; more; {
 		var err error
 		if more, err = job.Step(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}
-	want := []string{"artifact " + document.ID + " to_build moved", "message " + direct.ID + " to_build locked"}
+	want := []string{"artifact " + document.ID + " to_build moved", "comment " + direct.ID + " to_build locked"}
 	if open := w.open(t); !slices.Equal(open, want) {
 		t.Errorf("after the fill table_copy_open holds %q, want %q", open, want)
 	}
 	w.mustRun(t)
 	if open := w.open(t); !slices.Equal(open, want[1:]) {
-		t.Errorf("while the message is held table_copy_open holds %q, want %q", open, want[1:])
+		t.Errorf("while the comment is held table_copy_open holds %q, want %q", open, want[1:])
 	}
 	if err := holder.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
@@ -174,12 +175,12 @@ func TestTheFillLeavesATextToAnotherRoundWhereItCannotHoldIt(t *testing.T) {
 	w.requireEqual(t, "after both texts were copied again")
 }
 
-// A writer that holds neither a direct message nor one of its links, as no writer of the server is, has written a
-// row of text_links that the job writes too, and its commit waits. The job then gives the message back, so that an
+// A writer that holds neither a direct comment nor one of its links, as no writer of the server is, has written a
+// row of text_links that the job writes too, and its commit waits. The job then gives the comment back, so that an
 // edit of it goes on.
 //
-// Control: a job with no limit on its wait holds the message until the other writer ends.
-func TestTheJobGivesAMessageBackThatAnotherWriterHoldsUp(t *testing.T) {
+// Control: a job with no limit on its wait holds the comment until the other writer ends.
+func TestTheJobGivesADirectCommentBackThatAnotherWriterHoldsUp(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name    string
@@ -188,7 +189,7 @@ func TestTheJobGivesAMessageBackThatAnotherWriterHoldsUp(t *testing.T) {
 		{"the fill", func(*testing.T, *linkWorld, string) {}},
 		{"another try of an open text", func(t *testing.T, w *linkWorld, id string) {
 			w.save(t, `update table_copies set copied_at = now(), compare_started_at = now(), place = jsonb_build_object('compare_ended_at', now()) where copy = $1`, TextLinksCopy)
-			w.save(t, `insert into table_copy_open (copy, kind, id, why, detail) values ($1, 'message', $2, 'to_build', 'locked')`, TextLinksCopy, id)
+			w.save(t, `insert into table_copy_open (copy, kind, id, why, detail) values ($1, 'comment', $2, 'to_build', 'locked')`, TextLinksCopy, id)
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -196,18 +197,18 @@ func TestTheJobGivesAMessageBackThatAnotherWriterHoldsUp(t *testing.T) {
 			w := newLinkWorld(t)
 			direct := w.texts[7]
 			w.withoutTriggers(t, func() {
-				w.save(t, `insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, 'issue', 'LNK-1')`, direct.ID)
+				w.save(t, `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'issue', 'LNK-1')`, direct.ID)
 			})
 			test.prepare(t, w, direct.ID)
 			other := w.begin(t)
-			w.exec(t, other, `insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, 'issue', 'LNK-2')`, direct.ID)
+			w.exec(t, other, `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'issue', 'LNK-2')`, direct.ID)
 			w.exec(t, other, `set constraints all immediate`)
 			ended := make(chan error, 1)
 			go func() { ended <- w.steps.Run(t.Context()) }()
 			if err := testwait.Receive(t, "the job beside the other writer", ended); err != nil {
 				t.Fatalf("the job beside the other writer: %v", err)
 			}
-			if open, want := w.open(t), []string{"message " + direct.ID + " to_build locked"}; !slices.Equal(open, want) {
+			if open, want := w.open(t), []string{"comment " + direct.ID + " to_build locked"}; !slices.Equal(open, want) {
 				t.Errorf("beside the other writer table_copy_open holds %q, want %q", open, want)
 			}
 			w.commit(t, other)
@@ -217,33 +218,33 @@ func TestTheJobGivesAMessageBackThatAnotherWriterHoldsUp(t *testing.T) {
 	}
 }
 
-// A direct message has no owner whose lock orders its index and the fill. Its link stands for the whole
+// A direct comment has no owner whose lock orders its index and the fill. Its link stands for the whole
 // text when a batch copies it, and then an index gives that link a block.
 //
 // Control: a fill that holds only the links that stand lets the index commit first, and then
 // text_links has the link of the whole text beside that of the block.
-func TestAnIndexOfADirectMessageWaitsForTheFillThatCopiesIt(t *testing.T) {
+func TestAnIndexOfADirectCommentWaitsForTheFillThatCopiesIt(t *testing.T) {
 	t.Parallel()
 	w := newLinkWorld(t)
 	direct := w.texts[7]
 	w.withoutTriggers(t, func() {
-		w.save(t, `insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, 'issue', 'LNK-1')`, direct.ID)
+		w.save(t, `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'issue', 'LNK-1')`, direct.ID)
 	})
 	batch := w.begin(t)
-	if _, texts, _, err := w.links.Fill(t.Context(), batch, []byte(`{"walk": "texts", "kind": "message"}`)); err != nil || texts != 1 {
-		t.Fatalf("the batch copied %d texts (%v), want the one message", texts, err)
+	if _, texts, _, err := w.links.Fill(t.Context(), batch, []byte(`{"walk": "texts", "kind": "comment"}`)); err != nil || texts != 1 {
+		t.Fatalf("the batch copied %d texts (%v), want the one comment", texts, err)
 	}
 	indexed := make(chan error, 1)
 	go func() {
-		_, err := w.database.Pool.Exec(t.Context(), `insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id) values ($1, 'b1', '', 'issue', 'LNK-1')`, direct.ID)
+		_, err := w.database.Pool.Exec(t.Context(), `insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id) values ($1, 'b1', '', 'issue', 'LNK-1')`, direct.ID)
 		indexed <- err
 	}()
 	w.waitBlockedOr(t, "the index to wait for the batch, or to commit", 1, indexed)
 	w.commit(t, batch)
 	if err := testwait.Receive(t, "the index", indexed); err != nil {
-		t.Fatalf("index the message beside the batch: %v", err)
+		t.Fatalf("index the comment beside the batch: %v", err)
 	}
-	w.requireEqual(t, "after the message got a block")
+	w.requireEqual(t, "after the comment got a block")
 	if links := w.lines(t, `select block_id from text_links`); !slices.Equal(links, []string{"b1"}) {
 		t.Errorf("text_links holds the link in the blocks %q, want b1 alone", links)
 	}
@@ -266,6 +267,21 @@ func TestTheFillQueuesADocumentWhoseLinkNamesAGoneBlock(t *testing.T) {
 	if counts := w.requireEqual(t, "after the fill"); counts["block_gone"] != 1 || counts["links"] != 2 {
 		t.Errorf("the comparison counted %v, want 2 links and 1 gone block", counts)
 	}
+}
+
+// Control: a fill that queues the document before the limit of its copy begins ends with an error there at every try.
+func TestTheFillGoesOnBehindADocumentThatTakesLongToQueue(t *testing.T) {
+	t.Parallel()
+	w := newLinkWorld(t)
+	w.links.hold = time.Second
+	w.withoutTriggers(t, func() {
+		for _, text := range w.texts {
+			w.linkBlocks(t, text, "LNK", 1, 1)
+		}
+	})
+	w.save(t, `create function slow_queue() returns trigger language plpgsql as $$ begin perform pg_sleep(20); return new; end $$`)
+	w.save(t, `create trigger slow_queue before insert on refs_forms_owed for each row when (new.kind = 'artifact') execute function slow_queue()`)
+	w.requireEqualAfterTheJob(t, "beside two documents that take long to queue")
 }
 
 func (w *linkWorld) waitBlocked(t *testing.T, what string, count int) {

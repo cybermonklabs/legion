@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/tablecopytest"
 )
 
-var oldLinkTables = []string{"refs", "block_refs", "comment_block_refs", "ask_block_refs", "message_block_refs"}
+var oldLinkTables = []string{"refs", "block_refs", "comment_block_refs", "ask_block_refs"}
 
 type linkWorld struct {
 	database *store.Store
@@ -57,12 +57,12 @@ func newLinkWorld(t *testing.T) *linkWorld {
 		{"ask", `insert into asks (artifact_id, author, question) values ('` + alone + `', $1, 'cites') returning id::text`},
 		{"comment", `insert into comments (issue_key, author, body) values ('LNK-1', $1, 'cites') returning id::text`},
 		{"comment", `insert into comments (artifact_id, author, body) values ('` + alone + `', $1, 'cites') returning id::text`},
-		{"message", `insert into messages (issue_key, author, body) values ('LNK-1', $1, 'cites') returning id::text`},
-		{"message", `insert into messages (target, author, body) values ('session:s1', $1, 'cites') returning id::text`},
+		{"comment", `insert into messages (issue_key, author, body) values ('LNK-1', $1, 'cites') returning id::text`},
+		{"comment", `insert into comments (direct_session_id, author, body) values ('s1', $1, 'cites') returning id::text`},
 	} {
 		var id string
 		if err := tx.QueryRow(t.Context(), insert.statement, `{"kind":"user","id":"alice"}`).Scan(&id); err != nil {
-			t.Fatalf("insert a %s: %v", insert.kind, err)
+			t.Fatalf("%s: %v", insert.statement, err)
 		}
 		w.texts = append(w.texts, linkedText{insert.kind, id})
 	}
@@ -124,7 +124,7 @@ func (w *linkWorld) withoutTriggers(t *testing.T, write func()) {
 	t.Helper()
 	for _, mode := range []string{"disable", "enable always"} {
 		for _, table := range oldLinkTables {
-			w.save(t, `alter table `+table+` `+mode+` trigger text_links_follow, `+mode+` trigger text_links_changed`)
+			w.save(t, `alter table `+table+` `+mode+` trigger text_links_follow_insert, `+mode+` trigger text_links_follow_update, `+mode+` trigger text_links_follow_delete`)
 		}
 		if mode == "disable" {
 			write()
@@ -346,4 +346,17 @@ func (w *linkWorld) lines(t *testing.T, query string, args ...any) []string {
 func (w *linkWorld) open(t *testing.T) []string {
 	t.Helper()
 	return w.lines(t, `select concat_ws(' ', kind, id, why, detail) from table_copy_open where copy = $1 order by kind, id`, TextLinksCopy)
+}
+
+func linesIn(t *testing.T, tx pgx.Tx, query string, args ...any) []string {
+	t.Helper()
+	rows, err := tx.Query(t.Context(), query, args...)
+	if err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	return lines
 }

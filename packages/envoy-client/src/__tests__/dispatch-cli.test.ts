@@ -135,33 +135,6 @@ const storedSpecResults = [
   storedSpecResult(42, "fail", "linux", 2),
   storedSpecResult(41, "pass", "", 1),
 ];
-const storedRunReads = [
-  {
-    repository: "example-org/example-repo",
-    run_id: "4243",
-    attempt: 1,
-    workflow_path: ".github/workflows/ci-results-push.yaml",
-    event: "push",
-    outcome: "refused",
-    reason_code: "CALLER_NOT_THE_SHAPE",
-    reason: "ci-results-push.yaml holds 2 jobs,\nand the caller holds one: ##[error]",
-    results: 0,
-    read_at: "2026-11-16T10:05:00Z",
-  },
-  {
-    repository: "example-org/example-repo",
-    run_id: "4242",
-    attempt: 2,
-    workflow_path: ".github/workflows/ci-results.yaml",
-    event: "push",
-    outcome: "recorded",
-    reason_code: "",
-    reason: "",
-    results: 2,
-    read_at: "2026-11-16T10:00:00.5Z",
-  },
-];
-let specRunReads: unknown[] | undefined = storedRunReads;
 const specResultQueries: string[] = [];
 const searchQueries: string[] = [];
 
@@ -562,13 +535,8 @@ const server = Bun.serve({
         }))
       );
     }
-    if (
-      pathname === "/api/v1/issues/DSP-3/references" ||
-      pathname === "/api/v1/issues/DSP-4/references" ||
-      pathname === "/api/v1/issues/DSP-6/references" ||
-      pathname === "/api/v1/references"
-    ) {
-      return Response.json({ node: { kind: "issue", id: "DSP-3" }, edges: [], members: [] });
+    if (pathname === "/api/v2/references") {
+      return Response.json({ node: { kind: "issue", id: "DSP-3" }, items: [], total: 0 });
     }
     if (pathname === "/api/v2/issues/DSP-1" && request.method === "GET") {
       return Response.json(issue);
@@ -687,9 +655,14 @@ const server = Bun.serve({
         { status: 404 }
       );
     }
-    if (pathname === "/api/v1/projects/ACME/results" && request.method === "GET") {
+    if (pathname === "/api/v2/projects/ACME/spec-check-results" && request.method === "GET") {
       specResultQueries.push(search);
-      return Response.json({ results: storedSpecResults, run_reads: specRunReads });
+      return Response.json({
+        items: storedSpecResults,
+        total: storedSpecResults.length,
+        limit: 200,
+        offset: 0,
+      });
     }
     if (pathname === "/api/v1/search" && request.method === "GET") {
       searchQueries.push(search);
@@ -712,7 +685,6 @@ beforeEach(() => {
   handoffs.length = 0;
   retractions.clear();
   specResultQueries.length = 0;
-  specRunReads = storedRunReads;
   searchQueries.length = 0;
   interests = () => Response.json({ error: "unset" }, { status: 500 });
   roundTrip = keptText;
@@ -1110,7 +1082,7 @@ describe("the dispatch CLI", () => {
         const slowPath =
           command === "resolve-comment"
             ? `/api/v1/comments/${commentId}/resolve`
-            : "/api/v2/issues/DSP-1/messages";
+            : "/api/v1/issues/DSP-1/comments";
         const keys: string[] = [];
         const following: string[] = [];
         let firstWriteAt: number | undefined;
@@ -1127,7 +1099,7 @@ describe("the dispatch CLI", () => {
             return Response.json(
               command === "resolve-comment"
                 ? { id: commentId, issue_key: null, artifact_id: artifactId }
-                : { id: "message-1", issue_key: "DSP-1", body: "Completed." }
+                : { id: "comment-1", issue_key: "DSP-1", body: "Completed." }
             );
           }
           if (collected) following.push(`${request.method} ${path}`);
@@ -1667,94 +1639,34 @@ describe("the dispatch CLI", () => {
     expect(rows.code, rows.stdout).toBe(0);
     expect(JSON.parse(rows.stdout)).toEqual(storedSpecResults);
     expect(specResultQueries).toEqual([
-      `?commit=${SPEC_COMMIT}`,
-      `?commit=${SPEC_COMMIT}&check=p-1`,
+      `?commit=${SPEC_COMMIT}&limit=200&offset=0`,
+      `?commit=${SPEC_COMMIT}&check=p-1&limit=200&offset=0`,
     ]);
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("dispatch results --project --reads lists each recorded read of the commit, or says none", async () => {
-    const listed = await run(
+  test("dispatch results has no option --reads, and refuses it before any request", async () => {
+    const refused = await run(
       ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
       omp
     );
-    expect(listed.code, listed.stdout).toBe(0);
-    expect(listed.stdout).toBe(
-      [
-        `Reads of CI-results runs of ACME at ${SPEC_COMMIT}, newest first:`,
-        "- run 4243 attempt 1, .github/workflows/ci-results-push.yaml on push: refused, CALLER_NOT_THE_SHAPE: ci-results-push.yaml holds 2 jobs,\\nand the caller holds one: ##\\x5berror]. Read at 2026-11-16T10:05:00Z.",
-        "- run 4242 attempt 2, .github/workflows/ci-results.yaml on push: recorded, 2 results. Read at 2026-11-16T10:00:00.5Z.",
-        "",
-      ].join("\n")
-    );
-
-    const rows = await run(
-      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],
-      omp
-    );
-    expect(rows.code, rows.stdout).toBe(0);
-    expect(rows.stdout).not.toContain("##[");
-    expect(JSON.parse(rows.stdout)).toEqual(storedRunReads);
-
-    specRunReads = [];
-    const emptyText = await run(
-      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
-      omp
-    );
-    expect(emptyText.code, emptyText.stdout).toBe(0);
-    expect(emptyText.stdout).toBe(
-      `Dispatch shows you no read of a CI-results run of ACME at ${SPEC_COMMIT}.\n`
-    );
-    const emptyJson = await run(
-      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],
-      omp
-    );
-    expect(emptyJson.code, emptyJson.stdout).toBe(0);
-    expect(JSON.parse(emptyJson.stdout)).toEqual([]);
-
-    specRunReads = undefined;
-    const missingNotice = `Dispatch answered no record of its reads of CI-results runs of ACME at ${SPEC_COMMIT}.\n`;
-    for (const argv of [
-      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
-      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],
-    ]) {
-      const missing = await run(argv, omp);
-      expect(missing.code, missing.stdout).toBe(0);
-      expect(missing.stdout).toBe(missingNotice);
-    }
-
-    expect(specResultQueries).toEqual(Array(6).fill(`?commit=${SPEC_COMMIT}`));
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("dispatch results refuses --reads without --commit or with --check or --issue before any request", async () => {
-    const withoutCommit = await run(["results", "--project", "ACME", "--reads"], omp);
-    expect(withoutCommit.code, withoutCommit.stdout).toBe(2);
-    const withCheck = await run(
-      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--check", "p-1"],
-      omp
-    );
-    expect(withCheck.code, withCheck.stdout).toBe(2);
-    expect(withCheck.stdout).toContain("--reads");
-    expect(withCheck.stdout).toContain("--check");
-
-    const withIssue = await run(["results", "--issue", "DSP-1", "--reads"], omp);
-    expect(withIssue.code, withIssue.stdout).toBe(2);
-    expect(withIssue.stdout).toContain("reads");
-
+    expect(refused.code, refused.stdout).toBe(2);
+    expect(refused.stdout).toContain("--reads");
     expect(specResultQueries).toEqual([]);
     expect(requests).toEqual([]);
   });
 
   test.each(["claude", "codex"])("large project results stay whole on %s", async (host) => {
-    const results = Array.from({ length: 65 }, (_, i) =>
-      storedSpecResult(99 - i, "pass", "linux", 1)
+    const results = Array.from({ length: 205 }, (_, i) =>
+      storedSpecResult(999 - i, "pass", "linux", 1)
     );
     const fetchImpl = (async (input, init) => {
       const url = new URL(new Request(input, init).url);
-      if (url.pathname === "/api/v1/projects/ACME/results") {
+      if (url.pathname === "/api/v2/projects/ACME/spec-check-results") {
         expect(url.searchParams.get("commit")).toBe(SPEC_COMMIT);
-        return Response.json({ results, run_reads: storedRunReads });
+        const limit = Number(url.searchParams.get("limit"));
+        const offset = Number(url.searchParams.get("offset"));
+        const items = results.slice(offset, offset + limit);
+        return Response.json({ items, total: results.length, limit, offset });
       }
       return fetch(input, init);
     }) as typeof fetch;
@@ -3844,7 +3756,7 @@ describe("the dispatch CLI", () => {
     const fetchImpl = keyedLayer(async (input: string | URL | Request, init?: RequestInit) => {
       const request = new Request(input, init);
       const { pathname } = new URL(request.url);
-      if (request.method === "POST" && pathname === "/api/v1/artifacts/doc-2/edits") {
+      if (request.method === "POST" && pathname === "/api/v2/artifacts/doc-2/edits") {
         sent = await request.json();
         return Response.json({ applied: 1, version: { number: 4 }, token: "sha256:read" });
       }
@@ -4828,6 +4740,87 @@ describe("the dispatch CLI's subscription note", () => {
         /^POST http:\/\/127\.0\.0\.1:\d+\/api\/v2\/issues\/DSP-1\/messages was made, but its answer was lost on the way back \(KEY_COMMITTED\), so this command cannot print what it made: read it back with `dispatch read`, or with the matching list for something it created\.$/
       ),
     ]);
+  });
+
+  const answered = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
+  test.each([
+    { argv: ["comment", "--reply-to", answered], read: "--comment" },
+    { argv: ["comment", "--issue", "DSP-1", "--reply-to", answered], read: "--comment" },
+    { argv: ["message", "--in-reply-to", answered], read: "--message" },
+    { argv: ["message", "--issue", "DSP-1", "--in-reply-to", answered], read: "--message" },
+  ])(
+    "an answer that landed with its own answer lost exits 0 and names the read: $argv",
+    async ({ argv, read }) => {
+      const fetchImpl = keyedLayer(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = new Request(input, init);
+          if (!/^\/api\/v[12]\//.test(new URL(request.url).pathname)) return fetch(request);
+          return request.method === "GET"
+            ? Response.json({
+                comment: {
+                  id: answered,
+                  issue_key: null,
+                  artifact_id: null,
+                  author: { kind: "user", id: "alice" },
+                  body: "Is the dashboard still down?",
+                  reply_to: null,
+                  deliveries: [],
+                },
+                message: { id: answered, issue_key: null, deliveries: [] },
+                replies: [],
+              })
+            : Response.json(
+                { code: "KEY_COMMITTED", error: "the write landed and its answer was lost" },
+                { status: 409 }
+              );
+        },
+        { judged: (response) => response.ok || response.status === 409 }
+      ) as typeof fetch;
+
+      const { code, stdout } = await run([...argv, "--body", "On it."], withListener, "", {
+        fetchImpl,
+      });
+
+      expect(code).toBe(0);
+      expect(stdout).toContain("(KEY_COMMITTED)");
+      expect(stdout.trim()).toEndWith(
+        `dispatch read ${read} ${answered} reads the conversation back.`
+      );
+      expect(ledger("ses-1").at(-1)).toMatchObject({
+        details: { landed_without_answer: "KEY_COMMITTED" },
+      });
+    }
+  );
+
+  test("an answer to a definition that landed with its own answer lost exits 0 and names the same command", async () => {
+    const fetchImpl = keyedLayer(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        if (!/^\/api\/v[12]\//.test(new URL(request.url).pathname)) return fetch(request);
+        return request.method === "GET"
+          ? Response.json({ code: "NOT_FOUND", error: "comment not found" }, { status: 404 })
+          : Response.json(
+              { code: "KEY_COMMITTED", error: "the write landed and its answer was lost" },
+              { status: 409 }
+            );
+      },
+      { judged: (response) => response.ok || response.status === 409 }
+    ) as typeof fetch;
+
+    const { code, stdout } = await run(
+      ["comment", "--reply-to", answered, "--body", "It means a rule."],
+      withListener,
+      "",
+      { fetchImpl }
+    );
+
+    expect(code).toBe(0);
+    expect(stdout).toContain("(KEY_COMMITTED)");
+    expect(stdout).toContain("run the same command with the same text again");
+    expect(stdout).not.toContain("dispatch read");
+    expect(ledger("ses-1").at(-1)).toMatchObject({
+      details: { landed_without_answer: "KEY_COMMITTED" },
+    });
   });
 
   test("an answer Dispatch kept no copy of is a landing for a write, and for a call that writes nothing a line to run it again", async () => {

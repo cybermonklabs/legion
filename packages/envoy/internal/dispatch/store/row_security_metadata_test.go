@@ -168,6 +168,7 @@ func TestATupleWithoutAWriterBelongsToTheActorOfItsEvent(t *testing.T) {
 func TestCanonicalPlacementReadsParentAndKnownAbsentProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	messagesAlone(t, database)
 	ctx := context.Background()
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
@@ -195,7 +196,7 @@ func TestCanonicalPlacementReadsParentAndKnownAbsentProject(t *testing.T) {
 
 func TestInactiveBaselineParentPropagatesOnlyToInstalledChildren(t *testing.T) {
 	t.Parallel()
-	classes := contentSQLRegistry()
+	classes := contentFinalRegistry()
 	database := openTestStore(t)
 	ctx := context.Background()
 	for _, parent := range []string{"issues", "graph_nodes", "artifacts"} {

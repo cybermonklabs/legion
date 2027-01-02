@@ -899,6 +899,9 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 	}); err != nil || event == 0 {
 		t.Fatalf("append the batch event %d: %v", event, err)
 	}
+	if _, err := tx.Exec(ctx, store.SavePlanCacheMode); err != nil {
+		t.Fatalf("keep the plan_cache_mode that a statement sets again: %v", err)
+	}
 	position := int64(37)
 	controls := map[string]struct{ mode, name, locator string }{
 		"many blocks to one target/stamp": {"force_generic_plan", "the locator of five plain equalities", `r.artifact_id = p.owner_id and r.block_id = p.block_id
@@ -980,8 +983,11 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 							return nil
 						})
 					})
+					statements = slices.DeleteFunc(statements, func(statement explaintest.Statement) bool {
+						return slices.Contains([]string{store.SavePlanCacheMode, store.LocalSettingSQL, store.RestorePlanCacheMode}, statement.SQL)
+					})
 					if len(statements) != 1 {
-						t.Fatalf("queued %d statements, want one", len(statements))
+						t.Fatalf("queued %d statements beside those that set how it is planned, want one", len(statements))
 					}
 					statement := statements[0]
 					// unnest pads the shorter array, so the last link named has a null target.

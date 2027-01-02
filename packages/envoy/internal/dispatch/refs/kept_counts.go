@@ -19,7 +19,7 @@ import (
 const KeptCountsChannel = "dispatch_backlink_marks"
 
 var keptCountedRelations = []string{
-	"artifacts", "ask_blocks", "comment_blocks", "document_blocks", "graph_nodes", "graph_tuples", "message_blocks", "text_links",
+	"artifacts", "ask_blocks", "comment_blocks", "comments", "document_blocks", "graph_nodes", "graph_tuples", "text_links",
 }
 
 var keptCountTables = []string{"backlink_counts", "backlink_marks", "backlink_pending", "backlink_count_epochs"}

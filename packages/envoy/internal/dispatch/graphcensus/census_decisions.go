@@ -87,6 +87,8 @@ var typedRowOwed = `node.kind = '` + refs.BlockNodeKind + `' and node.state = '`
 		  and exists (select 1 from artifacts a where a.ref_key = split_part(node.id, '#', 1)
 		    and ` + owesBlockIndex("a.id") + ` and not ` + refs.DocumentRetired("a.id") + `)`
 
+var followerPastBound = `select count(*) from ask_followers f where octet_length(f.session_id) > ` + addressBound
+
 const edgeSuffix = "_edge"
 
 func edgeProjection(name, kind, note, unmarked, pastBound string, holders ...string) projection {

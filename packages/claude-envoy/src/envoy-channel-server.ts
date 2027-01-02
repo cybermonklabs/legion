@@ -139,6 +139,12 @@ import {
   sessionDispatchSettings,
   sessionSettings,
 } from "@legion/envoy-client/session-settings"
+import {
+  type CommandScope,
+  createCommandScope,
+  isCommandBody,
+  type ShellHostAdapter,
+} from "@legion/envoy-client/shell-host"
 import { postSlackReply } from "@legion/envoy-client/slack-post"
 import {
   controllerNoticeRole,
@@ -278,6 +284,7 @@ import {
 import {
   claudeRecordReplay,
   claudeRecordStateWriter,
+  type RestoredFollows,
   takeOverClaudeRecords,
 } from "./claude-record-takeover"
 import {
@@ -362,6 +369,8 @@ import {
   readAskedRole,
   readForkedFrom,
   readLeftRoles,
+  readLeftSession,
+  readLeftSessions,
   readPersistedRole,
   readSessionHandoff,
   roleStateFile,
@@ -381,6 +390,7 @@ import {
   writeSessionNotice,
 } from "./session-state"
 import { type SessionTitle, sessionTitle, tmuxPaneInput } from "./session-title"
+import { createClaudeShellHostAdapter } from "./shell-adapter"
 import { shorterInterval } from "./shorter-interval"
 import { StartupDeferral } from "./startup-deferral"
 import { gatedStderr } from "./stop-gates"
@@ -460,6 +470,18 @@ export function sessionCapabilities(session: {
   return legionPaneCapabilities(session)
 }
 
+export function createChannelRouter(
+  scope: CommandScope,
+  adapter: ShellHostAdapter,
+  options: Omit<ClaudeUserTurnRouterOptions, "shellCommand">,
+): ClaudeUserTurnRouter {
+  return createUserTurnRouter({
+    ...options,
+    shellCommand: (command, line, messageId, sessionId) =>
+      scope.executeCommand(adapter, sessionId, command, line, { messageId }),
+  })
+}
+
 interface ChannelNotificationOf<Block> {
   readonly content: string
   readonly eventId?: string
@@ -471,6 +493,7 @@ interface ChannelNotificationOf<Block> {
   readonly githubWithheld?: true
   readonly session?: string
   readonly line?: StatusLine
+  readonly shell?: true
   readonly carried?: string
   readonly inputUuid?: string
   readonly repeats?: string
@@ -517,7 +540,7 @@ export function terminalNotifier(
       checkRecipient,
     ) => {
       if (status === true) {
-        await claude.showStatus(content)
+        await claude.showStatus(content, eventId)
         return "taken"
       }
       let verified = false
@@ -1022,6 +1045,12 @@ export type ChannelNotificationOutcome =
   | { readonly outcome: "repeat-pending"; readonly reason: string; readonly inputUuid: string }
 
 interface ChannelNotifierOf<Notification> {
+  retentionGap?(
+    sessionId: string,
+    eventId: string,
+    content: string,
+    shown: () => void,
+  ): Promise<void>
   notification(
     notification: Notification,
     relayDeliveryKey?: string,
@@ -1114,7 +1143,7 @@ export interface ChannelDeliveryPath extends ChannelDelivery {
     identity?: HandledIdentity,
     session?: string,
   ): Promise<void>
-  status(content: string, line?: StatusLine): Promise<void>
+  status(content: string, context?: string | StatusLine, gap?: boolean): Promise<void>
 }
 
 interface ChannelTurnStop {
@@ -1193,6 +1222,7 @@ export type OpenHostRecords = (input: {
 
 interface ClaudeRecordsConfig {
   readonly configDir: string
+  readonly claudeStartedAt?: number
   readonly requiresKeeper: boolean
   readonly keeper?: ClaudeKeeper
   readonly ready?: () => Promise<void>
@@ -1228,7 +1258,7 @@ interface ChannelSessionOptionsOf<Notification, Title> {
   readonly stateDirectory: string
   readonly clientInstanceID: string
   readonly handoffPid?: number
-  readonly waitsForLeftRole?: boolean
+  readonly notesEveryMove?: boolean
   readonly title?: Title
   readonly stampTitle?: (sessionId: string, title: string) => void
   readonly pluginVersion: string
@@ -1334,15 +1364,15 @@ export async function postDispatchReply(
   client?: DispatchClientOptions,
   namesPath = false,
 ): Promise<void> {
+  const replySessionId = acceptingSessionId ?? identity.id
   const config = (
     await sessionDispatchSettings(configFile, process.env, {
       cwd: identity.directory,
-      session: () => identity.id,
+      session: () => replySessionId,
       namesPath,
     })
   ).dispatch
   if (!config.enabled) throw new Error(config.error ?? config.notice)
-  const replySessionId = identity.id
   if (result.command_outcome !== undefined && replySessionId !== acceptingSessionId) {
     const { command_outcome: _, ...ordinaryReply } = result
     await postDeliveryReply(config, replySessionId, delivery, ordinaryReply, userAgent, client)
@@ -1415,6 +1445,7 @@ interface ChannelDeliveryInputOf<Notification, Routing, Take> {
   readonly unreadPersonMessages?: (timeoutMs: number) => Promise<readonly string[]>
   readonly stderr: (line: string) => void
   readonly stopping?: () => boolean
+  readonly onDeferredGapDisplayed?: () => void
 }
 
 type ChannelDeliveryInput = ChannelDeliveryInputOf<
@@ -2194,7 +2225,9 @@ function markWaitingMessages(context: WaitingMarkContext): ChannelWaitingMark {
   }
 }
 
-export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliveryPath {
+export function createChannelDelivery(
+  input: ChannelDeliveryInput,
+): ChannelDeliveryPath & { clearDeferredGap(): void } {
   const deliveryQueuePart = installDeliveryQueue(input)
   const { vars } = deliveryQueuePart
   const personQueuePart = installPersonQueue()
@@ -2203,6 +2236,8 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
     ...deliveryQueuePart,
     ...personRepliesPart,
   }
+  let deferredGapStatus: { readonly content: string; readonly eventId?: string } | undefined
+  let deferredGapGeneration = 0
   return {
     enqueue({ subject, raw, late, frame, deliveryKey }, lifetime) {
       const recipient = input.identity.id
@@ -2242,6 +2277,31 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
         if ("early" in step) return step.early
         const { write } = step
         checkRecipient()
+        if (deferredGapStatus !== undefined) {
+          const deferred = deferredGapStatus
+          const generation = deferredGapGeneration
+          deferredGapStatus = undefined
+          try {
+            if (input.notifier.card !== undefined) {
+              await input.notifier.card({
+                content: deferred.content,
+                status: true,
+                ...(deferred.eventId !== undefined ? { eventId: deferred.eventId } : undefined),
+              })
+            } else {
+              await input.notifier.notification({
+                content: deferred.content,
+                status: true,
+                ...(deferred.eventId !== undefined ? { eventId: deferred.eventId } : undefined),
+              })
+            }
+            if (deferredGapGeneration === generation) input.onDeferredGapDisplayed?.()
+          } catch {
+            if (deferredGapGeneration === generation) {
+              deferredGapStatus = deferred
+            }
+          }
+        }
         const shown =
           write === undefined
             ? await readWholeBody({ input, rendered, raw, subject, recipient })
@@ -2313,18 +2373,40 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
         else await input.notifier.notification(card)
       })
     },
-    status(content, line) {
+    status(content, context, gap) {
+      const generation = deferredGapGeneration
       const session = input.identity.id
       return queued(async () => {
         if (input.stopping?.() === true) return
+        if (gap === true) {
+          deferredGapStatus = undefined
+        }
+        const eventId = typeof context === "string" ? context : undefined
+        const line = typeof context === "object" ? context : undefined
         const about = { session, ...(line === undefined ? {} : { line }) }
-        const shown = { content, status: true, ...about } as const
-        if (input.notifier.card !== undefined) await input.notifier.card(shown)
-        else await input.notifier.notification(shown)
+        const shown = {
+          content,
+          status: true,
+          ...about,
+          ...(eventId !== undefined ? { eventId } : {}),
+        } as const
+        try {
+          if (input.notifier.card !== undefined) await input.notifier.card(shown)
+          else await input.notifier.notification(shown)
+        } catch (error) {
+          if (gap === true && deferredGapGeneration === generation) {
+            deferredGapStatus = { content, ...(eventId !== undefined ? { eventId } : undefined) }
+          }
+          throw error
+        }
       })
     },
     inbox() {
       return inbox.deliveries()
+    },
+    clearDeferredGap() {
+      deferredGapStatus = undefined
+      deferredGapGeneration++
     },
   }
 }
@@ -2483,8 +2565,8 @@ function openClaudeRecords(
       config.keeper ??
       (config.requiresKeeper ? createClaudeKeeper({ sessionId: binding.sessionId }) : undefined)
     const pod = launcher === undefined ? {} : { keeper: watchKeeperOwner(launcher, replaced) }
-    const { configDir } = config
-    const records = createClaudeHostRecords({ binding, configDir, steps, ...pod })
+    const { claudeStartedAt, configDir } = config
+    const records = createClaudeHostRecords({ binding, claudeStartedAt, configDir, steps, ...pod })
     const restored = await takeOverClaudeRecords({
       binding,
       records,
@@ -2558,6 +2640,8 @@ interface ChannelSessionStateOf<Routing, RecordRouting, Records, RecordDelivery>
   startOpening: Promise<void> | undefined
   roleTransferFrom: string | undefined
   roleAwaited: AwaitedRole | undefined
+  cameFrom: string | undefined
+  resumed: string | undefined
   regained: RoleRegainHook | undefined
   roleTransferFailureReported: boolean
   registrationFailed: boolean
@@ -2609,6 +2693,8 @@ function newChannelSessionState(
     startOpening: undefined,
     roleTransferFrom: undefined,
     roleAwaited: undefined,
+    cameFrom: undefined,
+    resumed: undefined,
     regained: undefined,
     roleTransferFailureReported: false,
     registrationFailed: false,
@@ -2756,21 +2842,25 @@ export const claudeTurnStopParts: ChannelTurnStopParts<ClaudeStopHost, ModStopSe
 
 interface RecordedDeliveryContext {
   readonly vars: Pick<ChannelSessionState, "recordDelivery" | "native">
-  readonly legacyDelivery: ChannelDeliveryPath
+  readonly legacyDelivery: ChannelDeliveryPath & { clearDeferredGap(): void }
 }
 
-function recordedDeliveryPath(context: RecordedDeliveryContext): ChannelDeliveryPath {
+function recordedDeliveryPath(
+  context: RecordedDeliveryContext,
+): ChannelDeliveryPath & { clearDeferredGap(): void } {
   const { vars, legacyDelivery } = context
   return {
     enqueue: (frame, lifetime) => (vars.recordDelivery ?? legacyDelivery).enqueue(frame, lifetime),
     inbox: () => (vars.recordDelivery ?? legacyDelivery).inbox(),
     notice: (content, addressed, identity, session) =>
       (vars.recordDelivery ?? legacyDelivery).notice(content, addressed, identity, session),
-    status: (content, line) => (vars.recordDelivery ?? legacyDelivery).status(content, line),
+    status: (content, context, gap) =>
+      (vars.recordDelivery ?? legacyDelivery).status(content, context, gap),
     markWaitingPersonMessages: () => {
       const relayed = () => (vars.recordDelivery ?? legacyDelivery).markWaitingPersonMessages()
       return vars.native?.markStop(relayed) ?? relayed()
     },
+    clearDeferredGap: () => legacyDelivery.clearDeferredGap(),
   }
 }
 
@@ -2870,6 +2960,15 @@ function installChannelSetup<Host extends object, Mod>(
       : turnStopParts.stopInput({ options, terminalMod })),
     stderr: sessionStderr,
     stopping: () => vars.shuttingDown,
+    onDeferredGapDisplayed: () => {
+      if (deferredGapIdentity !== undefined) {
+        const { epoch, relay } = deferredGapIdentity
+        deferredGapIdentity = undefined
+        if (gapEpoch === epoch && vars.relay === relay && relay !== undefined) {
+          gapAckPending = { epoch, relay }
+        }
+      }
+    },
   }
   const { bridgeQueue, unreadPersonMessages } = legacyInput
   const legacyDelivery = createChannelDelivery(legacyInput)
@@ -2931,9 +3030,23 @@ function installChannelSetup<Host extends object, Mod>(
       await delay(UNREAD_TRANSCRIPT_RETRY_MS)
     }
   }
-  const showStatus = (content: string, line?: StatusLine): Promise<void> =>
-    vars.shuttingDown ? Promise.resolve() : delivery.status(content, line)
+  const showStatus = (
+    content: string,
+    context?: string | StatusLine,
+    gap?: boolean,
+  ): Promise<void> =>
+    vars.shuttingDown ? Promise.resolve() : delivery.status(content, context, gap)
   const handoffFile = handoffFileOf({ options })
+  const sessionBefore = async (sessionId: string): Promise<string | undefined> => {
+    try {
+      return await readLeftSession(options.stateDirectory, sessionId)
+    } catch (error) {
+      sessionStderr(
+        `envoy-channel: could not read which session ${sessionId} replaces (${messageFor(error)}); its next start reads it again\n`,
+      )
+      return undefined
+    }
+  }
 
   const serialized = <T>(write: () => Promise<T>): Promise<T> => {
     const result = vars.registryWrites.then(() => write())
@@ -2966,11 +3079,51 @@ function installChannelSetup<Host extends object, Mod>(
 
   const dedupe = createDeliveryDedupe()
 
-  const tellGapNotice = (notice: ConsumerGapNotice): void => {
-    void showNotice(gapNoticeText(notice)).catch((error: unknown) => {
+  let gapEpoch = 0
+  let gapAckPending: { readonly epoch: number; readonly relay: typeof vars.relay } | undefined
+  let deferredGapIdentity: { readonly epoch: number; readonly relay: typeof vars.relay } | undefined
+
+  const displayPendingGap = (): void => {
+    if (
+      gapAckPending !== undefined &&
+      gapAckPending.epoch === gapEpoch &&
+      gapAckPending.relay === vars.relay &&
+      gapAckPending.relay !== undefined
+    ) {
+      gapAckPending.relay.delivery.gapDisplayed()
+    }
+    gapAckPending = undefined
+  }
+
+  const tellGapNotice = (notice: ConsumerGapNotice): Promise<void> => {
+    if (notice.kind === "retention_gap") {
+      const epoch = ++gapEpoch
+      const relay = vars.relay
+      const eventId = notice.id ?? `retention-gap:${notice.stream ?? ""}`
+      if (options.notifier.retentionGap !== undefined) {
+        return options.notifier.retentionGap(identity.id, eventId, gapNoticeText(notice), () => {
+          if (gapEpoch === epoch && vars.relay === relay && relay !== undefined) {
+            relay.delivery.gapDisplayed()
+          }
+        })
+      }
+      return showStatus(gapNoticeText(notice), eventId, true).then(
+        () => {
+          if (gapEpoch === epoch && vars.relay === relay && relay !== undefined) {
+            gapAckPending = { epoch, relay }
+          }
+        },
+        (error: unknown) => {
+          deferredGapIdentity = { epoch, relay }
+          throw error
+        },
+      )
+    }
+    return showNotice(gapNoticeText(notice)).catch((error: unknown) => {
       sessionStderr(
         `envoy-channel: ${notice.message} (the session could not be told — ${messageFor(error)})\n`,
       )
+      throw error
     })
   }
 
@@ -3038,11 +3191,13 @@ function installChannelSetup<Host extends object, Mod>(
     tellAnswer,
     showStatus,
     handoffFile,
+    sessionBefore,
     serialized,
     shutdownSettleMs,
     deregister,
     dedupe,
     tellGapNotice,
+    displayPendingGap,
     refusalOf,
     ledger,
   }
@@ -3272,6 +3427,7 @@ function installRelay(
   const relayOpen = (owner: Relay): boolean =>
     !vars.shuttingDown && vars.relay === owner && owner.sessionID === identity.id
   const closedRelayRefusal = (): CloseRefusal => (vars.shuttingDown ? "shutdown" : "switch")
+  let answeredStreamID: string | undefined
 
   const closeRemovedSubscriptions = async (frame: ConsumerFrame): Promise<void> => {
     if (vars.removals !== undefined) {
@@ -3514,8 +3670,9 @@ function installRelay(
         deliver: (frame) => deliverRelayed(owner, frame),
         judgesUnfollowed: records !== undefined,
         gap: (notice) => {
-          tellGapNotice(notice)
+          const told = tellGapNotice(notice)
           vars.removals?.ask()
+          return told
         },
         ...(records === undefined
           ? {}
@@ -3547,14 +3704,14 @@ function installRelay(
       publish: (reply, body) => link.connection.publish(reply, encoder.encode(body)),
       persist: (snapshot) => {
         if (vars.relay !== owner) return false
-        savePosition({ state, snapshot }, sessionStderr)
+        const saved = state.consumer(snapshot)
         if (gapRegistrationPending) {
           gapRegistrationPending = false
           void registrations.register().catch((error: unknown) => {
             sessionStderr(`envoy-channel: could not confirm the saved gap — ${messageFor(error)}\n`)
           })
         }
-        return true
+        return saved
       },
     })
     consumer.restore(snapshot)
@@ -3640,6 +3797,8 @@ function installRelay(
   }
 
   function closeRelay(isPathMove = false): void {
+    delivery.clearDeferredGap()
+    answeredStreamID = undefined
     const owner = vars.relay
     if (owner === undefined) return
     const refusal = closedRelayRefusal()
@@ -3683,6 +3842,10 @@ function installRelay(
 
   const takeDeliveryAnswer = (sessionID: string, asked: Relay, result: SubscribeResult): void => {
     if (sessionID !== identity.id || vars.relay !== asked) return
+    if (answeredStreamID !== undefined && result.delivery.stream_id !== answeredStreamID) {
+      delivery.clearDeferredGap()
+    }
+    answeredStreamID = result.delivery.stream_id
     asked.delivery.answered(result.delivery)
   }
 
@@ -3805,9 +3968,15 @@ function installRelay(
           (topicTurns.isFollowedAgain(topic, began) ||
             (askOf(topic) ?? Number.NEGATIVE_INFINITY) >= leaveOf(topic)),
       )
+      const askTimes = new Map(
+        again.map((topic) => [
+          topic,
+          topicTurns.ownAskAt(topic, leftAt.get(topic) ?? Number.POSITIVE_INFINITY),
+        ]),
+      )
       const left = again.filter((topic) => leftAt.get(topic) !== undefined)
       relay?.unfollow(left)
-      for (const topic of left) relay?.adoptFollows([topic], askOf(topic) ?? askedAt)
+      for (const topic of left) relay?.adoptFollows([topic], askTimes.get(topic) ?? askedAt)
       endFollows(gone.filter((topic) => !again.includes(topic)))
       takeOverFollows(added.topics ?? [], since)
       const unopened = vars.unopened?.sessionID === identity.id ? vars.unopened : undefined
@@ -3824,7 +3993,11 @@ function installRelay(
       }
       userTopics.ask(added.asked ?? [])
       void ledger.followedChanged()
-      return { topics: again, asked: userTopics.asked().filter((topic) => again.includes(topic)) }
+      return {
+        topics: again,
+        asked: userTopics.asked().filter((topic) => again.includes(topic)),
+        askedAt: askTimes,
+      }
     }
     return await Promise.race([
       takeChanges(take).then(() => undefined, messageFor),
@@ -4157,11 +4330,12 @@ function installRecordRestore(
             later.replaced(reason),
           ),
         }
-  const recordOf = async (sessionId: string): Promise<OpenRecord | undefined> => {
-    const open = [...recordRuntimes].find(
+  const openRuntimeOf = (sessionId: string): ClaudeRecordRuntime | undefined =>
+    [...recordRuntimes].find(
       (runtime) => runtime.binding.sessionId === sessionId && !runtime.isClosed(),
     )
-    if (open !== undefined || options.hostRecords === undefined) return open
+  const closedRecordOf = async (sessionId: string) => {
+    if (options.hostRecords === undefined) return undefined
     const { file, openRecords } = recordsOf(options.hostRecords, sessionId)
     if (!existsSync(file)) return undefined
     const binding = { sessionId, journalId: sessionId }
@@ -4171,6 +4345,27 @@ function installRecordRestore(
       steps: recordSteps,
     })
     return found.kind === "found" ? { binding, records: found.value.records } : undefined
+  }
+  const recordOf = async (sessionId: string): Promise<OpenRecord | undefined> =>
+    openRuntimeOf(sessionId) ?? (await closedRecordOf(sessionId))
+  const takeCardsOfLeft = async (to: ClaudeRecordRuntime): Promise<void> => {
+    if (options.notesEveryMove === true || vars.cameFrom === undefined) return
+    const left = await readLeftSessions(options.stateDirectory, to.binding.sessionId)
+    for (const sessionId of [...left].reverse()) {
+      const open = openRuntimeOf(sessionId)
+      if (open !== undefined) {
+        await moveOwedCards(open, to)
+        continue
+      }
+      const record = await closedRecordOf(sessionId)
+      if (record === undefined) continue
+      const from = createClaudeRecordRuntime(record)
+      try {
+        await moveOwedCards(from, to)
+      } finally {
+        await from.close()
+      }
+    }
   }
   const followRecords = (
     active: ClaudeRecordRuntime,
@@ -4214,7 +4409,7 @@ function installRecordRestore(
   const restoreRecords = async (
     config: NonNullable<DispatchSessionOptions["hostRecords"]>,
     sessionId: string,
-  ): Promise<ReplayStateFile | undefined> => {
+  ): Promise<RestoredFollows | undefined> => {
     const binding = { sessionId, journalId: sessionId }
     const left = vars.replayWriters.get(sessionId)
     if (openedFor !== sessionId) outages.get(sessionId)?.sessionChanged()
@@ -4311,7 +4506,7 @@ function installRecordRestore(
     const untoldHost: UntoldWithdrawalsHost = {
       sessionId,
       dispatch: async (ms) => await options.dispatch?.(ms),
-      isCommand: (body) => body.startsWith("/"),
+      isCommand: isCommandBody,
       tell: (target, notice) => deliveryReply(target, { error: notice }, sessionId),
       save: active.complete,
       failed: (messageId, error) =>
@@ -4352,22 +4547,24 @@ function installRecordRestore(
     await restoreTurns()
     const { cleared } = vars
     vars.cleared = undefined
-    if (cleared !== undefined) {
+    if (cleared !== undefined || (left === undefined && vars.cameFrom !== undefined)) {
       const { recordDelivery } = vars
-      const moving = moveOwedCards(cleared.records, active)
+      const moving = (
+        cleared === undefined ? takeCardsOfLeft(active) : moveOwedCards(cleared.records, active)
+      )
         .catch((error: unknown) =>
           sessionStderr(
             `envoy-channel: could not take the open cards of the cleared session along; they show when it is resumed - ${messageFor(error)}\n`,
           ),
         )
-        .finally(cleared.moved)
+        .finally(cleared?.moved)
       const isLate = await Promise.race([
         moving.then(() => false),
         delay(CLEARED_CARDS_MS, true, { ref: false }),
       ])
       if (isLate) void moving.then(() => recordDelivery?.showOwed()).catch(() => undefined)
     }
-    const replay = left?.state() ?? claudeRecordReplay(view)
+    const replay = { ...claudeRecordReplay(view), ...left?.state() }
     followRecords(active, view, replay, left?.idle())
     return replay
   }
@@ -4396,7 +4593,7 @@ function installDeliveryOpening(
     releaseAtListener,
     restoreRecords,
   } = scope
-  const restoreReplay = async (sessionId: string): Promise<ReplayStateFile> => {
+  const restoreReplay = async (sessionId: string): Promise<RestoredFollows> => {
     const unsaved = vars.replayWriters.get(sessionId)
     if (unsaved !== undefined) {
       vars.stateWriter = unsaved
@@ -4430,7 +4627,11 @@ function installDeliveryOpening(
       if (userTopics.has(topic)) continue
       userTopics.add(topic)
       followedTopics.follow(topic)
-      topicTurns.follow([topic], replay.consumer?.follows[saved] ?? 0)
+      const since = replay.consumer?.follows[saved] ?? 0
+      topicTurns.follow([topic], since)
+      const lastAskAt = replay.lastAskAt?.get(topic)
+      if (lastAskAt !== undefined)
+        topicTurns.follow([topic], Math.max(since, Math.min(lastAskAt, Date.now())))
     }
     userTopics.ask(replay.state?.asked ?? [])
     vars.unopened = {
@@ -4466,12 +4667,14 @@ function installDeliveryOpening(
     if (vars.recorded === undefined) return { follow: [], unfollow: [] }
     const view = await vars.recorded.read()
     const wishes = unlistedWishes(view)
+    const { asked, lastAskAt } = savedFollows(view)
     for (const topic of wishes.follow) {
-      if (!userTopics.has(topic)) topicTurns.follow([topic], 0)
+      if (!userTopics.has(topic))
+        topicTurns.follow([topic], Math.min(lastAskAt.get(topic) ?? 0, Date.now()))
       userTopics.add(topic)
       followedTopics.follow(topic)
     }
-    userTopics.ask(savedFollows(view).asked)
+    userTopics.ask(asked)
     return wishes
   }
 
@@ -4566,7 +4769,6 @@ function installRoleRecord(
 ) {
   const { identity, serialized, sessionStderr, showNotice, followedTopics, deregister } = scope
   const { registry, registryOrNone: roles } = scope
-  const leftRoleHandoff = options.waitsForLeftRole === true ? scope.handoffFile : undefined
   const writeRoleRecord = async (file: string, record: AskedRole): Promise<void> => {
     if (vars.shuttingDown) return
     await (options.writePersistedRole ?? writePersistedRole)(file, record)
@@ -4587,7 +4789,7 @@ function installRoleRecord(
 
   let leftRole: string | undefined
   const awaitsRole = (role: string): boolean => {
-    if (leftRoleHandoff === undefined) return false
+    if (vars.cameFrom === undefined) return false
     const from = vars.roleTransferFrom ?? identity.id
     return sameRole(role, leftRole) || (from !== identity.id && sameRole(role, vars.heldRole))
   }
@@ -4602,8 +4804,11 @@ function installRoleRecord(
       registry()?.giveUpClaim?.(role)
     }
     vars.roleAwaited = undefined
-    if (leftRoleHandoff === undefined) return
-    await dropRoleRecord(leftSessionFile(leftRoleHandoff, identity.id))
+    if (vars.cameFrom === undefined) return
+    vars.cameFrom = undefined
+    const note = leftSessionFile(options.stateDirectory, identity.id)
+    if (vars.native === undefined) await dropRoleRecord(note)
+    else void vars.native.namesLeft(identity.id).then(() => dropRoleRecord(note))
   }
 
   const ownRecord = (role: string): RoleRecord => ({
@@ -5055,7 +5260,7 @@ function installRoleRecord(
     }
     const sessionID = identity.id
     const isNative = vars.native?.stands() === true
-    const isLeft = leftRoleHandoff !== undefined && persisted.session_id !== sessionID
+    const isLeft = vars.cameFrom !== undefined && persisted.session_id !== sessionID
     if (isLeft) leftRole = persisted.role
     const claim = await claimHeldRole(persisted.role, persisted)
     if (vars.shuttingDown) return "pending"
@@ -5077,8 +5282,8 @@ function installRoleRecord(
     logRoleClaimWarnings(warnOnStderr, persisted.role, sessionID, claim.warnings)
     holdRole({ identity, vars, followedTopics, role: persisted.role })
     const currentFile = roleStateFile(options.stateDirectory, identity.id)
-    if (previousFile !== currentFile) await removeRoleRecord(previousFile)
     await writeRoleRecord(currentFile, ownRecord(persisted.role))
+    if (previousFile !== currentFile) await removeRoleRecord(previousFile)
     return "settled"
   }
 
@@ -5149,20 +5354,19 @@ function installRoleRecord(
     let thread: string | undefined = left
     while (thread !== undefined && !threads.includes(thread)) {
       threads.push(thread)
-      if (leftRoleHandoff === undefined || (await hasRoleRecord(thread))) break
-      thread = await readSessionHandoff(leftSessionFile(leftRoleHandoff, thread))
+      if (vars.cameFrom === undefined || (await hasRoleRecord(thread))) break
+      thread = await readLeftSession(options.stateDirectory, thread)
     }
     return threads
   }
 
   const leftSession = async (): Promise<string | undefined> => {
-    if (leftRoleHandoff === undefined) return undefined
+    const { cameFrom: left } = vars
+    if (left === undefined) return undefined
     if (vars.heldRole !== undefined) {
       await endRoleWait()
       return undefined
     }
-    const left = await readSessionHandoff(leftSessionFile(leftRoleHandoff, identity.id))
-    if (left === undefined) return undefined
     const { hostRecords } = options
     if (hostRecords !== undefined && "leaves" in hostRecords) {
       for (const thread of await threadsLeft(left)) {
@@ -5243,6 +5447,7 @@ function installSessionAdoption(
     userTopics,
     retireRecords,
     handoffFile,
+    sessionBefore,
     deregister,
     restoreTurns,
     closingRelays,
@@ -5265,6 +5470,8 @@ function installSessionAdoption(
     }
     const isEnded =
       native !== undefined && (await options.native?.startsNew?.(previous, next)) === true
+    const isResumed = vars.sessionEnd !== undefined && vars.sessionEnd !== "clear"
+    const cameFrom = isResumed ? undefined : await sessionBefore(next)
     const isFork = (await readForkedFrom(handoffFile, next)).includes(previous)
     const nextSubject = legacyAgentSubject(next)
     followedTopics.follow(nextSubject)
@@ -5312,7 +5519,9 @@ function installSessionAdoption(
       vars.removals = undefined
     }
     const moved = Promise.withResolvers<void>()
-    const isCleared = vars.sessionEnd === "clear"
+    const isCleared =
+      vars.sessionEnd === "clear" || (options.notesEveryMove !== true && cameFrom === previous)
+    vars.resumed = isResumed ? next : undefined
     if (!isCleared) {
       vars.cleared?.moved()
       vars.cleared = undefined
@@ -5322,6 +5531,7 @@ function installSessionAdoption(
     } else moved.resolve()
     vars.sessionEnd = undefined
     identity.set(next)
+    vars.cameFrom = cameFrom
     inboundOutage.sessionChanged()
     noteRoleTransfer({ vars, previous })
     vars.shortRegistryKeys = undefined
@@ -5529,6 +5739,8 @@ function nativeChannelHost(
       log,
     }),
     recordOf: native.recordOf ?? scope.recordOf,
+    left: async (sessionID) =>
+      vars.resumed === sessionID ? [] : await readLeftSessions(options.stateDirectory, sessionID),
     async openRelay(runtime, link) {
       await vars.replayWriters.get(link.sessionId)?.idle()
       const view = await runtime.read()
@@ -5648,9 +5860,11 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     turnStopLifetime,
     turnStop,
     handoffFile,
+    sessionBefore,
     serialized,
     shutdownSettleMs,
     deregister,
+    displayPendingGap,
     ledger,
     registeredInterests,
     adoptRegisteredInterests,
@@ -5809,6 +6023,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
 
   followedTopics.follow(vars.directSubject)
   await restoreTurns()
+  vars.cameFrom = handoffFile === undefined ? undefined : await sessionBefore(identity.id)
   vars.startOpening = openDelivery()
   await vars.startOpening.catch(() => undefined)
   if (!areInterestsAdopted) {
@@ -6088,6 +6303,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     },
     observe(event) {
       observeTurnEvent({ vars, event })
+      if (event.kind === "turn-start") displayPendingGap()
     },
     messageOf(row) {
       return turnMessageOf({ vars, row })
@@ -6329,6 +6545,7 @@ function pluginStateDirectory(): string {
 }
 
 export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<void> {
+  const parentPid = process.ppid
   const directory = projectDirectory()
   const pane = await legionPane(process.env)
   let stopping = false
@@ -6586,6 +6803,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
       "envoy-channel: the Legion bridge is older than this plugin and confirms no message\n",
     )
   }
+  const claudeStartedAt = processStartedAt(process.ppid, Date.now())
   const hostRecords = sessionHostRecords({
     served: identity.id,
     transcript: claudeRuntimeId,
@@ -6627,8 +6845,10 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
     stopping = true
     booting.abort()
     stopNatsKeeper()
+    void commandScope.stopAll().finally(() => {
+      void modLink?.close().catch(() => undefined)
+    })
     phaseHook?.stop()
-    void modLink?.close().catch(() => undefined)
     if (agentStream === undefined) paneCards?.move(undefined)
     else agentStream.stop()
     if (session === undefined) {
@@ -6662,6 +6882,17 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
     (text) => serverStderr(`envoy-channel: ${text}\n`),
   )
 
+  const commandScope = createCommandScope()
+
+  const shellAdapter = (): ShellHostAdapter =>
+    createClaudeShellHostAdapter(
+      currentSessionId,
+      () => stopping,
+      directory,
+      parentPid,
+      (text) => claude.showStatus(text),
+    )
+
   const router = (
     state: UserTurnState,
     reply: UserTurnRouterOptions["reply"],
@@ -6669,7 +6900,8 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
     tell: TellSession,
     records?: ClaudeRecordRuntime,
   ): ClaudeUserTurnRouter => {
-    const options: ClaudeUserTurnRouterOptions = {
+    const adapter = shellAdapter()
+    return createChannelRouter(commandScope, adapter, {
       commandWaitingMs,
       dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
       effortPicked: (effort) => agentStream?.pickedEffort(effort),
@@ -6694,8 +6926,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
               return inbox.notification(input)
             },
           }),
-    }
-    return createUserTurnRouter(options)
+    })
   }
 
   let connection: ChannelConnection | undefined
@@ -6809,7 +7040,9 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
           identity,
           connection,
           notifier,
-          ...(hostRecords === undefined ? {} : { hostRecords }),
+          ...(hostRecords === undefined
+            ? {}
+            : { hostRecords: { ...hostRecords, claudeStartedAt } }),
           askedFile: configuredValue(process.env[ASKED_FILE_VAR]),
           clockOffset: () => serverClock.offset(),
           claudeStop: {
@@ -6872,7 +7105,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
           ...(paneCards === undefined ? {} : { paneCards }),
           link,
           sessionId: identity.id,
-          startedAt: processStartedAt(process.ppid, Date.now()),
+          startedAt: claudeStartedAt,
           ...(live.turnStop === undefined ? {} : { turnStop: live.turnStop }),
           transcript: {
             configDir,
@@ -6934,6 +7167,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
     if (stopping) await session.shutdown()
     await stopped.promise
   } finally {
+    await commandScope.stopAll()
     stop()
     await stopped.promise
     await linking

@@ -39,7 +39,8 @@ const oneSourceMarkdown = "Context for the decision.\n\n" +
 // oneSourceTexts are the ids of the texts the one source rule's convergence tests store: the
 // document of oneSourceMarkdown (notes), the ask its block holds, a comment that writes CORE-3 bare
 // in a code span and the address of CORE-4 in a fenced block, a comment that writes CORE-4 bare in
-// prose and no code at all (plain), and an issue message that writes CORE-3 bare in a code span.
+// prose and no code at all (plain), and an issue message of the release before that writes CORE-3
+// bare in a code span, with its comment.
 type oneSourceTexts struct{ notes, ask, comment, plain, message string }
 
 // citingRows is each row, as "<table> <source>", that cites the issue key: the refs rows of every
@@ -92,15 +93,7 @@ func citingEdges(t *testing.T, database *store.Store) []string {
 	return edges
 }
 
-// oneSourceEdges is every edge of oneSourceTexts, by the rule that writes it, each as citingEdges
-// writes it. head is what the one source rule writes: the document's edge to CORE-2 and its ask
-// block's, the document's edge to CORE-4 and its fence's, the comment's edge to CORE-4 and its
-// fence's, and the plain comment's edge to CORE-4 and its paragraph's. The others are what the rule
-// before writes beside them: the block ask's own edge to CORE-2 and its question part's (ask), the
-// edge of the key written bare in a code span in the document's paragraph and in the comment, with
-// each one's block edge (code), and the same of the message (message). Sixteen edges in all, of
-// which the one source rule keeps eight.
-type oneSourceEdges struct{ head, ask, code, message []string }
+type oneSourceEdges struct{ head, ask, code, moved, message []string }
 
 func edgesByRule(texts oneSourceTexts) oneSourceEdges {
 	return oneSourceEdges{
@@ -115,6 +108,7 @@ func edgesByRule(texts oneSourceTexts) oneSourceEdges {
 			"CORE-3 block_refs " + texts.notes, "CORE-3 refs artifact " + texts.notes,
 			"CORE-3 comment_block_refs " + texts.comment, "CORE-3 refs comment " + texts.comment,
 		},
+		moved:   []string{"CORE-3 comment_block_refs " + texts.message, "CORE-3 refs comment " + texts.message},
 		message: []string{"CORE-3 message_block_refs " + texts.message, "CORE-3 refs message " + texts.message},
 	}
 }
@@ -172,19 +166,6 @@ func requireQueuesOfTheReleaseBeforeEmpty(t *testing.T, database *store.Store, w
 	}
 }
 
-// storeTextsWithEdgesOfTheRuleBefore stores oneSourceTexts, on a database of its own, as they stand
-// once the release before has indexed them and settled every queue it drains, through what both
-// releases have. It writes the texts as that release writes them, indexes them with this build's
-// own rule through rebuild-refs and the block-index reconciliation it owes (rebuildRefs), and
-// settles each forms queue that release drains as that release's settle does: a delete from
-// refs_forms_owed, then from each queue that delete relays into. A build of the one source rule
-// also relays that first delete into a queue of its own, which this file does not name, since the
-// release before has no such queue; that release leaves the relayed row there. It then writes by
-// SQL each edge of the rule before that this build's rule did not: the ask's own edge to CORE-2
-// and its question part's, and the edge to CORE-3, which every text writes bare in a code span,
-// of the document and its paragraph, of the comment and its block, and of the message and its
-// block. Those inserts owe no queue, as nothing owes a text an index for its edges alone. The
-// texts start from the sixteen edges of the rule before (oneSourceEdges), which it checks.
 func storeTextsWithEdgesOfTheRuleBefore(t *testing.T) (*store.Store, *Service, oneSourceTexts) {
 	t.Helper()
 	database, service := blockIndexService(t)
@@ -210,8 +191,8 @@ func storeTextsWithEdgesOfTheRuleBefore(t *testing.T) (*store.Store, *Service, o
 	texts.ask = settleQuestion(t, database, texts.notes, "q1", "Which way for CORE-2?")
 	texts.comment = createRawComment(t, database, "Run `CORE-3` first.\n\n```\ndispatch://CORE-4\n```\n")
 	texts.plain = createRawComment(t, database, "Blocked on CORE-4.")
-	texts.message = createRawMessage(t, database, "Run `CORE-3` now.")
 	rebuildRefs(t, database, service)
+	texts.message = writeMessageByTheRuleBefore(t, database, service)
 	for _, statement := range []string{
 		`delete from refs_forms_owed`,
 		`delete from refs_decisions_forms_seed_owed`,
@@ -228,16 +209,13 @@ func storeTextsWithEdgesOfTheRuleBefore(t *testing.T) (*store.Store, *Service, o
 	commentBlock, commentNode := firstBlock("first block of the comment", `
 		select block_id, node_id from comment_blocks where comment_id = $1::uuid and position is not null order by position limit 1
 	`, texts.comment)
-	messageBlock, messageNode := firstBlock("first block of the message", `
-		select block_id, node_id from message_blocks where message_id = $1::uuid and position is not null order by position limit 1
-	`, texts.message)
 	codeParagraph := holderOf(t, service, texts.notes, "`CORE-3`")
 	exec("write the sources' edges the rule before writes", `
 		insert into refs (from_kind, from_id, to_kind, to_id, created_at) values
-			('ask', $1, 'issue', 'CORE-2', $5), ('artifact', $2, 'issue', 'CORE-3', $5),
-			('comment', $3, 'issue', 'CORE-3', $5), ('message', $4, 'issue', 'CORE-3', $5)
+			('ask', $1, 'issue', 'CORE-2', $4), ('artifact', $2, 'issue', 'CORE-3', $4),
+			('comment', $3, 'issue', 'CORE-3', $4)
 		on conflict do nothing
-	`, texts.ask, texts.notes, texts.comment, texts.message, refsGrammarWritten)
+	`, texts.ask, texts.notes, texts.comment, refsGrammarWritten)
 	exec("write the question part's edge the rule before writes", `
 		insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id)
 		select $1::uuid, $2::text, $3::text, 'issue', 'CORE-2'
@@ -253,16 +231,11 @@ func storeTextsWithEdgesOfTheRuleBefore(t *testing.T) (*store.Store, *Service, o
 		select $1::uuid, $2::text, $3::text, 'issue', 'CORE-3'
 		where not exists (select 1 from comment_block_refs where comment_id = $1::uuid and to_kind = 'issue' and to_id = 'CORE-3')
 	`, texts.comment, commentBlock, commentNode)
-	exec("write the message block's edge the rule before writes", `
-		insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id)
-		select $1::uuid, $2::text, $3::text, 'issue', 'CORE-3'
-		where not exists (select 1 from message_block_refs where message_id = $1::uuid and to_kind = 'issue' and to_id = 'CORE-3')
-	`, texts.message, messageBlock, messageNode)
 
 	requireQueuesOfTheReleaseBeforeEmpty(t, database, "after the edges of the rule before were written")
 	byRule := edgesByRule(texts)
-	if got, want := citingEdges(t, database), edgeSet(byRule.head, byRule.ask, byRule.code, byRule.message); !slices.Equal(got, want) {
-		t.Fatalf("the stored texts are cited by%s\nwant the sixteen edges of the rule before%s", edgeLines(got), edgeLines(want))
+	if got, want := citingEdges(t, database), edgeSet(byRule.head, byRule.ask, byRule.code, byRule.moved, byRule.message); !slices.Equal(got, want) {
+		t.Fatalf("the stored texts are cited by%s\nwant the eighteen edges of the rule before%s", edgeLines(got), edgeLines(want))
 	}
 	return database, service, texts
 }
@@ -316,24 +289,6 @@ func awaitFormsDutyCaughtUp(t *testing.T, database *store.Store, idle time.Durat
 	})
 }
 
-// Edges stored by the rule before converge to the one source rule (INFRA-7366 R2), whichever way
-// the release reaches them: the texts are stored with the sixteen edges the release before writes
-// for them (storeTextsWithEdgesOfTheRuleBefore), and each row lets one way of converging run and
-// then reads every edge that cites the keys. Each must be what the one source rule writes for the
-// same texts, the eight edges of oneSourceEdges.head: the key a block ask's question names is cited
-// by the document and its ask block alone, not by the ask or its question part; the key written
-// bare in a code span is cited by no source and no block, in the document, the comment or the
-// message; and the address in a fenced block and the key the plain comment writes in prose keep
-// their edges.
-//
-// rebuild-refs: the command's rebuild and the block-index reconciliation it owes (rebuildRefs).
-// The forms duty alone: no command runs, and the forms duty runs as cmd/dispatch's main starts it,
-// on a lease pool of its own (RunRefsFormsReconciliation with a zero interval), until it has caught
-// up (awaitFormsDutyCaughtUp). The row first checks that a service which leaves formsDutyIdle unset,
-// as production does, waits BlockIndexReconcileInterval; it then sets formsDutyIdleInTest and checks
-// that the duty's wait is what it set, so the duty's pass of the idle period comes in seconds rather
-// than a 30 s interval. A duty that drains nothing leaves the sixteen edges, and the row fails
-// naming them.
 func TestStoredEdgesOfTheRuleBeforeConvergeToOneSource(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -358,8 +313,9 @@ func TestStoredEdgesOfTheRuleBeforeConvergeToOneSource(t *testing.T) {
 			t.Parallel()
 			database, service, texts := storeTextsWithEdgesOfTheRuleBefore(t)
 			row.converge(t, database, service)
-			if got, want := citingEdges(t, database), edgeSet(edgesByRule(texts).head); !slices.Equal(got, want) {
-				t.Fatalf("after %s the stored texts are cited by%s\nwant the eight edges the one source rule writes for them%s",
+			byRule := edgesByRule(texts)
+			if got, want := citingEdges(t, database), edgeSet(byRule.head, byRule.message); !slices.Equal(got, want) {
+				t.Fatalf("after %s the stored texts are cited by%s\nwant the eight edges the one source rule writes for them and the message's own two%s",
 					row.name, edgeLines(got), edgeLines(want))
 			}
 		})

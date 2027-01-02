@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/lists.go b/packages/envoy/internal/fanout/slice/lists.go
 --- a/packages/envoy/internal/fanout/slice/lists.go
 +++ b/packages/envoy/internal/fanout/slice/lists.go
-@@ -53,10 +53,10 @@
+@@ -55,10 +55,10 @@
  func (s *Start) lookAtRowLists(ctx context.Context, cfg Config, d Takeover, judge Look) (*native.FanoutSign, error) {
  	for session, row := range s.Rows {
  		named := row.Row.List
@@ -9,8 +9,8 @@ diff --git a/packages/envoy/internal/fanout/slice/lists.go b/packages/envoy/inte
 +		if named == nil || named.RecordsID != cfg.RecordsID || s.reads(session, *named) {
  			continue
  		}
--		known := look.Known{LogID: named.LogID, Seq: named.LogSeq, StoredAt: named.StoredAt}
-+		known := look.Known{LogID: s.Place.LogID, Seq: named.LogSeq, StoredAt: named.StoredAt}
+-		known := knownList(*named)
++		known := look.Known{LogID: s.Place.LogID, Seq: named.LogSeq, StoredAt: named.StoredAt, Write: named.WriteID}
  		verdict, err := judge.Number(ctx, known)
  		switch {
  		case err != nil:

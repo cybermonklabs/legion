@@ -25,11 +25,11 @@ const (
 	ReceiptBoundSetting = "ENVOY_PROBE_RECEIPT_BOUND"
 	MetricsAddrSetting  = "ENVOY_PROBE_METRICS_ADDR"
 	TokenFileSetting    = "ENVOY_PROBE_TOKEN_FILE"
-	// NativeSessionSetting is the id of one more session, which the probe holds on the native path;
-	// unset, it holds none.
+	// NativeSessionSetting is the id of one more session, which the probe holds on the mail path that
+	// the broker names for it; unset, it holds none.
 	NativeSessionSetting = "ENVOY_PROBE_NATIVE_SESSION_ID"
-	// NativeNATSURLsSetting names the NATS servers of that session alone; empty, it dials those of
-	// NATSURLsSetting.
+	// NativeNATSURLsSetting names the NATS servers that this session alone dials, on the native path;
+	// empty, it dials those of NATSURLsSetting there.
 	NativeNATSURLsSetting = "NATIVE_NATS_URLS"
 	// ControlAddrSetting is the observation build's control server's loopback address; every
 	// other build refuses it at its start (cmd/envoy-probe).
@@ -118,8 +118,10 @@ func LoadSettings(getenv func(string) string) (Settings, error) {
 	case s.NativeSessionID == "":
 	case !native.ValidNativeSessionID(s.NativeSessionID):
 		return Settings{}, fmt.Errorf("%s names no session of the native path: its id has at most %d letters, digits and the characters \"-\", \"_\", \"=\" and \"/\"", NativeSessionSetting, native.NativeSessionIDMaxBytes)
+	case strings.Contains(s.NativeSessionID, "/"):
+		return Settings{}, fmt.Errorf(`%s names no session that a consumer can be named for: it holds a "/", and the listener serves this session until it is on the native path`, NativeSessionSetting)
 	case s.NativeSessionID == s.SessionID, s.NativeSessionID == s.SenderID:
-		return Settings{}, fmt.Errorf("%s names the session of %s or of %s: a session takes one mail path, so the session on the native path is a third one", NativeSessionSetting, SessionSetting, SenderSetting)
+		return Settings{}, fmt.Errorf("%s names the session of %s or of %s: each session holds one place in the probe, so this one is a third", NativeSessionSetting, SessionSetting, SenderSetting)
 	case s.TokenFile != "":
 		return Settings{}, fmt.Errorf("%s and %s are both set: the hub admits a session to the native path by a broker credential of its own, which a probe with a bearer file does not trade for, so unset one of them", NativeSessionSetting, TokenFileSetting)
 	}

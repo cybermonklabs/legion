@@ -11,15 +11,24 @@ import (
 type QuotedWords struct {
 	quote      string
 	occurrence int
-	None       bool
+	none       bool
+	withheld   bool
 }
 
 func Quoting(quote string, occurrence int) QuotedWords {
 	return QuotedWords{quote: quote, occurrence: occurrence}
 }
 
+var (
+	Unquoted = QuotedWords{none: true}
+	Withheld = QuotedWords{none: true, withheld: true}
+)
+
 func (w QuotedWords) String() string {
-	if w.None {
+	if w.withheld {
+		return "quote_withheld with neither quote nor occurrence"
+	}
+	if w.none {
 		return "neither quote nor occurrence"
 	}
 	return fmt.Sprintf("quote %q at occurrence %d", w.quote, w.occurrence)
@@ -65,10 +74,13 @@ func RequireQuoted(t *testing.T, step string, body []byte, id string, want Quote
 		}
 		quote, quoted := block["quote"]
 		occurrence, counted := block["occurrence"]
-		if want.None && !quoted && !counted || !want.None && quote == want.quote && occurrence == float64(want.occurrence) {
+		if mark, marked := block["quote_withheld"]; marked != want.withheld || marked && mark != true {
+			t.Errorf("%s: reply %s's reply_block = %v, want %s", step, id, block, want)
+		}
+		if want.none && !quoted && !counted || !want.none && quote == want.quote && occurrence == float64(want.occurrence) {
 			continue
 		}
-		t.Fatalf("%s: reply %s's reply_block = %v, want %s", step, id, block, want)
+		t.Errorf("%s: reply %s's reply_block = %v, want %s", step, id, block, want)
 	}
 }
 

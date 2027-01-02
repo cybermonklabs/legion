@@ -31,8 +31,6 @@ var nodeLoadsBySelect = []struct{ kind, holds string }{
 	{refs.ItemComment.BlockKind(), "from comment_blocks b\n\t\tjoin comments t"},
 	{refs.ItemAsk.BlockKind(), "from ask_blocks b\n\t\tjoin asks t"},
 	{graphstore.KindIssue, "select " + refs.IssueNodesTag},
-	{string(refs.ItemMessage), "select m.id::text, m.issue_key"},
-	{refs.ItemMessage.BlockKind(), "from message_blocks b\n\t\tjoin messages m"},
 }
 
 func nodeLoadKind(sql string) string {
@@ -79,18 +77,11 @@ func seedReferenceSources(t *testing.T, database *store.Store, project string, n
 			insert into comments (issue_key, author, body) select 'PROJECT-1', actor, 'A comment' from alice, generate_series(1, $1::int) returning id
 		), cbs as (
 			insert into comments (issue_key, author, body) select 'PROJECT-1', actor, 'A comment in blocks' from alice, generate_series(1, $1::int) returning id
-		), ms as (
-			insert into messages (issue_key, author, body) select 'PROJECT-1', actor, 'A message' from alice, generate_series(1, $1::int) returning id
-		), mbs as (
-			insert into messages (issue_key, author, body) select 'PROJECT-1', actor, 'A message in blocks' from alice, generate_series(1, $1::int) returning id
 		), ks as (
 			insert into asks (issue_key, author, question) select 'PROJECT-1', actor, 'A question?' from alice, generate_series(1, $1::int) returning id
 		), cb as (
 			insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
 			select id, 'b1', 'comment/' || id || '#b1', 0, 'paragraph', 'sum', 'A comment block', 1, now() from cbs
-		), mb as (
-			insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
-			select id, 'b1', 'message/' || id || '#b1', 0, 'paragraph', 'sum', 'A message block', now(), now() from mbs
 		), doc as (
 			insert into artifacts (project_key, slug, name, kind, created_by)
 			select 'PROJECT', 'source-' || i, 'Source', 'doc', actor from alice, generate_series(1, $1::int) i returning id
@@ -116,7 +107,6 @@ func seedReferenceSources(t *testing.T, database *store.Store, project string, n
 		select kind, id, block, 'mentions', 'issue', 'RLOAD-1', now() from (
 			select 'artifact' as kind, id, '' as block from doc union all select 'artifact', id, 'b1' from docb
 			union all select 'comment', id, '' from cs union all select 'comment', id, 'b1' from cbs
-			union all select 'message', id, '' from ms union all select 'message', id, 'b1' from mbs
 			union all select 'ask', id, '' from ks
 		) source`, "PROJECT", project)
 	if _, err := database.Pool.Exec(t.Context(), statement, n); err != nil {
@@ -144,7 +134,7 @@ func seedReferenceProjects(t *testing.T, database *store.Store, private bool, n 
 
 var referenceSourceKinds = slices.Sorted(slices.Values([]string{
 	graphstore.KindArtifact, graphstore.KindAsk, refs.BlockNodeKind, graphstore.KindComment, refs.ItemComment.BlockKind(),
-	graphstore.KindIssue, graphstore.KindLens, string(refs.ItemMessage), refs.ItemMessage.BlockKind(),
+	graphstore.KindIssue, graphstore.KindLens,
 }))
 
 func TestAReferencesReadLoadsItsFarEndsInOneRoundTrip(t *testing.T) {

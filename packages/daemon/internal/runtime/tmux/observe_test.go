@@ -35,9 +35,13 @@ func TestReadUnknownPanes(t *testing.T) {
 		"%2\t@1\tlegion-omp\t/bin/sh -c \"cd /w && /opt/legion worker-shim --connect unix:///s -- omp\"\t1790103322\n" +
 		"%3\t@1\tlegion-omp\tbash\t1790103322\n" +
 		"%4\t@5\tlegion-other\t/bin/sh -c \"legion worker-shim\"\t1790103322\n" +
-		"%5\t@1\tlegion-omp\t/bin/sh -c \"legion worker-shim\"\t\n"
+		"%5\t@1\tlegion-omp\t/bin/sh -c \"legion worker-shim\"\t\n" +
+		"%6\t@1\tlegion-omp\t/bin/sh -c \"cd /w && /opt/legion pane-host launcher --connect unix:///s -- claude\"\t1790103323\n"
 	got := readUnknownPanes(stdout, "legion-omp", map[string]bool{"%2": true})
-	want := []ownedPane{{id: "%1", window: "@1", activity: time.Unix(1790103321, 0)}}
+	want := []ownedPane{
+		{id: "%1", window: "@1", activity: time.Unix(1790103321, 0)},
+		{id: "%6", window: "@1", activity: time.Unix(1790103323, 0)},
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("readUnknownPanes = %+v, want %+v", got, want)
 	}
