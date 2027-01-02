@@ -1648,7 +1648,7 @@ test("with a mouse the outline that the focus draws on the header's count of wha
 });
 
 // SLOW(>=2s): the header's seed and a load of the issue
-test("with a mouse at 1024 px the header's assignee takes a press down 44 px of its middle", async ({
+test("with a mouse at 1024 px the assignee in Details takes a press down 44 px of its middle", async ({
   browser,
 }) => {
   const seeded = await seedHeader();
@@ -1659,6 +1659,7 @@ test("with a mouse at 1024 px the header's assignee takes a press down 44 px of 
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
     await expectOpeningLanded(page);
+    await openDetails(page);
     await page.evaluate(() => window.scrollTo(0, 0));
     await nextFrames(page);
     const assignee = assigneeTrigger(page, seeded.key);
