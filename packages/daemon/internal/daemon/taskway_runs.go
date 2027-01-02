@@ -766,6 +766,30 @@ func (t *taskwayRuns) stateTold(token claim.Token, generation uint64) bool {
 	return agents != nil && agents.StateTold(token, generation)
 }
 
+func (t *taskwayRuns) sessionOpen(token claim.Token, generation uint64) bool {
+	if t == nil {
+		return false
+	}
+	agents, _, _ := t.held()
+	if agents == nil {
+		return false
+	}
+	state, told := agents.State(token)
+	return told && state.Generation == generation && state.Session != ""
+}
+
+type agentAdmissions interface {
+	AgentAdmission(ctx context.Context, token claim.Token, podUID string, generation uint64) (shimwire.LauncherAdmissionStatus, error)
+}
+
+const admissionBound = 5 * time.Second
+
+func readAdmission(ctx context.Context, launcher agentAdmissions, token claim.Token, run taskway.Run) (shimwire.LauncherAdmissionStatus, error) {
+	ctx, cancel := context.WithTimeout(ctx, admissionBound)
+	defer cancel()
+	return launcher.AgentAdmission(ctx, token, run.PodUID, run.Generation)
+}
+
 // owesTurnEnd says whether the living run of a claim ended a turn whose end its launcher still holds
 // back for a report that Dispatch has not answered.
 func (t *taskwayRuns) owesTurnEnd(token claim.Token, generation uint64) bool {
