@@ -266,6 +266,7 @@ func TestUnderAnEnforcingFrontRegistrationAndIssuerNamedReadNoEntry(t *testing.T
 	issuers := []oidc.NamedIssuer{{Name: "boxes", URL: boxesIssuer}, {Name: "central", URL: centralIssuer}}
 	p := rolesDecide(t, func(c *kubernetes.Config) {
 		c.Issuers, c.ExchangeIssuers = issuers, issuers[1:]
+		c.RegistrarsDecide = true
 		c.Accounts = append(c.Accounts, kubernetes.AccountEntry{Account: controllerAccount, Project: project, Person: person, Issuers: []string{"boxes"}})
 	})
 	unlisted := "system:serviceaccount:example-ns:unlisted"
@@ -292,5 +293,19 @@ func TestUnderAnEnforcingFrontRegistrationAndIssuerNamedReadNoEntry(t *testing.T
 	}
 	if err := p.IssuerNamed(unlisted, "https://elsewhere.example/id"); !errors.Is(err, exchange.ErrIssuerNotNamed) {
 		t.Errorf("IssuerNamed(an issuer no setting holds) = %v, want %v", err, exchange.ErrIssuerNotNamed)
+	}
+}
+
+func TestWithTheRegistrarsFamilyLeftOutRegistrationReadsItsEntry(t *testing.T) {
+	t.Parallel()
+	p := rolesDecide(t, nil)
+	if err := p.Registration(daemonAccount, podUID, "implementer-g1"); !errors.Is(err, exchange.ErrSessionFixed) {
+		t.Errorf("Registration(an account whose entry fixes a session), the exchange family on and the registrars family left out = %v, want %v: the entry decides", err, exchange.ErrSessionFixed)
+	}
+	if err := p.Registration(readerAccount, podUID, "implementer-g1"); !errors.Is(err, exchange.ErrSessionFixed) {
+		t.Errorf("Registration(a read entry's account) = %v, want %v", err, exchange.ErrSessionFixed)
+	}
+	if err := p.Registration("system:serviceaccount:example-ns:unlisted", podUID, "implementer-g1"); !errors.Is(err, exchange.ErrNoEntry) {
+		t.Errorf("Registration(an account no entry lists) = %v, want %v", err, exchange.ErrNoEntry)
 	}
 }

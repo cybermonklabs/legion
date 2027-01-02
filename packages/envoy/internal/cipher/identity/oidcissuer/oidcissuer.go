@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 // Kind is the oidc provider's kind.
@@ -144,6 +145,9 @@ func (p *Provider) Decide(trade identity.Trade) (exchange.Claims, error) {
 	if !ok {
 		return exchange.Claims{}, fmt.Errorf("%w: the subject token's claim %s names no account of the issuer %s", exchange.ErrClaimMissing, issuer.Account, issuer.Name)
 	}
+	if err := refuseWorkloadPrincipal(p.config.RoleFront, issuer, account); err != nil {
+		return exchange.Claims{}, err
+	}
 	entry, err := p.instanceEntry(account, instance)
 	if err != nil {
 		return exchange.Claims{}, err
@@ -249,5 +253,12 @@ func (p *Provider) Instances() identity.InstanceVerifier {
 		verifier, _ := oidc.NewWithKeysForOn(issuer.URL, []string{issuer.Audience}, p.reads.keys(issuer.URL), p.config.Clock)
 		verifiers = append(verifiers, issuerVerifier{issuer: issuer, verifier: verifier})
 	}
-	return instanceVerifier{issuers: verifiers}
+	return instanceVerifier{issuers: verifiers, front: p.config.RoleFront}
+}
+
+// refuseWorkloadPrincipal refuses, under an enforcing role front, a token of issuer whose account
+// claim names a workload principal (identity.RefuseWorkloadCredential): such a principal acts only
+// through the front's mapping of its projected Kubernetes token, whichever issuer signed this one.
+func refuseWorkloadPrincipal(front rolefront.Front, issuer Issuer, account string) error {
+	return identity.RefuseWorkloadCredential(front, strings.TrimPrefix(account, AccountPrefix+issuer.Name+":"))
 }

@@ -25,8 +25,9 @@ type appOperationBody = wire.AppOperationRequest
 // The body is the operation and its own arguments and nothing else: an undeclared field, an
 // argument of another operation, or one out of its range is 400 APP_OPERATION_INVALID; an
 // operation the caller's row of appOperations does not hold is 403 APP_OPERATION_NOT_PERMITTED;
-// and a repository the caller's account is scoped away from (Account.Repositories) is 403
-// APP_REPOSITORY_NOT_PERMITTED, each before anything is signed or sent. An operation whose call
+// and a repository the caller's account is scoped away from (Account.Repositories), or any
+// repository for a github-app-read caller under an enforcing role front whose account has no
+// scope, is 403 APP_REPOSITORY_NOT_PERMITTED, each before anything is signed or sent. An operation whose call
 // loses the repository it names (appops.ErrRepositoryUnnamed) is the broker's own fault, 500
 // APP_OPERATION_REPOSITORY_UNNAMED, so no account's scope is skipped for want of it. Every failure
 // of the broker's own, before GitHub's answer or in reading it, is a refusal of its own code
@@ -48,6 +49,10 @@ func (s *server) appOperation(w http.ResponseWriter, r *http.Request, account Ac
 	}
 	if !slices.Contains(appOperations[account.app], call.Operation) {
 		writeError(w, http.StatusForbidden, "APP_OPERATION_NOT_PERMITTED", fmt.Sprintf("the caller %q may not make the App operation %s", account.Name, call.Operation))
+		return
+	}
+	if call.Repository != "" && account.appScoped && len(account.Repositories) == 0 {
+		writeError(w, http.StatusForbidden, "APP_REPOSITORY_NOT_PERMITTED", fmt.Sprintf("the caller %q reads as github-app-read, whose App operations name only the repositories BROKER_GITHUB_APP_REPOSITORIES gives its account, and it gives this account none, so it may not name %s", account.Name, call.Repository))
 		return
 	}
 	if call.Repository != "" && len(account.Repositories) > 0 && !appops.InRepositories(account.Repositories, call.Repository) {

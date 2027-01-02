@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 const (
@@ -65,6 +66,7 @@ func (k issuerKeys) Key(ctx context.Context, kid, alg string) (crypto.PublicKey,
 // text.
 type instanceVerifier struct {
 	issuers []issuerVerifier
+	front   rolefront.Front
 }
 
 type issuerVerifier struct {
@@ -110,6 +112,9 @@ func (v instanceVerifier) VerifyAccount(ctx context.Context, raw string) (identi
 	account, instance, ok := entry.issuer.read(claims)
 	if !ok {
 		return identity.AccountClaims{}, fmt.Errorf("%w: the token's claim %s names no account of the issuer %s", oidc.ErrMalformed, entry.issuer.Account, entry.issuer.Name)
+	}
+	if err := refuseWorkloadPrincipal(v.front, entry.issuer, account); err != nil {
+		return identity.AccountClaims{}, err
 	}
 	var issuedAt time.Time
 	if iat, ok := claims["iat"].(float64); ok {

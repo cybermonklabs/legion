@@ -555,12 +555,13 @@ func (p *Provider) listing(account string) (podListing, error) {
 // and whether the entry names the issuer of a token: pod decides that on the token the pod
 // exchanges, and IssuerNamed on the registered token's issuer when a daemon delegates for it.
 //
-// Under an enforcing role front (Config.RolesDecide) no entry is read: it refuses a token bound to
-// no pod and a session no registration may name (identity.RegisteredSessionRefusal), and the
-// registration route holds the pod's roles to the registrar's (the API's registerPodSession), so
-// a pod whose roles fix its session is refused there.
+// Under a role front that decides the registrars family (Config.RegistrarsDecide) no entry is
+// read: it refuses a token bound to no pod and a session no registration may name
+// (identity.RegisteredSessionRefusal), and the registration route holds the pod's roles to the
+// registrar's (the API's registerPodSession), so a pod whose roles fix its session is refused
+// there.
 func (p *Provider) Registration(account, podUID, session string) error {
-	if p.config.RolesDecide {
+	if p.config.RegistrarsDecide {
 		if err := podBound(account, podUID); err != nil {
 			return err
 		}
