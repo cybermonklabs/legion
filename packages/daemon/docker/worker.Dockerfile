@@ -1,7 +1,7 @@
 
 ARG BUN_VERSION=1.4.4
-ARG MISE_VERSION=v2026.8.12
-ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
+ARG MISE_VERSION=v2026.10.11
+ARG MISE_SHA256=a7d0aad3d6782d42675fe0a2732b39bfc356f6cf2b554437f84c597814a2fd85
 
 ARG JJ_TOOL=github:sjawhar/jj@0.48.0-sami.20261222-110855
 
@@ -204,6 +204,34 @@ RUN set -eu; \
     tar -xzf "$t/mise.tar.gz" -C "$t" --no-same-owner; \
     install -m 0755 "$t/mise/bin/mise" /usr/local/bin/mise; \
     mise --version; \
+    c="$t/check"; node_bin="$c/data/installs/node/22.0.0/bin"; \
+    mkdir -p "$c/project" "$c/shims" "$c/home" "$c/config" "$node_bin"; \
+    printf '[settings]\nparanoid = true\n[tools]\nnode = "22.0.0"\n' > "$c/config/config.toml"; \
+    printf '#!/bin/sh\necho stand-in-node\n' > "$node_bin/node"; chmod 0755 "$node_bin/node"; \
+    printf '[env]\nPROJECT_ENV = "x"\n' > "$c/project/mise.toml"; \
+    ln -s /usr/local/bin/mise "$c/shims/node"; \
+    shim_node() { \
+      (cd "$1" && env -i "HOME=$c/home" "PATH=$c/shims:/usr/bin:/bin" "$2" "MISE_STATE_DIR=$c/state" \
+        "MISE_DATA_DIR=$c/data" "MISE_CACHE_DIR=$c/cache" "MISE_CONFIG_DIR=$c/config" timeout 60 node --version); \
+    }; \
+    for caller in CI=true MISE_YES=1; do \
+      rm -rf "$c/state"; \
+      if ! said="$(shim_node "$c/home" "$caller" 2>&1)" || [ "$said" = "${said#*stand-in-node}" ]; then \
+        printf 'mise %s did not run its pinned node through its shim with %s outside any project: %s\n' \
+          "$MISE_VERSION" "$caller" "$said" >&2; exit 1; \
+      fi; \
+      said="$(shim_node "$c/project" "$caller" 2>&1)" || true; \
+      records="$(find "$c/state/trusted-configs" \( -type f -o -type l \) 2>/dev/null | wc -l)"; \
+      if [ "$records" -ne 0 ]; then \
+        printf 'mise %s, run as node through its shim with %s in a project nobody trusted, wrote %s trust records for it\n' \
+          "$MISE_VERSION" "$caller" "$records" >&2; exit 1; \
+      fi; \
+      case "$said" in \
+        *"/project/mise.toml are not trusted"*) ;; \
+        *) printf 'mise %s, run as node through its shim with %s in a project nobody trusted, did not refuse the project: %s\n' \
+          "$MISE_VERSION" "$caller" "$said" >&2; exit 1 ;; \
+      esac; \
+    done; \
     rm -rf "$t"
 COPY .omp-pin /omp-pin
 ARG OMP_SHA256
