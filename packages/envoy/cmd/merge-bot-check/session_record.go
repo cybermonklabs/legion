@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 )
@@ -22,6 +23,24 @@ const (
 	defaultRecordArtifact = "merge-bot-record-json"
 	sessionRecordHelp     = `The merge-bot session's record: the merge train's session writes it as an uploaded JSON file on Dispatch, artifact --record-artifact (default ` + defaultRecordArtifact + `) of issue --record-issue (default ` + defaultRecordIssue + `), with one train_merges entry per UTC day. A run reads its newest version: GET /api/v2/issues/<issue> for the artifact's id and newest version, GET /api/v2/artifacts/<id>?version=<n> for that version's SHA-256, then GET /api/v2/artifacts/<id>/versions/<n> for its bytes, with DISPATCH_URL and DISPATCH_TOKEN. --record saves the version, the SHA-256 of the bytes and the JSON read, so --from-file judges the same record. No such artifact, bytes that differ from the listed SHA-256, JSON that cannot be read, a key outside the shape, an unset DISPATCH_URL or a refused read is UNKNOWN naming the issue and the artifact. --session FILE, a test override, is read in place of the artifact.`
 )
+
+type sessionRecord struct {
+	closedObject
+	TrainMerges map[string]json.RawMessage `json:"train_merges,omitempty"`
+}
+
+func readSessionFile(path string) (sessionRecord, error) {
+	source := "the merge-bot session's record " + path
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return sessionRecord{}, fmt.Errorf("%s is unreadable: %v", source, err)
+	}
+	session, g := decodeStrict[sessionRecord](source, b, true)
+	if len(g) != 0 {
+		return sessionRecord{}, buildReadError(g)
+	}
+	return session, nil
+}
 
 // sessionRecordSource names what a run read as the merge-bot session's record: a version of a
 // Dispatch artifact, or the file --session named.
@@ -51,15 +70,15 @@ func validSessionRecordArgs(o *options) error {
 
 // readSessionRecord reads the merge-bot session's record: the file --session names, or else the
 // newest version of artifact --record-artifact of issue --record-issue.
-func (c *apiClient) readSessionRecord(ctx context.Context, o options) (shadowSession, sessionRecordSource, error) {
+func (c *apiClient) readSessionRecord(ctx context.Context, o options) (sessionRecord, sessionRecordSource, error) {
 	if o.session != "" {
-		session, err := readShadowSession(o.session)
+		session, err := readSessionFile(o.session)
 		return session, sessionRecordSource{File: o.session}, err
 	}
 	issue, slug := o.recordIssue, o.recordArtifact
 	what := fmt.Sprintf("the merge-bot session's record, artifact %s of %s", slug, issue)
 	if c.dispatch == "" {
-		return shadowSession{}, sessionRecordSource{}, fmt.Errorf("DISPATCH_URL is unset, so %s, was not read", what)
+		return sessionRecord{}, sessionRecordSource{}, fmt.Errorf("DISPATCH_URL is unset, so %s, was not read", what)
 	}
 	var listed struct {
 		Artifacts []struct {
@@ -75,7 +94,7 @@ func (c *apiClient) readSessionRecord(ctx context.Context, o options) (shadowSes
 		return nil
 	})
 	if err != nil {
-		return shadowSession{}, sessionRecordSource{}, fmt.Errorf("%s, was not read: %w", what, err)
+		return sessionRecord{}, sessionRecordSource{}, fmt.Errorf("%s, was not read: %w", what, err)
 	}
 	id, version := "", 0
 	for _, artifact := range listed.Artifacts {
@@ -85,9 +104,9 @@ func (c *apiClient) readSessionRecord(ctx context.Context, o options) (shadowSes
 	}
 	switch {
 	case id == "":
-		return shadowSession{}, sessionRecordSource{}, fmt.Errorf("issue %s holds no artifact %s, the merge-bot session's record", issue, slug)
+		return sessionRecord{}, sessionRecordSource{}, fmt.Errorf("issue %s holds no artifact %s, the merge-bot session's record", issue, slug)
 	case version == 0:
-		return shadowSession{}, sessionRecordSource{}, fmt.Errorf("%s has no version", what)
+		return sessionRecord{}, sessionRecordSource{}, fmt.Errorf("%s has no version", what)
 	}
 	route, name := "/api/v2/artifacts/"+url.PathEscape(id), fmt.Sprintf("artifact %s version %d", slug, version)
 	var stored struct {
@@ -96,7 +115,7 @@ func (c *apiClient) readSessionRecord(ctx context.Context, o options) (shadowSes
 		} `json:"selected_version"`
 	}
 	if err := c.dispatchReadAt(ctx, route, name, url.Values{"version": {strconv.Itoa(version)}}, &stored); err != nil {
-		return shadowSession{}, sessionRecordSource{}, fmt.Errorf("%s, was not read: %w", what, err)
+		return sessionRecord{}, sessionRecordSource{}, fmt.Errorf("%s, was not read: %w", what, err)
 	}
 	var raw []byte
 	err = c.dispatchAnswer(ctx, fmt.Sprintf("%s/versions/%d", route, version), name, url.Values{}, func(body io.Reader) error {
@@ -108,17 +127,17 @@ func (c *apiClient) readSessionRecord(ctx context.Context, o options) (shadowSes
 		return nil
 	})
 	if err != nil {
-		return shadowSession{}, sessionRecordSource{}, fmt.Errorf("%s, was not read: %w", what, err)
+		return sessionRecord{}, sessionRecordSource{}, fmt.Errorf("%s, was not read: %w", what, err)
 	}
 	source := fmt.Sprintf("%s version %d", what, version)
 	sum := sha256.Sum256(raw)
 	digest := hex.EncodeToString(sum[:])
 	if listedSHA := stored.SelectedVersion.SHA256; listedSHA != "" && digest != listedSHA {
-		return shadowSession{}, sessionRecordSource{}, fmt.Errorf("%s has SHA-256 %s, not %s as Dispatch lists it", source, digest, listedSHA)
+		return sessionRecord{}, sessionRecordSource{}, fmt.Errorf("%s has SHA-256 %s, not %s as Dispatch lists it", source, digest, listedSHA)
 	}
-	session, g := decodeStrict[shadowSession](source, raw, true)
+	session, g := decodeStrict[sessionRecord](source, raw, true)
 	if len(g) != 0 {
-		return shadowSession{}, sessionRecordSource{}, buildReadError(g)
+		return sessionRecord{}, sessionRecordSource{}, buildReadError(g)
 	}
 	return session, sessionRecordSource{Issue: issue, Artifact: slug, Version: version, SHA256: digest}, nil
 }

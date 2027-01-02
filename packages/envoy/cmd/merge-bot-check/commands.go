@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"time"
 )
 
 type options struct {
@@ -21,6 +22,8 @@ type options struct {
 	staging                                                              bool
 	refPrefix, since, until                                              string
 	sharedCache                                                          string
+	stagingChecks                                                        []string
+	checkWait                                                            time.Duration
 	githubTokenCommand                                                   string
 	mainRef                                                              string
 	sourceManifest                                                       string
@@ -41,9 +44,13 @@ type options struct {
 	cacheFirst, cacheSecond, cacheTarget                                 string
 	cluster, project, namespace, principal                               string
 	foreignJob, ownJob, ownJobToCancel                                   string
+	jobPrefix                                                            string
 	session                                                              string
 	recordIssue, recordArtifact                                          string
 	queryDir                                                             string
+	shadowGroup, shadowPlanted, shadowIssue                              string
+	shadowGroupStaging, shadowPlantedStaging                             string
+	trainRuns                                                            []string
 	live                                                                 bool
 	command                                                              commandRunner
 }

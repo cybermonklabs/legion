@@ -5,6 +5,7 @@
   "cluster": "build-cluster",
   "project": "build-project",
   "namespace": "builds-ns",
+  "job_prefix": "zb-",
   "read_at": "2026-12-16T06:00:00Z",
   "stagings": [
     {
@@ -24,14 +25,14 @@
           "build": {
             "jobs": [
               {
-                "name": "mbb-a1000000-1-q00001-plan",
-                "manager_uid": "uid-mbb-a1000000-1-q00001",
+                "name": "zb-a1000000-1-q00001-plan",
+                "manager_uid": "uid-zb-a1000000-1-q00001",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"
               },
               {
-                "name": "mbb-a1000000-1-q00001-p1",
+                "name": "zb-a1000000-1-q00001-p1",
                 "role": "part",
                 "part": 1,
                 "end": "complete"
@@ -64,14 +65,14 @@
           "build": {
             "jobs": [
               {
-                "name": "mbb-a1000001-1-q00011-plan",
-                "manager_uid": "uid-mbb-a1000001-1-q00011",
+                "name": "zb-a1000001-1-q00011-plan",
+                "manager_uid": "uid-zb-a1000001-1-q00011",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"
               },
               {
-                "name": "mbb-a1000001-1-q00011-p1",
+                "name": "zb-a1000001-1-q00011-p1",
                 "role": "part",
                 "part": 1,
                 "end": "complete"
@@ -104,14 +105,14 @@
           "build": {
             "jobs": [
               {
-                "name": "mbb-a1000002-1-q00021-plan",
-                "manager_uid": "uid-mbb-a1000002-1-q00021",
+                "name": "zb-a1000002-1-q00021-plan",
+                "manager_uid": "uid-zb-a1000002-1-q00021",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"
               },
               {
-                "name": "mbb-a1000002-1-q00021-p1",
+                "name": "zb-a1000002-1-q00021-p1",
                 "role": "part",
                 "part": 1,
                 "end": "complete"
@@ -144,14 +145,14 @@
           "build": {
             "jobs": [
               {
-                "name": "mbb-a1000003-1-q00031-plan",
-                "manager_uid": "uid-mbb-a1000003-1-q00031",
+                "name": "zb-a1000003-1-q00031-plan",
+                "manager_uid": "uid-zb-a1000003-1-q00031",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"
               },
               {
-                "name": "mbb-a1000003-1-q00031-p1",
+                "name": "zb-a1000003-1-q00031-p1",
                 "role": "part",
                 "part": 1,
                 "end": "complete"
@@ -184,14 +185,14 @@
           "build": {
             "jobs": [
               {
-                "name": "mbb-a1000004-1-q00041-plan",
-                "manager_uid": "uid-mbb-a1000004-1-q00041",
+                "name": "zb-a1000004-1-q00041-plan",
+                "manager_uid": "uid-zb-a1000004-1-q00041",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"
               },
               {
-                "name": "mbb-a1000004-1-q00041-p1",
+                "name": "zb-a1000004-1-q00041-p1",
                 "role": "part",
                 "part": 1,
                 "end": "lost"
@@ -213,14 +214,14 @@
           "build": {
             "jobs": [
               {
-                "name": "mbb-a1000004-2-q00042-plan",
-                "manager_uid": "uid-mbb-a1000004-2-q00042",
+                "name": "zb-a1000004-2-q00042-plan",
+                "manager_uid": "uid-zb-a1000004-2-q00042",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"
               },
               {
-                "name": "mbb-a1000004-2-q00042-p1",
+                "name": "zb-a1000004-2-q00042-p1",
                 "role": "part",
                 "part": 1,
                 "end": "complete"
@@ -253,14 +254,14 @@
           "build": {
             "jobs": [
               {
-                "name": "mbb-a1000005-1-q00051-plan",
-                "manager_uid": "uid-mbb-a1000005-1-q00051",
+                "name": "zb-a1000005-1-q00051-plan",
+                "manager_uid": "uid-zb-a1000005-1-q00051",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"
               },
               {
-                "name": "mbb-a1000005-1-q00051-p1",
+                "name": "zb-a1000005-1-q00051-p1",
                 "role": "part",
                 "part": 1,
                 "end": "complete"
@@ -293,14 +294,14 @@
           "build": {
             "jobs": [
               {
-                "name": "mbb-a1000006-1-q00061-plan",
-                "manager_uid": "uid-mbb-a1000006-1-q00061",
+                "name": "zb-a1000006-1-q00061-plan",
+                "manager_uid": "uid-zb-a1000006-1-q00061",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"
               },
               {
-                "name": "mbb-a1000006-1-q00061-p1",
+                "name": "zb-a1000006-1-q00061-p1",
                 "role": "part",
                 "part": 1,
                 "end": "complete"
@@ -333,14 +334,14 @@
           "build": {
             "jobs": [
               {
-                "name": "mbb-a1000007-1-q00071-plan",
-                "manager_uid": "uid-mbb-a1000007-1-q00071",
+                "name": "zb-a1000007-1-q00071-plan",
+                "manager_uid": "uid-zb-a1000007-1-q00071",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"
               },
               {
-                "name": "mbb-a1000007-1-q00071-p1",
+                "name": "zb-a1000007-1-q00071-p1",
                 "role": "part",
                 "part": 1,
                 "end": "complete"
@@ -373,14 +374,14 @@
           "build": {
             "jobs": [
               {
-                "name": "mbb-a1000008-1-q00081-plan",
-                "manager_uid": "uid-mbb-a1000008-1-q00081",
+                "name": "zb-a1000008-1-q00081-plan",
+                "manager_uid": "uid-zb-a1000008-1-q00081",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"
               },
               {
-                "name": "mbb-a1000008-1-q00081-p1",
+                "name": "zb-a1000008-1-q00081-p1",
                 "role": "part",
                 "part": 1,
                 "end": "complete"
@@ -413,14 +414,14 @@
           "build": {
             "jobs": [
               {
-                "name": "mbb-a1000009-1-q00091-plan",
-                "manager_uid": "uid-mbb-a1000009-1-q00091",
+                "name": "zb-a1000009-1-q00091-plan",
+                "manager_uid": "uid-zb-a1000009-1-q00091",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"
               },
               {
-                "name": "mbb-a1000009-1-q00091-p1",
+                "name": "zb-a1000009-1-q00091-p1",
                 "role": "part",
                 "part": 1,
                 "end": "complete"
@@ -468,14 +469,14 @@
           "build": {
             "jobs": [
               {
-                "name": "mbb-a100000a-2-q00102-plan",
-                "manager_uid": "uid-mbb-a100000a-2-q00102",
+                "name": "zb-a100000a-2-q00102-plan",
+                "manager_uid": "uid-zb-a100000a-2-q00102",
                 "role": "plan",
                 "part": 0,
                 "end": "complete"
               },
               {
-                "name": "mbb-a100000a-2-q00102-p1",
+                "name": "zb-a100000a-2-q00102-p1",
                 "role": "part",
                 "part": 1,
                 "end": "complete"
@@ -639,58 +640,58 @@
     {
       "timestamp": "2026-12-09T06:00:10Z",
       "method": "io.k8s.batch.v1.jobs.create",
-      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-a1000001-1-q00011-plan",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/zb-a1000001-1-q00011-plan",
       "principal": "dispatch@example-project.iam.gserviceaccount.com",
       "status_code": 0,
-      "uid": "uid-mbb-a1000001-1-q00011"
+      "uid": "uid-zb-a1000001-1-q00011"
     },
     {
       "timestamp": "2026-12-09T12:00:10Z",
       "method": "io.k8s.batch.v1.jobs.create",
-      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-a1000002-1-q00021-plan",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/zb-a1000002-1-q00021-plan",
       "principal": "dispatch@example-project.iam.gserviceaccount.com",
       "status_code": 0,
-      "uid": "uid-mbb-a1000002-1-q00021"
+      "uid": "uid-zb-a1000002-1-q00021"
     },
     {
       "timestamp": "2026-12-10T06:00:10Z",
       "method": "io.k8s.batch.v1.jobs.create",
-      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-a1000003-1-q00031-plan",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/zb-a1000003-1-q00031-plan",
       "principal": "dispatch@example-project.iam.gserviceaccount.com",
       "status_code": 0,
-      "uid": "uid-mbb-a1000003-1-q00031"
+      "uid": "uid-zb-a1000003-1-q00031"
     },
     {
       "timestamp": "2026-12-10T12:00:10Z",
       "method": "io.k8s.batch.v1.jobs.create",
-      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-a1000004-1-q00041-plan",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/zb-a1000004-1-q00041-plan",
       "principal": "dispatch@example-project.iam.gserviceaccount.com",
       "status_code": 0,
-      "uid": "uid-mbb-a1000004-1-q00041"
+      "uid": "uid-zb-a1000004-1-q00041"
     },
     {
       "timestamp": "2026-12-10T12:03:10Z",
       "method": "io.k8s.batch.v1.jobs.create",
-      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-a1000004-2-q00042-plan",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/zb-a1000004-2-q00042-plan",
       "principal": "dispatch@example-project.iam.gserviceaccount.com",
       "status_code": 0,
-      "uid": "uid-mbb-a1000004-2-q00042"
+      "uid": "uid-zb-a1000004-2-q00042"
     },
     {
       "timestamp": "2026-12-11T06:00:10Z",
       "method": "io.k8s.batch.v1.jobs.create",
-      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-a1000005-1-q00051-plan",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/zb-a1000005-1-q00051-plan",
       "principal": "dispatch@example-project.iam.gserviceaccount.com",
       "status_code": 0,
-      "uid": "uid-mbb-a1000005-1-q00051"
+      "uid": "uid-zb-a1000005-1-q00051"
     },
     {
       "timestamp": "2026-12-12T06:00:10Z",
       "method": "io.k8s.batch.v1.jobs.create",
-      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-a1000006-1-q00061-plan",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/zb-a1000006-1-q00061-plan",
       "principal": "dispatch@example-project.iam.gserviceaccount.com",
       "status_code": 0,
-      "uid": "uid-mbb-a1000006-1-q00061"
+      "uid": "uid-zb-a1000006-1-q00061"
     },
     {
       "timestamp": "2026-12-12T08:00:00Z",
@@ -703,34 +704,34 @@
     {
       "timestamp": "2026-12-13T06:00:10Z",
       "method": "io.k8s.batch.v1.jobs.create",
-      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-a1000007-1-q00071-plan",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/zb-a1000007-1-q00071-plan",
       "principal": "dispatch@example-project.iam.gserviceaccount.com",
       "status_code": 0,
-      "uid": "uid-mbb-a1000007-1-q00071"
+      "uid": "uid-zb-a1000007-1-q00071"
     },
     {
       "timestamp": "2026-12-14T06:00:10Z",
       "method": "io.k8s.batch.v1.jobs.create",
-      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-a1000008-1-q00081-plan",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/zb-a1000008-1-q00081-plan",
       "principal": "dispatch@example-project.iam.gserviceaccount.com",
       "status_code": 0,
-      "uid": "uid-mbb-a1000008-1-q00081"
+      "uid": "uid-zb-a1000008-1-q00081"
     },
     {
       "timestamp": "2026-12-15T06:00:10Z",
       "method": "io.k8s.batch.v1.jobs.create",
-      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-a1000009-1-q00091-plan",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/zb-a1000009-1-q00091-plan",
       "principal": "dispatch@example-project.iam.gserviceaccount.com",
       "status_code": 0,
-      "uid": "uid-mbb-a1000009-1-q00091"
+      "uid": "uid-zb-a1000009-1-q00091"
     },
     {
       "timestamp": "2026-12-15T12:02:10Z",
       "method": "io.k8s.batch.v1.jobs.create",
-      "resource": "batch/v1/namespaces/builds-ns/jobs/mbb-a100000a-2-q00102-plan",
+      "resource": "batch/v1/namespaces/builds-ns/jobs/zb-a100000a-2-q00102-plan",
       "principal": "dispatch@example-project.iam.gserviceaccount.com",
       "status_code": 0,
-      "uid": "uid-mbb-a100000a-2-q00102"
+      "uid": "uid-zb-a100000a-2-q00102"
     }
   ],
   "ref_prefix": "checks/staged-build/"

@@ -457,7 +457,7 @@ func TestRequiredSetHelpNamesTheTwoProfilesAndTheKeptFlags(t *testing.T) {
 	help := stdout.String() + stderr.String()
 	for _, want := range []string{
 		"cutover:", "cutover-rollback:", "one of cutover, cutover-rollback", "merge-bot", "merge-window",
-		"-repo", "-profile", "-before", "-ci-app-id", "-ci-check", "-merge-bot-app-id", "-ruleset-id", "-branch", "-from-file",
+		"-repo", "-profile", "-before", "-ci-app-id", "-ci-check", "-merge-bot-app-id", "-window-app-id", "-window-check", "-ruleset-id", "-branch", "-from-file",
 	} {
 		if !strings.Contains(help, want) {
 			t.Errorf("required-set help does not name %q:\n%s", want, help)
@@ -502,9 +502,10 @@ func legionRequiredSetServer(t *testing.T, fixture requiredSetRecord, refuse str
 	return server
 }
 
-// The run line of c-required-set in Verification v155 passes --repo, --profile, --before,
-// --merge-bot-app-id and --ci-app-id alone: the ruleset comes from the --before record and the
-// branch from GitHub's default branch. A read GitHub refuses is UNKNOWN, live and in replay.
+// The run line of c-required-set in Verification v177 passes --repo, --profile, --before,
+// --merge-bot-app-id, --window-app-id and --ci-app-id alone: the ruleset comes from the --before
+// record, the branch from GitHub's default branch and the window's check is merge-window by
+// default. A read GitHub refuses is UNKNOWN, live and in replay.
 func TestRequiredSetV155RunLine(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -530,7 +531,7 @@ func TestRequiredSetV155RunLine(t *testing.T) {
 			}
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), []string{"required-set", "--repo", "cybermonklabs/legion", "--profile", tc.profile, "--before", before,
-				"--merge-bot-app-id", "5341240", "--ci-app-id", "15368", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+				"--merge-bot-app-id", "5341240", "--window-app-id", "5341240", "--ci-app-id", "15368", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
 			checkResult(t, fixtureCase{"live", tc.code, tc.want}, code, stdout.String()+stderr.String())
 			stdout.Reset()
 			stderr.Reset()
@@ -553,7 +554,7 @@ func TestRequiredSetReadsNoDispatchApp(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), []string{"required-set", "--repo", "cybermonklabs/legion", "--profile", "cutover", "--before", before,
-		"--merge-bot-app-id", "5341240", "--ci-app-id", "15368", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+		"--merge-bot-app-id", "5341240", "--window-app-id", "5341240", "--ci-app-id", "15368", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
 	checkResult(t, fixtureCase{"DISPATCH_APP_ID=Dispatch", 0, "PASS: required-set"}, code, stdout.String()+stderr.String())
 	data, err := os.ReadFile(record)
 	if err != nil {
@@ -566,4 +567,208 @@ func TestRequiredSetReadsNoDispatchApp(t *testing.T) {
 	if app, found := fields["dispatch_app_id"]; found {
 		t.Fatalf("the record holds dispatch_app_id %s", app)
 	}
+}
+
+const mergeOrderCheck = "Legion merge order"
+
+// windowTarget records the window's App and check in a record's target, as a live run with
+// --window-app-id and --window-check records them.
+func windowTarget(app int64, check string) func(map[string]any) {
+	return func(m map[string]any) {
+		target := m["target"].(map[string]any)
+		target["window_app_id"] = app
+		target["window_check"] = check
+	}
+}
+
+func renameCheck(from, to string) func(*requiredSetRecord) {
+	return editChecks(func(checks []requiredCheck) []requiredCheck {
+		for i := range checks {
+			if checks[i].Context == from {
+				checks[i].Context = to
+			}
+		}
+		return checks
+	})
+}
+
+func beforeCheckApp(name string, app int64) func(*requiredSetRecord) {
+	return editBefore(func(before *ruleset) {
+		for i := range before.Rules {
+			for j := range before.Rules[i].Parameters.RequiredChecks {
+				if check := &before.Rules[i].Parameters.RequiredChecks[j]; check.Context == name {
+					check.IntegrationID = &app
+				}
+			}
+		}
+	})
+}
+
+// Verification v177's c-required-set takes merge-bot from the App of the broker profile that posts
+// it and merge-window from the App that Dispatch posts it with, each from the deployment's
+// settings. The window's check is the one --window-check names: merge-window until the window's
+// writer switch, then Legion merge order.
+func TestRequiredSetTakesTheWindowCheckFromItsOwnApp(t *testing.T) {
+	t.Parallel()
+	const (
+		cutover  = "profile-cutover"
+		rollback = "profile-cutover-rollback"
+	)
+	window := windowTarget(testDispatchApp, "merge-window")
+	order := windowTarget(testDispatchApp, mergeOrderCheck)
+	for _, tc := range []struct {
+		name, base string
+		edit       func(*requiredSetRecord)
+		raw        func(map[string]any)
+		code       int
+		fault      string
+	}{
+		{"cutover with each check from its App", cutover, checkFrom("merge-window", new(testDispatchApp)), window, 0,
+			"expected Apps: --ci-app-id=15368 --merge-bot-app-id=5341240 --window-app-id=5341305"},
+		{"cutover names the window's check", cutover, checkFrom("merge-window", new(testDispatchApp)), window, 0, "window check: merge-window"},
+		{"merge-window from the merge-bot App", cutover, nil, window, 1, "ruleset accepts merge-window from App 5341240, not App 5341305"},
+		{"merge-bot from the window's App", cutover, both(checkFrom("merge-window", new(testDispatchApp)), checkFrom("merge-bot", new(testDispatchApp))), window, 1,
+			"ruleset accepts merge-bot from App 5341305, not App 5341240"},
+		{"the two Apps swapped", cutover, checkFrom("merge-bot", new(testDispatchApp)), window, 1,
+			"FAIL: ruleset accepts merge-bot from App 5341305, not App 5341240\nFAIL: ruleset accepts merge-window from App 5341240, not App 5341305"},
+		{"Legion merge order in the place of merge-window", cutover, both(renameCheck("merge-window", mergeOrderCheck), checkFrom(mergeOrderCheck, new(testDispatchApp))), window, 1,
+			"ruleset lacks required check merge-window"},
+		{"after the writer switch, Legion merge order", cutover, both(renameCheck("merge-window", mergeOrderCheck), checkFrom(mergeOrderCheck, new(testDispatchApp))), order, 0,
+			"PASS: required-set"},
+		{"after the writer switch, merge-window in its place", cutover, checkFrom("merge-window", new(testDispatchApp)), order, 1,
+			"ruleset lacks required check Legion merge order"},
+		{"after the writer switch, Legion merge order from the merge-bot App", cutover, renameCheck("merge-window", mergeOrderCheck), order, 1,
+			"ruleset accepts Legion merge order from App 5341240, not App 5341305"},
+		{"rollback of each check from its App", rollback, beforeCheckApp("merge-window", testDispatchApp), window, 0, "PASS: required-set"},
+		{"rollback record whose merge-window takes the merge-bot App", rollback, nil, window, 1,
+			"the --before record accepts merge-window from App 5341240, not App 5341305"},
+		{"rollback that keeps the window's check", rollback, both(beforeCheckApp("merge-window", testDispatchApp), withCheck("merge-window", testDispatchApp)), window, 1,
+			"ruleset requires merge-window, which the profile cutover-rollback removes"},
+		{"a record with no window App", cutover, nil, func(m map[string]any) { delete(m["target"].(map[string]any), "window_app_id") }, 3,
+			"UNKNOWN: recording is missing target.window_app_id"},
+		{"a record with no window check", cutover, nil, func(m map[string]any) { delete(m["target"].(map[string]any), "window_check") }, 3,
+			"UNKNOWN: recording is missing target.window_check"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := readFixture[requiredSetRecord](t, "required-set", tc.base)
+			if tc.edit != nil {
+				tc.edit(&r)
+			}
+			code, text := runRequiredSet(t, r, tc.raw)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
+		})
+	}
+}
+
+// A replay compares --window-app-id and --window-check with the record, and refuses a value no
+// record can hold.
+func TestRequiredSetReplayComparesTheWindowSettings(t *testing.T) {
+	t.Parallel()
+	fixture := readFixture[requiredSetRecord](t, "required-set", "profile-cutover")
+	checkFrom("merge-window", new(testDispatchApp))(&fixture)
+	fixture.Target = &requiredSetTarget{RulesetID: 12331919, Branch: "main", CIAppID: githubActionsAppID, CICheck: "ci", MergeBotAppID: legionAppID}
+	window := windowTarget(testDispatchApp, "merge-window")
+	for _, tc := range []struct {
+		flags []string
+		code  int
+		want  string
+	}{
+		{[]string{"--window-app-id", "5341305", "--window-check", "merge-window"}, 0, "PASS: required-set"},
+		{[]string{"--window-app-id", "5341240"}, 3, `UNKNOWN: --window-app-id="5341240" differs from recorded "5341305"`},
+		{[]string{"--window-check", mergeOrderCheck}, 3, `UNKNOWN: --window-check="Legion merge order" differs from recorded "merge-window"`},
+	} {
+		t.Run(strings.Join(tc.flags, " "), func(t *testing.T) {
+			code, text := replayRequiredSet(t, fixture, window, tc.flags...)
+			checkResult(t, fixtureCase{"replay", tc.code, tc.want}, code, text)
+		})
+	}
+	for _, arg := range []string{"--window-app-id=0", "--window-check="} {
+		t.Run(arg, func(t *testing.T) {
+			name, _, _ := strings.Cut(arg, "=")
+			code, text := replayRequiredSet(t, fixture, window, arg)
+			checkReplayUsage(t, name, code, text)
+		})
+	}
+}
+
+func TestRequiredSetWindowArguments(t *testing.T) {
+	t.Parallel()
+	before := filepath.Join(t.TempDir(), "before.json")
+	if err := os.WriteFile(before, []byte(`{"id":12331919}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		fault string
+	}{
+		{"no window App", nil, "--window-app-id must be a positive GitHub App ID"},
+		{"window App 0", []string{"--window-app-id", "0"}, "--window-app-id must be a positive GitHub App ID"},
+		{"an empty window check", []string{"--window-app-id", "5341305", "--window-check="}, "--window-check must name the window's check"},
+		{"the window check named merge-bot", []string{"--window-app-id", "5341305", "--window-check", "merge-bot"}, "--window-check names merge-bot"},
+		{"ci named as the window check", []string{"--window-app-id", "5341305", "--window-check", mergeOrderCheck, "--ci-check", mergeOrderCheck},
+			"--ci-check names Legion merge order"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var stdout, stderr bytes.Buffer
+			args := []string{"required-set", "--repo", "acme/widgets", "--github-api", "http://127.0.0.1:1", "--profile", "cutover", "--before", before,
+				"--ruleset-id", "12331919", "--branch", "main", "--ci-app-id", "15368", "--merge-bot-app-id", "5341240"}
+			code := run(t.Context(), append(args, tc.args...), &stdout, &stderr)
+			if code != 2 || !strings.Contains(stderr.String(), tc.fault) {
+				t.Fatalf("exit=%d, want 2 naming %q: stdout=%s stderr=%s", code, tc.fault, &stdout, &stderr)
+			}
+		})
+	}
+}
+
+// A recorded round trip: the cutover's write and then its rollback, each read live with
+// --window-check merge-window and the two Apps, merge-bot from 5341240 and merge-window from
+// 5341305. The rollback's --before record is the ruleset the cutover's run read, and the rollback
+// puts back the ruleset from before the cutover.
+func TestRequiredSetRoundTripWithTheWindowApp(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	apps := []string{"--ci-app-id", "15368", "--merge-bot-app-id", "5341240", "--window-app-id", "5341305", "--window-check", "merge-window"}
+	stage := func(name, profile string, fixture requiredSetRecord, before []byte) []byte {
+		t.Helper()
+		server := legionRequiredSetServer(t, fixture, "")
+		beforePath, record := filepath.Join(dir, name+"-before.json"), filepath.Join(dir, name+".json")
+		if err := os.WriteFile(beforePath, before, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		args := append([]string{"required-set", "--repo", "cybermonklabs/legion", "--profile", profile, "--before", beforePath,
+			"--github-api", server.URL, "--record", record}, apps...)
+		code := run(t.Context(), args, &stdout, &stderr)
+		checkResult(t, fixtureCase{name + " live", 0, "PASS: required-set"}, code, stdout.String()+stderr.String())
+		stdout.Reset()
+		stderr.Reset()
+		code = run(t.Context(), []string{"required-set", "--from-file", record}, &stdout, &stderr)
+		checkResult(t, fixtureCase{name + " replay", 0, "PASS: required-set"}, code, stdout.String()+stderr.String())
+		var saved struct {
+			Ruleset json.RawMessage `json:"ruleset"`
+		}
+		data, err := os.ReadFile(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &saved); err != nil {
+			t.Fatal(err)
+		}
+		return saved.Ruleset
+	}
+	cut := readFixture[requiredSetRecord](t, "required-set", "profile-cutover")
+	checkFrom("merge-window", new(testDispatchApp))(&cut)
+	afterCutover := stage("cutover", "cutover", cut, cut.Before)
+
+	back := readFixture[requiredSetRecord](t, "required-set", "profile-cutover")
+	var pre ruleset
+	if err := json.Unmarshal(back.Before, &pre); err != nil {
+		t.Fatal(err)
+	}
+	back.Ruleset = pre
+	both(dropMainCheck("merge-bot"), dropMainCheck("merge-window"))(&back)
+	stage("rollback", "cutover-rollback", back, afterCutover)
 }

@@ -1,4 +1,5 @@
 {
+  "check_wait": "10m0s",
   "bot": {
     "login": "legion-implementer[bot]",
     "id": 343353655
@@ -7,6 +8,7 @@
   "repo": "acme/widgets",
   "expected_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "run": {
+    "updated_at": "2026-12-20T10:10:00Z",
     "id": 101,
     "event": "push",
     "path": ".github/workflows/ci.yaml",
@@ -105,5 +107,118 @@
         }
       ]
     }
+  },
+  "checks": {
+    "branch": "main",
+    "rules": [
+      {
+        "type": "required_status_checks",
+        "ruleset_id": 1,
+        "parameters": {
+          "required_status_checks": [
+            {
+              "context": "ci-ok",
+              "integration_id": 15368
+            }
+          ]
+        }
+      }
+    ],
+    "read_at": "2026-12-20T11:00:00Z",
+    "check_runs": [
+      {
+        "id": 1,
+        "name": "targets",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 101
+        }
+      },
+      {
+        "id": 4,
+        "name": "ci-ok",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 101
+        }
+      },
+      {
+        "id": 5,
+        "name": "envoy-go / envoy-go (leg 1)",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 101
+        }
+      },
+      {
+        "id": 6,
+        "name": "test-arm64 (1)",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 101
+        }
+      },
+      {
+        "id": 7,
+        "name": "test-arm64 (2)",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 101
+        }
+      },
+      {
+        "id": 8,
+        "name": "test-x86_64 (1)",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 101
+        }
+      }
+    ],
+    "statuses": [],
+    "actions_runs": [
+      {
+        "id": 101,
+        "head_branch": "feature",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "check_suite_id": 101
+      }
+    ]
   }
 }

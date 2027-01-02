@@ -1,4 +1,5 @@
 {
+  "check_wait": "10m0s",
   "bot": {
     "login": "legion-implementer[bot]",
     "id": 343353655
@@ -807,5 +808,622 @@
         }
       ]
     }
+  },
+  "checks": {
+    "branch": "main",
+    "rules": [
+      {
+        "type": "required_status_checks",
+        "ruleset_id": 1,
+        "parameters": {
+          "required_status_checks": [
+            {
+              "context": "ci-ok",
+              "integration_id": 15368
+            }
+          ]
+        }
+      }
+    ],
+    "read_at": "2026-12-16T02:00:00Z",
+    "check_runs": [
+      {
+        "id": 153004624720,
+        "name": "private-names",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153004625817,
+        "name": "targets",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153004627561,
+        "name": "github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title'",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "skipped",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010302662,
+        "name": "test-browser (6)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "failure",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010302689,
+        "name": "test-browser (4)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010302702,
+        "name": "test-browser (3)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010302754,
+        "name": "test-browser (1)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010302789,
+        "name": "test-browser (2)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010302844,
+        "name": "envoy-go-race-docs / envoy-go-race-docs (leg 3)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010302882,
+        "name": "test-browser (5)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010302909,
+        "name": "envoy-go-race-docs / envoy-go-race-docs (leg 2)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010302920,
+        "name": "envoy-go-race-docs / envoy-go-race-docs (leg 1)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010302976,
+        "name": "test-arm64 (5)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010302977,
+        "name": "test-arm64 (2)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "failure",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303002,
+        "name": "test-arm64 (4)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303036,
+        "name": "test-arm64 (8)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "failure",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303037,
+        "name": "test-arm64 (3)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303143,
+        "name": "test-arm64 (12)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "failure",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303166,
+        "name": "test-arm64 (6)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303194,
+        "name": "test-arm64 (7)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303242,
+        "name": "test-arm64 (10)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "failure",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303244,
+        "name": "test-arm64 (1)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "failure",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303245,
+        "name": "test-arm64 (11)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303273,
+        "name": "test-x86_64 (7)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303274,
+        "name": "test-arm64 (9)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303279,
+        "name": "envoy-go / envoy-go (leg 2)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303285,
+        "name": "test-x86_64 (11)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303286,
+        "name": "test-x86_64 (1)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303296,
+        "name": "test-x86_64 (6)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303298,
+        "name": "test-x86_64 (8)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303302,
+        "name": "test-x86_64 (4)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303313,
+        "name": "test-x86_64 (5)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303321,
+        "name": "test-x86_64 (12)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303338,
+        "name": "test-x86_64 (9)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303355,
+        "name": "envoy-go / envoy-go (leg 3)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "failure",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303374,
+        "name": "envoy-go / envoy-go (leg 1)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303415,
+        "name": "test-x86_64 (10)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303450,
+        "name": "test-x86_64 (3)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303473,
+        "name": "test-x86_64 (2)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010303599,
+        "name": "envoy-go / envoy-go (leg 4)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153010304388,
+        "name": "envoy-go / envoy-go (leg 5)",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "failure",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      },
+      {
+        "id": 153051277099,
+        "name": "ci-ok",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "status": "completed",
+        "conclusion": "failure",
+        "completed_at": null,
+        "app": {
+          "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
+        }
+      }
+    ],
+    "statuses": [],
+    "actions_runs": [
+      {
+        "id": 49673787694,
+        "head_branch": "automation/merge-bot/01a27c07-68e6-7ac9-abde-a0cf119e0427/1",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "check_suite_id": 49673787694
+      }
+    ]
   }
 }

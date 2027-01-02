@@ -246,14 +246,14 @@ func checkGroupTargets(r *groupTargetsRecord, _ options) result {
 		return out
 	}
 	for _, part := range r.Group.Parts {
-		if part.BEP == nil || !part.BEP.Complete || part.TestXML == nil {
+		if !testedNothing(part) && (part.BEP == nil || !part.BEP.Complete || part.TestXML == nil) {
 			out.unread("part %s's BEP and test.xml files were not read whole", part.Job)
 			return out
 		}
 	}
 	checkPartJobs(&out, "the run", r.Push.Build, r.Group.Parts)
 	for _, part := range r.Group.Parts {
-		if part.BEP.Commit != r.Staging.SHA || part.BEP.Base != r.Staging.BaseSHA {
+		if !testedNothing(part) && (part.BEP.Commit != r.Staging.SHA || part.BEP.Base != r.Staging.BaseSHA) {
 			out.fail("part %s's BEP names commit %s and base %s, expected %s and %s", part.Job, part.BEP.Commit, part.BEP.Base, r.Staging.SHA, r.Staging.BaseSHA)
 		}
 	}
@@ -344,13 +344,20 @@ func checkReportMembers(out *result, label string, members []goalMember, reports
 		if len(report.Members) == 0 {
 			out.fail("a report of %s names no member", label)
 		}
+		times := map[int]int{}
 		for _, m := range report.Members {
+			times[m.Number]++
 			i := slices.IndexFunc(members, func(s goalMember) bool { return s.Number == m.Number })
 			switch {
 			case i < 0:
 				out.fail("a report of %s names #%d, which is not a member of the staging", label, m.Number)
 			case members[i].Head != m.Head:
 				out.fail("a report of %s names #%d at %s, but the staging holds it at %s", label, m.Number, m.Head, members[i].Head)
+			}
+		}
+		for _, number := range slices.Sorted(maps.Keys(times)) {
+			if times[number] > 1 {
+				out.fail("a report of %s names #%d %d times", label, number, times[number])
 			}
 		}
 	}

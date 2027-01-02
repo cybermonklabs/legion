@@ -17,11 +17,12 @@ func buildTimeCommand() subcommand {
 	command := newSubcommand("build-time", "Checks that a build-service group run takes at most 10 minutes at the 90th percentile over --days days from --from. It reconciles the launch and result records with GitHub ref activity and the build manager's audit log. The sample spans each first push through its accepted result, retries included.", collectBuildTime, checkBuildTime)
 	command.flags = func(fs *flag.FlagSet, o *options) {
 		buildManagerFlags(fs, o)
+		jobPrefixFlag(fs, o, "the journal's build-service Job names")
 		fs.StringVar(&o.refPrefix, "ref-prefix", "", "branch prefix of the build tester, without refs/heads/")
 		fs.StringVar(&o.from, "from", "", "the cutover's time in RFC 3339")
 		fs.IntVar(&o.days, "days", 7, "number of days")
 	}
-	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
+	command.liveArgs = func(o *options, fs *flag.FlagSet) error {
 		if _, err := time.Parse(time.RFC3339, o.from); err != nil {
 			return errors.New("--from must be the cutover's time, RFC 3339")
 		}
@@ -31,13 +32,17 @@ func buildTimeCommand() subcommand {
 		if !validStagingPrefix(o.refPrefix) {
 			return errors.New("--ref-prefix must name the build tester branch prefix, without refs/heads/, and end in /")
 		}
-		return requireBuildManager("build-time", o)
+		if err := requireBuildManager("build-time", o); err != nil {
+			return err
+		}
+		return validateReplayArguments(fs, jobPrefixArgument(o))
 	}
 	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
 		if err := validateReplayArguments(fs,
 			replayArgument{"from", validReplayTime(o.from, time.RFC3339), "be the cutover's time, RFC 3339"},
 			replayArgument{"days", o.days > 0 && o.days <= int((1<<63-1)/(24*time.Hour)), "be a positive number of days within the supported duration"},
 			replayArgument{"ref-prefix", validStagingPrefix(o.refPrefix), "name the build tester branch prefix, without refs/heads/, and end in /"},
+			jobPrefixArgument(o),
 		); err != nil {
 			return err
 		}
@@ -53,7 +58,7 @@ func buildTimeCommand() subcommand {
 			days = strconv.Itoa(r.Days)
 		}
 		if err := prepareBuildReplay(o, fs, map[string]*string{
-			"repo": &r.Repo, "from": &from, "days": &days, "ref-prefix": &r.RefPrefix,
+			"repo": &r.Repo, "from": &from, "days": &days, "ref-prefix": &r.RefPrefix, "job-prefix": &r.JobPrefix,
 			"cluster": &r.Cluster, "project": &r.Project, "namespace": &r.Namespace, "principal": &r.Principal,
 		}); err != nil {
 			return err
@@ -86,6 +91,7 @@ type buildTimeRecord struct {
 	Namespace string            `json:"namespace"`
 	Principal string            `json:"principal"`
 	RefPrefix string            `json:"ref_prefix"`
+	JobPrefix string            `json:"job_prefix,omitempty"`
 	Stagings  []json.RawMessage `json:"stagings"`
 	Activity  []json.RawMessage `json:"activity"`
 	PlanJobs  []json.RawMessage `json:"plan_jobs"`
@@ -135,15 +141,16 @@ type timeJob struct {
 	End        string  `json:"end" enum:"running|complete|lost"`
 }
 
-// namedByTheService says whether the launch's Job is one the build service names by its scheme.
-// A create the manager never answered names no Job; it is left out, and so is a Job named outside
-// the scheme, which leaves the record unread.
-func (job timeJob) namedByTheService(where string, out *result) bool {
+// namedByTheService says whether the launch's Job is one the build service names by its scheme:
+// named matches the scheme under the week's Job prefix, and prefix is that prefix. A create the
+// manager never answered names no Job; it is left out, and so is a Job named outside the scheme,
+// which leaves the record unread.
+func (job timeJob) namedByTheService(where string, named func(string) bool, prefix string, out *result) bool {
 	if job.Name == "" && job.ManagerUID != nil && *job.ManagerUID == "" && job.Run != "" {
 		return false
 	}
-	if !buildJobName.MatchString(job.Name) || (job.Role == "plan") != planJobName.MatchString(job.Name) {
-		out.unread("%s names Job %q, which is not named as the build service names its Jobs, %s", where, job.Name, buildJobScheme)
+	if !named(job.Name) || (job.Role == "plan") != planJobName.MatchString(job.Name) {
+		out.unread("%s names Job %q, which is not named as the build service names its Jobs, %s", where, job.Name, buildJobScheme(prefix))
 		return false
 	}
 	return true
@@ -243,7 +250,7 @@ func collectBuildTime(ctx context.Context, c *apiClient, o options, r *buildTime
 	from, _ := time.Parse(time.RFC3339, o.from)
 	r.ReadAt = c.clock.Now().UTC()
 	r.Repo, r.From, r.Days = o.repo, from.UTC(), o.days
-	r.Cluster, r.Project, r.Namespace, r.Principal, r.RefPrefix = o.cluster, o.project, o.namespace, o.principal, o.refPrefix
+	r.Cluster, r.Project, r.Namespace, r.Principal, r.RefPrefix, r.JobPrefix = o.cluster, o.project, o.namespace, o.principal, o.refPrefix, o.jobPrefix
 	end := r.end()
 	day := func(at time.Time) time.Time { return at.UTC().Truncate(24 * time.Hour) }
 	stagings := []json.RawMessage{}
@@ -368,11 +375,29 @@ func checkBuildTime(r *buildTimeRecord, _ options) result {
 	}
 	var plans, inWeek []dispatchBuildJob
 	planned := map[string]bool{}
+	var names []string
+	for _, s := range build {
+		for _, p := range s.Pushes {
+			for _, job := range p.Build.Jobs {
+				names = append(names, job.Name)
+			}
+		}
+		for _, run := range s.MainRuns {
+			for _, job := range run.Build.Jobs {
+				names = append(names, job.Name)
+			}
+		}
+	}
+	prefix, ok := buildJobPrefix(r.JobPrefix, names, &out)
+	if !ok {
+		return out
+	}
+	named := buildJobNamed(prefix)
 	for _, s := range build {
 		for _, p := range s.Pushes {
 			at := p.pushedAt(githubAt)
 			for _, job := range p.Build.Jobs {
-				if !job.namedByTheService(fmt.Sprintf("push %d of staging %s", p.N, s.ID), &out) ||
+				if !job.namedByTheService(fmt.Sprintf("push %d of staging %s", p.N, s.ID), named, prefix, &out) ||
 					job.Role != "plan" || at.IsZero() || !at.Before(end) {
 					continue
 				}
@@ -391,7 +416,7 @@ func checkBuildTime(r *buildTimeRecord, _ options) result {
 		for _, run := range s.MainRuns {
 			where := fmt.Sprintf("the run of main at %s of staging %s", run.Commit, s.ID)
 			for _, job := range run.Build.Jobs {
-				if !job.namedByTheService(where, &out) || job.Role != "plan" {
+				if !job.namedByTheService(where, named, prefix, &out) || job.Role != "plan" {
 					continue
 				}
 				if plan, ok := job.plan(where, &out); ok {

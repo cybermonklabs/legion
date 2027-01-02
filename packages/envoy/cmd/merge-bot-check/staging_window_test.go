@@ -24,7 +24,9 @@ const (
 	windowS2  = "019b3f00-0000-7000-8000-000000000002"
 	windowS3  = "019b3f00-0000-7000-8000-000000000003"
 	windowSHA = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
-	otherSHA  = "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0"
+	// windowRedSHA is staging windowS2's commit, whose runs 9002 and 9003 failed.
+	windowRedSHA = "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+	otherSHA     = "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0"
 )
 
 func windowRunOf(t *testing.T, w *stagingWindowRecord, id int64) *windowRun {
@@ -49,6 +51,11 @@ func windowStagingOf(t *testing.T, w *stagingWindowRecord, id string) *stagingRe
 	}
 	t.Fatalf("the window fixture has no staging %s", id)
 	return nil
+}
+
+// testedAtEnd gives staging s the verdict v, a pass the bot stored at the staging's end.
+func testedAtEnd(s *stagingRead, v string) {
+	s.Verdict, s.TestedAt = v, s.EndedAt
 }
 
 func setSteps(r *windowRun, jobConclusion string, steps map[string]string) {
@@ -155,7 +162,7 @@ func TestStagingWindowFromFile(t *testing.T) {
 			setSteps(entry, "failure", map[string]string{"Run actions/checkout": "success", "Run actions/upload-artifact": "failure"})
 			addWindowPackageJobs(entry)
 		}, 1, "shows no failed step before"},
-		{"red-group-lands", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "lands" }, 0, "lands 1"},
+		{"red-group-lands", func(t *testing.T, w *stagingWindowRecord) { testedAtEnd(windowStagingOf(t, w, windowS2), "lands") }, 0, "lands 1"},
 		{"red-group-leaves", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "leaves" }, 0, "leaves 1"},
 		{"red-group-unknown", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "unknown" }, 0, "unknown 1"},
 		{"cause-verdict-not-ready", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "not_ready" }, 0, "not_ready 1"},
@@ -254,10 +261,10 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "main-cache", Status: "completed", Conclusion: "success"})
 			r.JobsTotal = new(2)
 		}, 1, "run 9001 lists the jobs [ci main-cache], not one job named ci"},
-		{"failed-run-recorded-as-passed", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "passed" }, 1,
-			"the journal records staging " + windowS2 + "'s verdict passed, but run 9003's ci job concluded failure, not success"},
+		{"failed-run-recorded-as-passed", func(t *testing.T, w *stagingWindowRecord) { testedAtEnd(windowStagingOf(t, w, windowS2), "passed") }, 1,
+			"the journal records staging " + windowS2 + "'s verdict passed, but run 9003's commit has no pass by its listed checks: listed check ci failed at staging commit " + windowRedSHA},
 		{"passed-run-recorded-as-splits", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS1).Verdict = "splits" }, 1,
-			"the journal records staging " + windowS1 + "'s verdict splits, but run 9001's ci job concluded success, not a failure"},
+			"the journal records staging " + windowS1 + "'s verdict splits, but every listed check passed at run 9001's commit " + windowSHA},
 		{"bazel-bep-without-shared-cache", func(t *testing.T, w *stagingWindowRecord) {
 			delete(windowRunOf(t, w, 9001).BazelBEP.Invocations[1].Options, "remote_cache")
 		}, 1, "artifact bazel-bep of run 9001 invocation invocation-9001 has no remote cache"},
@@ -373,9 +380,11 @@ func TestStagingWindowFromFile(t *testing.T) {
 				tc.edit(t, &w)
 			}
 			code, text := runStagingWindow(t, w)
-			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
-			if findings := strings.Count(text, "FAIL: ") + strings.Count(text, "UNKNOWN: "); tc.code != 0 && findings != 1 && !slices.Contains(severalFindings, tc.name) {
-				t.Errorf("%s gives %d findings, want its one fault alone: %s", tc.name, findings, text)
+			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
+			// A case that gives a staging a later push gives the earlier push's line beside the outcome
+			// (windowRepushLine), which is no finding of the case.
+			if fails, unknowns, _ := windowFindings(text); tc.code != 0 && len(fails)+len(unknowns) != 1 && !slices.Contains(severalFindings, tc.name) {
+				t.Errorf("%s gives %d findings, want its one fault alone: %s", tc.name, len(fails)+len(unknowns), text)
 			}
 		})
 	}
@@ -410,7 +419,7 @@ func TestStagingWindowReplaySelectors(t *testing.T) {
 			args := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", "testdata/staging/window-pass.json"}
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), append(args, tc.args...), &stdout, &stderr)
-			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
+			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
 		})
 	}
 }
@@ -505,6 +514,7 @@ type windowStandIn struct {
 	hiddenJobs  int
 	partialRuns bool
 	hiddenRuns  int
+	rulesReads  int
 }
 
 func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.HandlerFunc {
@@ -516,10 +526,20 @@ func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.
 		return map[string]any{"ref": p.Ref, "after": p.After, "activity_type": p.Type, "timestamp": p.Timestamp.Format(time.RFC3339), "actor": p.Actor}
 	}
 	runs := map[int64]windowRun{}
+	// checks is what the fixture records at each commit a run tested, which the spec R21 reads
+	// are answered from, so a live read records what the fixture holds.
+	checks := map[string]*stagingChecks{}
 	for _, p := range fixture.Pushes {
 		for _, r := range p.Runs {
 			runs[r.Run.ID] = r
+			if r.Checks != nil && checks[r.Run.HeadSHA] == nil {
+				checks[r.Run.HeadSHA] = r.Checks
+			}
 		}
+	}
+	var rules []branchRule
+	for _, c := range checks {
+		rules = c.Rules
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -558,6 +578,13 @@ func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.
 				pushJSON(fixture.Pushes[2]),
 				activity("refs/heads/automation/merge-bot/"+windowS0+"/1", "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0", "branch_creation", "2026-12-19T22:01:05Z"),
 			})
+		case r.URL.Path == "/repos/acme/widgets/actions/runs" && query.Get("branch") == "":
+			// GitHub's list of the Actions runs at a commit, of any branch, as the fixture records it.
+			list := []actionsRunAt{}
+			if c := checks[query.Get("head_sha")]; c != nil && c.ActionsRuns != nil {
+				list = c.ActionsRuns
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(list), "workflow_runs": list})
 		case r.URL.Path == "/repos/acme/widgets/actions/runs":
 			s.mu.Lock()
 			s.runsReads = append(s.runsReads, query.Get("branch")+"@"+query.Get("head_sha"))
@@ -587,6 +614,38 @@ func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(list), "artifacts": list})
 		case sscan(r.URL.Path, "/repos/acme/widgets/actions/artifacts/%d/zip", &id) && id > 100000 && id < 200000:
 			windowBEPArchive(t, w, *runs[id-100000].BazelBEP, s.buildOff, s.uncached)
+		case r.URL.Path == "/repos/acme/widgets":
+			_ = json.NewEncoder(w).Encode(map[string]any{"full_name": "acme/widgets", "default_branch": "main"})
+		case r.URL.Path == "/repos/acme/widgets/rulesets":
+			// The rulesets as GitHub lists them, each unchanged since before the window.
+			list := []dayRuleset{}
+			for _, rs := range fixture.Rulesets {
+				rs.Versions = nil
+				list = append(list, rs)
+			}
+			_ = json.NewEncoder(w).Encode(list)
+		case sscan(r.URL.Path, "/repos/acme/widgets/rulesets/%d", &id):
+			for _, rs := range fixture.Rulesets {
+				if rs.ID == id && len(rs.Versions) > 0 {
+					_ = json.NewEncoder(w).Encode(rs.Versions[len(rs.Versions)-1].State)
+					return
+				}
+			}
+			http.NotFound(w, r)
+		case r.URL.Path == "/repos/acme/widgets/rules/branches/main":
+			s.mu.Lock()
+			s.rulesReads++
+			s.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(rules)
+		case strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/commits/") && strings.HasSuffix(r.URL.Path, "/check-runs"):
+			sha := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/repos/acme/widgets/commits/"), "/check-runs")
+			list := []commitCheckRun{}
+			if c := checks[sha]; c != nil {
+				list = c.Runs
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(list), "check_runs": list})
+		case strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/commits/") && strings.HasSuffix(r.URL.Path, "/statuses"):
+			_ = json.NewEncoder(w).Encode([]any{})
 		case r.URL.Path == "/api/v2/merge-bot/staging":
 			if query.Get("repo") != "acme/widgets" {
 				t.Errorf("journal read for another repository: %s", r.URL)
@@ -642,6 +701,11 @@ func TestStagingWindowConfiguredRepository(t *testing.T) {
 					r := &p.Runs[j]
 					r.Run.Path, r.Run.HeadBranch, r.Run.Actor = workflow, replace(r.Run.HeadBranch), &bot
 					r.Run.HeadRepository.FullName = "acme/widgets"
+					if r.Checks != nil {
+						for k := range r.Checks.ActionsRuns {
+							r.Checks.ActionsRuns[k].HeadBranch = replace(r.Checks.ActionsRuns[k].HeadBranch)
+						}
+					}
 					r.Jobs[0].Name = jobName
 					for k := range r.Jobs[0].Steps {
 						if r.Jobs[0].Steps[k].Name == "Build and test" {
@@ -685,12 +749,12 @@ func TestStagingWindowConfiguredRepository(t *testing.T) {
 				"--bot-login", bot.Login, "--bot-user-id", "901234", "--github-api", server.URL, "--record", record}
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), args, &stdout, &stderr)
-			checkResult(t, fixtureCase{tc.name, tc.code, tc.diagnostic}, code, stdout.String()+stderr.String())
+			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.diagnostic}, code, stdout.String()+stderr.String())
 			stdout.Reset()
 			stderr.Reset()
 			replay := []string{"staging", "--from-file", record}
 			code = run(t.Context(), replay, &stdout, &stderr)
-			checkResult(t, fixtureCase{tc.name, tc.code, tc.diagnostic}, code, stdout.String()+stderr.String())
+			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.diagnostic}, code, stdout.String()+stderr.String())
 			if tc.code == 0 {
 				stdout.Reset()
 				stderr.Reset()
@@ -739,12 +803,14 @@ func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 			args := append([]string{"staging", "--actions-config", config, "--shared-cache", setting, "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/",
 				"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z", "--github-api", server.URL, "--record", record}, legionBotFlags()...)
 			code := run(t.Context(), args, &stdout, &stderr)
-			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
+			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
 			stdout.Reset()
 			stderr.Reset()
-			if replay := run(t.Context(), []string{"staging", "--from-file", record}, &stdout, &stderr); replay != tc.code {
-				t.Fatalf("replay exit %d, want %d: %s%s", replay, tc.code, &stdout, &stderr)
+			replay := run(t.Context(), []string{"staging", "--from-file", record}, &stdout, &stderr)
+			if replay != code {
+				t.Fatalf("replay exit %d, want the live exit %d: %s%s", replay, code, &stdout, &stderr)
 			}
+			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.fault}, replay, stdout.String()+stderr.String())
 			if tc.code != 0 {
 				return
 			}
@@ -758,6 +824,9 @@ func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 			if !slices.Equal(standIn.runsReads, wantRuns) {
 				t.Errorf("runs read at %v, want each window push's branch and commit %v", standIn.runsReads, wantRuns)
 			}
+			if standIn.rulesReads != 1 {
+				t.Errorf("the default branch's rules read %d times, want once for the window", standIn.rulesReads)
+			}
 			data, err := os.ReadFile(record)
 			if err != nil {
 				t.Fatal(err)
@@ -766,11 +835,29 @@ func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 			if err := json.Unmarshal(data, &recorded); err != nil {
 				t.Fatal(err)
 			}
+			if len(recorded.Rulesets) != len(fixture.Rulesets) || len(recorded.Rulesets) == 0 || len(recorded.Rulesets[0].Versions) != 1 || recorded.Rulesets[0].Versions[0].State == nil {
+				t.Errorf("recorded rulesets %+v, want the fixture's one ruleset with its state", recorded.Rulesets)
+			}
 			if recorded.RefPrefix != "automation/merge-bot/" || recorded.Repo != "acme/widgets" || !recorded.Since.Equal(fixture.Since) || !recorded.Until.Equal(fixture.Until) {
 				t.Errorf("recorded window %s %s %s..%s", recorded.Repo, recorded.RefPrefix, recorded.Since, recorded.Until)
 			}
 			if recorded.ActivityReadTo == nil || !recorded.ActivityReadTo.Equal(time.Date(2026, 12, 19, 22, 1, 5, 0, time.UTC)) {
 				t.Errorf("recorded activity read to %v, want the first entry before the window's start", recorded.ActivityReadTo)
+			}
+			// The live read stamps the checks with the clock as it read them; the fixture holds the
+			// time of its own read. Each run's checks must hold a time, and the rest must be the
+			// fixture's.
+			for i := range recorded.Pushes {
+				for j := range recorded.Pushes[i].Runs {
+					checks := recorded.Pushes[i].Runs[j].Checks
+					if checks == nil || i >= len(fixture.Pushes) || j >= len(fixture.Pushes[i].Runs) || fixture.Pushes[i].Runs[j].Checks == nil {
+						continue
+					}
+					if checks.ReadAt == nil || checks.ReadAt.IsZero() {
+						t.Errorf("the checks of run %d record no time of their read", recorded.Pushes[i].Runs[j].Run.ID)
+					}
+					checks.ReadAt = fixture.Pushes[i].Runs[j].Checks.ReadAt
+				}
 			}
 			for _, part := range []struct {
 				name      string
@@ -814,7 +901,7 @@ func TestStagingWindowWithoutSharedCacheFlagJudgesUnderNone(t *testing.T) {
 				"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z"}, tc.flags...)
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), append(append(args, legionBotFlags()...), "--github-api", server.URL, "--record", record), &stdout, &stderr)
-			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
+			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
 			data, err := os.ReadFile(record)
 			if err != nil {
 				t.Fatal(err)
@@ -825,6 +912,46 @@ func TestStagingWindowWithoutSharedCacheFlagJudgesUnderNone(t *testing.T) {
 			}
 			if recorded.SharedCache != tc.recorded {
 				t.Errorf("record names shared cache %q, want %q", recorded.SharedCache, tc.recorded)
+			}
+		})
+	}
+}
+
+// TestStagingWindowLiveRecordsItsCheckWait: a live window takes the deployment's wait for a listed
+// check from --check-wait, the bot's 10 minutes by default, and records it, so that its replay
+// judges each push that another push of its staging followed by the same wait.
+func TestStagingWindowLiveRecordsItsCheckWait(t *testing.T) {
+	fixture := readFixture[stagingWindowRecord](t, "staging", "window-pass")
+	addWindowPackageJobs(windowRunOf(t, &fixture, 9001))
+	for _, tc := range []struct {
+		name, want string
+		flags      []string
+	}{
+		{"the bot's default", "10m0s", nil},
+		{"the deployment's wait", "12m0s", []string{"--check-wait", "12m"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer((&windowStandIn{}).handler(t, fixture))
+			defer server.Close()
+			t.Setenv("DISPATCH_URL", server.URL)
+			record := filepath.Join(t.TempDir(), "window.json")
+			args := append([]string{"staging", "--actions-config", "testdata/staging/actions.json", "--shared-cache", "required", "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/",
+				"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z", "--github-api", server.URL, "--record", record}, legionBotFlags()...)
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append(args, tc.flags...), &stdout, &stderr)
+			checkResult(t, fixtureCase{tc.name, 0, "PASS: staging"}, code, stdout.String()+stderr.String())
+			data, err := os.ReadFile(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var recorded struct {
+				CheckWait string `json:"check_wait"`
+			}
+			if err := json.Unmarshal(data, &recorded); err != nil {
+				t.Fatal(err)
+			}
+			if recorded.CheckWait != tc.want {
+				t.Errorf("record names check wait %q, want %q", recorded.CheckWait, tc.want)
 			}
 		})
 	}

@@ -115,6 +115,71 @@
                 }
               }
             ]
+          },
+          "checks": {
+            "branch": "main",
+            "rules": [
+              {
+                "type": "required_status_checks",
+                "ruleset_id": 1,
+                "parameters": {
+                  "required_status_checks": [
+                    {
+                      "context": "ci",
+                      "integration_id": 15368
+                    }
+                  ]
+                }
+              }
+            ],
+            "read_at": "2026-12-21T00:00:00Z",
+            "check_runs": [
+              {
+                "id": 79002,
+                "name": "ci",
+                "head_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+                "status": "completed",
+                "conclusion": "failure",
+                "completed_at": "2026-12-20T02:03:00Z",
+                "app": {
+                  "id": 15368
+                },
+                "started_at": "2026-12-20T02:01:07Z",
+                "check_suite": {
+                  "id": 9002
+                }
+              },
+              {
+                "id": 79003,
+                "name": "ci",
+                "head_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+                "status": "completed",
+                "conclusion": "failure",
+                "completed_at": "2026-12-20T02:40:00Z",
+                "app": {
+                  "id": 15368
+                },
+                "started_at": "2026-12-20T02:10:07Z",
+                "check_suite": {
+                  "id": 9003
+                }
+              }
+            ],
+            "statuses": [],
+            "actions_runs": [
+              {
+                "id": 9002,
+                "head_branch": "automation/merge-bot/019b3f00-0000-7000-8000-000000000002/1",
+                "head_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+                "check_suite_id": 9002
+              },
+              {
+                "id": 9003,
+                "head_branch": "automation/merge-bot/019b3f00-0000-7000-8000-000000000002/2",
+                "head_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+                "check_suite_id": 9003
+              }
+            ]
           }
         }
       ],
@@ -202,7 +267,72 @@
             }
           ],
           "jobs_total_count": 1,
-          "bazel_bep": null
+          "bazel_bep": null,
+          "checks": {
+            "branch": "main",
+            "rules": [
+              {
+                "type": "required_status_checks",
+                "ruleset_id": 1,
+                "parameters": {
+                  "required_status_checks": [
+                    {
+                      "context": "ci",
+                      "integration_id": 15368
+                    }
+                  ]
+                }
+              }
+            ],
+            "read_at": "2026-12-21T00:00:00Z",
+            "check_runs": [
+              {
+                "id": 79002,
+                "name": "ci",
+                "head_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+                "status": "completed",
+                "conclusion": "failure",
+                "completed_at": "2026-12-20T02:03:00Z",
+                "app": {
+                  "id": 15368
+                },
+                "started_at": "2026-12-20T02:01:07Z",
+                "check_suite": {
+                  "id": 9002
+                }
+              },
+              {
+                "id": 79003,
+                "name": "ci",
+                "head_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+                "status": "completed",
+                "conclusion": "failure",
+                "completed_at": "2026-12-20T02:40:00Z",
+                "app": {
+                  "id": 15368
+                },
+                "started_at": "2026-12-20T02:10:07Z",
+                "check_suite": {
+                  "id": 9003
+                }
+              }
+            ],
+            "statuses": [],
+            "actions_runs": [
+              {
+                "id": 9002,
+                "head_branch": "automation/merge-bot/019b3f00-0000-7000-8000-000000000002/1",
+                "head_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+                "check_suite_id": 9002
+              },
+              {
+                "id": 9003,
+                "head_branch": "automation/merge-bot/019b3f00-0000-7000-8000-000000000002/2",
+                "head_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+                "check_suite_id": 9003
+              }
+            ]
+          }
         }
       ],
       "runs_total_count": 1
@@ -312,6 +442,50 @@
                 }
               }
             ]
+          },
+          "checks": {
+            "branch": "main",
+            "rules": [
+              {
+                "type": "required_status_checks",
+                "ruleset_id": 1,
+                "parameters": {
+                  "required_status_checks": [
+                    {
+                      "context": "ci",
+                      "integration_id": 15368
+                    }
+                  ]
+                }
+              }
+            ],
+            "read_at": "2026-12-21T00:00:00Z",
+            "check_runs": [
+              {
+                "id": 79001,
+                "name": "ci",
+                "head_sha": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                "status": "completed",
+                "conclusion": "success",
+                "completed_at": "2026-12-20T01:35:00Z",
+                "app": {
+                  "id": 15368
+                },
+                "started_at": "2026-12-20T01:01:07Z",
+                "check_suite": {
+                  "id": 9001
+                }
+              }
+            ],
+            "statuses": [],
+            "actions_runs": [
+              {
+                "id": 9001,
+                "head_branch": "automation/merge-bot/019b3f00-0000-7000-8000-000000000001/1",
+                "head_sha": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                "check_suite_id": 9001
+              }
+            ]
           }
         }
       ],
@@ -326,6 +500,7 @@
       "tree": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
       "started_at": "2026-12-19T22:00:00Z",
       "ended_at": "2026-12-19T22:40:00Z",
+      "tested_at": "2026-12-19T22:40:00Z",
       "verdict": "passed",
       "members": [
         {
@@ -351,6 +526,7 @@
       "tree": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
       "started_at": "2026-12-20T01:00:00Z",
       "ended_at": "2026-12-20T01:40:00Z",
+      "tested_at": "2026-12-20T01:40:00Z",
       "verdict": "passed",
       "members": [
         {
@@ -394,7 +570,19 @@
           "reason": "first",
           "intended_at": "2026-12-20T02:01:00Z",
           "sent_at": "2026-12-20T02:01:05Z",
-          "run": 9002
+          "run": 9002,
+          "completed_at": "2026-12-20T02:04:00Z",
+          "cancel": {
+            "reason": "outside_cancel",
+            "named": null,
+            "works": [
+              {
+                "work": "ci",
+                "run": 9002,
+                "observed_at": "2026-12-20T02:09:59Z"
+              }
+            ]
+          }
         },
         {
           "n": 2,
@@ -403,6 +591,44 @@
           "intended_at": "2026-12-20T02:10:00Z",
           "sent_at": "2026-12-20T02:10:05Z",
           "run": 9003
+        }
+      ]
+    }
+  ],
+  "rulesets": [
+    {
+      "id": 1,
+      "source_type": "Repository",
+      "source": "acme/widgets",
+      "created_at": "2026-12-01T00:00:00Z",
+      "updated_at": "2026-12-01T00:00:00Z",
+      "versions": [
+        {
+          "version_id": 1,
+          "updated_at": "2026-12-01T00:00:00Z",
+          "state": {
+            "target": "branch",
+            "enforcement": "active",
+            "conditions": {
+              "ref_name": {
+                "include": ["~DEFAULT_BRANCH"],
+                "exclude": []
+              }
+            },
+            "rules": [
+              {
+                "type": "required_status_checks",
+                "parameters": {
+                  "required_status_checks": [
+                    {
+                      "context": "ci",
+                      "integration_id": 15368
+                    }
+                  ]
+                }
+              }
+            ]
+          }
         }
       ]
     }

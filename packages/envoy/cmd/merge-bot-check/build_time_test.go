@@ -261,8 +261,8 @@ func TestBuildTimeFromFile(t *testing.T) {
 		weekly      = "a1000003"
 		weeklyRef   = "checks/staged-build/b2000003-0000-4000-8000-000000000003/1"
 		weeklyPush  = "not as launch 1 of staging a1000003-0000-4000-8000-000000000003 pushed it: commit 00000000000000000000000000000000000003ec, between 2026-12-10T05:59:55Z and 2026-12-10T06:00:00Z"
-		weeklyPlan  = "mbb-a1000003-1-q00031-plan"
-		weeklyMain  = "mbb-a1000003-2-q00032"
+		weeklyPlan  = "zb-a1000003-1-q00031-plan"
+		weeklyMain  = "zb-a1000003-2-q00032"
 	)
 	earlyGitHubPush := editedActivity(1007, setField("timestamp", "2026-12-11T05:59:59Z"))
 	twoSlowRuns := allEdits(
@@ -306,13 +306,13 @@ func TestBuildTimeFromFile(t *testing.T) {
 		{"journal-push-time-late", allEdits(eachResultAfter(11), withJournalLate(2)), 1, "the 90th percentile of the week's 10 group runs is 11m0s, over 10 minutes"},
 		{"pushed-launch-without-job-left-out", withEarlierPush("a1000001", 5, buildRun{outcome: "none", resultAt: 1}), 1,
 			"the 90th percentile of the week's 10 group runs is 11m0s"},
-		{"retry-left-out", withEarlierPush("a1000002", 6, buildRun{jobs: true, stem: "mbb-a1000002-1-r00001", outcome: "none", resultAt: 4}), 1,
+		{"retry-left-out", withEarlierPush("a1000002", 6, buildRun{jobs: true, stem: "zb-a1000002-1-r00001", outcome: "none", resultAt: 4}), 1,
 			"the 90th percentile of the week's 10 group runs is 12m0s"},
 		{"run-without-result-left-out", withBuildStaging("a1000012-0000-4000-8000-000000000012", "2026-12-11T12:00:00Z", "2026-12-11T12:30:00Z", "unknown",
-			buildRun{pushed: true, jobs: true, stem: "mbb-a1000012-1-r00002", outcome: "none", resultAt: 30}), 1,
+			buildRun{pushed: true, jobs: true, stem: "zb-a1000012-1-r00002", outcome: "none", resultAt: 30}), 1,
 			"the 90th percentile of the week's 11 group runs is 12m0s"},
 		{"no-result-counted-fast", withBuildStaging("a1000012-0000-4000-8000-000000000012", "2026-12-11T12:00:00Z", "2026-12-11T12:02:00Z", "stalled",
-			buildRun{pushed: true, jobs: true, stem: "mbb-a1000012-1-r00003", outcome: "none", resultAt: 2}), 1,
+			buildRun{pushed: true, jobs: true, stem: "zb-a1000012-1-r00003", outcome: "none", resultAt: 2}), 1,
 			"the 90th percentile of the week's 11 group runs is 12m0s"},
 		{"ref-without-launch", withBuildActivity("checks/staged-build/c3000099-0000-4000-8000-000000000099/1", "2026-12-12T10:00:00Z"), 1,
 			"GitHub's activity shows checks/staged-build/c3000099-0000-4000-8000-000000000099/1 pushed at 2026-12-12T10:00:00Z (activity 9999), and no launch in the journal pushed it"},
@@ -338,23 +338,25 @@ func TestBuildTimeFromFile(t *testing.T) {
 		}, 1, weeklyRef},
 		{"staging-without-commit", func(m map[string]any) { delete(buildStagingOf(m, weekly), "sha") }, 3,
 			"build-service staging a1000003-0000-4000-8000-000000000003 names no commit"},
-		{"plan-job-without-launch", withPlanJob("mbb-a1000099-1-q99999-plan", ownJobsDispatch, "2026-12-12T10:00:10Z"), 1,
-			"the audit log shows Dispatch's principal " + ownJobsDispatch + " creating plan Job mbb-a1000099-1-q99999-plan at 2026-12-12T10:00:10Z, and no launch in the journal sent it"},
-		{"plan-job-without-launch-generated-name", withPlanJob("mbb-a1000099-1-q99999-plan-x7k2p", ownJobsDispatch, "2026-12-12T10:00:10Z"), 1,
-			"the audit log shows Dispatch's principal " + ownJobsDispatch + " creating plan Job mbb-a1000099-1-q99999-plan-x7k2p at 2026-12-12T10:00:10Z, and no launch in the journal sent it"},
-		{"generated-job-names", allEdits(renamedBuildJob("mbb-a1000003-1-q00031-plan", "mbb-a1000003-1-q00031-plan-x7k2p"), renamedBuildJob("mbb-a1000003-1-q00031-p1", "mbb-a1000003-1-q00031-p1-m4n8q")), 0,
+		{"plan-job-without-launch", withPlanJob("zb-a1000099-1-q99999-plan", ownJobsDispatch, "2026-12-12T10:00:10Z"), 1,
+			"the audit log shows Dispatch's principal " + ownJobsDispatch + " creating plan Job zb-a1000099-1-q99999-plan at 2026-12-12T10:00:10Z, and no launch in the journal sent it"},
+		{"plan-job-without-launch-generated-name", withPlanJob("zb-a1000099-1-q99999-plan-x7k2p", ownJobsDispatch, "2026-12-12T10:00:10Z"), 1,
+			"the audit log shows Dispatch's principal " + ownJobsDispatch + " creating plan Job zb-a1000099-1-q99999-plan-x7k2p at 2026-12-12T10:00:10Z, and no launch in the journal sent it"},
+		{"generated-job-names", allEdits(renamedBuildJob("zb-a1000003-1-q00031-plan", "zb-a1000003-1-q00031-plan-x7k2p"), renamedBuildJob("zb-a1000003-1-q00031-p1", "zb-a1000003-1-q00031-p1-m4n8q")), 0,
 			"the 90th percentile of the week's 10 group runs is 10m0s, at most 10 minutes"},
-		{"truncated-plan-create-with-job-labels", truncatedCreate("plan_jobs", "mbb-a1000003-1-q00031-plan", true), 0,
+		{"truncated-plan-create-with-job-labels", truncatedCreate("plan_jobs", "zb-a1000003-1-q00031-plan", true), 0,
 			"the 90th percentile of the week's 10 group runs is 10m0s, at most 10 minutes"},
-		{"truncated-plan-create-without-launch", allEdits(withPlanJob("mbb-a1000099-1-q99999-plan", ownJobsDispatch, "2026-12-12T10:00:10Z"),
-			truncatedCreate("plan_jobs", "mbb-a1000099-1-q99999-plan", true)), 1,
-			"the audit log shows Dispatch's principal " + ownJobsDispatch + " creating plan Job mbb-a1000099-1-q99999-plan at 2026-12-12T10:00:10Z, and no launch in the journal sent it"},
-		{"truncated-create-without-job-labels", truncatedCreate("plan_jobs", "mbb-a1000003-1-q00031-plan", false), 3,
+		{"truncated-plan-create-without-launch", allEdits(withPlanJob("zb-a1000099-1-q99999-plan", ownJobsDispatch, "2026-12-12T10:00:10Z"),
+			truncatedCreate("plan_jobs", "zb-a1000099-1-q99999-plan", true)), 1,
+			"the audit log shows Dispatch's principal " + ownJobsDispatch + " creating plan Job zb-a1000099-1-q99999-plan at 2026-12-12T10:00:10Z, and no launch in the journal sent it"},
+		{"truncated-create-without-job-labels", truncatedCreate("plan_jobs", "zb-a1000003-1-q00031-plan", false), 3,
 			"the audit log's create at 2026-12-10T06:00:10Z by " + ownJobsDispatch + " is truncated (audit.k8s.io/truncated) and carries no build-jobs/job-name and build-jobs/job-uid labels, so it names no Job"},
-		{"plan-job-named-outside-the-scheme-in-both-sources", renamedBuildJob("mbb-a1000003-1-q00031-plan", "remote-a1000003-plan"), 3,
-			`push 1 of staging a1000003-0000-4000-8000-000000000003 names Job "remote-a1000003-plan", which is not named as the build service names its Jobs, mbb-<8 hex>-<push n>-<6 lowercase alphanumerics>-plan or -p<i>`},
-		{"part-job-named-outside-the-scheme", renamedBuildJob("mbb-a1000003-1-q00031-p1", "mbb-a1000003-1-q00031-part1"), 3,
-			`push 1 of staging a1000003-0000-4000-8000-000000000003 names Job "mbb-a1000003-1-q00031-part1", which is not named as the build service names its Jobs`},
+		{"plan-job-named-outside-the-scheme-in-both-sources", renamedBuildJob("zb-a1000003-1-q00031-plan", "remote-a1000003-plan"), 3,
+			`push 1 of staging a1000003-0000-4000-8000-000000000003 names Job "remote-a1000003-plan", which is not named as the build service names its Jobs, zb-<8 hex>-<push n>-<6 lowercase alphanumerics>-plan or -p<i>`},
+		{"part-job-named-outside-the-scheme", renamedBuildJob("zb-a1000003-1-q00031-p1", "zb-a1000003-1-q00031-part1"), 3,
+			`push 1 of staging a1000003-0000-4000-8000-000000000003 names Job "zb-a1000003-1-q00031-part1", which is not named as the build service names its Jobs`},
+		{"job-named-with-another-prefix", renamedBuildJob("zb-a1000003-1-q00031-plan", "za-a1000003-1-q00031-plan"), 3,
+			`push 1 of staging a1000003-0000-4000-8000-000000000003 names Job "za-a1000003-1-q00031-plan", which is not named as the build service names its Jobs, zb-<8 hex>-<push n>-<6 lowercase alphanumerics>-plan or -p<i>, exactly or with the 5-character suffix generateName adds`},
 		{"audit-log-empty-while-the-journal-records-plan-jobs", func(m map[string]any) { m["plan_jobs"] = []any{} }, 3,
 			"the audit log shows no plan Job created in the week, and the journal records 11 plan Jobs of launches pushed in it"},
 		{"audit-log-missing-one-of-the-journals-plan-jobs", func(m map[string]any) {
@@ -370,7 +372,7 @@ func TestBuildTimeFromFile(t *testing.T) {
 					job["manager_uid"] = "uid-different-manager-job"
 				}
 			}
-		}, 1, "uid-mbb-a1000003-1-q00031"},
+		}, 1, "uid-zb-a1000003-1-q00031"},
 		{"two-slow-runs", twoSlowRuns, 1, "the 90th percentile of the week's 10 group runs is 12m0s, over 10 minutes"},
 		{"duplicate-fast-staging-hides-slow-runs", allEdits(twoSlowRuns, func(m map[string]any) {
 			fast := buildStagingOf(m, "a1000001")
@@ -394,15 +396,15 @@ func TestBuildTimeFromFile(t *testing.T) {
 			m["activity"], m["plan_jobs"] = []any{}, []any{}
 		}, 3, "the week holds no full run"},
 		{"open-runs-could-cross", allEdits(
-			withBuildStaging("a1000013-0000-4000-8000-000000000013", buildMinutes(buildWeekEnd, -5), nil, "", buildRun{pushed: true, jobs: true, stem: "mbb-a1000013-1-r00004", withoutResult: true}),
-			withBuildStaging("a1000014-0000-4000-8000-000000000014", buildMinutes(buildWeekEnd, -3), nil, "", buildRun{pushed: true, jobs: true, stem: "mbb-a1000014-1-r00007", withoutResult: true}),
+			withBuildStaging("a1000013-0000-4000-8000-000000000013", buildMinutes(buildWeekEnd, -5), nil, "", buildRun{pushed: true, jobs: true, stem: "zb-a1000013-1-r00004", withoutResult: true}),
+			withBuildStaging("a1000014-0000-4000-8000-000000000014", buildMinutes(buildWeekEnd, -3), nil, "", buildRun{pushed: true, jobs: true, stem: "zb-a1000014-1-r00007", withoutResult: true}),
 		), 3, "runs open under 10 minutes at the week's end could move the 90th percentile across 10 minutes (runs 12, at most 10 minutes 9, open 2, needed 11)"},
 		{"open-runs-past-ten-minutes", allEdits(
-			withBuildStaging("a1000013-0000-4000-8000-000000000013", buildMinutes(buildWeekEnd, -15), nil, "", buildRun{pushed: true, jobs: true, stem: "mbb-a1000013-1-r00005", withoutResult: true}),
-			withBuildStaging("a1000014-0000-4000-8000-000000000014", buildMinutes(buildWeekEnd, -10), nil, "", buildRun{pushed: true, jobs: true, stem: "mbb-a1000014-1-r00008", withoutResult: true}),
+			withBuildStaging("a1000013-0000-4000-8000-000000000013", buildMinutes(buildWeekEnd, -15), nil, "", buildRun{pushed: true, jobs: true, stem: "zb-a1000013-1-r00005", withoutResult: true}),
+			withBuildStaging("a1000014-0000-4000-8000-000000000014", buildMinutes(buildWeekEnd, -10), nil, "", buildRun{pushed: true, jobs: true, stem: "zb-a1000014-1-r00008", withoutResult: true}),
 		), 1, "the 90th percentile of the week's 12 group runs is a run that ended with no result or ran over 10 minutes open, over 10 minutes"},
 		{"result-after-the-weeks-end", withBuildStaging("a1000013-0000-4000-8000-000000000013", buildMinutes(buildWeekEnd, -4), buildMinutes(buildWeekEnd, 3), "passed",
-			buildRun{pushed: true, jobs: true, stem: "mbb-a1000013-1-r00006", outcome: "passed", resultAt: 7}), 3,
+			buildRun{pushed: true, jobs: true, stem: "zb-a1000013-1-r00006", outcome: "passed", resultAt: 7}), 3,
 			"runs open under 10 minutes at the week's end could move the 90th percentile across 10 minutes (runs 11, at most 10 minutes 9, open 1, needed 10)"},
 		{"stagings-not-recorded", func(m map[string]any) { delete(m, "stagings") }, 3, "no read of the bot's stagings"},
 		{"activity-not-recorded", func(m map[string]any) { delete(m, "activity") }, 3, "no read of GitHub's repository activity"},
@@ -412,6 +414,10 @@ func TestBuildTimeFromFile(t *testing.T) {
 		}, 3, "activity ends before"},
 		{"no-window", func(m map[string]any) { delete(m, "from") }, 3, "names no week, repository, ref prefix or namespace"},
 		{"no-namespace", func(m map[string]any) { delete(m, "namespace") }, 3, "names no week, repository, ref prefix or namespace"},
+		{"job-prefix-not-recorded", func(m map[string]any) { delete(m, "job_prefix") }, 0, "launch 1 of staging a100000b-0000-4000-8000-00000000000b never pushed"},
+		{"two-job-prefixes-and-no-recorded-prefix", allEdits(func(m map[string]any) { delete(m, "job_prefix") },
+			renamedBuildJob("zb-a1000003-1-q00031-plan", "za-a1000003-1-q00031-plan")), 3,
+			"the build service's Job names give 2 prefixes, za- and zb-, and no --job-prefix names one"},
 		{"tester-unread", func(m map[string]any) { delete(buildStagingOf(m, weekly), "tester") }, 3, "staging a1000003-0000-4000-8000-000000000003 names no tester"},
 		{"push-without-build-record", func(m map[string]any) {
 			delete(buildStagingOf(m, weekly)["pushes"].([]any)[0].(map[string]any), "build")
@@ -578,12 +584,12 @@ func TestBuildTimeLiveReadsTheJournalActivityAndAuditLog(t *testing.T) {
 	defer server.Close()
 	t.Setenv("DISPATCH_URL", server.URL)
 	t.Setenv("DISPATCH_TOKEN", "")
-	truncatedCreate("plan_jobs", "mbb-a1000003-1-q00031-plan", true)(fixture)
-	withMainRun("a1000003", "mbb-a1000003-2-q00032", "2026-12-10T06:12:00Z")(fixture)
+	truncatedCreate("plan_jobs", "zb-a1000003-1-q00031-plan", true)(fixture)
+	withMainRun("a1000003", "zb-a1000003-2-q00032", "2026-12-10T06:12:00Z")(fixture)
 	args := fakeGcloudWithUnlabeledCreate(t, fixture["plan_jobs"].([]any), ownJobsPerson, "2026-12-10T06:01:00Z")
 	record := filepath.Join(t.TempDir(), "build-time.json")
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), timeProbeArgs("--from", "2026-12-09T05:00:00Z", "--days", "7", "--github-api", server.URL, "--record", record), &stdout, &stderr)
+	code := run(t.Context(), timeProbeArgs("--from", "2026-12-09T05:00:00Z", "--days", "7", "--github-api", server.URL, "--record", record, "--job-prefix", ownJobsPrefix), &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("live exit = %d: %s%s", code, &stdout, &stderr)
 	}
@@ -611,6 +617,9 @@ func TestBuildTimeLiveReadsTheJournalActivityAndAuditLog(t *testing.T) {
 	var recorded map[string]any
 	if err := json.Unmarshal(b, &recorded); err != nil {
 		t.Fatal(err)
+	}
+	if recorded["job_prefix"] != ownJobsPrefix {
+		t.Errorf("the record holds the Job prefix %v, want %q from --job-prefix", recorded["job_prefix"], ownJobsPrefix)
 	}
 	for _, key := range []string{"stagings", "activity", "plan_jobs"} {
 		got, _ := recorded[key].([]any)
@@ -762,7 +771,7 @@ func TestBuildTimeActivityPagesStayOnTheGitHubOrigin(t *testing.T) {
 func TestBuildTimeReplayInvalidSelectors(t *testing.T) {
 	t.Parallel()
 	for _, arg := range []string{
-		"--cluster=", "--project=", "--namespace=", "--principal=", "--ref-prefix=", "--from=", "--days=0",
+		"--cluster=", "--project=", "--namespace=", "--principal=", "--ref-prefix=", "--from=", "--days=0", "--job-prefix=", "--job-prefix=zb",
 	} {
 		t.Run(arg, func(t *testing.T) {
 			name, _, _ := strings.Cut(arg, "=")

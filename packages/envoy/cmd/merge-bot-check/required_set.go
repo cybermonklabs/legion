@@ -22,8 +22,8 @@ import (
 
 func requiredSetCommand() subcommand {
 	command := newSubcommand("required-set", `Checks the required checks of the selected branch against one --profile and compares the selected ruleset with its --before record. Also checks the rules GitHub applies to the branch and its classic branch protection.
-The profile names the write's one change. cutover: the branch requires ci, and requires `+checknames.MergeBotCheck+` and `+checknames.MergeWindowCheck+` from --merge-bot-app-id alone. cutover-rollback: the branch requires ci, and neither `+checknames.MergeBotCheck+` nor `+checknames.MergeWindowCheck+`. ci is the check that --ci-check names, ci by default, and the branch must require it from --ci-app-id alone under either profile, whatever the snapshots hold: a ruleset whose two snapshots require another check of the CI App and not ci fails.
-The --before record is GitHub's ruleset JSON (gh api repos/OWNER/REPO/rulesets/RULESET_ID) taken before the write. Under cutover it requires neither `+checknames.MergeBotCheck+` nor `+checknames.MergeWindowCheck+`. Under cutover-rollback it requires both from --merge-bot-app-id. The ruleset's required checks must be the --before record's with only the profile's change. Every other part of the ruleset must equal the --before record: its name, enforcement, conditions, bypass list, and each rule with all its parameters. A Dispatch verification check counts as any other required check. Both snapshots must target branches.
+The profile names the write's one change. cutover: the branch requires ci, `+checknames.MergeBotCheck+` from --merge-bot-app-id alone, and the window's check from --window-app-id alone. cutover-rollback: the branch requires ci, and neither `+checknames.MergeBotCheck+` nor the window's check. The window's check is the check that --window-check names, `+checknames.MergeWindowCheck+` by default. ci is the check that --ci-check names, ci by default, and the branch must require it from --ci-app-id alone under either profile, whatever the snapshots hold: a ruleset whose two snapshots require another check of the CI App and not ci fails.
+The --before record is GitHub's ruleset JSON (gh api repos/OWNER/REPO/rulesets/RULESET_ID) taken before the write. Under cutover it requires neither `+checknames.MergeBotCheck+` nor the window's check. Under cutover-rollback it requires each from its App. The ruleset's required checks must be the --before record's with only the profile's change. Every other part of the ruleset must equal the --before record: its name, enforcement, conditions, bypass list, and each rule with all its parameters. A Dispatch verification check counts as any other required check. Both snapshots must target branches.
 Whatever the --before record holds, the ruleset is active, has no merge_queue rule, has a required_linear_history rule, and has a pull_request rule whose allowed_merge_methods is squash alone and that requires at least one approving review. A record without the merge methods or the approving review count is UNKNOWN.
 The bypass list passes only with exactly one entry, RepositoryRole 5 (actor_type RepositoryRole, actor_id 5) in bypass_mode always. An empty list, a second entry, or a different actor type, ID or mode fails. An unread list is UNKNOWN.
 Every rule GitHub applies to the branch must come from the selected ruleset. The rules and all their parameters must match that ruleset. A rule from any other ruleset fails, as do merge_queue and workflows rules.
@@ -40,7 +40,9 @@ Each saved branch response records the repository and branch from its GitHub req
 		fs.StringVar(&o.requiredSet.Branch, "branch", "", "branch to audit (defaults to the GitHub repository's default branch for a live read)")
 		fs.Int64Var(&o.requiredSet.CIAppID, "ci-app-id", 0, "GitHub App ID that posts the check --ci-check names")
 		fs.StringVar(&o.requiredSet.CICheck, "ci-check", "ci", "the name of ci, the check the branch requires from --ci-app-id under either profile")
-		fs.Int64Var(&o.requiredSet.MergeBotAppID, "merge-bot-app-id", 0, "GitHub App ID of Dispatch, which posts "+checknames.MergeBotCheck+" and "+checknames.MergeWindowCheck)
+		fs.Int64Var(&o.requiredSet.MergeBotAppID, "merge-bot-app-id", 0, "GitHub App ID that posts "+checknames.MergeBotCheck)
+		fs.Int64Var(&o.requiredSet.WindowAppID, "window-app-id", 0, "GitHub App ID that posts the window's check, the check --window-check names")
+		fs.StringVar(&o.requiredSet.WindowCheck, "window-check", checknames.MergeWindowCheck, "the name of the window's check, which cutover requires from --window-app-id and cutover-rollback removes")
 	}
 	command.decodeReplay = decodeRequiredSetReplay
 	command.prepare = prepareRequiredSet
@@ -55,8 +57,10 @@ Each saved branch response records the repository and branch from its GitHub req
 			replayArgument{"ruleset-id", t.RulesetID > 0, "be a positive GitHub ruleset ID"},
 			replayArgument{"branch", strings.TrimSpace(t.Branch) != "", "name a GitHub branch"},
 			replayArgument{"ci-app-id", t.CIAppID > 0, "be a positive GitHub App ID"},
-			replayArgument{"ci-check", validCICheck(t.CICheck) == nil, "name a check other than " + checknames.MergeBotCheck + " and " + checknames.MergeWindowCheck},
+			replayArgument{"ci-check", validCICheck(t.CICheck, t.WindowCheck) == nil, "name a check other than " + checknames.MergeBotCheck + " and the window's check"},
 			replayArgument{"merge-bot-app-id", t.MergeBotAppID > 0, "be a positive GitHub App ID"},
+			replayArgument{"window-app-id", t.WindowAppID > 0, "be a positive GitHub App ID"},
+			replayArgument{"window-check", validWindowCheck(t.WindowCheck) == nil, "name the window's check, not " + checknames.MergeBotCheck},
 		)
 	}
 	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
@@ -77,6 +81,8 @@ type requiredSetTarget struct {
 	CIAppID       int64  `json:"ci_app_id"`
 	CICheck       string `json:"ci_check"`
 	MergeBotAppID int64  `json:"merge_bot_app_id"`
+	WindowAppID   int64  `json:"window_app_id"`
+	WindowCheck   string `json:"window_check"`
 }
 
 func (target requiredSetTarget) checkInputs() error {
@@ -87,17 +93,46 @@ func (target requiredSetTarget) checkInputs() error {
 		return errors.New("--ci-app-id must be a positive GitHub App ID")
 	case target.MergeBotAppID <= 0:
 		return errors.New("--merge-bot-app-id must be a positive GitHub App ID")
+	case target.WindowAppID <= 0:
+		return errors.New("--window-app-id must be a positive GitHub App ID")
 	}
-	return validCICheck(target.CICheck)
+	if err := validWindowCheck(target.WindowCheck); err != nil {
+		return err
+	}
+	return validCICheck(target.CICheck, target.WindowCheck)
+}
+
+// dispatchChecks are the checks Dispatch posts, each from its App: the cutover adds them to the
+// branch's required checks, and its rollback removes them.
+func (target requiredSetTarget) dispatchChecks() []requiredCheck {
+	return []requiredCheck{
+		{Context: checknames.MergeBotCheck, IntegrationID: &target.MergeBotAppID},
+		{Context: target.WindowCheck, IntegrationID: &target.WindowAppID},
+	}
+}
+
+func (target requiredSetTarget) dispatchCheckNames() []string {
+	return []string{checknames.MergeBotCheck, target.WindowCheck}
+}
+
+// validWindowCheck refuses a --window-check that names no check, or names the bot's own check.
+func validWindowCheck(name string) error {
+	switch {
+	case strings.TrimSpace(name) == "":
+		return errors.New("--window-check must name the window's check")
+	case name == checknames.MergeBotCheck:
+		return fmt.Errorf("--window-check names %s, the bot's check, not the window's", name)
+	}
+	return nil
 }
 
 // validCICheck refuses a --ci-check that names no check, or names one of Dispatch's own checks,
-// which the profiles require from --merge-bot-app-id or not at all.
-func validCICheck(name string) error {
+// which the profiles require from their own Apps or not at all.
+func validCICheck(name, window string) error {
 	switch {
 	case strings.TrimSpace(name) == "":
 		return errors.New("--ci-check must name the check ci")
-	case slices.Contains(dispatchChecks, name):
+	case name == checknames.MergeBotCheck || name == window:
 		return fmt.Errorf("--ci-check names %s, a check of Dispatch's own, not ci", name)
 	}
 	return nil
@@ -343,10 +378,6 @@ func (s rulesetSource) check(repo, kindField, nameField string) error {
 	}
 	return nil
 }
-
-// dispatchChecks are the checks Dispatch's App posts: the cutover adds them to the branch's
-// required checks, and its rollback removes them.
-var dispatchChecks = []string{checknames.MergeBotCheck, checknames.MergeWindowCheck}
 
 type cutoverCheck struct {
 	app               int64
@@ -692,12 +723,12 @@ func unionKeys[A, B any](a map[string]A, b map[string]B) []string {
 	return keys
 }
 
-func intendedChange(profile requiredSetProfile) string {
+func intendedChange(profile requiredSetProfile, checks []string) string {
 	verb := "removes"
 	if profile.addsDispatchChecks {
 		verb = "adds"
 	}
-	return "only the required checks it " + verb + ", " + strings.Join(dispatchChecks, " and ")
+	return "only the required checks it " + verb + ", " + strings.Join(checks, " and ")
 }
 
 // checkCutoverSet judges the checks that wants names in one read of the required checks: each

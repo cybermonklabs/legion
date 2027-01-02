@@ -276,7 +276,7 @@ const (
 func oneJobEvidenceServer(t *testing.T, runID, head, artifactID, jobs, artifacts string, entries ...[2]string) *httptest.Server {
 	t.Helper()
 	runPath := "/repos/cybermonklabs/legion/actions/runs/" + runID
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return newStagingServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case runPath, runPath + "/attempts/1":
 			_, _ = fmt.Fprintf(w, `{"id":%s,"run_attempt":1,"event":"pull_request","path":".github/workflows/ci.yaml","head_sha":%q,"head_branch":"infra-6469/least-ci","actor":{"login":"sjawhar-agent[bot]","id":329211056},"triggering_actor":{"login":"sjawhar-agent[bot]","id":329211056},"status":"completed","conclusion":"failure"}`, runID, head)
@@ -356,7 +356,7 @@ func TestStagingCollectsOneJobBazelEvidence(t *testing.T) {
 			}
 			out := checkStaging(&evidence, o)
 			if tc.failedJob {
-				if !strings.Contains(strings.Join(out.failures, "\n"), "required job ci ("+oneJobFixtureID+") completed with failure") {
+				if !strings.Contains(strings.Join(out.failures, "\n"), "listed check ci failed at staging commit "+oneJobFixtureSHA+": check run "+oneJobFixtureID+" of App 15368 concluded failure") {
 					t.Errorf("failures = %q, want the failed ci job", out.failures)
 				}
 			} else if !strings.Contains(strings.Join(out.failures, "\n"), "missing job") {
@@ -411,7 +411,7 @@ func TestStagingSingleJobSharesBazelBEPValidation(t *testing.T) {
 				"bazel-bep": {Identity: cacheIdentity{RunID: fixture.Run.ID, HeadSHA: fixture.Run.HeadSHA}},
 			}
 			handle := stagingLiveHandler(t, fixture)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := newStagingServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/repos/acme/widgets/actions/artifacts/601/zip" {
 					handle(w, r)
 					return
@@ -531,7 +531,7 @@ func TestStagingReadsCompletedOneJobBazelEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := checkStaging(&evidence, o)
-	if len(out.unknown) != 0 || !strings.Contains(strings.Join(out.failures, "\n"), "required job ci (157289092452) completed with failure") {
+	if len(out.unknown) != 0 || !strings.Contains(strings.Join(out.failures, "\n"), "listed check ci failed at staging commit "+oneJobFailureHead+": check run 157289092452 of App 15368 concluded failure") {
 		t.Fatalf("failures = %q, unknown = %q; want a failed ci job with readable cache evidence", out.failures, out.unknown)
 	}
 }
@@ -594,9 +594,10 @@ func TestStagingRetainsLegEvidenceWhenCIOKIsPresent(t *testing.T) {
 			r.Jobs[i].Conclusion = "failure"
 		}
 	}
+	r.Checks = stagingChecksOf(t, r.Jobs, r.ExpectedSHA, r.Run)
 	r.Caches["bazel-bep"] = stagingCache{}
 	out := checkStaging(&r, options{})
-	if len(out.unknown) != 0 || len(out.failures) != 1 || !strings.Contains(out.failures[0], "required job ci-ok") {
+	if len(out.unknown) != 0 || len(out.failures) != 1 || !strings.Contains(out.failures[0], "listed check ci-ok failed at staging commit") {
 		t.Fatalf("failures = %q, unknown = %q; want only the ci-ok failure with the leg evidence readable", out.failures, out.unknown)
 	}
 }

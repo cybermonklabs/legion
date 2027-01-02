@@ -33,7 +33,7 @@ type dispatchStaging struct {
 	Cancels   []dispatchStagingCancel `json:"cancels"`
 	Retried   []string                `json:"retried"`
 	Left      []dispatchStagingLeft   `json:"left"`
-	Tester    string                  `json:"tester" enum:"github|build"`
+	Tester    string                  `json:"tester" strict:"absent=github" enum:"github|build"`
 	MainRuns  []dispatchMainRun       `json:"main_runs,omitempty"`
 }
 
@@ -75,7 +75,7 @@ type dispatchStagingPush struct {
 	closedObject
 	N           int                        `json:"n"`
 	Ref         string                     `json:"ref"`
-	Reason      string                     `json:"reason" enum:"first|outside_cancel|runs_again|retry"`
+	Reason      string                     `json:"reason" enum:"first|outside_cancel|runs_again|retry|second_run"`
 	IntendedAt  time.Time                  `json:"intended_at"`
 	SentAt      *time.Time                 `json:"sent_at"`
 	CompletedAt *time.Time                 `json:"completed_at"`
@@ -86,6 +86,8 @@ type dispatchStagingPush struct {
 	TimedOut    []string                   `json:"timed_out"`
 	Cancel      *dispatchStagingPushCancel `json:"cancel"`
 	Build       *dispatchBuildRun          `json:"build,omitempty"`
+	Named       []string                   `json:"named,omitempty"`
+	NamedOf     int                        `json:"named_of,omitempty"`
 }
 
 // A dispatchStagingPushCancel is the lost work Dispatch stored for a push: the reason of the push
@@ -216,6 +218,7 @@ func readDispatchStagings(source string, raw []byte) ([]dispatchStaging, gaps) {
 	_, repeated := uniqueBy("stagings", view.Stagings, func(s dispatchStaging) string { return s.ID })
 	g = append(g, repeated.from(source)...)
 	for i, staging := range view.Stagings {
+		view.Stagings[i].Tester = stagingTester(staging.Tester)
 		at := fmt.Sprintf("stagings[%d]", i)
 		_, pushes := uniqueBy(at+".pushes", staging.Pushes, func(p dispatchStagingPush) int { return p.N })
 		g = append(g, pushes.under("").from(source)...)

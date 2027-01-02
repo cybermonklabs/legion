@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -19,9 +20,9 @@ import (
 
 func stagingCommand() subcommand {
 	command := newSubcommand("staging", `Checks GitHub Actions evidence for a merge bot staging push of the configured workflow at its expected SHA.
-The run and its configured verdict job must pass. The configured single job runs alone or with every configured skipped job skipped. The actor and triggering actor must be the configured bot user (--bot-login and --bot-user-id).
+The staging passes by the checks of its list at its commit (INFRA-7964 spec R21), as the merge bot judges a GitHub-tested staging: the list is --staging-check, or else the checks the default branch's rules require, less merge-window, Legion merge order, Dispatch and Legion verification, and less merge-bot unless the rules also take it from an App other than the merge bot's. Each listed check is found by name and by the App the rules take it from, with the newest status of the name beside its runs; each must pass, and one must end with success. A check that failed or ended with no result fails the staging. A check that is absent, still runs or has no conclusion is one the bot waits for, until twice --check-wait (the bot's DISPATCH_MERGE_BOT_CHECK_WAIT, default 10m) after the run completed: read before that end it is unknown, and after it it fails the staging with no result. A single run counts the GitHub Actions checks of its run's branch, and for a later push of its staging another App's check or a status is unknown. The run's own conclusion and its verdict job's do not decide: its jobs name the layout its evidence follows. In a window (--ref-prefix), the verdict the bot's journal records for each staging that a run gives must agree with the same reading at the commit of the run the staging ended on, of that run's push, as the checks stood at the journal's time of the verdict (tested_at for passed or lands, when the bot stored the pass, which a pass must record; else ended_at), under the rules in force then (by the repository's rulesets and their history); the bot gives a verdict only once it waits for no listed check. For each push that another push of its staging followed, the journal's cancel of the push must name each listed check the bot waited for only once that wait ended: a lost work that is a listed check, absent or still running at the time the bot recorded it lost as the checks of that push stood then, fails before twice --check-wait after the run's completion (the earlier of the journal's completed_at and GitHub's end of the run after the send), or with no completion before the bot's start grace and twice --check-wait after the send, and is unknown before the push's test limit; a push with no cancel is unknown. A live window records --check-wait, and a replay of a window record with none takes it. The configured single job runs alone or with every configured skipped job skipped. The actor and triggering actor must be the configured bot user (--bot-login and --bot-user-id).
 Each build, test or run invocation must follow --shared-cache, whether the deployment's CI runs Bazel with a shared remote cache; a live read without the flag is judged under none. Under required, it must name a remote cache and enable native cache writes. Under none, it must name no remote cache. It must not disable cache reads or test result reuse. The record keeps the setting; a record without one was taken under required.
-Evidence: GitHub's run, jobs and attempt number, and the canonical cache options for each Bazel invocation. When every configured skipped job skips and the single job succeeds, bazel-bep must contain a complete build in build.json and a complete test in bep.json. For the single job alone, the single-run check reads only bep.json. For a split run, it reads ordinary/bep.json or the empty-part marker in each leg's artifact.`,
+Evidence: GitHub's run, jobs and attempt number, the canonical cache options for each Bazel invocation, the default branch's rules, and the check runs, statuses and GitHub Actions runs at the staging commit, with the time that read began. When every configured skipped job skips and the single job succeeds, bazel-bep must contain a complete build in build.json and a complete test in bep.json. For the single job alone, the single-run check reads only bep.json. For a split run, it reads ordinary/bep.json or the empty-part marker in each leg's artifact.`,
 		collectStaging, checkStaging)
 	command.flags = func(fs *flag.FlagSet, o *options) {
 		actionsConfigFlag(fs, o)
@@ -33,11 +34,31 @@ Evidence: GitHub's run, jobs and attempt number, and the canonical cache options
 		fs.StringVar(&o.since, "since", "", "with --ref-prefix, the window's start, RFC 3339")
 		fs.StringVar(&o.until, "until", "", "with --ref-prefix, the window's end, RFC 3339, after --since")
 		botFlags(fs, o)
+		fs.Func("staging-check", "a check the deployment lists for a staging commit, in place of the checks the default branch's rules require (the repository's list in the bot's DISPATCH_MERGE_BOT_STAGING_CHECKS); give each once", func(value string) error {
+			switch {
+			case strings.TrimSpace(value) != value || value == "":
+				return fmt.Errorf("--staging-check %q is blank or has spaces at an end", value)
+			case dispatchPostsCheck(value):
+				return fmt.Errorf("--staging-check %s: Dispatch posts that check itself, on pull request heads alone", value)
+			case slices.Contains(o.stagingChecks, value):
+				return fmt.Errorf("--staging-check %s is given twice", value)
+			}
+			o.stagingChecks = append(o.stagingChecks, value)
+			return nil
+		})
 		fs.Func("shared-cache", "required or none: whether the deployment's CI runs Bazel with a shared remote cache; a live read without it uses none", func(value string) error {
 			if err := checkSharedCacheFlag(value); err != nil {
 				return err
 			}
 			o.sharedCache = value
+			return nil
+		})
+		fs.Func("check-wait", "the deployment's wait for a listed check (the bot's DISPATCH_MERGE_BOT_CHECK_WAIT), a Go duration above zero and under 15m; the bot waits twice that from the run's completion (default 10m)", func(value string) error {
+			wait, err := parseCheckWait(value)
+			if err != nil {
+				return fmt.Errorf("--check-wait %s: %w", value, err)
+			}
+			o.checkWait = wait
 			return nil
 		})
 	}
@@ -47,7 +68,7 @@ Evidence: GitHub's run, jobs and attempt number, and the canonical cache options
 		}
 		return nil
 	}
-	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
+	command.liveArgs = func(o *options, fs *flag.FlagSet) error {
 		if err := validBotActor(suppliedBot(*o)); err != nil {
 			return err
 		}
@@ -107,12 +128,38 @@ Evidence: GitHub's run, jobs and attempt number, and the canonical cache options
 				r.ForbidJob, err = replaySelector(r.ForbidJob, o.forbidJob, "--forbid-job")
 			}
 		}
+		if err == nil && o.fromFile != "" && suppliedFlag(fs, "staging-check") {
+			recorded := r.StagingChecks
+			if r.Window != nil {
+				recorded = r.Window.StagingChecks
+			}
+			err = replayStagingChecks(recorded, o.stagingChecks)
+		}
+		if err == nil && o.fromFile != "" && suppliedFlag(fs, "check-wait") {
+			err = replayCheckWait(r, o.checkWait)
+		}
 		if err == nil && o.fromFile != "" {
 			*bot, err = replayBot(*bot, o, fs)
 		}
 		return err
 	}
 	return command
+}
+
+// replayCheckWait takes a replay's --check-wait: a record, a single run's or a window's, that holds
+// no wait takes it, and one that holds a wait refuses another.
+func replayCheckWait(r *stagingRecord, supplied time.Duration) error {
+	recorded := &r.CheckWait
+	if r.Window != nil {
+		recorded = &r.Window.CheckWait
+	}
+	switch {
+	case *recorded == "":
+		*recorded = supplied.String()
+	case *recorded != supplied.String():
+		return fmt.Errorf("--check-wait %s differs from the recorded wait %s", supplied, *recorded)
+	}
+	return nil
 }
 
 func validateStagingReplayArgs(o *options, fs *flag.FlagSet) error {
@@ -161,6 +208,14 @@ func replayStagingSelector(r *stagingRecord, name, supplied string) error {
 		return err
 	case "ref-prefix", "since", "until", "build-step":
 		return fmt.Errorf("--%s %q differs from the single-run record, which has no recorded %s", name, supplied, name)
+	}
+	return nil
+}
+
+// replayStagingChecks compares the --staging-check list a replay gives with the recorded list.
+func replayStagingChecks(recorded, supplied []string) error {
+	if !slices.Equal(recorded, supplied) {
+		return fmt.Errorf("--staging-check %q differs from the recorded list %q", supplied, recorded)
 	}
 	return nil
 }
@@ -385,6 +440,9 @@ func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingReco
 		return err
 	}
 	r.LatestAttempt = latest.Attempt
+	r.StagingChecks = o.stagingChecks
+	r.CheckWait = cmp.Or(o.checkWait, botCheckWait).String()
+	r.Checks = c.readStagingChecks(ctx, o.repo, r.ExpectedSHA)
 	return nil
 }
 
@@ -445,8 +503,6 @@ func checkStaging(r *stagingRecord, o options) result {
 	}
 	if r.Run.Status != "completed" || r.Run.Conclusion == "" {
 		out.unread("run %d is not completed with a conclusion", r.Run.ID)
-	} else if cievidence.Conclusion(r.Run.Conclusion).Class() != cievidence.ClassPass {
-		out.fail("run %d completed with %s, not success", r.Run.ID, r.Run.Conclusion)
 	}
 	if r.Run.Event != stagingEvent {
 		out.fail("run %d event is %q, not %s", r.Run.ID, r.Run.Event, stagingEvent)
@@ -495,9 +551,7 @@ func checkStaging(r *stagingRecord, o options) result {
 	}
 	if j.Status != "completed" || j.Conclusion == "" {
 		out.unread("required job %s (%d) is not completed with a conclusion", j.Name, j.ID)
-	} else if cievidence.Conclusion(j.Conclusion).Class() != cievidence.ClassPass {
-		out.fail("required job %s (%d) completed with %s, not success", j.Name, j.ID, j.Conclusion)
-	} else if !nativeCI && nativeJob != "" {
+	} else if cievidence.Conclusion(j.Conclusion).Class() == cievidence.ClassPass && !nativeCI && nativeJob != "" {
 		out.fail("job %s cannot appear with %s", nativeJob, verdict)
 	}
 	checkStagingCache(&out, r, verdict, nativeCI, cievidence.Conclusion(j.Conclusion) == cievidence.ConclusionSuccess, actions.BuildStep)
@@ -506,6 +560,9 @@ func checkStaging(r *stagingRecord, o options) result {
 	if r.JobsTotal == nil && len(out.failures) == 0 {
 		out.unread("%v", countErr)
 	}
+	// The staging's verdict is the checks of its list at its commit (spec R21), not its run's
+	// conclusion or its verdict job's: the run's jobs name the layout its evidence follows.
+	checkStagingChecks(&out, r.Checks, r.StagingChecks, cmp.Or(expected, r.Run.HeadSHA), singleRunScope(r.Run), stagingWaitOf(r))
 	return out
 }
 

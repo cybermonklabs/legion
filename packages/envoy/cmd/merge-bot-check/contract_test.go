@@ -117,7 +117,7 @@ func TestMirrorShapesHoldDispatchsPublishedContract(t *testing.T) {
 }
 
 // The staging route's answer that legion#15158's handler gave at 5088277b, recorded by a scratch
-// test of that head for build-shadow's pass.json stagings, reads clean through the closed mirror:
+// test of that head for three stagings, reads clean through the closed mirror:
 // each field the producer emits is one the mirror holds, a build staging's main_runs sit on the
 // staging, and a GitHub staging carries none. The recording predates the members that the staging
 // route added later, each staging's tested_at and each push's completed_at, timed_out and cancel,

@@ -131,7 +131,16 @@ type stagingRecord struct {
 	JobsTotal   *int                    `json:"jobs_total_count,omitempty"`
 	Caches      map[string]stagingCache `json:"caches"`
 	SharedCache string                  `json:"shared_cache,omitempty"`
-	Window      *stagingWindowRecord    `json:"-"`
+	// StagingChecks is the deployment's own list of the checks a staging commit must pass
+	// (--staging-check); nil is the default list, from the rules. Checks is what spec R21's verdict
+	// reads at the staging commit.
+	StagingChecks []string       `json:"staging_checks,omitempty"`
+	Checks        *stagingChecks `json:"checks,omitempty"`
+	// CheckWait is the deployment's wait for a listed check (--check-wait, the bot's
+	// DISPATCH_MERGE_BOT_CHECK_WAIT) as a Go duration: the bot waits twice that from the run's
+	// completion for a listed check to end.
+	CheckWait string               `json:"check_wait,omitempty"`
+	Window    *stagingWindowRecord `json:"-"`
 }
 
 type pullRequest struct {
@@ -184,6 +193,7 @@ type stagingRead struct {
 	Tree      string            `json:"tree"`
 	StartedAt time.Time         `json:"started_at"`
 	EndedAt   *time.Time        `json:"ended_at"`
+	TestedAt  *time.Time        `json:"tested_at,omitempty"`
 	Verdict   string            `json:"verdict,omitempty"`
 	Tester    string            `json:"tester,omitempty"`
 	Members   []goalMember      `json:"members"`
@@ -203,7 +213,10 @@ type stagingPushRead struct {
 	Run        int64              `json:"run"`
 	BaseRuns   []mergebot.BaseRun `json:"base_runs,omitempty"`
 	// Build is the build service's run of a push of a staging the build service tested.
-	Build *buildService `json:"build,omitempty"`
+	Build       *buildService              `json:"build,omitempty"`
+	CompletedAt *time.Time                 `json:"completed_at,omitempty"`
+	TimedOut    []string                   `json:"timed_out,omitempty"`
+	Cancel      *dispatchStagingPushCancel `json:"cancel,omitempty"`
 }
 
 type goalJournalRow struct {

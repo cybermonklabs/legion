@@ -20,6 +20,7 @@ func ownJobsCommand() subcommand {
 	command.noRepo = true
 	command.flags = func(fs *flag.FlagSet, o *options) {
 		buildManagerFlags(fs, o)
+		jobPrefixFlag(fs, o, "--own-job and --own-job-to-cancel")
 		fs.BoolVar(&o.live, "live", false, "read the manager's audit log now; a run without --from-file does so")
 		fs.StringVar(&o.foreignJob, "foreign-job", "", "a disposable Job another sender made")
 		fs.StringVar(&o.ownJob, "own-job", "", "a disposable Job that Dispatch made and deleted")
@@ -31,7 +32,7 @@ func ownJobsCommand() subcommand {
 		}
 		return nil
 	}
-	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
+	command.liveArgs = func(o *options, fs *flag.FlagSet) error {
 		switch {
 		case o.foreignJob == "" || o.ownJob == "" || o.ownJobToCancel == "":
 			return errors.New("own-jobs requires --foreign-job, --own-job and --own-job-to-cancel")
@@ -40,13 +41,17 @@ func ownJobsCommand() subcommand {
 		case o.ownJob == o.ownJobToCancel:
 			return errors.New("--own-job and --own-job-to-cancel must name two distinct Jobs: one to delete and one to cancel")
 		}
-		return requireBuildManager("own-jobs", o)
+		if err := requireBuildManager("own-jobs", o); err != nil {
+			return err
+		}
+		return validateReplayArguments(fs, jobPrefixArgument(o))
 	}
 	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
 		if err := validateReplayArguments(fs,
 			replayArgument{"foreign-job", strings.TrimSpace(o.foreignJob) != "", "name the foreign Job"},
 			replayArgument{"own-job", strings.TrimSpace(o.ownJob) != "", "name Dispatch's deleted Job"},
 			replayArgument{"own-job-to-cancel", strings.TrimSpace(o.ownJobToCancel) != "", "name Dispatch's cancelled Job"},
+			jobPrefixArgument(o),
 		); err != nil {
 			return err
 		}
@@ -56,7 +61,7 @@ func ownJobsCommand() subcommand {
 		r := data.(*ownJobsRecord)
 		return prepareBuildReplay(o, fs, map[string]*string{
 			"cluster": &r.Cluster, "project": &r.Project, "namespace": &r.Namespace, "principal": &r.Principal,
-			"foreign-job": &r.ForeignJob, "own-job": &r.OwnJob, "own-job-to-cancel": &r.OwnJobToCancel,
+			"foreign-job": &r.ForeignJob, "own-job": &r.OwnJob, "own-job-to-cancel": &r.OwnJobToCancel, "job-prefix": &r.JobPrefix,
 		})
 	}
 	return command
@@ -88,12 +93,64 @@ func requireBuildManager(command string, o *options) error {
 	return nil
 }
 
-const buildJobScheme = "mbb-<8 hex>-<push n>-<6 lowercase alphanumerics>-plan or -p<i>, exactly or with the 5-character suffix generateName adds"
+const jobPrefixRule = "lowercase letters, digits and hyphens, starting with a letter or digit and ending in -"
+
+const buildJobTail = `(kata-)?[0-9a-f]{8}-[1-9][0-9]*-[a-z0-9]{6}-(plan|p[1-9][0-9]*)(-[a-z0-9]{5})?$`
 
 var (
-	buildJobName = regexp.MustCompile(`^mbb-(kata-)?[0-9a-f]{8}-[1-9][0-9]*-[a-z0-9]{6}-(plan|p[1-9][0-9]*)(-[a-z0-9]{5})?$`)
-	planJobName  = regexp.MustCompile(`-plan(-[a-z0-9]{5})?$`)
+	jobPrefixName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*-$`)
+	prefixedJob   = regexp.MustCompile(`^([a-z0-9][a-z0-9-]*?-)` + buildJobTail)
+	planJobName   = regexp.MustCompile(`-plan(-[a-z0-9]{5})?$`)
 )
+
+func jobPrefixFlag(fs *flag.FlagSet, o *options, names string) {
+	fs.StringVar(&o.jobPrefix, "job-prefix", "", "the prefix of the build service's Job names, "+jobPrefixRule+"; without it, the prefix that "+names+" share")
+}
+
+func validJobPrefix(prefix string) bool { return jobPrefixName.MatchString(prefix) }
+
+func jobPrefixArgument(o *options) replayArgument {
+	return replayArgument{"job-prefix", validJobPrefix(o.jobPrefix), "be the prefix of the build service's Job names: " + jobPrefixRule}
+}
+
+func buildJobPrefix(recorded string, names []string, out *result) (string, bool) {
+	if recorded != "" {
+		if validJobPrefix(recorded) {
+			return recorded, true
+		}
+		out.unread("the record names no prefix of the build service's Job names (%s): %q", jobPrefixRule, recorded)
+		return "", false
+	}
+	var prefixes []string
+	for _, name := range names {
+		if m := prefixedJob.FindStringSubmatch(name); m != nil && !slices.Contains(prefixes, m[1]) {
+			prefixes = append(prefixes, m[1])
+		}
+	}
+	slices.Sort(prefixes)
+	switch len(prefixes) {
+	case 0:
+		return "", true
+	case 1:
+		return prefixes[0], true
+	}
+	out.unread("the build service's Job names give %d prefixes, %s, and no --job-prefix names one", len(prefixes), strings.Join(prefixes, " and "))
+	return "", false
+}
+
+func buildJobScheme(prefix string) string {
+	if prefix == "" {
+		prefix = "<prefix>"
+	}
+	return prefix + "<8 hex>-<push n>-<6 lowercase alphanumerics>-plan or -p<i>, exactly or with the 5-character suffix generateName adds"
+}
+
+func buildJobNamed(prefix string) func(string) bool {
+	if prefix == "" {
+		return func(string) bool { return false }
+	}
+	return regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) + buildJobTail).MatchString
+}
 
 var runCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
@@ -161,13 +218,14 @@ type ownJobsRecord struct {
 	ForeignJob     string            `json:"foreign_job"`
 	OwnJob         string            `json:"own_job"`
 	OwnJobToCancel string            `json:"own_job_to_cancel"`
+	JobPrefix      string            `json:"job_prefix,omitempty"`
 	Filter         string            `json:"filter,omitempty"`
 	Entries        []json.RawMessage `json:"entries"`
 }
 
 func collectOwnJobs(ctx context.Context, c *apiClient, o options, r *ownJobsRecord) error {
 	r.Cluster, r.Project, r.Namespace, r.Principal = o.cluster, o.project, o.namespace, o.principal
-	r.ForeignJob, r.OwnJob, r.OwnJobToCancel = o.foreignJob, o.ownJob, o.ownJobToCancel
+	r.ForeignJob, r.OwnJob, r.OwnJobToCancel, r.JobPrefix = o.foreignJob, o.ownJob, o.ownJobToCancel, o.jobPrefix
 	resources := []string{jobResource(r.Namespace, r.ForeignJob), jobResource(r.Namespace, r.OwnJob), jobResource(r.Namespace, r.OwnJobToCancel)}
 	until := c.clock.Now().UTC()
 	since := until.Add(-24 * time.Hour)
@@ -206,9 +264,14 @@ func checkOwnJobs(r *ownJobsRecord, _ options) result {
 		return out
 	}
 	own := []string{r.OwnJob, r.OwnJobToCancel}
+	prefix, ok := buildJobPrefix(r.JobPrefix, own, &out)
+	if !ok {
+		return out
+	}
+	named := buildJobNamed(prefix)
 	for _, job := range own {
-		if !buildJobName.MatchString(job) {
-			out.unread("Dispatch's Job %s is not named as the build service names its Jobs, %s", job, buildJobScheme)
+		if !named(job) {
+			out.unread("Dispatch's Job %s is not named as the build service names its Jobs, %s", job, buildJobScheme(prefix))
 		}
 	}
 	if len(out.unknown) > 0 {

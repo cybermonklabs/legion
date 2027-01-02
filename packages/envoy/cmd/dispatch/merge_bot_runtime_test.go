@@ -613,6 +613,19 @@ func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 		h.t.Fatalf("no scripted run %d for the checker", s.Pushes[0].Run)
 	}
 	record["latest_attempt"] = run.Attempt
+	// The fixture's checks are those of its own commit and branch. The checker counts only the
+	// checks at the staging commit, of the push's own branch (merge-bot-check's stagingChecks), so
+	// the record holds them as the scripted run left them: at the run's commit, on its branch,
+	// read after it completed.
+	checks := record["checks"].(map[string]any)
+	for _, raw := range checks["check_runs"].([]any) {
+		raw.(map[string]any)["head_sha"] = run.SHA
+	}
+	for _, raw := range checks["actions_runs"].([]any) {
+		at := raw.(map[string]any)
+		at["head_sha"], at["head_branch"] = run.SHA, run.Branch
+	}
+	checks["read_at"] = time.Now().UTC().Format(time.RFC3339)
 	// The checker expects one bazel-bep-<job>-<leg> artifact from each job that ran the configured
 	// work step, and GitHub's own count of the jobs. Each scripted leg runs that step before it
 	// judges itself, as a real split leg does, and uploads its own Bazel invocations, built from

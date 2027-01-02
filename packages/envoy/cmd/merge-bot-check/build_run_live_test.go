@@ -24,7 +24,22 @@ const stubObjects = "gs://build-objects/out/legion/"
 
 var stubBaseFiles = map[string]string{"go.mod": "module legion\n", "MODULE.bazel": "module(name = \"legion\")\n"}
 
+type bepShape struct {
+	exit      int
+	runs      map[string]int
+	workspace string
+	partial   bool
+	extra     []string
+}
+
+var bazelExitNames = map[int]string{0: "SUCCESS", 1: "BUILD_FAILURE", 2: "COMMAND_LINE_ERROR", 3: "TESTS_FAILED", 4: "NO_TESTS_FOUND", 8: "INTERRUPTED"}
+
 func bepLines(t *testing.T, bep *bepRead) []byte {
+	t.Helper()
+	return bepLinesWith(t, bep, bepShape{})
+}
+
+func bepLinesWith(t *testing.T, bep *bepRead, shape bepShape) []byte {
 	t.Helper()
 	var lines []any
 	add := func(event string) {
@@ -34,19 +49,19 @@ func bepLines(t *testing.T, bep *bepRead) []byte {
 		}
 		lines = append(lines, v)
 	}
-	add(`{"id":{"started":{}},"started":{"uuid":"invocation-1","command":"test"}}`)
-	metadata := map[string]string{"COMMIT_SHA": bep.Commit}
+	started := map[string]any{"uuid": "invocation-1", "command": "test"}
+	if shape.workspace != "" {
+		started["workspaceDirectory"] = shape.workspace
+	}
+	lines = append(lines, map[string]any{"id": map[string]any{"started": map[string]any{}}, "started": started})
+	metadata := map[string]any{"COMMIT_SHA": bep.Commit}
 	var options []string
 	if bep.BaseMetadata {
 		metadata["BASE_SHA"] = bep.Base
 	} else {
 		options = append(options, fmt.Sprintf(`{"optionName":"repo_env","optionValue":"LEGION_BASE_SHA=%s"}`, bep.Base))
 	}
-	b, err := json.Marshal(map[string]any{"id": map[string]any{"buildMetadata": map[string]any{}}, "buildMetadata": map[string]any{"metadata": metadata}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	add(string(b))
+	lines = append(lines, map[string]any{"id": map[string]any{"buildMetadata": map[string]any{}}, "buildMetadata": map[string]any{"metadata": metadata}})
 	for name, value := range bep.Options {
 		options = append(options, fmt.Sprintf(`{"optionName":%q,"optionValue":%q}`, name, value))
 	}
@@ -64,10 +79,23 @@ func bepLines(t *testing.T, bep *bepRead) []byte {
 	for label, test := range bep.Tests {
 		add(fmt.Sprintf(`{"id":{"testResult":{"label":%q,"run":1,"shard":1,"attempt":1,"configuration":{"id":"k8"}}},"testResult":{"status":%q,"cachedLocally":%t,"executionInfo":{"cachedRemotely":%t}}}`,
 			label, test.Status, test.Cached && !test.Remote, test.Remote))
-		add(fmt.Sprintf(`{"id":{"testSummary":{"label":%q,"configuration":{"id":"k8"}}},"testSummary":{"overallStatus":%q}}`, label, test.Status))
+		runs := shape.runs[label]
+		if runs == 0 {
+			runs = 1
+		}
+		add(fmt.Sprintf(`{"id":{"testSummary":{"label":%q,"configuration":{"id":"k8"}}},"testSummary":{"overallStatus":%q,"totalRunCount":%d}}`, label, test.Status, runs))
 	}
-	add(`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}}}`)
-	add(`{"id":{"buildToolLogs":{}},"lastMessage":true}`)
+	for _, event := range shape.extra {
+		add(event)
+	}
+	name, ok := bazelExitNames[shape.exit]
+	if !ok {
+		name = "OTHER"
+	}
+	add(fmt.Sprintf(`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":%q,"code":%d}}}`, name, shape.exit))
+	if !shape.partial {
+		add(`{"id":{"buildToolLogs":{}},"lastMessage":true}`)
+	}
 	var out []byte
 	for _, line := range lines {
 		b, err := json.Marshal(line)
@@ -107,6 +135,7 @@ type stubRunner struct {
 	audit   []map[string]any
 	failOn  string
 	stall   string
+	blobs   map[string]map[string]string
 }
 
 func (s *stubRunner) run(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -133,16 +162,26 @@ func (s *stubRunner) run(ctx context.Context, name string, args ...string) ([]by
 			return b, nil
 		}
 	case name == "git" && slices.Contains(args, "-e"):
+		if commit, _, _ := strings.Cut(args[len(args)-1], "^"); s.blobs != nil && s.blobs[commit] == nil {
+			return nil, errors.New("exit status 128")
+		}
 		return nil, nil
 	case name == "git" && slices.Contains(args, "ls-tree"):
-		path := args[len(args)-1]
-		if _, ok := stubBaseFiles[path]; ok {
+		path, files := args[len(args)-1], stubBaseFiles
+		if s.blobs != nil {
+			files = s.blobs[args[len(args)-3]]
+		}
+		if _, ok := files[path]; ok {
 			return []byte("100644 blob " + strings.Repeat("e", 40) + "\t" + path + "\x00"), nil
 		}
 		return nil, nil
 	case name == "git" && slices.Contains(args, "blob"):
-		_, path, _ := strings.Cut(args[len(args)-1], ":")
-		if text, ok := stubBaseFiles[path]; ok {
+		commit, path, _ := strings.Cut(args[len(args)-1], ":")
+		files := stubBaseFiles
+		if s.blobs != nil {
+			files = s.blobs[commit]
+		}
+		if text, ok := files[path]; ok {
 			return []byte(text), nil
 		}
 	}
@@ -175,7 +214,7 @@ func (s *stubRunner) addParts(t *testing.T, build *buildService, parts []buildPa
 			if b, ok := files[o.Name]; ok {
 				job.Objects[i].Size = int64(len(b))
 				job.Objects[i].SHA256 = fmt.Sprintf("%x", sha256.Sum256(b))
-				s.objects[objectURL(stubObjects, job.Run, o)] = b
+				s.objects[stubObjects+job.Run+"/"+o.Name+"#"+strconv.FormatInt(o.Generation, 10)] = b
 			}
 		}
 	}

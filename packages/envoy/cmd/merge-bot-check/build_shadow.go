@@ -7,72 +7,107 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io/fs"
-	"maps"
 	"net/url"
-	"os"
-	"path/filepath"
+	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/checknames"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/clock"
 )
 
-const buildShadowDescription = `Checks the bot's stage-mode groups on the build service from --since to --until, and the merge-bot session's record on them.
-A stage-mode group is a staging that the build service tested (tester "build"), that started at or after --since and before --until, and whose group the bot admitted in stage mode, as Dispatch's groups give the group's mode; it counts even when its work started while the bot drained. A staging of a group in land mode is left out. A staging whose group's mode is unread, is drain (whose work a stage-mode group may owe) or is no mode of the bot's makes the result UNKNOWN. A stage-mode group's outcome is the result Dispatch accepted for its last push that has one recorded before --until: passed or failed. A result recorded at or after --until does not count, and one with no time makes the result UNKNOWN.
-PASS needs all of these. The session's record names at least one group that passed, judges the cause of each failed group as the journal gives it, and links a stack that the bot merged in a test repository with one merge call of its own in that repository's merge journal; the link names a pull request on the GitHub host that build-shadow reads (github.com for --github-api https://api.github.com, else that API's own host). The journal holds each group the session's record names, with that outcome. The bot made no merge call and no merge-bot post for a stage-mode group: no merge journal entry names one, and each merge-bot check run at a member's head that started from the group's start to --until is a sweep of that member or the post of another group's merge journal entry, as its external ID names. An audit row shows that Dispatch's identity (--principal) created each Job of each push. The parts of each accepted run tested the staging commit on its base with the base's files, built or tested each target of an independent list of //... (a target that Bazel tried and failed counts as tried) with no size filter, and named one shared remote cache. Each test target has a report for each member at its tested head, and the reports agree with the Bazel events and test.xml files; in a run that passed, each of those reports holds a result. No GitHub Actions run ran on a push's test branch, and no Actions run created in the window ran on any branch under the test-branch prefix, whether or not the journal holds that branch.
-Evidence: Dispatch's stagings (the bot's journal of its groups) for each day of the window, its groups (with each group's mode) from the day before --since through the day of --until, and its merge journal from the day before --since through the day after --until; the cluster's audit log of the Job creates of each push; the group.exit, part.json, bep.json and test.xml objects of each accepted run under --objects; the base commit's files in the checkout; the bazel query of //... at each staging commit in --query-dir; Dispatch's target reports at each staging commit; GitHub's Actions runs on each push's branch, every Actions run created in the window, and merge-bot check runs at each member's head; and, in the test repository that the session's record links, the stack's pull requests on GitHub and Dispatch's merge journal of the day of their merge and the day before.
-Session's record: ` + sessionRecordHelp + ` The JSON has these keys. Each key is optional, and another key makes the record unreadable:
-  {
-    "passed": ["<staging id>", ...],
-    "failed": [{"staging": "<staging id>", "cause": "<verdict>", "members": [<number>, ...]}, ...],
-    "merged_stack": "https://github.com/<owner>/<repo>/pull/<number>",
-    "train_merges": {"YYYY-MM-DD": ["<RFC 3339 time>", ...], ...}
-  }
-"passed" names the groups that passed. "failed" judges the cause of each failed group: "cause" is the verdict the bot gave the group, as the journal holds it (such as leaves or splits), and "members" are the pull requests the cause names, those that left the group for their own failure. "merged_stack" links a pull request of the stack that the bot merged in a test repository, on the GitHub host that build-shadow reads. "train_merges" gives the times of the merge train's merges for each UTC day, from the train's own log: writer reads them, and build-shadow does not.
-FAIL is a fault in any of the above. UNKNOWN is a record that cannot be read, no stage-mode group in the window, or evidence that a judgment needs and that was not read.`
+const buildShadowDescription = `Checks the bot's rehearsal on the build service: in stage mode, the group of the largest size (--group) gives the verdict of the train's full run of the same pull requests, and the group with the planted break (--planted) is refused, with the bot naming the failed test.
+Evidence: Dispatch's stagings of the 14 UTC days that end on the day of the read, kept at the --group and --planted staging commits and those --group-staging and --planted-staging name; for each kept staging's base, GitHub's committer date of the base commit, and the runs of main at the base that any staging of those days lists, or any staging that ended on a UTC day from that date's through the read's (the staging that landed the base ends at or after its merge); Dispatch's groups of each staging's start day and the day before, with each group's mode, size, members and left-out pull requests, read day by day; the merge journal from the day before the earlier start through the day of the read, read day by day; the cluster's audit log of the Job creates of each push; the group.exit, part.json, bep.json, test.xml and failed-targets.json objects of each accepted run under --objects, and of the one accepted run of main at each base; the base commit's files in the checkout; the bazel query of //... at each staging commit, the --group commit's too, in --query-dir; Dispatch's target reports at each staging commit; GitHub's Actions runs on each push's branch, every Actions run created from the earlier start to the read, and the merge-bot check runs at each member's head; each run-record.json that --train-run names (one for each part of the train's full run), with the artifacts archive its evidence names, whose ordinary/bep.json gives the part's results and whose test.log of each failed test gives its failure records; and the comments of --issue (default INFRA-7964).
+Rules: for both stagings, 1. The build service tested it (tester build; a row with no tester is github's), and Dispatch's groups give its group stage mode; it holds each pull request once. Rules 2 to 4 read the build service's runs, so they judge only a staging it tested (with no staging it tested, they judge nothing, which is unread), except that no merge and no post judge both; rule 5 and the rules of --group and --planted judge both. 2. No merge journal entry and no merge-bot post names its group; an audit row shows --principal created each Job; each accepted run's parts tested the staging commit on its base, with one shared remote cache across both groups; the first run covers each target of //...; each member has a result for each test target the run owed; no Actions run ran on a test branch. A part the bot gave no target (an empty share in its part.json) runs no Bazel: with exit 4 and a bep.json of 0 bytes it is read whole, holds no result and names no remote cache; a bep.json of 0 bytes of a part with a share, or whose part.json names no share, is not read whole. 3. The first run is the one push with an accepted result that names no target and whose reason is not second_run; a second such push is a fault. Its failed tests (a test status other than PASSED, FLAKY too in a part that exits 1 or 3, or a target Bazel did not build) form the target set, less each test whose failure matches the failure records of the one run of main at the base that Dispatch accepted by the time the bot computed the set (the second run's intent, or else the staging's end): the test FAILED in both runs' BEPs, every entry of the test in the base's failed-targets.json files is FAILED with the same records, and every entry of it in the first run's file is FAILED with records, each one among the base's. The bot compares a first-run file with the base only at version 2 with no infrastructure mark other than the build service's own, and takes base files only from a failed run of main that lists a part Job and whose every part Job completed, where each failed part has a version 2 file that is not targets_only, names its Bazel options, names its packages and global files (the graph the bot needs), marks no other infrastructure fault and gives each target a Bazel exit below 128, and where each test with a result has a whole test.xml output (else the bot reads missing test output), and only the base files with the first-run file's Bazel options; otherwise the base gives no record. A failed-targets.json entry whose status differs from its part's BEP is unread, and the BEP's status counts. With no such run of main, or two or more (the bot takes exactly one), every failed test stays in the set. When that one run has a part that was not read whole, whose exits disagree, that lacks its group.exit or its BEP's exit, or that tested another commit, or its result has no time, the base's failure records are unknown, and so are the target set and the train's new failures. A test's status joins its summaries and attempts in every configuration as the bot's writer does: TIMEOUT, then REMOTE_FAILURE, then FLAKY (also a passing summary with a failed attempt), then FAILED. As the bot's writer does, a failed test has no failure records when its BEP reports an attempt twice or at a run, shard or attempt below 1, repeats the test's summary or build result in one configuration, or when, in a configuration where the test built or ran, it has no summary or a number of distinct attempts (run, shard and attempt) other than its first summary's run count: such a test in the first run stays in the set, and at the base it removes nothing. A failed test whose recorded BEP holds no attempts in any configuration is unread, in the first run, at the base and in the train. 4. A failed first run with a target set gets a second run: a push after it, whatever its reason, that names targets (named) of the first run (named_of); a push that names targets and no first run is unread. Every such push names each target once, and the same targets of the same push; the targets are exactly the target set; exactly one such push has an accepted result (the bot runs the failed tests once more), and it tested exactly them, each with a result (a target that is not a test in the list of //... at the staging commit has its build as its result). A second run with an empty target set is a fault, and so is a push with reason second_run that names no target after a first run that left an empty set; after a first run that left a target set, or an unread one, such a push is unread. 5. The bot's verdict is the staging's: passed or lands is passed, leaves or splits is failed. A staging that has not ended has no verdict to compare and is unread. One that ended with another verdict, which gives its group no pass or fail verdict, is a fault, as is one the build service tested that ended with no accepted result.
+For --group: 6. It holds as many members as its group's size, or fewer when every ready pull request is in it: no left-out pull request beyond its size and no member of the group outside the staging. 7. Each part of the train's full run, whether or not its archive was read, tested the --group staging commit and names only tests of //... at it (the runner takes exact test labels), each part's BEP gives a result for each test it names and for no other label, and together the parts give each test of //... a result, each in one part; results of one test in two parts are a fault. A part's exit 0 is passed and 1 or 3 failed, and must agree with its BEP's own exit and its results; any other exit, or a BEP that is not whole, is no result. A FLAKY result counts as failed in a part that exits 1 or 3; in a train part that exits 0 it counts as passed, and a part of the bot's run that exits 0 beside it has no result. A test of //... that no read part tested is unread, as a --train-run may be missing. A test with status FAILED has the failure records of the test.log of each of its results whose status is FAILED, of any shard, run or attempt (an earlier attempt's log under test_attempts/ too), as its BEP's testActionOutput names them, joined: the logs the bot's failed-targets.json takes, read as the bot's writer reads them, with the workspace the BEP names and Biome's records for a test tagged biome-output. A failed test that, as in rule 3, the bot's writer gives no failure records has none and stays a new failure. A result of another status adds no record, and a FAILED result with no log in the archive is unread. The train's new failures are its failed tests less those that match the base's failure records; the train's verdict is passed when there are none. A train with no failed test passes whatever the base holds, so it needs no base. The base is the one accepted run of main at the staging's base that ended before the bot decided; with none, with more than one, or with a failed one whose failure records the bot could not use, the train's new failures are unknown, though the set rule still judges the set the bot computed without base records. The bot's verdict equals the train's, and the tests left failed after the second run equal the train's new failures.
+For --planted: 8. The staging holds at least two different pull requests, so that the bot shows which member broke the group, and the bot failed the group, with exactly one member that left for its own failure, a member of the staging at its head, and that member's failed test as a full label, a test that failed in the second run. 9. A comment on --issue (its issue key), written before the planted group started, not deleted and not edited at or after the start, names that member as #N and that test as a whole label. #N starts at the start of the text, after whitespace, a backtick, '(' or '[', and ends at the end of the text, whitespace, a backtick or one of . , ; : ! ? ) ]; a digit or a letter after it makes another token. A Bazel target name can hold most punctuation, so a label starts only at the start of the text, after whitespace or after a backtick, and ends only at the end of the text, whitespace or a backtick; one full stop just before whitespace or the end is the sentence's own.
+For --group and for --planted, the check takes the staging that --group-staging or --planted-staging names, or with no id, the one staging at the commit, since one commit can have more than one staging. FAIL is a fault in any rule, or a named staging at another commit. UNKNOWN is a staging commit with no staging in the 14 UTC days, or with more than one and no id, a named staging that is not listed in them, a day whose stagings were not read, or evidence a rule needs that was not read. Each of the two stagings is judged on its own evidence: a read that fails stops only the rules that need it, and the other rules still judge what was read, such as a part.json or a run record read beside an unread object, or, beside an unread test.xml, the first run's coverage of //... when every part's BEP was read whole and each member's result in Dispatch's target reports.`
+
+var dispatchIssueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
+
+func stagingCommit(value string) bool {
+	if len(value) != 40 {
+		return false
+	}
+	for i := range len(value) {
+		if c := value[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// stagingID reports whether value is a staging's journal id as Dispatch writes it: a UUIDv7 in
+// lower case.
+func stagingID(value string) bool {
+	id, err := uuid.Parse(value)
+	return err == nil && id.Version() == 7 && id.String() == value
+}
+
+func validTrainRun(value string) bool {
+	u, err := url.Parse(value)
+	return err == nil && validBuildObjects(value) && strings.HasSuffix(u.Path, "/run-record.json")
+}
 
 func buildShadowCommand() subcommand {
 	command := newSubcommand("build-shadow", buildShadowDescription, collectBuildShadow, checkBuildShadow)
 	command.flags = func(fs *flag.FlagSet, o *options) {
 		buildManagerFlags(fs, o)
-		fs.StringVar(&o.since, "since", "", "the start of the first stage-mode group on the build service, RFC 3339")
-		fs.StringVar(&o.until, "until", "", "the cutover's time, RFC 3339: the window ends before it")
-		sessionRecordFlags(fs, o)
+		fs.StringVar(&o.shadowGroup, "group", "", "the staging commit of the group of the largest size, 40 hex")
+		fs.StringVar(&o.shadowPlanted, "planted", "", "the staging commit of the group with the planted break, 40 hex")
+		fs.StringVar(&o.shadowGroupStaging, "group-staging", "", "the Dispatch journal id of the --group staging, a UUIDv7; with it, the check takes that staging, since one commit can have more than one staging")
+		fs.StringVar(&o.shadowPlantedStaging, "planted-staging", "", "the Dispatch journal id of the --planted staging, a UUIDv7; with it, the check takes that staging, since one commit can have more than one staging")
+		fs.Var((*stringsFlag)(&o.trainRuns), "train-run", "the gs:// URL of the run-record.json of a part of the train's full run of --group's pull requests; give it once for each part")
+		fs.StringVar(&o.shadowIssue, "issue", "INFRA-7964", "the Dispatch issue whose comment names the planted break before the planted group starts")
 		fs.StringVar(&o.objects, "objects", "", "the gs:// prefix of the Job objects")
 		fs.StringVar(&o.queryDir, "query-dir", "", "directory that holds, for each staging commit, <commit>.jsonl from bazel query --output=streamed_jsonproto //... at it and <commit>.json with that query's commit, exit and target count")
 		fs.StringVar(&o.refPrefix, "ref-prefix", "", "branch prefix of the build tester, without refs/heads/; without it, the prefix that the journal's build-service push refs share")
 	}
-	command.liveOnlyFlags = []string{"session", "record-issue", "record-artifact", "query-dir"}
+	command.liveOnlyFlags = []string{"train-run", "query-dir", "issue"}
 	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
-		since, sinceErr := time.Parse(time.RFC3339, o.since)
-		until, untilErr := time.Parse(time.RFC3339, o.until)
 		switch {
-		case sinceErr != nil:
-			return errors.New("--since must be the start of the first stage-mode group on the build service, RFC 3339")
-		case untilErr != nil:
-			return errors.New("--until must be the cutover's time, RFC 3339")
-		case !since.Before(until):
-			return errors.New("--until must be after --since")
+		case !stagingCommit(o.shadowGroup):
+			return errors.New("--group must be a 40-hex staging commit: the staging commit of the group of the largest size")
+		case !stagingCommit(o.shadowPlanted):
+			return errors.New("--planted must be a 40-hex staging commit: the staging commit of the group with the planted break")
+		case o.shadowGroup == o.shadowPlanted:
+			return errors.New("--group and --planted must name two different staging commits")
+		case o.shadowGroupStaging != "" && !stagingID(o.shadowGroupStaging):
+			return errors.New("--group-staging must be the journal id of a staging, a UUIDv7")
+		case o.shadowPlantedStaging != "" && !stagingID(o.shadowPlantedStaging):
+			return errors.New("--planted-staging must be the journal id of a staging, a UUIDv7")
+		case o.shadowGroupStaging != "" && o.shadowGroupStaging == o.shadowPlantedStaging:
+			return errors.New("--group-staging and --planted-staging must name two different stagings")
+		case len(o.trainRuns) == 0:
+			return errors.New("build-shadow requires --train-run, the gs:// URL of a run-record.json of the train's full run")
+		}
+		for i, run := range o.trainRuns {
+			switch {
+			case !validTrainRun(run):
+				return errors.New("--train-run must be the gs:// URL of a run-record.json")
+			case slices.Contains(o.trainRuns[:i], run):
+				return fmt.Errorf("--train-run names %s twice", run)
+			}
+		}
+		switch {
 		case !validBuildObjects(o.objects):
 			return errors.New("--objects must be the gs:// prefix of the Jobs' objects")
 		case strings.TrimSpace(o.queryDir) == "":
 			return errors.New("build-shadow requires --query-dir, the bazel query of //... at each staging commit")
+		case !dispatchIssueKey.MatchString(o.shadowIssue):
+			return errors.New("--issue must name a Dispatch issue, such as INFRA-7964")
 		case o.refPrefix != "" && !validStagingPrefix(o.refPrefix):
 			return errors.New("--ref-prefix must name the build tester branch prefix, without refs/heads/, and end in /")
-		}
-		if err := validSessionRecordArgs(o); err != nil {
-			return err
 		}
 		return requireBuildManager("build-shadow", o)
 	}
 	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
 		if err := validateReplayArguments(fs,
-			replayArgument{"since", validReplayTime(o.since, time.RFC3339), "be an RFC 3339 time"},
-			replayArgument{"until", validReplayTime(o.until, time.RFC3339), "be an RFC 3339 time"},
+			replayArgument{"group", stagingCommit(o.shadowGroup), "be a 40-hex staging commit"},
+			replayArgument{"planted", stagingCommit(o.shadowPlanted), "be a 40-hex staging commit"},
+			replayArgument{"group-staging", stagingID(o.shadowGroupStaging), "be the journal id of a staging, a UUIDv7"},
+			replayArgument{"planted-staging", stagingID(o.shadowPlantedStaging), "be the journal id of a staging, a UUIDv7"},
 			replayArgument{"objects", validBuildObjects(o.objects), "be the gs:// prefix of the Jobs' objects"},
 			replayArgument{"ref-prefix", validStagingPrefix(o.refPrefix), "name the build tester branch prefix, without refs/heads/, and end in /"},
 		); err != nil {
@@ -80,58 +115,34 @@ func buildShadowCommand() subcommand {
 		}
 		return validateBuildManagerReplay(o, fs)
 	}
-	command.decodeReplay = decodeBuildReplay[buildShadowRecord]
+	command.decodeReplay = decodeShadowReplay
 	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
 		r := data.(*buildShadowRecord)
-		window := []struct {
-			at    *time.Time
-			value string
-			flag  string
-		}{{&r.Since, "", "since"}, {&r.Until, "", "until"}}
-		for i := range window {
-			if !window[i].at.IsZero() {
-				window[i].value = window[i].at.UTC().Format(time.RFC3339Nano)
-			}
-		}
 		if err := prepareBuildReplay(o, fs, map[string]*string{
-			"repo": &r.Repo, "since": &window[0].value, "until": &window[1].value, "objects": &r.Objects, "ref-prefix": &r.RefPrefix,
+			"repo": &r.Repo, "group": &r.Group, "planted": &r.Planted, "objects": &r.Objects, "ref-prefix": &r.RefPrefix,
 			"cluster": &r.Cluster, "project": &r.Project, "namespace": &r.Namespace, "principal": &r.Principal,
-		}); err != nil {
+		}); err != nil || o.fromFile == "" {
 			return err
 		}
-		for _, w := range window {
-			if !w.at.IsZero() || w.value == "" {
-				continue
+		// A staging id must equal the recorded one, even where the record names none: an id the
+		// live run did not take would choose evidence the live run did not read.
+		for _, id := range []struct{ name, recorded string }{{"group-staging", r.GroupStaging}, {"planted-staging", r.PlantedStaging}} {
+			if supplied := fs.Lookup(id.name).Value.String(); suppliedFlag(fs, id.name) && supplied != id.recorded {
+				return fmt.Errorf("--%s %q differs from the recorded %s %q", id.name, supplied, id.name, id.recorded)
 			}
-			at, err := time.Parse(time.RFC3339, w.value)
-			if err != nil {
-				return fmt.Errorf("--%s %q must be an RFC 3339 time", w.flag, w.value)
-			}
-			*w.at = at.UTC()
 		}
 		return nil
 	}
 	return failingFirst(command)
 }
 
-// shadowSession is the merge-bot session's record: the groups it names as passed, its judged cause
-// of each failed group and the link to the stack the bot merged in a test repository.
-type shadowSession struct {
-	closedObject
-	Passed      []string            `json:"passed,omitempty"`
-	Failed      []shadowFailedGroup `json:"failed,omitempty"`
-	MergedStack string              `json:"merged_stack,omitempty"`
-	// TrainMerges are the times of the merge train's merges for each UTC day, YYYY-MM-DD, from the
-	// train's own log, kept as the record gives them: writer judges them, and reads a day that is
-	// not a list of times as unreadable.
-	TrainMerges map[string]json.RawMessage `json:"train_merges,omitempty"`
-}
+type stringsFlag []string
 
-type shadowFailedGroup struct {
-	closedObject
-	Staging string `json:"staging"`
-	Cause   string `json:"cause,omitempty"`
-	Members []int  `json:"members,omitempty"`
+func (f *stringsFlag) String() string { return strings.Join(*f, ",") }
+
+func (f *stringsFlag) Set(value string) error {
+	*f = append(*f, value)
+	return nil
 }
 
 // shadowStaging is a staging as the build-service readers read it, with the members that left it
@@ -142,12 +153,13 @@ type shadowStaging struct {
 	Left    []dispatchStagingLeft `json:"left"`
 }
 
-// shadowGroupMode is a group of the bot as Dispatch's groups give it: the time of the pass that
-// formed it, and the mode the bot admitted it in (stage, drain or land).
-type shadowGroupMode struct {
-	ID     string    `json:"id"`
-	PassAt time.Time `json:"pass_at"`
-	Mode   string    `json:"mode"`
+type shadowGroup struct {
+	ID      string        `json:"id"`
+	PassAt  time.Time     `json:"pass_at"`
+	Mode    string        `json:"mode,omitempty"`
+	Size    *int          `json:"size,omitempty"`
+	Members []goalMember  `json:"members"`
+	LeftOut []goalLeftOut `json:"left_out"`
 }
 
 type shadowCheckRun struct {
@@ -163,993 +175,304 @@ type shadowCheckRun struct {
 	} `json:"app"`
 }
 
-// shadowGroupRead is the evidence of one push of a stage-mode group. A push with no accepted result
-// holds its audit rows and Actions runs alone.
-type shadowGroupRead struct {
-	Staging   string              `json:"staging"`
-	Push      int                 `json:"push"`
-	Evidence  *buildEvidence      `json:"evidence"`
-	BaseFiles map[string]string   `json:"base_files"`
-	Query     []queryTarget       `json:"query"`
-	QueryRun  *queryRun           `json:"query_run"`
-	Batches   []targetReportBatch `json:"batches"`
-	Actions   []workflowRun       `json:"actions_runs"`
-}
-
-type shadowStackRead struct {
-	Repo    string                 `json:"repo"`
-	Number  int                    `json:"number"`
-	Journal []dispatchJournalEntry `json:"journal"`
-	Pulls   []stackPull            `json:"pulls"`
-}
-
-type buildShadowRecord struct {
-	Repo      string         `json:"repo"`
-	Since     time.Time      `json:"since"`
-	Until     time.Time      `json:"until"`
-	Objects   string         `json:"objects,omitempty"`
-	Principal string         `json:"principal"`
-	RefPrefix string         `json:"ref_prefix"`
-	Cluster   string         `json:"cluster"`
-	Project   string         `json:"project"`
-	Namespace string         `json:"namespace"`
-	Session   *shadowSession `json:"session"`
-	// SessionSource names the version of the Dispatch artifact, or the --session file, read as the
-	// session's record.
-	SessionSource *sessionRecordSource `json:"session_source,omitempty"`
-	Stagings      []shadowStaging      `json:"stagings"`
-	// GroupModes are the bot's groups that Dispatch lists from the day before --since through the
-	// day of --until, by the day of the pass that formed each group.
-	GroupModes []shadowGroupMode           `json:"group_modes"`
-	Journal    []dispatchJournalEntry      `json:"journal"`
-	Checks     map[string][]shadowCheckRun `json:"merge_bot_checks"`
-	Groups     []shadowGroupRead           `json:"groups"`
-	TestStack  *shadowStackRead            `json:"test_stack"`
-	// WindowActionsRuns are the GitHub Actions runs created from --since to --until, on any branch
-	// and for any event.
-	WindowActionsRuns []shadowWindowRun `json:"window_actions_runs"`
-	// GitHubHost is the host of the GitHub web pages for the API build-shadow read, github.com for
-	// api.github.com; a record without it was read from github.com.
-	GitHubHost string `json:"github_host,omitempty"`
-}
-
-// shadowWindowRun is a GitHub Actions run created in the window, as build-shadow keeps it. GitHub
-// gives a run of no branch a null head_branch.
 type shadowWindowRun struct {
 	ID         int64   `json:"id"`
 	Path       string  `json:"path"`
 	HeadBranch *string `json:"head_branch"`
 }
 
+type shadowFailedTarget struct {
+	Label          string   `json:"label"`
+	Status         string   `json:"status"`
+	Records        []string `json:"records,omitempty"`
+	Class          string   `json:"class,omitempty"`
+	Infrastructure bool     `json:"infrastructure,omitempty"`
+	Exit           int32    `json:"exit,omitempty"`
+}
+
+type shadowFailedFile struct {
+	Version            int                  `json:"version"`
+	TargetsOnly        bool                 `json:"targets_only,omitempty"`
+	Infrastructure     string               `json:"infrastructure,omitempty"`
+	InfrastructureExit int32                `json:"infrastructure_exit,omitempty"`
+	BazelOptions       []string             `json:"bazel_options,omitempty"`
+	Packages           []string             `json:"packages,omitempty"`
+	GlobalNames        []string             `json:"global_names,omitempty"`
+	Targets            []shadowFailedTarget `json:"targets"`
+}
+
+type shadowPushRead struct {
+	Staging       string                      `json:"staging"`
+	Push          int                         `json:"push"`
+	Evidence      *buildEvidence              `json:"evidence"`
+	BaseFiles     map[string]string           `json:"base_files,omitzero" strict:"optional"`
+	Query         []queryTarget               `json:"query,omitzero" strict:"optional"`
+	QueryRun      *queryRun                   `json:"query_run"`
+	Batches       []targetReportBatch         `json:"batches,omitzero" strict:"optional"`
+	Actions       []workflowRun               `json:"actions_runs,omitzero" strict:"optional"`
+	FailedTargets map[string]shadowFailedFile `json:"failed_targets,omitempty"`
+	ReadError     string                      `json:"read_error,omitempty"`
+	AuditError    string                      `json:"audit_error,omitempty"`
+	ActionsError  string                      `json:"actions_error,omitempty"`
+	QueryError    string                      `json:"query_error,omitempty"`
+	BatchesError  string                      `json:"batches_error,omitempty"`
+}
+
+type shadowBaseCommitRead struct {
+	Commit      string     `json:"commit"`
+	CommittedAt *time.Time `json:"committed_at"`
+	Days        []string   `json:"days"`
+	ReadError   string     `json:"read_error,omitempty"`
+}
+
+type shadowMainRun struct {
+	Staging string        `json:"staging"`
+	Run     buildMainRead `json:"run"`
+}
+
+type shadowBaseRead struct {
+	Commit        string                      `json:"commit"`
+	Run           string                      `json:"run"`
+	Parts         []buildPartRead             `json:"parts,omitzero" strict:"optional"`
+	FailedTargets map[string]shadowFailedFile `json:"failed_targets,omitempty"`
+	ReadError     string                      `json:"read_error,omitempty"`
+}
+
+type shadowTrainPart struct {
+	URL       string              `json:"url"`
+	Commit    string              `json:"commit,omitempty"`
+	Exit      *int                `json:"exit,omitempty"`
+	Labels    []string            `json:"labels,omitempty"`
+	Object    string              `json:"object,omitempty"`
+	SHA256    string              `json:"sha256,omitempty"`
+	BEP       *bepRead            `json:"bep,omitempty"`
+	Workspace string              `json:"workspace,omitempty"`
+	Logs      map[string][]string `json:"logs,omitempty"`
+	Records   map[string][]string `json:"records,omitempty"`
+	ReadError string              `json:"read_error,omitempty"`
+}
+
+type shadowComment struct {
+	ID        string       `json:"id"`
+	IssueKey  *string      `json:"issue_key"`
+	CreatedAt time.Time    `json:"created_at"`
+	EditedAt  *time.Time   `json:"edited_at"`
+	DeletedAt *time.Time   `json:"deleted_at"`
+	Author    shadowAuthor `json:"author"`
+	Body      string       `json:"body"`
+}
+
+type shadowAuthor struct {
+	Kind   string `json:"kind"`
+	ID     string `json:"id"`
+	Proven bool   `json:"proven" strict:"optional"`
+}
+
+type buildShadowRecord struct {
+	Repo               string                      `json:"repo"`
+	Group              string                      `json:"group"`
+	Planted            string                      `json:"planted"`
+	GroupStaging       string                      `json:"group_staging,omitempty"`
+	PlantedStaging     string                      `json:"planted_staging,omitempty"`
+	Issue              string                      `json:"issue"`
+	ReadAt             time.Time                   `json:"read_at"`
+	Objects            string                      `json:"objects,omitempty"`
+	Principal          string                      `json:"principal"`
+	RefPrefix          string                      `json:"ref_prefix"`
+	Cluster            string                      `json:"cluster"`
+	Project            string                      `json:"project"`
+	Namespace          string                      `json:"namespace"`
+	StagingDays        []string                    `json:"staging_days"`
+	StagingDayErrors   map[string]string           `json:"staging_day_errors,omitempty"`
+	Stagings           []shadowStaging             `json:"stagings"`
+	BaseCommits        []shadowBaseCommitRead      `json:"base_commits"`
+	MainRuns           []shadowMainRun             `json:"main_runs"`
+	Groups             []shadowGroup               `json:"groups,omitzero" strict:"optional"`
+	GroupDays          []string                    `json:"group_days"`
+	GroupDayErrors     map[string]string           `json:"group_day_errors,omitempty"`
+	Journal            []dispatchJournalEntry      `json:"journal,omitzero" strict:"optional"`
+	JournalDays        []string                    `json:"journal_days"`
+	JournalDayErrors   map[string]string           `json:"journal_day_errors,omitempty"`
+	Checks             map[string][]shadowCheckRun `json:"merge_bot_checks,omitzero" strict:"optional"`
+	ChecksErrors       map[string]string           `json:"merge_bot_checks_errors,omitempty"`
+	Pushes             []shadowPushRead            `json:"pushes,omitzero" strict:"optional"`
+	BaseRuns           []shadowBaseRead            `json:"base_runs,omitzero" strict:"optional"`
+	WindowActionsRuns  []shadowWindowRun           `json:"window_actions_runs,omitzero" strict:"optional"`
+	WindowActionsError string                      `json:"window_actions_error,omitempty"`
+	GroupQuery         []queryTarget               `json:"group_query,omitzero" strict:"optional"`
+	GroupQueryRun      *queryRun                   `json:"group_query_run,omitempty"`
+	GroupQueryError    string                      `json:"group_query_error,omitempty"`
+	Train              []shadowTrainPart           `json:"train,omitzero" strict:"optional"`
+	Comments           []shadowComment             `json:"comments,omitzero" strict:"optional"`
+	CommentsError      string                      `json:"comments_error,omitempty"`
+}
+
+func decodeShadowReplay(raw []byte, data any) (string, error) {
+	var envelope struct {
+		ReadError string `json:"read_error"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return "", err
+	}
+	r, g := decodeStrict[buildShadowRecord]("the recording", raw, false)
+	if len(g) != 0 {
+		return "", buildReadError(g)
+	}
+	*data.(*buildShadowRecord) = r
+	return envelope.ReadError, nil
+}
+
+const shadowDays = 14
+
 func utcDay(at time.Time) time.Time { return at.UTC().Truncate(24 * time.Hour) }
 
-func readShadowSession(path string) (shadowSession, error) {
-	source := "the merge-bot session's record " + path
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return shadowSession{}, fmt.Errorf("%s is unreadable: %v", source, err)
-	}
-	session, g := decodeStrict[shadowSession](source, b, true)
-	if len(g) != 0 {
-		return shadowSession{}, buildReadError(g)
-	}
-	return session, nil
+// shadowSelection is how the check takes the staging of --group or --planted: the staging of its
+// journal id when one is given, or else the one staging at its commit.
+type shadowSelection struct {
+	flag, idFlag, commit, id string
 }
 
-// groupModeDays are the days whose groups build-shadow reads: from the day before --since, since a
-// group formed before midnight can stage after it, through the day of --until.
-func groupModeDays(since, until time.Time) (from, through time.Time) {
-	return utcDay(since).AddDate(0, 0, -1), utcDay(until)
+func (r *buildShadowRecord) selections() [2]shadowSelection {
+	return [2]shadowSelection{
+		{"--group", "--group-staging", r.Group, r.GroupStaging},
+		{"--planted", "--planted-staging", r.Planted, r.PlantedStaging},
+	}
 }
 
-// stageGroups returns the stagings the build service tested that started in the window and whose
-// group the bot admitted in stage mode, as the bot's groups give each group's mode. Such a staging
-// counts whatever mode the bot was in when it started, as a stage group's work can start while the
-// bot drains; a staging whose group the bot admitted in land mode does not count, even at the same
-// head. A drain-mode group may hold the work a stage-mode group owes, and the record does not say
-// whose, so it is unread. stageGroups also counts the stagings left out by their group's mode, and
-// names each staging whose group's mode the record does not give, gives as drain, or gives as no
-// mode the bot has.
-func stageGroups(r *buildShadowRecord) (groups []shadowStaging, left map[string]int, unread []string) {
-	modes := map[string]shadowGroupMode{}
-	for _, g := range r.GroupModes {
-		modes[g.ID] = g
+// candidates returns the stagings the record holds for a selection: those of its id, or with no
+// id, those at its commit.
+func (r *buildShadowRecord) candidates(sel shadowSelection) []shadowStaging {
+	if sel.id == "" {
+		return r.stagingsAt(sel.commit)
 	}
-	from, through := groupModeDays(r.Since, r.Until)
-	left = map[string]int{}
-	for _, s := range r.Stagings {
-		if s.Tester != "build" || !within(s.StartedAt, r.Since, r.Until) {
-			continue
-		}
-		g, read := modes[s.GroupID]
-		switch {
-		case s.GroupID == "":
-			unread = append(unread, fmt.Sprintf("staging %s names no group, so whether it is a stage-mode group is unread", s.ID))
-		case !read:
-			unread = append(unread, fmt.Sprintf("staging %s's group %s is not among the groups Dispatch gave from %s through %s, so whether it is a stage-mode group is unread",
-				s.ID, s.GroupID, from.Format(time.DateOnly), through.Format(time.DateOnly)))
-		case g.Mode == "":
-			unread = append(unread, fmt.Sprintf("group %s of staging %s records no mode, so whether it is a stage-mode group is unread", g.ID, s.ID))
-		case g.Mode == mergebot.ModeStage:
-			groups = append(groups, s)
-		case g.Mode == mergebot.ModeLand:
-			left[g.Mode]++
-		case g.Mode == mergebot.ModeDrain:
-			unread = append(unread, fmt.Sprintf("group %s of staging %s records mode %s, and the record does not give the group whose work it holds, so whether it is a stage-mode group is unread",
-				g.ID, s.ID, g.Mode))
-		default:
-			unread = append(unread, fmt.Sprintf("group %s of staging %s records mode %q, which is not %s or %s, so whether it is a stage-mode group is unread",
-				g.ID, s.ID, g.Mode, mergebot.ModeStage, mergebot.ModeLand))
+	return slices.DeleteFunc(slices.Clone(r.Stagings), func(s shadowStaging) bool { return s.ID != sel.id })
+}
+
+// selected returns the staging a selection judges: its one candidate, when that is at its commit.
+func (r *buildShadowRecord) selected(sel shadowSelection) (shadowStaging, bool) {
+	at := r.candidates(sel)
+	if len(at) != 1 || at[0].SHA != sel.commit {
+		return shadowStaging{}, false
+	}
+	return at[0], true
+}
+
+func (r *buildShadowRecord) judgedStagings() []shadowStaging {
+	var judged []shadowStaging
+	for _, sel := range r.selections() {
+		if s, ok := r.selected(sel); ok {
+			judged = append(judged, s)
 		}
 	}
-	return groups, left, unread
+	return judged
 }
 
-func acceptedResult(p buildPush) bool {
-	return p.Build != nil && p.Build.Result != nil && (p.Build.Result.Outcome == "passed" || p.Build.Result.Outcome == "failed")
+func (r *buildShadowRecord) buildStagings() []shadowStaging {
+	return slices.DeleteFunc(r.judgedStagings(), func(s shadowStaging) bool { return s.Tester != "build" })
 }
 
-// decisiveOutcome is the result Dispatch accepted for the group's last push that has one recorded
-// before until, the cutover. Each accepted result has a time: shadowResultTimes reads that first.
-func decisiveOutcome(s shadowStaging, until time.Time) string {
-	n, outcome := 0, ""
-	for _, p := range s.Pushes {
-		if acceptedResult(p) && p.Build.Result.RecordedAt.Before(until) && p.N > n {
-			n, outcome = p.N, p.Build.Result.Outcome
+func (r *buildShadowRecord) groupDays() []string {
+	var days []string
+	for _, s := range r.judgedStagings() {
+		days = append(days, shadowGroupDays(s)...)
+	}
+	slices.Sort(days)
+	return slices.Compact(days)
+}
+
+func (r *buildShadowRecord) earliestStart(stagings []shadowStaging) time.Time {
+	earliest := r.ReadAt
+	for _, s := range stagings {
+		if s.StartedAt.Before(earliest) {
+			earliest = s.StartedAt
 		}
 	}
-	return outcome
+	return earliest
 }
 
-// shadowResultTimes names each accepted result of a stage-mode group recorded at or after until,
-// which does not count, and each one with no time, whose place against the cutover is unread.
-func shadowResultTimes(groups []shadowStaging, until time.Time) (late, unread []string) {
-	cutover := until.UTC().Format(time.RFC3339Nano)
-	for _, s := range groups {
-		for _, p := range s.Pushes {
-			if !acceptedResult(p) {
-				continue
-			}
-			switch at := p.Build.Result.RecordedAt; {
-			case at == nil || at.IsZero():
-				unread = append(unread, fmt.Sprintf("push %d of stage-mode group %s has a %s result with no time, so whether Dispatch accepted it before %s is unread",
-					p.N, s.ID, p.Build.Result.Outcome, cutover))
-			case !at.Before(until):
-				late = append(late, fmt.Sprintf("push %d of stage-mode group %s has a %s result recorded at %s, not before %s, so it is not counted",
-					p.N, s.ID, p.Build.Result.Outcome, at.UTC().Format(time.RFC3339Nano), cutover))
-			}
-		}
+func (r *buildShadowRecord) journalDays() []string {
+	var days []string
+	for d := utcDay(r.earliestStart(r.judgedStagings())).AddDate(0, 0, -1); !d.After(utcDay(r.ReadAt)); d = d.AddDate(0, 0, 1) {
+		days = append(days, d.Format(time.DateOnly))
 	}
-	return late, unread
+	return days
+}
+
+func (r *buildShadowRecord) stagingsAt(commit string) []shadowStaging {
+	return slices.DeleteFunc(slices.Clone(r.Stagings), func(s shadowStaging) bool { return s.SHA != commit })
 }
 
 func collectBuildShadow(ctx context.Context, c *apiClient, o options, r *buildShadowRecord) error {
 	cmd := o.runner()
-	since, _ := time.Parse(time.RFC3339, o.since)
-	until, _ := time.Parse(time.RFC3339, o.until)
-	r.Repo, r.Since, r.Until = o.repo, since.UTC(), until.UTC()
+	now := cmp.Or(c.clock, clock.Real()).Now()
+	r.Repo, r.Group, r.Planted, r.Issue, r.ReadAt = o.repo, o.shadowGroup, o.shadowPlanted, o.shadowIssue, now.UTC()
+	r.GroupStaging, r.PlantedStaging = o.shadowGroupStaging, o.shadowPlantedStaging
 	r.Objects, r.Principal, r.RefPrefix = o.objects, o.principal, o.refPrefix
 	r.Cluster, r.Project, r.Namespace = o.cluster, o.project, o.namespace
-	session, source, err := c.readSessionRecord(ctx, o)
-	if err != nil {
-		return err
-	}
-	r.Session = &session
-	// A --session file, a test override, is not named in the record.
-	if source.Issue != "" {
-		r.SessionSource = &source
-	}
-	if r.Stagings, err = c.shadowStagings(ctx, r.Repo, r.Since, r.Until); err != nil {
-		return err
-	}
-	if r.GroupModes, err = c.shadowGroupModes(ctx, r.Repo, r.Since, r.Until); err != nil {
-		return err
-	}
-	if r.Journal, err = c.shadowJournal(ctx, r.Repo, utcDay(r.Since).AddDate(0, 0, -1), utcDay(r.Until).AddDate(0, 0, 1)); err != nil {
-		return err
-	}
-	r.Checks, r.Groups = map[string][]shadowCheckRun{}, []shadowGroupRead{}
-	reports := map[string][]targetReportBatch{}
-	// Only stage-mode groups get evidence. A staging whose group's mode is unread gets none, and the
-	// check reads UNKNOWN for it.
-	groups, _, _ := stageGroups(r)
-	for _, s := range groups {
-		for _, m := range s.Members {
-			if _, read := r.Checks[m.Head]; read {
-				continue
-			}
-			if r.Checks[m.Head], err = c.mergeBotRuns(ctx, r.Repo, m.Head); err != nil {
-				return err
-			}
-		}
-		for _, p := range s.Pushes {
-			if p.Build == nil {
-				continue
-			}
-			read, err := c.readShadowPush(ctx, cmd, o, s, p, reports)
-			r.Groups = append(r.Groups, read)
-			if err != nil {
-				return err
-			}
-		}
-	}
-	if r.WindowActionsRuns, err = c.windowActionsRuns(ctx, r.Repo, r.Since, r.Until); err != nil {
-		return err
-	}
-	r.GitHubHost = githubWebHost(c.github)
-	r.TestStack, err = c.readShadowStack(ctx, session.MergedStack, r.GitHubHost)
-	return err
-}
-
-// githubWebHost is the host of the GitHub web pages for the REST API at api: github.com for
-// api.github.com, and the API's own host for GitHub Enterprise Server or a stand-in.
-func githubWebHost(api string) string {
-	u, err := url.Parse(api)
-	switch {
-	case err != nil:
-		return ""
-	case strings.EqualFold(u.Host, "api.github.com"):
-		return "github.com"
-	}
-	return u.Host
-}
-
-// windowActionsRuns lists every GitHub Actions run created from since to until, whatever its
-// branch or event. A slice of the window that reaches GitHub's 1000-result limit is read again
-// as two halves. GitHub's created range is inclusive and to the second, so it runs from the second
-// that holds since to the second that holds the last instant before until: a run in the second
-// of a cutover that is not a whole second is listed, and the range holds no instant the window
-// leaves out beyond those two seconds.
-func (c *apiClient) windowActionsRuns(ctx context.Context, repo string, since, until time.Time) ([]shadowWindowRun, error) {
-	first, last := since.Truncate(time.Second), until.Add(-time.Nanosecond).Truncate(time.Second)
-	if !until.After(since) || last.Before(first) {
-		return []shadowWindowRun{}, nil
-	}
-	created := first.UTC().Format(time.RFC3339) + ".." + last.UTC().Format(time.RFC3339)
-	path := "/repos/" + repo + "/actions/runs?" + url.Values{"created": {created}}.Encode()
-	pages, err := c.readListPages(ctx, listRead{source: "workflow runs created " + created, key: "workflow_runs", limit: githubResultLimit}, path)
-	if err != nil {
-		return nil, err
-	}
-	if pages.Total != nil && *pages.Total >= githubResultLimit {
-		mid := since.Add(until.Sub(since) / 2).Truncate(time.Second)
-		if !mid.After(since) {
-			return nil, fmt.Errorf("GitHub %s: total_count is %d, at GitHub's %d-result limit within one second", pages.Source, *pages.Total, githubResultLimit)
-		}
-		first, err := c.windowActionsRuns(ctx, repo, since, mid)
-		if err != nil {
-			return nil, err
-		}
-		second, err := c.windowActionsRuns(ctx, repo, mid, until)
-		return append(first, second...), err
-	}
-	runs, g := listRows[shadowWindowRun](pages, false)
-	if len(g) != 0 {
-		return nil, buildReadError(g)
-	}
-	for _, run := range runs {
-		if run.ID <= 0 || run.Path == "" {
-			return nil, fmt.Errorf("GitHub %s: an Actions run has no ID or workflow path", pages.Source)
-		}
-	}
-	return runs, nil
-}
-
-func (c *apiClient) shadowStagings(ctx context.Context, repo string, since, until time.Time) ([]shadowStaging, error) {
-	stagings := []shadowStaging{}
-	for d := utcDay(since); !d.After(utcDay(until)); d = d.AddDate(0, 0, 1) {
-		date := d.Format(time.DateOnly)
-		raw, err := c.dispatchDayRaw(ctx, "staging", repo, date)
-		if err != nil {
-			return nil, err
-		}
-		rows, g := readStagingRows("Dispatch staging for "+date, raw, func(s shadowStaging) string { return s.ID })
-		if len(g) != 0 {
-			return nil, buildReadError(g)
-		}
-		for i := range rows {
-			rows[i].MainRuns = nil
-		}
-		stagings = append(stagings, rows...)
-	}
-	return stagings, nil
-}
-
-// shadowGroupModes reads the bot's groups that Dispatch lists for each day of groupModeDays. A
-// group that two days list, or that a day lists twice, has no one mode, so it is unreadable.
-func (c *apiClient) shadowGroupModes(ctx context.Context, repo string, since, until time.Time) ([]shadowGroupMode, error) {
-	groups, listed := []shadowGroupMode{}, map[string]string{}
-	from, through := groupModeDays(since, until)
-	for d := from; !d.After(through); d = d.AddDate(0, 0, 1) {
-		date := d.Format(time.DateOnly)
-		raw, err := c.dispatchDayRaw(ctx, "groups", repo, date)
-		if err != nil {
-			return nil, err
-		}
-		source := "Dispatch groups for " + date
-		view, g := decodeStrict[struct {
-			Groups []shadowGroupMode `json:"groups"`
-		}](source, raw, false)
-		if len(g) != 0 {
-			return nil, buildReadError(g)
-		}
-		for _, group := range view.Groups {
-			switch first, twice := listed[group.ID]; {
-			case twice && first == date:
-				return nil, fmt.Errorf("%s lists group %s twice, so its mode is unread", source, group.ID)
-			case twice:
-				return nil, fmt.Errorf("%s lists group %s, which Dispatch groups for %s list too, so its mode is unread", source, group.ID, first)
-			}
-			listed[group.ID] = date
-		}
-		groups = append(groups, view.Groups...)
-	}
-	return groups, nil
-}
-
-func (c *apiClient) shadowJournal(ctx context.Context, repo string, from, through time.Time) ([]dispatchJournalEntry, error) {
-	entries := []dispatchJournalEntry{}
-	for d := from; !d.After(through); d = d.AddDate(0, 0, 1) {
-		date := d.Format(time.DateOnly)
-		raw, err := c.dispatchDayRaw(ctx, "journal", repo, date)
-		if err != nil {
-			return nil, err
-		}
-		rows, g := readDispatchJournal("Dispatch merge journal of "+repo+" for "+date, raw)
-		if len(g) != 0 {
-			return nil, buildReadError(g)
-		}
-		entries = append(entries, rows...)
-	}
-	return entries, nil
-}
-
-func (c *apiClient) mergeBotRuns(ctx context.Context, repo, head string) ([]shadowCheckRun, error) {
-	query := url.Values{"check_name": {checknames.MergeBotCheck}, "filter": {"all"}}
-	path := "/repos/" + repo + "/commits/" + url.PathEscape(head) + "/check-runs?" + query.Encode()
-	read, err := c.readListPages(ctx, listRead{source: checknames.MergeBotCheck + " check runs at " + head, key: "check_runs", limit: githubResultLimit}, path)
-	if err != nil {
-		return nil, err
-	}
-	runs, g := listRows[shadowCheckRun](read, false)
-	if len(g) != 0 {
-		return nil, buildReadError(g)
-	}
-	return runs, nil
-}
-
-func (c *apiClient) readShadowPush(ctx context.Context, cmd commandRunner, o options, s shadowStaging, p buildPush, reports map[string][]targetReportBatch) (shadowGroupRead, error) {
-	read := shadowGroupRead{Staging: s.ID, Push: p.N, Evidence: &buildEvidence{}}
+	listed := c.shadowStagings(ctx, r)
+	r.BaseCommits, r.MainRuns = []shadowBaseCommitRead{}, []shadowMainRun{}
+	judged := r.judgedStagings()
+	c.shadowMainRuns(ctx, r, listed)
+	r.Groups, r.GroupDays, r.GroupDayErrors = readShadowDays(ctx, r.Repo, r.groupDays(), c.shadowGroupDay, func(g shadowGroup) string { return g.ID })
+	r.Journal, r.JournalDays, r.JournalDayErrors = readShadowDays(ctx, r.Repo, r.journalDays(), c.shadowJournalDay, nil)
+	earliest := r.earliestStart(r.buildStagings())
 	var err error
-	if read.Actions, err = c.refRuns(ctx, o.repo, strings.TrimPrefix(p.Ref, "refs/heads/")); err != nil {
-		return read, err
-	}
-	if !acceptedResult(p) {
-		var names []string
-		for _, job := range p.Build.Jobs {
-			if job.Name != "" {
-				names = append(names, job.Name)
-			}
-		}
-		if len(names) > 0 {
-			read.Evidence.Audit, err = collectBuildAuditCreates(ctx, cmd, o, names, s.StartedAt)
-		}
-		return read, err
-	}
-	if err := readBuildEvidence(ctx, cmd, o, s.StartedAt, p.Build, evidenceReads{audit: true, exitAndBase: true, testXML: true, plan: true}, read.Evidence); err != nil {
-		return read, err
-	}
-	if read.BaseFiles, err = hashBaseFiles(ctx, cmd, s.BaseSHA, read.Evidence.Parts); err != nil {
-		return read, err
-	}
-	if read.Query, read.QueryRun, err = readShadowQuery(o.queryDir, s.SHA); err != nil {
-		return read, err
-	}
-	batches, done := reports[s.SHA]
-	if !done {
-		raw, err := c.dispatchTargetReportsRaw(ctx, o.repo, s.SHA)
-		if err != nil {
-			return read, err
-		}
-		var g gaps
-		if batches, g = readTargetReports("Dispatch target reports at "+s.SHA, raw); len(g) != 0 {
-			return read, buildReadError(g)
-		}
-		reports[s.SHA] = batches
-	}
-	read.Batches = batches
-	return read, nil
-}
-
-// readShadowQuery reads the independent list of //... at a staging commit. A commit with no files in
-// the directory has no list, and the run's coverage reads UNKNOWN.
-func readShadowQuery(dir, commit string) ([]queryTarget, *queryRun, error) {
-	if !buildCommit(commit) {
-		return nil, nil, nil
-	}
-	list, record := filepath.Join(dir, commit+".jsonl"), filepath.Join(dir, commit+".json")
-	for _, name := range []string{list, record} {
-		if _, err := os.Stat(name); errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, nil
-		}
-	}
-	query, err := readQueryFile(list)
-	if err != nil {
-		return nil, nil, err
-	}
-	run, err := readBuildQueryRun(record)
-	return query, run, err
-}
-
-// parseStackLink reads a link to a pull request, https://<host>/<owner>/<repo>/pull/<number>.
-func parseStackLink(link string) (host, repo string, number int, ok bool) {
-	u, err := url.Parse(strings.TrimSpace(link))
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", "", 0, false
-	}
-	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-	if len(parts) != 4 || parts[2] != "pull" {
-		return "", "", 0, false
-	}
-	number, err = strconv.Atoi(parts[3])
-	repo = parts[0] + "/" + parts[1]
-	if err != nil || number <= 0 || strconv.Itoa(number) != parts[3] || !repoName.MatchString(repo) {
-		return "", "", 0, false
-	}
-	return u.Host, repo, number, true
-}
-
-// readShadowStack reads the stack the session's record links, when the link names a pull request
-// on host, the GitHub host the read uses; a pull request on another host is not read.
-func (c *apiClient) readShadowStack(ctx context.Context, link, host string) (*shadowStackRead, error) {
-	linkHost, repo, number, ok := parseStackLink(link)
-	if !ok || !strings.EqualFold(linkHost, host) {
-		return nil, nil
-	}
-	read := &shadowStackRead{Repo: repo, Number: number, Journal: []dispatchJournalEntry{}, Pulls: []stackPull{}}
-	pull, err := c.stackPull(ctx, repo, number)
-	if err != nil {
-		return read, err
-	}
-	read.Pulls = append(read.Pulls, pull)
-	if pull.MergedAt == nil {
-		return read, nil
-	}
-	merged := utcDay(*pull.MergedAt)
-	if read.Journal, err = c.shadowJournal(ctx, repo, merged.AddDate(0, 0, -1), merged); err != nil {
-		return read, err
-	}
-	for _, e := range read.Journal {
-		if !slices.ContainsFunc(e.Layers, func(l dispatchJournalLayer) bool { return l.Number == number }) {
-			continue
-		}
-		for _, layer := range e.Layers {
-			if slices.ContainsFunc(read.Pulls, func(p stackPull) bool { return p.Number == layer.Number }) {
-				continue
-			}
-			p, err := c.stackPull(ctx, repo, layer.Number)
-			if err != nil {
-				return read, err
-			}
-			read.Pulls = append(read.Pulls, p)
-		}
-	}
-	slices.SortFunc(read.Pulls, func(a, b stackPull) int { return a.Number - b.Number })
-	return read, nil
-}
-
-func checkBuildShadow(r *buildShadowRecord, _ options) result {
-	var out result
-	if !repoName.MatchString(r.Repo) || r.Since.IsZero() || r.Until.IsZero() || !r.Since.Before(r.Until) {
-		out.unread("the record names no repository, or no window from --since to --until")
-		return out
-	}
-	for _, read := range []struct {
-		missing bool
-		what    string
-	}{{r.Stagings == nil, "the bot's stagings"}, {r.GroupModes == nil, "the bot's groups"}, {r.Journal == nil, "the bot's merge journal"}, {r.Session == nil, "the merge-bot session's record"}} {
-		if read.missing {
-			out.unread("the record holds no read of %s", read.what)
-		}
-	}
-	if len(out.unknown) > 0 {
-		return out
-	}
-	if _, g := uniqueBy("stagings", r.Stagings, func(s shadowStaging) string { return s.ID }); len(g) != 0 {
-		g.from("the bot's journal").report(&out)
-		return out
-	}
-	if _, g := uniqueBy("group_modes", r.GroupModes, func(g shadowGroupMode) string { return g.ID }); len(g) != 0 {
-		g.from("Dispatch's groups").report(&out)
-		return out
-	}
-	window := fmt.Sprintf("from %s to %s", r.Since.UTC().Format(time.RFC3339), r.Until.UTC().Format(time.RFC3339))
-	groups, left, unread := stageGroups(r)
-	if len(left) > 0 {
-		total, parts := 0, []string{}
-		for _, mode := range slices.Sorted(maps.Keys(left)) {
-			total += left[mode]
-			parts = append(parts, fmt.Sprintf("%d in %s mode", left[mode], mode))
-		}
-		out.summary = append(out.summary, fmt.Sprintf("%d build-service stagings %s left out, as their groups are not in stage mode: %s", total, window, strings.Join(parts, ", ")))
-	}
-	// A staging the session's record names could be a stage-mode group whose mode is unread, so no
-	// judgment of the record holds while one is unread.
-	if len(unread) > 0 {
-		for _, reason := range unread {
-			out.unread("%s", reason)
-		}
-		return out
-	}
-	if len(groups) == 0 {
-		out.unread("the bot's journal holds no stage-mode group on the build service %s", window)
-		return out
-	}
-	// The check reads the groups before the cutover: a result Dispatch accepted at or after it
-	// does not count, and one with no time leaves a group's outcome unread.
-	late, unreadTimes := shadowResultTimes(groups, r.Until)
-	if len(unreadTimes) > 0 {
-		for _, reason := range unreadTimes {
-			out.unread("%s", reason)
-		}
-		return out
-	}
-	out.summary = append(out.summary, late...)
-	outcomes, counts := map[string]string{}, map[string]int{}
-	for _, s := range groups {
-		outcomes[s.ID] = decisiveOutcome(s, r.Until)
-		counts[outcomes[s.ID]]++
-	}
-	out.summary = append(out.summary, fmt.Sprintf("%d stage-mode groups on the build service %s: %d passed, %d failed, %d with no accepted result",
-		len(groups), window, counts["passed"], counts["failed"], counts[""]))
-	checkShadowSession(&out, r.Session, groups, outcomes, window)
-	checkShadowJournal(&out, r.Journal, outcomes)
-	checkShadowPosts(&out, r, groups, outcomes)
-	checkShadowRuns(&out, r, groups)
-	checkShadowStack(&out, r)
-	return out
-}
-
-func describeOutcome(outcome string) string {
-	if outcome == "" {
-		return "with no accepted result in the window"
-	}
-	return outcome
-}
-
-// leftForOwnFailure lists the members the bot's cause named: those that left the group for their
-// own failure.
-func leftForOwnFailure(s shadowStaging) []int {
-	var numbers []int
-	for _, l := range s.Left {
-		if l.Reason == mergebot.LeftOwnFailure || l.Reason == mergebot.LeftFailedAlone {
-			numbers = append(numbers, l.Number)
-		}
-	}
-	return numbers
-}
-
-// shadowCause writes a cause as cause.go's verdict gives it: the verdict, then the members it names.
-func shadowCause(verdict string, members []int) string {
-	numbers := slices.Compact(slices.Sorted(slices.Values(members)))
-	if len(numbers) == 0 {
-		return verdict
-	}
-	return verdict + " " + listed(numbers)
-}
-
-func checkShadowSession(out *result, session *shadowSession, groups []shadowStaging, outcomes map[string]string, window string) {
-	held := func(id, as string) (string, bool) {
-		outcome, ok := outcomes[id]
-		if !ok {
-			out.fail("the session's record names %s as %s, but the journal holds no stage-mode group %s on the build service %s", id, as, id, window)
-		}
-		return outcome, ok
-	}
-	if len(session.Passed) == 0 {
-		out.fail("the session's record names no group that passed")
-	}
-	for _, id := range session.Passed {
-		if outcome, ok := held(id, "a group that passed"); ok && outcome != "passed" {
-			out.fail("the session's record names %s as a group that passed, but the journal records its run %s", id, describeOutcome(outcome))
-		}
-	}
-	judged := map[string]shadowFailedGroup{}
-	for _, f := range session.Failed {
-		if _, twice := judged[f.Staging]; twice {
-			out.unread("the session's record judges failed group %s twice", f.Staging)
-		}
-		judged[f.Staging] = f
-		if outcome, ok := held(f.Staging, "a failed group"); ok && outcome != "failed" {
-			out.fail("the session's record names %s as a failed group, but the journal records its run %s", f.Staging, describeOutcome(outcome))
-		}
-	}
-	for _, s := range groups {
-		if outcomes[s.ID] != "failed" {
-			continue
-		}
-		f, ok := judged[s.ID]
-		evidence := shadowCause(s.Verdict, leftForOwnFailure(s))
-		switch {
-		case !ok || strings.TrimSpace(f.Cause) == "":
-			out.fail("the session's record judges no cause of failed group %s", s.ID)
-		case s.Verdict == "":
-			out.unread("the journal holds no verdict of failed group %s, so its judged cause cannot be compared", s.ID)
-		case shadowCause(f.Cause, f.Members) != evidence:
-			out.fail("the session's record judges the cause of failed group %s as %s, but the journal gives %s", s.ID, shadowCause(f.Cause, f.Members), evidence)
-		}
-	}
-}
-
-func checkShadowJournal(out *result, journal []dispatchJournalEntry, groups map[string]string) {
-	for _, e := range journal {
-		if _, stage := groups[e.Staging]; !stage {
-			continue
-		}
-		kind := "a merge record"
-		switch e.Action {
-		case mergebot.MergeIntended:
-			kind = "a merge call"
-		case mergebot.MergeSuccessPosted, mergebot.MergeFailurePosted:
-			kind = "a " + checknames.MergeBotCheck + " post"
-		}
-		out.fail("the merge journal holds entry %d, %s (action %s), for stage group %s: a stage-mode group gets no merge call and no %s post",
-			e.ID, kind, e.Action, e.Staging, checknames.MergeBotCheck)
-	}
-}
-
-// checkShadowPosts reads the merge-bot check runs at each member's head that started from its
-// stage-mode group's start to --until. The bot names in a run's external ID the merge journal entry
-// it posted the run for (merge-bot-merge-<entry>), or the pull request of a sweep
-// (merge-bot-sweep-<number>). A post for another group's entry, or a sweep of the member, is no post
-// for the stage-mode group.
-func checkShadowPosts(out *result, r *buildShadowRecord, groups []shadowStaging, stage map[string]string) {
-	entries := map[int64]dispatchJournalEntry{}
-	for _, e := range r.Journal {
-		entries[e.ID] = e
-	}
-	until := r.Until.UTC().Format(time.RFC3339)
-	for _, s := range groups {
+	r.Checks, r.ChecksErrors, r.Pushes = map[string][]shadowCheckRun{}, map[string]string{}, []shadowPushRead{}
+	queries, reports := shadowQueries{}, map[string][]targetReportBatch{}
+	for _, s := range judged {
 		for _, m := range s.Members {
-			runs, read := r.Checks[m.Head]
-			if !read || runs == nil {
-				out.unread("GitHub's %s check runs at #%d's head %s were not read", checknames.MergeBotCheck, m.Number, m.Head)
+			if _, read := r.Checks[m.Head]; read || r.ChecksErrors[m.Head] != "" {
 				continue
 			}
-			for _, run := range runs {
-				if run.Name != checknames.MergeBotCheck || run.HeadSHA != m.Head || run.StartedAt.Before(s.StartedAt) || !run.StartedAt.Before(r.Until) {
-					continue
-				}
-				external := ""
-				if run.ExternalID != nil {
-					external = *run.ExternalID
-				}
-				if number, sweep := strings.CutPrefix(external, "merge-bot-sweep-"); sweep && number == strconv.Itoa(m.Number) {
-					continue
-				}
-				post := fmt.Sprintf("GitHub holds %s check run %d of App %d at #%d's head %s, a member of stage group %s, started at %s, before %s",
-					checknames.MergeBotCheck, run.ID, run.App.ID, m.Number, m.Head, s.ID, run.StartedAt.UTC().Format(time.RFC3339), until)
-				entry, merge := strings.CutPrefix(external, "merge-bot-merge-")
-				id, err := strconv.ParseInt(entry, 10, 64)
-				if !merge || err != nil || strconv.FormatInt(id, 10) != entry {
-					out.fail("%s, and its external ID %q names no merge journal entry of another group and no sweep of #%d", post, external, m.Number)
-					continue
-				}
-				e, held := entries[id]
-				_, ofStage := stage[e.Staging]
-				switch {
-				case !held:
-					out.unread("GitHub's %s check run %d at #%d's head %s is the post of merge journal entry %d, which the journal read does not hold, so it cannot be told from a post for stage group %s",
-						checknames.MergeBotCheck, run.ID, m.Number, m.Head, id, s.ID)
-				case ofStage:
-					out.fail("%s: it is the post of merge journal entry %d, for stage group %s", post, id, e.Staging)
-				}
-			}
-		}
-	}
-}
-
-// shadowRefPrefix is the test-branch prefix of the build service: the recorded one, or else the one
-// that the journal's build-service push refs share.
-func shadowRefPrefix(recorded string, groups []shadowStaging) (string, error) {
-	if recorded != "" {
-		if !validStagingPrefix(recorded) {
-			return "", fmt.Errorf("the recorded test-branch prefix %q is no branch prefix that ends in /", recorded)
-		}
-		return recorded, nil
-	}
-	prefixes := map[string]bool{}
-	for _, s := range groups {
-		for _, p := range s.Pushes {
-			if p.Build == nil {
-				continue
-			}
-			prefix, found := strings.CutSuffix(strings.TrimPrefix(p.Ref, "refs/heads/"), s.ID+"/"+strconv.Itoa(p.N))
-			if !found || !validStagingPrefix(prefix) {
-				return "", fmt.Errorf("push %d of stage group %s names ref %q, which is no test branch <prefix>%s/%d, so the test-branch prefix is unread", p.N, s.ID, p.Ref, s.ID, p.N)
-			}
-			prefixes[prefix] = true
-		}
-	}
-	if len(prefixes) != 1 {
-		return "", fmt.Errorf("the journal's build-service pushes name %d test-branch prefixes (%s), not one, so the prefix is unread",
-			len(prefixes), strings.Join(slices.Sorted(maps.Keys(prefixes)), ", "))
-	}
-	return slices.Sorted(maps.Keys(prefixes))[0], nil
-}
-
-func checkShadowRuns(out *result, r *buildShadowRecord, groups []shadowStaging) {
-	prefix, err := shadowRefPrefix(r.RefPrefix, groups)
-	switch {
-	case err != nil:
-		out.unread("%v", err)
-	case r.RefPrefix == "":
-		out.summary = append(out.summary, fmt.Sprintf("the test-branch prefix %s comes from the journal's push refs", prefix))
-	}
-	reads, repeated := uniqueBy("groups", r.Groups, func(g shadowGroupRead) string { return fmt.Sprintf("%s/%d", g.Staging, g.Push) })
-	caches := map[string]bool{}
-	judged := map[int64]bool{}
-	for _, s := range groups {
-		for _, p := range s.Pushes {
-			if p.Build == nil {
-				continue
-			}
-			run := fmt.Sprintf("%s/%d", s.ID, p.N)
-			g, read := reads[run]
+			runs, err := c.mergeBotRuns(ctx, r.Repo, m.Head)
 			switch {
-			case len(repeated.about(run)) != 0:
-				out.unread("the evidence of push %d of stage group %s is recorded more than once", p.N, s.ID)
-			case !read || g.Evidence == nil:
-				out.unread("the evidence of push %d of stage group %s was not read", p.N, s.ID)
+			case err != nil:
+				r.ChecksErrors[m.Head] = err.Error()
+			case runs == nil:
+				r.Checks[m.Head] = []shadowCheckRun{}
 			default:
-				if err == nil {
-					checkActions(out, p.Ref, prefix, g.Actions)
-					for _, a := range g.Actions {
-						judged[a.ID] = true
-					}
-				}
-				checkShadowPush(out, r, s, p, g, caches)
+				r.Checks[m.Head] = runs
+			}
+		}
+		if s.Tester != "build" {
+			continue
+		}
+		for _, p := range s.Pushes {
+			if p.Build != nil {
+				r.Pushes = append(r.Pushes, c.readShadowPush(ctx, cmd, o, s, p, queries, reports))
 			}
 		}
 	}
-	if err == nil {
-		checkWindowActions(out, prefix, r.WindowActionsRuns, judged)
+	r.BaseRuns = readShadowBases(ctx, cmd, o, r, judged)
+	if r.WindowActionsRuns, err = c.windowActionsRuns(ctx, r.Repo, earliest, r.ReadAt); err != nil {
+		r.WindowActionsError, r.WindowActionsRuns = err.Error(), nil
+	} else if r.WindowActionsRuns == nil {
+		r.WindowActionsRuns = []shadowWindowRun{}
 	}
-	if len(caches) > 1 {
-		endpoints := slices.Sorted(maps.Keys(caches))
-		for i, endpoint := range endpoints {
-			endpoints[i] = strconv.Quote(endpoint)
+	selections := r.selections()
+	if _, ok := r.selected(selections[0]); ok {
+		if r.GroupQuery, r.GroupQueryRun, err = queries.read(o.queryDir, r.Group); err != nil {
+			r.GroupQuery, r.GroupQueryRun, r.GroupQueryError = nil, nil, err.Error()
 		}
-		out.fail("the parts name %d remote caches, %s, not one shared cache", len(endpoints), strings.Join(endpoints, " and "))
-	}
-}
-
-// checkWindowActions judges every GitHub Actions run created in the window on a branch under the
-// test-branch prefix, whether or not the journal holds that branch. A run the read of a journaled
-// push's ref already judged is not judged twice.
-func checkWindowActions(out *result, prefix string, runs []shadowWindowRun, judged map[int64]bool) {
-	if runs == nil {
-		out.unread("GitHub Actions runs created in the window were not read")
-		return
-	}
-	for _, run := range runs {
-		if run.HeadBranch == nil || judged[run.ID] {
-			continue
-		}
-		branch := strings.TrimPrefix(*run.HeadBranch, "refs/heads/")
-		if strings.HasPrefix(branch, prefix) {
-			out.fail("GitHub Actions run %d (%s) ran on %s, a ref of the build-service tester", run.ID, run.Path, branch)
+		r.Train = []shadowTrainPart{}
+		for _, u := range o.trainRuns {
+			r.Train = append(r.Train, readTrainPart(ctx, cmd, u, r.GroupQuery))
 		}
 	}
-}
-
-// underRun reports the lines of a check that does not name the run as lines of that run.
-func underRun(out *result, what string, sub result) {
-	for _, failure := range sub.failures {
-		out.fail("%s: %s", what, failure)
-	}
-	for _, unknown := range sub.unknown {
-		out.unread("%s: %s", what, unknown)
-	}
-	out.summary = append(out.summary, sub.summary...)
-}
-
-func checkShadowPush(out *result, r *buildShadowRecord, s shadowStaging, p buildPush, g shadowGroupRead, caches map[string]bool) {
-	run := fmt.Sprintf("%s/%d", s.ID, p.N)
-	what := "run " + run
-	if len(p.Build.Jobs) > 0 {
-		checkJobsCreated(out, what, r.Principal, p.Build, g.Evidence.Audit)
-	}
-	if !acceptedResult(p) {
-		return
-	}
-	var sub result
-	defer func() { underRun(out, what, sub) }()
-	if !checkBuildRunIdentity(&sub, r.Repo, run, &s.buildStaging, &p) {
-		return
-	}
-	checkPartJobs(out, what, p.Build, g.Evidence.Parts)
-	checkTested(&sub, &buildRunRecord{Staging: &s.buildStaging, Group: g.Evidence, BaseFiles: g.BaseFiles})
-	queried := checkQueryList(&sub, g.QueryRun, g.Query, s.SHA, "no list of //... at its commit was given (--query-dir)")
-	if queried {
-		checkSuiteLabels(&sub, g.Query)
-		checkCoverage(out, what, g.Query, attempted(g.Evidence.Parts), g.Evidence.Plan)
-	}
-	checkRunEnd(out, what, p.Build, g.Evidence.Parts)
-	for _, part := range g.Evidence.Parts {
-		if part.BEP == nil || !part.BEP.Complete {
-			continue
-		}
-		endpoint := part.BEP.Options["remote_cache"]
-		if endpoint == "" {
-			out.fail("%s: part %s's Bazel command names no remote cache, so it did not use the shared cache", what, part.Job)
-			continue
-		}
-		caches[endpoint] = true
-	}
-	if !queried {
-		return
-	}
-	tests := queryTests(g.Query)
-	if len(tests) == 0 {
-		sub.unread("the list of //... at the staging commit holds no test target")
-		return
-	}
-	for _, part := range g.Evidence.Parts {
-		if part.BEP == nil || !part.BEP.Complete || part.TestXML == nil {
-			sub.unread("part %s's BEP and test.xml files were not read whole", part.Job)
-			return
-		}
-	}
-	// A batch of another push of the staging is that push's; any other batch at the commit is a fault.
-	batches := slices.DeleteFunc(slices.Clone(g.Batches), func(b targetReportBatch) bool { return b.Run != run && strings.HasPrefix(b.Run, s.ID+"/") })
-	checkTargetBatches(&sub, run, &s.buildStaging, tests, g.Evidence.Parts, batches)
-	checkReportsHaveResults(&sub, run, tests, batches)
-}
-
-// checkReportsHaveResults holds a run, passed or failed, to a result of each test target for each
-// member: a report with no result and no failure that kept the target from running gives no
-// result, even when it says the target's output is missing. In a failed run, a target that a
-// failure kept from running names that failure, so only a target with neither is a fault.
-func checkReportsHaveResults(out *result, run string, tests []queryTarget, batches []targetReportBatch) {
-	i := slices.IndexFunc(batches, func(b targetReportBatch) bool { return b.Run == run })
-	if i < 0 {
-		return
-	}
-	for _, target := range tests {
-		for _, report := range batches[i].Reports {
-			if report.Target != target.Label || report.Result != "" || report.Failure != "" {
-				continue
-			}
-			missing := ""
-			if report.MissingOutput {
-				missing = ", and its output is missing"
-			}
-			for _, m := range report.Members {
-				out.fail("%s has no result for #%d at %s: its report holds no result%s", target.Label, m.Number, m.Head, missing)
-			}
-		}
-	}
-}
-
-// attempted returns the parts with each target that Bazel tried and failed, or kept from running,
-// counted as built and tested: the part covered it, and its failure is the run's finding.
-func attempted(parts []buildPartRead) []buildPartRead {
-	out := slices.Clone(parts)
-	for i, part := range parts {
-		if part.BEP == nil || len(part.BEP.Failed) == 0 {
-			continue
-		}
-		bep := *part.BEP
-		bep.Built, bep.Tests = slices.Clone(bep.Built), maps.Clone(bep.Tests)
-		for label := range part.BEP.Failed {
-			bep.Built = append(bep.Built, label)
-			if bep.Tests[label].Status == "" {
-				bep.Tests[label] = bepTest{Status: "FAILED_TO_BUILD"}
-			}
-		}
-		out[i].BEP = &bep
-	}
-	return out
-}
-
-func checkShadowStack(out *result, r *buildShadowRecord) {
-	link := strings.TrimSpace(r.Session.MergedStack)
-	if link == "" {
-		out.fail("the session's record links no stack that the bot merged in a test repository")
-		return
-	}
-	linkHost, repo, number, ok := parseStackLink(link)
-	host := cmp.Or(r.GitHubHost, "github.com")
-	switch {
-	case !ok:
-		out.fail("the session's record links %q, which names no pull request of a test repository", link)
-		return
-	case !strings.EqualFold(linkHost, host):
-		out.fail("the session's record links %s, a pull request on %s, not on %s, the GitHub host that build-shadow reads", link, linkHost, host)
-		return
-	case strings.EqualFold(repo, r.Repo):
-		out.fail("the session's record links %s, a pull request of %s itself, not of a test repository", link, r.Repo)
-		return
-	}
-	s := r.TestStack
-	pulls, repeated := uniqueBy("pulls", pullsOf(s), func(p stackPull) int { return p.Number })
-	linked, read := pulls[number]
-	if s == nil || !strings.EqualFold(s.Repo, repo) || s.Number != number || s.Pulls == nil || !read || len(repeated) != 0 {
-		out.unread("the stack the session's record links (%s) was not read", link)
-		return
-	}
-	if linked.MergedAt == nil {
-		out.fail("#%d of %s, which the session's record links, is not merged on GitHub", number, repo)
-		return
-	}
-	if s.Journal == nil {
-		out.unread("the merge journal of %s around the merge of #%d was not read", repo, number)
-		return
-	}
-	var calls []dispatchJournalEntry
-	var others []string
-	for _, e := range s.Journal {
-		if !slices.ContainsFunc(e.Layers, func(l dispatchJournalLayer) bool { return l.Number == number }) {
-			continue
-		}
-		if e.Action == mergebot.MergeSuccessPosted && e.PostedAt != nil && e.ConfirmedAt != nil && e.RefusedAt == nil && e.RefusedKind == "" && e.DrainID == "" {
-			calls = append(calls, e)
-		} else {
-			others = append(others, fmt.Sprintf("entry %d (action %s)", e.ID, e.Action))
-		}
-	}
-	switch {
-	case len(calls) == 0 && len(others) == 0:
-		out.fail("the merge journal of %s holds no merge call of the bot's own that merged #%d's stack", repo, number)
-		return
-	case len(calls) == 0:
-		out.fail("the merge journal of %s holds no merge call of the bot's own that merged #%d's stack: it names #%d in %s, none of them a confirmed merge call", repo, number, number, strings.Join(others, ", "))
-		return
-	case len(calls) > 1:
-		out.unread("the merge journal of %s holds %d confirmed merge calls of the bot's own that name #%d, not one", repo, len(calls), number)
-		return
-	}
-	call := calls[0]
-	if len(call.Layers) < 2 {
-		out.fail("merge call %d in %s merged #%d alone, not a stack", call.ID, repo, number)
-		return
-	}
-	at := fmt.Sprintf("merge call %d in %s", call.ID, repo)
-	stack := 0
-	for i, layer := range call.Layers {
-		p, read := pulls[layer.Number]
-		switch {
-		case !read:
-			out.unread("layer #%d of %s was not read on GitHub", layer.Number, at)
-			continue
-		case p.MergedAt == nil:
-			out.fail("layer #%d of %s is not merged on GitHub", layer.Number, at)
-		case p.MergeCommitSHA != layer.Commit:
-			out.fail("layer #%d of %s merged as %s on GitHub, not as the journal's %s", layer.Number, at, p.MergeCommitSHA, layer.Commit)
-		case p.Head != layer.Head:
-			out.fail("layer #%d of %s has head %s on GitHub, not the journal's %s", layer.Number, at, p.Head, layer.Head)
-		case p.Stack == nil:
-			out.fail("#%d is in no GitHub stack, but %s merged it as layer %d of %d", layer.Number, at, i+1, len(call.Layers))
-		case p.Stack.Position != i+1 || p.Stack.Size != len(call.Layers):
-			out.fail("#%d is layer %d of %d of GitHub stack %d, not layer %d of %d as %s holds", layer.Number, p.Stack.Position, p.Stack.Size, p.Stack.Number, i+1, len(call.Layers), at)
-		case stack != 0 && p.Stack.Number != stack:
-			out.fail("#%d is in GitHub stack %d, not in stack %d of the layers below it in %s", layer.Number, p.Stack.Number, stack, at)
-		}
-		if p.Stack != nil && stack == 0 {
-			stack = p.Stack.Number
-		}
-	}
-	numbers := make([]int, len(call.Layers))
-	for i, layer := range call.Layers {
-		numbers[i] = layer.Number
-	}
-	out.summary = append(out.summary, fmt.Sprintf("%s merged the stack %s of GitHub stack %d as one call of the bot's own", at, listed(numbers), stack))
-}
-
-func pullsOf(s *shadowStackRead) []stackPull {
-	if s == nil {
+	planted, ok := r.selected(selections[1])
+	if !ok {
 		return nil
 	}
-	return s.Pulls
+	comments, err := c.shadowComments(ctx, r.Issue)
+	if err != nil {
+		r.CommentsError = err.Error()
+		return nil
+	}
+	r.Comments = []shadowComment{}
+	for _, comment := range comments {
+		if comment.CreatedAt.Before(planted.StartedAt) && plantedCommentCandidate(comment.Body, planted) {
+			r.Comments = append(r.Comments, comment)
+		}
+	}
+	return nil
 }

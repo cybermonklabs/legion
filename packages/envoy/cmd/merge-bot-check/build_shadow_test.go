@@ -3,256 +3,554 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
-	"sync"
 	"testing"
+	"time"
 )
 
-const (
-	shadowPassed = "01a2a77e-4500-7000-8000-000000000001"
-	shadowFailed = "01a2a77e-4600-7000-8000-000000000002"
-	shadowGitHub = "01a2a77e-4700-7000-8000-000000000003"
-	shadowAbsent = "01a2a77e-4900-7000-8000-000000000009"
-)
+const shadowCommentLine = "comment c-1 on INFRA-7964, written at 2026-12-24T10:30:00Z before the planted group 01a2a77e-4600-7000-8000-000000000002 started at 2026-12-24T11:00:00Z, names #104 and //c:c_test"
 
-// Each case is build-shadow's pass.json with one planted fault. The window holds two stage-mode
-// groups on the build service: 01…01 passed (members #101 and #102; parts 0 and 1 test //a, //b
-// and //c), and 01…02 failed (members #103 and #104), with the verdict leaves and #104 gone for
-// its own failure. A group the GitHub tester ran, 01…03, is in the window too. The session's
-// record names 01…01 as passed, judges 01…02's cause as leaves #104, and links #12 of
-// acme/stack-test, the top layer of a stack that the bot's merge call 7 merged.
-func TestBuildShadowFromFile(t *testing.T) {
+// Passing controls: each world is read live through the stand-ins and replayed from its
+// recording, and both pass.
+func TestBuildShadowPasses(t *testing.T) {
 	t.Parallel()
-	const other = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
-	window := "from 2026-12-24T09:00:00Z to 2026-12-24T12:00:00Z"
-	journalRow := func(id int, staging, action string) map[string]any {
-		return map[string]any{
-			"id": id, "staging": staging, "action": action, "main_before": sha("c0c0"), "layers": []any{},
-			"refused_kind": "", "refused_reason": "", "intended_at": "2026-12-24T10:21:00Z",
-			"posted_at": "2026-12-24T10:21:01Z", "confirmed_at": nil, "refused_at": nil, "failure_posted_at": nil,
-		}
-	}
-	checkRun := func(id int, head, started, external string) map[string]any {
-		return map[string]any{"id": id, "name": "merge-bot", "head_sha": sha(head), "started_at": started, "external_id": external, "app": map[string]any{"id": 42}}
-	}
-	several := severalLines{
-		"test-target-left-out":                                {3, "the left-out test also leaves its target report without evidence, so the report claims a result and output"},
-		"group-evidence-unread":                               {2, "each stage-mode group's push is unread"},
-		"failed-group-relabeled":                              {2, "the failed group named as passed is also a failed group with no judged cause"},
-		"merge-bot-check-run-of-a-stage-groups-journal-entry": {2, "the journal entry for the stage group is a fault of its own"},
-	}
 	for _, tc := range []struct {
 		name  string
-		edit  func(map[string]any)
-		code  int
-		fault string
+		world func(*testing.T) *shadowWorld
+		want  []string
 	}{
-		{"pass", nil, 0, "PASS: build-shadow"},
-		{"pass-with-the-prefix-of-the-journal", func(r map[string]any) { stackSet(r, "", "ref_prefix") }, 0,
-			"the test-branch prefix checks/staged-build/ comes from the journal's push refs"},
-		{"pass-with-another-stagings-journal-entry", func(r map[string]any) {
-			recordAppend(r, journalRow(3, "01a2a77e-4800-7000-8000-000000000004", "success_posted"), "journal")
-		}, 0, "PASS: build-shadow"},
-		{"pass-with-a-merge-bot-post-after-the-cutover", func(r map[string]any) {
-			stackSet(r, []any{map[string]any{"id": 9, "name": "merge-bot", "head_sha": sha("a1a1"), "started_at": "2026-12-24T12:30:00Z", "app": map[string]any{"id": 42}}},
-				"merge_bot_checks", sha("a1a1"))
-		}, 0, "PASS: build-shadow"},
-
-		// A record with no passed group.
-		{"no-passed-group", func(r map[string]any) { stackSet(r, []any{}, "session", "passed") }, 1,
-			"the session's record names no group that passed"},
-		{"passed-key-absent", func(r map[string]any) { recordDelete(r, "passed", "session") }, 1,
-			"the session's record names no group that passed"},
-		{"passed-group-whose-run-failed", func(r map[string]any) { recordAppend(r, shadowFailed, "session", "passed") }, 1,
-			"the session's record names " + shadowFailed + " as a group that passed, but the journal records its run failed"},
-		{"failed-group-relabeled", func(r map[string]any) {
-			stackSet(r, []any{shadowFailed}, "session", "passed")
-			stackSet(r, []any{}, "session", "failed")
-		}, 1, "the session's record names " + shadowFailed + " as a group that passed, but the journal records its run failed"},
-
-		// A failed group with no judgment of its cause, or with a wrong cause.
-		{"failed-group-not-judged", func(r map[string]any) { stackSet(r, []any{}, "session", "failed") }, 1,
-			"the session's record judges no cause of failed group " + shadowFailed},
-		{"failed-group-with-empty-cause", func(r map[string]any) { stackSet(r, "", "session", "failed", 0, "cause") }, 1,
-			"the session's record judges no cause of failed group " + shadowFailed},
-		{"failed-group-wrong-verdict", func(r map[string]any) {
-			stackSet(r, "splits", "session", "failed", 0, "cause")
-			recordDelete(r, "members", "session", "failed", 0)
-		}, 1, "the session's record judges the cause of failed group " + shadowFailed + " as splits, but the journal gives leaves #104"},
-		{"failed-group-wrong-member", func(r map[string]any) { stackSet(r, []any{103}, "session", "failed", 0, "members") }, 1,
-			"the session's record judges the cause of failed group " + shadowFailed + " as leaves #103, but the journal gives leaves #104"},
-		{"failed-group-judged-on-a-passed-group", func(r map[string]any) {
-			recordAppend(r, map[string]any{"staging": shadowPassed, "cause": "leaves", "members": []any{101}}, "session", "failed")
-		}, 1, "the session's record names " + shadowPassed + " as a failed group, but the journal records its run passed"},
-		{"failed-group-without-verdict", func(r map[string]any) { stackSet(r, "", "stagings", 2, "verdict") }, 3,
-			"the journal holds no verdict of failed group " + shadowFailed + ", so its judged cause cannot be compared"},
-
-		// No link to the merged stack of the test repository.
-		{"no-stack-link", func(r map[string]any) { stackSet(r, "", "session", "merged_stack") }, 1,
-			"the session's record links no stack that the bot merged in a test repository"},
-		{"stack-link-absent", func(r map[string]any) { recordDelete(r, "merged_stack", "session") }, 1,
-			"the session's record links no stack that the bot merged in a test repository"},
-		{"stack-link-names-no-pull-request", func(r map[string]any) { stackSet(r, "https://github.com/acme/stack-test", "session", "merged_stack") }, 1,
-			`the session's record links "https://github.com/acme/stack-test", which names no pull request of a test repository`},
-		{"stack-link-in-the-build-repository", func(r map[string]any) {
-			stackSet(r, "https://github.com/acme/widgets/pull/12", "session", "merged_stack")
-		}, 1,
-			"the session's record links https://github.com/acme/widgets/pull/12, a pull request of acme/widgets itself, not of a test repository"},
-		{"stack-merge-found-done", func(r map[string]any) { stackSet(r, "found_done", "test_stack", "journal", 0, "action") }, 1,
-			"the merge journal of acme/stack-test holds no merge call of the bot's own that merged #12's stack"},
-		{"stack-merge-refused", func(r map[string]any) { stackSet(r, "2026-12-23T15:00:12Z", "test_stack", "journal", 0, "refused_at") }, 1,
-			"the merge journal of acme/stack-test holds no merge call of the bot's own that merged #12's stack"},
-		{"stack-without-journal-entry", func(r map[string]any) { stackSet(r, []any{}, "test_stack", "journal") }, 1,
-			"the merge journal of acme/stack-test holds no merge call of the bot's own that merged #12's stack"},
-		{"stack-merged-alone", func(r map[string]any) { stackDrop(r, 0, "test_stack", "journal", 0, "layers") }, 1,
-			"merge call 7 in acme/stack-test merged #12 alone, not a stack"},
-		{"stack-layer-not-merged", func(r map[string]any) { stackSet(r, nil, "test_stack", "pulls", 0, "merged_at") }, 1,
-			"layer #11 of merge call 7 in acme/stack-test is not merged on GitHub"},
-		{"stack-layer-merged-as-another-commit", func(r map[string]any) { stackSet(r, other, "test_stack", "pulls", 0, "merge_commit_sha") }, 1,
-			"layer #11 of merge call 7 in acme/stack-test merged as " + other + " on GitHub, not as the journal's " + sha("e1e1")},
-		{"stack-layer-out-of-order", func(r map[string]any) { stackSet(r, 2, "test_stack", "pulls", 0, "stack", "position") }, 1,
-			"#11 is layer 2 of 2 of GitHub stack 5, not layer 1 of 2 as merge call 7 in acme/stack-test holds"},
-		{"stack-unread", func(r map[string]any) { stackSet(r, nil, "test_stack") }, 3,
-			"the stack the session's record links (https://github.com/acme/stack-test/pull/12) was not read"},
-
-		// A recorded group that the journal does not hold.
-		{"passed-group-not-in-journal", func(r map[string]any) { stackSet(r, []any{shadowAbsent}, "session", "passed") }, 1,
-			"the session's record names " + shadowAbsent + " as a group that passed, but the journal holds no stage-mode group " + shadowAbsent + " on the build service " + window},
-		{"failed-group-not-in-journal", func(r map[string]any) {
-			recordAppend(r, map[string]any{"staging": shadowAbsent, "cause": "splits"}, "session", "failed")
-		}, 1, "the session's record names " + shadowAbsent + " as a failed group, but the journal holds no stage-mode group " + shadowAbsent + " on the build service " + window},
-		{"passed-group-of-the-github-tester", func(r map[string]any) { recordAppend(r, shadowGitHub, "session", "passed") }, 1,
-			"the session's record names " + shadowGitHub + " as a group that passed, but the journal holds no stage-mode group " + shadowGitHub + " on the build service " + window},
-
-		// A merge call or a merge-bot post for a stage group.
-		{"merge-call-for-a-stage-group", func(r map[string]any) { recordAppend(r, journalRow(3, shadowPassed, "merge"), "journal") }, 1,
-			"the merge journal holds entry 3, a merge call (action merge), for stage group " + shadowPassed},
-		{"merge-bot-post-for-a-stage-group", func(r map[string]any) { recordAppend(r, journalRow(4, shadowFailed, "failure_posted"), "journal") }, 1,
-			"the merge journal holds entry 4, a merge-bot post (action failure_posted), for stage group " + shadowFailed},
-		{"merge-bot-check-run-at-a-member-head", func(r map[string]any) {
-			stackSet(r, []any{map[string]any{"id": 9, "name": "merge-bot", "head_sha": sha("a1a1"), "started_at": "2026-12-24T10:21:00Z", "app": map[string]any{"id": 42}}},
-				"merge_bot_checks", sha("a1a1"))
-		}, 1, "GitHub holds merge-bot check run 9 of App 42 at #101's head " + sha("a1a1") + ", a member of stage group " + shadowPassed + ", started at 2026-12-24T10:21:00Z, before 2026-12-24T12:00:00Z"},
-		{"merge-bot-check-runs-unread", func(r map[string]any) { recordDelete(r, sha("a4a4"), "merge_bot_checks") }, 3,
-			"GitHub's merge-bot check runs at #104's head " + sha("a4a4") + " were not read"},
-		{"pass-with-another-groups-merge-bot-post-at-a-member-head", func(r map[string]any) {
-			recordAppend(r, journalRow(5, "01a2a77e-4800-7000-8000-000000000004", "success_posted"), "journal")
-			stackSet(r, []any{checkRun(9, "a1a1", "2026-12-24T10:21:00Z", "merge-bot-merge-5")}, "merge_bot_checks", sha("a1a1"))
-		}, 0, "PASS: build-shadow"},
-		{"pass-with-a-sweep-post-at-a-member-head", func(r map[string]any) {
-			stackSet(r, []any{checkRun(9, "a1a1", "2026-12-24T10:21:00Z", "merge-bot-sweep-101")}, "merge_bot_checks", sha("a1a1"))
-		}, 0, "PASS: build-shadow"},
-		{"pass-with-a-merge-bot-post-before-the-group", func(r map[string]any) {
-			stackSet(r, []any{checkRun(9, "a1a1", "2026-12-24T09:40:00Z", "")}, "merge_bot_checks", sha("a1a1"))
-		}, 0, "PASS: build-shadow"},
-		{"merge-bot-check-run-of-a-stage-groups-journal-entry", func(r map[string]any) {
-			recordAppend(r, journalRow(3, shadowPassed, "success_posted"), "journal")
-			stackSet(r, []any{checkRun(9, "a1a1", "2026-12-24T10:21:00Z", "merge-bot-merge-3")}, "merge_bot_checks", sha("a1a1"))
-		}, 1, "GitHub holds merge-bot check run 9 of App 42 at #101's head " + sha("a1a1") + ", a member of stage group " + shadowPassed +
-			", started at 2026-12-24T10:21:00Z, before 2026-12-24T12:00:00Z: it is the post of merge journal entry 3, for stage group " + shadowPassed},
-		{"merge-bot-check-run-of-a-sweep-of-another-member", func(r map[string]any) {
-			stackSet(r, []any{checkRun(9, "a1a1", "2026-12-24T10:21:00Z", "merge-bot-sweep-102")}, "merge_bot_checks", sha("a1a1"))
-		}, 1, `started at 2026-12-24T10:21:00Z, before 2026-12-24T12:00:00Z, and its external ID "merge-bot-sweep-102" names no merge journal entry of another group and no sweep of #101`},
-		{"merge-bot-check-run-of-an-unread-journal-entry", func(r map[string]any) {
-			stackSet(r, []any{checkRun(9, "a1a1", "2026-12-24T10:21:00Z", "merge-bot-merge-99")}, "merge_bot_checks", sha("a1a1"))
-		}, 3, "GitHub's merge-bot check run 9 at #101's head " + sha("a1a1") + " is the post of merge journal entry 99, which the journal read does not hold, so it cannot be told from a post for stage group " + shadowPassed},
-
-		// A Job that another identity created.
-		{"job-of-another-identity", func(r map[string]any) {
-			stackSet(r, "someone@example.com", "groups", 0, "evidence", "audit", 1, "principal")
-		}, 1,
-			"run " + shadowPassed + "/1: Job mbb-01a2a77e-1-k3x9q2-p1 (UID uid-mbb-01a2a77e-1-k3x9q2-p1) was created by someone@example.com, not Dispatch's principal"},
-		{"job-of-another-identity-in-the-failed-group", func(r map[string]any) {
-			stackSet(r, "someone@example.com", "groups", 1, "evidence", "audit", 0, "principal")
-		}, 1, "run " + shadowFailed + "/1: Job mbb-01a2a77e-1-m4n5p6-plan (UID uid-mbb-01a2a77e-1-m4n5p6-plan) was created by someone@example.com"},
-
-		// A part that tested another commit or left out a target.
-		{"part-tested-another-commit", func(r map[string]any) { stackSet(r, other, "groups", 0, "evidence", "parts", 0, "bep", "commit") }, 1,
-			"run " + shadowPassed + "/1: part mbb-01a2a77e-1-k3x9q2-p1's BEP names commit \"" + other + "\", not the staging commit " + sha("5a5a")},
-		{"part-tested-another-base", func(r map[string]any) { stackSet(r, other, "groups", 1, "evidence", "parts", 1, "bep", "base") }, 1,
-			"run " + shadowFailed + "/1: part mbb-01a2a77e-1-m4n5p6-p2's BEP names base \"" + other + "\", not the staging's base " + sha("b0b0")},
-		{"target-left-out", func(r map[string]any) {
-			stackSet(r, []any{"//a:a_test"}, "groups", 0, "evidence", "parts", 0, "bep", "built")
-		}, 1,
-			"run " + shadowPassed + "/1: no part built //a:lib, a target of //..."},
-		{"test-target-left-out", func(r map[string]any) {
-			recordDelete(r, "//c:c_test", "groups", 0, "evidence", "parts", 1, "bep", "tests")
-			recordDelete(r, "//c:c_test", "groups", 0, "evidence", "parts", 1, "test_xml")
-		}, 1, "run " + shadowPassed + "/1: no part tested //c:c_test, a test of //..."},
-		// A target that no part built is excused only where the run's plan dropped it as
-		// incompatible; a test suite that names a label outside the list of //... is unread.
-		{"incompatible-target-dropped-by-the-plan", func(r map[string]any) {
-			recordAppend(r, map[string]any{"label": "//x:mac_only", "class": "go_library", "tags": []any{}}, "groups", 0, "query")
-			stackSet(r, 5, "groups", 0, "query_run", "targets")
-			recordAppend(r, map[string]any{"label": "//x:mac_only", "reason": "incompatible"}, "groups", 0, "evidence", "plan", "dropped")
-		}, 0, "PASS: build-shadow"},
-		{"incompatible-target-the-plan-did-not-drop", func(r map[string]any) {
-			recordAppend(r, map[string]any{"label": "//x:mac_only", "class": "go_library", "tags": []any{}}, "groups", 0, "query")
-			stackSet(r, 5, "groups", 0, "query_run", "targets")
-		}, 1, "run " + shadowPassed + "/1: no part built //x:mac_only, a target of //..."},
-		{"suite-names-a-label-outside-the-list", func(r map[string]any) {
-			recordAppend(r, map[string]any{"label": "//x:suite", "class": "test_suite", "tags": []any{}, "tests": []any{"//y:gone_test"}}, "groups", 0, "query")
-			stackSet(r, 5, "groups", 0, "query_run", "targets")
-		}, 3, "test suite //x:suite names //y:gone_test, which the list of //... does not hold"},
-		{"size-filter", func(r map[string]any) {
-			stackSet(r, []any{"small"}, "groups", 1, "evidence", "parts", 0, "bep", "size_filters")
-		}, 1,
-			"run " + shadowFailed + "/1: part mbb-01a2a77e-1-m4n5p6-p1's Bazel command holds the size filter --test_size_filters=small"},
-		{"part-on-another-cache", func(r map[string]any) {
-			stackSet(r, "grpcs://other-cache.example", "groups", 1, "evidence", "parts", 0, "bep", "options", "remote_cache")
-		}, 1, `the parts name 2 remote caches, "grpcs://cache.example" and "grpcs://other-cache.example", not one shared cache`},
-		{"part-with-no-remote-cache", func(r map[string]any) {
-			recordDelete(r, "remote_cache", "groups", 0, "evidence", "parts", 1, "bep", "options")
-		}, 1,
-			"run " + shadowPassed + "/1: part mbb-01a2a77e-1-k3x9q2-p2's Bazel command names no remote cache, so it did not use the shared cache"},
-		{"run-outcome-differs-from-parts", func(r map[string]any) { stackSet(r, 3, "groups", 0, "evidence", "parts", 0, "exit") }, 1,
-			"run " + shadowPassed + "/1: the journal records passed, but its parts' Bazel exits and BEPs give failed"},
-
-		// A target with no result for a member.
-		{"target-without-result-for-a-member", func(r map[string]any) { stackDrop(r, 1, "groups", 0, "batches", 0, "reports", 0, "members") }, 1,
-			"run " + shadowPassed + "/1: //a:a_test has no report for member #102 at " + sha("a2a2")},
-		{"failed-group-target-without-result-for-a-member", func(r map[string]any) { stackDrop(r, 0, "groups", 1, "batches", 0, "reports", 2, "members") }, 1,
-			"run " + shadowFailed + "/1: //c:c_test has no report for member #103 at " + sha("a3a3")},
-
-		// A GitHub Actions run on a test branch of the build service.
-		{"actions-run-on-a-test-branch", func(r map[string]any) {
-			stackSet(r, []any{map[string]any{"id": 77, "path": ".github/workflows/ci.yaml"}}, "groups", 1, "actions_runs")
-		}, 1, "GitHub Actions run 77 (.github/workflows/ci.yaml) ran on checks/staged-build/" + shadowFailed + "/1, a ref of the build-service tester"},
-
-		// Records that cannot be read, or no group, read UNKNOWN.
-		{"stagings-unread", func(r map[string]any) { stackSet(r, nil, "stagings") }, 3, "the record holds no read of the bot's stagings"},
-		{"journal-unread", func(r map[string]any) { stackSet(r, nil, "journal") }, 3, "the record holds no read of the bot's merge journal"},
-		{"session-unread", func(r map[string]any) { stackSet(r, nil, "session") }, 3, "the record holds no read of the merge-bot session's record"},
-		{"no-group", func(r map[string]any) { stackSet(r, []any{stackValue(r, "stagings", 0)}, "stagings") }, 3,
-			"the bot's journal holds no stage-mode group on the build service " + window},
-		{"no-group-in-the-window", func(r map[string]any) { stackSet(r, "2026-12-24T11:30:00Z", "since") }, 3,
-			"the bot's journal holds no stage-mode group on the build service from 2026-12-24T11:30:00Z to 2026-12-24T12:00:00Z"},
-		{"group-evidence-unread", func(r map[string]any) { stackSet(r, []any{}, "groups") }, 3,
-			"the evidence of push 1 of stage group " + shadowPassed + " was not read"},
-		{"query-unread", func(r map[string]any) { stackSet(r, nil, "groups", 0, "query") }, 3,
-			"run " + shadowPassed + "/1: no list of //... at its commit was given (--query-dir)"},
-		{"target-reports-unread", func(r map[string]any) { stackSet(r, nil, "groups", 1, "batches") }, 3,
-			"run " + shadowFailed + "/1: the target reports at the staging commit " + sha("6b6b") + " were not read"},
-		{"audit-unread", func(r map[string]any) { stackSet(r, nil, "groups", 0, "evidence", "audit") }, 3,
-			"run " + shadowPassed + "/1: the audit rows of its Jobs were not read"},
-		{"window-unnamed", func(r map[string]any) { recordDelete(r, "until") }, 3,
-			"the record names no repository, or no window from --since to --until"},
+		{"a-first-run-passed-and-no-second-run", newShadowWorld, []string{
+			"group e05a272a-0909-5a1f-8bbb-000000000001 holds 2 of size 2",
+			"staging 01a2a77e-4500-7000-8000-000000000001: the bot gave passed (outcome passed, verdict passed)",
+			"staging 01a2a77e-4600-7000-8000-000000000002: the second run runs exactly its target set //c:c_test",
+			"comment c-1 on INFRA-7964, written at 2026-12-24T10:30:00Z before the planted group 01a2a77e-4600-7000-8000-000000000002 started at 2026-12-24T11:00:00Z, names #104 and //c:c_test",
+			"the train's full run gives passed: new failures none",
+		}},
+		{"b-second-run-runs-the-new-failure-alone", newShadowWorldB, []string{
+			"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test",
+			"//a:a_test: first run failed, second run failed, train failed, base match no",
+			"//b:b_test: first run failed, second run not run, train failed, base match yes",
+			"staging 01a2a77e-4500-7000-8000-000000000001: the bot gave failed (outcome failed, verdict leaves)",
+			"the train's full run gives failed: new failures //a:a_test",
+		}},
+		{"c-a-passed-run-of-main-at-the-base-makes-each-train-failure-new", newShadowWorldC, []string{
+			"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test, //b:b_test",
+			"//b:b_test: first run failed, second run failed, train failed, base match no",
+			"the train's full run gives failed: new failures //a:a_test, //b:b_test",
+		}},
+		{"d-a-first-run-that-fails-on-the-base-alone-lands", newShadowWorldD, []string{
+			"staging 01a2a77e-4500-7000-8000-000000000001: the bot gave passed (outcome failed, verdict lands)",
+			"the train's full run gives passed: new failures none",
+		}},
+		{"e-a-second-run-with-no-result-then-a-run-again-that-passes", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldB(t)
+			w.resetPushes(shadowGroupStaging)
+			w.firstRunB(1)
+			w.noResult(shadowGroupStaging, 2, "second_run", []string{shadowA}, 1)
+			w.push(shadowGroupStaging, 3, "runs_again", []string{shadowA}, 1, nil, nil)
+			s := w.staging(shadowGroupStaging)
+			s.Verdict, s.Left = "passed", []dispatchStagingLeft{}
+			w.trainRun(map[string]string{shadowB: "FAILED"}, map[string]string{shadowB: "base-b"})
+			return w
+		}, []string{
+			"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test",
+			"//a:a_test: first run failed, second run passed, train passed, base match no",
+			"staging 01a2a77e-4500-7000-8000-000000000001: the bot gave passed (outcome passed, verdict passed)",
+		}},
+		{"f-a-second-run-with-no-result-then-an-outside-cancel-push-that-passes", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldB(t)
+			w.resetPushes(shadowGroupStaging)
+			w.firstRunB(1)
+			w.noResult(shadowGroupStaging, 2, "second_run", []string{shadowA}, 1)
+			w.push(shadowGroupStaging, 3, "outside_cancel", []string{shadowA}, 1, nil, nil)
+			s := w.staging(shadowGroupStaging)
+			s.Verdict, s.Left = "passed", []dispatchStagingLeft{}
+			w.trainRun(map[string]string{shadowB: "FAILED"}, map[string]string{shadowB: "base-b"})
+			return w
+		}, []string{
+			"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test",
+			"//a:a_test: first run failed, second run passed, train passed, base match no",
+		}},
+		{"a-second-run-whose-reason-is-retry", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldB(t)
+			w.staging(shadowGroupStaging).Pushes[1].Reason = "retry"
+			return w
+		}, []string{"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test"}},
+		{"a-failed-shard-whose-records-match-the-base", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldD(t)
+			w.train[0].logs[shadowB] = []shadowTrainLog{{path: "shard_1_of_2/test.log", text: "base-b", status: "FAILED", run: 1, shard: 1, attempt: 1}}
+			return w
+		}, []string{"the train's full run gives passed: new failures none"}},
+		{"a-passing-shard-with-a-log-adds-no-record", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldD(t)
+			w.train[0].logs[shadowB] = []shadowTrainLog{
+				{path: "shard_1_of_2/test.log", text: "base-b", status: "FAILED", run: 1, shard: 1, attempt: 1},
+				{path: "shard_2_of_2/test.log", text: "a passing shard's output", status: "PASSED", run: 1, shard: 2, attempt: 1},
+			}
+			return w
+		}, []string{"the train's full run gives passed: new failures none"}},
+		{"a-build-only-part-that-exits-4", func(t *testing.T) *shadowWorld {
+			w := newShadowWorld(t)
+			w.buildOnlyPart(shadowGroupStaging, 1)
+			return w
+		}, []string{"staging 01a2a77e-4500-7000-8000-000000000001: the bot gave passed (outcome passed, verdict passed)"}},
+		{"a-flaky-test-in-a-failed-part-is-in-the-set", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldB(t)
+			w.resetPushes(shadowGroupStaging)
+			w.push(shadowGroupStaging, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FLAKY"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			w.push(shadowGroupStaging, 2, "second_run", []string{shadowA, shadowB}, 1, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
+			return w
+		}, []string{"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test, //b:b_test"}},
+		{"a-comment-that-ends-with-the-test", func(t *testing.T) *shadowWorld {
+			w := newShadowWorld(t)
+			w.comments[0].Body = "Planted break for the rehearsal: #104 breaks //c:c_test."
+			return w
+		}, []string{"comment c-1 on INFRA-7964, written at 2026-12-24T10:30:00Z before the planted group 01a2a77e-4600-7000-8000-000000000002 started at 2026-12-24T11:00:00Z, names #104 and //c:c_test"}},
+		{"a-comment-that-names-the-member-in-parentheses", func(t *testing.T) *shadowWorld {
+			w := newShadowWorld(t)
+			w.comments[0].Body = "Planted break for the rehearsal: (#104) makes //c:c_test fail."
+			return w
+		}, []string{"comment c-1 on INFRA-7964, written at 2026-12-24T10:30:00Z before the planted group 01a2a77e-4600-7000-8000-000000000002 started at 2026-12-24T11:00:00Z, names #104 and //c:c_test"}},
+		{"a-comment-that-quotes-the-test-in-backticks", func(t *testing.T) *shadowWorld {
+			w := newShadowWorld(t)
+			w.comments[0].Body = "Planted break for the rehearsal: #104 makes `//c:c_test` fail."
+			return w
+		}, []string{"comment c-1 on INFRA-7964, written at 2026-12-24T10:30:00Z before the planted group 01a2a77e-4600-7000-8000-000000000002 started at 2026-12-24T11:00:00Z, names #104 and //c:c_test"}},
+		// The planted group's second run names one test and the bot starts its 4 native parts, so
+		// three of them test nothing: each exits 4 with a bep.json of 0 bytes and names no cache.
+		{"a-second-run-with-fewer-tests-than-native-parts", newShadowWorld, []string{
+			"staging 01a2a77e-4600-7000-8000-000000000002: the second run runs exactly its target set //c:c_test",
+			"staging 01a2a77e-4600-7000-8000-000000000002: the bot gave failed (outcome failed, verdict leaves)",
+			shadowCommentLine,
+		}},
+		{"a-run-of-main-with-a-part-that-tested-nothing", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldB(t)
+			run := &w.staging(shadowLandStaging).MainRuns[0]
+			run.Build.Jobs = append(run.Build.Jobs, w.idlePart("mbm-0000-1", 3))
+			return w
+		}, []string{"//b:b_test: first run failed, second run not run, train failed, base match yes"}},
+		{"a-base-run-whose-landing-staging-is-15-days-before-the-read", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldB(t)
+			land := w.staging(shadowLandStaging)
+			land.StartedAt = shadowTime("2026-12-12T09:00:00Z")
+			ended := shadowTime("2026-12-12T10:00:00Z")
+			land.EndedAt = &ended
+			w.baseDates[shadowBaseCommit] = shadowTime("2026-12-12T09:30:00Z")
+			return w
+		}, []string{"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test"}},
+		{"a-group-that-holds-every-ready-pull-request", func(t *testing.T) *shadowWorld {
+			w := newShadowWorld(t)
+			w.groupSizes[shadowGroupID] = 3
+			return w
+		}, []string{"group e05a272a-0909-5a1f-8bbb-000000000001 holds 2 members, every ready pull request, below its size 3"}},
+		{"a-staging-on-the-fourteenth-day", func(t *testing.T) *shadowWorld {
+			w := newShadowWorld(t)
+			w.staging(shadowGroupStaging).StartedAt = shadowTime("2026-12-13T10:00:00Z")
+			w.groupOf(shadowGroupID).PassAt = shadowTime("2026-12-13T09:59:00Z")
+			return w
+		}, []string{"group e05a272a-0909-5a1f-8bbb-000000000001 holds 2 of size 2"}},
+		{"a-comment-edited-before-the-start", func(t *testing.T) *shadowWorld {
+			w := newShadowWorld(t)
+			w.comments[0].EditedAt = new(shadowTime("2026-12-24T10:45:00Z"))
+			return w
+		}, []string{"comment c-1 on INFRA-7964, written at 2026-12-24T10:30:00Z before the planted group 01a2a77e-4600-7000-8000-000000000002 started at 2026-12-24T11:00:00Z, names #104 and //c:c_test"}},
+		{"a-comment-on-the-second-page", func(t *testing.T) *shadowWorld {
+			w := newShadowWorld(t)
+			planted := w.comments[0]
+			w.comments = nil
+			for i := range 250 {
+				w.comments = append(w.comments, w.comment("other-"+strconv.Itoa(i), "2026-12-24T09:00:00Z", "a note on the rehearsal"))
+			}
+			w.comments = append(w.comments, planted)
+			return w
+		}, []string{"comment c-1 on INFRA-7964, written at 2026-12-24T10:30:00Z before the planted group 01a2a77e-4600-7000-8000-000000000002 started at 2026-12-24T11:00:00Z, names #104 and //c:c_test"}},
+		{"a-merge-bot-post-for-another-group-at-a-member-head", func(t *testing.T) *shadowWorld {
+			w := newShadowWorld(t)
+			w.journal = append(w.journal, dispatchJournalEntry{ID: 5, Staging: shadowLandStaging, Action: "success_posted", MainBefore: sha("c0c0"), Layers: []dispatchJournalLayer{},
+				IntendedAt: shadowTime("2026-12-24T10:21:00Z")})
+			external := "merge-bot-merge-5"
+			w.checks[sha("a1a1")] = []shadowCheckRun{{ID: 9, Name: "merge-bot", HeadSHA: sha("a1a1"), StartedAt: shadowTime("2026-12-24T10:21:00Z"), ExternalID: &external}}
+			return w
+		}, []string{"PASS: build-shadow"}},
+		{"a-second-run-that-builds-a-target-the-first-run-did-not", func(t *testing.T) *shadowWorld {
+			w := newShadowWorld(t)
+			g := shadowGroupStaging
+			s := w.staging(g)
+			setShadowPart(w, "mbb-0001-1-p1", func(r *buildPartRead) {
+				r.Exit = new(1)
+				r.BEP.Built = []string{shadowA, shadowB}
+				r.BEP.Failed = map[string]string{"//a:lib": "ANALYSIS_FAILURE: //a:lib does not compile"}
+			})
+			part := w.parts["mbb-0001-1-p1"]
+			part.targets = []shadowFailedTarget{{Label: "//a:lib", Status: "FAILED_TO_BUILD"}}
+			w.parts["mbb-0001-1-p1"] = part
+			s.Pushes[0].Build.Jobs[1].GroupExit = "1"
+			s.Pushes[0].Build.Result.Outcome = "failed"
+			name := "mbb-0001-2-p1"
+			w.parts[name] = shadowWorldPart{read: buildPartRead{Job: name, Exit: new(4), BaseFiles: shadowBaseFiles(), TestXML: map[string][]testCase{}, BEP: &bepRead{
+				Complete: true, Command: "test", Commit: s.SHA, Base: s.BaseSHA, Options: map[string]string{"remote_cache": shadowCache, "remote_upload_local_results": "true"},
+				Built: []string{"//a:lib"}, Failed: map[string]string{}, Tests: map[string]bepTest{},
+			}}}
+			intended := s.StartedAt.Add(2 * time.Minute)
+			recorded := intended.Add(10 * time.Minute)
+			s.Pushes = append(s.Pushes, buildPush{N: 2, Ref: "checks/staged-build/" + g + "/2", Reason: "second_run", IntendedAt: intended, SentAt: &intended,
+				Build: &buildService{Jobs: []buildJob{
+					{Name: "mbb-0001-2-plan", Run: "rk-mbb-0001-2-plan", Role: "plan", ManagerUID: "uid-mbb-0001-2-plan", End: "complete", Objects: []buildObject{}},
+					{Name: name, Run: "rk-" + name, Role: "part", Part: 1, ManagerUID: "uid-" + name, End: "complete", GroupExit: "4", Objects: []buildObject{}},
+				}, Result: &buildResult{Outcome: "passed", RecordedAt: &recorded}}, Named: []string{"//a:lib"}, NamedOf: new(1)})
+			members := []dispatchReportMember{}
+			for _, m := range s.Members {
+				members = append(members, dispatchReportMember{Number: m.Number, Head: m.Head})
+			}
+			w.reports[s.SHA] = append(w.reports[s.SHA], targetReportBatch{Run: g + "/2", Commit: s.SHA, Reports: []targetReport{},
+				Selection: &dispatchTargetSelection{Commit: s.SHA, Base: s.BaseSHA, Reached: []string{"//a:lib"}, Universe: []string{"//a:lib"}, NotSelected: []string{}, Members: members}})
+			return w
+		}, []string{
+			"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:lib",
+			"staging 01a2a77e-4500-7000-8000-000000000001: the bot gave passed (outcome passed, verdict passed)",
+		}},
+		{"a-first-run-whose-records-are-a-part-of-the-base-records", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldB(t)
+			w.resetMainRuns()
+			w.mainRun(1, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {"base-b", "another-b"}})
+			return w
+		}, []string{"//b:b_test: first run failed, second run not run, train failed, base match yes"}},
+		{"a-comment-with-no-break-spaces", func(t *testing.T) *shadowWorld {
+			w := newShadowWorld(t)
+			w.comments[0].Body = "Planted break for the rehearsal:\u00a0#104\u00a0makes\u00a0//c:c_test\u00a0fail."
+			return w
+		}, []string{shadowCommentLine}},
+		{"a-day-whose-first-row-has-no-tester", func(t *testing.T) *shadowWorld {
+			w := newShadowWorld(t)
+			const id = "01a2a77e-4300-7000-8000-000000000003"
+			ended := shadowTime("2026-12-24T09:00:00Z")
+			w.stagings = append([]shadowStaging{{
+				buildStaging: buildStaging{ID: id, BaseSHA: sha("9f9f"), SHA: sha("d1d1"), Tree: sha("8e8e"), StartedAt: shadowTime("2026-12-24T08:00:00Z"), EndedAt: &ended,
+					Verdict: "passed", Tester: "github", Members: []goalMember{{Number: 99, Head: sha("a9a9")}}},
+				GroupID: "e05a272a-0909-5a1f-8bbb-000000000003", Left: []dispatchStagingLeft{},
+			}}, w.stagings...)
+			w.noTester[id] = true
+			return w
+		}, []string{"group e05a272a-0909-5a1f-8bbb-000000000001 holds 2 of size 2"}},
+		{"a-flaky-test-in-a-failed-second-run-and-train-part", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldC(t)
+			w.resetPushes(shadowGroupStaging)
+			w.firstRunB(1)
+			w.push(shadowGroupStaging, 2, "second_run", []string{shadowA, shadowB}, 1, map[string]string{shadowA: "FAILED", shadowB: "FLAKY"},
+				map[string][]string{shadowA: {"new-a"}, shadowB: {"flaky-b"}})
+			w.trainRun(map[string]string{shadowA: "FAILED", shadowB: "FLAKY"}, map[string]string{shadowA: "new-a"})
+			w.train[0].logs[shadowB] = []shadowTrainLog{
+				{path: "test_attempts/attempt_1.log", text: "flaky-b", status: "FAILED", run: 1, shard: 1, attempt: 1},
+				{path: "test.log", text: "flaky-b", status: "PASSED", run: 1, shard: 1, attempt: 2},
+			}
+			return w
+		}, []string{"the train's full run gives failed: new failures //a:a_test, //b:b_test"}},
+		{"a-train-record-with-workspace-paths", func(t *testing.T) *shadowWorld {
+			const record = "<workspace>/b/b_test.sh: assertion failed"
+			w := newShadowWorldD(t)
+			w.resetMainRuns()
+			w.mainRun(1, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {record}})
+			w.resetPushes(shadowGroupStaging)
+			w.push(shadowGroupStaging, 1, "first", nil, 0, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {record}})
+			w.train[0].logs[shadowB] = []shadowTrainLog{failedLog("/work/legion/b/b_test.sh: assertion failed")}
+			w.train[0].workspace = "/work/legion"
+			return w
+		}, []string{"the train's full run gives passed: new failures none"}},
+		{"a-biome-output-test", func(t *testing.T) *shadowWorld {
+			const record = "b/probe.ts:1:26 lint/suspicious/noExplicitAny\n\n  × Unexpected any. Specify a different type."
+			w := newShadowWorldD(t)
+			query := slices.Clone(shadowQuery)
+			query[2].Tags = []string{"biome-output"}
+			w.queries[shadowGroupCommit] = query
+			w.resetMainRuns()
+			w.mainRun(1, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {record}})
+			w.resetPushes(shadowGroupStaging)
+			w.push(shadowGroupStaging, 1, "first", nil, 0, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {record}})
+			w.train[0].logs[shadowB] = []shadowTrainLog{failedLog("b/probe.ts:1:26 lint/suspicious/noExplicitAny ━━━━━━━━━━\n\n" +
+				"  × Unexpected any. Specify a different type.\n\n" +
+				"Checked 1 file in 5ms. No fixes applied.\nFound 1 error.\n" +
+				"check ━━━━━━━━━━\n\n  × Some errors were emitted while running checks.")}
+			return w
+		}, []string{"the train's full run gives passed: new failures none"}},
+		{"train-labels-with-the-main-repository-prefix", func(t *testing.T) *shadowWorld {
+			w := newShadowWorld(t)
+			w.train[0].labels = []string{"@@//a:a_test", "@@//b:b_test"}
+			return w
+		}, []string{"the train's full run gives passed: new failures none"}},
+		{"two-stagings-at-the-planted-commit-with-the-staging-ids", func(t *testing.T) *shadowWorld {
+			w := newShadowWorld(t)
+			w.plantedRetry()
+			w.extra = []string{"--group-staging", shadowGroupStaging, "--planted-staging", shadowPlantedStaging}
+			return w
+		}, []string{
+			"staging 01a2a77e-4600-7000-8000-000000000002: the second run runs exactly its target set //c:c_test",
+			"comment c-1 on INFRA-7964, written at 2026-12-24T10:30:00Z before the planted group 01a2a77e-4600-7000-8000-000000000002 started at 2026-12-24T11:00:00Z, names #104 and //c:c_test",
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := readFixture[map[string]any](t, "build-shadow", "pass")
-			if tc.edit != nil {
-				tc.edit(r)
+			text := checkShadowWorld(t, tc.world(t), fixtureCase{tc.name, 0, "PASS: build-shadow"}, nil)
+			for _, want := range tc.want {
+				if !strings.Contains(text, want+"\n") {
+					t.Errorf("the output holds no line %q:\n%s", want, text)
+				}
 			}
-			code, text := replayRecord(t, "build-shadow", r)
-			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
-			checkVerdictLines(t, fixtureCase{tc.name, tc.code, tc.fault}, text, several)
+		})
+	}
+}
+
+// The live read lists Dispatch's stagings for the 14 UTC days that end on the day of the read,
+// the groups of each staging's start day and the day before, and the merge journal from the day
+// before the earlier start through the day of the read.
+func TestBuildShadowLiveReadsItsDays(t *testing.T) {
+	t.Parallel()
+	w := newShadowWorld(t)
+	code, text, record, served := w.live(t)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, text)
+	}
+	day := func(path, date string) string { return path + "?day=" + date + "&repo=acme%2Fwidgets" }
+	var want []string
+	for _, date := range []string{"2026-12-13", "2026-12-19", "2026-12-26"} {
+		want = append(want, day("/api/v2/merge-bot/staging", date))
+	}
+	for _, date := range []string{"2026-12-23", "2026-12-24", "2026-12-26"} {
+		want = append(want, day("/api/v2/merge-bot/journal", date))
+	}
+	want = append(want, day("/api/v2/merge-bot/groups", "2026-12-23"), day("/api/v2/merge-bot/groups", "2026-12-24"),
+		"/api/v2/issues/INFRA-7964/comments?limit=200&offset=0",
+		"/repos/acme/widgets/actions/runs?created=2026-12-24T10%3A00%3A00Z..2026-12-26T11%3A59%3A59Z&page=1&per_page=100")
+	for _, read := range want {
+		if !slices.Contains(served.reads, read) {
+			t.Errorf("no read of %s: %q", read, served.reads)
+		}
+	}
+	ended := func(date string) string {
+		return "/api/v2/merge-bot/staging?by=ended&day=" + date + "&repo=acme%2Fwidgets"
+	}
+	for _, read := range []string{"/repos/acme/widgets/commits/" + shadowBaseCommit + "?", ended("2026-12-23"), ended("2026-12-26")} {
+		if !slices.Contains(served.reads, read) {
+			t.Errorf("no read of %s, the base commit's date and the stagings that ended from it through the read: %q", read, served.reads)
+		}
+	}
+	for _, read := range []string{day("/api/v2/merge-bot/staging", "2026-12-12"), day("/api/v2/merge-bot/journal", "2026-12-22"), ended("2026-12-22")} {
+		if slices.Contains(served.reads, read) {
+			t.Errorf("a read of %s, outside the days the check reads", read)
+		}
+	}
+	b, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded struct {
+		ReadAt      string   `json:"read_at"`
+		StagingDays []string `json:"staging_days"`
+	}
+	if err := json.Unmarshal(b, &recorded); err != nil {
+		t.Fatal(err)
+	}
+	if recorded.ReadAt != "2026-12-26T12:00:00Z" || len(recorded.StagingDays) != 14 || recorded.StagingDays[0] != "2026-12-26" || recorded.StagingDays[13] != "2026-12-13" {
+		t.Errorf("the record holds read_at %q and staging days %q, want 2026-12-26T12:00:00Z and the 14 days from 2026-12-26 back to 2026-12-13", recorded.ReadAt, recorded.StagingDays)
+	}
+	if creates := slices.DeleteFunc(slices.Clone(served.stub.calls), func(call string) bool { return !strings.HasPrefix(call, "gcloud logging read") }); len(creates) != 3 {
+		t.Errorf("%d audit reads, want one for each of the three pushes: %q", len(creates), creates)
+	}
+	generation := func(job, object string) string {
+		for _, s := range w.stagings {
+			for _, p := range s.Pushes {
+				if p.Build == nil {
+					continue
+				}
+				for _, j := range p.Build.Jobs {
+					for _, o := range j.Objects {
+						if j.Name == job && o.Name == object {
+							return strconv.FormatInt(o.Generation, 10)
+						}
+					}
+				}
+			}
+		}
+		t.Fatalf("the world serves no object %s of Job %s", object, job)
+		return ""
+	}
+	for _, call := range []string{
+		"gcloud storage cat gs://build-objects/out/legion/rk-mbb-0001-1-p1/bep.json#" + generation("mbb-0001-1-p1", "bep.json"),
+		"gcloud storage cat gs://build-objects/out/legion/rk-mbb-0002-1-p2/failed-targets.json#" + generation("mbb-0002-1-p2", "failed-targets.json"),
+		// The planted group's second run tests //c:c_test alone, so its part 1 tested nothing and
+		// stored a bep.json of 0 bytes, which is read at its generation like any other object.
+		"gcloud storage cat gs://build-objects/out/legion/rk-mbb-0002-2-p1/bep.json#" + generation("mbb-0002-2-p1", "bep.json"),
+	} {
+		if !slices.Contains(served.stub.calls, call) {
+			t.Errorf("no storage read %q: %q", call, served.stub.calls)
+		}
+	}
+}
+
+// A recording whose evidence was not read never passes.
+func TestBuildShadowRecordThatReadNothingIsUnknown(t *testing.T) {
+	t.Parallel()
+	_, _, record, _ := newShadowWorld(t).live(t)
+	b, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, key string
+		value     any
+		want      string
+	}{
+		{"no stagings", "stagings", nil, "UNKNOWN: the recording: stagings is absent"},
+		{"no train part", "train", []any{}, "UNKNOWN: no train run was read"},
+		{"no comments", "comments", nil, "UNKNOWN: the comments of INFRA-7964 were not read"},
+		{"no groups", "groups", nil, "UNKNOWN: Dispatch's groups were not read"},
+		{"no journal", "journal", nil, "UNKNOWN: the bot's merge journal was not read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var r map[string]any
+			if err := json.Unmarshal(b, &r); err != nil {
+				t.Fatal(err)
+			}
+			if tc.value == nil {
+				delete(r, tc.key)
+			} else {
+				r[tc.key] = tc.value
+			}
+			code, text := replayShadowRecord(t, r)
+			checkResult(t, fixtureCase{tc.name, 3, tc.want}, code, text)
+		})
+	}
+}
+
+func replayShadowRecord(t *testing.T, r map[string]any) (code int, text string) {
+	t.Helper()
+	defer func() {
+		if p := recover(); p != nil {
+			t.Errorf("the replay panicked: %v", p)
+			code, text = -1, ""
+		}
+	}()
+	return replayRecord(t, "build-shadow", r)
+}
+
+// A recording is read as strictly as the live read: a key it lacks, a null outside a pointer, too
+// few staging days or an issue that is no issue key reads UNKNOWN, never a judgement of nothing.
+func TestBuildShadowRecordGapsAreUnknown(t *testing.T) {
+	t.Parallel()
+	sized := func(t *testing.T) *shadowWorld {
+		w := newShadowWorld(t)
+		w.groupSizes[shadowGroupID] = 3
+		return w
+	}
+	for _, tc := range []struct {
+		name  string
+		world func(*testing.T) *shadowWorld
+		edit  func(map[string]any)
+		code  int
+		one   bool
+		want  string
+	}{
+		{"no staging days", newShadowWorld, func(r map[string]any) { delete(r, "staging_days") }, 3, false, "UNKNOWN: the recording: staging_days is absent"},
+		{"thirteen staging days", newShadowWorld, func(r map[string]any) { r["staging_days"] = r["staging_days"].([]any)[:13] }, 3, false,
+			"UNKNOWN: Dispatch's stagings of 2026-12-13 were not read"},
+		{"no runs of main", newShadowWorldB, func(r map[string]any) { delete(r, "main_runs") }, 3, false, "UNKNOWN: the recording: main_runs is absent"},
+		{"a group below its size with no members", sized, func(r map[string]any) {
+			recordDelete(r, "members", "groups", 0)
+			recordDelete(r, "left_out", "groups", 0)
+		}, 3, false, "UNKNOWN: the recording: groups[0].members is absent"},
+		{"a staging with no start", newShadowWorld, func(r map[string]any) { recordDelete(r, "started_at", "stagings", 0) }, 3, false,
+			"UNKNOWN: the recording: stagings[0].started_at is absent"},
+		{"a part with null tests", newShadowWorldB, func(r map[string]any) {
+			bep := stackValue(r, "pushes", 0, "evidence", "parts", 0, "bep").(map[string]any)
+			bep["tests"], bep["failed"] = nil, map[string]any{shadowA: "not built"}
+		}, 3, false, "UNKNOWN: the recording: pushes[0].evidence.parts[0].bep.tests is null, and only a pointer takes null"},
+		{"a part with no exit", newShadowWorldB, func(r map[string]any) { stackSet(r, nil, "pushes", 0, "evidence", "parts", 0, "exit") }, 3, true,
+			"UNKNOWN: run " + shadowGroupStaging + "/1: part mbb-0001-1-p1's Bazel exit was not read"},
+		{"a comment written at the start", newShadowWorld, func(r map[string]any) { stackSet(r, "2026-12-24T11:00:00Z", "comments", 0, "created_at") }, 1, true,
+			"no comment on INFRA-7964 written before the planted group " + shadowPlantedStaging + " started at 2026-12-24T11:00:00Z names #104 and //c:c_test\n"},
+		{"an issue that is no issue key", newShadowWorld, func(r map[string]any) { r["issue"] = "not an issue" }, 3, false,
+			"UNKNOWN: the record's issue \"not an issue\" is no Dispatch issue key"},
+		{"a group staging that is no journal id", newShadowWorld, func(r map[string]any) { r["group_staging"] = "01a2a77e-4500" }, 3, true,
+			"UNKNOWN: the record's group_staging \"01a2a77e-4500\" is no journal id of a staging"},
+		{"one staging id for both groups", newShadowWorld, func(r map[string]any) {
+			r["group_staging"], r["planted_staging"] = shadowGroupStaging, shadowGroupStaging
+		}, 3, true,
+			"UNKNOWN: the record names staging " + shadowGroupStaging + " for both --group-staging and --planted-staging"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, _, record, _ := tc.world(t).live(t)
+			b, err := os.ReadFile(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var r map[string]any
+			if err := json.Unmarshal(b, &r); err != nil {
+				t.Fatal(err)
+			}
+			tc.edit(r)
+			code, text := replayShadowRecord(t, r)
+			fc := fixtureCase{tc.name, tc.code, tc.want}
+			checkResult(t, fc, code, text)
+			if tc.one {
+				checkVerdictLines(t, fc, text, nil)
+			}
+		})
+	}
+}
+
+// A target that no part built is excused only where the run's plan dropped it as incompatible; a
+// test suite that names a label outside the list of //... is unread. Each case adds one rule to the
+// list of //... at the group staging's commit (pushes[0], the group staging's first push) and
+// raises the query run's target count to match, so the rule it names is the only one that can
+// decide it. The control case keeps the same target out of the plan and FAILs.
+func TestBuildShadowCoverageReadsThePlanAndSuites(t *testing.T) {
+	t.Parallel()
+	addRule := func(r map[string]any, rule map[string]any) {
+		recordAppend(r, rule, "pushes", 0, "query")
+		stackSet(r, len(stackValue(r, "pushes", 0, "query").([]any)), "pushes", 0, "query_run", "targets")
+	}
+	macOnly := map[string]any{"label": "//x:mac_only", "class": "go_library", "tags": []any{}}
+	for _, tc := range []struct {
+		name string
+		edit func(map[string]any)
+		code int
+		want string
+	}{
+		{"incompatible-target-dropped-by-the-plan", func(r map[string]any) {
+			addRule(r, macOnly)
+			recordAppend(r, map[string]any{"label": "//x:mac_only", "reason": "incompatible"}, "pushes", 0, "evidence", "plan", "dropped")
+		}, 0, "PASS: build-shadow"},
+		{"incompatible-target-the-plan-did-not-drop", func(r map[string]any) { addRule(r, macOnly) }, 1,
+			"FAIL: run " + shadowGroupStaging + "/1: no part built //x:mac_only, a target of //...\n"},
+		{"suite-names-a-label-outside-the-list", func(r map[string]any) {
+			addRule(r, map[string]any{"label": "//x:suite", "class": "test_suite", "tags": []any{}, "tests": []any{"//y:gone_test"}})
+		}, 3, "UNKNOWN: run " + shadowGroupStaging + "/1: test suite //x:suite names //y:gone_test, which the list of //... does not hold\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, _, record, _ := newShadowWorld(t).live(t)
+			b, err := os.ReadFile(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var r map[string]any
+			if err := json.Unmarshal(b, &r); err != nil {
+				t.Fatal(err)
+			}
+			if got := stackValue(r, "pushes", 0, "staging"); got != shadowGroupStaging {
+				t.Fatalf("pushes[0] is a push of staging %v, not the group staging %s", got, shadowGroupStaging)
+			}
+			tc.edit(r)
+			code, text := replayShadowRecord(t, r)
+			fc := fixtureCase{tc.name, tc.code, tc.want}
+			checkResult(t, fc, code, text)
+			checkVerdictLines(t, fc, text, nil)
 		})
 	}
 }
@@ -276,52 +574,85 @@ func TestBuildShadowUnreadableRecordIsUnknown(t *testing.T) {
 
 func TestBuildShadowReplaySelectors(t *testing.T) {
 	t.Parallel()
+	_, _, record, _ := newShadowWorld(t).live(t)
+	_, _, withIDs, _ := newShadowWorld(t).live(t, "--group-staging", shadowGroupStaging, "--planted-staging", shadowPlantedStaging)
 	for _, tc := range []struct {
-		name  string
-		flags []string
-		code  int
-		want  string
+		name   string
+		record string
+		flags  []string
+		code   int
+		want   string
 	}{
-		{"same since", []string{"--since", "2026-12-24T09:00:00Z"}, 0, "PASS: build-shadow"},
-		{"same until in another zone", []string{"--until", "2026-12-24T13:00:00+01:00"}, 0, "PASS: build-shadow"},
-		{"another since", []string{"--since", "2026-12-24T08:00:00Z"}, 3, `--since "2026-12-24T08:00:00Z" differs from the recorded since`},
-		{"another until", []string{"--until", "2026-12-24T13:00:00Z"}, 3, `--until "2026-12-24T13:00:00Z" differs from the recorded until`},
-		{"another repository", []string{"--repo", "other/repo"}, 3, `--repo="other/repo" differs from recorded "acme/widgets"`},
-		{"another principal", []string{"--principal", "other@example.com"}, 3, `--principal "other@example.com" differs from the recorded principal`},
-		{"another prefix", []string{"--ref-prefix", "other/"}, 3, `--ref-prefix "other/" differs from the recorded ref-prefix`},
-		{"another objects source", []string{"--objects", "gs://other-bucket/out/legion/"}, 3, `--objects "gs://other-bucket/out/legion/" differs from the recorded objects`},
-		{"a session file", []string{"--session", "session.json"}, 2, "--session applies to a live run, not to --from-file"},
-		{"a query directory", []string{"--query-dir", "queries"}, 2, "--query-dir applies to a live run, not to --from-file"},
-		{"an invalid since", []string{"--since", "yesterday"}, 2, "--since must be an RFC 3339 time"},
+		{"same group", record, []string{"--group", shadowGroupCommit}, 0, "PASS: build-shadow"},
+		{"another group", record, []string{"--group", shadowOther}, 3, `--group "` + shadowOther + `" differs from the recorded group`},
+		{"another planted group", record, []string{"--planted", shadowOther}, 3, `--planted "` + shadowOther + `" differs from the recorded planted`},
+		{"another repository", record, []string{"--repo", "other/repo"}, 3, `--repo="other/repo" differs from recorded "acme/widgets"`},
+		{"another principal", record, []string{"--principal", "other@example.com"}, 3, `--principal "other@example.com" differs from the recorded principal`},
+		{"another objects source", record, []string{"--objects", "gs://other-bucket/out/legion/"}, 3, `--objects "gs://other-bucket/out/legion/" differs from the recorded objects`},
+		{"a train run", record, []string{"--train-run", shadowTrainRun}, 2, "--train-run applies to a live run, not to --from-file"},
+		{"a query directory", record, []string{"--query-dir", "queries"}, 2, "--query-dir applies to a live run, not to --from-file"},
+		{"an issue", record, []string{"--issue", "INFRA-1"}, 2, "--issue applies to a live run, not to --from-file"},
+		{"an invalid group", record, []string{"--group", "main"}, 2, "--group must be a 40-hex staging commit"},
+		{"the v155 window", record, []string{"--since", "2026-12-24T09:00:00Z"}, 2, "flag provided but not defined: -since"},
+		{"the v155 session file", record, []string{"--session", "s.json"}, 2, "flag provided but not defined: -session"},
+		// A staging id the live run did not take cannot choose evidence on a replay.
+		{"a group staging the record does not name", record, []string{"--group-staging", shadowGroupStaging}, 3,
+			`--group-staging "` + shadowGroupStaging + `" differs from the recorded group-staging ""`},
+		{"an invalid planted staging", record, []string{"--planted-staging", "main"}, 2, "--planted-staging must be the journal id of a staging, a UUIDv7"},
+		{"the same staging ids", withIDs, []string{"--group-staging", shadowGroupStaging, "--planted-staging", shadowPlantedStaging}, 0, "PASS: build-shadow"},
+		{"no staging ids on a record with them", withIDs, nil, 0, "PASS: build-shadow"},
+		{"another planted staging", withIDs, []string{"--planted-staging", shadowRetryStaging}, 3,
+			`--planted-staging "` + shadowRetryStaging + `" differs from the recorded planted-staging "` + shadowPlantedStaging + `"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			code, text := replayRecord(t, "build-shadow", readFixture[map[string]any](t, "build-shadow", "pass"), tc.flags...)
-			if code != tc.code || !strings.Contains(text, tc.want) {
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append([]string{"build-shadow", "--from-file", tc.record}, tc.flags...), &stdout, &stderr)
+			if text := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(text, tc.want) {
 				t.Errorf("exit %d with %q, want %d naming %q", code, text, tc.code, tc.want)
 			}
 		})
 	}
 }
 
-// v155's run line passes --repo, --since and --until. The command takes the test-branch prefix
-// from the journal, and refuses the run line until the reader gives what no record it reads holds.
 func TestBuildShadowLiveArguments(t *testing.T) {
 	t.Parallel()
-	runLine := []string{"build-shadow", "--repo", "cybermonklabs/legion", "--since", "2026-12-24T09:00:00Z", "--until", "2026-12-24T12:00:00Z"}
-	manager := []string{"--cluster", "build-cluster", "--project", "build-project", "--namespace", "builds-ns", "--principal", "dispatch@example.com"}
+	manager := []string{"--cluster", "build-cluster", "--project", "build-project", "--namespace", "builds-ns", "--principal", shadowPrincipal}
+	line := func(drop string, extra ...string) []string {
+		args := []string{"build-shadow", "--repo", "acme/widgets"}
+		for _, pair := range [][2]string{{"--group", shadowGroupCommit}, {"--planted", shadowPlantedCommit}, {"--train-run", shadowTrainRun}, {"--objects", stubObjects}, {"--query-dir", "q"}} {
+			if pair[0] != drop {
+				args = append(args, pair[0], pair[1])
+			}
+		}
+		if drop != "manager" {
+			args = append(args, manager...)
+		}
+		return append(args, extra...)
+	}
 	for _, tc := range []struct {
 		name string
 		args []string
 		want string
 	}{
-		{"the v155 run line", runLine, "--objects must be the gs:// prefix of the Jobs' objects"},
-		{"no objects source", append(slices.Concat(runLine, manager), "--session", "s.json", "--query-dir", "q"), "--objects must be the gs:// prefix of the Jobs' objects"},
-		{"no query directory", append(slices.Concat(runLine, manager), "--session", "s.json", "--objects", stubObjects), "build-shadow requires --query-dir"},
-		{"no build manager", append(slices.Clone(runLine), "--session", "s.json", "--objects", stubObjects, "--query-dir", "q"), "build-shadow requires --principal"},
-		{"a window that ends at its start", []string{"build-shadow", "--repo", "acme/widgets", "--since", "2026-12-24T09:00:00Z", "--until", "2026-12-24T09:00:00Z"}, "--until must be after --since"},
-		{"no since", []string{"build-shadow", "--repo", "acme/widgets", "--until", "2026-12-24T09:00:00Z"}, "--since must be the start of the first stage-mode group on the build service, RFC 3339"},
-		{"an invalid prefix", append(slices.Concat(runLine, manager), "--session", "s.json", "--objects", stubObjects, "--query-dir", "q", "--ref-prefix", "refs/heads/x/"), "--ref-prefix must name the build tester branch prefix"},
+		{"the v155 run line", []string{"build-shadow", "--repo", "cybermonklabs/legion", "--since", "2026-12-24T09:00:00Z", "--until", "2026-12-24T12:00:00Z"}, "flag provided but not defined: -since"},
+		{"no group", line("--group"), "--group must be a 40-hex staging commit: the staging commit of the group of the largest size"},
+		{"no planted group", line("--planted"), "--planted must be a 40-hex staging commit: the staging commit of the group with the planted break"},
+		{"a short group", line("--group", "--group", "5a5a5a5"), "--group must be a 40-hex staging commit"},
+		{"one commit twice", line("--planted", "--planted", shadowGroupCommit), "--group and --planted must name two different staging commits"},
+		{"no train run", line("--train-run"), "build-shadow requires --train-run, the gs:// URL of a run-record.json of the train's full run"},
+		{"a train run that is no gs:// URL", line("", "--train-run", "https://example.com/run-record.json"), "--train-run must be the gs:// URL of a run-record.json"},
+		{"one train run twice", line("", "--train-run", shadowTrainRun), "--train-run names gs://train-runs/out/legion/run-1/run-record.json twice"},
+		{"no objects source", line("--objects"), "--objects must be the gs:// prefix of the Jobs' objects"},
+		{"no query directory", line("--query-dir"), "build-shadow requires --query-dir"},
+		{"no build manager", line("manager"), "build-shadow requires --principal"},
+		{"an invalid issue", line("", "--issue", "infra 7964"), "--issue must name a Dispatch issue, such as INFRA-7964"},
+		{"an invalid prefix", line("", "--ref-prefix", "refs/heads/x/"), "--ref-prefix must name the build tester branch prefix"},
+		{"another group that is not hex", line("--group", "--group", strings.Repeat("g", 40)), "--group must be a 40-hex staging commit"},
+		{"a planted commit in capitals", line("--planted", "--planted", strings.ToUpper(shadowOther)), "--planted must be a 40-hex staging commit"},
+		{"a group staging that is no UUIDv7", line("", "--group-staging", "01a2a77e-4500-4000-8000-000000000001"), "--group-staging must be the journal id of a staging, a UUIDv7"},
+		{"a planted staging in capitals", line("", "--planted-staging", strings.ToUpper(shadowPlantedStaging)), "--planted-staging must be the journal id of a staging, a UUIDv7"},
+		{"one staging twice", line("", "--group-staging", shadowGroupStaging, "--planted-staging", shadowGroupStaging), "--group-staging and --planted-staging must name two different stagings"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -334,7 +665,7 @@ func TestBuildShadowLiveArguments(t *testing.T) {
 	}
 }
 
-func TestBuildShadowHelpGivesPurposeEvidenceExitsFlagsAndSessionShape(t *testing.T) {
+func TestBuildShadowHelpGivesPurposeEvidenceRulesAndExits(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	if code := run(t.Context(), []string{"build-shadow", "--help"}, &stdout, &stderr); code != 0 {
@@ -342,392 +673,166 @@ func TestBuildShadowHelpGivesPurposeEvidenceExitsFlagsAndSessionShape(t *testing
 	}
 	text := stdout.String() + stderr.String()
 	for _, want := range []string{
-		"stage-mode groups on the build service", "Evidence:", "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN",
-		"Session's record", "the merge train's session writes it", "-record-issue", "-record-artifact", "INFRA-7964", "merge-bot-record-json", `"train_merges"`, `"passed"`, `"failed"`, `"staging"`, `"cause"`, `"members"`, `"merged_stack"`,
-		"-since", "-until", "-session", "-objects", "-query-dir", "-ref-prefix", "-principal", "-cluster", "-project", "-namespace",
+		"the train's full run", "planted break", "Evidence:", "Rules:", "second run", "target set", "failure records", "named_of", "run-record.json", "artifacts",
+		"A FLAKY result counts as failed in a part that exits 1 or 3; in a train part that exits 0 it counts as passed, and a part of the bot's run that exits 0 beside it has no result.",
+		"comment", "INFRA-7964", "14 UTC days", "largest size", "every ready pull request", "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN",
+		"-group", "-planted", "-train-run", "-issue", "-objects", "-query-dir", "-ref-prefix", "-principal", "-cluster", "-project", "-namespace",
+		"-group-staging", "-planted-staging", "since one commit can have more than one staging",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("help omits %q:\n%s", want, text)
 		}
 	}
+	for _, gone := range []string{"-since", "-until", "-session", "-record-issue", "-record-artifact", "merged_stack"} {
+		if strings.Contains(text, gone) {
+			t.Errorf("help still names %q:\n%s", gone, text)
+		}
+	}
 	stdout.Reset()
 	stderr.Reset()
-	if code := run(t.Context(), []string{"--help"}, &stdout, &stderr); code != 0 || !strings.Contains(stderr.String(), "  build-shadow   Checks the bot's stage-mode groups on the build service") {
+	if code := run(t.Context(), []string{"--help"}, &stdout, &stderr); code != 0 || !strings.Contains(stderr.String(), "  build-shadow   Checks the bot's rehearsal on the build service") {
 		t.Errorf("top-level help (exit %d) lists no build-shadow purpose: %s", code, &stderr)
 	}
 }
 
-type shadowLive struct {
-	fixture buildShadowRecord
-	stub    *stubRunner
-	o       options
-	c       *apiClient
-	queries string
-	mu      sync.Mutex
-	reads   []string
-}
-
-// recordedStagingRoute is the staging route's answer that legion#15158's handler gave at 5088277b
-// for pass.json's stagings, recorded by a scratch test of that head. The scratch test recorded
-// placeholder sizes and digests for the objects; each object of a push takes the size and digest of
-// the bytes the stand-in serves for it, as the bot records them. Every other byte is the handler's.
-func recordedStagingRoute(t *testing.T, stagings []shadowStaging) []byte {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "build-shadow", "staging-route-5088277b.json"))
-	if err != nil {
-		t.Fatal(err)
+// Spec R3: the checker's code names no bucket, workflow, identity, Job name or operator: each
+// location comes from a flag. scanLocations reads every production Go file of a directory line by
+// line and leaves out the import block, whose paths name Go modules, not locations the check reads.
+// The controls run through that same file list: a temporary directory holds one planted file of
+// each kind, which the scan must report with exactly its pattern; a test file, prose that names the
+// gs:// scheme alone and an import path, which it must not report; and each allowed line of
+// GitHub's workflow directory, which it allows only in the file its allowance names. The scan of
+// the package then reports nothing, and it must have read the package's production files.
+func TestBuildShadowCodeNamesNoLocation(t *testing.T) {
+	t.Parallel()
+	const imported = "package main\n\nimport (\n\t\"github.com/sjawhar/envoy/clock\"\n)\n\n"
+	const workflowPath = `func workflowPath(name string) string { return ".github/workflows/" + name }`
+	const inputsHelp = "out .github/workflows/ and test files, and also such a name whose link leaves the checkout."
+	const inputsScan = `if strings.HasPrefix(candidate, ".github/") && !strings.HasPrefix(candidate, ".github/workflows/") && !executedScript(candidate) && !executedTest(candidate) {`
+	planted := map[string]string{
+		"bucket.go":          "package main\n\nconst objects = \"gs://build-objects/out/\"\n",
+		"identity.go":        "package main\n\nconst who = \"dispatch@build-project.iam.gserviceaccount.com\"\n",
+		"member.go":          "package main\n\nconst member = \"build-project.svc.id.goog[builds/dispatch]\"\n",
+		"workflow_dir.go":    "package main\n\nconst dir = \".github/workflows/\"\n",
+		"workflow_file.go":   "package main\n\nconst workflow = \"ci.yaml\"\n",
+		"job.go":             "package main\n\nconst job = \"mbb-\" + key\n",
+		"repo.go":            "package main\n\nconst repo = \"cybermonklabs/legion\"\n",
+		"operator.go":        "package main\n\nconst who = \"sjawhar\"\n",
+		"after_imports.go":   imported + "const who = \"sjawhar\"\n",
+		"imports_only.go":    imported + "const who = \"\"\n",
+		"prose.go":           "package main\n\nvar errObjects = errors.New(\"--objects must be the gs:// prefix of the Jobs' objects\")\n",
+		"planted_test.go":    "package main\n\nconst objects = \"gs://build-objects/out/\"\n",
+		"commands.go":        "package main\n\n" + workflowPath + "\n",
+		"executed_inputs.go": "package main\n\nconst help = `\n" + inputsHelp + "\n`\n\nfunc scan() {\n\t" + inputsScan + "\n\t}\n}\n",
+		"workflow_path.go":   "package main\n\n" + workflowPath + "\n",
+		"inputs_help.go":     "package main\n\nconst help = `\n" + inputsHelp + "\n`\n",
+		"inputs_scan.go":     "package main\n\nfunc scan() {\n\t" + inputsScan + "\n\t}\n}\n",
 	}
-	served := map[string]buildObject{}
-	for _, s := range stagings {
-		for _, p := range s.Pushes {
-			if p.Build == nil {
-				continue
-			}
-			for _, job := range p.Build.Jobs {
-				for _, o := range job.Objects {
-					served[job.Name+" "+o.Name] = o
-				}
-			}
-		}
+	want := map[string][]string{
+		"bucket.go":        {`gs://[a-z0-9]`},
+		"identity.go":      {`\.iam\.gserviceaccount\.com`},
+		"member.go":        {`svc\.id\.goog`},
+		"workflow_dir.go":  {`\.github/workflows/`},
+		"workflow_file.go": {`[A-Za-z0-9_-]\.ya?ml\b`},
+		"job.go":           {`mb[bm]-`},
+		"repo.go":          {`cybermonklabs`},
+		"operator.go":      {`sjawhar`},
+		"after_imports.go": {`sjawhar`},
+		"workflow_path.go": {`\.github/workflows/`},
+		"inputs_help.go":   {`\.github/workflows/`},
+		"inputs_scan.go":   {`\.github/workflows/`},
 	}
-	type object = map[string]json.RawMessage
-	decode := func(raw json.RawMessage, v any) {
-		t.Helper()
-		if err := json.Unmarshal(raw, v); err != nil {
+	dir := t.TempDir()
+	for name, text := range planted {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	var answer object
-	var answerStagings []object
-	decode(raw, &answer)
-	decode(answer["stagings"], &answerStagings)
-	objects := 0
-	for _, s := range answerStagings {
-		var pushes []object
-		decode(s["pushes"], &pushes)
-		for _, p := range pushes {
-			if p["build"] == nil {
-				continue
-			}
-			var build object
-			var jobs []object
-			decode(p["build"], &build)
-			decode(build["jobs"], &jobs)
-			for _, job := range jobs {
-				var name string
-				var list []object
-				decode(job["name"], &name)
-				decode(job["objects"], &list)
-				for _, o := range list {
-					var objectName string
-					decode(o["name"], &objectName)
-					stored, ok := served[name+" "+objectName]
-					if !ok {
-						t.Fatalf("the recorded answer names object %s of Job %s, which pass.json does not hold", objectName, name)
-					}
-					o["size"], o["sha256"] = mustJSON(t, stored.Size), mustJSON(t, stored.SHA256)
-					objects++
-				}
-				job["objects"] = mustJSON(t, list)
-			}
-			build["jobs"] = mustJSON(t, jobs)
-			p["build"] = mustJSON(t, build)
+	found, read := scanLocations(t, dir)
+	if read != 16 {
+		t.Fatalf("UNKNOWN: the scan read %d of the 16 planted production files", read)
+	}
+	for name := range planted {
+		if !slices.Equal(found[name], want[name]) {
+			t.Errorf("the scan reports %q in the planted %s, want %q", found[name], name, want[name])
 		}
-		s["pushes"] = mustJSON(t, pushes)
 	}
-	if objects == 0 {
-		t.Fatal("the recorded answer holds no object of a push, so this stand-in serves nothing to check")
+	found, read = scanLocations(t, ".")
+	if read < 50 {
+		t.Fatalf("UNKNOWN: the scan read %d production files of the package, and the package holds at least 50", read)
 	}
-	answer["stagings"] = mustJSON(t, answerStagings)
-	return mustJSON(t, answer)
+	for name, patterns := range found {
+		t.Errorf("%s names %q", name, patterns)
+	}
 }
 
-// servedGroups answers Dispatch's groups route for day in the shape of legion#15158's handler at
-// 5088277b: each group under the day of the pass that formed it.
-func servedGroups(groups []shadowGroupMode, day string) map[string]any {
-	served := []map[string]any{}
-	for _, g := range groups {
-		if g.PassAt.UTC().Format("2006-01-02") != day {
+func scanLocations(t *testing.T, dir string) (found map[string][]string, read int) {
+	t.Helper()
+	forbidden := []*regexp.Regexp{
+		regexp.MustCompile(`gs://[a-z0-9]`),
+		regexp.MustCompile(`\.iam\.gserviceaccount\.com`),
+		regexp.MustCompile(`svc\.id\.goog`),
+		regexp.MustCompile(`\.github/workflows/`),
+		regexp.MustCompile(`[A-Za-z0-9_-]\.ya?ml\b`),
+		regexp.MustCompile(`mb[bm]-`),
+		regexp.MustCompile(`cybermonklabs`),
+		regexp.MustCompile(`sjawhar`),
+	}
+	type allowance struct {
+		file, pattern string
+		line          *regexp.Regexp
+		reason        string
+	}
+	allowed := []allowance{
+		{"commands.go", `\.github/workflows/`, regexp.MustCompile(`^func workflowPath\(name string\) string \{ return "\.github/workflows/" \+ name \}$`),
+			"GitHub's required workflow directory joined with the caller's configured file name"},
+		{"executed_inputs.go", `\.github/workflows/`, regexp.MustCompile(`^out \.github/workflows/ and test files, `),
+			"the help names the standard directory that the scan leaves out"},
+		{"executed_inputs.go", `\.github/workflows/`, regexp.MustCompile(`^if strings\.HasPrefix\(candidate, "\.github/"\) && !strings\.HasPrefix\(candidate, "\.github/workflows/"\) && `),
+			"the standard directory left out of a scan"},
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found = map[string][]string{}
+	for _, file := range files {
+		name := filepath.Base(file)
+		if strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		served = append(served, map[string]any{"id": g.ID, "pass_at": g.PassAt, "judgement": 7, "base_sha": sha("b0b0"), "members": []any{},
-			"size": 2, "left_out": []any{}, "mode": g.Mode, "waits": nil})
-	}
-	return map[string]any{"groups": served}
-}
-
-// newShadowLive serves build-shadow's pass.json through stand-ins for Dispatch, GitHub, the audit
-// log, the objects, git, the query files and the session file. answer may serve a read first.
-func newShadowLive(t *testing.T, answer func(w http.ResponseWriter, r *http.Request) bool) *shadowLive {
-	t.Helper()
-	l := &shadowLive{fixture: readFixture[buildShadowRecord](t, "build-shadow", "pass"), stub: &stubRunner{objects: map[string][]byte{}}}
-	dir := t.TempDir()
-	l.queries = filepath.Join(dir, "queries")
-	if err := os.Mkdir(l.queries, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	var audit [][]buildAuditCreate
-	batches := map[string][]targetReportBatch{}
-	for _, g := range l.fixture.Groups {
-		s := l.fixture.Stagings[slices.IndexFunc(l.fixture.Stagings, func(s shadowStaging) bool { return s.ID == g.Staging })]
-		push := s.Pushes[slices.IndexFunc(s.Pushes, func(p buildPush) bool { return p.N == g.Push })]
-		l.stub.addParts(t, push.Build, g.Evidence.Parts, s.SHA, s.BaseSHA)
-		l.stub.addPlan(t, push.Build, g.Evidence.Plan)
-		audit = append(audit, g.Evidence.Audit)
-		batches[s.SHA] = g.Batches
-		scratch := t.TempDir()
-		for from, to := range map[string]string{writeQueryFile(t, scratch, g.Query): s.SHA + ".jsonl", writeQueryRun(t, scratch, g.QueryRun): s.SHA + ".json"} {
-			if err := os.Rename(from, filepath.Join(l.queries, to)); err != nil {
-				t.Fatal(err)
-			}
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	l.stub.audit = auditEntries(audit...)
-	stagings := recordedStagingRoute(t, l.fixture.Stagings)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		l.mu.Lock()
-		l.reads = append(l.reads, r.URL.Path+"?"+r.URL.RawQuery)
-		l.mu.Unlock()
-		if answer != nil && answer(w, r) {
-			return
-		}
-		q := r.URL.Query()
-		encode := func(v any) { _ = json.NewEncoder(w).Encode(v) }
-		switch path := r.URL.Path; {
-		case path == "/api/v2/merge-bot/staging" && q.Get("repo") == "acme/widgets" && q.Get("day") == "2026-12-24":
-			_, _ = w.Write(stagings)
-		case path == "/api/v2/merge-bot/groups" && q.Get("repo") == "acme/widgets":
-			l.mu.Lock()
-			groups := servedGroups(l.fixture.GroupModes, q.Get("day"))
-			l.mu.Unlock()
-			encode(groups)
-		case path == "/api/v2/merge-bot/journal" && q.Get("repo") == "acme/widgets":
-			encode(map[string]any{"entries": []any{}})
-		case path == "/api/v2/merge-bot/journal" && q.Get("repo") == "acme/stack-test" && q.Get("day") == "2026-12-23":
-			encode(map[string]any{"entries": l.fixture.TestStack.Journal})
-		case path == "/api/v2/merge-bot/journal" && q.Get("repo") == "acme/stack-test":
-			encode(map[string]any{"entries": []any{}})
-		case path == "/api/v2/merge-bot/target-reports" && q.Get("repo") == "acme/widgets" && batches[q.Get("commit")] != nil:
-			encode(map[string]any{"batches": batches[q.Get("commit")]})
-		case path == "/repos/acme/widgets/actions/runs":
-			_, _ = fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
-		case strings.HasPrefix(path, "/repos/acme/widgets/commits/") && strings.HasSuffix(path, "/check-runs") && q.Get("check_name") == "merge-bot":
-			_, _ = fmt.Fprint(w, `{"total_count":0,"check_runs":[]}`)
-		case strings.HasPrefix(path, "/repos/acme/stack-test/pulls/"):
-			i := slices.IndexFunc(l.fixture.TestStack.Pulls, func(p stackPull) bool { return path == fmt.Sprintf("/repos/acme/stack-test/pulls/%d", p.Number) })
-			if i < 0 {
-				http.NotFound(w, r)
-				return
+		read++
+		imports := false
+		for n, line := range strings.Split(string(b), "\n") {
+			if line == "import (" {
+				imports = true
+				continue
 			}
-			p := l.fixture.TestStack.Pulls[i]
-			encode(map[string]any{"number": p.Number, "node_id": p.NodeID, "created_at": p.CreatedAt, "merged_at": p.MergedAt,
-				"merge_commit_sha": p.MergeCommitSHA, "head": map[string]any{"sha": p.Head}, "user": map[string]any{"login": p.Author}, "stack": p.Stack})
-		default:
-			t.Errorf("unexpected read %s", r.URL)
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(server.Close)
-	// The stand-in serves the test repository's stack on its own host, so the session links it there.
-	host := strings.TrimPrefix(server.URL, "http://")
-	l.fixture.GitHubHost = host
-	l.fixture.Session.MergedStack = "https://" + host + "/acme/stack-test/pull/12"
-	session := filepath.Join(dir, "session.json")
-	if err := os.WriteFile(session, []byte(recordJSON(t, l.fixture.Session)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	l.o = options{
-		repo: "acme/widgets", since: "2026-12-24T09:00:00Z", until: "2026-12-24T12:00:00Z", session: session, queryDir: l.queries,
-		objects: stubObjects, refPrefix: "checks/staged-build/", principal: l.fixture.Principal,
-		cluster: "build-cluster", project: "build-project", namespace: "builds-ns", command: l.stub.run,
-	}
-	l.c = &apiClient{http: server.Client(), github: server.URL, dispatch: server.URL}
-	return l
-}
-
-func (l *shadowLive) collect(t *testing.T) (*buildShadowRecord, error) {
-	t.Helper()
-	var got buildShadowRecord
-	err := collectBuildShadow(t.Context(), l.c, l.o, &got)
-	return &got, err
-}
-
-// The live collector reads Dispatch, GitHub, the audit log, the objects, git and the query files
-// through their stand-ins, and gives back the recorded fixture that the from-file cases plant
-// faults in.
-func TestBuildShadowCollectsLiveEvidence(t *testing.T) {
-	l := newShadowLive(t, nil)
-	got, err := l.collect(t)
-	if err != nil {
-		t.Fatalf("collect: %v\ncalls: %q", err, l.stub.calls)
-	}
-	l.fixture.Objects = stubObjects
-	if want, have := recordJSON(t, l.fixture), recordJSON(t, got); want != have {
-		t.Fatalf("the live read differs from the recorded fixture:\nwant %s\nhave %s", want, have)
-	}
-	if out := checkBuildShadow(got, l.o); len(out.failures)+len(out.unknown) != 0 {
-		t.Fatalf("live read does not pass: %q %q", out.failures, out.unknown)
-	}
-	for _, want := range []string{
-		"/api/v2/merge-bot/groups?day=2026-12-23&repo=acme%2Fwidgets",
-		"/api/v2/merge-bot/journal?day=2026-12-23&repo=acme%2Fwidgets",
-		"/api/v2/merge-bot/journal?day=2026-12-25&repo=acme%2Fwidgets",
-		"/api/v2/merge-bot/journal?day=2026-12-22&repo=acme%2Fstack-test",
-		"/repos/acme/widgets/actions/runs?branch=checks%2Fstaged-build%2F" + shadowFailed + "%2F1&page=1&per_page=100",
-		"/repos/acme/widgets/commits/" + sha("a4a4") + "/check-runs?check_name=merge-bot&filter=all&page=1&per_page=100",
-	} {
-		if !slices.Contains(l.reads, want) {
-			t.Errorf("no read of %s: %q", want, l.reads)
-		}
-	}
-	creates := slices.DeleteFunc(slices.Clone(l.stub.calls), func(call string) bool { return !strings.HasPrefix(call, "gcloud logging read") })
-	if len(creates) != 2 {
-		t.Fatalf("%d audit reads, want one for each of the two pushes: %q", len(creates), l.stub.calls)
-	}
-	for _, want := range []string{`resource.labels.cluster_name="build-cluster"`, `"batch/v1/namespaces/builds-ns/jobs/mbb-01a2a77e-1-m4n5p6-p2"`, `timestamp>="2026-12-24T11:00:00Z"`, "--project=build-project"} {
-		if !strings.Contains(creates[1], want) {
-			t.Errorf("audit read %q lacks %s", creates[1], want)
-		}
-	}
-}
-
-// A live read that cannot read its session file, the stagings, the bot's groups, the audit log or
-// a whole GitHub list gives no record to judge, so the command reads UNKNOWN. A group that Dispatch
-// lists twice has no one mode, so the groups are unreadable too.
-func TestBuildShadowLiveReadFailuresAreUnknown(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		answer  func(w http.ResponseWriter, r *http.Request) bool
-		session string
-		failOn  string
-		want    string
-	}{
-		{name: "a session file with an unknown key", session: `{"passed": ["x"], "judged": true}`, want: "judged"},
-		{name: "the audit log", failOn: "logging read", want: "exit status 1"},
-		{name: "a staging without its fields", answer: func(w http.ResponseWriter, r *http.Request) bool {
-			if r.URL.Path != "/api/v2/merge-bot/staging" {
-				return false
+			if imports {
+				imports = line != ")"
+				continue
 			}
-			_, _ = fmt.Fprint(w, `{"stagings":[{"id":"x"}]}`)
-			return true
-		}, want: "Dispatch staging for 2026-12-24"},
-		{name: "a partial list of merge-bot check runs", answer: func(w http.ResponseWriter, r *http.Request) bool {
-			if !strings.HasSuffix(r.URL.Path, "/check-runs") {
-				return false
-			}
-			_, _ = fmt.Fprint(w, `{"total_count":1,"check_runs":[]}`)
-			return true
-		}, want: "says 1 where the read enumerated 0"},
-		{name: "a group without its mode", answer: func(w http.ResponseWriter, r *http.Request) bool {
-			if r.URL.Path != "/api/v2/merge-bot/groups" {
-				return false
-			}
-			_, _ = fmt.Fprint(w, `{"groups":[{"id":"x","pass_at":"2026-12-23T10:00:00Z"}]}`)
-			return true
-		}, want: "Dispatch groups for 2026-12-23: groups[0].mode is absent"},
-		{name: "no list of groups", answer: func(w http.ResponseWriter, r *http.Request) bool {
-			if r.URL.Path != "/api/v2/merge-bot/groups" {
-				return false
-			}
-			_, _ = fmt.Fprint(w, `{"groups":null}`)
-			return true
-		}, want: "Dispatch groups for 2026-12-23: groups is null, and only a pointer takes null"},
-		{name: "a group listed on two days", answer: func(w http.ResponseWriter, r *http.Request) bool {
-			if r.URL.Path != "/api/v2/merge-bot/groups" {
-				return false
-			}
-			_, _ = fmt.Fprint(w, `{"groups":[{"id":"x","pass_at":"2026-12-23T10:00:00Z","mode":"stage"}]}`)
-			return true
-		}, want: "Dispatch groups for 2026-12-24 lists group x, which Dispatch groups for 2026-12-23 list too, so its mode is unread"},
-		{name: "a group listed twice on one day", answer: func(w http.ResponseWriter, r *http.Request) bool {
-			if r.URL.Path != "/api/v2/merge-bot/groups" {
-				return false
-			}
-			_, _ = fmt.Fprint(w, `{"groups":[{"id":"x","pass_at":"2026-12-23T10:00:00Z","mode":"stage"},{"id":"x","pass_at":"2026-12-23T10:00:00Z","mode":"land"}]}`)
-			return true
-		}, want: "Dispatch groups for 2026-12-23 lists group x twice, so its mode is unread"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			l := newShadowLive(t, tc.answer)
-			l.stub.failOn = tc.failOn
-			if tc.session != "" {
-				if err := os.WriteFile(l.o.session, []byte(tc.session), 0o600); err != nil {
-					t.Fatal(err)
+			line = strings.TrimSpace(line)
+			for _, f := range forbidden {
+				if !f.MatchString(line) {
+					continue
+				}
+				if i := slices.IndexFunc(allowed, func(a allowance) bool {
+					return a.file == name && a.pattern == f.String() && a.line.MatchString(line)
+				}); i >= 0 {
+					t.Logf("%s:%d: %s allowed: %s", file, n+1, f, allowed[i].reason)
+					continue
+				}
+				t.Logf("%s:%d: %s: %s", file, n+1, f, line)
+				if !slices.Contains(found[name], f.String()) {
+					found[name] = append(found[name], f.String())
 				}
 			}
-			if _, err := l.collect(t); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("collect gave %v, want an error naming %q", err, tc.want)
-			}
-		})
+		}
 	}
-}
-
-// The live read takes each group's mode from Dispatch's groups and reads the evidence of
-// stage-mode groups alone: a group the bot admitted in land mode gets no read of its evidence, and
-// a group with no mode makes the result UNKNOWN.
-func TestBuildShadowLiveReadsEachGroupsMode(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		group    string
-		mode     string
-		pushes   []string
-		failures []string
-		unknown  []string
-	}{
-		{"failed group admitted in land mode", "e05a272a-0909-5a1f-8bbb-08920930c938", "land", []string{shadowPassed + "/1"},
-			[]string{"the session's record names " + shadowFailed + " as a failed group, but the journal holds no stage-mode group " + shadowFailed + " on the build service from 2026-12-24T09:00:00Z to 2026-12-24T12:00:00Z"}, nil},
-		{"passed group with no mode", "efb01f24-12f8-5876-8e52-3a40fae0143c", "", []string{shadowFailed + "/1"},
-			nil, []string{"group efb01f24-12f8-5876-8e52-3a40fae0143c of staging " + shadowPassed + " records no mode, so whether it is a stage-mode group is unread"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			l := newShadowLive(t, nil)
-			l.mu.Lock()
-			i := slices.IndexFunc(l.fixture.GroupModes, func(g shadowGroupMode) bool { return g.ID == tc.group })
-			if i < 0 {
-				l.mu.Unlock()
-				t.Fatalf("pass.json names no group %s", tc.group)
-			}
-			l.fixture.GroupModes[i].Mode = tc.mode
-			l.mu.Unlock()
-			got, err := l.collect(t)
-			if err != nil {
-				t.Fatalf("collect: %v", err)
-			}
-			var pushes []string
-			for _, g := range got.Groups {
-				pushes = append(pushes, fmt.Sprintf("%s/%d", g.Staging, g.Push))
-			}
-			if !slices.Equal(pushes, tc.pushes) {
-				t.Errorf("read the evidence of pushes %q, want %q", pushes, tc.pushes)
-			}
-			out := checkBuildShadow(got, l.o)
-			if !slices.Equal(out.failures, tc.failures) || !slices.Equal(out.unknown, tc.unknown) {
-				t.Errorf("failures %q, unknowns %q: want %q and %q", out.failures, out.unknown, tc.failures, tc.unknown)
-			}
-		})
-	}
-}
-
-// A staging commit with no query file in --query-dir leaves the list of //... at it unread, so
-// only that run's coverage reads UNKNOWN.
-func TestBuildShadowMissingQueryFileIsUnknownForItsRun(t *testing.T) {
-	t.Parallel()
-	l := newShadowLive(t, nil)
-	if err := os.Remove(filepath.Join(l.queries, sha("6b6b")+".jsonl")); err != nil {
-		t.Fatal(err)
-	}
-	got, err := l.collect(t)
-	if err != nil {
-		t.Fatalf("collect: %v", err)
-	}
-	out := checkBuildShadow(got, l.o)
-	want := "run " + shadowFailed + "/1: no list of //... at its commit was given (--query-dir)"
-	if len(out.failures) != 0 || !slices.Equal(out.unknown, []string{want}) {
-		t.Fatalf("failures %q, unknowns %q: want no failure and the UNKNOWN %q alone", out.failures, out.unknown, want)
-	}
+	return found, read
 }

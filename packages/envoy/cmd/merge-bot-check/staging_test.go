@@ -49,6 +49,9 @@ func stagingPackageJobs(ci job, head string) []job {
 func TestStagingPackageJobsInRunAndWindow(t *testing.T) {
 	t.Parallel()
 	ciOK := job{ID: 80000, Name: "ci-ok", Status: "completed", Conclusion: "success", HeadSHA: windowSHA}
+	// The run's own conclusion does not decide (spec R21): a run that GitHub stopped after its jobs
+	// ended passes by the checks at its commit.
+	passesByItsChecks := map[string]bool{"stopped-run": true}
 	for _, tc := range []struct {
 		name string
 		edit func(*windowRun)
@@ -99,15 +102,16 @@ func TestStagingPackageJobsInRunAndWindow(t *testing.T) {
 				tc.edit(entry)
 			}
 			entry.JobsTotal = new(len(entry.Jobs))
+			entry.Checks = stagingChecksOf(t, entry.Jobs, windowSHA, entry.Run)
 			cache := *entry.BazelBEP
 			record := stagingRecord{
 				Run: entry.Run, ExpectedSHA: windowSHA, LatestAttempt: 1, Bot: &stagingBot,
 				Caches: map[string]stagingCache{"bazel-bep": cache, "bazel-bep-test-1": cache},
-				Jobs:   entry.Jobs, JobsTotal: entry.JobsTotal,
+				Jobs:   entry.Jobs, JobsTotal: entry.JobsTotal, Checks: entry.Checks,
 			}
 			o := options{actions: fixtureActions(t)}
 			for path, out := range map[string]result{"run": checkStaging(&record, o), "window": checkStagingWindow(&window, o)} {
-				if passed := len(out.failures)+len(out.unknown) == 0; passed != (tc.edit == nil) {
+				if passed := len(out.failures)+len(out.unknown) == 0; passed != (tc.edit == nil || passesByItsChecks[tc.name]) {
 					t.Errorf("%s: passed=%v, failures=%q, unknown=%q", path, passed, out.failures, out.unknown)
 				}
 			}
@@ -165,7 +169,7 @@ func TestStagingPackageJobArtifactsAndReplay(t *testing.T) {
 				artifacts[0].Name = bep.Name
 			}
 			live := stagingLiveHandler(t, fixture)
-			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			server := newStagingServer(t, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 				switch request.URL.Path {
 				case "/repos/acme/widgets/actions/runs/101/attempts/1/jobs":
 					_ = json.NewEncoder(writer).Encode(map[string]any{"total_count": total, "jobs": jobs})
@@ -378,7 +382,7 @@ func TestStagingSplitCacheCoversEachLeg(t *testing.T) {
 				fixture.Caches[tc.extra] = fixture.Caches[x86]
 			}
 			delete(fixture.Caches, tc.remove)
-			server := httptest.NewServer(stagingLiveHandler(t, fixture))
+			server := newStagingServer(t, stagingLiveHandler(t, fixture))
 			t.Cleanup(server.Close)
 			record := filepath.Join(t.TempDir(), "staging.json")
 			live := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101",
@@ -475,8 +479,8 @@ func TestStagingReplayAcceptsGitHubPostStepNumbers(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), []string{"staging", "--from-file", path}, &stdout, &stderr)
-	if code != 0 || stdout.String() != "PASS: staging\n" || stderr.Len() != 0 {
-		t.Fatalf("exit %d, stdout %q, stderr %q, want exit 0 and PASS: staging", code, &stdout, &stderr)
+	if code != 0 || stdout.String() != "listed checks at staging commit "+stagingChecksSHA+": ci-ok\nPASS: staging\n" || stderr.Len() != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q, want exit 0, the listed checks and PASS: staging", code, &stdout, &stderr)
 	}
 }
 
@@ -491,7 +495,7 @@ func TestStagingSplitLegNeedsItsOwnInvocation(t *testing.T) {
 		stdout string
 		stderr string
 	}{
-		{name: "each leg its own invocation", code: 0, stdout: "PASS: staging\n"},
+		{name: "each leg its own invocation", code: 0, stdout: "listed checks at staging commit " + stagingChecksSHA + ": ci-ok\nPASS: staging\n"},
 		{name: "x86 leg holds the arm64 invocation", reuse: true, code: 3,
 			stderr: "UNKNOWN: artifact bazel-bep-test-x86_64-1 repeats Bazel invocation arm64-invocation from artifact bazel-bep-test-arm64-1, so one leg's evidence stands in for another's\n"},
 	} {
@@ -554,6 +558,7 @@ func TestStagingNativeReplayNeedsTheJobCount(t *testing.T) {
 			record := stagingRecord{
 				Run: fixture.Run, ExpectedSHA: fixture.ExpectedSHA, LatestAttempt: 1, Bot: fixture.Bot,
 				Caches: map[string]stagingCache{"bazel-bep": evidence}, Jobs: tc.jobs, JobsTotal: tc.total,
+				Checks: stagingChecksOf(t, tc.jobs, fixture.ExpectedSHA, fixture.Run),
 			}
 			out := checkStaging(&record, options{actions: fixtureActions(t)})
 			found := slices.ContainsFunc(out.unknown, func(line string) bool { return tc.want != "" && strings.Contains(line, tc.want) })
@@ -642,10 +647,9 @@ func TestStagingReportsUnreadSplitCoverageOnARecordedPush(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", filepath.Join("testdata", "staging", "push-recorded-jobs.json")}, &stdout, &stderr)
 	want := []string{
-		"FAIL: run 49673787694 completed with failure, not success",
 		"FAIL: run 49673787694 actor is sjawhar-agent[bot] (329211056), not legion-implementer[bot] (343353655)",
 		"FAIL: run 49673787694 triggering_actor is sjawhar-agent[bot] (329211056), not legion-implementer[bot] (343353655)",
-		"FAIL: required job ci-ok (153051277099) completed with failure, not success",
+		"FAIL: listed check ci-ok failed at staging commit bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e: check run 153051277099 of App 15368 concluded failure",
 		"UNKNOWN: run 49673787694's record holds no job step evidence, so its split Bazel legs cannot be enumerated",
 	}
 	if got := strings.Split(strings.TrimSpace(stderr.String()), "\n"); code != 3 || stdout.Len() != 0 || !slices.Equal(got, want) {
@@ -670,7 +674,7 @@ func stagingRunJSON(t *testing.T, attempt int, actor, triggering map[string]any)
 func stagingRunStandIn(t *testing.T, fixture stagingRecord, attemptOne, latest map[string]any) *httptest.Server {
 	t.Helper()
 	live := stagingLiveHandler(t, fixture)
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return newStagingServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var answer map[string]any
 		switch r.URL.Path {
 		case "/repos/acme/widgets/actions/runs/101/attempts/1":
@@ -874,7 +878,10 @@ func TestStagingJudgesCacheUseByTheSharedCacheSetting(t *testing.T) {
 				}
 				var stdout, stderr bytes.Buffer
 				code := run(t.Context(), []string{"staging", "--from-file", path, "--actions-config", "testdata/staging/actions.json"}, &stdout, &stderr)
-				if text := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(text, tc.fault) {
+				text := stdout.String() + stderr.String()
+				if fixture == "window-pass" {
+					checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
+				} else if code != tc.code || !strings.Contains(text, tc.fault) {
 					t.Fatalf("exit=%d output=%q, want exit %d with %q", code, text, tc.code, tc.fault)
 				}
 			})
@@ -945,7 +952,7 @@ func TestStagingJudgesTheActorAgainstTheConfiguredBot(t *testing.T) {
 	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 	deliverer := runActor{Login: botLogin, ID: 90102}
 	fixture.Run.Actor, fixture.Run.TriggeringActor = &deliverer, &deliverer
-	server := httptest.NewServer(stagingLiveHandler(t, fixture))
+	server := newStagingServer(t, stagingLiveHandler(t, fixture))
 	defer server.Close()
 	live := func(t *testing.T, extra ...string) (int, string) {
 		t.Helper()

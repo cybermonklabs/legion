@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,7 +9,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -24,7 +22,7 @@ func sha256Hex(s string) string {
 // the issue's artifacts, and reads the SHA-256 and the bytes of its newest version.
 func TestSessionRecordFromDispatch(t *testing.T) {
 	t.Parallel()
-	const good = `{"passed":["s1"],"train_merges":{"2026-12-09":[]}}`
+	const good = `{"train_merges":{"2026-12-09":["2026-12-09T10:00:00Z"]}}`
 	const source = "the merge-bot session's record, artifact merge-bot-record-json of INFRA-7964"
 	for _, tc := range []struct {
 		name, slug, body, listed, newest string
@@ -37,7 +35,7 @@ func TestSessionRecordFromDispatch(t *testing.T) {
 		{name: "no-version", slug: "merge-bot-record-json", newest: "null", want: source + " has no version"},
 		{name: "refused", slug: "merge-bot-record-json", body: good, status: http.StatusNotFound, want: source + ", was not read: Dispatch issue INFRA-7964: HTTP 404"},
 		{name: "unreadable-json", slug: "merge-bot-record-json", body: "{", want: source + " version 2:", also: "is not JSON"},
-		{name: "unknown-key", slug: "merge-bot-record-json", body: `{"passed":["s1"],"causes":[]}`, want: source + " version 2:", also: "causes is a key the shape does not hold"},
+		{name: "unknown-key", slug: "merge-bot-record-json", body: `{"train_merges":{},"passed":["s1"]}`, want: source + " version 2:", also: "passed is a key the shape does not hold"},
 		{name: "digest-differs", slug: "merge-bot-record-json", body: good, listed: sha256Hex("other"),
 			want: source + " version 2 has SHA-256 " + sha256Hex(good) + ", not " + sha256Hex("other") + " as Dispatch lists it"},
 		{name: "dispatch-url-unset", slug: "merge-bot-record-json", body: good, unset: true, want: "DISPATCH_URL is unset, so " + source + ", was not read"},
@@ -78,8 +76,8 @@ func TestSessionRecordFromDispatch(t *testing.T) {
 			session, source, err := c.readSessionRecord(t.Context(), o)
 			if tc.want == "" {
 				want := sessionRecordSource{Issue: "INFRA-7964", Artifact: "merge-bot-record-json", Version: 2, SHA256: sha256Hex(good)}
-				if err != nil || !slices.Equal(session.Passed, []string{"s1"}) || source != want {
-					t.Fatalf("read %+v from %+v, error %v; want passed [s1] from %+v", session, source, err, want)
+				if err != nil || string(session.TrainMerges["2026-12-09"]) != `["2026-12-09T10:00:00Z"]` || source != want {
+					t.Fatalf("read %+v from %+v, error %v; want the train's merges of 2026-12-09 from %+v", session, source, err, want)
 				}
 				return
 			}
@@ -94,7 +92,7 @@ func TestSessionRecordFromDispatch(t *testing.T) {
 func TestSessionRecordOverrideReadsNoDispatch(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "session.json")
-	if err := os.WriteFile(path, []byte(`{"passed":["s9"]}`), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"train_merges":{"2026-12-10":[]}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -105,22 +103,23 @@ func TestSessionRecordOverrideReadsNoDispatch(t *testing.T) {
 	c := &apiClient{http: server.Client(), dispatch: server.URL}
 	o := options{session: path, recordIssue: "INFRA-7964", recordArtifact: "merge-bot-record-json"}
 	session, source, err := c.readSessionRecord(t.Context(), o)
-	if err != nil || !slices.Equal(session.Passed, []string{"s9"}) || source != (sessionRecordSource{File: path}) {
-		t.Fatalf("read %+v from %+v, error %v; want passed [s9] from %s", session, source, err, path)
+	if err != nil || string(session.TrainMerges["2026-12-10"]) != "[]" || source != (sessionRecordSource{File: path}) {
+		t.Fatalf("read %+v from %+v, error %v; want the train's merges of 2026-12-10 from %s", session, source, err, path)
 	}
 }
 
-// build-shadow runs without --session: it reads the session's record from Dispatch, and a read that
-// cannot be made is UNKNOWN naming the issue and the artifact.
-func TestBuildShadowReadsTheSessionsRecordFromDispatch(t *testing.T) {
-	t.Setenv("DISPATCH_URL", "")
-	args := []string{"build-shadow", "--repo", "cybermonklabs/legion", "--since", "2026-12-24T09:00:00Z", "--until", "2026-12-24T12:00:00Z",
-		"--cluster", "build-cluster", "--project", "build-project", "--namespace", "builds-ns", "--principal", "dispatch@example.com",
-		"--objects", stubObjects, "--query-dir", t.TempDir()}
-	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), args, &stdout, &stderr)
-	const want = "UNKNOWN: DISPATCH_URL is unset, so the merge-bot session's record, artifact merge-bot-record-json of INFRA-7964, was not read"
-	if code != 3 || !strings.Contains(stderr.String(), want) {
-		t.Fatalf("exit %d, stderr %q; want 3 naming %q", code, &stderr, want)
+// The merge-bot session's record holds the train's merges alone: writer reads it, and the v155
+// build-shadow keys are no part of its shape, so a record that holds one is unreadable.
+func TestSessionRecordHoldsTrainMergesAlone(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"passed", "failed", "merged_stack"} {
+		path := filepath.Join(t.TempDir(), "session.json")
+		if err := os.WriteFile(path, []byte(`{"train_merges":{},"`+key+`":null}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c := &apiClient{}
+		if _, _, err := c.readSessionRecord(t.Context(), options{session: path}); err == nil || !strings.Contains(err.Error(), key+" is a key the shape does not hold") {
+			t.Errorf("a record with %s reads with error %v, want one naming the key", key, err)
+		}
 	}
 }
