@@ -76,7 +76,10 @@ The script runs `envoy-infra aws-role-token --sign-in` from `envoyImage` on the 
 It checks that the host's AWS credentials are a session of the host's role, asks STS for a token for `natsAudience`, and signs in to NATS with the token as `clickhouse`.
 It tries 40 times, 15 seconds apart.
 If NATS does not admit the token, the apply fails: it stops nothing and changes no file, and the running reader keeps its connection.
-So an apply that changes a host waits for NATS to admit its reader, also when it changes only ClickHouse.
+So an apply that changes a host waits for NATS to admit the host's role token, also when it changes only ClickHouse.
+The check proves the role, the broker entry, the audience and the servers. It does not prove the reader's own path to NATS: the check runs on the host network, because the instance answers metadata requests with a hop limit of 1 and so gives no role credentials to a container on a bridge network, while the reader runs on the `event-store` bridge network.
+Docker masquerades that network's traffic behind the host's address, so it leaves through the same interface and security group as the check's.
+A host firewall of your own that treats forwarded traffic apart from the host's own is not covered; the reader's log then shows the failed connect.
 The Systems Manager output names the cause, such as credentials of another role, a missing `clickhouse/-/*=<role ARN>` entry, a broker without the `clickhouse` kind, or another audience.
 Run `sudo /etc/event-store/nats-sign-in` on a host to repeat the check.
 
