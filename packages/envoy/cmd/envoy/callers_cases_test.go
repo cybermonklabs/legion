@@ -32,18 +32,15 @@ type callerCase struct {
 	id, path, text string
 	class          caseClass
 	line           int
-	// problem is the start of the problem that the check must give, or all of it where exact is set.
-	problem string
-	exact   bool
-	limit   string
+	problem        string
+	exact          bool
+	limit          string
 }
 
 func find(id, path, text string, line int, problem string) callerCase {
 	return callerCase{id: id, path: path, text: text, class: mustFind, line: line, problem: problem}
 }
 
-// findExact is a case that the check must find with exactly problem, a text checked against the
-// program's own refusal of the same words: the new forms it names, or its words where it names none.
 func findExact(id, path, text string, line int, problem string) callerCase {
 	c := find(id, path, text, line, problem)
 	c.exact = true

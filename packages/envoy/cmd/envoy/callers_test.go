@@ -46,9 +46,7 @@ type textForm struct {
 	text         string
 	problem      string
 	replacements []string
-	// row says that the form is an old form of a row of the migration table: a form the table
-	// retires or splits, or the retired executable of its retired-name row.
-	row bool
+	row          bool
 }
 
 type notCommand struct{ path, text, why string }
@@ -103,10 +101,6 @@ var unreadPaths = []unreadPath{
 	{"bazel/go/testdata/node_modules/hidden/go.mod", "a module file below node_modules, which REPO.bazel hides from every package's tree; it is visible only to bazel/go's module check and holds no envoy text"},
 }
 
-// migrationFile is a file of the migration table or of its tests. It names old forms on purpose, so
-// the check reads it and excuses each old form of a table row that it finds there: the task's
-// done-means is no old form outside the migration table and its tests. An unknown path or flag in
-// such a file still fails, unless notCommands excuses its text.
 type migrationFile struct{ path, why string }
 
 var migrationFiles = []migrationFile{
@@ -116,8 +110,6 @@ var migrationFiles = []migrationFile{
 	{"packages/envoy/cmd/envoy/testdata/migration/table.json", "the spec's migration table, which the migration tests read"},
 }
 
-// inMigrationFiles takes out the old forms of table rows found in files, and gives each listed
-// file that held none.
 func inMigrationFiles(forms []textForm, files []migrationFile) (left []textForm, unused []migrationFile) {
 	used := make([]bool, len(files))
 	for _, form := range forms {
@@ -146,9 +138,7 @@ func skippedPath(path string) bool {
 }
 
 type formCheck struct {
-	root *cobra.Command
-	// program is the envoy program whose command tree root is. The check asks its refusal of an old
-	// form for the new forms to name.
+	root    *cobra.Command
 	program *clikit.Program
 	table   []clikit.MigrationRow
 }
@@ -158,8 +148,6 @@ func newFormCheck(table []clikit.MigrationRow) formCheck {
 	return formCheck{root: program.Root, program: program, table: table}
 }
 
-// oldCommand gives the word after envoy in the old form of a row of the migration table, or "" for
-// a row whose old form does not run envoy, such as the retired executable's.
 func oldCommand(row clikit.MigrationRow) string {
 	words := strings.Fields(row.Old)
 	if len(words) < 2 || words[0] != "envoy" {
@@ -168,23 +156,14 @@ func oldCommand(row clikit.MigrationRow) string {
 	return words[1]
 }
 
-// retiresCommand says whether a row of the migration table retires or splits the old command.
 func retiresCommand(row clikit.MigrationRow, command string) bool {
 	return command != "" && oldCommand(row) == command && row.Class != unchanged
 }
 
-// retires says whether a row of the migration table retires or splits the old command.
 func (c formCheck) retires(command string) bool {
 	return slices.ContainsFunc(c.table, func(row clikit.MigrationRow) bool { return retiresCommand(row, command) })
 }
 
-// tableRefusal gives the lines of the program's own refusal of args (refusalLines), in the order it
-// prints them. It asks Before, which runs refuseOldForm, the refusal by the migration table, and,
-// where that refuses nothing, refuseSourceEnvoy, which reads no table. Where Before refuses nothing
-// and the words reach a group whose flags parse and leave words after it, it asks GroupError,
-// groupRefusal, which the program reaches only there and which refuses a word after envoy role by
-// the table. group and words are that group and those words, from the Find and the strict parse
-// that the check's problem has already made. It gives nil where neither refuses args.
 func (c formCheck) tableRefusal(args []string, group *cobra.Command, words []string) []string {
 	if c.program == nil {
 		return nil
@@ -200,11 +179,6 @@ func (c formCheck) tableRefusal(args []string, group *cobra.Command, words []str
 	return refusalLines(refusal)
 }
 
-// refusalLines gives the lines of a usage refusal that envoy prints, in its order: each problem,
-// then each non-empty line of its hint. It leaves out what envoy adds as it prints any usage
-// refusal (clikit's refuse): the detail "<command> was not called: <n> problems" above the lines,
-// and the hint lines "Allowed flags: ..." and "Example: ..." below them. A table refusal puts its
-// header in the problems and the new forms and notes in the hint, one to a line.
 func refusalLines(refusal *clikit.CommandError) []string {
 	lines := slices.Clone(refusal.Problem.Problems)
 	for line := range strings.SplitSeq(refusal.Problem.Hint, "\n") {
@@ -215,8 +189,6 @@ func refusalLines(refusal *clikit.CommandError) []string {
 	return lines
 }
 
-// newPath says whether a line of the program's refusal is a new form: its command path, as the
-// program's splitForm reads it, is the command path of a new form of the table.
 func (c formCheck) newPath(line string) bool {
 	path, _ := splitForm(line)
 	return slices.ContainsFunc(c.table, func(row clikit.MigrationRow) bool {
@@ -227,8 +199,6 @@ func (c formCheck) newPath(line string) bool {
 	})
 }
 
-// paths gives the command path of each new form of the rows that retire or split the old command,
-// each path once, in the order of the table.
 func (c formCheck) paths(command string) []string {
 	var paths []string
 	for _, row := range c.table {
@@ -244,7 +214,6 @@ func (c formCheck) paths(command string) []string {
 	return paths
 }
 
-// executableRow gives the row of the migration table whose old form runs the retired executable.
 func (c formCheck) executableRow() (clikit.MigrationRow, bool) {
 	for _, row := range c.table {
 		if row.Class == retiredName && strings.Contains(row.Old, retiredExecutable) {
@@ -254,13 +223,6 @@ func (c formCheck) executableRow() (clikit.MigrationRow, bool) {
 	return clikit.MigrationRow{}, false
 }
 
-// oldForm is what the check says of a call of an old command: what lines, the program's own refusal
-// of the same words (tableRefusal), says. It names the new forms of the rows that the program picks
-// for those words, and calls the old command split when they are more than one (a split row names
-// each new form, a retired row its one). A refusal that names no new form, such as that of a
-// --source other than envoy, is quoted. Where the program refuses nothing by the table, as envoy
-// role --json with no ROLE, the check names the command path of each new form of the command's
-// rows.
 func (c formCheck) oldForm(command string, lines []string) formVerdict {
 	forms := slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return !c.newPath(line) })
 	switch {
@@ -288,11 +250,8 @@ func name(w word) string {
 	return trimmed(w.text)
 }
 
-// noWord stands for a word that names no command and no flag of envoy: a placeholder, a quoted --,
-// or a dash word that isFlag refuses.
 const noWord = "\x00"
 
-// argument gives the word that the program's parser reads for w.
 func argument(w word, p place) string {
 	switch {
 	case w.text == "--":
@@ -318,16 +277,12 @@ func argument(w word, p place) string {
 	}
 }
 
-// anyValue takes any text: the check judges which flags a command has, not their values.
 type anyValue string
 
 func (v *anyValue) String() string     { return string(*v) }
 func (v *anyValue) Set(s string) error { *v = anyValue(s); return nil }
 func (*anyValue) Type() string         { return "string" }
 
-// flagsOf copies the flags that cmd takes, its own and those its ancestors share with it: names,
-// shorthands and NoOptDefVal, with values that take any text, and no hidden flag. A copy keeps each
-// text apart from the next and from the program's own flags.
 func flagsOf(cmd *cobra.Command) *pflag.FlagSet {
 	flags := pflag.NewFlagSet(cmd.CommandPath(), pflag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -347,8 +302,6 @@ func flagsOf(cmd *cobra.Command) *pflag.FlagSet {
 	return flags
 }
 
-// unknownFlagName names the flag of a *pflag.NotExistError as envoy does, or gives "" for any
-// other result.
 func unknownFlagName(err error) string {
 	var unknown *pflag.NotExistError
 	switch {
@@ -388,15 +341,6 @@ type formVerdict struct {
 	row          bool
 }
 
-// problem judges the words after envoy as the program's own parser reads them: cobra's Find gives
-// the command, and pflag, on a copy of that command's flags, gives its positional words and its
-// first unknown flag. Then the contract's policy: a placeholder where a subcommand goes passes, a
-// group named alone passes in a code span (a mention of the group) and, in another text that shows
-// a command, fails when the program's migration table refuses its bare call, a retired form fails
-// with the new forms that the program's own refusal of the same words names (oldForm), an unknown
-// first word fails only where the text shows a command (decision 78), an unknown path fails with
-// --help too, and a leaf's operands and the flags' values are not judged. Of an unknown path and
-// an unknown flag, it names the one that the text writes first.
 func (c formCheck) problem(words []word, p place) formVerdict {
 	first := showsCommand(words, p)
 	if first && len(words) > 1 && words[0].text == "--" && !words[0].quoted {
@@ -406,8 +350,6 @@ func (c formCheck) problem(words []word, p place) formVerdict {
 	for i, w := range words {
 		args[i] = argument(w, p)
 	}
-	// Find fails only at a root with no Args, such as the small tree of
-	// TestAValuedFlagTakesTheNextWord, and then for the word that the policy below judges.
 	cmd, rest, findErr := c.root.Find(args)
 	loose := flagsOf(cmd)
 	loose.ParseErrorsAllowlist.UnknownFlags = true
@@ -415,8 +357,6 @@ func (c formCheck) problem(words []word, p place) formVerdict {
 	strict := flagsOf(cmd)
 	strictErr := strict.Parse(rest)
 	unknown := unknownFlagName(strictErr)
-	// refusal is the program's own refusal of the same words (tableRefusal), asked at most once,
-	// with the group and the words after it from the Find and the strict parse above.
 	refusal := sync.OnceValue(func() []string {
 		var group *cobra.Command
 		if findErr == nil && cmd.HasSubCommands() && strictErr == nil {
@@ -438,7 +378,6 @@ func (c formCheck) problem(words []word, p place) formVerdict {
 	}
 	if positional := loose.Args(); cmd.HasSubCommands() && len(positional) > 0 {
 		next := positional[0]
-		// The strict parse stops at the unknown flag, so the words it kept come before that flag.
 		flagFirst := unknown != "" && len(strict.Args()) == 0
 		switch {
 		case next == noWord:
@@ -468,10 +407,6 @@ func (c formCheck) problem(words []word, p place) formVerdict {
 	if unknown != "" {
 		return noFlag()
 	}
-	// A group named alone shows its help, and in a code span it is a mention of the group, such as
-	// the `envoy role` group. Where a text shows a command, the program runs the call, and its
-	// migration table refuses the bare call of a retired group, as envoy role with no ROLE since
-	// base 2535d44: that call is the old command with no word.
 	if first && p != codeSpan && cmd != c.root && len(loose.Args()) == 0 && refusal() != nil {
 		if v, ok := retiredGroup(); ok {
 			return v
@@ -671,7 +606,6 @@ func (c formCheck) tree(root string, tracked []string) (treeScan, error) {
 	return c.judgeTree(root, tracked, readTree(root, tracked))
 }
 
-// judgeTree judges the files that readTree read from tracked under root, one for each tracked path.
 func (c formCheck) judgeTree(root string, tracked []string, files []fileRead) (treeScan, error) {
 	scan := treeScan{unreadCounts: make([]int, len(unreadPaths))}
 	if len(tracked) == 0 {
@@ -770,8 +704,6 @@ func trackedFiles(root string) ([]string, error) {
 	return strings.FieldsFunc(string(listed), func(r rune) bool { return r == 0 }), nil
 }
 
-// repositoryRead is a read of the repository: its tracked paths under root, and for each path what
-// readTree read there.
 type repositoryRead struct {
 	root    string
 	tracked []string
@@ -781,16 +713,11 @@ type repositoryRead struct {
 	took    time.Duration
 }
 
-// sharedRepository holds the one read of the repository that the tests of a process share, so
-// that TestEveryTextNamesACurrentEnvoyForm and TestTheFormCheckAgreesWithTheProgram judge the same
-// readings and a run of both reads each tracked file once.
 var sharedRepository struct {
 	once sync.Once
 	read repositoryRead
 }
 
-// readRepository gives the process's read of the repository, which the first test that calls it
-// makes. Each test that calls it fails with UNKNOWN when the tracked files could not be listed.
 func readRepository(t *testing.T) repositoryRead {
 	t.Helper()
 	root := testcheckout.RepositoryRoot(t)
@@ -896,11 +823,6 @@ func TestAValuedFlagTakesTheNextWord(t *testing.T) {
 	}
 }
 
-// programRefuses says whether a fresh envoy refuses args before a command runs, and what it does
-// with them: the migration table and --source envoy (Before), the path (Root.Find), an unknown flag
-// (ParseFlags), --help, and a group's Args. A leaf's operands and the flags' values are not in the
-// contract. Of a refusal by Before or by a group's Args it quotes the lines that envoy prints
-// (refusalReason).
 func programRefuses(args []string) (bool, string) {
 	program := newProgram(migration)
 	if _, err := program.Before(args); err != nil {
@@ -928,8 +850,6 @@ func programRefuses(args []string) (bool, string) {
 	return false, "runs " + cmd.CommandPath()
 }
 
-// refusalReason gives the words of a refusal: for a usage error, which carries no detail, so that
-// its Error text is empty, the lines that envoy prints for it (refusalLines); else its Error text.
 func refusalReason(err error) string {
 	var refusal *clikit.CommandError
 	if errors.As(err, &refusal) && refusal.Problem.Detail == "" {
@@ -938,17 +858,12 @@ func refusalReason(err error) string {
 	return err.Error()
 }
 
-// agreementException excuses, in the agreement test, the texts of one row of the case table whose
-// words after envoy are words, where the contract's policy differs from the program: the check
-// finds the text, and envoy does not refuse it.
 type agreementException struct {
 	id    string
 	words []string
 	why   string
 }
 
-// excuses says whether e excuses a text of row id whose words after envoy are args, where found is
-// the problem that the check gives for it and refused says whether envoy refuses args.
 func (e agreementException) excuses(id string, args []string, found string, refused bool) bool {
 	return found != "" && !refused && e.id == id && slices.Equal(e.words, args)
 }
@@ -979,9 +894,6 @@ func TestTheFormCheckAgreesWithTheProgram(t *testing.T) {
 		repository = append(repository, source{"", read.tracked[i], f.readings})
 	}
 	check := newFormCheck(migration)
-	// mention is a code span that names a group alone, such as the `envoy role` group: the contract
-	// reads it as a mention of the group, where the program runs the group's bare call, and since
-	// base 2535d44 refuses a bare envoy role with a usage error.
 	mention := func(r reading, args []string) bool {
 		if r.place != codeSpan || len(args) != 1 {
 			return false

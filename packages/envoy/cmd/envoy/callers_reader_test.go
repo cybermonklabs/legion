@@ -526,12 +526,8 @@ func (r *reader) argv(ws []word, p place, scripts func(int) bool) {
 	}
 }
 
-// commandFields holds the fields of one object that can name its command: command, args and
-// entrypoint, each under the key that its reader gives it. A later field replaces an earlier one
-// with the same key.
 type commandFields[V any] map[string]V
 
-// keep holds value when key names a command field.
 func (f commandFields[V]) keep(key string, value V) {
 	switch key {
 	case "command", "args", "entrypoint":
@@ -539,12 +535,6 @@ func (f commandFields[V]) keep(key string, value V) {
 	}
 }
 
-// readCommand reads the command that an object's fields name, for the YAML and literal readers
-// alike: command with args, then entrypoint with command, each pair joined into one command object
-// where both values decode and the first has words, and a lone command field as an argument list.
-// value decodes a field's value into its words and the function that reads a shell script among
-// them (nil: argv reads it), or gives false for a value that is not a string or a list of strings.
-// lone gives the text of a lone command field that is a string holding envoy, or false.
 func (f commandFields[V]) readCommand(r *reader, value func(V) ([]word, func(int) bool, bool), lone func(V) (span, bool)) {
 	pair := func(a, b string) {
 		first, ok := f[a]
@@ -567,8 +557,6 @@ func (f commandFields[V]) readCommand(r *reader, value func(V) ([]word, func(int
 	}
 }
 
-// joinScripts reads a script among the words of two values joined, the first value's n words
-// first, with the function of the value that holds it (nil: argv reads it).
 func joinScripts(first func(int) bool, n int, second func(int) bool) func(int) bool {
 	if first == nil && second == nil {
 		return nil
