@@ -1514,15 +1514,15 @@ test("a task with no date names the task it waits for and why that one has none,
     const says = (key: string) =>
       rowOf(view, key).querySelector("[data-timeline-undated]")?.textContent;
     expect(["future", "lone", "a", "b", "after", "show", "then", "p", "q"].map(says)).toEqual([
-      "no date: waits for itself",
-      "no date: waits for itself",
-      "no date: waits in a circle with Check",
-      "no date: waits in a circle with Build",
-      "no date: waits for Check, which waits in a circle",
-      "no date: waits for Rank the results by how often each word…, which has no estimate",
-      "no date: waits for Other work, which is not in the plan",
-      "no date: waits in a circle with Quote",
-      "no date: waits in a circle with Pack",
+      "no date: needs itself",
+      "no date: needs itself",
+      "no date: in a circle with Check",
+      "no date: in a circle with Build",
+      "no date: needs Check, which is in a circle",
+      "no date: needs Rank the results by how often each word…, which has no estimate",
+      "no date: needs Other work, which is not in the plan",
+      "no date: in a circle with Quote",
+      "no date: in a circle with Pack",
     ]);
     expect(rowOf(view, "lone").querySelector("[data-timeline-hours]")?.textContent).toBe(
       PLAN_WORDS.no_estimate
@@ -1694,10 +1694,10 @@ test("a task that has not started names what it waits for on every width: the ne
   try {
     const waits = (key: string) => rowOf(view, key).querySelector("[data-timeline-waits]");
     expect(["c", "d", "f", "g"].map((key) => waits(key)?.textContent ?? null)).toEqual([
-      "waits for Rank the results by how often each word… and 1 more",
+      "needs Rank the results by how often each word… and 1 more",
       null,
       null,
-      "waits for Index",
+      "needs Index",
     ]);
     expect(waits("c")?.className).not.toMatch(/hidden/);
   } finally {
@@ -2255,7 +2255,7 @@ test("a waiting task names every need it waits for, one to a line, on hover and 
   try {
     await waitFor(() =>
       expect(rowOf(view, "d").querySelector("[title]")?.getAttribute("title")).toBe(
-        "Ship it. Then tell people.\nWaits for:\nWrite the parser\nCheck the input"
+        "Ship it. Then tell people.\nNeeds:\nWrite the parser\nCheck the input"
       )
     );
     const detail = rowOf(view, "d").querySelector("[data-timeline-detail]");
@@ -2264,7 +2264,7 @@ test("a waiting task names every need it waits for, one to a line, on hover and 
       "Check the input",
     ]);
     expect(detailLines(rowOf(view, "d"))).toEqual([
-      "Waits for:",
+      "Needs:",
       "The agent's estimate of the work: 1h.",
     ]);
     expect(rowOf(view, "d").querySelector("[data-timeline-waits]")?.textContent).toBe(
@@ -2352,7 +2352,7 @@ test("a task that three or more open tasks wait for says how many, and a done on
       ["a", "b", "c"].map(
         (key) => rowOf(view, key).querySelector("[data-timeline-waited]")?.textContent ?? null
       )
-    ).toEqual(["3 tasks wait for this", null, null]);
+    ).toEqual(["3 tasks need this", null, null]);
   } finally {
     view.unmount();
   }
@@ -2378,7 +2378,7 @@ test("a waiting task says what it waits for without an estimate too, and once on
     const says = (key: string) =>
       rowOf(view, key).querySelector("[data-timeline-waits]")?.textContent ?? null;
     expect(["c", "d", "e", "f"].map(says)).toEqual([
-      "waits for Write the parser",
+      "needs Write the parser",
       null,
       null,
       null,
@@ -2946,7 +2946,7 @@ test("a moving child issue is a row with its title as a link, its status with it
     expect(
       [...row.querySelectorAll("[data-timeline-detail] li")].map((line) => line.textContent)
     ).toEqual([
-      "Prove the parser · 2h estimate · waits for Write the lemma and 1 more",
+      "Prove the parser · 2h estimate · needs Write the lemma and 1 more",
       "Write the lemma",
     ]);
     expect(rowOf(view, "#INFRA-3572").querySelector("[data-timeline-detail]")).toBeNull();
@@ -3928,7 +3928,7 @@ test("a row lets go of its highlight and its heavier arrows at once when the foc
   }
 });
 
-test("a waiting task draws no need and no waits for line while its need has no name, and draws both once the need is named", async () => {
+test("a waiting task draws no need and no needs line while its need has no name, and draws both once the need is named", async () => {
   const worker = installFakeParseWorker();
   const long = `Index the words. ${"Every word of every document goes in. ".repeat(60)}`;
   const view = renderTimeline(

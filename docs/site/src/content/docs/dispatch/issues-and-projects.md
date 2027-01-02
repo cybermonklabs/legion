@@ -683,12 +683,12 @@ A task outside the plan, or one the plan marks overtaken, has a row only if it r
 The timeline is on the new issue page (**New issue page** under **Preview** in Settings),
 which opens **Plan** on it.
 **Tasks**, beside **Timeline**, lists the plan's tasks as rows of the outline, each after the tasks it needs.
-Under **Tasks**, each task also names the requirement it serves, the other statements it serves under **Also under**,
+Under **Tasks**, each task also names the statement it serves, the others it serves under **Also under**,
 and every task it needs.
-The timeline names no requirement or statement.
+The timeline names no statement.
 Press a task's row, or press `Enter` or `Space` on it, to open its details under its name, and again to close them.
 A drag along the row opens nothing.
-The details list every task it waits for, and each run of its steps with its agent.
+The details list every task it still needs, and each run of its steps with its agent.
 **Open in the plan document** opens the task's words.
 The focused row also shows its task in **Details**.
 An address that names a plan task opens the timeline with that task's row focused and its details open.
@@ -722,7 +722,7 @@ A finished task says **took 17h, 33h expected** instead.
 A step is the work of one role: plan, implement, test, review, accept or merge.
 Two steps that run at once for an hour count one hour, and plan and retrospective steps count none.
 The row also says how many times a test or a review sent the work back, whether no step has run for more than a day,
-and which task it waits for.
+and which task it still needs.
 Its details also give the agent's estimate of the work and how many agents worked on it,
 such as **The agent's estimate of the work: 12h. With reviews, repairs and waits, OSSV tasks take 3.3 times that.**
 `j`/`k` or the arrow keys move to the next row and open its details; the row they leave closes its details.
@@ -762,7 +762,7 @@ It then takes what is left of its expected hours, which an outlined bar shows.
 On a wide window, an arrow runs right from the end of the unfinished task it needs that is expected to end last, and turns down to that bar;
 point at the row or focus it to see an arrow from each task it needs.
 A task with no estimate, or in a circle of tasks that need each other, has no expected day,
-and neither has any task that waits for it, directly or through other tasks; each such row says why.
+and neither has any task that needs it, directly or through other tasks; each such row says why.
 No arrow runs to or from a task with no expected day.
 A running task with no expected day keeps its place among the tasks at once until it ends, and so does a running step of an issue that is under it and started.
 While such tasks take every place, the tasks that wait for a place have no expected day,
@@ -781,11 +781,11 @@ such as **Due 8 Jan. Expected 6 Jan.**, **Expected 9 Jan, first said 6 Jan.**, o
 **Late: due 5 Jan.** is red once the due day has passed or when the estimate comes after it, and **Expected 1 Jan, not done.** is red once that day has passed.
 A diamond marks the due day; a filled bar spans its tasks' work so far, an outline runs on to the estimate, and the part after the due day is red.
 The first milestone that is under way is open. Press a milestone to open or close it:
-it gives how many of its tasks finished, their hours, the day they point to, what it waits for, who set its estimate and due day, its issues,
-and the questions it waits for, each with whether it is answered; an answered or closed question no longer holds it.
-While a milestone is still to deliver and waits for an open question asked of you, its words start with **needs you**, which opens the question.
+it gives how many of its tasks finished, their hours, the day they point to, what it needs, who set its estimate and due day, its issues,
+and the asks it waits for, each with whether it is answered; an answered or closed ask no longer holds it.
+While a milestone is still to deliver and waits for an open ask that is put to you, its words start with **waiting on you**, which opens the ask.
 On an open issue, whoever may set the issue's due date can set or clear a milestone's due day there, under **Due day**.
-An arrow runs from a milestone to one that waits for it, unless the waiting one has started or tasks wait in both directions.
+An arrow runs from a milestone to one that needs it, unless the one that needs it has started or tasks of both need each other.
 With milestones, the finish is the latest estimate of those not done; where one of them has none, the line says **No finish date: 1 milestone has no estimate.**
 
 #### Issues under it
@@ -806,7 +806,7 @@ An issue with more runs than Dispatch reads shows its newest ones and has no thi
 The open ones in **Triage**, **Icebox**, **Backlog** or **Todo** fold into one row, such as **10 issues not started**.
 The done or closed ones fold into another, such as **103 issues finished, 19 Nov – 29 Dec**,
 with a mark for each day that is as high as the number of issues that closed on it, up to 10.
-Press an issue's row, or press `Enter` or `Space` on it, to see its tasks, each with its estimate and what it waits for.
+Press an issue's row, or press `Enter` or `Space` on it, to see its tasks, each with its estimate and what it still needs.
 Its title opens the issue.
 Their tasks count neither in the line of counts nor in the finish.
 The timeline reads again when an issue under it is added, removed or closed, changes its status, title or plan,

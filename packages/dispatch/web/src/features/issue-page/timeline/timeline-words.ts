@@ -1,3 +1,4 @@
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import type { Since, TaskState, TimelineRole, Zoom } from "./timeline-arithmetic";
 
 const TITLE_LENGTH = 40;
@@ -112,10 +113,10 @@ export const TIMELINE_WORDS = {
   milestone_may_be_late: (due: string) => `May be late: due ${due}.`,
   milestone_due: (due: string) => `Due ${due}.`,
   milestone_no_due: "No due day.",
-  needs_you: "needs you",
-  needs_you_title: (title: string) => `Open the question: ${title}`,
+  needs_you: "waiting on you",
+  needs_you_title: (title: string) => `Open the ask: ${title}`,
   needs_you_more: (count: number) => ` and ${count} more`,
-  milestone_asks: "Questions:",
+  milestone_asks: "Asks:",
   milestone_ask_state: { answered: "answered", open: "not answered", resolved: "closed" },
   milestone_asks_more: (count: number) => `and ${count} more`,
   milestone_due_label: "Due day",
@@ -136,16 +137,16 @@ export const TIMELINE_WORDS = {
   milestone_estimate_set_by: (who: string, day: string) => `Estimate set by ${who} on ${day}.`,
   milestone_waits_more: (names: readonly string[], more: number) =>
     names.length === 0
-      ? `Waits for ${more} ${more === 1 ? "issue" : "issues"} not shown.`
+      ? `${DISPATCH_NAMES.needs} ${more} ${more === 1 ? "issue" : "issues"} not shown.`
       : more > 0
-        ? `Waits for ${names.join(", ")} and ${more} more.`
-        : `Waits for ${names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`}.`,
+        ? `${DISPATCH_NAMES.needs} ${names.join(", ")} and ${more} more.`
+        : `${DISPATCH_NAMES.needs} ${names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`}.`,
   milestone_issues: "Issues:",
   milestone_issues_more: (more: number) => `and ${more} more`,
   milestone_issues_hidden: (count: number) =>
     count === 1 ? "1 issue not shown" : `${count} issues not shown`,
   milestone_asks_hidden: (count: number) =>
-    count === 1 ? "1 question not shown" : `${count} questions not shown`,
+    count === 1 ? "1 ask not shown" : `${count} asks not shown`,
   milestones_unreadable: "The milestones could not be read.",
   milestone_member_closed: (day: string) => `closed ${day}`,
   milestone_no_end: (unseen: number) =>
@@ -210,12 +211,12 @@ export const TIMELINE_WORDS = {
       ...(children === 0 ? [] : [`${children} ${children === 1 ? "child issue" : "child issues"}`]),
     ].join(" and ")} ${tasks + children === 1 ? "is" : "are"} not shown`,
   no_date_child: (cause: string, issue: string) =>
-    `no date: waits for ${cut(cause)}, a task of ${issue} not done yet`,
-  no_date_circle: (next: string) => `no date: waits in a circle with ${cut(next)}`,
-  no_date_date: (cause: string) => `no date: waits for ${cut(cause)}, which waits in a circle`,
-  no_date_estimate: (cause: string) => `no date: waits for ${cut(cause)}, which has no estimate`,
-  no_date_itself: "no date: waits for itself",
-  no_date_outside: (cause: string) => `no date: waits for ${cut(cause)}, which is not in the plan`,
+    `no date: needs ${cut(cause)}, a task of ${issue} not done yet`,
+  no_date_circle: (next: string) => `no date: in a circle with ${cut(next)}`,
+  no_date_date: (cause: string) => `no date: needs ${cut(cause)}, which is in a circle`,
+  no_date_estimate: (cause: string) => `no date: needs ${cut(cause)}, which has no estimate`,
+  no_date_itself: "no date: needs itself",
+  no_date_outside: (cause: string) => `no date: needs ${cut(cause)}, which is not in the plan`,
   no_estimate: "No estimate",
   no_step: "No step running",
   nothing_for: (days: number) => `nothing for ${days} ${days === 1 ? "day" : "days"}`,
@@ -313,9 +314,9 @@ export const TIMELINE_WORDS = {
   under_an_hour: "under 1h",
   unreadable: "Could not load the timeline.",
   waits_for: (title: string, more: number) =>
-    more === 0 ? `waits for ${cut(title)}` : `waits for ${cut(title)} and ${more} more`,
-  waits_for_all: "Waits for:",
+    more === 0 ? `needs ${cut(title)}` : `needs ${cut(title)} and ${more} more`,
+  waits_for_all: `${DISPATCH_NAMES.needs}:`,
   waits_for_more: (more: number) => ` and ${more} more`,
-  waits_on_this: (count: number) => `${count} tasks wait for this`,
+  waits_on_this: (count: number) => `${count} tasks need this`,
   zooms: { all: "All", four_days: "4 days", two_weeks: "2 weeks" } satisfies Record<Zoom, string>,
 } as const;
