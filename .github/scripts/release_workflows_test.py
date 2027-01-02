@@ -447,6 +447,9 @@ case $program in
   release-build-agent-secrets.sh)
     event consume agent-secrets "$TAG"
     mkdir -p agent-secrets-assets; echo agent-secrets > agent-secrets-assets/agent-secrets-amd64.tar.gz ;;
+  release-build-envoy-follow.sh)
+    event consume envoy-follow "$TAG"
+    mkdir -p envoy-follow-assets; echo envoy-follow > envoy-follow-assets/envoy-follow-amd64.tar.gz ;;
   release-build-envoy-infra.sh)
     event consume envoy-infra "$VERSION" "$1"
     mkdir -p assets out; echo "$1" > out/target; echo "plugin $1" > "assets/pulumi-resource-envoy-infra-v$VERSION-${1/\//-}.tar.gz"
@@ -718,7 +721,7 @@ class ReleaseFixtures:
         for path in [scripts / f"release-{name}.sh" for name in (
             "plan", "create", "publish-npm", "push", "build-legion", "smoke-legion", "pi-envoy-version",
             "pi-legion-version", "claude-envoy-version", "codex-envoy-version", "claude-envoy-check-packed", "codex-envoy-check-packed",
-            "build-agent-secrets", "build-envoy-infra", "smoke-envoy-infra", "publish-index", "registry-image", "npm-package-exists", "pack-decision",
+            "build-agent-secrets", "build-envoy-follow", "build-envoy-infra", "smoke-envoy-infra", "publish-index", "registry-image", "npm-package-exists", "pack-decision",
             "pi-dispatch-manifest", "cipher-manifest", "dispatch-host-manifest",
             "check-daemon-rollback", "rollback-target",
         )] + [scripts / "repo-paths.sh", scripts / "check-loadtest-image.sh", scripts / "worker-image-check.sh", provider / "build.sh", dist_archive] + [
@@ -2236,7 +2239,7 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
             ("release-claude-envoy-version.sh", "56.7.8"), ("release-codex-envoy-check-packed.sh", "56.7.8"),
             ("release-cipher-manifest.sh", "88.9.0"), ("release-cipher-manifest.sh", "89.0.1"), ("release-cipher-manifest.sh", "90.1.2"),
             ("release-dispatch-host-manifest.sh", "91.2.3"), ("release-dispatch-host-manifest.sh", "92.3.4"),
-            ("agent-secrets", "legion-envoy-v22.3.4"),
+            ("agent-secrets", "legion-envoy-v22.3.4"), ("envoy-follow", "legion-envoy-v22.3.4"),
             *(("envoy-infra", "66.7.8", target) for target in infra_targets), ("envoy-infra-smoke", "linux/amd64", "66.7.8"),
         ]))
         self.assertEqual(json.loads(run.results["plan_and_reserve"]["outputs"]["plan"]).get("contract_order"), "v1:fixture")
