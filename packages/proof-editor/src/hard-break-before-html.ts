@@ -169,7 +169,11 @@ function engineKeepsLine(above: string, line: string): boolean {
   return rest.length === 0 && paragraph?.type === "paragraph" && paragraph.position?.end.line === 3;
 }
 
-export function changesParagraph(line: string, above: string | undefined, quoted: boolean): boolean {
+export function changesParagraph(
+  line: string,
+  above: string | undefined,
+  quoted: boolean
+): boolean {
   return (
     opensGoldmarkOnlyBlock(line, true) ||
     (quoted && goReadsAsDirective(line)) ||
