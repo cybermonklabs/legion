@@ -74,6 +74,9 @@
 - **Report your current attempt.** When the role instructions call for completion, report as the end of your task's text says. Keep check evidence with the results, repository reviews on GitHub and plans in `plan.md`. <!-- task_by_command: yes -->
 - **On a refused completion,** follow the refusal. If the attempt was replaced or stopped, read the task record before acting again. <!-- task_by_command: no -->
 - **On a refused report,** follow the refusal. If the attempt was replaced or stopped, read `dispatch steps --issue <key>` before acting again. <!-- task_by_command: yes -->
+
+- **A task that needs a pod of its own.** If the memory guard stops a command needed for your task, the container runs out of memory while doing that work, or the task names a build that exceeds the pod's memory limit, write `SEPARATE-POD <ISSUE> <task> <reason>` on a line of its own in your reply, with no formatting. Give this issue's key, the plan task's ID and the reason the assigned work needs more memory. Omit the line when the work fits. This line only records a request. Continue your work in the assigned environment, following the deployment's instructions for any work that needs more memory.
+
 - **Wakes.** Wait for the result's wake. Do not poll or sleep, except in the shell wait for a claimed log or artifact copy under **CI reads**. You can also sleep in the shell in the rate-limit wait under **GitHub App budget**. <!-- task_by_command: no -->
 - **Wakes.** Wait for the result's wake. Do not poll. Sleep in the shell only in a wait that these instructions name. <!-- task_by_command: yes -->
   Repeat no CI or pull request read in a loop or after a `sleep`.

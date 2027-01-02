@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Each issue role is told how to record a separate-pod request when its task needs more memory
+  than the issue pod. It continues the task in its assigned environment.
+time: 2027-01-02T05:53:15Z
+custom:
+  Issue: INFRA-3570

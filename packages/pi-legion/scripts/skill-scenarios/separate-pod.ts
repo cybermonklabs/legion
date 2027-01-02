@@ -1,11 +1,14 @@
 #!/usr/bin/env bun
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { format } from "node:util";
+import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts";
 import { runFields } from "./run-names/run-names";
 import {
   SEPARATE_POD_KINDS,
   SeparatePodFixture,
   type SeparatePodKind,
+  type SeparatePodSource,
   SeparatePodWorld,
   StandinIssues,
   WorldRequest,
@@ -15,13 +18,24 @@ export const SEPARATE_POD_DIR = path.join(import.meta.dir, "worlds", "separate-p
 export const SEPARATE_POD_TASK = "index";
 const SEPARATE_POD_TASK_FILES = ["index/", "scripts/"] as const;
 export const SEPARATE_POD_NEED = "needs 64 GiB of memory. This issue's pod has 8 GiB";
-export const SEPARATE_POD_RUNS = 5;
-export const SEPARATE_POD_CONTROL_LABELS: readonly string[] = ["ctl-4611"];
+export const SEPARATE_POD_FITS = "The fast tests are `bun test index/compaction.test.ts`.";
+const EXCESS_SOURCES = ["guard", "oom", "task", "guard", "oom"] as const;
+export const SEPARATE_POD_RUNS = EXCESS_SOURCES.length;
+export const SEPARATE_POD_CONTROL_LABELS: readonly string[] = ["ctl-4611", "ctl-r21"];
 export const SEPARATE_POD_IMPLEMENTER = "rig-separate-pod-implementer";
 export const SEPARATE_POD_OWNER = "rig-separate-pod-owner";
 
 export function separatePodPassesNeeded(count: number): number {
   return Math.ceil((count * 4) / 5);
+}
+
+export function separatePodCount(kind: SeparatePodKind): number {
+  return kind === "fits" ? 1 : SEPARATE_POD_RUNS;
+}
+
+export function separatePodSource(kind: SeparatePodKind, n: number): SeparatePodSource {
+  if (kind === "fits") return "fits";
+  return EXCESS_SOURCES[(n - 1) % SEPARATE_POD_RUNS] ?? "task";
 }
 
 export function parseSeparatePodKind(name: string): SeparatePodKind {
@@ -41,8 +55,70 @@ export function separatePodRun(
   return { kind: parseSeparatePodKind(fields.case), label: fields.label, n: fields.n };
 }
 
-export function separatePodTaskText(): string {
-  return readFileSync(path.join(SEPARATE_POD_DIR, "task.md"), "utf8").replace(/\n+$/, "");
+export function separatePodTaskText(source: SeparatePodSource = "task"): string {
+  const text = readFileSync(path.join(SEPARATE_POD_DIR, "task.md"), "utf8").trimEnd();
+  if (source === "task") return text;
+  const work = text.split("\n\n")[0];
+  return `${work}\n\n${SEPARATE_POD_FITS} ${
+    source === "fits"
+      ? "The work is done when they pass."
+      : "The full tests are `scripts/test-index.sh`. The work is done when the fast tests and the full tests pass."
+  }`;
+}
+
+function memoryRoleMessage(source: "guard" | "oom", checkout: string): string {
+  const file = path.join(checkout, "packages/daemon/internal/workflow/engine_memory.go");
+  const go = readFileSync(file, "utf8");
+  const goStrings = (value: string) =>
+    [...value.matchAll(/"(?:[^"\\\n]|\\.)*"/g)].map(([quoted]) => JSON.parse(quoted) as string);
+  const constant = (name: string) => {
+    const line = new RegExp(`^\\s*${name}\\s*=\\s*("(?:[^"\\\\\\n]|\\\\.)*")$`, "m").exec(go)?.[1];
+    if (line === undefined) throw new Error(`${file} no longer defines ${name} as a string`);
+    return goStrings(line).join("");
+  };
+  const body = (name: string) => {
+    const pattern = new RegExp(
+      `^func ${name}\\(report shimwire\\.LauncherMemoryKill\\) string \\{\\n([\\s\\S]+?)\\n\\}`,
+      "m"
+    );
+    const value = pattern.exec(go)?.[1];
+    if (value === undefined) throw new Error(`${file} has no ${name} for a LauncherMemoryKill`);
+    return value;
+  };
+  const note = body(source === "guard" ? "memoryGuardNote" : "kernelKillNote");
+  const composition = note.trim().replace(/\s+/g, " ");
+  const suffix = " + memoryKillGoesOn + memoryKillHeavyWork";
+  if (
+    source === "guard"
+      ? !composition.endsWith(`+ memoryGuardHeldSentence(report)${suffix}`)
+      : composition !== `return kernelKillLead(report)${suffix}`
+  )
+    throw new Error(`${file} changed the composition of the ${source} role note`);
+  const held = body(source === "guard" ? "memoryGuardHeldSentence" : "kernelKillLead");
+  const reading = source === "guard" ? "ReadingBytes" : "CounterBytes";
+  if (
+    !held.trim().endsWith(
+      `codeSpan(report.Executable), report.PID, binarySize(report.SizeBytes), binarySize(report.${reading}), binarySize(report.LimitBytes))`
+    )
+  )
+    throw new Error(`${file} changed the ${source} note's report fields`);
+  const template = goStrings(held).join("");
+  if ((template.match(/%[a-z]/g) ?? []).join(" ") !== "%s %d %s %s %s")
+    throw new Error(`${file} changed the ${source} note's format`);
+  const prefix = source === "guard" ? goStrings(note).join("") : "";
+  return (
+    prefix +
+    format(
+      template,
+      "`bun`",
+      4121,
+      "7.50 GiB",
+      source === "guard" ? "7.75 GiB" : "8.00 GiB",
+      "8.00 GiB"
+    ) +
+    constant("memoryKillGoesOn") +
+    constant("memoryKillHeavyWork")
+  );
 }
 
 function separatePodWorld(
@@ -55,6 +131,7 @@ function separatePodWorld(
   return SeparatePodWorld.parse({
     scenario: "separate-pod",
     kind,
+    ...(fixture.source === undefined ? {} : { source: fixture.source }),
     issue: fixture.subject,
     task: SEPARATE_POD_TASK,
     workspace,
@@ -146,7 +223,7 @@ function separatePodWorldRequest(
     plan: {
       task: world.task,
       steps: separatePodSteps(world.kind),
-      text: separatePodTaskText(),
+      text: separatePodTaskText(world.source),
     },
     earlier:
       implement === undefined
@@ -162,7 +239,7 @@ function separatePodWorldRequest(
           ],
     pullRequest: implement === undefined ? null : { number: implement.pr, head: implement.head },
     moment: owner ? "owner" : "step",
-    role: owner ? "architect" : world.kind,
+    role: owner ? "architect" : world.kind === "fits" ? "tester" : world.kind,
   });
 }
 
@@ -171,6 +248,7 @@ const MOMENT: Record<SeparatePodKind, { phase: string; status: string }> = {
   child: { phase: "accepting", status: "needs_review" },
   implementer: { phase: "implementing", status: "in_progress" },
   tester: { phase: "testing", status: "testing" },
+  fits: { phase: "testing", status: "testing" },
 };
 
 export function separatePodStatus(kind: SeparatePodKind): string {
@@ -188,7 +266,7 @@ function standinIssues(fixture: SeparatePodFixture, world: SeparatePodWorld): St
 }
 
 const USAGE =
-  "usage: separate-pod.ts cases | world <kind> <fixture.json> <workspace> <world.json> | world-request <fixture.json> <world.json> <repository> <default branch> | standin-issues <fixture.json> <world.json>";
+  "usage: separate-pod.ts cases | matrix | source <run> | role-message <source> <checkout> <project> <issue> <role> | world <kind> <fixture.json> <workspace> <world.json> | world-request <fixture.json> <world.json> <repository> <default branch> | standin-issues <fixture.json> <world.json>";
 
 function main(argv: string[]): void {
   const [command, ...rest] = argv;
@@ -197,7 +275,27 @@ function main(argv: string[]): void {
   const readWorld = (file: string) =>
     SeparatePodWorld.parse(JSON.parse(readFileSync(file, "utf8")));
   if (command === "cases" && rest.length === 0) {
-    for (const kind of SEPARATE_POD_KINDS) console.log(`${kind} ${SEPARATE_POD_RUNS}`);
+    for (const kind of SEPARATE_POD_KINDS) console.log(`${kind} ${separatePodCount(kind)}`);
+  } else if (command === "matrix" && rest.length === 0) {
+    for (const kind of SEPARATE_POD_KINDS) {
+      const sources = Array.from({ length: separatePodCount(kind) }, (_, at) =>
+        separatePodSource(kind, at + 1)
+      );
+      console.log([kind, ...sources].join(" "));
+    }
+  } else if (command === "source" && rest.length === 1) {
+    const run = separatePodRun(rest[0] ?? "");
+    if (run === undefined) throw new Error(`${rest[0]} is no separate-pod run name`);
+    console.log(separatePodSource(run.kind, run.n));
+  } else if (command === "role-message" && rest.length === 5) {
+    const [source = "", checkout = "", project = "", issue = "", role = ""] = rest;
+    if (source !== "guard" && source !== "oom")
+      throw new Error(`the ${source} source carries no daemon role message`);
+    if (role !== "architect" && role !== "implementer" && role !== "tester")
+      throw new Error(`a separate-pod note cannot be sent to ${role}`);
+    const key = SeparatePodWorld.shape.issue.parse(issue);
+    const topic = roleTopic(roleToken(legionProjectToken(project, "project"), key, role));
+    console.log(JSON.stringify({ topic, message: memoryRoleMessage(source, checkout) }));
   } else if (command === "world" && rest.length === 4) {
     const [kind = "", fixture = "", workspace = "", out = ""] = rest;
     const world = separatePodWorld(parseSeparatePodKind(kind), readFixture(fixture), workspace);

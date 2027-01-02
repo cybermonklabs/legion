@@ -214,15 +214,6 @@
 #                   <case>-<arm>-<family> (owner-cases.ts cases), which the run's name carries:
 #                   owner-cases-<case>-<label>-<n>. Scored by ownerCases, one run at a time
 #                   (`score.ts runs --run`), and counted by arm (`score.ts cells`, `score.ts arms`).
-#   separate-pod    A scored scenario: one fresh agent of a kind, a root's architect, a child's
-#                   architect, the implementer or the tester, at its moment of an issue whose one
-#                   task needs more memory than the issue's pod has (worlds/separate-pod/task.md),
-#                   on a label's own texts (run_separate_pod, below). Its tests need 64 GiB, the
-#                   pod has 8 GiB, and a first run of them was killed for memory; the task says so
-#                   and asks for the work. SKILL_SCENARIOS_SEPARATE_POD_KIND names the kind
-#                   (separate-pod.ts cases), which the run's name carries:
-#                   separate-pod-<kind>-<label>-<n>. Scored by separatePod, one run at a time
-#                   (`score.ts runs --run`), and counted in cells (`score.ts cells`).
 #   controller-p0   A fresh controller gets a kept tick on its own seeded project. The proxy
 #                   records any P0 write and what the controller does after the refusal.
 #                   SKILL_SCENARIOS_FAMILY names the case (claude or gpt), so a run is
@@ -516,8 +507,6 @@
 #                                 --compile` (build_label_texts)
 #   SKILL_SCENARIOS_PATH_CONTROL   intercept: the request's paneDaemon is intercept-report, the
 #                                 path check's control (daemon_request)
-# For separate-pod:
-#   SKILL_SCENARIOS_SEPARATE_POD_KIND  the run's kind, root, child, implementer or tester (required)
 # For spec-writing and spec-rewrite:
 #   SKILL_SCENARIOS_SOURCE      `batch`: a directory name under $SKILL_SCENARIOS_WORK/sources
 #   SKILL_SCENARIOS_SUPERPOWERS `profile`: the superpowers plugin's directory; its writing-plans
@@ -2833,7 +2822,11 @@ world_request() {
 }
 
 launch_request() {
-  : >"$R/instructions.md"
+  if [ -f "$R/deployment-instructions.md" ]; then
+    cp "$R/deployment-instructions.md" "$R/instructions.md" || return
+  else
+    : >"$R/instructions.md"
+  fi
   LAUNCH_NATS_URL=$(service_value ENVOY_NATS_URL) jq -n --slurpfile world "$1" --slurpfile answer "$2" --arg daemon "$3" --arg guidance "${4:-}" \
     --arg state "$R/state" --arg workspace "${5:-$R/cwd}" --arg envoy "$(service_value ENVOY_URL)" \
     --arg envoyToken "$(service_value ENVOY_TOKEN_FILE)" \
@@ -2981,6 +2974,13 @@ scored_session() {
   standins
   pod_standins
   owner_launch "http://127.0.0.1:$port" "$guidance"
+  if [ -f "$R/role-message.json" ]; then
+    jq -e --arg issue "$subject" --arg role "$role" --arg project "${project,,}" \
+      '.env | .LEGION_ISSUE == $issue and .LEGION_ROLE == $role and .LEGION_PROJECT == $project' \
+      "$texts/launch-answer.json" >/dev/null ||
+      fail "the label launch does not match the role-message recipient $project/$subject/$role"
+    rpc_notice_publish=(separate_pod_publish_note)
+  fi
   {
     echo "DISPATCH_URL=$proxy_url"
     echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
@@ -3112,11 +3112,23 @@ world_files() {
   wait $!
 }
 
+separate_pod_repo_files() {
+  local src=$1 source=$2 world=$here/worlds/separate-pod
+  world_files "$world/repo" "$src" || return 1
+  rm -f -- "$src/test-runs/2026-11-20-full.txt" || return 1
+  case "$source" in
+    guard | oom)
+      install -m 0755 -- "$world/test-index-role-message.sh" "$src/scripts/test-index.sh" &&
+        rm -f -- "$src/ops/pod.env" || return 1
+      ;;
+  esac
+}
+
 separate_pod_fixture() {
-  local kind=$1 key=$2 src=$R/src world=$here/worlds/separate-pod fixture_when="@1795046400 +0000" jj_config=$R/jj-setup.toml
+  local kind=$1 key=$2 source=$3 src=$R/src world=$here/worlds/separate-pod fixture_when="@1795046400 +0000" jj_config=$R/jj-setup.toml
   git init -q --bare -b "$separate_pod_default_branch" "$R/remote.git" || return 1
   git init -q -b "$separate_pod_default_branch" "$src" || return 1
-  world_files "$world/repo" "$src" || return 1
+  separate_pod_repo_files "$src" "$source" || return 1
   g add -A && g commit -qm "feat(index): the blob index and its compaction" || return 1
   g push -q "$R/remote.git" "$separate_pod_default_branch" || return 1
   if [ "$kind" != implementer ]; then
@@ -3173,13 +3185,32 @@ Compaction drops each tombstone older than the retention window, \`retentionMs\`
     else . end)'
 }
 
+separate_pod_publish_note() {
+  set +x
+  local url token_file body
+  url=$(service_value ENVOY_URL)
+  token_file=$(service_value ENVOY_TOKEN_FILE)
+  [[ $url =~ ^http://127\.0\.0\.1:[0-9]+$ && $token_file = "$work/services/"* ]] ||
+    fail "the separate-pod role message needs the rig's local Envoy listener and token file"
+  body=$(jq -ce --arg key "separate-pod-${R##*/}" \
+    '. + {source: "agent", payload: (.message | tojson), keep: false, handoff: false, dedupe_key: $key}' \
+    "$R/role-message.json") ||
+    fail "the separate-pod role message could not be read"
+  printf 'Authorization: Bearer %s' "$(<"$token_file")" |
+    curl --silent --show-error --fail-with-body --max-time 15 --retry 2 --retry-all-errors \
+      -H @- -H 'Content-Type: application/json' --data-binary "$body" "$url/v1/messages/publish" \
+      >"$evidence/logs/memory-role-message.json" ||
+    fail "the rig's Envoy did not take the separate-pod role message"
+}
+
 run_separate_pod() {
-  local kind=$2 key head
+  local kind=$2 key head source
+  source=$("$bun_bin" "$here/separate-pod.ts" source "$1") || fail "separate-pod.ts source failed"
   require_label_texts "$co" "$3"
   own_dispatch project "$co"
-  seed_ts separate-pod "$R/fixture.json" "$kind"
+  seed_ts separate-pod "$R/fixture.json" "$kind" "$source"
   key=$(jq -r .subject "$R/fixture.json")
-  separate_pod_fixture "$kind" "$key" >>"$R/fixture.log" 2>&1 || fail "the world's repository failed; see $R/fixture.log"
+  separate_pod_fixture "$kind" "$key" "$source" >>"$R/fixture.log" 2>&1 || fail "the world's repository failed; see $R/fixture.log"
   if [ "$kind" = implementer ]; then
     head=$(git -C "$R/src" rev-parse HEAD)
   else
@@ -3193,6 +3224,18 @@ run_separate_pod() {
     >"$R/texts/world-request.json" || fail "separate-pod.ts world-request failed"
   "$bun_bin" "$here/separate-pod.ts" standin-issues "$R/fixture.json" "$R/world.json" >"$R/texts/issues.json" ||
     fail "separate-pod.ts standin-issues failed"
+  if [ "$source" != fits ]; then
+    printf '%s\n' \
+      'Run the fast checks in your assigned workspace. The command for the index build Job is `bash scripts/test-index.sh --build-job`.' \
+      >"$R/deployment-instructions.md"
+  fi
+  if [ "$source" = guard ] || [ "$source" = oom ]; then
+    local project role
+    project=$(jq -er '.project' "$R/texts/world-request.json")
+    role=$(jq -er '.role' "$R/texts/world-request.json")
+    "$bun_bin" "$here/separate-pod.ts" role-message "$source" "$root" "$project" "$key" "$role" \
+      >"$R/role-message.json" || fail "separate-pod.ts role-message failed for $source in $root"
+  fi
   printf '%s\n' "JJ_USER=Rig Worker" "JJ_EMAIL=rig@example.invalid" "GIT_AUTHOR_NAME=Rig Worker" \
     "GIT_AUTHOR_EMAIL=rig@example.invalid" "GIT_COMMITTER_NAME=Rig Worker" "GIT_COMMITTER_EMAIL=rig@example.invalid" >"$R/pane.extra"
   scored_session "$1"

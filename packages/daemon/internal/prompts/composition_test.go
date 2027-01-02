@@ -139,6 +139,39 @@ func TestEachRolesTextIsItsOwnPartsThenThePodAndCommonParts(t *testing.T) {
 	}
 }
 
+func TestEachRoleGetsTheSeparatePodRequestForm(t *testing.T) {
+	t.Parallel()
+	const request = "write `SEPARATE-POD <ISSUE> <task> <reason>` on a line of its own in your reply, with no formatting."
+	for _, byCommand := range []bool{false, true} {
+		for _, review := range reviews {
+			t.Run(fmt.Sprintf("%s/by-command=%t", review, byCommand), func(t *testing.T) {
+				composer, err := NewFor(t.TempDir(), Options{Review: review, TaskByCommand: byCommand})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, row := range composeRows {
+					if byCommand && !claim.ByCommand(row.role) {
+						continue
+					}
+					t.Run(row.name, func(t *testing.T) {
+						parts, err := composer.Compose(row.role, row.isRoot)
+						if err != nil || len(parts.RolePromptPaths) != 1 {
+							t.Fatalf("compose = %q, %v; want the one assembled text", parts.RolePromptPaths, err)
+						}
+						body, err := os.ReadFile(parts.RolePromptPaths[0])
+						if err != nil {
+							t.Fatal(err)
+						}
+						if count := strings.Count(string(body), request); count != 1 {
+							t.Errorf("the composed prompt gives the separate-pod request form %d times, want one", count)
+						}
+					})
+				}
+			})
+		}
+	}
+}
+
 func TestTheControllerJoinsItsRoleTheCommonAndItsLaunchParts(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)
