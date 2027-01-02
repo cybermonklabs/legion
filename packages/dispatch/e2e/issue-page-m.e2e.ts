@@ -46,6 +46,7 @@ import {
 } from "./agents";
 import {
   answerAsk,
+  attemptsOf,
   claimIssue,
   createArtifactAsk,
   createAsk,
@@ -921,9 +922,7 @@ for (const [name, write] of [
     );
     await expect
       .poll(async () =>
-        (await listComments(issue.key)).flatMap((one) =>
-          (one.deliveries ?? []).map((sent) => sent.state)
-        )
+        (await listComments(issue.key)).flatMap(attemptsOf).map((sent) => sent.state)
       )
       .toEqual(["failed"]);
     await setSessionSendStatus(suggestionReader.session_id, 200);

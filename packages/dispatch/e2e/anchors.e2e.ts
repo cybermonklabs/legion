@@ -1,6 +1,5 @@
 /** @stack real live document edits with the server's anchor state read back */
 
-import type { Comment } from "@legion/contracts";
 import type { Browser, Locator, Page } from "@playwright/test";
 
 import {
@@ -12,6 +11,7 @@ import {
   getArtifactText,
   getAsk,
   getComment,
+  type ListedComment,
   listComments,
   listIssueAsks,
   patchIssue,
@@ -57,7 +57,7 @@ test("a block-anchored comment remains with its block through a reword and quote
     const composer = page.getByRole("form", { name: "Comment composer" });
     await composer.getByLabel("Comment").fill("Keep this precise.");
     await composer.getByRole("button", { exact: true, name: "Send" }).click();
-    let comment: Comment | undefined;
+    let comment: ListedComment | undefined;
     await expect
       .poll(async () => {
         const comments = await listComments(issue.key, issue.primary_artifact_id);
@@ -224,7 +224,7 @@ async function settledMarkdown(artifactId: string, holds: (markdown: string) => 
 }
 
 async function anchoredComment(issueKey: string, artifactId: string, body: string) {
-  let comment: Comment | undefined;
+  let comment: ListedComment | undefined;
   await expect
     .poll(async () => {
       const comments = await listComments(issueKey, artifactId);

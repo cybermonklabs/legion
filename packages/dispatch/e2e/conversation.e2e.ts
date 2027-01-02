@@ -738,7 +738,6 @@ test("a delivery the listener cannot take waits pending, lands once when it can,
       { attempt: 1, body: "Loud and clear." },
       { id: "s1", kind: "session" }
     );
-    if (!("id" in answer)) throw new Error(`the answer stored no reply: ${JSON.stringify(answer)}`);
     expect(answer.reply_to).toBe(message.id);
     const opened = await openedTurnThread(page, card);
     await expect(threadReply(page, opened, "Loud and clear.")).toBeVisible();

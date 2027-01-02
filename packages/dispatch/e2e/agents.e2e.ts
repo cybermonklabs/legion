@@ -1,7 +1,6 @@
 /** @stack real sends a BTW message and asserts the exchange; Clear is a write re-read after a
  *  reload; needs a session reply delivered live */
 
-import type { Comment } from "@legion/contracts";
 import type { CreateBroadcastV2Input } from "@legion/contracts/dispatch-api-v2";
 import { COMPOSER_WORDS } from "../web/src/features/conversation/composer-words";
 import {
@@ -395,11 +394,11 @@ test("Agents shows the newest exchange, folds the older ones, and lets the viewe
     body: "First question",
     delivery: "btw",
   });
-  const firstAnswer = (await replyToDirectPost(
+  const firstAnswer = await replyToDirectPost(
     first.id,
     { attempt: 1, body: "First answer" },
     plannerActor
-  )) as Comment;
+  );
   await createDirectPost(planner.session_id, { body: "Second question", delivery: "btw" });
   await putAgentState(planner.session_id, { read_through: firstAnswer.created_at });
 
@@ -564,20 +563,12 @@ test("opening a row marks read the newer of two replies written in one milliseco
     delivery: "aside",
     reply_to: askA.id,
   });
-  const answerA = (await replyToDirectPost(
-    askA.id,
-    { attempt: 1, body: "Answer A" },
-    plannerActor
-  )) as Comment;
+  const answerA = await replyToDirectPost(askA.id, { attempt: 1, body: "Answer A" }, plannerActor);
   const askB = await createDirectPost(planner.session_id, {
     body: "Question B",
     delivery: "aside",
   });
-  const answerB = (await replyToDirectPost(
-    askB.id,
-    { attempt: 1, body: "Answer B" },
-    plannerActor
-  )) as Comment;
+  const answerB = await replyToDirectPost(askB.id, { attempt: 1, body: "Answer B" }, plannerActor);
   const second = Math.floor((Date.now() - 120_000) / 1000) * 1000;
   const at = (offsetSeconds: number, fraction = "") =>
     `${new Date(second + offsetSeconds * 1000).toISOString().slice(0, 19)}${fraction}Z`;

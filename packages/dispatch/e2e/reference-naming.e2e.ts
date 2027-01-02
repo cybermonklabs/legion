@@ -10,6 +10,7 @@ import {
   setSessionStopped,
 } from "./agents";
 import {
+  attemptsOf,
   createAgentMessage,
   createComment,
   createIssue,
@@ -213,7 +214,7 @@ test("a session whose mention is still on its way reads as its words, and become
   );
   const mentionStates = async () =>
     (await listComments(host.key))
-      .flatMap((row) => row.deliveries ?? [])
+      .flatMap(attemptsOf)
       .map((delivery) => `${delivery.target} ${delivery.state}`)
       .sort();
   const alice = await asUser(browser, "alice");

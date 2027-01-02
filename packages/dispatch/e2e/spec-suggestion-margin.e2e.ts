@@ -53,8 +53,8 @@ for (const { decide, outcome } of [
       suggestion: { replace_with: "red" },
     });
     expect(await decide(suggestion.id, { login: "bob" })).toMatchObject({
-      resolved: true,
       resolved_by: { id: "bob" },
+      state: "resolved",
     });
 
     const alice = await asUser(browser, "alice");

@@ -1,7 +1,7 @@
 /** @stack real Issues, the board and Inbox draw each list part's mark from the issues, asks and
  *  claims this file seeds through Dispatch */
 
-import type { Ask, Comment, Issue } from "@legion/contracts";
+import type { Ask, Issue } from "@legion/contracts";
 import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
 import { CONTROL } from "../web/src/components/control-names";
 import { type FakeSession, setLiveSessions } from "./agents";
@@ -16,6 +16,7 @@ import {
   getIssue,
   listMyReplies,
   mintAgentToken,
+  type PostedComment,
   patchIssue,
   resolveAsk,
 } from "./api";
@@ -95,8 +96,8 @@ const RAILS = [
 ] as const;
 
 interface SeededThread {
-  readonly root: Comment;
-  readonly reply: Comment;
+  readonly root: PostedComment;
+  readonly reply: PostedComment;
 }
 
 interface Seeded {

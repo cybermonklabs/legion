@@ -15,6 +15,7 @@ import {
   setSessionStopped,
 } from "./agents";
 import {
+  attemptsOf,
   claimIssue,
   createBroadcast,
   createComment,
@@ -107,7 +108,7 @@ function posted(page: Page, path: string): Promise<Response> {
   );
 }
 
-async function attemptsOf(
+async function storedAttempts(
   id: string
 ): Promise<{ attempt: number; delivery: string; state: string; target: string }[]> {
   return ((await getComment(id)).comment.deliveries ?? []).map(
@@ -163,10 +164,10 @@ test("the search bar's new issue posts its first words as a comment of the new i
     const key = new URL(page.url()).pathname.split("/")[2] ?? "";
     await expect
       .poll(async () =>
-        (await listComments(key)).map(({ body, deliveries, mentions }) => ({
-          attempts: (deliveries ?? []).map(({ delivery, target }) => ({ delivery, target })),
-          body,
-          mentions: (mentions ?? []).map((mention) => mention.target),
+        (await listComments(key)).map((comment) => ({
+          attempts: attemptsOf(comment).map(({ delivery, target }) => ({ delivery, target })),
+          body: comment.body,
+          mentions: comment.mentions.map((mention) => mention.target),
         }))
       )
       .toEqual([{ attempts: [{ delivery: "aside", target }], body: words, mentions: [target] }]);
@@ -212,9 +213,9 @@ test("the search bar's send to an agent posts a direct post to that session in m
       direct: comment.direct_session_id,
       mentions: (comment.mentions ?? []).map(({ target }) => target),
     }).toEqual({ body, direct: session, mentions: [`session:${session}`] });
-    expect((await attemptsOf(id)).map(({ delivery, target }) => ({ delivery, target }))).toEqual([
-      { delivery: "aside", target: `session:${session}` },
-    ]);
+    expect(
+      (await storedAttempts(id)).map(({ delivery, target }) => ({ delivery, target }))
+    ).toEqual([{ delivery: "aside", target: `session:${session}` }]);
     expect(messageRoutes, "the requests the page sent to a message route").toEqual([]);
   } finally {
     await alice.close();
@@ -255,7 +256,7 @@ test("New thread in the Threads view is a comment that mentions its agent in the
     });
     const root = await postedId(rootResponse);
     await expect(openedRecord(page)).toHaveAttribute("data-thread-record", root);
-    expect(await attemptsOf(root)).toMatchObject([
+    expect(await storedAttempts(root)).toMatchObject([
       { attempt: 1, delivery: "aside", target: AGENT_TARGET },
     ]);
 
@@ -264,7 +265,6 @@ test("New thread in the Threads view is a comment that mentions its agent in the
       { attempt: 1, body: "Green since noon." },
       AGENT_ACTOR
     );
-    if (!("id" in answer)) throw new Error(`the answer stored no reply: ${JSON.stringify(answer)}`);
     const answerId = answer.id;
     const entry = recordEntry(page, answerId);
     await expect(entry).toBeVisible();
@@ -408,7 +408,7 @@ test("the live view's switch to a running session is a direct post with connecte
     });
     const id = await postedId(response);
     await expect
-      .poll(async () => (await attemptsOf(id)).map(({ state }) => state))
+      .poll(async () => (await storedAttempts(id)).map(({ state }) => state))
       .toEqual(["sent"]);
     await takeDirectPost(id, 1, AGENT_ACTOR);
     await replyToDirectPost(
@@ -436,7 +436,7 @@ test("the live view's switch to a running session is a direct post with connecte
     await expect(page.getByRole("status").and(page.getByTestId("agent-switch-status"))).toHaveText(
       "No answer came from the session: the session is stopped"
     );
-    expect(await attemptsOf(stopped)).toEqual([
+    expect(await storedAttempts(stopped)).toEqual([
       { attempt: 1, delivery: "steer", state: "failed", target: AGENT_TARGET },
     ]);
     expect(
@@ -458,7 +458,7 @@ async function failedMention(): Promise<{ id: string; issue: string }> {
     mentions: [{ target: AGENT_TARGET }],
   });
   await expect
-    .poll(async () => (await attemptsOf(comment.id)).map(({ state }) => state), {
+    .poll(async () => (await storedAttempts(comment.id)).map(({ state }) => state), {
       message: "the mention's attempt did not fail",
     })
     .toEqual(["failed"]);
@@ -481,7 +481,11 @@ async function expectRetried(
   expect((await asked).postDataJSON()).toEqual({ delivery: mode, target: AGENT_TARGET });
   await expect
     .poll(async () =>
-      (await attemptsOf(id)).map(({ attempt, delivery, target }) => ({ attempt, delivery, target }))
+      (await storedAttempts(id)).map(({ attempt, delivery, target }) => ({
+        attempt,
+        delivery,
+        target,
+      }))
     )
     .toEqual([
       { attempt: 1, delivery: "steer", target: AGENT_TARGET },
@@ -528,7 +532,7 @@ test("Retry from the broadcast page makes a new attempt of the copy in the mode 
     .toContain(copy);
   await setLiveSessions([{ ...AGENT, capabilities: ["btw"] }]);
   await expect
-    .poll(async () => (await attemptsOf(copy)).map(({ state }) => state), {
+    .poll(async () => (await storedAttempts(copy)).map(({ state }) => state), {
       message: "the copy's attempt did not fail",
     })
     .toEqual(["failed"]);
