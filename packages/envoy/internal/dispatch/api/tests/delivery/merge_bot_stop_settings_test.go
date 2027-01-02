@@ -72,7 +72,13 @@ type stopRecords struct {
 
 func newStopServer(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
+	return stopServer(t, false)
+}
+
+func stopServer(t *testing.T, testHooks bool) (http.Handler, *store.Store) {
+	t.Helper()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		TestHooks:           testHooks,
 		DeliveryTestOptions: apitest.DeliveryTestOptions{MergeWindowRepos: []string{stopRepo, stopOtherRepo}},
 	})
 	apitest.SeedPeople(t, database, "alice")
@@ -318,16 +324,18 @@ func TestStopSettingsReplaysTheUnconfirmedAnswer(t *testing.T) {
 //
 // Then the first try of a stop's insert fails, once, with connection_failure, as a lost reply does:
 // the request tries once, saves nothing and answers a 5xx, and its repeat under the same key makes
-// the stop once. Last, the first try fails, once, with serialization_failure: Dispatch runs the
+// the stop once. Last, the first try fails, once, with serialization_failure: the route runs the
 // write again within the request, since Postgres ended its transaction, and the stop is made at the
-// second try. A sequence counts each try of the insert, outside the transactions.
+// route's second attempt. A sequence counts each try of the insert, outside the transactions, and
+// the write's attempt trace shows which layer ran it again.
 //
 // Fails where a repeat under the key of a change that committed makes the change again, so that a
-// client that lost the reply of a stop undoes a later resume; or where the server tries a change
-// again after a failure that may follow a commit, as a retry inside the store does.
+// client that lost the reply of a stop undoes a later resume; where the server tries a change
+// again after a failure that may follow a commit, as a retry inside the store does; or where the
+// store, not the route, runs the change again after a serialization failure.
 func TestAStopChangeUnderOneKeyIsMadeOnce(t *testing.T) {
 	t.Parallel()
-	handler, database := newStopServer(t)
+	handler, database := stopServer(t, true)
 	bot := mergebotstore.New(database.Pool)
 	keyed := func(key string, stopped bool, reason string) *httptest.ResponseRecorder {
 		r := apitest.NewDispatchRequest(t, http.MethodPatch, settingsPath, stopBody(stopRepo, stopped, reason), "alice")
@@ -407,9 +415,16 @@ func TestAStopChangeUnderOneKeyIsMadeOnce(t *testing.T) {
 
 	apitest.ExpectConflict(t)
 	failFirstTry("serialization_failure")
+	before := len(testserver.AttemptsOf(t, handler, http.MethodPatch, settingsPath))
 	requireStopSettings(t, keyed(uuid.NewString(), true, "a stop that met a conflict"), "a stop whose first try Postgres ended as a serialization failure", stopRepo)
 	if got := tries(); got != 2 {
 		t.Fatalf("a stop whose first try Postgres ended tried its insert %d times, want twice, the second within the same request", got)
+	}
+	attempts := testserver.AttemptsOf(t, handler, http.MethodPatch, settingsPath)[before:]
+	if len(attempts) != 2 || attempts[0].RequestID != attempts[1].RequestID || attempts[0].Attempt != 1 || attempts[1].Attempt != 2 ||
+		attempts[0].Status < http.StatusInternalServerError || attempts[1].Status != http.StatusOK ||
+		!slices.ContainsFunc(attempts[0].Refusals, func(refused store.Refusal) bool { return refused.SQLState == "40001" }) {
+		t.Fatalf("the stop that met a conflict ran as %+v, want two attempts of one request: the first ended by 40001, the second answering 200", attempts)
 	}
 	stands("after the stop that met a conflict", true, "a stop that met a conflict", 4)
 }
