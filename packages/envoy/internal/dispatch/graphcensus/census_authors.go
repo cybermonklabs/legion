@@ -311,9 +311,9 @@ func storedOwners(authors string) string {
 // comment a session wrote (graphstore.AuthorOf), as its row names it (commentWriters); every
 // session a delivery reached - a comment mention's and a targeted message's attempt alike,
 // whether the outbox's record states it (outbox.deliveredGraph) or the attempt's own settle does
-// (graphstore.QueueReached); an ask a session opened, every session that follows an ask now, and every session an
-// ask.follower_added event ever named (asks.Follow), so a follower added and removed before the
-// store existed is held to a node as well. A node is history and never goes, so a session that once
+// (graphstore.QueueReached); an ask a session opened, every session that follows an ask now, and
+// every session an ask.follower_added event ever named (asks.Follow), so a follower added and
+// removed before the store existed is held to a node as well. A node is history and never goes, so a session that once
 // followed still owes it. So does every session a thread.follower_added or thread.follower_removed
 // event named: a leave is a link of the thread's first comment to the session too, and can be its
 // first. The same holds of a session that asked: every session an ask.opened event

@@ -129,10 +129,10 @@ var (
 var (
 	// WriteIDTaken refuses a marked status write (POST /api/v2/issues/{key}/status-writes) whose
 	// write_id an event already carries, on that issue or another: Dispatch stores a given UUID on
-	// at most one event (the unique index events_write_id), so the write writes nothing. The Legion daemon names it
-	// too (packages/daemon/internal/dispatch/types.go, WriteIDTaken) and reads the issue's log for
-	// the event that carries its UUID, so the two spellings change together: each Go module holds
-	// its own.
+	// at most one event (the unique index events_write_id), so the write writes nothing. The Legion
+	// daemon names it too (packages/daemon/internal/dispatch/types.go, WriteIDTaken) and reads the
+	// issue's log for the event that carries its UUID, so the two spellings change together: each Go
+	// module holds its own.
 	WriteIDTaken = v2Only("WRITE_ID_TAKEN", http.StatusConflict, "An event, on this issue or another, already carries the marked status write's write_id, and Dispatch stores a UUID on at most one event, so the write wrote nothing.")
 )
 
