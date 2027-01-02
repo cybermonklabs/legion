@@ -93,3 +93,16 @@ func RepositoryRoot(t testing.TB) string {
 		directory = parent
 	}
 }
+
+// FromRoot is the path of a file of this repository from the running test's own directory, at
+// whatever depth below the root that directory stands. Under Bazel the root is that of the runfiles.
+func FromRoot(path string) string {
+	up := "."
+	for range 16 {
+		if info, err := os.Stat(filepath.Join(up, "packages")); err == nil && info.IsDir() {
+			break
+		}
+		up = filepath.Join(up, "..")
+	}
+	return filepath.Join(up, filepath.FromSlash(path))
+}

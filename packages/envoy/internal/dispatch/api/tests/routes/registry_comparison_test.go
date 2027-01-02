@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
 	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc/humadoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -44,7 +45,7 @@ func TestTheRegistryKeepsTodaysSchemas(t *testing.T) {
 			operations = append(operations, binding.Facts())
 		}
 	}
-	for _, difference := range differencesFromEmitted(t, api.OpenAPIRoutesForTest(core.ApiV2), operations) {
+	for _, difference := range differencesFromEmitted(t, api.OpenAPIRoutesForTest(core.ApiV2, apptest.Composed(false)), operations) {
 		t.Error(difference)
 	}
 }
@@ -75,7 +76,7 @@ func TestAListedModuleNeedsNoRow(t *testing.T) {
 	for index, facts := range operations {
 		operations[index].ServedBefore = facts.Ref != scratchops.CreateTint.Ref()
 	}
-	for _, difference := range differencesFromEmitted(t, api.OpenAPIRoutesForTest(core.ApiV2), operations) {
+	for _, difference := range differencesFromEmitted(t, api.OpenAPIRoutesForTest(core.ApiV2, apptest.Composed(false)), operations) {
 		t.Error(difference)
 	}
 }
@@ -108,7 +109,7 @@ func differencesFromEmitted(t *testing.T, table []core.ApiRoute, moved []routing
 	if len(values) == 0 {
 		t.Fatal("the table holds no /api/v2 row")
 	}
-	sets, err := api.SchemaSets(2, operations)
+	sets, err := api.SchemaSets(api.OpenAPIFile{Version: 2}, apptest.Composed(false), operations)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +345,7 @@ func TestAMemberThatItsTypeStatesIsHeldToTheBase(t *testing.T) {
 	t.Parallel()
 	var row core.ApiRoute
 	var table, rest []core.ApiRoute
-	for _, route := range api.OpenAPIRoutesForTest(core.ApiV2) {
+	for _, route := range api.OpenAPIRoutesForTest(core.ApiV2, apptest.Composed(false)) {
 		switch {
 		case !strings.HasPrefix(route.Pattern, "/api/v2/projects/{key}"):
 			continue
