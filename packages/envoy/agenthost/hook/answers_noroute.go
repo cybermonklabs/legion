@@ -16,8 +16,16 @@ func answeredByOlderBuild(err error) bool {
 	if !errors.As(err, &failure) {
 		return false
 	}
-	var status interface{ Status() int }
-	if !errors.As(err, &status) || status.Status() != 404 {
+	status := 0
+	var withStatus interface{ Status() int }
+	var withStatusCode interface{ StatusCode() int }
+	switch {
+	case errors.As(err, &withStatusCode):
+		status = withStatusCode.StatusCode()
+	case errors.As(err, &withStatus):
+		status = withStatus.Status()
+	}
+	if status != 404 {
 		return false
 	}
 	code := failure.DispatchCode()

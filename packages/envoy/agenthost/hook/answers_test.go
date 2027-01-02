@@ -440,3 +440,45 @@ func TestReaderArgsKeepASessionThatLooksLikeAFlag(t *testing.T) {
 		t.Fatalf("readerArgs gave %q", got)
 	}
 }
+
+func TestAwaitReaderStartsADetachedReader(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, deviceLogin := range []bool{false, true} {
+		t.Run("device-login-"+strconv.FormatBool(deviceLogin), func(t *testing.T) {
+			root := t.TempDir()
+			run := answersTestRun(t, map[string]string{"HOME": root, "DISPATCH_STATE_DIR": filepath.Join(root, "state"), "PATH": os.Getenv("PATH")})
+			run.Self = []string{self, childMarker}
+			var started int
+			outcome, reason := AwaitReader(context.Background(), run, ReaderRequest{
+				Session:     answersTestSession,
+				Cwd:         root,
+				DispatchURL: "http://127.0.0.1:7141",
+				What:        DeviceLoginRead,
+				DeviceLogin: deviceLogin,
+				By:          run.SinceStart() + 10*time.Second,
+				Since:       time.Now(),
+				Started:     func(pid int) { started = pid },
+			})
+			if outcome != nil || reason != "the refresher read no Dispatch, not the Dispatch envoy.json names now" {
+				t.Fatalf("AwaitReader gave %v, %q", outcome, reason)
+			}
+			if started <= 0 || started == os.Getpid() {
+				t.Fatalf("the reader's pid is %d", started)
+			}
+			lock := filepath.Join(root, "state", "sessions", answersTestSession, readerLockFile)
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				if _, err := os.Stat(lock); os.IsNotExist(err) {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the reader left its lock")
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		})
+	}
+}
