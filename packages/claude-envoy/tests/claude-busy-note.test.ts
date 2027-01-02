@@ -44,7 +44,15 @@ import { openDelivery, settled } from "./channel-session-harness"
 import { type StoredVersion, storedRow } from "./claude-stored-rows"
 import { personSendFrame } from "./dispatch-frames"
 import { NO_TRANSCRIPT } from "./no-transcript"
-import { heldClock, holdsRequest, startMod, untilItComes } from "./started-mod"
+import {
+  A_MINUTE_MS,
+  A_SECOND_MS,
+  heldClock,
+  holdsRequest,
+  isAnswerLimit,
+  startMod,
+  untilItComes,
+} from "./started-mod"
 import { wholeLines } from "./whole-lines"
 
 type SubmitResult = Awaited<ReturnType<WriterHost["submit"]>>
@@ -1439,7 +1447,6 @@ test("an entered message whose UUID the store cannot save becomes a row once the
 })
 
 const RECONNECT_MS = 1_000
-const A_MINUTE_MS = 60_000
 const A_LONG_WAIT_MS = 90_000
 
 async function overARestart(terminal: Pick<ProcessOptions, "isOutsideTmux"> = {}) {
@@ -1772,16 +1779,22 @@ test.each([
 )
 
 test.each([
-  ["as it takes the message", false, "takes"],
-  ["while the message waits for the running turn", false, "waits"],
-  ["once its note may be written, and before the line is there", true, "notes"],
-  ["once the name of its line is saved, and before the line is there", true, "names"],
-  ["once its line is there", false, "stores"],
+  ["as it takes the message", false, "takes", false],
+  ["while the message waits for the running turn", false, "waits", false],
+  ["once its note may be written, and before the line is there", true, "notes", false],
+  ["once the name of its line is saved, and before the line is there", true, "names", false],
+  [
+    "once the name of its line is saved, and before the line is there, and its clock jumps a minute as it is given up",
+    true,
+    "names",
+    true,
+  ],
+  ["once its line is there", false, "stores", false],
 ] as const)(
   "a message whose terminal is killed %s is in the conversation once, and says there that it may be a repeat: %p",
-  async (_, isRepeat, point) => {
+  async (_, isRepeat, point, jumpsAMinute) => {
     useRowGuard(30_000)
-    const { clock, passes } = heldClock({ holdsLooks: true })
+    const { clock, follows, passes, timers } = heldClock({ holdsLooks: true })
     const at = await conversation()
     const killed = new AbortController()
     const kills = (): Promise<never> => {
@@ -1794,6 +1807,8 @@ test.each([
     const first = await startMod({
       version,
       clock,
+      timers,
+      readsHandoff: false,
       killed: killed.signal,
       append: kills,
       async submit({ text }, { enters }) {
@@ -1810,6 +1825,7 @@ test.each([
     const { server } = first
     const running: ReturnType<typeof busyProcess> = busyProcess(at, {
       holdsRequests: true,
+      now: () => Math.trunc(performance.timeOrigin + performance.now()),
       link: {
         connected: server.connected,
         request: (...call) => {
@@ -1821,11 +1837,41 @@ test.each([
         },
       },
     })
-    server.onGivenUp(() => running.session.modGivenUp())
+    let isGivenUp = false
+    let hasTakenOver = false
+    const jumps: { readonly isConnected: boolean; readonly jumpedMs: number }[] = []
+    server.onGivenUp(() => {
+      if (jumpsAMinute && !isGivenUp) {
+        queueMicrotask(() => {
+          const isConnected = server.connected()
+          const before = Date.now()
+          passes(A_MINUTE_MS)
+          jumps.push({ isConnected, jumpedMs: Date.now() - before })
+        })
+      }
+      isGivenUp = true
+      running.session.modGivenUp()
+    })
+    server.onConnected(() => {
+      if (!isGivenUp) return
+      hasTakenOver = true
+      follows()
+    })
     let isShown = false
+    let sleeping = 0
     const second = await startMod({
       version,
-      clock,
+      clock: {
+        async sleep(ms, options) {
+          if (isAnswerLimit(ms)) return await clock.sleep(ms, options)
+          sleeping += 1
+          try {
+            await clock.sleep(ms, options)
+          } finally {
+            sleeping -= 1
+          }
+        },
+      },
       beside: first,
       async submit({ text }, { enters }) {
         const uuid = crypto.randomUUID()
@@ -1846,17 +1892,38 @@ test.each([
 
     const sent = running.send(FIRST)
     await until("the end of the first terminal", () => killed.signal.aborted)
+    let ranAheadMs = 0
+    let looked = performance.now()
+    const runsAhead = (): void => {
+      const realMs = Math.floor(performance.now() - looked)
+      looked += realMs
+      if (hasTakenOver || sleeping === 0) return
+      if (ranAheadMs === A_MINUTE_MS) {
+        passes(realMs)
+      } else {
+        ranAheadMs += A_SECOND_MS
+        passes(A_SECOND_MS)
+      }
+    }
     const isOver = ({ state }: typeof sent): boolean => state.done || state.failed
-    await untilItComes(passes, () => isOver(sent))
+    await until("the end of the first send", () => {
+      runsAhead()
+      return isOver(sent)
+    })
     const last = sent.state.failed ? running.send(FIRST) : sent
-    await untilItComes(passes, () => isShown || isOver(last))
+    await until("the other terminal at the link", () => {
+      runsAhead()
+      return hasTakenOver
+    })
+    await until("the message in the other terminal", () => isShown || isOver(last))
     await second.run("turn.start", { text: "next", turnId: "next" })
     await second.request("next")
-    await untilItComes(passes, () => isOver(last))
+    await until("the end of the send", () => isOver(last))
     const rows = await at.showing(WORDS)
-    expect({ isDone: last.state.done, repeats: rows.map(saysRepeat) }).toEqual({
+    expect({ isDone: last.state.done, repeats: rows.map(saysRepeat), jumps }).toEqual({
       isDone: true,
       repeats: [isRepeat],
+      jumps: jumpsAMinute ? [{ isConnected: false, jumpedMs: A_MINUTE_MS }] : [],
     })
   },
 )

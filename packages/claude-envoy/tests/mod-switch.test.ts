@@ -594,8 +594,8 @@ const ANSWERED = { answer: "", durationMs: 1, isAborted: false, reason: "answer"
 
 type TerminalRig = NonNullable<Parameters<typeof startMod>[0]>
 
-async function startWatched(rig: TerminalRig = {}) {
-  const { breaks, clock, passes, waiting } = heldClock({ holdsLooks: true })
+async function startWatched(rig: Omit<TerminalRig, "clock" | "timers"> = {}) {
+  const { breaks, clock, passes, timers, waiting } = heldClock({ holdsLooks: true })
   const answer = Promise.withResolvers<PromptSubmitResult>()
   let session = STARTED_SESSION
   let read = ""
@@ -605,6 +605,7 @@ async function startWatched(rig: TerminalRig = {}) {
       message: { ...message, isMeta: true, role: "user" },
     }),
     clock,
+    timers,
     sessionId: () => {
       read = session
       return session
@@ -647,6 +648,7 @@ async function startWatched(rig: TerminalRig = {}) {
     breaks,
     passes,
     polled,
+    timers,
     waiting,
     drops: () => answer.resolve({ drop: "Another plugin dropped it." }),
     starts,
@@ -1224,6 +1226,7 @@ async function startTwoTerminals(
     ...rig,
     beside: first,
     clock: engine.clock,
+    timers: first.timers,
     warn: () => undefined,
   })
   const { fetch } = second.engine.http

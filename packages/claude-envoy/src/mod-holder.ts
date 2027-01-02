@@ -37,7 +37,10 @@ export interface ModSeat {
   readonly answersPolls: () => void
 }
 
-export function createModSeat(givenUp: () => void): ModSeat {
+export function createModSeat(
+  givenUp: () => void,
+  stops: (this: void, timer: HeldPoll["timer"]) => void = (timer) => clearTimeout(timer),
+): ModSeat {
   const nobody = (): Holder => ({
     name: undefined,
     session: undefined,
@@ -67,7 +70,7 @@ export function createModSeat(givenUp: () => void): ModSeat {
 
   const answersPolls = (): void => {
     for (const poll of holder.polls) {
-      clearTimeout(poll.timer)
+      stops(poll.timer)
       poll.answer([])
     }
     holder.polls.clear()

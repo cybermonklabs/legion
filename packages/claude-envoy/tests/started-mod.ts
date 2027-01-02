@@ -32,6 +32,7 @@ import {
   MOD_APART_READ_MS,
   MOD_POLL_HOLD_VARIABLE,
   type ModLinkOptions,
+  type ModLinkTimers,
   type StartedModLink,
   startModLink,
 } from "../src/mod-link"
@@ -120,8 +121,11 @@ export function startClock(): EngineInterface["clock"] {
 }
 
 const HELD_WAIT_MS = 1_000
+const FOLLOWING_TICK_MS = 10
 
-interface HeldWait extends Wait {
+interface HeldWait {
+  due: number
+  readonly wake: () => void
   readonly stop: (error: Error) => void
 }
 
@@ -134,83 +138,131 @@ interface HeldLook {
 interface HeldClockRig {
   readonly holdsLooks?: boolean
   readonly limitsAnswers?: boolean
+  readonly monotonic?: () => number
+  readonly ticks?: (tick: () => void) => () => void
 }
 
-export function heldClock({ holdsLooks = false, limitsAnswers = false }: HeldClockRig = {}) {
+const followingTicks = (tick: () => void): (() => void) => {
+  const timer = setInterval(tick, FOLLOWING_TICK_MS)
+  return () => clearInterval(timer)
+}
+
+export function heldClock({
+  holdsLooks = false,
+  limitsAnswers = false,
+  monotonic = () => performance.now(),
+  ticks = followingTicks,
+}: HeldClockRig = {}) {
   let now = Date.now()
+  let offset: number | undefined
   let waits: readonly HeldWait[] = []
+  const limits = new Map<HeldWait, number>()
   const looks = new Map<unknown, HeldLook>()
-  const {
-    clearInterval: stops,
-    clearTimeout: drops,
-    setInterval: starts,
-    setTimeout: waitsFor,
-  } = globalThis
-  const mocks = [
-    spyOn(Date, "now").mockImplementation(() => now),
-    spyOn(globalThis, "setInterval").mockImplementation(((look: () => void, ms?: number) => {
-      if (!holdsLooks || ms !== MOD_POLL_HOLD_MS) return starts(look, ms)
-      const timer = starts(() => undefined, ms)
-      looks.set(timer, { look, every: ms, due: now + ms })
-      return timer
-    }) as unknown as typeof setInterval),
-    spyOn(globalThis, "clearInterval").mockImplementation((timer) => {
-      looks.delete(timer)
-      if (typeof timer !== "string") stops(timer)
-    }),
-    spyOn(globalThis, "setTimeout").mockImplementation(((look: () => void, ms?: number) => {
-      if (!holdsLooks || ms !== MOD_APART_READ_MS) return waitsFor(look, ms)
-      const timer = waitsFor(() => undefined, ms)
-      looks.set(timer, { look, due: now + ms })
-      return timer
-    }) as unknown as typeof setTimeout),
-    spyOn(globalThis, "clearTimeout").mockImplementation((timer) => {
-      looks.delete(timer)
-      if (typeof timer !== "string") drops(timer)
-    }),
-  ]
+  const current = (): number => (offset === undefined ? now : Math.floor(monotonic() + offset))
+  const moves = (ms: number): void => {
+    if (offset === undefined) now += ms
+    else offset += ms
+  }
+  const time = spyOn(Date, "now").mockImplementation(current)
   onTestFinished(() => {
-    for (const mock of mocks) mock.mockRestore()
+    time.mockRestore()
   })
+  const timers: ModLinkTimers = {
+    setInterval: (look, ms) => {
+      if (!holdsLooks || ms !== MOD_POLL_HOLD_MS) return setInterval(look, ms)
+      const timer = setInterval(() => undefined, ms)
+      looks.set(timer, { look, every: ms, due: current() + ms })
+      return timer
+    },
+    clearInterval: (timer) => {
+      looks.delete(timer)
+      clearInterval(timer)
+    },
+    setTimeout: (look, ms) => {
+      if (!holdsLooks || ms !== MOD_APART_READ_MS) return setTimeout(look, ms)
+      const timer = setTimeout(() => undefined, ms)
+      looks.set(timer, { look, due: current() + ms })
+      return timer
+    },
+    clearTimeout: (timer) => {
+      looks.delete(timer)
+      clearTimeout(timer)
+    },
+  }
   const clock: EngineInterface["clock"] = {
     sleep(ms, { signal } = {}) {
-      if (!limitsAnswers && isAnswerLimit(ms)) return neverOver()
       const { promise, resolve, reject } = Promise.withResolvers<void>()
-      const due = now + ms
-      if (ms >= HELD_WAIT_MS) {
-        const wait = { due, wake: resolve, stop: reject }
+      const wait: HeldWait = {
+        due: current() + ms,
+        wake() {
+          signal?.removeEventListener("abort", abort)
+          resolve()
+        },
+        stop(error) {
+          signal?.removeEventListener("abort", abort)
+          reject(error)
+        },
+      }
+      const abort = (): void => {
+        waits = waits.filter((each) => each !== wait)
+        limits.delete(wait)
+        reject(new Error("the wait was aborted"))
+      }
+      if (signal?.aborted) {
+        abort()
+        return promise
+      }
+      signal?.addEventListener("abort", abort, { once: true })
+      const holds = (): void => {
         waits = [...waits, wait]
-        signal?.addEventListener("abort", () => {
-          waits = waits.filter((each) => each !== wait)
-          reject(new Error("the wait was aborted"))
-        })
+      }
+      if (!limitsAnswers && offset === undefined && isAnswerLimit(ms)) {
+        limits.set(wait, monotonic() + ms)
+      } else if (ms >= HELD_WAIT_MS || offset !== undefined) {
+        holds()
       } else {
         setImmediate(() => {
-          now = Math.max(now, due)
-          resolve()
+          if (signal?.aborted) return
+          if (offset !== undefined) return holds()
+          now = Math.max(now, wait.due)
+          wait.wake()
         })
       }
       return promise
     },
   }
+  const passes = (ms: number): void => {
+    moves(ms)
+    const at = current()
+    const over = waits.filter(({ due }) => due <= at)
+    waits = waits.filter(({ due }) => due > at)
+    for (const { wake } of over) wake()
+    for (const [timer, each] of looks) {
+      if (each.due > at) continue
+      if (each.every === undefined) looks.delete(timer)
+      else each.due = at + each.every
+      each.look()
+    }
+  }
   return {
     clock,
+    timers,
     waiting: (): number => waits.length,
     looksSoon: (): boolean => [...looks.values()].some(({ every }) => every === undefined),
-    passes(ms: number): void {
-      now += ms
-      const over = waits.filter(({ due }) => due <= now)
-      waits = waits.filter(({ due }) => due > now)
-      for (const { wake } of over) wake()
-      for (const [timer, each] of looks) {
-        if (each.due > now) continue
-        if (each.every === undefined) looks.delete(timer)
-        else each.due = now + each.every
-        each.look()
+    passes,
+    follows(): void {
+      if (offset !== undefined) return
+      const real = monotonic()
+      offset = now - Math.floor(real)
+      for (const [wait, endsAt] of limits) {
+        wait.due = now + Math.max(0, Math.ceil(endsAt) - Math.floor(real))
       }
+      waits = [...waits, ...limits.keys()]
+      limits.clear()
+      onTestFinished(ticks(() => passes(0)))
     },
     breaks(ms: number): void {
-      now += ms
+      moves(ms)
       const broken = waits
       waits = []
       for (const { stop } of broken) stop(new Error("the turn was aborted"))
@@ -312,10 +364,11 @@ interface ClaudeHooks {
   readonly run: (pattern: string, e: unknown) => Promise<unknown>
 }
 
-interface ModRig extends Pick<ModLinkOptions, "attribute" | "warn"> {
+interface ModRig extends Pick<ModLinkOptions, "attribute" | "timers" | "warn"> {
   readonly beside?: { readonly directory: string; readonly server: StartedModLink }
   readonly killed?: AbortSignal
   readonly holdMs?: number
+  readonly readsHandoff?: boolean
   readonly sessionId?: () => string
   readonly version?: string
   readonly append?: (
@@ -336,10 +389,12 @@ export async function startMod({
   messages = () => Promise.reject(new Error("no call of this test")),
   observe = () => undefined,
   attribute,
+  timers,
   warn,
   beside,
   killed,
   holdMs = MOD_POLL_HOLD_MS,
+  readsHandoff = true,
   clock = startClock(),
 }: ModRig = {}) {
   const directory = beside?.directory ?? (await modSocketScratch("mod-switch-"))
@@ -351,12 +406,16 @@ export async function startMod({
   const events: ModEvent[] = []
   const handoffFile = join(directory, beside === undefined ? "session-id" : "session-id-beside")
   await writeSessionHandoff(handoffFile, STARTED_SESSION)
-  const startServer = async (serves = sessionId(), file = handoffFile): Promise<StartedModLink> => {
+  const startServer = async (
+    serves = sessionId(),
+    file = readsHandoff ? handoffFile : undefined,
+  ): Promise<StartedModLink> => {
     const started = await startModLink({
       sessionId: serves,
       env: { XDG_RUNTIME_DIR: directory, [MOD_POLL_HOLD_VARIABLE]: String(holdMs) },
-      handoffFile: file,
+      ...(file === undefined ? {} : { handoffFile: file }),
       ...(attribute === undefined ? {} : { attribute }),
+      ...(timers === undefined ? {} : { timers }),
       ...(warn === undefined ? {} : { warn }),
     })
     servers.push(started)
