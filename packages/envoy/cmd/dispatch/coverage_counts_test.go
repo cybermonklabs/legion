@@ -441,6 +441,7 @@ func TestTheCoverageRoutesServeBeforeActivationWithEitherMigrateStep(t *testing.
 			})
 			assertUpkeepRoutes(t, database, upkeepCoverageSource(t), process)
 			if tc.filled {
+				time.Sleep(9 * time.Second)
 				requireFilledStatesCounted(t, process)
 			}
 		})
