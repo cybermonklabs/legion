@@ -76,7 +76,7 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 		var others []int
 		var leftOut []string
 		for _, migration := range shippedMigrations(t) {
-			rests := slices.ContainsFunc([]string{OpenRole, "public.dispatch_session_recorded(", "public.session_addressed_visible(", "public.dispatch_search_coverage(", "public.dispatch_search_coverage_facts(", "public.dispatch_search_items(", "public.dispatch_project_hidden_private(", "public.dispatch_person_words_form_event_keys(", "alter policy dispatch_search_", "\ndrop table ", "public.dispatch_person_words_event_keys(", "public.table_copies"}, func(made string) bool {
+			rests := slices.ContainsFunc([]string{OpenRole, "public.dispatch_session_recorded(", "public.session_addressed_visible(", "public.dispatch_search_coverage(", "public.dispatch_search_coverage_facts(", "public.dispatch_search_items(", "public.dispatch_project_hidden_private(", "public.dispatch_person_words_form_event_keys(", "alter policy dispatch_search_", "\ndrop table ", "public.dispatch_person_words_event_keys(", "public.table_copies", "public.pull_request_item_current_claims("}, func(made string) bool {
 				return strings.Contains(migration.SQL, made)
 			}) || slices.ContainsFunc(leftOut, func(table string) bool {
 				return regexp.MustCompile(`"?public"?\."?` + table + `\b`).MatchString(migration.SQL)

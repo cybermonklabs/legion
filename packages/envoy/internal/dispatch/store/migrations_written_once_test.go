@@ -125,6 +125,8 @@ var writtenAgainBy = map[string]string{
 	"20261231231143_primary_key_stamp_read.up.sql":          "each stamp gives the keys that its first form gave, and only reads a parent by its id",
 	"20270101160000_going_rows_closed.up.sql":               "the first forms leave a row of the command bar that nobody can place without second projects, and the key fill walks those tables again",
 	"20270101105524_search_text_versions_both_kinds.up.sql": "the first forms give wrong ends to an id with versions of both kinds alone, and 20270101113000 writes those ends again",
+	"20270102101500_pull_request_repository_names.up.sql":   "the first function judges a pull request under the one name asked, and no row keeps its answer",
+	"20270102101600_rewritten_link_locks.up.sql":            "the first form only leaves out the lock on an address that a stored link gets, so it gives a row the same claims unless both are written at one moment",
 	"20270101125500_insert_pass.up.sql":                     "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
 	"20270101180434_search_records_policies.up.sql":         "the first forms give an agent the searches of its person without a project filter while a project is private, which the server's rule lists only at the person's own sign-in then, and no row keeps what a policy answered",
 	"20270101235057_search_records_policies.up.sql":         "the first forms hide from a restricted reader its own search without a project filter, whose opened hit the server's rule records, and no row keeps what a policy answered",

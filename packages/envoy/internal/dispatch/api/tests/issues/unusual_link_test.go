@@ -21,13 +21,15 @@ import (
 )
 
 const (
-	unusualDiff   = "https://github.com/acme/web/pull/12.diff"
-	unusualAPI    = "https://api.github.com/repos/acme/web/pulls/12"
-	storedDiff    = "https://github.com/acme/web/pull/12#https://github.com/acme/web/pull/12.diff"
-	storedAPI     = "https://github.com/acme/web/pull/12#https://api.github.com/repos/acme/web/pulls/12"
-	unusualSentOn = "https://patch-diff.githubusercontent.com/raw/acme/web/pull/12.diff"
-	storedSentOn  = "https://github.com/acme/web/pull/12#" + unusualSentOn
-	storedDiffToo = "https://github.com/acme/web/pull/12/#https://github.com/acme/web/pull/12.diff"
+	unusualDiff    = "https://github.com/acme/web/pull/12.diff"
+	unusualAPI     = "https://api.github.com/repos/acme/web/pulls/12"
+	storedDiff     = "https://github.com/acme/web/pull/12#https://github.com/acme/web/pull/12.diff"
+	storedAPI      = "https://github.com/acme/web/pull/12#https://api.github.com/repos/acme/web/pulls/12"
+	unusualSentOn  = "https://patch-diff.githubusercontent.com/raw/acme/web/pull/12.diff"
+	storedSentOn   = "https://github.com/acme/web/pull/12#" + unusualSentOn
+	unusualEncoded = "https://vscode.dev/g%69thub/acme/web/pull/13"
+	storedEncoded  = "https://github.com/acme/web/pull/13#https://vscode.dev/g%2569thub/acme/web/pull/13"
+	storedDiffToo  = "https://github.com/acme/web/pull/12/#https://github.com/acme/web/pull/12.diff"
 )
 
 func linksOf(urls ...string) []model.ExternalLink {
@@ -128,6 +130,7 @@ func TestTheStoredLinksAreRewrittenOnceNoOlderServerServes(t *testing.T) {
 		{keys[0], unusualDiff, "github_pr"},
 		{keys[0], unusualAPI, "url"},
 		{keys[0], unusualSentOn, "url"},
+		{keys[0], unusualEncoded, "url"},
 		{keys[0], "https://github.com/acme/web/pull/12/files", "url"},
 		{keys[0], "https://example.com/acme/web/pull/12.diff", "url"},
 		{keys[1], storedDiff, "url"},
@@ -158,9 +161,11 @@ func TestTheStoredLinksAreRewrittenOnceNoOlderServerServes(t *testing.T) {
 	delete(after, keys[0]+" "+unusualDiff)
 	delete(after, keys[0]+" "+unusualAPI)
 	delete(after, keys[0]+" "+unusualSentOn)
+	delete(after, keys[0]+" "+unusualEncoded)
+	after[keys[0]+" "+storedEncoded] = model.ExternalLink{URL: storedEncoded, Kind: "url"}
 	after[keys[0]+" "+storedSentOn] = model.ExternalLink{URL: storedSentOn, Kind: "url"}
 	after[keys[0]+" "+storedDiffToo] = model.ExternalLink{URL: storedDiffToo, Kind: "github_pr"}
 	after[keys[0]+" "+storedAPI] = model.ExternalLink{URL: storedAPI, Kind: "url"}
-	pass(3, true, after)
+	pass(4, true, after)
 	pass(0, true, after)
 }

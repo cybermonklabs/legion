@@ -2892,8 +2892,13 @@ The six share one module, which pins their dependency versions, and one image; t
 - Dispatch's outbox writes a role's kept lane but runs no drain of it: the lane's cursor, its walk claims and the order of its copies stay the listener's, because two owners of them would drift apart.
 
 - Dispatch keeps what GitHub says of a repository's names (`github_repository_observations`): each rename and transfer event, and the id that GitHub answers for each name that a project uses.
-  `internal/dispatch/github` holds the write and the two reads of these rows, and delivery calls them.
-  The reads say which names are one repository, before the check of what the reader may see.
+  `internal/dispatch/github` holds the write of these rows and the one read of them, the database's function `pull_request_repository_names`.
+  The function says which names are one repository, before the check of what the reader may see; the delivery record, the admission of a request, the merge bot's pages and the GitHub proxy ask it.
+  A pull request keeps its number when its repository is renamed, so it is judged under each stored name, in SQL as in Go.
+  A name can pass to another repository, so what is stored under a name other than the asked one only hides: no issue, link, commit or read of the words under it shows anything.
+  Which projects use a repository is judged by one rule (`delivery.HidesRepository`, and in SQL the admission of a request): the asked name decides, and so does the last one that GitHub is known to have given the repository, each by itself.
+  Only where no project uses either does another name of the repository count, and then it hides the repository where only projects that the reader does not see use it.
+  The GitHub proxy counts a project's default repository and an issue's own as use, so a link to one pull request does not open the whole repository, and the admission counts every live link (`store.RepositoryNamingSQL`).
   The delivery reconcile asks for 25 of those names a pass and starts again after the last one, because a name can pass to another repository.
   The rows are evidence alone: they give nobody access and choose no present name.
   They need a table of their own: `github_repository_visibility`, the nearest one, keeps a single id for each name and overwrites it.

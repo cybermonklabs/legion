@@ -603,7 +603,7 @@ var (
 		Name: "source-value", Key: pair(literal(int64(SourceValueNamespace)), hashNamedInputSlot()), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
 		Guards:        "One value by which a pull request finds an issue: an issue's key, or the address of a GitHub issue or pull request that an issue links. Whoever stores what a pull request names takes each value that it does not find shared before it reads again, and the write that stores the issue or the link takes the value exclusive, so one of the two reads what the other committed.",
 		ChanceMeeting: chance10,
-		ReachedBy:     "An insert of issues fires issues_value_lock for each row, and an insert of issue_external_links fires issue_external_links_item_claims once for the statement: each takes it exclusive. A write of a pull request's head, delivery row or links takes it shared through lock_unfound_item_sources and settled_pull_request_item_claims, and the pass over the marked pull requests through settle_pull_request_item_claim_marks.",
+		ReachedBy:     "An insert of issues fires issues_value_lock for each row, and an insert of issue_external_links, or an update that gives a link another address or another issue, fires issue_external_links_item_claims once for the statement: each takes it exclusive. A write of a pull request's head, delivery row or links takes it shared through lock_unfound_item_sources and settled_pull_request_item_claims, and the pass over the marked pull requests through settle_pull_request_item_claim_marks.",
 		KeyCapturedAt: "27891442ab42",
 	}
 )

@@ -18,22 +18,36 @@ import (
 // It is Hidden where an issue that the viewer does not see holds it by the stored head, links it, or is
 // named in its title or its branch. An issue that the viewer sees takes nothing from that: a link of its
 // own moves the stored issue, and the title stays. It is Held where an issue that the viewer sees holds
-// it or links it. A link to a comment, a review or the files of it is one too.
+// it or links it. A link to a comment, a review or the files of it is one too. A row under another name of
+// the repository than the asked one only hides, since that name may have been another repository's before.
 type PullRequestSight struct {
 	Hidden bool
 	Held   bool
 }
 
-const (
-	gitHubItemOfLink = `substring(lower(link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$')`
+var (
+	gitHubItemOfLink = store.GitHubItemOfLink("link.url")
 
 	pullRequestIssuesSQL = `
-	with wanted as (select * from unnest($1::text[], $2::integer[]) as ref(repo, number))
-	select wanted.repo || '/pull/' || h.number, coalesce(h.issue_key, ''), h.title, upper(h.head_ref)
-	from wanted join pull_request_heads h on lower(h.repo) = wanted.repo and h.number = wanted.number
+	with names as materialized (select asked, name from public.pull_request_repository_names($1::text[])),
+	wanted as materialized (
+		select ref.repo, ref.number, names.name, names.name = ref.repo as own
+		from (select distinct repo, number from unnest($1::text[], $2::integer[]) as given(repo, number)) ref join names on names.asked = ref.repo
+	),
+	addresses as materialized (
+		select repo, number, own, name || form.page || number as address
+		from wanted cross join (values ('/pull/'), ('/issues/'), ('.git/pull/'), ('.git/issues/')) form(page)
+	),
+	links as materialized (
+		select ` + gitHubItemOfLink + ` as address, link.issue_key from issue_external_links link
+		where ` + gitHubItemOfLink + ` = any(array(select address from addresses))
+	)
+	select wanted.repo, wanted.number, coalesce(h.issue_key, ''), h.title, upper(h.head_ref), wanted.own
+	from wanted cross join lateral (
+		select issue_key, title, head_ref from pull_request_heads where lower(repo) = wanted.name and number = wanted.number offset 0
+	) h
 	union
-	select ` + gitHubItemOfLink + `, link.issue_key, '', '' from issue_external_links link
-	where ` + gitHubItemOfLink + ` = any((select $3::text[])::text[])`
+	select addresses.repo, addresses.number, links.issue_key, '', '', addresses.own from links join addresses using (address)`
 )
 
 // RepositoryPullRequestSights reads the PullRequestSight of numbers in repository, which is owner/name in
@@ -56,7 +70,8 @@ func RepositoryPullRequestSights(ctx context.Context, q store.Queryer, viewer mo
 }
 
 // PullRequestSights reads the PullRequestSight of pulls, in several repositories together, keyed by the
-// repository spellings in pulls. A pull request that no row speaks of is not among them. It reads nothing,
+// repository spellings in pulls. A pull request keeps its number when its repository is renamed, so a row
+// under any stored name of the repository speaks of it. One that no row speaks of is not among them. It reads nothing,
 // and answers none, for a viewer who sees every project. The search for links gets its addresses from a
 // subselect, so that PostgreSQL plans it for a list whose length it does not know: it takes the index of
 // the links where many are stored, and reads each link once where few are. Planned for the addresses of
@@ -67,34 +82,32 @@ func PullRequestSights(ctx context.Context, q store.Queryer, viewer model.Viewer
 	}
 	defer AuthTimeOf(ctx).Span()()
 	repos, numbers := make([]string, len(pulls)), make([]int, len(pulls))
-	addresses := make([]string, 0, 4*len(pulls))
-	canonical := make(map[string]delivery.PullRequestKey, 4*len(pulls))
 	for i, pull := range pulls {
 		repos[i], numbers[i] = strings.ToLower(pull.Repo), pull.Number
-		for _, form := range []string{"/pull/", "/issues/", ".git/pull/", ".git/issues/"} {
-			address := fmt.Sprintf("%s%s%d", repos[i], form, pull.Number)
-			addresses = append(addresses, address)
-			canonical[address] = delivery.PullRequestKey{Repo: repos[i], Number: pull.Number}
-		}
 	}
-	rows, err := q.Query(ctx, pullRequestIssuesSQL, repos, numbers, addresses)
+	rows, err := q.Query(ctx, pullRequestIssuesSQL, repos, numbers)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues of pull requests: %w", err)
 	}
 	var (
-		address, holder, title, branch string
-		keys                           []string
-		held, named                    = map[delivery.PullRequestKey][]string{}, map[delivery.PullRequestKey][]string{}
+		key                   delivery.PullRequestKey
+		holder, title, branch string
+		own                   bool
+		keys                  []string
+		held, named           = map[delivery.PullRequestKey][]string{}, map[delivery.PullRequestKey][]string{}
 	)
-	if _, err := pgx.ForEachRow(rows, []any{&address, &holder, &title, &branch}, func() error {
-		key := canonical[address]
-		if holder != "" {
+	if _, err := pgx.ForEachRow(rows, []any{&key.Repo, &key.Number, &holder, &title, &branch, &own}, func() error {
+		hides := attributiontext.Keys(title, branch)
+		switch {
+		case holder == "":
+		case own:
 			held[key] = append(held[key], holder)
 			keys = append(keys, holder)
+		default:
+			hides = append(hides, holder)
 		}
-		texts := attributiontext.Keys(title, branch)
-		named[key] = append(named[key], texts...)
-		keys = append(keys, texts...)
+		named[key] = append(named[key], hides...)
+		keys = append(keys, hides...)
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("read the issues of pull requests: %w", err)
