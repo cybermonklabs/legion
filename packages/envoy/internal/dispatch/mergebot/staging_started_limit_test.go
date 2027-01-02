@@ -421,7 +421,7 @@ func TestStagingStartedBuildWhoseResultTheJournalHoldsIsLostOnlyOnceNoBotActsOnI
 			t.Parallel()
 			r, s := startedLongAgoBuildRig(t, nil, noBuildTester, "9 hours 30 minutes")
 			r.appendAgedBuildEvent(t, mergebot.BuildEvent{Repo: stagingRepo, Staging: s.ID, Push: 1,
-				Kind: mergebot.BuildResult, Result: "passed"}, row.recorded)
+				Kind: mergebot.BuildResult, Result: "passed", TargetReportsDigest: strings.Repeat("a", 64)}, row.recorded)
 			r.ageSend(t, s, 1, "9 hours 31 minutes")
 			r.step(t)
 			if row.lost {

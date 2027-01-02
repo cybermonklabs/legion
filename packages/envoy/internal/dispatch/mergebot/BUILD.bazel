@@ -106,6 +106,7 @@ go_test(
         "build_jobs_test.go",
         "build_owned_test.go",
         "build_rig_test.go",
+        "build_run_ended_test.go",
         "build_run_test.go",
         "build_stall_fields_test.go",
         "build_stall_test.go",
