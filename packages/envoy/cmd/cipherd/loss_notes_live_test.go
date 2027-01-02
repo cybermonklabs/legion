@@ -713,7 +713,7 @@ func TestAFullPoolKeepsNoLossOut(t *testing.T) {
 			return valueOf[time.Time](t, s.cutStand, lastBeat).After(before)
 		})
 	}
-	requireHealthy(t, broker)
+	requireProbeAnswered(t, broker)
 	if conn, err := unasked.signInAt(s.entrance(1).url, token); err != nil {
 		t.Errorf("the sign-in of a session with a good token while the pool is full: %v", err)
 	} else {
@@ -728,8 +728,8 @@ func TestAFullPoolKeepsNoLossOut(t *testing.T) {
 	testwait.WithinPolling(t, soon, 10*time.Millisecond, "a token request to be answered once the row is free", func() bool { return answered.Load() > 0 })
 }
 
-// requireHealthy asks as the readiness probe of a deployment does, which waits 3 seconds for an answer.
-func requireHealthy(t *testing.T, broker *brokerProcess) {
+// requireProbeAnswered asks as the readiness probe of a deployment does, which waits 3 seconds for an answer.
+func requireProbeAnswered(t *testing.T, broker *brokerProcess) {
 	t.Helper()
 	probe, end := context.WithTimeout(t.Context(), 3*time.Second)
 	defer end()
