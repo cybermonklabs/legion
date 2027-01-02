@@ -163,15 +163,22 @@ func (f *fixEnd) take(id string, role claim.Role, head string, pulls ...int) att
 	return takeAttestationTask(f.r, f.client, id, role, head, pulls...)
 }
 
-// tested records the tester's check at the head it tested and waits until Dispatch shows it there.
-func (f *fixEnd) tested(head, verdict string) {
+// tested records the tester's check at the head it tested, waits until Dispatch shows it there, and returns the result.
+func (f *fixEnd) tested(head, verdict string) string {
 	f.t.Helper()
-	recordAttestationCheck(f.r, head, verdict)
+	result := recordAttestationCheck(f.r, head, verdict)
 	state, reason := "yes", ""
 	if verdict == "fail" {
 		state, reason = "no", "fail"
 	}
 	awaitAttestationCheck(f.r, f.client, head, state, reason)
+	return result
+}
+
+// retract withdraws an earlier result of the tester's check, so that a new result at the same head decides it.
+func (f *fixEnd) retract(result, reason string) {
+	f.t.Helper()
+	f.r.person(http.MethodPost, "/api/v1/results/"+result+"/retract", map[string]string{"reason": reason}, http.StatusCreated, nil)
 }
 
 func (f *fixEnd) branchOf(task attestationTask) string {
@@ -341,7 +348,7 @@ func (f *fixEnd) takeMerger(task, head string, pull int) attestationTask {
 		return at >= 0 && (view.Tasks[at].Ready || view.Tasks[at].LaunchReady || view.Tasks[at].Attempt != "")
 	}) {
 		view := f.view()
-		f.t.Fatalf("the merger of %s did not become ready: %s; %s", task, describeSource(view, task), describeFixEnd(view))
+		f.t.Fatalf("the merger of %s did not become ready: %s; stored %s; %s", task, describeSource(view, task), f.storedRows(), describeFixEnd(view))
 	}
 	return f.take(id, claim.RoleMerger, head, pull)
 }
@@ -375,6 +382,47 @@ func describeSource(view dispatch.WorkflowSnapshot, task string) string {
 	}
 	for _, input := range a.Inputs {
 		fmt.Fprintf(&b, " input %.8s attests %t pull %s", input.Attempt, input.Attests, reported(input.Attempt))
+	}
+	return b.String()
+}
+
+// storedRows reads Dispatch's stored slots and report decisions of the issue, cancelled slots included.
+func (f *fixEnd) storedRows() string {
+	t := f.t
+	t.Helper()
+	db, err := pgx.Connect(t.Context(), f.r.dispatch.database)
+	if err != nil {
+		return "unread: " + err.Error()
+	}
+	defer db.Close(t.Context())
+	var b strings.Builder
+	rows, err := db.Query(t.Context(), `select task_key, cancelled, coalesce(attempt::text, '') from workflow_task_slots
+		where issue_key = $1 order by task_key`, f.r.key)
+	if err != nil {
+		return "unread slots: " + err.Error()
+	}
+	for rows.Next() {
+		var key, attempt string
+		var cancelled bool
+		if err := rows.Scan(&key, &cancelled, &attempt); err != nil {
+			return "unread slot: " + err.Error()
+		}
+		fmt.Fprintf(&b, "{slot %s cancelled=%t attempt=%.8s} ", key, cancelled, attempt)
+	}
+	rows.Close()
+	rows, err = db.Query(t.Context(), `select run_id::text, coalesce(task_decision, ''), coalesce(result_pull_request::text, ''),
+		coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0) from workflow_run_reports where issue_key = $1 order by id`, f.r.key)
+	if err != nil {
+		return b.String() + "unread reports: " + err.Error()
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var run, decision, pull string
+		var repository, number int64
+		if err := rows.Scan(&run, &decision, &pull, &repository, &number); err != nil {
+			return b.String() + "unread report: " + err.Error()
+		}
+		fmt.Fprintf(&b, "{report %.8s %s pull=%s ids=%d/%d} ", run, decision, pull, repository, number)
 	}
 	return b.String()
 }
@@ -984,8 +1032,8 @@ const fixEndContainedPlan = `:::plan_task{#p role="implementer" merges="false" w
 Implement the change.
 :::
 
-:::plan_task{#contain role="tester" needs=%[1]q attests=%[1]q merges="true"}
-Test the change on the joined pull request. If the required build fails, name only the failed input.
+:::plan_task{#contain role="tester" needs=%[1]q attests=%[1]q pull_request=%[3]q merges="true"}
+Test the change on its pull request. If the required build fails, name only the failed input.
 :::
 
 :::plan_task{#review role="reviewer" needs=%[2]q attests=%[2]q}
@@ -998,16 +1046,19 @@ Review the tested head.
 // starts no fix and returns no work; the assigned tester alone hears the current failure from Dispatch; and only the
 // tester's report naming P returns P, once, before the corrected input is checked and delivered.
 func fixEndContainingTester(t *testing.T) {
-	f := newFixEnd(t, fixEndTested, func(link func(...string) string) string {
-		return fmt.Sprintf(fixEndContainedPlan, link("p"), link("contain"))
-	})
+	var branch, headP string
+	var db *pgx.Conn
+	var pull int
+	f := newFixEndOn(t, fixEndTested, func(r *tasksRig, link func(...string) string) string {
+		branch = claim.IssueBranch(r.key) + ".p"
+		headP = r.repo.Commit(t, branch, map[string]string{"change.txt": "the change\n"}, "Implement the change")
+		db, pull = attestationPull(r, branch, headP, r.repo.Head(t, "main"))
+		return fmt.Sprintf(fixEndContainedPlan, link("p"), link("contain"), fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, pull))
+	}, func(r *tasksRig) { awaitPullRead(t, db, pull) })
 
-	// P finishes its unmerged work and opens the pull request the containing tester delivers.
+	// P finishes its unmerged work: the head of the pull request that only the containing tester delivers.
 	p := f.take("p", claim.RoleImplementer, f.base, 0)
-	branch := f.branchOf(p)
-	headP := f.r.repo.Commit(t, branch, map[string]string{"change.txt": "the change\n"}, "Implement the change")
-	db, pull := attestationPull(f.r, branch, headP, f.base)
-	pOriginal := f.report(p, pullFacts("Implemented the change.", headP, pull))
+	pOriginal := f.report(p, report.Facts{Summary: "Implemented the change.", Commit: headP})
 	pStarts := taskRoleRuntimeStarts(f.r, claim.RoleImplementer)
 
 	// The containing tester starts on P's head, then its behaviour-preserving edit moves the pull to a head of its
@@ -1062,7 +1113,7 @@ func fixEndContainingTester(t *testing.T) {
 	}
 	headFix := f.r.repo.Commit(t, branch, map[string]string{"change.txt": "the corrected change\n"}, "Repair the change")
 	moveAttestationPull(f.r, db, pull, headEdit, headFix)
-	fixReport := f.report(fix, pullFacts("Repaired the change.", headFix, pull))
+	fixReport := f.report(fix, report.Facts{Summary: "Repaired the change.", Commit: headFix})
 	fresh := f.take("contain", claim.RoleTester, headFix, 0, pull)
 	if fresh.start.Run == tester.start.Run {
 		t.Fatalf("the containing tester did not relaunch on the corrected head %s: %+v", headFix, fresh.start)
@@ -1103,7 +1154,7 @@ Test M.
 Implement Q.
 :::
 
-:::plan_task{#e role="tester" needs=%[2]q attests=%[3]q merges="true"}
+:::plan_task{#e role="tester" needs=%[2]q attests=%[3]q pull_request=%[4]q merges="true"}
 Test Q on its pull request once M is on main. If the required build fails, name only the failed input.
 :::
 `
@@ -1115,9 +1166,15 @@ Test Q on its pull request once M is on main. If the required build fails, name 
 // the tester's brief and no CI fix; Q returns once only on the tester's report that names it, and E tests the
 // corrected Q before the merge delivers it. M keeps its delivered work throughout.
 func fixEndMergerRefusal(t *testing.T) {
-	f := newFixEnd(t, fixEndTested, func(link func(...string) string) string {
-		return fmt.Sprintf(fixEndMergerRefusalPlan, link("m"), link("m", "q"), link("q"))
-	})
+	var branchQ, headQ string
+	var db *pgx.Conn
+	var pullQ int
+	f := newFixEndOn(t, fixEndTested, func(r *tasksRig, link func(...string) string) string {
+		branchQ = claim.IssueBranch(r.key) + ".q"
+		headQ = r.repo.Commit(t, branchQ, map[string]string{"q.txt": "Q's change\n"}, "Implement Q")
+		db, pullQ = attestationPull(r, branchQ, headQ, r.repo.Head(t, "main"))
+		return fmt.Sprintf(fixEndMergerRefusalPlan, link("m"), link("m", "q"), link("q"), fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, pullQ))
+	}, func(r *tasksRig) { awaitPullRead(t, db, pullQ) })
 	m := f.take("m", claim.RoleImplementer, f.base, 0)
 	q := f.take("q", claim.RoleImplementer, f.base, 0)
 
@@ -1148,14 +1205,12 @@ func fixEndMergerRefusal(t *testing.T) {
 		}
 	}
 
-	// Q finishes its unmerged work, and E's tester passes it while the required build is still in progress.
-	branchQ := f.branchOf(q)
-	headQ := f.r.repo.Commit(t, branchQ, map[string]string{"q.txt": "Q's change\n"}, "Implement Q")
-	db, pullQ := attestationPull(f.r, branchQ, headQ, f.base)
-	qReport := f.report(q, pullFacts("Implemented Q.", headQ, pullQ))
+	// Q finishes its unmerged work, the head of the pull request only E delivers, and E's tester passes it while the
+	// required build is still in progress.
+	qReport := f.report(q, report.Facts{Summary: "Implemented Q.", Commit: headQ})
 	tester := f.take("e", claim.RoleTester, headQ, 0, pullQ)
 	f.ci(headQ, branchQ, "")
-	f.tested(headQ, "pass")
+	passed := f.tested(headQ, "pass")
 	pass := f.report(tester, pullFacts("Q behaves as planned on E's candidate.", headQ, pullQ))
 	f.requireUnfinished("the required build is in progress at E's candidate", "e", 3*time.Second)
 	f.ci(headQ, branchQ, "success")
@@ -1203,7 +1258,9 @@ func fixEndMergerRefusal(t *testing.T) {
 		t.Fatalf("the returned tester %s did not receive the merger's refusal and cause %q:\n%s", retest.start.Run, refused, retest.message)
 	}
 
-	// The tester's report naming Q returns Q once; E tests the corrected Q before the merge delivers it.
+	// The tester's report naming Q returns Q once; E tests the corrected Q before the merge delivers it. The refusal
+	// shows the tester's earlier pass at the candidate was wrong, so the tester withdraws it and records the failure.
+	f.retract(passed, "The required build failure at the candidate shows the earlier pass was wrong.")
 	f.tested(headQ, "fail")
 	f.report(retest, report.Facts{Summary: "Q fails its test.", Commit: headQ, FailedTasks: []string{"q"}})
 	view = f.awaitReturn("q", qReport.Run, "the tester's report to return Q")
@@ -1214,7 +1271,7 @@ func fixEndMergerRefusal(t *testing.T) {
 	fix := f.take("q", claim.RoleImplementer, "", 0, pullQ)
 	headFix := f.r.repo.Commit(t, branchQ, map[string]string{"q.txt": "Q's corrected change\n"}, "Repair Q")
 	moveAttestationPull(f.r, db, pullQ, headQ, headFix)
-	f.report(fix, pullFacts("Repaired Q.", headFix, pullQ))
+	f.report(fix, report.Facts{Summary: "Repaired Q.", Commit: headFix})
 	fresh := f.take("e", claim.RoleTester, headFix, 0, pullQ)
 	if fresh.start.Run == retest.start.Run {
 		t.Fatalf("E did not test the corrected Q at %s: %+v", headFix, fresh.start)

@@ -1,13 +1,28 @@
-Fault: a CI failure starts a fix of D's work while its live merger holds it, bypassing the merger's decision.
+Fault: once D's merger holds the work, a CI failure starts a fix of it: the retrospective's hold yields to the merger, and the merger holds nothing, so the fix bypasses the merger's decision.
 Expect: TBD
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go b/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go
+index 1b275a42540f..cd5e92981e13 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go
+@@ -31,7 +31,7 @@ func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *
+ 		return nil
+ 	}
+ 	kept := w.keptResult(slot, source)
+-	retro := w.retroHolds(source, pull)
++	retro := w.retroHolds(source, pull) && !w.heldByMerger(source)
+ 	if retro && !kept {
+ 		return nil
+ 	}
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_merger_return.go b/packages/envoy/internal/dispatch/workflowstore/task_merger_return.go
-index 73f67a5524e..d684fad7cb5 100644
+index 73f67a5524e4..d684fad7cb55 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_merger_return.go
 +++ b/packages/envoy/internal/dispatch/workflowstore/task_merger_return.go
-@@ -87,5 +87,5 @@ func (w *TaskWorkflow) MergerMergeDelivers(merger, source *TaskAttempt, pull *Ta
+@@ -86,7 +86,7 @@ func (w *TaskWorkflow) MergerMergeDelivers(merger, source *TaskAttempt, pull *Ta
+ // holds it now (HeldWork), or the work reaches main only through a checker that attests it and
  // merges it (checkerDelivers).
  func (w *TaskWorkflow) mergerHolds(source *TaskAttempt) bool {
 -	return w.checkerDelivers(source) || w.heldByMerger(source)
 +	return w.checkerDelivers(source)
  }
  
+ func (w *TaskWorkflow) heldByMerger(source *TaskAttempt) bool {
