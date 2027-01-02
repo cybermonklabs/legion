@@ -3,8 +3,8 @@ import { writeFile } from "node:fs/promises";
 import { DISPATCH_WEB_READ_HEADER } from "@legion/contracts/dispatch-api-limits";
 
 import { BACKGROUND_REFILL_MS } from "../web/src/api/background-budget";
+import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/api/credential-pending";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
-import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/features/credentials/pending";
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import { plannerSession, setLiveSessions } from "./agents";
 import {
@@ -31,7 +31,7 @@ import { asUser } from "./users";
 
 const bob = { actor: { id: "bob", kind: "session" as const }, as: "agent" as const };
 
-const TIMED_POLLS: readonly string[] = ["/api/v1/credential-requests", "/api/v1/agents/states"];
+const TIMED_POLLS: readonly string[] = ["/api/v1/credential-requests", "/api/v2/agents/states"];
 
 const POLL_INTERVALS_MS: readonly number[] = [CREDENTIAL_POLL_INTERVAL_MS, AGENT_REGISTRY_POLL_MS];
 
@@ -272,7 +272,7 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
     await eventBarrier(page, traffic, source.key, source.title);
     await drainRefreshWindow(page, traffic);
     expect(
-      traffic.gets.filter((get) => get.startsWith("/api/v1/agents/known")),
+      traffic.gets.filter((get) => get.startsWith("/api/v2/known-sessions")),
       "batched session reads at the mount"
     ).toHaveLength(1);
     traffic.reset();
@@ -338,11 +338,11 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
   return gets.filter((get) => paths.has(get)).sort();
 }
 
-const FIRST_LOAD_GETS = 69;
+const FIRST_LOAD_GETS_BEFORE_CHECK_INS = 69;
 
 // SLOW(>=2s): seeding 51 issues, then a page drawing 50 references that each read their target,
 // If this test fails because it is brittle, delete it.
-test("first load: a page citing 50 issues sends as many reads as it did before the status mark, one summary of each issue", async ({
+test("first load: a page citing 50 issues reads one summary per citation and one check-in for the open issue", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(120_000);
@@ -375,9 +375,15 @@ test("first load: a page citing 50 issues sends as many reads as it did before t
     expect(summaryReads(firstLoad, targets), "summary reads of the cited issues").toEqual(
       targets.map(({ key }) => `/api/v1/issues/${key}/summary`).sort()
     );
-    expect(firstLoad.length, `GETs at the first load, by path:\n${byPath(firstLoad)}`).toBe(
-      FIRST_LOAD_GETS
+    const checkInRead = `/api/v2/issues/${source.key}?include=check_in&exclude=artifacts`;
+    const issueDetailReads = firstLoad.filter((get) =>
+      /^\/api\/v2\/issues\/[^/?]+(?:\?|$)/.test(get)
     );
+    expect(issueDetailReads, "v2 issue-detail reads at the first load").toEqual([checkInRead]);
+    expect(
+      firstLoad.length - issueDetailReads.length,
+      `GETs at the first load, by path:\n${byPath(firstLoad)}`
+    ).toBe(FIRST_LOAD_GETS_BEFORE_CHECK_INS);
   } finally {
     await alice.close();
   }
@@ -823,7 +829,7 @@ type CountedRead = (url: URL) => boolean;
 const boardCellRead: CountedRead = (url) => url.pathname === "/api/v2/projects/CORE/issues";
 
 const projectTableRead: CountedRead = (url) =>
-  url.pathname === "/api/v1/issues" && url.searchParams.get("project") === "CORE";
+  /^\/api\/v[12]\/issues$/.test(url.pathname) && url.searchParams.get("project") === "CORE";
 
 async function projectBoard(
   browser: Browser,
@@ -961,32 +967,18 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
 }, testInfo) => {
   test.setTimeout(60_000);
   await createProject({ key: "CORE", name: "Core" });
-  const parents = await createIssues(3, (index) => ({
-    project: "CORE",
-    title: `Closed parent ${index + 1}`,
-  }));
-  for (const parent of parents) {
-    await createMessage(parent.key, { body: "Finished this parent." });
-    await patchIssue(parent.key, { status: "done" });
-  }
   const issues = await createIssues(20, (index) => ({
     project: "CORE",
     title: `Table row ${String(index + 1).padStart(2, "0")}`,
   }));
-  for (const [index, issue] of issues.entries())
-    await patchIssue(issue.key, { parent: parents[index % parents.length]?.key });
 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     const traffic = watchTraffic(page);
     let listReads = 0;
-    let parentReads = 0;
     page.on("request", (request) => {
-      const url = new URL(request.url());
-      if (request.method() !== "GET") return;
-      if (projectTableRead(url)) listReads += 1;
-      if (/^\/api\/v1\/issues\/CORE-\d+$/.test(url.pathname)) parentReads += 1;
+      if (request.method() === "GET" && projectTableRead(new URL(request.url()))) listReads += 1;
     });
     await page.clock.install();
     await page.goto("/projects/CORE");
@@ -994,7 +986,9 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
     await expect(table).toBeVisible();
     const first = issues[0];
     if (first === undefined) throw new Error("no issues seeded");
-    await expect(page.getByText(`${issues.length} of ${issues.length} issues`)).toBeVisible();
+    await expect(
+      page.getByRole("tab", { name: `Open ${issues.length}`, exact: true })
+    ).toBeVisible();
     await expect(table.getByRole("row", { name: `${first.key} ${first.title}` })).toBeVisible();
     let barrier = 0;
     await expect
@@ -1017,7 +1011,6 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
       .toBe(true);
     await drainRefreshWindow(page, traffic);
     listReads = 0;
-    parentReads = 0;
 
     const startedAt = Date.now();
     for (const [index, issue] of [...issues].reverse().entries()) {
@@ -1028,14 +1021,9 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
       table.getByRole("row", { name: `${first.key} ${first.title} renamed` })
     ).toBeVisible({ timeout: 2_000 });
     await drainRefreshWindow(page, traffic);
-    console.log(
-      `REFETCH-TABLE [${testInfo.project.name}] project reads: ${listReads + parentReads} (list ${listReads}, parents ${parentReads})`
-    );
+    console.log(`REFETCH-TABLE [${testInfo.project.name}] project reads: ${listReads}`);
     expect(listReads, "reads of the counted path in the window").toBeGreaterThan(0);
-    expect(
-      listReads + parentReads,
-      "the counted paths' reads against the budget"
-    ).toBeLessThanOrEqual(7);
+    expect(listReads, "the counted path's reads against the budget").toBeLessThanOrEqual(7);
   } finally {
     await alice.close();
   }

@@ -51,14 +51,6 @@ func lacking(grant natsgrant.Permissions, stream string) natsgrant.Permissions {
 	return grant
 }
 
-// withoutOwnLogin is grant without the request for the login's own account, which the auth service gives
-// only in the exact lists of a grant that has it (natsgrant.IsTopology): it refuses the login under any
-// other list with that request.
-func withoutOwnLogin(grant natsgrant.Permissions) natsgrant.Permissions {
-	grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), func(subject string) bool { return subject == natsgrant.LoginSubject })
-	return grant
-}
-
 type grantLog struct {
 	buffer bytes.Buffer
 	on     func(refused string)
@@ -123,9 +115,9 @@ const grantRetry = 10 * time.Second
 
 func newGrantCase(t *testing.T) grantCase {
 	t.Helper()
-	declared := topology.Declared()
+	declared := rowsOn(t, topology.LogServers)
 	c := grantCase{last: declared[len(declared)-1].Name(), full: natsgrant.Topology()}
-	c.short = withoutOwnLogin(lacking(c.full, c.last))
+	c.short = lacking(c.full, c.last)
 	require.Less(t, len(c.short.Publish), len(c.full.Publish), "the grant names no call of the row %s", c.last)
 	return c
 }
@@ -180,7 +172,7 @@ func TestTopologyApplyWaitsForALateGrant(t *testing.T) {
 	on, widened := c.widen(t, file)
 	r := applyWithin(t, h.args("apply"), time.Minute, 0, on, nil)
 	require.True(t, *widened, "no refused line named a subject of %s", c.last)
-	require.Equal(t, madeLines(), lines(r.stdout))
+	require.Equal(t, appliedLines(), lines(r.stdout))
 	subject := c.subjectOf(t, r, 0)
 	require.Equal(t, []refusedLine{{0, subject}}, r.refused)
 	require.Equal(t, []time.Duration{grantRetry}, r.waits)
@@ -190,13 +182,13 @@ func TestTopologyApplyWaitsForALateGrant(t *testing.T) {
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyKeepsWebhookIntakeOnGrantRetry(t *testing.T) {
 	full := natsgrant.Topology()
-	short := withoutOwnLogin(lacking(full, webhookHandledStream))
+	short := lacking(full, webhookHandledStream)
 	h, file := startGrantHub(t, calloutBinary(t), short)
 	previous := applyWithin(t, h.args("apply"), time.Minute, 0, nil, nil)
-	require.Equal(t, madeLines(), lines(previous.stdout))
+	require.Equal(t, appliedLines(), lines(previous.stdout))
 	require.Empty(t, previous.refused)
 	require.Empty(t, previous.waits)
-	h.settle(t, webhookHandledStream)
+	h.settle(t)
 
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
@@ -211,7 +203,7 @@ func TestTopologyApplyKeepsWebhookIntakeOnGrantRetry(t *testing.T) {
 	})
 	require.Equal(t, []refusedLine{{0, infoSubject}}, withIntake.refused)
 	require.Equal(t, []time.Duration{grantRetry}, withIntake.waits)
-	require.Equal(t, []string{"made stream " + webhookHandledStream}, lines(withIntake.stdout))
+	require.Equal(t, []string{"made stream " + webhookHandledStream, logHolds}, lines(withIntake.stdout))
 }
 
 // A grant that never comes ends apply in exit 1 at --admit-wait, naming the last refused subject,
@@ -239,7 +231,7 @@ func TestTopologyApplyEndsItsGrantWaitAtTheBound(t *testing.T) {
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyWaitsForAGrantOfItsReplySubscription(t *testing.T) {
 	c := newGrantCase(t)
-	elsewhere := withoutOwnLogin(c.full)
+	elsewhere := c.full
 	elsewhere.Subscribe = []string{natsgrant.ReplyRoot + "._other.>"}
 	h, file := startGrantHub(t, calloutBinary(t), elsewhere)
 	inbox := natsgrant.TopologyInbox + "."
@@ -254,7 +246,7 @@ func TestTopologyApplyWaitsForAGrantOfItsReplySubscription(t *testing.T) {
 		}
 	}, nil)
 	require.True(t, restored, "no refused line named the reply subscription under %s", inbox)
-	require.Equal(t, madeLines(), lines(r.stdout))
+	require.Equal(t, appliedLines(), lines(r.stdout))
 	require.Len(t, r.refused, 1)
 	require.Equal(t, []time.Duration{grantRetry}, r.waits)
 	require.Equal(t, grantRetry, r.elapsed)
@@ -289,7 +281,7 @@ func TestTopologyApplyWaitsForAGrantAfterAnAdmissionWait(t *testing.T) {
 	on, widened := c.widen(t, file)
 	r := applyWithin(t, args, time.Minute, 0, on, onWait)
 	require.True(t, *widened, "no refused line named a subject of %s", c.last)
-	require.Equal(t, madeLines(), lines(r.stdout))
+	require.Equal(t, appliedLines(), lines(r.stdout))
 	require.Len(t, r.refused, 3, "two admission refusals, then one refused subject: %+v", r.refused)
 	c.subjectOf(t, r, 2)
 	require.Equal(t, 2*grantRetry, r.refused[2].after)

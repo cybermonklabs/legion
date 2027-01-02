@@ -951,6 +951,7 @@ func startExcerptPair(t *testing.T, prev, curr *excerptSide) {
 
 func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	t.Parallel()
+	storetest.SkipWithoutDatabase(t)
 	ctx := context.Background()
 	prevBuild := openPreviousBuild(t)
 	currBinary := currentTwoBuildExecutable(t)
@@ -1133,6 +1134,19 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 
 	releasePrev := holdExcerptWorkerLeases(t, prev.name, prev.database, prev.process)
 	releaseCurr := holdExcerptWorkerLeases(t, curr.name, curr.database, curr.process)
+	settleBoth := func(prevIDs, currIDs []string) {
+		t.Helper()
+		together(t,
+			func() {
+				prev.releaseForIndex(t, releasePrev, sameSource)
+				waitForExcerptSettlement(t, prev.name, prev.database, prevIDs, prev.process)
+			},
+			func() {
+				releaseCurr()
+				waitForExcerptSettlement(t, curr.name, curr.database, currIDs, curr.process)
+			},
+		)
+	}
 	heavyPrev, heavyCurr := uploadOnBoth("heavy.md", heavyMarkdown)
 	for _, s := range []struct {
 		side *excerptSide
@@ -1202,16 +1216,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantExcerptText: "same.md",
 	})
 
-	together(t,
-		func() {
-			prev.releaseForIndex(t, releasePrev, sameSource)
-			waitForExcerptSettlement(t, prev.name, prev.database, []string{notesPrev.ID, heavyPrev.ID, samePrev.ID}, prev.process)
-		},
-		func() {
-			releaseCurr()
-			waitForExcerptSettlement(t, curr.name, curr.database, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID}, curr.process)
-		},
-	)
+	settleBoth([]string{notesPrev.ID, heavyPrev.ID, samePrev.ID}, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID})
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "large upload after drains (keep)",
 		toRef:           largeKeepRef,
@@ -1340,16 +1345,7 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "artifact",
 		wantExcerptText: "rebuilt.md",
 	})
-	together(t,
-		func() {
-			prev.releaseForIndex(t, releasePrev, sameSource)
-			waitForExcerptSettlement(t, prev.name, prev.database, []string{notesPrev.ID, heavyPrev.ID, samePrev.ID, rebuiltPrev.ID}, prev.process)
-		},
-		func() {
-			releaseCurr()
-			waitForExcerptSettlement(t, curr.name, curr.database, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID, rebuiltCurr.ID}, curr.process)
-		},
-	)
+	settleBoth([]string{notesPrev.ID, heavyPrev.ID, samePrev.ID, rebuiltPrev.ID}, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID, rebuiltCurr.ID})
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "rebuilt mention after drains",
 		toRef:           rebuiltRef,

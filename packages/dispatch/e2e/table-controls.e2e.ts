@@ -48,6 +48,7 @@ import {
   patchIssue,
   putAgentState,
   replyToMessageDelivery,
+  seedQueued,
 } from "./api";
 import { openCardRecipients } from "./ask-card";
 import { recordClipboard } from "./clipboard";
@@ -60,16 +61,18 @@ import {
   control,
   controlRow,
   displayChoice,
+  expectDisplayChosen,
   filterPicker,
   listOf,
   listTrigger,
+  openDisplayChoices,
   openDisplayMenu,
   openFilterPanel,
+  pickDisplay,
   pickFilterOption,
   pickFromList,
   shutDisplayMenu,
 } from "./filters";
-import { seedQueued } from "./foot-floats";
 import { nextFrames, settledScrollTop } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import {
@@ -103,6 +106,7 @@ import {
   valueLabel,
   valuesOf,
 } from "./inbox-view";
+import { pressChord } from "./keyboard";
 import { modKey } from "./keyboard-palette";
 import { keptWrites } from "./keyed-writes";
 import { besideTouchTest, onHover, pressedOf44 } from "./mouse-beside-touch";
@@ -111,7 +115,7 @@ import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { searchable } from "./search";
 import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
-import { expandedState, settledState, settledValue } from "./settled";
+import { expandedState, setExpanded, settledState, settledValue } from "./settled";
 import {
   barChips,
   closeControlPanel,
@@ -121,6 +125,7 @@ import {
   openIssuesTab,
   openSurface,
   pickInboxField,
+  pickIssueFlag,
   REMOVE_CHIP,
   SURFACE_SESSION,
   seedPhoneBar,
@@ -171,7 +176,7 @@ test("k-one-row: on a phone one 44px bar leads to one 44px reading strip, replac
 
 // SLOW(>=2s): asks and an unread thread seeded, then the list's New message and Options read.
 // If this test fails because it is brittle, delete it.
-test("k-bar: the phone Inbox puts its switch, Filter, View and Mark all read in Options, whose badge counts the narrowings @phone @phone-only", async ({
+test("k-bar: the phone Inbox puts its switch, its Filter and View rows and Mark all read in Options, whose badge counts the narrowings @phone @phone-only", async ({
   page,
 }) => {
   const scene = await seedPhoneBar(4);
@@ -193,7 +198,10 @@ test("k-bar: the phone Inbox puts its switch, Filter, View and Mark all read in 
   );
   const blocked = panel.getByRole("button", { name: `Blocked on you: ${scene.count} items` });
   await expect(blocked.getByText(String(scene.count), { exact: true })).toBeVisible();
-  for (const name of ["Filter", "Mark all read", "View"]) {
+  for (const name of ["Filter", "List", "Threads"]) {
+    await expect(panel.getByRole("group", { exact: true, name })).toBeVisible();
+  }
+  for (const name of ["Filter by type", "Sort by", "Thread order", "Mark all read"]) {
     await panel.getByRole("button", { exact: true, name }).click({ trial: true });
   }
   await expect(panel.getByRole("button", { exact: true, name: "New message" })).toHaveCount(0);
@@ -202,12 +210,13 @@ test("k-bar: the phone Inbox puts its switch, Filter, View and Mark all read in 
   await expect(rows).toHaveCount(scene.count);
   await expect(options).toHaveAccessibleDescription("3 active filters");
   await expect(options.getByText("3", { exact: true })).toBeVisible();
-  await options.click();
   const filter = await openFilterPanel(page);
-  const removes = filter.getByRole("button", { name: REMOVE_CHIP });
-  await expect(removes).toHaveCount(3);
-  for (const name of [/Priority.*P0/i, /Urgency.*High/i, /Type.*Question/i]) {
-    await expect(removes.filter({ hasText: name })).toBeVisible();
+  for (const [name, value] of [
+    ["Filter by priority", "PriorityP0"],
+    ["Filter by urgency", "UrgencyHigh"],
+    ["Filter by type", "TypeQuestion"],
+  ] as const) {
+    await expect(filter.getByRole("button", { exact: true, name })).toHaveText(value);
   }
 });
 
@@ -622,7 +631,9 @@ test("the three parameters this change adds ride in the address and survive a re
   expect(new URL(page.url()).search, "the Agents page's narrowing is gone after a reload").toBe(
     agentsAddress
   );
-  await expect(control(controlRow(agents), CONTROL.chip)).not.toHaveCount(0);
+  await expect(control(controlRow(agents), CONTROL.panelTrigger)).toHaveAccessibleName(
+    "Filter · 2"
+  );
 
   await page.goto(`/issues/${scene.issue}/artifacts`);
   await expect(page).not.toHaveURL(/[?&]q=/);
@@ -647,9 +658,9 @@ test("the three parameters this change adds ride in the address and survive a re
   await expect(control(peekBar, CONTROL.panelTrigger)).toHaveAccessibleName("Filter · 1");
   await expect(control(peekBar, CONTROL.chip), "a chip stands in the drawer's line").toHaveCount(0);
   await expect(
-    (await openFilterPanel(page, peek)).getByRole("button", { name: REMOVE_CHIP }),
+    (await openFilterPanel(page, peek)).getByRole("button", { name: "Filter by type" }),
     "the drawer's Filter panel does not list its narrowing"
-  ).toHaveCount(1);
+  ).toContainText("Question");
   await closeControlPanel(peek);
   expect(page.url(), "the drawer wrote its narrowing into the page's address").toBe(before);
 });
@@ -704,7 +715,7 @@ const INBOX_FIELD_OPTIONS = {
   assignee: ["unassigned", "alice", "bob", "carol"],
   priority: ["P0", "P1", "P2", "P3", "none"],
   project: ["CORE", "MIRROR", "none"],
-  type: ["question", "decision", "approval", "reply"],
+  type: ["question", "decision", "approval", "reply", "check-in"],
   urgency: ["blocking", "high", "med", "low", "none"],
 } as const;
 
@@ -722,16 +733,30 @@ async function expectInboxFacetCounts(
     const label = field[0]?.toUpperCase() + field.slice(1);
     const options = page.getByRole("listbox", { name: `${label} options` }).getByRole("option");
     const counts = countsOf(narrowed, field);
-    for (const value of INBOX_FIELD_OPTIONS[field]) {
-      const name = value === "unassigned" ? "Unassigned" : valueLabel(field, value);
+    for (const [index, value] of INBOX_FIELD_OPTIONS[field].entries()) {
+      const name =
+        value === "unassigned"
+          ? "Unassigned"
+          : value === "check-in"
+            ? "Check-ins"
+            : valueLabel(field, value);
       const detail = field === "assignee" && value === "alice" ? "you, " : "";
+      const choice = field === "type" ? options.nth(index) : options;
       await expect(
-        options.filter({ has: page.getByText(name, { exact: true }) }),
-        `with ${applied} narrowed: ${label} option ${name} has the wrong row count`
-      ).toHaveAccessibleName(`${name}, ${detail}${counts.get(value) ?? 0} rows`);
+        choice.filter({ has: page.getByText(name, { exact: true }) }),
+        `with ${applied} narrowed: ${label} option ${name}`
+      ).toHaveAccessibleName(
+        value === "check-in" ? name : `${name}, ${detail}${counts.get(value) ?? 0} rows`
+      );
+    }
+    if (field === "assignee") {
+      await expect(
+        options.filter({ has: page.getByText("Everyone", { exact: true }) }),
+        `with ${applied} narrowed: Everyone is not the checked Assignee option while nobody is chosen`
+      ).toHaveAttribute("aria-selected", "true");
     }
     await expect(options, `with ${applied} narrowed: all ${label} options`).toHaveCount(
-      INBOX_FIELD_OPTIONS[field].length
+      INBOX_FIELD_OPTIONS[field].length + (field === "assignee" ? 1 : 0)
     );
     await trigger.click();
     await expect(trigger).toHaveAttribute("aria-expanded", "false");
@@ -750,7 +775,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     at: await lastActivity(),
   }));
   const main = page.getByTestId("main-content");
-  const chips = control(controlRow(main), CONTROL.chip);
+  const filter = control(controlRow(main), CONTROL.panelTrigger);
   await page.goto("/?assignee=everyone");
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
   const allIds = rows.map((row) => row.id).sort();
@@ -769,7 +794,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
       expectedIds.length
     );
     expect([...(await drawnIds(page))].sort(), `the ${field} field`).toEqual(expectedIds);
-    await expect(chips.filter({ hasText: new RegExp(`^${field}`, "i") })).not.toHaveCount(0);
+    await expect(filter, `the ${field} field's count`).toHaveAccessibleName("Filter · 2");
     await expectInboxFacetCounts(page, main, field, narrowed);
     await test.step(`main Inbox reset after ${field}`, async () => {
       await navigateInApp(page, "/?assignee=everyone");
@@ -786,12 +811,9 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
   await pickAssignee(page, "bob");
   await closeAssigneeFilter(page);
-  await expect(
-    chips.and(
-      controlRow(main).getByRole("button", { exact: true, name: "Remove Assignee: bob filter" })
-    ),
-    "picking Bob draws no Assignee: bob chip in the Inbox bar"
-  ).toBeVisible();
+  await expect(filter, "picking Bob leaves the Inbox's Filter counting one").toHaveAccessibleName(
+    "Filter · 1"
+  );
   const bobs = rows.filter((row) => row.assignee === "bob");
   await expect(page.locator("[data-inbox-row]")).toHaveCount(bobs.length);
   expect([...(await drawnIds(page))].sort(), "the assignee control").toEqual(
@@ -802,7 +824,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.goto("/?assignee=everyone&group=none");
   for (const sort of ["newest", "priority", "urgency", "type", "project", "assignee"] as const) {
     const menu = await openDisplayMenu(page, "View", main);
-    await displayChoice(menu, "Sort by", sort).click();
+    await pickDisplay(menu, "Sort by", sort);
     await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
     expect(await drawnIds(page), `the ${sort} sort`).toEqual(sortedIds(rows, sort, at));
   }
@@ -817,7 +839,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     "none",
   ] as const) {
     const menu = await openDisplayMenu(page, "View", main);
-    await displayChoice(menu, "Group by", group).click();
+    await pickDisplay(menu, "Group by", group);
     await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
     const expected =
       group === "none"
@@ -836,12 +858,8 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await pressDone(page, "inbox");
   await expect(page).not.toHaveURL(/[?&]show=/);
   const menu = await openDisplayMenu(page, "View", main);
-  const lastOrder = menu
-    .getByRole("radiogroup", { name: "Thread order" })
-    .getByRole("radio")
-    .last();
-  await lastOrder.click();
-  await expect(lastOrder).toBeChecked();
+  await pickDisplay(menu, "Thread order", "newest");
+  await expectDisplayChosen(menu, "Thread order", "newest");
   await page.keyboard.press("Escape");
 
   await page.goto("/?assignee=everyone&group=type");
@@ -859,7 +877,9 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.goto(
     `/?assignee=bob&type=question&priority=P0&urgency=blocking&project=CORE&agent=${encodeURIComponent(THREAD_SESSION.session_id)}&q=rule&sort=priority&group=type&show=done`
   );
-  await expect(controlRow(main).getByRole("button", { name: /^Remove Asks from / })).toBeVisible();
+  await expect(
+    controlRow(main).getByRole("button", { exact: true, name: "Filter · 6" })
+  ).toBeVisible();
   await controlRow(main).getByRole("button", { exact: true, name: "Clear filters" }).click();
   await expect(page).not.toHaveURL(/[?&]agent=/);
   const address = new URL(page.url());
@@ -971,8 +991,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.keyboard.press("o");
   await expect(page, "the o key").toHaveURL(new RegExp(`/issues/${ledger.issueKey ?? ""}`));
   await page.locator("body").focus();
-  await page.keyboard.press("g");
-  await page.keyboard.press("i");
+  await pressChord(page, "g", "i");
   await expect(page, "the g i keys").toHaveURL(/\/\?sort=assignee&group=none$/);
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/?assignee=everyone&group=none");
@@ -1000,8 +1019,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("g");
-  await page.keyboard.press("p");
+  await pressChord(page, "g", "p");
   await page.getByRole("combobox", { name: "Search" }).fill("Core");
   await expect(
     page.getByRole("dialog", { name: "Search" }).getByRole("group", { name: "Projects" })
@@ -1027,7 +1045,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   expect(drawn, "the table drew no rows").toBeGreaterThan(0);
 
   const pager = control(main, CONTROL.pager);
-  await expect(pager).toContainText("60 of 60 issues");
+  await expect(page.getByRole("tab", { name: "Open 60", exact: true })).toBeVisible();
   await pager.getByRole("button", { name: "Next" }).click();
   await expect(page).toHaveURL(/[?&]page=2/);
   const perPage = listTrigger(pager, "Rows per page");
@@ -1035,7 +1053,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   await expect(page).toHaveURL(/[?&]size=100/);
 
   const menu = await openDisplayMenu(page, "View", main);
-  await displayChoice(menu, "Group by", "status").click();
+  await pickDisplay(menu, "Group by", "status");
   await expect(page).toHaveURL(/[?&]group=status/);
   await page.keyboard.press("Escape");
 
@@ -1139,14 +1157,21 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   await board.click();
   await expect(page.getByRole("region", { exact: true, name: "Project board" })).toBeVisible();
   await page.goto("/projects/CORE/issues?needs-you=1&unread=1");
-  const boardChips = control(controlRow(main), CONTROL.chip);
   const boardTrigger = control(controlRow(main), CONTROL.panelTrigger);
-  await expect(boardChips).toHaveCount(2);
+  await expect(boardTrigger).toHaveAccessibleName("Filter · 2");
   await closeControlPanel(main);
   const filters = await openFilterPanel(page, main);
-  await filters.getByRole("button", { name: REMOVE_CHIP }).last().click();
-  await expect(boardChips).toHaveCount(1);
-  await expect(boardTrigger, "the last chip's removal shut the panel").toHaveAttribute(
+  await setExpanded(
+    "the Unread filter",
+    filters.getByRole("button", { name: "Filter by unread" }),
+    "open"
+  );
+  await page
+    .getByRole("listbox", { name: "Unread options" })
+    .getByRole("option", { exact: true, name: "Any" })
+    .click();
+  await expect(boardTrigger).toHaveAccessibleName("Filter · 1");
+  await expect(boardTrigger, "taking the last filter off shut the panel").toHaveAttribute(
     "aria-expanded",
     "true"
   );
@@ -1157,7 +1182,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   ).toHaveAttribute("aria-expanded", "true");
   await closeControlPanel(main);
   await page.reload();
-  await expect(boardChips).toHaveCount(1);
+  await expect(boardTrigger).toHaveAccessibleName("Filter · 1");
   await expect(
     boardTrigger,
     "the Board's filter panel, left shut, is not shut after a reload"
@@ -1219,7 +1244,7 @@ test("k-keep: the priorities page keeps its search, column filter and chip, grou
   await expect(rows).toHaveCount(3);
 
   const menu = await openDisplayMenu(page, "View", table);
-  await displayChoice(menu, "Group by", "owner").click();
+  await pickDisplay(menu, "Group by", "owner");
   await expect(page).toHaveURL(/[?&]p\.group=owner/);
   await page.keyboard.press("Escape");
   await expect(
@@ -1260,15 +1285,20 @@ test("k-keep: the priorities page keeps its search, column filter and chip, grou
   await control(work, CONTROL.searchBox).fill("");
   await expect(issueRows).toHaveCount(2);
   await pickFilterOption(page, "Status", "Todo");
-  const workChips = control(work, CONTROL.chip);
-  await expect(workChips, "the Status filter has no chip in the bar").toHaveCount(1);
+  const workTrigger = control(work, CONTROL.panelTrigger);
+  await expect(workTrigger, "Filter does not count the Status filter").toHaveAccessibleName(
+    "Filter · 1"
+  );
   await expect(issueRows).toHaveCount(2);
-  const statusChip = await barChip(page, work, (chips) => chips.filter({ hasText: /^Status: / }));
-  await statusChip.click();
-  await expect(statusChip).toHaveCount(0);
-  await expect(workChips, "the Status filter's chip stayed in the bar").toHaveCount(0);
+  const statusRow = (await openFilterPanel(page, main)).getByRole("button", {
+    name: /^Remove Status: .+ filter$/,
+  });
+  await statusRow.click();
+  await expect(statusRow).toHaveCount(0);
+  await expect(workTrigger, "the Status filter stayed on").toHaveAccessibleName("Filter");
+  await closeControlPanel(main);
   const workMenu = await openDisplayMenu(page, "View", main);
-  await displayChoice(workMenu, "Group by", "status").click();
+  await pickDisplay(workMenu, "Group by", "status");
   await expect(page).toHaveURL(/[?&]w\.group=status/);
   await page.keyboard.press("Escape");
   await control(work, CONTROL.columnsMenu).click();
@@ -1299,11 +1329,9 @@ test("k-keep: each page's own bindings still run", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("g");
-  await page.keyboard.press("a");
+  await pressChord(page, "g", "a");
   await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
-  await page.keyboard.press("g");
-  await page.keyboard.press("i");
+  await pressChord(page, "g", "i");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
   const selected = page.locator("[data-inbox-selected]");
   await expect(selected).toHaveCount(1);
@@ -1442,8 +1470,7 @@ test("k-keep: the Agents page keeps every narrowing, grouping, count, key, pin a
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
   await page.locator("body").focus();
-  await page.keyboard.press("g");
-  await page.keyboard.press("a");
+  await pressChord(page, "g", "a");
   await expect(
     page.getByRole("heading", { level: 1, name: "Agents" }),
     "the g a key opened no Agents page"
@@ -1490,7 +1517,7 @@ test("k-keep: the Agents page keeps every narrowing, grouping, count, key, pin a
   await search.fill("");
   await expect(titles).toHaveText(everyRow);
 
-  const chips = control(controlRow(main), CONTROL.chip);
+  const filter = control(controlRow(main), CONTROL.panelTrigger);
   for (const [field, option, shown, headings] of [
     ["group", "Quiet", ["Sleeper"], ["Needs you (0)", "Active (0)", "Idle (0)", "Quiet (1)"]],
     [
@@ -1506,13 +1533,10 @@ test("k-keep: the Agents page keeps every narrowing, grouping, count, key, pin a
     await pickAgentFilter(page, field, option);
     await expect(titles, `the ${field} narrowing`).toHaveText(shown);
     await expectAgentGroups(page, headings, `the ${field} narrowing`);
-    const chip = phone
-      ? (await openFilterPanel(page, main)).getByRole("button", { name: REMOVE_CHIP })
-      : chips;
-    await expect(chip, `the ${field} narrowing's chip`).toHaveCount(1);
-    await chip.click();
-    await expect(titles, `the ${field} narrowing's chip taken off`).toHaveText(everyRow);
-    if (phone) await closeControlPanel(main);
+    await expect(filter, `the ${field} narrowing's count`).toHaveAccessibleName("Filter · 1");
+    await pickAgentFilter(page, field, option);
+    await expect(titles, `the ${field} narrowing taken off in its row`).toHaveText(everyRow);
+    await expect(filter).toHaveAccessibleName("Filter");
   }
 
   await unread.click();
@@ -1608,12 +1632,7 @@ test("k-keep: the Agents page keeps every narrowing, grouping, count, key, pin a
   await expect(composer, "select-all drew no broadcast composer").toBeVisible();
   await main.getByRole("button", { exact: true, name: "Clear selection" }).click();
   await expect(composer, "Clear selection").toHaveCount(0);
-  if (phone) {
-    await (await openFilterPanel(page, main)).getByRole("button", { name: REMOVE_CHIP }).click();
-    await closeControlPanel(main);
-  } else {
-    await chips.click();
-  }
+  await pickAgentFilter(page, "role", "tester");
   await expect(titles).toHaveText(pinned);
   await reviewer.getByRole("checkbox", { name: "Select Reviewer for broadcast" }).check();
   await tester.getByRole("checkbox", { name: "Select Tester for broadcast" }).check();
@@ -1642,7 +1661,7 @@ test("k-keep: the Agents page keeps every narrowing, grouping, count, key, pin a
 
 // SLOW(>=2s): three seeded live sessions, the page reloaded once and opened twice more.
 // If this test fails because it is brittle, delete it.
-test("the Agents page's group, machine and role round-trip through the address, a reload, a chip and Back", async ({
+test("the Agents page's group, machine and role round-trip through the address, a reload, an untick and Back", async ({
   page,
 }) => {
   await setLiveSessions([
@@ -1657,9 +1676,14 @@ test("the Agents page's group, machine and role round-trip through the address, 
   const titles = shownAgentRows(page).locator("h2");
   await expect(titles).toHaveText(["Alpha", "Bravo", "Charlie"]);
   const params = () => new URL(page.url()).searchParams;
-  const chips = page
-    .getByRole("dialog", { exact: true, name: "Filter" })
-    .getByRole("button", { name: REMOVE_CHIP });
+  const filter = control(controlRow(main), CONTROL.panelTrigger);
+  const rows = async (group: string, machine: string, role: string, what: string) => {
+    await openFilterPanel(page, main);
+    await expect(agentFilter(page, "group"), what).toHaveText(`Group${group}`);
+    await expect(agentFilter(page, "machine"), what).toHaveText(`Machine${machine}`);
+    await expect(agentFilter(page, "role"), what).toHaveText(`Role${role}`);
+    await closeControlPanel(main);
+  };
 
   await pickAgentFilter(page, "group", "Quiet");
   await expect(titles, "group Quiet").toHaveText(["Charlie"]);
@@ -1669,20 +1693,16 @@ test("the Agents page's group, machine and role round-trip through the address, 
   await pickAgentFilter(page, "machine", "box-2");
   expect(params().get("machine"), "?machine=").toBe("box-2");
   await expect(titles).toHaveText(["Charlie"]);
-  await openFilterPanel(page, main);
-  await expect(chips).toHaveCount(3);
+  await expect(filter).toHaveAccessibleName("Filter · 3");
 
   await page.reload();
   await expect(titles, "the narrowing after a reload").toHaveText(["Charlie"]);
-  await openFilterPanel(page, main);
-  await expect(chips, "the chips after a reload").toHaveCount(3);
-  await expect(chips.nth(0)).toContainText("Group: Quiet");
-  await expect(chips.nth(1)).toContainText("Machine: box-2");
-  await expect(chips.nth(2)).toContainText("Role: tester");
+  await expect(filter, "the count after a reload").toHaveAccessibleName("Filter · 3");
+  await rows("Quiet", "box-2", "tester", "the rows after a reload");
 
-  await chips.nth(0).click();
-  await expect(titles, "the group chip taken off").toHaveText(["Bravo", "Charlie"]);
-  expect(params().get("group"), "the group chip leaves the address").toBeNull();
+  await pickAgentFilter(page, "group", "Quiet");
+  await expect(titles, "the group unticked").toHaveText(["Bravo", "Charlie"]);
+  expect(params().get("group"), "the group untick leaves the address").toBeNull();
   expect(params().get("role")).toBe("tester");
   expect(params().get("machine")).toBe("box-2");
 
@@ -1690,10 +1710,8 @@ test("the Agents page's group, machine and role round-trip through the address, 
   await expect(page, "Back after the picks leaves the page").toHaveURL(/\/$/);
 
   await page.goto("/agents?group=bogus,quiet,needs-you");
-  await openFilterPanel(page, main);
-  await expect(chips, "an unknown group is dropped").toHaveCount(2);
-  await expect(chips.nth(0), "the groups in the page's order").toContainText("Group: Needs you");
-  await expect(chips.nth(1)).toContainText("Group: Quiet");
+  await expect(filter, "an unknown group is dropped").toHaveAccessibleName("Filter · 2");
+  await rows("Needs you, Quiet", "Any", "Any", "the groups in the page's order");
   await expect(titles).toHaveText(["Charlie"]);
 });
 
@@ -1743,8 +1761,7 @@ test("k-keep: an issue's Artifacts tab keeps its narrowing, its order, its count
     }
   }
   await page.locator("body").focus();
-  await page.keyboard.press("t");
-  await page.keyboard.press("a");
+  await pressChord(page, "t", "a");
   await expect(page, "the t a key").toHaveURL(new RegExp(`/issues/${issue.key}/artifacts$`));
   const main = page.getByTestId("main-content");
   const rows = main.locator('[data-testid^="artifact-"]');
@@ -1939,7 +1956,7 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
     [[`${await modKey(page)}+k`], "Escape"],
   ] as const) {
     await page.locator("body").focus();
-    for (const key of keys) await page.keyboard.press(key);
+    await pressChord(page, ...keys);
     await expect(bar, `the ${keys.join(" ")} key`).toBeVisible();
     await expect(box).toBeFocused();
     await page.keyboard.press(shut);
@@ -2107,9 +2124,8 @@ async function openSeededDrawer(page: Page, phone: boolean) {
   }));
   const peek = drawer(page);
   const listed = peek.locator("[data-inbox-row]");
-  const chips = page
-    .getByRole("dialog", { name: "Filter" })
-    .getByRole("button", { name: REMOVE_CHIP });
+  const fieldRow = (field: string) =>
+    page.getByRole("button", { exact: true, name: `Filter by ${field}` });
   const drawerTrigger = control(controlRow(peek), CONTROL.panelTrigger);
   const rowOf = (id: string) => peek.locator(`[data-inbox-row="${id}"]`);
   const idsOf = (match: (row: ViewRow) => boolean) =>
@@ -2151,9 +2167,15 @@ async function openSeededDrawer(page: Page, phone: boolean) {
     people.getByRole("option", { exact: true, name: "bob" }),
     "no count beside a person the reader's own list does not hold"
   ).toHaveCount(1);
-  await people
-    .getByRole("option", { exact: true, name: `alice, you, ${alices.length} rows` })
-    .click();
+  await expect(
+    people.getByRole("option", { exact: true, name: `alice, you, ${alices.length} rows` }),
+    "the reader, checked in the reader's own list"
+  ).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("button", { exact: true, name: "Clear assignee" }).click();
+  await expect(
+    people.getByRole("option", { exact: true, name: "Everyone" }),
+    "Clear assignee checks Everyone"
+  ).toHaveAttribute("aria-selected", "true");
   await expect(
     people.getByRole("option", { exact: true, name: "bob, 1 rows" }),
     "the count beside a person"
@@ -2162,14 +2184,14 @@ async function openSeededDrawer(page: Page, phone: boolean) {
   await closeControlPanel(peek);
   await expect(listed, "the assignee control").toHaveCount(rows.length);
   await openFilterPanel(page, peek);
-  await expect(chips.filter({ hasText: "Assignee: everyone" })).toHaveCount(1);
+  await expect(fieldRow("assignee")).toHaveText("AssigneeEveryone");
   await closeControlPanel(peek);
   return {
     at,
     bar,
-    chips,
     copied,
     drawerTrigger,
+    fieldRow,
     idsOf,
     listed,
     peek,
@@ -2185,7 +2207,7 @@ async function openSeededDrawer(page: Page, phone: boolean) {
 test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key it had @phone", async ({
   page,
 }, testInfo) => {
-  const { at, bar, chips, copied, idsOf, listed, peek, rowOf, rows, search, seeded } =
+  const { at, bar, copied, fieldRow, idsOf, listed, peek, rowOf, rows, search, seeded } =
     await openSeededDrawer(page, isPhoneProject(testInfo));
 
   for (const [field, value, chip, matches] of [
@@ -2199,8 +2221,9 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key 
     await expect(listed, `the drawer's ${field} field`).toHaveCount(expected.length);
     expect((await drawnIds(peek)).sort(), `the drawer's ${field} field`).toEqual(expected);
     await openFilterPanel(page, peek);
-    await expect(chips.filter({ hasText: chip }), `the ${field} field's chip`).toHaveCount(1);
-    await chips.filter({ hasText: chip }).click();
+    await expect(fieldRow(field), `the ${field} field's row`).toHaveText(chip.replace(": ", ""));
+    await fieldRow(field).click();
+    await page.getByRole("button", { exact: true, name: `Clear ${field}` }).click();
     await closeControlPanel(peek);
     await expect(listed).toHaveCount(rows.length);
   }
@@ -2218,16 +2241,17 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key 
   await test.step("Inbox drawer reset after priority cross-count", async () => {
     await typeTrigger.click();
     await expect(page.getByRole("listbox", { name: "Type options" })).toHaveCount(0);
-    await chips.filter({ hasText: "Priority: P0" }).click();
+    await fieldRow("priority").click();
+    await page.getByRole("button", { exact: true, name: "Clear priority" }).click();
     await closeControlPanel(peek);
     await expect(listed).toHaveCount(rows.length);
   });
 
-  await displayChoice(await openDisplayMenu(page, "View", peek), "Group by", "none").click();
+  await pickDisplay(await openDisplayMenu(page, "View", peek), "Group by", "none");
   for (const sort of ["newest", "priority", "urgency", "type", "project", "assignee"] as const) {
     const menu = await openDisplayMenu(page, "View", peek);
-    await displayChoice(menu, "Sort by", sort).click();
-    await expect(displayChoice(menu, "Sort by", sort)).toBeChecked();
+    await pickDisplay(menu, "Sort by", sort);
+    await expectDisplayChosen(menu, "Sort by", sort);
     await expect
       .poll(() => drawnIds(peek), { message: `the drawer's ${sort} sort` })
       .toEqual(sortedIds(rows, sort, at));
@@ -2242,7 +2266,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key 
     "none",
   ] as const) {
     const menu = await openDisplayMenu(page, "View", peek);
-    await displayChoice(menu, "Group by", group).click();
+    await pickDisplay(menu, "Group by", group);
     const expected =
       group === "none"
         ? []
@@ -2255,7 +2279,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key 
       .poll(() => bandHeadings(peek), { message: `the drawer's ${group} grouping` })
       .toEqual(expected);
   }
-  await displayChoice(await openDisplayMenu(page, "View", peek), "Sort by", "newest").click();
+  await pickDisplay(await openDisplayMenu(page, "View", peek), "Sort by", "newest");
   await shutDisplay(peek);
   await expect.poll(() => drawnIds(peek)).toEqual(sortedIds(rows, "newest", at));
 
@@ -2328,12 +2352,10 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key 
 test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Clear filters and stored choice it had, and its e and o keys @phone", async ({
   page,
 }, testInfo) => {
-  const { bar, chips, drawerTrigger, listed, peek, rowOf, search, seeded } = await openSeededDrawer(
-    page,
-    isPhoneProject(testInfo)
-  );
-  await displayChoice(await openDisplayMenu(page, "View", peek), "Group by", "none").click();
-  await displayChoice(await openDisplayMenu(page, "View", peek), "Sort by", "newest").click();
+  const { bar, drawerTrigger, fieldRow, listed, peek, rowOf, search, seeded } =
+    await openSeededDrawer(page, isPhoneProject(testInfo));
+  await pickDisplay(await openDisplayMenu(page, "View", peek), "Group by", "none");
+  await pickDisplay(await openDisplayMenu(page, "View", peek), "Sort by", "newest");
   await shutDisplay(peek);
 
   const more = controlRow(peek).getByRole("button", { exact: true, name: "More" });
@@ -2428,11 +2450,13 @@ test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Cl
     ["Sort by", "priority"],
     ["Group by", "type"],
   ] as const) {
-    await displayChoice(menu, section, value).click();
+    await pickDisplay(menu, section, value);
   }
   await shutDisplay(peek);
   await openFilterPanel(page, peek);
-  await expect(chips, "the narrowing Clear filters is to take off").toHaveText([/Type: Question/]);
+  await expect(fieldRow("type"), "the narrowing Clear filters is to take off").toHaveText(
+    "TypeQuestion"
+  );
   await closeControlPanel(peek);
   await more.click();
   await page
@@ -2440,7 +2464,7 @@ test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Cl
     .getByRole("menuitem", { exact: true, name: "Clear filters" })
     .click();
   await openFilterPanel(page, peek);
-  await expect(chips, "Clear filters left a narrowing on").toHaveCount(0);
+  await expect(fieldRow("type"), "Clear filters left a narrowing on").toHaveText("TypeAny");
   await closeControlPanel(peek);
   await expect(drawerTrigger, "Clear filters left a narrowing on").toHaveAccessibleName("Filter");
   await expect(search, "Clear filters took the words").toHaveValue("rule");
@@ -2459,17 +2483,14 @@ test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Cl
     ["Sort by", "priority"],
     ["Group by", "type"],
   ] as const) {
-    await expect(
-      displayChoice(kept, section, value),
-      `Clear filters took the ${section}`
-    ).toBeChecked();
+    await expectDisplayChosen(kept, section, value);
   }
   await shutDisplay(peek);
 
   await pressDone(page, "inbox", peek);
   const view = await openDisplayMenu(page, "View", peek);
-  await displayChoice(view, "Group by", "priority").click();
-  await displayChoice(view, "Thread order", "newest").click();
+  await pickDisplay(view, "Group by", "priority");
+  await pickDisplay(view, "Thread order", "newest");
   await shutDisplay(peek);
   await search.fill("");
   const p0 = peek.getByTestId("inbox-list").locator("h2 button").filter({ hasText: /^P0 / });
@@ -2480,10 +2501,7 @@ test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Cl
   await peekTrigger(page).click();
   await expect(listed.first()).toBeVisible();
   await expect(p0, "the folded band, after a reload").toHaveAttribute("aria-expanded", "false");
-  await expect(
-    displayChoice(await openDisplayMenu(page, "View", peek), "Thread order", "newest"),
-    "the thread order, after a reload"
-  ).toBeChecked();
+  await expectDisplayChosen(await openDisplayMenu(page, "View", peek), "Thread order", "newest");
   await shutDisplay(peek);
 
   const mirror = seeded((row) => row.type === "question" && row.priority === "P1");
@@ -2744,7 +2762,7 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
   }
   await openIssuesTab(page, "CORE", "List");
   const pager = control(main, CONTROL.pager);
-  await expect(pager).toContainText("120 of 120 issues");
+  await expect(page.getByRole("tab", { name: "Open 120", exact: true })).toBeVisible();
   const perPage = listTrigger(pager, "Rows per page");
   await pickFromList(perPage, "250 per page");
   await expect(page).toHaveURL(/[?&]size=250/);
@@ -3126,7 +3144,7 @@ test("a references Retry on the Artifacts tab keeps the keyboard focus while its
     reads.path = `/api/v1/issues/${issue.key}/references`;
     await page.goto(`/issues/${issue.key}/artifacts`);
     await expect(
-      page.locator("summary").filter({ hasText: /^Referenced by \(1\)$/ })
+      page.getByRole("button", { exact: true, name: "Referenced by (1)" })
     ).toBeVisible();
     reads.mode = "fail";
     await createMessage(source.key, { body: `Also dispatch://${issue.key}.` });
@@ -3524,7 +3542,7 @@ test("the Inbox's Type list draws no count for any type while the thread read is
     await openFilterPanel(page, main);
     await page.getByRole("button", { name: "Filter by type" }).click();
     const options = page.getByRole("listbox", { name: "Type options" }).getByRole("option");
-    await expect(options).toHaveCount(4);
+    await expect(options).toHaveCount(5);
     const names = await options.evaluateAll((elements) =>
       elements.map(
         (element) => element.getAttribute("aria-label") ?? element.textContent?.trim() ?? ""
@@ -3534,7 +3552,6 @@ test("the Inbox's Type list draws no count for any type while the thread read is
     await closeControlPanel(main);
     return names;
   };
-  const wrong: string[] = [];
   try {
     for (const how of ["held", "refused"] as const) {
       const asksRead = page.waitForResponse(
@@ -3551,25 +3568,38 @@ test("the Inbox's Type list draws no count for any type while the thread read is
           });
         }
       });
-      await navigateInApp(page, "/");
-      await expect(rows).toHaveCount(2);
-      const names = await typeOptions();
-      wrong.push(
-        ...names
-          .filter((name) => /, \d+ rows?$/u.test(name))
-          .map((name) => `thread read ${how}: the Type list offers "${name}"`)
+      const threadRead = page.waitForRequest(
+        (request) => request.method() === "GET" && inboxRead(new URL(request.url()))
       );
+      await navigateInApp(page, "/");
+      await threadRead;
+      if (how === "refused") {
+        await expect(
+          main.getByRole("alert").filter({ hasText: "Could not load your replies." })
+        ).toBeVisible();
+      }
+      await expect(rows).toHaveCount(2);
+      expect(await typeOptions(), `thread read ${how}`).toEqual([
+        "Question",
+        "Decision",
+        "Approval",
+        "Threads",
+        "Check-ins",
+      ]);
       await page.unrouteAll({ behavior: "ignoreErrors" });
     }
     await page.goto("/");
     await expect(rows).toHaveCount(4);
-    expect(await typeOptions()).toEqual(
-      expect.arrayContaining(["Question, 2 rows", "Threads, 2 rows"])
-    );
+    expect(await typeOptions()).toEqual([
+      "Question, 2 rows",
+      "Decision, 0 rows",
+      "Approval, 0 rows",
+      "Threads, 2 rows",
+      "Check-ins",
+    ]);
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });
   }
-  expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
 // SLOW(>=2s): twenty labelled issues seeded, and the Labels filter opened at each of two widths.
@@ -3718,7 +3748,7 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
   let holding = true;
   const held: Route[] = [];
   await page.route(
-    (url) => url.pathname === "/api/v1/agents/states",
+    (url) => url.pathname === "/api/v2/agents/states",
     async (route) => {
       if (holding) {
         held.push(route);
@@ -3843,7 +3873,7 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
   let holding = true;
   const held: Route[] = [];
   await page.route(
-    (url) => /^\/api\/v1\/issues\/[^/]+\/subscribers$/u.test(url.pathname),
+    (url) => /^\/api\/v2\/issues\/[^/]+\/subscribers$/u.test(url.pathname),
     async (route) => {
       if (route.request().method() !== "GET") return route.fallback();
       if (holding) {
@@ -4396,7 +4426,7 @@ test("with the agent list refused, the project List's header filters draw each c
   let served = 0;
   let asked = 0;
   await page.route(
-    (url) => url.pathname === "/api/v1/agents/states",
+    (url) => url.pathname === "/api/v2/agents/states",
     async (route) => {
       asked += 1;
       if (refusing) {
@@ -4773,9 +4803,9 @@ test("Start next of rows that Legion then starts, with the row now at the place 
         shown: listed.filter(seen).map((row) => row.getAttribute("data-issue-row") ?? ""),
       };
     });
-  const landingOn = (key: string, edge: "bottom" | "header") =>
+  const landingOn = (key: string, edge: "bottom" | "header", stood: number) =>
     page.evaluate(
-      ([key, edge]) => {
+      ([key, edge, stood]) => {
         const round = (value: number) => Math.round(value * 10) / 10;
         const focused = document.activeElement;
         const scroller = document.querySelector('[data-testid="issues-table-scroll"]');
@@ -4795,15 +4825,17 @@ test("Start next of rows that Legion then starts, with the row now at the place 
         const name = focused.getAttribute("aria-label") || focused.tagName.toLowerCase();
         const whole = own.top >= top - 0.5 && own.bottom <= bottom + 0.5;
         const gap = edge === "bottom" ? bottom - own.bottom : own.top - top;
+        const leastScroll = gap <= 2 || scroller.scrollTop === stood;
         return {
-          ok: name === `Select ${key}` && whole && gap <= 2,
+          ok: name === `Select ${key}` && whole && leastScroll,
           text:
             `the focus is on "${name}" at top ${round(own.top)} to bottom ${round(own.bottom)}, ` +
             `in a visible part from ${round(top)} (the head's bottom ${round(head)}, the box's ` +
-            `padding edge ${round(padded)}) to ${round(bottom)}`,
+            `padding edge ${round(padded)}) to ${round(bottom)}, with the box scrolled from ` +
+            `${round(stood)} to ${round(scroller.scrollTop)}`,
         };
       },
-      [key, edge] as const
+      [key, edge, stood] as const
     );
   const landings: { ok: boolean; text: string }[] = [];
   for (const size of [
@@ -4856,17 +4888,17 @@ test("Start next of rows that Legion then starts, with the row now at the place 
         },
         [edge, part] as const
       );
-      await settledScrollTop(box, WHEEL_STILL_FRAMES);
+      const stood = await settledScrollTop(box, WHEEL_STILL_FRAMES);
       await bar.getByRole("button", { exact: true, name: "Start next" }).focus();
       await page.keyboard.press("Enter");
       await expect(bar).toHaveCount(0);
       await expect(markOf(upper)).toHaveCount(0);
       await nextFrames(page);
       await settledScrollTop(box);
-      const landing = await landingOn(after, edge);
+      const landing = await landingOn(after, edge, stood);
       landings.push({
         ok: landing.ok,
-        text: `${where}: ${landing.text}, want "Select ${after}" whole at that edge`,
+        text: `${where}: ${landing.text}, want "Select ${after}" whole, at that edge or with no scroll`,
       });
     }
   }
@@ -4896,7 +4928,7 @@ test("with the agent list refused, the project List's header filters keep each c
   let holding = false;
   const held: Route[] = [];
   await page.route(
-    (url) => url.pathname === "/api/v1/agents/states",
+    (url) => url.pathname === "/api/v2/agents/states",
     async (route) => {
       if (holding) {
         held.push(route);
@@ -4982,13 +5014,22 @@ besideTouchTest(
     });
     const page = await context.newPage();
     try {
-      await page.goto("/projects/CORE/issues?label=customer-request");
-      const chip = controlRow(page).getByRole("button", { name: REMOVE_CHIP });
+      await page.goto("/");
+      await page.getByRole("button", { name: /^search/i }).click();
+      const bar = page.getByRole("dialog", { name: "Search" });
+      const filters = await openFilterPanel(page, bar);
+      await filters.getByRole("button", { exact: true, name: "Status" }).click();
+      await page
+        .getByRole("listbox", { name: "Status options" })
+        .getByRole("option", { exact: true, name: "Todo" })
+        .click();
+      await closeControlPanel(bar);
+      const chip = controlRow(bar).getByRole("button", { name: REMOVE_CHIP });
       await expect(chip).toBeVisible();
       const { title } = await onHover(chip);
       expect({ pressed: await pressedOf44(chip), title }).toEqual({
         pressed: 44,
-        title: "Label: customer-request",
+        title: "Status Todo",
       });
     } finally {
       await context.close();
@@ -4996,33 +5037,232 @@ besideTouchTest(
   }
 );
 
+async function seedFortyLabels(): Promise<void> {
+  await createProject({ key: "CORE", name: "Core" });
+  const labels = Array.from({ length: 40 }, (_, at) => `area-${String(at + 1).padStart(2, "0")}`);
+  for (const half of [labels.slice(0, 20), labels.slice(20)]) {
+    const issue = await createIssue({ project: "CORE", title: `Issue with ${half[0]} on` });
+    await patchIssue(issue.key, { labels: half });
+  }
+}
+
+async function openBoardLabels(page: Page, search: string): Promise<Locator> {
+  await page.goto(`/projects/CORE/issues?${search}`);
+  await page.getByRole("button", { exact: true, name: "Board" }).click();
+  const panel = await openFilterPanel(page);
+  await setExpanded(
+    "the Board's Labels row",
+    panel.getByRole("button", { name: "Filter by label" }),
+    "open"
+  );
+  return panel;
+}
+
+function labelOption(page: Page, name: string): Locator {
+  return page
+    .getByRole("listbox", { name: "Labels options" })
+    .getByRole("option", { exact: true, name });
+}
+
+function labelSight(option: Locator): Promise<{ readonly below: boolean; readonly words: string }> {
+  return option.evaluate((mark) => {
+    const box = mark.closest("[role='dialog']");
+    if (box === null) throw new Error("the option is in no panel");
+    const frame = box.getBoundingClientRect();
+    const row = mark.getBoundingClientRect();
+    return {
+      below: row.top - frame.top - box.clientTop + box.scrollTop > box.clientHeight,
+      words:
+        row.top >= frame.top && row.bottom <= frame.bottom
+          ? "in sight"
+          : `the label at ${row.top} to ${row.bottom}, the panel at ${frame.top} to ${frame.bottom}`,
+    };
+  });
+}
+
+// SLOW(>=2s): two issues with twenty labels each, the Board's Labels row opened in a 1440 by 900 window.
+test("a Filter row whose list is longer than the panel opens with its chosen value near the list's end wholly in sight and active", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await seedFortyLabels();
+  const panel = await openBoardLabels(page, "label=area-38");
+  const chosen = labelOption(page, "area-38");
+  await expect(chosen).toHaveAttribute("aria-selected", "true");
+  await expect(panel.locator("[aria-activedescendant]")).toHaveAttribute(
+    "aria-activedescendant",
+    (await chosen.getAttribute("id")) ?? "the chosen option's id"
+  );
+  const seen = await labelSight(chosen);
+  expect(seen.below, "UNKNOWN: the chosen label lies in the panel's first screen").toBe(true);
+  expect(seen.words).toBe("in sight");
+});
+
+// SLOW(>=2s): two issues with twenty labels each, the Board's Labels row opened in a 1440 by 510 window, then the window made 1600 high and 510 again.
+test("a Filter row's chosen value near the list's end is in sight again after the window grows and shrinks back, with the list untouched", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 510, width: 1440 });
+  await seedFortyLabels();
+  const panel = await openBoardLabels(page, "label=area-40");
+  const chosen = labelOption(page, "area-40");
+  await expect(chosen).toHaveAttribute("aria-selected", "true");
+  const opened = await labelSight(chosen);
+  expect(opened.below, "UNKNOWN: the chosen label lies in the panel's first screen").toBe(true);
+  expect(opened.words).toBe("in sight");
+  await page.setViewportSize({ height: 1600, width: 1440 });
+  await expect
+    .poll(
+      () => panel.evaluate((box) => box.scrollTop),
+      "UNKNOWN: the taller window leaves the panel scrolled"
+    )
+    .toBe(0);
+  await page.setViewportSize({ height: 510, width: 1440 });
+  await expect.poll(async () => (await labelSight(chosen)).words).toBe("in sight");
+});
+
+async function openBoardLabelsByKey(
+  page: Page,
+  search: string,
+  style?: string
+): Promise<{ readonly chosen: Locator; readonly field: Locator }> {
+  await page.goto(`/projects/CORE/issues?${search}`);
+  if (style !== undefined) await page.addStyleTag({ content: style });
+  await page.getByRole("button", { exact: true, name: "Board" }).click();
+  const panel = await openFilterPanel(page);
+  await panel.getByRole("button", { name: "Filter by label" }).focus();
+  await page.keyboard.press("Enter");
+  const field = page.getByRole("combobox", { name: "Search labels" });
+  await expect(field).toBeFocused();
+  return { chosen: page.getByRole("option", { selected: true }), field };
+}
+
+function painted(target: Locator): Promise<boolean> {
+  return target.evaluate((mark) => {
+    const box = mark.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    return hit !== null && mark.contains(hit);
+  });
+}
+
+function wholeRowsUnder(field: Locator): Promise<number> {
+  return field.evaluate((box) => {
+    const list = document.getElementById(box.getAttribute("aria-controls") ?? "");
+    let scroller = list?.parentElement ?? null;
+    while (scroller !== null && !/auto|scroll/.test(getComputedStyle(scroller).overflowY)) {
+      scroller = scroller.parentElement;
+    }
+    if (list === null || scroller === null) throw new Error("the list is in no scroller");
+    const top = (box.closest("label") ?? box).getBoundingClientRect().bottom;
+    const bottom = scroller.getBoundingClientRect().bottom;
+    return [...list.querySelectorAll("[role='option']")].filter((row) => {
+      const drawn = row.getBoundingClientRect();
+      return drawn.top >= top && drawn.bottom <= bottom;
+    }).length;
+  });
+}
+
+for (const width of [1280, 390]) {
+  // SLOW(>=2s): two issues with twenty labels each, the Board's Labels row opened by key in a 510 px high window, then the window made 1600 high and 510 again.
+  test(`at ${width} px a Filter row opened by key keeps its focused search field and its chosen value near the list's end both in sight after the window grows and shrinks back`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 510, width });
+    await seedFortyLabels();
+    const { chosen, field } = await openBoardLabelsByKey(page, "label=area-40");
+    await expect(chosen).toHaveText(/area-40/u);
+    await page.setViewportSize({ height: 1600, width });
+    await expect
+      .poll(async () => ({ chosen: await painted(chosen), field: await painted(field) }))
+      .toEqual({ chosen: true, field: true });
+    await page.setViewportSize({ height: 510, width });
+    await expect(field).toBeFocused();
+    await expect
+      .poll(async () => ({ chosen: await painted(chosen), field: await painted(field) }))
+      .toEqual({ chosen: true, field: true });
+  });
+}
+
+// SLOW(>=2s): two issues with twenty labels each, the Board's Labels row opened by key, and ArrowUp pressed past the rows in sight.
+test("ArrowUp to the row just above a Filter row's rows in sight brings it into sight below the search field, not under it", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 510, width: 1280 });
+  await seedFortyLabels();
+  const { field } = await openBoardLabelsByKey(page, "label=area-40");
+  const whole = await wholeRowsUnder(field);
+  expect(whole, "UNKNOWN: no row stands whole under the search field").toBeGreaterThan(0);
+  for (let press = 0; press < whole; press += 1) await page.keyboard.press("ArrowUp");
+  const active = page.locator(`[id="${await field.getAttribute("aria-activedescendant")}"]`);
+  await expect(active).toHaveText(/area-\d+/u);
+  await expect
+    .poll(async () => ({ active: await painted(active), field: await painted(field) }))
+    .toEqual({ active: true, field: true });
+});
+
+// SLOW(>=2s): two issues with twenty labels each, the Board's Labels row opened by key with 32 px text in a 320 px wide window.
+test("with 32 px text in a 320 px wide window, a Filter row's search field and its chosen value both stand in sight, with room for rows under the field", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 640, width: 320 });
+  await seedFortyLabels();
+  const { chosen, field } = await openBoardLabelsByKey(
+    page,
+    "label=area-40",
+    "html { font-size: 32px }"
+  );
+  await expect
+    .poll(async () => ({ chosen: await painted(chosen), field: await painted(field) }))
+    .toEqual({ chosen: true, field: true });
+  expect(await wholeRowsUnder(field)).toBeGreaterThan(0);
+});
+
+// SLOW(>=2s): an issue labelled docs seeded, then the Board opened on two labels and one taken off.
+test("a label the Board's address names and the project no longer holds is a ticked row of the Labels list, which takes it off alone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Write the docs" });
+  await patchIssue(issue.key, { labels: ["docs"] });
+  await openBoardLabels(page, "label=archived&label=docs");
+  const rows = page.getByRole("listbox", { name: "Labels options" }).getByRole("option");
+  await expect(rows).toHaveText(["docs", "archived"]);
+  await expect(labelOption(page, "docs")).toHaveAttribute("aria-selected", "true");
+  await expect(labelOption(page, "archived")).toHaveAttribute("aria-selected", "true");
+  await labelOption(page, "archived").click();
+  await expect(rows).toHaveText(["docs"]);
+  await expect.poll(() => new URL(page.url()).searchParams.getAll("label")).toEqual(["docs"]);
+  await expect(page.locator(`[data-board-card="${issue.key}"]`)).toBeInViewport();
+});
+
 test.describe("with touch on, as on a phone", () => {
   test.use({ hasTouch: true });
 
   // SLOW(>=2s): an issue seeded, then the project page loaded twice, and a panel of filters opened on each.
-  test("at 1440 a press on a control of the open Issues filter panel, or of the panel of the filters its bar has no room for, lands on that control and on no neighbour", async ({
+  test("at 1440 a press on a control of the open Issues filter panel, with two flags on or six labels picked, lands on that control and on no neighbour", async ({
     page,
   }) => {
     await page.setViewportSize({ height: 900, width: 1440 });
     await createProject({ key: "CORE", name: "Core" });
     await createIssue({ project: "CORE", title: "Unclaimed issue" });
     await page.goto("/projects/CORE/issues");
+    for (const flag of ["Unread", "Unclaimed"]) await pickIssueFlag(page, flag);
     const panel = await openFilterPanel(page);
-    for (const name of ["Unread", "Unclaimed"]) {
-      await panel.getByRole("button", { exact: true, name }).click();
-    }
-    await expect(panel.getByRole("button", { name: REMOVE_CHIP })).toHaveCount(2);
+    await expect(panel.getByRole("button", { name: "Filter by unread" })).toHaveText("UnreadOnly");
+    await expect(panel.getByRole("button", { name: "Filter by unclaimed" })).toHaveText(
+      "UnclaimedOnly"
+    );
     expect
       .soft(await designFindings(page, '[role="dialog"][aria-label="Filter"]', "presses"))
       .toEqual([]);
 
     const labels = Array.from({ length: 6 }, (_, index) => `label=customer-request-${index}`);
     await page.goto(`/projects/CORE/issues?${labels.join("&")}`);
-    await page.getByRole("button", { name: MORE_CHIPS }).click();
-    const rest = page.getByRole("dialog", { name: MORE_CHIPS });
-    await expect(rest.getByRole("button", { name: REMOVE_CHIP }).nth(1)).toBeVisible();
+    const picked = (await openFilterPanel(page)).getByRole("button", { name: REMOVE_CHIP });
+    await expect(picked).toHaveCount(6);
     expect
-      .soft(await designFindings(page, '[role="dialog"][aria-label$=" more filters"]', "presses"))
+      .soft(await designFindings(page, '[role="dialog"][aria-label="Filter"]', "presses"))
       .toEqual([]);
   });
 
@@ -5031,10 +5271,13 @@ test.describe("with touch on, as on a phone", () => {
     page,
   }) => {
     await page.setViewportSize({ height: 664, width: 390 });
-    await createProject({ key: "CORE", name: "Core" });
-    await createIssue({ project: "CORE", title: "One issue" });
-    await page.goto("/projects/CORE/issues");
-    const menu = await openDisplayMenu(page, "View");
+    await createPriority({ owner: "alice", title: "Keep the books whole" });
+    await page.goto("/priorities");
+    const table = page
+      .getByTestId("main-content")
+      .getByRole("region", { exact: true, name: "Priorities" });
+    await expect(table.locator("[data-priority-row]")).toHaveCount(1);
+    const menu = await openDisplayMenu(page, "View", table);
     const choices = menu.getByRole("radio");
     await expect(choices.first()).toBeVisible();
     const sizes = await choices.evaluateAll((marks) =>
@@ -5055,23 +5298,39 @@ test.describe("with touch on, as on a phone", () => {
     await expect(menu.getByRole("radio", { exact: true, name })).toBeChecked();
   });
 
-  // SLOW(>=2s): the project List opened twice, its View menu opened in a tall and a short window.
-  test("a View menu whose chosen option lies below its edge opens with that option wholly in sight and focused", async ({
+  // SLOW(>=2s): the project List opened in a short window, its View menu's Group by opened.
+  test("a View menu's choices whose chosen option lies below the menu's edge open with that option wholly in sight and active", async ({
     page,
   }) => {
     await createProject({ key: "CORE", name: "Core" });
     await createIssue({ project: "CORE", title: "One issue" });
     const cut: string[] = [];
-    for (const height of [900, 360]) {
+    for (const height of [360]) {
       await page.setViewportSize({ height, width: 1440 });
       await page.goto("/projects/CORE/issues?group=updated");
       const menu = await openDisplayMenu(page, "View");
+      await openDisplayChoices(menu, "Group by");
       const chosen = displayChoice(menu, "Group by", "updated");
-      await expect(chosen).toBeChecked();
-      await expect(chosen).toBeFocused();
+      await expect(chosen).toHaveAttribute("aria-selected", "true");
+      const options = page.getByRole("listbox", { name: "Group by options" });
+      await expect(options).toBeFocused();
+      await expect(options).toHaveAttribute(
+        "aria-activedescendant",
+        (await chosen.getAttribute("id")) ?? "the chosen option's id"
+      );
       const { below, panel, row } = await chosen.evaluate((mark) => {
-        const box = mark.closest("[role='dialog']");
-        if (box === null) throw new Error("the option is in no menu");
+        const menu = mark.closest("[role='dialog']");
+        if (menu === null) throw new Error("the option is in no menu");
+        let box: Element = menu;
+        for (let up = mark.parentElement; up !== null && menu.contains(up); up = up.parentElement) {
+          if (
+            up.scrollHeight > up.clientHeight &&
+            /auto|scroll/.test(getComputedStyle(up).overflowY)
+          ) {
+            box = up;
+            break;
+          }
+        }
         const panel = box.getBoundingClientRect();
         const row = mark.getBoundingClientRect();
         return {
@@ -5206,7 +5465,7 @@ test("with the agent list refilling from the start, the project List still says 
     status: 503,
   };
   await page.route(
-    (url) => url.pathname === "/api/v1/agents/states",
+    (url) => url.pathname === "/api/v2/agents/states",
     async (route) => {
       if (holding) {
         held.push(route);

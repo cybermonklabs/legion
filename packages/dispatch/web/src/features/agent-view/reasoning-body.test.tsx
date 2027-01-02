@@ -14,9 +14,9 @@ import { type PageTasks, stepPageTasks } from "../../__tests__/page-tasks";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { type NearCards, nearCardsStore } from "../../lib/near-cards";
+import * as readersPlace from "../../lib/readers-place";
+import { theReaderIsScrolling, watchTheReadersScroll } from "../../lib/readers-scroll";
 import * as rum from "../../lib/rum";
-import * as readersPlace from "../doc/readers-place";
-import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { markdownWorkerThreshold } from "../refs/markdown-worker-threshold";
 import {
@@ -97,6 +97,10 @@ function Turn(): ReactNode {
   );
 }
 
+function NoUserMessage(): null {
+  return null;
+}
+
 function Thread({
   cards,
   column = null,
@@ -126,7 +130,7 @@ function Thread({
         <NewestRunning.Provider value={running}>
           <ReasoningThread.Provider value={thread}>
             <ThreadPrimitive.Messages
-              components={{ AssistantMessage: Turn, UserMessage: () => null }}
+              components={{ AssistantMessage: Turn, UserMessage: NoUserMessage }}
             />
           </ReasoningThread.Provider>
         </NewestRunning.Provider>

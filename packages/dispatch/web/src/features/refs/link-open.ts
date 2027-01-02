@@ -4,9 +4,9 @@ import { type ReactNode, useCallback, useContext, useLayoutEffect, useRef } from
 import { type Location, useLocation, useNavigate } from "react-router-dom";
 
 import { dispatchOrigins } from "../../api/origins";
+import { isPlainClick } from "../../lib/plain-click";
 import { artifactVersionUrl } from "../artifacts/version-address";
 import { downloadsFile, fileAtVersion, writtenTarget } from "./file-address";
-import { isPlainClick } from "./picture-lightbox";
 import { fetchArtifactID, fetchReferenceHref, needsSpecSlug } from "./reference-target";
 import { parseNodeReference, referenceHref } from "./routes";
 import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "./WorkspaceLink";
@@ -26,6 +26,7 @@ function safeURL(target: string): URL | undefined {
   } catch {
     // An invalid URL has no destination.
   }
+  return undefined;
 }
 
 function stillBlank(tab: Window): boolean {

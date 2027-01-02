@@ -14,23 +14,28 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // Session is the session that moves, Topic one that it follows, and Token the tool's token. Words
-// are the text of each message in the log, which no output may hold.
+// are the text of each message in the log, which no output may hold. Machine is the listener that the
+// row of FollowsToo names, so the caller's listener takes that name.
 const (
 	Session = "ses_moved"
 	Topic   = "notifications.example.mail"
 	Token   = "the-token-of-the-tool"
 	Words   = "words-of-a-message-6e811ef5"
+	Machine = "moves-a"
 )
 
 // Hub is a server with the log and the buckets that a move reads or writes. Its methods act for the
@@ -56,20 +61,58 @@ func StartThree(t testing.TB) *Hub {
 	return serve(t, testnats.StartClusterConfig(t, 3, Config(t, "")).URL(), 3)
 }
 
+// StartOnDisk serves the same as Start from files. The limit on the log's size has the server begin a new
+// block of it after about 50,000 bytes.
+func StartOnDisk(t testing.TB) (*Hub, *testnats.Server) {
+	t.Helper()
+	server, url := testnats.StartConfig(t, "jetstream {}\n"+Config(t, ""), []string{"-js"}, true)
+	return serveLog(t, url, func(log *nats.StreamConfig) { log.Storage, log.MaxBytes = nats.FileStorage, 100_000 }), server
+}
+
 func serve(t testing.TB, url string, copies int) *Hub {
+	t.Helper()
+	return serveLog(t, url, func(log *nats.StreamConfig) { log.Replicas = copies })
+}
+
+func serveLog(t testing.TB, url string, set func(log *nats.StreamConfig)) *Hub {
 	t.Helper()
 	s := Open(t, url)
 	log := s.LogConfig("log-one")
-	log.Replicas = copies
+	set(log)
+	copies := max(log.Replicas, 1)
 	if _, err := s.JS.AddStream(log); err != nil {
 		t.Fatal(err)
 	}
 	for _, bucket := range []string{native.TransfersBucket, consumernames.SessionBucket, bus.InterestBucket, bus.KnownSessionBucket} {
-		if _, err := s.JS.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, Replicas: copies}); err != nil {
+		if _, err := s.JS.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: log.Storage, Replicas: copies}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	return s
+}
+
+// Fanout serves fan-out's bucket, which Start leaves out.
+func (s *Hub) Fanout(t testing.TB) {
+	t.Helper()
+	s.newStore(t, nats.StreamConfig{
+		Name: "KV_" + native.FanoutBucket, Subjects: []string{"$KV." + native.FanoutBucket + ".>"}, Storage: nats.MemoryStorage, MaxMsgsPerSubject: 1,
+	})
+}
+
+// SessionRecords serves the read service's bucket, which takes the three servers of StartThree.
+func (s *Hub) SessionRecords(t testing.TB) {
+	t.Helper()
+	config := *topology.SessionRecords().Stream
+	config.MaxBytes = -1
+	s.newStore(t, config)
+}
+
+func (s *Hub) newStore(t testing.TB, config nats.StreamConfig) {
+	t.Helper()
+	config.Metadata = map[string]string{bus.StreamIDMetadataKey: "the-one"}
+	if _, err := s.JS.AddStream(&config); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Config is a server with two users. The administrator is also who connects without a name, and the
@@ -99,7 +142,7 @@ const administrator = "admin"
 // Open reaches the server at url as its administrator, for Session.
 func Open(t testing.TB, url string) *Hub {
 	t.Helper()
-	admin, err := nats.Connect(url, nats.UserInfo(administrator, administrator))
+	admin, err := nats.Connect(url, nats.UserInfo(administrator, administrator), nats.Timeout(10*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,6 +191,20 @@ func (s *Hub) Put(t testing.TB, bucket string, value any) uint64 {
 		t.Fatal(err)
 	}
 	return revision
+}
+
+// FollowsToo has the session follow topic beside Follows. stands is its consumer.
+func (s *Hub) FollowsToo(t testing.TB, stands *nats.ConsumerInfo, topic string) {
+	t.Helper()
+	if stands == nil {
+		t.Fatalf("%s has no consumer that can follow %s", s.ID, topic)
+	}
+	config := stands.Config
+	config.FilterSubjects = bus.SessionConsumerFilters(bus.SessionOwnSubjects(s.ID), append(contracts.GithubSessionTopics(topic), s.Follows))
+	if _, err := s.JS.UpdateConsumer(bus.Stream, &config); err != nil {
+		t.Fatal(err)
+	}
+	s.Put(t, bus.InterestBucket, store.Interest{SessionID: s.ID, MachineID: Machine, UpdatedAt: 1, Topics: []string{s.Follows, topic}})
 }
 
 // PutInPieces stores value as the listener stores one that is longer than a message, and gives the

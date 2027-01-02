@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A session of package `nativeclient` gets the messages that an operator gives again, or that a server brought late,
+  each once for each time at which it was given. `SessionMessage.GivenAt` names that time, and the host keeps it with
+  the message's id. Such a message holds up no other mail.
+time: 2027-01-01T12:00:00Z
+custom:
+  Issue: INFRA-9024

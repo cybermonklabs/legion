@@ -1,0 +1,38 @@
+{
+  "vcs": { "enabled": false },
+  "files": { "maxSize": 2097152, "includes": ["**/*.ts", "**/*.tsx"] },
+  "formatter": { "enabled": false },
+  "assist": { "enabled": false },
+  "linter": {
+    "rules": {
+      "recommended": false,
+      "complexity": {
+        "noExcessiveCognitiveComplexity": {
+          "level": "error",
+          "options": { "maxAllowedComplexity": 15 }
+        }
+      },
+      "style": { "noExcessiveLinesPerFile": { "level": "error", "options": { "maxLines": 400 } } }
+    }
+  },
+  "overrides": [
+    {
+      "includes": [
+        "**/*.test.*",
+        "**/*.spec.*",
+        "**/*.e2e.*",
+        "**/*fixture*",
+        "**/*.coverage.*",
+        "**/__tests__/**"
+      ],
+      "linter": {
+        "rules": {
+          "complexity": { "noExcessiveCognitiveComplexity": "off" },
+          "style": {
+            "noExcessiveLinesPerFile": { "level": "error", "options": { "maxLines": 1000 } }
+          }
+        }
+      }
+    }
+  ]
+}

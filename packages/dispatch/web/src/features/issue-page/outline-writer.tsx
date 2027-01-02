@@ -1,3 +1,4 @@
+import type { Actor, Comment, IssueDetails, MessageDelivery, MessageRead } from "@legion/contracts";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import {
   createContext,
@@ -9,10 +10,9 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { issueAsksQuery } from "../../api/queries";
-import type { Actor, Comment, IssueDetails, MessageDelivery, MessageRead } from "../../api/types";
 import { abortOnReaderAct, useDelayedFocus } from "../../components/reader-acts";
+import { PHONE_VIEWPORT_QUERY } from "../../hooks/useDialog";
 import { compareTimestamps } from "../../lib/timestamps";
 import { commentReplyMentions } from "../conversation/composer-draft";
 import { issueComposerKey, type ReplyTarget } from "../conversation/composer-model";
@@ -29,10 +29,9 @@ import { type IssueDocumentQuote, useIssueDocumentQuote } from "../conversation/
 import { type AgentText, useCachedAgentText } from "../refs/AgentName";
 import { isViewer } from "../refs/actor";
 import { buildIssuePath } from "../refs/page-routes";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
-import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { historyHoldsReply, historyIds, issueAsks } from "./agents-only";
 import { FOOT_BOX } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
@@ -175,7 +174,6 @@ export function OutlineWriterProvider({
   const [landing, setLanding] = useState<HeldLanding | undefined>(undefined);
   const landed = useCallback(() => setLanding(undefined), []);
   const detailsAct = useRef<AbortController | undefined>(undefined);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `landing` is the trigger: the details act armed with a landing is aborted when another landing replaces it or it ends, and is read from its ref
   useEffect(() => {
     const act = detailsAct.current;
     return () => act?.abort();

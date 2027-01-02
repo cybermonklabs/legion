@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type issueDesignGates struct {
@@ -75,31 +76,70 @@ func (s *Server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	publication := issuekit.DesignGatePublication{
-		By: writer.Actor, Daemon: provesIssueDaemon(writer.Credential, key), Open: open, OpenPresent: openSent,
-	}
+	publication := issuekit.DesignGatePublication{By: writer.Actor, TellsOpen: true, Open: open, OpenPresent: openSent}
 
 	var issue string
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
-		return lockFoundIssueAndRead(ctx, tx, key, `select key from issues where key = $1`, &issue)
+		return lockFoundIssueAndRead(ctx, tx, key, issueKeyQuery, &issue)
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if err := refuseDesignGateWriter(r.Context(), tx, writer, key); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	var stored issueDesignGates
-	stored.PublishedAt, stored.Open, err = issuekit.WriteDesignGates(r.Context(), tx, issue, gates, publication)
+	var moved []string
+	stored.PublishedAt, stored.Open, moved, err = issuekit.WriteDesignGates(r.Context(), tx, issue, gates, publication)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	appended := make([]model.Event, 0, len(moved))
+	for _, change := range issuekit.DesignGateTaskChanges(issue, moved) {
+		event, err := s.AppendEvent(r.Context(), tx, change)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		appended = append(appended, event)
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	s.Publish(r.Context(), appended...)
 	stored.Issue, stored.Gates = issue, gates
-	core.WriteJSON(w, http.StatusOK, stored)
+	routing.WriteJSON(w, http.StatusOK, stored)
+}
+
+func refuseDesignGateWriter(ctx context.Context, q core.Queryer, writer core.IssueWriter, key string) error {
+	defer core.AuthTimeOf(ctx).Span()()
+	var project string
+	if err := q.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
+		return core.IssueNotFoundOf(err, key)
+	}
+	if writer.ProvesProjectDaemon(project) {
+		return nil
+	}
+	return core.Errorf(apicode.StepWriter,
+		"only the Legion daemon of project %s writes the design gates of %s and whether they are open: session %s, on its own broker token that names the project and holds %s",
+		project, key, core.LegionDaemonSessionPrefix+project, model.ScopeLegionStatus)
+}
+
+func (s *Server) repeatsDesignGates(w http.ResponseWriter, r *http.Request) bool {
+	writer, err := s.RequestWriter(r, core.V2Body[PatchIssueV2Input](r).Actor)
+	if err == nil {
+		err = refuseDesignGateWriter(r.Context(), s.Deps.Store.Pool, writer, r.PathValue("key"))
+	}
+	if err != nil {
+		s.WriteHandlerError(&core.ReplayedRefusal{ResponseWriter: w}, r, err)
+		return false
+	}
+	return true
 }
 
 func DesignGatesOf(published []issueDesignGateInput, warn func(string, ...string)) ([]core.IssueDesignGate, error) {

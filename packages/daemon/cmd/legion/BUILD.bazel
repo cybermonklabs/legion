@@ -249,6 +249,7 @@ go_test(
         "//packages/daemon/internal/codexbridge",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/control",
+        "//packages/daemon/internal/credential",
         "//packages/daemon/internal/daemon",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/envlisting",
@@ -274,6 +275,7 @@ go_test(
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/projection",
+        "//packages/daemon/internal/prompts",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/record/recordtest",
         "//packages/daemon/internal/redact",
@@ -363,8 +365,9 @@ SUDO_TESTS = ["TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails"]
 # On demand: TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails puts a real sudo between the daemon and
 # a second Unix user, and its stopper stops every end helper of that user, so it needs a machine with
 # that user and a sudo rule for it, and LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION
-# naming them; no test target can give it those. scripts/e2e/pane-user-sudo.sh runs it in a throwaway
-# container it sets up so; on such a machine, run `bazel run //packages/daemon/cmd/legion:legion_sudo`.
+# naming them; no test target can give it those, so the case skips where legion_test selects it.
+# scripts/e2e/pane-user-sudo.sh runs it in a throwaway container it sets up so; on such a machine,
+# run `bazel run //packages/daemon/cmd/legion:legion_sudo`.
 # Its reap checks run in CI with a stand-in sudo (internal/paneuser/bound_test.go).
 # keep
 go_test_by_hand(
@@ -419,7 +422,8 @@ go_test_part(
     ],
 )
 
-# The stand-in checks run in pull request CI even when the installed checker is absent.
+# The stand-in checks run in pull request CI even when the installed checker is absent. The part
+# runs legion_test's binary (shared), so the package is compiled and linked once for both.
 go_test_part(
     name = "legion_leak_check_standin_test",
     size = "small",
@@ -430,6 +434,7 @@ go_test_part(
         anchored(LEAK_CHECK_STANDIN_TESTS),
     ],
     deadline = 60,
+    shared = True,
     tags = ["x86_64"],
     tools = [
         "codex",
@@ -443,8 +448,8 @@ go_test_part(
 
 # On demand: TestNumberedPullRequestsWithTheInstalledLeakChecker runs the shared leak checker that
 # pods install from a private repository (internal/leakguard/install.go), and that
-# LEGION_TEST_SHARED_GH_CHECK names; no test target can hold it, and this repository does not copy
-# it. Where it is installed, run
+# LEGION_TEST_SHARED_GH_CHECK names; no test target can supply it, and this repository does not
+# copy it, so the case skips where legion_test selects it. Where it is installed, run
 # `LEGION_TEST_SHARED_GH_CHECK=<its path> bazel run //packages/daemon/cmd/legion:legion_leak_check`.
 # Its rows run in CI with a stand-in checker (TestNumberedPullRequestsWithAStandInLeakChecker).
 # keep
@@ -490,6 +495,8 @@ go_tagged_test(
     shards = 3,
     tag = "codex_guard_routing",
     tags = [
+        "cpu:16",
+        "exclusive-if-local",
         "requires-userns",
         "x86_64",
     ],

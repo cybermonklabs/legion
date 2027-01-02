@@ -36,13 +36,21 @@ var ErrServedElsewhere = errors.New("another program serves the role")
 // ErrReleaseSuperseded is the answer of a ReleaseElsewhere to a release that states an earlier epoch than the holder's.
 var ErrReleaseSuperseded = errRoleEffectSuperseded
 
-// ErrUnnamedRole is all that a failed release says of a role that its caller did not name and may not know of.
-var ErrUnnamedRole = errors.New("one of the session's roles cannot be released now")
+// ErrUnnamedRole is all that a failed call says of a role that its caller did not name and may not know of.
+var ErrUnnamedRole = errors.New("one of the session's roles cannot be checked or released now")
 
 type unnamedRoleError struct{ cause error }
 
 func (e *unnamedRoleError) Error() string   { return ErrUnnamedRole.Error() }
 func (e *unnamedRoleError) Unwrap() []error { return []error{ErrUnnamedRole, e.cause} }
+
+type laneHolderError struct {
+	role  string
+	cause error
+}
+
+func (e *laneHolderError) Error() string { return e.cause.Error() }
+func (e *laneHolderError) Unwrap() error { return e.cause }
 
 var errRoleEffectSuperseded = errors.New("the role's claim carries a later holder epoch than the request states")
 
@@ -69,13 +77,36 @@ func (a RoleReleaseAuthority) statementOf(role, sessionID string) (roleEpochStat
 }
 
 func (a RoleReleaseAuthority) failedAt(role string, err error) error {
-	if !a.all || a.Rule == nil || a.Stated.of(role).named {
+	if !a.all || a.Stated.of(role).named {
 		return err
 	}
-	if holds, unread := a.Rule(role); unread == nil && holds {
+	return a.Rule.failedAt(role, err)
+}
+
+// FailedAtRow is RoleRule.FailedAtRow for a release that names topics, and so the roles of those topics.
+func (a RoleReleaseAuthority) FailedAtRow(topics []string, err error) error {
+	return a.Rule.FailedAtRow(err, append(rolesOfTopics(topics), a.Stated.namedRoles()...)...)
+}
+
+func (rule RoleRule) failedAt(role string, err error) error {
+	if rule == nil {
+		return err
+	}
+	if holds, unread := rule(role); unread == nil && holds {
 		return err
 	}
 	return &unnamedRoleError{cause: err}
+}
+
+// FailedAtRow is err as the caller whom rule judges may hear it. A write of a session's interest row reads who holds
+// each controller's role whose notices the row follows, and can fail there. Where the caller has not named that role
+// and may not know of it, the text is that of ErrUnnamedRole alone.
+func (rule RoleRule) FailedAtRow(err error, named ...string) error {
+	lane, at := errors.AsType[*laneHolderError](err)
+	if !at || slices.Contains(named, lane.role) {
+		return err
+	}
+	return rule.failedAt(lane.role, err)
 }
 
 func releasedInPart(begun bool, err error) error {
@@ -169,12 +200,19 @@ func (r *Registry) releaseRoleClaim(ctx context.Context, sessionID, role string,
 const roleClaimReleaseAttempts = 3
 
 func (r *Registry) deleteRoleClaim(ctx context.Context, role string, read RoleClaim, stated roleEpochStatement, deletes func(claim RoleClaim) bool) (roleClaimWriteOutcome, RoleClaim, error) {
+	record := r.freeing().Release
 	return r.writeRoleClaim(ctx, read, roleClaimWrite{
 		role:     role,
 		attempts: roleClaimReleaseAttempts,
 		stated:   stated,
 		writes:   deletes,
 		prepare: func(ctx context.Context, claim RoleClaim) (func() (uint64, error), error) {
+			if record != nil {
+				if err := record(ctx, role, claim.HolderSessionID); err != nil {
+					return nil, err
+				}
+				record = nil
+			}
 			return func() (uint64, error) {
 				return 0, r.roles().DeleteWithHeader(ctx, role, claim.Revision, epochDeleteHeader(claim.epochFloor()))
 			}, nil
@@ -235,12 +273,20 @@ func (r *Registry) markRoleClaimHandedBack(ctx context.Context, sessionID, role 
 	return nil
 }
 
-func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string, claim RoleClaim, sessionTTL time.Duration) (ExpiredRoleClaimRelease, error) {
+func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string, claim RoleClaim, sessionTTL time.Duration, record func(ctx context.Context, role, holder string) error) (ExpiredRoleClaimRelease, error) {
 	if claim.Revision == 0 {
 		return ExpiredRoleClaimMissing, nil
 	}
 	if since := r.serviceStart(); !claim.HandedBack && sessionTTL > 0 && claim.Created.Before(since) && r.now().Sub(since) < sessionTTL {
 		return ExpiredRoleClaimRetained, nil
+	}
+	failed := func(err error) (ExpiredRoleClaimRelease, error) {
+		return ExpiredRoleClaimRetained, fmt.Errorf("release role %s's expired claim held by %s: %w", role, claim.HolderSessionID, err)
+	}
+	if record != nil {
+		if err := record(ctx, role, claim.HolderSessionID); err != nil {
+			return failed(err)
+		}
 	}
 	epoch := r.roleViewEpoch()
 	roles := r.roles()
@@ -256,7 +302,7 @@ func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string,
 	case bus.IsCASConflict(err):
 		return ExpiredRoleClaimSuperseded, nil
 	default:
-		return ExpiredRoleClaimRetained, fmt.Errorf("release role %s's expired claim held by %s: %w", role, claim.HolderSessionID, err)
+		return failed(err)
 	}
 }
 

@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import type { Node } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { yDocToProsemirrorJSON } from "y-prosemirror";
+
+import { docJSON } from "../src/fragment-json";
 import { blockIdOf, createHeadlessProof } from "../src/lib-headless";
 import { runTableAction, type TableItem } from "../src/table-commands";
 import { documentTable, MARKED_CELL, placeInCell, tableContext } from "./table-actions";
@@ -30,16 +31,16 @@ async function expectReplicas(room: Room, tableId: string | null): Promise<Node>
   const observer = room.observer;
   const observerDoc = room.observerDoc;
   if (!observer || !observerDoc) throw new Error("expected a third editor in the room");
-  const server = schema.nodeFromJSON(yDocToProsemirrorJSON(room.server));
+  const server = schema.nodeFromJSON(docJSON(room.server));
   server.check();
   const expected = server.toJSON();
   for (const view of [room.alice, room.bob, observer.view]) {
     expect(view.state.doc.toJSON()).toEqual(expected);
   }
   for (const doc of [room.aliceDoc, room.bobDoc, observerDoc, room.server]) {
-    const contents = yDocToProsemirrorJSON(doc);
-    expect(contents).toEqual(yDocToProsemirrorJSON(room.server));
-    const table = contents.content.find((child: { type: string }) => child.type === "table");
+    const contents = docJSON(doc);
+    expect(contents).toEqual(docJSON(room.server));
+    const table = contents.content?.find((child) => child.type === "table");
     if (tableId === null) expect(table).toBeUndefined();
     else expect(table?.attrs?.blockId).toBe(tableId);
   }
@@ -113,7 +114,7 @@ test("T4: a comment-only reader does not repair a header-only table or write to 
       room.sync();
       expect(documentTable(room.alice.state.doc).childCount).toBeGreaterThan(1);
       expect(documentTable(reader.view.state.doc).childCount).toBe(1);
-      expect(yDocToProsemirrorJSON(reader.doc).content[1].type).toBe("table");
+      expect(docJSON(reader.doc).content?.[1]?.type).toBe("table");
       expect(reader.sent).toHaveLength(0);
       await Promise.resolve();
       room.sync();

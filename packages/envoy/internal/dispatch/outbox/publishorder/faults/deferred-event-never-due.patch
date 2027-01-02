@@ -1,0 +1,14 @@
+# deferred-event-never-due: a deferred first event that never comes due again violates everyEventPublished.
+--- a/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
++++ b/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
+@@ -384,8 +384,8 @@
+   }
+ 
+   action comeDue = all {
+-    rows.later != Set(),
+-    rows' = { ...rows, later: Set() },
++    rows.later.exclude(Set(1)) != Set(),
++    rows' = { ...rows, later: rows.later.intersect(Set(1)) },
+     same_process, same_stream, faults' = faults, stops' = stops, hold' = hold,
+   }
+ 

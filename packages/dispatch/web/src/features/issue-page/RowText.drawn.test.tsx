@@ -1,5 +1,5 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
-import { ID_AMBIGUOUS } from "@legion/contracts";
+import { type GraphReferences, ID_AMBIGUOUS } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -11,7 +11,7 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { stepPageTasks } from "../../__tests__/page-tasks";
 import { architectureTree } from "../../__tests__/search-fixture";
 import { ApiError, api } from "../../api/client";
-import type { GraphReferences } from "../../api/types";
+import { useKeymapScope } from "../../hooks/keymap";
 import { artifactVersionUrl } from "../artifacts/version-address";
 import { LinkClickHost } from "../refs/link-open";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -22,7 +22,6 @@ import {
   type PublishedReferences,
   ReferenceNamesProvider,
 } from "../refs/reference-names";
-import { useKeymapScope } from "../shell/keymap";
 import { issueTree, node } from "./decisions-filter/decisions-fixtures";
 import { IssueTree } from "./IssueTree";
 import { NODE_REFERENCES_WORDS, PRESET_NAMES } from "./page-words";
@@ -511,9 +510,7 @@ test.each<[string, HeldRead]>([
       address: "dispatch://agent/01a1bb84-93b2-74d6-9d65-fb75e08653ce",
       kind: NODE_REFERENCES_WORDS.kinds.session,
       read: (asked) =>
-        spyOn(api, "getKnownSessions").mockImplementation(() =>
-          asked.then(() => ({ sessions: [] }))
-        ),
+        spyOn(api, "getKnownSessions").mockImplementation(() => asked.then(() => [])),
     },
   ],
 ])(

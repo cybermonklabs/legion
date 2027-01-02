@@ -1,7 +1,7 @@
 import { hearPresses } from "@legion/design/ui";
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
+import { refPreviewCardContains, refPreviewOpenedIn } from "../../lib/ref-preview-card";
 
 /** The read a list draws, held back while the pointer travels over it, so a row does not move
  *  under the pointer on the way to a press. `of` is what the hold is over: the view whose rows
@@ -103,7 +103,6 @@ export function useMotionHold<T>(
     };
   }, [leave, move, press, release]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `of` is the trigger: another subject drops the hold the last one left, and the reset reads only a ref and the setter
   useLayoutEffect(() => {
     movingNow.current = false;
     setHeld(null);

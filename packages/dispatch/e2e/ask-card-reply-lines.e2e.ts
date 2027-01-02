@@ -12,7 +12,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { nextFrames } from "./frames";
-import { inboxPane, readingView, selectRow } from "./inbox-pane";
+import { inboxPane, openFootConversation, readingView, selectRow } from "./inbox-pane";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, touchDrag } from "./touch";
@@ -49,9 +49,18 @@ interface Line {
   readonly top: number;
 }
 
+interface Edges {
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+}
+
 interface Drawn {
+  readonly boxTop: number | null;
   readonly documentsBottom: number | null;
-  readonly documentsTop: number | null;
+  readonly firstReplyTop: number | null;
+  readonly footLine: Edges | null;
   readonly lastReplyBottom: number | null;
   readonly lines: readonly Line[];
 }
@@ -126,12 +135,23 @@ async function documentDrawn(card: Locator, tabs: boolean): Promise<void> {
   await expect(card.locator("[data-approval-document-tab]")).toHaveCount(tabs ? 2 : 0);
 }
 
-async function allReplies(card: Locator): Promise<void> {
-  const replies = card.locator("[data-ask-thread] [data-reply]");
+function footOf(card: Locator): Locator {
+  return card.locator("[data-held-foot]");
+}
+
+async function allReplies(scope: Locator): Promise<void> {
+  const replies = scope.locator("[data-ask-thread] [data-reply]");
   await expect(replies.last(), "the last reply").toContainText(QUOTED);
-  const earlier = card.getByRole("button", { name: /^Show \d+ earlier repl/ });
+  const earlier = scope.getByRole("button", { name: /^Show \d+ earlier repl/ });
   if (await earlier.isVisible()) await earlier.click();
   await expect(replies).toHaveCount(REPLIES.length);
+}
+
+async function repliesAtFoot(card: Locator): Promise<Locator> {
+  const foot = footOf(card);
+  await openFootConversation(foot);
+  await allReplies(foot);
+  return foot;
 }
 
 async function readOn(page: Page, scroller: Locator, byTouch: boolean): Promise<void> {
@@ -146,15 +166,32 @@ async function readOn(page: Page, scroller: Locator, byTouch: boolean): Promise<
   await page.mouse.wheel(0, 1200);
 }
 
-async function drawnLines(page: Page, card: Locator): Promise<Drawn> {
+async function drawnLines(
+  page: Page,
+  card: Locator,
+  where: "body" | "foot" = "body"
+): Promise<Drawn> {
   await nextFrames(page);
-  return card.evaluate((frame) => {
-    const body = frame.querySelector("[data-ask-body]");
-    if (body === null) throw new Error("the card draws no body");
-    const column = body.getBoundingClientRect();
-    const all = [...body.querySelectorAll<HTMLElement>("*")];
+  return card.evaluate((frame, at) => {
+    const root = frame.querySelector<HTMLElement>(
+      at === "foot" ? "[data-held-foot]" : "[data-ask-body]"
+    );
+    if (root === null) throw new Error(`the card draws no ${at}`);
+    const column = root.getBoundingClientRect();
+    const conversation = root.querySelector("[data-foot-conversation]");
+    const measured = new Set<Element>([root]);
+    if (conversation !== null) {
+      for (let up: Element | null = conversation; up !== null && up !== root; ) {
+        measured.add(up);
+        up = up.parentElement;
+      }
+      for (const part of conversation.querySelectorAll("*")) measured.add(part);
+    }
+    const all = [...(at === "foot" ? [root] : []), ...root.querySelectorAll<HTMLElement>("*")];
     const outside = (element: Element) =>
-      element.closest("[data-held-foot], [data-ask-card-head]") !== null;
+      at === "foot"
+        ? !measured.has(element)
+        : element.closest("[data-held-foot], [data-ask-card-head]") !== null;
     const drawnInFlow = (element: HTMLElement) => {
       const style = getComputedStyle(element);
       return (
@@ -211,10 +248,12 @@ async function drawnLines(page: Page, card: Locator): Promise<Drawn> {
             ? "thread"
             : element.matches("[data-ask-documents]")
               ? "documents"
-              : `${element.tagName.toLowerCase()}${[...element.attributes]
-                  .filter(({ name }) => name.startsWith("data-"))
-                  .map(({ name }) => `[${name}]`)
-                  .join("")}`,
+              : element.matches("[data-held-foot]")
+                ? "foot"
+                : `${element.tagName.toLowerCase()}${[...element.attributes]
+                    .filter(({ name }) => name.startsWith("data-"))
+                    .map(({ name }) => `[${name}]`)
+                    .join("")}`,
           right: box.right,
           thickness,
           top,
@@ -222,21 +261,52 @@ async function drawnLines(page: Page, card: Locator): Promise<Drawn> {
       }
     }
     lines.sort((one, other) => one.top - other.top);
-    const replies = [...body.querySelectorAll("[data-ask-thread] [data-reply]")].map((reply) =>
+    const area = root.querySelector("[data-foot-replies]")?.getBoundingClientRect();
+    const replies = [...root.querySelectorAll("[data-ask-thread] [data-reply]")].map((reply) =>
       reply.getBoundingClientRect()
     );
-    const documents = [...(body.querySelector("[data-ask-documents]")?.querySelectorAll("*") ?? [])]
+    const documents = [...(root.querySelector("[data-ask-documents]")?.querySelectorAll("*") ?? [])]
       .map((part) => part.getBoundingClientRect())
       .filter((part) => part.height > 0);
+    const line = root.querySelector("[data-foot-line]")?.getBoundingClientRect();
+    const view = root.closest("[data-inbox-pane-scroller]")?.getBoundingClientRect();
+    const rest =
+      at === "foot" && conversation !== null
+        ? [...root.querySelectorAll("*")]
+            .filter((part) => precedes(conversation, part))
+            .map((part) => part.getBoundingClientRect())
+            .filter((part) => part.height > 0)
+        : [];
     return {
+      boxTop: rest.length === 0 ? null : Math.min(...rest.map((part) => part.top)),
       documentsBottom:
-        documents.length === 0 ? null : Math.max(...documents.map((part) => part.bottom)),
-      documentsTop: documents.length === 0 ? null : Math.min(...documents.map((part) => part.top)),
+        documents.length === 0
+          ? null
+          : Math.min(
+              Math.max(...documents.map((part) => part.bottom)),
+              view?.bottom ?? Number.POSITIVE_INFINITY
+            ),
+      firstReplyTop:
+        replies.length === 0
+          ? null
+          : Math.max(
+              Math.min(...replies.map((reply) => reply.top)),
+              area?.top ?? Number.NEGATIVE_INFINITY
+            ),
+      footLine:
+        at === "foot" && line !== undefined
+          ? { bottom: line.bottom, left: line.left, right: line.right, top: line.top }
+          : null,
       lastReplyBottom:
-        replies.length === 0 ? null : Math.max(...replies.map((reply) => reply.bottom)),
+        replies.length === 0
+          ? null
+          : Math.min(
+              Math.max(...replies.map((reply) => reply.bottom)),
+              area?.bottom ?? Number.POSITIVE_INFINITY
+            ),
       lines,
     };
-  });
+  }, where);
 }
 
 function lineOf(drawn: Drawn, owner: string): Line | undefined {
@@ -254,32 +324,70 @@ function expectNoDoubledLine(drawn: Drawn, at: string): void {
 }
 
 function expectSameLine(upper: Line, lower: Line, at: string): void {
-  expect(lower.colour, `${at}: the colour of the line above the documents`).toBe(upper.colour);
+  expect(lower.colour, `${at}: the colour of the line above the replies`).toBe(upper.colour);
   expect(lower.thickness, `${at}: its thickness`).toBe(upper.thickness);
   for (const edge of ["left", "right", "above", "below"] as const) {
+    const apart =
+      Number.isNaN(lower[edge]) && Number.isNaN(upper[edge])
+        ? 0
+        : Math.abs(lower[edge] - upper[edge]);
     expect(
-      Math.abs(lower[edge] - upper[edge]),
-      `${at}: its ${edge} (${lower[edge]}) against the line above the replies (${upper[edge]})`
+      apart,
+      `${at}: its ${edge} (${lower[edge]}) against the line above the replies of an approval (${upper[edge]})`
     ).toBeLessThanOrEqual(1);
   }
 }
 
-function expectRepliesThenLineThenDocuments(drawn: Drawn, at: string): Line {
-  const lower = lineOf(drawn, "documents");
-  expect(lower, `${at}: a line between the last reply and the documents`).toBeDefined();
-  if (lower === undefined) throw new Error(`${at}: no line above the documents`);
-  const upper = lineOf(drawn, "thread");
-  expect(upper, `${at}: the line above the replies`).toBeDefined();
-  if (upper === undefined) throw new Error(`${at}: no line above the replies`);
-  expect(lower.top, `${at}: the line stands below the last reply`).toBeGreaterThanOrEqual(
-    drawn.lastReplyBottom ?? Number.POSITIVE_INFINITY
-  );
-  expect(lower.bottom, `${at}: and above the documents`).toBeLessThanOrEqual(
-    drawn.documentsTop ?? Number.NEGATIVE_INFINITY
-  );
-  expectSameLine(upper, lower, at);
+function expectNoLineWhereRepliesStood(drawn: Drawn, at: string): void {
+  expect(drawn.lastReplyBottom, `${at}: a reply drawn in the card`).toBeNull();
+  expect(
+    drawn.lines
+      .filter((line) => line.owner === "thread" || line.owner === "documents")
+      .map((line) => line.owner),
+    `${at}: a line of the thread or of the documents`
+  ).toEqual([]);
   expectNoDoubledLine(drawn, at);
-  return lower;
+}
+
+function expectLineOverReplies(foot: Drawn, at: string): Line {
+  const upper = lineOf(foot, "foot");
+  expect(upper, `${at}: the foot's line above the replies`).toBeDefined();
+  if (upper === undefined) throw new Error(`${at}: no line above the replies`);
+  expect(upper.bottom, `${at}: that line stands above the first reply`).toBeLessThanOrEqual(
+    foot.firstReplyTop ?? Number.NEGATIVE_INFINITY
+  );
+  return upper;
+}
+
+function expectFoldingLine(foot: Drawn, at: string): Edges {
+  const upper = lineOf(foot, "foot");
+  expect(upper, `${at}: the foot's line`).toBeDefined();
+  if (upper === undefined) throw new Error(`${at}: the foot draws no line`);
+  const line = foot.footLine;
+  expect(line, `${at}: the line that opens and folds the replies`).not.toBeNull();
+  if (line === null) throw new Error(`${at}: no line opens and folds the replies`);
+  expect(line.bottom, `${at}: that line stands above the reply box`).toBeLessThanOrEqual(
+    foot.boxTop ?? Number.NEGATIVE_INFINITY
+  );
+  for (const edge of ["left", "right"] as const) {
+    expect(
+      Math.abs(line[edge] - upper[edge]),
+      `${at}: its ${edge} (${line[edge]}) against the foot's line above it (${upper[edge]})`
+    ).toBeLessThanOrEqual(1);
+  }
+  expectNoDoubledLine(foot, at);
+  return line;
+}
+
+function expectRepliesThenFoldingLine(foot: Drawn, at: string): Edges {
+  expectLineOverReplies(foot, at);
+  const line = expectFoldingLine(foot, at);
+  expect(
+    line.top,
+    `${at}: the line that folds them stands below the last reply`
+  ).toBeGreaterThanOrEqual(foot.lastReplyBottom ?? Number.POSITIVE_INFINITY);
+  expectNoLineAfterReplies(foot, at);
+  return line;
 }
 
 function expectNoLineAfterReplies(drawn: Drawn, at: string): void {
@@ -333,61 +441,63 @@ async function ringTop(page: Page): Promise<{ name: string; top: number }> {
 }
 
 // SLOW(>=2s): one approval of two documents with three replies, its card read in the Inbox at three widths, light and dark.
-test("in the Inbox an approval's replies end in a line like the one above them, with the same space above and below, before its documents at 390, 1024 and 1440 px, light and dark, and Tab and Shift+Tab still cross it", async ({
+test("in the Inbox an approval's documents draw no line where its replies stood, its replies open at the foot between the foot's line and the line that folds them at 390, 1024 and 1440 px, light and dark, and Tab and Shift+Tab still cross from the documents to the replies", async ({
   page,
 }) => {
   const { id } = await seedApproval("LDG", { documents: 2, replies: REPLIES });
   for (const width of WIDTHS) {
     const card = await openInInbox(page, width, id);
     await documentDrawn(card, true);
-    await allReplies(card);
+    const foot = await repliesAtFoot(card);
     for (const scheme of SCHEMES) {
       await page.emulateMedia({ colorScheme: scheme });
       const at = `${width} px, ${scheme}`;
       const drawn = await drawnLines(page, card);
-      console.log(`LINES ${at} ${JSON.stringify(drawn)}`);
-      expectRepliesThenLineThenDocuments(drawn, at);
+      const held = await drawnLines(page, card, "foot");
+      console.log(`LINES ${at} ${JSON.stringify({ card: drawn, foot: held })}`);
+      expectNoLineWhereRepliesStood(drawn, at);
+      expectRepliesThenFoldingLine(held, at);
     }
     await page.emulateMedia({ colorScheme: "light" });
 
-    const thread = card.locator("[data-ask-thread]");
     const documents = card.locator("[data-ask-documents]");
-    const inThread = await tabbables(thread);
-    expect(inThread, `${width} px: a control in the thread`).toBeGreaterThan(0);
-    const last = thread.locator(`[data-test-tabbable="${inThread - 1}"]`);
-    expect(await tabbables(documents), `${width} px: a control in the documents`).toBeGreaterThan(
-      0
-    );
-    const first = documents.locator('[data-test-tabbable="0"]');
+    const replies = foot.locator("[data-foot-replies]");
+    const inDocuments = await tabbables(documents);
+    expect(inDocuments, `${width} px: a control in the documents`).toBeGreaterThan(0);
+    const last = documents.locator(`[data-test-tabbable="${inDocuments - 1}"]`);
+    expect(await tabbables(replies), `${width} px: a control in the replies`).toBeGreaterThan(0);
+    const first = replies.locator('[data-test-tabbable="0"]');
     await last.focus();
     await page.keyboard.press("Tab");
-    await expect(first, `${width} px: Tab from the thread's last control`).toBeFocused();
+    await expect(first, `${width} px: Tab from the documents' last control`).toBeFocused();
     const ring = await ringTop(page);
-    const lower = lineOf(await drawnLines(page, card), "documents");
-    console.log(`FOCUS ${width} ${JSON.stringify({ line: lower, ring })}`);
+    const upper = lineOf(await drawnLines(page, card, "foot"), "foot");
+    console.log(`FOCUS ${width} ${JSON.stringify({ line: upper, ring })}`);
     expect(
       ring.top,
-      `${width} px: the focus ring of ${ring.name} stands clear below the line`
-    ).toBeGreaterThanOrEqual(lower?.bottom ?? Number.POSITIVE_INFINITY);
+      `${width} px: the focus ring of ${ring.name} stands clear below the foot's line`
+    ).toBeGreaterThanOrEqual(upper?.bottom ?? Number.POSITIVE_INFINITY);
     await page.keyboard.press("Shift+Tab");
-    await expect(last, `${width} px: Shift+Tab back to the thread's last control`).toBeFocused();
+    await expect(last, `${width} px: Shift+Tab back to the documents' last control`).toBeFocused();
   }
 });
 
 // SLOW(>=2s): one approval of two documents with three replies, its card read in the phone's reading view, light and dark.
-test("on a phone an approval's replies end in a line like the one above them before its documents, light and dark @phone @phone-only", async ({
+test("on a phone an approval's documents draw no line where its replies stood, and its replies open at the foot between the foot's line and the line that folds them, light and dark @phone @phone-only", async ({
   page,
 }) => {
   const { id } = await seedApproval("LDP", { documents: 2, replies: REPLIES });
   const card = await openInInbox(page, null, id);
   await documentDrawn(card, true);
-  await allReplies(card);
+  await repliesAtFoot(card);
   for (const scheme of SCHEMES) {
     await page.emulateMedia({ colorScheme: scheme });
     const at = `phone, ${scheme}`;
     const drawn = await drawnLines(page, card);
-    console.log(`LINES ${at} ${JSON.stringify(drawn)}`);
-    expectRepliesThenLineThenDocuments(drawn, at);
+    const held = await drawnLines(page, card, "foot");
+    console.log(`LINES ${at} ${JSON.stringify({ card: drawn, foot: held })}`);
+    expectNoLineWhereRepliesStood(drawn, at);
+    expectRepliesThenFoldingLine(held, at);
   }
 });
 
@@ -398,22 +508,24 @@ test("in an issue's Threads tab an approval's card draws no documents, its line 
   const { id, key } = await seedApproval("LDT", { documents: 2, replies: REPLIES });
   for (const width of WIDTHS) {
     const card = await openInThreads(page, width, key, id);
-    await allReplies(card);
+    await repliesAtFoot(card);
     await expect(card.locator("[data-ask-documents]"), `${width} px: documents`).toHaveCount(0);
     for (const scheme of SCHEMES) {
       await page.emulateMedia({ colorScheme: scheme });
       const at = `${width} px, ${scheme}, Threads`;
       const drawn = await drawnLines(page, card);
-      console.log(`LINES ${at} ${JSON.stringify(drawn)}`);
-      expect(lineOf(drawn, "thread"), `${at}: the line above the replies`).toBeDefined();
-      expectNoLineAfterReplies(drawn, at);
+      const held = await drawnLines(page, card, "foot");
+      console.log(`LINES ${at} ${JSON.stringify({ card: drawn, foot: held })}`);
+      expectNoLineWhereRepliesStood(drawn, at);
+      expectLineOverReplies(held, at);
+      expectNoLineAfterReplies(held, at);
     }
     await page.emulateMedia({ colorScheme: "light" });
   }
 });
 
 // SLOW(>=2s): five approvals, a question and a decision seeded, each card read in the Inbox at 1440 px.
-test("at 1440 px a line stands between the replies and the documents only where both are drawn: one reply that ends in a quote over one document, folded replies, no reply, an own unsent reply, a question and a decision whose document comes first", async ({
+test("at 1440 px the foot draws a line over the replies and none after them, and the card none where they stood: one reply that ends in a quote over one document, folded replies, no reply, an own unsent reply, a question and a decision whose document comes first", async ({
   page,
 }) => {
   const quoted = await seedApproval("ONE", {
@@ -473,19 +585,28 @@ test("at 1440 px a line stands between the replies and the documents only where 
 
   const one = await openInInbox(page, 1440, quoted.id);
   await documentDrawn(one, false);
-  await expect(one.locator("[data-ask-thread] blockquote")).toBeVisible();
+  await openFootConversation(footOf(one));
+  await expect(footOf(one).locator("[data-ask-thread] blockquote")).toBeVisible();
   const oneDrawn = await drawnLines(page, one);
-  console.log(`LINES one reply that ends in a quote ${JSON.stringify(oneDrawn)}`);
-  const upper = lineOf(oneDrawn, "thread");
+  const oneFoot = await drawnLines(page, one, "foot");
+  console.log(
+    `LINES one reply that ends in a quote ${JSON.stringify({ card: oneDrawn, foot: oneFoot })}`
+  );
+  const upper = lineOf(oneFoot, "foot");
   expect(upper, "one reply: the line above the replies").toBeDefined();
   if (upper === undefined) throw new Error("one reply: no line above the replies");
 
   const fold = await openInInbox(page, 1440, folded.id);
   await documentDrawn(fold, true);
-  const earlier = fold.getByRole("button", { exact: true, name: "Show 2 earlier replies" });
+  await openFootConversation(footOf(fold));
+  const earlier = footOf(fold).getByRole("button", {
+    exact: true,
+    name: "Show 2 earlier replies",
+  });
   await expect(earlier).toBeVisible();
   const foldDrawn = await drawnLines(page, fold);
-  console.log(`LINES folded ${JSON.stringify(foldDrawn)}`);
+  const foldFoot = await drawnLines(page, fold, "foot");
+  console.log(`LINES folded ${JSON.stringify({ card: foldDrawn, foot: foldFoot })}`);
   const earlierTop = (await earlier.boundingBox())?.y ?? Number.POSITIVE_INFINITY;
 
   for (const [what, seeded] of [
@@ -509,39 +630,52 @@ test("at 1440 px a line stands between the replies and the documents only where 
       await expect(card.getByTestId("ask-unsent-reply"), "the unsent reply").toBeVisible();
     }
     const drawn = await drawnLines(page, card);
-    console.log(`LINES ${what} ${JSON.stringify(drawn)}`);
+    const held = await drawnLines(page, card, "foot");
+    console.log(`LINES ${what} ${JSON.stringify({ card: drawn, foot: held })}`);
     expect(
       drawn.lines.filter((line) => line.owner === "thread" || line.owner === "documents"),
       `${what}: a line of the thread or of the documents`
     ).toEqual([]);
     expectNoDoubledLine(drawn, what);
+    await expect(
+      footOf(card).locator("[data-foot-line]"),
+      `${what}: a line that folds replies`
+    ).toHaveCount(0);
+    expectNoDoubledLine(held, `${what}, at the foot`);
   }
 
   const asked = await openInInbox(page, 1440, question.id);
-  await expect(asked.locator("[data-ask-thread] [data-reply]")).toHaveCount(2);
+  await openFootConversation(footOf(asked));
+  await expect(footOf(asked).locator("[data-ask-thread] [data-reply]")).toHaveCount(2);
   const askedDrawn = await drawnLines(page, asked);
-  console.log(`LINES question ${JSON.stringify(askedDrawn)}`);
-  expect(lineOf(askedDrawn, "thread"), "a question: the line above its replies").toBeDefined();
-  expectNoLineAfterReplies(askedDrawn, "a question");
+  const askedFoot = await drawnLines(page, asked, "foot");
+  console.log(`LINES question ${JSON.stringify({ card: askedDrawn, foot: askedFoot })}`);
+  expectNoLineWhereRepliesStood(askedDrawn, "a question");
+  expectLineOverReplies(askedFoot, "a question");
+  expectNoLineAfterReplies(askedFoot, "a question");
 
   const decided = await openInInbox(page, 1440, decision);
-  await expect(decided.locator("[data-ask-thread] [data-reply]")).toHaveCount(2);
+  await openFootConversation(footOf(decided));
+  await expect(footOf(decided).locator("[data-ask-thread] [data-reply]")).toHaveCount(2);
   await expect(
     decided.locator("[data-ask-documents]").getByRole("heading", { level: 1, name: SPEC_HEADING })
   ).toBeVisible();
   const decidedDrawn = await drawnLines(page, decided);
-  console.log(`LINES decision ${JSON.stringify(decidedDrawn)}`);
-  const decisionLine = lineOf(decidedDrawn, "thread");
-  expect(decisionLine, "a decision: the line between its document and its replies").toBeDefined();
-  if (decisionLine === undefined) throw new Error("a decision: no line to compare");
-  expect(decisionLine.top, "a decision: the line stands below its document").toBeGreaterThanOrEqual(
-    decidedDrawn.documentsBottom ?? Number.POSITIVE_INFINITY
-  );
+  const decidedFoot = await drawnLines(page, decided, "foot");
+  console.log(`LINES decision ${JSON.stringify({ card: decidedDrawn, foot: decidedFoot })}`);
+  expectNoLineWhereRepliesStood(decidedDrawn, "a decision");
+  const decisionLine = expectLineOverReplies(decidedFoot, "a decision");
+  expect(
+    decisionLine.top,
+    "a decision: the line stands below its document as the column draws it"
+  ).toBeGreaterThanOrEqual(decidedDrawn.documentsBottom ?? Number.POSITIVE_INFINITY);
   expectSameLine(upper, decisionLine, "a decision whose document comes first");
-  expectNoLineAfterReplies(decidedDrawn, "a decision");
+  expectNoLineAfterReplies(decidedFoot, "a decision");
 
-  expectRepliesThenLineThenDocuments(oneDrawn, "one reply that ends in a quote");
-  const foldLine = expectRepliesThenLineThenDocuments(foldDrawn, "folded replies");
+  expectNoLineWhereRepliesStood(oneDrawn, "one reply that ends in a quote");
+  expectRepliesThenFoldingLine(oneFoot, "one reply that ends in a quote");
+  expectNoLineWhereRepliesStood(foldDrawn, "folded replies");
+  const foldLine = expectRepliesThenFoldingLine(foldFoot, "folded replies");
   expect(earlierTop, "the fold stands above the line").toBeLessThan(foldLine.top);
 });
 
@@ -559,37 +693,43 @@ test("a person who reads in the middle of an approval's document keeps the parag
   await documentDrawn(card, false);
   const scroller = card.locator("[data-inbox-pane-scroller]");
   await readOn(page, scroller, isMobile);
+  const middle = await scroller.evaluate((column) => {
+    const box = column.getBoundingClientRect();
+    return box.top + box.height / 2;
+  });
   const reading = () =>
     settledValue("the paragraph in the middle of the card", () =>
-      scroller.evaluate((column) => {
-        const box = column.getBoundingClientRect();
-        const middle = box.top + box.height / 2;
+      scroller.evaluate((column, eye) => {
         const paragraph = [...column.querySelectorAll("[data-ask-documents] p")].find(
-          (words) => words.getBoundingClientRect().bottom > middle
+          (words) => words.getBoundingClientRect().bottom > eye
         );
         if (paragraph === undefined) throw new Error("no paragraph in the middle of the card");
         return { text: paragraph.textContent, top: paragraph.getBoundingClientRect().top };
-      })
+      }, middle)
     );
   const before = await reading();
   expect(before.text, "the person reads a step of the document").toMatch(/^Step \d+\. /);
   const expectSamePlace = async (at: string) => {
     const now = await reading();
-    console.log(`READING ${at} ${JSON.stringify({ before, now })}`);
+    console.log(`READING ${at} ${JSON.stringify({ before, middle, now })}`);
     expect(now.text, `${at}: the paragraph the person reads`).toBe(before.text);
     expect(
       Math.abs(now.top - before.top),
       `${at}: how far that paragraph moved`
     ).toBeLessThanOrEqual(1);
-    expectRepliesThenLineThenDocuments(await drawnLines(page, card), at);
+    const drawn = await drawnLines(page, card);
+    const held = await drawnLines(page, card, "foot");
+    console.log(`LINES ${at} ${JSON.stringify({ card: drawn, foot: held })}`);
+    expectNoLineWhereRepliesStood(drawn, at);
+    expectFoldingLine(held, at);
   };
 
-  const replies = card.locator("[data-ask-thread] [data-reply]");
+  const foot = footOf(card);
   const reply = await createComment(key, { ask_id: id, body: REPLIES[0].body }, agent);
-  await expect(replies).toContainText([REPLIES[0].body]);
+  await expect(foot, "the first reply at the foot").toContainText(REPLIES[0].body);
   await expectSamePlace("the first reply");
 
   await deleteComment(reply.id, agent);
-  await expect(replies).toContainText(["Deleted by"]);
+  await expect(foot, "the reply deleted at the foot").not.toContainText(REPLIES[0].body);
   await expectSamePlace("the reply deleted");
 });

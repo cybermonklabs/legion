@@ -62,7 +62,6 @@ func TestADocumentUpgradeWhoseClientLeavesReadsAsClosedByItsClient(t *testing.T)
 func subscribeHeldAtItsAccessRead(t *testing.T, options testserver.TestServerOptions) (*testserver.LiveSocketRig, *testserver.SocketClient) {
 	t.Helper()
 	rig := testserver.NewLiveSocketRig(t, options, nil)
-	apitest.SeedHubSettings(t, rig.Database)
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 	rig.Sockets(t, 1)
 	apitest.HoldLock(t, rig.Database, holdAccessRows)

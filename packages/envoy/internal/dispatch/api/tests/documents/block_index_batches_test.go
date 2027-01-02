@@ -302,7 +302,7 @@ func (r *batchedIssues) read(issue *pairedIssue) []*httptest.ResponseRecorder {
 
 // lines is the answer as one line for each element of its lists and for each of its other members.
 // Where shared is set, it leaves out or renames what the history does not decide: the issue's own
-// names, its times and cursors, and the places that its plain list takes before a block.
+// names, its times and cursors, and the numbers of its blocks, of which it keeps the order.
 func (i *pairedIssue) lines(t *testing.T, answer *httptest.ResponseRecorder, shared bool) []string {
 	t.Helper()
 	if answer.Code != http.StatusOK {
@@ -327,6 +327,9 @@ func (i *pairedIssue) lines(t *testing.T, answer *httptest.ResponseRecorder, sha
 		if !list {
 			elements = []any{value}
 		}
+		if shared {
+			rankBlocks(t, elements)
+		}
 		for _, element := range elements {
 			if node, object := element.(map[string]any); object && shared {
 				i.keepShared(node)
@@ -346,11 +349,30 @@ func (i *pairedIssue) keepShared(node map[string]any) {
 	for _, own := range []string{"made_at", "children_cursor", "placement_seq"} {
 		delete(node, own)
 	}
-	document, _ := node["document"].(map[string]any)
-	position, placed := document["position"].(float64)
-	if items := i.items[fmt.Sprint(document["artifact_id"])]; placed && items > 0 && int(position) > items {
-		// Each item is one block, its paragraph, and the list is one more.
-		document["position"] = position - float64(items+1)
+}
+
+// rankBlocks gives each block its place among the listed blocks of its document instead of its number.
+func rankBlocks(t *testing.T, elements []any) {
+	t.Helper()
+	var blocks []map[string]any
+	numbers := map[any][]float64{}
+	for _, element := range elements {
+		node, _ := element.(map[string]any)
+		if block, held := node["document"].(map[string]any); held {
+			number, numbered := block["position"].(float64)
+			if !numbered {
+				t.Fatalf("a listed block has no number: %v", block)
+			}
+			numbers[block["artifact_id"]] = append(numbers[block["artifact_id"]], number)
+			blocks = append(blocks, block)
+		}
+	}
+	for _, listed := range numbers {
+		slices.Sort(listed)
+	}
+	for _, block := range blocks {
+		number, _ := block["position"].(float64)
+		block["position"], _ = slices.BinarySearch(numbers[block["artifact_id"]], number)
 	}
 }
 
@@ -723,4 +745,103 @@ func TestAReaderOfLaterMentionsMissesNoLink(t *testing.T) {
 			t.Errorf("the citers of %s are %v, want one block of each of %v", target, citers, want)
 		}
 	})
+
+	// Each block that cites again takes three writes, its row and two links. rowsOfABatch is no multiple of three, so
+	// the first batch ends between the row of a block and its last link.
+	t.Run("the links of a block come one batch after its row", func(t *testing.T) {
+		reader := newMentionReader(t, handler, holder)
+		var targets []string
+		var older, newer strings.Builder
+		older.WriteString("The older citations:")
+		for range rowsOfABatch/3 + 2 {
+			pair := []string{createIssue(t, "Cited at the edge of a batch"), createIssue(t, "Cited at the edge of a batch")}
+			targets = append(targets, pair...)
+			fmt.Fprintf(&older, " dispatch://%s dispatch://%s", pair[0], pair[1])
+			fmt.Fprintf(&newer, "The newer citation of dispatch://%s and dispatch://%s.\n\n", pair[0], pair[1])
+		}
+		first := reader.upload("edge-of-a-batch.md", older.String()+"\n\nAnother paragraph.\n")
+		document := first.Artifact.ID
+		reader.start(targets...)
+		newest := reader.upload("edge-of-a-batch.md", newer.String()+older.String()+"\n\nAnother paragraph.\n").Version.Number
+		if stands := apitest.BlockIndexVersion(t, database, document); stands != nil {
+			t.Fatalf("the two versions left the document indexed at %d, want the index of both owed to one pass", *stands)
+		}
+		passUntilIndexed(t, document, func() int { return newest }, func() {})
+		reader.ask()
+		given := 0
+		for text, id := range testserver.BlockIDsByText(t, handler, document) {
+			for link := range reader.given {
+				if strings.HasPrefix(text, "The newer citation") && strings.HasSuffix(link, " from "+reader.refKeys[document]+"#"+id) {
+					given++
+				}
+			}
+		}
+		if given != len(targets) {
+			t.Errorf("the reader of later mentions was given %d newer citations, want all %d", given, len(targets))
+		}
+	})
+
+	t.Run("a write that indexes its own version cites the issue again before any pass", func(t *testing.T) {
+		target := createIssue(t, "Cited by a version of one block")
+		reader := newMentionReader(t, handler, holder)
+		first := reader.upload("one-block.md", "The older citation of dispatch://"+target+".\n\nAnother paragraph.\n")
+		document := first.Artifact.ID
+		if stands := apitest.BlockIndexVersion(t, database, document); stands != nil {
+			t.Fatalf("the first version was indexed at %d by its own write, want its index owed to a pass", *stands)
+		}
+		reader.start(target)
+		second := reader.upload("one-block.md", "The newer citation of dispatch://"+target+".\n")
+		apitest.RequireIndexedAt(t, database, document, second.Version.Number)
+		reader.ask()
+		if citers := reader.requireEveryLinkGiven(target); len(citers) != 1 {
+			t.Errorf("the citers of %s are %v, want the one block of the document", target, citers)
+		}
+	})
+
+	for _, indexed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a second version before the pass cites the issue in one more block, with an index before: %t", indexed), func(t *testing.T) {
+			target := createIssue(t, "Cited by two versions")
+			reader := newMentionReader(t, handler, holder)
+			name := fmt.Sprintf("cites-twice-%t.md", indexed)
+			items := numberedItems(0, itemsOfAFirstIndex, "stands")
+			first := reader.upload(name, items)
+			document := first.Artifact.ID
+			if indexed {
+				passUntilIndexed(t, document, func() int { return first.Version.Number }, func() {})
+			}
+			once := items + "\nThe older citation of dispatch://" + target + ".\n"
+			reader.upload(name, once)
+			reader.start(target)
+			newest := reader.upload(name, once+"\nThe newer citation of dispatch://"+target+".\n").Version.Number
+			if stands := apitest.BlockIndexVersion(t, database, document); stands != nil {
+				t.Fatalf("the two versions left the document indexed at %d, want the index of both owed to one pass", *stands)
+			}
+			if indexed {
+				if _, err := service.ReconcileBlockIndex(context.Background(), docs.BlockIndexCursors{}, nil); err != nil {
+					t.Fatalf("the pass over both versions: %v", err)
+				}
+				apitest.RequireIndexedAt(t, database, document, newest)
+			} else {
+				passUntilIndexed(t, document, func() int { return newest }, func() {})
+			}
+			reader.ask()
+
+			linkOf := func(start string) string {
+				t.Helper()
+				for text, id := range testserver.BlockIDsByText(t, handler, document) {
+					if strings.HasPrefix(text, start) {
+						return target + " from " + reader.refKeys[document] + "#" + id
+					}
+				}
+				t.Fatalf("no block starts with %q", start)
+				return ""
+			}
+			if newer := linkOf("The newer citation"); !reader.given[newer] {
+				t.Errorf("the reader of later mentions was never given %s, a citation newer than the one that it knows; since the pass it was given %v", newer, reader.given)
+			}
+			if older := linkOf("The older citation"); reader.given[older] {
+				t.Errorf("the reader of later mentions was given %s again, want it at the position of the document's reference, which the reader knows", older)
+			}
+		})
+	}
 }

@@ -1,0 +1,2038 @@
+{
+  "packages/dispatch/web/src/__tests__/before-effects.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/__tests__/drawn-again-focus.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/__tests__/issue-page-drawn-again.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/__tests__/proof-document.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/__tests__/readers-place-harness.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/__tests__/registry-page.tsx": {
+    "react-hooks/globals": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/api/corrected-post.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/api/event-refresh.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 10
+    }
+  },
+  "packages/dispatch/web/src/api/github-account.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/api/model-draft.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/api/pending-writes.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/api/pending-writes.ts": {
+    "react-hooks/immutability": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 16
+    }
+  },
+  "packages/dispatch/web/src/api/withdrawn-items.ts": {
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/app.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/app.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/AnchoredPanel.test.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/FieldChoices.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/FieldMenu.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/components/MoreMenuBody.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/MultiSelect.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/PanelPopoverBody.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/PanelTrigger.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/PeoplePicker.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/RowWindow.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 7
+    }
+  },
+  "packages/dispatch/web/src/components/SelectionBar.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/SelectionBar.tsx": {
+    "react-hooks/immutability": {
+      "count": 4
+    },
+    "react-hooks/refs": {
+      "count": 2
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/ShowMore.test.tsx": {
+    "react-hooks/refs": {
+      "count": 4
+    }
+  },
+  "packages/dispatch/web/src/components/TableShell.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/control-keys.ts": {
+    "react-hooks/refs": {
+      "count": 4
+    }
+  },
+  "packages/dispatch/web/src/components/field-menu.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/focus-place.test.ts": {
+    "react-hooks/refs": {
+      "count": 11
+    }
+  },
+  "packages/dispatch/web/src/components/held-press.test.tsx": {
+    "react-hooks/globals": {
+      "count": 3
+    },
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/held-press.ts": {
+    "react-hooks/refs": {
+      "count": 2
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/list-pane/ListPane.tsx": {
+    "react-hooks/immutability": {
+      "count": 12
+    },
+    "react-hooks/refs": {
+      "count": 36
+    }
+  },
+  "packages/dispatch/web/src/components/list-pane/ListPaneFrame.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/components/list-pane/PhoneReadingView.tsx": {
+    "react-hooks/refs": {
+      "count": 4
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/list-pane/ReadingView.tsx": {
+    "react-hooks/refs": {
+      "count": 8
+    }
+  },
+  "packages/dispatch/web/src/components/list-pane/keep-start.ts": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/components/list-pane/pane-selection.ts": {
+    "react-hooks/refs": {
+      "count": 9
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/list-pane/useInboxLayout.ts": {
+    "react-hooks/immutability": {
+      "count": 2
+    },
+    "react-hooks/refs": {
+      "count": 5
+    }
+  },
+  "packages/dispatch/web/src/components/list-pane/useListFocus.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/components/list-pane/useListKeys.ts": {
+    "react-hooks/immutability": {
+      "count": 3
+    },
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/components/list/ControlRow.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/list/ListFrame.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/list/holder.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/components/panel-nesting.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/panel-room.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/row-paging.test.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/table-layout.ts": {
+    "react-hooks/preserve-manual-memoization": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/components/useNestedPanels.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/activity/ActivityLine.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/ActivityLists.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/AgentConversationPage.test.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/AgentRuntimeThread.tsx": {
+    "react-hooks/refs": {
+      "count": 6
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/AgentThread.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    },
+    "react-hooks/purity": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/MountedLiveViews.test.tsx": {
+    "react-hooks/globals": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/OpenAgentsColumn.tsx": {
+    "react-hooks/preserve-manual-memoization": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 3
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/ReferenceTriggers.tsx": {
+    "react-hooks/immutability": {
+      "count": 5
+    },
+    "react-hooks/refs": {
+      "count": 8
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/SubagentTranscript.test.tsx": {
+    "react-hooks/globals": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/agent-history.model.test.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/agent-workspace.ts": {
+    "react-hooks/refs": {
+      "count": 5
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/assistant-ui/code-diff.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/reasoning-body.tsx": {
+    "react-hooks/refs": {
+      "count": 10
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/subagent-opener.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/tool-parts.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/tool-runs.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/use-live-follow.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/use-session-switch.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/agent-view/useAgentStream.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/agents/AgentRecipientList.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/agents/AgentsPage.tsx": {
+    "react-hooks/purity": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/agents/BroadcastPage.tsx": {
+    "react-hooks/purity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/agents/BroadcastSends.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/agents/ui/WindowedList.tsx": {
+    "react-hooks/refs": {
+      "count": 4
+    }
+  },
+  "packages/dispatch/web/src/features/agents/ui/useListWindow.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/architecture/ArchitecturePage.tsx": {
+    "react-hooks/purity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/architecture/AttachmentLists.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/artifacts/ArtifactHeader.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/artifacts/ArtifactUpload.tsx": {
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/artifacts/FileView.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/artifacts/MediaView.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/ask-body/AskBody.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    },
+    "react-hooks/refs": {
+      "count": 23
+    }
+  },
+  "packages/dispatch/web/src/features/ask-body/AskHeader.tsx": {
+    "react-hooks/refs": {
+      "count": 14
+    }
+  },
+  "packages/dispatch/web/src/features/ask-body/block-question.ts": {
+    "react-hooks/immutability": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 91
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/ask-body/card-line-fit.test.tsx": {
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/ask-body/useAskCardMenu.tsx": {
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/ask-body/useAskCardScope.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/ask-body/useDraftReveal.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/ask-body/useGrowingBox.ts": {
+    "react-hooks/immutability": {
+      "count": 4
+    }
+  },
+  "packages/dispatch/web/src/features/conversation-tree/ConversationTreeTab.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 19
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 5
+    }
+  },
+  "packages/dispatch/web/src/features/conversation-tree/TreeAnswer.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/conversation-tree/TreeMap.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/conversation-tree/TreeRow.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/conversation-tree/sent-answers.ts": {
+    "react-hooks/refs": {
+      "count": 10
+    }
+  },
+  "packages/dispatch/web/src/features/conversation-tree/steady-rows.ts": {
+    "react-hooks/refs": {
+      "count": 5
+    }
+  },
+  "packages/dispatch/web/src/features/conversation-tree/tree-lines.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/conversation-tree/useClosedIssueLines.ts": {
+    "react-hooks/purity": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 6
+    }
+  },
+  "packages/dispatch/web/src/features/conversation-tree/useTreeKeys.ts": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/conversation-tree/useTreeLines.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/conversation-tree/views/view-parts.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/conversation/ConversationTab.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/conversation/ConversationTurns.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    },
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/conversation/HandoffTurn.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/conversation/MentionComposer.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    },
+    "react-hooks/preserve-manual-memoization": {
+      "count": 4
+    },
+    "react-hooks/purity": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 10
+    }
+  },
+  "packages/dispatch/web/src/features/conversation/MentionField.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/conversation/MentionField.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    },
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/conversation/draft-pills.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/conversation/held-sends.ts": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/conversation/use-follow-latest.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/conversation/useComposerSend.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/conversation/useDraftHomes.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/conversation/useEditBlocks.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 2
+    },
+    "react-hooks/immutability": {
+      "count": 2
+    },
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/conversation/useKeptDrafts.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    },
+    "react-hooks/immutability": {
+      "count": 3
+    },
+    "react-hooks/refs": {
+      "count": 4
+    }
+  },
+  "packages/dispatch/web/src/features/conversation/usePhoneThread.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/conversation/useQuoteIntake.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/dashboard/DashboardTab.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/dashboard/WaitingList.tsx": {
+    "react-hooks/refs": {
+      "count": 6
+    }
+  },
+  "packages/dispatch/web/src/features/dashboard/reply-focus.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/dashboard/useDashboardNames.ts": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/decision-card/stored-reading.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/doc/ApprovalChip.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/doc/ConnectionDot.tsx": {
+    "react-hooks/purity": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/doc/DocumentInsertions.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/doc/DocumentRefPicker.tsx": {
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/doc/ProofDocument.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 18
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/doc/VersionView.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/doc/connection.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/doc/document-define.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/doc/document-quote.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/doc/kept-served-asks.ts": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/going/run-states.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/going/useWaitWords.ts": {
+    "react-hooks/purity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/ApprovalRequestReview.test.tsx": {
+    "react-hooks/globals": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/AskShortRow.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/ComposeDialog.tsx": {
+    "react-hooks/refs": {
+      "count": 6
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/DefinePopover.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/Inbox.tsx": {
+    "react-hooks/preserve-manual-memoization": {
+      "count": 2
+    },
+    "react-hooks/purity": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/InboxDrawer.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/InboxRows.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/PaneDocument.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/RewriteBadge.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/ThreadBody.tsx": {
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/ThreadPaneHead.tsx": {
+    "react-hooks/preserve-manual-memoization": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/ThreadShortRow.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/answer-failure.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/check-ins/CheckInDivider.tsx": {
+    "react-hooks/purity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/check-ins/CheckInFoot.tsx": {
+    "react-hooks/purity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/check-ins/CheckInMark.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    },
+    "react-hooks/purity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/dismissed-window.tsx": {
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/head-more.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/head-parts.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/inbox-open-timing.ts": {
+    "react-hooks/immutability": {
+      "count": 4
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/inbox-send-hold.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    },
+    "react-hooks/refs": {
+      "count": 4
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/kind-fit.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 6
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/listed-read.ts": {
+    "react-hooks/preserve-manual-memoization": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/motion-hold.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/outstanding-answers.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/own-send-forms.ts": {
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/question-label.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/quote-recovery-place.tsx": {
+    "react-hooks/refs": {
+      "count": 4
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/send-form-landing.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/useAskAnswerForm.ts": {
+    "react-hooks/refs": {
+      "count": 15
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/useInboxCount.test.tsx": {
+    "react-hooks/globals": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/useInboxSelection.ts": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/inbox/useInboxThreadRows.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/DecisionActions.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/IssueClaimControl.tsx": {
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/IssueCollaboratorList.tsx": {
+    "react-hooks/refs": {
+      "count": 12
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/IssueComposer.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/IssueContents.test.ts": {
+    "react-hooks/immutability": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/IssueContents.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/IssueHistory.test.tsx": {
+    "react-hooks/globals": {
+      "count": 1
+    },
+    "react-hooks/immutability": {
+      "count": 6
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/IssueHistory.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/IssueMargin.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/IssueMargin.tsx": {
+    "react-hooks/refs": {
+      "count": 6
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/IssuePins.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/IssuePresets.test.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/IssuePresets.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/IssueTitleRow.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/IssueTree.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 14
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/IssueTree.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 3
+    },
+    "react-hooks/refs": {
+      "count": 55
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/NodeRow.drawn.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/NodeRow.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/RowText.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/StagedDocument.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/address-landing.ts": {
+    "react-hooks/preserve-manual-memoization": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/address-target.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/composer-fixture.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsFilterBody.tsx": {
+    "react-hooks/preserve-manual-memoization": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/details-drawer-focus.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/details-error.tsx": {
+    "react-hooks/immutability": {
+      "count": 3
+    },
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/details-focus-keeper.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/details-leaves.tsx": {
+    "react-hooks/refs": {
+      "count": 5
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/details-more.test.tsx": {
+    "react-hooks/globals": {
+      "count": 2
+    },
+    "react-hooks/immutability": {
+      "count": 12
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/details-more.tsx": {
+    "react-hooks/refs": {
+      "count": 8
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/document-stage.tsx": {
+    "react-hooks/use-memo": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/handoff-band.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/history-landing.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/history-model.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/issue-field-forms-ime.test.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/margin-slot.tsx": {
+    "react-hooks/refs": {
+      "count": 4
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/new-page-parameter.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/new-page-parameter.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/node-references/NodeReferences.tsx": {
+    "react-hooks/refs": {
+      "count": 4
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/node-row-chip.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/one-line.test.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    },
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/one-line.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/outline-reads.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/outline-request.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/outline-writer.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/plan-filter/PlanFilterBody.tsx": {
+    "react-hooks/preserve-manual-memoization": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/plan-filter/gantt-keys.ts": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/press-focus.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/projection-fixture.tsx": {
+    "react-hooks/globals": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/reader-acts.ts": {
+    "react-hooks/immutability": {
+      "count": 2
+    },
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx": {
+    "react-hooks/globals": {
+      "count": 1
+    },
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/slots/body.tsx": {
+    "react-hooks/preserve-manual-memoization": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/slots/failed-read-line.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/slots/stage-fixtures.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/slots/stage.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/slots/stage.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    },
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/slots/view-plan.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    },
+    "react-hooks/preserve-manual-memoization": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/spec-filter/SpecFilterBody.tsx": {
+    "react-hooks/immutability": {
+      "count": 3
+    },
+    "react-hooks/preserve-manual-memoization": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/statement-target.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/subscribers-list.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/threads/ThreadList.tsx": {
+    "react-hooks/refs": {
+      "count": 7
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/threads/ThreadsView.tsx": {
+    "react-hooks/refs": {
+      "count": 16
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/threads/threads-view-fixture.tsx": {
+    "react-hooks/immutability": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/timeline/Timeline.tsx": {
+    "react-hooks/immutability": {
+      "count": 6
+    },
+    "react-hooks/preserve-manual-memoization": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 5
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/useDialog.row-return.test.tsx": {
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/useIssueHeaderWrites.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/useIssueSubscribers.ts": {
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/useIssueTree.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 4
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/useIssueTree.ts": {
+    "react-hooks/refs": {
+      "count": 6
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/useLineRefusals.ts": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/useNodeEditing.ts": {
+    "react-hooks/immutability": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/useTreeKeymap.ts": {
+    "react-hooks/immutability": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/waiting-walk.test.tsx": {
+    "react-hooks/globals": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-page/waiting.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-threads/HandoffShortRow.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-threads/NewMessageThread.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-threads/ThreadsTab.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-threads/thread-events.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue-threads/useIssueThreads.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 13
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue/CreateIssueDialog.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue/IssueHeaderForms.tsx": {
+    "react-hooks/refs": {
+      "count": 5
+    }
+  },
+  "packages/dispatch/web/src/features/issue/IssuePage.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/issue/RelatedItems.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue/parent-status/useParentStatusMove.test.tsx": {
+    "react-hooks/globals": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/issue/useIssueDrafts.exploration.test.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/issue/useIssueDrafts.ts": {
+    "react-hooks/refs": {
+      "count": 9
+    }
+  },
+  "packages/dispatch/web/src/features/issue/useIssueFieldWrite.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/kept-edits/KeptEdits.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/machines/MachinePage.tsx": {
+    "react-hooks/purity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/margin/DecisionCard.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/margin/Margin.landing.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 8
+    }
+  },
+  "packages/dispatch/web/src/features/margin/Margin.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/margin/Margin.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    },
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/margin/MarginColumn.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/margin/MarginSheet.tsx": {
+    "react-hooks/immutability": {
+      "count": 4
+    }
+  },
+  "packages/dispatch/web/src/features/margin/useCardReturn.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/margin/useMarginItems.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/margin/useMarginListeners.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/margin/useMarginSheet.ts": {
+    "react-hooks/refs": {
+      "count": 4
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 7
+    }
+  },
+  "packages/dispatch/web/src/features/plan/PlanTab.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/plan/runs-fold.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/priorities/InPlaceField.test.tsx": {
+    "react-hooks/globals": {
+      "count": 1
+    },
+    "react-hooks/immutability": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/priorities/InPlaceField.tsx": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/priorities/NewPriority.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/priorities/PrioritiesTable.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/priorities/PriorityDescription.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/priorities/PriorityMargin.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/priorities/priority-writes.ts": {
+    "react-hooks/immutability": {
+      "count": 2
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/project/BoardColumnView.tsx": {
+    "react-hooks/preserve-manual-memoization": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/project/IssueBoard.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/project/IssueBoard.tsx": {
+    "react-hooks/immutability": {
+      "count": 3
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/project/IssueQueryTable.tsx": {
+    "react-hooks/refs": {
+      "count": 6
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/project/IssuesTable.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/project/ProjectPage.tsx": {
+    "react-hooks/preserve-manual-memoization": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/project/board-claim-roster.ts": {
+    "react-hooks/purity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/project/done-issues-data.ts": {
+    "react-hooks/purity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/project/done-issues.test.tsx": {
+    "react-hooks/globals": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/project/issues-table-recovery.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/refs/DateMentionPicker.tsx": {
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/refs/MarkdownBody.tsx": {
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/refs/RefPickerList.tsx": {
+    "react-hooks/purity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/refs/RefPreview.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/refs/ReferencedBy.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/refs/SessionName.tsx": {
+    "react-hooks/purity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/refs/agent-registry.test.tsx": {
+    "react-hooks/globals": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/refs/agent-registry.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 3
+    },
+    "react-hooks/use-memo": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/refs/block-reference.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/refs/draft-party-reader.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/refs/link-open.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/refs/list-under-field.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/refs/markdown-engine.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/refs/plain-text.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/refs/reference-names.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/refs/reference-names.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    },
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/refs/reference-queries.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/refs/reference-reads-page.test.tsx": {
+    "react-hooks/globals": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/refs/reference-reads-together.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/refs/reference-target.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/refs/routes.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 4
+    }
+  },
+  "packages/dispatch/web/src/features/refs/target-id.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/refs/tree-row-words.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/refs/useRefPicker.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/refs/useRenderedMarkdown.tsx": {
+    "react-hooks/refs": {
+      "count": 7
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/search/AskHitStatus.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/search/SearchPalette.tsx": {
+    "react-hooks/immutability": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/search/SendToAgentOffer.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/search/recents.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/search/useGoingBar.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    },
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/search/useTieredSearch.ts": {
+    "react-hooks/refs": {
+      "count": 2
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/settings/AgentTokenDialogs.tsx": {
+    "react-hooks/purity": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/settings/AgentTokenList.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/settings/AgentTokensSection.tsx": {
+    "react-hooks/purity": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/shell/AppDialog.test.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/shell/PlaceAfterBack.test.tsx": {
+    "react-hooks/globals": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/shell/early-words.ts": {
+    "react-hooks/immutability": {
+      "count": 6
+    }
+  },
+  "packages/dispatch/web/src/features/shell/package-dialog.test.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/shell/shell-navigation.tsx": {
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/shell/useDwell.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/threads/FootConversation.tsx": {
+    "react-hooks/refs": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/threads/quote-reply.ts": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/features/threads/replies-place.ts": {
+    "react-hooks/immutability": {
+      "count": 2
+    },
+    "react-hooks/refs": {
+      "count": 3
+    }
+  },
+  "packages/dispatch/web/src/features/threads/useMarkThreadRead.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/writes/press-follows-write.test.tsx": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/writes/second-press.test.tsx": {
+    "react-hooks/globals": {
+      "count": 14
+    }
+  },
+  "packages/dispatch/web/src/features/writes/stable-mutation-options.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/writes/stable-mutation-options.ts": {
+    "react-hooks/immutability": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 12
+    }
+  },
+  "packages/dispatch/web/src/features/writes/useKeyedWrite.ts": {
+    "react-hooks/refs": {
+      "count": 7
+    }
+  },
+  "packages/dispatch/web/src/features/writes/useListedWrite.ts": {
+    "react-hooks/refs": {
+      "count": 13
+    }
+  },
+  "packages/dispatch/web/src/features/writes/useSendMarkOnce.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/writes/useWrites.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/hooks/keymap.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/hooks/textarea-history.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/hooks/useDialog.test.tsx": {
+    "react-hooks/immutability": {
+      "count": 1
+    },
+    "react-hooks/refs": {
+      "count": 18
+    }
+  },
+  "packages/dispatch/web/src/hooks/useDialog.ts": {
+    "react-hooks/refs": {
+      "count": 10
+    }
+  },
+  "packages/dispatch/web/src/hooks/useMarkedKeys.ts": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/hooks/useQueriesOnScreen.ts": {
+    "react-hooks/exhaustive-deps": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/hooks/useReadAgainOnFocus.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/hooks/userPreference.ts": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/lib/near-cards.test.tsx": {
+    "react-hooks/globals": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/lib/near-cards.ts": {
+    "react-hooks/refs": {
+      "count": 2
+    }
+  },
+  "packages/dispatch/web/src/lib/readers-place.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/route-table.test.ts": {
+    "react-hooks/immutability": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/theme/text-on-background.test.ts": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 2
+    }
+  }
+}

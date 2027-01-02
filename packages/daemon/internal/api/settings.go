@@ -52,6 +52,7 @@ type Settings struct {
 	WorkerWakeBurst                         int                        `json:"worker_wake_burst"`
 	EnvoyURL                                string                     `json:"envoy_url"`
 	NatsURLs                                []string                   `json:"nats_urls"`
+	NativeNatsURLs                          []string                   `json:"native_nats_urls,omitempty"`
 	DispatchURL                             string                     `json:"dispatch_url,omitempty"`
 	DispatchTokenBroker                     bool                       `json:"dispatch_token_broker,omitempty"`
 	Projects                                map[string]ProjectSettings `json:"projects"`
@@ -368,6 +369,9 @@ func SettingsOf(cfg config.Config) Settings {
 	}
 	for i, raw := range cfg.NatsURLs {
 		settings.NatsURLs[i] = endpointOf(raw)
+	}
+	for _, raw := range cfg.NativeNatsURLs {
+		settings.NativeNatsURLs = append(settings.NativeNatsURLs, endpointOf(raw))
 	}
 	for key, project := range cfg.Projects {
 		entry := ProjectSettings{

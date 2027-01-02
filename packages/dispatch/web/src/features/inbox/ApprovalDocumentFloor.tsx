@@ -10,7 +10,6 @@ export function ApprovalDocumentFloor({
   settled: boolean;
 }): ReactNode {
   const boxRef = useRef<HTMLDivElement>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `per` is the trigger: another request starts the floor afresh, and the effect reads the document's height from the box
   useLayoutEffect(() => {
     const box = boxRef.current;
     const drawn = box?.firstElementChild;

@@ -51,7 +51,12 @@ const connectionColumns = `state, coalesce(github_user_id, 0), coalesce(github_l
 	connection_generation, token_generation, access_expires_at, refresh_expires_at, clock_timestamp()`
 
 func (s *Connections) Account(ctx context.Context, principal auth.Principal) (Connection, error) {
-	return scanConnection(s.pool.QueryRow(ctx, `select `+connectionColumns+`
+	return s.AccountOn(ctx, s.pool, principal)
+}
+
+// AccountOn is Account read through q, which a request gives for its own principal.
+func (s *Connections) AccountOn(ctx context.Context, q store.Queryer, principal auth.Principal) (Connection, error) {
+	return scanConnection(q.QueryRow(ctx, `select `+connectionColumns+`
 		from github_connections where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject), principal)
 }
 
@@ -90,7 +95,10 @@ func (s *Connections) Unlink(ctx context.Context, principal auth.Principal, prov
 	if _, err := endConnections(ctx, tx, unlinkedByItsPrincipal, principal.Issuer, principal.Subject); err != nil {
 		return Connection{}, fmt.Errorf("end the GitHub connection of the principal: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `delete from github_reader_proofs where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject); err != nil {
+	if err := store.AsOwner(ctx, tx, OwnerEndsReaderProofs, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `delete from github_reader_proofs where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject)
+		return err
+	}); err != nil {
 		return Connection{}, fmt.Errorf("delete the principal's GitHub reader proofs: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

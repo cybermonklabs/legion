@@ -47,14 +47,28 @@ func (task generatedTask) occurrence(issue string) string {
 	return uuid.NewSHA1(mergeOccurrenceNamespace, []byte(fmt.Sprintf("%s/%d/%s", issue, task.generation, task.serves))).String()
 }
 
-func (plan *Plan) generatedTasks() []generatedTask {
+func defaultMergeNeedsAttempt(task PlanTask) bool {
+	return len(task.Attests) != 0 && (task.Merges == nil || *task.Merges)
+}
+
+func (w *TaskWorkflow) sourceSeparatelyMerges(task PlanTask) bool {
+	if len(task.Attests) != 0 {
+		attempt := w.TaskResultAttempt(w.Slot(task.TaskKey()))
+		if attempt == nil || ResultPullRequest(attempt) == nil {
+			return false
+		}
+		task = w.resultMergeTask(attempt, &task)
+	}
+	return w.SeparatelyMerges(task)
+}
+
+func (w *TaskWorkflow) generatedTasks() []generatedTask {
 	var generated []generatedTask
-	workflow := TaskWorkflow{Plan: plan}
-	for _, task := range plan.Tasks {
-		if !workflow.SeparatelyMerges(task) {
+	for _, task := range w.Plan.Tasks {
+		if !w.sourceSeparatelyMerges(task) {
 			continue
 		}
-		duty := generatedTask{generation: plan.Generation, serves: task.TaskKey()}
+		duty := generatedTask{generation: w.Plan.Generation, serves: task.TaskKey()}
 		for _, role := range []string{generatedMerger, generatedRetro} {
 			duty.role = role
 			generated = append(generated, duty)
@@ -88,7 +102,7 @@ func (w *TaskWorkflow) generatedSource(duty generatedTask) (*PlanTask, *TaskAtte
 		return nil, nil
 	}
 	task := &w.Plan.Tasks[index]
-	if task.TaskKey() != duty.serves || !w.SeparatelyMerges(*task) {
+	if task.TaskKey() != duty.serves || !w.sourceSeparatelyMerges(*task) {
 		return nil, nil
 	}
 	return task, attempt
@@ -142,7 +156,7 @@ func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
 		duty.role != generatedMerger && attempt != nil && attempt.Report != nil {
 		return true
 	}
-	inputs, ready := w.generatedInputs(duty)
+	inputs, ready := w.generatedInputs(duty, false)
 	if ready && attempt == nil && w.mergeDutyElsewhere(slot.Key, inputs[0].Attempt) != nil {
 		return true
 	}
@@ -209,7 +223,12 @@ func (w *TaskWorkflow) VisibleTaskSlots(includeTakeRepository bool) []TaskSlot {
 
 // IsGeneratedRetro reports whether the attempt is for a generated retro.
 func IsGeneratedRetro(a *TaskAttempt) bool {
-	task, generated := generatedTaskOf(a.TaskKey)
+	return GeneratedRetro(a.TaskKey)
+}
+
+// GeneratedRetro reports whether key names a generated retrospective task.
+func GeneratedRetro(key string) bool {
+	task, generated := generatedTaskOf(key)
 	return generated && task.role == generatedRetro
 }
 
@@ -290,15 +309,34 @@ func (w *TaskWorkflow) retroMayLaunch(a *TaskAttempt) bool {
 	return false
 }
 
+func (w *TaskWorkflow) convertedMergerMayLaunch(a *TaskAttempt) bool {
+	repo, number := a.Definition.Repository, a.Definition.PullRequest
+	producer := w.MergeProducer(repo, number)
+	return (producer == nil || producer.PassStands) && !w.producerTakenAgain(repo, number)
+}
+
 // ConvertedMergerHeadApproved reports whether the present head of the pull request at place holds
 // the report of the producer whose result binds that pull request (MergeProducer): the head is the
-// reported commit, or a merge of main that carries the report. The producer's pass must stand, as
-// MergeEvidence asks: a stale pass offers the producer's task again, and two writers must not work
-// on one branch. With no such producer, a producer whose pass does not stand, or a producer with
-// no report, no head is approved.
+// reported commit, or a merge of main that carries the report. A converted merger launches at a
+// head other than its latest launch's only when this holds. With no producer, or with more than
+// one, no moved head is approved; the merger's first launch, and a launch at the head that its
+// latest launch had, need no approval.
 func (w *TaskWorkflow) ConvertedMergerHeadApproved(place *report.Placement) bool {
 	producer := w.MergeProducer(place.Repository, place.PullRequest)
-	return producer != nil && producer.PassStands && w.pullHoldsReport(w.Pull(place.Repository, place.PullRequest), producer.Report)
+	return producer != nil && w.pullHoldsReport(w.Pull(place.Repository, place.PullRequest), producer.Report)
+}
+
+func (w *TaskWorkflow) producerTakenAgain(repo string, number int) bool {
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		if !w.resultBindsPull(a, repo, number) {
+			continue
+		}
+		if result := w.TaskResultAttempt(w.Slot(a.TaskKey)); result == nil || result.ID != a.ID && !result.PassStands {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *TaskWorkflow) pullHoldsReport(pull *TaskPull, receipt *report.Receipt) bool {
@@ -306,7 +344,7 @@ func (w *TaskWorkflow) pullHoldsReport(pull *TaskPull, receipt *report.Receipt) 
 		(pull.Head == receipt.Commit || slices.Contains(w.pullFacts(pull).carriedReceipts, receipt.ID))
 }
 
-func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool) {
+func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([]AttemptInput, bool) {
 	task, source := w.generatedSource(duty)
 	if source == nil || !source.PassStands && !source.Delivered {
 		return nil, false
@@ -319,6 +357,13 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 		return inputs, duty.role == generatedRetro
 	}
 	pull := w.ReportedPull(source)
+	if pull == nil && replayMerger {
+		pull = w.DeliveryPull(source)
+	}
+	replayUnreadPull := pull == nil && replayMerger
+	if replayUnreadPull {
+		pull = w.ReportedPullObservation(source)
+	}
 	if pull == nil && (ResultPullRequest(source) != nil || task.Merges == nil) ||
 		pull != nil && (pull.State != "open" || !w.pullHoldsReport(pull, source.Report)) {
 		return nil, false
@@ -331,13 +376,16 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 	}
 	included, checks := mergePlanTasks(w.Plan, *task)
 	independent := make(map[string]bool)
+	for _, key := range source.Independent {
+		independent[key] = true
+	}
 	for _, check := range checks {
 		slot := w.Slot(check.TaskKey())
 		if slot == nil || slot.Cancelled {
 			continue
 		}
 		a := w.TaskResultAttempt(slot)
-		if a == nil || !a.PassStands || !w.reviewReadyForSuccessor(a) {
+		if a == nil || !a.PassStands || !replayUnreadPull && !w.reviewReadyForSuccessor(a) {
 			return nil, false
 		}
 		if pull != nil && !w.pullHoldsReport(pull, a.Report) {
@@ -351,7 +399,12 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool
 		}
 	}
 	for _, contribution := range included {
-		if w.NeedsIndependentPass(contribution) && !independent[contribution.TaskKey()] {
+		attempt := w.TaskResultAttempt(w.Slot(contribution.TaskKey()))
+		needsPass := w.NeedsIndependentPass(contribution)
+		if attempt != nil {
+			needsPass = w.Plan.Group != "owner-alone" && w.suppliesPullOutput(attempt, pull)
+		}
+		if needsPass && !independent[contribution.TaskKey()] {
 			return nil, false
 		}
 	}
@@ -368,7 +421,11 @@ func (w *TaskWorkflow) MergeContributors(source *TaskAttempt) map[string]*TaskAt
 		contributors[attempt.TaskKey] = attempt
 		for _, edge := range attempt.Inputs {
 			input := w.Attempt(edge.Attempt)
-			if input != nil && !input.Delivered && PlanTask(input.Definition).ProducesWork() && !w.SeparatelyMerges(PlanTask(input.Definition)) {
+			if input == nil || input.Delivered {
+				continue
+			}
+			task := w.TaskForAttempt(input)
+			if task.ProducesWork() && !w.SeparatelyMerges(task) {
 				collect(input)
 			}
 		}
@@ -390,12 +447,19 @@ func (w *TaskWorkflow) NeedsJoinedCarry(source *TaskAttempt, pull *TaskPull) boo
 }
 
 // AwaitsJoinedApproval reports whether the joined delivery source holds pull's head only by the
-// carry of its receipt, with no joined approval there. The gate records such a carry at a merge of
-// the base while a check waits for its decider (R41), so the gate runs again on the next owed mark
-// and records the approval once every check passes there.
+// carry of its receipt, with no joined approval there, where a read of the gate can record that
+// approval: with DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, the gate records such a carry at a merge
+// of the base while a check waits for its decider (R41), and records the approval once every check
+// passes there. A carry the gate kept so while the setting was on asks for the read after the
+// setting goes off too: the gate then counts the result at the joined head and records the
+// approval.
 func (w *TaskWorkflow) AwaitsJoinedApproval(source *TaskAttempt, pull *TaskPull) bool {
-	return source.Report != nil && pull.Head != source.Report.Commit && len(w.MergeContributors(source)) > 1 &&
-		slices.Contains(w.pullFacts(pull).carriedReceipts, source.Report.ID) && !w.HasJoinedApproval(pull, source.Report.ID)
+	if source.Report == nil || pull.Head == source.Report.Commit || len(w.MergeContributors(source)) < 2 {
+		return false
+	}
+	facts := w.pullFacts(pull)
+	return slices.Contains(facts.carriedReceipts, source.Report.ID) && !w.HasJoinedApproval(pull, source.Report.ID) &&
+		(w.forwardMergeManualResults || slices.Contains(facts.keptReceipts, source.Report.ID))
 }
 
 type forwardMergeManualResultsKey struct{}
@@ -414,22 +478,6 @@ func forwardMergeManualResultsOf(ctx context.Context) bool {
 	return on
 }
 
-// forwardMergeAwaitsDecisions applies R41 to the merger's check hold (PullChecksAllowMerge). With
-// DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, after a merge of the base into the pull request,
-// Dispatch counts no pass at an earlier head by itself: a check that CI does not run holds no
-// result at the new head until its decider records a new result or a carry (result-carries), and
-// the merger is that decider when it made the merge. So once the gate proved that the source's
-// receipt carries to this head (carriedReceipts) and either recorded the source's joined approval
-// there or, with the setting on, kept its carry while such checks wait (keptReceipts), a scoped
-// check with no CI case and no result here does not hold the merger, also after a handoff or a
-// restart: the merger gets its task and can record the decision. The gate fails that check at this
-// head and records no joined approval until every check passed, so the protected write waits; with
-// the setting on, the merge bot's interim waiver of a check that names no branch and holds no result
-// (NoBranchNoResult) no longer lets such a check through either. The gate keeps a carry only with
-// the setting on, and the rule counts a kept carry only while the setting is on, as the read's
-// context gives it (WithForwardMergeManualResults): with it off, also after it was on, the rule
-// needs the joined approval (R27), as when the setting was never on. A recorded failure, a CI check
-// that did not pass, and a scope not yet published for this head still hold the merger.
 func (w *TaskWorkflow) forwardMergeAwaitsDecisions(source *TaskAttempt, pull *TaskPull) bool {
 	facts := w.pullFacts(pull)
 	kept := w.forwardMergeManualResults && source.Report != nil && slices.Contains(facts.keptReceipts, source.Report.ID)
@@ -458,7 +506,7 @@ func (w *TaskWorkflow) missingMergeCheckHead(attempt *TaskAttempt) bool {
 		return false
 	}
 	for _, source := range w.Plan.Tasks {
-		if !w.SeparatelyMerges(source) {
+		if !w.EffectiveSeparatelyMerges(source) {
 			continue
 		}
 		work := w.TaskResultAttempt(w.Slot(source.TaskKey()))
@@ -499,15 +547,15 @@ func mergePlanTasks(plan *Plan, source PlanTask) ([]PlanTask, []PlanTask) {
 			return
 		}
 		included[task.ID] = true
-		for _, id := range taskNeeds(task) {
-			if input, ok := byID[id]; ok && !workflow.SeparatelyMerges(input) {
+		for _, input := range plan.sameIssueNeeds(task) {
+			if input.ChildIssue == "" && !workflow.SeparatelyMerges(input) {
 				add(input)
 			}
 		}
-		for _, need := range task.QualifiedNeeds {
-			if need.Issue == plan.Issue {
-				if input := plan.TaskByKey(need.TaskKey); input != nil && !workflow.SeparatelyMerges(*input) {
-					add(*input)
+		if task.HasProducerRole() {
+			for _, id := range task.Attests {
+				if input, ok := byID[id]; ok && input.ChildIssue == "" && input.HasProducerRole() && !workflow.SeparatelyMerges(input) {
+					add(input)
 				}
 			}
 		}
@@ -522,14 +570,14 @@ func mergePlanTasks(plan *Plan, source PlanTask) ([]PlanTask, []PlanTask) {
 			continue
 		}
 		if slices.ContainsFunc(task.Attests, func(id string) bool { return included[id] }) ||
-			task.Role == "acceptance" && acceptanceNeedsMerge(task, byID, included) {
+			task.Role == "acceptance" && acceptanceNeedsMerge(plan, task, included) {
 			checks = append(checks, task)
 		}
 	}
 	return contributions, checks
 }
 
-func acceptanceNeedsMerge(acceptance PlanTask, byID map[string]PlanTask, included map[string]bool) bool {
+func acceptanceNeedsMerge(plan *Plan, acceptance PlanTask, included map[string]bool) bool {
 	seen := make(map[string]bool)
 	var needs func(PlanTask) bool
 	needs = func(task PlanTask) bool {
@@ -540,12 +588,30 @@ func acceptanceNeedsMerge(acceptance PlanTask, byID map[string]PlanTask, include
 		if slices.ContainsFunc(task.Attests, func(id string) bool { return included[id] }) {
 			return true
 		}
-		for _, id := range taskNeeds(task) {
-			if included[id] || byID[id].Checking() && needs(byID[id]) {
+		for _, input := range plan.sameIssueNeeds(task) {
+			if included[input.ID] || input.Checking() && needs(input) {
 				return true
 			}
 		}
 		return false
 	}
 	return needs(acceptance)
+}
+
+func (p *Plan) sameIssueNeeds(task PlanTask) []PlanTask {
+	var inputs []PlanTask
+	for _, id := range taskNeeds(task) {
+		if input := p.taskByID(id); input != nil {
+			inputs = append(inputs, *input)
+		}
+	}
+	for _, need := range task.QualifiedNeeds {
+		if need.Issue != p.Issue || need.TaskKey == "" {
+			continue
+		}
+		if input := p.TaskByKey(need.TaskKey); input != nil {
+			inputs = append(inputs, *input)
+		}
+	}
+	return inputs
 }

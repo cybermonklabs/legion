@@ -241,6 +241,7 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 		{name: "a pod that has been ended", set: func(_ *testing.T, s *moveStand) { s.refuses("service_ended") }, want: "refused: the sign-in service has not named a side of ses_moved. Nothing was written.\n  service_ended: an operator has ended this pod, or the tokens of its account up to this one. Start the same command in another pod, or with a token made since\n"},
 		{name: "a word from later", set: func(_ *testing.T, s *moveStand) { s.refuses("after_lunch") }, want: "refused: the sign-in service has not named a side of ses_moved. Nothing was written.\n  after_lunch: the sign-in service refused the request with a word that this command does not know\n"},
 		{name: "a login without the right to the records", without: readsRecords, set: func(*testing.T, *moveStand) {}, want: unreadStays + "  no_right: bus: read stream KV_envoy_transfers's last message on $KV.envoy_transfers.ses_moved: the hub refused the call: " + readsRecords + "\n"},
+		{name: "a login without the right to write the records", without: "$KV." + native.TransfersBucket + ".>", set: func(*testing.T, *moveStand) {}, want: legacyStays + "  no_right: write the record: the hub refused the call: $KV.envoy_transfers.ses_moved\n"},
 		{name: "no bucket", set: func(t *testing.T, s *moveStand) {
 			if err := s.JS.DeleteKeyValue(native.TransfersBucket); err != nil {
 				t.Fatal(err)
@@ -267,7 +268,7 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 				topics[i] = fmt.Sprintf("notifications.example.%03d.%s", i, strings.Repeat("x", 371))
 			}
 			s.follows(t, topics...)
-		}, want: legacyStays + "  list_too_large: its topics take 64400 bytes, the limit is 64000\n"},
+		}, want: legacyStays + "  list_too_large: its topics take 64401 bytes, the limit is 64000\n"},
 		{name: "a notice lane that holds mail", set: func(t *testing.T, s *moveStand) {
 			s.Mail(t, noticeLane, noticeLane)
 			s.follows(t, noticeLane)
@@ -431,7 +432,7 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if record, err := native.DecodeTransfer(entry.Value()); err != nil || record.State != native.TransferClosed || record.Change != nil || s.sent() != 0 {
+		if record, err := native.DecodeTransfer(entry.Value()); err != nil || record.State != native.TransferClosed || record.To != native.SideLegacy || record.Change != nil || s.sent() != 0 {
 			t.Errorf("the record is %+v, %v, after %d requests", record, err, s.sent())
 		}
 	})
@@ -569,6 +570,19 @@ func (s *moveStand) holdsTheOldLogins(t *testing.T) (written <-chan struct{}, re
 	}
 }
 
+func TestASessionGoesBackWithoutTheNativePathsServers(t *testing.T) {
+	t.Parallel()
+	s := newMoveStand(t, "")
+	s.closed(t, native.SideNative, true)
+	down := []string{"--to", "legacy", "--check", "--native-servers", "nats://127.0.0.1:1"}
+	const unread = "  stores_unread: the stores of the native side cannot be read: connect to the native path's servers: nats: no servers available for connection"
+	s.changesNothing(t, "a check while the native path's servers are down",
+		"refused: native serves ses_moved. Nothing was written.\n"+unread+". To go back all the same, use --without-stores\n", sessionmove.ExitRefused, down...)
+	s.changesNothing(t, "a check without them",
+		"could go back: native serves ses_moved. Nothing was written.\n  stays behind: nobody could count it, so unread mail of sessions that it replaced can be there\n"+unread+"\n",
+		sessionmove.ExitDone, append(down, "--without-stores")...)
+}
+
 func TestAWrongCallOfAMoveReachesNobody(t *testing.T) {
 	t.Parallel()
 	token := operatorToken(t)
@@ -596,8 +610,11 @@ func TestAWrongCallOfAMoveReachesNobody(t *testing.T) {
 		changed []string
 		why     string
 	}{
-		{"ses_moved", []string{"--to", "legacy"}, "--to takes native alone: this version moves no session to legacy"},
-		{"ses_moved", []string{"--to"}, "--to native is required"},
+		{"ses_moved", []string{"--to"}, "--to native or --to legacy is required"},
+		{"ses_moved", []string{"--native-servers", "nats://127.0.0.1:1"}, "--native-servers and --without-stores are for --to legacy alone"},
+		{"ses_moved", []string{"--without-stores"}, "--native-servers and --without-stores are for --to legacy alone"},
+		{"ses_moved", []string{"--served-roles", "a", "--to", "legacy"}, "--served-roles is for --to native alone"},
+		{"ses_moved", []string{"--native-servers", "127.0.0.1?a", "--to", "legacy"}, "--native-servers must hold no credential and no query; --token-file names the token"},
 		{"ses_moved", []string{"--servers"}, "--servers, --sign-in-url and --token-file are required"},
 		{"ses_moved", []string{"--sign-in-url"}, "--servers, --sign-in-url and --token-file are required"},
 		{"ses_moved", []string{"--token-file"}, "--servers, --sign-in-url and --token-file are required"},

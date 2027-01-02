@@ -1,0 +1,13 @@
+# nats-calls-chain-read-takes-its-question: a page that reads the entry at the place only to judge the chain takes out its question.
+# package: ./internal/catchup/calls/
+# must fail: TestANumberThatWasToldMissingIsAskedForBehindItsReceipt
+--- a/packages/envoy/internal/catchup/calls/losses.go
++++ b/packages/envoy/internal/catchup/calls/losses.go
+@@ -173,6 +173,7 @@
+ 		j.verdict.Held = holdup{cmp.Or(j.Read[j.After].Why, chains.ForCopy), j.After}
+ 		return
+ 	}
++	j.verdict.Settled = append(j.verdict.Settled, j.After)
+ 	if passed {
+ 		since, open := mailrules.LostGapStart(j.Now, nil)
+ 		j.loses(named-1, named, since, open)

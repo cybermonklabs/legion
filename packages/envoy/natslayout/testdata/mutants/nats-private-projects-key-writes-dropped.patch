@@ -8,12 +8,12 @@
 # must fail: TestEachStepRendersItsGolden/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -539,7 +539,7 @@
+@@ -546,7 +546,7 @@
  }
  
  func clientsKeyWrites() []string {
--	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, bus.PrivacyAnswerBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
-+	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivacyAnswerBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
+-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
++	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
  }
  
- func flowControlPair(services []ContextService) []DisjointPair {
+ func placements(step Step, storeAccounts []string) []Placement {

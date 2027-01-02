@@ -115,7 +115,7 @@ func TestDelegationAllowedOperations(t *testing.T) {
 		apitest.StoreRankOrder(t, rig.Database, own.Key, "board_rank_alone")
 		testserver.SettlePendingDocuments(t, rig.Database, rig.Served)
 		testserver.AwaitBackgroundWrites(t, rig.Served)
-		ordinaryToken, ordinaryCaller := delegationOrdinarySubjectToken(t, rig)
+		ordinaryToken, ordinaryCaller := rig.SubjectsOwnToken(t)
 		ordinary := func(t *testing.T, path string, body any) *httptest.ResponseRecorder {
 			t.Helper()
 			return rig.Serve(ordinaryCaller.Presenting(t, http.MethodPost, path, ordinaryToken, body))
@@ -148,14 +148,14 @@ func TestDelegationAllowedOperations(t *testing.T) {
 				foreignBody := issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{other.Issue}}
 				namedRefusal := ordinary(t, foreign, foreignBody)
 				delegatedRefusal := rig.Send(t, http.MethodPost, foreign, foreignBody, "")
-				apitest.AssertRankRouteRefusal(t, namedRefusal, http.StatusForbidden, "PROJECT_SCOPE")
-				apitest.AssertRankRouteRefusal(t, delegatedRefusal, http.StatusForbidden, "PROJECT_SCOPE")
+				apitest.RequireRefused(t, namedRefusal, http.StatusForbidden, "PROJECT_SCOPE")
+				apitest.RequireRefused(t, delegatedRefusal, http.StatusForbidden, "PROJECT_SCOPE")
 				if apitest.GateRefusalOf(delegatedRefusal) != apitest.GateRefusalOf(namedRefusal) {
 					t.Fatalf("foreign delegated rank = %s; want ordinary refusal %s", delegatedRefusal.Body.String(), namedRefusal.Body.String())
 				}
 				invalid := json.RawMessage(`{"returned":[],"starting":null}`)
-				apitest.AssertRankRouteRefusal(t, ordinary(t, path, invalid), http.StatusBadRequest, "INVALID_BODY")
-				apitest.AssertRankRouteRefusal(t, rig.Send(t, http.MethodPost, path, invalid, ""), http.StatusBadRequest, "INVALID_BODY")
+				apitest.RequireRefused(t, ordinary(t, path, invalid), http.StatusBadRequest, "INVALID_BODY")
+				apitest.RequireRefused(t, rig.Send(t, http.MethodPost, path, invalid, ""), http.StatusBadRequest, "INVALID_BODY")
 			})
 			for _, project := range []apitest.ProjectFixture{own, other} {
 				t.Run(prefix+"/dry-run/"+project.Key, func(t *testing.T) {
@@ -179,7 +179,7 @@ func TestDelegationAllowedOperations(t *testing.T) {
 						ordinary(t, path, unknown),
 						rig.Send(t, http.MethodPost, path, unknown, ""),
 					} {
-						apitest.AssertRankRouteRefusal(t, response, http.StatusBadRequest, "UNKNOWN_CHECK")
+						apitest.RequireRefused(t, response, http.StatusBadRequest, "UNKNOWN_CHECK")
 					}
 					if after := resultCounts(t); after != before {
 						t.Fatalf("refused dry run changed result rows/events from %v to %v", before, after)

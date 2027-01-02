@@ -101,7 +101,7 @@ trap cleanup EXIT
 
 begin prerequisites
 [ "$(uname -m)" = x86_64 ] || fail "the proof runs on amd64 (x86_64) only, since the gVisor release it installs and the binaries it builds are amd64; this host is $(uname -m)"
-for tool in docker go git bun openssl jq kubectl curl zstd tar awk sha256sum sha512sum; do
+for tool in docker go git openssl jq kubectl curl zstd tar awk sha256sum sha512sum python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 if [ -n "${LEGION_E2E_KIND:-}" ]; then
@@ -126,7 +126,9 @@ begin build
 mkdir -p "$work/bin" "$work/tmp"
 nats_stamp=$("$root/packages/envoy/scripts/nats-server-stamp.sh") || fail "could not read the NATS build stamp"
 mapfile -t nats_flags <<< "$nats_stamp"
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c "${nats_flags[@]}" -tags e2e -o "$work/automatic-upgrade.test" ./internal/daemon ||
+# The driver needs cgo: the test binary's sqlcheck classes SQL with PostgreSQL's parser through pg_query_go.
+# It runs in the worker image, whose C library must be as new as this host's.
+CGO_ENABLED=1 go -C "$root/packages/daemon" test -c "${nats_flags[@]}" -tags e2e -o "$work/automatic-upgrade.test" ./internal/daemon ||
   fail "the driver did not build"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
   fail "the Envoy listener did not build"
@@ -134,7 +136,7 @@ CGO_ENABLED=0 go -C "$root/packages/envoy" build "${nats_flags[@]}" -o "$work/bi
   fail "fixturebuckets did not build"
 CGO_ENABLED=0 build_nats_server "$root/packages/envoy" "$nats_version" "$work/bin/nats-server" ||
   fail "could not build nats-server $nats_version"
-note "static driver, listener, fixturebuckets and nats-server $nats_version in $work"
+note "the driver, built with cgo, and the static listener, fixturebuckets and nats-server $nats_version in $work"
 pass
 
 begin cluster
@@ -172,12 +174,10 @@ digest=$(docker exec "$kind_node" ctr -n k8s.io images ls | awk -v ref="docker.i
 new_image=docker.io/library/legion-e2e-upgrade@$digest
 docker exec "$kind_node" ctr -n k8s.io images tag "docker.io/library/$new_tag" "$new_image" >/dev/null ||
   fail "could not tag $new_image in $kind_node's containerd"
-for _ in $(seq 1 30); do
-  docker exec "$kind_node" crictl inspecti "$new_image" >/dev/null 2>&1 && break
-  sleep 1
-done
+kind_sandbox_await_image "$kind_node" "$new_image" ||
+  fail "the node's CRI does not resolve $new_image after 30 tries, so a pod pinned to it would pull it from a registry"
 size=$(docker exec "$kind_node" crictl inspecti -o go-template --template '{{.status.size}}' "$new_image") ||
-  fail "the node's CRI does not resolve $new_image within 30s, so a pod pinned to it would pull it from a registry"
+  fail "could not read the size of $new_image on $kind_node"
 note "the image the run upgrades to is $new_image: the node's containerd holds it, $size bytes"
 pass
 
@@ -208,7 +208,8 @@ run_driver() {
     --entrypoint sleep "$image" infinity >/dev/null || fail "could not start the driver's container"
   host=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$driver")
   [ -n "$host" ] || fail "docker names no address of $driver on the kind network"
-  docker run --rm --cpus 0.1 --memory 64m --user 0:0 --network "container:$driver" --cap-add NET_ADMIN "$kind_busybox" \
+  python3 "$root/scripts/e2e/lib/docker-call.py" 30 - "setting $driver's pod route did not finish within 30 s" \
+    docker run --rm --cpus 0.1 --memory 64m --user 0:0 --network "container:$driver" --cap-add NET_ADMIN "$kind_busybox" \
     ip route add "$pod_range" via "$kind_broker_node_ip" ||
     fail "could not give $driver a route to the pods' addresses, $pod_range, through $kind_node"
   (umask 077 && printf 'LEGION_E2E_SESSION_DSN=postgres://postgres:p@%s:5432/sessions?sslmode=disable\nLEGION_TEST_PG_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\n' "$pg_ip" "$pg" >"$work/driver.env")

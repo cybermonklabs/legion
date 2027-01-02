@@ -4,10 +4,9 @@ import { createPortal } from "react-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { userStateQuery } from "../../../api/queries";
+import { useKeymap } from "../../../hooks/keymap";
 import { labelsControlName } from "../../issue/IssueLabels";
-import { stateForIssue } from "../../issue/pins";
 import { useMargin } from "../../margin/margin-context";
-import { useKeymap } from "../../shell/keymap";
 import { DETAILS_ROW_ATTRIBUTE, useOpenDetailsAt } from "../details-rows";
 import type { IssueField } from "../IssueFieldForms";
 import { IssueMarginCards, IssueMarginPanel } from "../IssueMargin";
@@ -16,7 +15,7 @@ import { NoTooltips } from "../NoTooltips";
 import { ANSWER_LINES, CONTROL_LABELS } from "../page-words";
 import type { SlotProps } from "../slot-props";
 import { usableControl } from "../usable-control";
-import { useIssueHeaderWrites } from "../useIssueHeaderWrites";
+import { useIssueWrites } from "../useIssueHeaderWrites";
 
 const LABELS_CONTROL_NAME = "Edit labels";
 
@@ -28,7 +27,7 @@ const DetailsContents = memo(function DetailsContents({
   issue,
 }: Pick<SlotProps, "issue">): ReactNode {
   const state = useQuery(userStateQuery()).data;
-  const writes = useIssueHeaderWrites(issue, stateForIssue(state, issue.key));
+  const writes = useIssueWrites();
   const [editingField, setEditingField] = useState<IssueField | null>(null);
   const [stage] = useState(() => {
     const element = document.createElement("div");

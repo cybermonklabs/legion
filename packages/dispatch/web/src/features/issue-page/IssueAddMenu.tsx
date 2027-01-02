@@ -1,3 +1,4 @@
+import type { IssueDetails } from "@legion/contracts";
 import { Menu, MenuItem, MenuPopup, MenuTrigger, PaletteScope } from "@legion/design/ui";
 import {
   type ReactNode,
@@ -8,13 +9,11 @@ import {
   useRef,
   useState,
 } from "react";
-
-import type { IssueDetails } from "../../api/types";
 import { CONTROL_NAME_ATTRIBUTE } from "../../components/MultiSelect";
 import { usePanelNesting } from "../../components/panel-nesting";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
+import { placeInView } from "../../lib/readers-place";
 import { pageMenu, pageMenuItem } from "../../theme/classes";
-import { placeInView } from "../doc/readers-place";
 import { assigneeControlName } from "../issue/AssigneeControl";
 import { dueDateControlName, dueDateTextControlName } from "../issue/DueDateControl";
 import { componentsControlName } from "../issue/IssueComponentsLine";
@@ -24,6 +23,7 @@ import { addPriorityControlName } from "../priorities/IssuePriorityLine";
 import { blockedByControlName } from "./details-names";
 import type { IssueField } from "./IssueFieldForms";
 import { useMarginDrawer } from "./margin-slot";
+import { neededIssues } from "./needed-issues";
 import { PageButton } from "./PageButton";
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
@@ -230,7 +230,7 @@ export function IssueAddMenu({
         ),
       });
     }
-    if ((details.blocked_by ?? []).length === 0) {
+    if (neededIssues(details).length === 0) {
       fields.push({
         label: PROPERTY_LABELS.blocked_by,
         ...atControl(blockedByControlName(details.key, 0)),

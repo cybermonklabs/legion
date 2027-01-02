@@ -2,10 +2,12 @@ kind: Added
 body: |-
   `envoy-dispatch ci-backfill --compare` shows, before `ci-lane serve`, where Dispatch's own CI
   record differs from GitHub. For the head of every open pull request it compares the newest check
-  run of each suite and name, and the newest status of each context, and prints one line for each
-  difference that is still there a minute later. It also names the deliveries that the receipts say
-  were lost since the activation. It writes nothing, and exits 1 if a head differs or was not read,
-  or if something was lost. Its requests count under the caller kind `ci_compare`.
+  run of each suite and name, by its id, status and conclusion, and the newest status of each
+  context, and prints one line for each difference that is still there a minute later. A head for
+  which GitHub lists more or fewer results than it counts, twice in a row, counts as not read. The
+  command also names the deliveries that the receipts say were lost since the activation. It writes
+  nothing, and exits 1 if a head differs or was not read, or if something was lost. Its requests
+  count under the caller kind `ci_compare`.
 time: 2027-01-01T07:00:00Z
 custom:
   Issue: ci-backfill-compare

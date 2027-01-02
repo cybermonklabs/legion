@@ -194,6 +194,7 @@ func TestMigrationRollbackDDL(t *testing.T) {
 		{"required column after a SET keeps its own refusal", "set local lock_timeout = '1s'; alter table claims add column release_id bigint not null check (release_id > 0);", "adds a required column public.claims.release_id without a non-null default"},
 		{"check on a column of type text after a temporary table named text", "create temp table text (n integer); alter table public.issues add column rollback_probe text check (rollback_probe is null);", "adds a CHECK constraint to public.issues.rollback_probe whose type text names a relation or type the migration creates, which PostgreSQL can find before pg_catalog's"},
 		{"check on a column of type int8 after a type pg_temp.int8", "create type pg_temp.int8 as enum ('a'); alter table claims add column n int8 default 0 check (n >= 0);", "adds a CHECK constraint to public.claims.n whose type int8 names a relation or type the migration creates"},
+		{"check on a column of type int8 after a composite type pg_temp.int8", "create type pg_temp.int8 as (a integer); alter table claims add column n int8 default 0 check (n >= 0);", "adds a CHECK constraint to public.claims.n whose type int8 names a relation or type the migration creates"},
 		{"check on a column of type text after a table named text in the session's temporary schema", "create table pg_temp_3.text (n integer); alter table public.issues add column rollback_probe text check (rollback_probe is null);", "adds a CHECK constraint to public.issues.rollback_probe whose type text names a relation or type the migration creates"},
 		{"check on a column of type int8 after a type in the session's temporary schema", "create type pg_temp_3.int8 as enum ('a'); alter table claims add column n int8 default 0 check (n >= 0);", "adds a CHECK constraint to public.claims.n whose type int8 names a relation or type the migration creates"},
 		{"check on a column of type text after a temporary table renamed text", "create temp table probe (n integer); alter table probe rename to text; alter table public.issues add column rollback_probe text check (rollback_probe is null);", "adds a CHECK constraint to public.issues.rollback_probe whose type text names a relation or type the migration creates"},
@@ -241,6 +242,7 @@ func TestMigrationRollbackDDL(t *testing.T) {
 		{"check on a column of type text after SELECT INTO a temporary table text", "select 1 as n into temp table text; alter table public.issues add column p text check (p is null);", "adds a CHECK constraint to public.issues.p whose type text names a relation or type the migration creates"},
 		{"check on a column of type text after EXPLAIN ANALYZE of CREATE TABLE AS", "explain analyze create temp table text as select 1 as n; alter table public.issues add column p text check (p is null);", "adds a CHECK constraint to public.issues.p whose type text names a relation or type the migration creates"},
 		{"check on a column of type text after a materialized view text", "create materialized view text as select 1 as n; alter table public.issues add column p text check (p is null);", "adds a CHECK constraint to public.issues.p whose type text names a relation or type the migration creates"},
+		{"check on a column of type text after a temporary view text", "create temp view text as select 1 as n; alter table public.issues add column p text check (p is null);", "adds a CHECK constraint to public.issues.p whose type text names a relation or type the migration creates"},
 		{"check on a column of type text after a foreign table pg_temp.text", "create foreign table pg_temp.text (n integer) server probe_server; alter table public.issues add column p text check (p is null);", "adds a CHECK constraint to public.issues.p whose type text names a relation or type the migration creates"},
 		{"check on a column of type int8 after a range type pg_temp.int8", "create type pg_temp.int8 as range (subtype = int4); alter table claims add column n int8 default 0 check (n >= 0);", "adds a CHECK constraint to public.claims.n whose type int8 names a relation or type the migration creates"},
 		{"check on a column of type int8 after a range type whose multirange is pg_temp.int8", "create type pg_temp.probe_range as range (subtype = int4, multirange_type_name = pg_temp.int8); alter table claims add column n int8 default 0 check (n >= 0);", "adds a CHECK constraint to public.claims.n whose type int8 names a relation or type the migration creates"},
@@ -280,6 +282,12 @@ func TestMigrationRollbackDDL(t *testing.T) {
 		{"ALTER TYPE changes the type of an attribute", "alter type retained_progress alter attribute note type varchar(5);", "cannot classify migration statement: alter type retained_progress alter attribute note type varchar(5);"},
 		{"control: a refcursor column", "alter table issues add column r refcursor;", ""},
 		{"a CHECK after a column of a type that can be a domain takes that statement's finding", "alter table issues add column x public.positive_int; alter table issues add column links_seq bigint default 0 check (links_seq >= 0);", "adds a CHECK constraint to public.issues.links_seq after the refused statement ALTER TABLE sha256:" + fileSum("alter table issues add column x public.positive_int;") + ", which can change how PostgreSQL reads the CHECK"},
+		{"a CHECK after a DO block, in a statement refused for another reason, is named in that statement's refusal", "do $$ begin end $$; alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0), enable row level security;",
+			"cannot classify migration statement; the statement also adds a CHECK constraint to public.issues.links_seq after the refused statement DO sha256:" + fileSum("do $$ begin end $$;") +
+				", which can change how PostgreSQL reads the CHECK: alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0), enable row level security;\nrecord finding: ALTER TABLE sha256:" +
+				fileSum("alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0), enable row level security;")},
+		{"control: a CHECK the evaluator reads as false, after a DO block, in a statement refused for another reason keeps its own refusal", "do $$ begin end $$; alter table issues add column links_seq bigint not null default -1 check (links_seq >= 0), enable row level security;",
+			"cannot classify migration statement: alter table issues add column links_seq bigint not null default -1 check (links_seq >= 0), enable row level security;"},
 		{"control: a CHECK with <= that its default meets", "alter table claims add column n integer default 0 check (n <= 0);", ""},
 		{"control: a CHECK with NOT of NOT of an unknown result", "alter table claims add column n integer check (not (not (n > 0)));", ""},
 		{"ALTER SEQUENCE after a CHECK on an added identity column, since the sequence can be its identity sequence", "alter table issues add column links_seq bigint generated by default as identity check (links_seq >= 0); alter sequence issues_links_seq_seq restart with -5;", "changes the options of sequence issues_links_seq_seq, which can be the identity sequence of public.issues.links_seq, a column that a new migration adds with a CHECK, so no record can accept it: alter sequence issues_links_seq_seq restart with -5;"},
@@ -367,11 +375,156 @@ func TestIndexesRespectTemporaryTablesCreatedEarlierInTheMigration(t *testing.T)
 	}
 }
 
+// TestAStaticCheckRefusesWhatTheReleaseRefuses runs the static check on commits. A column whose
+// constant default fails its own CHECK is refused with the refusal that the release's run gives,
+// an added column with a constant default passes, and an index on an existing table passes and is
+// left to the replay.
+func TestAStaticCheckRefusesWhatTheReleaseRefuses(t *testing.T) {
+	const migration = daemon + "/internal/store/migrations/20990101000001_probe.up.sql"
+	const indexReplay = "needs the replay: migration " + migration + ": B-tree index claims_probe on public.claims " +
+		"requires PostgreSQL replay to prove column bounds in the previous release"
+	for _, tc := range []struct {
+		name, sql, wantErr, wantOut string
+	}{
+		{"a CHECK its default fails", "alter table claims add column links_seq bigint not null default 0 check (links_seq > 0);\n",
+			migration + ": adds a CHECK constraint to public.claims", ""},
+		{"a column with a constant default", "alter table claims add column probe_owed boolean not null default false;\n", "", ""},
+		{"an index on an existing table", "create index claims_probe on claims (token);\n", "", indexReplay},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitRepository(t, claimsReader, map[string]string{migration: tc.sql})
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", runStatic)
+			if tc.wantErr == "" && err != nil {
+				t.Errorf("check --static = %v, want a pass", err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Errorf("check --static = %v, want the refusal %q", err, tc.wantErr)
+			}
+			if tc.wantOut != "" && !strings.Contains(out.String(), tc.wantOut) {
+				t.Errorf("check --static output = %q, want %q", out.String(), tc.wantOut)
+			}
+			if tc.wantErr == "" {
+				return
+			}
+			release := check(io.Discard, "HEAD~1", "HEAD", runWithReplay)
+			if err == nil || release == nil || release.Error() != err.Error() {
+				t.Errorf("check --replay = %v, want the static refusal %v", release, err)
+			}
+		})
+	}
+}
+
+// runAsChecker makes this test binary run the checker's main() instead of its tests, so a test can
+// run the checker as the wrapper does and read its exit status.
+const runAsChecker = "LEGION_ROLLBACK_CHECK_RUN_MAIN"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(runAsChecker) == "1" {
+		main()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// TestTheCheckerExitsAsTheWrapperReadsIt runs main() as a process on commits. The wrapper reads only
+// its exit status and output: a static refusal must exit 1, a static run that leaves an index to the
+// replay must exit 0, --replay with --static is a usage error, and a run with neither mode refuses
+// the index that a static run leaves to the replay.
+func TestTheCheckerExitsAsTheWrapperReadsIt(t *testing.T) {
+	const migration = daemon + "/internal/store/migrations/20990101000001_probe.up.sql"
+	const index = "create index claims_probe on claims (token);\n"
+	checker, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, sql string
+		args      []string
+		status    int
+		want      string
+	}{
+		{"a static run refuses a CHECK its default fails", "alter table claims add column links_seq bigint not null default 0 check (links_seq > 0);\n",
+			[]string{"--static"}, 1, migration + ": adds a CHECK constraint to public.claims"},
+		{"a static run leaves an index to the replay", index, []string{"--static"}, 0, "Left to the replay, which must pass: 1 index checks"},
+		{"--replay with --static is a usage error", index, []string{"--replay", "--static"}, 2, "usage: migration-rollback-check"},
+		{"a run with neither mode refuses the index", index, nil, 1,
+			"B-tree index claims_probe on public.claims requires PostgreSQL replay to prove column bounds in the previous release"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitRepository(t, claimsReader, map[string]string{migration: tc.sql})
+			cmd := exec.Command(checker, append(slices.Clone(tc.args), "HEAD~1", "HEAD")...)
+			cmd.Env = append(os.Environ(), runAsChecker+"=1")
+			output, err := cmd.CombinedOutput()
+			status := 0
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				status = exit.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if status != tc.status || !strings.Contains(string(output), tc.want) {
+				t.Errorf("migration-rollback-check %s HEAD~1 HEAD = exit %d, %q; want exit %d with %q",
+					strings.Join(tc.args, " "), status, output, tc.status, tc.want)
+			}
+		})
+	}
+}
+
+func TestAStaticRunLeavesIndexChecksToTheReplay(t *testing.T) {
+	t.Parallel()
+	const btreeSQL = "create index rollback_probe on project_pauses (reason);"
+	const brinSQL = "create index rollback_brin on project_pauses using brin (reason);"
+	indexes := []indexCheck{
+		{Migration: "m.up.sql", SQL: btreeSQL, Table: "project_pauses", Name: "rollback_probe", Method: "btree", Columns: []string{"reason"}},
+		{Migration: "m.up.sql", SQL: brinSQL, Table: "project_pauses", Name: "rollback_brin", Method: "brin", Columns: []string{"reason"}},
+	}
+	btree := "migration m.up.sql: B-tree index rollback_probe on public.project_pauses requires PostgreSQL replay to prove column bounds in the previous release: " + btreeSQL
+	brin := "migration m.up.sql: BRIN index rollback_brin on public.project_pauses requires PostgreSQL replay to check the previous schema: " + brinSQL
+	refused := errors.New("migration n.up.sql: adds a CHECK constraint to public.issues")
+	for _, tc := range []struct {
+		name     string
+		problems []error
+		indexes  []indexCheck
+		run      runKind
+		wantErr  []string
+		wantOut  []string
+	}{
+		{"standalone run refuses the indexes", nil, indexes, runStandalone, []string{btree, brin}, nil},
+		{"standalone run refuses both", []error{nil, refused}, indexes, runStandalone, []string{refused.Error(), btree, brin}, nil},
+		{"static run passes and lists the indexes", []error{nil}, indexes, runStatic, nil,
+			[]string{"Left to the replay, which must pass: 2 index checks", "needs the replay: " + btree, "needs the replay: " + brin}},
+		{"static run refuses only its own finding", []error{refused}, indexes, runStatic, []string{refused.Error()},
+			[]string{"Left to the replay, which must pass: 2 index checks", "needs the replay: " + btree, "needs the replay: " + brin}},
+		{"static run without indexes says nothing", nil, nil, runStatic, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out strings.Builder
+			err := finishWithoutReplay(&out, tc.problems, tc.indexes, tc.run)
+			var gotErr []string
+			if err != nil {
+				gotErr = strings.Split(err.Error(), "\n")
+			}
+			if !reflect.DeepEqual(gotErr, tc.wantErr) {
+				t.Errorf("refusals = %q, want %q", gotErr, tc.wantErr)
+			}
+			var gotOut []string
+			if text := strings.TrimSuffix(out.String(), "\n"); text != "" {
+				gotOut = strings.Split(text, "\n")
+			}
+			if !reflect.DeepEqual(gotOut, tc.wantOut) {
+				t.Errorf("output = %q, want %q", gotOut, tc.wantOut)
+			}
+		})
+	}
+}
+
 func TestComparePublishedReplayRuns(t *testing.T) {
 	t.Parallel()
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
 	const record = "github.com/sjawhar/legion/daemon/internal/record"
-	pass := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"pass"}` + "\n"
+	pass := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"output","Output":"2026/12/31 01:00:44 INFO outbox notice queued row=7 kind=goal-check issue=LEGION-7\n"}` + "\n" +
+		`{"Package":"` + store + `","Test":"TestOldWrite","Action":"pass"}` + "\n"
 	clone := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"output","Output":"` + cloneMarker + `\n"}` + "\n"
 	writeFailure := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"fail"}` + "\n"
 	packages := `{"Package":"` + store + `","Action":"pass"}` + "\n" + `{"Package":"` + record + `","Action":"fail"}` + "\n"
@@ -462,7 +615,6 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 				t.Fatal(err)
 			}
 			old.databases["legion_record_test_0123456789abcdef"], new.databases["legion_record_test_fedcba9876543210"] = true, true
-			old.databases["legion_record_test_template_0123456789abcdef"], new.databases["legion_record_test_template_fedcba9876543210"] = true, true
 			err = compareReplay(&out, "v41.11.9", old, new)
 			const excluded = "TestMigrateAppliesNothingASecondTime not covered: asserts no newer migration exists"
 			if !strings.Contains(out.String(), excluded) {
@@ -472,9 +624,8 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 			if !strings.Contains(out.String(), equivalent) || !strings.Contains(out.String(), "private database is upgraded only through the old catalog") {
 				t.Errorf("output did not explain the exact schema comparison exclusion: %q", out.String())
 			}
-			const census = "TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement not covered: asserts that no integer column exists"
-			if !strings.Contains(out.String(), census) {
-				t.Errorf("output did not explain the exclusion of the claim columns' census: %q", out.String())
+			if census := "TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement not covered"; strings.Contains(out.String(), census) {
+				t.Errorf("output leaves out the whole census of claim columns: %q", out.String())
 			}
 			if tc.wantError == "" && err != nil || tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
 				t.Errorf("result = %v, want %q", err, tc.wantError)
@@ -482,22 +633,35 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 			if !strings.Contains(out.String(), tc.wantOutput) {
 				t.Errorf("output = %q, want %q", out.String(), tc.wantOutput)
 			}
+			checkUncoveredSummary(t, out.String(), "v41.11.9")
 		})
 	}
 }
 
+func goTestEvent(t *testing.T, pkg, name, action, output string) string {
+	t.Helper()
+	line, err := json.Marshal(map[string]string{"Package": pkg, "Test": name, "Action": action, "Output": output})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(line) + "\n"
+}
+
+// TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise compares replay runs whose record package fails
+// on both schemas. It wants each case's refusal in full, and wants the output to hold the lines and
+// the counts that the case names. Of the lines that leave a test or a package out because it fails
+// on the untouched schema, it wants exactly those that the case names; it does not check the two
+// lines that leave the catalog tests out, which compareReplay prints once for each comparison. Each
+// run holds a store logger record in the store package, the same on both schemas, so most cases
+// compare the record package's records; a case that gives the store package records of its own
+// compares those too. In outcomes, replies is {C, U} on the untouched schema and then on the
+// candidate-migrated schema, and each side of lostDiffer is {C, U, the last number of its range}:
+// each case writes these out, so the helpers do not compute them with the check's formula.
 func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 	t.Parallel()
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
 	const record = "github.com/sjawhar/legion/daemon/internal/record"
 	const test = "TestOutboxProjectReadsUseTheProjectIndex"
-	event := func(pkg, name, action, output string) string {
-		line, err := json.Marshal(map[string]string{"Package": pkg, "Test": name, "Action": action, "Output": output})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(line) + "\n"
-	}
 	framed := func(name, report string) string {
 		line, err := json.Marshal(map[string]string{"Package": record, "Test": name, "Action": "output", "Output": report + "\n", "OutputType": "frame"})
 		if err != nil {
@@ -509,15 +673,18 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		var stream strings.Builder
 		for _, pkg := range []string{store, record} {
 			if migrated {
-				stream.WriteString(event(pkg, "TestOldRead", "output", cloneMarker+"\n"))
+				stream.WriteString(goTestEvent(t, pkg, "TestOldRead", "output", cloneMarker+"\n"))
 			}
-			stream.WriteString(event(pkg, "TestOldRead", "pass", ""))
+			if pkg == store {
+				stream.WriteString(goTestEvent(t, store, "TestOldRead", "output", "2026/12/31 01:00:44 INFO outbox notice queued row=7 kind=goal-check issue=LEGION-7\n"))
+			}
+			stream.WriteString(goTestEvent(t, pkg, "TestOldRead", "pass", ""))
 		}
 		for _, output := range outputs {
 			stream.WriteString(output)
 		}
-		stream.WriteString(event(store, "", "pass", ""))
-		stream.WriteString(event(record, "", "fail", ""))
+		stream.WriteString(goTestEvent(t, store, "", "pass", ""))
+		stream.WriteString(goTestEvent(t, record, "", "fail", ""))
 		return stream.String()
 	}
 	output := func(name string, lines ...string) string {
@@ -525,15 +692,15 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		for _, line := range lines {
 			line += "\n"
 			for len(line) > 1024 {
-				events.WriteString(event(record, name, "output", line[:1024]))
+				events.WriteString(goTestEvent(t, record, name, "output", line[:1024]))
 				line = line[1024:]
 			}
-			events.WriteString(event(record, name, "output", line))
+			events.WriteString(goTestEvent(t, record, name, "output", line))
 		}
 		return events.String()
 	}
 	result := func(name, action string) string {
-		return event(record, name, action, "")
+		return goTestEvent(t, record, name, action, "")
 	}
 	finished := func(name, action, duration string) string {
 		elapsed, err := strconv.ParseFloat(strings.TrimSuffix(duration, "s"), 64)
@@ -571,33 +738,28 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 	const landed = "WARN store: a transaction whose outcome was unknown committed; its commit hooks run now"
 	const dropped = "INFO store: a transaction whose outcome was unknown did not commit; its commit hooks are dropped"
 	const closed = "ERROR store: the pool closed before the store said whether a transaction committed; its commit hooks did not run"
-	// outcomes is the receipt for the counts of the five commit outcome messages, each {untouched,
-	// candidate-migrated}, with the C and U that each case writes out in replies: {C on the untouched
-	// schema, U on the untouched schema, C on the candidate-migrated schema, U on the
-	// candidate-migrated schema}.
 	outcomes := func(replies [4]int, counts ...[2]int) string {
 		messages := []struct {
-			line    int
-			message string
-		}{{435, read}, {442, lost}, {542, landed}, {546, dropped}, {549, closed}}
+			name, message string
+		}{{"read-committed", read}, {"unread", lost}, {"watched-committed", landed}, {"watched-aborted", dropped}, {"watched-closed", closed}}
 		var all [5][2]int
 		copy(all[:], counts)
 		var lines strings.Builder
 		var total [2]int
 		for i, message := range messages {
-			fmt.Fprintf(&lines, "%s store commit outcome records of commit.go:%d, %s: %d on the untouched schema, %d on the candidate-migrated schema\n",
-				record, message.line, message.message, all[i][0], all[i][1])
+			fmt.Fprintf(&lines, "%s store commit outcome records of kind %s, %s: %d on the untouched schema, %d on the candidate-migrated schema\n",
+				record, message.name, message.message, all[i][0], all[i][1])
 			total[0] += all[i][0]
 			total[1] += all[i][1]
 		}
 		return fmt.Sprintf("%s store commit outcome records, whose text holds the transaction id and depends on timing: %d on the untouched schema, %d on the candidate-migrated schema\n",
 			record, total[0], total[1]) + lines.String() +
-			fmt.Sprintf("%s lost commit replies, C proved committed (commit.go:435 and :542) and U unresolved (commit.go:442 less :542 and :546): C %d and U %d on the untouched schema, C %d and U %d on the candidate-migrated schema\n",
+			fmt.Sprintf("%s lost commit replies, C proved committed (read-committed and watched-committed) and U unresolved (unread less watched-committed and watched-aborted): C %d and U %d on the untouched schema, C %d and U %d on the candidate-migrated schema\n",
 				record, replies[0], replies[1], replies[2], replies[3])
 	}
-	lostDiffer := func(untouched, migrated [2]int, untouchedLines, migratedLines []string) string {
+	lostDiffer := func(untouched, migrated [3]int, untouchedLines, migratedLines []string) string {
 		message := fmt.Sprintf("%s lost commit replies differ after the candidate migrations: C %d and U %d on the untouched schema allow %d to %d committed, C %d and U %d on the candidate-migrated schema allow %d to %d committed",
-			record, untouched[0], untouched[1], untouched[0], untouched[0]+untouched[1], migrated[0], migrated[1], migrated[0], migrated[0]+migrated[1])
+			record, untouched[0], untouched[1], untouched[0], untouched[2], migrated[0], migrated[1], migrated[0], migrated[2])
 		for _, line := range slices.Sorted(slices.Values(untouchedLines)) {
 			message += "\non the untouched schema: " + line
 		}
@@ -607,7 +769,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		return message
 	}
 	inconsistent := func(counts [4]int, lines ...string) string {
-		message := fmt.Sprintf("%s lost commit reply records are inconsistent on the untouched schema: %d of commit.go:442 but %d of commit.go:542, %d of commit.go:546 and %d of commit.go:549",
+		message := fmt.Sprintf("%s lost commit reply records are inconsistent on the untouched schema: %d unread but %d watched-committed, %d watched-aborted and %d watched-closed",
 			record, counts[0], counts[1], counts[2], counts[3])
 		for _, line := range slices.Sorted(slices.Values(lines)) {
 			message += "\non the untouched schema: " + line
@@ -617,11 +779,15 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 	const lostOld = "2026/12/31 05:46:25 " + lost + ` transaction=6943 hooks=1 error="conn closed" status_error="read the status of transaction 6943: closed pool"`
 	const lostNew = "2026/12/31 01:16:30 " + lost + ` transaction=277488 hooks=1 error="conn closed" status_error="read the status of transaction 277488: failed to connect to ` +
 		"`user=postgres database=legion_store_test_128b79f6c045a6cf`" + `: 127.34.122.105:60780 (127.34.122.105): failed to receive message"`
+	const readOld = "2026/12/31 05:46:25 " + read + ` transaction=6943 error="conn closed"`
+	const readOldAgain = "2026/12/31 05:46:26 " + read + ` transaction=6944 error="conn closed"`
 	const readNew = "2026/12/31 01:16:30 " + read + ` transaction=277489 error="conn closed"`
+	const readNewAgain = "2026/12/31 01:16:31 " + read + ` transaction=277491 error="conn closed"`
 	const slowOld = "2026/12/31 05:46:26 " + lost + ` transaction=6944 hooks=1 error="conn closed" status_error="transaction 6944 is still in progress: context deadline exceeded"`
 	const slowNew = "2026/12/31 01:16:32 " + lost + ` transaction=277490 hooks=1 error="conn closed" status_error="transaction 277490 is still in progress: context deadline exceeded"`
 	const landedOld = "2026/12/31 05:46:28 " + landed + " transaction=6943 hooks=1"
 	const closedOld = "2026/12/31 05:46:28 " + closed + " transaction=6943 hooks=1"
+	const closedNew = "2026/12/31 01:16:31 " + closed + " transaction=277488 hooks=1"
 	recordsDiffer := func(untouched, migrated []string) string {
 		message := record + " store logger records differ after the candidate migrations"
 		for _, line := range slices.Sorted(slices.Values(untouched)) {
@@ -728,10 +894,13 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			if action == "fail" {
 				lines = append(lines, "    fence_reads_test.go:569: store Store.StartKeptPod sent no statement under Exclusive()")
 			}
-			events.WriteString(output(name, lines...) + framed(name, "    --- "+strings.ToUpper(action)+": "+name+" (2.73s)") + finished(name, action, "2.73s"))
+			events.WriteString(output(name, lines...))
+			events.WriteString(framed(name, "    --- "+strings.ToUpper(action)+": "+name+" (2.73s)"))
+			events.WriteString(finished(name, action, "2.73s"))
 		}
 		events.WriteString(output(parent, "    fence_reads_test.go:607: the SQL tracer saw 740 statements under a tree scope"))
-		events.WriteString(framed(parent, "--- FAIL: "+parent+" (46.97s)") + finished(parent, "fail", "46.97s"))
+		events.WriteString(framed(parent, "--- FAIL: "+parent+" (46.97s)"))
+		events.WriteString(finished(parent, "fail", "46.97s"))
 		return events.String()
 	}
 	long := func(missing string) string {
@@ -758,8 +927,8 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		return record + "/" + test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(strings.ReplaceAll(line, "<id>", "2222222222222222")) + "\n"
 	}
 	type comparison struct {
-		name, baseline, migrated, wantError, wantOutput, wantCounts, notOutput string
-		oldNames, newNames, notCovered                                         []string
+		name, baseline, migrated, wantError, wantOutput, wantCounts string
+		oldNames, newNames, notCovered                              []string
 	}
 	nameCase := func(name, line string, accepted bool) comparison {
 		baseline, migrated := named(line, line)
@@ -772,17 +941,18 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		return names
 	}
 	const needsExclusive = `WARN tree lock: retrying transaction operation=test reason="needs exclusive"`
-	const serialization = `WARN tree lock: retrying transaction operation=claims reason=40001`
+	const serialization = `WARN tree lock: retrying transaction operation=claims reason=aborted`
 	const exclusiveCause = needsExclusive + ` cause="tree lock: the transaction needs the exclusive barrier"`
 	const changedCause = `WARN tree lock: retrying transaction operation=test reason="issue changed" cause="the row of TEST-1 changed after this transaction read its copy"`
 	const otherChangedCause = `WARN tree lock: retrying transaction operation=test reason="issue changed" cause="the row of TEST-2 changed after this transaction read its copy"`
 	const notice1 = "INFO outbox notice queued row=1 kind=goal-check issue=LEGION-801"
 	const notice2 = "INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801"
+	const unclean = "WARN legion: a session's connection could not be given back clean, so it is closed and not returned to the pool "
 	passed := func(name string, lines ...string) string {
 		return output(name, lines...) + finished(name, "pass", "0.01s")
 	}
 	unframed := func(line string) string {
-		return event(record, "", "output", line+"\n")
+		return goTestEvent(t, record, "", "output", line+"\n")
 	}
 	previousMessages := []string{
 		"2026/12/31 01:00:44 WARN store: a commit's reply was lost; the store says the transaction committed",
@@ -889,7 +1059,6 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			baseline:  run(false, measured("18.93s", captured, "2026/12/31 01:00:44 "+notice2)),
 			migrated:  run(true, measured("8.82s", "    outbox_project_measure_test.go:223: captured 16 outbox cases, want 18", "2026/12/31 01:14:17 "+notice2)),
 			wantError: changed(test, compared(captured), compared("    outbox_project_measure_test.go:223: captured 16 outbox cases, want 18")),
-			notOutput: record + "/" + test + " not covered",
 		},
 		{
 			name:       "an equal store logger record before the same panic on both schemas",
@@ -915,6 +1084,71 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			oldNames:   []string{"outbox_1111111111111111"},
 			wantError: recordsDiffer([]string{"2026/12/31 01:00:44 INFO outbox notice queued row=2 kind=outbox_1111111111111111 issue=LEGION-801"},
 				[]string{"2026/12/31 01:14:17 INFO outbox notice queued row=2 kind=outbox_2222222222222222 issue=LEGION-801"}),
+		},
+		{
+			name:       "a store logger record whose quoted value names the run's own database",
+			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 "+unclean+`error="database legion_record_test_1111111111111111 does not exist"`)),
+			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 "+unclean+`error="database legion_record_test_2222222222222222 does not exist"`)),
+			oldNames:   []string{"legion_record_test_1111111111111111"},
+			newNames:   []string{"legion_record_test_2222222222222222"},
+			wantOutput: notCovered(test, compared(captured)),
+			wantCounts: counted(1, 1, 0, 0),
+		},
+		{
+			name:       "a store logger record whose quoted value names the run's own database as a quoted identifier",
+			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 "+unclean+`error="relation \"legion_record_test_1111111111111111\" does not exist"`)),
+			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 "+unclean+`error="relation \"legion_record_test_2222222222222222\" does not exist"`)),
+			oldNames:   []string{"legion_record_test_1111111111111111"},
+			newNames:   []string{"legion_record_test_2222222222222222"},
+			wantOutput: notCovered(test, compared(captured)),
+			wantCounts: counted(1, 1, 0, 0),
+		},
+		{
+			name:       "a store logger record whose quoted value names the run's own database beside a line break",
+			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 "+unclean+`error="database legion_record_test_1111111111111111\nlegion_record_test_1111111111111111 closed"`)),
+			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 "+unclean+`error="database legion_record_test_2222222222222222\nlegion_record_test_2222222222222222 closed"`)),
+			oldNames:   []string{"legion_record_test_1111111111111111"},
+			newNames:   []string{"legion_record_test_2222222222222222"},
+			wantOutput: notCovered(test, compared(captured)),
+			wantCounts: counted(1, 1, 0, 0),
+		},
+		{
+			name:       "a store logger record whose quoted value holds the run's own database inside a quoted identifier across a line break",
+			notCovered: []string{test},
+			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 "+unclean+`error="relation \"prefix\nlegion_record_test_1111111111111111 suffix\" does not exist"`)),
+			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 "+unclean+`error="relation \"prefix\nlegion_record_test_2222222222222222 suffix\" does not exist"`)),
+			oldNames:   []string{"legion_record_test_1111111111111111"},
+			newNames:   []string{"legion_record_test_2222222222222222"},
+			wantError: recordsDiffer([]string{"2026/12/31 01:00:44 " + unclean + `error="relation \"prefix\nlegion_record_test_1111111111111111 suffix\" does not exist"`},
+				[]string{"2026/12/31 01:14:17 " + unclean + `error="relation \"prefix\nlegion_record_test_2222222222222222 suffix\" does not exist"`}),
+		},
+		{
+			name:       "a store logger record whose quoted value names the run's own database after a quoted identifier across a line break",
+			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 "+unclean+`error="relation \"prefix\nsuffix\" on database legion_record_test_1111111111111111 is missing"`)),
+			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 "+unclean+`error="relation \"prefix\nsuffix\" on database legion_record_test_2222222222222222 is missing"`)),
+			oldNames:   []string{"legion_record_test_1111111111111111"},
+			newNames:   []string{"legion_record_test_2222222222222222"},
+			wantOutput: notCovered(test, compared(captured)),
+			wantCounts: counted(1, 1, 0, 0),
+		},
+		{
+			name:       "a store logger record whose quoted value names the run's own database and differs after a line break",
+			notCovered: []string{test},
+			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 "+unclean+`error="database legion_record_test_1111111111111111\nclosed"`)),
+			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 "+unclean+`error="database legion_record_test_2222222222222222\nopen"`)),
+			oldNames:   []string{"legion_record_test_1111111111111111"},
+			newNames:   []string{"legion_record_test_2222222222222222"},
+			wantError: recordsDiffer([]string{"2026/12/31 01:00:44 " + unclean + `error="database legion_record_test_1111111111111111\nclosed"`},
+				[]string{"2026/12/31 01:14:17 " + unclean + `error="database legion_record_test_2222222222222222\nopen"`}),
+		},
+		{
+			name:       "a store logger record whose quoted value names a database the run did not draw",
+			notCovered: []string{test},
+			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 "+unclean+`error="database legion_record_test_1111111111111111 does not exist"`)),
+			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 "+unclean+`error="database legion_record_test_2222222222222222 does not exist"`)),
+			oldNames:   []string{"legion_record_test_1111111111111111"},
+			wantError: recordsDiffer([]string{"2026/12/31 01:00:44 " + unclean + `error="database legion_record_test_1111111111111111 does not exist"`},
+				[]string{"2026/12/31 01:14:17 " + unclean + `error="database legion_record_test_2222222222222222 does not exist"`}),
 		},
 		{
 			name:       "tree lock retry records whose number differs",
@@ -990,7 +1224,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			notCovered: []string{test},
 			baseline:   run(false, measured("18.93s", captured, lostOld, landedOld)),
 			migrated:   run(true, measured("8.82s", captured, lostNew, "2026/12/31 01:16:31 "+dropped+" transaction=277488 hooks=1")),
-			wantError: lostDiffer([2]int{1, 0}, [2]int{0, 0}, []string{lostOld, landedOld},
+			wantError: lostDiffer([3]int{1, 0, 1}, [3]int{0, 0, 0}, []string{lostOld, landedOld},
 				[]string{lostNew, "2026/12/31 01:16:31 " + dropped + " transaction=277488 hooks=1"}),
 			wantCounts: counted(0, 0, 0, 0) + outcomes([4]int{1, 0, 0, 0}, [2]int{}, [2]int{1, 1}, [2]int{1, 0}, [2]int{0, 1}),
 		},
@@ -1016,6 +1250,29 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			wantCounts: counted(0, 0, 0, 0) + outcomes([4]int{0, 1, 1, 0}, [2]int{0, 1}, [2]int{1, 0}, [2]int{}, [2]int{}, [2]int{1, 0}),
 		},
 		{
+			name:       "a commit the store read on one schema, against a pool that closed before the store read the outcome on the other",
+			baseline:   run(false, measured("18.93s", captured, readOld)),
+			migrated:   run(true, measured("8.82s", captured, lostNew, closedNew)),
+			wantOutput: notCovered(test, compared(captured)),
+			wantCounts: counted(0, 0, 0, 0) + outcomes([4]int{1, 0, 0, 1}, [2]int{1, 0}, [2]int{0, 1}, [2]int{}, [2]int{}, [2]int{0, 1}),
+		},
+		{
+			name:       "two commits the store read on one schema, against one reply it could not read on the other",
+			notCovered: []string{test},
+			baseline:   run(false, measured("18.93s", captured, readOld, readOldAgain)),
+			migrated:   run(true, measured("8.82s", captured, lostNew)),
+			wantError:  lostDiffer([3]int{2, 0, 2}, [3]int{0, 1, 1}, []string{readOld, readOldAgain}, []string{lostNew}),
+			wantCounts: counted(0, 0, 0, 0) + outcomes([4]int{2, 0, 0, 1}, [2]int{2, 0}, [2]int{0, 1}),
+		},
+		{
+			name:       "one reply the store could not read on one schema, against two commits it read on the other",
+			notCovered: []string{test},
+			baseline:   run(false, measured("18.93s", captured, lostOld)),
+			migrated:   run(true, measured("8.82s", captured, readNew, readNewAgain)),
+			wantError:  lostDiffer([3]int{0, 1, 1}, [3]int{2, 0, 2}, []string{lostOld}, []string{readNew, readNewAgain}),
+			wantCounts: counted(0, 0, 0, 0) + outcomes([4]int{0, 1, 2, 0}, [2]int{0, 2}, [2]int{1, 0}),
+		},
+		{
 			name:       "a lost commit reply whose watcher wrote nothing before the test process ended, on one schema only",
 			baseline:   run(false, measured("18.93s", captured)),
 			migrated:   run(true, measured("8.82s", captured, lostNew)),
@@ -1027,7 +1284,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			notCovered: []string{test},
 			baseline:   run(false, measured("18.93s", captured)),
 			migrated:   run(true, measured("8.82s", captured, readNew)),
-			wantError:  lostDiffer([2]int{0, 0}, [2]int{1, 0}, nil, []string{readNew}),
+			wantError:  lostDiffer([3]int{0, 0, 0}, [3]int{1, 0, 1}, nil, []string{readNew}),
 			wantCounts: counted(0, 0, 0, 0) + outcomes([4]int{0, 0, 1, 0}, [2]int{0, 1}),
 		},
 		{
@@ -1107,9 +1364,9 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		{
 			name:       "an equal store logger record in the store package on one schema and in the record package on the other",
 			notCovered: []string{test},
-			baseline: run(false, event(store, "TestOutboxQueues", "output", "2026/12/31 01:00:44 "+notice2+"\n"), event(store, "TestOutboxQueues", "pass", ""),
+			baseline: run(false, goTestEvent(t, store, "TestOutboxQueues", "output", "2026/12/31 01:00:44 "+notice2+"\n"), goTestEvent(t, store, "TestOutboxQueues", "pass", ""),
 				passed("TestOutboxQueues"), measured("18.93s", captured)),
-			migrated: run(true, event(store, "TestOutboxQueues", "pass", ""), passed("TestOutboxQueues", "2026/12/31 01:14:17 "+notice2), measured("8.82s", captured)),
+			migrated: run(true, goTestEvent(t, store, "TestOutboxQueues", "pass", ""), passed("TestOutboxQueues", "2026/12/31 01:14:17 "+notice2), measured("8.82s", captured)),
 			wantError: store + " store logger records differ after the candidate migrations\non the untouched schema only: 2026/12/31 01:00:44 " + notice2 + "\n" +
 				recordsDiffer(nil, []string{"2026/12/31 01:14:17 " + notice2}),
 			wantCounts: counted(0, 1, 0, 0),
@@ -1173,9 +1430,9 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		},
 		{
 			name: "a database marker that is indented in the package output",
-			baseline: run(false, event(record, "", "output", "    rollback replay database legion_record_test_0123456789abcdef\n"),
+			baseline: run(false, goTestEvent(t, record, "", "output", "    rollback replay database legion_record_test_0123456789abcdef\n"),
 				measured("18.93s", "    connected to legion_record_test_0123456789abcdef", captured)),
-			migrated: run(true, event(record, "", "output", "    rollback replay database legion_record_test_fedcba9876543210\n"),
+			migrated: run(true, goTestEvent(t, record, "", "output", "    rollback replay database legion_record_test_fedcba9876543210\n"),
 				measured("8.82s", "    connected to legion_record_test_fedcba9876543210", captured)),
 			wantError: changed(test, compared("    connected to legion_record_test_0123456789abcdef", captured),
 				compared("    connected to legion_record_test_fedcba9876543210", captured)) + "\n" +
@@ -1194,14 +1451,6 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			migrated: run(true, measured("8.82s", "testdb: migrated template outbox in new")),
 			wantError: unplaced("untouched", "testdb: migrated template outbox in old") + "\n" + unplaced("candidate-migrated", "testdb: migrated template outbox in new") + "\n" +
 				changed(test, compared("testdb: migrated template outbox in old"), compared("testdb: migrated template outbox in new")),
-		},
-		{
-			name:     "a logger record whose timestamp is not a time",
-			baseline: run(false, measured("18.93s", "2026/99/99 88:99:99 INFO outbox notice queued row=1 kind=goal-check issue=LEGION-801")),
-			migrated: run(true, measured("8.82s", "2026/99/99 88:99:99 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801")),
-			wantError: unplaced("untouched", "2026/99/99 88:99:99 INFO outbox notice queued row=1 kind=goal-check issue=LEGION-801") + "\n" +
-				unplaced("candidate-migrated", "2026/99/99 88:99:99 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801") + "\n" +
-				changed(test, compared("2026/99/99 88:99:99 INFO outbox notice queued row=1 kind=goal-check issue=LEGION-801"), compared("2026/99/99 88:99:99 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801")),
 		},
 		{
 			name:     "a line that differs only by a carriage return",
@@ -1370,23 +1619,6 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		nameCase("each run's name as the path of a connection string", "    dial postgres:///outbox_<id>?sslmode=disable", true),
 		nameCase("each run's name between doubled quotes inside one quoted identifier", `    relation "tenant""outbox_<id>""suffix" does not exist`, false),
 		{
-			name:       "the test's own store logger records differ",
-			notCovered: []string{test},
-			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 "+queuedOutside+callers("outbox_project_measure_test.go", "180"))),
-			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 "+queuedOutside+callers("outbox_project_measure_test.go", "181"))),
-			wantError: recordsDiffer([]string{"2026/12/31 01:00:44 " + queuedOutside + callers("outbox_project_measure_test.go", "180")},
-				[]string{"2026/12/31 01:14:17 " + queuedOutside + callers("outbox_project_measure_test.go", "181")}),
-		},
-		{
-			name:       "another test's store logger records differ",
-			notCovered: []string{test},
-			baseline: run(false, measured("18.93s", captured,
-				"2026/12/31 01:00:44 "+queuedOutside+callers("goal_checks_test.go", "142"), "2026/12/31 01:00:45 "+queuedOutside+callers("clear_generation_test.go", "252"))),
-			migrated: run(true, measured("8.82s", captured, "2026/12/31 01:14:17 "+queuedOutside+callers("goal_checks_test.go", "146"))),
-			wantError: recordsDiffer([]string{"2026/12/31 01:00:44 " + queuedOutside + callers("goal_checks_test.go", "142"), "2026/12/31 01:00:45 " + queuedOutside + callers("clear_generation_test.go", "252")},
-				[]string{"2026/12/31 01:14:17 " + queuedOutside + callers("goal_checks_test.go", "146")}),
-		},
-		{
 			name:       "a store logger record whose callers value is any quoted string",
 			notCovered: []string{test},
 			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 "+queuedOutside+`"not a list"`)),
@@ -1408,6 +1640,30 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801 schema=new")),
 			wantError: recordsDiffer([]string{"2026/12/31 01:00:44 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801 schema=old"},
 				[]string{"2026/12/31 01:14:17 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801 schema=new"}),
+		},
+		{
+			name:       "a store logger record whose only change is a field key",
+			notCovered: []string{test},
+			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801")),
+			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 INFO outbox notice queued row=2 kind=goal-check schema=LEGION-801")),
+			wantError: recordsDiffer([]string{"2026/12/31 01:00:44 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801"},
+				[]string{"2026/12/31 01:14:17 INFO outbox notice queued row=2 kind=goal-check schema=LEGION-801"}),
+		},
+		{
+			name:       "two store logger records with the same level, other messages and no fields",
+			notCovered: []string{test},
+			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 WARN legion: a session's connection could not be given back clean, so it is closed and not returned to the pool")),
+			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 WARN legion: a write transaction committed with no write statement; open it read-only")),
+			wantError: recordsDiffer([]string{"2026/12/31 01:00:44 WARN legion: a session's connection could not be given back clean, so it is closed and not returned to the pool"},
+				[]string{"2026/12/31 01:14:17 WARN legion: a write transaction committed with no write statement; open it read-only"}),
+		},
+		{
+			name:       "store logger records and lost commit replies that both differ",
+			notCovered: []string{test},
+			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 "+notice1, lostOld, landedOld)),
+			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 "+notice2, lostNew, "2026/12/31 01:16:31 "+dropped+" transaction=277488 hooks=1")),
+			wantError: recordsDiffer([]string{"2026/12/31 01:00:44 " + notice1}, []string{"2026/12/31 01:14:17 " + notice2}) + "\n" +
+				lostDiffer([3]int{1, 0, 1}, [3]int{0, 0, 0}, []string{lostOld, landedOld}, []string{lostNew, "2026/12/31 01:16:31 " + dropped + " transaction=277488 hooks=1"}),
 		},
 		{
 			name:     "a store logger record whose quoted value holds an escape that slog does not write differs",
@@ -1499,9 +1755,6 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			if !strings.Contains(out.String(), tc.wantCounts) {
 				t.Errorf("output = %q\nwant it to hold %q", out.String(), tc.wantCounts)
 			}
-			if tc.notOutput != "" && strings.Contains(out.String(), tc.notOutput) {
-				t.Errorf("output = %q\nwant it not to hold %q", out.String(), tc.notOutput)
-			}
 			notCoveredLines := func(text string) []string {
 				var lines []string
 				for _, line := range strings.Split(text, "\n") {
@@ -1519,6 +1772,80 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			if got := notCoveredLines(out.String()); !slices.Equal(got, want) {
 				t.Errorf("not-covered lines = %q, want exactly %q", got, want)
 			}
+			checkUncoveredSummary(t, out.String(), "v41.29.0")
+		})
+	}
+}
+
+// checkUncoveredSummary checks that a replay's output that reaches its pass counts also holds one
+// line with the count and names of each test and package output whose own line says that the replay
+// does not cover it, because it fails the same way on both schemas; the line counts 0 when there is
+// none.
+func checkUncoveredSummary(t *testing.T, out, release string) {
+	t.Helper()
+	if !strings.Contains(out, " tests passed on both schemas and used a candidate-migrated database.") {
+		return
+	}
+	lines := strings.Split(out, "\n")
+	var tests, packages []string
+	for _, line := range lines {
+		name, found := strings.CutSuffix(line, " not covered: fails on the untouched "+release+" schema")
+		switch {
+		case !found:
+		case strings.HasSuffix(name, " package"):
+			packages = append(packages, name)
+		default:
+			tests = append(tests, name)
+		}
+	}
+	names := slices.Sorted(slices.Values(tests))
+	for _, pkg := range replayPackages {
+		if slices.Contains(packages, pkg+" package") {
+			names = append(names, pkg+" package")
+		}
+	}
+	want := fmt.Sprintf("%d previous daemon tests, subtests or package outputs fail the same way on both schemas, so the replay does not cover them", len(names))
+	if len(names) == 1 {
+		want = "1 previous daemon test, subtest or package output fails the same way on both schemas, so the replay does not cover it"
+	}
+	if len(names) > 0 {
+		want += ": " + strings.Join(names, ", ")
+	}
+	if n := len(slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return line != want })); n != 1 {
+		t.Errorf("output holds %d lines %q, want one:\n%s", n, want, out)
+	}
+}
+
+// TestTheReplayEndsWithTheCountAndNamesOfWhatItDoesNotCover writes the line that ends the replay's
+// comparison, with no name, one and three, off and on GitHub Actions. A parent test and its failing
+// subtest count one each, and one name takes the singular. On GitHub Actions a count above 0 also
+// becomes a warning annotation, whose text escapes the characters that GitHub reads as its own.
+func TestTheReplayEndsWithTheCountAndNamesOfWhatItDoesNotCover(t *testing.T) {
+	const many = " previous daemon tests, subtests or package outputs fail the same way on both schemas, so the replay does not cover them"
+	const one = "1 previous daemon test, subtest or package output fails the same way on both schemas, so the replay does not cover it"
+	const annotation = "::warning title=Daemon rollback replay::"
+	for _, tc := range []struct {
+		name, actions string
+		names, want   []string
+	}{
+		{"none off GitHub Actions", "", nil, []string{"0" + many}},
+		{"none on GitHub Actions", "true", nil, []string{"0" + many}},
+		{"one test off GitHub Actions", "", []string{"a/TestOne"}, []string{one + ": a/TestOne"}},
+		{"one package on GitHub Actions", "true", []string{"b package"}, []string{one + ": b package", annotation + one + ": b package"}},
+		{"a test, its subtest and a package off GitHub Actions", "", []string{"a/TestOne", "a/TestOne/lane_1", "b package"},
+			[]string{"3" + many + ": a/TestOne, a/TestOne/lane_1, b package"}},
+		{"a test, its subtest and a package on GitHub Actions", "true", []string{"a/TestOne", "a/TestOne/lane_1", "b package"},
+			[]string{"3" + many + ": a/TestOne, a/TestOne/lane_1, b package", annotation + "3" + many + ": a/TestOne, a/TestOne/lane_1, b package"}},
+		{"a name with a percent sign and a line break on GitHub Actions", "true", []string{"a/TestOne/100%\rrest\nend"},
+			[]string{one + ": a/TestOne/100%\rrest", "end", annotation + one + ": a/TestOne/100%25%0Drest%0Aend"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GITHUB_ACTIONS", tc.actions)
+			var out strings.Builder
+			reportUncovered(&out, tc.names)
+			if got := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n"); !slices.Equal(got, tc.want) {
+				t.Errorf("reportUncovered(%q) with GITHUB_ACTIONS=%q wrote %q, want %q", tc.names, tc.actions, got, tc.want)
+			}
 		})
 	}
 }
@@ -1531,29 +1858,22 @@ func TestGapAFailureStillComparesLinesTheRuleDoesNotName(t *testing.T) {
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
 	const record = "github.com/sjawhar/legion/daemon/internal/record"
 	const test = "TestOutboxProjectReadsUseTheProjectIndex"
-	event := func(pkg, name, action, output string) string {
-		line, err := json.Marshal(map[string]string{"Package": pkg, "Test": name, "Action": action, "Output": output})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(line) + "\n"
-	}
 	run := func(migrated bool, outputs ...string) string {
 		var stream strings.Builder
 		for _, pkg := range []string{store, record} {
 			if migrated {
-				stream.WriteString(event(pkg, "TestOldRead", "output", replayCloneLine+"\n"))
+				stream.WriteString(goTestEvent(t, pkg, "TestOldRead", "output", replayCloneLine+"\n"))
 			}
-			stream.WriteString(event(pkg, "TestOldRead", "pass", ""))
+			stream.WriteString(goTestEvent(t, pkg, "TestOldRead", "pass", ""))
 		}
-		stream.WriteString(event(record, test, "output", "    outbox_project_measure_test.go:223: captured 17 outbox cases, want 18\n"))
-		stream.WriteString(event(record, test, "output", "--- FAIL: "+test+" (1.00s)\n"))
+		stream.WriteString(goTestEvent(t, record, test, "output", "    outbox_project_measure_test.go:223: captured 17 outbox cases, want 18\n"))
+		stream.WriteString(goTestEvent(t, record, test, "output", "--- FAIL: "+test+" (1.00s)\n"))
 		for _, output := range outputs {
-			stream.WriteString(event(record, test, "output", output))
+			stream.WriteString(goTestEvent(t, record, test, "output", output))
 		}
-		stream.WriteString(event(record, test, "fail", ""))
-		stream.WriteString(event(store, "", "pass", ""))
-		stream.WriteString(event(record, "", "fail", ""))
+		stream.WriteString(goTestEvent(t, record, test, "fail", ""))
+		stream.WriteString(goTestEvent(t, store, "", "pass", ""))
+		stream.WriteString(goTestEvent(t, record, "", "fail", ""))
 		return stream.String()
 	}
 	for _, tc := range []struct{ name, baseline, migrated string }{
@@ -1582,13 +1902,106 @@ func TestGapAFailureStillComparesLinesTheRuleDoesNotName(t *testing.T) {
 	}
 }
 
-func TestReplayExcludesOnlyTheThreeOldCatalogAssertions(t *testing.T) {
+// TestAReplayThatReadsNoStoreLoggerRecordIsUnknown runs replays whose packages pass on both schemas. When no
+// replay package holds a store logger record on either schema, as after a change of the logger's format, the check
+// cannot see the records, so it says UNKNOWN and refuses. One record of any kind on either schema is enough.
+func TestAReplayThatReadsNoStoreLoggerRecordIsUnknown(t *testing.T) {
+	t.Parallel()
+	const store = "github.com/sjawhar/legion/daemon/internal/store"
+	const record = "github.com/sjawhar/legion/daemon/internal/record"
+	const unknown = "UNKNOWN: no store logger record was read on either schema in any replay package"
+	const notice = "2026/12/31 01:00:44 INFO outbox notice queued row=1 kind=pull-request-missing issue=LEGION-208"
+	run := func(migrated bool, lines map[string][]string) string {
+		var stream strings.Builder
+		for _, pkg := range []string{store, record} {
+			if migrated {
+				stream.WriteString(goTestEvent(t, pkg, "TestOldRead", "output", replayCloneLine+"\n"))
+			}
+			for _, line := range lines[pkg] {
+				stream.WriteString(goTestEvent(t, pkg, "TestOldRead", "output", line+"\n"))
+			}
+			stream.WriteString(goTestEvent(t, pkg, "TestOldRead", "pass", ""))
+			stream.WriteString(goTestEvent(t, pkg, "", "pass", ""))
+		}
+		return stream.String()
+	}
+	for _, tc := range []struct {
+		name                string
+		untouched, migrated map[string][]string
+		wantUnknown         bool
+		wantRefusal         string
+	}{
+		{name: "no record on either schema", wantUnknown: true},
+		{
+			name:        "lines that the store's logger wrote in another format",
+			untouched:   map[string][]string{record: {"2026-12-31T01:00:44Z INFO outbox notice queued row=1 kind=pull-request-missing issue=LEGION-208"}},
+			migrated:    map[string][]string{record: {"2026-12-31T01:14:17Z INFO outbox notice queued row=1 kind=pull-request-missing issue=LEGION-208"}},
+			wantUnknown: true,
+		},
+		{name: "an outbox notice on both schemas", untouched: map[string][]string{store: {notice}}, migrated: map[string][]string{store: {notice}}},
+		{
+			name:      "a tree lock retry record on both schemas",
+			untouched: map[string][]string{store: {`2026/12/31 01:00:44 WARN tree lock: retrying transaction operation=test reason="needs exclusive"`}},
+			migrated:  map[string][]string{store: {`2026/12/31 01:14:17 WARN tree lock: retrying transaction operation=test reason="needs exclusive"`}},
+		},
+		{
+			name: "a lost commit reply and its pool close on both schemas",
+			untouched: map[string][]string{store: {
+				`2026/12/31 01:00:44 WARN store: a commit's reply was lost and the store cannot say whether it landed; its commit hooks wait until it can transaction=6071 hooks=1 error="conn closed" status_error="read the status of transaction 6071: closed pool"`,
+				"2026/12/31 01:00:45 ERROR store: the pool closed before the store said whether a transaction committed; its commit hooks did not run transaction=6071 hooks=1",
+			}},
+			migrated: map[string][]string{store: {
+				`2026/12/31 01:14:17 WARN store: a commit's reply was lost and the store cannot say whether it landed; its commit hooks wait until it can transaction=277473 hooks=1 error="conn closed" status_error="read the status of transaction 277473: closed pool"`,
+				"2026/12/31 01:14:18 ERROR store: the pool closed before the store said whether a transaction committed; its commit hooks did not run transaction=277473 hooks=1",
+			}},
+		},
+		{
+			name:        "an outbox notice on the untouched schema only",
+			untouched:   map[string][]string{store: {notice}},
+			wantRefusal: store + " store logger records differ after the candidate migrations\non the untouched schema only: " + notice,
+		},
+		{
+			name:        "an outbox notice on the candidate-migrated schema only",
+			migrated:    map[string][]string{store: {notice}},
+			wantRefusal: store + " store logger records differ after the candidate migrations\non the candidate-migrated schema only: " + notice,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			old, err := readReplayOutput(io.Discard, strings.NewReader(run(false, tc.untouched)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, err := readReplayOutput(io.Discard, strings.NewReader(run(true, tc.migrated)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out strings.Builder
+			err = compareReplay(&out, "v41.29.0", old, next)
+			if got := strings.Count(out.String(), unknown+"\n"); tc.wantUnknown && got != 1 || !tc.wantUnknown && strings.Contains(out.String(), unknown) {
+				t.Errorf("output = %q, want %q %d times", out.String(), unknown, map[bool]int{true: 1}[tc.wantUnknown])
+			}
+			switch {
+			case tc.wantUnknown && (err == nil || !strings.Contains(err.Error(), unknown)):
+				t.Errorf("compareReplay = %v, want it to hold %q", err, unknown)
+			case !tc.wantUnknown && err != nil && strings.Contains(err.Error(), unknown):
+				t.Errorf("compareReplay = %v, want no %q", err, unknown)
+			case !tc.wantUnknown && tc.wantRefusal == "" && err != nil:
+				t.Errorf("compareReplay = %v, want no refusal", err)
+			case !tc.wantUnknown && tc.wantRefusal != "" && (err == nil || err.Error() != tc.wantRefusal):
+				t.Errorf("compareReplay = %v, want %q", err, tc.wantRefusal)
+			}
+		})
+	}
+}
+
+func TestReplayExcludesOnlyTheTwoOldCatalogAssertions(t *testing.T) {
 	t.Parallel()
 	pattern := regexp.MustCompile(replayTestSkip)
 	for name, want := range map[string]bool{
 		"TestMigrateAppliesNothingASecondTime":                           true,
 		"TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase":       true,
-		"TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement": true,
+		"TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement": false,
 		"TestMigrateAppliesNothingASecondTimeAfterRollback":              false,
 		"TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabaseReads":  false,
 		"TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask":    false,
@@ -1679,19 +2092,7 @@ func TestTheReplayKnowsACloneOnlyByTheSiteItsOverlayWrites(t *testing.T) {
 	t.Parallel()
 	base, previous := t.TempDir(), t.TempDir()
 	dir := filepath.Join(previous, daemon, "internal/testpg/testdb")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	const template = "package testdb\n\nimport (\n\t\"fmt\"\n)\n\n" +
-		"func (s *Template) prepare(ctx context.Context, templateURL string) error {\n" +
-		"\tif err := s.migrate(ctx, templateURL); err != nil {\n\t\treturn fmt.Errorf(\"migrate the template database: %w\", err)\n\t}\n\treturn nil\n}\n\n" +
-		"func (s *Template) clone(t testing.TB, borrowed string) string {\n\tclone := borrowed\n\treturn clone\n}\n"
-	const names = "func RandomName(prefix string) (string, error) {\n\treturn prefix + \"_\" + hex.EncodeToString(suffix[:]), nil\n}\n"
-	for file, source := range map[string]string{"template.go": template, "testdb.go": names} {
-		if err := os.WriteFile(filepath.Join(dir, file), []byte(source), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeTree(t, filepath.Join(previous, daemon), replayOverlayFixture(t))
 	overlay, err := prepareReplayOverlay(base, previous)
 	if err != nil {
 		t.Fatal(err)
@@ -1843,71 +2244,46 @@ func TestTheDatabaseHookAppendsEachNameToTheReplaysFileAndNeedsIt(t *testing.T) 
 	}
 }
 
-// TestTheReplayRefusesARunWhoseHookWroteFewerNamesThanItsMigratedTemplates reads the stream of each
+// TestTheComparisonPrintsTheNamesAndTemplatesOfEachRunAndDoesNotJudgeThem reads the stream of each
 // schema run with testdb's "migrated template <prefix>" lines, and the names file through
-// readReplayDatabases. testdb draws <prefix>_template_<16 hex> through RandomName before it prints that
-// line, so a run with fewer such names than lines for one prefix lost names on the way: the check says
-// UNKNOWN for that prefix and refuses, even when the other package's names fill the file. It prints the
-// count of names and of templates on every run.
-func TestTheReplayRefusesARunWhoseHookWroteFewerNamesThanItsMigratedTemplates(t *testing.T) {
+// readReplayDatabases. The comparison prints the count of names and of templates on every run. It does
+// not judge them: runReplayPackage judges each package's names file after that package's test process
+// exits (TestEachPackageProcessJudgesItsOwnNamesFile), so each file gives one UNKNOWN for each prefix
+// that falls short, under its own package's label. runReplayTests merges the packages' names, and the
+// comparison adds no UNKNOWN for them, even for an empty file.
+// testdb prints its migrated-template line while a test runs, so the store package's stream gives
+// it to a test, and the record package's stream holds it outside any test.
+func TestTheComparisonPrintsTheNamesAndTemplatesOfEachRunAndDoesNotJudgeThem(t *testing.T) {
 	t.Parallel()
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
 	const record = "github.com/sjawhar/legion/daemon/internal/record"
-	event := func(pkg, name, action, output string) string {
-		line, err := json.Marshal(map[string]string{"Package": pkg, "Test": name, "Action": action, "Output": output})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(line) + "\n"
-	}
 	run := func(migrated, templates bool) string {
 		var stream strings.Builder
 		for _, pkg := range []string{store, record} {
 			if templates {
-				// testdb prints this line while a test runs, so go test -json gives it to that test, as
-				// here for the store package; the record package's line is outside any test.
 				test := map[string]string{store: "TestOldRead"}[pkg]
-				stream.WriteString(event(pkg, test, "output", "testdb: migrated template legion_"+pkg[strings.LastIndexByte(pkg, '/')+1:]+"_test in 1.2s\n"))
+				stream.WriteString(goTestEvent(t, pkg, test, "output", "testdb: migrated template legion_"+pkg[strings.LastIndexByte(pkg, '/')+1:]+"_test in 1.2s\n"))
 			}
 			if migrated {
-				stream.WriteString(event(pkg, "TestOldRead", "output", replayCloneLine+"\n"))
+				stream.WriteString(goTestEvent(t, pkg, "TestOldRead", "output", replayCloneLine+"\n"))
 			}
-			stream.WriteString(event(pkg, "TestOldRead", "pass", ""))
-			stream.WriteString(event(pkg, "", "pass", ""))
+			if pkg == store {
+				stream.WriteString(goTestEvent(t, store, "TestOldRead", "output", "2026/12/31 01:00:44 INFO outbox notice queued row=7 kind=goal-check issue=LEGION-7\n"))
+			}
+			stream.WriteString(goTestEvent(t, pkg, "TestOldRead", "pass", ""))
+			stream.WriteString(goTestEvent(t, pkg, "", "pass", ""))
 		}
 		return stream.String()
-	}
-	names := func(store, record, clones int) string {
-		var file strings.Builder
-		for i := range store {
-			fmt.Fprintf(&file, "legion_store_test_template_%016x\n", i)
-		}
-		for i := range record {
-			fmt.Fprintf(&file, "legion_record_test_template_%016x\n", i)
-		}
-		for i := range clones {
-			fmt.Fprintf(&file, "legion_store_test_%016x\n", i)
-		}
-		return file.String()
-	}
-	unknown := func(drawn int, pkg, schema string) string {
-		return fmt.Sprintf("UNKNOWN: the database hook wrote %d legion_%s_test_template_ names for 1 migrated legion_%s_test templates on the %s schema", drawn, pkg, pkg, schema)
 	}
 	dir := t.TempDir()
 	for _, tc := range []struct {
 		name                string
 		templates           bool
 		untouched, migrated string
-		wantUnknown         []string
 	}{
-		{name: "an empty file", templates: true, untouched: "", migrated: names(1, 1, 5),
-			wantUnknown: []string{unknown(0, "store", "untouched"), unknown(0, "record", "untouched")}},
-		{name: "fewer names than templates", templates: true, untouched: names(1, 1, 5), migrated: names(1, 0, 0),
-			wantUnknown: []string{unknown(0, "record", "candidate-migrated")}},
-		{name: "one package's names fill the file and the other package's are missing", templates: true, untouched: names(1, 0, 500), migrated: names(1, 1, 0),
-			wantUnknown: []string{unknown(0, "record", "untouched")}},
-		{name: "one name for each template", templates: true, untouched: names(1, 1, 0), migrated: names(1, 1, 3)},
-		{name: "more template names than templates", templates: true, untouched: names(2, 1, 0), migrated: names(1, 3, 2)},
+		{name: "an empty file", templates: true, untouched: "", migrated: "legion_store_test_template_0000000000000000\n" +
+			"legion_record_test_template_0000000000000000\nlegion_store_test_0000000000000000\nlegion_store_test_0000000000000001\n" +
+			"legion_store_test_0000000000000002\nlegion_store_test_0000000000000003\nlegion_store_test_0000000000000004\n"},
 		{name: "no migrated template and no name", untouched: "", migrated: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1929,16 +2305,8 @@ func TestTheReplayRefusesARunWhoseHookWroteFewerNamesThanItsMigratedTemplates(t 
 			}
 			var out strings.Builder
 			err := compareReplay(&out, "v41.29.0", suites["untouched"], suites["candidate-migrated"])
-			if len(tc.wantUnknown) == 0 && err != nil {
+			if err != nil {
 				t.Errorf("compareReplay = %v, want nil", err)
-			}
-			for _, want := range tc.wantUnknown {
-				if err == nil || !strings.Contains(err.Error(), want) {
-					t.Errorf("compareReplay = %v, want it to hold %q", err, want)
-				}
-			}
-			if err != nil && strings.Count(err.Error(), "UNKNOWN: the database hook") != len(tc.wantUnknown) {
-				t.Errorf("compareReplay = %v, want exactly %d UNKNOWN lines about the hook", err, len(tc.wantUnknown))
 			}
 			templates := map[bool]int{true: 2}[tc.templates]
 			for schema, contents := range map[string]string{"untouched": tc.untouched, "candidate-migrated": tc.migrated} {
@@ -1952,59 +2320,314 @@ func TestTheReplayRefusesARunWhoseHookWroteFewerNamesThanItsMigratedTemplates(t 
 }
 
 // TestEachPackageProcessJudgesItsOwnNamesFile runs runReplayTests over a stand-in test binary for
-// each replayed package. Each prints testdb's migrated-template line for its package. The store binary
-// appends its template's name and fifty clone names to its own names file; the record binary appends
-// nothing in the first case. The record package's file is judged on its own, before the replay merges
-// the packages, so the run says UNKNOWN for it. With both files full, the run reads every name cleanly.
-// When each binary also appends a line that testdb.RandomName does not draw, the run returns that
-// parse error, though every file holds enough names for its templates.
+// each replayed package, on each schema. Each binary prints testdb's migrated-template line for its
+// package, unless the case has no template, and appends to its own names file the template names and
+// clone names that the case gives it. testdb draws <prefix>_template_<16 hex> through RandomName before
+// it prints that line, so a file with fewer such names than lines lost names on the way: the run says
+// UNKNOWN for that package's file, once, with that package's label, however many other names the file
+// holds, template names with the other package's prefix among them, and whatever the other package's
+// file holds. With every file full and every line a drawn name, the run reads every name cleanly.
+// When each binary's file ends with a line that testdb.RandomName does not draw, the run returns
+// that parse error, also when the file holds its template's name. When the file holds only clone
+// names before that line, the run returns the parse error and no UNKNOWN: runReplayPackage judges a
+// names file only when it reads the whole file cleanly, so it does not judge the missing template
+// names.
 func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 	t.Parallel()
+	unknown := func(drawn int, pkg, schema string) string {
+		return fmt.Sprintf("run replay tests in github.com/sjawhar/legion/daemon/internal/%s: UNKNOWN: the database hook wrote %d legion_%s_test_template_ names for 1 migrated legion_%s_test templates on the %s schema", pkg, drawn, pkg, pkg, schema)
+	}
+	type drawn struct{ templates, clones int }
 	for _, tc := range []struct {
-		name        string
-		recordNames bool
-		malformed   string
-		wantError   string
+		name              string
+		migrated          bool
+		noTemplate        bool
+		store, record     drawn
+		otherPrefixByFile map[string][]string
+		malformed         string
+		wantUnknown       []string
+		wantError         string
 	}{
-		{"one package's file is empty, the other's is full", false, "",
-			"UNKNOWN: the database hook wrote 0 legion_record_test_template_ names for 1 migrated legion_record_test templates on the untouched schema"},
-		{"both packages' files are full", true, "", ""},
-		{"both packages' files are full and end with a line that is not a drawn name", true, "rollback replay database outbox_0123456789abcdef",
-			`hold "rollback replay database outbox_0123456789abcdef", which testdb.RandomName does not draw`},
+		{name: "both packages' files are empty",
+			wantUnknown: []string{unknown(0, "store", "untouched"), unknown(0, "record", "untouched")}},
+		{name: "one package's file is empty, the other's is full", store: drawn{1, 50},
+			wantUnknown: []string{unknown(0, "record", "untouched")}},
+		{name: "one package's file holds clone names and not its template's name", store: drawn{1, 50}, record: drawn{0, 500},
+			wantUnknown: []string{unknown(0, "record", "untouched")}},
+		{name: "one package's file is empty on the candidate-migrated schema", migrated: true, store: drawn{1, 0},
+			wantUnknown: []string{unknown(0, "record", "candidate-migrated")}},
+		{name: "both packages' files are full", store: drawn{1, 50}, record: drawn{1, 50}},
+		{name: "both packages' files are full on the candidate-migrated schema", migrated: true, store: drawn{1, 50}, record: drawn{1, 50}},
+		{name: "files with more template names than templates", store: drawn{2, 0}, record: drawn{3, 2}},
+		{name: "no migrated template and no name", noTemplate: true},
+		{name: "each package's file holds a template name with the other package's prefix", store: drawn{1, 0},
+			otherPrefixByFile: map[string][]string{"store": {"legion_record_test_template_0000000000000000"}, "record": {"legion_store_test_template_0000000000000001"}},
+			wantUnknown:       []string{unknown(0, "record", "untouched")}},
+		{name: "both packages' files are full and end with a line that is not a drawn name", store: drawn{1, 50}, record: drawn{1, 50},
+			malformed: "rollback replay database outbox_0123456789abcdef",
+			wantError: `hold "rollback replay database outbox_0123456789abcdef", which testdb.RandomName does not draw`},
+		{name: "each package's file holds clone names and no template name, and ends with a line that is not a drawn name", store: drawn{0, 50}, record: drawn{0, 50},
+			malformed: "rollback replay database outbox_0123456789abcdef",
+			wantError: `hold "rollback replay database outbox_0123456789abcdef", which testdb.RandomName does not draw`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			tree, build := t.TempDir(), t.TempDir()
+			tree, build, migrations := t.TempDir(), t.TempDir(), ""
+			if tc.migrated {
+				migrations = t.TempDir()
+			}
 			for _, pkg := range replayPackages {
 				short := filepath.Base(pkg)
 				if err := os.MkdirAll(filepath.Join(tree, strings.TrimPrefix(pkg, replayModule)), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				script := "#!/bin/sh\n"
-				if short == "store" || tc.recordNames {
-					script += "printf '%s\\n' legion_" + short + "_test_template_0000000000000000"
-					for i := range 50 {
-						script += fmt.Sprintf(" legion_%s_test_%016x", short, i+1)
-					}
-					script += ` >> "$` + replayDatabases + `"` + "\n"
+				names := map[string]drawn{"store": tc.store, "record": tc.record}[short]
+				var file []string
+				for i := range names.templates {
+					file = append(file, fmt.Sprintf("legion_%s_test_template_%016x", short, i))
 				}
+				for i := range names.clones {
+					file = append(file, fmt.Sprintf("legion_%s_test_%016x", short, i+1))
+				}
+				file = append(file, tc.otherPrefixByFile[short]...)
 				if tc.malformed != "" {
-					script += "printf '%s\\n' '" + tc.malformed + `' >> "$` + replayDatabases + `"` + "\n"
+					file = append(file, tc.malformed)
 				}
-				script += "echo 'testdb: migrated template legion_" + short + "_test in 1.2s'\n" +
-					"echo '=== RUN   TestOldRead'\necho '--- PASS: TestOldRead (0.00s)'\necho PASS\n"
+				script := "#!/bin/sh\n"
+				if len(file) > 0 {
+					script += "printf '%s\\n' '" + strings.Join(file, "' '") + `' >> "$` + replayDatabases + `"` + "\n"
+				}
+				if !tc.noTemplate {
+					script += "echo 'testdb: migrated template legion_" + short + "_test in 1.2s'\n"
+				}
+				script += "echo '=== RUN   TestOldRead'\necho '--- PASS: TestOldRead (0.00s)'\necho PASS\n"
 				if err := testexec.WriteFile(filepath.Join(build, short+".test"), []byte(script), 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}
-			suite, err := runReplayTests(io.Discard, tree, build, "", "", 0)
-			if tc.wantError == "" && err != nil || tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
-				t.Errorf("runReplayTests = %v, want it to hold %q", err, tc.wantError)
+			suite, err := runReplayTests(io.Discard, tree, build, "", migrations, 0, nil)
+			switch {
+			case tc.wantError != "":
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || strings.Contains(err.Error(), "UNKNOWN: the database hook") {
+					t.Errorf("runReplayTests = %v, want it to hold %q and no UNKNOWN about the hook", err, tc.wantError)
+				}
+			case len(tc.wantUnknown) > 0:
+				var lines []string
+				if err != nil {
+					lines = strings.Split(err.Error(), "\n")
+				}
+				if want := slices.Sorted(slices.Values(tc.wantUnknown)); !slices.Equal(slices.Sorted(slices.Values(lines)), want) {
+					t.Errorf("runReplayTests = %v, want exactly %q, each once", err, want)
+				}
+			case err != nil:
+				t.Errorf("runReplayTests = %v, want nil", err)
 			}
-			if want := map[bool]int{false: 51, true: 102}[tc.recordNames]; len(suite.databases) != want {
+			if want := tc.store.templates + tc.store.clones + tc.record.templates + tc.record.clones + len(tc.otherPrefixByFile["store"]) + len(tc.otherPrefixByFile["record"]); len(suite.databases) != want {
 				t.Errorf("runReplayTests read %d names, want %d", len(suite.databases), want)
 			}
 		})
+	}
+}
+
+// replayStandIn is the source of a test binary that stands in for each previous daemon package. Its
+// TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement reads the integer columns of the
+// schema it runs on and runs one subtest named <table>.<column> for each, as 49.0.0's test reads them
+// from information_schema. It fails the subtest of a column it has no write for, as that test fails on
+// a column that a newer migration adds, and the subtest of a column whose write the schema refuses.
+// Each file it reads holds names for the untouched schema or for the candidate-migrated one, which
+// LEGION_ROLLBACK_MIGRATIONS tells apart. The two old catalog assertions fail if they run.
+var replayStandIn = `package standin
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+)
+
+func names(t *testing.T, file string) []string {
+	schema := "untouched"
+	if os.Getenv("LEGION_ROLLBACK_MIGRATIONS") != "" {
+		schema = "candidate-migrated"
+	}
+	contents, err := os.ReadFile(file + "." + schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Fields(string(contents))
+}
+
+func TestOldRead(t *testing.T) {
+	fmt.Fprintln(os.Stderr, "2026/12/31 01:00:44 INFO outbox notice queued row=7 kind=goal-check issue=LEGION-7")
+	if os.Getenv("LEGION_ROLLBACK_MIGRATIONS") != "" {
+		fmt.Println(` + strconv.Quote(replayCloneLine) + `)
+	}
+}
+
+func TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement(t *testing.T) {
+	refused := map[string]bool{}
+	for _, column := range names(t, "refused") {
+		refused[column] = true
+	}
+	for _, column := range names(t, "columns") {
+		t.Run(column, func(t *testing.T) {
+			switch {
+			case column != "claims.deaths":
+				t.Fatalf("%s is an integer column of a claim write with no write in this test", column)
+			case refused[column]:
+				t.Fatalf("the schema refused the write of %s", column)
+			}
+		})
+	}
+}
+
+func TestMigrateAppliesNothingASecondTime(t *testing.T) {
+	t.Fatal("the replay ran an old catalog assertion")
+}
+
+func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
+	t.Fatal("the replay ran an old catalog assertion")
+}
+`
+
+// TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun runs replaySchemas over the replayStandIn
+// test binary. On the candidate-migrated schema the replay leaves out each subtest that names, as
+// <table>.<column>, a column that the candidate migrations add, when no subtest of that name ran on the
+// untouched schema: the previous daemon cannot know that column, and its subtest has nothing to be
+// compared with. The replay says so in its output. It still refuses a failure on a column both schemas
+// have, a subtest with no untouched result that names no column the candidate adds, and a failure on a
+// column that the candidate adds but the untouched schema already has. It runs no old catalog assertion.
+// A new failure in the store package also fails the package on the candidate-migrated schema alone, and
+// the comparison refuses that too. In each case, untouched and migrated are the store package's integer
+// columns on each schema, and refused names each column whose write the candidate-migrated schema
+// refuses.
+func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
+	t.Parallel()
+	module := t.TempDir()
+	for name, source := range map[string]string{"go.mod": "module standin\n\ngo 1.22\n", "doc.go": "package standin\n", "standin_test.go": replayStandIn} {
+		if err := os.WriteFile(filepath.Join(module, name), []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	standIn := filepath.Join(t.TempDir(), "standin.test")
+	build := exec.Command("go", "test", "-c", "-o", standIn, ".")
+	build.Dir, build.Env = module, append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off")
+	if _, err := testgo.Output(build); err != nil {
+		t.Fatalf("build the stand-in test binary: %v", err)
+	}
+	binary, err := os.ReadFile(standIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const test = replayModule + "internal/store/TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement"
+	failed := func(name string) string { return "previous daemon test failed after the candidate migrations: " + name }
+	const packageChanged = replayModule + "internal/store package failure changed after the candidate migrations"
+	unknown := func(subtest string) string { return "UNKNOWN: " + test + "/" + subtest + " has no untouched result" }
+	for _, tc := range []struct {
+		name                         string
+		untouched, migrated, refused string
+		added                        []string
+		wantRefusals                 []string
+		wantNotRun                   []string
+	}{
+		{name: "subtests named for integer columns among five columns the candidate adds",
+			untouched: "claims.deaths", migrated: "claims.deaths claims.architect_exit_streak claims.uncertain_budget",
+			added:      []string{"claims.tree_left", "claims.architect_exit_streak", "claims.operator_tree", "claims.uncertain_budget", "claims.architect_exit_step"},
+			wantNotRun: []string{"claims.architect_exit_step", "claims.architect_exit_streak", "claims.operator_tree", "claims.tree_left", "claims.uncertain_budget"}},
+		{name: "a failure on a column both schemas have",
+			untouched: "claims.deaths", migrated: "claims.deaths claims.architect_exit_streak", refused: "claims.deaths", added: []string{"claims.architect_exit_streak"},
+			wantRefusals: []string{failed(test), failed(test + "/claims.deaths"), packageChanged}, wantNotRun: []string{"claims.architect_exit_streak"}},
+		{name: "a subtest with no untouched result that names no column the candidate adds",
+			untouched: "claims.deaths", migrated: "claims.deaths claims.other", added: []string{"claims.architect_exit_streak"},
+			wantRefusals: []string{failed(test), "UNKNOWN: " + test + "/claims.other has no untouched result", packageChanged}, wantNotRun: []string{"claims.architect_exit_streak"}},
+		{name: "a failure on a column the candidate adds that the untouched schema already has",
+			untouched: "claims.deaths", migrated: "claims.deaths", refused: "claims.deaths", added: []string{"claims.deaths"},
+			wantRefusals: []string{failed(test), failed(test + "/claims.deaths"), packageChanged}},
+		{name: "no column the candidate adds", untouched: "claims.deaths", migrated: "claims.deaths"},
+		{name: "subtests whose names extend or resemble a column the candidate adds",
+			untouched: "claims.deaths", migrated: "claims.deaths claims.architect_exit_streak claims.architect_exit_streak_max old_claims.architect_exit_streak claims_architect_exit_streak",
+			added: []string{"claims.architect_exit_streak", "claims.architect_exit_step"},
+			wantRefusals: []string{failed(test), unknown("claims.architect_exit_streak_max"), unknown("old_claims.architect_exit_streak"),
+				unknown("claims_architect_exit_streak"), packageChanged},
+			wantNotRun: []string{"claims.architect_exit_step", "claims.architect_exit_streak"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tree, buildDir := t.TempDir(), t.TempDir()
+			for _, pkg := range replayPackages {
+				dir := filepath.Join(tree, strings.TrimPrefix(pkg, replayModule))
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				files := map[string]string{"columns.untouched": "", "columns.candidate-migrated": "", "refused.untouched": "", "refused.candidate-migrated": ""}
+				if filepath.Base(pkg) == "store" {
+					files["columns.untouched"], files["columns.candidate-migrated"], files["refused.candidate-migrated"] = tc.untouched, tc.migrated, tc.refused
+				}
+				for name, contents := range files {
+					if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := testexec.WriteFile(filepath.Join(buildDir, filepath.Base(pkg)+".test"), binary, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out strings.Builder
+			err := replaySchemas(&out, "v49.0.0", tree, buildDir, "", filepath.Join(tree, "migrations"), 2, tc.added)
+			var refusals []string
+			if err != nil {
+				for line := range strings.SplitSeq(err.Error(), "\n") {
+					if line != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "--- ") &&
+						!strings.HasPrefix(line, "untouched: ") && !strings.HasPrefix(line, "migrated: ") {
+						refusals = append(refusals, line)
+					}
+				}
+			}
+			if !slices.Equal(slices.Sorted(slices.Values(refusals)), slices.Sorted(slices.Values(tc.wantRefusals))) {
+				t.Errorf("replaySchemas refused %q, want %q\nerror: %v", refusals, tc.wantRefusals, err)
+			}
+			for _, column := range tc.wantNotRun {
+				want := "Left out on the candidate-migrated schema: any subtest named " + column + " one level below a test; the candidate migrations add that column, and no subtest of that name ran on the untouched v49.0.0 schema\n"
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("output does not say %q:\n%s", want, out.String())
+				}
+			}
+			if got := strings.Count(out.String(), "Left out on the candidate-migrated schema: "); got != len(tc.wantNotRun) {
+				t.Errorf("output names %d left-out subtests, want %d:\n%s", got, len(tc.wantNotRun), out.String())
+			}
+			if strings.Contains(out.String(), "the replay ran an old catalog assertion") {
+				t.Errorf("the replay ran an old catalog assertion:\n%s", out.String())
+			}
+		})
+	}
+}
+
+// TestAddedColumnsNamesEachTableColumnANewMigrationAdds reads the columns that a migration adds, as
+// the names that an old test gives its subtests: <table>.<column>, whatever schema the statement names.
+func TestAddedColumnsNamesEachTableColumnANewMigrationAdds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, sql string
+		want      []string
+	}{
+		{"#19287's migration, two columns in one statement",
+			"alter table claims\n  add column architect_exit_streak integer not null default 0,\n  add column architect_exit_step text not null default '';\n",
+			[]string{"claims.architect_exit_streak", "claims.architect_exit_step"}},
+		{"two statements", "alter table claims add column operator_tree boolean;\nalter table claims add column tree_left boolean;\n",
+			[]string{"claims.operator_tree", "claims.tree_left"}},
+		{"a schema-qualified table and IF NOT EXISTS", "alter table if exists public.claims add column if not exists tree_left boolean;",
+			[]string{"claims.tree_left"}},
+		{"a new table's columns and not its constraints", "create table if not exists public.goal_notes (id bigint primary key, body text not null, unique (id, body));",
+			[]string{"goal_notes.id", "goal_notes.body"}},
+		{"an attribute of a composite type", "alter type claim_state add attribute reason text;", nil},
+		{"statements that add no column",
+			"alter table claims drop column deaths;\nalter table claims rename column step to stage;\nalter table claims alter column deaths set default 0;\ncreate index claims_deaths on claims (deaths);\n",
+			nil},
+		{"SQL the parser refuses", "alter table claims add column (;", nil},
+	} {
+		if got := addedColumns(tc.sql); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: addedColumns = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 
@@ -2123,6 +2746,28 @@ func probeRecord(sql string, previous ...string) acceptedMigration {
 		findings: []string{probeTriggerFinding, probeForeignKeyFinding}, reason: "the probe's audit"}
 }
 
+var probeMigrations = []migrations.Migration{{Version: 20990101000000, Name: "20990101000000_probe.up.sql", SQL: probeSQL}}
+
+const (
+	thisCommit = "the migrations this commit embeds"
+	probeOnly  = "the probe's migration"
+)
+
+func recordMismatches(from string, all []migrations.Migration, record acceptedMigration) []string {
+	i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == record.version })
+	if i < 0 {
+		return []string{fmt.Sprintf("record %d names a version not in %s", record.version, from)}
+	}
+	var problems []string
+	if path := daemon + "/internal/store/migrations/" + all[i].Name; path != record.path {
+		problems = append(problems, fmt.Sprintf("record %d names %s, want %s", record.version, record.path, path))
+	}
+	if sum := fileSum(all[i].SQL); sum != record.fileSHA256 {
+		problems = append(problems, fmt.Sprintf("record %d holds SHA-256 %s, want %s, the SHA-256 of %s in %s", record.version, record.fileSHA256, sum, all[i].Name, from))
+	}
+	return problems
+}
+
 func useRecords(t *testing.T, records ...acceptedMigration) {
 	t.Helper()
 	shipped := acceptedMigrations
@@ -2149,7 +2794,7 @@ func TestARecordAcceptsTheRefusalsOfTheExactMigrationItNames(t *testing.T) {
 	gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL})
 	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
 	var out strings.Builder
-	if err := check(&out, "HEAD~1", "HEAD", false); err != nil {
+	if err := check(&out, "HEAD~1", "HEAD", runStandalone); err != nil {
 		t.Errorf("check = %v, want the record to accept every refusal of %s", err, recordedProbe)
 	}
 	for _, accepted := range acceptedProbeRefusals {
@@ -2159,7 +2804,7 @@ func TestARecordAcceptsTheRefusalsOfTheExactMigrationItNames(t *testing.T) {
 	}
 	t.Setenv("LEGION_TEST_PG_DSN", "")
 	const replay = "rollback replay requires an isolated PostgreSQL server"
-	if err := check(io.Discard, "HEAD~1", "HEAD", true); err == nil || !strings.Contains(err.Error(), replay) {
+	if err := check(io.Discard, "HEAD~1", "HEAD", runWithReplay); err == nil || !strings.Contains(err.Error(), replay) {
 		t.Errorf("check -replay = %v, want it to reach the replay, which stops with %q", err, replay)
 	}
 }
@@ -2172,7 +2817,7 @@ func TestARecordDoesNotAcceptAMigrationWithOneChangedByte(t *testing.T) {
 	gitRepository(t, claimsReader, map[string]string{recordedProbe: changed})
 	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
 	var out strings.Builder
-	err := check(&out, "HEAD~1", "HEAD", false)
+	err := check(&out, "HEAD~1", "HEAD", runStandalone)
 	assertProbeRefused(t, out.String(), err)
 	if want := "record 20990101000000 does not accept " + recordedProbe + ": its SHA-256 at the candidate is " + fileSum(changed); !strings.Contains(out.String(), want) {
 		t.Errorf("output = %q, want %q", out.String(), want)
@@ -2188,7 +2833,7 @@ func TestASecondMigrationsRefusalStillStopsTheCheck(t *testing.T) {
 	gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL, second: "alter table claims add column boot_relaunch_owed boolean not null;\n"})
 	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
 	var out strings.Builder
-	err := check(&out, "HEAD~1", "HEAD", false)
+	err := check(&out, "HEAD~1", "HEAD", runStandalone)
 	if want := second + ": adds a required column public.claims.boot_relaunch_owed without a non-null default"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("check = %v, want the second migration's refusal %q", err, want)
 	}
@@ -2220,7 +2865,7 @@ func TestARecordWhoseFileTheCandidateLacksFailsOnlyAReleaseOfMain(t *testing.T) 
 	if want := "candidate " + commitAt(t, "HEAD") + " is not a release of main"; !strings.Contains(out.String(), want) {
 		t.Errorf("output = %q, want %q", out.String(), want)
 	}
-	if err := check(io.Discard, "HEAD~1", "HEAD", false); err != nil {
+	if err := check(io.Discard, "HEAD~1", "HEAD", runStandalone); err != nil {
 		t.Errorf("check = %v, want nil: the record is ignored", err)
 	}
 }
@@ -2238,7 +2883,7 @@ func TestARecordWhosePathTheCandidateHoldsAsADirectoryFailsOnlyAReleaseOfMain(t 
 	if err := checkRecords(io.Discard, "HEAD", false); err != nil {
 		t.Errorf("checkRecords for another build = %v, want nil", err)
 	}
-	if err := check(io.Discard, "HEAD~1", "HEAD", false); err != nil {
+	if err := check(io.Discard, "HEAD~1", "HEAD", runStandalone); err != nil {
 		t.Errorf("check = %v, want nil: the record is ignored", err)
 	}
 }
@@ -2253,38 +2898,54 @@ func TestTheSameCandidateMigrationAgainstAnUnqualifiedPreviousCommitRefuses(t *t
 	audited := commitAt(t, "HEAD~1")
 	useRecords(t, probeRecord(probeSQL, audited))
 	var out strings.Builder
-	err := check(&out, "HEAD~2", "HEAD", false)
+	err := check(&out, "HEAD~2", "HEAD", runStandalone)
 	assertProbeRefused(t, out.String(), err)
 	if want := "record 20990101000000 does not accept " + recordedProbe + " against previous commit " + commitAt(t, "HEAD~2") + ": its audit read only " + audited; !strings.Contains(out.String(), want) {
 		t.Errorf("output = %q, want %q", out.String(), want)
 	}
-	if err := check(io.Discard, "HEAD~1", "HEAD", false); err != nil {
+	if err := check(io.Discard, "HEAD~1", "HEAD", runStandalone); err != nil {
 		t.Errorf("check against the audited commit = %v, want it to pass", err)
 	}
 }
 
-// TestTheShippedRecordMatchesItsMigrationAtThisCommit reads the migration each compiled-in record
-// names from the migrations this commit embeds: its path and SHA-256 are the record's.
-func TestTheShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
+// TestEachShippedRecordMatchesItsMigrationAtThisCommit reads the migration each compiled-in record
+// names from the migrations this commit embeds: its path and SHA-256 are the record's. accepted.go may
+// hold no record, so the test also compares the probe's record with the probe's migration, which it
+// matches, and that record with another version, path or SHA-256, which the comparison must each refuse.
+func TestEachShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(acceptedMigrations) == 0 {
-		t.Fatal("no compiled-in record, want the record of 20261230032324_taskway_runs_and_turn_ends")
-	}
+	t.Logf("compiled-in records: %d", len(acceptedMigrations))
 	for _, record := range acceptedMigrations {
-		i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == record.version })
-		if i < 0 {
-			t.Errorf("record %d names a version this commit does not embed", record.version)
-			continue
+		for _, problem := range recordMismatches(thisCommit, all, record) {
+			t.Error(problem)
 		}
-		if path := daemon + "/internal/store/migrations/" + all[i].Name; path != record.path {
-			t.Errorf("record %d names %s, want %s", record.version, record.path, path)
+	}
+	const copied = daemon + "/internal/store/migrations/20990101000002_probe_copy.up.sql"
+	t.Run("the probe record", func(t *testing.T) {
+		if problems := recordMismatches(probeOnly, probeMigrations, probeRecord(probeSQL)); len(problems) > 0 {
+			t.Errorf("mismatches = %q, want none", problems)
 		}
-		if sum := fileSum(all[i].SQL); sum != record.fileSHA256 {
-			t.Errorf("record %d holds SHA-256 %s, want %s, the SHA-256 of %s at this commit", record.version, record.fileSHA256, sum, all[i].Name)
-		}
+	})
+	for _, tc := range []struct {
+		name   string
+		change func(*acceptedMigration)
+		want   string
+	}{
+		{"another version", func(r *acceptedMigration) { r.version = 20990101000001 }, "record 20990101000001 names a version not in " + probeOnly},
+		{"another path", func(r *acceptedMigration) { r.path = copied }, "record 20990101000000 names " + copied + ", want " + recordedProbe},
+		{"another SHA-256", func(r *acceptedMigration) { r.fileSHA256 = fileSum(probeSQL + "\n") }, "record 20990101000000 holds SHA-256 " + fileSum(probeSQL+"\n") + ", want " + fileSum(probeSQL)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := probeRecord(probeSQL)
+			tc.change(&record)
+			problems := recordMismatches(probeOnly, probeMigrations, record)
+			if len(problems) != 1 || !strings.HasPrefix(problems[0], tc.want) {
+				t.Errorf("mismatches = %q, want %q", problems, tc.want)
+			}
+		})
 	}
 }
 
@@ -2312,7 +2973,7 @@ func TestARecordAcceptsOnlyTheFindingsItLists(t *testing.T) {
 			sql := probeSQL + tc.extra
 			gitRepository(t, claimsReader, map[string]string{recordedProbe: sql})
 			useRecords(t, probeRecord(sql, commitAt(t, "HEAD~1")))
-			err := check(io.Discard, "HEAD~1", "HEAD", false)
+			err := check(io.Discard, "HEAD~1", "HEAD", runStandalone)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("check = %v, want the refusal %q", err, tc.want)
 			}
@@ -2320,35 +2981,44 @@ func TestARecordAcceptsOnlyTheFindingsItLists(t *testing.T) {
 	}
 }
 
-// TestTheShippedRecordAcceptsEachOfItsSixFindingsOnce runs check, with -replay, on a candidate that
-// adds the taskway migration as this commit embeds it, with the shipped record and a previous commit
-// whose daemon reads claims. The record accepts the four triggers and the two foreign keys, each on a
-// line of its own, and the check goes on to the replay.
-func TestTheShippedRecordAcceptsEachOfItsSixFindingsOnce(t *testing.T) {
+// TestEachShippedRecordAcceptsEachOfItsFindingsOnce runs check, with -replay, on a candidate that adds
+// a record's migration, with that record alone and a previous commit whose daemon reads claims. For a
+// compiled-in record the migration is the one this commit embeds; for the probe's record it is probeSQL.
+// The record accepts each finding it lists, each on a line of its own, and the check goes on to the
+// replay. The test runs for each compiled-in record and for the probe's record, whose two findings are
+// the probe's trigger and foreign key, so it still runs a record while accepted.go holds none.
+func TestEachShippedRecordAcceptsEachOfItsFindingsOnce(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(acceptedMigrations) != 1 {
-		t.Fatalf("compiled-in records = %d, want the one record of 20261230032324_taskway_runs_and_turn_ends", len(acceptedMigrations))
+	run := func(t *testing.T, from string, list []migrations.Migration, record acceptedMigration) {
+		i := slices.IndexFunc(list, func(m migrations.Migration) bool { return m.Version == record.version })
+		if i < 0 {
+			t.Fatalf("record %d names a version not in %s", record.version, from)
+		}
+		path := daemon + "/internal/store/migrations/" + list[i].Name
+		if record.path != path {
+			t.Fatalf("record %d names %s, want %s, its file in %s", record.version, record.path, path, from)
+		}
+		gitRepository(t, claimsReader, map[string]string{path: list[i].SQL})
+		record.previous = []string{commitAt(t, "HEAD~1")}
+		useRecords(t, record)
+		t.Setenv("LEGION_TEST_PG_DSN", "")
+		var out strings.Builder
+		err := check(&out, "HEAD~1", "HEAD", runWithReplay)
+		if replay := "rollback replay requires an isolated PostgreSQL server in LEGION_TEST_PG_DSN"; err == nil || err.Error() != replay {
+			t.Errorf("check -replay = %v, want only the replay's own refusal %q", err, replay)
+		}
+		if got, want := strings.Count(out.String(), "\naccepted by record: "+record.reason+"\n"), len(record.findings); got != want {
+			t.Errorf("accepted findings = %d, want %d, each finding the record lists on a line of its own; output %q", got, want, out.String())
+		}
 	}
-	record := acceptedMigrations[0]
-	i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == record.version })
-	if i < 0 {
-		t.Fatalf("record %d names a version this commit does not embed", record.version)
+	t.Logf("compiled-in records: %d", len(acceptedMigrations))
+	for _, record := range acceptedMigrations {
+		t.Run(fmt.Sprintf("compiled-in record %d", record.version), func(t *testing.T) { run(t, thisCommit, all, record) })
 	}
-	gitRepository(t, claimsReader, map[string]string{record.path: all[i].SQL})
-	record.previous = []string{commitAt(t, "HEAD~1")}
-	useRecords(t, record)
-	t.Setenv("LEGION_TEST_PG_DSN", "")
-	var out strings.Builder
-	err = check(&out, "HEAD~1", "HEAD", true)
-	if replay := "rollback replay requires an isolated PostgreSQL server in LEGION_TEST_PG_DSN"; err == nil || err.Error() != replay {
-		t.Errorf("check -replay = %v, want only the replay's own refusal %q", err, replay)
-	}
-	if got := strings.Count(out.String(), "\naccepted by record: "+record.reason+"\n"); got != 6 {
-		t.Errorf("accepted findings = %d, want 6: the four triggers and the two foreign keys, each on a line of its own; output %q", got, out.String())
-	}
+	t.Run("the probe record", func(t *testing.T) { run(t, probeOnly, probeMigrations, probeRecord(probeSQL)) })
 }
 
 // TestARecordDoesNotAcceptItsBytesUnderAnotherName runs check on a candidate that adds the recorded
@@ -2357,7 +3027,7 @@ func TestARecordDoesNotAcceptItsBytesUnderAnotherName(t *testing.T) {
 	const copied = daemon + "/internal/store/migrations/20990101000002_probe_copy.up.sql"
 	gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL, copied: probeSQL})
 	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
-	err := check(io.Discard, "HEAD~1", "HEAD", false)
+	err := check(io.Discard, "HEAD~1", "HEAD", runStandalone)
 	for _, want := range []string{"migration " + copied + ": cannot classify migration statement: create trigger probe_fence", copied + ": public.probe adds a FOREIGN KEY"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("check = %v, want the refusal %q", err, want)
@@ -2404,7 +3074,7 @@ func TestASecondMigrationsClassificationRefusalStillStopsTheCheck(t *testing.T) 
 		second: "create trigger probe_second_fence after insert on probe for each row execute function probe_fence();\n"})
 	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
 	var out strings.Builder
-	err := check(&out, "HEAD~1", "HEAD", false)
+	err := check(&out, "HEAD~1", "HEAD", runStandalone)
 	if want := "migration " + second + ": cannot classify migration statement: create trigger probe_second_fence"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("check = %v, want the second migration's refusal %q", err, want)
 	}
@@ -2420,17 +3090,25 @@ func TestASecondMigrationsClassificationRefusalStillStopsTheCheck(t *testing.T) 
 
 // TestARecordDoesNotAcceptItsOwnFilesIndexRefusal runs check without -replay on a recorded migration
 // that also creates an index. The record accepts the two findings it lists, and the index refusal stands.
+// A static run of the same check passes and leaves the index to the replay.
 func TestARecordDoesNotAcceptItsOwnFilesIndexRefusal(t *testing.T) {
 	sql := probeSQL + "create index probe_claim on probe (claim_token);\n"
 	gitRepository(t, claimsReader, map[string]string{recordedProbe: sql})
 	useRecords(t, probeRecord(sql, commitAt(t, "HEAD~1")))
 	var out strings.Builder
-	err := check(&out, "HEAD~1", "HEAD", false)
+	err := check(&out, "HEAD~1", "HEAD", runStandalone)
 	if want := "requires PostgreSQL replay to prove column bounds in the previous release"; err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "probe_claim") {
 		t.Errorf("check = %v, want the index refusal of probe_claim %q", err, want)
 	}
 	if got := strings.Count(out.String(), "\naccepted by record: the probe's audit\n"); got != 2 {
 		t.Errorf("accepted findings = %d, want 2; output %q", got, out.String())
+	}
+	out.Reset()
+	if err := check(&out, "HEAD~1", "HEAD", runStatic); err != nil {
+		t.Errorf("check --static = %v, want a pass that leaves the index of probe_claim to the replay", err)
+	}
+	if want := "\nneeds the replay: migration " + recordedProbe + ": B-tree index probe_claim on public.probe requires PostgreSQL replay"; !strings.Contains(out.String(), want) {
+		t.Errorf("check --static output = %q, want %q", out.String(), want)
 	}
 }
 
@@ -2441,7 +3119,7 @@ func TestARecordWhoseFileIsNotNewDoesNotFailTheCheck(t *testing.T) {
 	gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL},
 		map[string]string{daemon + "/internal/store/migrations/20990101000001_probe_note.up.sql": "create table probe_note (note text);\n"})
 	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
-	if err := check(io.Discard, "HEAD~1", "HEAD", false); err != nil {
+	if err := check(io.Discard, "HEAD~1", "HEAD", runStandalone); err != nil {
 		t.Errorf("check = %v, want a pass: the candidate holds the recorded file, which is not new", err)
 	}
 }
@@ -2453,7 +3131,7 @@ func TestARecordDoesNotAcceptItsTriggerNameOnAnotherTable(t *testing.T) {
 		"create trigger probe_fence after insert on probe_copy for each row execute function probe_fence();\n"
 	gitRepository(t, claimsReader, map[string]string{recordedProbe: sql})
 	useRecords(t, probeRecord(sql, commitAt(t, "HEAD~1")))
-	err := check(io.Discard, "HEAD~1", "HEAD", false)
+	err := check(io.Discard, "HEAD~1", "HEAD", runStandalone)
 	if want := "cannot classify migration statement: create trigger probe_fence after insert on probe_copy"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("check = %v, want the refusal %q", err, want)
 	}
@@ -2466,7 +3144,7 @@ func TestARecordDoesNotAcceptAForeignKeyToAnotherColumnOfItsTable(t *testing.T) 
 		"create trigger probe_fence after insert on probe for each row execute function probe_fence();\n"
 	gitRepository(t, claimsReader, map[string]string{recordedProbe: sql})
 	useRecords(t, probeRecord(sql, commitAt(t, "HEAD~1")))
-	err := check(io.Discard, "HEAD~1", "HEAD", false)
+	err := check(io.Discard, "HEAD~1", "HEAD", runStandalone)
 	if want := "public.probe adds a FOREIGN KEY referencing public.claims"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("check = %v, want the refusal %q", err, want)
 	}
@@ -2564,7 +3242,7 @@ func TestEachRefusedStatementPrintsItsRecordFinding(t *testing.T) {
 	}
 	gitRepository(t, claimsReader, map[string]string{taskFencePath: taskFenceSQL})
 	useRecords(t)
-	err := check(io.Discard, "HEAD~1", "HEAD", false)
+	err := check(io.Discard, "HEAD~1", "HEAD", runStandalone)
 	for _, want := range []string{
 		"cannot classify migration statement: -- 20261231045510_task_fence_triggers.up.sql",
 		"set local lock_timeout = '500ms';\nrecord finding: " + taskFenceSetFinding + "\n",
@@ -2583,7 +3261,7 @@ func TestARecordAcceptsTheTaskFenceStatementsByTheirFindings(t *testing.T) {
 	gitRepository(t, claimsReader, map[string]string{taskFencePath: taskFenceSQL})
 	useRecords(t, taskFenceRecord(taskFenceSQL, commitAt(t, "HEAD~1")))
 	var out strings.Builder
-	if err := check(&out, "HEAD~1", "HEAD", false); err != nil {
+	if err := check(&out, "HEAD~1", "HEAD", runStandalone); err != nil {
 		t.Errorf("check = %v, want the record to accept both statements", err)
 	}
 	for _, finding := range []string{taskFenceSetFinding, taskFenceDoFinding} {
@@ -2614,7 +3292,7 @@ func TestARecordOfTwoFindingsDoesNotAcceptAnotherStatement(t *testing.T) {
 			gitRepository(t, claimsReader, map[string]string{taskFencePath: tc.sql})
 			useRecords(t, taskFenceRecord(tc.sql, commitAt(t, "HEAD~1")))
 			var out strings.Builder
-			err := check(&out, "HEAD~1", "HEAD", false)
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("check = %v, want the refusal %q", err, tc.want)
 			}
@@ -2719,18 +3397,22 @@ func TestOnlyARefusedStatementThatCanOutlastItsMigrationReachesTheNext(t *testin
 // record of its own: a record of the second migration that lists its ALTER TABLE statement's finding
 // accepts it. A CHECK the evaluator reads as false for its default stays refused with no finding,
 // also under that record of its exact file. After a SET, which ends with its migration, #18041's
-// CHECK passes.
+// CHECK passes. A column of a type that can be a domain refuses like a DO block, since the domain's
+// CHECK runs when PostgreSQL adds the column.
 func TestALastingRefusalOfOneMigrationRefusesALaterMigrationsCheck(t *testing.T) {
 	const first = daemon + "/internal/store/migrations/20990101000000_probe_first.up.sql"
 	const second = daemon + "/internal/store/migrations/20990101000001_probe_links_seq.up.sql"
 	const addColumn = "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0);"
 	const addFalse = "alter table issues add column links_seq bigint not null default -1 check (links_seq >= 0);"
 	const do = "do $$ begin end $$;"
+	const domain = "alter table issues add column probe_positive public.positive_int;"
 	doFinding := "DO sha256:" + fileSum(do)
-	refused := func(alter string) string {
-		return second + ": adds a CHECK constraint to public.issues.links_seq after the refused statement " + doFinding + " in " + first +
+	domainFinding := "ALTER TABLE sha256:" + fileSum(domain)
+	refusedAfter := func(finding, alter string) string {
+		return second + ": adds a CHECK constraint to public.issues.links_seq after the refused statement " + finding + " in " + first +
 			", which can change how PostgreSQL reads the CHECK\nrecord finding: ALTER TABLE sha256:" + fileSum(alter)
 	}
+	refused := func(alter string) string { return refusedAfter(doFinding, alter) }
 	falseForDefault := second + ": adds a CHECK constraint to public.issues.links_seq that is false for its default -1"
 	for _, tc := range []struct {
 		name, statement, finding, alter string
@@ -2743,6 +3425,7 @@ func TestALastingRefusalOfOneMigrationRefusesALaterMigrationsCheck(t *testing.T)
 		{"a DO block, and a CHECK the evaluator reads as false", do, doFinding, addFalse, false, false, falseForDefault},
 		{"a DO block, and a record of a CHECK the evaluator reads as false", do, doFinding, addFalse, true, false, falseForDefault},
 		{"a SET", "set local lock_timeout = '1s';", "SET sha256:" + fileSum("set local lock_timeout = '1s';"), addColumn, false, false, ""},
+		{"a column of a type that can be a domain", domain, domainFinding, addColumn, false, false, refusedAfter(domainFinding, addColumn)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gitRepository(t, claimsReader, map[string]string{first: tc.statement + "\n", second: tc.alter + "\n"})
@@ -2768,7 +3451,7 @@ func TestALastingRefusalOfOneMigrationRefusesALaterMigrationsCheck(t *testing.T)
 			}
 			useRecords(t, records...)
 			var out strings.Builder
-			err := check(&out, "HEAD~1", "HEAD", false)
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
 			if tc.want == "" {
 				if err != nil {
 					t.Errorf("check = %v, want it to pass; output %q", err, out.String())
@@ -2806,7 +3489,7 @@ func TestARecordWithAnEmptyFindingDoesNotAcceptAChangeWithoutOne(t *testing.T) {
 	useRecords(t, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(sql), previous: []string{commitAt(t, "HEAD~1")},
 		findings: []string{""}, reason: "the probe's audit"})
 	var out strings.Builder
-	err := check(&out, "HEAD~1", "HEAD", false)
+	err := check(&out, "HEAD~1", "HEAD", runStandalone)
 	if want := "requires a non-null value for public.claims.session_agent"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("check = %v, want the refusal %q", err, want)
 	}
@@ -2844,7 +3527,7 @@ func TestAStatementsFindingCoversItsExactText(t *testing.T) {
 func TestUnrecordedRefusalsPrintTheirFindings(t *testing.T) {
 	gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL})
 	useRecords(t)
-	err := check(io.Discard, "HEAD~1", "HEAD", false)
+	err := check(io.Discard, "HEAD~1", "HEAD", runStandalone)
 	for _, want := range []*regexp.Regexp{
 		regexp.MustCompile(`public\.probe adds a FOREIGN KEY referencing public\.claims[^\n]*\nrecord finding: ` + regexp.QuoteMeta(probeForeignKeyFinding) + `(\n|$)`),
 		regexp.MustCompile(`create trigger probe_fence [^\n]*\nrecord finding: ` + regexp.QuoteMeta(probeTriggerFinding) + `(\n|$)`),
@@ -2911,7 +3594,7 @@ func TestNoRecordAcceptsAStatementThatChangesTheSearchPath(t *testing.T) {
 			useRecords(t, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(tc.sql + "\n"), previous: []string{commitAt(t, "HEAD~1")},
 				findings: []string{tc.kind + " sha256:" + fileSum(tc.sql)}, reason: "the probe's audit"})
 			var out strings.Builder
-			err := check(&out, "HEAD~1", "HEAD", false)
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
 			if tc.reason == "" {
 				if err != nil || !strings.Contains(out.String(), "\naccepted by record: the probe's audit\n") {
 					t.Errorf("check = %v with output %q, want the record to accept the statement", err, out.String())
@@ -2968,7 +3651,7 @@ func TestNoRecordAcceptsAStatementThatAddsAnInheritanceChildOrAPartition(t *test
 			useRecords(t, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(tc.sql + "\n"), previous: []string{commitAt(t, "HEAD~1")},
 				findings: []string{tc.kind + " sha256:" + fileSum(tc.sql)}, reason: "the probe's audit"})
 			var out strings.Builder
-			err := check(&out, "HEAD~1", "HEAD", false)
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
 			if tc.reason == "" {
 				if err != nil || !strings.Contains(out.String(), "\naccepted by record: the probe's audit\n") {
 					t.Errorf("check = %v with output %q, want the record to accept the statement", err, out.String())
@@ -3038,7 +3721,7 @@ func TestNoRecordAcceptsADefaultChangeOfAColumnWithAnAddedCheck(t *testing.T) {
 			}
 			useRecords(t, records...)
 			var out strings.Builder
-			err := check(&out, "HEAD~1", "HEAD", false)
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
 			if tc.want == "" {
 				if err != nil || !strings.Contains(out.String(), "\naccepted by record: the probe's audit of 20990101000000_probe_first.up.sql\n") {
 					t.Errorf("check = %v with output %q, want the record to accept the statement", err, out.String())
@@ -3066,17 +3749,20 @@ func TestNoRecordAcceptsADefaultChangeOfAColumnWithAnAddedCheck(t *testing.T) {
 // and a record accepts it too, by its own finding alone. A RESTART changes the values, a CHECK that
 // reads another column stays a refusal of its own, and so does a required generated column, whose
 // expression can give NULL, so no record accepts any of these.
+// A case's listed is the number of statements, from the first, whose findings the record lists,
+// and 0 lists the finding of each statement.
 func TestARecordAcceptsACheckOnAnIdentityOrGeneratedColumnByItsStatementsFinding(t *testing.T) {
 	const identity = "alter table issues add column links_seq bigint generated by default as identity (minvalue -1 start with 1) check (links_seq >= 0);"
 	const restart = "alter table issues alter column links_seq restart with -1;"
 	const setGenerated = "alter table issues alter column links_seq set generated always;"
 	for _, tc := range []struct {
 		name, sql, want string
-		listed          int // the number of statements, from the first, whose findings the record lists; 0 for each
+		listed          int
 	}{
 		{"identity column", identity, "", 0},
 		{"required identity column", "alter table issues add column links_seq bigint not null generated by default as identity check (links_seq >= 0);", "", 0},
 		{"stored generated column", "alter table issues add column links_seq bigint generated always as (1) stored check (links_seq >= 0);", "", 0},
+		{"identity column whose CHECK is false for NULL, which its sequence never gives", "alter table issues add column links_seq bigint generated by default as identity check (links_seq is not null);", "", 0},
 		{"identity column, then SET GENERATED", identity + "\n" + setGenerated, "", 0},
 		{"identity column, then SET GENERATED, under a record of the first statement alone", identity + "\n" + setGenerated, "cannot classify migration statement: " + setGenerated, 1},
 		{"identity column, then RESTART", identity + "\n" + restart, "changes how PostgreSQL fills public.issues.links_seq in a row whose insert leaves it out, and the CHECK that this migration adds to that column was read for how PostgreSQL filled it when it was added, so no record can accept it: " + restart, 0},
@@ -3094,7 +3780,7 @@ func TestARecordAcceptsACheckOnAnIdentityOrGeneratedColumnByItsStatementsFinding
 			useRecords(t, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(tc.sql + "\n"), previous: []string{commitAt(t, "HEAD~1")},
 				findings: findings, reason: "the probe's audit"})
 			var out strings.Builder
-			err := check(&out, "HEAD~1", "HEAD", false)
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
 			if tc.want == "" {
 				if err != nil || !strings.Contains(out.String(), "\naccepted by record: the probe's audit\n") {
 					t.Errorf("check = %v with output %q, want the record to accept the migration", err, out.String())
@@ -3114,6 +3800,10 @@ func TestARecordAcceptsACheckOnAnIdentityOrGeneratedColumnByItsStatementsFinding
 // it checks only against the rows the table holds, so the refusal has the statement's finding, which
 // a record's audit of the type can accept. A type change of a column the candidate adds stays a
 // refusal no record can accept, whatever the column's default.
+// A record of the CREATE DOMAIN alone accepts a column of a built-in type name after a domain of
+// that name in pg_temp: a type in pg_temp is the only one PostgreSQL finds before pg_catalog's, and
+// when the migration's session ends, PostgreSQL drops it with each column of that type, so no
+// previous daemon inserts into such a column.
 func TestARecordAcceptsAColumnOfATypeThatCanBeADomainByItsStatementsFinding(t *testing.T) {
 	const domain = "alter table issues add column links_seq public.positive_int default 0;"
 	const narrow = "alter table issues alter column links_seq type varchar(2);"
@@ -3146,9 +3836,6 @@ func TestARecordAcceptsAColumnOfATypeThatCanBeADomainByItsStatementsFinding(t *t
 		{"two columns of types that can be domains, with no record", two, nil,
 			"adds public.issues.x of type positive_int, public.issues.y of type public.positive_int, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it\nrecord finding: ALTER TABLE sha256:" + fileSum(two)},
 		{"two columns of types that can be domains, under one record of their statement's finding", two, []string{"ALTER TABLE sha256:" + fileSum(two)}, ""},
-		// A type in pg_temp is the only one PostgreSQL finds before pg_catalog's, and when the migration's
-		// session ends, PostgreSQL drops it with each column of that type, so no previous daemon inserts
-		// into such a column.
 		{"a column of a built-in type name after a DO block, under a record of the DO alone", doBlock + "\n" + builtin, []string{"DO sha256:" + fileSum(doBlock)}, ""},
 		{"a column of a built-in type name after a domain of that name in pg_temp, under a record of the CREATE DOMAIN alone", tempDomain + "\n" + builtin,
 			[]string{"CREATE DOMAIN sha256:" + fileSum(tempDomain)}, ""},
@@ -3161,7 +3848,7 @@ func TestARecordAcceptsAColumnOfATypeThatCanBeADomainByItsStatementsFinding(t *t
 					findings: tc.findings, reason: "the probe's audit"})
 			}
 			var out strings.Builder
-			err := check(&out, "HEAD~1", "HEAD", false)
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
 			if tc.want == "" {
 				if err != nil || !strings.Contains(out.String(), "\naccepted by record: the probe's audit\n") {
 					t.Errorf("check = %v with output %q, want the record to accept the migration", err, out.String())
@@ -3226,11 +3913,925 @@ func TestOnlyAnExplainThatRunsItsStatementShadowsATypeName(t *testing.T) {
 func TestTheReplayRunsForACandidateWhoseOnlyNewMigrationIsAnAcceptedCheck(t *testing.T) {
 	gitRepository(t, claimsReader, map[string]string{recordedProbe: "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0);\n"})
 	useRecords(t)
-	if err := check(io.Discard, "HEAD~1", "HEAD", false); err != nil {
+	if err := check(io.Discard, "HEAD~1", "HEAD", runStandalone); err != nil {
 		t.Fatalf("check = %v, want it to pass", err)
 	}
 	t.Setenv("LEGION_TEST_PG_DSN", "")
-	if err, want := check(io.Discard, "HEAD~1", "HEAD", true), "rollback replay requires an isolated PostgreSQL server"; err == nil || !strings.Contains(err.Error(), want) {
+	if err, want := check(io.Discard, "HEAD~1", "HEAD", runWithReplay), "rollback replay requires an isolated PostgreSQL server"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("check -replay = %v, want it to reach the replay, which stops with %q", err, want)
+	}
+}
+
+const probeFunctionPath = daemon + "/internal/store/migrations/20990101000000_probe_function.up.sql"
+const probeColumnPath = daemon + "/internal/store/migrations/20990101000001_probe_column.up.sql"
+
+// sameName is the refusal of a column whose name function writes without a table name in a query that
+// reads the column's table: PostgreSQL then reads the new column there, or refuses the name as
+// ambiguous, so no record can accept it.
+func sameName(c, function string) string {
+	table := c[:strings.LastIndex(c, ".")]
+	return probeColumnPath + ": adds " + c + ", a name that function " + function + " writes without a table name in a query that reads " + table +
+		", so the function reads the new column or fails on an ambiguous name, and no record can accept it"
+}
+
+// unreadFunction is the refusal of a column when the check cannot read a function's body, which a
+// record of that function and column can accept after an audit.
+func unreadFunction(c, function, why string) string {
+	return probeColumnPath + ": adds " + c + ", and the rollback check cannot read whether function " + function + " writes that name without a table name, since " + why +
+		"\nrecord finding: FUNCTION " + function + " UNREAD FOR " + c
+}
+
+// unresolvedName is the refusal of a column whose name function writes without a table name in a
+// query inside one that reads the column's table, where a FROM item of a nearer query can have a
+// column of that name, which the check does not know; a record of that function and column can accept
+// it after an audit.
+func unresolvedName(c, function string) string {
+	table := c[:strings.LastIndex(c, ".")]
+	return probeColumnPath + ": adds " + c + ", a name that function " + function + " writes without a table name in a query inside one that reads " + table +
+		", where the rollback check cannot tell whether a nearer FROM item has a column of that name\nrecord finding: FUNCTION " + function + " UNRESOLVED FOR " + c
+}
+
+// TestANewColumnWhoseNameAFunctionWritesWithoutATableNameRefuses runs check on a previous release that
+// creates one function and a candidate that adds a column. Where the function writes the column's name
+// without a table name in a query that reads the column's table, PostgreSQL reads that name
+// differently once the column exists: a PL/pgSQL parameter, DECLARE variable or OUT parameter of that
+// name becomes ambiguous, an SQL function's parameter gives way to the column, and another table's
+// column of that name becomes ambiguous. A parameter in a query inside one that reads the table
+// refuses too. A qualified use, a query that reads another table, an INSERT's VALUES, which cannot see
+// the target's columns, an SQL-standard body, which PostgreSQL resolves when it creates the function,
+// and another column name pass. A body that runs EXECUTE, does not parse or is in another language
+// refuses for any new column, with a finding that a record can accept, and so does a body of any form
+// that runs an EXECUTE of a prepared statement or a DO block, whose SQL PostgreSQL reads only when it
+// runs it. The previous release's functions are those PostgreSQL keeps by schema, name and argument
+// types: a DROP of a function of that name and those types in another schema, or a DROP without
+// argument types of the one function of that name there, leaves the function, and a RENAME, SET
+// SCHEMA or schema RENAME keeps its body under its new name, also when a new function takes the old
+// one. A replacement under another spelling of the argument types replaces the function, and a DROP
+// SCHEMA with CASCADE drops the functions in it. A query reads the table where PostgreSQL can see its
+// columns from the name: through a chain of WITH queries or a TABLESAMPLE, and in a subquery without
+// FROM; a name in a query inside one that reads the table, below a nearer FROM item that can have a
+// column of that name, refuses with a finding a record can accept, unless it is a PL/pgSQL variable,
+// which such a column would already make ambiguous. A query passes where PostgreSQL cannot see the
+// table's columns from the name: a subquery's projection of another table's columns, a WITH query
+// named like the table, a subquery in FROM beside the table, a JOIN's ON clause that cannot see the
+// table, and a MERGE's INSERT arm, which cannot see its target. A CREATE TABLE IF NOT EXISTS of the
+// table creates nothing, so a column added after it is new. After a CREATE TABLE IF NOT EXISTS of a
+// table that the previous release's migrations do not create, the check cannot tell whether the table
+// existed, so its columns count as new. A temporary table goes to pg_temp and does not take the
+// table's name; an ALTER TABLE without a schema counts as the table's, although PostgreSQL then alters
+// the temporary table. A column that the previous release drops or renames to another name is new when
+// the candidate adds it again, a column that the previous release gives a table by a rename or keeps
+// through a SET SCHEMA is not, and the columns of a table that the candidate creates do not count.
+func TestANewColumnWhoseNameAFunctionWritesWithoutATableNameRefuses(t *testing.T) {
+	const issueKey = "alter table issues add column issue_key text;"
+	const plpgsqlMark = "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = issue_key; end $$;"
+	const issuesTable = "create table issues (key text primary key, title text); "
+	for _, tc := range []struct{ name, function, column, want string }{
+		{"a PL/pgSQL parameter", plpgsqlMark, issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"a PL/pgSQL DECLARE variable", "create function probe_mark() returns void language plpgsql as $$ declare issue_key text := 'LEGION-1'; begin update issues set title = title where key = issue_key; end $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_mark()")},
+		{"a PL/pgSQL OUT parameter", "create function probe_mark(k text, out issue_key text) language plpgsql as $$ begin issue_key := k; perform 1 from issues where key = issue_key; end $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"an SQL function's parameter", "create function probe_count(issue_key text) returns bigint language sql as $$ select count(*) from issues where key = issue_key $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_count(text)")},
+		{"a parameter in a subquery of a query that reads the table", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where exists (select 1 from claims c where c.issue = issue_key); end $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"another table's column in a query that reads the table", "create function probe_open() returns bigint language sql as $$ select count(*) from issues i join claims c on c.issue = i.key where state = 'open' $$;",
+			"alter table issues add column state text;", sameName("public.issues.state", "probe_open()")},
+		{"control: a use qualified with the function's name", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = probe_mark.issue_key; end $$;", issueKey, ""},
+		{"control: a parameter in a query that reads another table", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from claims c where c.issue = issue_key; end $$;", issueKey, ""},
+		{"control: a parameter in an INSERT's VALUES", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin insert into issues (key) values (issue_key); end $$;", issueKey, ""},
+		{"control: a column the function does not name", plpgsqlMark, "alter table issues add column probe_note text;", ""},
+		{"a body that runs EXECUTE", "create function probe_mark(k text) returns void language plpgsql as $$ begin execute 'update issues set title = title where key = $1' using k; end $$;",
+			"alter table issues add column probe_note text;", unreadFunction("public.issues.probe_note", "probe_mark(text)", "its body runs EXECUTE")},
+		{"a body that does not parse", "create function probe_count() returns bigint language sql as $$ select count(*) from $$;",
+			"alter table issues add column probe_note text;", unreadFunction("public.issues.probe_note", "probe_count()", "its body does not parse")},
+		{"a function in another language", "create function probe_mark() returns void language plpython3u as $$ pass $$;",
+			"alter table issues add column probe_note text;", unreadFunction("public.issues.probe_note", "probe_mark()", "it is in language plpython3u")},
+		{"an SQL function that runs EXECUTE", "create function probe_run() returns void language sql as $$ execute probe_plan $$;",
+			"alter table issues add column probe_note text;", unreadFunction("public.issues.probe_note", "probe_run()", "its body runs EXECUTE")},
+		{"an SQL-standard body that runs EXECUTE", "create function probe_run() returns void language sql begin atomic execute probe_plan; end;",
+			"alter table issues add column probe_note text;", unreadFunction("public.issues.probe_note", "probe_run()", "its body runs EXECUTE")},
+		{"a PL/pgSQL body that runs a DO block", "create function probe_mark() returns void language plpgsql as $$ begin do $do$ begin perform 1 from issues where key = 'x'; end $do$; end $$;",
+			"alter table issues add column probe_note text;", unreadFunction("public.issues.probe_note", "probe_mark()", "its body runs a DO block")},
+		{"an SQL function that runs a DO block", "create function probe_run() returns void language sql as $$ do $do$ begin end $do$ $$;",
+			"alter table issues add column probe_note text;", unreadFunction("public.issues.probe_note", "probe_run()", "its body runs a DO block")},
+		{"a function that a DROP of a function of its name and argument types in another schema leaves",
+			plpgsqlMark + " create schema probe_other; create function probe_other.probe_mark(issue_key text) returns void language plpgsql as $$ begin end $$; drop function probe_other.probe_mark(text);",
+			issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"a function that a DROP without argument types of the one function of its name in another schema leaves",
+			plpgsqlMark + " create schema probe_other; create function probe_other.probe_mark() returns void language plpgsql as $$ begin end $$; drop function probe_other.probe_mark;",
+			issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"a function renamed, with a new function under its old name",
+			plpgsqlMark + " alter function probe_mark(text) rename to probe_mark_old; create function probe_mark(issue_key text) returns void language plpgsql as $$ begin end $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_mark_old(text)")},
+		{"a function moved to another schema, with a new function under its old name",
+			plpgsqlMark + " create schema probe_other; alter function probe_mark(text) set schema probe_other; create function probe_mark(issue_key text) returns void language plpgsql as $$ begin end $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_other.probe_mark(text)")},
+		{"a function of a schema renamed, with a new function under its old name",
+			"create schema probe_other; create function probe_other.probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from public.issues i where i.key = issue_key; end $$; " +
+				"alter schema probe_other rename to probe_kept; create schema probe_other; create function probe_other.probe_mark(issue_key text) returns void language plpgsql as $$ begin end $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_kept.probe_mark(text)")},
+		{"control: a function replaced under another spelling of its argument types",
+			"create function probe_mark(issue_key integer[]) returns void language plpgsql as $$ begin perform 1 from issues i where i.id = any(issue_key); end $$; " +
+				"create or replace function probe_mark(issue_key int4[][]) returns void language plpgsql as $$ begin perform 1 from issues i where i.id = any(probe_mark.issue_key); end $$;",
+			issueKey, ""},
+		{"control: a function dropped by its name alone", plpgsqlMark + " drop function probe_mark;", issueKey, ""},
+		{"control: a function of a schema dropped with CASCADE",
+			"create schema probe_other; create function probe_other.probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from public.issues i where i.key = issue_key; end $$; drop schema probe_other cascade;",
+			issueKey, ""},
+		{"a parameter in a query that reads the table through a chain of WITH queries", "create function probe_count(issue_key text) returns bigint language sql as $$ with a as (select * from issues), b as (select * from a) select count(*) from b where key = issue_key $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_count(text)")},
+		{"a parameter in a query that reads the table by TABLESAMPLE", "create function probe_count(issue_key text) returns bigint language sql as $$ select count(*) from issues tablesample system (100) where key = issue_key $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_count(text)")},
+		{"a name in a subquery without FROM inside a query that reads the table", "create function probe_open() returns bigint language sql as $$ select count(*) from issues i cross join claims c where (select state) = 'open' $$;",
+			"alter table issues add column state text;", sameName("public.issues.state", "probe_open()")},
+		{"a name in a subquery inside a query that reads the table, below a FROM item that can have the column", "create function probe_open() returns bigint language sql as $$ select count(*) from issues i where exists (select 1 from claims c where state = 'held') $$;",
+			"alter table issues add column state text;", unresolvedName("public.issues.state", "probe_open()")},
+		{"an SQL function's parameter in a subquery inside a query that reads the table, below a FROM item that can have the column", "create function probe_count(issue_key text) returns bigint language sql as $$ select count(*) from issues i where exists (select 1 from claims c where c.issue = issue_key) $$;",
+			issueKey, unresolvedName("public.issues.issue_key", "probe_count(text)")},
+		{"a PL/pgSQL parameter in a LATERAL subquery beside the table", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i, lateral (select c.issue from claims c where c.issue = issue_key) s; end $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"a parameter in the UPDATE arm of a MERGE into the table", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin merge into issues i using claims c on c.issue = i.key when matched then update set title = issue_key; end $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"control: a parameter in a query whose subquery selects another table's columns of a join with the table", "create function probe_count(issue_key text) returns bigint language sql as $$ select count(*) from (select c.* from claims c join issues i on i.key = c.issue) s where s.issue = issue_key $$;", issueKey, ""},
+		{"control: a parameter in a query that reads a WITH query named like the table", "create function probe_count(issue_key text) returns bigint language sql as $$ with issues as (select 1 as n) select count(*) from issues where n = length(issue_key) $$;", issueKey, ""},
+		{"control: a parameter in a subquery in FROM, which cannot see the table beside it", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i, (select c.issue from claims c where c.issue = issue_key) s where s.issue = i.key; end $$;", issueKey, ""},
+		{"control: a parameter in a JOIN's ON clause, which cannot see the table before the join", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i, claims c join locks l on l.claim = c.id and l.owner = issue_key; end $$;", issueKey, ""},
+		{"control: a parameter in the INSERT arm of a MERGE, which cannot see the target", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin merge into issues i using claims c on c.issue = i.key when not matched then insert (key) values (issue_key); end $$;", issueKey, ""},
+		{"a parameter in a subquery in the subscript of an assignment's target", "create function probe_mark(issue_key text) returns void language plpgsql as $$ declare v text[] := '{a,b}'; begin v[(select count(*) from issues where key = issue_key)] := 'ok'; end $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"control: an assignment with = whose target's subscript holds =", "create function probe_mark(issue_key text) returns void language plpgsql as $$ declare v text[] := '{a,b}'; begin v[case when length(issue_key) = 1 then 1 else 2 end] = 'ok'; end $$;", issueKey, ""},
+		{"an SQL function's parameter qualified by the function's name, which a FROM item that reads the table also has", "create function probe_count(issue_key text) returns bigint language sql as $$ select count(*) from issues probe_count where probe_count.issue_key = 'x' $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_count(text)")},
+		{"a PL/pgSQL parameter qualified by the function's name, which a FROM item that reads the table also has", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues probe_mark where probe_mark.issue_key = 'x'; end $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"a variable qualified by its block's label, which a FROM item that reads the table also has", "create function probe_mark() returns void language plpgsql as $$ <<probe_block>> declare issue_key text := 'x'; begin perform 1 from issues probe_block where probe_block.issue_key = 'x'; end $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_mark()")},
+		{"a variable qualified by its loop's label, which a FROM item that reads the table also has", "create function probe_mark() returns void language plpgsql as $$ begin <<probe_loop>> for issue_key in 1..2 loop perform 1 from issues probe_loop where probe_loop.issue_key = 1; end loop; end $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_mark()")},
+		{"a column added to the table under another name, which a rename then gives back", plpgsqlMark,
+			"alter table issues rename to probe_interim; alter table probe_interim add column issue_key text; alter table probe_interim rename to issues;", sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"control: ADD COLUMN IF NOT EXISTS of a column that the table already has", "create table probe_items (key text, issue_key text); create function probe_open() returns bigint language sql as $$ select count(*) from probe_items where issue_key = 'x' $$;",
+			"alter table probe_items add column if not exists issue_key text;", ""},
+		{"a column added after CREATE TABLE IF NOT EXISTS of the table, which the previous release creates", issuesTable + plpgsqlMark,
+			"create table if not exists issues (key text primary key, title text); " + issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"a column added after CREATE TABLE IF NOT EXISTS of the table, which the previous release's migrations do not create", plpgsqlMark,
+			"create table if not exists issues (key text primary key, title text); " + issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"a column added to the table by its schema's name after a temporary table of its name", issuesTable + plpgsqlMark,
+			"create temp table issues (n integer); alter table public.issues add column issue_key text;", sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"a column added without a schema after a temporary table of the table's name, which the check counts as the table's", issuesTable + plpgsqlMark,
+			"create temp table issues (n integer); " + issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"control: CREATE TABLE IF NOT EXISTS, with a column of the function's name, of a table that the previous release creates", issuesTable + plpgsqlMark,
+			"create table if not exists issues (key text primary key, title text, issue_key text); alter table issues add column note text;", ""},
+		{"control: a temporary table of the table's name, with a column of the function's name", issuesTable + plpgsqlMark,
+			"create temp table issues (issue_key text); alter table public.issues add column note text;", ""},
+		{"a column added again after the previous release drops it", "create table probe_items (key text, issue_key text); alter table probe_items drop column issue_key; create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from probe_items i where i.key = issue_key; end $$;",
+			"alter table probe_items add column issue_key text;", sameName("public.probe_items.issue_key", "probe_mark(text)")},
+		{"a column added again after the previous release renames it to another name", "create table probe_items (key text, issue_key text); alter table probe_items rename column issue_key to issue_ref; create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from probe_items i where i.key = issue_key; end $$;",
+			"alter table probe_items add column issue_key text;", sameName("public.probe_items.issue_key", "probe_mark(text)")},
+		{"control: ADD COLUMN IF NOT EXISTS of a column that the previous release gives the table by a rename", "create table probe_items (key text, issue_ref text); alter table probe_items rename column issue_ref to issue_key; create function probe_open() returns bigint language sql as $$ select count(*) from probe_items where issue_key = 'x' $$;",
+			"alter table probe_items add column if not exists issue_key text;", ""},
+		{"control: ADD COLUMN IF NOT EXISTS of a column of a table that the previous release moves to another schema", "create schema probe_archive; create table probe_items (key text, title text); alter table probe_items set schema probe_archive; create function probe_open() returns bigint language sql as $$ select count(*) from probe_archive.probe_items where title = 'x' $$;",
+			"alter table probe_archive.probe_items add column if not exists title text;", ""},
+		{"control: the columns of a table that the candidate creates", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from probe_notes n where n.key = issue_key; end $$;",
+			"create table probe_notes (key text, issue_key text); alter table probe_notes add column note text;", ""},
+		{"a column of a table that the candidate creates under the name of a table that it drops", issuesTable + plpgsqlMark,
+			"drop table issues; create table issues (key text primary key, title text, issue_key text);", sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"a column of a table that the candidate creates under the name of a table that it renames away", issuesTable + plpgsqlMark,
+			"alter table issues rename to probe_old_issues; create table issues (key text primary key, title text, issue_key text);", sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"a column of a table that the candidate creates in another schema and moves to the table's name by SET SCHEMA", issuesTable + plpgsqlMark,
+			"create schema probe_new; create table probe_new.issues (key text primary key, title text, issue_key text); create schema probe_old; alter table issues set schema probe_old; alter table probe_new.issues set schema public;",
+			sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"control: a table that the candidate creates under a name that no table of the previous release has", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from probe_notes n where n.key = issue_key; end $$;",
+			"create table probe_notes (key text, issue_key text);", ""},
+		{"control: an SQL-standard body, which PostgreSQL resolves when it creates the function", "create function probe_count(issue_key text) returns bigint language sql begin atomic select count(*) from issues where key = issue_key; end;", issueKey, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitRepository(t, claimsReader, map[string]string{probeFunctionPath: tc.function + "\n"}, map[string]string{probeColumnPath: tc.column + "\n"})
+			useRecords(t)
+			err := check(io.Discard, "HEAD~1", "HEAD", runStandalone)
+			if tc.want == "" {
+				if err != nil {
+					t.Errorf("check = %v, want it to pass", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("check = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// functionNameCase is a previous release's function migration, the candidate's migrations by path,
+// the texts that the check's error must each hold, and a text it must not hold. With neither, the
+// check must pass.
+type functionNameCase struct {
+	name, previous string
+	candidate      map[string]string
+	wants          []string
+	not            string
+}
+
+func runFunctionNameCases(t *testing.T, cases []functionNameCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			previous := map[string]string{}
+			if tc.previous != "" {
+				previous[probeFunctionPath] = tc.previous + "\n"
+			}
+			gitRepository(t, claimsReader, previous, tc.candidate)
+			useRecords(t)
+			err := check(io.Discard, "HEAD~1", "HEAD", runStandalone)
+			for _, want := range tc.wants {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("check = %v, want %q", err, want)
+				}
+			}
+			if tc.not != "" && err != nil && strings.Contains(err.Error(), tc.not) {
+				t.Errorf("check = %v, want no %q", err, tc.not)
+			}
+			if len(tc.wants) == 0 && tc.not == "" && err != nil {
+				t.Errorf("check = %v, want it to pass", err)
+			}
+		})
+	}
+}
+
+// TestTheFunctionNameRuleReadsEachPartOfAFunctionAndTheCatalog holds rows from #19465's tester. Each
+// fails when one part of the rule is broken: an assignment's value, the retry of an assignment's
+// split, a qualifier that names a FROM item of an outer level, a nearer item of another table, a
+// joined item or an UPDATE's target, a column RENAME's old and new names, SET SCHEMA, ADD COLUMN IF
+// NOT EXISTS of a new column, DROP COLUMN, and a PL/pgSQL body that does not parse. The row for a
+// SET SCHEMA swap whose new table has the old table's columns comes from the review; it fails when
+// each column of a table that the candidate creates counts as new, although the table it replaces had it.
+func TestTheFunctionNameRuleReadsEachPartOfAFunctionAndTheCatalog(t *testing.T) {
+	const mark = "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = issue_key; end $$;"
+	const issueKey = "alter table issues add column issue_key text;"
+	one := func(sql string) map[string]string { return map[string]string{probeColumnPath: sql + "\n"} }
+	refusal := sameName("public.issues.issue_key", "probe_mark(text)")
+	runFunctionNameCases(t, []functionNameCase{
+		{name: "a parameter in a query in an assignment's value",
+			previous:  "create function probe_mark(issue_key text) returns bigint language plpgsql as $$ declare n bigint; begin n := (select count(*) from issues where key = issue_key); return n; end $$;",
+			candidate: one(issueKey), wants: []string{refusal}},
+		{name: "control: an assignment with = whose target's subscript holds >=",
+			previous:  "create function probe_mark(issue_key text) returns void language plpgsql as $$ declare v text[] := '{a,b}'; begin v[case when length(issue_key) >= 1 then 1 else 2 end] = 'ok'; end $$;",
+			candidate: one(issueKey)},
+		{name: "a qualifier in a subquery that names a FROM item of the level around it",
+			previous:  "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues probe_mark where exists (select 1 from claims c where c.issue = probe_mark.issue_key); end $$;",
+			candidate: one(issueKey), wants: []string{refusal}},
+		{name: "control: a qualifier that a nearer FROM item of another table has",
+			previous:  "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues probe_mark where exists (select 1 from claims probe_mark where probe_mark.issue_key = 'x'); end $$;",
+			candidate: one(issueKey)},
+		{name: "a qualifier that names a joined FROM item",
+			previous:  "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from claims c join issues probe_mark on probe_mark.key = c.issue where probe_mark.issue_key = 'x'; end $$;",
+			candidate: one(issueKey), wants: []string{refusal}},
+		{name: "a qualifier that names an UPDATE's target",
+			previous:  "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin update issues probe_mark set title = title where probe_mark.issue_key = 'x'; end $$;",
+			candidate: one(issueKey), wants: []string{refusal}},
+		{name: "control: a column renamed away in the migration that adds it",
+			previous: mark, candidate: one(issueKey + "\nalter table issues rename column issue_key to issue_owner_key;")},
+		{name: "a column added under a temporary name and renamed",
+			previous: mark, candidate: one("alter table issues add column probe_tmp text;\nalter table issues rename column probe_tmp to issue_key;"), wants: []string{refusal}},
+		{name: "control: SET SCHEMA keeps a table's columns",
+			previous:  "create table probe_items (key text, issue_key text); create function probe_open() returns bigint language sql as $$ select count(*) from probe_items where issue_key = 'x' $$;",
+			candidate: one("create schema probe_s;\nalter table probe_items set schema probe_s;\nalter table probe_s.probe_items add column if not exists issue_key text;"),
+			wants:     []string{"cannot classify migration statement: alter table probe_items set schema probe_s;"}, not: "a name that function probe_open() writes"},
+		{name: "control: a SET SCHEMA swap whose new table has the columns of the table it replaces",
+			previous:  "create table probe_items (key text, title text);\ncreate function probe_open() returns bigint language sql as $$ select count(*) from probe_items where title = 'x' $$;",
+			candidate: one("create schema probe_new;\ncreate table probe_new.probe_items (key text, title text);\ncreate schema probe_old;\nalter table probe_items set schema probe_old;\nalter table probe_new.probe_items set schema public;"),
+			wants:     []string{"cannot classify migration statement: alter table probe_items set schema probe_old;"}, not: "a name that function probe_open() writes"},
+		{name: "ADD COLUMN IF NOT EXISTS of a new column",
+			previous: mark, candidate: one("alter table issues add column if not exists issue_key text;"), wants: []string{refusal}},
+		{name: "control: a column dropped in the migration that adds it",
+			previous: mark, candidate: one(issueKey + "\nalter table issues drop column issue_key;")},
+		{name: "a PL/pgSQL body that does not parse",
+			previous:  "create function probe_mark() returns void language plpgsql as $$ begin loop $$;",
+			candidate: one("alter table issues add column probe_note text;"),
+			wants:     []string{unreadFunction("public.issues.probe_note", "probe_mark()", "its body does not parse")}},
+	})
+}
+
+// TestATemporaryTableOrCreateTableIfNotExistsKeepsTheTablesNewColumns holds #19465's tester's rows
+// D1a to D1c: CREATE TABLE IF NOT EXISTS of the table, or a temporary table of its name in the same
+// migration or in the one before, hides no column that the candidate then adds to the table.
+func TestATemporaryTableOrCreateTableIfNotExistsKeepsTheTablesNewColumns(t *testing.T) {
+	const mark = "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = issue_key; end $$;"
+	const issueKey = "alter table issues add column issue_key text;"
+	const temp = daemon + "/internal/store/migrations/20990101000001_probe_temp.up.sql"
+	const column = daemon + "/internal/store/migrations/20990101000002_probe_column.up.sql"
+	refusal := sameName("public.issues.issue_key", "probe_mark(text)")
+	runFunctionNameCases(t, []functionNameCase{
+		{name: "CREATE TABLE IF NOT EXISTS of the table, then the column",
+			previous: mark, candidate: map[string]string{probeColumnPath: "create table if not exists issues (key text primary key);\n" + issueKey + "\n"}, wants: []string{refusal}},
+		{name: "a temporary table of the table's name, then the column on public's table",
+			previous: mark, candidate: map[string]string{probeColumnPath: "create temp table issues (key text);\nalter table public.issues add column issue_key text;\n"}, wants: []string{refusal}},
+		{name: "a temporary table of the table's name, then the column in the next migration",
+			previous:  mark,
+			candidate: map[string]string{temp: "create temp table issues (key text);\n", column: issueKey + "\n"},
+			wants:     []string{"adds public.issues.issue_key, a name that function probe_mark(text) writes without a table name"}},
+	})
+}
+
+// wayBackName is the refusal of a new column c that function writes without a table name, where the
+// way back of the previous release's migration probeFunctionPath creates the function again.
+func wayBackName(c, function string) string {
+	table := c[:strings.LastIndex(c, ".")]
+	return probeColumnPath + ": adds " + c + ", a name that function " + function + ", which the way back of 20990101000000_probe_function.up.sql creates again, writes without a table name in a query that reads " + table +
+		", so the function reads the new column or fails on an ambiguous name once an operator runs that way back" +
+		"\nrecord finding: FUNCTION " + function + " WAY BACK 20990101000000_probe_function.up.sql FOR " + c
+}
+
+// TestAFunctionThatAWayBackCreatesAgainRefusesANewColumnWhoseNameItWrites runs check on a previous
+// release whose migration's way back, the last paragraph of its header, creates a function again, and a
+// candidate that adds a column. The previous release's daemon runs that way back with the candidate's
+// columns in place. A PL/pgSQL function that the way back creates is not read until it runs, and an SQL
+// function fails the way back, where the function writes the column's name without a table name. The
+// refusal has a finding that a record can accept, since the candidate cannot change the previous
+// release's way back. A qualified function, and a function in a header paragraph that is not the way
+// back, pass. A way back that does not parse stops the check when it names a function, which the check
+// then cannot read, and is skipped when it names none.
+func TestAFunctionThatAWayBackCreatesAgainRefusesANewColumnWhoseNameItWrites(t *testing.T) {
+	const issueKey = "alter table issues add column issue_key text;\n"
+	const live = "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = probe_mark.issue_key; end $$;"
+	const plpgsql = "create or replace function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = issue_key; end $$;"
+	candidate := map[string]string{probeColumnPath: issueKey}
+	runFunctionNameCases(t, []functionNameCase{
+		{name: "a PL/pgSQL function that the way back creates again",
+			previous: "-- Probe.\n--\n-- " + plpgsql + "\n" + live, candidate: candidate,
+			wants: []string{wayBackName("public.issues.issue_key", "probe_mark(text)")}},
+		{name: "an SQL function that the way back creates again, as the way back of 20261204000400_tree_run does",
+			previous: "-- Probe.\n--\n-- begin;\n-- create or replace function probe_witness(issue_key text) returns bigint language sql stable as $$\n--   select count(*) from issues where key = issue_key\n-- $$;\n-- commit;\n" +
+				"create function probe_witness(issue_key text) returns bigint language sql stable as $$ select count(*) from issues i where i.key = probe_witness.issue_key $$;",
+			candidate: candidate, wants: []string{wayBackName("public.issues.issue_key", "probe_witness(text)")}},
+		{name: "control: a qualified function that the way back creates again",
+			previous: "-- Probe.\n--\n-- " + strings.Replace(plpgsql, "= issue_key", "= probe_mark.issue_key", 1) + "\n" + live, candidate: candidate},
+		{name: "control: a function in a header paragraph that is not the way back",
+			previous: "-- " + plpgsql + "\n--\n-- This migration carries no way back.\n" + live, candidate: candidate},
+		{name: "a way back that does not parse and names a function",
+			previous: "-- Probe.\n--\n-- create function probe_broken( returns void;\ncreate table issues (key text primary key, title text);\n" + live, candidate: candidate,
+			wants: []string{"parse the way back of the previous release's migration " + probeFunctionPath + ": syntax error"}},
+		{name: "control: a way back that does not parse and names no function",
+			previous: "-- Probe.\n--\n-- update issues set title = ;\ncreate table issues (key text primary key, title text);\n" + live, candidate: candidate},
+	})
+}
+
+// TestAnErrorReadingThePreviousReleasesFunctionsKeepsTheCandidatesOtherRefusals runs check on a
+// previous release with a migration that does not parse, so the check cannot read its functions,
+// and a candidate whose new migration also refuses for another reason. The check reports both.
+func TestAnErrorReadingThePreviousReleasesFunctionsKeepsTheCandidatesOtherRefusals(t *testing.T) {
+	const broken = daemon + "/internal/store/migrations/20000101000000_probe_broken.up.sql"
+	const doBlock = "do $$ begin end $$;"
+	gitRepository(t, claimsReader, map[string]string{broken: "create function (\n"}, map[string]string{probeColumnPath: doBlock + "\nalter table issues add column issue_key text;\n"})
+	useRecords(t)
+	err := check(io.Discard, "HEAD~1", "HEAD", runStandalone)
+	for _, want := range []string{"parse the previous release's migration " + broken, "cannot classify migration statement: " + doBlock} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("check = %v, want %q", err, want)
+		}
+	}
+}
+
+// TestAFunctionsRefusalNeedsNoReadOfThePreviousDaemonsGoSource runs check on a previous release that
+// holds a function and no Go source with SQL, and a candidate that adds a column whose name the
+// function writes without a table name. The function's refusal does not depend on the Go source, so
+// the check reports it whether or not it can read that source.
+func TestAFunctionsRefusalNeedsNoReadOfThePreviousDaemonsGoSource(t *testing.T) {
+	const function = "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = issue_key; end $$;"
+	gitRepository(t, map[string]string{probeFunctionPath: function + "\n"}, map[string]string{probeColumnPath: "alter table issues add column issue_key text;\n"})
+	useRecords(t)
+	err := check(io.Discard, "HEAD~1", "HEAD", runStandalone)
+	if want := sameName("public.issues.issue_key", "probe_mark(text)"); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("check = %v, want %q", err, want)
+	}
+}
+
+// TestANewColumnWhoseNameAFunctionWritesPassesAfterTheAuthorsRemedy runs check on a previous release
+// whose function writes issue_key without a table name in a query that reads issues. No record can
+// accept a new issues.issue_key column. The author passes the check by naming the column otherwise,
+// or by replacing the function, in the candidate, with one that qualifies the name; the replacement
+// refuses as before, and a record of it accepts it.
+func TestANewColumnWhoseNameAFunctionWritesPassesAfterTheAuthorsRemedy(t *testing.T) {
+	const previous = "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = issue_key; end $$;"
+	const issueKey = "alter table issues add column issue_key text;"
+	const qualified = "create or replace function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = probe_mark.issue_key; end $$;"
+	for _, tc := range []struct {
+		name, column, finding, want string
+	}{
+		{"a record of the ALTER TABLE statement does not accept it", issueKey, "ALTER TABLE sha256:" + fileSum(issueKey), sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"the column under another name", "alter table issues add column issue_owner_key text;", "", ""},
+		{"the function replaced with one that qualifies the name, under a record of the replacement", qualified + "\n" + issueKey, "CREATE FUNCTION sha256:" + fileSum(qualified), ""},
+		{"the function replaced after the column is added, under a record of the replacement", issueKey + "\n" + qualified, "CREATE FUNCTION sha256:" + fileSum(qualified), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitRepository(t, claimsReader, map[string]string{probeFunctionPath: previous + "\n"}, map[string]string{probeColumnPath: tc.column + "\n"})
+			var records []acceptedMigration
+			if tc.finding != "" {
+				records = append(records, acceptedMigration{version: 20990101000001, path: probeColumnPath, fileSHA256: fileSum(tc.column + "\n"), previous: []string{commitAt(t, "HEAD~1")},
+					findings: []string{tc.finding}, reason: "the probe's audit"})
+			}
+			useRecords(t, records...)
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
+			if tc.want == "" {
+				if err != nil {
+					t.Errorf("check = %v, want it to pass; output %q", err, out.String())
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("check = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestAFunctionThatWritesANewColumnsNameRefusesInTheMigrationAfterWhichBothExist runs check on a
+// candidate of two new migrations, which PostgreSQL commits one at a time, so that a previous release
+// can call a function between them. A column that the first adds refuses there while a function
+// writes its name without a table name, also when the second replaces the function with one that
+// qualifies the name, and a function that the second creates after the first adds the column refuses
+// in the second. A replacement in the first, before the column in the second, passes under a record
+// of it. A record of the finding of a body the check cannot read, or of a name whose binding it cannot
+// resolve, accepts that refusal.
+func TestAFunctionThatWritesANewColumnsNameRefusesInTheMigrationAfterWhichBothExist(t *testing.T) {
+	const first = daemon + "/internal/store/migrations/20990101000001_probe_first.up.sql"
+	const second = daemon + "/internal/store/migrations/20990101000002_probe_second.up.sql"
+	const unqualified = "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = issue_key; end $$;"
+	const qualified = "create or replace function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = probe_mark.issue_key; end $$;"
+	const issueKey = "alter table issues add column issue_key text;"
+	const state = "alter table issues add column state text;"
+	created := func(sql string) []string { return []string{"CREATE FUNCTION sha256:" + fileSum(sql)} }
+	for _, tc := range []struct {
+		name, previous, first, second string
+		findings                      [2][]string
+		want                          string
+	}{
+		{"the column, then a replacement that qualifies the name in the next migration", unqualified, issueKey, qualified, [2][]string{nil, created(qualified)},
+			first + ": adds public.issues.issue_key, a name that function probe_mark(text) writes without a table name in a query that reads public.issues, so the function reads the new column or fails on an ambiguous name, and no record can accept it"},
+		{"the column, then a function that writes its name in the next migration", "", issueKey, unqualified, [2][]string{nil, created(unqualified)},
+			second + ": creates or replaces function probe_mark(text), which writes the name of public.issues.issue_key, a column that " + first +
+				" adds, without a table name in a query that reads public.issues, so the function reads that column or fails on an ambiguous name, and no record can accept it"},
+		{"control: a replacement that qualifies the name, then the column in the next migration", unqualified, qualified, issueKey, [2][]string{created(qualified), nil}, ""},
+		{"a record of a body the check cannot read", "create function probe_mark(k text) returns void language plpgsql as $$ begin execute 'select 1' using k; end $$;", state, "",
+			[2][]string{{"FUNCTION probe_mark(text) UNREAD FOR public.issues.state"}, nil}, ""},
+		{"a record of a name whose binding the check cannot resolve", "create function probe_open() returns bigint language sql as $$ select count(*) from issues i where exists (select 1 from claims c where state = 'held') $$;", state, "",
+			[2][]string{{"FUNCTION probe_open() UNRESOLVED FOR public.issues.state"}, nil}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			previous := map[string]string{}
+			if tc.previous != "" {
+				previous[probeFunctionPath] = tc.previous + "\n"
+			}
+			candidate := map[string]string{first: tc.first + "\n"}
+			if tc.second != "" {
+				candidate[second] = tc.second + "\n"
+			}
+			gitRepository(t, claimsReader, previous, candidate)
+			var records []acceptedMigration
+			for i, path := range []string{first, second} {
+				if len(tc.findings[i]) > 0 {
+					records = append(records, acceptedMigration{version: 20990101000001 + i, path: path, fileSHA256: fileSum(candidate[path]), previous: []string{commitAt(t, "HEAD~1")},
+						findings: tc.findings[i], reason: "the probe's audit"})
+				}
+			}
+			useRecords(t, records...)
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
+			if tc.want == "" {
+				if err != nil {
+					t.Errorf("check = %v, want it to pass; output %q", err, out.String())
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("check = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestTheShippedFunctionsRefuseANewIssueKeyColumn runs check with every migration of this commit as
+// the previous release. selected_claims_mark_issue's parameter issue_key is written without a table
+// name in a query that reads issues, so a new issues.issue_key column refuses, as the replay found in
+// run 20261231T192912Z-fa1cb53005f5-3caa. The way back of 20261204000400_tree_run creates the old
+// step_run_witness again, which writes issue_key the same way, so the column refuses for it too, as the
+// replay of #19465's tester found in run 20270101T013258Z-d39305a4bf22-e3b5. #18041's column, which no
+// function names, passes: the shipped functions hold no body the check cannot read.
+func TestTheShippedFunctionsRefuseANewIssueKeyColumn(t *testing.T) {
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shipped := map[string]string{}
+	for name, content := range claimsReader {
+		shipped[name] = content
+	}
+	for _, m := range all {
+		shipped[daemon+"/internal/store/migrations/"+m.Name] = m.SQL
+	}
+	for _, tc := range []struct{ name, column, want string }{
+		{"issues.issue_key", "alter table issues add column issue_key text;", sameName("public.issues.issue_key", "selected_claims_mark_issue(text, bool)")},
+		{"issues.issue_key, for the function that the way back of 20261204000400_tree_run creates again", "alter table issues add column issue_key text;",
+			"which the way back of 20261204000400_tree_run.up.sql creates again, writes without a table name in a query that reads public.issues"},
+		{"control: #18041's column", "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0);", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitRepository(t, shipped, map[string]string{probeColumnPath: tc.column + "\n"})
+			useRecords(t)
+			err := check(io.Discard, "HEAD~1", "HEAD", runStandalone)
+			if tc.want == "" {
+				if err != nil {
+					t.Errorf("check = %v, want it to pass", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("check = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// replayOverlayFixture is the previous release's files that the replay's overlay changes, as a tree
+// under packages/daemon: testdb's template and its names, and the way-back chain this tree carries.
+func replayOverlayFixture(t *testing.T) map[string]string {
+	t.Helper()
+	return map[string]string{
+		"internal/testpg/testdb/template.go": "package testdb\n\nimport (\n\t\"fmt\"\n)\n\n" +
+			"func (s *Template) prepare(ctx context.Context, templateURL string) error {\n" +
+			"\tif err := s.migrate(ctx, templateURL); err != nil {\n\t\treturn fmt.Errorf(\"migrate the template database: %w\", err)\n\t}\n\treturn nil\n}\n\n" +
+			"func (s *Template) clone(t testing.TB, borrowed string) string {\n\tclone := borrowed\n\treturn clone\n}\n",
+		"internal/testpg/testdb/testdb.go":  "func RandomName(prefix string) (string, error) {\n\treturn prefix + \"_\" + hex.EncodeToString(suffix[:]), nil\n}\n",
+		"internal/testrollback/rollback.go": previousWayBackChain(t),
+	}
+}
+
+// previousWayBackChain is internal/testrollback/rollback.go as this tree has it: the chain of ways back
+// that the previous release's tests run, whose Run the overlay changes.
+func previousWayBackChain(t *testing.T) string {
+	t.Helper()
+	source, err := os.ReadFile("../../internal/testrollback/rollback.go")
+	if err != nil {
+		t.Fatalf("read the way-back chain: %v", err)
+	}
+	return string(source)
+}
+
+func writeTree(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for name, source := range files {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// previousMigrationsFixture stands in for the previous release's migrations package: its chain holds
+// two ways back that copy kept rows back into outbox by outbox's live column list.
+const previousMigrationsFixture = `package migrations
+
+type Migration struct {
+	Version int
+	Name    string
+	SQL     string
+}
+
+type MigrationWayBack struct {
+	Migration
+	Block string
+}
+
+func WaysBackAbove(version int) ([]MigrationWayBack, error) {
+	var chain []MigrationWayBack
+	for _, wayBack := range []MigrationWayBack{
+		{Migration{Version: 20261224031758, Name: "20261224031758_task_preparation_removed.up.sql"}, "copy outbox from task_branch_rows_removed;"},
+		{Migration{Version: 20261224031636, Name: "20261224031636_daemon_task_writes_removed.up.sql"}, "copy outbox from daemon_task_writes_removed;"},
+	} {
+		if wayBack.Version > version {
+			chain = append(chain, wayBack)
+		}
+	}
+	return chain, nil
+}
+`
+
+// wayBackChainFixture runs testrollback.Run against a stand-in database: the versions it records, the
+// columns of outbox, and the columns of the tables the ways back copy into outbox. It logs each block
+// it ran by its first line, and a probe of schema_version as "probe <version>". FIXTURE_RUNS runs the
+// chain more than once on the one database, and FIXTURE_REMIGRATE rolls one migration forward again
+// between the runs. FIXTURE_PROBE_ERROR fails each probe with that error. FIXTURE_PROJECTS holds the
+// project keys, separated by commas, so that a key can be empty. FIXTURE_TESTS runs the chain once in
+// each of that many subtests, each on a fresh database, and logs their blocks in order.
+const wayBackChainFixture = `package testrollback
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+var probe = regexp.MustCompile("select from schema_version where version = ([0-9]+)\\) then raise exception '([^']*)'")
+
+type database struct {
+	recorded map[int]bool
+	outbox   []string
+	kept     []string
+	ran      []string
+}
+
+func (d *database) exec(block string) error {
+	if match := probe.FindStringSubmatch(block); match != nil {
+		d.ran = append(d.ran, "probe "+match[1])
+		if failure := os.Getenv("FIXTURE_PROBE_ERROR"); failure != "" {
+			return errors.New(failure)
+		}
+		version, _ := strconv.Atoi(match[1])
+		if !d.recorded[version] {
+			return fmt.Errorf("ERROR: %s (SQLSTATE P0001)", match[2])
+		}
+		return nil
+	}
+	first, _, _ := strings.Cut(block, "\n")
+	d.ran = append(d.ran, first)
+	for statement := range strings.SplitSeq(block, ";") {
+		fields := strings.Fields(statement)
+		switch {
+		case len(fields) == 0, fields[0] == "project":
+		case fields[0] == "fail":
+			return fmt.Errorf("ERROR: %s", strings.Join(fields[1:], " "))
+		case fields[0] == "drop":
+			column := strings.TrimPrefix(fields[1], "outbox.")
+			if !slices.Contains(d.outbox, column) {
+				return fmt.Errorf("ERROR: column %q of relation \"outbox\" does not exist (SQLSTATE 42703)", column)
+			}
+			d.outbox = slices.DeleteFunc(d.outbox, func(c string) bool { return c == column })
+		case fields[0] == "delete":
+			version, _ := strconv.Atoi(fields[len(fields)-1])
+			delete(d.recorded, version)
+		case fields[0] == "copy":
+			for _, column := range d.outbox {
+				if !slices.Contains(d.kept, column) {
+					return fmt.Errorf("ERROR: column %q does not exist (SQLSTATE 42703)", column)
+				}
+			}
+		default:
+			return fmt.Errorf("ERROR: syntax error at or near %q (SQLSTATE 42601)", fields[0])
+		}
+	}
+	return nil
+}
+
+func newDatabase() *database {
+	d := &database{recorded: map[int]bool{}, outbox: strings.Split(os.Getenv("FIXTURE_OUTBOX"), ","), kept: strings.Split(os.Getenv("FIXTURE_KEPT"), ",")}
+	for _, field := range strings.Fields(os.Getenv("FIXTURE_RECORDED")) {
+		version, _ := strconv.Atoi(field)
+		d.recorded[version] = true
+	}
+	return d
+}
+
+func TestChain(t *testing.T) {
+	d := newDatabase()
+	below, _ := strconv.Atoi(os.Getenv("FIXTURE_BELOW"))
+	through, _ := strconv.Atoi(os.Getenv("FIXTURE_THROUGH"))
+	defer func() {
+		ran, _ := json.Marshal(d.ran)
+		t.Logf("ran %s", ran)
+	}()
+	var projects []string
+	if keys := os.Getenv("FIXTURE_PROJECTS"); keys != "" {
+		projects = strings.Split(keys, ",")
+	}
+	if tests, _ := strconv.Atoi(os.Getenv("FIXTURE_TESTS")); tests > 0 {
+		for test := range tests {
+			t.Run(strconv.Itoa(test), func(t *testing.T) {
+				fresh := newDatabase()
+				defer func() { d.ran = append(d.ran, fresh.ran...) }()
+				Run(t, below, through, projects, fresh.exec)
+			})
+		}
+		return
+	}
+	runs, _ := strconv.Atoi(os.Getenv("FIXTURE_RUNS"))
+	for run := range max(runs, 1) {
+		if migration := strings.Fields(os.Getenv("FIXTURE_REMIGRATE")); run > 0 && len(migration) == 2 {
+			version, _ := strconv.Atoi(migration[0])
+			d.recorded[version] = true
+			d.outbox = append(d.outbox, migration[1])
+		}
+		Run(t, below, through, projects, d.exec)
+	}
+}
+`
+
+// TestTheReplayRunsTheCandidatesWaysBackBeforeThePreviousReleasesChain builds internal/testrollback as
+// this tree has it, with the replay's overlay, beside a fixture test that runs its chain against a
+// stand-in database (wayBackChainFixture). An operator rolls back a database the candidate migrated
+// with the candidate's ways back first, so a way back of the previous release that copies outbox by its
+// live column list runs after the candidate's ways back have run. The chain asks the database whether
+// it records each candidate migration, so a database the candidate never migrated, and the untouched
+// run, run the previous release's chain alone. A candidate way back that keeps its schema_version row
+// runs once in a test, and again in another test on its own database, and one that deletes its row runs
+// again after the migration is rolled forward. A previous way back that still fails after the
+// candidate's, a candidate way back that fails, a project key that is no key, and a probe that fails
+// for another reason fail the test.
+func TestTheReplayRunsTheCandidatesWaysBackBeforeThePreviousReleasesChain(t *testing.T) {
+	t.Parallel()
+	base, previous := t.TempDir(), t.TempDir()
+	tree := filepath.Join(previous, daemon)
+	files := replayOverlayFixture(t)
+	files["go.mod"] = "module github.com/sjawhar/legion/daemon\n\ngo 1.24\n"
+	files["internal/testrollback/chain_test.go"] = wayBackChainFixture
+	files["internal/store/migrations/migrations.go"] = previousMigrationsFixture
+	files["internal/store/migrations/20261224031636_daemon_task_writes_removed.up.sql"] = "select 1;\n"
+	files["internal/store/migrations/20261224031758_task_preparation_removed.up.sql"] = "select 1;\n"
+	writeTree(t, tree, files)
+	overlay, err := prepareReplayOverlay(base, previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var environment []string
+	for _, variable := range os.Environ() {
+		if !strings.HasPrefix(variable, "LEGION_ROLLBACK_MIGRATIONS=") && !strings.HasPrefix(variable, "FIXTURE_") {
+			environment = append(environment, variable)
+		}
+	}
+	const candidate = "20270101045242_outbox_first_reading.up.sql"
+	const newColumn = "drop outbox.first_reading;\ndelete from schema_version where version = 20270101045242;"
+	const migratedDatabase = "20261224031636 20261224031758 20270101045242"
+	for _, tc := range []struct {
+		name, wayBack, recorded, outbox, through, projects, runs, tests, remigrate, probeError, wantFailure string
+		migrated                                                                                            bool
+		wantRan                                                                                             []string
+	}{
+		{name: "a clone of the candidate-migrated template", wayBack: newColumn, migrated: true, recorded: migratedDatabase, outbox: "id,kind,first_reading",
+			wantRan: []string{"probe 20270101045242", "drop outbox.first_reading;", "copy outbox from task_branch_rows_removed;", "copy outbox from daemon_task_writes_removed;"}},
+		{name: "a chain through a version of the previous release", wayBack: newColumn, migrated: true, recorded: migratedDatabase, outbox: "id,kind,first_reading",
+			through: "20261224031636", wantRan: []string{"probe 20270101045242", "drop outbox.first_reading;", "copy outbox from daemon_task_writes_removed;"}},
+		{name: "a way back for each project", wayBack: "project <PROJECT>;\ndelete from schema_version where version = 20270101045242;", migrated: true,
+			recorded: migratedDatabase, outbox: "id,kind",
+			projects: "ACME,LEGION", wantRan: []string{"probe 20270101045242", "project ACME;", "project LEGION;", "copy outbox from task_branch_rows_removed;",
+				"copy outbox from daemon_task_writes_removed;"}},
+		{name: "a database the candidate never migrated", wayBack: newColumn, migrated: true, recorded: "20261224031636 20261224031758", outbox: "id,kind",
+			wantRan: []string{"probe 20270101045242", "copy outbox from task_branch_rows_removed;", "copy outbox from daemon_task_writes_removed;"}},
+		{name: "the untouched run", wayBack: newColumn, recorded: "20261224031636 20261224031758", outbox: "id,kind",
+			wantRan: []string{"copy outbox from task_branch_rows_removed;", "copy outbox from daemon_task_writes_removed;"}},
+		{name: "a previous way back that fails on a column the candidate's way back keeps", wayBack: "delete from schema_version where version = 20270101045242;",
+			migrated: true, recorded: migratedDatabase, outbox: "id,kind,first_reading",
+			wantRan:     []string{"probe 20270101045242", "delete from schema_version where version = 20270101045242;", "copy outbox from task_branch_rows_removed;"},
+			wantFailure: `run the way back of 20261224031758_task_preparation_removed.up.sql for project "" after "": ERROR: column "first_reading" does not exist`},
+		{name: "a candidate way back that fails", wayBack: "fail the candidate's way back;", migrated: true, recorded: migratedDatabase, outbox: "id,kind",
+			wantRan:     []string{"probe 20270101045242", "fail the candidate's way back;"},
+			wantFailure: "rollback replay: run the candidate's way back of " + candidate + " before the previous release's: ERROR: the candidate's way back"},
+		{name: "a candidate way back that keeps its schema_version row, with the chain run twice", wayBack: "drop outbox.first_reading;", migrated: true,
+			recorded: migratedDatabase, outbox: "id,kind,first_reading", runs: "2",
+			wantRan: []string{"probe 20270101045242", "drop outbox.first_reading;", "copy outbox from task_branch_rows_removed;",
+				"copy outbox from daemon_task_writes_removed;", "copy outbox from task_branch_rows_removed;", "copy outbox from daemon_task_writes_removed;"}},
+		{name: "a candidate way back that keeps its schema_version row, in two tests", wayBack: "drop outbox.first_reading;", migrated: true,
+			recorded: migratedDatabase, outbox: "id,kind,first_reading", tests: "2",
+			wantRan: []string{"probe 20270101045242", "drop outbox.first_reading;", "copy outbox from task_branch_rows_removed;",
+				"copy outbox from daemon_task_writes_removed;", "probe 20270101045242", "drop outbox.first_reading;",
+				"copy outbox from task_branch_rows_removed;", "copy outbox from daemon_task_writes_removed;"}},
+		{name: "a candidate way back that deletes its row, with the migration rolled forward between two chains", wayBack: newColumn, migrated: true,
+			recorded: migratedDatabase, outbox: "id,kind,first_reading", runs: "2", remigrate: "20270101045242 first_reading",
+			wantRan: []string{"probe 20270101045242", "drop outbox.first_reading;", "copy outbox from task_branch_rows_removed;",
+				"copy outbox from daemon_task_writes_removed;", "probe 20270101045242", "drop outbox.first_reading;",
+				"copy outbox from task_branch_rows_removed;", "copy outbox from daemon_task_writes_removed;"}},
+		{name: "a project key that holds <PROJECT>", wayBack: "project <PROJECT>;\n" + newColumn, migrated: true, recorded: migratedDatabase,
+			outbox: "id,kind,first_reading", projects: "<PROJECT>", wantRan: []string{"probe 20270101045242"},
+			wantFailure: "rollback replay: the candidate's way back of " + candidate + ` needs a project key, got "<PROJECT>"`},
+		{name: "an empty project key", wayBack: "project <PROJECT>;\ndelete from schema_version where version = 20270101045242;", migrated: true,
+			recorded: migratedDatabase, outbox: "id,kind", projects: "ACME,", wantRan: []string{"probe 20270101045242"},
+			wantFailure: "rollback replay: the candidate's way back of " + candidate + ` needs a project key, got ""`},
+		{name: "a probe that fails for another reason", wayBack: newColumn, migrated: true, recorded: migratedDatabase, outbox: "id,kind,first_reading",
+			probeError: "ERROR: permission denied for table schema_version (SQLSTATE 42501)", wantRan: []string{"probe 20270101045242"},
+			wantFailure: "rollback replay: ask whether the database records " + candidate + ": ERROR: permission denied for table schema_version"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			migrationsDir := t.TempDir()
+			source := "-- " + candidate + ": a column of outbox the previous release does not know.\n--\n-- " +
+				strings.ReplaceAll(tc.wayBack, "\n", "\n-- ") + "\nalter table outbox add column first_reading bigint;\n"
+			if err := os.WriteFile(filepath.Join(migrationsDir, candidate), []byte(source), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeReplayWaysBack(migrationsDir, filepath.Join(tree, "internal/store/migrations")); err != nil {
+				t.Fatal(err)
+			}
+			variables := []string{"GOWORK=off", "CGO_ENABLED=0", "FIXTURE_RECORDED=" + tc.recorded, "FIXTURE_OUTBOX=" + tc.outbox, "FIXTURE_KEPT=id,kind",
+				"FIXTURE_BELOW=20261224031635", "FIXTURE_THROUGH=" + tc.through, "FIXTURE_PROJECTS=" + tc.projects, "FIXTURE_RUNS=" + tc.runs,
+				"FIXTURE_TESTS=" + tc.tests, "FIXTURE_REMIGRATE=" + tc.remigrate, "FIXTURE_PROBE_ERROR=" + tc.probeError}
+			if tc.migrated {
+				variables = append(variables, "LEGION_ROLLBACK_MIGRATIONS="+migrationsDir)
+			}
+			test := exec.Command("go", "test", "-overlay", overlay, "-vet=off", "-count=1", "-v", "-run", "^TestChain$", "./internal/testrollback")
+			test.Dir, test.Env = tree, append(slices.Clone(environment), variables...)
+			output, runErr := testgo.Output(test)
+			logged := regexp.MustCompile(`ran (\[.*\])\n`).FindSubmatch(output)
+			if logged == nil {
+				t.Fatalf("the fixture logged no blocks: %v\n%s", runErr, output)
+			}
+			var ran []string
+			if err := json.Unmarshal(logged[1], &ran); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(ran, tc.wantRan) {
+				t.Errorf("the chain ran %q, want %q\n%s", ran, tc.wantRan, output)
+			}
+			switch {
+			case tc.wantFailure == "" && runErr != nil:
+				t.Errorf("the chain failed: %v", runErr)
+			case tc.wantFailure != "" && (runErr == nil || !strings.Contains(string(output), tc.wantFailure)):
+				t.Errorf("the chain = %v, want it to fail with %q:\n%s", runErr, tc.wantFailure, output)
+			}
+		})
+	}
+}
+
+// TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLacks writes the way back of
+// each candidate migration that the previous release lacks, newest first, and says whether it keeps
+// its migration's schema_version row: a way back that deletes only another migration's row keeps its
+// own. It leaves out a migration that release has, and one that carries no way back. A candidate
+// migration whose header holds no way back and does not say so stops the replay.
+func TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLacks(t *testing.T) {
+	t.Parallel()
+	const kept = "20261224031758_task_preparation_removed.up.sql"
+	const firstReading = "20270101045242_outbox_first_reading.up.sql"
+	const sandbox = "20270101050546_task_launch_sandbox_worktree.up.sql"
+	const another = "20270101050600_a_way_back_that_deletes_another_row.up.sql"
+	previous, candidate := t.TempDir(), t.TempDir()
+	writeTree(t, previous, map[string]string{kept: "-- begin;\n-- select 1;\n-- commit;\nselect 1;\n"})
+	writeTree(t, candidate, map[string]string{
+		kept: "-- begin;\n-- select 1;\n-- commit;\nselect 1;\n",
+		firstReading: "-- An outbox column.\n--\n-- begin;\n-- alter table outbox drop column if exists first_reading;\n" +
+			"-- delete from schema_version where version = 20270101045242;\n-- commit;\nalter table outbox add column first_reading bigint;\n",
+		"20270101045300_a_migration_with_no_way_back.up.sql": "-- The migration carries no way back.\nselect 1;\n",
+		sandbox: "-- begin;\n-- alter table task_agent_launches drop column sandbox_worktree;\n-- commit;\n" +
+			"alter table task_agent_launches add column sandbox_worktree text not null default '';\n",
+		another: "-- begin;\n-- delete from schema_version where version = 20270101050546;\n-- commit;\nselect 1;\n",
+	})
+	if err := writeReplayWaysBack(candidate, previous); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(candidate, replayWaysBack))
+	if err != nil {
+		t.Fatalf("read the candidate's ways back: %v", err)
+	}
+	type wayBack struct {
+		Version     int
+		Name, Block string
+		KeepsItsRow bool
+	}
+	var got []wayBack
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := []wayBack{
+		{20270101050600, another, "begin;\ndelete from schema_version where version = 20270101050546;\ncommit;", true},
+		{20270101050546, sandbox, "begin;\nalter table task_agent_launches drop column sandbox_worktree;\ncommit;", true},
+		{20270101045242, firstReading, "begin;\nalter table outbox drop column if exists first_reading;\ndelete from schema_version where version = 20270101045242;\ncommit;", false},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the candidate's ways back = %+v, want %+v", got, want)
+	}
+	broken := t.TempDir()
+	writeTree(t, broken, map[string]string{firstReading: "-- An outbox column.\nalter table outbox add column first_reading bigint;\n"})
+	if err := writeReplayWaysBack(broken, previous); err == nil || !strings.Contains(err.Error(), "read the candidate's way back of "+firstReading) {
+		t.Errorf("writeReplayWaysBack with a header that holds no way back = %v, want it to name %s", err, firstReading)
+	}
+}
+
+// TestTheOverlayStartsThePreviousChainWithTheCandidatesWaysBack changes testrollback.Run as this tree
+// has it, so that it runs the candidate's ways back before it reads the previous release's chain. It
+// refuses a Run it does not recognize, since the replay would then run the previous release's chain
+// alone.
+func TestTheOverlayStartsThePreviousChainWithTheCandidatesWaysBack(t *testing.T) {
+	t.Parallel()
+	chain := previousWayBackChain(t)
+	got, err := injectReplayWaysBack(chain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, run, _ := strings.Cut(got, "\nfunc Run(")
+	hook, previous := strings.Index(run, "rollbackReplayWaysBack("), strings.Index(run, "migrations.WaysBackAbove(")
+	if strings.Count(got, "rollbackReplayWaysBack(") != 1 || hook < 0 || previous < 0 || hook > previous {
+		t.Errorf("injectReplayWaysBack gave no one call of rollbackReplayWaysBack in Run before it reads the previous chain:\n%s", got)
+	}
+	if _, err := injectReplayWaysBack(strings.Replace(chain, "\tt.Helper()\n", "", 1)); err == nil ||
+		err.Error() != "the previous daemon's way-back chain has no recognized testrollback.Run" {
+		t.Errorf("injectReplayWaysBack of a Run with no t.Helper() = %v, want its refusal", err)
 	}
 }

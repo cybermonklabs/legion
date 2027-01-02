@@ -1,3 +1,4 @@
+import type { AskUrgency } from "@legion/contracts";
 import {
   type Ref,
   type RefObject,
@@ -8,9 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-
 import type { ArtifactOwner } from "../../api/client";
-import type { AskUrgency } from "../../api/types";
 import {
   type AskOptionDraft,
   type Draft,
@@ -324,7 +323,6 @@ export function useKeptDrafts({
     });
   };
   useEffect(() => () => keepDraft.current(), []);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the draft's own fields are the trigger; the write reads them as they stand
   useLayoutEffect(() => {
     keepDraft.current();
   }, [askOptions, body, multiple, replacement, urgency]);
@@ -422,7 +420,6 @@ export function useKeptDrafts({
   }, []);
   const editBody = edit?.body;
   const editedFrom = useRef(editBody);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the comment's body is the trigger; the field, the send and the keeps are read as they stand at the change
   useEffect(() => {
     if (editBody === undefined || editedFrom.current === editBody) return;
     const writtenOver = editedFrom.current;

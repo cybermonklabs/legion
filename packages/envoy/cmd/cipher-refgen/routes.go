@@ -122,21 +122,22 @@ type authClass struct {
 }
 
 var credentialLabels = map[string]string{
-	"public":            "None",
-	"sessionAuth":       "Session proof",
-	"sessionEndAuth":    "Session proof, a held person's too",
-	"renewAuth":         "Renewal session proof",
-	"launcherAuth":      "Machine credential",
-	"launcherEndAuth":   "Machine credential, a held person's too",
-	"accountAuth":       "Caller ServiceAccount token",
-	"accountScopedAuth": "Caller ServiceAccount token",
-	"introspectorAuth":  "Caller ServiceAccount token, answered for its account",
-	"serviceAuth":       "Service login ServiceAccount token",
-	"edgeListenerAuth":  "Edge listener identity token",
-	"signInAuth":        "Broker sign-in session",
-	"operatorAuth":      "NATS writer hold operator's platform token",
-	"sessionMoveAuth":   "Platform token of the operator or of a session-move entry",
-	"holdReadAuth":      "NATS writer hold operator or read-only Google caller",
+	"public":                "None",
+	"sessionAuth":           "Session proof",
+	"sessionEndAuth":        "Session proof, a held person's too",
+	"renewAuth":             "Renewal session proof",
+	"launcherAuth":          "Machine credential",
+	"launcherEndAuth":       "Machine credential, a held person's too",
+	"accountAuth":           "Caller ServiceAccount token",
+	"accountOrOperatorAuth": "Caller ServiceAccount token or the operator's platform token",
+	"accountScopedAuth":     "Caller ServiceAccount token",
+	"introspectorAuth":      "Caller ServiceAccount token, answered for its account",
+	"serviceAuth":           "Service login ServiceAccount token",
+	"edgeListenerAuth":      "Edge listener identity token",
+	"signInAuth":            "Broker sign-in session",
+	"operatorAuth":          "NATS writer hold operator's platform token",
+	"sessionMoveAuth":       "Platform token of the operator or of a session-move entry",
+	"holdReadAuth":          "NATS writer hold operator or read-only Google caller",
 }
 
 func (g *graph) readAuthClasses(routes []route) ([]authClass, error) {

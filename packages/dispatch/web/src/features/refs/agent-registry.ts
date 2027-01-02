@@ -1,3 +1,4 @@
+import type { Agent } from "@legion/contracts";
 import {
   type QueryClient,
   QueryObserver,
@@ -16,8 +17,6 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useLocation } from "react-router-dom";
-
-import type { Agent } from "../../api/types";
 import { useThreadsHere } from "../conversation-tree/tree-here";
 import {
   type AgentRegistry,
@@ -416,13 +415,11 @@ export function AgentRegistryPoller(): null {
   const here = useThreadsHere(pathname, search);
   const naming = namingPage(pathname, here.threads || here.undecided);
   const restarting = useRef<(() => void) | undefined>(undefined);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `naming` is the trigger: each change of page holds the page's set until the restart below, and the hold reads nothing of it
   useLayoutEffect(() => {
     const release = page.awaitHold();
     restarting.current = release;
     return release;
   }, [page, naming]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `naming` is the trigger: each change of page restarts the page's set, and the restart reads nothing of it
   useEffect(() => {
     page.restart();
     restarting.current?.();

@@ -43,6 +43,29 @@ type sessionAsked struct {
 	told        sessionpath.Told
 	install     string
 	knownBefore bool
+	tookStay    uint64
+	lastPass    *passPlace
+}
+
+type passPlace struct {
+	created time.Time
+	next    uint64
+}
+
+func (p *passPlace) take(outcome sessionDeliveryOutcome) {
+	if p != nil && outcome.relayed() {
+		*p = passPlace{created: outcome.consumerCreatedAt, next: max(outcome.consumerStart, outcome.ackFloor+1)}
+	}
+}
+
+func (p *passPlace) owedOf(found bus.SessionConsumerStart, asked uint64) uint64 {
+	if p == nil || p.next == 0 || found.CreatedAt.Equal(p.created) {
+		return 0
+	}
+	if next := max(p.next, asked); found.StartSeq > next {
+		return next
+	}
+	return 0
 }
 
 func askedBy(caller ciphertoken.Caller, admitted bool, sessionID string) sessionAsked {
@@ -74,6 +97,14 @@ func (m *sessionDelivery) lastSide(sessionID string, told *sessionpath.Told) ses
 	return m.paths.Last(sessionID, told)
 }
 
+func (m *sessionDelivery) refreshSide(ctx context.Context, sessionID string) {
+	m.askSide(ctx, sessionID, nil)
+}
+
+func (m *sessionDelivery) hasMoved(sessionID string) bool {
+	return m.lastSide(sessionID, nil).HandedOver
+}
+
 func (m *sessionDelivery) lookAtMoves() *sessionpath.Look {
 	if m.paths == nil {
 		return nil
@@ -91,6 +122,9 @@ func (m *sessionDelivery) sideAtTerm(ctx context.Context, look *sessionpath.Look
 }
 
 func (m *sessionDelivery) heardSide(sessionID string, answer sessionpath.Answer) {
+	if answer.Side == sessionpath.Old {
+		m.settleReturn(sessionID)
+	}
 	if answer.Side != sessionpath.NotOld {
 		return
 	}
@@ -100,7 +134,7 @@ func (m *sessionDelivery) heardSide(sessionID string, answer sessionpath.Answer)
 	if m.configuredNoGrant() {
 		return
 	}
-	if answer.Delete || m.keptStart(sessionID).start > 0 || m.consumers.HoldsStart(sessionID) {
+	if answer.Delete || m.createFailureOf(sessionID).start > 0 || m.consumers.HoldsStart(sessionID) || answer.Word && m.untold(sessionID) != "" {
 		m.handedOver.begin(sessionID, m.settleHandedOver)
 	}
 }
@@ -112,19 +146,65 @@ func (m *sessionDelivery) startFollowingPaths(ctx context.Context) <-chan struct
 		if m.paths != nil {
 			_ = m.paths.Run(ctx, m.pathMoved)
 		}
-		m.handedOver.work.CloseAdmission()
-		m.handedOver.work.Wait()
+		for _, work := range []*sessionWork{&m.handedOver, &m.returned} {
+			work.work.CloseAdmission()
+			work.work.Wait()
+		}
 	}()
 	return done
 }
 
 func (m *sessionDelivery) pathMoved(sessionID string) {
 	m.registrations.mark(sessionID)
+	if m.sessions != nil {
+		if entry, _ := m.sessions.Lookup(sessionID); entry.ServedElsewhere() {
+			m.paths.Hear(sessionID, true)
+		}
+	}
 	answer := m.lastSide(sessionID, nil)
+	if m.relay != nil {
+		m.relay.cameBack(sessionID, true)
+	}
 	if answer.Side != sessionpath.NotOld && m.relay != nil {
 		m.relay.pathChanged(sessionID)
 	}
 	m.heardSide(sessionID, answer)
+}
+
+func (m *sessionDelivery) untold(sessionID string) (admission string) {
+	if m.sessions == nil {
+		return ""
+	}
+	if entry, _ := m.sessions.Lookup(sessionID); !entry.ServedElsewhere() {
+		return entry.AdmissionToken
+	}
+	return ""
+}
+
+func (m *sessionDelivery) followMarks() {
+	m.sessions.OnChange(func(change session.Change) {
+		if change.Entry != nil {
+			m.heardByAnother(change.SessionID, change.Previous)
+		}
+	})
+	held, _ := m.sessions.List(session.IncludeUnresponsive())
+	for _, each := range held {
+		m.heardByAnother(each.SessionID, nil)
+	}
+}
+
+func (m *sessionDelivery) heardByAnother(sessionID string, previous *session.SessionEntry) {
+	if m.paths == nil {
+		return
+	}
+	entry, _ := m.sessions.Lookup(sessionID)
+	elsewhere := entry.ServedElsewhere()
+	if !elsewhere && previous != nil && previous.AdmissionToken == entry.AdmissionToken {
+		return
+	}
+	if m.paths.Hear(sessionID, elsewhere) {
+		m.pathMoved(sessionID)
+	}
 }
 
 func readTransfers(client *bus.Client, edge bool) bus.JetStreamAPI {
@@ -134,30 +214,39 @@ func readTransfers(client *bus.Client, edge bool) bus.JetStreamAPI {
 	return bus.TransferReads(client)
 }
 
-func (m *sessionDelivery) prepareFor(ctx context.Context, d *listenerDeps, sessionID string, topics, filter []string, startSeq, kept uint64, wasStopped bool, asked sessionAsked) (bus.SessionConsumerStart, *bus.SessionConsumerCreate, error) {
+// prepareFor is bus.SessionConsumers.PrepareAt by the session's side. stands says that the side is not
+// known, so start is that of the consumer as it stands, and nothing may be written for the session. A
+// start that the session's record promises (promised) is a place, whatever the record of its move says.
+// A session whose row is lost since its return is not refused, because only its registration stores a row again.
+func (m *sessionDelivery) prepareFor(ctx context.Context, d *listenerDeps, sessionID string, topics, filter []string, startSeq uint64, promised, wasStopped bool, asked sessionAsked, stay uint64) (start bus.SessionConsumerStart, create *bus.SessionConsumerCreate, stands bool, err error) {
 	side := m.askSide(ctx, sessionID, &asked.told)
 	switch side.Side {
 	case sessionpath.NotOld:
-		return bus.SessionConsumerStart{}, nil, errServedElsewhere
+		return bus.SessionConsumerStart{}, nil, false, errServedElsewhere
+	case sessionpath.Old:
+		if side.Back.Stay != stay || asked.tookStay != stay && !tookReturn(d, sessionID, stay) {
+			return bus.SessionConsumerStart{}, nil, false, &sideNotKnownError{lack: sessionpath.LacksRead}
+		}
 	case sessionpath.NotKnown:
 		start, err := m.standing(ctx, d, sessionID, topics, filter)
 		if errors.Is(err, errNothingStands) {
 			err = &sideNotKnownError{lack: side.Lack}
 		}
-		return start, nil, err
+		return start, nil, err == nil, err
 	}
 	unplaced := bus.AtOwnStart
 	switch {
+	case promised:
 	case side.NoPlace:
 		unplaced = bus.AtOldestKept
 	case side.Unread && asked.knownBefore:
 		unplaced = bus.NotCreated
 	}
-	start, create, err := m.consumers.PrepareAt(ctx, sessionID, filter, startSeq, kept, wasStopped, unplaced)
+	start, create, err = m.consumers.PrepareAt(ctx, sessionID, filter, startSeq, wasStopped, unplaced)
 	if errors.Is(err, bus.ErrPlaceUnknown) {
 		err = &sideNotKnownError{lack: sessionpath.LacksRead}
 	}
-	return start, create, err
+	return start, create, false, err
 }
 
 // startsElsewhere refuses a registration that waits for a create sent before it: the session can have moved
@@ -220,46 +309,68 @@ func (asked sessionAsked) refusal(sessionID string, err error) *deliveryRefusal 
 	return nil
 }
 
-type handedOverSessions struct {
+type sessionWork struct {
 	mu   sync.Mutex
 	ctx  context.Context
 	work inflight
-	busy map[string]struct{}
+	busy map[string]chan struct{}
 }
 
-func (h *handedOverSessions) begin(sessionID string, settle func(ctx context.Context, sessionID string) (again bool)) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if _, busy := h.busy[sessionID]; busy || h.ctx == nil {
+func (w *sessionWork) begin(sessionID string, settle func(ctx context.Context, sessionID string, asked <-chan struct{}) (again bool)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if asked, busy := w.busy[sessionID]; busy || w.ctx == nil {
+		select {
+		case asked <- struct{}{}:
+		default:
+		}
 		return
 	}
-	started := h.work.TryGo(func() {
-		for settle(h.ctx, sessionID) {
+	asked := make(chan struct{}, 1)
+	started := w.work.TryGo(func() {
+		for settle(w.ctx, sessionID, asked) || w.askedAgain(sessionID) {
 		}
-		h.mu.Lock()
-		delete(h.busy, sessionID)
-		h.mu.Unlock()
 	})
 	if !started {
 		return
 	}
-	if h.busy == nil {
-		h.busy = map[string]struct{}{}
+	if w.busy == nil {
+		w.busy = map[string]chan struct{}{}
 	}
-	h.busy[sessionID] = struct{}{}
+	w.busy[sessionID] = asked
 }
 
-func (m *sessionDelivery) settleHandedOver(ctx context.Context, sessionID string) (again bool) {
+func (w *sessionWork) askedAgain(sessionID string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	select {
+	case <-w.busy[sessionID]:
+		if w.ctx.Err() == nil {
+			return true
+		}
+	default:
+	}
+	delete(w.busy, sessionID)
+	return false
+}
+
+func (m *sessionDelivery) settleHandedOver(ctx context.Context, sessionID string, _ <-chan struct{}) (again bool) {
 	err := m.settleHandedOverOnce(ctx, sessionID)
 	if err == nil || ctx.Err() != nil {
 		return false
 	}
 	m.logger.Warn("the listener could not finish with a session that another path serves; it tries again",
 		slog.String("session_id", sessionID), slog.String("retry", handedOverRetry.String()), slog.String("error", err.Error()))
+	return m.waitToRetry(ctx, nil)
+}
+
+func (m *sessionDelivery) waitToRetry(ctx context.Context, asked <-chan struct{}) (again bool) {
 	timer := m.clk().NewTimer(handedOverRetry)
 	defer timer.Stop()
 	select {
 	case <-timer.C():
+		return true
+	case <-asked:
 		return true
 	case <-ctx.Done():
 		return false
@@ -280,17 +391,21 @@ func (m *sessionDelivery) settleHandedOverOnce(ctx context.Context, sessionID st
 		return nil
 	}
 	if !answer.Delete {
-		noted, err := m.consumers.NoteStart(locked, sessionID, m.keptStart(sessionID).start)
-		if noted {
-			m.forgetKept(sessionID)
+		var told error
+		if admission := m.untold(sessionID); answer.Word && admission != "" {
+			told = m.sessions.MarkServedElsewhere(locked, sessionID, admission, sentSeries(m.checkCounters.EdgeSessionWrites, "kind", "elsewhere_mark"))
 		}
-		return err
+		noted, err := m.consumers.NoteStart(locked, sessionID, m.createFailureOf(sessionID).start)
+		if noted {
+			m.forgetCreateFailure(sessionID)
+		}
+		return errors.Join(told, err)
 	}
 	deleted, err := m.consumers.DeleteHandedOver(locked, sessionID)
 	if err != nil {
 		return err
 	}
-	m.forgetKept(sessionID)
+	m.forgetCreateFailure(sessionID)
 	m.looks.forget(sessionID)
 	m.registrations.mark(sessionID)
 	if deleted {
@@ -320,8 +435,8 @@ func serveSessionMoves(met *metrics.Registry, paths *sessionpath.Records) {
 			return at.Unix()
 		}
 	}
-	met.NewGaugeFunc("envoy_session_moves_oldest_unfinished_timestamp_seconds", "Since when the oldest record of a session's move that is open, says unknown or does not decode has been so; 0 where none is", seconds(func(m sessionpath.Measurements) time.Time { return m.Oldest }))
-	met.NewGaugeFunc("envoy_session_moves_last_way_back_timestamp_seconds", "When a session last went back from the new path to the old one; 0 where none did", seconds(func(m sessionpath.Measurements) time.Time { return m.WentBack }))
+	met.NewGaugeFunc("envoy_session_moves_oldest_unfinished_timestamp_seconds", "Since when the oldest record of a session's move that is open, says unknown, cannot be read or owes the end of the session's list on the new path has been so; 0 where none is", seconds(func(m sessionpath.Measurements) time.Time { return m.Oldest }))
+	met.NewGaugeFunc("envoy_session_moves_last_way_back_timestamp_seconds", "When a session's move to the new path last went back to the old one; 0 where none did", seconds(func(m sessionpath.Measurements) time.Time { return m.WentBack }))
 	met.NewGaugeFunc("envoy_session_moves_last_complete_scan_timestamp_seconds", "When the listener last read the records of sessions' moves completely; 0 before the first time", seconds(func(m sessionpath.Measurements) time.Time { return m.Complete }))
 	met.NewGaugeFunc("envoy_session_moves_listener_start_timestamp_seconds", "When the listener began to read the records of sessions' moves", seconds(func(m sessionpath.Measurements) time.Time { return m.Started }))
 	met.NewGaugeFunc("envoy_session_moves_bucket_missing", "1 while the hub answers that it has no bucket for the records of sessions' moves", func() int64 {

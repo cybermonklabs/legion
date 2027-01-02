@@ -1,3 +1,4 @@
+import type { ArchitectureSource } from "@legion/contracts";
 import { GITHUB_REPOSITORY_NAME_PATTERN } from "@legion/contracts/github-repository-names";
 import { Button, Field, Input } from "@legion/design/ui";
 import {
@@ -7,16 +8,21 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
-
-import { api, apiErrorMessage, isSourceNotFound, removedEvenIfGone } from "../../api/client";
+import { type ReactNode, type SubmitEvent, useState } from "react";
+import {
+  api,
+  apiErrorMessage,
+  errorWorthRetry,
+  isSourceNotFound,
+  removedEvenIfGone,
+} from "../../api/client";
 import { projectArchitectureSourcesQuery, projectsQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { holdReadThrough } from "../../api/read-bound";
-import type { ArchitectureSource } from "../../api/types";
 import { pressOfWrite } from "../../components/focus-place";
 import { heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { NoProjectPicked, ProjectSelect } from "../../components/ProjectSelect";
 import { QueryError } from "../../components/QueryError";
 import {
   TableBody,
@@ -38,7 +44,6 @@ import {
 } from "../../theme/shell-classes";
 import { writeFailure } from "../writes/keyed-write";
 import { refusedNote, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
-import { NoProjectPicked, ProjectSelect } from "./ProjectSelect";
 
 interface SourceKey {
   readonly project: string;
@@ -52,6 +57,7 @@ function sourcesKey(project: string): QueryKey {
 function sourcesOfEveryProject(reads: UseQueryResult<ArchitectureSource[]>[]) {
   const failed = reads.filter((read) => read.isError);
   return {
+    error: errorWorthRetry(failed.map((read) => read.error)),
     isError: failed.length > 0,
     isFetching: failed.some((read) => read.isFetching),
     isPending: reads.some((read) => read.isPending),
@@ -128,7 +134,7 @@ export function ArchitectureSourcesSection(): ReactNode {
     refreshSource.isPending &&
     refreshSource.variables.project === source.project &&
     refreshSource.variables.repo === source.repo;
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (formHeld) return;
     if (project === "") {
@@ -309,6 +315,7 @@ export function ArchitectureSourcesSection(): ReactNode {
           {sources.isError ? (
             <div className="mt-6">
               <QueryError
+                error={sources.error}
                 message="Couldn't load architecture sources."
                 onRetry={sources.refetch}
                 retrying={sources.isFetching}

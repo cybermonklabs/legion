@@ -21,6 +21,12 @@ func (c *HTTPClient) DeclareTaskWait(ctx context.Context, issue, id string, inpu
 	}{input})
 }
 
+// DeclareTaskWaitBody sends the body of the wait with this ID as SubmitRunReportBody sends a report. The ID is the
+// key of the request too.
+func (c *HTTPClient) DeclareTaskWaitBody(ctx context.Context, issue, id string, body []byte) (ReportAnswer, error) {
+	return c.putBody(ctx, workflowIssuePath(issue)+"/workflow/waits/"+url.PathEscape(id), id, body)
+}
+
 func (c *HTTPClient) EndTaskWait(ctx context.Context, issue, id string, input report.TaskWaitEnd) (report.TaskWait, error) {
 	return c.writeTaskWait(ctx, issue, id, "/acknowledgement", struct {
 		Wait report.TaskWaitEnd `json:"task_wait"`

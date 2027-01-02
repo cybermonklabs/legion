@@ -3,9 +3,12 @@ import { isPendingPictureAddress, pictureCaption } from "@legion/contracts";
 import type { Node } from "@milkdown/kit/prose/model";
 import { NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { yDocToProsemirrorJSON, yUndoPluginKey } from "y-prosemirror";
+import { yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
+import { holdEditsToBlock } from "../src/block-edit-hold";
+import { docJSON } from "../src/fragment-json";
 import type { FileInsertion, PendingPicture, ProofEditorHandle } from "../src/lib";
+import { blockIdOf } from "../src/lib-headless";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { pressKey, withMarksEditor } from "./marks-editor";
 import {
@@ -86,6 +89,7 @@ function pendingAttrs({ address, name }: PendingPicture) {
 function host(handle: ProofEditorHandle) {
   const calls: (readonly FileInsertion[])[] = [];
   handle.setInsertHost({
+    menus: true,
     receiveFiles(insertions) {
       expect(attrs(handle.view.state.doc).slice(-insertions.length)).toEqual(
         insertions.map(({ picture }) => pendingAttrs(picture))
@@ -238,6 +242,27 @@ test("P4: refusal removes every copy in the same document change", async () => {
   );
 });
 
+test.each(["the row of the picture", "no row"])(
+  "P4: in an editor held to %s, an ending reaches a copy outside it",
+  async (held) => {
+    await withMarksEditor(`${WORD}\n\nOther`, ({ handle, view }) => {
+      const settled = start(handle).picture;
+      const copied = images(view.state.doc)[0].node;
+      view.dispatch(view.state.tr.insert(endOfParagraph(view.state.doc, 1), copied));
+      const row = blockIdOf(view.state.doc.child(0)) ?? undefined;
+      expect(row).toBeDefined();
+      holdEditsToBlock(view, () => (held === "no row" ? undefined : row));
+      expect(handle.resolvePendingPicture(settled.address, PICTURE)).toBe(true);
+      expect(attrs(view.state.doc).map(({ src }) => src)).toEqual([STORED, STORED]);
+
+      const other = images(view.state.doc)[1].pos;
+      const before = view.state.doc;
+      view.dispatch(view.state.tr.delete(other, other + 1));
+      expect(view.state.doc.eq(before)).toBe(true);
+    });
+  }
+);
+
 for (const outcome of ["refusal and Retry", "PDF settlement"] as const) {
   test(`P4b: ${outcome} changes only the pending picture of a broken ask`, async () => {
     const source = "Intro\n\n:::ask{#a1}\nWhich one?\n\n- Option A\n:::\n";
@@ -264,7 +289,7 @@ for (const outcome of ["refusal and Retry", "PDF settlement"] as const) {
           for (const doc of [
             alice.state.doc,
             bob.state.doc,
-            alice.state.schema.nodeFromJSON(yDocToProsemirrorJSON(server)),
+            alice.state.schema.nodeFromJSON(docJSON(server)),
           ]) {
             expect(attrs(doc)).toEqual(expected);
             expect(doc.child(1).child(0).textContent).toBe(question);

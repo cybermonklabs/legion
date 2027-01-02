@@ -1,0 +1,14 @@
+# nats-mailrules-noted-range-hides-an-unseen-copy: a range that was noted for another reader keeps the next one from hearing of an unseen copy.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAnUnseenCopyIsToldByItsMarkAlone
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -230,7 +230,7 @@
+ 	var noted, named []NumberRange
+ 	for _, loss := range f.Losses {
+ 		var lost NumberRange
+-		if !loss.Unseen {
++		if true {
+ 			lost = mailboxLossRange(max(place, after.Seq), loss.Previous, loss.LostThrough, loss.Fanout)
+ 			named = append(named, lost)
+ 			cause := GapCauseFacts{MailboxID: loss.Gap.MailboxID, RecordMailboxID: record.MailboxID, Previous: loss.Previous, LostThrough: loss.LostThrough, Fanout: loss.Fanout, Place: place, PageStart: after.Seq, NotedLost: record.NotedLost}

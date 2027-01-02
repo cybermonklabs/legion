@@ -36,6 +36,9 @@ func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store, run s
 		if reset, err = record.ResetGatesAfterEarlierRelease(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, startedAt); err != nil {
 			return err
 		}
+		if err := recordTaskEndsToldFrom(ctx, tx, w.dispatchProject, startedAt); err != nil {
+			return err
+		}
 		version, err := st.SchemaVersionTx(ctx, tx)
 		if err != nil {
 			return fmt.Errorf("read the schema version of the boot event: %w", err)
@@ -154,10 +157,16 @@ const replayAcquire = 30 * time.Second
 
 const taskCustodyTerminalLine = "legion daemon leaves the terminal facts of claims in task custody to their task observation"
 
+// replayTerminal does at the boot what follows a stored state and what a daemon that ended before it left undone: it
+// applies the terminal facts that none applied, and it lets the notices go that wait for an architect that has
+// said it is ready.
 func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise.Claim, budget time.Duration) error {
 	var terminal, owed []supervise.Claim
 	var ids []string
 	for _, c := range claims {
+		if supervise.SaidReady(c.State) {
+			w.claimReady(c)
+		}
 		switch {
 		case stopsChildArchitect(c):
 			owed, ids = append(owed, c), append(ids, terminalEventID(c, architectStopped))
@@ -169,14 +178,20 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 	if err != nil {
 		return fmt.Errorf("read the task custody of the stored claims' terminal facts: %w", err)
 	}
+	retros, err := w.custodyRetroAgents(ctx, terminal, custody, budget)
+	if err != nil {
+		return fmt.Errorf("read the open retros of the failed claims in task custody: %w", err)
+	}
 	var observed int
 	for _, c := range terminal {
 		if custody[c.Token] {
-			observed++
 			if w.life != nil && w.taskIssues != nil {
 				go w.wakeTaskClaimSlot(w.life, c)
 			}
-			continue
+			if !supervise.IsGone(c.State) || !worksOpenRetro(retros, c) {
+				observed++
+				continue
+			}
 		}
 		owed = append(owed, c)
 		ids = append(ids, terminalEventID(c, c.State))
@@ -208,7 +223,7 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 			continue
 		}
 		fact, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
-		err := w.applyTerminal(fact, c, state)
+		err := w.applyTerminalOf(fact, c, state, custody[c.Token])
 		ends := err != nil && replayEnds(ctx, fact, err)
 		cancel()
 		if ends {
@@ -234,6 +249,24 @@ func (w *workflowRuntime) terminalCustody(ctx context.Context, terminal []superv
 	read, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
 	defer cancel()
 	return w.bootStore.TaskClaimsHeld(read, tokens)
+}
+
+// custodyRetroAgents reads which of the failed claims in task custody work an open retro, as failsAnOpenRetro reads
+// one live. The workflow's boot ends the retros of the other failed claims that no fact ends any more
+// (workflow's endRetrosOfFailedAgents).
+func (w *workflowRuntime) custodyRetroAgents(ctx context.Context, terminal []supervise.Claim, custody map[claim.Token]bool, budget time.Duration) (map[store.RetroAgent]time.Time, error) {
+	var tokens []claim.Token
+	for _, c := range terminal {
+		if custody[c.Token] && supervise.IsGone(c.State) && mayEndRetro(c) {
+			tokens = append(tokens, c.Token)
+		}
+	}
+	if len(tokens) == 0 {
+		return nil, nil
+	}
+	read, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
+	defer cancel()
+	return w.bootStore.OpenRetroAgents(read, tokens)
 }
 
 const (
@@ -296,8 +329,22 @@ func (w *workflowRuntime) deliverCorePoint(ctx context.Context, issue string, p 
 	if err != nil {
 		return err
 	}
-	_, err = w.runner.DeliverPoint(ctx, point)
-	return err
+	if _, err := w.runner.DeliverPoint(ctx, point); err != nil {
+		return err
+	}
+	if point.Kind != "start" || point.Point != string(coredaemon.PointUntil) {
+		return nil
+	}
+	owned, err := store.ReadOnly(ctx, w.pool, "read the task workflow owner of a start point", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return record.HasTaskWorkflowImport(ctx, tx, w.records, point.Project, issue)
+	})
+	if err != nil || !owned {
+		return err
+	}
+	if w.taskIssues == nil {
+		return fmt.Errorf("cannot read the native task workflow of %s for start point %d", issue, point.ID)
+	}
+	return w.readAffectedTaskIssue(ctx, issue)
 }
 
 func (w *workflowRuntime) workflowCore(_ record.Store, engine *workflow.Engine) workflow.CoreEvents {

@@ -669,7 +669,7 @@ func newCheckStatesIntakeRig(t *testing.T, verification string) *checkStatesInta
 	t.Helper()
 	rig := testserver.NewCheckStatesRig(t, verification)
 	_, uri := testnats.Start(t)
-	publisher, err := envoybustest.ConnectOwningStream([]string{uri}, envoybustest.WithName("listener-publisher"))
+	publisher, err := envoybustest.ConnectOwningStream([]string{uri}, envoybustest.WithName("listener-publisher"), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the listener's publisher: %v", err)
 	}
@@ -703,9 +703,10 @@ func (r *checkStatesIntakeRig) runIntake(t *testing.T) {
 		t.Fatalf("reserve the intakes' callers of the lease pool: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	intakeLog := envoybustest.Logger(t)
 	stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
 		Connect: func(name string) (*envoybustest.Client, error) {
-			return envoybustest.Connect([]string{r.uri}, envoybustest.WithName(name))
+			return envoybustest.Connect([]string{r.uri}, envoybustest.WithName(name), envoybustest.WithLogger(intakeLog))
 		},
 		Pool:       r.Database.Pool,
 		Leases:     leases,
@@ -1437,7 +1438,7 @@ func TestOneAuthorityThatFailsLeavesTheOtherChecksSuperseded(t *testing.T) {
 	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, "lint", 901, "completed", "success", apitest.CiRunCompletedAt)
 	fallback := map[string]string{}
 	for _, check := range []string{"k3", "k4"} {
-		response := testserver.RecordResult(t, rig.Handler, rig.Issue, apitest.ResultBody(check, "pass", apitest.EachHeadH1, map[string]any{"role": "tester"}))
+		response := testserver.RecordResultAsRole(t, rig.Handler, rig.Issue, "tester", apitest.ResultBody(check, "pass", apitest.EachHeadH1, nil))
 		if response.Code != http.StatusCreated {
 			t.Fatalf("record %s's result while its job is absent: %d %s", check, response.Code, response.Body.String())
 		}
@@ -1510,7 +1511,7 @@ func TestACISupersessionOfAHolderThatLostItsLeaseIsNotStored(t *testing.T) {
 
 func recordCheckStatesFallback(t *testing.T, handler http.Handler, rig *testserver.CheckStatesRig) string {
 	t.Helper()
-	response := testserver.RecordResult(t, handler, rig.Issue, apitest.ResultBody("k4", "pass", apitest.EachHeadH1, map[string]any{"role": "tester"}))
+	response := testserver.RecordResultAsRole(t, handler, rig.Issue, "tester", apitest.ResultBody("k4", "pass", apitest.EachHeadH1, nil))
 	if response.Code != http.StatusCreated {
 		t.Fatalf("record the result while job B is absent: %d %s", response.Code, response.Body.String())
 	}
@@ -2306,7 +2307,7 @@ func newCISettlementRig(t *testing.T, verification string) *ciSettlementRig {
 func newCISettlementRigWith(t *testing.T, verification string, options apitest.CheckStatesRigOptions) *ciSettlementRig {
 	t.Helper()
 	rig := newCheckStatesRigWith(t, verification, options)
-	publisher, err := envoybustest.ConnectOwningStream([]string{rig.Listener.Uri}, envoybustest.WithName("listener-publisher"))
+	publisher, err := envoybustest.ConnectOwningStream([]string{rig.Listener.Uri}, envoybustest.WithName("listener-publisher"), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the listener's publisher: %v", err)
 	}
@@ -2802,7 +2803,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	t.Parallel()
 	t.Run("1 a result the record holds before the first settle", func(t *testing.T) {
 		t.Parallel()
-		rig := newCISettlementRig(t, apitest.CheckStatesWithCI)
+		rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{SeededCIProject: true})
 		rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success")
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 		after := apitest.LastEventID(t, rig.Database)
@@ -2865,7 +2866,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
-				rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
+				rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{SeededCIProject: true})
 				row.write(rig)
 				apitest.WriteHead(t, rig.Database, "acme/widgets", 70, apitest.EachHeadH1, "open", rig.Issue)
 				events := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1)
@@ -2878,7 +2879,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	})
 	t.Run("3 a terminal event that never comes, written by the reconcile pass", func(t *testing.T) {
 		t.Parallel()
-		rig := newCISettlementRig(t, apitest.CheckStatesWithCI)
+		rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{SeededCIProject: true})
 		standIn, client := newReconcileStandIn(t)
 		rig.writeUnmarked(t, 70, settledH5, 951, "in_progress", "")
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, settledH5, "open", rig.Issue)
@@ -2892,6 +2893,8 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 			t.Fatal("the reconcile pass read nothing of H5 from GitHub")
 		}
 		rig.awaitSettlement(t, 70, 1)
+		rig.awaitSettled(t, 70, settledH5)
+		rig.awaitRecordProcessed(t, 70, settledH5)
 		rig.awaitDueMarks(t, rig.Issue, 1)
 		if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 1 {
 			t.Fatalf("the reconcile's one write of #70's run at H5 with its suite's completion, and its settlement, left %d marks of %s, want 1", marks, rig.Issue)
@@ -2926,7 +2929,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	})
 	t.Run("4d one key of a current head expires while the other survives", func(t *testing.T) {
 		t.Parallel()
-		rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
+		rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{SeededCIProject: true})
 		upper, upperName := strings.ToUpper(apitest.CiSettlementOwner[:1])+apitest.CiSettlementOwner[1:], strings.ToUpper(apitest.CiSettlementName[:1])+apitest.CiSettlementName[1:]
 		rig.Listener.Webhook(upper, upperName, 70, settledH6, apitest.CheckStatesJob, 961, "completed", "success", apitest.CiRunCompletedAt)
 		rig.Listener.Webhook(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6, "other-job", 962, "completed", "success", apitest.CiRunCompletedAt)
@@ -2947,7 +2950,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	})
 	t.Run("4e an overflowed key expires beside a key that holds the success", func(t *testing.T) {
 		t.Parallel()
-		rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
+		rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{SeededCIProject: true})
 		upper, upperName := strings.ToUpper(apitest.CiSettlementOwner[:1])+apitest.CiSettlementOwner[1:], strings.ToUpper(apitest.CiSettlementName[:1])+apitest.CiSettlementName[1:]
 		rig.Listener.Overflow(upper, upperName, 70, settledH6)
 		rig.Listener.Webhook(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6, apitest.CheckStatesJob, 961, "completed", "success", apitest.CiRunCompletedAt)
@@ -2962,7 +2965,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	})
 	t.Run("4e the same overflow at a former head schedules the same mark", func(t *testing.T) {
 		t.Parallel()
-		rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
+		rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{SeededCIProject: true})
 		upper, upperName := strings.ToUpper(apitest.CiSettlementOwner[:1])+apitest.CiSettlementOwner[1:], strings.ToUpper(apitest.CiSettlementName[:1])+apitest.CiSettlementName[1:]
 		rig.Listener.Overflow(upper, upperName, 70, settledH6)
 		rig.Listener.Webhook(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6, apitest.CheckStatesJob, 961, "completed", "success", apitest.CiRunCompletedAt)
@@ -2979,7 +2982,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	t.Run("4f(iii) one repository's failure expires beside another's success under an App-wide limit", func(t *testing.T) {
 		t.Parallel()
 		const widgets, gadgets = apitest.CiJobRepository, "example-org/gadgets"
-		rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{NoSummaryLoop: true})
+		rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{NoSummaryLoop: true, SeededCIProject: true})
 		standIn, client := newReconcileStandIn(t)
 		apitest.WriteHead(t, rig.Database, widgets, 70, settledH6, "open", rig.Issue)
 		apitest.WriteHead(t, rig.Database, gadgets, 80, settledH6, "open", rig.Issue)
@@ -3000,7 +3003,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	})
 	t.Run("4g(i) a success after the start, then its quiet expiry", func(t *testing.T) {
 		t.Parallel()
-		rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{CurrentHeadExpiry: true, NoSummaryLoop: true})
+		rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{CurrentHeadExpiry: true, NoSummaryLoop: true, SeededCIProject: true})
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, settledH6, "open", rig.Issue)
 		testserver.SettleOwed(t, rig.CheckStatesRig)
 		if marks := rig.CountRows(t, `select count(*) from check_states_owed`); marks != 0 {
@@ -3122,7 +3125,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{NoSummaryLoop: true})
+			rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{NoSummaryLoop: true, SeededCIProject: true})
 			standIn, client := newReconcileStandIn(t)
 			rig.Record(70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success")
 			rig.Record(71, apitest.EachHeadH1, apitest.CheckStatesJob, 902, "completed", "success")
@@ -3234,7 +3237,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestALimitedPassReachesAnExpiredHeadBehind500RefreshedKeys(t *testing.T) {
 	t.Parallel()
-	rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{NoSummaryLoop: true})
+	rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{NoSummaryLoop: true, SeededCIProject: true})
 	standIn, client := newReconcileStandIn(t)
 	rig.Record(70, settledH6, apitest.CheckStatesJob, 961, "completed", "success")
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, settledH6, "open", rig.Issue)
@@ -3321,6 +3324,7 @@ func TestALimitedPassReachesAnExpiredHeadBehind500RefreshedKeys(t *testing.T) {
 		return moved, moved == count
 	})
 	rig.Listener.Expire(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, settledH6)
+	rig.Exec(t, `update pull_request_heads set ci_record_expires_at = clock_timestamp() where repo = $1 and number = 70`, apitest.CiJobRepository)
 	rig.awaitExpired(t, 70, settledH6)
 	if due := rig.CountRows(t, `select count(*) from pull_request_heads where repo = 'example-org/refreshed' and ci_record_expires_at <= now()`); due != 0 {
 		t.Fatalf("%d of the refreshed heads are due once #70's record expired, want none", due)
@@ -3439,7 +3443,7 @@ func TestARecordMadeAgainAfterItsDeadlineIsReadWholeAtTheNextPass(t *testing.T) 
 
 func expiredAndRecovered(t *testing.T) {
 	t.Helper()
-	rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{NoSummaryLoop: true})
+	rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{NoSummaryLoop: true, SeededCIProject: true})
 	standIn, client := newReconcileStandIn(t)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, settledH6, "open", rig.Issue)
 	rig.ageHead(t, 70)
@@ -3461,18 +3465,18 @@ func expiredAndRecovered(t *testing.T) {
 	reconciler.Pass(t.Context())
 	rig.startSummaryLoop(t)
 	rig.awaitSettlement(t, 70, 1)
+	rig.awaitSettled(t, 70, settledH6)
+	rig.awaitRecordProcessed(t, 70, settledH6)
 	rig.awaitDueMarks(t, rig.Issue, 2)
 	if marks := dueMarksHeld(t, rig.Database, rig.Issue); marks != 2 {
 		t.Fatalf("the reconcile's write of the suite's workflow run, its one write of #70's run at H6 with the suite's completion, and the settlement left %d marks of %s, want 2", marks, rig.Issue)
 	}
-	rig.awaitSettled(t, 70, settledH6)
-	rig.awaitRecordProcessed(t, 70, settledH6)
 	wantCISuccess(t, "the settle after the reconcile pass", apitest.EventsOfCheck(testserver.SettleOwed(t, rig.CheckStatesRig), "k3", settledH6), settledH6)
 }
 
 func publishedWebhookYes(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *githubapp.Client) {
 	t.Helper()
-	rig := newCISettlementRig(t, apitest.CheckStatesWithCI)
+	rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{SeededCIProject: true})
 	standIn, client := newReconcileStandIn(t)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, settledH6, "open", rig.Issue)
 	rig.ageHead(t, 70)
@@ -3673,9 +3677,10 @@ func (r *ciSettlementRig) runWatchOnly(t *testing.T, url string) (clients func()
 	var mu sync.Mutex
 	var connected []*envoybustest.Client
 	ctx, cancel := context.WithCancel(context.Background())
+	intakeLog := envoybustest.Logger(t)
 	stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
 		Connect: func(name string) (*envoybustest.Client, error) {
-			client, err := envoybustest.Connect([]string{url}, envoybustest.WithName(name))
+			client, err := envoybustest.Connect([]string{url}, envoybustest.WithName(name), envoybustest.WithLogger(intakeLog))
 			if err == nil {
 				mu.Lock()
 				connected = append(connected, client)
@@ -3728,7 +3733,7 @@ func (r *ciSettlementRig) watchHolder(t *testing.T) string {
 
 func rig4g(t *testing.T) *ciSettlementRig {
 	t.Helper()
-	rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{NoSummaryLoop: true})
+	rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{NoSummaryLoop: true, SeededCIProject: true})
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, settledH6, "open", rig.Issue)
 	testserver.SettleOwed(t, rig.CheckStatesRig)
 	rig.runWatchOnly(t, rig.Listener.Uri)
@@ -3742,7 +3747,7 @@ func rig4g(t *testing.T) *ciSettlementRig {
 
 func refusedThenExpired(t *testing.T, inFlight bool) (*ciSettlementRig, *reconcileStandIn, *githubapp.Client) {
 	t.Helper()
-	rig := newCISettlementRig(t, apitest.CheckStatesWithCI)
+	rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{SeededCIProject: true})
 	standIn, client := newReconcileStandIn(t)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, settledH6, "open", rig.Issue)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 71, settledH7, "open", "")

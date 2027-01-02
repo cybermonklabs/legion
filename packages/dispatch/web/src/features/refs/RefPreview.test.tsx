@@ -1,4 +1,12 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type {
+  AskRead,
+  BlockPin,
+  CommentRead,
+  GraphReferences,
+  IssueDetails,
+  IssueReferenceSummary,
+} from "@legion/contracts";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the hover-intent sites below need a pointer event user-event cannot send (a pointerType, a held button, a relatedTarget), and `scroll` has no user-event form at all.
@@ -20,21 +28,13 @@ import { statesOf } from "../../__tests__/registry-states";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
-import type {
-  AskRead,
-  BlockPin,
-  CommentRead,
-  GraphReferences,
-  IssueDetails,
-  IssueReferenceSummary,
-} from "../../api/types";
 import { AnchoredPanel } from "../../components/AnchoredPanel";
+import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../../lib/ref-preview-card";
 import { DefinePopover } from "../inbox/DefinePopover";
 import { artifact } from "../issue-page/decisions-filter/decisions-fixtures";
 import { MarkdownBody } from "./MarkdownBody";
 import { loadedEngine, warmMarkdownRenderer } from "./markdown-engine";
 import { closeRefPreview, RefPreviewHost } from "./RefPreview";
-import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./ref-preview-card";
 import { REF_PREVIEW_CLOSE_DELAY_MS, REF_PREVIEW_OPEN_DELAY_MS } from "./ref-preview-timing";
 import { referenceTriggerProps } from "./reference-trigger";
 import { shortForm } from "./routes";

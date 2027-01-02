@@ -1,6 +1,7 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import type { DocumentJSON, YDoc } from "@legion/proof-editor";
 import "@legion/proof-editor/style.css";
+import type { DisplayTree, ReferenceTarget } from "@legion/contracts";
 import {
   drawReferenceTitle,
   type ReferenceTarget as EditorReferenceTarget,
@@ -19,7 +20,6 @@ import {
   useState,
 } from "react";
 import { whoAmIQuery } from "../../api/queries";
-import type { DisplayTree, ReferenceTarget } from "../../api/types";
 import { hasFocusVisibleRing, textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, dangerText } from "../../theme/shell-classes";
 import { colorForLogin } from "../doc/connection";
@@ -361,7 +361,6 @@ export function PriorityDescription({
     if (next.take) redraw(current, description, latest.current.reading, setFailure);
   }, [description]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the text and the form it is drawn in are the triggers; the editor reads both as they stand (`latest`)
   useEffect(() => {
     const current = held.current;
     if (current !== undefined) follow(current, latest.current, setFailure);

@@ -32,7 +32,13 @@ rows=(
   authorization-login-level-3.golden
   authorization-login-level-4.golden
   authorization-login-level-5.golden
+  authorization-login-level-6.golden
+  authorization-login-level-6-judge.golden
+  authorization-login-level-7.golden
+  authorization-login-level-8.golden
+  authorization-login-level-8-judge.golden
   authorization-login-level-none.golden
+  authorization-login-level-none-judge.golden
   authorization-login-level-none-queued.golden
   authorization-no-callout-before-timeout.golden
 )
@@ -173,7 +179,12 @@ check "authorization-login-level-none.golden reads its three users and a callout
 check "authorization-login-level-none-queued.golden names the publishers of authorization-login-level-none.golden" \
   "$(publishers <"${goldens[authorization-login-level-none.golden]}")" \
   "$(publishers <"${goldens[authorization-login-level-none-queued.golden]}")"
-for level in 0 1 2 3 4 5; do
+for level in none 6 8; do
+  check "authorization-login-level-$level-judge.golden names the publishers of authorization-login-level-$level.golden" \
+    "$(publishers <"${goldens[authorization-login-level-$level.golden]}")" \
+    "$(publishers <"${goldens[authorization-login-level-$level-judge.golden]}")"
+done
+for level in 0 1 2 3 4 5 6 7 8; do
   check "authorization-login-level-$level.golden is authorization-login-level-none.golden with the marks of level $level" \
     "$(cat -- "${goldens[authorization-login-level-$level.golden]}")" \
     "$(leveled authorization-login-level-none.golden "$level")"
@@ -190,7 +201,7 @@ for level in 0 1 2 3 4 5; do
   done
 done
 
-echo "case: a render whose auth_users holds anything but its users' keys and one level's name is refused there"
+echo "case: a render whose auth_users holds anything but its users' keys, one level's name and the judge's is refused there"
 keys='"UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD", "UAUK2YFQ7SM5YNV4VH6NPEKN3UZVY43S4JUE5767FR4CX76R7E7JTWYJ", "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN"'
 users_line="    auth_users: [$keys, \"envoy-login-level-1\"]"
 while IFS= read -r changed; do
@@ -208,6 +219,9 @@ $keys, "envoy-login-level-"
 $keys, "envoy-login-level-x"
 $keys, envoy-login-level-1
 $keys, "envoy-login-level-9223372036854775808"
+$keys, "envoy-login-level-1", "envoy-login-judge", "envoy-login-judge"
+$keys, "envoy-login-judge", "envoy-login-level-1"
+$keys, "envoy-login-level-1", "envoy-login-judge-1"
 $keys, "UBZEZDPQNFYMZ4J4XOLTB2IN5PBPZ6FZEGY55R623A4GPBPZLTQFKDYV", "envoy-login-level-1"
 EOF
 

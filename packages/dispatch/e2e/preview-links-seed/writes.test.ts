@@ -9,11 +9,11 @@ import {
 } from "./plan";
 import { linkCounts, linkSources } from "./production";
 import { ISSUE, PRODUCTION } from "./production-shapes";
-import { made, preview, seen, stand, useStubPreview } from "./stub-preview";
+import { made, preview, seen, serveStubPreview, stand } from "./stub-preview";
 import { waitUntilPrivate } from "./tuples";
 import { createdSpec, createStandIn, ensureProjects, Preview, writePlan } from "./writes";
 
-useStubPreview();
+serveStubPreview();
 
 describe("the seeder's writes to a stand-in preview", () => {
   test("makes each stand-in project the preview lacks, the private one among them", async () => {
@@ -130,9 +130,9 @@ describe("the seeder's writes to a stand-in preview", () => {
       ],
     });
     expect(seen.map(({ method, path }) => `${method} ${path}`)).toEqual([
-      "GET /api/v2/lens-kinds",
-      "POST /api/v1/issues/ACME-12/lenses",
-      "POST /api/v1/issues/ACME-12/lenses",
+      "GET /api/v2/schema",
+      "POST /api/v2/issues/ACME-12/lenses",
+      "POST /api/v2/issues/ACME-12/lenses",
     ]);
     expect(seen[1]?.body).toEqual({
       kind: "best-practice",

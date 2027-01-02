@@ -1,22 +1,3 @@
-import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  type Dispatch,
-  type FormEvent,
-  type RefObject,
-  type SetStateAction,
-  useCallback,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
-
-import { ApiError, answerAskRequest, api, isSpecFormRefusal } from "../../api/client";
-import { inboxThreadsKey, whoAmIQuery } from "../../api/queries";
-import { replaceQueryData } from "../../api/query-client";
-import { holdReadThrough, readWithinBound } from "../../api/read-bound";
 import type {
   AnswerAskInput,
   Ask,
@@ -25,13 +6,35 @@ import type {
   AskEditWithTrees,
   AskRead,
   AskWithTrees,
-} from "../../api/types";
+} from "@legion/contracts";
+import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type Dispatch,
+  type RefObject,
+  type SetStateAction,
+  type SubmitEvent,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { ApiError, answerAskRequest, api, isSpecFormRefusal } from "../../api/client";
+import { inboxThreadsKey, whoAmIQuery } from "../../api/queries";
+import { replaceQueryData } from "../../api/query-client";
+import { holdReadThrough, readWithinBound } from "../../api/read-bound";
 import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { useFocusGrant } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
+import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
+import { ownWords } from "../../lib/own-words";
+import { appendToDraft, appendUploadText } from "../../lib/textarea-edit";
 import { TIMING_MARK } from "../../lib/timing-contract";
+import { valueStore } from "../../lib/value-store";
 import { type DraftUpload, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { mayChangeAnswer } from "../ask-body/answer-change";
 import { ASK_APPROVAL_WORDS, ASK_FORM_WORDS } from "../ask-body/ask-body-words";
@@ -41,8 +44,6 @@ import {
   type SharedDraft,
   sharedDraftKey,
 } from "../conversation/MentionField";
-import { appendToDraft, appendUploadText } from "../conversation/textarea-edit";
-import { resetTextareaHistory } from "../conversation/textarea-history";
 import {
   type FormRefusalPress,
   keptOfVersions,
@@ -63,10 +64,17 @@ import {
 } from "../doc/form-refusals";
 import type { PlainHeadlineReads } from "../refs/plain-text";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
-import { ownWords } from "../threads/quote-reply";
+import { DRAFT_KEPT_UNITS, emptyDraftRefusal } from "../writes/draft-store";
 import type { WriteFailure } from "../writes/keyed-write";
+import { useReadWait } from "../writes/read-hold";
+import {
+  type AskSubmitGuard,
+  readAfterRefusal,
+  useAskSubmitGuard,
+  useRefusedVersion,
+} from "../writes/second-press";
 import { takeAwayRefused } from "../writes/useKeyedWrite";
-import { useWrites } from "../writes/write-store";
+import { useWrites } from "../writes/useWrites";
 import {
   answerAskInput,
   answersThisQuestion,
@@ -102,7 +110,6 @@ import { formPlaceAtPress } from "./answer-form-press";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { clarificationSubject, keptClarificationText } from "./clarification-write";
-import { DRAFT_KEPT_UNITS, emptyDraftRefusal } from "./draft-store";
 import { settleDraftUpload, startDraftUploads, useDraftUploads } from "./draft-uploads";
 import { drawnVersions } from "./held-press-words";
 import { readInboxAfterSend } from "./inbox-read-back";
@@ -112,17 +119,11 @@ import {
   type OutstandingAnswerWrite,
   useOutstandingAnswerWrite,
 } from "./outstanding-answers";
-import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-landing";
+import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-forms";
 import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
 import { clearReplyDraft, useReplyDraftSelected } from "./reply-drafts";
-import {
-  type AskSubmitGuard,
-  readAfterRefusal,
-  useAskSubmitGuard,
-  useRefusedVersion,
-} from "./second-press";
 import { useAskThreadRead } from "./useAskThreadRead";
 import { editedAfter, heldForVersion, type VersionsRead } from "./version-hold";
 
@@ -132,6 +133,7 @@ interface UseAskAnswerFormOptions {
   getAskThread: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
+  listedThread?: AskRead;
   onAnswered?: AskAnswered;
   initiallyChanging?: boolean;
   takeInitialChangeFocus?: () => boolean;
@@ -225,7 +227,7 @@ export interface AskAnswerForm {
   readonly setQuestionChoice: Dispatch<SetStateAction<boolean>>;
   readonly sharedDraft: SharedDraft | undefined;
   readonly startChanging: () => void;
-  readonly submit: (event: FormEvent<HTMLFormElement>, press?: Event) => void;
+  readonly submit: (event: SubmitEvent<HTMLFormElement>, press?: Event) => void;
   readonly submitGuard: AskSubmitGuard;
   readonly takeChangeFocus: () => boolean;
   readonly takeChoiceFocus: () => boolean;
@@ -261,22 +263,11 @@ function useWordsFact<T extends boolean | string | null>(
 }
 
 function changeAnswerWords(): AnswerWords {
-  let text = "";
-  const listeners = new Set<() => void>();
+  const { get, set, subscribe } = valueStore("");
   return {
-    read: () => text,
-    set: (next) => {
-      const value = typeof next === "function" ? next(text) : next;
-      if (value === text) return;
-      text = value;
-      for (const listener of [...listeners]) listener();
-    },
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
+    read: get,
+    set: (next) => set(typeof next === "function" ? next(get()) : next),
+    subscribe,
   };
 }
 
@@ -287,6 +278,7 @@ export function useAskAnswerForm({
   initialThread,
   initialThreadUpdatedAt,
   initiallyChanging = false,
+  listedThread,
   onAnswered,
   onChangeEnd,
   readThread = true,
@@ -367,6 +359,7 @@ export function useAskAnswerForm({
     getAskThread,
     initialThread,
     initialThreadUpdatedAt,
+    listedThread,
   });
   const threadAsk = threadQuery.data?.ask;
   const displayedAsk =
@@ -629,8 +622,10 @@ export function useAskAnswerForm({
   }, [formRefusal, formRefusalKey, pick, queryClient, setAnswerText, setPick, words]);
   const offeredOptions = displayedAsk.options;
   const takesSeveral = displayedAsk.multiple;
-  const clarificationRefusal = useWordsFact(words, emptyDraftRefusal);
-  const boxHoldsWords = clarificationRefusal === null;
+  const readWait = useReadWait();
+  const emptyRefusal = useWordsFact(words, emptyDraftRefusal);
+  const boxHoldsWords = emptyRefusal === null;
+  const clarificationRefusal = emptyRefusal ?? readWait;
   useLayoutEffect(() => {
     if (offeredOptions == null || offeredOptions.length === 0) return;
     const offered = new Set(offeredOptions.map((option) => option.label));
@@ -793,7 +788,8 @@ export function useAskAnswerForm({
     versionHold ??
     questionBackRefusal ??
     submitHint ??
-    (canAnswer ? null : ASK_FORM_WORDS.refused.answer);
+    (canAnswer ? null : ASK_FORM_WORDS.refused.answer) ??
+    readWait;
   const answerPlaceholder = reasonRequired
     ? ASK_FORM_WORDS.placeholder.why
     : isApproval && selected.includes("Approve")
@@ -854,7 +850,7 @@ export function useAskAnswerForm({
     setOtherSelected(true);
   };
 
-  const submit = (event: FormEvent<HTMLFormElement>, press?: Event) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>, press?: Event) => {
     event.preventDefault();
     if (answerRefusal !== null) return;
     const text = words.read();

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -14,7 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
@@ -83,12 +84,10 @@ func TestTwoWritersOfOneWindowCountItOnce(t *testing.T) {
 						where source = any($1) and source = 'window' and kind = 'document_block'`, upkeep.OwnSources); got != want {
 						t.Fatalf("before the worker ran the marks counted %d windows; want %d", got, want)
 					}
-					for _, path := range coveragePaths {
-						var report model.SearchCoverage
-						must(t, json.Unmarshal(f.request(t, http.MethodGet, path, nil, http.StatusOK), &report))
-						if n := report.Kinds.DocumentBlock.Items; n != int64(want) {
-							t.Errorf("%s counted %d windows before the worker ran; want %d", path, n, want)
-						}
+					var report model.SearchCoverage
+					must(t, json.Unmarshal(f.request(t, http.MethodGet, coveragePath, nil, http.StatusOK), &report))
+					if n := report.Kinds.DocumentBlock.Items; n != int64(want) {
+						t.Errorf("%s counted %d windows before the worker ran; want %d", coveragePath, n, want)
 					}
 					drain(t, w, f)
 					if got := number(t, f, `select coalesce(sum(items), 0)::bigint from search_upkeep_counts where kind = 'document_block'`); got != want {
@@ -108,14 +107,12 @@ func TestTheActivationAndAWindowWriteDoNotDeadlock(t *testing.T) {
 	f.api(t)
 	issue := f.create(t, "Windowed issue", "A long paragraph in the document.")
 	artifact := issue.PrimaryArtifactID
-	older := registerOlder(t, f)
-	exec(t, f.Pool, `select embeddings_enqueue_window('document_block', $1, 'Text from the older release', array['b1'])`, artifact+"#b1")
-	olderGone(t, f, older)
+	window := queueRemovedWindow(t, f, artifact)
 	w, _ := f.worker(t)
 	entered, proceed := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(proceed) })
 	t.Cleanup(release)
-	w.BeforeReconcileWrite(func(ctx context.Context) error {
+	w.BeforeWindowsDrop(func(ctx context.Context) error {
 		select {
 		case <-entered:
 		default:
@@ -129,7 +126,7 @@ func TestTheActivationAndAWindowWriteDoNotDeadlock(t *testing.T) {
 		}
 	})
 	activation := async(func() error { return w.Activate(t.Context()) })
-	testwait.Receive(t, "activation to lock the old window", entered)
+	testwait.Receive(t, "activation to lock the removed window", entered)
 	tx := begin(t, f, pgx.ReadCommitted)
 	pid := txPID(t, tx)
 	const md = "The next window text."
@@ -137,7 +134,7 @@ func TestTheActivationAndAWindowWriteDoNotDeadlock(t *testing.T) {
 		if err := store.LockOwners(t.Context(), tx, store.IssueOwner(issue.Key)); err != nil {
 			return err
 		}
-		if err := refs.WriteDocumentWindows(t.Context(), tx, artifact, md, []pmdoc.BlockOffset{
+		if err := refsindex.WriteDocumentWindows(t.Context(), tx, artifact, md, []pmdoc.BlockOffset{
 			{ID: "b1", Type: "paragraph", From: 0, To: len(md)},
 		}); err != nil {
 			return err
@@ -149,11 +146,10 @@ func TestTheActivationAndAWindowWriteDoNotDeadlock(t *testing.T) {
 	must(t, testwait.Receive(t, "activation to finish", activation))
 	must(t, testwait.Receive(t, "the concurrent window write to finish", result))
 	drain(t, w, f)
-	queued := textAt(t, f, `select text_snapshot from embedding_queue where kind = 'document_block' and id = $1`, artifact+"#b1")
-	old := textAt(t, f, `select text_snapshot from embeddings where kind = 'document_block' and id = $1`, artifact+"#b1")
-	if old != queued || !strings.Contains(queued, md) {
-		t.Fatalf("queue %q, kept shape %q, both should contain %q", queued, old, md)
+	if queued := textAt(t, f, `select text_snapshot from embedding_queue where kind = 'document_block' and id = $1`, window); !strings.Contains(queued, md) {
+		t.Fatalf("the queue holds %q for the window written beside the activation, want it to contain %q", queued, md)
 	}
+	requireHeadCounts(t, f)
 }
 
 const releaseBeforeEmbeddingScan = `
@@ -223,6 +219,28 @@ func TestAClaimOfTheOldShapeTakesNoUpkeepSlot(t *testing.T) {
 	write := begin(t, f, pgx.ReadCommitted)
 	exec(t, write, `update embeddings set content_hash = 'a different hash' where kind = $1 and id = $2`, kind, id)
 	sqlState(t, tryLockSlot(t, f, slot), pgerrcode.LockNotAvailable)
+}
+
+func TestAnAsksWindowBelongsToTheOwnerOfItsAsk(t *testing.T) {
+	f := openFixture(t, false)
+	exec(t, f.Pool, requestWriterSeed)
+	const (
+		document   = "d0000000-0000-4000-8000-000000000003"
+		onIssue    = "a0000000-0000-4000-8000-000000000001"
+		onDocument = "a0000000-0000-4000-8000-000000000002"
+		gone       = "a0000000-0000-4000-8000-000000000003"
+	)
+	exec(t, f.Pool, `insert into artifacts (id, project_key, slug, name, kind, created_by)
+		values ($1, 'SEEN', 'notes', 'Notes', 'doc', '{"kind":"user","id":"owner@example.com"}')`, document)
+	exec(t, f.Pool, `insert into asks (id, issue_key, artifact_id, author, question) values
+		($1, 'SEEN-1', null, '{"kind":"user","id":"owner@example.com"}', 'On an issue?'),
+		($2, null, $3, '{"kind":"user","id":"owner@example.com"}', 'On a document?')`, onIssue, onDocument, document)
+	windows := []string{"ask/" + onIssue + "#b1", "ask/" + onDocument + "#b1", "ask/" + gone + "#b1"}
+	owners, err := upkeep.ItemOwners(t.Context(), f.Pool, []string{"ask_part", "ask_part", "ask_part"}, windows)
+	must(t, err)
+	if want := []store.Owner{store.IssueOwner("SEEN-1"), store.ArtifactOwner(document), {}}; !slices.Equal(owners, want) {
+		t.Fatalf("the windows %v belong to %v, want %v", windows, owners, want)
+	}
 }
 
 func TestTheEmbeddingTriggerLocksOnlyChangedInputs(t *testing.T) {
@@ -453,53 +471,5 @@ func TestAMixedEmbeddingUpdateTouchesOnlyChangedKeys(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// Activation's age fill waits for no window's owner lock and for no upkeep slot, so it never holds
-// one window while it waits for another behind a write. It fills the ages of the windows it took and
-// leaves a held one to the recount, which repairs every window whose age is missing.
-func TestTheAgeFillLeavesAHeldWindow(t *testing.T) {
-	t.Parallel()
-	for _, held := range []string{"owner", "slot"} {
-		t.Run(held+" held", func(t *testing.T) {
-			t.Parallel()
-			ageFillBesideAHeldWindow(t, held == "owner")
-		})
-	}
-}
-
-func ageFillBesideAHeldWindow(t *testing.T, owner bool) {
-	t.Helper()
-	ctx := t.Context()
-	f := openFixture(t, false)
-	f.api(t)
-	free := f.create(t, "An issue whose window the age fill fills", "A paragraph of the free document.")
-	held := f.create(t, "An issue whose document a pass windows", "A paragraph of the held document.")
-	freeWindow, heldWindow := free.PrimaryArtifactID+"#b1", held.PrimaryArtifactID+"#b1"
-	for _, window := range []string{freeWindow, heldWindow} {
-		exec(t, f.Pool, `select embeddings_enqueue_window('document_block', $1, $2, array['b1'])`, window, "The text of "+window)
-	}
-	exec(t, f.Pool, `update embeddings set embedding = $1::text::vector, embedded_hash = content_hash, model = 'test-model'
-		where embedded_hash is distinct from content_hash`, vector)
-	exec(t, f.Pool, `delete from embedding_queue`)
-	exec(t, f.Pool, `delete from search_upkeep_window_ages`)
-
-	pass := begin(t, f, pgx.ReadCommitted)
-	if owner {
-		must(t, store.LockOwners(ctx, pass, store.IssueOwner(held.Key)))
-	} else {
-		storetest.HoldUpkeepSlot(t, pass, "document_block", held.PrimaryArtifactID)
-	}
-	w, _ := f.worker(t)
-	treatAsAutovacuum(t, w, pass)
-	must(t, testwait.Receive(t, "the activation to finish while "+held.Key+"'s pass holds its document",
-		async(func() error { return w.Activate(ctx) })))
-	aged := func(window string) int {
-		return number(t, f, `select count(*) from search_upkeep_window_ages where kind = 'document_block' and id = $1`, window)
-	}
-	if aged(freeWindow) != 1 || aged(heldWindow) != 0 {
-		t.Fatalf("after the activation the free window has %d age rows and the held one %d, want 1 and 0: the fill leaves the held window",
-			aged(freeWindow), aged(heldWindow))
 	}
 }

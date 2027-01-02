@@ -19,7 +19,6 @@ export function useCompactKind(
   const [compact, setCompact] = useState(false);
   const title = issue?.issue?.title;
   const { assign, dismiss, snooze } = actions;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: each value here that the effect does not read is a trigger: a commit that changes it draws, removes or rewords a part of the head, and the effect reads the parts' widths from the head as that commit left it
   useLayoutEffect(() => {
     const line = band.current;
     if (line === null || controls === null) return;

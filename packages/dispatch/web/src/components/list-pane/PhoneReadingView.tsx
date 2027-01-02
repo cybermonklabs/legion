@@ -1,3 +1,5 @@
+import type { OpenAskOwner } from "@legion/contracts";
+import { IconButton } from "@legion/design/ui";
 import {
   type ReactNode,
   type RefCallback,
@@ -7,16 +9,14 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-
-import type { OpenAskOwner } from "../../api/types";
-import { putTheBoxAt } from "../../features/doc/readers-place";
 import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "../../features/inbox/AskOwnerLink";
 import { keepAnswerVisible, theAnswerKeeperMovedIt } from "../../features/inbox/answer-place";
 import { type InboxListRow, rowId } from "../../features/inbox/list-row";
 import { takeSectionPlacement } from "../../features/inbox/pane-placement";
-import { PhoneBackButton, PhoneShape, phoneControl } from "../../features/inbox/phone-controls";
+import { PhoneBackButton } from "../../features/inbox/phone-controls";
 import { ReadingViewSlotsContext, StripMarkHost } from "../../features/inbox/reading-view-slots";
-import { type KeyboardWrites, useKeyboardFrame } from "../../features/shell/useKeyboardFit";
+import { type KeyboardWrites, useKeyboardFrame } from "../../hooks/useKeyboardFit";
+import { putTheBoxAt } from "../../lib/readers-place";
 import { canvasText } from "../../theme/shell-classes";
 import { usePaintMark } from "../list/paint-mark";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
@@ -81,6 +81,7 @@ const SCROLL_SLACK = 4;
 export function PhoneReadingView({
   backLabel,
   children,
+  id: idGiven,
   itemControlsHost,
   onBack,
   row,
@@ -91,15 +92,16 @@ export function PhoneReadingView({
 }: {
   backLabel?: string;
   children: ReactNode;
+  id?: string;
   itemControlsHost: HTMLSpanElement | null;
   onBack?: () => void;
-  row: InboxListRow | ReadingItem;
+  row: InboxListRow | ReadingItem | undefined;
   selectionShown: boolean;
   strip?: boolean;
   steps: ReadingViewSteps;
   viewRef?: RefCallback<HTMLDivElement>;
 }): ReactNode {
-  const id = row.kind === "item" ? row.id : rowId(row);
+  const id = idGiven ?? (row === undefined ? undefined : row.kind === "item" ? row.id : rowId(row));
   const [mark, setMark] = useState<HTMLElement | null>(null);
   const [stripHiddenFor, setStripHiddenFor] = useState<string | undefined>(undefined);
   const stripHidden = stripHiddenFor === id;
@@ -148,28 +150,20 @@ export function PhoneReadingView({
   const next = step(steps.next);
   const itemControls = (
     <>
-      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's Previous item button, moved unchanged from features/inbox; the design check reads a moved file as new */}
-      <button
-        aria-disabled={previous === undefined || undefined}
-        aria-label="Previous item"
-        className={phoneControl}
+      <IconButton
         data-inbox-previous=""
+        icon="chevron-left"
+        label="Previous item"
         onClick={previous}
-        type="button"
-      >
-        <PhoneShape shape="previous" />
-      </button>
-      {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's Next item button, moved unchanged from features/inbox; the design check reads a moved file as new */}
-      <button
-        aria-disabled={next === undefined || undefined}
-        aria-label="Next item"
-        className={phoneControl}
+        refused={previous === undefined ? "No item comes before this one." : undefined}
+      />
+      <IconButton
         data-inbox-next=""
+        icon="chevron-right"
+        label="Next item"
         onClick={next}
-        type="button"
-      >
-        <PhoneShape shape="next" />
-      </button>
+        refused={next === undefined ? "No item comes after this one." : undefined}
+      />
     </>
   );
   return (
@@ -192,7 +186,7 @@ export function PhoneReadingView({
           data-inbox-strip-hidden={stripHidden ? "" : undefined}
         >
           {onBack === undefined ? null : <PhoneBackButton label={backLabel} onBack={onBack} />}
-          <ReadingViewTitle row={row} />
+          {row === undefined ? null : <ReadingViewTitle row={row} />}
           <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
           {itemControls}
         </div>

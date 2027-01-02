@@ -12,13 +12,17 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -36,12 +40,14 @@ func (r logReaders) all() map[string]<-chan struct{} {
 	return all
 }
 
-func wakesOn(t *testing.T, database *store.Store, hub *pglisten.Hub) (readers logReaders, runLogWaker func()) {
+func configuredWakes(t *testing.T, database *store.Store, hub *pglisten.Hub) *startupState {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
+	met, broker := metrics.New(), events.NewBroker()
+	broker.TimeDeliveries(events.NewLiveDelivery(met, clock.Real()))
 	state := &startupState{
-		ctx: ctx, cancel: cancel, database: database, met: metrics.New(),
+		ctx: ctx, cancel: cancel, database: database, met: met, broker: broker, embedder: struct{ embed.Embedder }{},
 		listenerHub: hub, natsClient: &envoybustest.Client{}, appCtx: &routes.AppContext{},
 		mergeWindow: []string{"acme/widgets"}, runner: jobRunner{roles: roles.All},
 		boot: bootConfig{
@@ -50,6 +56,12 @@ func wakesOn(t *testing.T, database *store.Store, hub *pglisten.Hub) (readers lo
 		},
 	}
 	state.configureWakes()
+	return state
+}
+
+func wakesOn(t *testing.T, database *store.Store, hub *pglisten.Hub) (readers logReaders, runLogWaker func()) {
+	t.Helper()
+	state := configuredWakes(t, database, hub)
 	return logReaders{
 		events: map[string]<-chan struct{}{
 			"the suggestion sweep":       state.wakes.events,
@@ -61,9 +73,11 @@ func wakesOn(t *testing.T, database *store.Store, hub *pglisten.Hub) (readers lo
 			"the outbox":                 state.wakes.outboxEvents,
 		},
 		queue: map[string]<-chan struct{}{
-			"the search items' worker": state.wakes.searchItemsQueue,
-			"the new files' text":      state.wakes.fileText.Fresh,
-			"the older files' text":    state.wakes.fileText.Backlog,
+			"the search items' worker":  state.wakes.searchItemsQueue,
+			"the new files' text":       state.wakes.fileText.Fresh,
+			"the older files' text":     state.wakes.fileText.Backlog,
+			"the first words' builder":  state.wakes.versionWords[0],
+			"the second words' builder": state.wakes.versionWords[1],
 		},
 	}, func() { runInBackground(t, "the process's read of the event log", state.logWaker.Run) }
 }
@@ -283,5 +297,25 @@ func TestAWakeWaitsForNoConnectionOfARequest(t *testing.T) {
 		commitUnownedEvent(ctx, t, database)
 		testwait.EndsByItsDeadline(t, meter, "the wake after a commit, while requests hold every connection of the shared and the horizon's pools",
 			time.Now(), wakeHealsWithin, outbox)
+	}
+}
+
+func TestEachSearchWorkerIsWokenByItsOwnChannel(t *testing.T) {
+	t.Parallel()
+	state := configuredWakes(t, storetest.Open(t), &pglisten.Hub{})
+	for _, worker := range []struct {
+		name, channel string
+		wake, other   <-chan struct{}
+	}{
+		{"the search upkeep", upkeep.Channel, state.wakes.upkeep, state.wakes.embeddings},
+		{"the embedding queue", embedqueue.WakeChannel, state.wakes.embeddings, state.wakes.upkeep},
+	} {
+		state.listenerHub.Signal(worker.channel)
+		testwait.Receive(t, worker.name+" to be woken by "+worker.channel, worker.wake)
+		select {
+		case <-worker.other:
+			t.Errorf("%s woke the other worker too", worker.channel)
+		default:
+		}
 	}
 }

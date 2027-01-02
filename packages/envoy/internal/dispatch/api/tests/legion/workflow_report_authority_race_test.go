@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,12 +19,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipherfake"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -37,14 +34,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead ends the daemon's token while
 // GitHub holds the launch's answer. The refused launch is the second step of a named invocation, and
 // its answer is still the one that a new request of the token gets, which names no step. That holds
 // too where a new leader raised the project's fence meanwhile, GitHub answers a rate limit, and the
-// fence refuses the transaction that records it: the answer names no project and no fence.
+// fence refuses the transaction that records it: the answer names no project and no fence. The
+// broker is asked before the launch's transaction opens, so the launch holds no lock meanwhile, and
+// the ended token is refused before a run that went to another project's team is.
 //
 // Control: a recheck whose refusal is written as the handler's own names the first step.
 func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
@@ -55,12 +56,14 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 		review         bool
 		scopedContents bool
 		raised         bool
+		reassigned     bool
 	}{
 		{name: "live_credential"},
 		{name: "revoked_credential", revoke: true},
 		{name: "revoked_review_credential", revoke: true, review: true},
 		{name: "revoked_review_contents_credential", revoke: true, review: true, scopedContents: true},
 		{name: "revoked_review_credential_of_a_deposed_daemon", revoke: true, review: true, raised: true},
+		{name: "revoked_credential_of_a_reassigned_run", revoke: true, reassigned: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -116,15 +119,18 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 			}
 			binding := bindingFor(attempt, revision)
 
-			broker := ciphertest.NewRig(t)
+			broker := cipherfake.New()
+			brokerServer := httptest.NewServer(broker)
+			testcleanup.Add(t, brokerServer.Close)
 			daemonSession := core.LegionDaemonSessionPrefixForTest + project
-			brokerURL := broker.DelegationReplica(t, ciphertest.DaemonExchangeAccount+"="+project+"="+ciphertest.ExchangePerson+"="+daemonSession)
-			daemon := mintLaunchAuthorityDaemon(t, broker, brokerURL)
+			caller := testserver.NewBrokerCaller(t)
+			minted := testserver.LiveDaemonTokenOf(caller.Jkt, project)
+			minted.Person = "ada@example.com"
+			daemon := testserver.TourCaller{Token: broker.MintToken(minted), Broker: caller}
 			verifierClock := clocktest.New(time.Now())
 			verifierOptions := func(client *http.Client) func(*ciphertoken.Options) {
 				return func(options *ciphertoken.Options) {
-					options.BrokerURL = brokerURL
-					options.Account = ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", apitest.AccountTokenFile(t, broker.UIToken))
+					options.BrokerURL = brokerServer.URL
 					options.Now = verifierClock.Now
 					options.HTTP = client
 				}
@@ -135,14 +141,19 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 			owner := store.IssueOwner(f.Issue.Key)
 			var introspections atomic.Int32
 			var recheckArmed atomic.Bool
-			verifier := newVerifier(&http.Client{Transport: apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			verifier := newVerifier(&http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				if r.URL.Path == ciphertoken.IntrospectPath {
 					introspections.Add(1)
 					if recheckArmed.Load() {
-						// An independent connection observes the request's lock.
-						observer, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-						defer cancel()
-						launchAuthorityBeforeXID(t, observer, f.Database, owner)
+						var held bool
+						var open int
+						var err error
+						if !testwait.Holds(2*time.Second, testwait.Poll, func() bool {
+							held, open, err = launchHolds(t.Context(), f.Database, f.Issue.Key)
+							return err == nil && !held && open == 0
+						}) {
+							t.Errorf("while the broker is asked after GitHub, the issue owner is held = %t and %d transactions stand open (%v), want neither", held, open, err)
+						}
 					}
 				}
 				return http.DefaultTransport.RoundTrip(r)
@@ -216,7 +227,7 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 					}
 					heldGitHub(w, r)
 				})
-				deps.ConflictWorker = conflicts.NewClient("http://conflict-worker.invalid", &http.Client{Transport: apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				deps.ConflictWorker = conflicts.NewClient("http://conflict-worker.invalid", &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 					t.Errorf("unexpected conflict worker request %s %s", r.Method, r.URL.Path)
 					return nil, errors.New("unexpected conflict worker request")
 				})})
@@ -262,9 +273,9 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 				if err := store.LockOwner(ctx, tx, owner); err != nil {
 					return err
 				}
-				free, err := apitest.IssueOwnerIsFree(ctx, f.Database, f.Issue.Key)
-				if free {
-					t.Error("the lock probe reported the issue owner free while the control transaction held it")
+				held, open, err := launchHolds(ctx, f.Database, f.Issue.Key)
+				if err == nil && (!held || open == 0) {
+					t.Errorf("the probe reports the issue owner held = %t and %d open transactions while the control transaction holds it, want both", held, open)
 				}
 				return err
 			}); err != nil {
@@ -297,9 +308,13 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 				requireFenceAnswer(t, "the raise while GitHub holds the launch", f.Serve(daemon.Broker.Presenting(t, http.MethodPut,
 					"/api/v2/projects/"+project+"/legion/fence", presented, map[string]any{"epoch": 1})), project, 1)
 			}
+			if tc.reassigned {
+				apitest.SeedExec(t, f.Database, "give the launch's run to another project's team",
+					`update workflow_task_attempts set team_project = 'ELSE' where issue_key = $1 and id = $2::uuid`, f.Issue.Key, attempt)
+			}
 			fresh := httptest.NewRecorder()
 			if tc.revoke {
-				revokeLaunchAuthorityToken(t, ctx, brokerURL, broker.UIToken, presented)
+				broker.RevokeToken(presented)
 				if _, _, err := newVerifier(http.DefaultClient).LiveKeptUntil(ctx, request); !errors.Is(err, ciphertoken.ErrNotActive) {
 					t.Fatalf("a fresh verifier checked the presented credential after revocation: %v, want an inactive token", err)
 				}
@@ -394,57 +409,12 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 	}
 }
 
-func launchAuthorityBeforeXID(t *testing.T, ctx context.Context, database *store.Store, owner store.Owner) {
-	t.Helper()
-	var holders, withXID int
-	err := database.Pool.QueryRow(ctx, `
-		select count(*), count(*) filter (where activity.backend_xid is not null)
-		from pg_locks lock join pg_stat_activity activity using (pid)
-		where activity.datname = current_database() and lock.locktype = 'advisory'
-		  and lock.classid::bigint = $1
-		  and lock.objid::bigint = (hashtext($2)::bigint & 4294967295::bigint)
-		  and lock.objsubid = 2 and lock.granted
-	`, store.OwnerLockNamespace, owner.LockKey()).Scan(&holders, &withXID)
-	if err != nil || holders != 1 || withXID != 0 {
-		t.Errorf("fresh launch authority: issue owner has %d backend holders, %d with an assigned transaction ID before introspection; want one holder without an ID: %v",
-			holders, withXID, err)
-	}
-}
-
-func mintLaunchAuthorityDaemon(t *testing.T, broker *ciphertest.Rig, brokerURL string) testserver.TourCaller {
-	t.Helper()
-	key := ciphertest.NewSigningKey(t)
-	projected := broker.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, uuid.NewString())
-	answer := ciphertest.TokenForm(t, brokerURL, key, ciphertest.PodExchangeForm(projected, ""))
-	if answer.Status != http.StatusOK || answer.AccessToken == "" {
-		t.Fatalf("exchange the daemon's pod credential: HTTP %d, access token present = %t", answer.Status, answer.AccessToken != "")
-	}
-	caller := ciphertokentest.NewCallerWith(t, key)
-	return testserver.TourCaller{Token: answer.AccessToken, Broker: &testserver.BrokerCaller{Caller: caller, Jkt: caller.JKT()}}
-}
-
-func revokeLaunchAuthorityToken(t *testing.T, ctx context.Context, brokerURL, accountToken, presented string) {
-	t.Helper()
-	form := url.Values{
-		"client_id":       {oauthwire.ExchangeClientID},
-		"token_type_hint": {"access_token"},
-		"token":           {presented},
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, brokerURL+"/v1/oauth/revoke", strings.NewReader(form.Encode()))
+func launchHolds(ctx context.Context, database *store.Store, issue string) (owner bool, transactions int, err error) {
+	free, err := apitest.IssueOwnerIsFree(ctx, database, issue)
 	if err != nil {
-		t.Fatalf("build the daemon credential revocation request: %v", err)
+		return false, 0, err
 	}
-	req.Header.Set("Authorization", "Bearer "+accountToken)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("revoke the presented daemon credential: %v", err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("revoke the presented daemon credential: got HTTP %d, want 200 after commit", response.StatusCode)
-	}
-	if _, err := io.Copy(io.Discard, response.Body); err != nil {
-		t.Fatalf("read the credential revocation response: %v", err)
-	}
+	err = database.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
+		where datname = current_database() and state like 'idle in transaction%'`).Scan(&transactions)
+	return !free, transactions, err
 }

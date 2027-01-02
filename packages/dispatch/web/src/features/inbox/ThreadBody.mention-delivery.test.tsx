@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, setSystemTime, spyOn } from "bun:test";
+import type { Comment, CommentDelivery, IssueDetails, MyReplyThreadRow } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -12,7 +13,6 @@ import { test } from "../../__tests__/unmounting-test";
 import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
-import type { Comment, CommentDelivery, IssueDetails, MyReplyThreadRow } from "../../api/types";
 import {
   deliveryEvent,
   GATE_REFUSAL,
@@ -108,14 +108,13 @@ function FedThread(): ReactNode {
 
 function openThread(served: Served, before?: (client: QueryClient) => void): QueryClient {
   answerRequests(
-    http.get("/api/v1/agents/known", ({ request }) =>
-      Response.json({
-        sessions: new URL(request.url).searchParams
-          .getAll("id")
-          .filter((id) => id === MARLIN.session)
-          .map((id) => ({ session_id: id, title: MARLIN.title })),
-      })
-    )
+    http.get("/api/v2/known-sessions", ({ request }) => {
+      const items = new URL(request.url).searchParams
+        .getAll("id")
+        .filter((id) => id === MARLIN.session)
+        .map((id) => ({ session_id: id, title: MARLIN.title }));
+      return Response.json({ items, limit: 100, offset: 0, total: items.length });
+    })
   );
   restores.push(
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),

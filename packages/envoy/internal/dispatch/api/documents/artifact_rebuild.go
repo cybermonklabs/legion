@@ -12,12 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type rebuildArtifactInput struct {
 	Markdown    *string `json:"markdown"`
-	DeleteCount *int64  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the supplied markdown was made at; absent is 0. Supplied markdown made at another count is refused 409 and stores nothing. A rebuild with no markdown stores no caller's text and is not judged by it."`
+	DeleteCount *int64  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the supplied markdown was made at; absent is 0. Supplied markdown is refused 409 DOCUMENT_DELETED_SINCE_READ when made at a count below the document's, and 400 DELETE_COUNT_NOT_READ when it names a count above it, which no read printed. From a page of an earlier build, either is refused 409 EARLIER_PAGE_REFUSED. No refusal stores anything. A rebuild with no markdown stores no caller's text and is not judged by it."`
 }
 
 func (s *Server) rebuildArtifact(w http.ResponseWriter, r *http.Request) {
@@ -97,6 +98,6 @@ func (s *Server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(r.Context(), core.AppendedEvents(published...)...)
-	core.WriteJSON(w, http.StatusOK, report)
+	s.PublishAt(r.Context(), ledger.CommittedAt(), core.AppendedEvents(published...)...)
+	routing.WriteJSON(w, http.StatusOK, report)
 }

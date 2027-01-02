@@ -6,13 +6,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/artifacts/{id}/comments", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/artifacts/{id}/comments", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Comment on a project document or one of its quotes, " +
 			"a bearer naming its session in actor. " + core.CommentPartiesDescription + " " +
 			issuekit.LimitedCommentMentionDescription + "A reply names the " +
@@ -22,15 +23,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"INVALID_COMMENT for an empty body on a comment that carries no suggestion, 400 CAP_EXCEEDED " +
 			"past a bound, 400 ARTIFACT_LINKED for an issue's document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, " +
 			"404 ARTIFACT_NOT_FOUND. " + core.BlockRangeAnchorDescription + core.CommentQuoteDescription(),
-		Handler:  (&Server{Server: s}).createArtifactCommentV2,
-		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:       core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CommentInput{}},
+		Recovery: core.RecoverableWrite[core.CommentRecovery]{Write: (&Server{Server: s}).createArtifactCommentV2, Replay: conversationkit.Of(s).ReplayComment}.On(s),
+		Resource: "comments", Kind: routing.KindCollection, Key: "{id}",
+		Body:       routing.RequestBody{Kind: routing.BodyJSON, Type: core.CommentInput{}},
 		Shape:      core.RouteShape{Status: http.StatusCreated, Response: conversationkit.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}, Refusals: core.AnchorRefusalAnswers()},
-		Delegation: core.DelegationDocumentCommentForAPI,
-		Scope:      core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
-		IDs:         documentkit.V2DocumentIDs(),
-		Replay:      core.ReplayRecovered(s, conversationkit.Of(s).ReplayComment),
-		Refusals:    conversationkit.CommentWriteRefusals(core.ProjectDocumentRefusals(core.AnchorDocumentMissingRefusal, core.AnchorBlockChangedRefusal)...),
-		RefusalForm: core.RefusalProblem,
+		Delegation: routing.DelegationDocumentComment,
+		Scope:      routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact,
+		IDs:      documentkit.V2DocumentIDs(),
+		Refusals: conversationkit.CommentWriteRefusals(core.ProjectDocumentRefusals(core.AnchorDocumentMissingRefusal, core.AnchorBlockChangedRefusal)...),
 	}
 })

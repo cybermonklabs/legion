@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/prtext"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // LegionDaemonSessionPrefix mirrors oauthwire for packages that cannot import Cipher.
@@ -108,9 +109,14 @@ func GithubRepositoryCacheEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 }
 
 // GithubReadinessEnvelope normalizes an invalidation from the configured readiness App's
-// webhook. The ordinary GitHub event normalizer never emits this readiness envelope.
+// webhook. The ordinary GitHub event normalizer never emits this readiness envelope. The listener
+// publishes a ruleset's alone; the envelopes of a check run and a status are those that a listener
+// of an older release sends, which Dispatch still has to read.
 func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
-	if input.Event != "status" && input.Event != "repository_ruleset" && input.Event != "check_run" {
+	if input.Event == "repository_ruleset" {
+		return githubRulesetWake(input)
+	}
+	if input.Event != "status" && input.Event != "check_run" {
 		return Envelope{}, false
 	}
 	owner, repo := githubRepo(input.Body)
@@ -133,9 +139,44 @@ func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 		return Envelope{}, false
 	}
 	item.Topic = GithubSubject(owner, repo, GithubReadinessKind)
-	if input.Event == "repository_ruleset" && input.BodyProjection != "" {
-		item.GithubEvent, item.GithubBody = input.Event, input.BodyProjection
+	return item, true
+}
+
+// GithubOrganizationSegment is the repository segment of the readiness subject of an
+// organization's ruleset delivery, which names no repository: GitHub refuses "~" in a repository's
+// name, so no repository's subject has it.
+const GithubOrganizationSegment = "~organization"
+
+func githubRulesetWake(input GithubEnvelopeInput) (Envelope, bool) {
+	ruleset, ok := input.Body["repository_ruleset"].(map[string]any)
+	if !ok {
+		return Envelope{}, false
 	}
+	if target, named := ruleset["target"]; named && target != "branch" {
+		return Envelope{}, false
+	}
+	data := map[string]string{"kind": "ruleset", "action": stringValue(input.Body["action"]),
+		"ruleset_id": nestedNumberString(input.Body, "repository_ruleset", "id")}
+	_, repository := input.Body["repository"].(map[string]any)
+	var topic string
+	switch org := nestedString(input.Body, "organization", "login"); {
+	case repository:
+		owner, repo := githubRepoNamed(input.Body)
+		if owner == "" || repo == "" {
+			return Envelope{}, false
+		}
+		data["repo"] = owner + "/" + repo
+		topic = GithubSubject(owner, repo, GithubReadinessKind)
+	case org != "":
+		data["org"] = org
+		topic = GithubSubject(org, GithubOrganizationSegment, GithubReadinessKind)
+	default:
+		return Envelope{}, false
+	}
+	payload, _ := json.Marshal(data)
+	item := GithubEnvelope(input)
+	item.Topic, item.Payload = topic, string(payload)
+	item.PayloadSummary = "GitHub ruleset " + cmp.Or(data["action"], "changed") + " for " + cmp.Or(data["repo"], data["org"])
 	return item, true
 }
 
@@ -147,17 +188,12 @@ func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 // review comment, a sub-issue change) carry the whole projection, or its marker (BodyOmitted), on
 // each of their own envelopes, which ctx-memory reads: they have no copy, which would repeat them.
 //
-// Check settlements carry runs of pull requests. Runs on the repository's own default branch
-// also need the workflow envelope, even when GitHub associates an open pull request with the run.
+// Check settlements carry runs of pull requests. A workflow run that GitHub associates with pull
+// requests goes on each one's pull request workflow subject (GithubPullRequestWorkflowKind) instead
+// of its workflow envelope. A run on the repository's own default branch whose event is not
+// pull_request or pull_request_target keeps its workflow envelope and its default-branch copy even
+// when GitHub associates pull requests with it, and its pull request copies go between them.
 func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
-	var defaultBranchEvent string
-	if input.Event == "workflow_run" {
-		defaultBranchEvent = githubDefaultBranchWorkflowEvent(input.Body)
-		if len(sliceValue(nested(input.Body, "workflow_run", "pull_requests"))) > 0 &&
-			(defaultBranchEvent == "" || defaultBranchEvent == "pull_request" || defaultBranchEvent == "pull_request_target") {
-			return nil
-		}
-	}
 	if _, _, ok := githubActionsJob(input.Event, input.Body); ok {
 		return []Envelope{GithubEnvelope(input)}
 	}
@@ -173,8 +209,8 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 	} else if input.BodyOmitted != "" {
 		item = GithubBodyMarker(item, input, input.BodyBytes, input.BodyOmitted)
 	}
-	if copied, ok := githubDefaultBranchWorkflowCopy(input, item, defaultBranchEvent); ok {
-		return []Envelope{copied, item}
+	if input.Event == "workflow_run" {
+		return githubWorkflowRunEnvelopes(input, item)
 	}
 	if !githubCommentEvent(input.Event) {
 		return withGithubBodyCopy([]Envelope{item}, item, input)
@@ -198,6 +234,19 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 	return withGithubBodyCopy(append(mentions, item), item, input)
 }
 
+func githubWorkflowRunEnvelopes(input GithubEnvelopeInput, item Envelope) []Envelope {
+	pullRequests := sliceValue(nested(input.Body, "workflow_run", "pull_requests"))
+	envelopes := githubPullRequestWorkflowCopies(input, item, pullRequests)
+	event := githubDefaultBranchWorkflowEvent(input.Body)
+	if len(pullRequests) > 0 && (event == "" || event == "pull_request" || event == "pull_request_target") {
+		return envelopes
+	}
+	if copied, ok := githubDefaultBranchWorkflowCopy(input, item, event); ok {
+		envelopes = slices.Concat([]Envelope{copied}, envelopes)
+	}
+	return append(envelopes, item)
+}
+
 func withGithubBodyCopy(items []Envelope, item Envelope, input GithubEnvelopeInput) []Envelope {
 	if item.GithubBody == "" || !githubBodyCopied(input.Event) {
 		return items
@@ -208,13 +257,6 @@ func withGithubBodyCopy(items []Envelope, item Envelope, input GithubEnvelopeInp
 	return append(items, item)
 }
 
-// githubBodyCopied reports whether a delivery of event that carries its body ends with the body
-// copy: a pull request, a review and a push, whose own envelopes carry a cut of it, so that the
-// copy is where the whole body is read. A retry of a delivery with a copy reads the envelope the
-// stream holds for it (package webhook), which a retry of a delivery without one never does. The
-// events are those githubbody cuts (its slimProjections; githubbody imports this package, so this
-// one cannot read them): where the two part, the webhook's tests of the cut kinds
-// (TestTheRouteProjectsRecordedGitHubBodies) or of the kinds without a copy (ctxServe) fail.
 func githubBodyCopied(event string) bool {
 	switch event {
 	case "pull_request", "pull_request_review", "push":
@@ -248,6 +290,51 @@ func githubDefaultBranchWorkflowCopy(input GithubEnvelopeInput, item Envelope, e
 	}
 	item.Topic = topic
 	return item, true
+}
+
+// GithubPullRequestWorkflowSubject names a workflow run that GitHub associates with pull request
+// number: notifications.github.<owner>.<repo>.pr_workflow.<number>.<file>.<action>, the workflow
+// file and the action each one segment, sanitized. Its kind is named-only
+// (GithubPullRequestWorkflowKind).
+func GithubPullRequestWorkflowSubject(owner, repo, number, workflowFilename, action string) string {
+	return GithubRepositoryPrefix(owner, repo) + "." + GithubPullRequestWorkflowKind + "." + number + "." +
+		SanitizeSubjectSegment(workflowFilename) + "." + SanitizeSubjectSegment(action)
+}
+
+const maxWorkflowRunPullRequests = 2
+
+func githubPullRequestWorkflowCopies(input GithubEnvelopeInput, item Envelope, pullRequests []any) []Envelope {
+	if len(pullRequests) == 0 {
+		return nil
+	}
+	body := input.Body
+	owner, repo := githubRepo(body)
+	filename, action := githubWorkflowFilename(body), stringValue(body["action"])
+	var copies []Envelope
+	var dropped []string
+	for _, pullRequest := range pullRequests {
+		number := GithubPRNumber(mapValue(pullRequest)["number"])
+		if number == "" {
+			continue
+		}
+		if len(copies) == maxWorkflowRunPullRequests {
+			dropped = append(dropped, number)
+			continue
+		}
+		copied := item
+		copied.Topic = GithubPullRequestWorkflowSubject(owner, repo, number, filename, action)
+		if len(copied.Topic) > SubjectMaxBytes {
+			log.Printf("github pull request workflow copy dropped: its subject is past the subject limit repo=%s/%s run_id=%s workflow=%q pr=%s subject_bytes=%d subject_max_bytes=%d",
+				owner, repo, nestedNumberString(body, "workflow_run", "id"), first(filename, 100), number, len(copied.Topic), SubjectMaxBytes)
+			continue
+		}
+		copies = append(copies, copied)
+	}
+	if len(dropped) > 0 {
+		log.Printf("github pull request workflow copies dropped: the run lists more than %d pull requests repo=%s/%s run_id=%s workflow=%q dropped_prs=%s",
+			maxWorkflowRunPullRequests, owner, repo, nestedNumberString(body, "workflow_run", "id"), first(filename, 100), strings.Join(dropped, ","))
+	}
+	return copies
 }
 
 // CIHead names one pull request head of the CI state aggregator: the identity a record's key is
@@ -781,16 +868,21 @@ func GithubIsBotSender(body map[string]any) bool {
 }
 
 func githubRepo(body map[string]any) (string, string) {
-	owner, repo, _ := strings.Cut(nestedString(body, "repository", "full_name"), "/")
-	if owner == "" || repo == "" {
-		owner = nestedString(body, "repository", "owner", "login")
-		repo = nestedString(body, "repository", "name")
-	}
+	owner, repo := githubRepoNamed(body)
 	if owner == "" {
 		owner = "unknown"
 	}
 	if repo == "" {
 		repo = "unknown"
+	}
+	return owner, repo
+}
+
+func githubRepoNamed(body map[string]any) (string, string) {
+	owner, repo, _ := strings.Cut(nestedString(body, "repository", "full_name"), "/")
+	if owner == "" || repo == "" {
+		owner = nestedString(body, "repository", "owner", "login")
+		repo = nestedString(body, "repository", "name")
 	}
 	return owner, repo
 }
@@ -994,7 +1086,7 @@ const GithubEventStreamsKind = "stream"
 var GithubTopicKinds = githubTopicKinds()
 
 func githubTopicKinds() []string {
-	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, GithubEventStreamsKind, GithubReadinessKind, GithubBodyKind}
+	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, GithubEventStreamsKind, GithubReadinessKind, GithubBodyKind, GithubPullRequestWorkflowKind}
 	for _, kind := range githubEventKinds {
 		kinds = append(kinds, kind)
 	}
@@ -1011,8 +1103,9 @@ func GithubFiltersWithoutCI(prefix string) []string {
 	return githubFiltersWithout(prefix, []string{GithubCIKind})
 }
 
-// GithubFiltersWithoutNamedOnly keeps webhook and settlement topics without raw CI
-// copies, Event Streams events, merge window readiness deliveries or the copies of GitHub's bodies.
+// GithubFiltersWithoutNamedOnly keeps webhook and settlement topics without raw CI copies, Event
+// Streams events, merge window readiness deliveries, the copies of GitHub's bodies or the runs of
+// pull requests' workflows.
 func GithubFiltersWithoutNamedOnly(prefix string) []string {
 	return githubFiltersWithout(prefix, githubKindsNamedOnly)
 }
@@ -1335,7 +1428,7 @@ func githubPayload(event string, body map[string]any) string {
 		if action == "edited" {
 			data["body_changed"] = "true"
 		} else {
-			addCappedBody(data, commentBody, maxEnvelopeBodyRunes)
+			addCappedCommentBody(data, commentBody)
 		}
 	case "pull_request_review_comment":
 		commentBody := nestedString(body, "comment", "body")
@@ -1360,7 +1453,7 @@ func githubPayload(event string, body map[string]any) string {
 		if action == "edited" {
 			data["body_changed"] = "true"
 		} else {
-			addCappedBody(data, commentBody, maxEnvelopeBodyRunes)
+			addCappedCommentBody(data, commentBody)
 		}
 	case "pull_request_review":
 		reviewBody := nestedString(body, "review", "body")
@@ -1387,13 +1480,6 @@ func githubPayload(event string, body map[string]any) string {
 		}
 		markLegionFooter(data, reviewBody)
 		addCappedBody(data, reviewBody, maxEnvelopeBodyRunes)
-	case "repository_ruleset":
-		if nestedString(body, "repository_ruleset", "target") != "branch" {
-			return ""
-		}
-		data = map[string]string{"kind": "policy", "repo": repo, "action": action,
-			"ruleset_id":         nestedNumberString(body, "repository_ruleset", "id"),
-			"ruleset_updated_at": nestedString(body, "repository_ruleset", "updated_at")}
 	case "status":
 		sha, name, state := stringValue(body["sha"]), stringValue(body["context"]), stringValue(body["state"])
 		if sha == "" || name == "" || state == "" {
@@ -1575,6 +1661,18 @@ func addCappedBody(data map[string]string, body string, maxRunes int) {
 	data["body"] = capped
 	if truncated {
 		data["body_truncated"] = "true"
+	}
+}
+
+var commentRelayKeyMarker = regexp.MustCompile(`\n\n<!-- legion-key: [0-9A-Za-z_-]{1,64} -->\z`)
+
+func addCappedCommentBody(data map[string]string, body string) {
+	addCappedBody(data, body, maxEnvelopeBodyRunes)
+	if data["body_truncated"] != "true" {
+		return
+	}
+	if marker := commentRelayKeyMarker.FindString(body); marker != "" {
+		data["body"] = string([]rune(body)[:maxEnvelopeBodyRunes-utf8.RuneCountInString(marker)]) + marker
 	}
 }
 
@@ -1992,7 +2090,7 @@ func payloadStrings(data map[string]string) map[string]string {
 		}
 		limit := maxEnvelopeTextRunes
 		switch key {
-		case "body":
+		case "body", "added_repositories":
 			limit = maxEnvelopeBodyRunes
 		case "body_inputs":
 			limit = maxEnvelopeInputsRunes
@@ -2056,27 +2154,12 @@ func first(s string, maxRunes int) string {
 // FirstNonEmptyLine is the first line of s that holds more than whitespace, without its leading
 // spaces, tabs and carriage returns: the line OneLineSummary cuts, and the line Dispatch cuts
 // where no reference crosses the cut (refs.FirstLine).
-func FirstNonEmptyLine(s string) string {
-	for line := range strings.SplitSeq(s, "\n") {
-		line = strings.TrimLeft(line, " \t\r")
-		if strings.TrimSpace(line) != "" {
-			return line
-		}
-	}
-	return ""
-}
+func FirstNonEmptyLine(s string) string { return native.FirstNonEmptyLine(s) }
 
 // OneLineSummary returns the first non-empty message line, capped at 160 runes
 // including its ellipsis. It is the common human-facing summary contract for
 // normalized webhooks, listener API messages, and settled CI notifications.
-func OneLineSummary(s string) string {
-	line := FirstNonEmptyLine(s)
-	runes := []rune(line)
-	if len(runes) <= 160 {
-		return line
-	}
-	return string(runes[:159]) + "…"
-}
+func OneLineSummary(s string) string { return native.OneLineSummary(s) }
 
 func truncateWithEllipsis(s string, maxRunes int) string {
 	if utf8.RuneCountInString(s) <= maxRunes {

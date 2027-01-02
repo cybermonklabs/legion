@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
@@ -30,7 +31,7 @@ var (
 )
 
 // TestEachEndedV2RouteNamesAServedSuccessor holds each file of routes/v2/ended/ to the routes that a
-// deployment of this build serves.
+// deployment of this build serves, and to the one address outside /api/ that the API declares.
 func TestEachEndedV2RouteNamesAServedSuccessor(t *testing.T) {
 	t.Parallel()
 	served := map[string][]string{}
@@ -42,16 +43,21 @@ func TestEachEndedV2RouteNamesAServedSuccessor(t *testing.T) {
 			served[name] = testserver.DeclaredQueryKeys(route)
 		}
 	}
+	sourceMap := platform.SourceMapRoute(nil)
+	served[sourceMap.Method+" "+sourceMap.Pattern] = nil
 	for _, fault := range endedRouteFaults(routes.EndedV2Routes, served) {
 		t.Errorf("packages/envoy/internal/dispatch/routes/v2/ended/: %s", fault)
 	}
 }
 
-// TestAnEndedV2RouteThatNamesNoServedSuccessorIsRefused gives the check made-up files, of which each
-// but the last breaks one rule.
+// TestAnEndedV2RouteThatNamesNoServedSuccessorIsRefused gives the check made-up files, each with the
+// fault that it has, or none.
 func TestAnEndedV2RouteThatNamesNoServedSuccessorIsRefused(t *testing.T) {
 	t.Parallel()
-	served := map[string][]string{"GET /api/v2/paints": {"limit", "widget"}, "PATCH /api/v2/widgets/{id}": nil, "GET /api/internal/paints": nil}
+	served := map[string][]string{
+		"GET /api/v2/paints": {"limit", "widget"}, "PATCH /api/v2/widgets/{id}": nil, "GET /api/internal/paints": nil,
+		"GET /pictures/{paint}.png": nil,
+	}
 	for _, tc := range []struct{ route, line, fault string }{
 		{"GET /api/v2/paints", routes.NoSuccessor, "GET /api/v2/paints is still served, as GET /api/v2/paints"},
 		{"PATCH /api/v2/widgets/{key}", routes.NoSuccessor, "PATCH /api/v2/widgets/{key} is still served, as PATCH /api/v2/widgets/{id}"},
@@ -62,11 +68,14 @@ func TestAnEndedV2RouteThatNamesNoServedSuccessorIsRefused(t *testing.T) {
 		{"GET /api/v2/paint/", routes.NoSuccessor, "GET /api/v2/paint/ is no /api/v2 route"},
 		{"GET /api/v2/paint", "", `GET /api/v2/paint names "", which this build does not serve`},
 		{"GET /api/v2/paint", "GET /api/v2/colours", `GET /api/v2/paint names "GET /api/v2/colours", which this build does not serve`},
+		{"GET /api/v2/paint", "GET /pictures/{paint}.jpg", `GET /api/v2/paint names "GET /pictures/{paint}.jpg", which this build does not serve`},
+		{"GET /api/v2/paint", "GET /pictures/{paint}.png?size=1", `GET /api/v2/paint names the query key "size", which GET /pictures/{paint}.png does not take`},
 		{"GET /api/v2/paint", "GET /api/v2/paints?colour={id}", `GET /api/v2/paint names the query key "colour", which GET /api/v2/paints does not take`},
 		{"POST /api/v2/paint", "PATCH /api/v2/widgets/{id} and POST /api/v2/colours", `POST /api/v2/paint names "POST /api/v2/colours", which this build does not serve`},
 		{"GET /api/v2/paint", "for programs: GET /api/v2/paints", `GET /api/v2/paint names "GET /api/v2/paints" for programs, which is no /api/internal route`},
 		{"GET /api/v2/paint", "for programs: GET /api/internal/paint", `GET /api/v2/paint names "GET /api/internal/paint" for programs, which this build does not serve`},
 		{"GET /api/v2/paint", "for programs: GET /api/internal/paints", ""},
+		{"GET /api/v2/paint", "GET /pictures/{paint}.png", ""},
 		{"GET /api/v2/paint", routes.NoSuccessor, ""},
 		{"POST /api/v2/paint", "GET /api/v2/paints?widget={id}&limit=1 and PATCH /api/v2/widgets/{id}", ""},
 	} {
@@ -123,7 +132,9 @@ func endedRouteFaults(ended map[string]string, served map[string][]string) []str
 	fault := func(format string, args ...any) { faults = append(faults, fmt.Sprintf(format, args...)) }
 	mounted := http.NewServeMux()
 	for route := range served {
-		mounted.Handle(route, http.NotFoundHandler())
+		if apiRoot(route) != "" {
+			mounted.Handle(route, http.NotFoundHandler())
+		}
 	}
 	for _, route := range slices.Sorted(maps.Keys(ended)) {
 		if !endedV2Route.MatchString(route) {

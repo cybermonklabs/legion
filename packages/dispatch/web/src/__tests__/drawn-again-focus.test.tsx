@@ -20,7 +20,7 @@ import { THREADS_WORDS } from "../features/issue-page/page-words";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import commentThreads from "../features/issue-page/threads/fixtures/comments-in.json";
 import { buildIssuePath } from "../features/refs/page-routes";
-import { focusPageMain } from "../features/shell/roving";
+import { focusPageMain } from "../lib/roving";
 import { ROUTE_LOADERS } from "../route-loaders";
 import { nextFrame } from "./frames";
 import "../features/issue-page/IssuePage";
@@ -112,7 +112,7 @@ function shellAt(
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
     spyOn(api, "getIssueCollaborators").mockResolvedValue({
       agents: [],

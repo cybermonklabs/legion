@@ -13,8 +13,9 @@ import {
   pageWaitingBg,
 } from "../../theme/classes";
 import { focusVisibleRing, pageInkText, pageQuietText } from "../../theme/shell-classes";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { isContentsEntry } from "./contents-entries";
+import { pressContentsKey } from "./contents-keys";
 import { drawnLine, firstLineOf } from "./first-line";
 import { useFocusedNode, useLastFocusedNodeId } from "./focused-node";
 import { MenuMark } from "./IssuePresets";
@@ -22,7 +23,7 @@ import { isCheck, isStatement, lineWordsRaw, type TreeNode } from "./issue-tree"
 import { NodeGlyph } from "./NodeGlyph";
 import { type LineNames, oneLineCut, referenceStandIns, useOneLineBox } from "./one-line";
 import { useOutlineRequest } from "./outline-request";
-import { authorText, pageChrome, pressLine } from "./page-structure";
+import { authorText, pageChrome } from "./page-structure";
 import {
   CONTENTS_MARK_WORDS,
   CONTROL_LABELS,
@@ -219,38 +220,8 @@ export function ContentsList({
     setStop(id);
     list.current?.querySelector<HTMLElement>(`[data-contents-entry="${CSS.escape(id)}"]`)?.focus();
   };
-  const onKeyDown = (event: KeyboardEvent<HTMLElement>, at: number) => {
-    const row = rows[at];
-    if (row === undefined) return;
-    const id = row.entry.node.id;
-    const holds = row.entry.children.length > 0;
-    const keys: Record<string, () => void> = {
-      ArrowDown: () => moveTo(ids[at + 1]),
-      ArrowLeft: () => {
-        if (holds && !folded.has(id)) fold(id, true);
-        else
-          moveTo(
-            rows
-              .slice(0, at)
-              .filter((above) => above.depth < row.depth)
-              .at(-1)?.entry.node.id
-          );
-      },
-      ArrowRight: () => {
-        if (holds && folded.has(id)) fold(id, false);
-        else if (holds) moveTo(ids[at + 1]);
-      },
-      ArrowUp: () => moveTo(ids[at - 1]),
-      End: () => moveTo(ids.at(-1)),
-      Enter: () => onGo(id),
-      Home: () => moveTo(ids[0]),
-    };
-    const run = keys[event.key];
-    if (run === undefined) return;
-    event.preventDefault();
-    event.stopPropagation();
-    run();
-  };
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>, at: number) =>
+    pressContentsKey(event, at, { folded, ids, rows }, { fold, go: onGo, moveTo });
 
   return (
     <>
@@ -259,7 +230,7 @@ export function ContentsList({
           {CONTROL_LABELS.contents}
         </h2>
         <PaletteScope name="page">
-          <span className={pressLine} {...pageChrome}>
+          <span {...pageChrome}>
             <Switch
               checked={focusBranch}
               label={CONTROL_LABELS.focus_branch}
@@ -302,16 +273,16 @@ export function ContentsList({
               style={{ paddingLeft: `${indent}px` }}
               tabIndex={node.id === tabStop ? 0 : -1}
             >
-              {Array.from({ length: depth }, (_, level) => (
+              {Array.from({ length: depth }, (_, level) => level).map((level) => (
                 <i
                   aria-hidden="true"
                   className={`absolute inset-y-0 w-px ${pageGuideBg}`}
-                  // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
                   key={level}
                   style={{ left: `${ROW_PX.inset + 2 + level * ROW_PX.indent + 6}px` }}
                 />
               ))}
               {holds ? (
+                // biome-ignore lint/plugin/native-control: the fold mark of a tree row, 12 px wide so that the row's words keep their place, and no Tab stop, since the arrow keys fold the row; the shared IconButton is 28 px wide
                 <button
                   aria-label={folded.has(node.id) ? CONTROL_LABELS.unfold : CONTROL_LABELS.fold}
                   className={`h-8 w-3 shrink-0 text-center text-xs ${pageQuietText}`}

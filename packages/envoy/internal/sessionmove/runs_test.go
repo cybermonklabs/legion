@@ -2,6 +2,7 @@ package sessionmove_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -30,7 +31,7 @@ func TestTheOutputOfAMove(t *testing.T) {
 10:14:11Z topics   1 taken along, 1 refused: notifications.example.a..b
 10:14:11Z          From here the move goes only forward.
 10:14:11Z waits    for the listener to delete the old consumer. This has no time limit.
-10:14:31Z consumer deleted
+10:14:36Z consumer deleted
 `)
 	requireText(t, "the result", out.Text, "handed over: native serves ses_moved after 480, change 1\n")
 	raw, requests := string(w.raw), w.Requests
@@ -169,6 +170,8 @@ func TestAnEndSpeaksFromTheStoredRecord(t *testing.T) {
 			"not known: the record of ses_moved is missing, so a move can be open.\n  record_gone: the record was there and is gone. That is damage in the store: recover the store first\n  The sign-in service says native." + again},
 		{"the record is damaged", whileOpen(func(w *world) { w.damage("{") }),
 			"not known: the record of ses_moved cannot be read, so a move can be open.\n  damaged_record: the stored record does not decode\n  The sign-in service says native." + again},
+		{"a later version of the command has taken the record over", whileOpen(func(w *world) { w.damage(fmt.Sprintf(`{"v": %d}`, native.TransferBackVersion+1)) }),
+			"not known: the record of ses_moved cannot be read, so a move can be open.\n  " + laterVersion + "\n  The sign-in service says native.\n"},
 		{"the record says unknown", whileOpen(func(w *world) { w.store(unknown()) }),
 			"not known: the record of ses_moved does not say who serves it, so a move can be open.\n  unknown_record: a recovery wrote that nobody can tell the side. The record waits for the command after a restore\n  The sign-in service says native." + again},
 		{"the login loses its right while the record cannot be read", func(w *world, _ func()) {

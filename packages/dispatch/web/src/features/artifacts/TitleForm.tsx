@@ -1,9 +1,9 @@
 import { Button, Field, Input } from "@legion/design/ui";
 import {
-  type FormEvent,
   type ReactNode,
   type Ref,
   type RefCallback,
+  type SubmitEvent,
   useEffect,
   useRef,
   useState,
@@ -29,7 +29,7 @@ interface TitleFieldsProps {
 type TitleControl =
   | {
       readonly title: string;
-      readonly onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+      readonly onSubmit: (event: SubmitEvent<HTMLFormElement>) => void;
       readonly onTitleChange: (title: string) => void;
       readonly onTitleSubmit?: never;
     }

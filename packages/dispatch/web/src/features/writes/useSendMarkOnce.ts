@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
 
 import type { WriteRequest } from "../../api/client";
-import { plainWrite, useWrites } from "./write-store";
+import { useWrites } from "./useWrites";
+import { plainWrite } from "./write-kind";
 
 export interface ReadMark<T> {
   readonly key: string;
@@ -30,7 +31,6 @@ export function useSendMarkOnce<T, R>({
   const latest = useRef({ mark, onSuccess, request, target });
   latest.current = { mark, onSuccess, request, target };
   const key = mark?.key;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: wake is a trigger the effect does not read.
   useEffect(() => {
     const current = latest.current.mark;
     if (!shouldSend || current === undefined || sent.current?.key === current.key) return;

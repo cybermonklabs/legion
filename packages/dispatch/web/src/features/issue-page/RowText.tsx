@@ -1,3 +1,4 @@
+import type { DisplayTree } from "@legion/contracts";
 import {
   type ReactNode,
   type RefObject,
@@ -6,7 +7,6 @@ import {
   useMemo,
   useRef,
 } from "react";
-import type { DisplayTree } from "../../api/types";
 import { KEPT_SCROLLER, observeScrollers, type RowFocus } from "../../components/scroll-box-names";
 import { useAgentText } from "../refs/AgentName";
 import { registerCopiedReferences } from "../refs/copy-references";
@@ -153,7 +153,6 @@ function useRedrawn(drawn: string, onRedrawn: (() => void) | undefined): void {
   const first = useRef(true);
   const called = useRef(onRedrawn);
   called.current = onRedrawn;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: what changed is `drawn`, and `onRedrawn` is read from its ref.
   useLayoutEffect(() => {
     if (first.current) {
       first.current = false;

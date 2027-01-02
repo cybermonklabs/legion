@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import type { Actor } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -11,10 +12,8 @@ import {
   useState,
 } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { whoAmIQuery } from "../../api/queries";
-import type { Actor } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PublishedReferenceNames, ReferenceNamesProvider } from "../refs/reference-names";
@@ -612,5 +611,168 @@ test("an entry for a comment of each row of the sentence table draws the row's s
     }
   } finally {
     view.unmount();
+  }
+});
+
+function drawKeyed() {
+  const user = userEvent.setup();
+  const gone: string[] = [];
+  const reached: string[] = [];
+  const view = render(
+    createElement(
+      QueryClientProvider,
+      { client: readerClient() },
+      createElement(
+        "div",
+        { onKeyDown: (event: { key: string }) => reached.push(event.key) },
+        createElement(ContentsList, {
+          focusBranch: false,
+          lineNames: NO_NAMES,
+          onFocusBranch: () => {},
+          onGo: (id) => gone.push(id),
+          producing: producingMessages(nested),
+          root: nested,
+        })
+      )
+    )
+  );
+  const row = (id: string) =>
+    view.container.querySelector<HTMLElement>(`[data-contents-entry="${id}"]`);
+  return {
+    focused: () =>
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement.dataset.contentsEntry
+        : undefined,
+    foldAsk: () => {
+      const parent = row("ask-1");
+      if (parent === null) throw new Error("the list draws no entry for ask-1");
+      act(() => within(parent).getByRole("button", { name: CONTROL_LABELS.fold }).click());
+    },
+    gone,
+    press: async (from: string, key: string): Promise<KeyboardEvent> => {
+      const sent: KeyboardEvent[] = [];
+      const hear = (event: KeyboardEvent) => sent.push(event);
+      window.addEventListener("keydown", hear, true);
+      try {
+        act(() => row(from)?.focus());
+        await user.keyboard(`{${key}}`);
+      } finally {
+        window.removeEventListener("keydown", hear, true);
+      }
+      const [event] = sent;
+      if (event === undefined) throw new Error(`no keydown went out for ${key}`);
+      return event;
+    },
+    reached,
+    row,
+    stop: () =>
+      view.container.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]')?.dataset
+        .contentsEntry,
+    unmount: () => view.unmount(),
+  };
+}
+
+function expectTaken(list: ReturnType<typeof drawKeyed>, event: KeyboardEvent): void {
+  expect(event.defaultPrevented, "the key's default was not prevented").toBe(true);
+  expect(list.reached, "the key reached the list's parent").toEqual([]);
+}
+
+const KEY_MOVES: readonly (readonly [
+  name: string,
+  from: string,
+  key: string,
+  to: string,
+  folded?: "folded",
+])[] = [
+  ["ArrowDown moves to the next entry", "ask-1", "ArrowDown", "ask-2"],
+  [
+    "ArrowDown on the last entry stays and still takes the key",
+    "message-mine",
+    "ArrowDown",
+    "message-mine",
+  ],
+  ["ArrowUp moves to the previous entry", "ask-2", "ArrowUp", "ask-1"],
+  ["ArrowUp on the first entry stays and still takes the key", "ask-1", "ArrowUp", "ask-1"],
+  ["Home moves to the first entry", "message-mine", "Home", "ask-1"],
+  ["End moves to the last entry", "ask-1", "End", "message-mine"],
+  ["ArrowLeft on a nested entry moves to its parent", "ask-2", "ArrowLeft", "ask-1"],
+  [
+    "ArrowLeft on a nested entry below a sibling moves to its parent, not to the row above",
+    "comment-mine",
+    "ArrowLeft",
+    "ask-1",
+  ],
+  ["ArrowLeft on a folded top-level entry stays", "ask-1", "ArrowLeft", "ask-1", "folded"],
+  ["ArrowRight on an open entry moves to its first child", "ask-1", "ArrowRight", "ask-2"],
+  ["ArrowRight on an entry with no children stays", "ask-2", "ArrowRight", "ask-2"],
+];
+
+for (const [name, from, key, to, folded] of KEY_MOVES) {
+  test(name, async () => {
+    const list = drawKeyed();
+    try {
+      if (folded !== undefined) list.foldAsk();
+      const event = await list.press(from, key);
+      expect(list.focused(), "the entry the focus is on").toBe(to);
+      if (to !== from) expect(list.stop(), "the tab stop").toBe(to);
+      expect(list.row("ask-1")?.getAttribute("aria-expanded"), "ask-1's fold").toBe(
+        folded === undefined ? "true" : "false"
+      );
+      expectTaken(list, event);
+    } finally {
+      list.unmount();
+    }
+  });
+}
+
+test("Enter goes to the entry", async () => {
+  const list = drawKeyed();
+  try {
+    const event = await list.press("ask-2", "Enter");
+    expect(list.gone, "the entries the list went to").toEqual(["ask-2"]);
+    expectTaken(list, event);
+  } finally {
+    list.unmount();
+  }
+});
+
+test("ArrowLeft on an open entry folds it", async () => {
+  const list = drawKeyed();
+  try {
+    const event = await list.press("ask-1", "ArrowLeft");
+    expect(list.row("ask-1")?.getAttribute("aria-expanded")).toBe("false");
+    expect(list.row("ask-2"), "the folded entry's child is still drawn").toBeNull();
+    expect(list.focused(), "the entry the focus is on").toBe("ask-1");
+    expectTaken(list, event);
+  } finally {
+    list.unmount();
+  }
+});
+
+test("ArrowRight on a folded entry opens it", async () => {
+  const list = drawKeyed();
+  try {
+    list.foldAsk();
+    const event = await list.press("ask-1", "ArrowRight");
+    expect(list.row("ask-1")?.getAttribute("aria-expanded")).toBe("true");
+    expect(list.row("ask-2"), "the opened entry's child is not drawn").not.toBeNull();
+    expect(list.focused(), "the entry the focus is on").toBe("ask-1");
+    expectTaken(list, event);
+  } finally {
+    list.unmount();
+  }
+});
+
+test("another key changes nothing and reaches the parent", async () => {
+  const list = drawKeyed();
+  try {
+    const event = await list.press("ask-1", "a");
+    expect(list.focused(), "the entry the focus is on").toBe("ask-1");
+    expect(list.row("ask-1")?.getAttribute("aria-expanded"), "ask-1's fold").toBe("true");
+    expect(list.gone, "the entries the list went to").toEqual([]);
+    expect(event.defaultPrevented, "the key's default was prevented").toBe(false);
+    expect(list.reached, "the keys the list's parent heard").toEqual(["a"]);
+  } finally {
+    list.unmount();
   }
 });

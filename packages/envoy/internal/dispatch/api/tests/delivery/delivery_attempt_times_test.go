@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -306,7 +305,7 @@ func TestAFailedAttemptServesItsTwoTimes(t *testing.T) {
 		{
 			name: "a broadcast's copy", refused: refusedCopy, taken: takenCopy, retry: "/api/v1/messages/" + refusedCopy + "/deliveries",
 			retried: map[string]any{"delivery": "steer"},
-			reads:   []string{"/api/v1/broadcasts/" + sent.ID, "/api/v2/broadcasts/" + sent.ID},
+			reads:   []string{"/api/v2/broadcasts/" + sent.ID},
 		},
 	}
 
@@ -508,9 +507,7 @@ func TestAStoredAnchorRefreshHoldsNoAttemptTimes(t *testing.T) {
 	documentService, handler, database, _ := testserver.BrowserDocumentServer(t)
 	const words = "zarquonrefresh"
 	issue := apitest.CreateInteractionIssue(t, handler, "RFR", "A refreshed anchor", "The "+words+" brown fox")
-	apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-		Kind: docs.MarkSuggestion, ID: "m-refresh", Attrs: apitest.BrowserSuggestionAttrs("m-refresh", "user:alice", "insert"),
-	}, words+" ")
+	apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-refresh", "user:alice", "insert"), words+" ")
 	suggestion := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 		"body":       "Add this word.",
 		"anchor":     map[string]any{"artifact": "spec", "mark_id": "m-refresh"},
@@ -728,7 +725,7 @@ func TestAFirstTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 					t.Fatal("the post has no event to publish before its relay")
 				}
 				if _, err := rig.database.Pool.Exec(t.Context(),
-					`update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
+					`update event_delivery_state set published_at = now() where id = $1`, *intent.EventID); err != nil {
 					t.Fatalf("publish the event before relaying its intent: %v", err)
 				}
 				fake.Set(intent.CreatedAt.Add(row.start))
@@ -758,7 +755,7 @@ func TestAFirstTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 					t.Errorf("the unsent post left %+v with %d answered tries, want no first try or retry counted", stored, answered)
 				}
 				if row.hours == 0 {
-					if err != nil || !outcome.Retry || !outcome.AwaitsRoleService || outcome.Settled || outcome.Error == "" ||
+					if err != nil || !outcome.Retry || !outcome.SendWindowPassed || outcome.AwaitsRoleService || outcome.Settled || outcome.Error == "" ||
 						stored.State != model.IntentPending || stored.LastError != nil {
 						t.Errorf("the never-tried post answered %+v (%v), storing %+v, want it pending in its 72-hour window", outcome, err, stored)
 					}
@@ -802,7 +799,7 @@ func TestAListenerIdentityThatOutlastsTheRelayLimitLeavesNoTry(t *testing.T) {
 				t.Fatal("the post has no event to publish before its relay")
 			}
 			if _, err := rig.database.Pool.Exec(t.Context(),
-				`update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
+				`update event_delivery_state set published_at = now() where id = $1`, *intent.EventID); err != nil {
 				t.Fatalf("publish the post's event: %v", err)
 			}
 			fake.Set(intent.DayEnd().Add(-time.Millisecond))
@@ -855,7 +852,7 @@ func TestAListenerIdentityThatOutlastsTheRelayLimitLeavesNoTry(t *testing.T) {
 				t.Errorf("the relay answered %+v (%v), want it to say that it made no send", got.outcome, got.err)
 			}
 			stored := testserver.IntentOfPost(t, rig.database, post)
-			if got.err != nil || !got.outcome.Retry || !got.outcome.AwaitsRoleService || got.outcome.Settled ||
+			if got.err != nil || !got.outcome.Retry || !got.outcome.SendWindowPassed || got.outcome.AwaitsRoleService || got.outcome.Settled ||
 				stored.State != model.IntentPending || stored.LastError != nil {
 				t.Errorf("the unsent post answered %+v (%v), storing %+v; want it pending in its 72-hour window",
 					got.outcome, got.err, stored)

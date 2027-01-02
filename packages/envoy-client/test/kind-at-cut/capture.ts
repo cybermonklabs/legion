@@ -376,7 +376,7 @@ try {
     };
     if (name === "typeless") {
       routes["empty-version"] = `/api/v1/artifacts/${scenario.artifact}/versions/2`;
-      routes.inbox = `/api/v1/inbox?project=${scenario.project}`;
+      routes["inbox"] = `/api/v1/inbox?project=${scenario.project}`;
     }
     for (const [shape, route] of Object.entries(routes)) {
       await request(`${name}-${shape}-now`, "GET", route, undefined, shape !== "inbox");
@@ -444,7 +444,7 @@ try {
       commit,
       binary_sha256: fileHash(join(server, "envoy-dispatch")),
       web_index_sha256: fileHash(join(server, "web", "index.html")),
-      health: reads.health ?? -1,
+      health: reads["health"] ?? -1,
     },
     base_reader: { commit: BASE_COMMIT, bundle_sha256: baseline.bundle_sha256 },
     cut,

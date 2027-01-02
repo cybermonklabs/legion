@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "What the dashboard's search bar files a person's unmatched typed words as: the label and session set by PUT /api/v2/settings/new-issue. Until a pair is stored, DISPATCH_NEW_ISSUE_LABEL and DISPATCH_NEW_ISSUE_SESSION supply the values; unset fields are empty, and so is the session for a caller who may not see it. Each upgraded process reads the stored pair, which survives a restart. An older server reads only its environment; wait until all processes are upgraded before writing the pair. Rolling back to an older server reads its environment but leaves the stored pair for a later upgrade.",
+    "description": "What the dashboard's search bar files a person's unmatched typed words as: the label and session set by PUT /api/v2/settings/new-issue. Until a pair is stored, DISPATCH_NEW_ISSUE_LABEL and DISPATCH_NEW_ISSUE_SESSION supply the values; unset fields are empty, and so is the session for a caller who may not see it and for a limited member whose messages do not reach it. Each upgraded process reads the stored pair, which survives a restart. An older server reads only its environment; wait until all processes are upgraded before writing the pair. Rolling back to an older server reads its environment but leaves the stored pair for a later upgrade.",
     "operationId": "getApiV2SettingsNewIssue",
     "parameters": [
       {
@@ -282,10 +282,10 @@
       "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
-      "PROJECT_SCOPE_DEPLOYMENT": 403,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESTRICTED_MEMBER": 403,
@@ -296,7 +296,8 @@
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "deployment"
   },
@@ -471,10 +472,10 @@
       "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
-      "PROJECT_SCOPE_DEPLOYMENT": 403,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESTRICTED_MEMBER": 403,
@@ -485,7 +486,8 @@
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "deployment"
   }

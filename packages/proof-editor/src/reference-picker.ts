@@ -224,6 +224,7 @@ export const referencePickerPlugin = $prose(
         ) {
           return state.tr.removeStoredMark(link).setMeta("addToHistory", false);
         }
+        return undefined;
       },
       state: {
         init: () => ({ focused: false, picker: null }),

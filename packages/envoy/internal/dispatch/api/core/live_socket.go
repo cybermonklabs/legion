@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -55,11 +56,12 @@ type LiveSocket struct {
 	pingTag      [8]byte
 	pingSent     time.Time
 	roundTrip    time.Duration
-	RelayClock   clock.Clock         `json:"-" dispatch:"private"`
-	RelayLatency *metrics.Histogram  `json:"-" dispatch:"private"`
-	Subs         map[string]*LiveSub `json:"-" dispatch:"private"`
-	Ending       duty.Work           `json:"-" dispatch:"private"`
-	Hooks        LiveSocketHooks     `json:"-" dispatch:"private"`
+	RelayClock   clock.Clock          `json:"-" dispatch:"private"`
+	RelayLatency *metrics.Histogram   `json:"-" dispatch:"private"`
+	Delivery     *events.LiveDelivery `json:"-" dispatch:"private"`
+	Subs         map[string]*LiveSub  `json:"-" dispatch:"private"`
+	Ending       duty.Work            `json:"-" dispatch:"private"`
+	Hooks        LiveSocketHooks      `json:"-" dispatch:"private"`
 }
 
 func (socket *LiveSocket) holds(scope string) bool {
@@ -184,6 +186,16 @@ func (socket *LiveSocket) close(code int, reason string) {
 	socket.EndReads(LiveSocketCloseWait)
 }
 
+// CloseAfter closes the socket's connection LiveSocketCloseWait after ctx, the context of its caller's credential, ends.
+// Write sends the close frame itself once it picks the ended ctx, but a page that stopped reading can hold it inside one
+// write until liveSocketWriteWait, and only the close of the connection frees that write. The caller ends the watch with
+// stop, before ctx ends with its request.
+func (socket *LiveSocket) CloseAfter(ctx context.Context) (stop func() bool) {
+	return context.AfterFunc(ctx, func() {
+		socket.Clock.AfterFunc(LiveSocketCloseWait, func() { _ = socket.Conn.Close() })
+	})
+}
+
 func (socket *LiveSocket) CloseUnserved(code int, reason string) {
 	defer socket.Cancel()
 	defer socket.Conn.Close()
@@ -285,6 +297,9 @@ func (socket *LiveSocket) writeStreamFrame(ctx context.Context, queued LiveStrea
 		}
 		if !socket.writeFrame(ctx, frame.Wire) {
 			return false
+		}
+		if socket.Delivery != nil {
+			socket.Delivery.Delivered(events.DeliveredSocket, frame.Position, frame.CreatedAt, frame.Subscribed, socket.RelayClock.Now())
 		}
 		queued.from.progress.Written = frame.Position
 		return true

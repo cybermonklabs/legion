@@ -1,3 +1,4 @@
+import type { IssueDetails, UserState } from "@legion/contracts";
 import { PaletteScope, TextButton } from "@legion/design/ui";
 import {
   type FocusEvent,
@@ -7,33 +8,22 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { UNSAFE_NavigationContext, useLocation, useNavigate } from "react-router-dom";
-
 import { primarySpec } from "../../api/issue-cache";
-import type { IssueDetails, UserState } from "../../api/types";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useDelayedFocus } from "../../components/reader-acts";
-import { ListMoreControl } from "../../components/ShowMore";
-import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { useKeymap } from "../../hooks/keymap";
+import { PHONE_VIEWPORT_QUERY } from "../../hooks/useDialog";
+import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../../lib/readers-place";
+import { isPageMainFocus } from "../../lib/roving";
+import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../../lib/viewport-watch";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
-import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../doc/readers-place";
 import { stateForIssue } from "../issue/pins";
-import { SubscribedAgents, subscriberProperty } from "../issue/SubscribedAgents";
-import { UNSUBSCRIBE_SENDING, unsubscribeFailure } from "../issue/unsubscribe-words";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
-import { useKeymap } from "../shell/keymap";
-import { focusIsLoose, isPageMainFocus } from "../shell/roving";
-import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
-import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../shell/viewport-watch";
-import { pressStillReaders } from "../writes/write-store";
 import { outlineItemRoute, useAddressFallback, useAddressTarget } from "./address-target";
-import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
-import { useListPages } from "./details-leaves";
 import { DETAILS_ROW_ATTRIBUTE, type DetailsRow, useOpenDetailsAt } from "./details-rows";
 import { FocusedNodeFacts } from "./FocusedNodeFacts";
 import { type FocusedNode, useFocusedNode } from "./focused-node";
@@ -50,21 +40,17 @@ import { LegionBlock, LegionRunsFollower } from "./LegionBlock";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { useOutlineReads } from "./outline-reads";
 import { authorText, pageChrome } from "./page-structure";
-import { CONTROL_LABELS, STATE_LINES } from "./page-words";
+import { CONTROL_LABELS } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
 import { detailsDialogOpeningFocus, useFollowingReaderActs } from "./reader-acts";
 import { scrollingAncestor } from "./scroll-box";
 import { useFollowing } from "./slots/following";
+import { SubscribersList } from "./subscribers-list";
 import { useIssueSubscribers } from "./useIssueSubscribers";
 
 export interface DetailsMoreProps {
   readonly issue: IssueDetails;
   readonly state: UserState | undefined;
-}
-
-interface DrawnUnsubscribe {
-  readonly control: HTMLButtonElement;
-  readonly subscriber: string | undefined;
 }
 
 const HISTORY = '[data-testid="issue-history"]';
@@ -93,70 +79,16 @@ const PeopleRows = memo(function PeopleRows({
   readonly issue: IssueDetails;
 }): ReactNode {
   const subscribers = useIssueSubscribers(issue.key);
-  const refused = subscribers.unsubscribe.variables;
-  const unsubscribeRefusal = useSaidFailure(subscribers.unsubscribe);
-  const retryUnsubscribe = subscribers.unsubscribe.retry;
   const [subscribersOpen, setSubscribersOpen] = useState(false);
   const [collaboratorsOpen, setCollaboratorsOpen] = useState(collaboratorsFollowing !== undefined);
   useEffect(() => {
     if (collaboratorsFollowing !== undefined) setCollaboratorsOpen(true);
   }, [collaboratorsFollowing]);
-  const subscribersRow = useRef<HTMLDivElement>(null);
   const subscribersControl = useRef<HTMLButtonElement>(null);
   const collaboratorsControl = useRef<HTMLButtonElement>(null);
-  const subscriberPages = useListPages();
-  const drawnUnsubscribes = (): readonly DrawnUnsubscribe[] =>
-    [...(subscribersRow.current?.querySelectorAll("li") ?? [])].flatMap((row) => {
-      const control = row.querySelector<HTMLButtonElement>(":scope > button");
-      return control === null ? [] : [{ control, subscriber: row.dataset.detailsProperty }];
-    });
-  const writing = subscribers.unsubscribe.isPending ? refused : undefined;
-  const afterRetry = () =>
-    drawnUnsubscribes().find(
-      ({ subscriber }) => writing !== undefined && subscriber === subscriberProperty(writing)
-    )?.control ?? subscribersControl.current;
-  const readRetry = useRetryHandOff(afterRetry);
-  const writeRetry = useRetryHandOff(afterRetry);
-  const focusInRow = useLeavingWatch<Element>();
-  const unsubscribes = useRef<readonly DrawnUnsubscribe[]>([]);
-  const unsubscribing = useRef<{ readonly press: WritePress; readonly session: string } | null>(
-    null
-  );
-  useLayoutEffect(() => {
-    const before = unsubscribes.current;
-    const now = drawnUnsubscribes();
-    unsubscribes.current = now;
-    const pressed = unsubscribing.current;
-    if (pressed === null) return;
-    if (subscribers.unsubscribe.isError && !pressStillReaders(pressed.press)) {
-      unsubscribing.current = null;
-      return;
-    }
-    const at = before.findIndex(
-      ({ subscriber }) => subscriber === subscriberProperty(pressed.session)
-    );
-    const gone = before[at]?.control;
-    if (gone === undefined || gone.isConnected) return;
-    unsubscribing.current = null;
-    if (focusInRow.held() !== gone) return;
-    focusInRow.take();
-    if (!focusIsLoose(subscribersRow.current)) return;
-    const removable = new Set(
-      subscribers.rows.flatMap((row) => (row.removable ? [subscriberProperty(row.session_id)] : []))
-    );
-    const canPress = ({ subscriber }: DrawnUnsubscribe) =>
-      subscriber !== undefined && removable.has(subscriber);
-    const next = now.slice(at).find(canPress) ?? now.slice(0, at).reverse().find(canPress);
-    (next?.control ?? subscribersControl.current)?.focus();
-  });
   return (
     <>
-      <WideRow
-        onFocus={(event) =>
-          focusInRow.start(event.target, (node) => subscribersRow.current?.contains(node) === true)
-        }
-        ref={subscribersRow}
-      >
+      <WideRow>
         <PaletteScope name="page">
           <span className="flex min-h-9 md:min-h-7">
             <TextButton
@@ -179,49 +111,12 @@ const PeopleRows = memo(function PeopleRows({
             </TextButton>
           </span>
         </PaletteScope>
-        {subscribersOpen ? (
-          <>
-            <SubscribedAgents
-              drawn={subscriberPages.drawn}
-              onUnsubscribe={(sessionId) => {
-                unsubscribing.current = { press: pressOfWrite(), session: sessionId };
-                subscribers.unsubscribe.mutate(sessionId);
-              }}
-              ownerLabel={issue.key}
-              subscribers={subscribers.rows}
-              unsubscribing={writing}
-            />
-            <ListMoreControl
-              more={subscriberPages.more(subscribers.rows.length, {
-                entry: (index) => subscribersRow.current?.querySelectorAll("li")[index],
-              })}
-            />
-          </>
-        ) : null}
-        {subscribers.error ? (
-          <DetailsErrorLine
-            error={subscribers.failure}
-            failure={subscribers.errorUpdateCount}
-            message={STATE_LINES.subscribers_unreadable}
-            onRetry={subscribers.refetch}
-            {...readRetry}
-            retrying={subscribers.fetching}
-          />
-        ) : null}
-        {unsubscribeRefusal === null ? null : (
-          <DetailsErrorLine
-            failure={unsubscribeRefusal.count}
-            message={unsubscribeFailure(unsubscribeRefusal.error)}
-            onRetry={
-              retryUnsubscribe &&
-              (() => {
-                if (!subscribers.unsubscribe.isPending) retryUnsubscribe();
-              })
-            }
-            refused={subscribers.unsubscribe.isPending ? UNSUBSCRIBE_SENDING : undefined}
-            {...writeRetry}
-          />
-        )}
+        <SubscribersList
+          issueKey={issue.key}
+          open={subscribersOpen}
+          opener={subscribersControl}
+          subscribers={subscribers}
+        />
       </WideRow>
       <WideRow row="collaborators">
         <PaletteScope name="page">

@@ -38,10 +38,10 @@ func inEachNamingMode(t *testing.T, check func(t *testing.T, owner *Client, cons
 	}
 }
 
-func prepareAt(t *testing.T, consumers *SessionConsumers, sessionID string, startSeq, kept uint64, unplaced Unplaced) (SessionConsumerStart, error) {
+func prepareAt(t *testing.T, consumers *SessionConsumers, sessionID string, startSeq uint64, unplaced Unplaced) (SessionConsumerStart, error) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	start, create, err := consumers.PrepareAt(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, startSeq, kept, false, unplaced)
+	start, create, err := consumers.PrepareAt(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, startSeq, false, unplaced)
 	if err != nil || create == nil {
 		return start, err
 	}
@@ -68,7 +68,7 @@ func TestASessionWithoutAPlaceGetsNoConsumerWhereTheCallerAllowsNone(t *testing.
 		owed := publishStored(t, owner, contracts.LegacyAgentSubject(session), "before")
 		consumers.SetOwed(func(context.Context, string, string, uint64) (uint64, error) { return owed, nil })
 		for _, asked := range []uint64{0, 1} {
-			if _, err := prepareAt(t, consumers, session, asked, 0, NotCreated); !errors.Is(err, ErrPlaceUnknown) {
+			if _, err := prepareAt(t, consumers, session, asked, NotCreated); !errors.Is(err, ErrPlaceUnknown) {
 				t.Fatalf("a create asked at %d = %v, want %v", asked, err, ErrPlaceUnknown)
 			}
 			requireNoConsumer(t, consumers, session)
@@ -82,7 +82,7 @@ func TestASessionWithoutAPlaceStartsAtTheOldestKeptMessage(t *testing.T) {
 	inEachNamingMode(t, func(t *testing.T, owner *Client, consumers *SessionConsumers) {
 		publishStored(t, owner, contracts.LegacyAgentSubject("ses_move_other"), "another session's")
 		newest := publishStored(t, owner, contracts.LegacyAgentSubject(session), "its own")
-		start, err := prepareAt(t, consumers, session, newest, 0, AtOldestKept)
+		start, err := prepareAt(t, consumers, session, newest, AtOldestKept)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -141,11 +141,11 @@ func TestASessionWithoutAPlaceStartsAtTheOldestMessageOfAStreamThatWasMadeAnew(t
 				for range began + 2 {
 					publishStored(t, again, subject, "new")
 				}
-				if _, err := prepareAt(t, consumers, session, c.asked, 0, NotCreated); !errors.Is(err, ErrPlaceUnknown) {
+				if _, err := prepareAt(t, consumers, session, c.asked, NotCreated); !errors.Is(err, ErrPlaceUnknown) {
 					t.Fatalf("a create that needs a place = %v, want %v", err, ErrPlaceUnknown)
 				}
 				requireNoConsumer(t, consumers, session)
-				start, err := prepareAt(t, consumers, session, c.asked, 0, AtOldestKept)
+				start, err := prepareAt(t, consumers, session, c.asked, AtOldestKept)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -189,7 +189,7 @@ func TestALastFloorOfThisStreamIsThePlaceOfASessionWhoseConsumerIsLost(t *testin
 			if err := owner.JS().DeleteConsumer(Stream, made.Name); err != nil {
 				t.Fatal(err)
 			}
-			start, err := prepareAt(t, consumers, session, c.asked, 0, AtOldestKept)
+			start, err := prepareAt(t, consumers, session, c.asked, AtOldestKept)
 			if err != nil || start.StartSeq != c.want || start.Unplaced {
 				t.Fatalf("the consumer = %+v, %v; want it to start at %d, placed", start, err, c.want)
 			}
@@ -208,7 +208,7 @@ func TestAPlaceThatIsKnownWinsOverTheRuleForNone(t *testing.T) {
 		if _, err := consumers.recordResumeFloorAt(testwait.Context(t), session, second-1, time.Time{}); err != nil {
 			t.Fatal(err)
 		}
-		start, err := prepareAt(t, consumers, session, 0, 0, unplaced)
+		start, err := prepareAt(t, consumers, session, 0, unplaced)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -217,7 +217,8 @@ func TestAPlaceThatIsKnownWinsOverTheRuleForNone(t *testing.T) {
 		}
 
 		keptSession := session + "_kept"
-		start, err = prepareAt(t, consumers, keptSession, 0, second, unplaced)
+		consumers.setPendingStart(fixedName(t, keptSession), second)
+		start, err = prepareAt(t, consumers, keptSession, 0, unplaced)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -238,7 +239,7 @@ func TestStandingAnswersTheConsumerAndChangesNothing(t *testing.T) {
 			t.Fatalf("Standing of a session without a consumer = %v, want %v", err, ErrSessionConsumerNotFound)
 		}
 		publishStored(t, owner, own[0], "one")
-		if _, err := prepareAt(t, consumers, session, 0, 0, AtOwnStart); err != nil {
+		if _, err := prepareAt(t, consumers, session, 0, AtOwnStart); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := consumers.Ensure(ctx, session, []string{own[0], slack}, 0); err != nil {
@@ -275,7 +276,7 @@ func TestTheDeleteAfterAMoveWritesNoNote(t *testing.T) {
 	owner, consumers := sessionConsumersOnStream(t)
 	ctx := testwait.Context(t)
 	publishStored(t, owner, contracts.LegacyAgentSubject(session), "one")
-	if _, err := prepareAt(t, consumers, session, 0, 0, AtOwnStart); err != nil {
+	if _, err := prepareAt(t, consumers, session, 0, AtOwnStart); err != nil {
 		t.Fatal(err)
 	}
 	consumers.setPendingStart(fixedName(t, session), 1)
@@ -345,7 +346,7 @@ func TestTheDeleteAfterAMoveTakesAFreshlyNamedConsumer(t *testing.T) {
 	t.Parallel()
 	const session = "ses_move_delete_fresh"
 	_, consumers, _ := freshSessionConsumersOnStream(t)
-	if _, err := prepareAt(t, consumers, session, 0, 0, AtOwnStart); err != nil {
+	if _, err := prepareAt(t, consumers, session, 0, AtOwnStart); err != nil {
 		t.Fatal(err)
 	}
 	if deleted, err := consumers.DeleteHandedOver(testwait.Context(t), session); err != nil || !deleted {
@@ -386,7 +387,7 @@ func TestAStartThatOnlyTheProcessHoldsBecomesTheNote(t *testing.T) {
 			if err != nil || noted != c.noted {
 				t.Fatalf("NoteStart = %t, %v; want %t", noted, err, c.noted)
 			}
-			note, recorded, err := consumers.resumeRecordBy(ctx, session, streamIDOf(t, consumers), consumers.client.LastStoredMessage)
+			note, recorded, err := consumers.resumeRecordBy(ctx, session, streamIDOf(t, consumers), consumers.client.LastStoredMessage, SessionReturn{})
 			if err != nil || recorded != c.noted || recorded && note.Floor+1 != c.want || note.HandedOut != shown {
 				t.Fatalf("the note = %+v, recorded %t, %v; want the start %d, and mail handed out through %d", note, recorded, err, c.want, shown)
 			}

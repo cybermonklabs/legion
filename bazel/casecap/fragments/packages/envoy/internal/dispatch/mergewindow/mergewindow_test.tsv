@@ -61,9 +61,6 @@
 ["TestBotReplicaReceivesTheInputAnotherReplicaAlreadyJudged"]	300
 ["TestBotRepositoryReceivesOneJudgedEvaluationAfterEachBoot"]	300
 ["TestBothJournalsShareTheInstallationBudget"]	300
-["TestCarryReadsOmittedBaseMergeVerdictAsUnknown"]	300
-["TestCodeOwnersFollowsGitHubsRules"]	300
-["TestCodeOwnersSetsOfAChange"]	300
 ["TestCompleteSnapshotCannotHideStaleSuccess"]	300
 ["TestConflictPathsAreInertText"]	300
 ["TestConflictWorkerMatchesTheScript"]	300
@@ -102,7 +99,6 @@
 ["TestEvaluatorPostsEveryChangeBesideAnUnavailableSibling"]	300
 ["TestEvaluatorPostsFreeingChangesFirst"]	300
 ["TestEventsRecomputeTouchedVerdicts"]	300
-["TestFirstUnsuccessfulCheckNamesTheFirstRequiredCheckWithoutStrictSuccess"]	300
 ["TestForeignAppRepairLogsTheForgottenRun"]	300
 ["TestIneligibleHolderKeepsTheRankOfItsOwnCheck"]	300
 ["TestMergeGroupNeedsNoRead"]	300
@@ -129,13 +125,11 @@
 ["TestPublisherObservationKeepsTheReadAllowance"]	300
 ["TestQueueCapAnswersTheRankedAdmissionList"]	300
 ["TestQueueCapAppliesAfterEveryOtherRule"]	300
-["TestQueueCapBreaksATieAtEqualRankByReadySinceThenNumber"]	300
 ["TestQueueCapChargesAPullRequestAtAMovingHeadByItsOwnVerdict"]	300
 ["TestQueueCapCountsALayerAboveAWaitWhoseLowerLayerWaitsForTheCap"]	300
 ["TestQueueCapCountsAnEntryPutInAgainstAHeldVerdict"]	300
 ["TestQueueCapCountsNoLayerAboveAWaitWhoseLowerLayerCannotEnter"]	300
 ["TestQueueCapCountsNoLayerAfterTheStopWhoseLowerLayerCannotEnter"]	300
-["TestQueueCapDoesNotGiveBacklogOrOldApprovalPriority"]	300
 ["TestQueueCapEvaluatorTracksRequiredCheckChanges"]	300
 ["TestQueueCapFingerprintHashesOnlyTheQueueFactsAVerdictReads"]	300
 ["TestQueueCapFreesAHeadLargerThanTheCapFirstIntoAnEmptyQueue"]	300
@@ -166,14 +160,11 @@
 ["TestQueueCapSetting"]	300
 ["TestQueueCapWithoutRequiredCheckKeepsOtherHolds"]	300
 ["TestQueuedPullRequestLands"]	300
-["TestRankApprovalCarriesOnlyAcrossMergesOfMain"]	300
 ["TestReadinessApprovalCheckRun"]	300
 ["TestReadinessApprovalSource"]	300
 ["TestReadyPullRequest"]	300
-["TestReadySinceIsWhenTheApprovalThatMakesItReadyWasGiven"]	300
 ["TestReconcileFindsALostEvent"]	300
 ["TestRejectedWriterStopsTheBatchAndTheRetryUsesANewWriter"]	300
-["TestRequiredHeadChecksAreTheRulesetsChecks"]	300
 ["TestStackJudgedByWhatItLands"]	300
 ["TestStackedQuestions"]	300
 ["TestStaleStackNamesWhatWasNotJudged"]	300
@@ -216,10 +207,7 @@
 ["TestThePublisherSkipsASupersededSuccess"]	300
 ["TestThePublisherUpdatesTheConclusionOfItsRunInPlace"]	300
 ["TestTheWindowsStackLendingNamesEveryEligibleReadyUpperLayer"]	300
-["TestUnreadCarryOfStackLenderCannotFreeAConflictingHead"]	300
-["TestUnreadCurrentChecksDoNotSettleOlderApproval"]	300
 ["TestUnreadRankPostsNoSuccess"]	300
-["TestVerifiedReviewCompletesCarryDespiteAnotherUnreadPair"]	300
 ["TestWindowAndBotShareOneLeaseReservation"]	300
 ["TestWindowCallerCountsEveryGitHubCallOfTheWindow"]	300
 ["TestWindowGivesWayUnderAQueueCap"]	300

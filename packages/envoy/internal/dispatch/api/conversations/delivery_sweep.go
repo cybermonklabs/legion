@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 
@@ -44,14 +45,17 @@ var (
 )
 
 func (s *Server) SettleOwedDeliveries(ctx context.Context) error {
-	if s.Deps.Envoy == nil {
-		s.resumeStoppedDefinitions(ctx)
-		return nil
-	}
 	if !s.Detached.Begin(1) {
 		return nil
 	}
 	defer s.Detached.Done()
+	if err := core.RunSweep(ctx, "saved report notices", func() error { return legionkit.Of(s.Server).SettleReportNotices(ctx) }); err != nil {
+		return err
+	}
+	if s.Deps.Envoy == nil {
+		s.resumeStoppedDefinitions(ctx)
+		return nil
+	}
 	questions := &graph.Server{Server: s.Server}
 	if err := core.RunSweep(ctx, "lapsed side questions", func() error { return questions.SettleLapsedSideQuestions(ctx) }); err != nil {
 		return err
@@ -275,7 +279,7 @@ func (s *Server) runDeliverySettlement(
 		return core.ErrSweepCutoff
 	}
 	return pool.InBackground(ctx, store.BackgroundStep{
-		Name: "delivery-sweep", Subject: commentID, Hold: -1,
+		Name: "delivery-sweep", Subject: commentID,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
 			return s.Deps.Events.LockOwners(ctx, tx, receipt)
 		},
@@ -311,17 +315,20 @@ func (t *settlementTx) Unwrapped() pgx.Tx { return t.Tx }
 
 func (t *settlementTx) before(ctx context.Context) error {
 	left := t.cutoff.At.Sub(t.cutoff.Clock.Now())
-	if left <= 0 || ctx.Err() != nil {
+	if left <= 0 {
 		return core.ErrSweepCutoff
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	ms := strconv.FormatInt(store.AtLeastMilliseconds(left), 10)
 	if _, err := t.Tx.Exec(ctx, `select set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)`, ms); err != nil {
 		return err
 	}
-	if !t.cutoff.Clock.Now().Before(t.cutoff.At) || ctx.Err() != nil {
+	if !t.cutoff.Clock.Now().Before(t.cutoff.At) {
 		return core.ErrSweepCutoff
 	}
-	return nil
+	return ctx.Err()
 }
 
 func (t *settlementTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {

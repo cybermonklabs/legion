@@ -12,24 +12,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var (
-	sourceSeqPosition = core.PositionFieldForAPI{Field: "source_seq", Type: core.PositionInteger}
+	sourceSeqPosition = routing.PositionField{Field: "source_seq", Type: routing.PositionInteger}
 )
 
 type referencesV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	To             string         `query:"to"`
-	Within         bool           `query:"within"`
-	From           string         `query:"from"`
-	Kind           []string       `query:"kind,comma"`
-	DependencyKind string         `query:"dependency_kind" enum:"build,runtime"`
-	After          *string        `query:"after"`
-	Before         *string        `query:"before"`
-	Sort           core.QuerySort `query:"sort" enum:"created_at,source_seq" default:"-created_at"`
+	To             string            `query:"to"`
+	Within         bool              `query:"within"`
+	From           string            `query:"from"`
+	Kind           []string          `query:"kind,comma"`
+	DependencyKind string            `query:"dependency_kind" enum:"build,runtime"`
+	After          *string           `query:"after"`
+	Before         *string           `query:"before"`
+	Sort           routing.QuerySort `query:"sort" enum:"created_at,source_seq" default:"-created_at"`
 }
 
 type referenceEdgeV2 struct {
@@ -67,11 +68,13 @@ func (s *Server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	edgeQuery.Since, edgeQuery.DependencyKind = positions.After, query.DependencyKind
+	edgeQuery.Kinds = edgeKindsToRead(edgeQuery.Kinds)
 	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, human, false)
 	if !ok {
 		return
 	}
 	edges := answer.Edges
+	nameEdgesAsAsked(edges, query.Kind)
 	if positions.Before != nil {
 		edges = slices.DeleteFunc(edges, func(edge GraphEdgeRead) bool {
 			return edge.SourceSeq == nil || *edge.SourceSeq >= *positions.Before
@@ -82,7 +85,7 @@ func (s *Server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 	for index, edge := range edges {
 		read[index] = referenceEdgeV2{GraphEdgeRead: edge, At: edge.at}
 	}
-	core.WriteJSON(w, http.StatusOK, referencesV2{Node: answer.Node, UnknownKinds: answer.UnknownKinds, Page: core.PageOf(read, query.PageQuery)})
+	routing.WriteJSON(w, http.StatusOK, referencesV2{Node: answer.Node, UnknownKinds: answer.UnknownKinds, Page: core.PageOf(read, query.PageQuery)})
 }
 
 func readWithin(edges *refs.Query, query referencesV2Query, ref text.Ref) error {
@@ -93,11 +96,14 @@ func readWithin(edges *refs.Query, query referencesV2Query, ref text.Ref) error 
 		return core.Errorf(apicode.InvalidReference, "within=true takes kind=%s, or one of the two; %q is neither",
 			strings.Join(refs.WithinKinds, ","), strings.Join(query.Kind, ","))
 	}
+	if query.DependencyKind != "" {
+		return core.Errorf(apicode.InvalidReference, "within=true reads no depends_on edge, and dependency_kind picks among those: leave out one of the two")
+	}
 	edges.Within = true
 	return nil
 }
 
-func sortReferenceEdges(edges []GraphEdgeRead, sort core.QuerySort) {
+func sortReferenceEdges(edges []GraphEdgeRead, sort routing.QuerySort) {
 	switch {
 	case sort.Field == "created_at" && !sort.Descending:
 		slices.Reverse(edges)

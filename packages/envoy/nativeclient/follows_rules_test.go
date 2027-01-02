@@ -187,6 +187,13 @@ func saveText(n *followNews) string {
 	for _, c := range n.changes {
 		add(true, "makes %s", shortTopics(c.topic))
 	}
+	for _, r := range n.replaced {
+		add(r.By == "", "%s %s", shortSessions(r.Session)[0], r.Answer)
+		add(r.By != "", "%s %s by %s", shortSessions(r.Session)[0], r.Answer, shortSessions(r.By)[0])
+	}
+	if l := n.leavesOut; l != nil {
+		add(true, "%d left out since %d", l.Count, l.Since)
+	}
 	add(n.gap != nil, "gap")
 	add(n.followsSlept, "slept")
 	add(n.listAskIsOver, "over")
@@ -246,7 +253,7 @@ func TestFollows_FO4_GoneEmptiesTheSavedList(t *testing.T) {
 	}
 	restarts := func(t *testing.T) *followRun {
 		t.Helper()
-		r := runsWith(t, followRecord{followsNone(t, 0, topicC, topicB).f.known.followed, true})
+		r := runsWith(t, followRecord{followed: followsNone(t, 0, topicC, topicB).f.known.followed, wasAsked: true})
 		r.brings("list start, on l1:11")
 		return r
 	}
@@ -1004,14 +1011,14 @@ func TestFollows_HB4_AnAnswerSetsThePauseBack(t *testing.T) {
 	r := signedInWith(t, topicC)
 	followed := r.wishes(topicA, false)
 	r.brings("list add a, on l1:11")
-	for _, pause := range []time.Duration{5, 10} {
+	for _, pause := range []time.Duration{10, 20} {
 		r.now = r.now.Add(pause * time.Second)
 		r.brings("list add a, on l1:11")
 	}
 	r.hears(storedList("l1", 12, topicC, topicA))
 	r.wishes(topicB, false)
 	r.brings("save l1:12 [c a], "+followed, "list add b, on l1:12")
-	r.now = r.now.Add(5*time.Second - time.Millisecond)
+	r.now = r.now.Add(10*time.Second - time.Millisecond)
 	r.brings()
 	r.now = r.now.Add(time.Millisecond)
 	r.brings("list add b, on l1:12")
@@ -1359,7 +1366,7 @@ func TestFollows_FO18_TheEndWaitsForTheLastTryThatIsOut(t *testing.T) {
 			r := runsWith(t, savedList(10, topicC))
 			r.brings("list start, on l1:10")
 			older := r.f.call.number
-			r.now = r.now.Add(5 * time.Second)
+			r.now = r.now.Add(10 * time.Second)
 			r.brings("list start, on l1:10")
 			newer := r.f.call.number
 			r.ends()
@@ -1856,7 +1863,7 @@ func TestFollows_FO18_OneDefiniteAnswerEndsTheWaitForAllTries(t *testing.T) {
 	r := runsWith(t, savedList(10, topicC))
 	r.brings("list start, on l1:10")
 	first := r.f.call.number
-	r.now = r.now.Add(5 * time.Second)
+	r.now = r.now.Add(10 * time.Second)
 	r.brings("list start, on l1:10")
 	r.ends()
 	r.waitsToEnd(0)
@@ -2038,7 +2045,7 @@ func TestFollows_FO17_ATopicThatIsOnAgainKeepsItsPlaceInTheWholeList(t *testing.
 	r := offAndOnAgain(t)
 	r.saves()
 	r.brings("save l1:13 [c b], on c changed_elsewhere")
-	r.now = r.now.Add(5 * time.Second)
+	r.now = r.now.Add(10 * time.Second)
 	r.brings("list start, whole [c b], on l1:13")
 }
 
@@ -2271,7 +2278,7 @@ func TestFollows_FO24_AHeartbeatWithoutAListLeavesTheOtherPauses(t *testing.T) {
 			r.saves()
 		}, 30 * time.Second, "list on l1:18"},
 		"a wait that the service names": {func(r *followRun) { r.isRefused(native.SessionCallRefusalUnavailable, 60000) }, time.Minute, "list on l1:14"},
-		"no answer":                     {func(*followRun) {}, 5 * time.Second, "list on l1:14"},
+		"no answer":                     {func(*followRun) {}, 10 * time.Second, "list on l1:14"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -2354,7 +2361,7 @@ func TestFollows_LO9_TheAnswerToAnOlderCallEndsNoSignIn(t *testing.T) {
 		r.brings("list add a, on l1:11")
 		follow = r.f.call.number
 		r.beats("l1", 11, wantsNames)
-		r.now = r.now.Add(5 * time.Second)
+		r.now = r.now.Add(10 * time.Second)
 		r.brings("list start, on l1:11")
 		return r, follow, r.f.call.number, followed
 	}
@@ -2385,7 +2392,7 @@ func TestFollows_LO9_TheAnswerToAnOlderCallEndsNoSignIn(t *testing.T) {
 		r, follow, _, _ := signsInBeside(t)
 		r.hearsOf(follow, changedList("l1", 12, topicC))
 		r.brings()
-		r.now = r.now.Add(10*time.Second - time.Millisecond)
+		r.now = r.now.Add(20*time.Second - time.Millisecond)
 		r.brings()
 		r.now = r.now.Add(time.Millisecond)
 		r.brings("list start, on l1:11")
@@ -2751,7 +2758,7 @@ func TestFollows_LO9_AnOlderCallsListOfAnotherLogChangesNothing(t *testing.T) {
 	r.brings("list on l1:11")
 	query := r.f.call.number
 	r.beats("l1", 12, wantsNames)
-	r.now = r.now.Add(5 * time.Second)
+	r.now = r.now.Add(10 * time.Second)
 	r.brings("list start, on l1:11")
 	signIn := r.f.call.number
 	r.hearsOf(query, changedList("l2", 5, topicC))

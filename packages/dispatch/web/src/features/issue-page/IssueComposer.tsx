@@ -1,9 +1,9 @@
+import type { Actor } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { anyPendingMutation } from "../../api/pending-writes";
-import type { Actor } from "../../api/types";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useFocusOrigin } from "../../hooks/useFocusOrigin";
 import { pageComposer } from "../../theme/classes";
@@ -23,9 +23,8 @@ import {
 import { type StatementAnchor, sameStatement } from "../conversation/send-request";
 import { AgentName } from "../refs/AgentName";
 import type { RefPickerWords } from "../refs/ref-picker";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import type { AgentStateWords } from "../refs/SessionName";
-import { useMediaQuery } from "../shell/useDialog";
 import {
   FOOT_BOX_ATTRIBUTE,
   FOOT_BOX_TEST_ID,
@@ -59,11 +58,11 @@ import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 const KINDS: readonly OutlineKind[] = [
   {
     kind: "comment",
-    label: { mark: CONTROL_LABELS.composer_comment_mark, words: CONTROL_LABELS.composer_comment },
+    label: { sign: "comment", words: CONTROL_LABELS.composer_comment },
   },
   {
     kind: "ask",
-    label: { mark: CONTROL_LABELS.composer_question_mark, words: CONTROL_LABELS.composer_question },
+    label: { sign: "question", words: CONTROL_LABELS.composer_question },
   },
 ];
 
@@ -376,7 +375,6 @@ function WriteLine({
     discardDraft: CONTROL_LABELS.discard_draft,
     editing: documentQuote.active ? undefined : writer.editing,
     end,
-    endMark: CONTROL_LABELS.target_end_mark,
     kept: { issue: ANSWER_LINES.kept_on_issue, statement: ANSWER_LINES.kept_on_statement },
     kinds: writesKinds ? KINDS : [],
     names: NAMES,
@@ -484,7 +482,6 @@ function EditLine({
     cancelReply: CONTROL_LABELS.write_on_issue,
     discardDraft: CONTROL_LABELS.discard_draft,
     end: back,
-    endMark: CONTROL_LABELS.target_end_mark,
     kinds: [],
     names: NAMES,
     picker: PICKER,

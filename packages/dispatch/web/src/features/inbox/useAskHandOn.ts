@@ -1,10 +1,9 @@
+import type { Ask, InboxRow } from "@legion/contracts";
 import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useMemo } from "react";
-
 import { askHandOnRequest } from "../../api/client";
 import { inboxAsksKeys, inboxKey, myAsksKey, myInboxKey, whoAmIQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
-import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import type { KeptNote } from "../writes/KeptWriteNotice";
@@ -108,6 +107,7 @@ function handOnWrite(
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
       void queryClient.invalidateQueries({ queryKey: myInboxKey });
       if (error === null) return holdThrough(ownerRead, context?.focusPress ?? null);
+      return undefined;
     },
     request: (press) => askHandOnRequest(press.ask.id, press.askedOf),
     subject: (press) => handOnSubject(press.ask.id),

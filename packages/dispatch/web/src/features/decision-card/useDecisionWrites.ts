@@ -1,10 +1,9 @@
+import type { DecisionEntry } from "@legion/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
-
 import { api } from "../../api/client";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type { DecisionEntry } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { wordsOf } from "../refs/tree-fragment";
@@ -55,6 +54,7 @@ export function useDecisionWrites({
         return holdThroughRead(invalidateWaitingForPaused(queryClient, decisionsKey), press);
       }
       applyDecisionKeep(queryClient, decisionsKey, kept, decision);
+      return undefined;
     },
     onError: (error, _input, press) =>
       endedWithoutVerdict(error)

@@ -106,6 +106,7 @@ creates anything.
 | `REVOCATION_CHECK_CONTROL` | Optional: the negative control to run instead of the check (below). |
 | `REVOCATION_CHECK_SCALAR_SECONDS` | Optional, tenfold mode alone: the seconds from one single validation of a token to its next, 8 or 6. The default is 8. Six is how often programs ask, since they use an answer for at most six seconds. |
 | `REVOCATION_CHECK_TOKENS` | Optional, loss mode alone: how many tokens the load has. The default is 21,700. With 200 the same check takes minutes. |
+| `REVOCATION_CHECK_ENDED_ROWS` | Optional, tenfold mode alone: how many ended pods and Google accounts, half of each, the database holds before the load, from 0 to 200,000. The default is 0. No token comes from one of them, and each read of a token asks for them. The row `tenfold.ended-rows` names how many are stored. |
 | `REVOCATION_CHECK_RUN_SECONDS` | Optional: the bound on the probe's run. The defaults are 2400 for tokens, 1500 for airlock, 3600 for tenfold and loss, 900 for production and 1200 for production-proof. |
 | `TMPDIR` | Where the work directory is made. |
 
@@ -116,7 +117,8 @@ An unrelated command or unsupported build metadata is refused even when its comm
 
 It needs `go`, `git`, `jq`, `psql`, `curl` and `python3` 3.9 or later on `PATH`, `tar` in tokens
 mode, and `patch` for the `receipt-validity`, `json-jws`, `edge-gate-verify`, `edge-trust-hint`,
-`bucket-moves-back`, `shared-bucket`, `undercounted-peak`, `short-steady` and `watch-16s` controls.
+`bucket-moves-back`, `shared-bucket`, `undercounted-peak`, `short-steady`, `ends-without-index` and
+`watch-16s` controls.
 
 ### Production check and isolated proof
 
@@ -171,8 +173,9 @@ A failed probe test, or a build, setup or transport failure (`<mode>.probe-tests
 | tokens | `bucket-moves-back` | The candidate's broker, and the `cipherd` the probe runs `issuer-keys` with, are built as for `json-jws`, with `controls/bucket-moves-back.patch` applied to `internal/ratelimit`. A take or a change of rate stamped before a bucket's last update then moves that update back to its own stamp, so the next take refills the time between the two a second time, and concurrent senders from one address can be answered 200 faster than the bucket's 2,800 a second. | `tokens.bucket.bounded`. |
 | airlock | `baseline` | `CIPHER_BASELINE_BINARY` runs in the candidate's place. | One or more of `airlock.mint.*`, `airlock.evict.*` and `airlock.etag.grant-isolation`. |
 | airlock | `header-shim` | The probe adds `Cipher-Proxy-Values-Removed` to every 407 that has none, and deletes nothing. | `airlock.evict.http1` and `airlock.evict.http2`: the call after the eviction then carries a removal header that the `broker_airlock_value_entries` gauge did not fall by. `airlock.evict.unknown-placeholder`: its 407 then carries a removal header, where the row requires none (`airlock.go`, `unknownPlaceholderRow`). |
-| airlock | `watch-16s` | The candidate's broker is built from this checkout with `controls/watch-16s.patch`, applied to `internal/cipher/proxy` through `go build -overlay`, so its watch reads each carried grant every 16 s. The probe phases on that interval the same way, so the read after the revocation begins more than 15 s after its send. | `airlock.ws.revoked-closes`. |
+| airlock | `watch-16s` | The candidate's broker is built from this checkout with `controls/watch-16s.patch`, applied to `internal/cipher/proxy` through `go build -overlay`, so its watch reads each carried grant every 16 s. The probe phases on that interval the same way, so the read after the revocation begins more than 10 s after its send. | `airlock.ws.revoked-closes`. |
 | tenfold | `shared-bucket` | Both brokers are built from this checkout with `controls/shared-bucket.patch`, so token reads spend the shared 50/s account bucket. | `tenfold.*.scalar.completed` and `tenfold.*.no-capacity-429`. |
+| tenfold | `ends-without-index` | Both brokers are built from this checkout with `controls/ends-without-index.patch`, applied to `internal/cipher/store/serviceends`, so each question whether a token's pod has ended goes through all ended pods. It needs `REVOCATION_CHECK_ENDED_ROWS`, and the check that it goes with has to pass with the same number. Use 200,000 rows: one question then takes a processor tens of milliseconds, and the load asks over 2,700 a second. With 2,000 rows it takes under a millisecond, and the control can pass. | `tenfold.*.scalar.completed`. |
 | tenfold | `undercounted-peak` | The probe is built with `controls/undercounted-peak.patch`, applied to `internal/ciphertoken` through `go build -overlay`. Each verifier's `LivePeak` then counts half the tokens it holds live at once, which is below the probe's floor. | `tenfold.capacity`. |
 | tenfold | `short-steady` | The probe is built with `controls/short-steady.patch`, applied to its own `tenfold.go` through `go build -overlay`. Each steady phase is then scheduled for 56 s, not 64. The offered, completed and renewals rows count against figures from the same constant, so they need not fail. | `tenfold.report`. |
 | tenfold | `introspect-503`, `introspect-timeout` | After the warm-up, the probe answers every hundredth unaffected introspection with 503, or holds it past its deadline. The offered schedule is kept. | `tenfold.*.scalar.completed`. |

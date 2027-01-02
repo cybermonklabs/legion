@@ -5,7 +5,6 @@ import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { act, fireEvent, render, renderHook } from "@testing-library/react";
 import { Component, createElement, Fragment, type ReactNode, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-
 import { disarm } from "../__tests__/armed-press";
 import { realClock, tick } from "../__tests__/fake-clock";
 import { frameAndTasks, nextFrame } from "../__tests__/frames";
@@ -13,12 +12,11 @@ import { COMPOSING, KEY_CODE_229, pressAsInputMethod } from "../__tests__/input-
 import { type WatchedScroll, watchScrolls } from "../__tests__/scroll-box";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../api/client";
 import { useReadBound } from "../api/read-bound";
-import { moveTheBox } from "../features/doc/readers-place";
 import { EDITOR_BOX_ATTRIBUTE, holdEditorAtBlock } from "../features/issue-page/node-caret";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
-import { PANEL_ATTRIBUTE, useKeymap } from "../features/shell/keymap";
-import { useDialog } from "../features/shell/useDialog";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
+import { useKeymap } from "../hooks/keymap";
+import { useDialog } from "../hooks/useDialog";
+import { moveTheBox } from "../lib/readers-place";
 import { CONTROL } from "./control-names";
 import {
   ARM_ON_PRESS,
@@ -27,6 +25,7 @@ import {
   armHeldControl,
   armOnPress,
   causedByReader,
+  controlBehind,
   focusableIn,
   focusOnHeldControlLanding,
   holdHandOff,
@@ -36,6 +35,7 @@ import {
   pressMadeIn,
   pressOfWrite,
   pressWriteOut,
+  registerDialogOpener,
   resolveHeldControlLoss,
   returnFromPlaceOf,
   scrollToNearest,
@@ -43,6 +43,8 @@ import {
   useFocusPlace,
 } from "./focus-place";
 import { useHeldThroughAnswer } from "./held-press";
+import { KeymapProvider } from "./KeymapProvider";
+import { PANEL_ATTRIBUTE } from "./panel-attribute";
 
 function mainOf(...labels: string[]): HTMLElement {
   const main = document.createElement("main");
@@ -505,6 +507,97 @@ test.each(["before", "after"] as const)(
     });
   }
 );
+
+test("a held control taken away inside a marked place hands the focus to the control at its place, to the place's own stop when the next control stands in another part, and walks back when no control follows", async () => {
+  const landed: Record<string, string | null> = {};
+  for (const way of [
+    "a control put at its place",
+    "the next control in the same part",
+    "the next control in another part",
+    "no next control",
+  ] as const) {
+    landed[way] = await inMain([], async (main) => {
+      const place = document.createElement("div");
+      place.setAttribute("aria-label", "Turn");
+      place.setAttribute("data-focus-place", "");
+      main.append(place);
+      buttonIn(place, "Pin");
+      const pressed = buttonIn(place, "Reject");
+      if (way === "the next control in the same part") buttonIn(place, "Reply");
+      if (way !== "no next control") buttonIn(main, "Line");
+      pressed.focus();
+      armHeldControl(pressed);
+      const release = holdHandOff();
+      try {
+        if (way === "a control put at its place") {
+          const reopen = document.createElement("button");
+          reopen.type = "button";
+          reopen.textContent = "Reopen";
+          pressed.replaceWith(reopen);
+        } else {
+          pressed.remove();
+        }
+        await frameAndTasks();
+        return landing();
+      } finally {
+        release();
+      }
+    });
+  }
+  expect(landed).toEqual({
+    "a control put at its place": "Reopen",
+    "no next control": "Pin",
+    "the next control in another part": "Turn",
+    "the next control in the same part": "Reply",
+  });
+});
+
+test("a held control taken away with the part that follows a marked place hands the focus to the place's own stop when the next control stands in another part, and walks back into the place when no control follows", async () => {
+  const landed: Record<string, string | null> = {};
+  for (const way of [
+    "the next control in another part",
+    "the next control in a part between",
+    "a part taken away inside a later part",
+    "no next control",
+  ] as const) {
+    landed[way] = await inMain([], async (main) => {
+      const place = document.createElement("div");
+      place.setAttribute("aria-label", "Turn");
+      place.setAttribute("data-focus-place", "");
+      const turn = document.createElement("div");
+      turn.append(place);
+      main.append(turn);
+      buttonIn(place, "Pin");
+      if (way === "the next control in a part between") buttonIn(main, "Between");
+      const note = document.createElement("div");
+      if (way === "a part taken away inside a later part") {
+        const later = document.createElement("div");
+        main.append(later);
+        later.append(note);
+      } else {
+        main.append(note);
+      }
+      const pressed = buttonIn(note, "Retry");
+      if (way !== "no next control") buttonIn(main, "Line");
+      pressed.focus();
+      armHeldControl(pressed);
+      const release = holdHandOff();
+      try {
+        note.remove();
+        await frameAndTasks();
+        return landing();
+      } finally {
+        release();
+      }
+    });
+  }
+  expect(landed).toEqual({
+    "a part taken away inside a later part": "Line",
+    "no next control": "Pin",
+    "the next control in a part between": "Line",
+    "the next control in another part": "Turn",
+  });
+});
 
 test("a press on a control a portal drew into a place stays made in that place once React takes the place down", () => {
   function Place() {
@@ -2604,4 +2697,28 @@ test("a cover at the bottom edge scrolls the window, or a box it stands over, th
     "cut by a cover with no box": { bottom: 608, box: [], window: [] },
     "wholly above it": { bottom: 513, box: [], window: [] },
   });
+});
+
+test("a control in a dialog counts as being where the dialog was opened, through a second dialog too", () => {
+  document.body.innerHTML = `
+    <main><button id="opener"></button></main>
+    <div id="first"><button id="in-first"></button></div>
+    <div id="second"><button id="in-second"></button></div>
+    <div id="third"><button id="in-third"></button></div>`;
+  const at = (id: string): Element => {
+    const element = document.getElementById(id);
+    if (element === null) throw new Error(`no #${id}`);
+    return element;
+  };
+  const page = at("opener").parentElement;
+  if (page === null) throw new Error("the opener stands in no page");
+  registerDialogOpener(at("first"), () => at("opener"));
+  registerDialogOpener(at("second"), () => at("in-first"));
+  registerDialogOpener(at("third"), () => at("in-third"));
+
+  expect(controlBehind(page, at("opener"))).toBe(at("opener"));
+  expect(controlBehind(page, at("in-first"))).toBe(at("opener"));
+  expect(controlBehind(page, at("in-second"))).toBe(at("opener"));
+  expect(controlBehind(page, at("in-third"))).toBe(at("in-third"));
+  document.body.innerHTML = "";
 });

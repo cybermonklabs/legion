@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -28,12 +29,13 @@ type taskwayRelaunchBoard struct {
 	dispatch.RunReports
 	store *store.Store
 	texts map[claim.TaskLaunch]*report.SavedTaskText
+	task  string
 
 	retired []uint64
 }
 
 func (b *taskwayRelaunchBoard) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, input report.Binding) (report.Confirmation, error) {
-	key := claim.TaskLaunch{Issue: issue, Task: "build", Attempt: attempt, Launch: number}
+	key := claim.TaskLaunch{Issue: issue, Task: cmp.Or(b.task, "build"), Attempt: attempt, Launch: number}
 	row, err := b.store.ReadTaskLaunch(ctx, key, input.TeamRun)
 	if err != nil || row.BindingID != input.BindingID || input.ReadinessRevision != 6 {
 		return report.Confirmation{}, fmt.Errorf("confirmation does not match its reservation: %+v, %v", input, err)
@@ -124,7 +126,7 @@ func TestAnAgentRunBindsItsNextLaunchAfterDyingInsideATurn(t *testing.T) {
 			runs := newTaskwayRuns()
 			runs.serve(taskway.NewAgents(), registry, r.sup.post, st, time.Now, quietLogger())
 			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: board, dispatchProject: "LEGION", projectID: r.project,
-				outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramRole: func(claim.Role) bool { return true }}
+				outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramOf: everyRoleOnClaudeCode}
 			attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true,
 				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: "acme/widgets"},
 				Launches: []dispatch.WorkflowLaunch{{Number: first.Launch, Session: c.Session,
@@ -167,7 +169,7 @@ func TestAnAgentRunBindsItsNextLaunchAfterDyingInsideATurn(t *testing.T) {
 				t.Fatalf("old recovery remains: pending=%+v ended=%+v", got.Pending, got.EndedWork)
 			}
 			var sent []notify.Message
-			notices := newTaskwayNotices(registry, taskway.NewAgents(), st, board, givesWork, func(_ context.Context, message notify.Message) error { sent = append(sent, message); return nil }, "LEGION", time.Now, quietLogger())
+			notices := newTaskwayNotices(registry, st, board, givesWork, nobodyWaits, func(_ context.Context, message notify.Message) error { sent = append(sent, message); return nil }, "LEGION", time.Now, quietLogger())
 			notices.pass(ctx)
 			if len(sent) != 1 || sent[0].Target != second.Session {
 				t.Fatalf("launch 2 has no due notice: %+v", sent)

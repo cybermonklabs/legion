@@ -18,13 +18,9 @@ import { fileAtVersion } from "./file-address";
 import { issueReferenceName } from "./issue-reference-name";
 import { isPartyRoute } from "./party-references";
 import { showReferenceEllipsis } from "./reference-punctuation";
+import { useOpensVersion } from "./reference-queries";
 import { ReferenceReadsHeld } from "./reference-reads-held";
-import {
-  useOpensVersion,
-  useReferenceHref,
-  useReferenceLabel,
-  useReferenceTarget,
-} from "./reference-target";
+import { useReferenceHref, useReferenceLabel, useReferenceTarget } from "./reference-target";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
@@ -128,6 +124,7 @@ export function RefLink({
     if (anchor instanceof HTMLAnchorElement && href !== undefined) {
       anchor.setAttribute("href", href);
     }
+    return undefined;
   }, [anchor, href, missing, paintedAttributes, readAuthoredAttributes]);
   const wordedMarked = useContext(WordedLinksMarked);
   const issueKey = issueOfRoute(route);

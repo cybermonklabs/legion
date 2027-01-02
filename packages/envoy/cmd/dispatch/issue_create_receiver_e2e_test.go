@@ -26,7 +26,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -36,15 +35,11 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-const receiverMigration = "20261211035406"
-
-// The `backfill` patch also sets the pin of migration `20261211035406` in each baseline that covers it to the SHA-256 of the file it makes, since the store refuses a covered file whose text its pin does not name.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // the invalid-setting case holds startup to an explicit wall-clock bound.
 func TestIssueCreateReceiverLive(t *testing.T) {
-	for _, setting := range []string{storetest.DatabaseURLEnv, ciphertest.BrokerDatabaseURLEnv, "ISSUE_CREATE_EVIDENCE_DIR"} {
+	for _, setting := range []string{storetest.DatabaseURLEnv, "ISSUE_CREATE_EVIDENCE_DIR"} {
 		if os.Getenv(setting) == "" {
 			t.Fatalf("%s is required; a skipped run is not a receiver proof", setting)
 		}
@@ -117,7 +112,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	brokerProxy := httptest.NewServer(brokerFront)
 	t.Cleanup(brokerProxy.Close)
 	brokerURL := brokerProxy.URL
-	brokerDatabase := ciphertest.BrokerDatabaseURL(t)
+	brokerDatabase := storetest.Empty(t)
 	logs := map[string]*cmdtest.Process{}
 	brokerEnv := []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + private, "TMPDIR=" + private,
@@ -236,13 +231,10 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	}
 	baseBroker := startBroker(t, "base")
 	old := start(t, dispatchOptions{Binary: base, EarlierBuild: true}, "unset", "base")
-	if applied, err := issueCreateMigrationApplied(t, conn); err != nil || applied {
-		t.Fatal("pre-migration: the earlier binary must not carry the issue-create migration")
-	}
 	receiverClient(t, &config, "seed")
 	before := receiverTokenScopes(t, conn)
 	if len(before) != 5 {
-		t.Fatal("pre-migration: the real token API must populate all five old scope sets")
+		t.Fatal("previous release: the real token API must populate all five scope sets without issue-create")
 	}
 	receiverEvidence(t, evidence, "token-scopes-before.json", before)
 	receiverStop(t, old.Process)
@@ -255,9 +247,6 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 			if setting == "unset" {
 				after := receiverTokenScopes(t, conn)
 				receiverEvidence(t, evidence, "token-scopes-after.json", after)
-				if applied, err := issueCreateMigrationApplied(t, conn); err != nil || !applied {
-					t.Fatal("migration: the receiver did not apply the issue-create migration")
-				}
 				if !reflect.DeepEqual(before, after) {
 					t.Error("ASSERT migration-preserves-every-token-scope: before and after differ")
 				} else {
@@ -388,13 +377,6 @@ type receiverScopeRow struct {
 	ID     string   `json:"id"`
 	Name   string   `json:"name"`
 	Scopes []string `json:"scopes"`
-}
-
-func issueCreateMigrationApplied(t *testing.T, conn *pgx.Conn) (bool, error) {
-	t.Helper()
-	var applied bool
-	err := conn.QueryRow(t.Context(), "select exists (select 1 from schema_migrations where version::text = $1)", receiverMigration).Scan(&applied)
-	return applied, err
 }
 
 func receiverTokenScopes(t *testing.T, conn *pgx.Conn) []receiverScopeRow {
@@ -610,6 +592,7 @@ func (f *receiverFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Header = r.Header.Clone()
+	req.Header.Del("Accept-Encoding")
 	response, err := receiverProxyClient.Do(req)
 	if err != nil {
 		http.Error(w, "proxy upstream failed", 502)

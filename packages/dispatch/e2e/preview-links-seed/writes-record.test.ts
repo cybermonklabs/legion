@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
-import type { GraphEdge } from "../../web/src/api/types";
+import type { GraphEdge } from "@legion/contracts";
 import { allMet, seededLine, standInSummary } from "../preview-links-seed";
 import { parseReferencesAnswer } from "../referenced-by-reading";
 import { compareCounts, PRIVATE_STAND_IN, withPrivateDocument } from "./plan";
 import { type LinkCounts, type LinkSource, linkCounts } from "./production";
-import { held, made, seen, stand, useStubPreview } from "./stub-preview";
+import { held, made, seen, serveStubPreview, stand } from "./stub-preview";
 import {
   documentCounts,
   privateExcerptMentions,
@@ -15,7 +15,7 @@ import {
   topUpSpec,
 } from "./writes";
 
-useStubPreview();
+serveStubPreview();
 
 const RERUN_SOURCES: LinkSource[] = [
   {
@@ -337,6 +337,13 @@ describe("the seeder's record of each stand-in against production", () => {
       "/api/v1/issues/ACME-90/artifacts tuples-acme-12-20261219t030000z-1.md",
       "/api/v1/issues/ACME-90/artifacts tuples-acme-12-20261219t030000z-2.md",
       "/api/v1/issues/ACME-90/artifacts tuples-acme-12-20261219t030000z-1.md",
+    ]);
+    const read = seen.filter(({ path }) => path.endsWith("/text")).map(({ path }) => path);
+    expect(read).toHaveLength(1);
+    expect(writes.map(({ body }) => body?.precondition)).toEqual([
+      undefined,
+      undefined,
+      { document: `sha256:${read[0]?.split("/").at(-2)}` },
     ]);
     const moved = String(writes[2]?.body?.content)
       .split("\n\n")

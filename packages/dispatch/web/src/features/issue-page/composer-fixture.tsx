@@ -1,4 +1,5 @@
 import { spyOn } from "bun:test";
+import type { Actor, CommentWithTrees, IssueAskRow } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, within } from "@testing-library/react";
@@ -16,11 +17,10 @@ import {
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
-import type { Actor, CommentWithTrees, IssueAskRow } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { useKeymapScope } from "../../hooks/keymap";
 import { MarginProvider } from "../margin/margin-context";
 import { namesValues } from "../refs/agent-registry";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymapScope } from "../shell/keymap";
 import { KEY_HOURS } from "../writes/write-words";
 import { useCurrentPoint } from "./current-point";
 import { IssueComposer } from "./IssueComposer";

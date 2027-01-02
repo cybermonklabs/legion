@@ -1,10 +1,11 @@
+import type { IDCandidate, IssueDetails } from "@legion/contracts";
+import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { useQuery } from "@tanstack/react-query";
-
 import { ApiError, ambiguousItems } from "../../api/client";
-import type { IDCandidate, IssueDetails } from "../../api/types";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
-import { askQuery, commentQuery, messageQuery, useWholeRouteRead } from "../refs/reference-target";
+import { useWholeRouteRead } from "../refs/reference-queries";
+import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
 import {
   askInDocument,
   commentInDocument,
@@ -16,15 +17,22 @@ export type ItemRoute = Extract<IssueRoute, { id: string }>;
 
 export type ItemLanding =
   | { kind: "pending" }
-  | { kind: "redirect"; to: string; owner?: string }
+  | { kind: "redirect"; id: string; to: string; owner?: string }
   | { kind: "rewrite"; to: string }
   | { kind: "ambiguous"; candidates: readonly IDCandidate[] }
-  | { kind: "turn" }
+  | { kind: "turn"; id: string }
   | { kind: "missing" }
   | { kind: "unavailable"; retry: () => Promise<unknown>; retrying: boolean };
 
 export function isItemRoute(route: IssueRoute): route is ItemRoute {
   return route.kind === "ask" || route.kind === "comment" || route.kind === "message";
+}
+
+export function queriedItem(route: IssueRoute, search: string): ItemRoute | undefined {
+  const item = isItemRoute(route) ? undefined : itemFromSearch(search);
+  return item == null || isIdPrefix(item.id)
+    ? undefined
+    : { id: item.id, key: route.key, kind: item.kind };
 }
 
 export function useItemLanding(
@@ -105,17 +113,18 @@ export function useItemLanding(
     return item.issue_key === null
       ? { kind: "missing" }
       : {
+          id: item.id,
           kind: "redirect",
           owner: item.issue_key,
           to: buildIssuePath({ ...route, key: item.issue_key }),
         };
   }
   if (inDocument === undefined) {
-    return { kind: "turn" };
+    return { id: item.id, kind: "turn" };
   }
   if (issue === undefined) {
     return { kind: "pending" };
   }
   const to = documentAddress(inDocument, issue.artifacts);
-  return to === undefined ? { kind: "turn" } : { kind: "redirect", to };
+  return to === undefined ? { id: item.id, kind: "turn" } : { id: item.id, kind: "redirect", to };
 }

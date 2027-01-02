@@ -15,7 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -68,7 +67,6 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 		{"thread-v1-unfollow", http.MethodDelete, "/api/v1/comments/" + commentID + "/followers/" + sessionB, "thread.follower_removed", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
 		{"thread-v2-follow", http.MethodPut, "/api/v2/comments/" + commentID + "/followers/" + sessionB, "thread.follower_added", "FOLLOWER_FORBIDDEN", http.StatusOK},
 		{"thread-v2-unfollow", http.MethodDelete, "/api/v2/comments/" + commentID + "/followers/" + sessionB, "thread.follower_removed", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
-		{"issue-v1-unsubscribe", http.MethodDelete, "/api/v1/issues/" + issue.Key + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
 		{"issue-v2-unsubscribe", http.MethodDelete, "/api/v2/issues/" + issue.Key + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
 		{"document-v2-unsubscribe", http.MethodDelete, "/api/v2/artifacts/" + document.ID + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
 	} {
@@ -103,7 +101,7 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 			}
 			refused := func(when string, response *httptest.ResponseRecorder) {
 				t.Helper()
-				if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response); response.Code != http.StatusForbidden || refusal.Code != route.code {
+				if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != http.StatusForbidden || refusal.Code != route.code {
 					t.Errorf("%s: status=%d body=%s, want 403 %s", when, response.Code, response.Body.String(), route.code)
 				}
 				if echo, replay := response.Header().Get(contracts.IdempotencyKeyHeader), response.Header().Get(contracts.IdempotencyReplayedHeader); echo != "" || replay != "" {
@@ -250,25 +248,21 @@ func TestSubscriptionCallerRuleKeepsIssueVisibilityBeforeSessionRefusal(t *testi
 	caller := testserver.NewBrokerCaller(t)
 	answer := apitest.LiveNamedToken(caller.Jkt)
 	answer.Person, answer.Session = "bob", "session-reader"
-	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+	answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, nil
 	rig.Broker.Says("hidden-subscription-reader", answer)
 	body := map[string]any{"actor": map[string]string{"kind": "session", "id": "session-other"}}
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			target := "/api/" + version + "/issues/" + issue.Key + "/subscribers/session-other"
-			request := caller.Presenting(t, http.MethodDelete, target, "hidden-subscription-reader", body)
-			request.Header.Set(contracts.IdempotencyKeyHeader, version+"-hidden-subscription")
-			response := rig.Serve(request)
-			if response.Code != http.StatusNotFound || apitest.ResponseCode(t, response) != "ISSUE_NOT_FOUND" {
-				t.Fatalf("status=%d body=%s, want 404 ISSUE_NOT_FOUND before session refusal", response.Code, response.Body.String())
-			}
-			if echo := response.Header().Get(contracts.IdempotencyKeyHeader); echo != "" {
-				t.Errorf("the visibility refusal echoed key %q", echo)
-			}
-			if rows := apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = $1`, version+"-hidden-subscription"); rows != 0 {
-				t.Errorf("the visibility refusal stored %d keys, want none", rows)
-			}
-		})
+	target := "/api/v2/issues/" + issue.Key + "/subscribers/session-other"
+	request := caller.Presenting(t, http.MethodDelete, target, "hidden-subscription-reader", body)
+	request.Header.Set(contracts.IdempotencyKeyHeader, "v2-hidden-subscription")
+	response := rig.Serve(request)
+	if response.Code != http.StatusNotFound || apitest.ResponseCode(t, response) != "ISSUE_NOT_FOUND" {
+		t.Fatalf("status=%d body=%s, want 404 ISSUE_NOT_FOUND before session refusal", response.Code, response.Body.String())
+	}
+	if echo := response.Header().Get(contracts.IdempotencyKeyHeader); echo != "" {
+		t.Errorf("the visibility refusal echoed key %q", echo)
+	}
+	if rows := apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = $1`, "v2-hidden-subscription"); rows != 0 {
+		t.Errorf("the visibility refusal stored %d keys, want none", rows)
 	}
 }
 
@@ -789,7 +783,7 @@ func TestAFollowApprovedInAPlanIsRefusedOnceTheFollowingMoved(t *testing.T) {
 			askID := testserver.OpenAskAs(t, handler, issue.Key, "s1", "Ship it?")
 			var kept bool
 			approved := core.NewGoingRouteMutationForTest(core.GoingRouteMutationFieldsForTest{Item: askID, Session: row.session, Following: &row.shown,
-				Keep: func(context.Context, pgx.Tx, *goingplan.Effect, int) error {
+				Keep: func(context.Context, pgx.Tx, core.GoingKept) error {
 					kept = true
 					return nil
 				}})

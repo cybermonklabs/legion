@@ -10,17 +10,18 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 func writeError(w http.ResponseWriter, r *http.Request, code apicode.Code) {
-	apirefusal.Write(w, r, apirefusal.V1, code, "m")
+	apirefusal.Write(w, r, refusalform.V1, code, "m")
 }
 
 // Error shares its short name with net/http's Error, which this package registers as a forwarder
 // too, and is no forwarder itself, so the site of its refusal is its own line, which it answers.
 func Error(w http.ResponseWriter, r *http.Request, code apicode.Code) (line int) {
 	_, _, line, _ = runtime.Caller(0)
-	apirefusal.Write(w, r, apirefusal.V1, code, "m")
+	apirefusal.Write(w, r, refusalform.V1, code, "m")
 	return line + 1
 }
 

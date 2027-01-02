@@ -119,20 +119,31 @@ func TestCheckEditsAcceptsAnAddedBaselineThatKeepsItsFiles(t *testing.T) {
 	checkEdits(t, craftedOrdinary(), withFile(craftedOrdinary(), "0004_baseline.up.sql", baselineText(covers, "select 1;\n")), 3, 0)
 }
 
-func TestCheckEditsRefusesTheRemovalOfACoveredFile(t *testing.T) {
+func TestCheckEditsLetsAFileGoThatTheNewestBaselineCovers(t *testing.T) {
 	t.Parallel()
 	covers := coveredRecords(loadSet(t, craftedOrdinary()), 1, 2, 3)
-	files := withFile(craftedOrdinary(), "0004_baseline.up.sql", baselineText(covers, "select 1;\n"))
-	base := loadSet(t, files)
-	head := slices.DeleteFunc(slices.Clone(base), func(m Migration) bool { return m.Version == 3 })
-	check := CheckEdits("dispatch", base, head)
-	var report strings.Builder
-	check.Write(&report)
-	if want := "the base holds 0003_c.up.sql sha256:" + sha256Hex(craftedC) + " and this head has no migration of version 3"; len(check.Refusals) != 1 || !strings.Contains(report.String(), want) {
-		t.Errorf("report = %q; want one refusal saying %q", report.String(), want)
+	base := loadSet(t, withFile(withFile(craftedOrdinary(),
+		"0004_baseline.up.sql", baselineText(covers[:2], "select 1;\n")),
+		"0005_baseline.up.sql", baselineText(covers[:2], "select 1;\n")))
+	without := func(versions ...int) []Migration {
+		return slices.DeleteFunc(slices.Clone(base), func(m Migration) bool { return slices.Contains(versions, m.Version) })
 	}
-	if _, err := Load(mapFS(withFile(files, "0003_c.up.sql", "")), "migrations"); err == nil || !strings.Contains(err.Error(), "the set holds no file of version 3") {
-		t.Errorf("Load of the head = %v, want the refusal of the baseline's missing covered file", err)
+	if check := CheckEdits("dispatch", base, without(1, 2, 4)); check.Covered != 3 || check.Unchanged != 2 || len(check.Refusals) != 0 {
+		t.Errorf("covered %d, unchanged %d, refusals %v; want the covered files and the older baseline gone, and the others unchanged", check.Covered, check.Unchanged, check.Refusals)
+	}
+	check := CheckEdits("dispatch", base, without(1, 2, 3, 4))
+	if want := "the base holds 0003_c.up.sql sha256:" + sha256Hex(craftedC) + " and this head has no migration of version 3"; len(check.Refusals) != 1 || !strings.Contains(check.Refusals[0].Error(), want) {
+		t.Errorf("refusals = %v; want one saying %q", check.Refusals, want)
+	}
+	edited := slices.Clone(covers[:2])
+	edited[0].Applied = sha256Hex("select 'an edit that 0001_a.up.sql accepts';\n")
+	record := loadSet(t, map[string]string{"0004_baseline.up.sql": baselineText(edited, "select 1;\n")})
+	if check := CheckEdits("dispatch", record, without(1, 2, 4)); len(check.Refusals) != 1 || !strings.Contains(check.Refusals[0].Error(), "the base holds 0004_baseline.up.sql") {
+		t.Errorf("refusals = %v; want one for 0004_baseline.up.sql, which records another applied text of 0001_a.up.sql", check.Refusals)
+	}
+	another := loadSet(t, withFile(craftedOrdinary(), "0001_a.up.sql", "select 'another text';\n"))
+	if check := CheckEdits("dispatch", another, without(1)); len(check.Refusals) != 1 || !strings.Contains(check.Refusals[0].Error(), "the base holds 0001_a.up.sql") {
+		t.Errorf("refusals = %v; want one for 0001_a.up.sql, of which the baseline covers another text", check.Refusals)
 	}
 }
 

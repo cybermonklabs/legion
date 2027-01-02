@@ -341,6 +341,7 @@ _CLI_STATUSES = {
     "RATE_LIMITED": 503,
     "RECOVERY_UNREADABLE": 503,
     "REFERENCES_TIMEOUT": 503,
+    "REQUEST_BODIES_BUSY": 503,
     "REQUEST_ENDED": 503,
     "REQUEST_TIMEOUT": 503,
     "REWRITE_NO_MODEL": 503,
@@ -353,7 +354,9 @@ _CLI_STATUSES = {
     "SEARCH_COVERAGE_TIMEOUT": 503,
     "SEARCH_ITEMS_NOT_FILLED": 503,
     "SEARCH_TIMEOUT": 503,
+    "SERVICE_ENDED": 502,
     "SERVICE_UNAVAILABLE": 503,
+    "SESSION_UNRECORDED": 503,
     "SHUTTING_DOWN": 503,
     "SIGNIN_UNAVAILABLE": 503,
     "SLOW_WRITE_CUT_OFF": 503,
@@ -386,7 +389,7 @@ _CLI_RETRY_CODES = frozenset({
 })
 
 # dispatch_read_test reads the package packages/envoy/internal/dispatch/api/apicode and
-# requires every code the server answers with a 5xx to be above, so a code the server adds cannot
+# requires every code whose statuses are all 5xx to be above, so a code the server adds cannot
 # quietly become a refusal this client never tries again.
 
 

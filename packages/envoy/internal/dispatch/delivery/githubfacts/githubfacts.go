@@ -34,7 +34,7 @@ var _ githubapi.Facts = Store{}
 // pull request may have closed (delivery.UpsertPullRequestHead lists them all). A row whose read time
 // is later than its facts was last stamped by a read that brought no facts: the repository
 // unreadable, the pull request gone (delivery.MarkPullRequestHeadChecked) or its name taken by
-// another repository (delivery.ListStalePullRequestHeads), or a write of a release before facts_at.
+// another repository (delivery.StalePullRequestHeads), or a write of a release before facts_at.
 // Neither is an answer: the proxy asks GitHub until a head write stamps the row again. Two copies of
 // one second that name one issue and differ in the title alone keep the title written last until the
 // next event, as the row does for every other reader.

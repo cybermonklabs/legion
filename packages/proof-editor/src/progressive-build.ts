@@ -1,18 +1,14 @@
 import type { Fragment, Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
 import { Selection, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import {
-  initProseMirrorDoc,
-  updateYFragment,
-  ySyncPluginKey,
-  yXmlFragmentToProsemirrorJSON,
-} from "y-prosemirror";
+import { initProseMirrorDoc, updateYFragment, ySyncPluginKey } from "y-prosemirror";
 import type * as Y from "yjs";
 
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
 import { fragmentDiff } from "./fragment-diff";
+import { fragmentJSON } from "./fragment-json";
 import { DOCUMENT_LOAD_META } from "./table-editing";
-import { publishUndrawnBlocks, type UndrawnNode, undrawnBlocksChanged } from "./undrawn-blocks";
+import { publishUndrawnBlocks, undrawnBlocksChanged } from "./undrawn-blocks";
 
 // biome-ignore lint/suspicious/noExplicitAny: y-prosemirror's own key type.
 export type ProsemirrorMapping = Map<Y.AbstractType<any>, ProseMirrorNode | ProseMirrorNode[]>;
@@ -439,12 +435,8 @@ export async function buildTheDocumentInBatches({
     view.dispatch = dispatch;
   };
 
-  publishUndrawnBlocks(
-    view,
-    () =>
-      yXmlFragmentToProsemirrorJSON(
-        windowOnto(fragment, fragment.slice(built) as Block[])
-      ) as UndrawnNode
+  publishUndrawnBlocks(view, () =>
+    fragmentJSON(windowOnto(fragment, fragment.slice(built) as Block[]))
   );
   building.set(view, { doc: ydoc, mapping: meta.mapping, type: fragment });
   fragment.observeDeep(applyTheirChange);

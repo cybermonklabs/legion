@@ -42,7 +42,7 @@ func TestTaskPullAttributionPreservesACheckedHeadsReadInputs(t *testing.T) {
 		values ($1, $2, $3, 'produce')`, head.Repo, head.Number, issue); err != nil {
 		t.Fatalf("bind the pull request to its task: %v", err)
 	}
-	if _, err := RecordTaskPullAttribution(ctx, tx, broker, head.Repo, head.Number, issue); err != nil {
+	if _, err := RecordTaskPullAttribution(ctx, tx, broker, head.Repo, head.Number, issue, []string{issue}); err != nil {
 		t.Fatalf("record the task binding's attribution: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

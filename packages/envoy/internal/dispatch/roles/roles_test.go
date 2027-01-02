@@ -7,6 +7,14 @@ import (
 	"testing"
 )
 
+func setOf(roles ...Role) Set {
+	var set Set
+	for _, role := range roles {
+		set |= Set(role)
+	}
+	return set
+}
+
 func TestParseTakesEachRoleSetAndRefusesEveryOtherValue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -28,12 +36,12 @@ func TestParseTakesEachRoleSetAndRefusesEveryOtherValue(t *testing.T) {
 		{"worker,rooms,api", []Role{API, Rooms, Worker}},
 	} {
 		got, err := Parse(tc.input)
-		if want := Of(tc.want...); err != nil || got != want {
+		if want := setOf(tc.want...); err != nil || got != want {
 			t.Errorf("Parse(%q) = %q, %v; want %q, nil", tc.input, got, err, want)
 		}
 		for _, role := range []Role{API, Rooms, Worker} {
 			if want := slices.Contains(tc.want, role); got.Has(role) != want {
-				t.Errorf("Parse(%q).Has(%s) = %t; want %t", tc.input, Of(role), got.Has(role), want)
+				t.Errorf("Parse(%q).Has(%s) = %t; want %t", tc.input, setOf(role), got.Has(role), want)
 			}
 		}
 	}
@@ -74,7 +82,7 @@ func TestParseWords(t *testing.T) {
 		{"all first", []string{"all", "worker"}, 0, 0, `role "all" must appear alone`},
 		{"all later", []string{"api", "all"}, 0, 1, `role "all" must appear alone`},
 		{"all repeated", []string{"all", "all"}, 0, 0, `role "all" must appear alone`},
-		{"distinct", []string{"rooms", "api"}, Of(Rooms, API), -1, ""},
+		{"distinct", []string{"rooms", "api"}, setOf(Rooms, API), -1, ""},
 		{"repeated", []string{"worker", "worker"}, 0, 1, `repeated role "worker"`},
 		{"empty word", []string{"api", ""}, 0, 1, `empty role ""`},
 		{"unknown", []string{"api", "web"}, 0, 1, `unknown role "web"`},

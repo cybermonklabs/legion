@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -14,14 +16,18 @@ type step3Fixture struct {
 	r                          *repository
 	g                          *gitRunner
 	parent, protected          string
-	first, second              string
+	changes                    []string
 	items                      []step3Compare
 	missingTree, missingBlobAt string
 }
 
 func newStep3Fixture(t *testing.T) *step3Fixture {
 	t.Helper()
-	h := newHandler(t.TempDir(), "file:///unreadable", 1, false)
+	return newStep3FixtureOn(t, newHandler(t.TempDir(), "file:///unreadable", 1, false), 2)
+}
+
+func newStep3FixtureOn(t *testing.T, h *handler, changes int) *step3Fixture {
+	t.Helper()
 	r, err := h.repository("o/r")
 	if err != nil {
 		t.Fatal(err)
@@ -61,13 +67,16 @@ func newStep3Fixture(t *testing.T) *step3Fixture {
 	root := commit("", "root", "common", "away")
 	f.parent = commit(root, "parent", "parent", "away")
 	f.protected = commit(root, "protected", "protected", "away")
-	f.first = commit(f.parent, "first", "parent", "first")
-	f.second = commit(f.parent, "second", "parent", "second")
+	for k := range changes {
+		label := fmt.Sprint("change ", k)
+		f.changes = append(f.changes, commit(f.parent, label, "parent", label))
+	}
+	r.enterBase(t.Context(), f.parent)
 	before, err := r.beforeStep(t.Context(), g, f.parent, f.protected)
 	if err != nil || !before.before.conflicted {
 		t.Fatalf("step 2 = %+v, %v, want a conflict", before, err)
 	}
-	for _, change := range []string{f.first, f.second} {
+	for _, change := range f.changes {
 		r.landings.putBatch(map[landingKey]landing{{base: f.parent, head: change}: {parent: f.parent, change: change}})
 		r.changeDiffs.putBatch(map[changeDiffKey]*diffSummary{{parent: f.parent, change: change}: {eligible: false}})
 		ours, ok := g.mergeTreeFullBatch(t.Context(), []byte(change+" "+f.protected+"\n"))
@@ -92,7 +101,11 @@ func (f *step3Fixture) calls(subcommand string) int64 {
 }
 
 func (f *step3Fixture) questions() []Question {
-	return []Question{{Head: f.first, Protected: f.protected}, {Head: f.second, Protected: f.protected}}
+	qs := make([]Question, len(f.changes))
+	for k, change := range f.changes {
+		qs[k] = Question{Head: change, Protected: f.protected}
+	}
+	return qs
 }
 
 func TestAStep3AnswerUnderADeadlineIsPublishedBeforeTheNextComparisonRuns(t *testing.T) {
@@ -189,6 +202,58 @@ func TestAFailedComparisonBatchComparesEachItemAlone(t *testing.T) {
 				if got := f.calls(subcommand) - before[subcommand]; got != want {
 					t.Errorf("%s ran %d times, want %d: one batch, then each item alone", subcommand, got, want)
 				}
+			}
+		})
+	}
+}
+
+func TestARequestGetsTheSubBatchesItsSettingAsksFor(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		subBatches int
+		want       int64
+	}{
+		{"a setting of zero gives one sub-batch per slot", 0, 2},
+		{"a negative setting gives one sub-batch per slot", -1, 2},
+		{"one sub-batch", 1, 1},
+		{"more sub-batches than slots", 3, 3},
+		{"a setting above the question count gives one sub-batch per question", 8, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gitDir := t.TempDir()
+			h := NewDiskGuardedHandler(gitDir, "file:///unreadable", 2, SubBatches(tc.subBatches))
+			SetGitVolumeStat(h, func(path string, volume *syscall.Statfs_t) error {
+				if path != gitDir {
+					return fmt.Errorf("measured %q, not the worker volume %q", path, gitDir)
+				}
+				volume.Blocks, volume.Bavail, volume.Bsize = 100, 50, 4096
+				return nil
+			})
+			f := newStep3FixtureOn(t, h.(*handler), 4)
+			diffTrees := f.calls("diff-tree")
+			questions := f.questions()
+			var mu sync.Mutex
+			answers := make(map[int]Answer)
+			f.h.answerAll(t.Context(), Request{Repo: "o/r", Base: f.parent, Questions: questions}, func(k int, a Answer) {
+				mu.Lock()
+				defer mu.Unlock()
+				if _, ok := answers[k]; ok {
+					t.Errorf("question %d was answered twice", k)
+				}
+				answers[k] = a
+			})
+			if len(answers) != len(questions) {
+				t.Errorf("%d answers, want %d", len(answers), len(questions))
+			}
+			for k, q := range questions {
+				if a := answers[k]; a.Question != q || a.Verdict != VerdictClean {
+					t.Errorf("answer %d = %+v, want a clean answer to %+v", k, a, q)
+				}
+			}
+			if got := f.calls("diff-tree") - diffTrees; got != tc.want {
+				t.Errorf("the request ran %d comparison batches, want %d: one per sub-batch", got, tc.want)
 			}
 		})
 	}

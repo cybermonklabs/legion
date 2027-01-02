@@ -1,6 +1,6 @@
 /** @stack real a bare address reads as its target's current name, which is the server's own
  *  resolution of the reference, re-read after the write that names it */
-import { statusText } from "../web/src/features/project/board-model";
+import { statusText } from "../web/src/lib/issue-status";
 import {
   boxSession,
   plannerSession,
@@ -222,7 +222,7 @@ test("a session whose mention is still on its way reads as its words, and become
     const page = await alice.newPage();
     const traffic = watchApiRequests(page);
     const asked = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === "/api/v1/agents/known"
+      (response) => new URL(response.url()).pathname === "/api/v2/known-sessions"
     );
     await page.goto(`/issues/${host.key}/conversation`);
     const card = await expandedComment(page, comment.id);

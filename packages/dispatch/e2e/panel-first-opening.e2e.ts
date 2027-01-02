@@ -12,6 +12,7 @@ import {
   createProject,
   createProjectDocument,
   patchIssue,
+  requestApproval,
   userHeaders,
 } from "./api";
 import { defineRule, selectWords } from "./ask-card";
@@ -31,6 +32,7 @@ import { issueRead, presetChooser, presetMenu } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
+import { pressChord } from "./keyboard";
 import { modKey } from "./keyboard-palette";
 import { navigateInApp } from "./sends";
 import { expect, test } from "./test";
@@ -1083,6 +1085,7 @@ interface PageDialog {
   readonly field: string;
   readonly first?: string;
   readonly name: string;
+  readonly newIssuePage?: boolean;
   readonly opener: (page: Page) => Promise<Locator>;
   readonly path: () => Promise<string>;
 }
@@ -1104,6 +1107,21 @@ const PAGE_DIALOGS: readonly PageDialog[] = [
     path: async () => {
       const { key } = await createIssue({ project: "CORE", spec: "## Plan", title: "A named one" });
       return `/issues/${key}/spec`;
+    },
+  },
+  {
+    field: "Reason",
+    name: "Request changes",
+    newIssuePage: true,
+    opener: async (page) => page.getByRole("button", { exact: true, name: "Request changes" }),
+    path: async () => {
+      const issue = await createIssue({
+        project: "CORE",
+        spec: "## Plan",
+        title: "A reviewed one",
+      });
+      await requestApproval(issue.primary_artifact_id, {}, { as: "agent" });
+      return `/issues/${issue.key}`;
     },
   },
   {
@@ -1134,7 +1152,7 @@ const lookOf = (dialog: Locator) =>
     });
   });
 
-for (const { field, first, name, opener: openerOf, path } of PAGE_DIALOGS) {
+for (const { field, first, name, newIssuePage, opener: openerOf, path } of PAGE_DIALOGS) {
   for (const end of ["comes", "is refused"] as const) {
     // SLOW(>=2s): a page is drawn with a held script, and its dialog opened, typed in and opened again.
     test(`${name} opened before the panels' script has come takes each letter in ${field}, and stays as it is when the script ${end} @webkit @firefox`, async ({
@@ -1142,6 +1160,7 @@ for (const { field, first, name, opener: openerOf, path } of PAGE_DIALOGS) {
     }) => {
       const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
       try {
+        if (newIssuePage === true) await withIssuePage(context, "alice");
         const page = await context.newPage();
         let loads = 0;
         page.on("request", (request) => {
@@ -1210,13 +1229,14 @@ for (const { field, first, name, opener: openerOf, path } of PAGE_DIALOGS) {
   }
 }
 
-for (const { field, first, name, opener: openerOf, path } of PAGE_DIALOGS) {
+for (const { field, first, name, newIssuePage, opener: openerOf, path } of PAGE_DIALOGS) {
   // SLOW(>=2s): two pages are drawn with a held script, and a dialog typed in is left with Back.
   test(`${name} opened before the panels' script has come is gone with Back, and the script opens nothing @webkit @firefox`, async ({
     browser,
   }) => {
     const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
     try {
+      if (newIssuePage === true) await withIssuePage(context, "alice");
       const page = await context.newPage();
       const panels = await holdPanels(page);
       await page.goto("/priorities", { waitUntil: "commit" });
@@ -1399,8 +1419,7 @@ test("Name this version opened before the panels' script has come leaves with it
     await page.goto(`/issues/${issue.key}/activity`, { waitUntil: "commit" });
     await panels.asked;
     await expect(page.getByRole("tab", { exact: true, name: "Conversation" })).toBeVisible();
-    await page.keyboard.press("t");
-    await page.keyboard.press("s");
+    await pressChord(page, "t", "s");
     await page.getByRole("button", { name: "Name version" }).focus();
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("dialog", { name: "Name this version" });
@@ -1422,7 +1441,7 @@ test("Name this version opened before the panels' script has come leaves with it
     await expect(box).toHaveValue("Half typed");
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Current version" })).toBeFocused();
+    await expect(page.getByRole("button", { name: "Name version" })).toBeFocused();
   } finally {
     await context.close();
   }

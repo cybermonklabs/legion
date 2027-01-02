@@ -1,24 +1,25 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { MAX_ISSUE_ADVANCES } from "@legion/contracts";
+import { type Issue, MAX_ISSUE_ADVANCES } from "@legion/contracts";
+import type { PrioritiesV2, PriorityRow } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { realClock } from "../../__tests__/fake-clock";
+import { expectSaidUnderClosedDetails, InDetails, pressDetails } from "../../__tests__/in-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { textBoxes } from "../../__tests__/list-picks";
 import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { Issue, PrioritiesV2, PriorityRow } from "../../api/types";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { ANSWER_LINES, CONTROL_LABELS } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { IssuePriorityLine, savingPriorityTriggerName } from "./IssuePriorityLine";
 
 beforeAll(async () => {
@@ -53,7 +54,12 @@ const body = prioritiesAnswer([
 
 const REVISION = 41;
 
-function renderLine(advances: Issue["advances"], closed = false, read: PrioritiesV2 = body) {
+function renderLine(
+  advances: Issue["advances"],
+  closed = false,
+  read: PrioritiesV2 = body,
+  around: (line: ReactNode) => ReactNode = (line) => line
+) {
   const listPriorities = spyOn(api, "listPriorities").mockResolvedValue(read);
   const patchIssue = answerIssuePatches();
   patchIssue.mockResolvedValue({} as never);
@@ -62,10 +68,12 @@ function renderLine(advances: Issue["advances"], closed = false, read: Prioritie
   const line = (entries: Issue["advances"], revision: number) => (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <IssuePriorityLine
-          disabled={closed}
-          issue={{ advances: entries, advances_revision: revision, key: "CORE-9" }}
-        />
+        {around(
+          <IssuePriorityLine
+            disabled={closed}
+            issue={{ advances: entries, advances_revision: revision, key: "CORE-9" }}
+          />
+        )}
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -316,32 +324,49 @@ test("a tick past the most priorities an issue advances is refused in the picker
 });
 
 // If this test fails because it is brittle, delete it.
-test("a write the reader stopped says it may have been saved, not that it failed", async () => {
-  const user = userEvent.setup();
-  const view = renderLine([{ id: "evals-now", inherited: false }]);
-  view.patchIssue.mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-9", new TypeError("Failed to fetch"))
-  );
-  try {
-    await user.click(view.trigger());
-    const listbox = await view.picker();
-    await user.click(
-      await within(listbox).findByRole("option", { name: "#1 Evals collecting data now" })
+test.each(lateEndings)(
+  "a write %s says it may have been saved, not that it failed",
+  async (_ending, { end, stopped }) => {
+    const user = userEvent.setup();
+    const view = renderLine(
+      [{ id: "evals-now", inherited: false }],
+      undefined,
+      undefined,
+      (line) => <InDetails label="Advances">{line}</InDetails>
     );
-    jest.useFakeTimers();
-    await userOnFakeClock().keyboard("{Escape}");
-    await stopTheLateWrite(view.queryClient);
-    expect(view.q.getByRole("alert").textContent).toBe(
-      stoppedWriteNote("what this issue advances", "saved", {
+    view.patchIssue.mockRejectedValue(
+      new NetworkError("/api/v1/issues/CORE-9", new TypeError("Failed to fetch"))
+    );
+    try {
+      act(() => {
+        view.queryClient.setQueryData(["whoami"], {
+          event_head: "0",
+          kind: "user",
+          login: "alice",
+        });
+      });
+      pressDetails(true);
+      await user.click(view.trigger());
+      const listbox = await view.picker();
+      await user.click(
+        await within(listbox).findByRole("option", { name: "#1 Evals collecting data now" })
+      );
+      jest.useFakeTimers();
+      await userOnFakeClock().keyboard("{Escape}");
+      await end(view.queryClient, view.patchIssue);
+      const words = stoppedWriteNote("what this issue advances", "saved", {
         anew: "It is read again, and adding or removing a priority sends a new write.",
-      })
-    );
-  } finally {
-    realClock();
-    view.unmountAll();
-    view.queryClient.clear();
+        stopped,
+      });
+      expect(view.q.getByRole("alert").textContent).toBe(words);
+      expectSaidUnderClosedDetails("Advances", words, stopped);
+    } finally {
+      realClock();
+      view.unmountAll();
+      view.queryClient.clear();
+    }
   }
-});
+);
 
 test("a closed issue reads its priorities and writes none of them", async () => {
   const view = renderLine([{ id: "rocq-lean", inherited: false }], true);

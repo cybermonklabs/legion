@@ -36,11 +36,12 @@ func ReadEntry(sessionID string, raw []byte, revision uint64) Entry {
 	if e.Damage == nil {
 		return e
 	}
-	e.later = slices.ContainsFunc(versionField.FindAllSubmatch(raw, -1), func(found [][]byte) bool {
+	for _, found := range versionField.FindAllSubmatch(raw, -1) {
 		version, err := strconv.ParseUint(string(found[1]), 10, 64)
-		return err != nil || version > native.TransferVersion
-	})
-	e.namesChange = changeField.Match(raw)
+		e.later = e.later || err != nil || version > native.TransferBackVersion
+		e.namesChange = e.namesChange || version == native.TransferBackVersion
+	}
+	e.namesChange = e.namesChange || changeField.Match(raw)
 	e.noSide = slices.ContainsFunc(stateField.FindAllSubmatch(raw, -1), func(found [][]byte) bool {
 		state := string(found[1])
 		return state != strconv.Quote(string(native.TransferOpen)) && state != strconv.Quote(string(native.TransferClosed))
@@ -48,9 +49,19 @@ func ReadEntry(sessionID string, raw []byte, revision uint64) Entry {
 	return e
 }
 
-func (e Entry) side() native.Side {
-	if e.Record.Change == nil {
-		return native.SideLegacy
+func (e Entry) unread() Reason {
+	if e.later {
+		return laterRecord
 	}
-	return e.Record.Change.Side
+	return damagedRecord
+}
+
+func sideOf(record native.Transfer, path string) native.Side {
+	switch {
+	case record.Change != nil:
+		return record.Change.Side
+	case record.To == native.SideLegacy && path == string(native.SideNative):
+		return native.SideNative
+	}
+	return native.SideLegacy
 }

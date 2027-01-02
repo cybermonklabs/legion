@@ -136,7 +136,7 @@ func TestSessionWritesSinceHumanAnswersEveryShapeUpToItsCap(t *testing.T) {
 	rows = append(rows, adviceCountRows(elsewhere, adviceCountRun(1, "person", "comment.created"), base.Add(365*24*time.Hour))...)
 	apitest.CopySeededRows(t, database, "projects", apitest.SeededProjectColumns, [][]any{apitest.SeededProject(project, len(issues), base)})
 	apitest.CopySeededRows(t, database, "issues", apitest.SeededIssueColumns, issues)
-	apitest.CopySeededRows(t, database, "events", apitest.SeededEventColumns, rows)
+	apitest.CopySeededEvents(t, database, rows)
 
 	for index, shape := range shapes {
 		var got int
@@ -196,13 +196,36 @@ func TestSessionWritesSinceHumanReadsThroughItsIndexes(t *testing.T) {
 	}
 	agentOnly := addIssue("Agent-only", busy(1000))
 	personFirst := addIssue("A person's event first", slices.Concat(busy(1), adviceCountRun(1, "person", "comment.created"), busy(1000)))
+	reminded := addIssue("Agent with a reminder", busy(1000))
 	for index := range 30 {
 		addIssue(fmt.Sprintf("Bystander %d", index), slices.Concat(
 			adviceCountRun(40, "person", "comment.created"), busy(40), adviceCountRun(20, "person", "issue.updated")))
 	}
 	apitest.CopySeededRows(t, database, "projects", apitest.SeededProjectColumns, [][]any{apitest.SeededProject(project, len(issues), base)})
 	apitest.CopySeededRows(t, database, "issues", apitest.SeededIssueColumns, issues)
-	apitest.CopySeededRows(t, database, "events", apitest.SeededEventColumns, rows)
+	apitest.CopySeededEvents(t, database, rows)
+	apitest.SeedExec(t, database, "the issue's check-in and its reminder events", `
+		with thread as (
+			insert into comments (issue_key, author, body)
+			values ($1, '{"kind":"user","id":"alice"}', 'Report here.')
+			returning issue_key, id
+		), check_in as (
+			insert into check_ins (issue_key, thread_id, owner_login, session_id, prompt, interval_hours, state,
+				anchor_at, created_at, updated_at, event_id_before_creation)
+			select issue_key, id, 'alice', $2, 'Report.', 1, 'active', now(), now(), now(),
+				coalesce((select max(id) from events), 0) from thread
+			returning id, issue_key, thread_id, session_id
+		), reminders as (
+			insert into events (seq, type, actor, payload, notify)
+			select 0, 'check_in.reminded', jsonb_build_object('kind', 'session', 'id', ci.session_id),
+				jsonb_build_object('issue', ci.issue_key, 'check_in_id', ci.id, 'thread_id', ci.thread_id,
+					'session_id', ci.session_id, 'text', 'Report.', 'due_at', at, 'recorded_at', at,
+					'inserted_at', to_char(at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')), false
+			from check_in ci cross join generate_series(now() - interval '72 hours', now(), interval '1 hour') at
+			returning id
+		)
+		insert into event_delivery_state (id, published_at) select id, now() from reminders`,
+		reminded, adviceCountCaller)
 	apitest.SettleSpeedCorpus(t, database)
 
 	connection, err := database.Pool.Acquire(ctx)
@@ -210,7 +233,7 @@ func TestSessionWritesSinceHumanReadsThroughItsIndexes(t *testing.T) {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
 	defer connection.Release()
-	for issueNumber, issue := range []string{agentOnly, personFirst} {
+	for issueNumber, issue := range []string{agentOnly, personFirst, reminded} {
 		arguments := adviceCountArguments(issue)
 		parameters, literals := benchtime.PreparedArguments(t, "the count", arguments...)
 		withSeqScansOff := []string{"set local enable_seqscan = off"}
@@ -226,6 +249,32 @@ func TestSessionWritesSinceHumanReadsThroughItsIndexes(t *testing.T) {
 		for _, plan := range plans {
 			subject := fmt.Sprintf("the count on %s under %s", issue, plan.name)
 			requireAdviceCountThroughItsIndexes(t, plan.plan, subject)
+			if issue == reminded {
+				var reminders float64
+				for _, scan := range explaintest.ScanReads(t, plan.plan) {
+					if scan.Node.Index == "events_check_in_reminded" {
+						reminders += scan.RowsRead
+					}
+				}
+				if reminders != 1 {
+					t.Errorf("%s reads %.0f reminders through events_check_in_reminded, want 1:\n%s", subject, reminders, explaintest.Outline(t, plan.plan))
+				}
+			}
 		}
 	}
+	t.Run("while the reminder index is owed", func(t *testing.T) {
+		apitest.SeedExec(t, database, "the reminder index is owed", `drop index events_check_in_reminded`)
+		plan, _ := explaintest.AnalyzedPlan(t, ctx, database.Pool, documentkit.SessionWritesSinceHumanQueryForTest, adviceCountArguments(reminded)...)
+		for _, scan := range explaintest.ScanReads(t, plan) {
+			if scan.Relation == "events" && strings.Contains(scan.Node.Filter, "check_in.reminded") {
+				t.Logf("while the reminder index is owed, %s", scan)
+				if scan.RowsRead < 1 || scan.RowsRead > 73 {
+					t.Errorf("the reminder scan reads %.0f events, want at most the 73 reminders since the check-in was created:\n%s",
+						scan.RowsRead, explaintest.Outline(t, plan))
+				}
+				return
+			}
+		}
+		t.Fatalf("could not find the scan of reminder events:\n%s", explaintest.Outline(t, plan))
+	})
 }

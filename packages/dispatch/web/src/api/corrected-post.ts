@@ -1,5 +1,25 @@
-import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "@legion/contracts";
-import type { ReferencedByRowsV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  Artifact,
+  ArtifactVersionBlob,
+  ArtifactVersionContent,
+  AskThread,
+  AskThreadPage,
+  CommentRead,
+  CommentThreadPage,
+  DispatchEvent,
+  GraphReferences,
+  IssueDetails,
+  IssueReferencesAnswer,
+  MessageRead,
+  MessageThreadPage,
+  MyAnswersResponse,
+  MyRepliesResponse,
+} from "@legion/contracts";
+import type {
+  PageOfPersonNode,
+  ReferencedByRowsV2,
+  SearchResultsV2,
+} from "@legion/contracts/dispatch-api-v2";
 import {
   type Mutation,
   partialMatchKey,
@@ -47,21 +67,6 @@ import {
 import { correctedPostAddresses, rowsOf } from "./event-refresh";
 import type { ReferenceTargetsAnswer } from "./queries";
 import { keepingUnanswered, replaceQueryData } from "./query-client";
-import type {
-  Artifact,
-  ArtifactVersionContent,
-  AskThread,
-  CommentRead,
-  DispatchEvent,
-  GraphReferences,
-  IssueDetails,
-  IssueReferencesAnswer,
-  MessageRead,
-  MyAnswersResponse,
-  MyRepliesResponse,
-  PageOfPersonNode,
-  SearchResultsV2,
-} from "./types";
 import { byViewer } from "./write-events";
 
 type RefusalWrite = (refusal: ApiError, post: CorrectedPost) => ApiError | undefined;
@@ -87,7 +92,11 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
       case "asks":
         return markedAskRows(answer, post);
       default:
-        return renamedVersionRead(answer as ArtifactVersionContent, post, queryKey);
+        return renamedVersionRead(
+          answer as ArtifactVersionContent | ArtifactVersionBlob,
+          post,
+          queryKey
+        );
     }
   }),
   "artifact-ref": ofKind("comment", (answer, post) => withRenamedVersion(answer as Artifact, post)),
@@ -186,7 +195,6 @@ const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
     "the text of the document a definition cites, read to name the block it cites: the document's own words, an accepted suggestion's among them since the accept, and each block's count of comments and asks, never a comment's body",
   definition:
     "one of the reader's own definitions: the words they selected in an ask or a document, what the record says they mean, and the asking session's answer to its side question, which Dispatch keeps with the definition and writes as no message (`answerDefinitionFrame`)",
-  "delivery-settings": "the delivery timeline's configuration",
   "doc-summary": "a document's name and owner for a link's card (census C.15)",
   "document-read": "the version of a document the reader last read",
   github: "GitHub's own answer for an unfurl",

@@ -1,4 +1,4 @@
-import type { CheckResult } from "../../api/types";
+import type { CheckResult } from "@legion/contracts";
 
 export const NO_PULL_REQUEST_ON_BRANCHES_REASON =
   "No pull request of the issue is on a branch the check applies to.";

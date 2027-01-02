@@ -64,6 +64,8 @@ type listenerDeps struct {
 	finishedBodyRefused          *metrics.Counter
 	legionKeyPolicy              legionKeyPolicy
 	ciStore                      *cistore.Store
+	checkWaitShutdown            context.Context
+	checkWaitLimits              *checkWaitLimits
 	roleLane                     *bus.Client
 	consumers                    *sessionDelivery
 	caches                       []listenerCache
@@ -321,8 +323,6 @@ func rebuildListenerDependencies(
 	}
 	return err
 }
-
-const attemptCacheTTL = 5 * time.Minute
 
 func runSelfHealthMonitor(
 	ctx context.Context,
@@ -916,7 +916,7 @@ func main() {
 		ciLegacyHeld = met.NewGauge("envoy_ci_legacy_records_held", "CI records a head-gated listener left unsettled that the summary loop's last pass held back")
 	}
 	registerListGauges(met, &v1Deps)
-	brokerTokenAuth.registerGauges(met)
+	brokerTokenAuth.registerMetrics(met)
 	missing := &missingBuckets{}
 	met.NewGaugeFunc("envoy_kv_buckets_missing", "Operator-managed KV buckets the listener last found missing", func() int64 { return int64(missing.count()) })
 
@@ -994,13 +994,16 @@ func main() {
 		logger.Warn("durable consumer check failed; the receive loop retries it", slog.String("consumer", consumer), slog.String("error", err.Error()))
 	}
 	var deliveryLease *lease
+	var leaseOpen *leaseBucketOpen
 	if edge == nil {
-		deliveryLease = openDeliveryLease(starting, cfg.NATSURLs, cfg.NATSReplicas, cfg.MachineID, instance, logger, start)
+		deliveryLease, leaseOpen = openDeliveryLease(starting, cfg.NATSURLs, cfg.NATSReplicas, cfg.MachineID, instance, logger, start)
 	} else {
 		logger.Info("delivery lease not opened: an edge listener's grant holds no listener state bucket; delivering without a lease",
 			slog.String("bucket", bus.ListenerStateBucket))
 	}
+	var podLease atomic.Pointer[lease]
 	if deliveryLease != nil {
+		podLease.Store(deliveryLease)
 		client.KeepBucket(bus.ListenerStateBucket)
 	}
 	copied := listenerCopiedBuckets(webhookCfg.GitHub != nil)
@@ -1143,8 +1146,8 @@ func main() {
 		store.WithUnreadableSubjects(unreadableSubjects),
 		store.WithInterestScanIdleTimeout(listenerInterestScanIdle),
 		store.WithServiceSince(func() time.Time {
-			if deliveryLease != nil {
-				return deliveryLease.Status().ServiceSince
+			if l := podLease.Load(); l != nil {
+				return l.Status().ServiceSince
 			}
 			return time.Time{}
 		})}
@@ -1227,6 +1230,14 @@ func main() {
 			slog.String("session_gone_horizon", sessionGoneHorizon.String()))
 	}
 
+	lastSeenCtx, stopLastSeen := context.WithCancel(context.Background())
+	var lastSeenTried <-chan struct{}
+	if edge == nil {
+		lastSeenTried = startLastSeenBucket(lastSeenCtx, client, cfg.NATSReplicas, sessions, logger)
+	} else {
+		logger.Info(lastSeenNotOpenedLine, slog.String("bucket", bus.LastSeenBucket))
+	}
+
 	sessionCacheReadyCtx, sessionCacheReadyCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	if err := sessions.WaitForCacheReady(sessionCacheReadyCtx); err != nil {
 		logger.Warn("session cache warm-up timed out; serving with possibly empty cache",
@@ -1259,7 +1270,7 @@ func main() {
 
 	knownCacheReadyCtx, knownCacheReadyCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	if err := known.WaitForCacheReady(knownCacheReadyCtx); err != nil {
-		logger.Warn("known-session cache warm-up did not complete; until it does a send to a session with no live entry answers 404 and a publish carries no recipient counts",
+		logger.Warn("known-session cache warm-up did not complete; until it does a send to a session with no live entry and a list that includes the unresponsive sessions can answer 503, and a publish carries no recipient counts",
 			slog.String("bucket", bus.KnownSessionBucket), slog.String("error", err.Error()))
 	}
 	knownCacheReadyCancel()
@@ -1274,9 +1285,7 @@ func main() {
 	hookOpenedStore(movesCtx, client, logger, "known-session store", knownConn, knownSessionMoveHook(known, logger))
 	client.AddDrainHook(known.EndWatch)
 
-	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
-
-	attemptCache := dedupe.New[bus.MsgKey](attemptCacheTTL)
+	ledger, joining := newDeliveryLedger(deliveryLease, cfg.MachineID, deliveryHandlingLimit)
 
 	unplaceableRetryWindow := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_UNPLACEABLE_RETRY_WINDOW", defaultUnplaceableRetryWindow)
 
@@ -1304,6 +1313,10 @@ func main() {
 	}
 	private := privateProjectsFor(cfg, endpointsOn, client, logger, os.LookupEnv)
 	copiesRead := &firstReadiness{}
+	var leaseNow func() *lease
+	if edge == nil {
+		leaseNow = podLease.Load
+	}
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
 		edge:                  edge,
@@ -1315,8 +1328,8 @@ func main() {
 		sessions:              sessions,
 		known:                 known,
 		machineID:             cfg.MachineID,
-		dedupeCache:           dedupeCache,
-		attemptCache:          attemptCache,
+		ledger:                ledger,
+		ledgerReconnected:     ledgerConnected(leaseNow),
 		logger:                logger,
 		messagesReceived:      messagesReceived,
 		messagesDelivered:     messagesDelivered,
@@ -1378,27 +1391,33 @@ func main() {
 			}
 			delivery.checkCounters = checkCounters
 			delivery.rewrites = rewrites
+			delivery.sessions = sessions
 			delivery.registrationCallBudget = storeRequestWait()
 			delivery.interestRowHeld = interestRowHeld
 			delivery.consumerCounts = deliverySeries.consumers
 			delivery.outcomes = deliverySeries.outcomes
 			if !cfg.HostListener {
-				delivery.paths = sessionpath.New(sessionpath.Options{API: readTransfers(client, edge != nil), Clock: clock.Real(), Logger: logger.Slog()})
+				delivery.followRecords(passesCtx, sessionpath.New(sessionpath.Options{API: readTransfers(client, edge != nil), Clock: clock.Real(), Logger: logger.Slog()}))
 			}
-			delivery.handedOver.ctx = passesCtx
 			relays, err := startSessionRelays(delivery, deliveryConfig, bindings)
 			if err != nil {
 				delivery.close()
 				return nil, err
 			}
+			delivery.followMarks()
 			relays.setLog(relayLog)
 			return relays, nil
 		})
+	deliveryConfig.recipients = &nativeRecipients{client: client, clock: clock.Real(), delivery: delivery, logger: logger}
 	observeSessionConsumers(delivery.consumers)
 	serveInterestRowsHeld(met, delivery)
 	serveSessionMoves(met, delivery.paths)
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
 	deliveryConfig.consumerGrant.setRefused(delivery.grantRefused)
+	if !cfg.HostListener {
+		recordFreedRoles(registry, deliveryConfig)
+	}
+	relays.restartWait = func() time.Duration { return relayRestartWait(podLease.Load()) }
 	converted := func(err error) {
 		logger.Error("session consumer naming stops the listener: "+err.Error(), slog.String("error", err.Error()))
 		reports.leave(1)
@@ -1456,24 +1475,28 @@ func main() {
 			"1 while the listener's last read, no more than 30 s ago, found the private projects' bucket missing or not finished by Dispatch's writer and this listener has never read a finished list, so it reads no project as private, as before the private projects, and holds Slack messages for every session; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on: a failed read after such a reading leaves no list, and envoy_private_projects_unknown reads 1",
 			private.absent)
 	}
+	checkWaitShutdown, stopCIWaits := context.WithCancel(context.Background())
+	defer stopCIWaits()
 	parts := listenerParts{
-		server:      server,
-		profile:     profileServer,
-		client:      client,
-		lane:        lane,
-		delivery:    delivery,
-		relays:      relays,
-		sockets:     sockets,
-		caches:      caches,
-		known:       known,
-		stopPasses:  stopPasses,
-		stopPushes:  stopPushes,
-		reports:     reports,
-		records:     records,
-		rewrites:    rewrites,
-		handovers:   deliveryConfig.roleKeepDrains,
-		stopPrivate: stopPrivate,
-		privateDone: privateDone,
+		server:       server,
+		profile:      profileServer,
+		client:       client,
+		lane:         lane,
+		delivery:     delivery,
+		relays:       relays,
+		sockets:      sockets,
+		caches:       caches,
+		known:        known,
+		stopPasses:   stopPasses,
+		stopPushes:   stopPushes,
+		stopLastSeen: stopLastSeen,
+		reports:      reports,
+		records:      records,
+		rewrites:     rewrites,
+		handovers:    deliveryConfig.roleKeepDrains,
+		stopCIWaits:  stopCIWaits,
+		stopPrivate:  stopPrivate,
+		privateDone:  privateDone,
 	}
 
 	if !handOver() {
@@ -1487,13 +1510,15 @@ func main() {
 	receiver := newDurableReceiver(durableReceiverOptions{
 		client:    client,
 		consumer:  consumer,
-		lease:     deliveryLease,
 		undecided: deliveryConfig.undecided,
 		unreadCopies: func() error {
 			return copiesRead.unreadCopies(registry, sessions)
 		},
 		handle: jetStreamDeliveryHandler(deliveryConfig),
 		relays: relays,
+		consumerHolds: func(since time.Time) []uint64 {
+			return deliveryConfig.deferredUnplaceable.consumerHoldsWaiting(since, deliveryConfig.copyHold())
+		},
 		refused: func(err error) {
 			logger.Error(durableRefusedLine, slog.String("error", err.Error()))
 			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
@@ -1501,7 +1526,7 @@ func main() {
 		logger:   logger,
 		timing:   productionReceiveConfig(),
 		bindings: bindings,
-	})
+	}, deliveryLease)
 	brokerTokenAuth.follow(movesCtx, client, logger)
 
 	ready := &listenerDeps{
@@ -1539,6 +1564,7 @@ func main() {
 		repositoryWarnings:   &repositoryWarningCache{},
 		lookupLaneWarnings:   &lookupLaneWarnings{},
 		registrationBudget:   storeRequestWait(),
+		checkWaitShutdown:    checkWaitShutdown,
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 		finishedBodyLimit:            finishedBodyLimit,
@@ -1548,6 +1574,7 @@ func main() {
 	loops := &holderLoops{
 		deps:                         ready,
 		sweep:                        newSessionConsumerSweep(edge, delivery, sessions, ready, relays, logger),
+		relays:                       relays,
 		logger:                       logger,
 		machineID:                    cfg.MachineID,
 		sessionLive:                  sessionLive,
@@ -1586,6 +1613,9 @@ func main() {
 		kvLoopsDone = append(kvLoopsDone, done, mergeStateReady.startPushes(pushesCtx, client))
 		loops.mergeState = mergeStateReady
 	}
+	if lastSeenTried != nil {
+		<-lastSeenTried
+	}
 	if err := parts.startIntakeReader(stopping, intakeCfg, webhookGate, webhookCfg, met, logger.Slog()); err != nil {
 		fatalListener(err)
 	}
@@ -1609,6 +1639,9 @@ func main() {
 	}
 	receiver.observeSessionConsumerEnds = loops.observeSessionConsumerEnds
 	receiver.Start(loops.start)
+	if joining != nil && leaseOpen != nil {
+		startLeaseJoin(receiver, leaseOpen, client, &podLease, joining, cfg.NATSReplicas, cfg.MachineID, instance, logger)
+	}
 	deps.Store(ready)
 	logger.Info("envoy-listener ready (NATS connected)")
 
@@ -1743,12 +1776,14 @@ type listenerParts struct {
 	known        *session.KnownSessions
 	stopPasses   func()
 	stopPushes   func()
+	stopLastSeen func()
 	stopIntake   context.CancelFunc
 	intakeDone   <-chan struct{}
 	reports      *reportKeeper
 	records      *censusRecords
 	rewrites     *sessionRewrites
 	handovers    *roleKeepGuards
+	stopCIWaits  context.CancelFunc
 	stopPrivate  func()
 	privateDone  <-chan struct{}
 	clock        clock.Clock
@@ -1793,6 +1828,9 @@ func fatalListener(v ...any) {
 }
 
 func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoops) {
+	if parts.stopCIWaits != nil {
+		parts.stopCIWaits()
+	}
 	if parts.stopIntake != nil {
 		parts.stopIntake()
 	}
@@ -1805,6 +1843,9 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	if parts.stopPasses != nil {
 		parts.stopPasses()
 	}
+	if parts.stopLastSeen != nil {
+		parts.stopLastSeen()
+	}
 	if parts.stopPrivate != nil {
 		parts.stopPrivate()
 	}
@@ -1813,6 +1854,8 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	clk := cmp.Or(parts.clock, clock.Real())
 	shutdownCtx, cancel := clock.WithShownTimeout(clk, context.Background(), listenerStopHTTPGrace())
 	defer cancel()
+	handBackCtx, endHandBack := clock.WithShownTimeout(clk, context.Background(), handBackMax)
+	defer endHandBack()
 	loops.receiver.Stop(shutdownCtx)
 
 	parts.relays.stop(shutdownCtx)
@@ -1866,11 +1909,18 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 		c.cache.StopWatch()
 	}
 	parts.known.StopWatch()
+	if !loops.receiver.awaitStopped(handBackCtx) {
+		logger.Warn("the receive stop's hand-back still running at its bound; the lease's close and the main client's drain end it")
+	}
 	observeBeforeDrain()
 	clientCtx, endClient := clock.WithShownTimeout(clk, context.Background(), stopClientDrain)
 	defer endClient()
 	var leaseClosed <-chan struct{}
-	if l := loops.receiver.lease; l != nil {
+	l := loops.receiver.lease.Load()
+	if l == nil {
+		l = loops.receiver.joined.Load()
+	}
+	if l != nil {
 		leaseClosed = l.Disconnect()
 	}
 	if err := parts.client.Drain(stopClientDrain); err != nil {

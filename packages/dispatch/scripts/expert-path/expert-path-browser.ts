@@ -1,4 +1,4 @@
-import { AGENT_LIVE_PATH } from "../../web/src/app-route-paths";
+import { AGENT_LIVE_PATH } from "../../web/src/lib/app-route-paths";
 import {
   DISPLAY_MISSING_REASON,
   displayDurationMs,
@@ -32,6 +32,7 @@ function firstScreenStep(mark: Mark, [a, b]: Inputs["issues"]): Step | undefined
   if (mark.view === AGENT_LIVE_PATH) return "live-first";
   if (mark.issue === a) return "issue-a-first";
   if (mark.issue === b) return "issue-b-first";
+  return undefined;
 }
 
 export function collectFirstScreens(input: Inputs, marks: readonly Mark[], collect: Collect): void {

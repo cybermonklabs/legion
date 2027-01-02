@@ -314,7 +314,6 @@ function useCurrentDocument({
   writerDocument.current = document;
   const refusals = useRef(0);
   const opens = login !== undefined && (wanted || sending);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `opened` is the trigger, not a read: each new count opens the document again
   useEffect(() => {
     if (!opens) {
       return;
@@ -500,7 +499,6 @@ export function KeptEditsPanel({
     if (current === undefined || transportModule === undefined) return;
     return transportModule.watchDocument(current, () => setDocumentRevision((count) => count + 1));
   }, [current, transport.data]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `documentRevision` is the trigger: the live document changes in place, and each change it reports reads the entries against it again
   const grouped = useMemo(() => {
     const transportModule = transport.data;
     if (transportModule === undefined) {
@@ -550,7 +548,7 @@ export function KeptEditsPanel({
       ) : null}
       {grouped.map(({ reason, entries }) => (
         <div className="space-y-2" key={reason}>
-          <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>
+          <h2 className={`text-sm font-semibold ${textPrimaryOnSurface}`}>
             {KEPT_HEADINGS[reason]}
           </h2>
           {reason === "removed" || reason === "deleted" ? (

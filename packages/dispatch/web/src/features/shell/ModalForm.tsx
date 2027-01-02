@@ -1,7 +1,6 @@
-import type { FormEvent, ReactNode, RefObject } from "react";
+import type { ReactNode, RefObject, SubmitEvent } from "react";
 
-import { textPrimaryOnSurface } from "../../theme/classes";
-import { AppDialog } from "./AppDialog";
+import { AppDialog, AppDialogTitle } from "./AppDialog";
 
 export function ModalForm({
   children,
@@ -16,7 +15,7 @@ export function ModalForm({
   initialFocusRef?: RefObject<HTMLElement | null>;
   noValidate?: boolean;
   onCancel: () => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onSubmit: (event: SubmitEvent<HTMLFormElement>) => void;
   restoreFocusTo?: () => HTMLElement | undefined;
   title: string;
 }): ReactNode {
@@ -32,9 +31,7 @@ export function ModalForm({
       restoreFocusTo={restoreFocusTo}
       width="lg"
     >
-      <h2 className={`text-xl font-semibold [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}>
-        {title}
-      </h2>
+      <AppDialogTitle>{title}</AppDialogTitle>
       {children}
     </AppDialog>
   );

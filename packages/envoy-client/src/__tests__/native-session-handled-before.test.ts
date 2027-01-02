@@ -120,6 +120,25 @@ test("an end whose ids do not come within its time says so in the log", async ()
   ]);
 });
 
+test("the end of a replaced session waits until the one before must have ended, and a close cuts that", async () => {
+  for (const closesAt of [undefined, 9_000]) {
+    const bench = await stopped();
+    bench.saved = { isNew: false, handledBefore: new Promise(() => {}) };
+    const mail = bench.session();
+    await bench.run(1_000);
+    let isOver = false;
+    void mail.end(5_000, "replaced").then(() => {
+      isOver = true;
+    });
+    await bench.run((closesAt ?? 16_000) - 1_001);
+    expect(isOver).toBe(false);
+    if (closesAt !== undefined) void mail.close(1);
+    await bench.run(1);
+    expect(isOver).toBe(true);
+    expect(bench.logs).toHaveLength(1);
+  }
+});
+
 test("an end that comes before the first sign-in lets no heartbeat and no call out while it waits for the ids", async () => {
   const bench = await stopped();
   const ids = Promise.withResolvers<readonly string[]>();

@@ -179,6 +179,7 @@ function drawBlock(
       );
     }
   }
+  return undefined;
 }
 
 function sourceKey(source: string): string {

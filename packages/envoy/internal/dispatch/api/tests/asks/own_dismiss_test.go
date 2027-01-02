@@ -12,10 +12,11 @@ import (
 
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+//nolint:paralleltest // parallel load pushed this case past the 60 s CI limit.
 func TestTheWritersOwnAnswerOrDeclineDismissesTheThreadAndTheirReplyKeepsIt(t *testing.T) {
-	t.Parallel()
 	f := testserver.NewOwnDismissFixture(t)
 	t.Run("I1: every write into a thread is listed with the route that reaches it, only a person's own answer, review or decline dismisses, and their own reply keeps the thread", func(t *testing.T) {
 		rows := testserver.OwnDismissInventory(f)
@@ -203,6 +204,13 @@ func TestAnOwnWriteOnAThreadTheInboxDoesNotListWritesNoDismissal(t *testing.T) {
 			root := apitest.OwnDismissComment(t, f.Handler, path, map[string]any{"body": "Can it ship?"}, "bob")
 			apitest.OwnDismissComment(t, f.Handler, path, map[string]any{"body": "It can.", "reply_to": root.ID}, "alice")
 			return root.ID, path, "reply_to"
+		}},
+		{"answer by a person who only snoozed", func(t *testing.T) (string, string, string) {
+			ask := f.CreateAsk(t, "bob", "v2")
+			storetest.LetThreadRowsLackAPart(t, f.Database)
+			storetest.PlantSnoozeAlone(t, f.Database, "alice", "ask", ask.ID)
+			apitest.AnswerAskForChange(t, f.Handler, ask.ID, "alice", "Ship", nil)
+			return ask.ID, path, "ask_id"
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

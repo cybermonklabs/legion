@@ -21,7 +21,9 @@ import {
   listIssues,
   patchIssue,
   seedAgentStreamConversations,
+  seedQueued,
 } from "./api";
+import { contrastOf, expectReadable } from "./contrast";
 import { setDefaultFont } from "./default-font";
 import { pressFaults } from "./design-audits";
 import {
@@ -30,22 +32,26 @@ import {
   controlRow,
   displayChoice,
   displayTrigger,
+  expectDisplayChosen,
   filterPicker,
   listOf,
   listTrigger,
+  openDisplayChoices,
   openDisplayMenu,
+  openFilterPanel,
   pickFromList,
+  shutDisplayMenu,
 } from "./filters";
 import { blankPlaces, withFontlessPage } from "./fontless";
 import {
   discardPending,
   dismissBanner,
+  offerReload,
   openWithFloats,
   refuseChanges,
   refuseStartNext,
   routeFloats,
   seedFillers,
-  seedQueued,
   seedRefusedMove,
   serveNextBuild,
   updateBanner,
@@ -80,8 +86,18 @@ import {
   watchCell,
   watchShown,
 } from "./pick-writes";
+import { highlightedRow, refPicker } from "./ref-picker";
+import {
+  expectClear,
+  expectClearByTouch,
+  pinnedGrounds,
+  rowGround,
+  themeGround,
+} from "./row-grounds";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
+import { searchable } from "./search";
 import { navigateInApp } from "./sends";
+import { closeControlPanel } from "./table-controls";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -96,17 +112,19 @@ test("the project List's View menu offers every grouping, and each one bands the
   const table = page.getByRole("table", { name: "Project issues table" });
   await page.goto("/projects/CORE/issues");
   await expect(table.locator(`[data-issue-row="${issue.key}"]`)).toBeVisible();
-  const groupings = (await openDisplayMenu(page))
-    .getByRole("radiogroup", { exact: true, name: "Group by" })
-    .locator('input[type="radio"]');
-  await expect(groupings).toHaveCount(8);
-  expect(
-    await groupings.evaluateAll((inputs) =>
-      inputs.map((input) => (input as HTMLInputElement).value)
-    ),
-    "the View menu's Group by choices"
-  ).toEqual(["", "priority", "status", "assignee", "author", "claim", "created", "updated"]);
-  await page.keyboard.press("Escape");
+  const menu = await openDisplayMenu(page);
+  await openDisplayChoices(menu, "Group by");
+  const offered = ["", "priority", "status", "assignee", "author", "claim", "created", "updated"];
+  await expect(
+    page.getByRole("listbox", { name: "Group by options" }).getByRole("option")
+  ).toHaveCount(offered.length);
+  for (const grouping of offered) {
+    await expect(
+      displayChoice(menu, "Group by", grouping),
+      `the View menu's Group by does not offer "${grouping}"`
+    ).toHaveCount(1);
+  }
+  await shutDisplayMenu(page);
   const headings: readonly [string, string][] = [
     ["priority", "No priority"],
     ["status", "Todo"],
@@ -122,11 +140,8 @@ test("the project List's View menu offers every grouping, and each one bands the
       table.getByRole("button", { name: new RegExp(`^(?:Collapse|Expand) ${heading}, 1 issue$`) }),
       `?group=${grouping} bands the issue under its heading`
     ).toBeVisible();
-    await expect(
-      displayChoice(await openDisplayMenu(page), "Group by", grouping),
-      `?group=${grouping} is the View menu's ticked grouping`
-    ).toBeChecked();
-    await page.keyboard.press("Escape");
+    await expectDisplayChosen(await openDisplayMenu(page), "Group by", grouping);
+    await shutDisplayMenu(page);
   }
 });
 
@@ -178,11 +193,11 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
     await page.getByRole("option", { name: /^frontend,/ }).click();
     await page.keyboard.press("Escape");
     await expect(page.getByText("Backend unrelated", { exact: true })).toHaveCount(0);
-    await expect(page.getByText("30 of 31 issues", { exact: true })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "Open 30", exact: true })).toBeVisible();
 
     const search = page.getByRole("searchbox", { name: "Search issues" });
     await search.fill("searchble work");
-    await expect(page.getByText("30 of 31 issues", { exact: true })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "Open 30", exact: true })).toBeVisible();
     await search.fill("searchble impossible");
     await expect(page.getByText("No issues match these filters.")).toBeVisible();
     await search.fill("searchble work");
@@ -198,7 +213,7 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
     await page.reload();
     await expect(page.getByText("Page 2 of 2", { exact: true })).toBeVisible();
     await expect(search).toHaveValue("searchble work");
-    await expect(displayChoice(await openDisplayMenu(page), "Group by", "status")).toBeChecked();
+    await expectDisplayChosen(await openDisplayMenu(page), "Group by", "status");
     await page.keyboard.press("Escape");
 
     const targetKey = await page.locator("[data-issue-row]").first().getAttribute("data-issue-row");
@@ -266,8 +281,9 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
     );
     await page.getByRole("button", { name: "Board", exact: true }).click();
     await expect(
-      controlRow(page).getByRole("button", { name: "Remove Label: frontend filter" })
-    ).toBeVisible();
+      (await openFilterPanel(page)).getByRole("button", { name: "Filter by label" })
+    ).toHaveText("Labelsfrontend");
+    await closeControlPanel(page);
     await page.getByRole("button", { name: "List", exact: true }).click();
     await expect(filterPicker(page, "Labels")).toHaveAttribute(
       "aria-label",
@@ -740,8 +756,7 @@ test("with the update banner shown, every control of the selection bar takes a p
     const page = await context.newPage();
     await serveNextBuild(page);
     await page.goto("/projects/CORE/issues");
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(updateBanner(page)).toBeVisible();
+    await offerReload(page);
     await page.getByRole("checkbox", { name: `Select ${other.key}`, exact: true }).check();
     const bar = page.getByRole("toolbar");
     await expect(bar.getByRole("button")).toHaveText([
@@ -781,8 +796,7 @@ test("with the bar, the banner and Pending changes shown, the table's last row s
     await page.setViewportSize({ width: 1600, height: 1000 });
     await routeFloats(page, refused.key);
     await page.goto("/projects/CORE/issues");
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(page.getByRole("status", { name: "A new version is available" })).toBeVisible();
+    await offerReload(page);
     const select = (key: string) =>
       page.getByRole("checkbox", { name: `Select ${key}`, exact: true });
     await refuseStartNext(page, refused.key);
@@ -892,7 +906,7 @@ test("a live insertion above a vertically and horizontally scrolled reader keeps
     const page = await context.newPage();
     await page.setViewportSize({ width: 1000, height: 800 });
     await page.goto("/projects/CORE/issues?sort=title&size=250");
-    await expect(page.getByText("80 of 80 issues", { exact: true })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "Open 80", exact: true })).toBeVisible();
     const scroller = page.getByTestId("issues-table-scroll");
     const original = await scroller.elementHandle();
     await scroller.evaluate((element) => {
@@ -912,7 +926,7 @@ test("a live insertion above a vertically and horizontally scrolled reader keeps
     if (!anchor?.key) throw new Error("No visible issue could be anchored after scrolling");
     expect(await scroller.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
     await createIssue({ project: "CORE", title: "A newly inserted issue" });
-    await expect(page.getByText("81 of 81 issues", { exact: true })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "Open 81", exact: true })).toBeVisible();
     expect(await original?.evaluate((element) => element.isConnected)).toBe(true);
     expect(await scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
     await expect
@@ -1096,7 +1110,7 @@ test("phone headers, saved widths, popover focus and short-window paging stay us
     await chooseDisplay(page, "Group by", "status");
     await page.keyboard.press("Escape");
     await expect(headings).toHaveAccessibleName("Collapse Triage, 2 issues");
-    await expect(page.getByText("2 of 2 issues in 1 group", { exact: true })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "Open 2", exact: true })).toBeVisible();
     await page.setViewportSize({ width: 900, height: 400 });
     await page.getByTestId("issues-table-pager").scrollIntoViewIfNeeded();
     const pager = await page.getByTestId("issues-table-pager").boundingBox();
@@ -1611,6 +1625,7 @@ test("an address that groups, sorts or filters by epic opens the list under its 
     await expect(columns.getByRole("checkbox", { name: /epic/i })).toHaveCount(0);
     await page.keyboard.press("Escape");
     const menu = await openDisplayMenu(page);
+    await openDisplayChoices(menu, "Group by");
     await expect(displayChoice(menu, "Group by", "assignee")).toHaveCount(1);
     await expect(displayChoice(menu, "Group by", "epic")).toHaveCount(0);
   } finally {
@@ -1620,14 +1635,27 @@ test("an address that groups, sorts or filters by epic opens the list under its 
 
 // SLOW(>=2s): a project seeded and its page loaded for one key press.
 // If this test fails because it is brittle, delete it.
-test("Escape closes a panel after a click on its own text", async ({ browser }) => {
+test("Escape closes a panel after a click on its own surface", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
     await page.goto("/projects/CORE/issues");
     const menu = await openDisplayMenu(page);
-    await menu.getByText("Group by", { exact: true }).click();
+    const spot = await menu.evaluate((panel) => {
+      const box = panel.getBoundingClientRect();
+      for (let y = box.top + 1; y < box.bottom; y += 2) {
+        for (let x = box.left + 1; x < box.right; x += 2) {
+          const hit = document.elementFromPoint(x, y);
+          if (hit === null || !panel.contains(hit)) continue;
+          if (hit.closest("button, a[href], input, [role='option']") !== null) continue;
+          return { x: x - box.left, y: y - box.top };
+        }
+      }
+      return null;
+    });
+    if (spot === null) throw new Error("the View panel has no surface of its own to click");
+    await menu.click({ position: spot });
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
     await expect(await displayTrigger(page)).toBeFocused();
@@ -1913,30 +1941,6 @@ function headingWords(control: Element) {
   return { cut, height: Math.round(box.height), outside, text: control.textContent ?? "" };
 }
 
-function triangleContrast(control: Element): number {
-  const pen = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
-  const triangle = control.querySelector("svg");
-  if (pen === null || triangle === null) throw new Error("no canvas, or no triangle to read");
-  let paper: Element | null = control;
-  while (paper !== null && getComputedStyle(paper).backgroundColor === "rgba(0, 0, 0, 0)") {
-    paper = paper.parentElement;
-  }
-  if (paper === null) throw new Error("nothing is painted behind the heading");
-  const light = (colour: string) => {
-    if (!CSS.supports("color", colour)) throw new Error(`no colour: "${colour}"`);
-    pen.fillStyle = colour;
-    pen.fillRect(0, 0, 1, 1);
-    const [red = 0, green = 0, blue = 0] = [...pen.getImageData(0, 0, 1, 1).data].map((value) => {
-      const part = value / 255;
-      return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
-    });
-    return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-  };
-  const ink = light(getComputedStyle(triangle).color);
-  const ground = light(getComputedStyle(paper).backgroundColor);
-  return (Math.max(ink, ground) + 0.05) / (Math.min(ink, ground) + 0.05);
-}
-
 // SLOW(>=2s): thirty-one issues seeded, read at three widths, two groupings and both schemes.
 test("a group heading shows every word of its name and its count, on more lines where one is too short, and its fold triangle stands out", async ({
   browser,
@@ -1987,9 +1991,142 @@ test("a group heading shows every word of its name and its count, on more lines 
       await page.reload();
       await expect(headingOf("Todo")).toBeVisible();
       expect(
-        await headingOf("Todo").evaluate(triangleContrast),
+        await contrastOf(headingOf("Todo").locator("svg").first()),
         `the triangle's contrast on its line in ${colorScheme}`
       ).toBeGreaterThanOrEqual(LEAST_CONTRAST);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+async function seedTableRows(): Promise<string> {
+  await createProject({ key: "CORE", name: "Core" });
+  await createIssue({ labels: ["bug"], project: "CORE", title: "Plain issue" });
+  const ranked = await createIssue({ priority: 1, project: "CORE", title: "Ranked issue" });
+  await patchIssue(ranked.key, { status: "in_progress" });
+  await createIssue({ parent: ranked.key, project: "CORE", title: "Issue that inherits" });
+  await createPriority({ owner: "alice", title: "First item" });
+  await createPriority({
+    description:
+      ':::callout{#note kind="note" title="Read this"}\nBody text.\n:::\n\n1. First step',
+    owner: "alice",
+    title: "Second item",
+  });
+  return ranked.key;
+}
+
+const TABLES = [
+  { count: 3, path: "/projects/CORE/issues?nofilter=1", rows: "[data-issue-row]" },
+  { count: 2, path: "/priorities", rows: "[data-priority-row]" },
+] as const;
+
+// SLOW(>=2s): load the issues table and the Priorities table in light and in dark.
+test("a table's row is grey under the mouse to its pinned edge, a button on it still shows the mouse, and every word can be read", async ({
+  browser,
+}) => {
+  await seedTableRows();
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1280 } });
+  try {
+    const page = await context.newPage();
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      for (const { count, path, rows } of TABLES) {
+        await page.goto(path);
+        const lines = page.locator(rows);
+        await expect(lines).toHaveCount(count);
+        const grey = await themeGround(page, "--color-surface-muted");
+        const white = await themeGround(page, "--color-surface");
+        const triangles = lines.getByRole("button", { name: /^(?:Open|Close) / });
+        if (path !== "/priorities")
+          await expect(lines.locator("[data-priority-source]")).toHaveCount(1);
+        for (let at = 0; at < count; at += 1) {
+          const where = `${path} in ${colorScheme}, row ${at + 1}`;
+          const line = lines.nth(at);
+          if (path === "/priorities") {
+            await line.getByRole("button", { name: /^Open / }).click();
+            await expect(line.getByRole("textbox", { name: "Description of " })).toHaveText(
+              [/^$/, /^callout/][at] ?? ""
+            );
+          }
+          await page.mouse.move(0, 0);
+          await expectClear(line, `${where} at rest`);
+          expect(await pinnedGrounds(line), `${where}, pinned cells at rest`).toEqual([white]);
+          await line.hover({ position: { x: 4, y: 4 } });
+          expect(await rowGround(line), `${where} under the mouse`).toBe(grey);
+          expect(await pinnedGrounds(line), `${where}, pinned cells under the mouse`).toEqual([
+            grey,
+          ]);
+          await expectReadable(line, `under the mouse, ${where}`);
+        }
+        if (path === "/priorities") {
+          const step = lines.last().getByRole("listitem");
+          const ink = await step.evaluate((item) => getComputedStyle(item, "::marker").color);
+          expect(
+            await contrastOf(step, ink),
+            `a list's number under the mouse in ${colorScheme}`
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+        const pressed = await themeGround(page, "--color-surface-muted-strong");
+        for (const triangle of await triangles.all()) {
+          await triangle.hover();
+          await expect
+            .poll(() => rowGround(triangle), { message: `${colorScheme}: a pointed button` })
+            .toBe(pressed);
+        }
+      }
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): load the Priorities table and wait for a search while a description is written.
+test("in dark the # list that opens in a priority's row keeps its own grey under the mouse, and its words can be read", async ({
+  browser,
+}) => {
+  await searchable("Ranked", "issue", await seedTableRows());
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1280 } });
+  try {
+    const page = await context.newPage();
+    await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+    await page.goto("/priorities");
+    const grey = await themeGround(page, "--color-surface-muted");
+    const line = page.locator("[data-priority-row]").first();
+    await line.getByRole("button", { name: /^Open / }).click();
+    await line.getByRole("textbox", { exact: true, name: "Description of #1" }).click();
+    await page.keyboard.type("#Ranked");
+    const references = refPicker(page);
+    const marked = highlightedRow(references);
+    await expect(marked).toContainText("Ranked issue");
+    expect(await rowGround(line), "the row under the mouse").toBe(grey);
+    await expect.poll(() => rowGround(marked), { message: "the marked reference" }).toBe(grey);
+    await expectReadable(references, "in the # list");
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): load the issues table and the Priorities table on a touch screen.
+test("by touch a table's row takes no grey, and its pinned cells hide what scrolls under them", async ({
+  browser,
+}) => {
+  await seedTableRows();
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    isMobile: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await context.newPage();
+    for (const { count, path, rows } of TABLES) {
+      await page.goto(path);
+      await expect(page.locator(rows)).toHaveCount(count);
+      const line = page.locator(rows).first();
+      await expectClearByTouch(line, `${path}: a row that is pointed at on a touch screen`);
+      expect(await pinnedGrounds(line), `${path}: its pinned cells`).toEqual([
+        await themeGround(page, "--color-surface"),
+      ]);
     }
   } finally {
     await context.close();
@@ -2010,14 +2147,17 @@ const ISSUE_HEADINGS = [
   "created",
 ];
 const HEADING_WIDTHS = [1280, 1279, 1024, 768, 767, 700, 390];
+const LARGE_FONT_WIDTHS = [2048, 1024, 768];
+const HEADING_WINDOW_HEIGHT = 1600;
+const ANY_WIDTH: Readonly<Record<string, number>> = {};
+const KEY_ON_A_PHONE: Readonly<Record<string, number>> = { key: 88 };
 const HEADING_PHONE_WIDTH = 390;
-const SORTED_NAME_LACKS: Readonly<Record<string, number>> = { backlog: 8 };
 const TABLES_WITH_HEADINGS = [
   {
     columns: ["order", "title", "owner", "in-flight", "waiting", "backlog", "newest"],
     funnels: ["order", "title", "owner", "newest"],
     path: "/priorities",
-    phone: { columns: ["order", "title"], funnels: ["title"] },
+    phone: { columns: ["order", "title"], funnels: ["title"], widths: ANY_WIDTH },
     row: "Heading row",
     sort: "p.sort",
   },
@@ -2025,7 +2165,7 @@ const TABLES_WITH_HEADINGS = [
     columns: ISSUE_HEADINGS,
     funnels: ISSUE_HEADINGS,
     path: "/projects/CORE/issues",
-    phone: { columns: ["title"], funnels: ["title"] },
+    phone: { columns: ["key", "title"], funnels: ["key", "title"], widths: KEY_ON_A_PHONE },
     row: "Heading issue",
     sort: "sort",
   },
@@ -2036,12 +2176,33 @@ function headingFaults(
   asked: {
     readonly columns: readonly string[];
     readonly funnels: readonly string[];
-    readonly lacks: Readonly<Record<string, number>>;
     readonly touch: boolean;
+    readonly widths: Readonly<Record<string, number>>;
   }
 ): Promise<string[]> {
-  return page.evaluate(({ columns, funnels, lacks, touch }) => {
+  return page.evaluate(({ columns, funnels, touch, widths }) => {
     const faults: string[] = [];
+    for (const [column, width] of Object.entries(widths)) {
+      const heading = document.querySelector<HTMLTableCellElement>(`th[data-column="${column}"]`);
+      const value = document.querySelector<HTMLElement>(
+        `tr[data-issue-row] > :nth-child(${(heading?.cellIndex ?? -1) + 1}) > *`
+      );
+      if (!heading || !value?.parentElement) {
+        faults.push(`${column}: no value`);
+        continue;
+      }
+      const edges = getComputedStyle(value.parentElement);
+      value.style.width = "max-content";
+      const need =
+        value.getBoundingClientRect().width +
+        Number.parseFloat(edges.borderLeftWidth) +
+        Number.parseFloat(edges.paddingLeft) +
+        Number.parseFloat(edges.paddingRight);
+      value.style.width = "";
+      const drawn = heading.getBoundingClientRect().width;
+      const expected = Math.max(width, Math.ceil(need));
+      if (drawn !== expected) faults.push(`${column}: ${drawn} px wide, not ${expected}`);
+    }
     const middle = ({ left, right }: { left: number; right: number }) => (left + right) / 2;
     const show = (control: Element) => {
       const heading = control.closest("th");
@@ -2066,7 +2227,7 @@ function headingFaults(
         continue;
       }
       const short = words.scrollWidth - words.clientWidth;
-      if (short > (lacks[column] ?? 0)) faults.push(`${column}: its name lacks ${short} px`);
+      if (short > 0) faults.push(`${column}: its name lacks ${short} px`);
       const reach = (control: Element, points: readonly (readonly [number, number])[]) =>
         points.every(([x, y]) => control.contains(document.elementFromPoint(x, y)));
       const finger = (control: Element) => {
@@ -2102,9 +2263,14 @@ function headingFaults(
   }, asked);
 }
 
-for (const touch of [true, false]) {
-  // SLOW(>=2s): four page loads, each read in seven widths.
-  test(`${touch ? "by touch" : "with a mouse"}, from 390 to 1280 px, sorted or not, each heading of Priorities and of the issues table shows its whole name and its whole funnel${touch ? ", and a finger has 44 px of its own on each of its buttons" : ""}`, async ({
+for (const { font, touch, widths } of [
+  { font: 16, touch: true, widths: HEADING_WIDTHS },
+  { font: 16, touch: false, widths: HEADING_WIDTHS },
+  { font: 24, touch: true, widths: [...LARGE_FONT_WIDTHS, HEADING_PHONE_WIDTH] },
+  { font: 32, touch: false, widths: LARGE_FONT_WIDTHS },
+]) {
+  // SLOW(>=2s): four page loads, each read in three to seven widths.
+  test(`${touch ? "by touch" : "with a mouse"}, with a font of ${font} px, sorted or not, each heading of Priorities and of the issues table shows its whole name and its whole funnel${touch ? ", and a finger has 44 px of its own on each of its buttons" : ""}`, async ({
     browser,
   }) => {
     await createPriority({ owner: "alice", title: "Heading row" });
@@ -2113,18 +2279,18 @@ for (const touch of [true, false]) {
     const context = await asUser(browser, "alice", { hasTouch: touch });
     try {
       const page = await context.newPage();
+      await setDefaultFont(page, font);
       for (const { columns, funnels, path, phone, row, sort } of TABLES_WITH_HEADINGS)
         for (const by of [[], columns]) {
-          await page.setViewportSize({ height: 844, width: 1280 });
+          await page.setViewportSize({ height: HEADING_WINDOW_HEIGHT, width: 1280 });
           await page.goto(`${path}?${sort}=${by.join(",")}`);
           await expect(page.getByRole("link", { name: row }).first()).toBeVisible();
           await expect(page.locator("th[aria-sort]")).toHaveCount(by.length);
-          for (const width of HEADING_WIDTHS) {
-            await page.setViewportSize({ height: 844, width });
+          for (const width of widths) {
+            await page.setViewportSize({ height: HEADING_WINDOW_HEIGHT, width });
             await nextFrames(page);
             const faults = await headingFaults(page, {
-              ...(width === HEADING_PHONE_WIDTH ? phone : { columns, funnels }),
-              lacks: by.length === 0 ? {} : SORTED_NAME_LACKS,
+              ...(width === HEADING_PHONE_WIDTH ? phone : { columns, funnels, widths: ANY_WIDTH }),
               touch,
             });
             expect.soft(faults, `${path} at ${width} px, sorted by [${by.join(", ")}]`).toEqual([]);

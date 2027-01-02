@@ -183,8 +183,11 @@ func (w *Writer) sync(ctx context.Context) (envoybus.PrivateProjectsSync, error)
 	for _, key := range result.Put {
 		listed[key] = projects[key].Newest
 	}
+	for _, key := range result.Lost {
+		delete(listed, key)
+	}
 	w.logKeys(result)
-	if err == nil && result.Marked {
+	if result.Marked && (err == nil || result.RewritesFailed) {
 		w.tellListed(listed)
 	}
 	return result, err
@@ -206,7 +209,7 @@ func (w *Writer) logKeys(result envoybus.PrivateProjectsSync) {
 	for _, key := range result.Rewritten {
 		w.logger().Info("dispatch: wrote a project's entry in the private-projects bucket again as it stood, since the leader of the bucket's stream did not give it or Dispatch had not written its deletion", "project", key)
 	}
-	if !result.Compared {
+	if !result.Compared && !result.Overtaken {
 		return
 	}
 	for _, key := range result.Refused {

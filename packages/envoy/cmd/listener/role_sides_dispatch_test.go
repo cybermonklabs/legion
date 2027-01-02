@@ -82,11 +82,11 @@ func TestADispatchAtItsListenerHearsTryAgainForEachRoleThatTheListenerDoesNotSer
 				}
 			}
 			byEndpoint := map[string][]string{}
-			_, answer, err := sessionRoles(rig.deps, listenerwire.SessionsRolesRequest{RequestID: "row-23"})
+			_, answer, err := sessionRoles(t.Context(), rig.deps, listenerwire.SessionsRolesRequest{RequestID: "row-23"})
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, session := range answer.(listenerwire.SessionsRolesAnswer).Sessions {
+			for _, session := range answer.(listenerwire.SessionsRolesAnswer).Registered {
 				byEndpoint[session.SessionID] = slices.Sorted(slices.Values(session.Roles))
 			}
 			if !maps.EqualFunc(byEndpoint, want, slices.Equal) {

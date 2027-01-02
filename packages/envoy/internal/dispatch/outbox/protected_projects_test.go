@@ -91,8 +91,8 @@ func TestOnlyACopyForOneAgentOrOneRoleNamesTheHiddenProjects(t *testing.T) {
 			chooseThread(t, database, root, "follower", true)
 			reply := seedThreadComment(t, database, "T-1", "", alice, &root)
 			broker := events.NewBroker()
-			if test.recorded {
-				broker.RecordRecipients()
+			if !test.recorded {
+				broker.LeaveRecipients()
 			}
 			event := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: reply, ReplyTo: &root})
 			setStoredEvent(t, database, event.ID, test.keys)
@@ -107,13 +107,12 @@ func TestOnlyACopyForOneAgentOrOneRoleNamesTheHiddenProjects(t *testing.T) {
 				t.Fatalf("scan the batch: %v", err)
 			}
 			sent := payloadsByTopic(publisher)
-			onIssue := sent[contracts.LegacyDispatchIssueSubject("T-1", event.Type)]
+			onIssue := sent[contracts.DispatchIssueSubject("TT", "T-1", event.Type)]
 			if onIssue == "" || strings.Contains(onIssue, "protected_projects") || strings.Contains(onIssue, "payload_omitted") != test.small {
 				t.Fatalf("the issue's subject took %q, want the event with its payload left out %t and without the hidden projects", onIssue, test.small)
 			}
 			with := func(members string) string { return strings.TrimSuffix(onIssue, "}") + members + "}" }
 			for topic, want := range map[string]string{
-				contracts.DispatchIssueSubject("TT", "T-1", event.Type): onIssue,
 				roleTopic:                                with(test.member),
 				contracts.LegacyAgentSubject("follower"): with(`,"follows_thread":true` + test.member),
 			} {
@@ -144,7 +143,7 @@ func TestAReferenceToAHiddenItemLeavesNoKeyInTheFrame(t *testing.T) {
 		t.Fatalf("scan the batch: %v", err)
 	}
 	sent := payloadsByTopic(publisher)
-	onIssue := sent[contracts.LegacyDispatchIssueSubject("T-1", event.Type)]
+	onIssue := sent[contracts.DispatchIssueSubject("TT", "T-1", event.Type)]
 	if onIssue == "" || strings.Contains(onIssue, "OTHER") {
 		t.Errorf("the issue's subject took %q, want the event without the key of the other project", onIssue)
 	}

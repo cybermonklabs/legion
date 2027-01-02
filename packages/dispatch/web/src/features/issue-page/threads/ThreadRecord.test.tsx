@@ -1,5 +1,11 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
-import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type {
+  Comment,
+  CommentThreadPage,
+  CommentWithTrees,
+  Message,
+  MessageThreadPage,
+} from "@legion/contracts";
 import { QueryObserver } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for a key pressed during an IME composition or, as Safari sends it, just after one.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -33,7 +39,6 @@ import {
 import { sentRequest, stopSend } from "../../../__tests__/stop-late-write";
 import { api } from "../../../api/client";
 import { DispatchQueryClient } from "../../../api/query-client";
-import type { Comment, CommentWithTrees, Message } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { ASK_DECLINE_WORDS } from "../../ask-body/ask-body-words";
@@ -1205,8 +1210,13 @@ describe("a mention that could not be delivered", () => {
       const window = stubWindow(1440);
       answerThreads(pages);
       answerRequests(
-        http.get("/api/v1/agents/known", () =>
-          Response.json({ sessions: [{ session_id: MARLIN.session, title: MARLIN.title }] })
+        http.get("/api/v2/known-sessions", () =>
+          Response.json({
+            items: [{ session_id: MARLIN.session, title: MARLIN.title }],
+            limit: 100,
+            offset: 0,
+            total: 1,
+          })
         )
       );
       const drawn = drawThreads(threadsAt(root));

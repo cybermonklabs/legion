@@ -10,7 +10,26 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { CommentThreadPage } from "@legion/contracts";
+import type {
+  Actor,
+  Agent,
+  Artifact,
+  Ask,
+  Comment,
+  CommentDelivery,
+  CommentThreadPage,
+  DispatchEvent,
+  DisplayTree,
+  Handoff,
+  IssueAskRow,
+  IssueAskThreadRow,
+  IssueReferenceSummary,
+  Message,
+  MessageDelivery,
+  MessageRead,
+  UserIssueState,
+  UserState,
+} from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import {
@@ -64,30 +83,13 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
-import { accessSensitiveReads } from "../../api/event-refresh";
+import { lostConnectionReads } from "../../api/event-refresh";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { askThreadQuery, userStateQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
-import type {
-  Actor,
-  Agent,
-  Artifact,
-  Ask,
-  Comment,
-  CommentDelivery,
-  DispatchEvent,
-  DisplayTree,
-  Handoff,
-  IssueAskRow,
-  IssueAskThreadRow,
-  IssueReferenceSummary,
-  Message,
-  MessageDelivery,
-  MessageRead,
-  UserIssueState,
-  UserState,
-} from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { useDocumentQuoteReply } from "../doc/document-quote";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -101,10 +103,8 @@ import { DESKTOP_WIDTH, PHONE_WIDTH, specArtifact, stubViewport } from "../margi
 import { LOST_ACCEPT_WORDS } from "../margin/useCommentActionQueue";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as postBody from "../refs/PostBody";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { ConversationTab } from "./ConversationTab";
 import { conversationCommentsQuery } from "./conversation-comments";
 import { answeredWithErrorGuidance, duplicateText, safeRetryGuidance } from "./delivery";
@@ -582,6 +582,7 @@ test.each([
   const user = userEvent.setup();
   const stub = stubLists({ messages: [thread(message("message-1", { body: "Agent message" }))] });
   const client = quoteViewerClient();
+  client.setQueryData(userStateQuery().queryKey, { "CORE-1": issueState() });
   const oldDraft = "Draft intended for the agent";
   const quote = "> Change the audit order\n>\n> [Source document](dispatch://CORE-1/spec)\n\n";
   const quotedDraft = pending ? quote + quote : quote;
@@ -1095,11 +1096,11 @@ test("a mention's delivery line links its session only once the delivery found i
       }),
     ],
   });
-  const known = stubKnownSessions(async (sessions) => ({
-    sessions: sessions
+  const known = stubKnownSessions(async (sessions) =>
+    sessions
       .filter((session) => session === "recorded")
-      .map((session) => ({ session_id: session, title: null })),
-  }));
+      .map((session) => ({ session_id: session, title: null }))
+  );
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
   try {
     const list = await screen.findByRole("list", { name: "Mention deliveries" });
@@ -1138,11 +1139,11 @@ test("a delivery line links a session Dispatch has a record of while the agent l
     ],
   });
   answerRegistry(new Error("the listener is down"));
-  const known = stubKnownSessions(async (sessions) => ({
-    sessions: sessions
+  const known = stubKnownSessions(async (sessions) =>
+    sessions
       .filter((session) => session === "recorded")
-      .map((session) => ({ session_id: session, title: null })),
-  }));
+      .map((session) => ({ session_id: session, title: null }))
+  );
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
   try {
     const list = await screen.findByRole("list", { name: "Mention deliveries" });
@@ -1599,6 +1600,7 @@ test("showing a hidden Conversation after losing handoff access reads only the n
     const ask = id === near.id ? near : far;
     return { ask, ...ask.thread };
   });
+  const getMyState = spyOn(api, "getMyState").mockResolvedValue({ "CORE-1": issueState() });
   const client = newQueryClient();
   setPageHidden(true);
   const view = render(tab({ "CORE-1": issueState() }, true, client));
@@ -1610,7 +1612,7 @@ test("showing a hidden Conversation after losing handoff access reads only the n
 
     stub.lists.handoffs = [];
     await act(async () => {
-      refreshQueries(client, accessSensitiveReads);
+      refreshQueries(client, lostConnectionReads);
       refreshQueries(client);
     });
     expect(client.getQueryData(["handoffs", "CORE-1"])).toBeUndefined();
@@ -1637,6 +1639,7 @@ test("showing a hidden Conversation after losing handoff access reads only the n
     view.unmount();
     client.clear();
     setPageHidden(false);
+    getMyState.mockRestore();
     getAsk.mockRestore();
     stub.restore();
     viewport.restore();
@@ -1660,7 +1663,7 @@ test("a reopened Conversation draws its comments while a discarded handoff list 
     await user.click(await screen.findByRole("button", { name: "Retry loading the handoffs" }));
     await screen.findByText("implement handoff, version 1");
     view.unmount();
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     expect(client.getQueryData(handoffsKey)).toBeUndefined();
     expect(client.getQueryState(handoffsKey)?.errorUpdateCount).toBe(0);
 
@@ -1691,7 +1694,7 @@ test("a Conversation with only a handoff waits for its new list before saying it
     const handoffName = "implement handoff, version 1";
     await screen.findByText(handoffName);
     setPageHidden(true);
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     await waitFor(() => expect(screen.queryByText(handoffName)).not.toBeInTheDocument());
     expect(screen.queryByText("No conversations yet.")).not.toBeInTheDocument();
     stub.lists.handoffs = [];
@@ -1780,7 +1783,7 @@ test("a handoff card opened after the connection was lost shows the fields read 
     await screen.findByText("Read before");
 
     stub.lists.handoffs = [{ ...record, body: '{"summary":"Read again"}' }];
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     await waitFor(() => expect(screen.queryByText("Read before")).not.toBeInTheDocument());
     await user.click(await screen.findByRole("button", { name: "Show fields" }));
     expect(await screen.findByText("Read again")).toBeInTheDocument();
@@ -4244,6 +4247,40 @@ test("a comment-delivery retry disables when the target no longer advertises the
   }
 });
 
+test("a comment-delivery retry stays offered when the target is known by its record alone and lists no capabilities", async () => {
+  const stub = stubLists({
+    agents: [{ ...agent("worker-session", "Worker"), from_record: true, state: "unresponsive" }],
+    comments: [
+      comment("comment-1", {
+        body: "@Worker take a look",
+        deliveries: [mentionAttempt({ error: `${NO_LIVE_SESSION} worker` })],
+        mentions: [
+          { delivery: "steer", session_id: "worker-session", target: "session:worker-session" },
+        ],
+      }),
+    ],
+  });
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+
+  try {
+    await screen.findByText(new RegExp(`${NO_LIVE_SESSION} worker`));
+    await waitFor(() =>
+      expect(
+        queryClient.getQueriesData({ queryKey: ["agent-states"] }).map(([, rows]) => rows)
+      ).toContainEqual([
+        expect.objectContaining({ from_record: true, session_id: "worker-session" }),
+      ])
+    );
+    await act(async () => {});
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText(/no longer supports Send/)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("a change of the delivery targets' rows draws no text of a targeted message or its replies", async () => {
   const stub = stubLists({
@@ -4986,7 +5023,7 @@ test("while the handoffs are read again, and after that read failed, an older co
     await screen.findByText("implement handoff, version 1");
     const again = Promise.withResolvers<Handoff[]>();
     listHandoffs.mockImplementation(() => again.promise);
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     await waitFor(() => expect(screen.queryByText("implement handoff, version 1")).toBeNull());
     await dwellOnFakeClock(viewport, card("comment:comment-1"));
     expect(putIssueState).not.toHaveBeenCalled();

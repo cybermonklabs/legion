@@ -15,6 +15,7 @@ import (
 // carry the deny digest of the render before the component writes the name into it, so the barrier
 // read finds its pods on the file only where the name leaves that digest as it was.
 func TestFileEntryChangesNoAnswerOfTheReads(t *testing.T) {
+	t.Parallel()
 	named := func(t *testing.T, text string) string {
 		t.Helper()
 		file, err := natslayout.WithFileEntry(hubConfigMap, []byte(text))
@@ -53,6 +54,7 @@ func TestFileEntryChangesNoAnswerOfTheReads(t *testing.T) {
 // render is one, or both are, each read answers as it does for the same files without the name: the
 // barrier read refuses the hub's file, and the step read the expected render.
 func TestFileEntryOfAFileWithAccountsAndNoLevel(t *testing.T) {
+	t.Parallel()
 	named := func(text string) string {
 		file, err := natslayout.WithFileEntry(hubConfigMap, []byte(text))
 		require.NoError(t, err)

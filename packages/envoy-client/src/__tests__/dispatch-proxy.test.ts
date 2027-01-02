@@ -18,7 +18,7 @@ import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { spendsEachProof } from "../../test/spent-proofs";
 import { bearerCredential } from "../bearer";
 import { cliRefusals, runDispatchCli } from "../dispatch-cli";
-import { commandName, retiredCommand } from "../dispatch-command";
+import { commandName, commandNamePattern, retiredCommand } from "../dispatch-command";
 import { DispatchClient } from "../dispatch-http";
 import { brokerStandIns } from "./broker-stand-ins";
 import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-calls";
@@ -65,9 +65,16 @@ const AMBIGUOUS_401 = '{"code":"NO_IDENTITY","code":"BROKER_TOKEN_NOT_ACTIVE"}';
 const BROKER_REFUSAL = "no entry lists the account this token names";
 
 const COMMANDS = new Set(dispatchToolSpecs.map((spec) => commandName(spec.name)));
+const ISSUE_PATCH_COMMANDS = [
+  "issue-update",
+  "issue blocker add",
+  "issue blocker remove",
+  "milestone",
+];
 
 const COMMENTS = "/api/v2/issues/DSP-1/comments";
 const COMMENTS_V1 = "/api/v1/issues/DSP-1/comments";
+const SOURCE_MAP = "/assets/index-DLtac49P.js.map";
 const BLOB_PATH = "/api/v1/artifacts/a-1/versions/1";
 const DEAD_FIRST = "/api/v1/dead-first";
 const BLOB_BYTES = 1024 * 1024 + 7;
@@ -113,7 +120,7 @@ type Environment = Record<string, string | undefined>;
 
 function podProxyEnvironment(brokerUrl: string, dispatchUrl: string): Environment {
   return {
-    PATH: process.env.PATH,
+    PATH: process.env["PATH"],
     ...podEnvironment(brokerUrl, dispatchUrl),
     ...bunCacheOff,
     DISPATCH_HOST: "omp",
@@ -448,7 +455,7 @@ function refusalOf(answer: Answer): { readonly code: string; readonly error: str
 }
 
 function namedCommands(text: string): string[] {
-  return [...text.matchAll(/\bdispatch ([a-z][a-z-]*)/g)]
+  return [...text.matchAll(new RegExp(`\\bdispatch (${commandNamePattern(" ")})`, "g"))]
     .map((match) => match[1] ?? "")
     .filter((word) => COMMANDS.has(word));
 }
@@ -489,7 +496,7 @@ function standInBroker(first: BrokerAnswer) {
     hostname: "127.0.0.1",
     fetch: async (request) => {
       const form = new URLSearchParams(await request.text());
-      const jwk = jwtPart(request.headers.get("DPoP") ?? "", 0).jwk;
+      const jwk = jwtPart(request.headers.get("DPoP") ?? "", 0)["jwk"];
       const answer = broker.answer;
       if (answer.kind === "unavailable") {
         broker.trades.push({ form, jwk, status: 503, token: undefined, at: Date.now() });
@@ -563,7 +570,7 @@ function standInDispatch() {
   let url = "";
   const answerTo = (method: string, path: string, headers: Record<string, string>): Response => {
     if (path === DEAD_FIRST) {
-      const token = (headers.authorization ?? "").replace(/^DPoP /, "");
+      const token = (headers["authorization"] ?? "").replace(/^DPoP /, "");
       deadPresented.push(token);
       if (deadPresented.length === 1 || token === deadPresented[0]) {
         return Response.json(DEAD, { status: 401 });
@@ -913,10 +920,10 @@ test("trades once for 500 requests under a token that lives an hour, for the ses
   expect(broker.trades[0]?.form.get("session")).toBe(SESSION);
   expect(dispatch.received).toHaveLength(500);
   const token = broker.trades[0]?.token ?? "no trade";
-  expect(new Set(dispatch.received.map((asked) => asked.headers.authorization))).toEqual(
+  expect(new Set(dispatch.received.map((asked) => asked.headers["authorization"]))).toEqual(
     new Set([`DPoP ${token}`])
   );
-  const jtis = dispatch.received.map((asked) => jwtPart(asked.headers.dpop ?? "", 1).jti);
+  const jtis = dispatch.received.map((asked) => jwtPart(asked.headers["dpop"] ?? "", 1)["jti"]);
   expect(new Set(jtis).size).toBe(500);
 
   const { code, stderr } = await finish(run);
@@ -969,22 +976,22 @@ test("sends a GET under /api/ with its method, path, query and end-to-end header
   expect(asked?.path).toBe("/api/v1/issues");
   expect(asked?.query).toBe("?project=DSP&limit=2");
   const headers = asked?.headers ?? {};
-  expect(headers.accept).toBe("application/json");
+  expect(headers["accept"]).toBe("application/json");
   expect(headers["user-agent"]).toBe("work-cost/1");
   expect(headers["x-tool-header"]).toBe("kept");
   expect(headers["if-none-match"]).toBe('"v0"');
   expect(headers["accept-encoding"]).toBe("identity");
-  expect(headers.authorization).toBe(`DPoP ${token}`);
-  const proof = headers.dpop ?? "";
+  expect(headers["authorization"]).toBe(`DPoP ${token}`);
+  const proof = headers["dpop"] ?? "";
   expect(proof).not.toBe(toolProof);
-  expect(jwtPart(proof, 0).jwk).toEqual(broker.trades[0]?.jwk);
+  expect(jwtPart(proof, 0)["jwk"]).toEqual(broker.trades[0]?.jwk);
   const claims = jwtPart(proof, 1);
-  expect(claims.htm).toBe("GET");
-  expect(claims.htu).toBe(`${dispatch.url}/api/v1/issues`);
-  expect(claims.ath).toBe(accessTokenHash(token));
-  expect(typeof claims.jti).toBe("string");
-  expect(jwtPart(second?.headers.dpop ?? "", 1).jti).not.toBe(claims.jti);
-  expect(headers.host).toBe(`127.0.0.1:${dispatch.port}`);
+  expect(claims["htm"]).toBe("GET");
+  expect(claims["htu"]).toBe(`${dispatch.url}/api/v1/issues`);
+  expect(claims["ath"]).toBe(accessTokenHash(token));
+  expect(typeof claims["jti"]).toBe("string");
+  expect(jwtPart(second?.headers["dpop"] ?? "", 1)["jti"]).not.toBe(claims["jti"]);
+  expect(headers["host"]).toBe(`127.0.0.1:${dispatch.port}`);
   for (const name of [
     "x-hop",
     "keep-alive",
@@ -995,7 +1002,7 @@ test("sends a GET under /api/ with its method, path, query and end-to-end header
   ]) {
     expect(headers[name], name).toBeUndefined();
   }
-  expect((headers.connection ?? "").toLowerCase()).not.toContain("x-hop");
+  expect((headers["connection"] ?? "").toLowerCase()).not.toContain("x-hop");
   const sent = JSON.stringify(dispatch.received.map((request) => request.headers));
   for (const secret of [toolBearer, toolProof, proxyBasic]) expect(sent).not.toContain(secret);
   expect(broker.trades[0]?.form.get("session")).toBe(SESSION);
@@ -1023,13 +1030,13 @@ test("sends GET /metrics, with and without a query, with the broker token and a 
   ]);
   const token = broker.tokens()[0] ?? "no trade";
   const jtis = dispatch.received.map((asked) => {
-    expect(asked.headers.authorization).toBe(`DPoP ${token}`);
-    const claims = jwtPart(asked.headers.dpop ?? "", 1);
-    expect(claims.htm).toBe("GET");
-    expect(claims.htu).toBe(`${dispatch.url}/metrics`);
-    expect(claims.ath).toBe(accessTokenHash(token));
-    expect(typeof claims.jti).toBe("string");
-    return claims.jti;
+    expect(asked.headers["authorization"]).toBe(`DPoP ${token}`);
+    const claims = jwtPart(asked.headers["dpop"] ?? "", 1);
+    expect(claims["htm"]).toBe("GET");
+    expect(claims["htu"]).toBe(`${dispatch.url}/metrics`);
+    expect(claims["ath"]).toBe(accessTokenHash(token));
+    expect(typeof claims["jti"]).toBe("string");
+    return claims["jti"];
   });
   expect(jtis[0]).not.toBe(jtis[1]);
   expect((await finish(run)).code).toBe(0);
@@ -1112,13 +1119,13 @@ test("sends a comment POST that carries an Idempotency-Key, with its body and th
     expect(asked.body.equals(Buffer.from(body))).toBe(true);
     expect(asked.headers["idempotency-key"]).toBe(keys[index] ?? "");
     expect(asked.headers["content-type"]).toBe("application/json");
-    expect(asked.headers.authorization).toBe(`DPoP ${token}`);
-    const claims = jwtPart(asked.headers.dpop ?? "", 1);
-    expect(claims.htm).toBe("POST");
-    expect(claims.htu).toBe(`${dispatch.url}${paths[index]}`);
-    expect(claims.ath).toBe(accessTokenHash(token));
+    expect(asked.headers["authorization"]).toBe(`DPoP ${token}`);
+    const claims = jwtPart(asked.headers["dpop"] ?? "", 1);
+    expect(claims["htm"]).toBe("POST");
+    expect(claims["htu"]).toBe(`${dispatch.url}${paths[index]}`);
+    expect(claims["ath"]).toBe(accessTokenHash(token));
   }
-  const jtis = dispatch.received.map((asked) => jwtPart(asked.headers.dpop ?? "", 1).jti);
+  const jtis = dispatch.received.map((asked) => jwtPart(asked.headers["dpop"] ?? "", 1)["jti"]);
   expect(new Set(jtis).size).toBe(2);
 
   expect((await finish(run)).code).toBe(0);
@@ -1240,6 +1247,7 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
     rawGet("/api/v1/issues?project=DSP&q=a%2Fb"),
     rawGet("/api/@evil.example/v1?next=//evil.example/x&at=user@evil.example"),
     rawGet("/metrics"),
+    rawGet(SOURCE_MAP),
     keyedComment(COMMENTS),
     keyedComment(COMMENTS_V1),
   ];
@@ -1250,12 +1258,13 @@ test("sends each target under the path of the Dispatch URL to that server, an @ 
     ["GET", "/dispatch/api/v1/issues", "?project=DSP&q=a%2Fb"],
     ["GET", "/dispatch/api/@evil.example/v1", "?next=//evil.example/x&at=user@evil.example"],
     ["GET", "/dispatch/metrics", ""],
+    ["GET", `/dispatch${SOURCE_MAP}`, ""],
     ["POST", `/dispatch${COMMENTS}`, ""],
     ["POST", `/dispatch${COMMENTS_V1}`, ""],
   ]);
   for (const asked of dispatch.received) {
-    expect(asked.headers.host).toBe(`127.0.0.1:${dispatch.port}`);
-    expect(jwtPart(asked.headers.dpop ?? "", 1).htu).toBe(`${dispatch.url}${asked.path}`);
+    expect(asked.headers["host"]).toBe(`127.0.0.1:${dispatch.port}`);
+    expect(jwtPart(asked.headers["dpop"] ?? "", 1)["htu"]).toBe(`${dispatch.url}${asked.path}`);
   }
 
   const refused = [
@@ -1292,9 +1301,9 @@ test("gives back a 302 as it is and follows no redirect", async () => {
   const here = await viaSocket(run.socket, "/api/v1/moved-here");
 
   expect(away.status).toBe(302);
-  expect(away.headers.location).toBe("http://elsewhere.invalid/x");
+  expect(away.headers["location"]).toBe("http://elsewhere.invalid/x");
   expect(here.status).toBe(302);
-  expect(here.headers.location).toBe(`${dispatch.url}/api/v1/issues`);
+  expect(here.headers["location"]).toBe(`${dispatch.url}/api/v1/issues`);
   expect(dispatch.received.map((asked) => asked.path)).toEqual([
     "/api/v1/moved",
     "/api/v1/moved-here",
@@ -1312,7 +1321,7 @@ test("gives back the status, the end-to-end headers and a binary body of 1 MiB a
   expect(blob.status).toBe(200);
   expect(blob.headers["content-type"]).toBe("application/octet-stream");
   expect(blob.headers["content-disposition"]).toBe('attachment; filename="blob.bin"');
-  expect(blob.headers.etag).toBe('"v1"');
+  expect(blob.headers["etag"]).toBe('"v1"');
   expect(blob.headers["x-dispatch-test"]).toBe("kept");
   expect(blob.body.length).toBe(BLOB_BYTES);
   expect(blob.body.equals(dispatch.blob)).toBe(true);
@@ -1879,7 +1888,7 @@ test("drops a token Dispatch answers 401 BROKER_TOKEN_NOT_ACTIVE for, trades onc
   expect(JSON.parse(answer.body.toString("utf8"))).toEqual({ served: true });
   const tokens = broker.tokens();
   expect(tokens).toHaveLength(2);
-  expect(dispatch.received.map((asked) => [asked.path, asked.headers.authorization])).toEqual([
+  expect(dispatch.received.map((asked) => [asked.path, asked.headers["authorization"]])).toEqual([
     [DEAD_FIRST, `DPoP ${tokens[0]}`],
     [DEAD_FIRST, `DPoP ${tokens[1]}`],
   ]);
@@ -2029,7 +2038,7 @@ test("goes on with the live token when its renewal fails", async () => {
   expect(broker.trades.some((trade) => trade.status === 503)).toBe(true);
   const tokens = broker.tokens();
   expect(tokens).toHaveLength(1);
-  expect(dispatch.received.map((asked) => asked.headers.authorization)).toEqual(
+  expect(dispatch.received.map((asked) => asked.headers["authorization"])).toEqual(
     Array.from({ length: 5 }, () => `DPoP ${tokens[0]}`)
   );
   const { code, stderr } = await finish(run);
@@ -2085,7 +2094,7 @@ test("answers 502 PROXY_DISPATCH_UNREACHABLE, and not a 401, for a GET whose kep
 interface RefusedRequest {
   readonly what: string;
   readonly send: (socket: string) => Promise<Answer>;
-  readonly names?: string;
+  readonly names?: string | readonly string[];
   readonly bodiless?: boolean;
   readonly says?: string;
 }
@@ -2146,6 +2155,29 @@ function refusedRequests(): readonly RefusedRequest[] {
     { what: "GET /healthz", send: sent("GET", "/healthz"), names: "api" },
     { what: "GET /", send: sent("GET", "/"), names: "api" },
     { what: "GET /apix", send: sent("GET", "/apix"), names: "api" },
+    ...[
+      "/assets/index-DLtac49P.js",
+      "/assets/index-DLtac49P.css.map",
+      "/assets/index-DLtac49P.map",
+      "/assets/index-DLtac49P.js.map/",
+      "/assets/index-DLtac49P.js.map.gz",
+      "/assets/.js.map",
+      "/assets/x/index-DLtac49P.js.map",
+      "/assets//index-DLtac49P.js.map",
+      "/assets/x%2Findex-DLtac49P.js.map",
+      "/assets/x%2findex-DLtac49P.js.map",
+      "/assets/..%2Findex-DLtac49P.js.map",
+      "/assets/../index-DLtac49P.js.map",
+      "/assets/../assets/index-DLtac49P.js.map",
+      "/assets/%2e%2e/assets/index-DLtac49P.js.map",
+      "/source-maps/index-DLtac49P.js.map",
+      "/x/assets/index-DLtac49P.js.map",
+    ].map((path) => ({ what: `GET ${path}`, send: written(rawGet(path)), names: "api" })),
+    ...["POST", "PUT", "PATCH", "DELETE"].map((method) => ({
+      what: `${method} ${SOURCE_MAP} with an Idempotency-Key`,
+      send: sent(method, SOURCE_MAP, keyed(), body),
+    })),
+    { what: `HEAD ${SOURCE_MAP}`, send: sent("HEAD", SOURCE_MAP), bodiless: true },
     { what: "HEAD /api/v1/issues", send: sent("HEAD", "/api/v1/issues"), bodiless: true },
     {
       what: "PUT /api/v1/issues/DSP-1",
@@ -2156,6 +2188,21 @@ function refusedRequests(): readonly RefusedRequest[] {
       what: "PATCH /api/v1/issues/DSP-1",
       send: sent("PATCH", "/api/v1/issues/DSP-1", json, JSON.stringify({ title: "Renamed" })),
       names: "issue-update",
+    },
+    {
+      what: "PATCH /api/v2/issues/DSP-1 with a title",
+      send: sent("PATCH", "/api/v2/issues/DSP-1", json, JSON.stringify({ title: "Renamed" })),
+      names: ISSUE_PATCH_COMMANDS,
+    },
+    {
+      what: "PATCH /api/v2/issues/DSP-1 with a milestone",
+      send: sent(
+        "PATCH",
+        "/api/v2/issues/DSP-1",
+        keyed(),
+        JSON.stringify({ milestones: { "first-eval": { name: "First evaluation" } } })
+      ),
+      names: ISSUE_PATCH_COMMANDS,
     },
     {
       what: "DELETE /api/v1/issues/DSP-1",
@@ -2277,11 +2324,12 @@ test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names th
     expect({ what, code }).toEqual({ what, code: "PROXY_METHOD_REFUSED" });
     expect(error, what).toContain("/api/");
     expect(error, what).toContain("/metrics");
+    expect(error, what).toContain("/assets/<name>.js.map");
     if (says !== undefined) expect(error, what).toContain(says);
     expect({ what, error, commands: namedCommands(error) }).toEqual({
       what,
       error,
-      commands: names === undefined ? [] : [names],
+      commands: names === undefined ? [] : [names].flat(),
     });
   }
 
@@ -2334,12 +2382,15 @@ async function clientWrites(): Promise<ClientWrite[]> {
 
 const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   issue: "issue",
-  updateIssue: "issue-update",
+  updateIssue: ISSUE_PATCH_COMMANDS,
   closeIssue: "issue-update",
-  changeIssueStatus: "issue-update",
-  dryRunStatusChange: "issue-update",
+  changeIssueStatus: ISSUE_PATCH_COMMANDS,
+  dryRunStatusChange: ISSUE_PATCH_COMMANDS,
   claimIssue: "claim",
   releaseIssueClaim: "claim",
+  compareAsk: "ask",
+  putMilestone: ISSUE_PATCH_COMMANDS,
+  removeMilestone: ISSUE_PATCH_COMMANDS,
   ask: "ask",
   artifactAsk: "ask",
   editAsk: "edit-ask",
@@ -2397,7 +2448,9 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   acceptCommentDelivery: "api",
   reportWorkflowRun: "api",
   reportUnsubscribeRequest: "api",
+  reportHeldMessages: "api",
   writePersonWait: "api",
+  recordCheckInReminder: "api",
 };
 
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
@@ -2454,6 +2507,33 @@ test("the refusal of a write at an old address of a dispatch command sends the r
   expect(dispatch.received).toEqual([]);
   await finish(run);
 });
+
+test("the refusal of a session move's reservation names the whole call of dispatch api that sends it, and no other internal write gets one", async () => {
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = standInDispatch();
+  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
+  const own = "/api/internal/session-moves/01a2bc51-bd73-7543-b1ba-33a9a14a88c2";
+  const writes: readonly (readonly [string, string, boolean])[] = [
+    ["POST", "/api/v2/session-moves", true],
+    ["PUT", own, true],
+    ["PATCH", own, false],
+    ["POST", own, false],
+    ["POST", "/api/v2/session-moves/assign", false],
+    ["PUT", "/api/internal/session-moves", false],
+  ];
+  for (const [method, target, sent] of writes) {
+    const answer = await viaSocket(run.socket, target, { method });
+    const { code, error } = refusalOf(answer);
+    expect({ status: answer.status, code }).toEqual({ status: 405, code: "PROXY_METHOD_REFUSED" });
+    expect(error, `${method} ${target}`).toContain(
+      sent
+        ? `dispatch api --method ${method} --path ${target} --body-file -`
+        : "no dispatch command sends it"
+    );
+  }
+  expect(dispatch.received).toEqual([]);
+  expect((await finish(run)).code).toBe(0);
+}, 20_000);
 
 test("the refusal of a write whose own command went sends the reader to dispatch api and names no such command", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });

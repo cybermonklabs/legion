@@ -1,25 +1,14 @@
 import type {
-  AskThreadPage,
-  AskThreadRow,
-  CommentThreadPage,
-  MessageThreadPage,
-} from "@legion/contracts";
-import type { ReferencedByRowsV2 } from "@legion/contracts/dispatch-api-v2";
-import { type InfiniteData, type QueryKey, replaceEqualDeep } from "@tanstack/react-query";
-
-import type { PostDeletion } from "../features/refs/post-marks";
-import { compareTimestamps, isTimestamp } from "../lib/timestamps";
-
-import { ApiError, ambiguousItems } from "./client";
-import { rowsOf } from "./event-refresh";
-import type { ReferenceTargetsAnswer } from "./queries";
-import type {
   Actor,
   Artifact,
+  ArtifactVersionBlob,
   ArtifactVersionContent,
   AskThread,
+  AskThreadPage,
+  AskThreadRow,
   CommentEventPayload,
   CommentRead,
+  CommentThreadPage,
   CommentWithTrees,
   DispatchEvent,
   DisplayTree,
@@ -30,20 +19,32 @@ import type {
   IssueReferencesAnswer,
   MessageEventPayload,
   MessageRead,
+  MessageThreadPage,
   MessageWithTrees,
   MyAnswerRow,
   MyAnswersResponse,
   MyRepliesResponse,
   MyReplyRow,
-  PageOfPersonNode,
-  PersonNode,
   ReferenceLink,
   ReferenceTarget,
   ReplyBlockWithTrees,
+  Version,
+} from "@legion/contracts";
+import type {
+  PageOfPersonNode,
+  PersonNode,
+  ReferencedByRowsV2,
   SearchResult,
   SearchResultsV2,
-  Version,
-} from "./types";
+} from "@legion/contracts/dispatch-api-v2";
+import { type InfiniteData, type QueryKey, replaceEqualDeep } from "@tanstack/react-query";
+
+import type { PostDeletion } from "../features/refs/post-marks";
+import { compareTimestamps, isTimestamp } from "../lib/timestamps";
+
+import { ApiError, ambiguousItems } from "./client";
+import { rowsOf } from "./event-refresh";
+import type { ReferenceTargetsAnswer } from "./queries";
 
 export type PostMark =
   | { readonly kind: "edited"; readonly at: string }
@@ -105,7 +106,7 @@ export function renamedVersionInIssue(
 }
 
 export function renamedVersionRead(
-  read: ArtifactVersionContent,
+  read: ArtifactVersionContent | ArtifactVersionBlob,
   post: CorrectedPost,
   queryKey: QueryKey
 ): ArtifactVersionContent | undefined {

@@ -13,7 +13,7 @@ import {
   positionMenuControl,
   registerMenuShortcut,
 } from "./editor-menu";
-import { insertHostOf } from "./file-insertion";
+import { insertMenusOf } from "./file-insertion";
 import { runTableAction, type TableItem, tableItems } from "./table-commands";
 
 const LABELS: Record<TableItem, string> = {
@@ -33,7 +33,7 @@ interface TableAnchor {
 }
 
 function caretTable(view: EditorView): TableAnchor | undefined {
-  if (view.isDestroyed || !view.editable || !insertHostOf(view)) return;
+  if (view.isDestroyed || !view.editable || !insertMenusOf(view)) return;
   const { $head, empty } = view.state.selection;
   if (!empty) return;
   let row: Element | undefined;
@@ -49,6 +49,7 @@ function caretTable(view: EditorView): TableAnchor | undefined {
       return;
     }
   }
+  return undefined;
 }
 
 interface OpenTable {
