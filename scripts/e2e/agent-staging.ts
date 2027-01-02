@@ -600,10 +600,10 @@ function savedIn(files: [string, string][]) {
     .filter(([path]) => !path.endsWith(".answer.json"))
     .map(([path, text]) => [path.replace(/\.json$/, ""), JSON.parse(text)] as const)
     .sort(([, one], [, other]) => Date.parse(one.saved_at) - Date.parse(other.saved_at))
-    .map(([path, { kind, key, attempt, launch, body }]) => {
+    .map(([path, { kind, key, attempt, launch, saved_at, body }]) => {
       const said = typeof body === "string" ? JSON.parse(body) : body;
       const answer = answers.get(path) ?? null;
-      return { kind, one: { key, attempt, launch, answer }, said };
+      return { kind, one: { key, attempt, launch, saved_at, answer }, said };
     });
   const of = (kind: string) => all.filter((each) => each.kind === kind);
   return {
@@ -1792,10 +1792,33 @@ async function selfTest() {
     ]),
     {
       reports: [
-        { key: "l", attempt: "a", launch: 2, facts: ["one\ntwo", "", "c1", 3], answer: null },
-        { key: "k", attempt: "a", launch: 1, facts: ["one\ntwo", "", "c1", 3], answer: "{}" },
+        {
+          key: "l",
+          attempt: "a",
+          launch: 2,
+          saved_at: "2027-01-01T00:00:01.4Z",
+          facts: ["one\ntwo", "", "c1", 3],
+          answer: null,
+        },
+        {
+          key: "k",
+          attempt: "a",
+          launch: 1,
+          saved_at: "2027-01-01T00:00:01.5Z",
+          facts: ["one\ntwo", "", "c1", 3],
+          answer: "{}",
+        },
       ],
-      waits: [{ key: "w", attempt: "a", launch: 2, answer: null, wait: { until: "x" } }],
+      waits: [
+        {
+          key: "w",
+          attempt: "a",
+          launch: 2,
+          saved_at: "2027-01-01T00:00:01.6Z",
+          answer: null,
+          wait: { until: "x" },
+        },
+      ],
     }
   );
 
