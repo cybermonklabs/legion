@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -332,7 +334,7 @@ func TestOther(t *testing.T) { Other() }
 	place := filepath.Base(t.TempDir()) + "-made"
 	files["m_test.go"] = strings.ReplaceAll(files["m_test.go"], "PLACE", place)
 	t.Cleanup(func() { _ = os.Remove("/dev/shm/" + place) })
-	h := newHost(t, files, "-maker=example.com/m=TestMakes,example.com/m.build")
+	h := newHost(t, files, "-maker=example.com/m=TestMakes,example.com/m.build", "-where=/dev/shm/"+place)
 	h.run()
 	h.expect("no edit")
 	_ = os.Remove("/dev/shm/" + place)
@@ -380,7 +382,7 @@ func TestOther(t *testing.T) { Other() }
 	gone := func() { _ = os.Remove(place) }
 	t.Cleanup(gone)
 	h := newHost(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.26\n", "m.go": source, "m_test.go": tests},
-		"-maker=example.com/m=TestMakes,example.com/m.build", "-made=stat -c '%i %z' "+place+" 2>/dev/null || true")
+		"-maker=example.com/m=TestMakes,example.com/m.build", "-where="+place, "-made=stat -c '%i %z' "+place+" 2>/dev/null || true")
 	edit := func(file string, text *string, old, by string) {
 		t.Helper()
 		if strings.Count(*text, old) == 0 {
@@ -467,7 +469,7 @@ import "testing"
 func TestPlain(t *testing.T) {}
 `,
 	}
-	h := newHost(t, files, "-maker=example.com/m/uses/...=example.com/m/first:TestMakes,example.com/m/lib.build")
+	h := newHost(t, files, "-maker=example.com/m/uses/...=example.com/m/first:TestMakes,example.com/m/lib.build", "-where="+place)
 	h.pattern = "./..."
 	h.run()
 	h.expect("no edit")
@@ -722,6 +724,103 @@ func TestReads(t *testing.T) {
 	if want := "-where leaves out " + here + ", which 1 of the processes that ran asked for"; !strings.Contains(h.said, want) {
 		t.Errorf("the run does not say %q:\n%s", want, h.said)
 	}
+}
+
+// TestWhatTheSystemSaysOfItselfCounts reads below /proc. The kernel makes another uuid for each reader, so that one stands for a setting that somebody changed.
+func TestWhatTheSystemSaysOfItselfCounts(t *testing.T) {
+	h := newHost(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.26\n",
+		"m_test.go": `package m
+
+import ("net"; "os"; "testing")
+
+func read(t *testing.T, name string) {
+	if _, err := os.ReadFile(name); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestItself(t *testing.T)         { read(t, "/proc/self/stat") }
+func TestSetting(t *testing.T)        { read(t, "/proc/sys/kernel/osrelease") }
+func TestChangedSetting(t *testing.T) { read(t, "/proc/sys/kernel/random/uuid") }
+func TestConnections(t *testing.T)    { read(t, "/proc/net/tcp") }
+func TestOwnNetwork(t *testing.T)     { read(t, "/proc/self/net/tcp") }
+func TestUptime(t *testing.T)         { read(t, "/proc/uptime") }
+func TestLooks(t *testing.T) {
+	if _, err := os.Stat("/proc/uptime"); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestListens(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+}
+`,
+	})
+	h.run()
+	h.expect("no edit", "m TestChangedSetting", "m TestConnections", "m TestOwnNetwork", "m TestUptime")
+	for _, name := range []string{"/proc/net/tcp", "/proc/self/net/tcp", "/proc/uptime"} {
+		if want := "it read " + name + ", which says something else each time"; !strings.Contains(h.said, want) {
+			t.Errorf("the run does not say %q", want)
+		}
+	}
+}
+
+// TestAResultThatTheMachineChangedIsNotKept changes what two tests see, and no file of the project: somebody listens on a port, and writes a file
+// into the memory that all processes share. Both tests fail from then on.
+func TestAResultThatTheMachineChangedIsNotKept(t *testing.T) {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := l.Addr().String()
+	l.Close()
+	shared := "/dev/shm/" + filepath.Base(t.TempDir()) + "-shared"
+	t.Cleanup(func() { _ = os.Remove(shared) })
+	if err := os.WriteFile(shared, []byte("one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := newHost(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.26\n",
+		"m_test.go": fmt.Sprintf(`package m
+
+import ("os"; "strings"; "testing")
+
+func read(t *testing.T, name string) string {
+	text, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(text)
+}
+
+func TestNobodyListens(t *testing.T) {
+	if strings.Contains(read(t, "/proc/net/tcp"), ":%04X 00000000:0000 0A") {
+		t.Fatal("somebody listens")
+	}
+}
+
+func TestShared(t *testing.T) {
+	if text := read(t, %q); text != "one" {
+		t.Fatal(text)
+	}
+}
+`, l.Addr().(*net.TCPAddr).Port, shared),
+	})
+	if ran := h.run(); !slices.Contains(ran, "m TestNobodyListens") || !slices.Contains(ran, "m TestShared") {
+		t.Fatalf("at first these ran: %q", ran)
+	}
+	if l, err = net.Listen("tcp4", address); err != nil {
+		t.Fatal("somebody else took the port, so this says nothing: ", err)
+	}
+	defer l.Close()
+	if err := os.WriteFile(shared, []byte("two"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.expect("a listener and another text, which only the machine has", "failed m TestNobodyListens", "failed m TestShared")
 }
 
 func TestTwoDotsBehindALinkLeadOutOfTheDirectoryToWhichItLeads(t *testing.T) {

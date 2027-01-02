@@ -21,7 +21,7 @@
 //   - code that looks through all variables with os.Environ, or a variable that only a started program reads;
 //   - a file that code opens with a system call of its own, past packages os and syscall, as golang.org/x/sys does;
 //   - files, variables and shared libraries that C code asks for, and the extended attributes of a file;
-//   - what a server answers, the time, chance, the number of processors, and what stands below /proc, /sys and /dev.
+//   - what a server answers, the time, chance, the number of processors, what the system says of a single process, and devices.
 //
 // go test runs a package again when a file that it read has another time. This plug-in does that only for a process that asked for a time.
 //
@@ -381,6 +381,7 @@ const (
 	kindTimes   = "times"
 	kindNumbers = "numbers"
 	kindWhere   = "where"
+	kindSystem  = "system"
 	kindGo      = "go stands"
 	kindSet     = "set for"
 )
@@ -420,7 +421,7 @@ func (p *plugin) answer(ctx context.Context, questions []question) ([]any, error
 			answers[i] = p.limits()
 		case q.kind == "own" && q.of == kindSet:
 			answers[i] = p.setFor(q.name)
-		case q.kind == "own" && (q.of == kindStands || q.of == kindTimes || q.of == kindNumbers || q.of == kindWhere || q.of == kindGo):
+		case q.kind == "own" && (q.of == kindStands || q.of == kindTimes || q.of == kindNumbers || q.of == kindWhere || q.of == kindSystem || q.of == kindGo):
 			answers[i] = p.stands(q.of, q.name)
 		case q.kind == "own" && q.of == kindMade:
 			if by, err := p.madeAnswer(ctx, q.name); err != nil {

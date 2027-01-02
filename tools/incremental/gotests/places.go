@@ -1,14 +1,17 @@
 package main
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -37,6 +40,68 @@ type places struct {
 
 // ownProgram is another name for the program of a process.
 var ownProgram = regexp.MustCompile(`^/proc/(self|thread-self|\d+)/exe$`)
+
+// ofProcess says whether a place below /proc is about one process, and only about that one. What stands in net is of all that share a network.
+func ofProcess(name string) bool {
+	parts := strings.Split(strings.TrimPrefix(name, "/proc/"), "/")
+	if _, err := strconv.Atoi(parts[0]); err != nil && parts[0] != "self" && parts[0] != "thread-self" {
+		return false
+	}
+	if parts = parts[1:]; len(parts) > 1 && parts[0] == "task" {
+		parts = parts[2:]
+	}
+	return len(parts) == 0 || parts[0] != "net"
+}
+
+// system takes a place where the system tells of itself, and says whether this is one. A setting counts by what it says. The engine cannot ask for
+// it, because it knows a file by its size and its times, and there they say nothing. All else, such as the table of connections, is other each time,
+// and what the process saw there is gone by the time anybody asks. asked is the name by which the process knew it.
+func (s *places) system(verb, name, asked string) bool {
+	switch {
+	case strings.HasPrefix(name, "/proc/sys/") || name == "/sys" || strings.HasPrefix(name, "/sys/"):
+		s.know(own(kindSystem, name))
+	case name != "/proc" && !strings.HasPrefix(name, "/proc/"):
+		return false
+	case ofProcess(name):
+	case verb == "open":
+		s.lost = fmt.Sprintf("it read %s, which says something else each time", asked)
+	default:
+		s.know(own(kindSystem, name))
+	}
+	return true
+}
+
+// saysNow is what the system says at a place of its own. Only settings are read: some other files there wait until there is something to say.
+func saysNow(name string) any {
+	info, err := os.Stat(name)
+	if err != nil {
+		return why(err)
+	}
+	switch {
+	case !info.IsDir() && !info.Mode().IsRegular() || !strings.HasPrefix(name, "/proc/sys/") && name != "/sys" && !strings.HasPrefix(name, "/sys/"):
+		return info.Mode().String()
+	case info.IsDir():
+		entries, err := os.ReadDir(name)
+		if err != nil {
+			return why(err)
+		}
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		return "a directory with " + strings.Join(names, ", ")
+	}
+	f, err := os.Open(name)
+	if err != nil {
+		return info.Mode().String() + ": " + why(err)
+	}
+	defer f.Close()
+	text, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	if err != nil {
+		return info.Mode().String() + ": " + why(err)
+	}
+	return fmt.Sprintf("%s: %x", info.Mode(), sha256.Sum256(text))
+}
 
 // named is a name that a process asked for, as a whole. It is more than one where the name does not begin at the root and begins with
 // something that the process opened before it went to another directory: what an open directory says of its files has the name of then.
@@ -146,9 +211,10 @@ func (s *places) know(q question) {
 	}
 }
 
-// own says whether a place belongs to the process, or to the system that tells it of itself.
+// own says whether a place belongs to the process, or is a device. What stands in /dev/shm are files that anybody can have left there.
 func (s *places) own(name string) bool {
-	return name == s.b.file || slices.ContainsFunc([]string{s.temp, "/proc", "/sys", "/dev"}, func(dir string) bool { return name == dir || strings.HasPrefix(name, dir+"/") })
+	below := func(dir string) bool { return name == dir || strings.HasPrefix(name, dir+"/") }
+	return name == s.b.file || below(s.temp) || below("/dev") && !below("/dev/shm")
 }
 
 // leftOut says whether the project said of a name that it only says where something is. A record without the name holds only as long as it
@@ -187,7 +253,7 @@ func (s *places) place(verb, name string) {
 			}
 		}
 		for _, one := range by {
-			if s.own(one) {
+			if s.own(one) || s.system("readlink", one, one) {
 				continue
 			}
 			s.standing(one)
@@ -198,7 +264,7 @@ func (s *places) place(verb, name string) {
 		if at == s.b.file || verb != "readlink" && ownProgram.MatchString(at) {
 			s.itself = true
 		}
-		if s.own(at) || s.leftOut(at) {
+		if s.own(at) || s.leftOut(at) || s.system(verb, at, name) {
 			continue
 		}
 		s.standing(at)
@@ -244,6 +310,8 @@ func (p *plugin) stands(kind, of string) any {
 		return false
 	case kind == kindGo:
 		return p.goRoot()
+	case kind == kindSystem:
+		return saysNow(of)
 	}
 	name := filepath.Join(p.root, of)
 	if kind == kindStands {

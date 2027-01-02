@@ -96,7 +96,7 @@ A kept result can be wrong after one of these changes, and `go test` keeps it to
 - A file that code opens with a system call of its own, past the packages `os` and `syscall`. `golang.org/x/sys/unix` does that.
 - What C code asks for while it runs: files, variables and shared libraries.
 - The extended attributes of a file, which `syscall.Getxattr` reads.
-- What a server answers, the time, random numbers, the number of processors, and what stands below `/proc`, `/sys` and `/dev`.
+- What a server answers, the time, random numbers, the number of processors, what the system says of a single process (`/proc/self`), and devices. A setting below `/proc/sys` or `/sys` counts by what it says, and a process that reads anything else below `/proc` runs again each time.
 - An edit in the module cache or in Go's own source.
 
 Other things to know:
