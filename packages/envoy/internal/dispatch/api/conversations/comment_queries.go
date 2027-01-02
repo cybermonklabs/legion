@@ -97,7 +97,7 @@ func (s *Server) commentDeliveryPredecessor(r *http.Request, caller model.Actor,
 	if !caller.Proven || caller.Kind != "session" || caller.ID != session {
 		return "", nil
 	}
-	principal, err := s.CallerPrincipal(r)
+	principal, err := core.CallerPrincipal(r.Context())
 	if err != nil {
 		return "", err
 	}

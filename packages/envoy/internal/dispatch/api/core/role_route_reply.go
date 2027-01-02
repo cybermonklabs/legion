@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"errors"
-	"net/http"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -29,15 +28,16 @@ func (r RoleHolderReply) Route() string {
 	return r.route
 }
 
-func (s *Server) CallerPrincipal(r *http.Request) (string, error) {
-	actor, resolved, err := s.BrokerCredentialActor(r)
-	if err != nil {
-		return "", err
+// CallerPrincipal is the principal of the admitted caller's token, and empty where the caller holds none.
+func CallerPrincipal(ctx context.Context) (string, error) {
+	caller, _, ok := AdmittedCallerIn(ctx)
+	if !ok {
+		return "", ErrNoAdmittedCaller
 	}
-	if !resolved || actor.Credential == nil {
+	if caller.Credential == nil {
 		return "", nil
 	}
-	return actor.Credential.Principal, nil
+	return caller.Credential.Principal, nil
 }
 
 func (s *Server) LookUpRoleHolderReply(ctx context.Context, route string, attemptSession *string, actor model.Actor, actsFor string) (RoleHolderReply, error) {

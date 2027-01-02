@@ -32,12 +32,12 @@ const acceptWaitDescription = "The header Prefer: wait=N says that the session s
 	"Dispatch then waits for that record until one second before that time ends, counted from the request's arrival, " +
 	"and accepts nothing by the record after it. "
 
-func receiptEnd(r *http.Request) (end time.Time, said bool) {
-	arrived, known := accesslog.Arrived(r.Context())
+func receiptEnd(ctx context.Context, prefer []string) (end time.Time, said bool) {
+	arrived, known := accesslog.Arrived(ctx)
 	if !known {
 		return time.Time{}, false
 	}
-	for _, value := range r.Header.Values("Prefer") {
+	for _, value := range prefer {
 		for _, preference := range strings.Split(value, ",") {
 			name, seconds, _ := strings.Cut(strings.TrimSpace(preference), "=")
 			if !strings.EqualFold(strings.TrimSpace(name), "wait") {
@@ -69,12 +69,20 @@ type acceptReceipt struct {
 
 type commentTake struct {
 	actor     model.Actor
-	comment   model.Comment
+	comment   string
 	target    *string
 	number    int
 	storedAt  time.Time
 	elapsedMs float64
-	missing   func()
+	prefer    []string
+	repeats   bool
+	missing   error
+}
+
+type takenComment struct {
+	attempt model.CommentDelivery
+	body    string
+	already bool
 }
 
 const acceptDirectComment = `coalesce((
@@ -100,16 +108,15 @@ func (s *Server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, i
 	}
 	storedAt, elapsedMs := acceptTimingOf(input.EnvoyStoredAt, input.PluginReceiptToAcceptMS)
 	id := r.PathValue("id")
-	missing := func() {
-		if strings.HasPrefix(r.URL.Path, "/api/v1/") {
-			core.WriteError(w, r, apicode.CommentNotFound, fmt.Sprintf("comment %s has no delivery attempt %s", id, r.PathValue("attempt")))
-			return
-		}
-		core.WriteError(w, r, apicode.DeliveryNotFound, fmt.Sprintf("comment %s has no delivery attempt %s", id, r.PathValue("attempt")))
+	version2 := core.RequestAPIVersion(r) == core.ApiV2
+	missingCode := apicode.DeliveryNotFound
+	if !version2 {
+		missingCode = apicode.CommentNotFound
 	}
+	missing := core.Errorf(missingCode, "comment %s has no delivery attempt %s", id, r.PathValue("attempt"))
 	number, err := strconv.Atoi(r.PathValue("attempt"))
 	if err != nil || number < 1 || !core.FitsIntegerColumn(number) {
-		missing()
+		s.WriteHandlerError(w, r, missing)
 		return
 	}
 	ctx := r.Context()
@@ -129,22 +136,32 @@ func (s *Server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		if target == nil {
-			missing()
+			s.WriteHandlerError(w, r, missing)
 			return
 		}
 	}
-	s.takeCommentDeliveryLocked(w, r, commentTake{
-		actor: actor, comment: comment, target: target, number: number, storedAt: storedAt, elapsedMs: elapsedMs, missing: missing,
+	messageRoute := conversationkit.OnMessageRoute(ctx)
+	taken, err := s.takeComment(ctx, commentTake{
+		actor: actor, comment: comment.ID, target: target, number: number, storedAt: storedAt, elapsedMs: elapsedMs,
+		prefer: r.Header.Values("Prefer"), repeats: messageRoute && version2, missing: missing,
 	}, acceptReceipt{saved: input.State == "saved", token: input.FirstHandling})
-}
-
-func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Request, take commentTake, receipt acceptReceipt) {
-	actor, number, missing := take.actor, take.number, take.missing
-	ctx := r.Context()
-	tx, comment, _, err := s.beginStoredCommentWrite(ctx, take.comment.ID, nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	accepted := core.AcceptedCommentDelivery{CommentDelivery: taken.attempt, Body: taken.body}
+	if taken.already {
+		core.WriteJSON(w, http.StatusOK, AcceptedMessageDeliveryV2{AcceptedDelivery: core.AcceptedMessageOf(accepted), AlreadyAccepted: true})
+		return
+	}
+	conversationkit.AnswerPost(w, r, http.StatusOK, accepted)
+}
+
+func (s *Server) takeComment(ctx context.Context, take commentTake, receipt acceptReceipt) (takenComment, error) {
+	actor, number := take.actor, take.number
+	tx, comment, _, err := s.beginStoredCommentWrite(ctx, take.comment, nil)
+	if err != nil {
+		return takenComment{}, err
 	}
 	defer tx.Rollback(ctx)
 	var direct, byPerson, byAgent, latest, byAuthor, fresh bool
@@ -168,31 +185,21 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 	`, comment.ID, number, actor.ID, take.target),
 		&direct, &byPerson, &byAgent, &latest, &taken, &requester, &byAuthor, &fresh)
 	if errors.Is(err, pgx.ErrNoRows) {
-		missing()
-		return
+		return takenComment{}, take.missing
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return takenComment{}, err
 	}
 	session := core.Deref(attempt.SessionID)
 	intentNamesActor, err := CommittedIntentNamesSession(ctx, tx, attempt, actor.ID)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return takenComment{}, err
 	}
-	_, messageRoute := core.MessageRouteOf(r)
-	repeatAnswered := messageRoute && core.RequestAPIVersion(r) == core.ApiV2
-	if repeatAnswered && attempt.AcceptedAt != nil && core.Deref(attempt.AcceptedAs) == AcceptedAsUserTurn && AttemptIsFor(session, actor.ID) {
+	if take.repeats && attempt.AcceptedAt != nil && core.Deref(attempt.AcceptedAs) == AcceptedAsUserTurn && AttemptIsFor(session, actor.ID) {
 		if err := tx.Rollback(ctx); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return takenComment{}, err
 		}
-		core.WriteJSON(w, http.StatusOK, AcceptedMessageDeliveryV2{
-			AcceptedDelivery: core.AcceptedMessageOf(core.AcceptedCommentDelivery{CommentDelivery: attempt, Body: comment.Body}),
-			AlreadyAccepted:  true,
-		})
-		return
+		return takenComment{attempt: attempt, body: comment.Body, already: true}, nil
 	}
 	ownsAttempt := AttemptIsFor(session, actor.ID) || intentNamesActor
 	switch {
@@ -201,67 +208,46 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 		shown, err := ShowsAttempt(ctx, tx, attempt)
 		switch {
 		case err != nil:
-			s.WriteHandlerError(w, r, err)
+			return takenComment{}, err
 		case !shown:
-			missing()
-		default:
-			core.WriteError(w, r, apicode.AcceptForbidden, acceptForbiddenSession)
+			return takenComment{}, take.missing
 		}
-		return
+		return takenComment{}, core.Errorf(apicode.AcceptForbidden, "%s", acceptForbiddenSession)
 	case !direct:
-		core.WriteError(w, r, apicode.AcceptNotDirect,
-			"only a direct post written to this session, on no issue and from no broadcast, is taken as its turn")
-		return
+		return takenComment{}, core.Errorf(apicode.AcceptNotDirect, "only a direct post written to this session, on no issue and from no broadcast, is taken as its turn")
 	case !byPerson:
-		core.WriteError(w, r, apicode.AcceptNotWrittenByPerson, "only a post a person wrote is taken as the session's turn")
-		return
+		return takenComment{}, core.Errorf(apicode.AcceptNotWrittenByPerson, "only a post a person wrote is taken as the session's turn")
 	case byAgent:
-		core.WriteError(w, r, apicode.AcceptWrittenByAgent,
-			"this post was written by an agent acting for the person, so it is shown as a card rather than taken as the session's turn")
-		return
+		return takenComment{}, core.Errorf(apicode.AcceptWrittenByAgent, "this post was written by an agent acting for the person, so it is shown as a card rather than taken as the session's turn")
 	case attempt.Delivery != "aside" && attempt.Delivery != "steer":
-		core.WriteError(w, r, apicode.AcceptNotAsideOrSteer,
-			fmt.Sprintf("attempt %d is a %s, and only a Send or an Aside is taken as the session's turn", number, attempt.Delivery))
-		return
+		return takenComment{}, core.Errorf(apicode.AcceptNotAsideOrSteer, "attempt %d is a %s, and only a Send or an Aside is taken as the session's turn", number, attempt.Delivery)
 	case taken != nil:
-		core.WriteError(w, r, apicode.AcceptAlreadyAccepted, fmt.Sprintf("attempt %d of this post was already accepted", *taken))
-		return
+		return takenComment{}, core.Errorf(apicode.AcceptAlreadyAccepted, "attempt %d of this post was already accepted", *taken)
 	case !latest:
-		core.WriteError(w, r, apicode.AcceptSuperseded, fmt.Sprintf("attempt %d is not this post's latest attempt", number))
-		return
+		return takenComment{}, core.Errorf(apicode.AcceptSuperseded, "attempt %d is not this post's latest attempt", number)
 	case requester == nil || *requester != "user":
-		core.WriteError(w, r, apicode.AcceptNotRequestedByPerson, fmt.Sprintf("no person requested attempt %d", number))
-		return
+		return takenComment{}, core.Errorf(apicode.AcceptNotRequestedByPerson, "no person requested attempt %d", number)
 	case !byAuthor:
-		core.WriteError(w, r, apicode.AcceptNotRequestedByAuthor,
-			fmt.Sprintf("attempt %d was requested by someone other than the person who wrote the post", number))
-		return
+		return takenComment{}, core.Errorf(apicode.AcceptNotRequestedByAuthor, "attempt %d was requested by someone other than the person who wrote the post", number)
 	case attempt.State != model.DeliveryStatePending && !model.DeliveryTaken(attempt.State):
-		core.WriteError(w, r, apicode.AcceptFailed,
-			fmt.Sprintf("attempt %d failed, and only a pending, sent or queued attempt is taken as the session's turn", number))
-		return
+		return takenComment{}, core.Errorf(apicode.AcceptFailed, "attempt %d failed, and only a pending, sent or queued attempt is taken as the session's turn", number)
 	}
-	stale := func() {
-		core.WriteError(w, r, apicode.AcceptStale, fmt.Sprintf("attempt %d was requested more than a minute ago", number))
-	}
+	stale := core.Errorf(apicode.AcceptStale, "attempt %d was requested more than a minute ago", number)
 	fresh = fresh || receipt.saved
 	if !fresh {
 		if attempt.ConnectedOnly || isSessionSwitchComment(comment, attempt.Delivery) {
-			stale()
-			return
+			return takenComment{}, stale
 		}
 		if receipt.receivedAt.IsZero() {
 			claim, keyed := ctx.Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim)
 			reader, ok := s.Deps.AgentPublisher.(directSendReceiptReader)
 			if !ok || !keyed || receipt.token == "" {
-				stale()
-				return
+				return takenComment{}, stale
 			}
 			if err := tx.Rollback(ctx); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
+				return takenComment{}, err
 			}
-			end, said := receiptEnd(r)
+			end, said := receiptEnd(ctx, take.prefer)
 			var proofCtx context.Context
 			var cancel context.CancelFunc
 			if said {
@@ -272,31 +258,24 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 			at, eventID, err := reader.DirectSendReceivedAt(proofCtx, actor.ID, comment.ID, number, claim.Logical, receipt.token)
 			cancel()
 			if err != nil || at.IsZero() || eventID == "" {
-				stale()
-				return
+				return takenComment{}, stale
 			}
-			s.takeCommentDeliveryLocked(w, r, take, acceptReceipt{receivedAt: at, eventID: eventID, acceptBy: end})
-			return
+			return s.takeComment(ctx, take, acceptReceipt{receivedAt: at, eventID: eventID, acceptBy: end})
 		}
 		if attempt.EnvelopeID != nil && *attempt.EnvelopeID != receipt.eventID ||
 			!receipt.acceptBy.IsZero() && !s.Clock().Now().Before(receipt.acceptBy) {
-			stale()
-			return
+			return takenComment{}, stale
 		}
 	}
 	if attempt.WithdrawnAt != nil {
-		core.WriteError(w, r, apicode.AcceptWithdrawn,
-			fmt.Sprintf("a Stop of this session withdrew attempt %d, so the session dropped the post and does not take it", number))
-		return
+		return takenComment{}, core.Errorf(apicode.AcceptWithdrawn, "a Stop of this session withdrew attempt %d, so the session dropped the post and does not take it", number)
 	}
 	acceptance, err := tx.Exec(ctx, `insert into comment_acceptances (comment_id) values ($1) on conflict (comment_id) do nothing`, comment.ID)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return takenComment{}, err
 	}
 	if acceptance.RowsAffected() == 0 {
-		core.WriteError(w, r, apicode.AcceptAlreadyAccepted, "this post was already accepted")
-		return
+		return takenComment{}, core.Errorf(apicode.AcceptAlreadyAccepted, "this post was already accepted")
 	}
 	var receivedAt *time.Time
 	if !fresh {
@@ -310,24 +289,20 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 		comment.ID, attempt.Target, number, AcceptedAsUserTurn, actor.ID, receivedAt,
 	))
 	if !fresh && errors.Is(err, pgx.ErrNoRows) {
-		stale()
-		return
+		return takenComment{}, stale
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return takenComment{}, err
 	}
 	appended, err := s.AppendEvent(ctx, tx, model.CommentAccepted.New(core.CommentOwner(comment).Event(actor), actor, model.CommentAcceptedEventPayload{
 		CommentID: comment.ID, Attempt: number, SessionID: actor.ID, AcceptedAs: AcceptedAsUserTurn,
 		Target: attempt.Target, DirectSessionID: core.Deref(comment.DirectSessionID),
 	}))
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return takenComment{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return takenComment{}, err
 	}
 	committed := s.Deps.Events.CommitReturned()
 	accesslog.NoteDeliveryAccept(ctx, comment.ID, take.storedAt, take.elapsedMs)
@@ -337,5 +312,5 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	s.PublishAt(ctx, committed, appended)
-	conversationkit.AnswerPost(w, r, http.StatusOK, core.AcceptedCommentDelivery{CommentDelivery: accepted, Body: comment.Body})
+	return takenComment{attempt: accepted, body: comment.Body}, nil
 }

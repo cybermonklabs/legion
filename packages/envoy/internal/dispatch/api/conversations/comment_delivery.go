@@ -208,84 +208,80 @@ func (s *Server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) retryCommentMention(w http.ResponseWriter, r *http.Request, actor model.Actor, input createCommentDeliveryInput) {
-	if !listenerwire.IsDeliveryMode(input.Delivery) {
-		core.WriteError(w, r, apicode.MentionInput, "delivery must be one of btw, aside, steer")
-		return
-	}
-	comment, err := conversationkit.Of(s.Server).LoadComment(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
+	attempt, err := s.sendCommentAgain(r.Context(), r.PathValue("id"), actor, input)
 	if err != nil {
-		if core.Unaddressed(err) {
-			core.WriteError(w, r, apicode.CommentNotFound, "comment not found")
-			return
-		}
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	conversationkit.AnswerPost(w, r, http.StatusCreated, attempt)
+}
+
+func (s *Server) sendCommentAgain(ctx context.Context, id string, actor model.Actor, input createCommentDeliveryInput) (model.CommentDelivery, error) {
+	if !listenerwire.IsDeliveryMode(input.Delivery) {
+		return model.CommentDelivery{}, core.Errorf(apicode.MentionInput, "delivery must be one of btw, aside, steer")
+	}
+	comment, err := conversationkit.Of(s.Server).LoadComment(ctx, s.Deps.Store.Pool, id)
+	if err != nil {
+		if core.Unaddressed(err) {
+			return model.CommentDelivery{}, core.Errorf(apicode.CommentNotFound, "comment not found")
+		}
+		return model.CommentDelivery{}, err
 	}
 	if comment.IssueKey == nil && comment.ArtifactID == nil && actor.Kind == "session" &&
 		actor.ID != *comment.DirectSessionID && actor.ID != comment.Author.ActingSession() {
-		core.WriteError(w, r, apicode.ThreadForbidden, "session "+actor.ID+" is not the session of this direct conversation")
-		return
+		return model.CommentDelivery{}, core.Errorf(apicode.ThreadForbidden, "session %s is not the session of this direct conversation", actor.ID)
 	}
 	if comment.DeletedAt != nil {
-		s.WriteHandlerError(w, r, core.DeletedPostError(refs.ItemComment))
-		return
+		return model.CommentDelivery{}, core.DeletedPostError(refs.ItemComment)
 	}
-	mentions, err := s.LoadCommentMentions(r.Context(), s.Deps.Store.Pool, []string{comment.ID})
+	mentions, err := s.LoadCommentMentions(ctx, s.Deps.Store.Pool, []string{comment.ID})
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.CommentDelivery{}, err
 	}
 	comment.Mentions = mentions[comment.ID]
-	if conversationkit.OnMessageRoute(r.Context()) {
+	if conversationkit.OnMessageRoute(ctx) {
 		answered := []model.Comment{comment}
-		if err := core.LoadAnswerTargets(r.Context(), s.Deps.Store.Pool, answered); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+		if err := core.LoadAnswerTargets(ctx, s.Deps.Store.Pool, answered); err != nil {
+			return model.CommentDelivery{}, err
 		}
 		comment = answered[0]
-		if input.Target, err = core.MessageMention(r.Context(), s.Deps.Store.Pool, comment.ID); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+		if input.Target, err = core.MessageMention(ctx, s.Deps.Store.Pool, comment.ID); err != nil {
+			return model.CommentDelivery{}, err
 		}
 	}
-	target, err := retryTargetOf(r, comment, input.Target)
+	target, err := retryTargetOf(ctx, comment, input.Target)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.CommentDelivery{}, err
 	}
-	origin, err := s.loadRetryOrigin(r.Context(), s.Deps.Store.Pool, comment, target)
+	origin, err := s.loadRetryOrigin(ctx, s.Deps.Store.Pool, comment, target)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.CommentDelivery{}, err
 	}
-	withheld, err := core.AttemptsWithheld(r.Context(), s.Deps.Store.Pool, comment.ID)
+	withheld, err := core.AttemptsWithheld(ctx, s.Deps.Store.Pool, comment.ID)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.CommentDelivery{}, err
 	}
 	mention := ResolvedMention{Target: target, Delivery: input.Delivery}
 	var attempt model.CommentDelivery
 	var committed retriedIntent
-	if _, err := s.claimCommentDeliveryAttempt(r.Context(), comment, mention, actor,
+	if _, err := s.claimCommentDeliveryAttempt(ctx, comment, mention, actor,
 		func(ctx context.Context, tx pgx.Tx, claimed claimedCommentDelivery) error {
 			var err error
 			attempt, committed, err = s.commitMentionRetryIntent(ctx, tx, origin, target, claimed)
 			return err
 		},
 	); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.CommentDelivery{}, err
 	}
 	awaited := intentsOfRetry(committed)
 	if withheld {
-		core.WithholdWriteRecipients(r.Context())
+		core.WithholdWriteRecipients(ctx)
 		awaited = nil
-		if attempt, err = conversationkit.LoadReadersAttempt(r.Context(), s.Deps.Store.Pool, comment.ID, target, 1); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+		if attempt, err = conversationkit.LoadReadersAttempt(ctx, s.Deps.Store.Pool, comment.ID, target, 1); err != nil {
+			return model.CommentDelivery{}, err
 		}
 	}
-	conversationkit.Of(s.Server).AwaitRelayOutcome(r.Context(), committed.write, awaited, func(ctx context.Context) (bool, error) {
+	conversationkit.Of(s.Server).AwaitRelayOutcome(ctx, committed.write, awaited, func(ctx context.Context) (bool, error) {
 		settled, err := conversationkit.LoadReadersAttempt(ctx, s.Deps.Store.Pool, comment.ID, target, attempt.Attempt)
 		if err != nil {
 			return false, err
@@ -293,11 +289,11 @@ func (s *Server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		attempt = settled
 		return settled.State != model.DeliveryStatePending, nil
 	})
-	conversationkit.AnswerPost(w, r, http.StatusCreated, attempt)
+	return attempt, nil
 }
 
-func retryTargetOf(r *http.Request, comment model.Comment, target *string) (string, error) {
-	if conversationkit.OnMessageRoute(r.Context()) {
+func retryTargetOf(ctx context.Context, comment model.Comment, target *string) (string, error) {
+	if conversationkit.OnMessageRoute(ctx) {
 		if target == nil {
 			return "", core.Errorf(apicode.CommentNotFound, "the message names no target")
 		}

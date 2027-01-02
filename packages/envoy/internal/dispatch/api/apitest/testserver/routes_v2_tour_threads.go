@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -330,6 +331,13 @@ func threadsTourSteps() []TourStep {
 				{Param: "id", Value: uuid.NewString(), Code: apicode.CommentNotFound},
 				{Param: "attempt", Value: "9", Code: apicode.DeliveryNotFound},
 			},
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/deliveries/{id}", Status: http.StatusOK,
+			Setup: on("id", func(t *testing.T, tour *RouteTour) string {
+				return displaymodel.DeliveryID(tour.DirectMessage(t), "session:"+apitest.TourRecipient)
+			}, nil, map[string]any{"state": "accepted", "attempt": 1, "actor": asRecipient}, recipient),
+			Missing: []TourMissing{{Param: "id", Value: displaymodel.DeliveryID(uuid.NewString(), "session:"+apitest.TourRecipient), Code: apicode.DeliveryNotFound}},
 		},
 		{
 			Method: http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Status: http.StatusOK,

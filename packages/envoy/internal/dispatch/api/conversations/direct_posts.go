@@ -189,7 +189,7 @@ func (s *Server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return "", false
 	}
-	in, successor, err := s.SeenInDirectConversation(r, owner, head, session, id, 0)
+	in, successor, err := s.SeenInDirectConversation(r.Context(), owner, head, session, id, 0)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return "", false
@@ -339,7 +339,7 @@ func (s *Server) GateDeliveryAnswer(route core.ApiRoute, next http.HandlerFunc) 
 		if !ok {
 			return
 		}
-		in, _, err := s.SeenInDirectConversation(r, owner, head, actor.ID, id, answer.namedAttempt(route, r.PathValue("attempt")))
+		in, _, err := s.SeenInDirectConversation(r.Context(), owner, head, actor.ID, id, answer.namedAttempt(route, r.PathValue("attempt")))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

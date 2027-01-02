@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  `PATCH /api/v2/deliveries/{id}` is where the session that got an attempt of a delivery says what
+  became of it. `attempt` is the number of the attempt, and `state` is one of three.
+  `accepted` takes a text that a person sent straight to the session as its turn, once, and `body`
+  in the answer is that text. `saved` is the same for a text that the session's conversation already
+  holds, with no limit of time. `failed` says that the session could not take the comment, and
+  `error` says why.
+  It answers `200` with the delivery and its attempts, where the older routes that take an error
+  answer `202`. A take that an earlier request already made says `already_accepted`.
+  The id is the id of the comment, a colon and the target. For the side question of a definition it
+  is the id of the definition, a colon and the target; `failed` stores nothing there, and the answer
+  holds no attempts.
+  The older routes of `/api/v2` and of `/api/v1` are as they were.
+time: 2027-01-02T05:00:00Z
+custom:
+    Issue: INFRA-10465
