@@ -441,11 +441,12 @@ func endKeyFillStep(step string) string {
 			next_block = 0, stale = 0, unsourced = 0`
 }
 
-// endStepsOfLeavingTables ends each row of key_fills that a restore opened again although no step walks its table any more.
+// endStepsOfLeavingTables ends each row of key_fills that a restore opened again although no step walks its table any more:
+// the table left the key fill, or its name is a view now.
 func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurityList) error {
 	var leaving []string
 	for name, table := range classes {
-		if table.Leaving != "" {
+		if table.Leaving != "" || table.View {
 			leaving = append(leaving, name)
 		}
 	}
