@@ -29,14 +29,52 @@ type IssueReadFields[Artifact, Ask any] struct {
 	LastSeq          int                 `json:"last_seq"`
 	Labels           []string            `json:"labels"`
 	Assignee         *string             `json:"assignee"`
+	Priority         *int                `json:"priority"`
 	ResolvedPriority *int                `json:"resolved_priority"`
 	PriorityFrom     *string             `json:"priority_from"`
 	Route            *string             `json:"route"`
+	Repo             *string             `json:"repo"`
 	ResolvedRepo     *string             `json:"resolved_repo"`
 	DueDate          *string             `json:"due_date"`
+	Claim            *Claim              `json:"claim"`
+	ClaimLiveness    *ClaimLiveness      `json:"claim_liveness,omitempty"`
+	Reach            *IssueReach         `json:"reach,omitempty"`
+	Advances         []Advance           `json:"advances"`
+	AdvancesRevision *int64              `json:"advances_revision,omitempty"`
+	Components       *IssueComponents    `json:"components,omitempty"`
+	Progress         *IssueProgress      `json:"progress,omitempty"`
 	ExternalLinks    []IssueExternalLink `json:"external_links"`
 	OpenAsks         *[]Ask              `json:"open_asks,omitempty"`
 	Children         *[]IssueChild       `json:"children,omitempty"`
+}
+
+// IssueReach holds the reachability of the issue's route and the liveness of its claim holder.
+type IssueReach struct {
+	ClaimLiveness
+	RouteStatus       *string `json:"route_status"`
+	RouteHolder       *string `json:"route_holder"`
+	RouteStatusReason *string `json:"route_status_reason"`
+}
+
+// IssueComponents is the component attachment that applies to the issue.
+type IssueComponents struct {
+	Mode          string   `json:"mode"`
+	IDs           []string `json:"ids"`
+	Unknown       []string `json:"unknown"`
+	Reason        *string  `json:"reason"`
+	InheritedFrom *string  `json:"inherited_from"`
+}
+
+// IssueProgress counts the issue's checked tasks and completed children.
+type IssueProgress struct {
+	Tasks    *ProgressCount `json:"tasks"`
+	Children *ProgressCount `json:"children"`
+}
+
+// ProgressCount counts work completed out of all the work in a group.
+type ProgressCount struct {
+	Done  int `json:"done"`
+	Total int `json:"total"`
 }
 
 // IssueExternalLink is a link from a Dispatch issue to another tracker.

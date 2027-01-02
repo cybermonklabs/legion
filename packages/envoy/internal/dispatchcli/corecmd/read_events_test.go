@@ -1,11 +1,18 @@
 package corecmd
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/clitest"
+	"github.com/sjawhar/envoy/dispatchwire/tools"
+	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/internal/dispatchcli/cmdtest"
 )
 
@@ -48,12 +55,12 @@ func TestReadIssueEventSelection(t *testing.T) {
 func TestReadIssueEventHeadsAndPages(t *testing.T) {
 	const cut = "2026-10-01T10:00:00Z"
 	for _, tc := range []struct {
-		name, step, first, second string
+		name, path, first, second string
 		flags                     []string
 		count                     int
 	}{
-		{"limited", "list-event", "2", "202", []string{"--events", "201"}, 201},
-		{"all-at-a-cut", "list-event-at-cut", "0", "200", []string{"--all-events", "--as-of", cut}, 203},
+		{"limited", "/api/v2/issues/DSP-5/events", "2", "202", []string{"--events", "201"}, 201},
+		{"all-at-a-cut", "/api/v1/issues/DSP-5/events", "0", "200", []string{"--all-events", "--as-of", cut}, 203},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			events := make([]json.RawMessage, 203)
@@ -63,45 +70,50 @@ func TestReadIssueEventHeadsAndPages(t *testing.T) {
 			events[199] = json.RawMessage(`{"seq":200,"type":"ask.answered","issue_key":"DSP-5","actor":{"kind":"user","id":"alice"},"created_at":"2026-10-01T08:00:00Z","payload":{"id":"answer-5","question":"Ship now?","answer":{"selected":["yes"],"text":"After tests"},"previous_answer":{"text":"Wait"}}}`)
 			events[201] = json.RawMessage(`{"seq":202,"type":"comment.deleted","issue_key":"DSP-5","actor":{"kind":"user","id":"alice"},"created_at":"2026-10-01T08:00:00Z","payload":{"id":"comment-5","body":"Deleted words","deleted_at":"2026-10-01T09:00:00Z"}}`)
 			events[202] = json.RawMessage(`{"seq":203,"type":"artifact.version","issue_key":"DSP-5","actor":{"kind":"session","id":"worker","origin":{"session_title":"Build agent"}},"created_at":"2026-10-01T08:00:00Z","payload":{"name":"Plan","version":{"number":2,"summary":"Add\n tests"}}}`)
-			page := func(rows []json.RawMessage) cmdtest.Reply {
+			page := func(rows []json.RawMessage) clitest.FakeAnswer {
 				data, err := json.Marshal(rows)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if tc.step == "list-event" {
+				if tc.name == "limited" {
 					data = []byte(`{"items":` + string(data) + `}`)
 				}
-				return cmdtest.Reply{Body: data}
+				return clitest.FakeAnswer{Body: data}
 			}
 			first := len(events) - tc.count
-			x := &cmdtest.Exec{Replies: map[string][]cmdtest.Reply{
-				"read-issue": {{Body: []byte(`{"key":"DSP-5","last_seq":203}`)}},
-				tc.step:      {page(events[first : first+200]), page(events[first+200:])},
-			}}
-			if err := runReadLeaf(t, x, addRead, append([]string{"read", "DSP-5/log"}, tc.flags...)...); err != nil {
+			server, err := clitest.NewFakeServer("")
+			if err != nil {
 				t.Fatal(err)
 			}
-			if len(x.Calls) != 3 {
-				t.Fatalf("calls = %+v, want one issue read and two event pages", x.Calls)
+			t.Cleanup(func() { _ = server.Close() })
+			server.Route(http.MethodGet, "/api/v2/openapi", clitest.FakeAnswer{Body: []byte(`{"openapi":"3.1.0","paths":{"/api/v2/issues/{key}":{"get":{"parameters":[{"in":"query","name":"as_of"}]}},"/api/v2/issues/{key}/events":{"get":{"parameters":[{"in":"query","name":"after"},{"in":"query","name":"limit"}]}}}}`)})
+			server.Route(http.MethodGet, "/api/v2/issues/DSP-5", clitest.FakeAnswer{Body: []byte(`{"key":"DSP-5","last_seq":203}`)})
+			server.Route(http.MethodGet, tc.path, page(events[first:first+200]), page(events[first+200:]))
+			env := map[string]string{"DISPATCH_URL": server.Endpoint, "DISPATCH_STATE_DIR": t.TempDir(), "DISPATCH_TOKEN": "event-test"}
+			var stdout, stderr bytes.Buffer
+			stdio := dispatchcli.Stdio{Stdout: &stdout, Stderr: &stderr}
+			if status := dispatchcli.Main(append([]string{"read", "DSP-5/log"}, tc.flags...), func(name string) string { return env[name] }, stdio, tools.All(), Add); status != 0 {
+				t.Fatalf("read exited %d: %s", status, &stderr)
+			}
+			requests := server.Requests()
+			if len(requests) != 4 || requests[0].Path != "/api/v2/openapi" || requests[1].Path != "/api/v2/issues/DSP-5" {
+				t.Fatalf("requests = %+v, want one schema read, one issue read and two event pages", requests)
 			}
 			for i, after := range []string{tc.first, tc.second} {
-				call := x.Calls[i+1]
+				call := requests[i+2]
 				limit := "200"
 				if i == 1 {
 					limit = fmt.Sprint(tc.count - 200)
 				}
-				asOf := ""
-				if tc.step == "list-event-at-cut" {
-					asOf = cut
+				want := url.Values{"after": {after}, "limit": {limit}}
+				if tc.name == "all-at-a-cut" {
+					want.Set("as_of", cut)
 				}
-				if call.Name != tc.step || call.In.Path["key"] != "DSP-5" || call.In.Query.Get("after") != after || call.In.Query.Get("limit") != limit || call.In.Query.Get("as_of") != asOf {
-					t.Errorf("page %d request = %+v, want after=%s limit=%s as_of=%s", i+1, call, after, limit, asOf)
+				if call.Method != http.MethodGet || call.Path != tc.path || call.Headers.Get("Authorization") != "Bearer event-test" || !reflect.DeepEqual(call.Query, want) {
+					t.Errorf("page %d requested %s %s with query %s, want GET %s with bearer and query %s", i+1, call.Method, call.Path, call.Query.Encode(), tc.path, want.Encode())
 				}
 			}
-			if len(x.Printed) != 1 {
-				t.Fatalf("printed %d times, want one result", len(x.Printed))
-			}
-			text := x.Printed[0].Text
+			text := stdout.String()
 			for _, line := range []string{
 				fmt.Sprintf("- #%d issue.updated · user alice · 2026-10-01T08:00:00Z · status in_progress", first+1),
 				"- #200 ask.answered dispatch://DSP-5/ask/answer-5 · user alice · 2026-10-01T08:00:00Z · Ship now? -> yes - After tests (was: Wait)",
