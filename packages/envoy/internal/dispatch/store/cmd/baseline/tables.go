@@ -398,7 +398,20 @@ func atPlace(cell cellDifference) key { return cell.place }
 
 func atKeyOfFirst(cell cellDifference) key { return cell.key }
 
-func varyingColumns(ctx context.Context, first, second string, at func(cellDifference) key) (varying map[column][]key, problem string, err error) {
+func varyingColumns(ctx context.Context, first, second string) (varying map[column][]key, problem string, err error) {
+	cells, problem, err := varyingCellsOf(ctx, first, second)
+	return byColumn(cells, atPlace), problem, err
+}
+
+func byColumn(cells []cellDifference, at func(cellDifference) key) map[column][]key {
+	keys := map[column][]key{}
+	for _, cell := range cells {
+		keys[cell.column] = append(keys[cell.column], at(cell))
+	}
+	return keys
+}
+
+func varyingCellsOf(ctx context.Context, first, second string) (cells []cellDifference, problem string, err error) {
 	a, err := readPlacedTables(ctx, first)
 	if err != nil {
 		return nil, "", err
@@ -411,11 +424,7 @@ func varyingColumns(ctx context.Context, first, second string, at func(cellDiffe
 	if len(problems) > 0 {
 		return nil, "two databases migrated from empty by one runner differ in more than cells: " + strings.Join(problems, "; "), nil
 	}
-	varying = map[column][]key{}
-	for _, cell := range cells {
-		varying[cell.column] = append(varying[cell.column], at(cell))
-	}
-	return varying, "", nil
+	return cells, "", nil
 }
 
 func skipVarying(varying map[column][]key) func(column, key) bool {

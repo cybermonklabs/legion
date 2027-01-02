@@ -30,9 +30,10 @@ type kind struct {
 	literal    string
 	assertion  string
 	// holds is the assertion as an SQL condition over cell, the cell's column of the row named
-	// row, where versions are those of the files whose statements write the column. A null cell
-	// fails it: the condition is false or null there, and checkKind reads null as false.
-	holds func(row, cell string, versions []int) string
+	// row, where versions are those of the files whose statements write the column, and end is the
+	// SQL of the time at which the run of the last file had ended. A null cell fails it: the
+	// condition is false or null there, and checkKind reads null as false.
+	holds func(row, cell string, versions []int, end string) string
 	// covers names the kinds whose values also meet this kind's assertion: a column whose sources
 	// call the functions of this kind and of a kind it covers takes this kind.
 	covers []*kind
@@ -48,7 +49,7 @@ var transactionTime = kind{
 	expression: "now()",
 	literal:    "'2000-01-01 00:00:00+00'",
 	assertion:  "equals the applied_at of a schema_migrations row of the same database",
-	holds: func(_, cell string, _ []int) string {
+	holds: func(_, cell string, _ []int, _ string) string {
 		return "exists (select from public.schema_migrations m where m.applied_at = " + cell + ")"
 	},
 }
@@ -65,41 +66,50 @@ var transactionID = kind{
 	expression: "pg_current_xact_id()",
 	literal:    "'0'",
 	assertion:  "its low 32 bits equal the row's xmin, and pg_xact_status of it is committed",
-	holds: func(row, cell string, _ []int) string {
+	holds: func(row, cell string, _ []int, _ string) string {
 		return "case when " + cell + "::text::bigint % 4294967296 = " + row + ".xmin::text::bigint then pg_xact_status(" + cell + ") = 'committed' end"
 	},
 }
 
 // clockTime is a value of a clock read inside a transaction that writes it: the transaction of a
-// file whose statement writes it, which starts at the applied_at of the row the runner records of
-// that file, or a later one, such as an update a file's trigger stamps. So it lies at or after the
-// applied_at of one of those files' rows, and no later than the check. A baseline records each
-// file it covers in its load's transaction, where its own statements compute the value again. A
-// value frozen before the writing file ran lies before that row's applied_at. A value of now()
-// that a writing file stores equals that file's applied_at, so this kind covers transactionTime.
+// file whose statement writes it, or whose text inserts into its table and can leave the column to
+// its default, or of the file that wrote the row last, such as a later file whose update fires a
+// trigger that stamps it. The runner records each file in the file's own transaction, so the row's
+// xmin names that last file. A run starts at the applied_at of the file's row and ends before the
+// next later applied_at, or, for the last file, at the end of the replay, which only the cut knows:
+// a check of a database alone takes the time of the check. So a value that a file computes from a
+// clock, such as the clock and 30 seconds, lies outside each of these runs, unless its offset is
+// shorter than the run. A stamp from the trigger of a file between these two fails too. A baseline
+// records each file it covers in its load's transaction, where its own statements compute the value
+// again, and that transaction is one run. A value of now() that a writing file stores equals that
+// file's applied_at, so this kind covers transactionTime.
 var clockTime = kind{
 	name:       "clock time",
 	calls:      []string{"clock_timestamp", "statement_timestamp"},
 	expression: "clock_timestamp()",
 	literal:    "'2000-01-01 00:00:00+00'",
-	assertion:  "lies at or after the applied_at of the schema_migrations row of a file that writes it, and no later than the check",
-	holds: func(_, cell string, versions []int) string {
+	assertion:  "lies in the run of a file that writes it or inserts into its table, or of the file that wrote its row last: not before the applied_at of that file, and not after the next applied_at",
+	holds: func(row, cell string, versions []int, end string) string {
 		listed := make([]string, len(versions))
 		for i, version := range versions {
 			listed[i] = strconv.Itoa(version)
 		}
-		return "exists (select from public.schema_migrations m where m.version = any (array[" + strings.Join(listed, ", ") + "]::bigint[]) and m.applied_at <= " + cell + ") and " + cell + " <= clock_timestamp()"
+		return "exists (select from public.schema_migrations m where (m.version = any (array[" + strings.Join(listed, ", ") + "]::bigint[]) or m.xmin = " + row + ".xmin) and m.applied_at <= " + cell +
+			" and " + cell + " <= coalesce((select min(later.applied_at) from public.schema_migrations later where later.applied_at > m.applied_at), " + end + "))"
 	},
 	covers: []*kind{&transactionTime},
 }
 
 var kinds = []*kind{&transactionTime, &transactionID, &clockTime}
 
-// varyingKind is the kind of a varying column and the versions of the files whose statements
-// write it, which clockTime's assertion reads.
+const atTheCheck = "clock_timestamp()"
+
+// varyingKind is the kind of a varying column, the versions of the files that write it, which
+// clockTime's assertion reads, and the statements that write it.
 type varyingKind struct {
 	*kind
 	versions []int
+	sources  string
 }
 
 func kindOf(c column, sources []pgmigrate.ColumnSource) (*kind, error) {
@@ -129,7 +139,7 @@ func kindOf(c column, sources []pgmigrate.ColumnSource) (*kind, error) {
 	if len(found) > 1 {
 		what = "the functions of more than one kind"
 	}
-	return nil, undecided{fmt.Errorf("%s differs between two replays, and its sources call %s, so no assertion holds it: %s; the kinds are %s",
+	return nil, undecided{fmt.Errorf("%s differs between two replays, one in the time zone "+firstZone+" and one in "+secondZone+", and its sources call %s, so no assertion holds it: %s; the kinds are %s",
 		c, what, describeSources(sources), strings.Join(names, "; "))}
 }
 
@@ -184,14 +194,22 @@ func kindsOf(migrations []pgmigrate.Migration, varying map[column][]key) (map[co
 		for _, source := range written {
 			versions = append(versions, writtenAt[source.File]...)
 		}
+		if k == &clockTime {
+			inserts := regexp.MustCompile(`(?i)\binsert\s+into\s+(?:[\w"]+\s*\.\s*)?"?` + regexp.QuoteMeta(c.Table) + `"?(?:[\s(]|$)`)
+			for _, migration := range migrations {
+				if inserts.MatchString(migration.SQL) {
+					versions = append(versions, writtenAt[migration.Name]...)
+				}
+			}
+		}
 		slices.Sort(versions)
-		found[c] = varyingKind{kind: k, versions: slices.Compact(versions)}
-		records = append(records, fmt.Sprintf("varying %s: of the kind %s; its assertion: %s; %d cells vary; sources: %s", c, k.name, k.assertion, len(varying[c]), describeSources(written)))
+		found[c] = varyingKind{kind: k, versions: slices.Compact(versions), sources: describeSources(written)}
+		records = append(records, fmt.Sprintf("varying %s: of the kind %s; its assertion: %s; %d cells vary; sources: %s", c, k.name, k.assertion, len(varying[c]), found[c].sources))
 	}
 	return found, records, problems
 }
 
-func checkKind(ctx context.Context, databaseURL, label string, c column, k varyingKind, keys []key) ([]finding, error) {
+func checkKind(ctx context.Context, databaseURL, label, end string, c column, k varyingKind, keys []key) ([]finding, error) {
 	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
 		return nil, err
@@ -226,7 +244,7 @@ func checkKind(ctx context.Context, databaseURL, label string, c column, k varyi
 		if err != nil {
 			return nil, err
 		}
-		rows, err := conn.Query(ctx, "select "+table.keyText()+", coalesce("+k.holds("t", "t."+cell.sql, k.versions)+", false) from "+table.sql+" t where "+where)
+		rows, err := conn.Query(ctx, "select "+table.keyText()+", coalesce("+k.holds("t", "t."+cell.sql, k.versions, end)+", false) from "+table.sql+" t where "+where)
 		if err != nil {
 			return nil, fmt.Errorf("read %s in %s: %w", c, label, err)
 		}
@@ -246,7 +264,7 @@ func checkKind(ctx context.Context, databaseURL, label string, c column, k varyi
 		case !ok:
 			findings = append(findings, finding{"assertion", fmt.Sprintf("%s in %s: %s holds no row %s, whose cell varies", c, label, label, place)})
 		case !held[read.rows[at].key]:
-			findings = append(findings, finding{"assertion", fmt.Sprintf("%s in %s: the cell of row %s fails the assertion of the kind %s: %s", c, label, place, k.name, k.assertion)})
+			findings = append(findings, finding{"assertion", fmt.Sprintf("%s in %s: the cell of row %s fails the assertion of the kind %s: %s; the statements that write the column: %s", c, label, place, k.name, k.assertion, k.sources)})
 		}
 	}
 	return findings, nil
@@ -342,8 +360,10 @@ const (
 	choicesPath   = commandDir + "/varying.go"
 	alsoInTheTest = `Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt.`
 	notAskedFor   = ` Add it there also to the names after roles in the call of declaredForNothing, because the command does not ask for this entry.`
-	losesRevoke   = `The entry in dumpedBlocks is enough only if each object that the REVOKE names is gone. An object is also left if a migration only gave it another name or another schema, or did that to the type of an argument. Each object that is left loses the REVOKE, and for a function no proof shows that.`
+	leftObject    = `An object is also left if a migration only gave it another name or another schema, or did that to the type of an argument.`
+	losesRevoke   = `The entry in dumpedBlocks is enough only if each object that the REVOKE names is gone. ` + leftObject + ` Each object that is left loses the REVOKE. The next run prints a line that names each table, sequence and function that is left, and does not stop. It does not find one to which a DO block gave another name, a function with an argument whose type has another name, a type or a schema. Look for these yourself.`
 	repeatsRevoke = `A new migration on main must repeat the REVOKE for each object that is left, with the name and the argument types that it has now. For a function, it must be on main before this cut merges. For a table or a sequence, make the cut after a deploy of it, because the proof compares their rights.`
+	writesAgain   = `A new migration on main must write the value again, with a plain now(), a plain clock_timestamp() or a fixed value. Give a fixed time with its zone, such as '2027-01-31 00:00:00+00'. The migration also runs on the deployed databases, so it must change no row there that a server wrote. Make the cut after a deploy of that migration. No list and no kind takes the place of it.`
 )
 
 func howToDecide(commits []string) string {
@@ -364,10 +384,15 @@ If the line above says that a block can drop, rename or move an object, an earli
   - If the block gives the object another name or another schema, or if it drops the object and the REVOKE names more objects, no list can carry the REVOKE. A new migration on main must repeat it for each object that is left, with the name that the object has then. Make the cut after a deploy of that migration, and add the older REVOKE to the list dumpedBlocks.
 ` + alsoInTheTest + ` Add the file of the block to that list too. Without it, the cut in the test does not need the REVOKE.
 
-If the line above names a column that differs between two replays, a migration writes a value there that changes with each run. A random number is one.
-A baseline cannot hold such a value. Add a kind to the list kinds: the functions that give the value, the assertion that a check can prove, and the expression that computes it again.
+If the line above names a column that differs between two replays, a migration writes a value there that changes with each run, such as a random number, or with the time zone of the session, such as current_date.
+  - If a clock gives the value and the migration changes it, such as the day current_date, or if the migration gives a fixed time without a zone, such as '2027-01-31' for a column with a time zone, no list can carry it. ` + writesAgain + `
+  - If a function of its own gives the value, such as gen_random_uuid(), and the list kinds does not hold that function, add a kind: the function, the assertion that a check can prove, and the expression that computes the value again.
 
-If the line above names a right, an owner, a comment, a default privilege or a table that the dump leaves out, it does not name the migration. A DO block or a function did the work. Find the migration with the git grep line above: put a name that the line gives in place of <name>.
+If the line above says that the files leave another value than the plain value of a clock, a migration changed the clock before it stored it: with an interval, such as now() + interval '30 seconds', or with a part of it, such as its day. Or a trigger of one file wrote the clock, and a later file changed the row again without the trigger. A baseline would write the clock alone. ` + writesAgain + `
+
+If the line above says that the schemas of two replays differ, a DO block or a function wrote a value of its own run, such as the day, into a default, a constraint, a comment or a name. A default that is a time without a zone also differs. A new migration on main must write it again with a fixed value, and a time with its zone, such as '2027-01-31 00:00:00+00'. Make the cut after a deploy of that migration.
+
+If the line above names a right, an owner, a default privilege, a comment that no dump holds, a trigger that is not enabled, or a table that the dump leaves out, it does not name the migration. A DO block or a function can have done the work. Find the migration with the git grep line above: put a name that the line gives in place of <name>.
   - If it is a default privilege, or a right of a role that a migration makes, add the statement to the list guards. The entry of the statement that makes the role gives the name of the role in the field role. ` + alsoInTheTest + `
   - In each other case, no baseline can carry the work. A new migration on main must take it back. Make the cut after a deploy of that migration.
 
@@ -491,6 +516,10 @@ func carried(statement *pg_query.Node, roles []string) bool {
 	case *pg_query.Node_TransactionStmt:
 		return slices.Contains([]pg_query.TransactionStmtKind{pg_query.TransactionStmtKind_TRANS_STMT_BEGIN,
 			pg_query.TransactionStmtKind_TRANS_STMT_START, pg_query.TransactionStmtKind_TRANS_STMT_COMMIT}, s.TransactionStmt.Kind)
+	case *pg_query.Node_CommentStmt:
+		return slices.Contains([]pg_query.ObjectType{pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_COLUMN, pg_query.ObjectType_OBJECT_INDEX,
+			pg_query.ObjectType_OBJECT_TABCONSTRAINT, pg_query.ObjectType_OBJECT_SEQUENCE, pg_query.ObjectType_OBJECT_VIEW, pg_query.ObjectType_OBJECT_FUNCTION,
+			pg_query.ObjectType_OBJECT_TRIGGER, pg_query.ObjectType_OBJECT_POLICY, pg_query.ObjectType_OBJECT_SCHEMA}, s.CommentStmt.Objtype)
 	case *pg_query.Node_RenameStmt:
 		return slices.Contains([]pg_query.ObjectType{pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_INDEX,
 			pg_query.ObjectType_OBJECT_COLUMN, pg_query.ObjectType_OBJECT_TABCONSTRAINT, pg_query.ObjectType_OBJECT_FUNCTION}, s.RenameStmt.RenameType)

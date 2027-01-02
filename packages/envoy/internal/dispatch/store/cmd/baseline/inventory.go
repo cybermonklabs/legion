@@ -156,7 +156,7 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 		}
 	}
 	if asNamed > 0 {
-		line("%d rows have no file in this set, and baseline %s names each as it is recorded", asNamed, newest.Name)
+		line("%d rows have no file in this set, and none records another text than baseline %s names", asNamed, newest.Name)
 	}
 	if len(check.Refusals) > 0 || len(check.Missing) > 0 {
 		line("the next run refuses this table, so it applies and records nothing")

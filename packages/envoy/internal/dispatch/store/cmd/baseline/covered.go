@@ -120,12 +120,39 @@ func lostMigrations(ctx context.Context, repo string, main *trunk) ([]string, er
 		if err != nil {
 			return nil, err
 		}
-		if !pgmigrate.IsBaselineText(text) {
+		if pgmigrate.IsBaselineText(text) {
+			continue
+		}
+		beside, err := alwaysBesideAnother(ctx, repo, main, version, file)
+		if err != nil {
+			return nil, err
+		}
+		if !beside {
 			lost = append(lost, file)
 		}
 	}
 	slices.Sort(lost)
 	return slices.Compact(lost), nil
+}
+
+// alwaysBesideAnother reports whether each commit of main that added file already held the migration
+// that has its number now. No set with two files of one number loads, so no server of main ran file.
+func alwaysBesideAnother(ctx context.Context, repo string, main *trunk, version int, file string) (bool, error) {
+	at := slices.IndexFunc(main.set, func(m pgmigrate.Migration) bool { return m.Version == version })
+	if at < 0 {
+		return false, nil
+	}
+	added, err := gitLines(ctx, repo, "log", "--first-parent", "--no-renames", "--diff-filter=A", "--format=%H", main.newest.Baseline.From+".."+main.commit, "--", file)
+	if err != nil {
+		return false, err
+	}
+	for _, commit := range added {
+		held, err := gitLines(ctx, repo, "ls-tree", "--name-only", commit, "--", migrationsPath+"/"+main.set[at].Name)
+		if err != nil || len(held) == 0 {
+			return false, err
+		}
+	}
+	return len(added) > 0, nil
 }
 
 func (c *nextCut) refuseLostMigrations(ctx context.Context, main *trunk) error {

@@ -43,11 +43,11 @@ type nextCut struct {
 	logins      []string
 }
 
-func runNext(args []string, stdout, stderr io.Writer) int {
-	return (&nextCut{stdout: stdout, stderr: stderr, template: "template0", now: time.Now, lookPath: exec.LookPath}).run(args)
+func runNext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return (&nextCut{stdout: stdout, stderr: stderr, template: "template0", now: time.Now, lookPath: exec.LookPath}).run(ctx, args)
 }
 
-func (c *nextCut) run(args []string) int {
+func (c *nextCut) run(ctx context.Context, args []string) int {
 	flags := flag.NewFlagSet("baseline cut", flag.ContinueOnError)
 	flags.StringVar(&c.server, "database-url", "", "the URL of the Postgres server to replay the migrations on")
 	flags.Func("recorded", "`<name>=<file>`: the rows of schema_migrations of the deployed database that you call <name>; give it once for each", func(value string) error {
@@ -66,7 +66,6 @@ func (c *nextCut) run(args []string) int {
 	if c.calibrate && c.calibration != "" {
 		return c.refuse(errors.New("--calibrate prints how to make the records of a calibration, and --calibration takes them. Give one of them"))
 	}
-	ctx := context.Background()
 	calibrates := c.calibrate || c.calibration != ""
 	if len(c.logins) > 0 {
 		if calibrates {
@@ -230,7 +229,7 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 	}
 
 	if _, err := directoryHead(c.path(migrationsPath)); err != nil {
-		return c.refuse(fmt.Errorf("the migrations of the checkout do not load: %w", err))
+		return c.refuse(stopped(fmt.Errorf("the migrations of the checkout do not load: %w", err)))
 	}
 	if err := c.refuseLostMigrations(ctx, main); err != nil {
 		return c.refuse(stopped(err))
@@ -258,11 +257,11 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 		return exitFinding
 	}
 	if err != nil {
-		return c.refuse(err)
+		return c.refuse(stopped(err))
 	}
 	tag, release, err := releaseAt(ctx, c.repo, chosen.commit)
 	if err != nil {
-		return c.refuse(fmt.Errorf("the history of the source commit %s holds no release tag (%s) of origin, and the proof upgrades from a release: %w", chosen.commit, releaseTags, err))
+		return c.refuse(stopped(fmt.Errorf("the history of the source commit %s holds no release tag (%s) of origin, and the proof upgrades from a release: %w", chosen.commit, releaseTags, err)))
 	}
 	c.printf("cut: the databases that you named: %s\n", namesOf(databases))
 	c.printf("cut: the source: %s, the newest commit of main that each of them ran in full\n", chosen.commit)
@@ -509,7 +508,7 @@ func (c *nextCut) extensionProblems(ctx context.Context, extensions []string) []
 	if err != nil {
 		return []string{err.Error()}
 	}
-	defer func() { _ = database.Drop(ctx, c.server) }()
+	defer dropScratch(ctx, c.stderr, c.server, database)
 	conn, err := testdb.Connect(ctx, urlFlag, database.URL())
 	if err != nil {
 		return []string{err.Error()}

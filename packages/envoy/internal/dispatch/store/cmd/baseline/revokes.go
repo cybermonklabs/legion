@@ -43,9 +43,32 @@ func decidedRevokes(source []pgmigrate.Migration, cut int, declared []guard, rol
 type repeat struct{ file, statement string }
 
 func plainRevokes(source []pgmigrate.Migration, cut int, declared []guard, roles []string) ([]repeat, error) {
-	var kept []*pg_query.Node
-	taken := map[*pg_query.Node]repeat{}
-	var asked []string
+	kept, taken, asked, err := followRevokes(source, cut, declared, func(revoke *pg_query.Node) bool { return carried(revoke, roles) })
+	if err != nil {
+		return nil, err
+	}
+	if len(asked) > 0 {
+		slices.Sort(asked)
+		return nil, undecided{errors.New(strings.Join(slices.Compact(asked), "; "))}
+	}
+	var repeats []repeat
+	for _, revoke := range kept {
+		if len(revoke.GetGrantStmt().Objects) == 0 {
+			continue
+		}
+		statement, err := pgquery.Deparse(&pg_query.ParseResult{Stmts: []*pg_query.RawStmt{{Stmt: revoke}}})
+		if err != nil {
+			return nil, fmt.Errorf("write a revoke again: %w", err)
+		}
+		if !slices.ContainsFunc(repeats, func(r repeat) bool { return r.statement == statement }) {
+			repeats = append(repeats, repeat{taken[revoke].file, statement})
+		}
+	}
+	return repeats, nil
+}
+
+func followRevokes(source []pgmigrate.Migration, cut int, declared []guard, takes func(*pg_query.Node) bool) (kept []*pg_query.Node, taken map[*pg_query.Node]repeat, asked []string, err error) {
+	taken = map[*pg_query.Node]repeat{}
 	for _, m := range source {
 		if m.Baseline != nil || m.Version > cut {
 			continue
@@ -59,12 +82,12 @@ func plainRevokes(source []pgmigrate.Migration, cut int, declared []guard, roles
 				if carriedUnread.MatchString(statement) {
 					continue
 				}
-				return nil, fmt.Errorf("%s: parse %q: %w", m.Name, statement, err)
+				return nil, nil, nil, fmt.Errorf("%s: parse %q: %w", m.Name, statement, err)
 			}
 			node := parsed.Stmts[0].Stmt
 			switch s := node.Node.(type) {
 			case *pg_query.Node_GrantStmt:
-				if carried(node, roles) && !s.GrantStmt.IsGrant && keepsForTheRoles(s.GrantStmt) {
+				if takes(node) && !s.GrantStmt.IsGrant && keepsForTheRoles(s.GrantStmt) {
 					for _, revoke := range oneForEachTable(node) {
 						kept = append(kept, revoke)
 						taken[revoke] = repeat{m.Name, startOf(statement)}
@@ -100,24 +123,7 @@ func plainRevokes(source []pgmigrate.Migration, cut int, declared []guard, roles
 			}
 		}
 	}
-	if len(asked) > 0 {
-		slices.Sort(asked)
-		return nil, undecided{errors.New(strings.Join(slices.Compact(asked), "; "))}
-	}
-	var repeats []repeat
-	for _, revoke := range kept {
-		if len(revoke.GetGrantStmt().Objects) == 0 {
-			continue
-		}
-		statement, err := pgquery.Deparse(&pg_query.ParseResult{Stmts: []*pg_query.RawStmt{{Stmt: revoke}}})
-		if err != nil {
-			return nil, fmt.Errorf("write a revoke again: %w", err)
-		}
-		if !slices.ContainsFunc(repeats, func(r repeat) bool { return r.statement == statement }) {
-			repeats = append(repeats, repeat{taken[revoke].file, statement})
-		}
-	}
-	return repeats, nil
+	return kept, taken, asked, nil
 }
 
 func statementsOf(repeats []repeat) []string {
@@ -131,10 +137,7 @@ func statementsOf(repeats []repeat) []string {
 func objectsNamedIn(text string) func(object *pg_query.Node) bool {
 	held, lower := words.FindAllString(text, -1), strings.ToLower(text)
 	return func(object *pg_query.Node) bool {
-		name := object.GetRangeVar().GetRelname()
-		if function := object.GetObjectWithArgs(); function != nil {
-			name = function.Objname[len(function.Objname)-1].GetString_().GetSval()
-		}
+		name := bareName(object)
 		if words.FindString(name) == name {
 			return slices.ContainsFunc(held, func(word string) bool { return strings.EqualFold(word, name) })
 		}
@@ -143,12 +146,19 @@ func objectsNamedIn(text string) func(object *pg_query.Node) bool {
 	}
 }
 
+func bareName(object *pg_query.Node) string {
+	if function := object.GetObjectWithArgs(); function != nil {
+		return function.Objname[len(function.Objname)-1].GetString_().GetSval()
+	}
+	return object.GetRangeVar().GetRelname()
+}
+
 func isPublic(grantee *pg_query.Node) bool {
 	return grantee.GetRoleSpec().GetRoletype() == pg_query.RoleSpecType_ROLESPEC_PUBLIC
 }
 
 func keepsForTheRoles(revoke *pg_query.GrantStmt) bool {
-	if revoke.Objtype == pg_query.ObjectType_OBJECT_FUNCTION {
+	if slices.Contains(callable, revoke.Objtype) {
 		revoke.Grantees = slices.DeleteFunc(revoke.Grantees, isPublic)
 	}
 	return len(revoke.Grantees) > 0

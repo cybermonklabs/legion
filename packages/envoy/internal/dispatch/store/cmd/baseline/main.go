@@ -125,8 +125,7 @@
 //     where that belongs to such a grant;
 //   - a right on an object of information_schema that a statement names without its schema, after
 //     a change of the search path, or with the name of the database before that of the schema;
-//   - a comment that a block puts on an extension or an object that belongs to one, on a role, on
-//     a database or on a built-in object;
+//   - a comment that a block puts on a role;
 //   - whatever a function does that a file makes and then calls, but for a REVOKE in its text;
 //   - a block that changes nothing and only refuses some servers;
 //   - a GRANT that a block makes only under a condition that a clean server does not meet, other
@@ -140,11 +139,11 @@
 // passes only in the forms ON TABLE, with or without that word, ON SCHEMA and ON FUNCTION, never on
 // schema_migrations or index_build_declarations, and only to roles that the baseline makes: pg_dump
 // writes no grant that gives an owner what it holds by default, and the role that the cut runs as
-// owns every object that the files make, so such a grant to it would be lost. pg_dump writes nothing
-// that a file does in information_schema. Outside a block the cut refuses each undeclared GRANT and
-// REVOKE on this schema, or on an object that the statement names with this schema, but it can take
-// another statement that acts on an object there, such as CREATE TABLE or CREATE POLICY, and the
-// baseline then lacks its work.
+// owns every object that the files make, so such a grant to it would be lost. pg_dump writes
+// nothing that a file does in information_schema. Outside a block the cut refuses each undeclared
+// GRANT and REVOKE on this schema, or on an object that the statement names with this schema, but
+// it can take another statement that acts on an object there, such as CREATE TABLE or CREATE
+// POLICY, and the baseline then lacks its work.
 //
 // An undeclared REVOKE outside a block passes only on named tables, columns of tables or functions,
 // from PUBLIC or roles that the baseline makes, and without GRANT OPTION FOR or CASCADE. One from a
@@ -179,8 +178,15 @@
 // that name in public. After a later file renames the type of an argument, it repeats the REVOKE on
 // the function with the old type, and does not know the function in a DROP that gives the new one.
 // The first replay then stops with "does not exist" too, but the function is still there: a new
-// migration must also repeat the REVOKE with the new type, because no proof shows that it is lost.
+// migration must also repeat the REVOKE with the new type, because no check shows that it is lost.
 // And it does not read a block that dumpedBlocks or guards holds, so it misses a rename there.
+//
+// A REVOKE that dumpedBlocks declares, and one of the newest baseline that retired holds, is in no
+// baseline. Where a table, a sequence or a function that it names is left after the files, and the
+// baseline does not make the same REVOKE for it, the cut or the proof prints a line for the reviewer of the cut (leftOf), and does not stop: the migration
+// that takes the right again can be newer than the source of the cut. It does not find an object to
+// which a block gave another name, a function with an argument whose type has another name, a type,
+// a schema, or the objects of a REVOKE on all objects of a schema.
 //
 // The proof finds a lost REVOKE on a table or a sequence from the rights in two databases, one built
 // by the source commit's set and one by the baseline, where new tables and sequences are open to
@@ -196,26 +202,39 @@
 // proof asks only for what that baseline holds.
 //
 // refuseWhatNoBaselineCarries refuses a replay that made what no baseline carries: each line that
-// lostWithRunnerTables found (lost), a change of schema public's owner or comment, and what
-// follows. After the replay the cut also refuses, by the object and the role, each right on a
-// table, a column other than a system column, a sequence, a function, a type or a schema that
-// names a role other than PUBLIC, the object's owner and the roles that the baseline makes, and
-// each change of the owner's own rights on such an object, since a server can lack the one role and
-// give the other another name. It refuses each row policy that names a role other than PUBLIC and
-// the roles that the baseline makes. It refuses comments on the objects that the files make, save
-// on an extension, on an object that belongs to one, or on a role. It refuses a right on the
-// database, and a relation, a function, a type or a schema that the files make and that belongs to
-// another role than the one that the cut runs as. In its looks at rights, comments and owners it
-// passes over the objects of PostgreSQL's own schemas and of extensions. It reads no right on
-// schema_migrations or index_build_declarations: those come from the runner after each run, and
-// from the declared grants to dispatch_app.
+// lostOutsideTheDump found (lost), a change of schema public's owner, and what follows. After the
+// replay the cut also refuses, by the object and the role, each right on a table, a column other
+// than a system column, a sequence, a function, a type or a schema that names a role other than
+// PUBLIC, the object's owner and the roles that the baseline makes, and each change of the owner's
+// own rights on such an object, since a server can lack the one role and give the other another
+// name. It refuses each row policy that names a role other than PUBLIC and the roles that the
+// baseline makes. It refuses a right on the database, and a relation, a function, a type or a
+// schema that the files make and that belongs to another role than the one that the cut runs as. In
+// its looks at rights and owners it passes over the objects of PostgreSQL's own schemas and of
+// extensions. It reads no right on schema_migrations or index_build_declarations: those come from
+// the runner after each run, and from the declared grants to dispatch_app. And it refuses a trigger
+// of a foreign key or of another constraint that is not enabled, because pg_dump writes the state of
+// no such trigger.
 //
-// lostWithRunnerTables answers what schema_migrations and index_build_declarations hold in the
+// lostOutsideTheDump answers each comment that no dump holds: one on the database, on an extension,
+// or on an object that belongs to an extension or to PostgreSQL. It also answers what schema_migrations and index_build_declarations hold in the
 // replay beyond, or short of, what the runner makes in a database of no files. The cut reads no
 // right on them, and the dump leaves out everything else on those two tables too, so the cut
 // refuses a replay where either is not as the runner makes it: one with a constraint, a row
 // policy, a trigger, an index or a setting of its own; it can miss a change in the order of a
 // table's columns, in its tablespace or in its access method.
+//
+// The cut replays the files two times, in two time zones that never have the same day, and compares
+// the two databases. A cell that differs varies: it needs a kind, and the plain value of the kind's
+// clock must be what the files left (clockTime), or the cut stops. Where the two schemas differ, a
+// statement wrote a value of its own run into an object, and the cut stops too. It stops for a time
+// that a file gives without a zone as well, since that is another time in another zone. It does not
+// find:
+//
+//   - an interval that a file adds to a clock, where the result still lies in the run of that file;
+//   - a day, a month or a year that a file computes at a fixed zone, such as
+//     date_trunc('day', now(), 'UTC'), and a month or a year at the zone of the session: the two
+//     replays see the same value, so the baseline holds the one of the cut.
 //
 // joinedRights writes the columns of one table with the same right, role and grant option as one
 // GRANT, in the order of the dump, where pg_dump writes one GRANT for each column, because each
@@ -227,6 +246,8 @@
 // file adds to schema_migrations or deletes from it. Neither the cut nor the proof reads the rows
 // of index_build_declarations, so a baseline loses unseen each row that a covered file writes
 // there, and each one that the runner writes for a marked index build that the baseline covers.
+// They leave out the comments on the objects too. The cut reads these from a dump of their own
+// (commentsIn) and writes them after the baseline's objects, and the proof compares them.
 //
 // compareCatalogs compares what two databases hold beside their dumps: the extensions, the
 // sequences, the roles' settings in the database, the rights on schema_migrations and
@@ -239,11 +260,14 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"regexp"
+	"syscall"
 )
 
 const (
@@ -264,18 +288,20 @@ const usage = `usage:
   baseline prove --database-url <server> --repo <checkout>`
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	context.AfterFunc(ctx, stop)
+	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
 		case "cut":
-			return runNext(args[1:], stdout, stderr)
+			return runNext(ctx, args[1:], stdout, stderr)
 		case "inventory":
 			return runInventory(args[1:], stdout, stderr)
 		case "prove":
-			return runProve(args[1:], stdout, stderr, embeddedHead)
+			return runProve(ctx, args[1:], stdout, stderr, embeddedHead)
 		}
 	}
 	_, _ = fmt.Fprintf(stderr, "baseline: the first argument names no subcommand; give cut, inventory or prove\n%s\n", usage)

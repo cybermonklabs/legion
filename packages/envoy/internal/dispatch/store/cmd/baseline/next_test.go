@@ -274,7 +274,7 @@ func nameOf(test func(*testing.T)) string {
 	return name[strings.LastIndex(name, ".")+1:]
 }
 
-const leftObjectsLoseIt = "The entry in dumpedBlocks is enough only if each object that the REVOKE names is gone. An object is also left if a migration only gave it another name or another schema, or did that to the type of an argument. Each object that is left loses the REVOKE, and for a function no proof shows that. A new migration on main must repeat the REVOKE for each object that is left, with the name and the argument types that it has now."
+const leftObjectsLoseIt = losesRevoke + " " + repeatsRevoke
 
 const whereFresh = "if exists (select from schema_migrations where name = '" + nextName + "') then"
 
@@ -301,7 +301,7 @@ func failsItsProof(t *testing.T, ran, late crafted, says ...string) {
 
 func TestACutThatFailsItsProofChangesNoFile(t *testing.T) {
 	t.Parallel()
-	failsItsProof(t, nil, crafted{"20261130000001_late.up.sql": "do $$ begin " + whereFresh + " create table only_when_fresh (id integer); end if; end $$;\n"}, "schema: FAILED", "only_when_fresh", "In the history, the new baseline lacks the work of a statement that it covers. Add the start of the statement to the list guards in "+choicesPath+". No other statement of its file may begin in the same way. "+addItsFile+" Add it there also to the names after roles in the call of declaredForNothing, because the command does not ask for this entry.", testsTheChange, "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again")
+	failsItsProof(t, nil, crafted{"20261130000001_late.up.sql": "do $$ begin " + whereFresh + " create table only_when_fresh (id integer); end if; end $$;\n"}, "schema: FAILED", "only_when_fresh", "In each other case of the history, the new baseline lacks the work of a statement that it covers. Add the start of the statement to the list guards in "+choicesPath+". No other statement of its file may begin in the same way. "+addItsFile+" Add it there also to the names after roles in the call of declaredForNothing, because the command does not ask for this entry.", testsTheChange, "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again")
 }
 
 func TestACutWhoseUpgradeFailsInItsProofChangesNoFile(t *testing.T) {
