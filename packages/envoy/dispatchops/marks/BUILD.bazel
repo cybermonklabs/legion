@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "marks",
+    srcs = [
+        "marks.go",
+        "text.go",
+        "types.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/dispatchops/marks",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/ownerrule",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+    ],
+)
