@@ -1,7 +1,7 @@
 # v-issue-create-scope (sha256 50f99675ae34a22b5bd122a86f1b76e1ba5e0cc1eeb409b1f624863896ddbaa0)
 No fault of this task is struck, none is STAYS_GREEN, and none needed a historical commit: each of
 the eight is shown by a patch whose failing run is logged under
-runs/v-issue-create-scope/.
+/work/faults/runs/v-issue-create-scope/.
 - Fault 1: the approved control (a) says "remove the refusal from createIssueFrom". For create (1),
   a credential that holds neither scope, the refusal that answers 403 ISSUE_CREATE_SCOPE_REQUIRED is
   the create routes' caller rule (`refusesIssueCreator`, core/issue_create_scope.go), which both
@@ -17,7 +17,7 @@ runs/v-issue-create-scope/.
   the sources" and gives it runner `none`. The case does exist and does run: the test builds the
   name with `fmt.Sprintf("controller A refused in public project B %s external=%t", path, external)`
   (issue_create_scope_test.go:503), so a search for the literal name finds nothing. Both the
-  baseline (runs/v-issue-create-scope/baseline-T2-project.log) and the mutant log show
+  baseline (/work/faults/runs/v-issue-create-scope/baseline-T2-project.log) and the mutant log show
   the case running. No test has to be written for fault 4: the mutant 4.patch turns that case red, so
   fault 4 carries a normal `control` row, and the map's `none` row for fault 4 should be dropped.
 - Fault 7: the words say "let plan selection create an issue". The smallest product change that is

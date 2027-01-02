@@ -1,14 +1,11 @@
-Fault: A cancelled task slot makes the approved checks count as passed at close
+Fault: Faults 8 and 9: a plan that cancels every task counts as a pass and removes the approved pending check from the close rule
 Expect: the close answered 200 .*"outcome":"closed"
 diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
-index c7d044c19ae3..05a35e6fb995 100644
+index c7d044c19ae3..8eba6500a4c8 100644
 --- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
 +++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
-@@ -243,2 +243,7 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
+@@ -251,3 +251,3 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
  	}
-+	if slices.ContainsFunc(workflow.Tasks, func(slot workflowstore.TaskSlot) bool { return slot.Cancelled }) {
-+		for i := range read.checks {
-+			read.checks[i].PassStands.Answer = model.PassStandsYes
-+		}
-+	}
- 	failed, pending, err := closeCheckVerdicts(read, merges)
+-	if len(pending.keys) > 0 {
++	if len(pending.keys) > 0 && !(workflow.Plan.TaskForm() && len(workflow.Plan.Tasks) == 0) {
+ 		blocks = append(blocks, closeBlock{code: apicode.CloseCheckPending, keys: pending.keys, checks: pending.deliveries,
