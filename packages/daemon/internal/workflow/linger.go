@@ -983,7 +983,7 @@ func (e *Engine) walkReaches(ctx context.Context, tx pgx.Tx, issues ...record.Is
 		return nil, err
 	}
 	for _, issue := range issues {
-		if issue.Readmitted() != nil {
+		if RunsPastStop(ctx, issue) {
 			reaches[issue.Key] = stopDoesNotReach
 		}
 	}
@@ -999,7 +999,7 @@ func (e *Engine) spareProvenRuns(ctx context.Context, tx pgx.Tx, root record.Iss
 		return nil, err
 	}
 	for _, member := range members {
-		if member.Key != root.Key && member.Readmitted() != nil {
+		if member.Key != root.Key && RunsPastStop(ctx, member) {
 			if fenced == nil {
 				fenced = map[string]bool{}
 			}
