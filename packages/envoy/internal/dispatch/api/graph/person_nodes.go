@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -92,7 +93,7 @@ func (s *Server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, core.NewPage(read.Rows, read.Total, query.PageQuery))
 }
 
-const personNodeTitleRunes = 240
+const personNodeTitleRunes = graphkit.NodeTitleRunes
 
 type PersonNode struct {
 	Kind       string                   `json:"kind"`
