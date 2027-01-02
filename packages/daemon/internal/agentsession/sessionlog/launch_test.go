@@ -146,10 +146,10 @@ func TestLaunchTicketIsReservedOnceAndConsumedOnce(t *testing.T) {
 	}
 }
 
-// settledScans answers how many sequential scans of relation the database has counted, once no
-// other client is connected to it: a backend flushes its counts when it exits.
 func settledScans(t *testing.T, dsn, relation string) int64 {
 	t.Helper()
+	// The count is read once no other client is connected to the database: a backend flushes
+	// its counts when it exits.
 	ctx := testwait.Context(t)
 	raw, err := pgxpool.New(ctx, dsn)
 	if err != nil {

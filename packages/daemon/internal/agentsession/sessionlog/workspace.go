@@ -77,8 +77,18 @@ const directoryClaimsSQL = `with claims as (
 			limit 1
 		) started
 		where stop.executor_id = $1
+	), judged as (
+		select id, owner, root_id, dir,
+			dir is not null and (dir = '/' or (dir ~ '^(/[^/]+)+$' and dir !~ '/\.\.?(/|$)')) as clean,
+			owner = $4::text and (owner <> 'service:unrecorded' or root_id = $5::uuid) as own
+		from claims where id <> $2
 	)
-	select id, owner, root_id, dir from claims where id <> $2`
+	select id, owner, root_id, dir from judged
+		where not clean or (not own
+			and ((starts_with(dir, $3::text) and ($3::text = '/' or dir = $3::text or substr(dir, length($3::text) + 1, 1) = '/'))
+				or (starts_with($3::text, dir) and (dir = '/' or dir = $3::text or substr($3::text, length(dir) + 1, 1) = '/'))))
+	union all
+	(select id, owner, root_id, dir from judged where clean and own and dir = $3::text limit 1)`
 
 func claimDirectory(ctx context.Context, tx pg.Tx, ws event.WorkspaceRef, owner event.Actor, root uuid.UUID, operator bool, except uuid.UUID) error {
 	if _, err := tx.Exec(ctx, pg.Lock(pg.KeyAgentSessionWorkspace, ws.ExecutorID)); err != nil {
@@ -108,7 +118,13 @@ func claimDirectory(ctx context.Context, tx pg.Tx, ws event.WorkspaceRef, owner 
 	// its own directory; a different directory overlapping it is still a conflict.
 	held := false
 	var direct, indirect []claim
-	rows, err := tx.Query(ctx, pg.Read(directoryClaimsSQL, ws.ExecutorID, except))
+	// The database returns only the claims that can bear on dir. A claim of another authority does
+	// when its directory, cleaned, holds dir or lies inside it; one of my own authority only makes
+	// dir held, so a single claim on exactly dir stands for all of them. A directory already in
+	// clean form is judged there; one in any other form, or none, comes back for this loop to
+	// clean and judge. Every other claim on the executor stays in the database rather than
+	// travelling to each create and workspace change there.
+	rows, err := tx.Query(ctx, pg.Read(directoryClaimsSQL, ws.ExecutorID, except, ws.Dir, authority.actor, authority.legacyRoot))
 	if err != nil {
 		return err
 	}

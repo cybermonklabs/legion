@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -882,7 +883,7 @@ func TestWorkspaceClaimsLookUpEventsByCall(t *testing.T) {
 			return err
 		}
 		return tx.QueryRow(ctx, pg.Read(`explain (format json) `+directoryClaimsSQL,
-			"one", uuid.Nil)).Scan(&raw)
+			"one", uuid.Nil, "/work", "person:one@example.com", uuid.Nil)).Scan(&raw)
 	})
 	if err != nil {
 		t.Fatalf("explain workspace claims: %v", err)
@@ -899,6 +900,67 @@ func TestWorkspaceClaimsLookUpEventsByCall(t *testing.T) {
 		if !strings.Contains(scan.IndexCond, "call_id =") {
 			t.Errorf("workspace claims scan an events index without a call ID lookup: %s\n%s", scan, raw)
 		}
+	}
+}
+
+// The claims query returns only the claims that can bear on a directory and leaves every other
+// claim on the executor in the database, so a create or workspace change on an executor with many
+// sessions reads only what it must judge. Another authority's claim bears when it holds the
+// directory or lies inside it. The claimant's own claims only make the directory held, so one own
+// claim on exactly that directory comes back for all of them. A directory stored in another form
+// than clean comes back whatever it is, since only Go cleans it.
+func TestWorkspaceClaimsReturnOnlyTheClaimsThatBear(t *testing.T) {
+	t.Parallel()
+	l := migratedActorLog(t)
+	ctx := testwait.Context(t)
+	base, err := canonicalDirectory(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, other := event.Person("claims@example.com"), event.Person("other@example.com")
+	claim := func(dir string) uuid.UUID {
+		t.Helper()
+		return createAs(t, l, owner, SessionSpec{Workspace: &event.WorkspaceRef{ExecutorID: "claims", Dir: dir}})
+	}
+	claim(base + "/a")
+	claim(base + "/a")
+	claim(base)
+	claim(base + "/ab")
+	nested, beside, unclean := claim(base+"/a/b"), claim(base+"/c"), claim(base+"/d")
+	if err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		if _, err := tx.Exec(ctx, pg.Write(`update sessions set owner = $2 where id = any($1)`,
+			[]uuid.UUID{nested, beside}, other.String())); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, pg.Write(`update sessions set workspace = jsonb_set(workspace, '{dir}', to_jsonb($2::text))
+			where id = $1`, unclean, base+"/c/../a/"))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{base + "/a": 1, base + "/a/b": 1, base + "/c/../a/": 1}
+	got := map[string]int{}
+	err = l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		rows, err := tx.Query(ctx, pg.Read(directoryClaimsSQL, "claims", uuid.Nil, base+"/a", owner.String(), uuid.Nil))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var sid, root uuid.UUID
+			var who, dir string
+			if err := rows.Scan(&sid, &who, &root, &dir); err != nil {
+				return err
+			}
+			got[dir]++
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		t.Fatalf("read the claims on %s/a: %v", base, err)
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("claims on %s/a = %v; want %v", base, got, want)
 	}
 }
 
