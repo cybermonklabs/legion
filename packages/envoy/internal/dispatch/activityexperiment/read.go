@@ -243,10 +243,26 @@ func readGrades(ctx context.Context, read activity.Read, grades activity.GradeSt
 		case errors.Is(err, mlflowgrades.RunAmbiguous):
 			s.gradesUnknown = new(gradeRuns)
 		default:
-			s.gradesUnknown = new(gradesFailed)
+			s.gradesUnknown = gradesFailed(err)
 		}
 	}
 	return nil
+}
+
+// gradesFailed names the class of a failed grade read, which tells a refused identity from a slow
+// source; err can name a host or an account, so the detail holds the class alone.
+func gradesFailed(err error) *activity.Unknown {
+	detail := "the grade source gave an answer the reader refuses, or could not be reached"
+	var status *mlflowgrades.Status
+	switch {
+	case errors.Is(err, mlflowgrades.NoToken):
+		detail = "the reader got no identity token for the grade source"
+	case errors.Is(err, context.DeadlineExceeded):
+		detail = "the grade source did not answer in time"
+	case errors.As(err, &status):
+		detail = fmt.Sprintf("the grade source answered HTTP %d", status.Code)
+	}
+	return &activity.Unknown{Reason: reasonGradesFailed, Detail: detail}
 }
 
 func checkRows(rows []activity.ExperimentHour) error {

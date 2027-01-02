@@ -473,12 +473,20 @@ func TestTheGradesShowOnlyForAVisibleExperimentAndNameTheirGap(t *testing.T) {
 		shut   bool
 		err    error
 		reason string
+		detail string
 		reads  int
 	}{
-		{"an experiment the viewer may not see", true, nil, reasonHidden, 0},
-		{"no run", false, mlflowgrades.RunMissing, reasonNoGradeRun, 1},
-		{"two runs", false, mlflowgrades.RunAmbiguous, reasonGradeRuns, 1},
-		{"a source that times out", false, context.DeadlineExceeded, reasonGradesFailed, 1},
+		{"an experiment the viewer may not see", true, nil, reasonHidden, hiddenGrades.Detail, 0},
+		{"no run", false, mlflowgrades.RunMissing, reasonNoGradeRun, noGradeRun.Detail, 1},
+		{"two runs", false, mlflowgrades.RunAmbiguous, reasonGradeRuns, gradeRuns.Detail, 1},
+		{"a source that times out", false, fmt.Errorf("read: %w", context.DeadlineExceeded), reasonGradesFailed,
+			"the grade source did not answer in time", 1},
+		{"no identity token", false, fmt.Errorf("read: %w: %w", mlflowgrades.NoToken, context.DeadlineExceeded), reasonGradesFailed,
+			"the reader got no identity token for the grade source", 1},
+		{"a refusing proxy", false, fmt.Errorf("read: %w", &mlflowgrades.Status{Code: 403}), reasonGradesFailed,
+			"the grade source answered HTTP 403", 1},
+		{"an answer the reader refuses", false, errors.New("a value is no count"), reasonGradesFailed,
+			"the grade source gave an answer the reader refuses, or could not be reached", 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			grades := &fixtureGrades{fix: fix, err: row.err}
@@ -489,9 +497,10 @@ func TestTheGradesShowOnlyForAVisibleExperimentAndNameTheirGap(t *testing.T) {
 			n := page.Items[0].Experiment.Numbers
 			d := n.Delivered
 			if d.Points != nil || d.PointsUnknown == nil || d.PointsUnknown.Reason != row.reason || d.FunctionsUnknown.Reason != row.reason ||
-				len(n.Grades) != 0 || n.GradesUnknown == nil || n.GradesUnknown.Reason != row.reason || n.Sessions == nil {
-				t.Errorf("answers points %v (%+v), grades %+v (%+v), sessions %v; want null beside %s, and the sessions",
-					d.Points, d.PointsUnknown, n.Grades, n.GradesUnknown, n.Sessions, row.reason)
+				len(n.Grades) != 0 || n.GradesUnknown == nil || n.GradesUnknown.Reason != row.reason || n.GradesUnknown.Detail != row.detail ||
+				n.Sessions == nil {
+				t.Errorf("answers points %v (%+v), grades %+v (%+v), sessions %v; want null beside %s (%q), and the sessions",
+					d.Points, d.PointsUnknown, n.Grades, n.GradesUnknown, n.Sessions, row.reason, row.detail)
 			}
 			if len(grades.reads) != row.reads {
 				t.Errorf("the grade source was read %d times, want %d", len(grades.reads), row.reads)
@@ -664,6 +673,10 @@ func TestJoinedReadsKeepTheNarrowestMarks(t *testing.T) {
 	}
 	if got := joinHours(a, activity.ExperimentHours{}); got.DataFrom != nil || got.DataTo != nil {
 		t.Errorf("a piece with no marks gives marks %v and %v, want none", got.DataFrom, got.DataTo)
+	}
+	visible, hidden := activity.ExperimentHours{ExperimentVisible: true}, activity.ExperimentHours{}
+	if !joinHours(visible, visible).ExperimentVisible || joinHours(visible, hidden).ExperimentVisible || joinHours(hidden, visible).ExperimentVisible {
+		t.Error("the joined pieces say the experiment is visible unless both pieces say so, want visible only when both do")
 	}
 }
 

@@ -43,9 +43,11 @@ func experimentGrades(env settingValues, problems *settingProblems) *mlflowgrade
 		}
 	}
 	if len(set) == 0 {
+		mlflowIAMURL(env, false, problems)
 		return nil
 	}
-	valid := len(unset) == 0
+	iam, iamTaken := mlflowIAMURL(env, true, problems)
+	valid := len(unset) == 0 && iamTaken
 	if !valid {
 		together := fmt.Errorf("%s set together, or none of them: %s set, %s unset", strings.Join(mlflowSettings, ", "),
 			strings.Join(set, " and "), strings.Join(unset, " and "))
@@ -73,7 +75,7 @@ func experimentGrades(env settingValues, problems *settingProblems) *mlflowgrade
 		return nil
 	}
 	tokens, err := cipherclient.NewAccountIDTokens(cipherclient.AccountIDTokensConfig{Account: values["DISPATCH_MLFLOW_ACCOUNT"],
-		Audience: values["DISPATCH_MLFLOW_AUDIENCE"]})
+		Audience: values["DISPATCH_MLFLOW_AUDIENCE"], IAMCredentialsURL: iam})
 	if err != nil {
 		problems.invalid("DISPATCH_MLFLOW_ACCOUNT", errors.New("DISPATCH_MLFLOW_ACCOUNT and DISPATCH_MLFLOW_AUDIENCE do not make an identity token source"))
 		return nil

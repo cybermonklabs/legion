@@ -133,6 +133,14 @@ var RunMissing = errors.New("the grade experiment holds no run of the experiment
 // RunAmbiguous is the error of an experiment that has more than one run in the grade experiment.
 var RunAmbiguous = errors.New("the grade experiment holds more than one run of the experiment")
 
+// NoToken marks a read that got no ID token of the account to send MLflow.
+var NoToken = errors.New("no identity token for MLflow")
+
+// Status is the error of an MLflow answer whose HTTP status is not 200.
+type Status struct{ Code int }
+
+func (s *Status) Error() string { return fmt.Sprintf("answered %d", s.Code) }
+
 // ExperimentGrades gives the record of experiment: one reading for each step of the run's metrics,
 // oldest first, at the step's time, with the time the client read it. It reads at most a few
 // seconds, and answers from its copy of the last few minutes when it has one.
@@ -274,7 +282,7 @@ func (c *Client) send(ctx context.Context, method, path string, query url.Values
 	}
 	token, err := c.tokens.Token(ctx)
 	if err != nil {
-		return fmt.Errorf("read the grades: mint the identity token of %s %s: %w", method, path, err)
+		return fmt.Errorf("read the grades: mint the identity token of %s %s: %w: %w", method, path, NoToken, err)
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	response, err := c.http.Do(request)
@@ -287,7 +295,7 @@ func (c *Client) send(ctx context.Context, method, path string, query url.Values
 	case err != nil:
 		return fmt.Errorf("read the grades: %s %s: %w", method, path, err)
 	case response.StatusCode != http.StatusOK:
-		return fmt.Errorf("read the grades: %s %s answered %d", method, path, response.StatusCode)
+		return fmt.Errorf("read the grades: %s %s %w", method, path, &Status{Code: response.StatusCode})
 	case len(data) > answerLimit:
 		return fmt.Errorf("read the grades: %s %s answered more than %d bytes", method, path, answerLimit)
 	}

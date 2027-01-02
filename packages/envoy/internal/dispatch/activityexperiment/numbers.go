@@ -35,10 +35,8 @@ var (
 	mergesNotRead   = activity.Unknown{Reason: reasonNotRead, Detail: "The merge facts are never read."}
 	hiddenGrades    = activity.Unknown{Reason: reasonHidden,
 		Detail: "the experiment's runs do not all stand in public projects the viewer sees"}
-	noGradeRun   = activity.Unknown{Reason: reasonNoGradeRun, Detail: "the grade source holds no run of the experiment"}
-	gradeRuns    = activity.Unknown{Reason: reasonGradeRuns, Detail: "the grade source holds more than one run of the experiment"}
-	gradesFailed = activity.Unknown{Reason: reasonGradesFailed,
-		Detail: "the grade source did not answer in time, or gave an answer the reader refuses"}
+	noGradeRun = activity.Unknown{Reason: reasonNoGradeRun, Detail: "the grade source holds no run of the experiment"}
+	gradeRuns  = activity.Unknown{Reason: reasonGradeRuns, Detail: "the grade source holds more than one run of the experiment"}
 )
 
 var notRecorded = []string{"ci_wait", "merge_queue_wait", "person_wait"}

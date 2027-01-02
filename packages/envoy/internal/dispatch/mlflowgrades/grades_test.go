@@ -216,6 +216,10 @@ func TestNoRunTwoRunsASlowServerOrABadAnswerGiveAnError(t *testing.T) {
 			if grades.Readings != nil || err == nil || (row.want != nil && !errors.Is(err, row.want)) || !strings.Contains(err.Error(), row.text) {
 				t.Errorf("answers %v, %v; want no grade and %v %q", grades, err, row.want, row.text)
 			}
+			var status *Status
+			if got := errors.As(err, &status); got != (fake.status != 0) || (got && status.Code != fake.status) {
+				t.Errorf("answers %v, whose Status is %v, want one only for an answer of %d", err, status, fake.status)
+			}
 			if elapsed := time.Since(began); elapsed > 900*time.Millisecond {
 				t.Errorf("the read took %v, past the client's timeout", elapsed)
 			}
@@ -246,6 +250,31 @@ func TestNewRefusesAURLOrExperimentItCannotUse(t *testing.T) {
 	}
 }
 
+// TestARedirectTakesTheTokenNowhere: the client follows no redirect, so when MLflow answers 307 to
+// another server on the same host, the read fails and that server hears nothing.
+func TestARedirectTakesTheTokenNowhere(t *testing.T) {
+	t.Parallel()
+	elsewhere := twoGrades()
+	other := httptest.NewServer(elsewhere)
+	t.Cleanup(other.Close)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+r.URL.RequestURI(), http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(server.Close)
+	client, err := New(server.URL, "347", &fakeTokens{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if grades, err := client.ExperimentGrades(context.Background(), "x86-machcsl-boot"); err == nil || grades.Readings != nil {
+		t.Errorf("a redirect answers %v, %v; want no grade and an error", grades, err)
+	}
+	elsewhere.mu.Lock()
+	defer elsewhere.mu.Unlock()
+	if len(elsewhere.requests) != 0 {
+		t.Errorf("the redirect's target heard %q with the bearers %q, want nothing", elsewhere.requests, elsewhere.bearers)
+	}
+}
+
 // TestNoIdentityTokenSendsNoRequest: when the token source fails, the read fails and MLflow hears
 // nothing, so a request never goes out without the account's token.
 func TestNoIdentityTokenSendsNoRequest(t *testing.T) {
@@ -254,7 +283,7 @@ func TestNoIdentityTokenSendsNoRequest(t *testing.T) {
 	tokens := &fakeTokens{err: errors.New("generateIdToken refused")}
 	client := startWith(t, fake, tokens)
 	grades, err := client.ExperimentGrades(context.Background(), "x86-machcsl-boot")
-	if grades.Readings != nil || err == nil || !strings.Contains(err.Error(), "generateIdToken refused") {
+	if grades.Readings != nil || !errors.Is(err, NoToken) || !strings.Contains(err.Error(), "generateIdToken refused") {
 		t.Errorf("answers %v, %v; want no grade and the token's error", grades, err)
 	}
 	if len(fake.requests) != 0 || tokens.asked != 1 {

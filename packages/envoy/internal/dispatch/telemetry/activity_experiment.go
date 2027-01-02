@@ -97,9 +97,9 @@ func (t tuple) decode(into ...any) error {
 // experiment ID, and issues, each an issue key of the scope's project that carries the
 // experiment's label: the hour rows of the sessions the store ties to the experiment or to one of
 // the issues, whose hour starts from the hour that holds since to before until, the times the span
-// rows cover, and whether the store left a session out. The view shows a session of the experiment
-// only when every issue of its runs stands in a project of scope.Visible, so the read passes those
-// projects.
+// rows cover, and whether every issue of the experiment's runs stands in a public project of the
+// viewer's. The view shows a session of the experiment only when every issue of its runs stands in
+// a project of scope.Visible, so the read passes those projects.
 func (r *Reader) ActivityExperimentHours(ctx context.Context, scope Scope, experiment string, issues []string, since, until time.Time) (ActivityExperimentHours, error) {
 	if !experimentID.MatchString(experiment) {
 		return ActivityExperimentHours{}, fmt.Errorf("read the event store: %q is not an experiment ID", experiment)
