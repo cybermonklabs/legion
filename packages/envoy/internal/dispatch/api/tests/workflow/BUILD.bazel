@@ -30,6 +30,7 @@ go_test(
     deps = [
         "//packages/envoy/ciphertoken",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchops/approvals",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/cmdtest",
