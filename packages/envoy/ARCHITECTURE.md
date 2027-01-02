@@ -717,11 +717,22 @@ The six share one module, which pins their dependency versions, and one image; t
   A part is read between its unchanged neighbours, and it stands only where they read as they are stored: Markdown that changes can reach past its own lines.
   A change inside one block is read there first, and where that does not stand, the block is read, and then the whole text.
   A refusal always comes from a reading of the whole text, so its words do not depend on the parts.
+  A block that the upload spells otherwise, and that reads as the stored one, keeps its stored text: an upload in an agent's own spelling changes only what its writer changed.
+  `docs` reads an upload before its transaction opens, over the document that the load found, so no lock waits for the editor's code.
+  The transaction takes that reading only where the text and the places of its blocks are still the same, and otherwise reads the upload once more.
   `internal/dispatch/textparts` finds the parts without a parser, and the package holds no document and stores nothing: `docs` does.
 
 - `internal/dispatch/blockcut` finds the words around a change of a long paragraph, so that the editor's code reads and writes those and not the whole paragraph.
   It compares letters and knows no rule of Markdown, so its answer is a guess, sent with the signs and marks in the rest of the paragraph.
   The editor's code (`packages/proof-editor/src/stretch.ts`) decides whether the words read and write alone as they do in their paragraph: a wrong guess costs a reading of the block, and never changes an answer.
+  It cuts only in a paragraph that has a backslash before each sign that could ever be Markdown, since a bare sign far from the change can become markup through it.
+  The editor's code writes each paragraph from 4 KiB on that way, and a text from elsewhere looks the same without being so: only a text that this code is known to have written is cut.
+
+- `internal/dispatch/editortexts` remembers for each document, in `document_editor_texts`, what the editor's code has said of its texts, so that an upload does not ask again.
+  It holds which long texts that code wrote, and which blocks of earlier uploads read as the stored ones though they are spelled otherwise.
+  It keeps sums and no text, and each sum is that of the whole question with the number of the editor's writer: a sum that matches has the same answer, and a release that writes otherwise asks anew.
+  A row only saves time, so no write depends on it and a lost one costs another reading.
+  `envoy-dispatch keep-editor-texts` fills it for the documents that were stored before the editor's code wrote them.
 
 - A whole-document Markdown upload uses one block alignment for id carry and anchor placement, so the identity a reference follows and the block that stands for a commented one come from the same comparison.
   It compares both texts as their Markdown reads back, so typed text that Markdown writes otherwise, such as a bare web address or a line break at the end of a paragraph, counts as unchanged.

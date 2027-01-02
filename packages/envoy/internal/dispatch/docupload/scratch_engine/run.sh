@@ -34,6 +34,7 @@ echo "== docs, go"; (cd ../../.. && go test -tags testhooks ./internal/dispatch/
 echo "== docs as the editor"; sed -i 's/^\(\t\tcodec: *\)deps.Text,/\1scratchCodec(deps.Text),/' internal/dispatch/docs/service.go 2>/dev/null || sed -i 's/^\(\t\tcodec: *\)deps.Text,/\1scratchCodec(deps.Text),/' ../docs/service.go
 (cd ../../.. && DOCS_AS_EDITOR=1 go test -tags testhooks ./internal/dispatch/docs -run "Upload|Replace|WholeText" -skip TestAnUploadBesideASizedTasksCopyGivesTheCopyAnIDOfItsOwn 2>&1 | grep -v " INFO " | grep -A6 -e '--- FAIL' -e '^ok' -e '^FAIL' -e panic | cut -c1-900 | head -c 40000)
 echo "== store"; (cd ../../.. && go test -tags testhooks ./internal/dispatch/docs -run "TestAnUploadLeavesTheSameWithTheEditorsCode" 2>&1 | grep -v " INFO " | cut -c1-1500 | head -c 30000)
+echo "== api"; (cd ../../.. && go test -tags testhooks ./internal/dispatch/api/tests/documents ./internal/dispatch/api/tests/artifacts ./internal/dispatch/api/tests/issues -run "Upload|Artifact|CreateIssue|IssueCreate" 2>&1 | grep -v " INFO \| WARN " | grep -A6 -e '--- FAIL' -e '^ok' -e '^FAIL' -e panic -e '^#' | cut -c1-900 | head -c 20000)
 echo "== large, go"; /tmp/docupload.test -test.v -test.run TestGeneratedLargeBlocks -pairs "${PAIRS:-1000}" 2>&1 | head -c 20000
 echo "== large, engine"; /tmp/docupload.test -test.v -test.run TestGeneratedLargeBlocks -engine -pairs "${ENGINE_PAIRS:-600}" > /tmp/large 2>&1; grep '^refused' /tmp/large | cut -c1-700 | head -12; grep -v '^refused' /tmp/large | head -c 40000
 wait; cat /tmp/stretch.log
