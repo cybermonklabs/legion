@@ -207,6 +207,11 @@ func (c *HTTPClient) ParkedLabelled(ctx context.Context, project string) ([]Issu
 	return slices.DeleteFunc(issues, func(issue IssueSummary) bool { return !issue.HandedOver }), nil
 }
 
+// internalProjectPath is where Dispatch serves the calls of project that only Legion's own programs make.
+func internalProjectPath(project string) string {
+	return "/api/internal/projects/" + url.PathEscape(project)
+}
+
 // IssueRowPath is the read of an issue without its documents.
 func IssueRowPath(key string) string {
 	return "/api/v2/issues/" + url.PathEscape(key) + "?exclude=artifacts"
@@ -223,7 +228,7 @@ func (c *HTTPClient) IssueRow(ctx context.Context, key string) (Issue, error) {
 func (c *HTTPClient) WebhookAppInstalled(ctx context.Context, repo string) (bool, error) {
 	owner, name, _ := strings.Cut(repo, "/")
 	var response githubwire.AppInstallationResponse
-	if err := c.request(ctx, http.MethodGet, "/api/v2/repositories/"+url.PathEscape(owner)+"/"+url.PathEscape(name)+"/app-installation", nil, &response); err != nil {
+	if err := c.request(ctx, http.MethodGet, "/api/internal/repositories/"+url.PathEscape(owner)+"/"+url.PathEscape(name), nil, &response); err != nil {
 		return false, err
 	}
 	return response.Installed, nil
@@ -364,7 +369,7 @@ func (c *HTTPClient) PutProjectController(ctx context.Context, project string, p
 		return legion.ProjectControllerRecord{}, err
 	}
 	var stored legion.ProjectControllerRecord
-	if err := c.request(ctx, http.MethodPut, "/api/v2/projects/"+url.PathEscape(project)+"/controller", struct {
+	if err := c.request(ctx, http.MethodPut, internalProjectPath(project)+"/controller", struct {
 		legion.ProjectControllerWrite
 		Actor actor `json:"actor"`
 	}{write, c.actor(project)}, &stored); err != nil {
