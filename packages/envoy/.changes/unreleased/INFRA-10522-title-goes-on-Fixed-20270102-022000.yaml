@@ -1,0 +1,5 @@
+kind: Fixed
+body: On a phone, a title in Done that goes on past its two lines ends with "…" also where its counts and its parent's key take the second line. Before, such a title ended after its first line with no sign that it goes on. A count that has no room beside the title and the key is left out.
+time: 2027-01-02T02:20:00Z
+custom:
+  Issue: INFRA-10522

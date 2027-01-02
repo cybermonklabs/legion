@@ -125,8 +125,8 @@ export interface AgentText {
   name(actor: Actor): string | undefined;
 }
 
-export function actorLabelText(actor: Actor): string {
-  return labelText({ actor }, NO_TITLES);
+export function actorLabelText(actor: Actor, titles: RegistryTitles = NO_TITLES): string {
+  return labelText({ actor }, titles);
 }
 
 function authorName(actor: Actor | undefined, registry: RegistryTitles, words: PageWords): string {

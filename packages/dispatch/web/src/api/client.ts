@@ -550,7 +550,7 @@ export function canReadAgain(error: unknown): boolean {
   );
 }
 
-export function errorWorthRetry(errors: readonly unknown[]): unknown {
+export function errorWorthRetry<Failure>(errors: readonly Failure[]): Failure | undefined {
   return errors.find(canReadAgain) ?? errors[0];
 }
 

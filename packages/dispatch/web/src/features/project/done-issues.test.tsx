@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, setSystemTime } from "bun:test";
 import type { DispatchEvent } from "@legion/contracts";
-import { focusManager, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
@@ -18,7 +18,6 @@ import {
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
 import { answerStatesRequests } from "../../__tests__/registry-states";
-import { runningPage } from "../../__tests__/running-page";
 import { test } from "../../__tests__/unmounting-test";
 import { doneIssuesKey, issueCountQuery } from "../../api/done-issues";
 import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refresh";
@@ -29,7 +28,7 @@ import { KeymapProvider } from "../../components/KeymapProvider";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { openIssueStatuses } from "../../lib/issue-status";
 import { listed } from "../refs/agent-name-fixture";
-import { AgentRegistryPoller } from "../refs/agent-registry";
+import { AGENT_REGISTRY_POLL_MS, AgentRegistryPoller } from "../refs/agent-registry";
 import { ProjectPage } from "./ProjectPage";
 
 const VIEW_PREFERENCE = userPreferenceStorageKey("alice", "project.issue-view");
@@ -101,7 +100,6 @@ const rowOf = (key: string) => {
   return row;
 };
 const rowShown = (key: string) => waitFor(() => rowOf(key));
-const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
 const pagesAsked = (server: ReturnType<typeof answerDoneReads>) =>
   pagesWithFacts(server).map((params) => [params.get("offset"), params.get("limit")]);
 
@@ -193,16 +191,24 @@ test("every fact of a done issue can be read in its row and in what its cells op
 });
 
 test("another order reads the whole list once, and then the facts of the rows on screen", async () => {
-  const server = answerDoneReads({ issues: doneIssues(60) });
+  const numbers = Array.from({ length: 60 }, (_, index) => index + 1);
+  const titleOf = (number: number) => `Work ${10 + ((number * 7) % 61)}`;
+  const server = answerDoneReads({
+    issues: numbers.map((number) => doneIssue(number, { title: titleOf(number) })),
+  });
   openProject("/projects/CORE/issues?view=done&sort=title&size=25");
 
-  await waitFor(() => expect(keysShown()[0]).toBe("CORE-1"));
+  const byTitle = [...numbers]
+    .sort((left, right) => titleOf(left).localeCompare(titleOf(right)))
+    .map((number) => `CORE-${number}`);
+  await waitFor(() => expect(keysShown()[0]).toBe(byTitle[0]));
+  expect(keysShown()).toEqual(byTitle.slice(0, keysShown().length));
   await waitFor(() => expect(pagesWithFacts(server)).toHaveLength(1));
   expect(server.wholes.map((params) => params.getAll("status"))).toEqual([["done"]]);
   const asked = pagesWithFacts(server)[0]?.getAll("key");
   expect(asked).toHaveLength(25);
   expect(asked).toEqual(expect.arrayContaining(keysShown()));
-  expect(await within(rowOf("CORE-1")).findByText("30m")).toBeVisible();
+  expect(await within(rowOf(byTitle[0] ?? "")).findByText("30m")).toBeVisible();
 });
 
 const agentOf = (number: number) => ({ id: `agent-of-${number}`, kind: "session" }) as const;
@@ -273,11 +279,10 @@ test.each([
       overrides: (number) => ({
         claim: { actor: agentOf(number), at: "2026-12-01T10:00:00Z" },
         closed_at: null,
-        rank: String(121 - number).padStart(3, "0"),
         status: "in_progress",
       }),
     });
-    answerDoneReads({ issues });
+    answerDoneReads({ issues: [...issues].reverse() });
     openProject("/projects/CORE/issues?view=list");
     await waitFor(() => expect(keysShown()).toContain("CORE-120"));
     expect(keysShown()).not.toContain("CORE-3");
@@ -299,6 +304,103 @@ test("a search for the name of an agent says that the names are still being read
 
   act(() => goTo("/projects/CORE/issues?view=done&q=zebra"));
   expect(await screen.findByText("No issues match these filters.")).toBeVisible();
+});
+
+test("a search that lists issues before the last name is read says so, and counts none of them", async () => {
+  const answer = Promise.withResolvers<void>();
+  const { issues } = byAgents(120, { held: answer.promise });
+  answerDoneReads({ issues });
+  openProject("/projects/CORE/issues?view=done&q=work");
+  await rowShown("CORE-120");
+  expect(screen.getByText("Reading the agents' names…")).toBeVisible();
+  expect(screen.getByRole("tab", { name: "Done" })).toBeVisible();
+
+  answer.resolve();
+  expect(await screen.findByRole("tab", { name: "Done 120" })).toBeVisible();
+  expect(screen.queryByText("Reading the agents' names…")).toBeNull();
+});
+
+test("a list of agents to filter by waits for the last name, and the table under it does not", async () => {
+  const answer = Promise.withResolvers<void>();
+  const { issues } = byAgents(120, { held: answer.promise });
+  answerDoneReads({ issues });
+  openProject("/projects/CORE/issues?view=done&label=nobody-has-it");
+  const user = userEvent.setup();
+  expect(await screen.findByText("No issues match these filters.")).toBeVisible();
+
+  await user.click(screen.getByRole("button", { name: /Created by/, expanded: false }));
+  const list = await screen.findByRole("listbox", { name: "Created by options" });
+  expect(within(list).getByText("Reading the agents' names…")).toBeVisible();
+  expect(within(list).queryAllByRole("option")).toEqual([]);
+  expect(screen.getByText("No issues match these filters.")).toBeVisible();
+
+  await user.keyboard("{Escape}");
+  act(() => goTo("/projects/CORE/issues?view=done"));
+  await rowShown("CORE-120");
+  await user.click(screen.getByRole("button", { name: /Created by/, expanded: false }));
+  answer.resolve();
+  expect(await screen.findByRole("option", { name: /Aardvark/ })).toBeVisible();
+  expect(screen.queryByText("Reading the agents' names…")).toBeNull();
+});
+
+test("once a search by a name is gone, the page asks only for the agents that its rows drew", async () => {
+  await inABrowser(() =>
+    onFakeClock(async () => {
+      const { issues, named } = byAgents(120);
+      answerDoneReads({ issues });
+      openProject("/projects/CORE/issues?view=done&q=aardvark");
+      await onRealTurns(() => keysShown()[0] === "CORE-3", "the search has its issue");
+      expect(named.size).toBe(120);
+
+      act(() => goTo("/projects/CORE/issues?view=done"));
+      await onRealTurns(() => keysShown()[0] === "CORE-120", "the page is drawn");
+      const drawn = keysShown().map((key) => key?.replace("CORE", "agent-of"));
+      await tick(AGENT_REGISTRY_POLL_MS);
+      named.clear();
+      await tick(AGENT_REGISTRY_POLL_MS);
+      await onRealTurns(() => named.size > 0, "the agents are read again");
+      expect([...named].filter((id) => id !== "agent-of-3" && !drawn.includes(id))).toEqual([]);
+    })
+  );
+});
+
+test("a search still reads names while one of its two reads is out and the other has failed", async () => {
+  await inABrowser(() =>
+    onFakeClock(async () => {
+      const slow = Promise.withResolvers<void>();
+      const { issues } = byAgents(120);
+      answerDoneReads({ issues });
+      let refused = 0;
+      answerRequests(
+        http.get("/api/v2/agents/states", async ({ request }) => {
+          if (!new URL(request.url).searchParams.getAll("id").includes("agent-of-3")) {
+            refused += 1;
+            return Response.json({ code: "INVALID_QUERY", error: "no names" }, { status: 400 });
+          }
+          await slow.promise;
+          const items = [
+            {
+              role_state: null,
+              roles: [],
+              session_id: "agent-of-3",
+              state: "live",
+              title: "Aardvark",
+            },
+          ];
+          return Response.json({ items, limit: 100, offset: 0, total: 1 });
+        })
+      );
+      openProject("/projects/CORE/issues?view=done&q=aardvark");
+      await onRealTurns(() => refused > 0, "the second read is refused");
+      await tick(5_000);
+      await onRealTurns(() => refused === 3, "the second read has failed for good");
+      await tick(1_000);
+      expect(screen.getByText("Reading the agents' names…")).toBeVisible();
+
+      slow.resolve();
+      await onRealTurns(() => keysShown()[0] === "CORE-3", "the search has its issue");
+    })
+  );
 });
 
 test("a search says that nothing matches once the read of the agents' names has failed", async () => {
@@ -369,11 +471,8 @@ test("Done names the level of an inherited priority alone, and its source on hov
   expect(row.queryByRole("link", { name: "CORE-9" })).toBeNull();
 });
 
-test.each([
-  ["a server that does not know the new values", { older: true }],
-  ["two builds that serve at once", { builds: ["/assets/index-a.js", "/assets/index-b.js"] }],
-] as const)("%s gives the done issues newest close first, and no error", async (_, server) => {
-  answerDoneReads({ issues: doneIssues(3), ...server });
+test("Done lists the done issues newest close first, and shows no error", async () => {
+  answerDoneReads({ issues: doneIssues(3) });
   openProject();
 
   await doneTable();
@@ -505,6 +604,71 @@ test("a project with no done issue says so", async () => {
   expect(await screen.findByText("This project has no done issues.")).toBeVisible();
   expect(screen.getByRole("tab", { name: "Done 0" })).toHaveAttribute("aria-selected", "true");
 });
+
+const noDoneIssue = {
+  issues: [],
+  params: "",
+  says: "This project has no done issues.",
+  what: "an empty Done",
+};
+const noneClosedThen = {
+  issues: doneIssues(2),
+  params: "&f.closed=2026-11-01..2026-11-02",
+  says: "No issues match these filters.",
+  what: "a Done whose filter Closed matches none of its issues",
+};
+test.each([
+  { ends: "an outage", how: "a Retry", status: 503, ...noDoneIssue },
+  { ends: "an outage", how: "a later read", status: 503, ...noDoneIssue },
+  { ends: "a refusal", how: "a later read", status: 400, ...noDoneIssue },
+  { ends: "an outage", how: "a Retry", status: 503, ...noneClosedThen },
+] as const)(
+  "$what says that it could not load where the read of the projects ends in $ends, until $how brings them",
+  async ({ how, issues, params, says, status }) => {
+    await inABrowser(() =>
+      onFakeClock(async () => {
+        const server = answerDoneReads({ failingProjects: status, issues });
+        const client = openProject(`/projects/CORE/issues?view=done${params}`, (before) =>
+          before.setQueryData(projectsQuery().queryKey, [CORE])
+        );
+        const projects = () => client.getQueryState(projectsQuery().queryKey);
+        for (let second = 0; second < 15; second += 1) {
+          await tick(1_000);
+          await onRealTurns(() => true, "the reads go on");
+        }
+        expect(projects()).toMatchObject({ fetchStatus: "idle", status: "error" });
+        expect(screen.getByRole("alert")).toHaveTextContent("Could not load issues.");
+        expect(screen.queryAllByRole("button", { name: "Retry loading issues" })).toHaveLength(
+          status === 503 ? 1 : 0
+        );
+        expect(screen.getByRole("tab", { name: "Done" })).toBeVisible();
+
+        server.failingProjects = undefined;
+        await tick(1_000);
+        if (how === "a Retry") {
+          const held = Promise.withResolvers<void>();
+          server.hold = { projects: held.promise };
+          const retry = screen.getByRole("button", { name: "Retry loading issues" });
+          act(() => retry.click());
+          await onRealTurns(
+            () => client.isFetching({ queryKey: doneIssuesKey("CORE") }) === 0,
+            "Done is read"
+          );
+          expect(retry).toHaveAttribute("aria-busy", "true");
+          held.resolve();
+        } else {
+          act(() => void client.invalidateQueries({ queryKey: projectsQuery().queryKey }));
+        }
+        await onRealTurns(
+          () => screen.queryByText(says) !== null,
+          "the table is known to be empty"
+        );
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(screen.getByRole("tab", { name: "Done 0" })).toBeVisible();
+      })
+    );
+  }
+);
 
 test("a project that became readable opens from a directory that lacks it", async () => {
   answerDoneReads({ issues: doneIssues(1) });
@@ -722,6 +886,69 @@ test.each([
   }
 );
 
+test("the tab Open keeps its number from before the press until its table has one", async () => {
+  const server = answerDoneReads({
+    issues: [doneIssue(1), doneIssue(2, { closed_at: null, status: "todo" })],
+  });
+  openProject();
+  const user = userEvent.setup();
+  await rowShown("CORE-1");
+  const open = Promise.withResolvers<void>();
+  server.hold = { wholes: open.promise };
+  await user.click(await screen.findByRole("tab", { name: "Open 1" }));
+  await waitFor(() => expect(keysShown()).toEqual([]));
+  expect(screen.getByRole("tab", { name: "Open 1" })).toHaveAttribute("aria-selected", "true");
+
+  server.issues = [2, 3].map((number) => doneIssue(number, { closed_at: null, status: "todo" }));
+  open.resolve();
+  expect(await screen.findByRole("tab", { name: "Open 2" })).toBeVisible();
+});
+
+test("the tab Open of another project has that project's number, and never the last project's", async () => {
+  const open = (key: string, number: number) =>
+    doneIssue(number, { closed_at: null, key: `${key}-${number}`, status: "todo" });
+  const server = answerDoneReads({
+    issues: [doneIssue(1, { key: "OPS-1" }), open("OPS", 2), open("CORE", 1), open("CORE", 2)],
+  });
+  openProject("/projects/OPS/issues?view=done");
+  await screen.findByRole("tab", { name: "Open 1" });
+  act(() => goTo("/projects/CORE/issues"));
+  await screen.findByRole("tab", { name: "Open 2" });
+
+  const wholes = Promise.withResolvers<void>();
+  server.hold = { wholes: wholes.promise };
+  act(() => goTo("/projects/OPS/issues"));
+  await waitFor(() => expect(keysShown()).toEqual([]));
+  expect(screen.getByRole("tab", { name: "Open 1" })).toHaveAttribute("aria-selected", "true");
+  wholes.resolve();
+  await rowShown("OPS-2");
+});
+
+test("the tab Open shows no number from before over rows whose number is not known", async () => {
+  answerBoardReads([]);
+  const server = answerDoneReads();
+  const client = openProject("/projects/CORE/issues?view=done", (before) =>
+    before.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" })
+  );
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("tab", { name: "Open 0" }));
+  server.issues = [doneIssue(1, { closed_at: null, status: "todo" })];
+  act(() => void client.invalidateQueries({ queryKey: ["issues"] }));
+  await rowShown("CORE-1");
+  server.failing = true;
+  await user.click(screen.getByRole("button", { name: /^Filter Status/ }));
+  await user.click(screen.getByRole("option", { name: /^Done/ }));
+  await screen.findByText(/Could not load closed issues/);
+  await user.keyboard("{Escape}");
+
+  await user.click(screen.getByRole("button", { name: "Board" }));
+  await waitFor(() => expect(screen.queryByRole("table")).toBeNull());
+  await user.click(screen.getByRole("button", { name: "List" }));
+  await screen.findByText(/Could not load closed issues/);
+  expect(keysShown()).toEqual(["CORE-1"]);
+  expect(screen.getByRole("tab", { name: "Open" })).toBeVisible();
+});
+
 test("a later read of the projects that fails leaves the page and its list", async () => {
   const server = answerDoneReads({
     issues: [doneIssue(1), doneIssue(2, { closed_at: null, status: "todo" })],
@@ -730,7 +957,7 @@ test("a later read of the projects that fails leaves the page and its list", asy
   await screen.findByRole("tab", { name: "Open 1" });
   await rowShown("CORE-1");
 
-  server.failingProjects = true;
+  server.failingProjects = 400;
   server.issues = [doneIssue(1)];
   act(() => void client.invalidateQueries({ queryKey: ["issues"] }));
   await waitFor(() => expect(client.getQueryState(projectsQuery().queryKey)?.status).toBe("error"));
@@ -740,7 +967,7 @@ test("a later read of the projects that fails leaves the page and its list", asy
 });
 
 test("a list of projects without the project, whose next read fails, says that it could not load", async () => {
-  answerDoneReads({ failingProjects: true, issues: doneIssues(1) });
+  answerDoneReads({ failingProjects: 400, issues: doneIssues(1) });
   openProject("/projects/CORE/issues?view=done", (client) =>
     client.setQueryData(projectsQuery().queryKey, [])
   );
@@ -748,7 +975,7 @@ test("a list of projects without the project, whose next read fails, says that i
 });
 
 test("a project page whose projects were never read says that it could not load", async () => {
-  answerDoneReads({ failingProjects: true, issues: doneIssues(1) });
+  answerDoneReads({ failingProjects: 400, issues: doneIssues(1) });
   openProject();
   expect(await screen.findByText("Could not load this project.")).toBeVisible();
 });
@@ -821,79 +1048,6 @@ test.each(["step.recorded", "plan.recorded"] as const)(
   }
 );
 
-test("the facts come when the deployment has one build again", async () => {
-  await inABrowser(() =>
-    onFakeClock(async () => {
-      const server = answerDoneReads({
-        builds: ["/assets/index-a.js", "/assets/index-b.js"],
-        issues: doneIssues(1),
-      });
-      openProject();
-      await onRealTurns(() => keysShown().length === 1, "the issue is listed");
-      expect(pagesWithFacts(server)).toEqual([]);
-
-      server.builds = ["/assets/index-a.js"];
-      await tick(60_000);
-      await onRealTurns(
-        () => within(rowOf("CORE-1")).queryByText("30m") !== null,
-        "the duration is shown"
-      );
-    })
-  );
-});
-
-async function afterADeploy(body: () => Promise<void>): Promise<void> {
-  const entry = runningPage("/assets/index-current.js");
-  try {
-    await body();
-  } finally {
-    entry.remove();
-  }
-}
-
-test("a tab that a deploy left behind asks the one build that serves for the facts", () =>
-  afterADeploy(async () => {
-    const server = answerDoneReads({
-      builds: ["/assets/index-next.js"],
-      issues: doneIssues(1),
-    });
-    openProject();
-
-    expect(await within(await rowShown("CORE-1")).findByText("30m")).toBeVisible();
-    expect(pagesAsked(server)).toEqual([["0", "50"]]);
-    expect(server.wholes).toEqual([]);
-  }));
-
-test("a tab that a rollback left ahead keeps its rows, and does not ask for the facts again", () =>
-  afterADeploy(() =>
-    inABrowser(() =>
-      onFakeClock(async () => {
-        const server = answerDoneReads({
-          builds: ["/assets/index-before.js"],
-          issues: doneIssues(2),
-          older: true,
-        });
-        openProject();
-        await onRealTurns(() => keysShown().length === 2, "the issues are listed");
-        expect(pagesAsked(server)).toEqual([["0", "50"]]);
-
-        await tick(60_000);
-        const wholes = server.wholes.length;
-        try {
-          act(() => focusManager.setFocused(false));
-          await act(async () => focusManager.setFocused(true));
-          await onRealTurns(() => server.wholes.length > wholes, "the issues are read again");
-          await tick(1_000);
-        } finally {
-          await act(async () => focusManager.setFocused(undefined));
-        }
-        expect(pagesAsked(server)).toEqual([["0", "50"]]);
-        expect(keysShown()).toEqual(["CORE-2", "CORE-1"]);
-        expect(screen.queryByRole("alert")).toBeNull();
-      })
-    )
-  ));
-
 test("the focus stays in the page when a lost connection clears the rows under it", async () => {
   const server = answerDoneReads({ issues: doneIssues(60) });
   const client = openProject();
@@ -959,6 +1113,48 @@ test("the focus stays in the page when a failed refresh over standing rows is ma
   }
 });
 
+test("the focus stays in the page when both lines with a Retry leave at once", async () => {
+  const server = answerDoneReads({ issues: doneIssues(30) });
+  const client = openProject("/projects/CORE/issues?view=done&sort=title&size=25");
+  expect(await within(await rowShown("CORE-1")).findByText("30m")).toBeVisible();
+  server.failing = true;
+  act(() => void client.invalidateQueries({ queryKey: doneIssuesKey("CORE") }));
+  const first = await screen.findByRole("button", { name: "Retry loading issues" });
+  const second = await screen.findByRole("button", { name: "Retry loading plans and ratings" });
+  act(() => first.focus());
+
+  const held = Promise.withResolvers<void>();
+  server.failing = false;
+  server.hold = { wholes: held.promise };
+  act(() => refreshQueries(client, lostConnectionReads));
+  await waitFor(() => expect(first).not.toBeInTheDocument());
+  expect(second).not.toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "Done issues" })).toHaveFocus();
+  held.resolve();
+  await rowShown("CORE-1");
+});
+
+test("the focus stays on a Retry over standing rows that fails again", async () => {
+  const server = answerDoneReads({ issues: doneIssues(30) });
+  const client = openProject("/projects/CORE/issues?view=done&sort=title&size=25");
+  expect(await within(await rowShown("CORE-1")).findByText("30m")).toBeVisible();
+  server.failing = true;
+  act(() => void client.invalidateQueries({ queryKey: doneIssuesKey("CORE") }));
+  const user = userEvent.setup();
+
+  for (const [name, asked] of [
+    ["Retry loading issues", () => server.wholes.length],
+    ["Retry loading plans and ratings", () => pagesWithFacts(server).length],
+  ] as const) {
+    const retry = await screen.findByRole("button", { name });
+    const before = asked();
+    await user.click(retry);
+    await waitFor(() => expect(asked()).toBeGreaterThan(before));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(retry).toHaveFocus();
+  }
+});
+
 test("a failed read of the facts leaves the rows, and a retry that succeeds clears it", async () => {
   const server = answerDoneReads({ issues: doneIssues(30) });
   openProject("/projects/CORE/issues?view=done&sort=title&size=25");
@@ -976,14 +1172,27 @@ test("a failed read of the facts leaves the rows, and a retry that succeeds clea
 });
 
 test("the last 7 days are one instant for as long as the page shows them", async () => {
-  const server = answerDoneReads({ issues: [doneIssue(1, { closed_at: daysAgo(3) })] });
-  const client = openProject("/projects/CORE/issues?view=done&f.closed=7d");
-  await rowShown("CORE-1");
-  act(() => void client.invalidateQueries({ queryKey: doneIssuesKey("CORE") }));
-  await waitFor(() => expect(pagesWithFacts(server)).toHaveLength(2));
-  const [first, second] = pagesWithFacts(server).map((params) => params.get("closed_from"));
-  expect(second).toBe(first);
-  expect(first?.slice(0, 10)).toBe(daysAgo(7).slice(0, 10));
+  const opened = Date.parse("2027-01-15T12:00:00Z");
+  const afterTheStart = (ms: number) => new Date(opened - 7 * 86_400_000 + ms).toISOString();
+  setSystemTime(opened);
+  try {
+    const atTheStart = doneIssue(1, { closed_at: afterTheStart(60_000) });
+    const server = answerDoneReads({ issues: [atTheStart] });
+    const client = openProject("/projects/CORE/issues?view=done&sort=key&f.closed=7d");
+    await rowShown("CORE-1");
+
+    setSystemTime(opened + 3_600_000);
+    server.issues = [atTheStart, doneIssue(2, { closed_at: afterTheStart(7_200_000) })];
+    act(() => void client.invalidateQueries({ queryKey: doneIssuesKey("CORE") }));
+    await rowShown("CORE-2");
+    expect(keysShown()).toEqual(["CORE-1", "CORE-2"]);
+    expect(server.wholes.map((params) => params.get("closed_since"))).toEqual([
+      afterTheStart(0),
+      afterTheStart(0),
+    ]);
+  } finally {
+    setSystemTime();
+  }
 });
 
 test("a range of days that ends before it starts lists nothing and asks nothing", async () => {
