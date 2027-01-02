@@ -269,6 +269,38 @@ func TestAnAgentThatIsMentionedAndHoldsTheRoleSeesTheMessageOnce(t *testing.T) {
 			t.Fatalf("the walk parked the event %v, want it taken as the comment the agent has", parked)
 		}
 	})
+	t.Run("an event that is kept until the agent that has its routine mention takes the role", func(t *testing.T) {
+		t.Parallel()
+		rig := newPassRig(t)
+		rig.claimed(t, passHolder, mentionedRole, "INFRA")
+		subject, event := contracts.LegacyAgentSubject(passHolder), passEvent(passRole)
+		mention := event
+		mention.EventID, mention.SourceEventID, mention.Topic = id.New(), "4709", subject
+		mention.DedupeKey = contracts.AgentSendDedupeKey(passHolder, id.New())
+		event.MentionDedupeKeys = map[string]string{passHolder: mention.DedupeKey}
+		if err := rig.publishCopy(testwait.Context(t), passHolder, subject, mention, bus.ForwardMsgID(mention.DedupeKey, subject)); err != nil {
+			t.Fatalf("store the mention as Dispatch's outbox does: %v", err)
+		}
+		rig.send(t, passOf(t, passDispatch(), event)).require(t, "the event", http.StatusAccepted).requireOwnRepeat(t, "the event", event.EventID)
+		rig.claimed(t, passHolder, passRole, "INFRA")
+		const parkedLine = "listener parked a routine role copy for an eligible holder"
+		testwait.Eventually(t, "the role's kept lane to end or to park the event", func() bool {
+			cursor, err := rig.harness.client.ReadKeptRoleCursorAt(testwait.Context(t), passRole, (keptLane{role: passRole}).cursorSubject())
+			return err == nil && cursor.Cursor.Kept != 0 || len(linesIn(rig.harness.logs.String(), parkedLine, nil)) != 0
+		})
+		if parked := linesIn(rig.harness.logs.String(), parkedLine, nil); len(parked) != 0 {
+			t.Fatalf("the walk parked the event %v, want it taken as the mention the agent has", parked)
+		}
+		if parked := rig.copies(t, bus.KeptRoleOrdinarySubject(passRole)); len(parked) != 0 {
+			t.Fatalf("the role's lane for an ordinary holder holds %+v, want nothing: the agent has the mention", parked)
+		}
+		if held := rig.one(t, subject); held.EventID != mention.EventID {
+			t.Fatalf("the agent has event %s, want only the mention %s", held.EventID, mention.EventID)
+		}
+		if notices := rig.copies(t, bus.KeptExpiredSubject(passRole)); len(notices) != 0 {
+			t.Fatalf("Dispatch was told %+v, want no notice: the agent has the mention", notices)
+		}
+	})
 }
 
 func TestAnEventForASilentHolderIsKeptAtOnceAndReachesTheNextHolder(t *testing.T) {
