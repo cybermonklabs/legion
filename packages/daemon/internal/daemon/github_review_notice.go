@@ -217,6 +217,10 @@ func (r *outbox) deliverGitHubReview(ctx context.Context, row record.OutboxRow, 
 	if sent && err == nil || err != nil && !errors.Is(err, notify.ErrRefused) && !errors.Is(err, notify.ErrHolderMoved) {
 		return err
 	}
+	if err != nil {
+		r.logger().Info("outbox: the branch's role holder refused a GitHub review, so its architect gets it",
+			"row", row.ID, "issue", row.Issue, "error", err)
+	}
 	if first := row.FirstPublish; first != nil && first.Topic != "" {
 		target, direct := strings.CutPrefix(first.Topic, reviewDirectPrefix)
 		if !direct || target == "" {
@@ -343,12 +347,19 @@ func (r *outbox) deliverReviewArchitect(ctx context.Context, row record.OutboxRo
 func (r *outbox) sendGitHubReviewToBranch(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot,
 	row *record.OutboxRow, payload record.Notice, attempt *dispatch.WorkflowAttempt,
 ) (bool, error) {
+	unbound := func(reason string, err error) (bool, error) {
+		if err == nil {
+			r.logger().Info("outbox: a GitHub review is not sent to its branch's role holder, so its architect gets it",
+				"row", row.ID, "issue", row.Issue, "reason", reason)
+		}
+		return false, err
+	}
 	if attempt == nil || !snapshot.Open || attempt.Report != nil || len(attempt.Launches) == 0 {
-		return false, nil
+		return unbound("no open task attempt of the branch without a report has a launch", nil)
 	}
 	launch := attempt.Launches[len(attempt.Launches)-1]
 	if launch.BindingID == "" || launch.Session == "" || launch.Retired || launch.EndedAt != nil || launch.ScopeEndedAt != nil {
-		return false, nil
+		return unbound("the last launch of the branch's task is unbound, retired or ended", nil)
 	}
 	team := snapshot
 	if row.Issue != snapshot.Issue {
@@ -359,32 +370,32 @@ func (r *outbox) sendGitHubReviewToBranch(ctx context.Context, client dispatch.T
 		}
 	}
 	if team.Issue != row.Issue || !holdsOwnPlan(team, r.dispatchProject, attempt.TeamRun) {
-		return false, nil
+		return unbound("the issue of the notice does not hold the plan of the task's team run", nil)
 	}
 	key := claim.TaskLaunch{Issue: snapshot.Issue, Task: attempt.TaskKey, Attempt: attempt.ID, Launch: launch.Number}
 	saved, err := r.supervisor.store.ReadTaskLaunch(ctx, key, attempt.TeamRun)
 	if errors.Is(err, store.ErrTaskCustodyChanged) {
-		return false, nil
+		return unbound("the task's custody changed", nil)
 	}
 	if err != nil || saved.Session != launch.Session || saved.BindingID != launch.BindingID ||
 		saved.EndedAt != nil || saved.ScopeEnd != nil || saved.ExecutionEndedAt != nil {
-		return false, err
+		return unbound("the saved launch differs from Dispatch's launch or has ended", err)
 	}
 	machine, found := r.supervisor.Machine(saved.Claim)
 	if !found {
-		return false, nil
+		return unbound("no worker runs under the launch's claim "+string(saved.Claim), nil)
 	}
 	worker := machine.View().Claim
 	if worker.Issue != row.Issue || worker.Role != taskRuntimeRole(attempt.Definition.Role) || !taskSessionOwnsLaunch(worker, saved, attempt.TeamRun) {
-		return false, nil
+		return unbound("the worker under the launch's claim does not own the launch", nil)
 	}
 	holder, err := r.notices.RoleHolder(ctx, string(saved.Claim))
 	if err != nil || holder.Gone || holder.State != notify.StateLive || holder.Session == "" {
-		return false, err
+		return unbound("no live session holds the branch role "+string(saved.Claim), err)
 	}
 	topic := reviewDirectPrefix + holder.Session
 	if first := row.FirstPublish; first != nil && (first.Launch != saved.ProcessGeneration || first.ReviewBinding != saved.BindingID) {
-		return false, nil
+		return unbound("the notice was first sent under an earlier launch", nil)
 	}
 	if first := row.FirstPublish; first != nil && first.Topic != topic {
 		accepted, err := r.moveReviewToHolder(ctx, row, payload, topic)
