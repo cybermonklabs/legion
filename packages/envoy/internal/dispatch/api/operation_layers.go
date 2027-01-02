@@ -3,6 +3,8 @@ package api
 import (
 	"cmp"
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 
@@ -49,6 +51,11 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 			return answer, allowed
 		}
 	}
+	if recovery := route.Hooks.Recovery; recovery != nil {
+		route.Recovery.Keyed.NeedsPoint = recovery.Replays == routing.ReplaysEach && route.Hooks.AuthorizeStoredSuccess == nil
+		route.Recovery.Keyed.Refuse = recovery.Refuse
+		route.Recovery.Keyed.Replay = s.recoveryReplay(route, recovery)
+	}
 	if keeps := route.Hooks.KeepsDecision; keeps != nil {
 		route.KeepsDecision = func(r *http.Request, owner, key string) (bool, error) {
 			return keeps(r.Context(), s.requestValue(r), owner, key)
@@ -58,6 +65,37 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 		route.Recovery.Keyed.ReplayBeforeClaim = s.replayDecision(route.Shape.Status, decision)
 	}
 	return route
+}
+
+func (s *server) recoveryReplay(route core.ApiRoute, recovery *routing.Recovery) core.KeyedReplay {
+	return s.ReplayFromPoint(recovery.Replays == routing.ReplaysLost, func(w http.ResponseWriter, r *http.Request, point json.RawMessage, stored []byte) {
+		var answer routing.Recovered
+		var refusal error
+		if !humaserve.Authorize(s.Server, w, r, func(ctx context.Context, request *routing.Request) (err error) {
+			answer, err = recovery.Answer(ctx, request, point)
+			_, first := errors.AsType[routing.NotAsReplay](err)
+			_, pointed := errors.AsType[*routing.NotAsReplay](err)
+			if first || pointed {
+				w.Header().Del(contracts.IdempotencyReplayedHeader)
+			}
+			if recovery.Refuse != nil {
+				refusal, err = err, nil
+			}
+			return err
+		}, s.answersBrokerLookup) {
+			return
+		}
+		if refusal != nil {
+			recovery.Refuse(w, r, refusal, point)
+			return
+		}
+		status := cmp.Or(answer.Status, route.Shape.Status)
+		if recovery.Replays == routing.ReplaysMerged {
+			s.WriteRefreshed(w, r, status, stored, answer.Body)
+			return
+		}
+		routing.WriteJSON(w, status, answer.Body)
+	})
 }
 
 // replayDecision answers a keyed write from the decision that its module keeps, with status where the decision
