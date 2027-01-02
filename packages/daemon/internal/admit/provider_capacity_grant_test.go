@@ -155,11 +155,17 @@ func TestProviderCapacityHoldReleasesARefusedUncommittedGrant(t *testing.T) {
 	testProviderCapacityCheckedGrant(t, "refused")
 }
 
+// A grant that Dispatch committed before a provider capacity hold keeps its reservation when a
+// blocker reaches the issue before the first pass after the hold. The same reservation converts
+// once the blocker goes.
 func TestProviderCapacityHoldKeepsTheCommittedGrantAcrossANewerWait(t *testing.T) {
 	t.Parallel()
 	testProviderCapacityCheckedGrant(t, "newer wait")
 }
 
+// A grant that Dispatch committed before a provider capacity hold converts at the newer in-flight
+// status that Dispatch shows at the first pass after the hold, with no Dispatch status write and
+// no local status change.
 func TestProviderCapacityHoldRepaysTheCommittedGrantAtANewerActiveStatus(t *testing.T) {
 	t.Parallel()
 	testProviderCapacityCheckedGrant(t, "newer testing")
@@ -275,7 +281,8 @@ func testProviderCapacityCheckedGrant(t *testing.T, mode string) {
 		}
 		pass(check(read(), reservations()))
 		if got := reservations(); len(got) != 1 || got[0].ID != before[0].ID || architectStarts(t, pool, child) != 0 {
-			t.Fatalf("newer blocked read lost the committed checked grant or started work: %+v", got)
+			t.Fatalf("after a blocker reached the issue at revision 9, the reservations are %+v with %d architect starts; want %s alone and no start",
+				got, architectStarts(t, pool, child), before[0].ID)
 		}
 		assertSlots(t, pool, nil)
 		revision = 10
@@ -294,14 +301,15 @@ func testProviderCapacityCheckedGrant(t *testing.T, mode string) {
 	pass(replayed)
 	if mode == "newer testing" {
 		if got := reservations(); len(got) != 0 || !holdsSlot(t, pool, child) {
-			t.Fatalf("newer eligible testing read did not repay the committed checked grant: pending %+v", got)
+			t.Fatalf("at testing revision 9, the reservations are %+v and the slot is held %t; want the committed grant converted into the slot",
+				got, holdsSlot(t, pool, child))
 		}
 		if got := issue(t, pool, child); got.Status != "testing" || got.DispatchStatus != "testing" || got.LastDispatchSeq != 9 {
-			t.Fatalf("repaying the checked grant overwrote testing at revision 9: %+v", got)
+			t.Fatalf("after the conversion at testing revision 9, the issue is %+v; want testing at revision 9", got)
 		}
 		pass(replayed)
 		if got := statusWrites(t, pool, child); got != 0 {
-			t.Fatalf("repaying the checked grant queued %d ordinary Dispatch status writes", got)
+			t.Fatalf("the conversion of the committed grant queued %d Dispatch status writes; want none", got)
 		}
 	}
 	assertSlots(t, pool, []record.Slot{before[0].Slot})
@@ -309,5 +317,112 @@ func testProviderCapacityCheckedGrant(t *testing.T, mode string) {
 		len(reservations()) != 0 || architectStarts(t, pool, child) != 1 {
 		t.Fatalf("after the hold, Dispatch was asked under %v, with the reservations %+v and %d architect starts; want %d requests under %s, no reservation and one start",
 			sent, reservations(), architectStarts(t, pool, child), wantSends, before[0].ID)
+	}
+}
+
+// A committed grant outlives a Dispatch revision that lands between Dispatch's answer and the
+// pass that converts the grant, also with no provider capacity hold. While Dispatch shows the
+// issue in flight the reservation stays, and it converts with no status write. A move back to todo
+// releases it.
+func TestACommittedGrantOutlivesANewerInFlightRevisionBeforeItsConversion(t *testing.T) {
+	t.Parallel()
+	for _, newer := range []string{"blocked", "testing", "todo"} {
+		t.Run(newer, func(t *testing.T) {
+			t.Parallel()
+			const root = "LEGION-931"
+			pool := migratedPool(t)
+			seedWaiting(t, pool, root, "A")
+			seedNoRankRoute(t, pool)
+			admission := quiet(t, 1)
+			status, revision := "todo", int64(7)
+			compatible := dispatch.WorkflowAdmission{Eligible: true}
+			admission.UseTaskAdmission(func(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+				return dispatch.WorkflowSnapshot{Issue: issue, Project: testProject, Revision: revision, Open: true,
+					Labeled: true, Status: status, Admission: compatible}, nil
+			}, func(string) {})
+			var sent int
+			admission.UseTaskGrantFence(func(context.Context, record.SlotReservation) (int64, error) {
+				sent++
+				if revision == 7 {
+					revision, status = 9, newer
+					if newer == "blocked" {
+						status, compatible = "in_progress", dispatch.WorkflowAdmission{BlockedBy: []string{"OTHER-55"}}
+					}
+				}
+				return 8, nil
+			})
+			read := func() context.Context {
+				return admission.ReadTaskAdmission(t.Context(), []string{root})
+			}
+			pass := func(ctx context.Context) {
+				t.Helper()
+				if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := admission.Apply(ctx, tx, intake.ControllerTick{})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reservations := func() []record.SlotReservation {
+				t.Helper()
+				rows, err := store.ReadOnly(t.Context(), pool, "read the pending grant", record.NewStore().SlotReservations)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return rows
+			}
+			check := func(rows []record.SlotReservation) context.Context {
+				t.Helper()
+				checked, err := admission.ReadTaskGrantChecks(read(), rows)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return checked
+			}
+			mirror := func(seq int64, status string) {
+				t.Helper()
+				if _, err := pool.Exec(t.Context(), `update issues set last_dispatch_seq = $2, status = $3, dispatch_status = $3 where key = $1`,
+					root, seq, status); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			pass(read())
+			before := reservations()
+			if len(before) != 1 || !before[0].MoveToActive {
+				t.Fatalf("the reservations are %+v; want one that moves %s to in_progress", before, root)
+			}
+			checked := check(before)
+			mirror(9, status)
+			pass(checked)
+			kept := slices.ContainsFunc(reservations(), func(r record.SlotReservation) bool { return r.ID == before[0].ID })
+			switch newer {
+			case "todo":
+				if kept || holdsSlot(t, pool, root) || architectStarts(t, pool, root) != 0 {
+					t.Fatalf("after Dispatch moved %s back to todo, the grant is kept %t, the slot is held %t, with %d architect starts; want the grant released and no slot or start",
+						root, kept, holdsSlot(t, pool, root), architectStarts(t, pool, root))
+				}
+				return
+			case "blocked":
+				if !kept || holdsSlot(t, pool, root) || architectStarts(t, pool, root) != 0 {
+					t.Fatalf("after a blocker reached %s at revision 9, the grant is kept %t, the slot is held %t, with %d architect starts; want the grant kept and no slot or start",
+						root, kept, holdsSlot(t, pool, root), architectStarts(t, pool, root))
+				}
+				revision, compatible = 10, dispatch.WorkflowAdmission{Eligible: true}
+				mirror(10, "in_progress")
+				pass(check(reservations()))
+			}
+			got := issue(t, pool, root)
+			want := map[string]string{"blocked": "in_progress", "testing": "testing"}[newer]
+			assertSlots(t, pool, []record.Slot{before[0].Slot})
+			if len(reservations()) != 0 || architectStarts(t, pool, root) != 1 || got.Status != want || got.DispatchStatus != want ||
+				statusWrites(t, pool, root) != 0 {
+				t.Fatalf("after the grant converted, the reservations are %+v, with %d architect starts, the issue %+v and %d status writes; want no reservation, one start, %s and no status write",
+					reservations(), architectStarts(t, pool, root), got, statusWrites(t, pool, root), want)
+			}
+			if wantSent := map[string]int{"blocked": 2, "testing": 1}[newer]; sent != wantSent {
+				t.Fatalf("Dispatch was asked %d times; want %d", sent, wantSent)
+			}
+		})
 	}
 }

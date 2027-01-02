@@ -2880,8 +2880,8 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			if reserved {
 				read, known := knownTaskAdmission(ctx, issue)
 				if !takes || !canonical || !known || read.err != nil || checked[reservation.ID] <= 0 ||
-					read.revision != checked[reservation.ID] ||
-					(reservation.MoveToActive && (read.status != "in_progress" || !read.canResumeInSlot)) {
+					!reservation.MoveToActive && read.revision != checked[reservation.ID] ||
+					reservation.MoveToActive && !committedMoveInFlight(reservation, checked[reservation.ID], read) {
 					moves.pass(candidate, place, record.PassedHeldKey)
 					continue
 				}
@@ -3028,6 +3028,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 			}
 			statusAlreadyMoved := reserved && reservation.MoveToActive
+			keepsStatus := statusAlreadyMoved && inFlightStatus(issue.Status)
 			switch candidate.Kind {
 			case record.LineReturning:
 				if err := a.store.MarkIssueMoved(ctx, tx, issue.Key, now); err != nil {
@@ -3062,7 +3063,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				opened = opened || facts.MembersEnter(issue.Tree)
 			case record.LineQueuedRoot:
 				carriedSlot := candidate.Holds && issue.HandedOverFrom != "" && issue.Phase == phase.Implementing
-				issue.Status = "in_progress"
+				if !keepsStatus {
+					issue.Status = "in_progress"
+				}
 				issue.Ancestry = nil
 				issue.HandedOverFrom = ""
 				if err := a.engine.WriteIssue(ctx, tx, issue); err != nil {
@@ -3098,7 +3101,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				opened = opened || facts.MembersEnter(issue.Tree)
 			case record.LineFirstPhase:
 				if issue.Key != issue.Tree && (issue.Status == "todo" || statusAlreadyMoved) && (takes || candidate.Holds) {
-					issue.Status = "in_progress"
+					if !keepsStatus {
+						issue.Status = "in_progress"
+					}
 					if err := a.engine.WriteIssue(ctx, tx, issue); err != nil {
 						return admitted, released, fmt.Errorf("record admitted child %s: %w", issue.Key, err)
 					}

@@ -177,9 +177,10 @@ func TestAPauseAfterTheReservedSlotsWereReadHoldsTheCheckedDispatchGrant(t *test
 	w := &workflowRuntime{pool: r.st.Pool(), records: r.records, dispatchProject: r.cfg.Project,
 		admission: admit.New(r.records, nil, 1, r.cfg.Project, quietLogger())}
 	paused := pauseCapacityGrantProject(t, r, "pause after the reserved slots were read")
-	if revision, err := w.taskGrantRevision(t.Context(), board.client, reservation); revision != 0 || err == nil || len(board.sent()) != 0 {
-		t.Fatalf("during the pause, the grant answered revision %d and error %v, with the requests %v; want no request and the pause's refusal",
-			revision, err, board.sent())
+	if revision, err := w.taskGrantRevision(t.Context(), board.client, reservation); revision != 0 || !errors.Is(err, admit.ErrPauseHoldsAdmission) ||
+		len(board.sent()) != 0 {
+		t.Fatalf("during the pause, the grant answered revision %d and error %v, with the requests %v; want no request and %v",
+			revision, err, board.sent(), admit.ErrPauseHoldsAdmission)
 	}
 	endLegionPause(t, r.st.Pool(), paused.ID, time.Now().UTC())
 	want := []string{"legion:admission:" + reservation.ID + ":v2"}
