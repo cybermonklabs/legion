@@ -748,7 +748,6 @@ jobs:
         if: *has_dist_recipe
         uses: *docker_build_push
         env: *docker_summary_off
-        timeout-minutes: 9
         with:
           context: .release-source
           file: .release-source/packages/daemon/docker/worker.Dockerfile

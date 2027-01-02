@@ -36,13 +36,15 @@ _FETCH_MAX_TIME = 30
 
 def _download(ctx, urls, output, sha256):
     if ctx.download(
-        url = "file://%s" % ctx.path("cache-lookup-only"),
+        url = "file://%s" % ctx.path("cache-lookup-only/" + urls[0].rpartition("/")[2]),
         output = output,
         sha256 = sha256,
         canonical_id = urls[0],
         allow_fail = True,
     ).success:
         return
+    ctx.file("download-enabled", "", executable = False)
+    ctx.download(url = "file://%s" % ctx.path("download-enabled"), output = "download-enabled.copy")
     fetched = output + ".fetched"
     attempt = len(urls) * (_FETCH_MAX_TIME + 10) + 5
     result = ctx.execute(

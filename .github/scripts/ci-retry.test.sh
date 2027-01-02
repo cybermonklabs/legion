@@ -159,6 +159,11 @@ echo "apk's 404"
 run "$apk_permanent" 5 "apk add" "$work/attempt" fail 1 "ERROR: git-2.49.1-r0: HTTP 404: Not Found"
 check "it makes one attempt" "$(is "$attempts" 1)"
 
+echo "apk's 404 for one index beside a 503 for another"
+printf '%s\n' "WARNING: fetching https://dl.example/community/APKINDEX.tar.gz: HTTP 404: Not Found" "WARNING: fetching https://dl.example/main/APKINDEX.tar.gz: HTTP 503: Service Unavailable" > "$work/apk-mixed"
+run "$apk_permanent" 5 "apk add" sh -c 'cat "$1" >&2; date +%s.%N >> "$ATTEMPTS"; exit 1' sh "$work/apk-mixed"
+check "it makes five attempts" "$(is "$attempts" 5)"
+
 echo "an attempt that outlives its bound"
 run "$curl_permanent" 0.5 "probe" "$work/attempt" stall "curl: (22) The requested URL returned error: 404"
 check "it fails with timeout's status" "$(is "$status" 124)"
