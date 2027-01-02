@@ -300,7 +300,7 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 }
 
 func (s *session) patchRemovals(ctx context.Context, tree, patch string) (map[string]bool, error) {
-	out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "--summary", "-p1", filepath.Join(s.Root, patch)}, Dir: tree, Env: s.env, Timeout: manifest.FaultPatchBound})
+	out := s.capture(ctx, checker.Command{Args: append(append([]string{"git"}, manifest.GitApply...), "--summary", "-p1", filepath.Join(s.Root, patch)), Dir: tree, Env: s.env, Timeout: manifest.FaultPatchBound})
 	if out.Problem != "" {
 		return nil, errors.New(out.Problem)
 	}
@@ -380,7 +380,7 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 		return err
 	}
 	if opts.fault != "" {
-		out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "-p1", filepath.Join(s.Root, opts.fault)}, Dir: tree, Env: s.env, Timeout: manifest.FaultPatchBound})
+		out := s.capture(ctx, checker.Command{Args: append(append([]string{"git"}, manifest.GitApply...), "-p1", filepath.Join(s.Root, opts.fault)), Dir: tree, Env: s.env, Timeout: manifest.FaultPatchBound})
 		if out.Problem != "" {
 			return errors.New(out.Problem)
 		}

@@ -33,6 +33,17 @@ done
 scratch_root=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/proof-controls.XXXXXXXX")
 trap 'rm -rf -- "$scratch_root"' EXIT
 export GIT_CEILING_DIRECTORIES=$scratch_root
+# Under bazel test each model file is a runfiles link, and every proof control runs in a copy made
+# with `cp -RL` (bazel/tools/with-tools.sh), so git there patches the file's content, as it does in
+# the copies below. Run anywhere else, git would patch a tracked symlink as a link, so refuse one.
+if [[ -z ${TEST_SRCDIR:-} ]]; then
+  for file in "$model"/*.qnt; do
+    if [[ -L $file ]]; then
+      printf 'proof-controls: %s is a symlink, which git patches as a link, not as the module file this check reads\n' "$file" >&2
+      exit 1
+    fi
+  done
+fi
 # in_scope PATCH LOG checks each hunk of PATCH against the tree in $scratch, given LOG, the output of
 # `git apply --check -v` there. Each section of PATCH must edit a different file, the one git checked
 # for it, and PATCH may hold nothing else but git headers and `#` comments before its first section,
@@ -84,6 +95,9 @@ in_scope() {
       open = ""
       gap_of[file, 0] = ""
       while ((got = (getline line < path)) > 0) {
+        # A line that looks like a number would compare as one, so 9007199254740992 would equal
+        # 9007199254740993. Make every line a string.
+        line = line ""
         text[file, ++n] = line
         if (substr(file, 1, 1) != "@") {
           where[file, line] = where[file, line] " " n
@@ -311,6 +325,8 @@ in_scope() {
         sub(/[ \t\r]+$/, "", header[k])
         line = 0
         total++
+      } else if ($0 ~ /^index [0-9a-f]+\.\.[0-9a-f]+ / && $0 !~ /^index [0-9a-f]+\.\.[0-9a-f]+ 100644$/) {
+        refuse("names a file mode other than a regular file: " $0)
       } else if ($0 ~ /^(diff --git |index [0-9a-f]+\.\.[0-9a-f]+)/) {
         # git headers between sections.
       } else if (substr($0, 1, 1) == "\\" && total > 0) {

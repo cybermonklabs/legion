@@ -6,6 +6,19 @@ model=tests/models/agentsession
 out=${TEST_UNDECLARED_OUTPUTS_DIR:?the test must provide an output directory}
 [[ $PWD == "${LEGION_TEST_CHECKOUT:?apply controls only in a private checkout}" ]]
 export LC_ALL=C NO_COLOR=1 FORCE_COLOR=0
+# apply_patch PATCH [ARG...] applies PATCH as proof-controls-applies.sh checked it: whitespace must match
+# exactly, whatever git's settings say, and each file it names must be a regular file, since git
+# patches a symlink as a link and the check reads the file's content.
+apply_patch() {
+  local file
+  while IFS=$'\t' read -r _ _ file; do
+    if [[ ! -f $file || -L $file ]]; then
+      printf 'control: %s patches %s, which is not a regular file\n' "$1" "$file" >&2
+      exit 1
+    fi
+  done < <(git apply --numstat -- "$1")
+  git -c apply.ignoreWhitespace=no -c apply.whitespace=nowarn apply "${@:2}" -- "$1"
+}
 
 case ${1:-} in
   proof)
@@ -22,7 +35,7 @@ case ${1:-} in
       *) printf 'control %s: unsupported obligation %s\n' "$part" "$obligation" >&2; exit 2 ;;
     esac
 
-    git apply -- "$model/proof-controls/$part.patch"
+    apply_patch "$model/proof-controls/$part.patch"
     log=$out/$part.log
     rc=0
     bash tests/models/matrix-leg.sh part "$models" "agentsession/$part" >"$log" 2>&1 || rc=$?
@@ -45,7 +58,7 @@ case ${1:-} in
     simulation=("${QUINT:?the test must provide pinned Quint}" run "$model/agentsession.qnt" --main=agentsession --invariant=Agrees
       --seed=0x51a7 --max-samples=100 --max-steps=60 --n-threads=1 --backend=rust)
     log=$out/summary-drifts.log
-    git apply -- "$model/faults/summary-drifts.patch"
+    apply_patch "$model/faults/summary-drifts.patch"
     rc=0
     "${simulation[@]}" --step=summaryWitness >"$log" 2>&1 || rc=$?
     mapfile -t violated < <(sed -nE 's/^[[:space:]]*❌ (.*)$/\1/p' "$log")
@@ -58,7 +71,7 @@ case ${1:-} in
       exit 1
     fi
 
-    git apply --reverse -- "$model/faults/summary-drifts.patch"
+    apply_patch "$model/faults/summary-drifts.patch" --reverse
     clean=$out/summary-drifts.clean.log
     rc=0
     "${simulation[@]}" >"$clean" 2>&1 || rc=$?

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -93,8 +94,13 @@ func (w GoWorkspace) FaultWorkspace(ctx context.Context, patch string) (GoWorksp
 	return w.InTree(ctx, tree, fill)
 }
 
+// GitApply is the git arguments that apply a fault patch: whitespace must match exactly, whatever
+// git's settings say, as the placement checks (tests/models/agentsession/proof-controls-applies.sh)
+// apply it, so a setting such as apply.whitespace=fix cannot move a hunk to another place.
+var GitApply = []string{"-c", "apply.ignoreWhitespace=no", "-c", "apply.whitespace=nowarn", "apply"}
+
 func gitApply(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"apply"}, args...)...)
+	cmd := exec.CommandContext(ctx, "git", append(slices.Clone(GitApply), args...)...)
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
