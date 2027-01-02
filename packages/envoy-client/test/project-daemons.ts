@@ -27,7 +27,7 @@ async function thumbprintedKey() {
 
 export async function projectDaemons(work: string): Promise<ProjectDaemons> {
   const { key, thumbprint } = await thumbprintedKey();
-  const account = fixtureSecret("dispatch-account");
+  const account = fixtureSecret("account");
   const accountFile = path.join(work, "broker-account-token");
   writeFileSync(accountFile, `${account}\n`, { mode: 0o600 });
   const projectOf = new Map<string, string>();

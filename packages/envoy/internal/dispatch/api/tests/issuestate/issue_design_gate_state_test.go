@@ -235,6 +235,9 @@ func TestAPatchRefusedForItsDesignGatesWritesNothingElse(t *testing.T) {
 			key := publishedGates(t, rig)
 			before := storedGates(t, rig.Database, key)
 			patch.fields["design_gates"] = []any{}
+			if patch.fields["check_admission"] == true {
+				patch.fields["expected_sequence"] = apitest.ReadMarkedIssueState(t, rig.Database, key).LastSeq
+			}
 			apitest.RequireRefused(t, rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+key, patch.fields), http.StatusForbidden, "STEP_WRITER")
 			if after := storedGates(t, rig.Database, key); after != before {
 				t.Errorf("the refused patch left %s, want %s", after, before)
@@ -293,8 +296,12 @@ func TestARepeatOfADesignGateWriteIsJudgedAsTheWriteIs(t *testing.T) {
 		if again := send(caller.Presenting(t, http.MethodPatch, path, token, body)); !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
 			t.Errorf("the daemon's repeat answers %d %s, want its first answer %s", again.Code, again.Body.String(), first.Body.String())
 		}
+		before := storedGates(t, rig.Database, key)
 		refused := send(caller.Presenting(t, http.MethodPatch, path, "without-"+token, body))
 		apitest.RequireRefused(t, refused, http.StatusForbidden, "STEP_WRITER")
+		if after := storedGates(t, rig.Database, key); after != before {
+			t.Errorf("the refused repeat left %s, want %s", after, before)
+		}
 		if again := send(caller.Presenting(t, http.MethodPatch, path, token, body)); !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
 			t.Errorf("after the refused repeat the daemon's repeat answers %d %s, want its first answer", again.Code, again.Body.String())
 		}
