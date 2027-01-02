@@ -54,6 +54,7 @@ const (
 	jobEmbeddingQueue
 	jobKeyFill
 	jobSessionTuples
+	jobItemClaimMarks
 	jobMeaningVectorsFill
 	jobMeaningVectorIndexBuild
 	jobMeaningVectorPrewarm
@@ -160,6 +161,7 @@ var jobs = [...]struct {
 	jobEmbeddingQueue:                 {"embedding queue", workerRole, embedqueue.LeaseCallers(), []string{embedqueue.HoldName}},
 	jobKeyFill:                        {"key fill", workerRole, []string{"key fill"}, []string{"key-fill"}},
 	jobSessionTuples:                  {"session tuples", workerRole, nil, nil},
+	jobItemClaimMarks:                 {"pull request claim marks", workerRole, nil, nil},
 	jobMeaningVectorsFill:             {"meaning vectors fill", workerRole, []string{"meaning vectors fill"}, []string{"meaning-vectors-fill"}},
 	jobMeaningVectorIndexBuild:        {"meaning vector index build", workerRole, nil, nil},
 	jobMeaningVectorPrewarm:           {"meaning vector prewarm", workerRole, nil, nil},
@@ -188,7 +190,7 @@ var jobs = [...]struct {
 	jobVersionWords:                   {"version words", workerRole, nil, []string{"version-words:"}},
 	jobHNSWFreeze:                     {"HNSW freeze", workerRole, []string{"HNSW freeze"}, []string{hnswfreeze.Lease}},
 	jobEditNotices:                    {"edit notices", workerRole, []string{"edit notices"}, []string{"edit-notices"}},
-	jobBlockIndexReconciliation:       {"block index reconciliation", workerRole, []string{"block index"}, []string{docs.BlockIndexLease}},
+	jobBlockIndexReconciliation:       {"block index reconciliation", workerRole, []string{"block index"}, []string{docs.BlockIndexLease, docs.MovedPostsLease}},
 	jobObjectNodes:                    {"object nodes", workerRole, []string{"object nodes"}, []string{docs.ObjectNodesLease}},
 	jobRefsFormsReconciliation:        {"refs forms reconciliation", workerRole, []string{"refs forms"}, []string{docs.RefsFormsLease}},
 	jobIssueAskRepair:                 {"issue ask repair", workerRole, []string{"issue ask repair"}, []string{"issue-ask-repair"}},

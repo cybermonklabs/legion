@@ -57,16 +57,17 @@ language sql stable parallel safe security definer set search_path = pg_catalog,
     end
 $$;
 
--- What the merge window recorded last of one pull request. Nothing where it reads none of the repository. github_readiness is
--- the recorded answer whole, so it names two base branches: the pull request's own, and the one that its stack merges into.
--- rules_current says whether that answer is for the rules of the branch that a head on a base merges into.
+-- What the merge window recorded last of one pull request. Nothing where it reads none of the repository. github_readiness leaves
+-- out the branch that the pull request's stack merges into, the merge commit and its checks, which no request reads. rules_current
+-- says whether the recorded answer is for the rules of the branch that a head on a base merges into.
 create function public.pull_request_window_state(p_repo text, p_number integer, p_base text default null, p_head text default null)
 returns table (
     repo text, head_sha text, draft boolean, first_review_at timestamptz, review_seen boolean,
     github_readiness jsonb, github_readiness_invalidated_at timestamptz, rules_current boolean
 )
 language sql stable parallel safe rows 1 security definer set search_path = pg_catalog, public, pg_temp as $$
-    select f.repo, f.head_sha, f.draft, f.first_review_at, f.review_seen, f.github_readiness, f.github_readiness_invalidated_at,
+    select f.repo, f.head_sha, f.draft, f.first_review_at, f.review_seen,
+        (f.github_readiness #- '{rules,ref}') - 'merge_commit' - 'merge_checks', f.github_readiness_invalidated_at,
         coalesce(f.github_readiness#>>'{rules,ref}' =
             workflow_task_readiness_policy_ref(p_base, p_head, f.stack_head, f.stack_base, f.stack_base_ref), false)
     from pull_request_window_facts f where f.repo = p_repo and f.number = p_number

@@ -65,6 +65,7 @@ type listenerDeps struct {
 	legionKeyPolicy              legionKeyPolicy
 	ciStore                      *cistore.Store
 	checkWaitShutdown            context.Context
+	checkWaitLimits              *checkWaitLimits
 	roleLane                     *bus.Client
 	consumers                    *sessionDelivery
 	caches                       []listenerCache

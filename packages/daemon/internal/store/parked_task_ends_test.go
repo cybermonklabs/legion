@@ -68,6 +68,7 @@ func TestAParkedTaskEndKeepsAPauseThatIsStillRecordedAndComesBackUnheldWhereItsP
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			st := emptyStore(t)
+			st.Pool().UseProject("LEGION")
 			migrateThrough(t, st, outboxFirstAttemptVersion)
 			pauseText := rowsAsText(t, st, `insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
 				values ('LEGION', now() - interval '2 hours', 'operator', 'a pause that held the task end', now() - interval '1 hour', 'operator', '')
@@ -111,6 +112,7 @@ func TestAParkedTaskEndKeepsAPauseThatIsStillRecordedAndComesBackUnheldWhereItsP
 func TestABootThatFindsAnEmptyParkingTableDropsItAndPutsNothingBack(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
+	st.Pool().UseProject("LEGION")
 	migrateThrough(t, st, outboxFirstAttemptVersion)
 	seedGapTaskEnd(t, st, "LEGION-1", "work", nil)
 	parkGapTaskEnds(t, st, 1, func() { execAll(t, st, `delete from `+parkedTaskEndsTable) })
@@ -144,6 +146,7 @@ func TestABootThatFindsAnEmptyParkingTableDropsItAndPutsNothingBack(t *testing.T
 func TestABootWhoseParkedTaskEndsIDAnOutboxRowHoldsStopsAndLeavesItParked(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
+	st.Pool().UseProject("LEGION")
 	migrateThrough(t, st, outboxFirstAttemptVersion)
 	id := seedGapTaskEnd(t, st, "LEGION-1", "work", nil)
 	parkGapTaskEnds(t, st, 1, nil)
@@ -164,5 +167,73 @@ func TestABootWhoseParkedTaskEndsIDAnOutboxRowHoldsStopsAndLeavesItParked(t *tes
 	}
 	if after := gapRowWhole(t, st, id); after != holder {
 		t.Fatalf("after the refused boot the outbox row %d reads %s, want the row that held the id as it was: %s", id, after, holder)
+	}
+}
+
+// TestABootPutsBackOnlyTheParkedTaskEndsOfItsOwnProject parks the task ends of two projects whose
+// daemons share the database. LEGION's daemon rolls forward and boots first, while OTHER's may
+// still run the release before, which fails a task end at each attempt (the header of
+// 20270101215502). LEGION's boot puts back its own end alone and keeps OTHER's parked, with the
+// parking table, and a second boot of LEGION puts back nothing more. OTHER's boot, once its daemon
+// rolls forward too, puts back its own end and drops the table. Each end comes back once, as it was
+// parked.
+func TestABootPutsBackOnlyTheParkedTaskEndsOfItsOwnProject(t *testing.T) {
+	t.Parallel()
+	dsn := emptyDatabase(t)
+	open := func(project string) *Store {
+		t.Helper()
+		st, err := Open(t.Context(), dsn)
+		if err != nil {
+			t.Fatalf("open the store of %s's daemon: %v", project, err)
+		}
+		st.Pool().UseProject(project)
+		t.Cleanup(st.Close)
+		return st
+	}
+	legion, other := open("LEGION"), open("OTHER")
+	migrateThrough(t, legion, outboxFirstAttemptVersion)
+	ours := seedGapTaskEnd(t, legion, "LEGION-1", "work", nil)
+	theirs := seedGapTaskEnd(t, legion, "OTHER-1", "work", nil)
+	oursBefore, theirsBefore := gapRowWhole(t, legion, ours), gapRowWhole(t, legion, theirs)
+	parkGapTaskEnds(t, legion, 2, nil)
+	// parked lists the ids the parking table holds, and "dropped" alone where the table is gone, so
+	// an empty table that was kept never reads as one that was dropped.
+	parked := func() []string {
+		t.Helper()
+		if present := rowsAsText(t, legion, `select (to_regclass($1) is not null)::text`, parkedTaskEndsTable); !slices.Equal(present, []string{"true"}) {
+			return []string{"dropped"}
+		}
+		return append([]string{}, rowsAsText(t, legion, `select id::text from `+parkedTaskEndsTable+` order by id`)...)
+	}
+
+	for _, boot := range []string{"the first boot of LEGION", "a later boot of LEGION"} {
+		restored, err := RestoreParkedTaskEndsAtBoot(t.Context(), legion.Pool())
+		want := 1
+		if boot != "the first boot of LEGION" {
+			want = 0
+		}
+		if err != nil || len(restored) != want || want == 1 && (restored[0].ID != ours || restored[0].Issue != "LEGION-1") {
+			t.Fatalf("%s put back %+v (%v), want %d rows: LEGION's end %d alone, once", boot, restored, err, want, ours)
+		}
+		if back := gapRowWhole(t, legion, theirs); back != "" {
+			t.Fatalf("%s put OTHER's task end %d back as %s, want it still parked: OTHER's daemon may still run the release before", boot, theirs, back)
+		}
+		if still := parked(); !slices.Equal(still, []string{strconv.FormatInt(theirs, 10)}) {
+			t.Fatalf("after %s the parking table holds %v, want OTHER's end %d alone, and the table kept for OTHER's boot", boot, still, theirs)
+		}
+	}
+	if back := gapRowWhole(t, legion, ours); back != oursBefore {
+		t.Fatalf("LEGION's end %d came back as %s, want it as it was parked: %s", ours, back, oursBefore)
+	}
+
+	restored, err := RestoreParkedTaskEndsAtBoot(t.Context(), other.Pool())
+	if err != nil || len(restored) != 1 || restored[0].ID != theirs || restored[0].Issue != "OTHER-1" {
+		t.Fatalf("OTHER's boot put back %+v (%v), want its end %d alone", restored, err, theirs)
+	}
+	if back := gapRowWhole(t, legion, theirs); back != theirsBefore {
+		t.Fatalf("OTHER's end %d came back as %s, want it as it was parked: %s", theirs, back, theirsBefore)
+	}
+	if still := parked(); !slices.Equal(still, []string{"dropped"}) {
+		t.Fatalf("after OTHER's boot the parking table holds %v, want it dropped once it holds no end", still)
 	}
 }

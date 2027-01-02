@@ -11,8 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// callersTriggers holds the reason of each trigger function that touches a table with row security
-// and yet runs with the rights of the request whose write fires it.
+// callersTriggers holds the reason of each trigger function that touches a table with row security, or
+// one that a request may not read, and yet runs with the rights of the request whose write fires it.
 var callersTriggers = map[string]string{
 	"artifact_versions_authors_shape": "it reads no row: it names artifact_versions in the text of its error alone",
 	"issue_role_holders_revise":       "it writes one row alone, the count of the saved row's issue, whose policy asks for the same project",
@@ -40,7 +40,7 @@ func callersTriggerFaults(found map[string][]string) []string {
 	}
 	for _, function := range slices.Sorted(maps.Keys(callersTriggers)) {
 		if len(found[function]) == 0 {
-			faults = append(faults, "callersTriggers names "+function+", which no request's write fires with the caller's rights on a table with row security: take the entry out")
+			faults = append(faults, "callersTriggers names "+function+", which no request's write fires with the caller's rights on a table with row security or one that a request may not read: take the entry out")
 		}
 	}
 	return faults
@@ -48,7 +48,7 @@ func callersTriggerFaults(found map[string][]string) []string {
 
 func callersTriggersOf(t *testing.T, tx pgx.Tx) map[string][]string {
 	t.Helper()
-	var functions, policed []string
+	var functions, guarded []string
 	if err := tx.QueryRow(t.Context(), `select
 		array(select distinct p.proname::text from pg_trigger t join pg_proc p on p.oid = t.tgfoid
 			where p.pronamespace = 'public'::regnamespace and not p.prosecdef and not t.tgisinternal
@@ -56,9 +56,10 @@ func callersTriggersOf(t *testing.T, tx pgx.Tx) map[string][]string {
 					or t.tgtype & 8 <> 0 and has_table_privilege($1::name, t.tgrelid, 'DELETE')
 					or t.tgtype & 16 <> 0 and has_any_column_privilege($1::name, t.tgrelid, 'UPDATE')
 					or t.tgtype & 32 <> 0 and has_table_privilege($1::name, t.tgrelid, 'TRUNCATE'))),
-		array(select relname::text from pg_class where relnamespace = 'public'::regnamespace and relrowsecurity)`,
-		store.RequestRole).Scan(&functions, &policed); err != nil {
-		t.Fatalf("read the trigger functions and the tables with row security: %v", err)
+		array(select relname::text from pg_class where relnamespace = 'public'::regnamespace and relkind in ('r', 'p')
+			and (relrowsecurity or not has_any_column_privilege($1::name, oid, 'SELECT')))`,
+		store.RequestRole).Scan(&functions, &guarded); err != nil {
+		t.Fatalf("read the trigger functions and the tables that are not open to a request: %v", err)
 	}
 	bodies, err := readBodies(t.Context(), tx)
 	if err != nil {
@@ -66,16 +67,16 @@ func callersTriggersOf(t *testing.T, tx pgx.Tx) map[string][]string {
 	}
 	found := map[string][]string{}
 	for _, function := range functions {
-		if tables := tablesWithCallersRights(bodies, policed, function); len(tables) > 0 {
+		if tables := tablesWithCallersRights(bodies, guarded, function); len(tables) > 0 {
 			found[function] = tables
 		}
 	}
 	return found
 }
 
-// tablesWithCallersRights gives the tables of policed that function names, or that a function or a
+// tablesWithCallersRights gives the tables of guarded that function names, or that a function or a
 // view below it names. It stops at a function that runs as its owner, which no policy judges.
-func tablesWithCallersRights(bodies map[string]catalogBody, policed []string, function string) []string {
+func tablesWithCallersRights(bodies map[string]catalogBody, guarded []string, function string) []string {
 	seen, reached := map[string]bool{function: true}, map[string]bool{}
 	for pending := []string{function}; len(pending) > 0; pending = pending[1:] {
 		body := bodies[pending[0]]
@@ -84,7 +85,7 @@ func tablesWithCallersRights(bodies map[string]catalogBody, policed []string, fu
 			names = bodyWord.FindAllString(body.Text, -1)
 		}
 		for _, name := range names {
-			if slices.Contains(policed, name) {
+			if slices.Contains(guarded, name) {
 				reached[name] = true
 			}
 			if below, known := bodies[name]; known && !below.OwnerRun && !seen[name] {
@@ -98,7 +99,7 @@ func tablesWithCallersRights(bodies map[string]catalogBody, policed []string, fu
 
 // TestATriggerThatTouchesATableWithRowSecurityRunsAsItsOwner: with the caller's rights, the rows
 // that a trigger derives lack what the writer cannot see, and each of its statements asks again what
-// the writer sees.
+// the writer sees. On a table that a request may not read, they refuse the request's write.
 func TestATriggerThatTouchesATableWithRowSecurityRunsAsItsOwner(t *testing.T) {
 	t.Parallel()
 	tx, err := Open(t).Pool.Begin(t.Context())
@@ -114,10 +115,17 @@ func TestATriggerThatTouchesATableWithRowSecurityRunsAsItsOwner(t *testing.T) {
 	if _, err := tx.Exec(t.Context(), `
 		create function probe_counts_comments() returns bigint language sql stable as 'select count(*) from comments';
 		create function probe_derives() returns trigger language plpgsql as $$ begin perform probe_counts_comments(); return null; end $$;
-		create trigger probe_derives after insert on issues for each row execute function probe_derives()`); err != nil {
+		create trigger probe_derives after insert on issues for each row execute function probe_derives();
+		create table probe_closed (id int);
+		revoke all on probe_closed from dispatch_app;
+		create function probe_reads_closed() returns trigger language plpgsql as $$ begin perform from probe_closed; return null; end $$;
+		create trigger probe_reads_closed after insert on issues for each row execute function probe_reads_closed()`); err != nil {
 		t.Fatal(err)
 	}
 	found := callersTriggersOf(t, tx)
+	if got := found["probe_reads_closed"]; !slices.Equal(got, []string{"probe_closed"}) {
+		t.Errorf("a new trigger that reads a table closed to requests is found with %q, want probe_closed", got)
+	}
 	if got := found["probe_derives"]; !slices.Equal(got, []string{"comments"}) {
 		t.Errorf("a new trigger that reads comments through a function is found with %q, want comments", got)
 	}
