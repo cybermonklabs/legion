@@ -294,22 +294,22 @@ func TestAPersonWhoseOnlyNodeIsARequirementHasAPage(t *testing.T) {
 	}
 }
 
-// TestThePlainTreePagesTheRequirementsUnderAPost: fifty-one requirements under one comment are
-// all counted by it; the first page holds fifty of them and a cursor to the rest, and the
-// cursor's page holds the last one and no further cursor. Production change that fails it: an
-// order key of a requirement that the cursor does not read back.
+// TestThePlainTreePagesTheRequirementsUnderAPost: fifty-one requirements written one at a time
+// under one comment are all counted by it; the first page holds the first fifty in the order they
+// were written and a cursor to the rest, and the cursor's page holds the last one and no further
+// cursor. Production change that fails it: an order key of a requirement that the cursor does not
+// read back, or one that does not follow when each was made.
 func TestThePlainTreePagesTheRequirementsUnderAPost(t *testing.T) {
 	t.Parallel()
 	const width = 50
 	rig := newNodeOperationsRig(t)
 	comment := rig.comment("alice", map[string]any{"body": "Every write keeps its order."})
 	post := addressedNode(comment).ID
-	ops := make([]map[string]any, width+1)
-	for index := range ops {
-		ops[index] = map[string]any{"op": "create", "kind": "requirement", "text": fmt.Sprintf("Write %d keeps its place.", index+1), "under": comment}
-	}
 	var written []string
-	for _, node := range rig.write("alice writes fifty-one requirements", "alice", ops...) {
+	for index := range width + 1 {
+		node := rig.create("alice writes a requirement", "alice", map[string]any{
+			"kind": "requirement", "text": fmt.Sprintf("Write %d keeps its place.", index+1), "under": comment,
+		})
 		written = append(written, addressedNode(node.Address).ID)
 	}
 	under := func(nodes []displaymodel.IssueTreeNode) []string {
@@ -331,13 +331,11 @@ func TestThePlainTreePagesTheRequirementsUnderAPost(t *testing.T) {
 	if len(under(rest.Nodes)) != 1 || rest.Cursor != nil || rest.Remaining != nil {
 		t.Fatalf("the cursor's page lists %v with cursor %v and remaining %v, want one requirement and no cursor", under(rest.Nodes), rest.Cursor, rest.Remaining)
 	}
-	listed := append(under(first.Nodes), under(rest.Nodes)...)
-	slices.Sort(listed)
-	slices.Sort(written)
-	if !slices.Equal(listed, written) {
-		t.Errorf("the two pages list %v, want each requirement written once, %v", listed, written)
+	if listed := append(under(first.Nodes), under(rest.Nodes)...); !slices.Equal(listed, written) {
+		t.Errorf("the two pages list\n  %v\nwant each requirement once in the order it was written\n  %v", listed, written)
 	}
 }
+
 func plainBranchStatus(t *testing.T, rig nodeOperationsRig, id, login string) int {
 	t.Helper()
 	return apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/issues/"+rig.issue+"/tree?branch="+id, nil, login).Code
