@@ -388,11 +388,9 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	)
 
 	// The write phase: the statements from here on run back to back.
-	if moved := rankOrdersBefore.projects; len(moved) > 0 {
-		if err := lockProjectRows(r.Context(), tx, append(slices.Clone(moved), input.Project)); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
+	if err := rankOrdersBefore.feedBeside(input.Project).LockProjects(r.Context(), tx); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	var written int
 	var projectDefaultAssignee string
@@ -454,7 +452,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	if trees != nil {
 		trees.Created(key)
 	}
-	if err := writeBlockedBy(r.Context(), tx, trees, key, input.Project, callerProject, waits, nil); err != nil {
+	if err := writeBlockedBy(r.Context(), tx, trees, key, input.Project, callerProject, waits, waits.Targets, nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -643,7 +641,7 @@ func (s *Server) openIssueCreate(
 			return opened, err
 		}
 		repo, number, _ := strings.Cut(reference, "#")
-		if err := lockGitHubIssueLink(ctx, tx, githubIssueLockKey(repo, number)); err != nil {
+		if err := lockGitHubIssueLinks(ctx, tx, []string{githubIssueLockKey(repo, number)}); err != nil {
 			return opened, err
 		}
 		_, err := externalIssueForImport(ctx, tx, input.External, input.Project, repo, number)
@@ -683,7 +681,7 @@ func (s *Server) openIssueCreate(
 		return opened, err
 	}
 	store.ClaimNewOwner(tx, store.IssueOwner(fmt.Sprintf("%s-%d", input.Project, opened.number)))
-	return opened, boardrank.LockLast(ctx, tx, input.Project)
+	return opened, boardrank.Lock(ctx, tx, input.Project)
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project
