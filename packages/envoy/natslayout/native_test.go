@@ -201,25 +201,17 @@ func TestTheLeaderOfEachNewStoreCanMove(t *testing.T) {
 	}
 }
 
-// The role service stores its mail at native. The calls that read and clear the four stores come with the right
-// that names them, and the list by hand says which issue brings it.
+// The role service stores, reads and clears its mail at native, in each of the four stores.
 func TestTheRoleServiceReadsItsMailAtNative(t *testing.T) {
 	t.Parallel()
-	readingComesWith := map[string]string{
-		"ENVOY_ROLE_MAILBOXES_0": "dispatch://INFRA-8535",
-		"ENVOY_ROLE_MAILBOXES_1": "dispatch://INFRA-8535",
-		"ENVOY_ROLE_MAILBOXES_2": "dispatch://INFRA-8535",
-		"ENVOY_ROLE_MAILBOXES_3": "dispatch://INFRA-8535",
-	}
 	role := mustAccount(t, declared(t, StepNative, Inputs{}), RoleAccount)
 	crosses := func(subject string) bool {
 		return slices.ContainsFunc(role.ServiceImports, func(i ServiceImport) bool { return i.Subject == subject && i.From == MailboxesAccount })
 	}
 	for n := range topology.RoleMailStreams {
 		require.True(t, crosses(n.Prefix()+"*.*.*"), "the role service stores mail in %s", n.Name())
-		issue, missing := readingComesWith[n.Name()]
 		for _, call := range []string{"STREAM.INFO.", "STREAM.MSG.GET.", "STREAM.PURGE."} {
-			require.NotEqual(t, crosses("$JS.API."+call+n.Name()), missing, "the role service may call %s%s, or %q brings its right", call, n.Name(), issue)
+			require.True(t, crosses("$JS.API."+call+n.Name()), "the role service may call %s%s", call, n.Name())
 		}
 	}
 }
