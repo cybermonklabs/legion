@@ -212,6 +212,19 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
             daemon_test_env,
             daemon_test_data,
         )
+    for test, cases in [
+        ("TestComposedWorkflowReturnLifecycleLive", [
+            "failed-review",
+            "standalone-tester",
+            "acceptance-returns-tester",
+            "prerequisite-tester",
+            "standalone-planner",
+        ]),
+        ("TestComposedWorkflowReturnSixRoundsLive", ["six-rounds-coordination", "six-rounds-final"]),
+        ("TestComposedWorkflowReturnFirstRetryLive", ["prerequisite-tester-retry", "standalone-planner-retry"]),
+    ]:
+        for case in cases:
+            _composed_workflow_test_part("return_" + case.replace("-", "_"), case, anchored([test]), daemon_test_env, daemon_test_data)
 
 def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_data):
     go_test_part(

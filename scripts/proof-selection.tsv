@@ -13,7 +13,16 @@ TestComposedCancelLastTaskLive	bazel	//packages/daemon/internal/daemon:composed_
 TestComposedOutsideGrantDeliversVerifiedClose	unrun	it skips unless a composed workflow driver supplies the real services, and scripts/e2e/composed-workflows.sh does not select it
 TestComposedOutsideScopedWakeReachesWorkerReceipt	unrun	it skips unless a composed workflow driver supplies the real services, and scripts/e2e/composed-workflows.sh does not select it
 TestComposedWorkerRuntimeProvesOnlyTheStoppedGeneration	unrun	no script or Bazel target selects it; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
-TestComposedWorkflowReturnLifecycleLive	unrun	it uses the composed workflow harness, and scripts/e2e/composed-workflows.sh does not select it
+TestComposedWorkflowReturnFirstRetryLive/prerequisite-tester-retry	bazel	//packages/daemon/internal/daemon:composed_return_prerequisite_tester_retry_test
+TestComposedWorkflowReturnFirstRetryLive/standalone-planner-retry	bazel	//packages/daemon/internal/daemon:composed_return_standalone_planner_retry_test
+TestComposedWorkflowReturnLifecycleLive/acceptance-returns-tester	bazel	//packages/daemon/internal/daemon:composed_return_acceptance_returns_tester_test
+TestComposedWorkflowReturnLifecycleLive/failed-review	bazel	//packages/daemon/internal/daemon:composed_return_failed_review_test
+TestComposedWorkflowReturnLifecycleLive/prerequisite-tester	bazel	//packages/daemon/internal/daemon:composed_return_prerequisite_tester_test
+TestComposedWorkflowReturnLifecycleLive/six-rounds	unrun	it waits twice for the outbox's 30-second sweep and outlasts a 60-second part; TestComposedWorkflowReturnSixRoundsLive runs its rounds in two parts
+TestComposedWorkflowReturnLifecycleLive/standalone-planner	bazel	//packages/daemon/internal/daemon:composed_return_standalone_planner_test
+TestComposedWorkflowReturnLifecycleLive/standalone-tester	bazel	//packages/daemon/internal/daemon:composed_return_standalone_tester_test
+TestComposedWorkflowReturnSixRoundsLive/six-rounds-coordination	bazel	//packages/daemon/internal/daemon:composed_return_six_rounds_coordination_test
+TestComposedWorkflowReturnSixRoundsLive/six-rounds-final	bazel	//packages/daemon/internal/daemon:composed_return_six_rounds_final_test
 TestComposedWorkflowsLive	bazel	//scripts:composed_workflows_test
 TestComposedWorkflowsLive/child-wait-defaults	bazel	//packages/daemon/internal/daemon:composed_child_wait_defaults_test
 TestComposedWorkflowsLive/nested-join	bazel	//packages/daemon/internal/daemon:composed_nested_join_test
