@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  After an issue reopens from a verified close, Dispatch refuses a task launch bound before that close.
+  An authorized replacement launch can still start.
+time: 2027-01-02T13:03:38Z
+custom:
+  Issue: INFRA-3570

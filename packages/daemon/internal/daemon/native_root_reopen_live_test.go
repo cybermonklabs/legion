@@ -168,8 +168,15 @@ Review the change.
 		root := r.d.claim(architect.token)
 		return root.Locator == nil && (!endRetro || r.d.claim(retro.worker.token).Locator == nil)
 	})
-	if held := r.d.claim(retro.worker.token); !endRetro && (held.Locator == nil || held.Pending == nil || held.Pending.ID != retro.saved.BindingID) {
-		t.Fatalf("the bound retro was not working just before the board move: state=%s, pending=%+v", held.State, held.Pending)
+	if !endRetro {
+		held := r.d.claim(retro.worker.token)
+		if held.Locator == nil || held.Pending == nil || held.Pending.ID != retro.saved.BindingID {
+			t.Fatalf("the bound retro was not working just before the board move: state=%s, pending=%+v", held.State, held.Pending)
+		}
+		eligible, err := client.TaskLaunchEligible(t.Context(), retro.saved.TaskLaunch, retro.saved.Session, retro.saved.TaskLaunchProof)
+		if err != nil || !eligible {
+			t.Fatalf("the original retrospective while verified closed: eligible=%t, error=%v, want an eligible launch", eligible, err)
+		}
 	}
 	architect.closeConn()
 	r.ended[architect.token] = true
@@ -214,6 +221,12 @@ Review the change.
 		since = moved.LastSeq
 	}
 	t.Logf("the person wrote bare todo at sequence %d", moved.LastSeq)
+	if !endRetro {
+		eligible, err := client.TaskLaunchEligible(t.Context(), retro.saved.TaskLaunch, retro.saved.Session, retro.saved.TaskLaunchProof)
+		if eligible || !dispatch.ReportConflict(err) {
+			t.Fatalf("the original retrospective after the person's Todo: eligible=%t, error=%v, want a stale launch", eligible, err)
+		}
+	}
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the retrospective process from the first change to end", func() bool {
 		assertNoClose()
 		held, found, err := r.st.ReadClaim(t.Context(), retro.worker.token)
