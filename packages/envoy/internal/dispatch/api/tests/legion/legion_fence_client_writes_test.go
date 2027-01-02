@@ -10,8 +10,6 @@ import (
 	"testing"
 )
 
-const daemonDirectReplies = "POST /api/v2/comments/{id}/direct-replies"
-
 func daemonClientWrites(t *testing.T) map[string]bool {
 	t.Helper()
 	const list = "../../../../../../daemon/internal/dispatch/testdata/call-routes.json"

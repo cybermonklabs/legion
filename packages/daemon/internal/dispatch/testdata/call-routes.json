@@ -47,6 +47,7 @@
   "ReadVerificationCloseState": ["GET /api/v2/issues/{key}/close"],
   "FoldCloseSequence": ["GET /api/v2/issues/{key}/close"],
   "PostNoticeComment": ["POST /api/v2/issues/{key}/notice-comments"],
+  "ReplyToDirectPost": ["POST /api/v2/comments/{id}/direct-replies"],
   "OutageJoin": ["POST /api/internal/projects/{key}/outages"],
   "OutageEnd": ["POST /api/internal/projects/{key}/outages"],
   "PostRoleFailure": ["POST /api/v2/issues/{key}/role-failures"],

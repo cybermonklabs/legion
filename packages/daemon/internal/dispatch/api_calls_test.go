@@ -372,7 +372,6 @@ var documentedCalls = map[string]documentedCall{
 			return c.ReplyToDirectPost(ctx, callUUID, "session:planner", 1, "planner", "body")
 		},
 		dropsAnswer: true,
-		routes:      []string{"POST /api/v2/comments/{id}/direct-replies"},
 	},
 	"OutageJoin": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
