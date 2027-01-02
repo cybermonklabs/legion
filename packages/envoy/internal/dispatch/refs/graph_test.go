@@ -539,7 +539,7 @@ func edgesTargetCounts(t *testing.T, q store.Queryer, query Query) map[string]in
 		var count int
 		if err := q.QueryRow(context.Background(), `select count(*) from `+table+`
 			where (to_kind = $1 and to_id = $2) or (to_kind = $3 and to_id in (`+blocks+`))`,
-			query.Kind, query.ID, blockKind, query.ID).Scan(&count); err != nil {
+			query.Kind, query.ID, graphstore.StoredLinkKind(blockKind), query.ID).Scan(&count); err != nil {
 			t.Fatalf("count the rows of %s that end at %s %s or at one of its current blocks: %v", table, query.Kind, query.ID, err)
 		}
 		if count == 0 {
@@ -582,7 +582,7 @@ func blockLinkCounts(t *testing.T, q store.Queryer, subject edgesSubject) map[st
 	rows, err := q.Query(context.Background(), `
 		select link, count(*) filter (where to_id = any($2)), count(*) filter (where not to_id = any($2))
 		from (
-			select 'text_links', to_id from text_links where to_kind = $1
+			select 'text_links', to_id from text_links where `+graphstore.FactKindSQL("to_kind", "to_id")+` = $1
 			union all select 'comments', replies_to_block from comments
 			where replies_to_block is not null
 			and $1 = case when replies_to_block like 'ask/%' then 'ask_block' else 'comment_block' end
@@ -786,7 +786,7 @@ func (w *edgesFixtureWriter) itemBlock(kind ItemKind, itemID, blockID string, po
 // text where blockID is empty, and answers its time.
 func (w *edgesFixtureWriter) link(fromKind, fromID, blockID, kind string, to Target) time.Time {
 	at := w.at()
-	w.add("text_links", fromKind, fromID, blockID, kind, to.Kind, to.ID, at)
+	w.add("text_links", fromKind, fromID, blockID, kind, graphstore.StoredLinkKind(to.Kind), to.ID, at)
 	return at
 }
 

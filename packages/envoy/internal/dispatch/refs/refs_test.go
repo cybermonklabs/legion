@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -85,7 +86,7 @@ func insertReference(t *testing.T, tx pgx.Tx, fromKind, fromID, toKind, toID str
 	if _, err := tx.Exec(context.Background(), `
 		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
 		values ($1, $2::uuid, '', 'mentions', $3, $4, now())
-	`, fromKind, fromID, toKind, toID); err != nil {
+	`, fromKind, fromID, graphstore.StoredLinkKind(toKind), toID); err != nil {
 		t.Fatalf("insert reference %s/%s -> %s/%s: %v", fromKind, fromID, toKind, toID, err)
 	}
 }

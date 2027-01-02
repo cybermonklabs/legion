@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -139,7 +140,7 @@ func insertHiddenFixtureBlockLink(t *testing.T, tx pgx.Tx, artifact, block, toKi
 	if _, err := tx.Exec(context.Background(), `
 		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
 		values ('artifact', $1::uuid, $2, 'mentions', $3, $4, now(), 1)
-	`, artifact, block, toKind, toID); err != nil {
+	`, artifact, block, graphstore.StoredLinkKind(toKind), toID); err != nil {
 		t.Fatalf("link block %s of %s to %s %s: %v", block, artifact, toKind, toID, err)
 	}
 }

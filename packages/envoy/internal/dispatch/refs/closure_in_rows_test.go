@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -169,7 +170,7 @@ func seedManyBlocksAndFewLinks(t *testing.T, pool *store.Pool) manyBlocksAndFewL
 		targets := ownBlocks[kind]
 		for range linksIntoEachTarget {
 			comment := linkingComments[issue.links]
-			add("text_links", "comment", comment, "b1", "mentions", kind, targets[issue.links*7919%len(targets)], at, nil)
+			add("text_links", "comment", comment, "b1", "mentions", graphstore.StoredLinkKind(kind), targets[issue.links*7919%len(targets)], at, nil)
 			issue.links++
 		}
 	}

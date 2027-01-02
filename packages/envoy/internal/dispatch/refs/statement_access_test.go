@@ -83,7 +83,7 @@ func linkToOwnBlocks(t *testing.T, ctx context.Context, pool *store.Pool, issue,
 			if _, err := tx.Exec(ctx, `
 				insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
 				values ($1, $2::uuid, 'b1', 'mentions', $3, $4, now())
-			`, string(kind), id, target.kind, target.node); err != nil {
+			`, string(kind), id, graphstore.StoredLinkKind(target.kind), target.node); err != nil {
 				t.Fatalf("link the %s of %s to %s: %v", kind, issue, target.node, err)
 			}
 			add(string(kind), id, id)

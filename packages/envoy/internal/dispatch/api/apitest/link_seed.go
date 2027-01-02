@@ -105,8 +105,8 @@ func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) linkSeed {
 		`, fromKind, fromID, blockID, kind, toKind, toID)
 	}
 	link("artifact", citing, "once", "mentions", "issue", issue)
-	link("artifact", citing, "once", "mentions", "ask_block", citedPart)
-	link("artifact", citing, "once", "mentions", "ask_block", removedCitedPart)
+	link("artifact", citing, "once", "mentions", "block", citedPart)
+	link("artifact", citing, "once", "mentions", "block", removedCitedPart)
 	link("artifact", citing, "gone", "mentions", "issue", issue)
 	link("artifact", citing, "private", "mentions", "issue", issue)
 	link("artifact", citing, "pointer", linkSeedPointer, "issue", issue)
@@ -151,8 +151,8 @@ func WriteLinkSeed(t testing.TB, tx pgx.Tx, issues LinkSeedIssues) linkSeed {
 		insert into comments (issue_key, author, body) values ($1, $2::jsonb, 'about that ask') returning id::text
 	`, host, author)
 	link("comment", citer, "", "mentions", "ask", cited)
-	link("comment", citer, "", "mentions", "ask_block", citedPart)
-	link("comment", citer, "", "mentions", "ask_block", removedCitedPart)
+	link("comment", citer, "", "mentions", "block", citedPart)
+	link("comment", citer, "", "mentions", "block", removedCitedPart)
 	exec("reply to the cited ask", `
 		insert into comments (issue_key, author, body, ask_id) values ($1, $2::jsonb, 'an answer', $3::uuid)
 	`, issue, author, cited)

@@ -153,7 +153,7 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 		key := [6]string{fromKind, fromID, block, kind, toKind, toID}
 		if !written[key] {
 			written[key] = true
-			add("text_links", fromKind, fromID, block, kind, toKind, toID, at, version)
+			add("text_links", fromKind, fromID, block, kind, graphstore.StoredLinkKind(toKind), toID, at, version)
 		}
 	}
 	names := map[[2]string]string{}

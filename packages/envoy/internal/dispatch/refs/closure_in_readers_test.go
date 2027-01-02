@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -130,7 +131,7 @@ func TestTheReferencesReadListsALinkIntoAnOwnBlockToEachReaderWhoMayReadIt(t *te
 		id = item(kind, issue)
 		node = itemBlock(kind, id, "b1", 0, false)
 		if _, err := tx.Exec(ctx, `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-			values ($1, $2::uuid, 'b1', 'mentions', $3, $4, now())`, string(kind), id, target.kind, target.node); err != nil {
+			values ($1, $2::uuid, 'b1', 'mentions', $3, $4, now())`, string(kind), id, graphstore.StoredLinkKind(target.kind), target.node); err != nil {
 			t.Fatalf("link the %s %s to %s: %v", kind, id, target.name, err)
 		}
 		return id, node

@@ -24,12 +24,10 @@ import (
 )
 
 type backlinkFixture struct {
-	database     *store.Store
-	manyArms     string
-	heldOnce     string
-	heldTwice    string
-	askPart      string
-	commentBlock string
+	database  *store.Store
+	manyArms  string
+	heldOnce  string
+	heldTwice string
 }
 
 func newBacklinkFixture(t *testing.T) backlinkFixture {
@@ -381,12 +379,10 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		t.Fatalf("analyze graph_nodes: %v", err)
 	}
 	return backlinkFixture{
-		database:     database,
-		manyArms:     "CORE-1",
-		heldOnce:     "CORE-2",
-		heldTwice:    "CORE-3",
-		askPart:      askPart,
-		commentBlock: commentBlock,
+		database:  database,
+		manyArms:  "CORE-1",
+		heldOnce:  "CORE-2",
+		heldTwice: "CORE-3",
 	}
 }
 
@@ -465,12 +461,6 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheEdges(t *testing.T) {
 		t.Run(toKind, func(t *testing.T) {
 			t.Parallel()
 			ids := backlinkTargets(t, pool, toKind)
-			switch toKind {
-			case "comment_block":
-				ids = append(ids, fixture.askPart)
-			case "ask_block":
-				ids = append(ids, fixture.commentBlock)
-			}
 			for _, exclusions := range backlinkExclusionCases(toKind) {
 				counts, err := BacklinkCounts(ctx, pool, model.Actor{}, toKind, ids, exclusions)
 				if err != nil {

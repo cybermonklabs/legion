@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -37,7 +38,7 @@ func TestTheLinkStatementsJoinsKeepTheRowsTheyRead(t *testing.T) {
 	link := func(kind, prefix string) step {
 		return step{"link to 40 of JOIN-1's " + kind + "s", `
 			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
-			select 'artifact', a.id, 'b1', 'mentions', '` + kind + `', ` + prefix + ` || '#b1', now(), 1
+			select 'artifact', a.id, 'b1', 'mentions', '` + graphstore.StoredLinkKind(kind) + `', ` + prefix + ` || '#b1', now(), 1
 			from generate_series(1, 40) n join artifacts a on a.id = md5('join-' || n + 60)::uuid`}
 	}
 	steps = append(steps, link(BlockNodeKind, `'JOIN-1/d' || n`))
