@@ -55,7 +55,7 @@ func TestOnWithoutTheEditorsCodeRefusesToStart(t *testing.T) {
 	if err := migrateRelease(t.Context(), boot, "", &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "DISPATCH_EDITOR_CODE") {
 		t.Errorf("migrate: %v, want the refusal that names DISPATCH_EDITOR_CODE", err)
 	}
-	for _, command := range [][]string{{"config", "check"}, {"stored-order"}} {
+	for _, command := range [][]string{{"config", "check"}, {"migrate"}, {"stored-order"}} {
 		var stdout, stderr bytes.Buffer
 		code := runSubcommand(t.Context(), command, envGetter(on), &stdout, &stderr)
 		if out := stdout.String() + stderr.String(); code != 1 || !strings.Contains(out, "DISPATCH_EDITOR_CODE") {

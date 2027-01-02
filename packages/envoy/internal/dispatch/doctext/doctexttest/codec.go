@@ -82,8 +82,8 @@ func Failing(err error) Codec {
 }
 
 // Respelled writes as the document editor does in one respect: a word in bare brackets in a
-// paragraph, which the Go code writes as [x], it writes as \[x]. A paragraph with code or HTML keeps
-// its spelling. It reads both spellings, and its Writer is the editor's.
+// paragraph, which the Go code writes as [x], it writes as \[x]. A paragraph with code, HTML or a link
+// keeps its spelling. It reads both spellings, and its Writer is the editor's.
 func Respelled() Codec {
 	return Codec{
 		WriterNumber: doctext.EditorWriter,
@@ -122,7 +122,7 @@ func respell(ctx context.Context, writing *doctext.Writing, run doctext.Run) err
 			end = writing.Starts[index+1]
 		}
 		text := writing.Markdown[start:end]
-		if strings.ContainsAny(text, "`<") {
+		if strings.ContainsAny(text, "`<") || strings.Contains(text, "](") {
 			continue
 		}
 		for _, found := range bareBracket.FindAllStringSubmatchIndex(text, -1) {

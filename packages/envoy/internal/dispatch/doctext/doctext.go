@@ -1,6 +1,6 @@
-// Package doctext is the one way from Markdown to the blocks of a document and back. A process reads
-// and writes with one Codec: the server's Go code, or the document editor's own code. A caller is
-// given the Codec and never chooses one.
+// Package doctext is the interface between Markdown and the blocks of a document. A process has one
+// Codec: the server's Go code, or the document editor's own code. A caller is given the Codec and
+// never chooses one.
 package doctext
 
 import (
