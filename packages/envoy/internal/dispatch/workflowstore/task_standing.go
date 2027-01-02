@@ -682,12 +682,6 @@ func (w *TaskWorkflow) InputsHeld(key, attempt string, inputs []AttemptInput) bo
 		if !shares || slices.Contains(round.Members, attempt) && !slices.Contains(round.Released, attempt) {
 			continue
 		}
-		if slices.ContainsFunc(round.Released, func(id string) bool {
-			old := w.Attempt(id)
-			return old != nil && old.TaskKey == key
-		}) {
-			continue
-		}
 		return true
 	}
 	return false
