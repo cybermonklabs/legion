@@ -350,7 +350,7 @@ func (w *world) imagePlan(atespace, name, template, volume, share, metadata stri
 	}
 	bins := legionBinariesOf(w.t)
 	legion := cmpOr(w.opts.legionByTemplate[template], bins.legion)
-	omp := cmpOr(w.opts.ompByTemplate[template], w.omp)
+	omp := "/bin/false"
 	ca, err := os.ReadFile(w.ca.file)
 	if err != nil {
 		return imagePlan{}, err
