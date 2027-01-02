@@ -65,7 +65,10 @@ type TablePair struct{ Before, After *Node }
 // document, and the last cell of that id counts. An answer from the changed rows says nothing of the
 // other rows, so a table is left out where a cell of it had no id before the edit, or shares its id
 // with another block of its document. A table is left out too where another one has its id.
-func TablePairs(before, after *Node) []TablePair {
+//
+// A caller that knows BlockIDRepairCount of before to be 0 says so with distinct. Only an id of what
+// changed can then name two blocks.
+func TablePairs(before, after *Node, distinct bool) []TablePair {
 	was, now := tablesByID(before), tablesByID(after)
 	var pairs []TablePair
 	for _, block := range after.Children {
@@ -76,8 +79,13 @@ func TablePairs(before, after *Node) []TablePair {
 	if len(pairs) == 0 {
 		return nil
 	}
-	ambiguousBefore, ambiguousAfter := repeatedIDs(before), repeatedIDs(after)
-	ambiguousBefore[""] = true
+	var ambiguousBefore, ambiguousAfter map[string]bool
+	if distinct {
+		ambiguousAfter = repeatedChangedIDs(before, after)
+	} else {
+		ambiguousBefore, ambiguousAfter = repeatedIDs(before), repeatedIDs(after)
+		ambiguousBefore[""] = true
+	}
 	return slices.DeleteFunc(pairs, func(pair TablePair) bool {
 		return holdsCellNamed(pair.Before, ambiguousBefore) || holdsCellNamed(pair.After, ambiguousAfter)
 	})
@@ -108,6 +116,44 @@ func repeatedIDs(doc *Node) map[string]bool {
 		return true
 	})
 	return repeated
+}
+
+func repeatedChangedIDs(before, after *Node) map[string]bool {
+	times := map[string]int{}
+	changedIDs(before.Children, after.Children, times)
+	Walk(after, func(node *Node) bool {
+		if id := node.ID(); id != "" {
+			if seen, changed := times[id]; changed {
+				times[id] = seen + 1
+			}
+		}
+		return true
+	})
+	repeated := map[string]bool{}
+	for id, seen := range times {
+		if seen > 1 {
+			repeated[id] = true
+		}
+	}
+	return repeated
+}
+
+func changedIDs(before, after []*Node, ids map[string]int) {
+	first, end := ChangedBlocks(before, after)
+	for index := first; index < end; index++ {
+		block := after[index]
+		if len(before) == len(after) && before[index].ID() == block.ID() {
+			if before[index] != block {
+				ids[block.ID()] = 0
+				changedIDs(before[index].Children, block.Children, ids)
+			}
+			continue
+		}
+		Walk(block, func(node *Node) bool {
+			ids[node.ID()] = 0
+			return true
+		})
+	}
 }
 
 func holdsCellNamed(table *Node, ids map[string]bool) bool {

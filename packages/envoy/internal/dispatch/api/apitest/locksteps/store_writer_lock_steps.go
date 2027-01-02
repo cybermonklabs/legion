@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1076,7 +1077,7 @@ func NewStoreWriterRigServing(t *testing.T, register testserver.RegisterServer) 
 	callDeps := deps
 	callDeps.Store = rig.CallStore
 	call := http.NewServeMux()
-	testcleanup.Add(t, api.Register(call, t.Context(), callDeps).Wait)
+	testcleanup.Add(t, app.MountAPI(call, t.Context(), callDeps).Wait)
 	rig.call = call
 	rig.Direct = testserver.DirectServer(callDeps)
 
