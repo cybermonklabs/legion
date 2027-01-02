@@ -34,7 +34,7 @@ import { isLive } from "../writes/write-rows";
 import type { Writes } from "../writes/write-store";
 import { ConfirmDialog } from "./ConfirmDialog";
 import {
-  ListSection,
+  ListHeading,
   PersonSetting,
   SettingNote,
   SettingProblems,
@@ -498,19 +498,21 @@ export function AccessLists({ view }: { readonly view: ProjectAccessView }): Rea
   const added = problems(["add-person", "remove-person"]);
   return (
     <>
-      <ListSection
-        add={mayEdit ? <AddPeople view={view} /> : undefined}
-        count={limited ? undefined : people?.length}
-        headingRef={heading}
-        note={
-          limited
-            ? "Limited members see only their own entry and the owner's"
-            : record?.visibility === "public"
-              ? "Limited members on this list can see the project too"
-              : undefined
-        }
-        title="People with access"
-      >
+      <div className="min-w-0">
+        <ListHeading
+          count={limited ? undefined : people?.length}
+          headingRef={heading}
+          note={
+            limited
+              ? "Limited members see only their own entry and the owner's"
+              : record?.visibility === "public"
+                ? "Limited members on this list can see the project too"
+                : undefined
+          }
+          title="People with access"
+        >
+          {mayEdit ? <AddPeople view={view} /> : null}
+        </ListHeading>
         <ListTable
           acts={
             mayEdit
@@ -539,9 +541,10 @@ export function AccessLists({ view }: { readonly view: ProjectAccessView }): Rea
         >
           <SettingProblems problems={added} />
         </ListTable>
-      </ListSection>
+      </div>
       {groups.length === 0 ? null : (
-        <ListSection count={groups.length} title="Groups with access">
+        <div className="min-w-0">
+          <ListHeading count={groups.length} title="Groups with access" />
           <ListTable
             empty="No group matches."
             kind={GROUPS}
@@ -550,7 +553,7 @@ export function AccessLists({ view }: { readonly view: ProjectAccessView }): Rea
             rowLabel={(group) => group}
             rows={groups}
           />
-        </ListSection>
+        </div>
       )}
     </>
   );

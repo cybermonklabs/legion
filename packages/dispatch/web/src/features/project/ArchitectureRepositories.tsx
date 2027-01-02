@@ -18,7 +18,7 @@ import { AppDialogActions } from "../shell/AppDialog";
 import { ModalForm } from "../shell/ModalForm";
 import { writeFailure } from "../writes/keyed-write";
 import { refusedNote, useDrawn, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
-import { ListSection, SHORT_PAGES } from "./setting-parts";
+import { ListHeading, SHORT_PAGES } from "./setting-parts";
 
 type LastRead = "Failed" | "Not yet" | "Read";
 
@@ -179,9 +179,9 @@ export function ArchitectureRepositories({
   ].filter((failure) => failure !== undefined);
   const failed = failedWords(sources.data ?? []);
   return (
-    <ListSection
-      add={
-        mayChange ? (
+    <div className="min-w-0">
+      <ListHeading count={sources.data?.length} title="Architecture repositories">
+        {mayChange ? (
           <Button
             aria-label="Add a repository"
             onClick={(event) => {
@@ -192,11 +192,8 @@ export function ArchitectureRepositories({
           >
             + Add a repository
           </Button>
-        ) : undefined
-      }
-      count={sources.data?.length}
-      title="Architecture repositories"
-    >
+        ) : null}
+      </ListHeading>
       <ListTable
         acts={
           mayChange
@@ -253,7 +250,7 @@ export function ArchitectureRepositories({
           project={project}
         />
       ) : null}
-    </ListSection>
+    </div>
   );
 }
 

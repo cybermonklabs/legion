@@ -17,23 +17,21 @@ import { dangerText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 
 export const SHORT_PAGES = { pageSize: 5, pageSizes: [5, 25, 50] } as const;
 
-export function ListSection({
-  add,
+export function ListHeading({
   children,
   count,
   headingRef,
   note,
   title,
 }: {
-  readonly add?: ReactNode;
-  readonly children: ReactNode;
+  readonly children?: ReactNode;
   readonly count: number | undefined;
   readonly headingRef?: Ref<HTMLHeadingElement>;
   readonly note?: string | undefined;
   readonly title: string;
 }): ReactNode {
   return (
-    <div className="min-w-0">
+    <div className="mb-1">
       <div className="flex min-h-9 items-center justify-between gap-2 md:min-h-7 any-pointer-coarse:min-h-11">
         <div className={`flex items-center gap-2 text-xs ${textSecondaryOnCanvas}`}>
           <h2 className="font-semibold" ref={headingRef} tabIndex={-1}>
@@ -41,10 +39,9 @@ export function ListSection({
           </h2>
           {count === undefined ? null : <span className="tabular-nums">{count}</span>}
         </div>
-        {add}
+        {children}
       </div>
       {note === undefined ? null : <p className={`pb-1 text-xs ${textMutedOnCanvas}`}>{note}</p>}
-      <div className="mt-1">{children}</div>
     </div>
   );
 }
