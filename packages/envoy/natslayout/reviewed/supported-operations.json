@@ -1987,6 +1987,18 @@
     "crosses": true
   },
   {
+    "kind": "daemon",
+    "operation": "stored-publish",
+    "subject": "notifications.legion.p1.state",
+    "crosses": true
+  },
+  {
+    "kind": "daemon",
+    "operation": "stored-publish",
+    "subject": "notifications.legion.p1.worker",
+    "crosses": true
+  },
+  {
     "kind": "session",
     "operation": "core-publish",
     "subject": "agentstream.s1.frames",
