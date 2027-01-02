@@ -19,6 +19,8 @@ type StagingReads interface {
 	EventRuns(context.Context, string, string, string, string) ([]StagingRun, error)
 	EventRun(context.Context, string, string, string, int64) ([]StagingRun, error)
 	RunJobs(context.Context, string, int64) ([]RunJob, error)
+	BranchHead(ctx context.Context, repo, branch string) (string, error)
+	WorkflowsTree(ctx context.Context, repo, sha string) (string, error)
 }
 
 // StagingStore is the staging loop's conditional transitions and selection reads.

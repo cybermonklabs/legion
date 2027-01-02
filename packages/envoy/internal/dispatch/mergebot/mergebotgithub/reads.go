@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -523,9 +524,20 @@ func (r Reads) BranchHead(ctx context.Context, repo, branch string) (string, err
 	return r.client.Branch(ctx, token, owner, name, branch)
 }
 
-// WorkflowsTree reads the tree object id of .github/workflows at the commit sha.
-func (r Reads) WorkflowsTree(context.Context, string, string) (string, error) {
-	return "", errors.New("the workflows directory is not read")
+// WorkflowsTree reads the tree object id of .github/workflows at the commit sha, with one subtree
+// read; a commit without the directory answers "". Two commits hold the same workflow files where
+// their ids are equal.
+func (r Reads) WorkflowsTree(ctx context.Context, repo, sha string) (string, error) {
+	ctx, owner, name, err := botRepo(ctx, repo)
+	if err != nil {
+		return "", err
+	}
+	token, err := r.client.RepositoryToken(ctx, owner, name)
+	if err != nil {
+		return "", err
+	}
+	dir, err := r.client.Dir(ctx, token, owner, name, sha, ".github/workflows", func(string, notes.Kind) bool { return false })
+	return dir.SHA, err
 }
 
 func (r Reads) checkApp() (int64, error) {

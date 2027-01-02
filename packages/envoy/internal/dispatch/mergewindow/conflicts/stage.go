@@ -68,7 +68,11 @@ func (e *StaleStackError) Error() string {
 	return fmt.Sprintf("%s pull request #%d does not contain its lower layer's head", StackNotUpToDatePrefix, e.Number)
 }
 
-const staleStackCode = "stale_stack"
+const (
+	staleStackCode       = "stale_stack"
+	workflowsRefusedCode = "workflows_refused"
+	workflowsDetailBytes = 256
+)
 
 // WorkflowsRefusedError is a staging push that GitHub refused for the workflows permission: the
 // App's token may not create or update a file under .github/workflows, or GitHub could not tell
@@ -84,6 +88,22 @@ func (e *WorkflowsRefusedError) Error() string {
 type stagingRefusal struct {
 	Code   string `json:"code"`
 	Number int    `json:"number"`
+	Ref    string `json:"ref,omitempty"`
+	Detail string `json:"detail,omitempty"`
+}
+
+func workflowsRefusal(err error) (string, bool) {
+	said := err.Error()
+	if failed, ok := errors.AsType[*GitError](err); ok {
+		said = failed.Message
+	}
+	for line := range strings.Lines(said) {
+		if strings.Contains(line, "workflow can be created or updated") || strings.Contains(line, "create or update workflow") {
+			line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "remote:"))
+			return clip(strings.TrimSpace(strings.TrimPrefix(line, "-")), workflowsDetailBytes), true
+		}
+	}
+	return "", false
 }
 
 var stagingRefRule = regexp.MustCompile(`^(` + regexp.QuoteMeta(GitHubStagingRefs) + `|` + regexp.QuoteMeta(BuildStagingRefs) + `|` + regexp.QuoteMeta(ShadowStagingRefs) +
@@ -164,6 +184,12 @@ func (h *handler) stage(w http.ResponseWriter, request *http.Request) {
 			respond(w, stagingRefusal{Code: staleStackCode, Number: stale.Number})
 			return
 		}
+		if refused, ok := errors.AsType[*WorkflowsRefusedError](err); ok {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			respond(w, stagingRefusal{Code: workflowsRefusedCode, Ref: refused.Ref, Detail: refused.Detail})
+			return
+		}
 		http.Error(w, err.Error(), gitWorkErrorStatus(err))
 		return
 	}
@@ -232,6 +258,9 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 		if _, err := g.run(ctx, nil, "push", "--force-with-lease="+ref+":", "--", "origin", tip+":"+ref); err != nil {
 			refs, readErr := g.remoteStagingRefs(ctx, []string{ref})
 			if readErr != nil || refs[ref] != tip {
+				if detail, refused := workflowsRefusal(err); refused {
+					return StageAnswer{}, &WorkflowsRefusedError{Ref: req.Ref, Detail: detail}
+				}
 				return StageAnswer{}, fmt.Errorf("push staging ref %s: %w", req.Ref, err)
 			}
 		}

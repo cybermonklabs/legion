@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The merge bot now pushes a staging whose base `main` left by a workflow change with the
+  `GITHUB_MERGE_BOT_STAGE_WORKFLOWS` profile, as it does where a member changes a workflow. Before,
+  it pushed such a staging with `GITHUB_MERGE_BOT_STAGE`, GitHub refused the push for the workflows
+  permission, and after 30 minutes the staging ended stalled, paused each member for 30 minutes and
+  told their issues. A staging push that GitHub refuses for the workflows permission all the same
+  now goes again at once with the `_WORKFLOWS` profile, logged at WARN; where GitHub refuses that
+  push too, the staging ends `workflows_refused` in the same step, pauses no member and tells no
+  issue, and the next step stages the members again.
+time: 2027-01-02T01:51:35Z
+custom:
+  Issue: INFRA-7964

@@ -86,6 +86,38 @@ func (b *Bot) membersChangeWorkflows(ctx context.Context, repo string, members [
 	return false, nil
 }
 
+func (b *Bot) baseLagsWorkflows(ctx context.Context, repo, base string) bool {
+	branch := b.latest[repo].snapshot.DefaultBranch
+	if branch == "" {
+		return true
+	}
+	head, err := b.StagingGitHub.BranchHead(ctx, repo, branch)
+	if err == nil && head == base {
+		return false
+	}
+	var baseTree, headTree string
+	if err == nil {
+		baseTree, err = b.StagingGitHub.WorkflowsTree(ctx, repo, base)
+	}
+	if err == nil {
+		headTree, err = b.StagingGitHub.WorkflowsTree(ctx, repo, head)
+	}
+	if err != nil {
+		b.log().WarnContext(ctx, "dispatch: merge bot: could not compare the staging base's workflows with the default branch's; the staging write takes the workflows profile",
+			"repo", repo, "base", base, "branch", branch, "error", err)
+		return true
+	}
+	return baseTree != headTree
+}
+
+func (b *Bot) stagingWorkflows(ctx context.Context, repo, base string, members []Member) (bool, error) {
+	workflows, err := b.membersChangeWorkflows(ctx, repo, members)
+	if err != nil || workflows {
+		return workflows, err
+	}
+	return b.baseLagsWorkflows(ctx, repo, base), nil
+}
+
 func (b *Bot) stageStep(ctx context.Context, repo string) {
 	if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) {
 		return
@@ -268,7 +300,7 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 			}
 			continue
 		}
-		if _, ok := b.membersAccess(ctx, repo, members); !ok {
+		if _, _, ok := b.membersAccess(ctx, repo, group.BaseSHA, members); !ok {
 			return false, nil
 		}
 		// The bot compares the live rules with the rules of the judgment it holds, so it starts no
@@ -315,24 +347,38 @@ func sameStagingMembers(a, b []Member) bool {
 	return slices.EqualFunc(a, b, func(a, b Member) bool { return a.Number == b.Number && a.Head == b.Head })
 }
 
-func (b *Bot) membersAccess(ctx context.Context, repo string, members []Member) (StagingAccess, bool) {
-	workflows, err := b.membersChangeWorkflows(ctx, repo, members)
+func (b *Bot) membersAccess(ctx context.Context, repo, base string, members []Member) (StagingAccess, bool, bool) {
+	workflows, err := b.stagingWorkflows(ctx, repo, base, members)
 	if err != nil {
 		b.logTokenRefusal(repo, "its members' changed files", err)
-		return StagingAccess{}, false
+		return StagingAccess{}, false, false
 	}
+	access, ok := b.stagingAccess(ctx, repo, workflows)
+	return access, workflows, ok
+}
+
+func (b *Bot) stagingAccess(ctx context.Context, repo string, workflows bool) (StagingAccess, bool) {
 	access, err := b.Tokens.StagingAccess(ctx, repo, workflows)
 	if err != nil {
-		b.logTokenRefusal(repo, "Contents: write", err)
+		permission := "Contents: write"
+		if workflows {
+			permission += " and Workflows: write"
+		}
+		b.logTokenRefusal(repo, permission, err)
 		return StagingAccess{}, false
 	}
 	return access, true
 }
 
 func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageRequest, bool) {
-	access, ok := b.membersAccess(ctx, s.Repo, s.Members)
+	req, _, ok := b.profiledStagingRequest(ctx, s)
+	return req, ok
+}
+
+func (b *Bot) profiledStagingRequest(ctx context.Context, s Staging) (conflicts.StageRequest, bool, bool) {
+	access, workflows, ok := b.membersAccess(ctx, s.Repo, s.BaseSHA, s.Members)
 	if !ok {
-		return conflicts.StageRequest{}, false
+		return conflicts.StageRequest{}, false, false
 	}
 	req := conflicts.StageRequest{Repo: s.Repo, Token: access.Token, Proxy: access.Proxy, Base: s.BaseSHA, Members: make([]conflicts.StageMember, 0, len(s.Members))}
 	for _, m := range s.Members {
@@ -342,13 +388,13 @@ func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageReq
 			if !found || lower.Head == "" {
 				b.log().WarnContext(ctx, "dispatch: merge bot: staging request has no lower-layer head",
 					"repo", s.Repo, "staging", s.ID, "number", m.Number, "lower", m.Lower)
-				return conflicts.StageRequest{}, false
+				return conflicts.StageRequest{}, false, false
 			}
 			below = lower.Head
 		}
 		req.Members = append(req.Members, conflicts.StageMember{Number: m.Number, Head: m.Head, Below: below})
 	}
-	return req, true
+	return req, workflows, true
 }
 func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
 	mode := b.Modes.Of(s.Repo)
@@ -456,26 +502,45 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		return b.endStaging(ctx, s, push.N, push.Run, StagingRetryUnproven, nil, nil)
 	}
 	if push.SentAt.IsZero() {
-		req, ok := b.stagingRequest(ctx, s)
+		return b.sendStagingPush(ctx, s, push)
+	}
+	return b.stepTester(ctx, s, push, dbNow, cache)
+}
+
+func (b *Bot) sendStagingPush(ctx context.Context, s Staging, push StagingPush) (bool, error) {
+	req, workflows, ok := b.profiledStagingRequest(ctx, s)
+	if !ok {
+		return false, nil
+	}
+	req.Push = true
+	req.Ref = push.Ref
+	req.ExpectSHA = s.SHA
+	answer, err := b.Builder.Stage(ctx, req)
+	if refused, ok := errors.AsType[*conflicts.WorkflowsRefusedError](err); ok && !workflows {
+		b.log().WarnContext(ctx, "dispatch: merge bot: GitHub refused the staging push without the workflows permission; sending it again with the workflows profile",
+			"repo", s.Repo, "staging", s.ID, "ref", push.Ref, "refusal", refused.Detail)
+		access, ok := b.stagingAccess(ctx, s.Repo, true)
 		if !ok {
 			return false, nil
 		}
-		req.Push = true
-		req.Ref = push.Ref
-		req.ExpectSHA = s.SHA
-		answer, err := b.Builder.Stage(ctx, req)
-		if err != nil {
-			return b.stagingWorkerError(ctx, s, err)
-		}
-		if answer.Changed {
-			return b.endStaging(ctx, s, push.N, push.Run, StagingBuildChanged, nil, nil)
-		}
-		if !answer.Pushed || answer.SHA != s.SHA {
-			return false, errors.New("staging worker did not confirm the intended SHA push")
-		}
-		return stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
+		req.Token, req.Proxy = access.Token, access.Proxy
+		answer, err = b.Builder.Stage(ctx, req)
 	}
-	return b.stepTester(ctx, s, push, dbNow, cache)
+	if refused, ok := errors.AsType[*conflicts.WorkflowsRefusedError](err); ok {
+		b.log().WarnContext(ctx, "dispatch: merge bot: GitHub refused the staging push with the workflows profile; the staging ends workflows_refused, and the next step stages its members again",
+			"repo", s.Repo, "staging", s.ID, "ref", push.Ref, "refusal", refused.Detail)
+		return b.endStaging(ctx, s, push.N, push.Run, StagingWorkflowsRefused, nil, nil)
+	}
+	if err != nil {
+		return b.stagingWorkerError(ctx, s, err)
+	}
+	if answer.Changed {
+		return b.endStaging(ctx, s, push.N, push.Run, StagingBuildChanged, nil, nil)
+	}
+	if !answer.Pushed || answer.SHA != s.SHA {
+		return false, errors.New("staging worker did not confirm the intended SHA push")
+	}
+	return stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
 }
 
 func (b *Bot) stepTester(ctx context.Context, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {

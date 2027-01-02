@@ -100,8 +100,13 @@ func (c *Client) post(ctx context.Context, path string, request workerRequest, r
 		}
 		if path == "/v1/staging" && res.StatusCode == http.StatusConflict {
 			var refusal stagingRefusal
-			if json.Unmarshal(reason, &refusal) == nil && refusal.Code == staleStackCode && refusal.Number > 0 {
-				return &StaleStackError{Number: refusal.Number}
+			if json.Unmarshal(reason, &refusal) == nil {
+				switch {
+				case refusal.Code == staleStackCode && refusal.Number > 0:
+					return &StaleStackError{Number: refusal.Number}
+				case refusal.Code == workflowsRefusedCode:
+					return &WorkflowsRefusedError{Ref: scrub(refusal.Ref), Detail: scrub(refusal.Detail)}
+				}
 			}
 		}
 		text := string(reason)

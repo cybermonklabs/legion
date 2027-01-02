@@ -441,6 +441,7 @@ func TestEndStagingWaitsForAPushsStoredLostWork(t *testing.T) {
 		{mergebot.StagingUnknown, false},
 		{mergebot.StagingNotReady, true},
 		{mergebot.StagingRetryUnproven, true},
+		{mergebot.StagingWorkflowsRefused, true},
 		{mergebot.StagingCancelledThrice, true},
 		{mergebot.StagingStalled, true},
 	} {

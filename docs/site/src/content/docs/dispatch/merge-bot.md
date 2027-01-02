@@ -85,7 +85,18 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   push or a merge whose unit has a member that changes a file under `.github/workflows/` takes the
   `_WORKFLOWS` profile of the same write, read from the members' changed files. So does one whose
   member's list GitHub cut short or answered for another head: no read decides those. A read of a
-  change list that fails holds the write until a later step reads it. A ref delete takes
+  change list that fails holds the write until a later step reads it. A staging push also takes
+  the `_WORKFLOWS` profile where its base holds other workflow files than the head of the default
+  branch, as a base that `main` left by a workflow change does: GitHub refuses the push of such a
+  commit without the workflows permission. The bot compares the tree of `.github/workflows` at the
+  base with the one at the head of the default branch of the window's judgment it holds. Where it
+  holds no such branch, or cannot read the branch or a tree, no read decides it, and the push takes
+  the `_WORKFLOWS` profile. Where GitHub refuses a staging push for the workflows permission all
+  the same, as where it cannot tell in time whether the push changes a workflow, the bot logs
+  `GitHub refused the staging push without the workflows permission` at WARN with GitHub's words
+  and sends the same push again at once with the `_WORKFLOWS` profile. Where GitHub refuses that
+  push too, the staging ends `workflows_refused` in the same step, with no 30-minute wait: it
+  pauses no member and tells no issue, and the next step stages the members again. A ref delete takes
   `GITHUB_MERGE_BOT_STAGE`: GitHub needs no workflows permission to delete a ref. Each of these calls and pushes carries the grant's placeholder through the proxy, which swaps in the token, and the conflict worker's pushes and fetches for the bot's staging go through the proxy too; the bot reads the
   push runs and `merge-bot` runs of App 5341240 as its own, since GitHub names that App as the
   actor of what a profile wrote. While a repository is in
@@ -886,7 +897,8 @@ that held the member, in any group, use **30 minutes, 1 hour, 2 hours and 4 hour
 staging that held the member and ended with another verdict resets the member's next level to one,
 and so does a staging that held the member at another head: a head that comes back starts a new
 row. A different head has a different key. Expired cooldowns permit another attempt; changing a
-staging ID alone does not reset the level.
+staging ID alone does not reset the level. A `workflows_refused` ending, GitHub's refusal of a
+staging push for the workflows permission, starts no cooldown, since it says nothing of the members.
 
 A waiting member takes no place in the group. The group leaves it out as `cooling_down`, and each
 layer stacked on it as `waits_for_layer` behind the layer below it, and gives its place to the
