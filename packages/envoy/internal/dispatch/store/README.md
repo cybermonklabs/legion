@@ -1074,8 +1074,8 @@ Each build records that in its fleet announcement (`server_build_announcements.r
 
 **The graph census's comment pass states the nodes the bridge leaves.**
 A trigger writes no graph node, since every graph write goes on a write phase's batch (`graphstore/write.go`), so the bridge makes each comment with no node and no facts.
-The object pass (`graphcensus.WriteOwedObjectNodes`) runs a comment pass (`writeCommentPass`), which reads rows, not events, and writes at most four batches of 200 comments a run, so a first deploy's backlog spreads over runs.
-It runs under a lease of its own, `object-nodes`: while another build serves, once a debt is recorded, while no pass of this build has ended, and ten minutes after the last one ended (`docs.Service.ReconcileObjectNodes`).
+The moved posts' tick (`docs.Service.ReconcileMovedPosts`) runs a comment pass (`graphcensus.WriteOwedCommentNodes`), which reads rows, not events, and writes at most four batches of 200 comments a run, so a first deploy's backlog spreads over runs.
+It runs under the lease `moved-posts`: at the start, every 30 seconds, and again after 2 seconds while comments without a node are left.
 It states the node, the facts and the author of each comment that names no node.
 It also gives the node of a direct post that a build before this one stated with no parties the parties of its conversation (`graphstore.ThreadParties`), walking the direct posts from a cursor of its own (`comment_parties_cursor`).
 Until the pass states a post's node, the post resolves by its owner row's read rule and lacks its node's facts: its author, its state and its project or parties.
