@@ -1,7 +1,6 @@
 package natsgrant_test
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
