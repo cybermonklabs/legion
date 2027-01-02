@@ -30,7 +30,7 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequestWithContext(replies, http.MethodPatch, baseURL+"/api/v1/issues/"+issue, bytes.NewReader(patch))
+	request, err := http.NewRequestWithContext(replies, http.MethodPatch, baseURL+"/api/v2/issues/"+issue, bytes.NewReader(patch))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 	}
 	eventsReplies, cancelEventsReplies := replyContext(t)
 	defer cancelEventsReplies()
-	eventsRequest, err := http.NewRequestWithContext(eventsReplies, http.MethodGet, baseURL+"/api/v1/issues/"+issue+"/events?order=desc&limit=1", nil)
+	eventsRequest, err := http.NewRequestWithContext(eventsReplies, http.MethodGet, baseURL+"/api/v2/issues/"+issue+"/events?sort=-seq&limit=1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 		t.Fatalf("read the hand-over's event: %v", err)
 	}
 	defer eventsResponse.Body.Close()
-	var events []struct {
+	var events pageRows[struct {
 		Seq   int64  `json:"seq"`
 		Type  string `json:"type"`
 		Actor struct {
@@ -105,7 +105,7 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 			Status string   `json:"status"`
 			Labels []string `json:"labels"`
 		} `json:"payload"`
-	}
+	}]
 	if err := json.NewDecoder(eventsResponse.Body).Decode(&events); err != nil {
 		t.Fatalf("decode the hand-over's event: %v", err)
 	}
