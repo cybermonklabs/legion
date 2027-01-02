@@ -43,7 +43,6 @@ func TestReportRow(s *core.Server) core.RouteRow {
 			{Condition: apicode.TestReportCheckRunElsewhere, Code: apicode.CheckRunNotTheRuns},
 			{Condition: apicode.TestReportUnbound, Code: apicode.ReportNotBound},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 }
 
