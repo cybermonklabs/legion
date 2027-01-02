@@ -27,7 +27,8 @@ metadata:
 Link from the work record to the answer that settled the ask: the person's or their proxy's answer, not a retelling.
 
 - Fix defects where your credentials and security boundaries permit.
-  When your account is refused (403, forbidden), request the grant, or the person's login through the broker, with `agent-secrets` and a reason, then do the act yourself.
+  When your account is refused (403, forbidden), request the grant, or the person's login through the broker, with `agent-secrets` and a reason.
+  The person approves that login on the broker's card for one act: once you have the access, do that act yourself, and use the login for nothing else.
   Get the person's approval first if the fix needs it.
   An existing issue or an issue still waiting for its workflow to start is not a reason to delay the fix.
 
