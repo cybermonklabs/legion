@@ -52,6 +52,7 @@ type Runs struct {
 		ServeAfter      seconds             `json:"serve_after"`
 		LiveAfter       seconds             `json:"live_after"`
 		Late            seconds             `json:"late"`
+		LateList        seconds             `json:"late_list"`
 		LiveLate        seconds             `json:"live_late"`
 		TwiceAfter      seconds             `json:"twice_after"`
 		SaveAfter       seconds             `json:"save_after"`

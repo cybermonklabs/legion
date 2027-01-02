@@ -235,6 +235,15 @@ export function IssuePresets({
   );
 }
 
+export function drawnPreset(): HTMLElement | null {
+  const row = document.querySelector(`[${FILTER_ROW_ATTRIBUTE}]`);
+  return (
+    row?.querySelector<HTMLElement>('[role="toolbar"] [aria-pressed="true"]') ??
+    row?.querySelector("button") ??
+    null
+  );
+}
+
 export function MenuMark(): ReactNode {
   return (
     <svg

@@ -26,6 +26,7 @@ var ownerRunFunctions = []string{
 	"check_states_owe_reparented_approval",
 	"check_states_owe_verification_approval",
 	"ci_check_map_heads_owe",
+	"comment_thread_follows_link",
 	"delivery_mirror_attribution",
 	"delivery_mirror_deploy",
 	"delivery_pull_requests_changed",

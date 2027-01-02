@@ -669,7 +669,7 @@ func uploadCorpusRemark(t *testing.T, name string, target *pmdoc.Node, rows []an
 				}
 			} else {
 				var err error
-				occurrences, err = finder.NearestFirst(row.anchor.Quote, liveMarks[ref].Range.From)
+				occurrences, err = pmdoctest.NearestFirst(finder, row.anchor.Quote, liveMarks[ref].Range.From)
 				if errors.Is(err, pmdoc.ErrTargetNotFound) {
 					continue
 				}

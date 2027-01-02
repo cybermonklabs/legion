@@ -348,7 +348,7 @@ type sessionRelays struct {
 	beforeReply          func()
 	beforeProbe          func(sessionID string)
 	afterProbeLost       func(sessionID string, why relayCancelReason)
-	probeIncarnationRead func(ctx context.Context, run *relayRun, frame *relayFrame) (*jetstream.ConsumerInfo, *bus.StreamValue, probeIncarnation)
+	probeIncarnationRead func(ctx context.Context, run *relayRun, frame *relayFrame) (*jetstream.ConsumerInfo, *bus.ExactReading, probeIncarnation)
 	wantedRead           func(sessionID string) (bool, relayCancelReason, uint64)
 	stalls               relayStallWatch
 	beforeExpiryNotice   func(sessionID string)
@@ -2588,14 +2588,14 @@ const (
 	probeUnknown
 )
 
-func (m *sessionRelays) probeIncarnationMatches(ctx context.Context, run *relayRun, frame *relayFrame) (*jetstream.ConsumerInfo, *bus.StreamValue, probeIncarnation) {
+func (m *sessionRelays) probeIncarnationMatches(ctx context.Context, run *relayRun, frame *relayFrame) (*jetstream.ConsumerInfo, *bus.ExactReading, probeIncarnation) {
 	if run.consumerCreated.IsZero() {
 		return nil, nil, probeMismatch
 	}
 	if m.probeIncarnationRead != nil {
 		return m.probeIncarnationRead(ctx, run, frame)
 	}
-	unread := func(read string, err error) (*jetstream.ConsumerInfo, *bus.StreamValue, probeIncarnation) {
+	unread := func(read string, err error) (*jetstream.ConsumerInfo, *bus.ExactReading, probeIncarnation) {
 		m.logger.Warn("session relay could not read whether the delivery of the frame it paused on still stands",
 			slog.String("session_id", run.sessionID), slog.String("read", read), slog.String("error", err.Error()))
 		return nil, nil, probeUnknown
@@ -2632,7 +2632,7 @@ func (m *sessionRelays) probeIncarnationMatches(ctx context.Context, run *relayR
 	case stored.Subject != frame.subject || !stored.StoredAt.Equal(frame.storedAt):
 		return nil, nil, probeMismatch
 	}
-	return info, stored, probeMatches
+	return info, &exact, probeMatches
 }
 
 func (m *sessionRelays) logRewind(sessionID string, cause relayRewindCause) {
@@ -2853,7 +2853,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	locked := bus.WithLockHeld(callCtx)
 	subject := strings.Split(frame.subject, ".")
 	matches := func(pattern string) bool { return routing.MatchTokens(pattern, subject) }
-	info, stored, incarnation := m.probeIncarnationMatches(locked, run, frame)
+	info, exact, incarnation := m.probeIncarnationMatches(locked, run, frame)
 	switch incarnation {
 	case probeMismatch:
 		return rewind(relayRewindMismatch)
@@ -2872,8 +2872,8 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	if run.unfollowed || !slices.Equal(filter, run.filter) {
 		return rewind(filterChanged)
 	}
-	header, _ := nats.DecodeHeadersMsg(stored.Header)
-	msg := bus.SessionMessage{Subject: stored.Subject, Header: header, Data: stored.Data,
+	stored := &exact.Value
+	msg := bus.SessionMessage{Subject: stored.Subject, Header: exact.Header, Data: stored.Data,
 		StreamSeq: stored.Seq, ConsumerSeq: frame.delivery.Number, StoredAt: stored.StoredAt, Delivered: frame.delivered, SessionAcker: frame.acker}
 	held := m.messageHeld(run, frame.streamID, msg.StreamSeq)
 	checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)

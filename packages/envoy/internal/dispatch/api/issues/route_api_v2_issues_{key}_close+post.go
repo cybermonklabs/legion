@@ -33,8 +33,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"An unauthorized caller gets 403 CLOSE_CALLER_FORBIDDEN. An invalid UUID, a missing or negative revision, or a reason " +
 			"with no visible character (a letter, digit, punctuation mark or symbol) gives 400 CLOSE_INPUT. " +
 			"Dispatch stores request IDs in lowercase. A repeat returns the first close record, and its reason names only what its caller sees. " +
-			"A repeat of a CLOSE_CHECK_FAILED or CLOSE_CHECK_PENDING refusal is judged again, because a change to the project's gated steps changes which checks count " +
-			"without a new revision: when nothing blocks the close any more, the close's record replaces the refusal. When Dispatch cannot judge the repeat again, " +
+			"Dispatch rechecks a CLOSE_DELIVERY_MISSING, CLOSE_CHECK_FAILED or CLOSE_CHECK_PENDING refusal when the issue is still open at the expected revision. " +
+			"When every blocker clears, the close record replaces the refusal. When a blocker remains or Dispatch cannot judge the repeat again, " +
 			"it returns the stored record. When other writes end each of its three attempts, it answers 503 WRITE_CONFLICT and keeps the stored record. " +
 			"Changing the actor, revision, or reason of an existing request gives 409 CLOSE_REQUEST_REUSED. " +
 			closeVerificationDescription +

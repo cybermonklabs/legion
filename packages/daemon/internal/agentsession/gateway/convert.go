@@ -173,8 +173,11 @@ func callUpdate(ev event.Event) (acp.SessionUpdate, bool) {
 				content = append(content, acp.ToolContent(block))
 			}
 		}
-		return acp.UpdateToolCall(acp.ToolCallId(r.CallID), acp.WithUpdateStatus(status), acp.WithUpdateContent(content),
-			acp.WithUpdateRawOutput(resultOutput{Status: string(r.Status), ExitCode: r.ExitCode, StructuredContent: r.Result.StructuredContent})), true
+		raw := resultOutput{Status: string(r.Status), ExitCode: r.ExitCode, StructuredContent: r.Result.StructuredContent}
+		if r.OutputRef != nil {
+			raw.OmittedBytes = r.OutputRef.Omitted
+		}
+		return acp.UpdateToolCall(acp.ToolCallId(r.CallID), acp.WithUpdateStatus(status), acp.WithUpdateContent(content), acp.WithUpdateRawOutput(raw)), true
 	}
 	return acp.SessionUpdate{}, false
 }
@@ -183,6 +186,7 @@ type resultOutput struct {
 	Status            string          `json:"status"`
 	ExitCode          *int            `json:"exitCode,omitempty"`
 	StructuredContent json.RawMessage `json:"structuredContent,omitempty"`
+	OmittedBytes      int64           `json:"omittedBytes,omitempty"`
 }
 
 func partText(p event.Part) string {
@@ -334,6 +338,9 @@ func (r replayer) checkpoint(ctx context.Context, ev event.Event) error {
 }
 
 func (r replayer) event(ctx context.Context, ev event.Event) error {
+	if err := ev.CheckLayout(); err != nil {
+		return err
+	}
 	var updates []acp.SessionUpdate
 	meta := updateMeta{seq: ev.Seq}
 	switch ev.Kind {
@@ -351,6 +358,13 @@ func (r replayer) event(ctx context.Context, ev event.Event) error {
 		}
 		meta.turn, meta.step = reply.Turn, reply.Step
 		updates = replyUpdates(reply.Items, false)
+		if u, ok := historyFailureUpdate(reply); ok {
+			updates = append(updates, u)
+		}
+	case event.KindCompactionFailed:
+		if u, ok := historyRepairFailureUpdate(ev); ok {
+			updates = append(updates, u)
+		}
 	default:
 		if u, ok := callUpdate(ev); ok {
 			updates = []acp.SessionUpdate{u}
@@ -362,4 +376,19 @@ func (r replayer) event(ctx context.Context, ev event.Event) error {
 		}
 	}
 	return nil
+}
+
+func historyFailureUpdate(reply event.ModelReply) (acp.SessionUpdate, bool) {
+	if reply.Fault == nil || reply.Fault.HistoryRefusal != event.HistoryRefusedPlain {
+		return acp.SessionUpdate{}, false
+	}
+	return acp.UpdateAgentMessageText("\n[The provider refused this context window. This turn stopped; the harness will try compaction when the next input arrives.]\n"), true
+}
+
+func historyRepairFailureUpdate(ev event.Event) (acp.SessionUpdate, bool) {
+	failed, err := event.Decode[event.CompactionFailed](ev.Body)
+	if err != nil || failed.HistoryRefusalSeq == 0 {
+		return acp.SessionUpdate{}, false
+	}
+	return acp.UpdateAgentMessageText("\n[The configured compaction methods could not repair the refused context. The harness did not resend it.]\n"), true
 }

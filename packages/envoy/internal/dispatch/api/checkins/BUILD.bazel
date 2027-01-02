@@ -4,7 +4,6 @@ go_library(
     name = "checkins",
     srcs = [
         "bridge_issues_testhooks.go",
-        "check_in_clock_nohooks.go",
         "check_in_clock_testhooks.go",
         "check_ins.go",
         "route_api_v1_check-ins_~test_clock+post.go",
@@ -15,7 +14,6 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/checkins",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/apicode",

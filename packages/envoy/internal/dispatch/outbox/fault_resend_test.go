@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -97,19 +96,6 @@ func (s *laneScene) appendHuman(t *testing.T, count int) []model.Event {
 // first session copy or role forward never reaches NATS, or is stored with its answer lost.
 func TestASessionsCopyWhoseSendWasLostIsStoredOnceInOrder(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []struct {
-		name      string
-		stateOnly bool
-	}{{"legacy_compatibility", false}, {"state_only", true}} {
-		t.Run(mode.name, func(t *testing.T) {
-			t.Parallel()
-			faultSessionCopies(t, mode.stateOnly)
-		})
-	}
-}
-
-func faultSessionCopies(t *testing.T, stateOnly bool) {
-	t.Helper()
 	const session, role = "fault-session", "fault-role"
 	agent := contracts.LegacyAgentSubject(session)
 	for _, route := range []struct{ name, value string }{
@@ -131,7 +117,7 @@ func faultSessionCopies(t *testing.T, stateOnly bool) {
 				scene.outbox.deps.RoleClaims, scene.outbox.deps.Sessions = roles.RoleClaims, roles.Sessions
 				scene.route(t, route.value)
 				written := scene.appendHuman(t, 3)
-				schedule := newFaultSchedule(t, scene, written, stateOnly)
+				schedule := newFaultSchedule(t, scene, written)
 
 				copies := scene.proxy.Withhold(agent, "")
 				defer copies.Drop()
@@ -182,19 +168,6 @@ func faultSessionCopies(t *testing.T, stateOnly bool) {
 // makes no assertion about a consumer's effects after its deduplication history is lost.
 func TestAResendAfterTheDuplicateWindowCarriesTheSameEventIDAndSequence(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []struct {
-		name      string
-		stateOnly bool
-	}{{"legacy_compatibility", false}, {"state_only", true}} {
-		t.Run(mode.name, func(t *testing.T) {
-			t.Parallel()
-			faultDuplicateWindow(t, mode.stateOnly)
-		})
-	}
-}
-
-func faultDuplicateWindow(t *testing.T, stateOnly bool) {
-	t.Helper()
 	const window = 2 * time.Second
 	const session = "fault-session"
 	scene := newLaneScene(t)
@@ -206,7 +179,7 @@ func faultDuplicateWindow(t *testing.T, stateOnly bool) {
 	scene.route(t, "session:"+session)
 	subjects := append(laneSubjects(), contracts.LegacyAgentSubject(session))
 	written := scene.appendHuman(t, 3)
-	schedule := newFaultSchedule(t, scene, written, stateOnly)
+	schedule := newFaultSchedule(t, scene, written)
 
 	allow := schedule.refuseMarks(t)
 	run := scene.scan(t)
@@ -229,32 +202,19 @@ func faultDuplicateWindow(t *testing.T, stateOnly bool) {
 // next event when NATS answers.
 func TestAnEventPastTheDeadLetterThresholdIsStillPublished(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []struct {
-		name      string
-		stateOnly bool
-	}{{"legacy_compatibility", false}, {"state_only", true}} {
-		t.Run(mode.name, func(t *testing.T) {
-			t.Parallel()
-			faultPastThreshold(t, mode.stateOnly)
-		})
-	}
-}
-
-func faultPastThreshold(t *testing.T, stateOnly bool) {
-	t.Helper()
 	acknowledgements := clocktest.New(time.Now())
 	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(acknowledgements))
 	written := scene.append(t, 2, 0, 0, 0)
 	if _, err := scene.database.Pool.Exec(t.Context(), `update events set created_at = now() - interval '90 days' where id = $1`, written[0].ID); err != nil {
 		t.Fatalf("age the event before the fault: %v", err)
 	}
-	schedule := newFaultSchedule(t, scene, written, stateOnly)
+	schedule := newFaultSchedule(t, scene, written)
 	if end := scene.outbox.readPriorSends(t.Context()); end != "" {
 		t.Fatalf("read the earlier sends: %s", end)
 	}
 	var logs logtest.Buffer
 	scene.outbox.deps.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-	if _, err := scene.database.Pool.Exec(t.Context(), "update "+schedule.relation()+" set attempt_count = $2 where id = $1", written[0].ID, retry.DeadLetterAttempts-1); err != nil {
+	if _, err := scene.database.Pool.Exec(t.Context(), "update event_delivery_state set attempt_count = $2 where id = $1", written[0].ID, retry.DeadLetterAttempts-1); err != nil {
 		t.Fatalf("set the failed attempts: %v", err)
 	}
 	for attempt := retry.DeadLetterAttempts; attempt <= retry.DeadLetterAttempts+1; attempt++ {
@@ -284,80 +244,39 @@ func faultPastThreshold(t *testing.T, stateOnly bool) {
 	schedule.waitForMarks(t)
 }
 
-const faultLegacyFields = "published_at, attempt_count, next_attempt_at, published_destinations, publish_error, refused_destinations, owed_keys, owed_seq"
-
 type faultSchedule struct {
-	scene     *laneScene
-	stateOnly bool
-	ids       []int64
-	before    map[int64][3]string
+	scene  *laneScene
+	ids    []int64
+	before map[int64][3]string
 }
 
-func newFaultSchedule(t *testing.T, scene *laneScene, written []model.Event, stateOnly bool) *faultSchedule {
+func newFaultSchedule(t *testing.T, scene *laneScene, written []model.Event) *faultSchedule {
 	t.Helper()
-	if stateOnly {
-		activateStateOnly(t, scene.database)
-	}
-	f := &faultSchedule{scene: scene, stateOnly: stateOnly, before: map[int64][3]string{}}
+	f := &faultSchedule{scene: scene, before: map[int64][3]string{}}
 	for _, event := range written {
 		f.ids = append(f.ids, event.ID)
 		f.before[event.ID] = committedEvent(t, scene.database, event.ID)
 	}
-	f.check(t)
 	return f
-}
-
-func (f *faultSchedule) relation() string {
-	if f.stateOnly {
-		return "event_delivery_state"
-	}
-	return "events"
 }
 
 func (f *faultSchedule) check(t *testing.T) {
 	t.Helper()
-	if f.stateOnly {
-		for id, before := range f.before {
-			if after := committedEvent(t, f.scene.database, id); after != before {
-				t.Fatalf("delivery fault changed committed event %d: before %v, after %v", id, before, after)
-			}
+	for id, before := range f.before {
+		if after := committedEvent(t, f.scene.database, id); after != before {
+			t.Fatalf("delivery fault changed committed event %d: before %v, after %v", id, before, after)
 		}
-		return
-	}
-	var same bool
-	if err := f.scene.database.Pool.QueryRow(t.Context(), `select count(*) = cardinality($1::bigint[]) and coalesce(bool_and(
-		to_jsonb(e) = to_jsonb(s)), false) from
-		(select id, `+faultLegacyFields+` from events where id = any($1::bigint[])) e
-		join (select id, `+faultLegacyFields+` from event_delivery_state where id = any($1::bigint[])) s using (id)`, f.ids).Scan(&same); err != nil || !same {
-		t.Fatalf("the eight compatibility scheduling fields disagree: equal=%t %v", same, err)
 	}
 }
 
 func (f *faultSchedule) read(t *testing.T, id int64) refusedRow {
 	t.Helper()
-	return readFaultSchedule(t, f.scene.database, f.relation(), id)
-}
-
-func readFaultSchedule(t *testing.T, database *store.Store, relation string, id int64) refusedRow {
-	t.Helper()
-	var row refusedRow
-	var refused []byte
-	if err := database.Pool.QueryRow(t.Context(), `select published_destinations, refused_destinations, attempt_count,
-		next_attempt_at, published_at, publish_error from `+relation+` where id = $1`, id).
-		Scan(&row.destinations, &refused, &row.attempts, &row.nextAttempt, &row.publishedAt, &row.failure); err != nil {
-		t.Fatalf("read scheduling row %d from %s: %v", id, relation, err)
-	}
-	if refused != nil {
-		if err := json.Unmarshal(refused, &row.refused); err != nil {
-			t.Fatalf("decode the refused destinations of event %d from %s: %v", id, relation, err)
-		}
-	}
-	return row
+	return stateOnlyRefusedRow(t, f.scene.database, id)
 }
 
 func (f *faultSchedule) makeDue(t *testing.T) {
 	t.Helper()
-	if _, err := f.scene.database.Pool.Exec(t.Context(), "update "+f.relation()+" set next_attempt_at = now() - interval '1 second' where id = any($1::bigint[]) and published_at is null", f.ids); err != nil {
+	if _, err := f.scene.database.Pool.Exec(t.Context(), "update event_delivery_state set next_attempt_at = now() - interval '1 second' where id = any($1::bigint[]) and published_at is null", f.ids); err != nil {
 		t.Fatalf("make the failed events due: %v", err)
 	}
 	f.check(t)
@@ -388,12 +307,12 @@ func (f *faultSchedule) refuseMarks(t *testing.T) func() {
 			if new.published_at is not null then raise exception 'the record fails'; end if;
 			return new;
 		end $$;
-		create trigger refuse_fault_mark before update on `+f.relation()+` for each row execute function refuse_fault_mark()`); err != nil {
+		create trigger refuse_fault_mark before update on event_delivery_state for each row execute function refuse_fault_mark()`); err != nil {
 		t.Fatalf("refuse the authoritative mark: %v", err)
 	}
 	return func() {
 		t.Helper()
-		if _, err := f.scene.database.Pool.Exec(t.Context(), "drop trigger refuse_fault_mark on "+f.relation()); err != nil {
+		if _, err := f.scene.database.Pool.Exec(t.Context(), "drop trigger refuse_fault_mark on event_delivery_state"); err != nil {
 			t.Fatalf("allow the authoritative mark: %v", err)
 		}
 	}

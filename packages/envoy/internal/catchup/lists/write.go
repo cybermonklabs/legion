@@ -15,7 +15,7 @@ const sendRounds = 4
 // Write brings next into the copy as an entry that is being written, then into the log, and then into the copy as the
 // newest one. Where the session's record changes meanwhile, it does what is left once more, at most as often as Settle
 // reads. A stop between two of these leaves an entry that whoever meets it finishes. One that somebody else has finished
-// in between counts as stored by this call.
+// in between counts as stored by this call, and Gap is then the loss that the record has got meanwhile.
 func (k *Keeper) Write(ctx context.Context, store *stores.Store, at State, next Next) (State, error) {
 	return k.write(ctx, &call{store: store, ask: at.ask, gap: at.Gap}, at, next)
 }
@@ -65,7 +65,11 @@ func (k *Keeper) write(ctx context.Context, c *call, at State, next Next) (State
 		if err = k.finish(ctx, c, r, round != 0); !errors.Is(err, ErrChanged) {
 			break
 		}
-		if r, err = k.read(ctx, c, at.Session); err != nil || !c.holds(r) || !r.stated() {
+		if r, err = k.read(ctx, c, at.Session); err != nil || !r.stated() {
+			break
+		}
+		if !c.holds(r) {
+			c.gap, err = k.lossSince(c, r, at.Record)
 			break
 		}
 	}
@@ -124,7 +128,7 @@ func (k *Keeper) copy(ctx context.Context, c *call, r *reading, next stores.List
 		return err
 	}
 	wanted := next.WholeWanted != nil && (r.Copy.WholeWanted == nil || r.Copy.WholeWanted.Since != next.WholeWanted.Since)
-	r.CopyAt, r.Copy = at, next
+	r.CopyAt, r.Copy, r.recordMayBeNewer = at, next, false
 	if wanted && k.settings.Wanted != nil {
 		k.settings.Wanted(r.Session)
 	}

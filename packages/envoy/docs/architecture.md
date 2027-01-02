@@ -2311,6 +2311,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   The server answers a receipt that it holds already with the place of the first one.
   A reference that names no place is of an older webhook, which can have stored the receipt after it, and the place right before the reference then stands for the receipt's (`ciReceiptOf`).
   The reference is also stored under a repository's former name, but the receipt only under its current one, so a follow of the former name's whole CI lane takes no receipt.
+  What was stored before a repository got its present name is the other way round: the copy, its receipt and its reference all give the former name, so the receipt stands there too (`cicopy.ReferenceIn`).
+  The relay finds such a copy under that name where `ENVOY_GITHUB_REPOSITORY_RENAMES` names both, and an edge listener withholds it, since it judges the event by the repository that the event itself names.
   The relay asks the same once the copy's body is gone (`sessionRelays.resolveCICopy`): where the receipt stands, it withholds the reference, and any other session gets the message without its body (`contracts.GitHubCICopyWithoutBody`).
   Only the session's record says since when it follows the receipt, so while the listener holds no record of the session, as where its known-session store is not open, the receipt does not stand: the session can then get both, and never neither.
   That message has the copy's own source, event id and dedupe key, so a host that has handled the whole copy knows it as the same message.
@@ -5346,7 +5348,7 @@ The sender's explanation says that the message was kept for the role until its t
 Where any notice carries `forward_unconfirmed`, or any try may have arrived, the comment does not say that the event was not delivered: it says that Dispatch does not know (`rolesend.MayHaveArrived`).
 The comment is on the event's issue, on the issue of the document the event is about, or on the project document.
 Its author is a system actor, so it wakes no route and reaches no role.
-The outbox stops the same way, with fewer keeps, when NATS refused the stand-in of a keep or a forward for good too, and the comment then gives the refusal.
+The outbox stops the same way, with fewer keeps, when NATS refused the stand-in of a keep or a forward for good too, and the comment then points to the server's log, which has the refusal.
 Where the bound is reached or no other copy carries its delivery on, every expiry of the event still owed a keep is settled, and its one comment is written, so nothing keeps it again.
 A copy that cannot be kept again ends nothing while another copy of the event carries its delivery on, that is, while another expiry of it is still owed a keep or was kept, forwarded or skipped after this one was recorded; its row is settled `carried`, and nothing else is written.
 An event whose project document is deleted, an event of a project alone and an event whose row is gone have nowhere to take a comment: each ends with one Error line.
@@ -5439,10 +5441,11 @@ is not on its way, which is judged by the limit that the relay itself sends it b
 (`QueueUndelivered`), and the words are in `rolesend.UndeliveredSend`.
 
 The comment is stored once for everybody who reads its issue or document, so it tells nothing of
-another project. A role whose name holds one is not named, nor is an event about an issue of one. For
-such a role the reason stands only where it is Dispatch's own sentence (`rolesend.Account.Own`), since
-a text of Envoy or of the listener can hold the role's name. The line in the log that goes with the
-comment has the role, the event's id and the reason. While somebody who wrote what was sent, or who
+another project. A role whose name holds one is not named, nor is an event about an issue of one. The
+reason of any role stands only where it is Dispatch's own sentence (`rolesend.Account.Own`), since a
+text of Envoy, of the listener or of a failed try can name the agent that holds the role, or another
+role. Without one the comment points to the server's log, whose line for it has the role, the id of the
+event or the post, and the whole reason. While somebody who wrote what was sent, or who
 asked for an ended attempt of it, may not see a project of the role, no comment is written and the log
 alone tells of it (`roleHiddenFromASender`): the comment would tell them whether anybody holds the role.
 

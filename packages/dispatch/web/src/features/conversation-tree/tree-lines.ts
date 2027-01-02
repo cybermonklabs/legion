@@ -556,6 +556,15 @@ function withTyped({ typedAt, ...line }: KeptLine): Line {
   return { ...line, typed: { at: typedAt, by: "" } };
 }
 
+function withTypedAt(line: Line): KeptLine {
+  const { typed } = line;
+  return typed === undefined || typed.left === true ? line : { ...line, typedAt: typed.at };
+}
+
+export function keptText(lines: readonly Line[]): string {
+  return JSON.stringify(lines.map(withTypedAt));
+}
+
 export function linesOfKept(raw: string | null): readonly Line[] {
   if (raw === null) return [];
   try {
@@ -586,7 +595,7 @@ export function keepLines(
   try {
     const key = keptLinesEntry(login, issueKey);
     if (lines.length === 0) window.localStorage.removeItem(key);
-    else window.localStorage.setItem(key, JSON.stringify(lines));
+    else window.localStorage.setItem(key, keptText(lines));
   } catch {
     return;
   }

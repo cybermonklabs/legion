@@ -769,7 +769,7 @@ var dispatchStatusesInFlight = []string{"in_progress", "testing", "needs_review"
 // workflowSnapshot answers the Dispatch workflow read of one issue. Its revision, status, labels and
 // parent are the board's (revision and statusOf), its blockers and plan those of the views
 // admissionCtx took from the rig's records, and its admission eligibility follows Dispatch's rule
-// (workflowAdmissionEligible in workflow_snapshot_facts.go): open, handed over, no unmet blocker, and
+// (legionkit's WorkflowAdmissionEligible): open, handed over, no unmet blocker, and
 // todo or in flight.
 func (r *childArchitectRig) workflowSnapshot(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
 	view, recorded := r.views[key]

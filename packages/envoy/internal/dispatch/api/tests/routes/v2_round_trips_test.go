@@ -262,7 +262,9 @@ func TestAMarkdownRoundTripTakesExactlyOneOfMarkdownAndAFile(t *testing.T) {
 		{"markdown": nil, "file": nil},
 	} {
 		refused := ask("/api/v2/markdown-round-trips", body)
-		apitest.RequireRefusedNaming(t, fmt.Sprintf("the body %v", body), refused, http.StatusBadRequest, "INVALID_INPUT", "markdown", "file")
+		t.Run(fmt.Sprintf("the body %v", body), func(t *testing.T) {
+			apitest.RequireRefused(t, refused, http.StatusBadRequest, "INVALID_INPUT", "markdown", "file")
+		})
 		if mark := refused.Header().Get(contracts.TextRefusalHeader); mark != "" {
 			t.Errorf("the refusal of %v carries %s %q, which marks a refusal of the text", body, contracts.TextRefusalHeader, mark)
 		}

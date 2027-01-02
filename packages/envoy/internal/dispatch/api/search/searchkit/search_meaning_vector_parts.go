@@ -325,17 +325,7 @@ type meaningSlice struct {
 }
 
 func (s *Server) meaningGraphKindOf(arm *meaningVectorArmKind) store.MeaningGraphKind {
-	kind := arm.graph
-	switch {
-	case s.ForceMeaningVectorWalk, s.MeaningVectorExactWindows < 0:
-		kind.ExactBound = 0
-	case s.MeaningVectorExactWindows > 0:
-		kind.ExactBound = int(s.MeaningVectorExactWindows)
-	}
-	if s.MeaningGraphTuning != nil {
-		kind = s.MeaningGraphTuning(kind)
-	}
-	return kind
+	return s.aroundMeaningGraphKind(arm.graph)
 }
 
 func (s *Server) readMeaningSlices(ctx context.Context, q store.Queryer, arms []*meaningVectorArmKind, projects []string) ([]meaningSlice, error) {
