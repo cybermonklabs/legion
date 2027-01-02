@@ -387,3 +387,26 @@ func TestTheComparisonLeavesOutTheRunsStartedByHand(t *testing.T) {
 		})
 	}
 }
+
+// High 3: main ran --compare before it set up NATS, so it compared while NATS was down. With NATS
+// not reachable the comparison must still read each head from GitHub, its App calls blind. Fails
+// with the control that refuses the comparison where NATS does not connect
+// (controls/compare/compare-needs-nats.patch: it exits 1 and reads no head).
+func TestTheComparisonRunsWhereNATSDoesNotConnect(t *testing.T) {
+	t.Parallel()
+	rig := newCompareRig(t)
+	rig.env["NATS_URLS"] = "nats://127.0.0.1:1"
+	rig.github.installation("acme", 7, 15000)
+	equal := backfillSHA(1)
+	rig.openPR(1, equal)
+	rig.storeRun(equal, 101, 11, "build", false)
+	rig.github.head(equal, &fakeHead{runs: []map[string]any{fakeCheckRun(101, 11, equal, "build", "completed", "success")}})
+
+	_, out := rig.run("--compare")
+
+	for _, said := range []string{"with no watch of the webhook redelivery hold", "compared: 1 heads read, 1 heads equal"} {
+		if !strings.Contains(out, said) {
+			t.Errorf("with NATS not reachable the comparison said\n%.2000s\nwant %q", out, said)
+		}
+	}
+}

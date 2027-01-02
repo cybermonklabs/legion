@@ -66,6 +66,7 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		fmt.Fprintln(errOut, "One backfill runs at a time: a second one reads nothing and exits 2, or 0 with --needed.")
 		fmt.Fprintln(errOut, "A run that reads many commits pauses while the event store, which reads the same stream, is behind; --needed and --head do not.")
 		fmt.Fprintln(errOut, "With --compare it writes no record, and names each place where the record of an open pull request's head differs from GitHub; its App calls hold for an App limit the listener's webhook redelivery sweep still owes Dispatch.")
+		fmt.Fprintln(errOut, "--compare also runs where NATS is not configured or does not connect; then its App calls go out one at a time, and the first refusal holds the rest.")
 		flags.PrintDefaults()
 	}
 	hours := flags.String("hours", "", "send only in these UTC hours of each day, HH-HH; every hour where it is not given")
@@ -160,19 +161,27 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 	}
 	envoyConfig, err := loadEnvoyConfig(env, config.LoadOptions{})
 	if err != nil {
-		fmt.Fprintf(errOut, "ci-backfill: load NATS configuration: %v\n", err)
-		return 1
+		err = fmt.Errorf("load NATS configuration: %w", err)
 	}
 	if *compare {
 		// The comparison's App calls hold for an App limit the listener's sweep still owes Dispatch,
 		// as the backfill's do below, which its own App holds carry over NATS (newCompareAppHolds).
-		natsClient, err := connectCIBackfill(env, envoyConfig, natsLog)
-		if err != nil {
-			fmt.Fprintf(errOut, "ci-backfill: %v\n", err)
-			return 1
+		// As on main, it also runs where NATS is not configured or does not connect: then its App
+		// calls go out blind, one at a time, and the first refusal holds the process.
+		var natsClient *bus.Client
+		if err == nil {
+			natsClient, err = connectCIBackfill(env, envoyConfig, natsLog)
 		}
-		defer natsClient.Close()
+		if err != nil {
+			fmt.Fprintf(errOut, "ci-backfill: %v; the comparison's App calls go out one at a time, with no watch of the webhook redelivery hold\n", err)
+		} else {
+			defer natsClient.Close()
+		}
 		return runCICompare(ctx, databaseURL, app, gitHubAPIBase, natsClient, redeliveryHookSetting, out, errOut, clk, network)
+	}
+	if err != nil {
+		fmt.Fprintf(errOut, "ci-backfill: %v\n", err)
+		return 1
 	}
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
