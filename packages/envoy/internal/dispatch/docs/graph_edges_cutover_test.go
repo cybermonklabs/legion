@@ -1066,11 +1066,11 @@ func seedGraphEdgeFixture(t *testing.T, database *store.Store, service *Service)
 	}
 	var pointers int
 	if err := database.Pool.QueryRow(ctx,
-		`select count(*) from block_refs where to_types is not null`).Scan(&pointers); err != nil {
+		`select count(*) from block_refs where kind = 'serves'`).Scan(&pointers); err != nil {
 		t.Fatalf("count the pointers: %v", err)
 	}
 	if pointers != 2 {
-		t.Fatalf("the fixture stored %d pointers with targets; want the two plan_task serves rows", pointers)
+		t.Fatalf("the fixture stored %d pointers; want the two plan_task serves rows", pointers)
 	}
 
 	owner := scanGraphEdgeFixture(t, database, "the owned comment", `

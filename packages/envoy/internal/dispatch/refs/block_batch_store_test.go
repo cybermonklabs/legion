@@ -787,7 +787,7 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 		return linkKey{document.artifact, pair.blockID, pair.kind.String(), pair.target.Kind, pair.target.ID}
 	}
 	controls := map[string]struct{ mode, name, locator string }{
-		"many targets in one block/stamp": {"force_custom_plan", "the locator with no equality on the target", `r.from_kind = p.from_kind and r.from_id = p.from_id
+		"many targets in one block/stamp": {"force_custom_plan", "a join of the lists in place of a lookup for each name, with no equality on the target", `r.from_kind = p.from_kind and r.from_id = p.from_id
 			and r.block_id = p.block_id
 			and (r.kind, r.to_kind, r.to_id) >= (p.kind, p.to_kind, p.to_id)
 			and (r.kind, r.to_kind, r.to_id) <= (p.kind, p.to_kind, p.to_id)`},
@@ -876,10 +876,12 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 						check(t, plan)
 					}
 					if control, held := controls[shape.name+"/"+operation.name]; held {
-						if !strings.Contains(statement.SQL, isNamedTextLink) {
-							t.Fatalf("the %s holds no locator to replace:\n%s", operation.name, statement.SQL)
+						lookup := "r.ctid = " + placesOf("p", isNamedTextLink)
+						if !strings.Contains(statement.SQL, lookup) {
+							t.Fatalf("the %s holds no lookup to replace:\n%s", operation.name, statement.SQL)
 						}
-						replaced := explaintest.Statement{SQL: strings.Replace(statement.SQL, isNamedTextLink, control.locator, 1), Args: statement.Args}
+						joined := strings.NewReplacer(lookup, control.locator, "from events e", "from events e, p").Replace(statement.SQL)
+						replaced := explaintest.Statement{SQL: joined, Args: statement.Args}
 						plan := explaintest.ExplainBuffered(t, ctx, tx, replaced, control.mode, "json")
 						explaintest.RequireControlFails(t, control.name, "in the "+operation.name+" of "+shape.name,
 							"work for each named link from work for each pair of links", plan,
