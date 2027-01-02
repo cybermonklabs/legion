@@ -64,8 +64,14 @@ func TestSeedFinishLeavesOnACopyWhatItsDumpOwed(t *testing.T) {
 
 			exec(`update public.loadtest_copy_progress set record = jsonb_set(record, '{source,kind}', '"seed"')`)
 			exec(`delete from document_block_versions where artifact_id = $1`, made)
-			if _, _, err = finish(); !strings.Contains(fmt.Sprint(err), "still owes block_index_documents (2)") {
-				t.Errorf("on a copy of a seed, seed-finish ended with %v, want it held by both documents", err)
+			for _, held := range []struct{ by, settle string }{
+				{"refs_one_source_seed_owed (1)", "delete from refs_one_source_seed_owed"},
+				{"block_index_documents (2)", "delete from document_block_versions"},
+			} {
+				if _, _, err = finish(); !strings.Contains(fmt.Sprint(err), "still owes "+held.by) {
+					t.Errorf("on a copy of a seed, seed-finish ended with %v, want it held by %s", err, held.by)
+				}
+				exec(held.settle)
 			}
 		})
 	}
