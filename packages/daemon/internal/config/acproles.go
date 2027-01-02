@@ -49,9 +49,6 @@ func checkACPRoles(cfg Config) error {
 		case runtime.Backends[cfg.BackendFor(role)].AgentProgram == "":
 			return fmt.Errorf("%s names %s, which needs worker_backends.%s to be %s or %s (it is %s)",
 				acpRolesKey, role, role, runtime.BackendClaude, runtime.BackendOmp, cfg.BackendFor(role))
-		case cfg.BackendFor(role) == runtime.BackendOmp && role != claim.RoleImplementer:
-			return fmt.Errorf("%s names %s on Oh My Pi, and the launcher runs Oh My Pi this way only for the implementer so far. Name claude in worker_backends.%s, or take %s out of %s",
-				acpRolesKey, role, role, role, acpRolesKey)
 		case role == claim.RoleImplementer && len(cfg.CodexIssues) > 0:
 			return fmt.Errorf("%s names %s, and %s gives some issues a %s on Codex, which the launcher does not run so far: take one of the two settings out",
 				acpRolesKey, role, codexIssuesKey, role)

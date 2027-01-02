@@ -365,6 +365,7 @@ func TestRelatedTermsTokenizeATextAsADocumentVersionsVectorIsBuilt(t *testing.T)
 	const ask = ":::ask{#x urgency=\"med\" multiple=\"false\"}\nWhich kittiwake?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::"
 	document := testserver.CreateProjectDocument(t, handler, "ORDER", "run-notes.md",
 		strings.Repeat("alpha_", 16)+"beta.example.com\n\n"+ask+"\n")
+	storetest.MakeVersionWords(t, database)
 	var markdown string
 	var stored []string
 	var alphas int

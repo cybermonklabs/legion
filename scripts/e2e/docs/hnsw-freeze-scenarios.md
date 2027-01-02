@@ -40,7 +40,8 @@ The cases check:
   Before that heap is created, the case waits for the second pass to end and requires exactly one run for the first heap: each pass rereads the catalog, where that heap is now far below the threshold.
   A build that reuses its first inventory, ages included, vacuums it again at its next pass, so it is refused on `stale_inventory` however fast the process boots; a build that rereads only the ages of the heaps it first found passes that check and is refused on `rediscovery`.
 
-- c: PostgreSQL cancels a slowed ordinary autovacuum when the freeze requests its lock; the worker exits without an autovacuum completion and the freeze completes.
+- c: PostgreSQL cancels a slowed ordinary autovacuum when the freeze requests its lock; the worker stops vacuuming that heap without an autovacuum completion and the freeze completes.
+  The case does not ask whether the worker's process still runs: a cancelled worker goes on with the next table on its list.
 
 - d: a slowed wraparound autovacuum, forced with the table's `autovacuum_freeze_max_age=100000`, remains alive after the freeze's lock timeout passes; a later pass succeeds after it finishes and the table is aged again.
   This driver sets no lock wait, so its servers keep production's real 30-second lock timeout, and the case judges the `lock_not_taken` wait against its own figure for that wait (`freezetest.productionLockWait`), not against the product's constant.
