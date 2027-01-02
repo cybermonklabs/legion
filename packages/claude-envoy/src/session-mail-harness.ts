@@ -54,6 +54,8 @@ export interface MailHarnessWays
   ) => Placed<DurableEffect>
 }
 
+export const noteText = (text: string): string => `${envoyNoticeText({ notice: "Envoy" })}\n${text}`
+
 export const isCommand = (text: string): boolean => text.startsWith("/")
 
 export function createMailHarness(
@@ -97,8 +99,7 @@ export function createMailHarness(
       listed(message, placed)
       return placed
     },
-    note: ({ identity, text }) =>
-      line(identity, async () => `${envoyNoticeText({ notice: "Envoy" })}\n${text}`),
+    note: ({ identity, text }) => line(identity, async () => noteText(text)),
     isCommand,
     stopWords,
     async accept(delivery, signal, rendered) {
