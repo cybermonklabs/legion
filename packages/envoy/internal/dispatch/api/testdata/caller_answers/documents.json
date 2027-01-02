@@ -37,6 +37,16 @@
     {"id":"daemon","what":"the broker token of the Legion daemon of the request's project: session legion-daemon:<project>, legion-status, acting for alice, named scope [<project>]"}
   ],
   "mounts": [
+{"method":"GET","pattern":"/api/v2/folders","hooks":"off","answers":{}},
+{"method":"POST","pattern":"/api/v2/folders","hooks":"off","answers":{}},
+{"method":"PATCH","pattern":"/api/v2/folders/{id}","hooks":"off","answers":{}},
+{"method":"DELETE","pattern":"/api/v2/folders/{id}","hooks":"off","answers":{}},
+{"method":"PUT","pattern":"/api/v2/artifacts/{id}/folder","hooks":"off","answers":{}},
+{"method":"GET","pattern":"/api/v2/folders","hooks":"off","projects":"public","answers":{}},
+{"method":"POST","pattern":"/api/v2/folders","hooks":"off","projects":"public","answers":{}},
+{"method":"PATCH","pattern":"/api/v2/folders/{id}","hooks":"off","projects":"public","answers":{}},
+{"method":"DELETE","pattern":"/api/v2/folders/{id}","hooks":"off","projects":"public","answers":{}},
+{"method":"PUT","pattern":"/api/v2/artifacts/{id}/folder","hooks":"off","projects":"public","answers":{}},
 {"method":"POST","pattern":"/api/v1/artifacts/{id}/restores","hooks":"off","answers":{"account-entry":"404 ARTIFACT_NOT_FOUND","approve-only":"403 APPROVE_ONLY_TOKEN","cookie":"409 RESTORE_NOT_AVAILABLE, Idempotency-Key: named back","daemon":"409 RESTORE_NOT_AVAILABLE, Idempotency-Key: named back","daemon-other":"403 PROJECT_SCOPE","none":"401 NO_IDENTITY","personal-person-approve":"404 ARTIFACT_NOT_FOUND, Dispatch-Token-Expires: named","restricted":"404 ARTIFACT_NOT_FOUND","service-account-listed":"401 UNAUTHORIZED","service-account-unlisted":"401 UNAUTHORIZED","service-only":"403 SIGN_IN_REQUIRED","session-none":"401 BROKER_TOKEN_NOT_A_SESSION","shared":"404 ARTIFACT_NOT_FOUND"}},
 {"method":"POST","pattern":"/api/v1/artifacts/{id}/restores","hooks":"off","projects":"public","answers":{"account-entry":"409 RESTORE_NOT_AVAILABLE, Idempotency-Key: named back","job":"409 RESTORE_NOT_AVAILABLE, Idempotency-Key: named back","personal-person":"409 RESTORE_NOT_AVAILABLE, Idempotency-Key: named back, Dispatch-Token-Expires: named","restricted":"404 ARTIFACT_NOT_FOUND","shared":"400 ACTOR_KIND, Idempotency-Key: named back"}},
 {"method":"GET","pattern":"/api/v2/agents/{session_id}/artifacts","hooks":"off","answers":{"account-entry":"403 OAUTH_SCOPE_REQUIRED, WWW-Authenticate: Bearer error=\"insufficient_scope\", scope=\"person\"","approve-only":"403 APPROVE_ONLY_TOKEN","cookie":"200, Cache-Control: private, no-cache","daemon":"403 OAUTH_SCOPE_REQUIRED, WWW-Authenticate: Bearer error=\"insufficient_scope\", scope=\"person\"","daemon-other":"403 OAUTH_SCOPE_REQUIRED, WWW-Authenticate: Bearer error=\"insufficient_scope\", scope=\"person\"","none":"401 NO_IDENTITY","personal-person-approve":"200, Dispatch-Token-Expires: named, Cache-Control: private, no-cache","read-only":"200, Cache-Control: private, no-cache","restricted":"403 RESTRICTED_MEMBER","service-account-listed":"401 UNAUTHORIZED","service-account-unlisted":"401 UNAUTHORIZED","service-only":"403 OAUTH_SCOPE_REQUIRED, WWW-Authenticate: Bearer error=\"insufficient_scope\", scope=\"person\"","session-none":"401 BROKER_TOKEN_NOT_A_SESSION","shared":"403 OAUTH_SCOPE_REQUIRED, WWW-Authenticate: Bearer error=\"insufficient_scope\", scope=\"person\""}},
