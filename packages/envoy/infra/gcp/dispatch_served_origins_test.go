@@ -41,15 +41,15 @@ func appOriginEnv(t *testing.T, m *pulumitest.Mocks) []string {
 	for _, item := range podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch")["env"].([]any) {
 		entry := item.(map[string]any)
 		name := entry["name"].(string)
-		if name == "DISPATCH_LISTEN_HOST" {
-			require.NotEmpty(t, lines, "DISPATCH_SERVER_URL comes before DISPATCH_LISTEN_HOST")
+		if name == "DISPATCH_MIGRATE_STEP" {
+			require.NotEmpty(t, lines, "DISPATCH_SERVER_URL comes before DISPATCH_MIGRATE_STEP")
 			return lines
 		}
 		if name == "DISPATCH_SERVER_URL" || len(lines) > 0 {
 			lines = append(lines, name+"="+entry["value"].(string))
 		}
 	}
-	t.Fatal("the app's environment carries no DISPATCH_LISTEN_HOST")
+	t.Fatal("the app's environment carries no DISPATCH_MIGRATE_STEP")
 	return nil
 }
 

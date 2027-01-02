@@ -47,6 +47,7 @@ test("a hookless reset stops before SQL and restarts on the same port with the s
 set -eu
 root=\${0%/*}
 if [ "\${1:-}" = settings ]; then exec cat "$root/settings.json"; fi
+if [ "\${1:-}" = migrate ]; then exec ${JSON.stringify(server)} "$@"; fi
 printf '%s\\n' "$$" >> "$root/pids"
 exec ${JSON.stringify(server)} "$@"
 `,

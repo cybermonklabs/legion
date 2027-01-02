@@ -25,12 +25,11 @@ const bootRepairPassTimeout = 30 * time.Second
 
 type bootRepairDeps struct {
 	core.Deps
-	people               *peoplestore.PgPeopleStore
-	canRevoke            bool
-	issueLeases          duty.Leases
-	retry                time.Duration
-	leaseInterval        time.Duration
-	repairParentStatuses bool
+	people        *peoplestore.PgPeopleStore
+	canRevoke     bool
+	issueLeases   duty.Leases
+	retry         time.Duration
+	leaseInterval time.Duration
 }
 
 type bootRepairJob struct {
@@ -42,7 +41,7 @@ type bootRepairJob struct {
 
 var bootRepairJobs = [...]bootRepairJob{
 	{name: "parent-status-repair-once-ready", skip: func(deps *bootRepairDeps) bool {
-		return !deps.repairParentStatuses || !deps.ParentStatusRule.On()
+		return !deps.ParentStatusRule.On()
 	}, run: func(ctx context.Context, deps *bootRepairDeps) bool {
 		err := usecases.RunParentStatusRepairAtBoot(poolguard.WithTransactionTracking(ctx), deps.Deps)
 		if err != nil && ctx.Err() != context.Canceled {

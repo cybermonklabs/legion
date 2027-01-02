@@ -137,11 +137,12 @@ boot_server() {
     DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY="$baseline_signin_key" \
     bash "$e2e_dir/run-server.sh" >"$work/$2.log" 2>&1 &
   server_pid="$!"
-  until addr="$(listening_addr "$work/$2.log")"; do
+  until addr="$(listening_addr "$work/$2.log")" &&
+    curl -fsS --max-time 2 "http://$addr/healthz" >/dev/null 2>&1; do
     kill -0 "$server_pid" 2>/dev/null ||
-      fail_with_log "$1" "start $2" "the process stopped before it printed its listening line" "$work/$2.log"
+      fail_with_log "$1" "start $2" "the process stopped before it was healthy" "$work/$2.log"
     [[ "$waited" -lt $((listen_limit * 2)) ]] ||
-      fail_with_log "$1" "start $2" "no listening line after $listen_limit s" "$work/$2.log"
+      fail_with_log "$1" "start $2" "no listening line and healthy /healthz after $listen_limit s" "$work/$2.log"
     sleep 0.5
     waited=$((waited + 1))
   done

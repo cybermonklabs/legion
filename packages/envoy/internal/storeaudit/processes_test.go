@@ -177,7 +177,6 @@ func workerProcess() process {
 		durable{topology.CICopiesStream, cievidence.CopiesDurable},
 		durable{topology.CIReceiptsStream, cievidence.ReceiptsDurable},
 	)
-	p.makes = "KV_envoy_webhook_redelivery"
 	return p
 }
 

@@ -55,7 +55,7 @@ func TestAFixedAnswerCarriesEachHeaderOfAnOrdinaryRefusal(t *testing.T) {
 	stored := &filesThatFail{}
 	fake := clocktest.New(time.Now())
 	router := routerFor(t, resolveWith(t, nil), routes.AppContextOptions{Store: database, Files: stored})
-	handler := dispatchHandler(router, metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, issuers{}, nil)
+	handler := dispatchHandler(router, metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, issuers{}, nil)
 	server := newHTTPServer(handler, nil, httpanswer.Options{Clock: fake, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	get := func(path string, open func(context.Context) error) *http.Response {
 		stored.open = open

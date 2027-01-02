@@ -268,7 +268,7 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 
 // GiveOwnerless gives project key to owner, as SetOwner does, when the project still has no owner
 // under its owner lock, and writes nothing where it has one by then, or no longer exists. It is the
-// boot's fill (projectowners.EnsureProjectOwners): a project the access migration left with no owner goes to
+// owner pass of envoy-dispatch migrate (projectowners.EnsureProjectOwners): a project the access migration left with no owner goes to
 // DISPATCH_PROJECT_OWNER_FALLBACK's full member, with the same project.access_changed event and
 // project_access_changes record an operator's `envoy-dispatch project-owner` writes. It answers
 // that event, the zero event where it wrote nothing, for the caller to record once tx commits.

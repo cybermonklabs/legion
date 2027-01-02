@@ -84,7 +84,7 @@ func backDateRedeliveryClaim(t *testing.T, natsURL, guid string, by time.Duratio
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
-	state, err := redeliver.OpenState(t.Context(), nc, js, 1)
+	state, err := redeliver.OpenState(t.Context(), nc, js)
 	if err != nil {
 		t.Fatalf("open the redelivery bucket: %v", err)
 	}

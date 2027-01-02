@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  A Dispatch server does no release work at its start. `envoy-dispatch migrate` applies the migrations, runs the release passes and stores the dashboard's files. A server whose database has not had that step waits, answers 503 on `/readyz`, and logs `dispatch: waiting for envoy-dispatch migrate` with the names of what is missing. Dispatch also no longer creates the NATS bucket of its webhook redelivery sweep, `envoy_webhook_redelivery`, or changes its number of copies.
+
+  - Before you start a new version, run `envoy-dispatch migrate` of that version with the server's settings. Remove `DISPATCH_MIGRATE_STEP=off`: the server, `config check` and `migrate` refuse it. Unset now means the same as `on`.
+  - Before you start this version, the NATS hub must hold the bucket `envoy_webhook_redelivery`. A hub where an earlier version ran the sweep already holds it. Elsewhere the topology Job (`envoy-infra topology apply`) makes it with three copies. On a single NATS server, which cannot hold three copies, run `nats kv add envoy_webhook_redelivery --history=1 --ttl=72h --storage=file --replicas=1` once. Without the bucket Dispatch serves, and each pass of the sweep fails with an error that names it.
+  - Send traffic to a server only once its `/readyz` answers 200. While a server starts, every route but `/livez`, `/readyz` and `/metrics` answers 503 with the code `NOT_READY`. With `DISPATCH_MIGRATE_STEP` unset or `off`, a starting server refused the connection instead.
+  - On SIGTERM or an interrupt, `envoy-dispatch migrate` cancels the statement that it runs and exits 1. A build of a search index, the last part of the step, goes on in PostgreSQL.
+  - Where PostgreSQL's refusal carries a hint, such as which release to run first, `envoy-dispatch migrate` prints it on a line of its own after the error, `hint: ...`. So does each other command that migrates first, such as `project-owner`, where a migration is refused.
+  - `gcp:Dispatch` now runs the migrate Job where `migrateStep` is unset, as with `true`. With `connectionBudget`, raise the entry of the role that runs `api`, or `server` without `roles`, by the connections of two pods, and raise `maxConnections` to match, or the preview is refused. `migrateStep: false` renders no Job: then run the step yourself before each update.
+  - `aws:Dispatch` and the two Compose files run the step in the server's container before the server. A stop during the step ends the step, and no server starts. Without a listener, a new task of `aws:Dispatch` counts as healthy only once its server has been ready.
+  - On a host that runs `packages/envoy/deploy/scripts/autodeploy.sh`, bring the checkout, which holds the Compose file, up to this version before the deployer takes the new image. The deployer does not update the checkout, and under an older Compose file the new server waits for a step that nothing runs.
+  - For an image older than the `migrate` command, keep the earlier version of `gcp:Dispatch`, `aws:Dispatch` or the Compose file.
+  - Dispatch ignores `ENVOY_NATS_REPLICAS` and warns at startup where it is set. The Go package `github.com/sjawhar/envoy/envoybus` no longer exports `ReplicasEnvVar`: write the name of the variable in its place.
+time: 2027-01-01T05:00:00Z
+custom:
+  Issue: INFRA-7173

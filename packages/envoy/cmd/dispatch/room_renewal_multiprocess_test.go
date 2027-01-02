@@ -98,6 +98,8 @@ func TestServersThatRenewTheirBusLoginSendNoCursorOnPostgres(t *testing.T) {
 		})
 	}
 	pair.a, pair.b = start(), start()
+	pair.a.waitHealthy(t)
+	pair.b.waitHealthy(t)
 	renewals := func(process *dispatchProcess) int {
 		return len(process.linesMatching(logLine("envoy nats reconnected", "name", "dispatch-rooms")))
 	}

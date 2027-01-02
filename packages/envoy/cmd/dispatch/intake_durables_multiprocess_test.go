@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -22,7 +21,6 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -187,94 +185,38 @@ func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 	t.Logf("the standby bound the dead holder's durables %v after it died", time.Since(handedOver))
 }
 
-// If this test fails because it is brittle, delete it.
-func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T) {
+func TestAProcessWaitingForAdmissionBindsNoDurable(t *testing.T) {
 	t.Parallel()
-	dispatchSlots.reserve(t, 3)
+	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
 	seedDeliverySettings(t, pair.database)
 	fake := startGitHubFake(t)
 	fake.Release()
 	app := githubAppEnv(t, fake.URL())
-	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
-	peer := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: binary})
+	peer := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey})
 	peer.waitHealthy(t)
 
-	waiting := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SkipProvision: true, SigningKey: "a-key-the-peer-does-not-share", Env: app, Binary: binary})
+	waiting := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SkipProvision: true, SigningKey: "a-key-the-peer-does-not-share", Env: app})
 	waiting.waitForLoggedLine(t, 30*time.Second, registryRefusalLine)
-	for _, durable := range deliveryDurables {
-		waiting.waitForLoggedLine(t, 10*time.Second, logLine("dispatch delivery: NATS consumer bound", "name", durable))
-	}
-	standby := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Env: app, Binary: binary})
-	for _, durable := range deliveryDurables {
-		standby.waitForLoggedLine(t, 10*time.Second, logLine("dispatch delivery: NATS consumer held by another process; standing by", "name", durable))
-	}
-
-	standby.signal(t, syscall.SIGSTOP)
-	resumed := false
-	defer func() {
-		if !resumed {
-			_ = standby.Cmd.Process.Signal(syscall.SIGCONT)
-		}
-	}()
-	waitFrozen(t, standby, 10*time.Second)
-
-	conn := testnats.Connect(t, pair.nats)
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("JetStream context: %v", err)
-	}
-	reading := testwait.Context(t)
-	subjects := map[string]string{}
-	for _, durable := range deliveryDurables {
-		binding := readDurableBinding(reading, pair, js, durable)
-		if binding.err != nil {
-			t.Fatal(binding.err)
-		}
-		if !binding.bound() {
-			t.Fatalf("%s does not have a live hold and binding before the stop: %s", durable, binding)
-		}
-		subjects[durable] = binding.subject
-	}
 	select {
 	case <-waiting.Exited:
 		t.Fatalf("the process refused admission %s before the row stopped it, having outlasted the %v its admission wait is given:\n%s",
 			waiting.Cmd.ProcessState, processes.LiveWindow+processes.HeartbeatInterval, waiting.Output.String())
 	default:
 	}
-
 	waiting.Terminate(t)
 	waiting.WaitExit(t, "SIGTERM")
-	stopped := time.Now()
 	if code := waiting.Cmd.ProcessState.ExitCode(); code != 0 {
 		t.Fatalf("a process stopped while waiting for admission exited %d, want 0:\n%s", code, waiting.Output.String())
 	}
-	if waiting.loggedLine(logLine(listeningMessage)) {
+	if waiting.loggedLine(gateOpenedLine) {
 		t.Fatalf("the process refused admission served before its stop; the row needs it still waiting:\n%s", waiting.Output.String())
 	}
 	for _, durable := range deliveryDurables {
-		hold, err := readDurableHold(reading, pair.database, durable)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if hold.live {
-			t.Fatalf("the stopped process left its hold of %s live: %s", durable, hold)
+		if waiting.loggedLine(logLine("dispatch delivery: NATS consumer bound", "name", durable)) {
+			t.Errorf("the process bound %s before it was stopped:\n%s", durable, waiting.Output.String())
 		}
 	}
-	standby.signal(t, syscall.SIGCONT)
-	resumed = true
-	for _, durable := range deliveryDurables {
-		standby.awaitLoggedLine(t, logLine("dispatch delivery: NATS consumer bound", "name", durable))
-		binding := readDurableBinding(reading, pair, js, durable)
-		if binding.err != nil {
-			t.Fatal(binding.err)
-		}
-		if !binding.bound() || binding.subject == subjects[durable] {
-			t.Errorf("the standby logged a bind for %s, but NATS and PostgreSQL report %s; want a live binding on a fresh subject, not %s",
-				durable, binding, subjects[durable])
-		}
-	}
-	t.Logf("the standby bound the delivery durable %v after the stop", time.Since(stopped))
 }
 
 type deliveryOutcome struct {

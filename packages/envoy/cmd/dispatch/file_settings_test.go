@@ -484,6 +484,13 @@ func TestRedeliverWebhooksHandsTheBusTheSeedItRead(t *testing.T) {
 	})
 
 	t.Run("FIFO read once", func(t *testing.T) {
+		operator, err := envoybustest.Connect([]string{natsURL}, envoybustest.WithLogger(envoybustest.Logger(t)),
+			envoybustest.WithEnvironment(baseEnv(writeFile(t, "operator.seed", seed+"\n")).lookup))
+		if err != nil {
+			t.Fatalf("connect as the seed's user: %v", err)
+		}
+		provisionRedeliveryBucket(t, operator.JS())
+		operator.Close()
 		fifoPath, written := fifoWrittenOnce(t, seed+"\n")
 		github.Record(githubtest.Attempt{GUID: "guid-failed", Event: "check_run", Payload: []byte(`{}`)},
 			"completed", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Minute))

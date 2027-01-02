@@ -203,7 +203,7 @@ start_dispatch() {
     XDG_DATA_HOME="$DATA/home/.local/share" TMPDIR="$DATA/tmp" DATABASE_URL="$DATABASE" DISPATCH_AGENT_TOKEN="$AGENT_KEY" \
     DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT=19031 DISPATCH_SERVER_URL="$DISPATCH_URL" DISPATCH_WEB_DIST="$DATA/web" \
     ENVOY_URL="$LISTENER_URL" ENVOY_TOKEN="$LISTENER_KEY" NATS_URLS="$NATS_URLS" ENVOY_MACHINE_ID=dispatch-local \
-    "$DATA/bin/dispatch" >> "$OUT/dispatch.log" 2>&1 &
+    "$ENVOY/scripts/serve-dispatch.sh" "$DATA/bin/dispatch" >> "$OUT/dispatch.log" 2>&1 &
   DPID=$!
   PIDS+=("$DPID")
   local ok=0

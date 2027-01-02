@@ -40,7 +40,6 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			dsn := databaseURLOf(t, db)
 			env := migrateEnv(t, dsn)
 			delete(env, "DATABASE_URL")
-			env["DISPATCH_MIGRATE_STEP"] = "on"
 			env["DISPATCH_TEST_BOOT_REPAIR_RETRY"] = "100ms"
 			var issuer *oidctest.Issuer
 			if job.name == "retire-plain-refresh-tokens" {
@@ -77,6 +76,7 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			start := func(name string) *dispatchProcess {
 				return startDispatchProcessWith(t, releaseDSN(t, dsn, "application_name", name), dispatchOptions{
 					NATSURL: natsURL, SkipProvision: true, Env: env, SigningKey: multiprocessSigningKey,
+					WithoutStep: true, WebDist: env["DISPATCH_WEB_DIST"],
 				})
 			}
 			processes := map[string]*dispatchProcess{"repair-a": start("repair-a"), "repair-b": start("repair-b")}

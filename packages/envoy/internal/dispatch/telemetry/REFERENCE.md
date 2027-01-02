@@ -1,6 +1,6 @@
 # Legion's event store in ClickHouse
 
-Each Dispatch server process whose roles include `worker` applies the store's migrations (`schema/`) in the background when `DISPATCH_CLICKHOUSE_URL` is set: a step-off process once its Postgres migrations have run, a step-on process once its readiness gate has opened.
+Each Dispatch server process whose roles include `worker` applies the store's migrations (`schema/`) in the background when `DISPATCH_CLICKHOUSE_URL` is set, once its readiness gate has opened.
 `envoy-dispatch migrate` does not apply them, and no ClickHouse fact is a readiness prerequisite.
 The reader, Redpanda Connect, reads the bus and inserts each message into `events.bus_in`, whose materialized view writes it into `events.bus`.
 It drops, before the insert, each copy a writer stores for one session on Dispatch's form (`notifications.dispatch.agent.`) or the merge-state form (`notifications.github._._.merge_state.`), which its durable's filters take, so the store counts each event from its owners' subjects alone; `infra/eventstore` renders the same configuration for a deployed store.

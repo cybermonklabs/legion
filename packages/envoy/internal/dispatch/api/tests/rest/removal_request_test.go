@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roleresolution"
+	"github.com/sjawhar/envoy/testdispatchstep"
 )
 
 const (
@@ -821,6 +822,9 @@ func (rig *removalRig) serveBuilt(t *testing.T, database *store.Store) (apitest.
 		"DISPATCH_TEST_POOL_BUDGET=" + strconv.Itoa(store.MinBudget()),
 		"DISPATCH_TEST_HORIZON_STALL_AFTER=" + horizontest.StallWarning.String(),
 		"DISPATCH_TEST_HORIZON_WARN_EVERY=" + horizontest.StallWarning.String(),
+	}
+	if err := testdispatchstep.Run(testwait.Context(t), rig.dispatch, cmd); err != nil {
+		t.Fatal(err)
 	}
 	held.Pass(cmd, "DISPATCH_LISTEN_FD")
 	process := cmdtest.Start(t, "Dispatch", cmd)

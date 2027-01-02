@@ -447,6 +447,6 @@ func requireFreezeWarmDebt(t *testing.T, ctx context.Context, h freezetest.Harne
 
 func freezeWarmProcess(t *testing.T, database *store.Store) freezetest.Process {
 	t.Helper()
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, issuers{}, nil)
 	return freezetest.Process{URL: serviceDescServer(t, handler)}
 }

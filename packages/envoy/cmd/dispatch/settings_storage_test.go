@@ -12,18 +12,11 @@ import (
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_MIGRATE_STEP": func(t *testing.T) {
-		for _, row := range []struct {
-			env  map[string]string
-			want bool
-		}{
-			{nil, false},
-			{map[string]string{"DISPATCH_MIGRATE_STEP": "off"}, false},
-			{map[string]string{"DISPATCH_MIGRATE_STEP": "on"}, true},
-		} {
-			if got := resolveWith(t, row.env).MigrateStep; got != row.want {
-				t.Errorf("%v: MigrateStep = %t, want %t", row.env, got, row.want)
-			}
+		unset, on := resolveWith(t, nil), resolveWith(t, map[string]string{"DISPATCH_MIGRATE_STEP": "on"})
+		if !reflect.DeepEqual(unset, on) {
+			t.Errorf("DISPATCH_MIGRATE_STEP=on resolves to another configuration than the setting left unset: %+v, want %+v", on, unset)
 		}
+		refusedWith(t, map[string]string{"DISPATCH_MIGRATE_STEP": "off"}, "run `envoy-dispatch migrate`")
 	},
 	"DISPATCH_RECIPIENTS_AT_COMMIT": func(t *testing.T) {
 		for _, row := range []struct {

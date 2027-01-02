@@ -73,7 +73,7 @@ func (startup *startupState) startGitHubLoops() func() {
 	var sweeper *redeliver.Sweeper
 	var err error
 	if runner.allows(jobWebhookRedelivery) {
-		sweeper, err = webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, boot.RedeliveryHook, serverSweepAppID, gitHubCalls, startup.gitHubConditional)
+		sweeper, err = webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.RedeliveryHook, serverSweepAppID, gitHubCalls, startup.gitHubConditional)
 		if err != nil {
 			slog.Error("dispatch: open webhook redelivery", "error", err)
 			startup.exitBoot()

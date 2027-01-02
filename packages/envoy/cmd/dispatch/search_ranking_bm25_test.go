@@ -21,11 +21,12 @@ var searchRanksBM25Want = logLine(searchRanksBM25Line).where("pg_textsearch", fu
 	return ok
 })
 
-func (p *dispatchProcess) requireBM25BeforeListening(t *testing.T) {
+func (p *dispatchProcess) requireBM25BeforeServing(t *testing.T) {
 	t.Helper()
-	ranks, listens := p.logIndex(searchRanksBM25Want), p.logIndex(p.listeningWant())
-	if ranks < 0 || listens < 0 || ranks > listens {
-		t.Errorf("the line %q stands at %d of the boot's output and its listening line at %d; want BM25 before it listens:\n%s", searchRanksBM25Line, ranks, listens, p.Output)
+	p.awaitLoggedLine(t, gateOpenedLine)
+	ranks, serves := p.logIndex(searchRanksBM25Want), p.logIndex(gateOpenedLine)
+	if ranks < 0 || serves < 0 || ranks > serves {
+		t.Errorf("the line %q stands at %d of the boot's output and its readiness gate opens at %d; want BM25 before it serves:\n%s", searchRanksBM25Line, ranks, serves, p.Output)
 	}
 }
 
@@ -72,7 +73,7 @@ func TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce(t *testing.T) {
 
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{SigningKey: multiprocessSigningKey})
 	process.waitHealthy(t)
-	process.requireBM25BeforeListening(t)
+	process.requireBM25BeforeServing(t)
 	requireReadPath(t, session, process.awaitRankedItems(t, "/api/v1/search", rankedKeywords, "", items), "wide", "narrow")
 	process.requireNoBuiltinRanking(t)
 	process.stopped(t)
@@ -101,7 +102,7 @@ func TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce(t *testing.T) {
 	holdKey(t, session, store.SearchIndexLockKey)
 	building := startDispatchProcessWith(t, databaseURL, dispatchOptions{SigningKey: multiprocessSigningKey, Env: backgroundBuild})
 	building.waitHealthy(t)
-	building.requireBM25BeforeListening(t)
+	building.requireBM25BeforeServing(t)
 	requireReadPath(t, session, building.awaitRankedItems(t, "/api/v1/search", rankedKeywords, contracts.SearchDegradedIndexesBuilding, items), "wide", "narrow")
 
 	execForTest(t, session, "drop index search_items_bm25")

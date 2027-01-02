@@ -55,6 +55,8 @@ var redeliverySweepLine = logLine("webhook redelivery sweep")
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestRedeliverWebhooksContinuousRecordsAGitHubLimitWhereTheServersSweepReadsIt(t *testing.T) {
 	_, url := testnats.Start(t)
+	_, js := streamCheckBus(t, url)
+	provisionRedeliveryBucket(t, js)
 	database := storetest.Open(t)
 	key, pemText := githubtest.Key(t)
 	github := githubtest.NewWebhook(t, &key.PublicKey, "Iv1.continuous", func(githubtest.Attempt) int { return http.StatusOK })
@@ -89,6 +91,8 @@ func TestRedeliverWebhooksContinuousRecordsAGitHubLimitWhereTheServersSweepReads
 //nolint:paralleltest // it sends this process the SIGTERM the command must catch.
 func TestRedeliverWebhooksContinuousEndsOnSIGTERMAndANewRunCompletes(t *testing.T) {
 	_, url := testnats.Start(t)
+	_, js := streamCheckBus(t, url)
+	provisionRedeliveryBucket(t, js)
 	database := storetest.Open(t)
 	key, pemText := githubtest.Key(t)
 	terminate := true
@@ -140,6 +144,8 @@ func TestRedeliverWebhooksContinuousEndsOnSIGTERMAndANewRunCompletes(t *testing.
 func TestRedeliverUntilCompleteEndsOnceItsNATSConnectionIsClosedForGood(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
+	_, js := streamCheckBus(t, url)
+	provisionRedeliveryBucket(t, js)
 	database := storetest.Open(t)
 	key, pemText := githubtest.Key(t)
 	client, err := envoybustest.Connect([]string{url}, append(redeliveryClient(func(string) (string, bool) { return "", false }), envoybustest.WithLogger(envoybustest.Logger(t)))...)
@@ -155,7 +161,7 @@ func TestRedeliverUntilCompleteEndsOnceItsNATSConnectionIsClosedForGood(t *testi
 	for i := range 2 {
 		github.Record(githubtest.Attempt{GUID: fmt.Sprintf("guid-%d", i), Event: "push", Payload: []byte(`{}`)}, "", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Hour))
 	}
-	sweeper, err := webhookSweeper(client, database, &auth.AppConfig{ClientID: "Iv1.continuous", PEM: pemText}, github.URL(), 1, "", serverSweepAppID, nil, nil)
+	sweeper, err := webhookSweeper(client, database, &auth.AppConfig{ClientID: "Iv1.continuous", PEM: pemText}, github.URL(), "", serverSweepAppID, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
@@ -10,7 +11,8 @@ import (
 // TestViewsAddNoListenConnection reads the LISTEN sessions of one process from Postgres's own list of
 // connections, before and after a page opens fifty views of issues: the views add none. The process
 // runs alone on its database, and a session is known by its last statement, a LISTEN or the ping
-// that a listener sends while nothing arrives.
+// that a listener sends while nothing arrives. A connection pool sends the same ping before it hands
+// out an idle connection, so one read can count a session too many, and each count is waited for.
 func TestViewsAddNoListenConnection(t *testing.T) {
 	t.Parallel()
 	pair := newPair(t)
@@ -39,7 +41,8 @@ func TestViewsAddNoListenConnection(t *testing.T) {
 		views[n] = map[string]any{"kind": "legion_issue", "issue": issues[n]}
 	}
 	subscribeViews(t, live, views)
-	if after := listening(); after != beforeViews {
-		t.Fatalf("the process holds %d LISTEN sessions with %d views open, want the %d it held before", after, len(views), beforeViews)
-	}
+	testwait.Until(t, fmt.Sprintf("the process to hold the %d LISTEN sessions it held before, with %d views open", beforeViews, len(views)), func() (int, bool) {
+		sessions := listening()
+		return sessions, sessions == beforeViews
+	})
 }

@@ -66,7 +66,8 @@
 #       With LOADTEST_CLUSTER_CHECKER set, that file becomes the run's stored-order checker for SHA
 #       (Prebuilt binaries, below), so the steps after the redeploy check with SHA's renderer.
 #   cluster.sh roll --namespace NS --dispatch-commit SHA   Dispatch's image too, with the copy
-#       running and its database kept: one pod stops, its successor is ready for ROLL_HOLD_SECONDS,
+#       running and its database kept: SHA's envoy-dispatch migrate runs in the Job migrate, and
+#       after a failure of it the old pods stay. Then one pod stops, its successor is ready for ROLL_HOLD_SECONDS,
 #       then the next stops, so with two replicas or more both builds serve together. A SHA that
 #       already runs replaces every pod all the same. <run>/rolls/<time>.tsv holds what a watch
 #       saw of each pod until its removal: the crash check of the step it happens in passes a pod
@@ -81,7 +82,7 @@
 #       (or copies from --from-dir) and verifies the parts with stack.sh replay-get's code
 #       (common.sh replay_get_bundle, replay_fetch_parts) under <run>/replay/; streams the dump into
 #       the Postgres pod and restores it (pg_restore --no-owner --no-privileges) into a fresh
-#       database dispatch; starts the listener, then Dispatch, which migrates it; waits for /healthz
+#       database dispatch; starts the listener, migrates it, then starts Dispatch; waits for /healthz
 #       (its schema_version), the block-index backfill and the quiet check (Dispatch below 0.05
 #       cores over 30 s in the sampler's cgroup reads); stops both, runs vacuum analyze and
 #       loadgen replay-checksum, and renames the database to dispatch_replay. Writes
@@ -547,6 +548,21 @@ DRIVE_STOP_POLL_SECONDS=1
 GCP_PROJECT_URL=http://metadata.google.internal/computeMetadata/v1/project/project-id
 DRIVE_MARKERS=""
 DRIVE_HANDOVER=""
+MIGRATE_SECONDS=1800
+# shellcheck disable=SC2016 # expanded by the pod's sh
+MIGRATE_SCRIPT='answer=$("$0" migrate --help 2>&1) && exec "$0" migrate; probe=$?
+if [ "$probe" -gt 125 ]; then echo "$0 migrate --help ended with status $probe: $answer" >&2; exit "$probe"; fi
+echo "$0 has no migrate command, so no step runs"'
+# shellcheck disable=SC2016 # jq's variables
+MIGRATE_JOB_JQ='select(.metadata.labels[$run_label] == $run) | .spec.template
+  | .metadata.labels[$role_label] = "migrate"
+  | .spec.restartPolicy = "Never"
+  | .spec.containers |= map(select(.name == "envoy-dispatch") | .image = $image
+      | .command = ["/bin/sh", "-c", $script] + .command
+      | .resources |= map_values(. + {cpu: "500m", memory: "2Gi"})
+      | del(.readinessProbe, .livenessProbe, .startupProbe, .lifecycle))
+  | {apiVersion: "batch/v1", kind: "Job", metadata: {name: "migrate", labels: .metadata.labels},
+      spec: {backoffLimit: 0, activeDeadlineSeconds: $seconds, template: .}}'
 NATS_DOWN=""
 NOTIFICATION_COUNTER=""
 ROLL_HOLDS=""
@@ -1753,10 +1769,39 @@ nats_provision() {
   note "the copy's NATS holds the operator-managed buckets, on 3 replicas (fixturebuckets through a port-forward of svc/nats)"
 }
 
+dispatch_migrate() {
+  local image=$1 job ended deadline
+  job=$(kube_read get deployment dispatch -o json | jq -ce --arg run_label "$RUN_LABEL" --arg run "$RUN" --arg role_label "$ROLE_LABEL" \
+    --arg image "$image" --arg script "$MIGRATE_SCRIPT" --argjson seconds "$MIGRATE_SECONDS" "$MIGRATE_JOB_JQ") ||
+    die "kubectl gave no deployment dispatch of run $RUN to make the Job migrate from"
+  copy_is_ours "the Job migrate" ||
+    die "refusing to run the release step in $NS: the lock does not give this run the copy (above)"
+  kube delete job -l "$RUN_LABEL=$RUN,$ROLE_LABEL=migrate" --ignore-not-found --cascade=foreground >/dev/null ||
+    die "kubectl could not delete the run's earlier Job migrate"
+  kube create -f - <<<"$job" >/dev/null || die "kubectl could not create the Job migrate"
+  note "the Job migrate runs the release step of $image"
+  deadline=$(($(now) + MIGRATE_SECONDS + 120))
+  while :; do
+    ended=$(kube_read get job migrate -o json | jq -r '[.status.conditions[]? | select(.status == "True" and (.type == "Complete" or .type == "Failed"))
+      | "\(.type) \(.reason // "no reason")"][0] // ""') || ended=""
+    case $ended in
+      Complete*) return 0 ;;
+      Failed*)
+        kube logs job/migrate -c envoy-dispatch --tail=40 >&2 || true
+        die "the release step of $image failed (${ended#Failed }), so nothing starts that image; the end of its log is above"
+        ;;
+    esac
+    (($(now) < deadline)) ||
+      die "the Job migrate had not ended $((MIGRATE_SECONDS + 120)) s after its start (kubectl -n $NS describe job migrate says why)"
+    sleep 3
+  done
+}
+
 start_copy() {
   nats_provision
   scale_to listener 1
   wait_notification_stream
+  dispatch_migrate "$(state .images.dispatch)"
   scale_to dispatch "$(dispatch_replicas)"
   wait_dispatch_healthy
   check_stream_replicas
@@ -3815,6 +3860,7 @@ wait_block_index() {
 
 replay_prepare_start_dispatch() {
   local seconds=$1 deadline n
+  dispatch_migrate "$(state .images.dispatch)"
   n=$(dispatch_replicas)
   copy_is_ours "deployment dispatch" ||
     die "refusing to scale deployment dispatch to $n in $NS: the lock does not give this run that deployment (above), and scaling it would start or stop another run's copy under it"
@@ -3909,7 +3955,7 @@ replay_prepare_run() {
   nats_provision
   scale_to listener 1
   wait_notification_stream
-  note "starting Dispatch at $(state .dispatch_commit) on the seed (migration $before); it migrates it forward"
+  note "starting Dispatch at $(state .dispatch_commit) on the seed (migration $before); the Job migrate migrates it forward first"
   replay_prepare_start_dispatch 1800
   wait_dispatch_healthy 1800
   check_stream_replicas
@@ -4575,6 +4621,7 @@ cmd_roll() {
   image=$(image_for_commit "$commit")
   ensure_daemons
   lock_root "$RUN_DIR"
+  dispatch_migrate "$image"
   at=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
   mkdir -p -- "$RUN_DIR/rolls"
   old=$RUN_DIR/tmp/roll.tsv events=$RUN_DIR/rolls/$at.tsv errs=$RUN_DIR/tmp/roll.err

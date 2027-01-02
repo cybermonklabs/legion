@@ -29,8 +29,8 @@
 #   message-direct-during-registration
 #                              a message left pending, the server restarted while a live peer it
 #                              does not share keys with holds it at admission, and a second
-#                              message sent while it waits: no publisher hold and no send before
-#                              admission, then one copy of each
+#                              message sent while it waits and on each 503 until it is ready: no
+#                              publisher hold and no send before admission, then one copy of each
 #   message-direct-killed      the same as message-direct with the server SIGKILLed on its answer:
 #                              still one copy
 #   broadcast                  a broadcast to both sessions: one copy each
@@ -483,6 +483,7 @@ status=0
     DELIVERY_INTENTS_E2E_ROLE_SERVICE_LOG=$work/logs/role-service.log \
     DELIVERY_INTENTS_E2E_ROLE_SERVICE_PID_FILE=$work/role-service.pid \
     DELIVERY_INTENTS_E2E_ROLE_SERVICE_TOKEN_FILE=$work/role-service-nats-token \
+    DELIVERY_INTENTS_E2E_SERVE_DISPATCH=$root/packages/envoy/scripts/serve-dispatch.sh \
     DELIVERY_INTENTS_E2E_TIMING_BOUNDS=$([ -n "$timing" ] && [ -z "$build_from" ] && echo 1 || echo 0) \
     bun --no-env-file "$driver" "$dispatch_url" "$nats_url" "$listener_url"
 ) || status=$?

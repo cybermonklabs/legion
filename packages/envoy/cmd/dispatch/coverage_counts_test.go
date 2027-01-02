@@ -383,32 +383,19 @@ func requireFilledStatesCounted(t *testing.T, process *dispatchProcess) {
 	}
 }
 
-func TestTheCoverageRoutesServeBeforeActivationWithEitherMigrateStep(t *testing.T) {
+func TestTheCoverageRoutesServeBeforeActivation(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name, step string
-		filled     bool
-	}{
-		{"on", "on", false},
-		{"off", "off", false},
-		{"on, filled", "on", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for name, filled := range map[string]bool{"new": false, "filled": true} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.WithCoverageClock(t, storetest.Open(t))
 			env := stepEnvironment(t, database)
-			env["DISPATCH_MIGRATE_STEP"] = tc.step
-			var embedder map[string]string
-			if tc.filled {
-				embedder = fillUnswitchedDatabase(t, database)
-			}
-			if tc.step == "on" {
+			if filled {
+				embedder := fillUnswitchedDatabase(t, database)
 				releaseResult(t, env, 0, "", "migrate")
-			}
-			if tc.filled {
 				requireFilledUnswitched(t, database)
+				maps.Copy(env, embedder)
 			}
-			maps.Copy(env, embedder)
 			env["DATABASE_URL"] = storetest.CoverageClockDSN(t, database)
 			hold := takeUpkeepLaneHold(t, database)
 			process := startDispatchProcessWith(t, storetest.CoverageClockDSN(t, database), dispatchOptions{
@@ -437,7 +424,7 @@ func TestTheCoverageRoutesServeBeforeActivationWithEitherMigrateStep(t *testing.
 				return true
 			})
 			assertUpkeepRoutes(t, database, upkeepCoverageSource(t), process)
-			if tc.filled {
+			if filled {
 				requireFilledStatesCounted(t, process)
 			}
 		})
@@ -451,7 +438,6 @@ func TestAnAPIOnlyServerKeepsCoverageExactWithoutAWorker(t *testing.T) {
 			t.Parallel()
 			database := storetest.WithCoverageClock(t, storetest.Open(t))
 			env := stepEnvironment(t, database)
-			env["DISPATCH_MIGRATE_STEP"] = "off"
 			env["DISPATCH_ROLES"] = "api"
 			env["DATABASE_URL"] = storetest.CoverageClockDSN(t, database)
 			if filled {

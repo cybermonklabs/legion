@@ -188,7 +188,7 @@ func requireStoredOnceInOrder(t *testing.T, adminURL, issue string, written []mo
 
 func serveReadyz(database *store.Store, outbox outboxStatus) (int, readyzResponse, error) {
 	response := httptest.NewRecorder()
-	readyzHandler(database, nil, outbox, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	readyzHandler(database, outbox, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 	var body readyzResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		return 0, body, fmt.Errorf("decode /readyz %s: %w", response.Body, err)
@@ -207,7 +207,7 @@ func readyzOf(t *testing.T, database *store.Store, outbox outboxStatus) (int, re
 
 func serveHealth(database *store.Store, outbox outboxStatus, deadline clock.Deadline) (int, map[string]any, error) {
 	response := httptest.NewRecorder()
-	dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, deadline, natsHealth{outbox: outbox}, nil, nil, "", nil, issuers{}, nil).
+	dispatchHandler(http.NewServeMux(), metrics.New(), database, deadline, natsHealth{outbox: outbox}, nil, nil, "", nil, issuers{}, nil).
 		ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	var health map[string]any
 	if err := json.Unmarshal(response.Body.Bytes(), &health); err != nil {
@@ -313,7 +313,7 @@ func TestADispatchStartedWhileNATSIsDownServesAndItsOutboxSendsOnceConfirmed(t *
 	}
 	router := routerFor(t, resolveWith(t, nil), routes.AppContextOptions{Store: database})
 	api := httptest.NewRecorder()
-	dispatchHandler(router, metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{outbox: path}, nil, nil, "", nil, issuers{}, nil).
+	dispatchHandler(router, metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{outbox: path}, nil, nil, "", nil, issuers{}, nil).
 		ServeHTTP(api, signedIn(t, httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/whoami", nil), "alice@example.com"))
 	if api.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/whoami while NATS is down = %d %s, want 200", api.Code, api.Body.String())

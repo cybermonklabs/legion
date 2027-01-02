@@ -337,7 +337,7 @@ fi
   exec python3 "${root}/scripts/e2e/lib/held-port.py" exec --port-file "${workdir}/port" \
     --fd-env DISPATCH_LISTEN_FD \
     --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' \
-    -- "$binary"
+    -- "${root}/packages/envoy/scripts/serve-dispatch.sh" "$binary"
 ) >"${workdir}/server.log" 2>&1 &
 server_pid=$!
 

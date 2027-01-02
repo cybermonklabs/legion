@@ -114,7 +114,7 @@ start_held dispatch dispatch_port DISPATCH_LISTEN_FD \
   --setting DISPATCH_NATS_DISABLED=1 \
   --setting DISPATCH_WEB_DIST="$work/web-dist" \
   --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' \
-  -- "$dispatch_bin"
+  -- "$root/packages/envoy/scripts/serve-dispatch.sh" "$dispatch_bin"
 dispatch_url=http://127.0.0.1:$dispatch_port
 await_start dispatch "$dispatch_pid" 300 "envoy-dispatch to answer /healthz" \
   curl -fsS --max-time 2 "$dispatch_url/healthz"

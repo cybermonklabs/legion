@@ -60,7 +60,7 @@ Candidate Dispatch and broker binaries are unreleased source builds and are reco
 1. The previous release boots first and mints all five writing-token scope sets without `issue-create` through `POST /api/v2/me/agent-tokens`, with no manual `agent_tokens` row seeding.
 The driver snapshots every `agent_tokens` scope row before the upgrade.
 
-2. The candidate server boots with `DISPATCH_ISSUE_CREATE_SCOPE=off`, applies the migrations that the previous release lacks and verifies that every `agent_tokens` scope row matches the snapshot.
+2. The candidate's `migrate` applies the migrations that the previous release lacks, its server boots with `DISPATCH_ISSUE_CREATE_SCOPE=off`, and the driver verifies that every `agent_tokens` scope row matches the snapshot.
 The verified released `@sjawhar/pi-envoy@21.115.0` CLI creates one issue per unchanged old token and records the wire status, user agent, issue list, actor metadata and durable counts.
 
 3. The candidate server boots with `DISPATCH_ISSUE_CREATE_SCOPE=on` and the built dashboard behind a streaming-capable Go reverse proxy.

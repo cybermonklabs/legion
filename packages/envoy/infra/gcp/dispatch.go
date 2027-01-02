@@ -146,7 +146,7 @@ type DispatchArgs struct {
 	OutsideOrigin             *string            `pulumi:"outsideOrigin,optional"`
 	SignInOutside             *bool              `pulumi:"signInOutside,optional"`
 	SignInPasskey             *bool              `pulumi:"signInPasskey,optional"`
-	MigrateStep               bool               `pulumi:"migrateStep,optional"`
+	MigrateStep               *bool              `pulumi:"migrateStep,optional"`
 	ParentStatusRuleProjects  []string           `pulumi:"parentStatusRuleProjects,optional"`
 	IssueCreateScope          bool               `pulumi:"issueCreateScope,optional"`
 	IssueCreateOutageProjects []string           `pulumi:"issueCreateOutageProjects,optional"`
@@ -338,6 +338,12 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 			"before the Dispatch release that makes the setting optional) refuses to start with "+
 			"false. "+
 			"clusterOnly refuses this input.")
+	an.Describe(&a.MigrateStep,
+		"Whether the component runs envoy-dispatch migrate in a Job before it updates the app's pods. "+
+			"True when unset. "+
+			"No app pod is ready until that command of envoyImage has run on the database, so with false somebody else runs it: "+
+			"an apply that keeps app pods waits for that run, and fails at the end of its wait without it, unless replaceUnderHold skips the wait. "+
+			"clusterOnly refuses true.")
 	an.Describe(&a.SigningKeys,
 		"The ordered key set of DISPATCH_SIGNING_KEY. "+
 			"The first entry signs and seals, and every entry verifies and opens. "+
@@ -1257,7 +1263,7 @@ func dispatchDatabaseInputs(args *DispatchArgs) []dispatchInput {
 func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 	return slices.Concat(dispatchTailnetInputs(args, true), dispatchSignInInputs(args), []dispatchInput{
 		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
-		{"migrateStep", args.MigrateStep},
+		{"migrateStep", args.MigrateStep != nil && *args.MigrateStep},
 		{"migrateDeadlineSeconds", args.MigrateDeadlineSeconds != nil},
 		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
@@ -2306,7 +2312,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.images.tools = args.FrontDoorToolsImage
 	s.signIn.clientID = args.SignInClientId
 	s.signIn.domain = strings.TrimSpace(args.SignInDomain)
-	s.migrateStep = args.MigrateStep
+	s.migrateStep = args.MigrateStep == nil || *args.MigrateStep
 	if s.migrateDeadlineSeconds, err = newDispatchMigrateDeadline(args); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2633,8 +2639,8 @@ func newDispatchMigrateDeadline(args *DispatchArgs) (int, error) {
 		return defaultDispatchMigrateDeadlineSeconds, nil
 	}
 	seconds := *args.MigrateDeadlineSeconds
-	if !args.MigrateStep {
-		return 0, core.InputErrorf("migrateDeadlineSeconds", "migrateDeadlineSeconds is set without migrateStep: it bounds the migrate Job, which only migrateStep renders, so it would change nothing; set migrateStep or leave it unset")
+	if args.MigrateStep != nil && !*args.MigrateStep {
+		return 0, core.InputErrorf("migrateDeadlineSeconds", "migrateDeadlineSeconds is set beside migrateStep false: it bounds the migrate Job, which migrateStep false leaves out, so it would change nothing; unset one of them")
 	}
 	if seconds < dispatchMigrateDeadlineFloorSeconds {
 		return 0, core.InputErrorf("migrateDeadlineSeconds", "migrateDeadlineSeconds %d is below %d: the migrate Job's deadline counts its pod's start, the wait for a node, the image pull and the proxy sidecar's start, so a shorter one can end the Job before envoy-dispatch migrate runs; leave it unset for %d", seconds, dispatchMigrateDeadlineFloorSeconds, defaultDispatchMigrateDeadlineSeconds)
@@ -2896,19 +2902,18 @@ func mebibytes(bytes *big.Rat) string {
 //
 // An apply that creates or updates the app's Deployment, or with roles each entry's Deployment,
 // waits for its rollout up to that Deployment's Create and Update timeouts:
-// terminationGracePeriodSeconds, 300 seconds of cloud-sql-proxy startup, envoy-dispatch's startup
-// bound (1,800 seconds, or 60 with migrateStep) and a 600-second margin, 2,735 seconds with the
-// default grace period, 995 with migrateStep, and longer with a longer grace period. With
-// migrateStep every app Deployment depends on the migrate Job, so the apply first waits for the
-// Job, up to its own Create and Update timeouts, which equal its activeDeadlineSeconds
-// (migrateDeadlineSeconds, 1,800 seconds by default), and the two waits add up: 2,795 seconds with
-// the default grace period and deadline. With migrateStep and roles, the merge-window, front-door
-// and listener Deployments depend on the Job too, so a Job that fails changes no Deployment of the
-// component; without roles, those three do not wait for it. With replaceUnderHold true,
-// heldReplacement gives each app Deployment pulumi.com/skipAwait: the timeouts stay registered,
-// but the apply does not wait for its readiness. The margin covers scheduling, image pulls,
-// readiness and any minReadySeconds, and in a roll above one replica the pods after the first,
-// which run no migration; it does not grow with the replica count. With roles, the Deployment of
+// terminationGracePeriodSeconds, 300 seconds of cloud-sql-proxy startup, 60 of envoy-dispatch's and
+// a 600-second margin, 995 seconds with the default grace period, and longer with a longer one.
+// Unless migrateStep is false, every app Deployment depends on the migrate Job, so the apply first
+// waits for the Job, up to its own Create and Update timeouts, which equal its
+// activeDeadlineSeconds (migrateDeadlineSeconds, 1,800 seconds by default), and the two waits add
+// up: 2,795 seconds with the default grace period and deadline. With roles, the merge-window,
+// front-door and listener Deployments depend on the Job too, so a Job that fails changes no
+// Deployment of the component; without roles, those three do not wait for it. With
+// replaceUnderHold true, heldReplacement gives each app Deployment pulumi.com/skipAwait: the
+// timeouts stay registered, but the apply does not wait for its readiness. The margin covers
+// scheduling, image pulls, readiness and any minReadySeconds, and in a roll above one replica the
+// pods after the first; it does not grow with the replica count. With roles, the Deployment of
 // the entry that runs api waits for each other entry's (newDispatchKubernetes), so its wait starts
 // once theirs end, and an apply can wait two of these waits in turn, after the Job's. A consumer's
 // job deadline must budget for those waits plus its Preview, its other work and the reserves it

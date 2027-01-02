@@ -89,6 +89,7 @@ bun_script_test(
         "//packages/envoy/internal/dispatch/store:go_files",
         "//packages/envoy/internal/pgmigrate:go_files",
         "//packages/envoy/scripts:lib/pg-url.sh",
+        "//packages/envoy/scripts:serve-dispatch.sh",
         "//packages/test-fixtures:srcs",
         "//scripts:third-party-notices.ts",
         "//scripts/e2e/lib:held-port.py",

@@ -336,7 +336,7 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 		return nil, false
 	}
 	if err := database.Migrate(ctx); err != nil {
-		fmt.Fprintf(out, "%s: migrate database: %v\n", label, err)
+		printCommandOutput(out, "%s: migrate database: %s\n", label, withPostgresHint(err))
 		database.Pool.Close()
 		return nil, false
 	}

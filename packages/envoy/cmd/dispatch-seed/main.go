@@ -21,7 +21,7 @@
 // creates the partition of each project that may have one (expert-press has two private projects,
 // which have none) after creating its projects and before writing vectors, so the
 // server's first partition pass has no seeded vectors to move or owners to repair. The release
-// step (envoy-dispatch migrate, or a step-off boot) still runs, from their start, the release
+// step (envoy-dispatch migrate) still runs, from their start, the release
 // passes the seed does not settle. A serving process runs the text tree fill, the refs forms index,
 // the recount of the coverage counts and the activation of the search upkeep, whose state the seed
 // returns to inactive before its first write. None of them writes a document_search or search table
