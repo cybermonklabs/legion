@@ -51,7 +51,7 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 			requireIncompleteLinesNaming(t, census, document.ref)
 			return
 		}
-		orphaned := "artifact " + document.ref + ": orphaned; no in-band cure, unless an older build's removal made it during a two-build roll: this build's block-index tick then states that node gone"
+		orphaned := "artifact " + document.ref + ": orphaned; no in-band cure, unless an older build's removal made it during a two-build roll: this build's object pass then states that node gone"
 		census := runTwoBuildStoreCensus(t, builds)
 		requireProjectLine(t, census, "artifact", "orphaned=1")
 		if !requireIncompleteLinesNaming(t, census, document.ref, orphaned) {
@@ -133,21 +133,21 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 		for _, ref := range forTheTick {
 			awaitThisBuildsCure(t, builds, ref)
 		}
-		logged := testwait.Until(t, fmt.Sprintf("this build's block-index ticks (object_nodes=) to log at least the %d node(s) the orders left: no envoy-dispatch backfill-graph-store ran after those rows were made, so this build's own passes have to be what cured them",
+		logged := testwait.Until(t, fmt.Sprintf("this build's object passes (object_nodes=) to log at least the %d node(s) the orders left: no envoy-dispatch backfill-graph-store ran after those rows were made, so this build's own passes have to be what cured them",
 			len(forTheTick)), func() (withOutput[string], bool) {
-			var ticks []string
+			var passes []string
 			written := 0
 			for _, line := range current.serverLines() {
-				if line.Message != "dispatch: block index" {
+				if line.Message != "dispatch: object pass" {
 					continue
 				}
-				ticks = append(ticks, line.Raw)
+				passes = append(passes, line.Raw)
 				count, _ := line.Field("object_nodes")
 				if nodes, err := strconv.Atoi(count); err == nil {
 					written += nodes
 				}
 			}
-			return readWith(fmt.Sprintf("%d node(s), by the block-index ticks %q", written, ticks),
+			return readWith(fmt.Sprintf("%d node(s), by the object passes %q", written, passes),
 				current.Output), written >= len(forTheTick)
 		}).read
 		t.Logf("this build logged %s", logged)
@@ -221,7 +221,7 @@ func requireDocumentNodeState(t *testing.T, builds *twoBuilds, ref, state string
 func awaitThisBuildsCure(t *testing.T, builds *twoBuilds, ref string) {
 	t.Helper()
 	const within = 3*docs.BlockIndexReconcileInterval + 30*time.Second
-	untilWithin(t, within, time.Second, fmt.Sprintf("the block-index tick's object pass to cure the node of %s, with no backfill run", ref), func() (string, bool) {
+	untilWithin(t, within, time.Second, fmt.Sprintf("this build's object pass to cure the node of %s, with no backfill run", ref), func() (string, bool) {
 		held := documentNodeState(t, builds, ref)
 		if held != graphstore.StateLive {
 			return "the node is " + held, false

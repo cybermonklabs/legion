@@ -31,23 +31,28 @@ func PersonSeesProjectSQLIn(schema, personExpr, memberExpr, projectAlias string)
 
 // RecordReachedProjects records each project of keys as one that the sessions tied to people reached
 // (session_reached_projects), for each of these people who no longer sees it. Each session tied to a
-// limited member gets the pair, since the rules for one do not read agent_sessions. A full member's
+// limited member gets the pair, since the rule for a session's content does not read agent_sessions. A full member's
 // credential reaches a private project only when its list names it, so a session tied to one gets the
 // pair only where its agent_sessions row names the project.
+//
+// It runs as the tables' owner (store.OwnerRecordsReachedProjects): session_reached_projects is closed
+// to a request, and the sessions and the project can be out of sight for whoever takes the access away.
 func RecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string) error {
 	if len(keys) == 0 || len(people) == 0 {
 		return nil
 	}
-	lock, args := advisorystore.LockSessionOwners(people).Fragment()
-	if err := store.ExecLockWait(ctx, tx, lock, args...); err != nil {
-		return fmt.Errorf("lock the sessions of the people who lost a project: %w", err)
-	}
 	lost := lostProjectSQL(`
 		join projects lost on lost.key = any($1::text[])`, `tied.login = any($2::text[])`, "lost")
-	if _, err := tx.Exec(ctx, insertReachedSQL("lost.key", lost), keys, people); err != nil {
-		return fmt.Errorf("record the projects the sessions of the people who lost one reached: %w", err)
-	}
-	return nil
+	return store.AsOwner(ctx, tx, store.OwnerRecordsReachedProjects, func(tx pgx.Tx) error {
+		lock, args := advisorystore.LockSessionOwners(people).Fragment()
+		if err := store.ExecLockWait(ctx, tx, lock, args...); err != nil {
+			return fmt.Errorf("lock the sessions of the people who lost a project: %w", err)
+		}
+		if _, err := tx.Exec(ctx, insertReachedSQL("lost.key", lost), keys, people); err != nil {
+			return fmt.Errorf("record the projects the sessions of the people who lost one reached: %w", err)
+		}
+		return nil
+	})
 }
 
 func lostProjectSQL(join, who, projectAlias string) string {

@@ -133,7 +133,9 @@ func TestInstalledStampAndPredecessorAgreeWithQuery(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			database := openTestStore(t)
 			seedRacedChildren(t, database)
+			classes := RowSecurityClasses
 			if stage == "predecessor" {
+				classes = beforeDirectPosts(classes)
 				down, err := RowSecurityPrimaryKeyReadDownSQL()
 				if err != nil {
 					t.Fatal(err)
@@ -145,7 +147,7 @@ func TestInstalledStampAndPredecessorAgreeWithQuery(t *testing.T) {
 				{"comment_block_texts", insertRacedText},
 			} {
 				changeRow(t, database, child.insert, racedComment)
-				requireStampComparison(t, database, RowSecurityClasses, child.table, "true", 1, 0)
+				requireStampComparison(t, database, classes, child.table, "true", 1, 0)
 				requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), "select to_jsonb(t) from public."+child.table+" t where comment_id = $1", racedComment), `{"project_key":"ALPHA"}`)
 			}
 		})

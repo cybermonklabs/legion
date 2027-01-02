@@ -824,7 +824,8 @@ tools:
     mirror_from: https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-linux-arm64
     mirror_member: ""
 
-  # The pinned bazel-diff release used by the pull request's affected-target selection.
+  # The pinned bazel-diff release that selects the affected targets on pushes to main and on the merge bot's
+  # staging pushes.
   - name: bazel-diff
     version: 81.1.0
     digest: 49fcf45491240eb414503f43fda673ffb310b05043dbf52b629f96bb1a57151e

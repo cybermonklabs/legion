@@ -147,6 +147,16 @@ const (
 )
 
 func decodeListenerWake(eventID, project, payload string) (Fact, error) {
+	var named struct {
+		Kind string `json:"kind"`
+	}
+	if json.Unmarshal([]byte(payload), &named) == nil && named.Kind == ListenerWakeReady {
+		ready, err := listenerwire.DecodeDeliveryReady(payload)
+		if err != nil {
+			return nil, fmt.Errorf("decode the listener's wake report: %w", err)
+		}
+		return ListenerWake{Kind: ListenerWakeReady, Session: ready.Session, At: wakeReportTime(ready.At), Report: eventID}, nil
+	}
 	var report struct {
 		Kind    string          `json:"kind"`
 		Role    string          `json:"role"`
@@ -175,11 +185,15 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	if report.At <= 0 {
 		return nil, nil
 	}
-	at := time.UnixMilli(report.At).UTC()
+	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Topic: string(report.Topic), At: wakeReportTime(report.At), Kept: report.Kept, Report: eventID}, nil
+}
+
+func wakeReportTime(millis int64) time.Time {
+	at := time.UnixMilli(millis).UTC()
 	if now := time.Now().UTC(); at.After(now) {
-		at = now
+		return now
 	}
-	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Topic: string(report.Topic), At: at, Kept: report.Kept, Report: eventID}, nil
+	return at
 }
 
 const maxWakeReportTopicBytes = 255
@@ -471,6 +485,7 @@ var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"check.state_changed",
 	report.Event,
 	"result.recorded", "result.retracted", "result.superseded",
+	PullRequestFinalizedEventType,
 	StopReachedEventType,
 })
 
@@ -773,6 +788,21 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		return DispatchClaim{Key: event.IssueKey, Seq: event.Seq, ClaimedBy: holder}, nil
 	case "check.state_changed":
 		return decodeCheckState(event)
+	case PullRequestFinalizedEventType:
+		var pull struct {
+			Repository string `json:"repository"`
+			Number     int    `json:"number"`
+			Merge      string `json:"merge"`
+			State      string `json:"state"`
+			Protected  bool   `json:"protected"`
+		}
+		if err := json.Unmarshal(event.Payload, &pull); err != nil {
+			return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
+		}
+		if !pull.Protected || pull.State != "merged" || pull.Repository == "" || pull.Number < 1 || !commitid.Valid(pull.Merge) {
+			return nil, nil
+		}
+		return DispatchPullRequestFinalized{Key: event.IssueKey, Repository: pull.Repository, PullRequest: pull.Number, MergeCommit: pull.Merge}, nil
 	case "result.recorded", "result.retracted", "result.superseded":
 		var result struct {
 			ResultID       string `json:"result_id"`
@@ -781,6 +811,8 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Commit         string `json:"commit_sha"`
 			CheckIssue     string `json:"check_issue"`
 			RecordingIssue string `json:"issue"`
+			Role           string `json:"role"`
+			When           string `json:"when"`
 		}
 		if err := json.Unmarshal(event.Payload, &result); err != nil {
 			return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
@@ -798,6 +830,8 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 				*unread = append(*unread, "result.recorded has no verdict")
 			}
 			changed.Verdict = result.Verdict
+			changed.DirectVerification = event.Actor.Proven && event.Actor.Kind == "session" && result.Role == string(claim.RoleArchitect) &&
+				(result.When == dispatch.CheckAfterMerge || result.When == dispatch.CheckDefaultBranch)
 		}
 		return changed, nil
 	default:

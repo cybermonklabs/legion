@@ -826,7 +826,7 @@ func (s *server) checkExperimentCaller(r *http.Request, req experimentCacheReque
 			return core.Errorf(apicode.Unauthorized, "the request's sign-in has changed")
 		}
 	case kind == core.CredentialBrokerToken:
-		return (&apiissues.Server{Server: s.Server}).RecheckBrokerWriter(r, s.Deps.Store.Pool, caller)
+		return (&apiissues.Server{Server: s.Server}).RecheckBrokerWriter(r, caller)
 	case kind == core.CredentialServiceToken:
 		current, _, err := s.OptionalActor(r.WithContext(context.WithValue(r.Context(), core.ResolvedCallerKey{}, struct{}{})))
 		if err != nil {

@@ -457,9 +457,7 @@ func TestEveryReadUnderTheRoomsLockReadsItsGeneration(t *testing.T) {
 		V := storedHead(t, pair.database, pair.artifactID)
 		writeRoomStateRow(t, pair.database.Pool, pair.artifactID, replacedGeneration, V)
 		alice := pair.openReader(t, pair.serverA, "alice")
-		handler := newRoomSync(pair.taskA).handlers().catchUps
-		lane := newRoomSyncLane(handler)
-		handler.attach(lane)
+		lane := newRoomSync(pair.taskA).catchUpLane()
 		laneCtx, cancelLane := context.WithCancel(context.Background())
 		laneDone := make(chan struct{})
 		go func() {

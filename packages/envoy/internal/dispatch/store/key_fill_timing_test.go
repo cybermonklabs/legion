@@ -69,6 +69,7 @@ func TestEveryKeyFillIsTimedByOneRoot(t *testing.T) {
 		TestKeyFillsFinishBlocksAndDearestRowsPost1,
 		TestKeyFillsFinishBlocksAndDearestRowsPost2,
 		TestKeyFillsFinishBlocksAndDearestRowsPost3,
+		TestKeyFillsFinishBlocksAndDearestRowsPost4,
 		TestKeyFillsFinishBlocksAndDearestRowsProject1,
 		TestKeyFillsFinishBlocksAndDearestRowsProject2,
 		TestKeyFillsFinishBlocksAndDearestRowsProject3,
@@ -77,7 +78,6 @@ func TestEveryKeyFillIsTimedByOneRoot(t *testing.T) {
 		TestKeyFillsFinishBlocksAndDearestRowsProject6,
 		TestKeyFillsFinishBlocksAndDearestRowsProject7,
 		TestKeyFillsFinishBlocksAndDearestRowsProject8,
-		TestKeyFillsFinishBlocksAndDearestRowsProject9,
 		TestKeyFillsFinishBlocksAndDearestRowsServer1,
 		TestKeyFillsFinishBlocksAndDearestRowsWriteSuggestions,
 	} {
@@ -173,6 +173,9 @@ func TestKeyFillsFinishBlocksAndDearestRowsPost2(t *testing.T) { proveKeyFills(t
 func TestKeyFillsFinishBlocksAndDearestRowsPost3(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsPost4(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsProject1(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
@@ -195,9 +198,6 @@ func TestKeyFillsFinishBlocksAndDearestRowsProject7(t *testing.T) { proveKeyFill
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsProject8(t *testing.T) { proveKeyFills(t) }
-
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestKeyFillsFinishBlocksAndDearestRowsProject9(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsServer1(t *testing.T) { proveKeyFills(t) }
@@ -524,6 +524,9 @@ func (p keyFillProof) run(t *testing.T, fill keyFill, first, last int) (keyFillR
 	}
 	changeRow(t, p.database, `insert into key_fills (table_name, next_block) values ($1, $2)
 		on conflict (table_name) do update set next_block = excluded.next_block, stale = 0, filled = 0, done_at = null`, fill.progress, run.number)
+	if fill.waitsFor != nil {
+		endStepsBeforeDirectPosts(t, p.database)
+	}
 	p.meter.take()
 	err := p.database.fillKeys(ctx, discardLog, RowSecurityClasses, []keyFill{fill})
 	run.tries, run.batches = p.meter.take()
@@ -647,6 +650,12 @@ func (p keyFillProof) sourcesOf(t *testing.T, fill keyFill, place string) (named
 		source("events", errorReceipts[fill.table].of("t", "p"))
 	case "comment_deliveries_error_receipts", "message_deliveries_error_receipts":
 		source("events", errorReceipts[fill.over].of("t", "p"))
+	case directPostBroadcastsStep, directPostRequestKeysStep:
+		source("broadcasts", `p.id = t.broadcast_id`)
+	case replyPreviewsStep:
+		source("events", `p.type like 'message.%' and p.payload ->> 'id' = t.id::text and p.payload ? 'reply_body'`)
+	case directPostsStep:
+		source("events", `p.type = 'comment.created' and p.payload ->> 'id' = t.id::text`)
 	case "definitions_answer_author":
 		source("agent_sessions", `p.id = t.writer and p.placed_by_broker`)
 	case "search_records":
@@ -692,6 +701,19 @@ func unsettledKeyFillRows(t *testing.T, database *Store, fill keyFill) int64 {
 	case "comment_deliveries_error_receipts", "message_deliveries_error_receipts":
 		statement = `select count(*) from public.` + fill.over + ` t join public.events e on ` + errorReceipts[fill.over].of("t", "e") + `
 			where not t.target_project_keys <@ e.target_project_keys`
+	case directPostBroadcastsStep:
+		statement = `select count(*) from public.broadcasts t where exists (select from public.comments c
+			where c.broadcast_id = t.id and not t.target_project_keys @> array[c.project_key])`
+	case directPostRequestKeysStep:
+		statement = `select count(*) from public.request_keys t join public.broadcasts b on b.id::text = t.recovery ->> 'broadcast_id'
+			where exists (select from public.comments c where c.broadcast_id = b.id) and not b.target_project_keys <@ t.target_project_keys`
+	case replyPreviewsStep:
+		statement = `select count(*) from public.messages t join public.messages p on p.id = t.in_reply_to
+			join public.events e on e.type like 'message.%' and e.payload ->> 'id' = t.id::text and e.payload ? 'reply_body'
+			where not p.project_key = any(e.target_project_keys || e.subject_project)`
+	case directPostsStep:
+		statement = `select count(*) from public.events t join public.comments c on c.id::text = t.payload ->> 'id' and c.direct_session_id is not null
+			where t.type = 'comment.created' and t.subject_project is distinct from c.project_key`
 	case "definitions_answer_author":
 		statement = `select count(*) from public.definitions t join public.agent_sessions p on p.id = t.writer and p.placed_by_broker
 			where t.agent_answer is not null and p.project_key is not null and not t.copied_project_keys @> array[p.project_key]`

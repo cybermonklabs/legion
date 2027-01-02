@@ -56,6 +56,31 @@ func TestEachLookAtAMissingStoreAsksForItOnce(t *testing.T) {
 	}
 }
 
+func TestLooksAtAMissingStoreCostItsFirstReadNoQuestion(t *testing.T) {
+	t.Parallel()
+	server, url := testnats.StartConfig(t, "", []string{"-js"}, true)
+	admin, infos := testnats.Connect(t, url), testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO.KV_"+bus.RoleGroupsBucket)
+	conn := testnats.Connect(t, infos.URL())
+	starts := func() *rolestore.GroupReader { return rolestore.NewGroupReader(func() *nats.Conn { return conn }) }
+	asks := func(reader *rolestore.GroupReader) int {
+		infos.Arm(0)
+		_, _ = reader.ReadGroup(testwait.Context(t), bus.RoleGroupRest)
+		return infos.Sent()
+	}
+	waited := starts()
+	for look := 1; look <= 5; look++ {
+		if asked := asks(waited); asked != 1 {
+			t.Errorf("look %d at a missing store asked for it %d times", look, asked)
+		}
+	}
+	s := &comingStores{T: t, admin: admin, cluster: &testnats.Cluster{Servers: []*testnats.Server{server}}}
+	s.makes(groupStreams...)
+	s.writes()
+	if after, fresh := asks(waited), asks(starts()); after != fresh || fresh < 2 {
+		t.Errorf("the first read of a store asks %d times after five looks at a missing one, and %d times at a start", after, fresh)
+	}
+}
+
 type comingStores struct {
 	*testing.T
 	admin   *nats.Conn

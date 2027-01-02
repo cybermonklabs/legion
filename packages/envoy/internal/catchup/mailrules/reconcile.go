@@ -296,13 +296,13 @@ func reconcileList(f ReconcileFacts) (ReconcileDecision, owedListGap) {
 		out.Above = LogPosition{f.LogID, f.Finished.Number}
 	}
 	if rowCurrent {
-		out.Above = higherPosition(out.Above, f.Row, f.LogID)
+		out.Above = HigherPosition(out.Above, f.Row, f.LogID)
 	}
 	if f.WholeWanted != nil {
-		out.Above = higherPosition(out.Above, f.WholeWanted.Above, f.LogID)
+		out.Above = HigherPosition(out.Above, f.WholeWanted.Above, f.LogID)
 	}
 	if f.Base != nil {
-		out.Above = higherPosition(out.Above, *f.Base, f.LogID)
+		out.Above = HigherPosition(out.Above, *f.Base, f.LogID)
 	}
 	if selected != nil && (!f.RecordsCurrent || f.Finished == nil || *selected != *f.Finished) && selected.LogID == f.LogID && (!f.RecordsCurrent || f.Finished == nil || f.Finished.LogID != f.LogID || selected.Number > f.Finished.Number) {
 		out.Alarm = f.RecordsCurrent && !f.BothStoresChanged && f.Finished != nil && selected.WriteID != f.Finished.WriteID && selected.Count > f.Finished.Count
@@ -344,7 +344,7 @@ func reconcileList(f ReconcileFacts) (ReconcileDecision, owedListGap) {
 	knownRow := namesEntry(f.Row, f.RowID, f.Finished) || namesEntry(f.Row, f.RowID, f.Before)
 	rowLost := !f.BothStoresChanged && rowCurrent && f.Row.LogSeq != 0 && !rowPresent && !knownRow && !f.RowExpired && (f.Finished == nil || f.Finished.LogID != f.LogID || f.Row.LogSeq > f.Finished.Number)
 	if rowLost {
-		lost = higherPosition(lost, f.Row, f.LogID)
+		lost = HigherPosition(lost, f.Row, f.LogID)
 	}
 	if lost.LogSeq != 0 {
 		if !f.NewestRead {
@@ -466,7 +466,9 @@ func namesEntry(position LogPosition, id string, entry *ListEntry) bool {
 	return entry != nil && entry.LogID == position.LogID && entry.Number == position.LogSeq && entry.WriteID == id
 }
 
-func higherPosition(a, b LogPosition, logID string) LogPosition {
+// HigherPosition is the higher of a and b in the log logID. One of another log does not count, and LogSeq is 0 where
+// neither does.
+func HigherPosition(a, b LogPosition, logID string) LogPosition {
 	if a.LogID != logID {
 		a = LogPosition{LogID: logID}
 	}

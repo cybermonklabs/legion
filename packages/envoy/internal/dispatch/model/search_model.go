@@ -63,7 +63,7 @@ type SearchFilters struct {
 }
 
 // SearchCoverage is how much of what meaning search covers has a current vector from the
-// configured embedder (INFRA-393, GET /api/v1/search/coverage and GET /api/v2/search-coverage).
+// configured embedder (INFRA-393, GET /api/v2/search-coverage).
 // Identity is the embedder's identity (embed.Embedder.Identity), Place ("bedrock", "azure", or
 // "dev" for the local harness's own embedder, which no deployment runs) and Model are read from
 // it; all three are null when no embedder is configured, and then nothing is current.
