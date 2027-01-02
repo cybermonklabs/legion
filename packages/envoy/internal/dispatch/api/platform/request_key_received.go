@@ -29,6 +29,10 @@ func readRequestKeyReceived(s *core.Server, in *requestkeys.ReceivedInput) (*req
 		return nil, apicode.Refuse(apicode.KeyInvalid, "the key must be 1 to %d letters, digits, '.', '_', ':' or '-'",
 			contracts.IdempotencyKeyMax)
 	}
+	var one int
+	if err := s.Deps.Store.Pool.QueryRow(context.Background(), "select 1 as read_by_the_handler").Scan(&one); err != nil {
+		return nil, err
+	}
 	read, length, ok := s.Receiving.Received(core.ReceivingKey{Login: core.RequestKeyLogin(caller.(model.Actor), human), Key: in.Key})
 	if !ok {
 		return nil, apicode.Refuse(apicode.KeyNotReceiving, "this Dispatch process is reading no body of yours under that key")
