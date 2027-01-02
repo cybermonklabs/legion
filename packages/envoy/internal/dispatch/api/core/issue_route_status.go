@@ -39,12 +39,6 @@ type RouteRoster struct {
 	sent       time.Time
 }
 
-// AbsenceUnknown reports whether a session that the roster lacks, or holds as unresponsive, can still be
-// at work (model.RouteReasonAbsenceUnknown).
-func (r RouteRoster) AbsenceUnknown() bool {
-	return r.Answered && r.Reason == model.RouteReasonAbsenceUnknown
-}
-
 // SessionIDsIn answers the ids of every listed session in order, in a slice of the caller's own: every
 // read until the next fetch shares the roster.
 func (r RouteRoster) SessionIDsIn(order routing.QuerySort) []string {
@@ -75,25 +69,12 @@ func (r RouteRoster) Lists(sessionID string) bool {
 	return held
 }
 
-// StateOf is the state of the session as a reader is told it: gone where the roster lacks it, and unknown
-// where the listener gave no roster.
-func (r RouteRoster) StateOf(sessionID string) string {
-	if !r.Answered {
-		return AgentStateUnknown
+func (r RouteRoster) state(sessionID string) string {
+	index, held := r.entries[sessionID]
+	if !held {
+		return envoy.StateGone
 	}
-	state := envoy.StateGone
-	if index, held := r.entries[sessionID]; held {
-		state = r.Sessions[index].State
-	}
-	return StateTold(state, r.AbsenceUnknown())
-}
-
-// StateTold is state, or unknown where the session is not live and no absence is known.
-func StateTold(state string, absenceUnknown bool) string {
-	if absenceUnknown && state != envoy.StateLive {
-		return AgentStateUnknown
-	}
-	return state
+	return r.Sessions[index].State
 }
 
 var errListenerSilence = fmt.Errorf("%w: the listener did not answer Dispatch's last read of its sessions", envoy.ErrUnavailable)
@@ -467,7 +448,6 @@ func (c *RosterCache) remember(sent time.Time, answered bool, reason, retryAfter
 			listed[index].State = cmp.Or(listed[index].State, envoy.StateLive)
 		}
 		roster = buildRouteRoster(listed)
-		roster.Reason = reason
 	}
 	roster.sent = sent
 	return c.keep(roster), nil
@@ -626,7 +606,7 @@ func (s *Server) storeRouteRoster(ctx context.Context, sent time.Time, own Route
 func (s *Server) ListRouteRoster(ctx context.Context) RouteRoster {
 	ctx, cancel := s.Clock().WithTimeout(ctx, cmp.Or(s.Rosters.timeout, RouteRosterTimeout))
 	defer cancel()
-	sessions, absenceUnknown, err := s.Deps.Envoy.Sessions(ctx)
+	sessions, err := s.Deps.Envoy.Sessions(ctx)
 	var refilling *envoy.RefillingError
 	switch {
 	case errors.As(err, &refilling):
@@ -634,11 +614,7 @@ func (s *Server) ListRouteRoster(ctx context.Context) RouteRoster {
 	case err != nil:
 		return RouteRoster{Reason: model.RouteReasonUnreachable, Err: err}
 	}
-	roster := buildRouteRoster(sessions)
-	if absenceUnknown {
-		roster.Reason = model.RouteReasonAbsenceUnknown
-	}
-	return roster
+	return buildRouteRoster(sessions)
 }
 
 func buildRouteRoster(listed []envoy.Session) RouteRoster {
@@ -686,19 +662,22 @@ func (r RouteRoster) Reach(route *string) model.IssueRouteReach {
 	if route == nil {
 		return model.IssueRouteReach{}
 	}
+	if !r.Answered {
+		return model.IssueRouteReach{
+			RouteStatus: new(model.RouteUnknown), RouteStatusReason: new(r.Reason),
+		}
+	}
 	holder := r.holderOf(*route)
 	if r.hides(holder) {
-		holder = ""
+		return model.IssueRouteReach{RouteStatus: new(model.RouteNoHolder)}
 	}
-	switch r.StateOf(holder) {
+	switch r.state(holder) {
 	case envoy.StateLive:
 		return model.IssueRouteReach{RouteStatus: new(model.RouteLive), RouteHolder: &holder}
 	case envoy.StateUnresponsive:
 		return model.IssueRouteReach{
 			RouteStatus: new(model.RouteHolderUnresponsive), RouteHolder: &holder,
 		}
-	case AgentStateUnknown:
-		return model.IssueRouteReach{RouteStatus: new(model.RouteUnknown), RouteStatusReason: new(r.Reason)}
 	}
 	return model.IssueRouteReach{RouteStatus: new(model.RouteNoHolder)}
 }
@@ -725,19 +704,22 @@ func (r RouteRoster) ClaimLiveness(claim *model.IssueClaim, now time.Time) model
 	if claim == nil || claim.Actor.Kind != "session" {
 		return model.IssueClaimLiveness{}
 	}
-	state := r.StateOf(claim.Actor.ID)
+	if !r.Answered {
+		return model.IssueClaimLiveness{HolderState: new(model.ClaimHolderUnknown)}
+	}
+	held := r.state(claim.Actor.ID)
 	var lastSeen int64
 	if index, found := r.entries[claim.Actor.ID]; found {
 		lastSeen = r.Sessions[index].LastSeen
 	}
-	judged := JudgeClaim(state, lastSeen, now)
+	judged := JudgeClaim(held, lastSeen, now)
 	if r.hides(claim.Actor.ID) {
 		if !judged.Takeable {
 			return model.IssueClaimLiveness{HolderState: new(model.ClaimHolderUnknown)}
 		}
 		return model.IssueClaimLiveness{HolderState: new(envoy.StateGone), TakeableAt: new(now.UTC())}
 	}
-	liveness := model.IssueClaimLiveness{HolderState: new(state)}
+	liveness := model.IssueClaimLiveness{HolderState: new(held)}
 	if !judged.LastSeen.IsZero() {
 		liveness.LastSeen = &judged.LastSeen
 	}

@@ -358,7 +358,8 @@ minute that was not stored.
 The daemon publishes on its own NATS connection, the one its intake uses, through JetStream, and
 never through the listener's HTTP route, which refuses the github_rate subjects. The grant the
 NATS auth service gives a `daemon/-/*` or `daemon/-/-` entry of `BROKER_NATS_SERVICES` publishes
-`notifications.envoy.github_rate.>`, those three forms, and no other notification subject. A
+`notifications.envoy.github_rate.>`, those three forms, and of the other notification subjects only
+the projects' state and worker lanes, `notifications.legion.<token>.state` and `.worker`. A
 `daemon/-/*` entry receives the stream's acknowledgements on `_INBOX.>`. A `daemon/-/-` entry,
 whose grant the auth service narrows to the account's exchange projects, receives them on
 `_INBOX.<account>.>` alone, the account escaped to one NATS token. A message takes at most 65,536 bytes in the
@@ -1398,6 +1399,24 @@ What each part is for:
   already runs. Pacing is off unless you set a positive rate. The rate is per daemon and is a
   ceiling, not the rate a wave keeps: each wake waits its turn, then waits a random part of an
   interval. A long wave sustains about two thirds of the configured rate.
+  With pacing on, three reported HTTP 429 or 529 turn ends from at least two claims in one
+  minute hold new admissions and paced wakes. A role already in a turn keeps running.
+  A report comes from the role's launcher or from the plugin of its session,
+  and the daemon counts it only after it has stored the turn that the report ends.
+  Each turn counts once:
+  a retry inside the turn, a second report of the same turn
+  and the prompt result of a turn already reported do not count.
+  The hold ends two minutes after the latest qualifying set of reports or when the daemon
+  restarts. Waiting wakes resume through the pacer without a burst. Only newly accepted
+  reports count after a restart.
+  The log line `provider capacity hold began` gives the deadline and the reports behind the hold.
+  The log line `provider capacity hold ended` gives the cause:
+  `deadline`, or `daemon stopped` when the daemon stops during the hold.
+  Each daemon start with pacing on logs that it holds nothing from an earlier process.
+  During a hold, `legion state` prints
+  `provider capacity hold until <deadline>: <n> wakes and <m> admissions held`,
+  then one line for each report behind the hold: its claim, its HTTP status and its time.
+  `legion state --json` gives the same facts in `capacityHold`.
   Each paced wake waits in one of two queues. The first holds the wake of a role
   that has an Envoy message waiting, which Envoy keeps for one hour, the relaunch of a role whose
   own process died, and the merger's start after an architect signs off an issue; the second holds
@@ -2319,8 +2338,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it
   moves it later. A returned kept place can also move the estimate. A controller's or operator's
   stop/retry or fresh-session keeps a restarted launch ahead of later joins of its queue.
-  Nothing else waits outside a restart, a re-admission or a stale-plugin wave, which is why an
-  ordinary read has no such line.
+  An ordinary read has no such line unless a paced wake is waiting.
   It is what says whether a wave is still going out, and the latest `due` of its paced wakes is
   the pacing's estimate of when the last of that wave goes.
   A launch the daemon holds out of the pacing because its claim's launches failed
@@ -2329,6 +2347,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   moment the oldest of those failures is an hour old, when the daemon launches the claim again; a
   retry by a person or the controller (`legion claims retry`), or a person's re-admission of the
   issue, launches the claim sooner.
+
+  While provider capacity holds admissions and paced wakes, `legion state` also shows the
+  deadline, the reports behind the hold and the number of held wakes and admissions.
 
   The plain line does not say how much of a stale-plugin wave is still to come, and the JSON body
   does: `legion state --json | jq .claimsToRefresh` is how many sessions the lane still has to

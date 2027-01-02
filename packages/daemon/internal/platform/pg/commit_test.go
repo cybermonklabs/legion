@@ -371,7 +371,7 @@ func TestTheWatcherDropsTheHooksOfATransactionThatAborts(t *testing.T) {
 		t.Fatalf("read the direct transaction's id: %v", err)
 	}
 	var unsure atomic.Int32
-	err = settleLostReply(ctx, rig.pool, xid, []func(){func() { rig.hooks.Add(1) }}, []func(){func() { unsure.Add(1) }}, io.ErrUnexpectedEOF)
+	err = settleLostReply(ctx, rig.pool, xid, []func(){func() { rig.hooks.Add(1) }}, []func(){func() { unsure.Add(1) }}, func() {}, io.ErrUnexpectedEOF)
 	if !errors.Is(err, ErrCommitOutcomeUnknown) {
 		t.Fatalf("the reply lost while the transaction is in progress = %v, want %v", err, ErrCommitOutcomeUnknown)
 	}
@@ -445,6 +445,40 @@ func TestAnUnknownOutcomeRunsItsUncertaintyHooksBeforeTransactReturns(t *testing
 	})
 	if got := hooks.order(); !slices.Equal(got, []string{"unknown", "committed"}) {
 		t.Fatalf("once the store answered, the hooks ran %v, want [unknown committed]", got)
+	}
+}
+
+func TestAGuardOfACommitWhoseReplyIsLostLeavesOnlyWhenTheStoreAnswers(t *testing.T) {
+	t.Parallel()
+	rig := newCommitRig(t)
+	ctx := poolguard.WithTransactionTracking(context.Background())
+	var hooks joinedHooks
+
+	fired := rig.fault.Cut(commitMatch, testdb.CutAfterCommitRefusing)
+	err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := insertProbe(ctx, tx, 1); err != nil {
+			return err
+		}
+		if !HoldForCommit(ctx, "admission", func() (func(), bool) { return hooks.hook("released"), true }) {
+			return errors.New("the guard was not taken")
+		}
+		OnCommit(ctx, hooks.hook("committed"))
+		return nil
+	})
+	testdb.Met(t, fired)
+	if !errors.Is(err, ErrCommitOutcomeUnknown) {
+		t.Fatalf("Transact = %v, want %v", err, ErrCommitOutcomeUnknown)
+	}
+	if got := hooks.order(); len(got) != 0 {
+		t.Fatalf("when Transact returned, %v ran, want the guard still held: the write may have committed", got)
+	}
+
+	rig.fault.Refuse(false)
+	testwait.Eventually(t, "the guard to leave and the commit hook to run once the store says the transaction committed", func() bool {
+		return len(hooks.order()) == 2
+	})
+	if got := hooks.order(); !slices.Equal(got, []string{"released", "committed"}) {
+		t.Fatalf("once the store answered, %v ran, want [released committed]", got)
 	}
 }
 

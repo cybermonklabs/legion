@@ -645,7 +645,7 @@ func TestTheListenerReadyReportStaysOnTheSharedSubjectAcrossARestart(t *testing.
 		ctx, stop := context.WithCancel(t.Context())
 		logs := &lockedBuffer{}
 		began := time.Now()
-		startListenerReadyReports(ctx, newWakeReporter(newTestReportKeeper(t, clock.Real()), client), logging.NewWithWriter("test", logs), time.Hour)
+		startListenerReadyReports(ctx, newWakeReporter(newTestReportKeeper(t, clock.Real()), client, wakeStore{}), logging.NewWithWriter("test", logs), time.Hour)
 		testwait.Until(t, fmt.Sprintf("start %d's listener_ready report to complete", start), func() (string, bool) {
 			shown := logs.String()
 			return shown, len(linesIn(shown, "legion wake report published", nil)) == 1 || readyReportFoundStored(shown, began)

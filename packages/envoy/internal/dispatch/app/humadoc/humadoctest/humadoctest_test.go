@@ -362,7 +362,7 @@ func TestAMemberThatTheDocumentStatesOtherwiseIsNamed(t *testing.T) {
 			"POST /notes: humadoctest.hiddenHead writes title, and the schema HiddenHead does not state it",
 		}, nil},
 		{"a refusal's body", operationOf(http.MethodGet, routing.RequestBody{}, routing.AnswerSet{Status: http.StatusOK, Response: shownHead{},
-			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: hiddenHead{}}}}), []string{
+			AnswerForm: routing.AnswerForm{Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: hiddenHead{}}}}}), []string{
 			"GET /notes: humadoctest.hiddenHead writes owner, and the schema HiddenHead does not state it",
 			"GET /notes: humadoctest.hiddenHead writes title, and the schema HiddenHead does not state it",
 		}, nil},

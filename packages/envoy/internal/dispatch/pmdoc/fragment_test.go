@@ -371,10 +371,10 @@ func TestASearchSnippetsTreeMarksEachMatchItsHitsTreeMarks(t *testing.T) {
 func TestASearchSnippetsRunMarksEachMatchItsHitsTreeMarks(t *testing.T) {
 	t.Parallel()
 	marked := snippetStart + "zqai" + snippetStop
-	source := "Before" + short + "\n\n[r]: /p.png\n\n![zqai][r]" + short + "\n\n```&amp;\nx\n```"
-	headline := "r]: /p.png\n\n![" + marked + "][r]" + short[:strings.Index(short, " w21")]
+	source := "Before" + short + "\n\n[r]: /p.png\n\n[r]: /zqai.png\n\n![a][r]" + short
+	headline := "r]: /" + marked + ".png\n\n![a][r]" + short[:strings.Index(short, " w21")]
 	got := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayLatest).Markdown
-	if want := strings.Replace(source, "![zqai]", "!["+marked+"]", 1); got != want {
+	if want := strings.Replace(source, "zqai", marked, 1); got != want {
 		t.Errorf("SearchSnippet(%q, %q) = %q, want %q", headline, source, got, want)
 	}
 	tree := DisplaySnippetJSON(got, snippetStart, snippetStop, DisplayLatest)

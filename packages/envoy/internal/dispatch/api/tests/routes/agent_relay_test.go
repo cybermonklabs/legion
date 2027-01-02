@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -67,7 +66,7 @@ func TestTheServerDialsASessionOverTheRelayOnlyWhenItAnswersACP(t *testing.T) {
 	}
 }
 
-func TestAViewDoesNotHearThatNobodyAnswersWhileTheListenerHangs(t *testing.T) {
+func TestAViewHearsThatNobodyAnswersWhileTheListenerHangs(t *testing.T) {
 	t.Parallel()
 	asked := make(chan struct{}, 1)
 	listener := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
@@ -93,7 +92,7 @@ func TestAViewDoesNotHearThatNobodyAnswersWhileTheListenerHangs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stop()
-	before, pageAsksAgain := fake.Armed(), fake.Now().Add(access.AgentStreamReplayTimeoutForTest)
+	before, pageGivesUp := fake.Armed(), fake.Now().Add(access.AgentStreamReplayTimeoutForTest)
 	answered := make(chan error, 1)
 	go func() {
 		_, err := deps.AgentStream.Replay(t.Context(), "s1")
@@ -101,11 +100,11 @@ func TestAViewDoesNotHearThatNobodyAnswersWhileTheListenerHangs(t *testing.T) {
 	}()
 	testwait.Receive(t, "the server to ask the listener", asked)
 	waits := clocktest.ArmedSince(before, fake.Armed())
-	if !slices.ContainsFunc(waits, pageAsksAgain.After) {
-		t.Fatalf("while the listener hangs the server waits until %v, want a wait that ends before the page asks again at %v", waits, pageAsksAgain)
+	if !slices.ContainsFunc(waits, pageGivesUp.After) {
+		t.Fatalf("while the listener hangs the server waits until %v, want a wait that ends before the page takes the session for a busy one at %v", waits, pageGivesUp)
 	}
 	fake.Advance(access.AgentStreamReplayTimeoutForTest - time.Millisecond)
-	if err := testwait.Receive(t, "the view to answer", answered); !errors.Is(err, envoy.ErrUnavailable) {
-		t.Errorf("the view answered %v, want %v", err, envoy.ErrUnavailable)
+	if err := testwait.Receive(t, "the view to answer", answered); !errors.Is(err, agentstream.ErrNoResponder) {
+		t.Errorf("the view answered %v, want %v", err, agentstream.ErrNoResponder)
 	}
 }
