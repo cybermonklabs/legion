@@ -4276,6 +4276,37 @@ func TestTheFunctionNameRuleReadsEachPartOfAFunctionAndTheCatalog(t *testing.T) 
 	})
 }
 
+// TestWhatASubqueryAFunctionAndATablesampleArgumentInFromSee holds the rows of point 2 of review
+// 6588079071 of #19465, each of which PostgreSQL 18.7 reads as its name says. A subquery in an
+// UPDATE's FROM or a DELETE's USING cannot see the target, and a TABLESAMPLE argument sees no FROM item
+// beside it, so a parameter there keeps its meaning when the target or such an item gets a column of
+// its name. A LATERAL subquery or a function there sees the target, where PostgreSQL then fails on an
+// "invalid reference to FROM-clause entry", and a TABLESAMPLE argument in a LATERAL subquery sees the
+// items beside the subquery, so those refuse.
+func TestWhatASubqueryAFunctionAndATablesampleArgumentInFromSee(t *testing.T) {
+	one := func(sql string) map[string]string { return map[string]string{probeColumnPath: sql + "\n"} }
+	candidate := one("alter table issues add column issue_key text;")
+	runFunctionNameCases(t, []functionNameCase{
+		{name: "a parameter in a subquery in an UPDATE's FROM, which cannot see the target",
+			previous: "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin update issues i set title = s.issue from (select c.issue from claims c where c.issue = issue_key) s where i.key = s.issue; end $$;", candidate: candidate},
+		{name: "a parameter in a subquery in a DELETE's USING, which cannot see the target",
+			previous: "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin delete from issues i using (select c.issue from claims c where c.issue = issue_key) s where i.key = s.issue; end $$;", candidate: candidate},
+		{name: "a parameter in a TABLESAMPLE argument beside the table, which sees no item beside it",
+			previous: "create function probe_count(issue_key text) returns bigint language sql as $$ select count(*) from issues i, claims c tablesample system (length(issue_key)) where c.issue = i.key $$;", candidate: candidate},
+		{name: "a parameter in a TABLESAMPLE argument in an UPDATE's FROM, which cannot see the target",
+			previous: "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin update issues i set title = c.issue from claims c tablesample system (length(issue_key)) where c.issue = i.key; end $$;", candidate: candidate},
+		{name: "control: a parameter in a LATERAL subquery in an UPDATE's FROM, which sees the target",
+			previous:  "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin update issues i set title = s.issue from lateral (select c.issue from claims c where c.issue = issue_key) s where i.key = s.issue; end $$;",
+			candidate: candidate, wants: []string{sameName("public.issues.issue_key", "probe_mark(text)")}},
+		{name: "control: a parameter in a function's argument in a DELETE's USING, which sees the target",
+			previous:  "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin delete from issues i using generate_series(1, length(issue_key)) g where i.key = g::text; end $$;",
+			candidate: candidate, wants: []string{sameName("public.issues.issue_key", "probe_mark(text)")}},
+		{name: "control: a parameter in a TABLESAMPLE argument in a LATERAL subquery beside the table, which sees the table from the level around it",
+			previous:  "create function probe_count(issue_key text) returns bigint language sql as $$ select count(*) from issues i, lateral (select count(*) from claims c tablesample system (length(issue_key))) s $$;",
+			candidate: candidate, wants: []string{sameName("public.issues.issue_key", "probe_count(text)")}},
+	})
+}
+
 // TestATemporaryTableOrCreateTableIfNotExistsKeepsTheTablesNewColumns holds #19465's tester's rows
 // D1a to D1c: CREATE TABLE IF NOT EXISTS of the table, or a temporary table of its name in the same
 // migration or in the one before, hides no column that the candidate then adds to the table.

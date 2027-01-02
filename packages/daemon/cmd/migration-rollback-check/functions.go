@@ -951,7 +951,8 @@ func (use *nameUse) selectStmt(stmt *pgquery.SelectStmt, outer *frame, scope *wi
 		return reads
 	}
 	names := map[string]bool{}
-	reads := use.fromList(stmt.GetFromClause(), outer, &frame{outer: outer}, scope, names)
+	base := &frame{outer: outer}
+	reads := use.fromList(stmt.GetFromClause(), outer, base, base, scope, names)
 	level := &frame{outer: outer, reads: reads, items: len(stmt.GetFromClause()) > 0, names: names}
 	for _, list := range [][]*pgquery.Node{stmt.GetTargetList(), stmt.GetDistinctClause(), stmt.GetGroupClause(), stmt.GetWindowClause(), stmt.GetSortClause(), stmt.GetValuesLists(), stmt.GetLockingClause(),
 		{stmt.GetWhereClause(), stmt.GetHavingClause(), stmt.GetLimitOffset(), stmt.GetLimitCount()}} {
@@ -961,21 +962,21 @@ func (use *nameUse) selectStmt(stmt *pgquery.SelectStmt, outer *frame, scope *wi
 }
 
 // fromList visits the FROM items of a query level inside frame outer, left to right, and reports
-// whether one of them holds each column of the table. base is the level as a subquery in FROM sees it;
-// a LATERAL subquery, or a function in FROM, also sees the items to its left. names gets the name by
-// which a query can qualify a column of each item, with whether that item holds each column.
-func (use *nameUse) fromList(items []*pgquery.Node, outer, base *frame, scope *withScope, names map[string]bool) bool {
+// whether one of them holds each column of the table. base is the level as a subquery in FROM or a
+// TABLESAMPLE argument sees it. left is the level as a LATERAL subquery or a function in FROM sees it
+// before the first item, and each item adds itself to it. names gets the name by which a query can
+// qualify a column of each item, with whether that item holds each column.
+func (use *nameUse) fromList(items []*pgquery.Node, outer, base, left *frame, scope *withScope, names map[string]bool) bool {
 	reads := false
-	left := base
 	for _, item := range items {
 		reads = use.item(item, outer, base, left, scope, names) || reads
-		left = &frame{outer: outer, reads: base.reads || reads, items: true, names: names}
+		left = &frame{outer: outer, reads: left.reads || reads, items: true, names: names}
 	}
 	return reads
 }
 
-// item visits a FROM item, as a subquery in it sees frame base, and a LATERAL subquery or a function
-// in it sees frame left, and reports whether it holds each column of the table.
+// item visits a FROM item, as a subquery or a TABLESAMPLE argument in it sees frame base, and a LATERAL
+// subquery or a function in it sees frame left, and reports whether it holds each column of the table.
 func (use *nameUse) item(node *pgquery.Node, outer, base, left *frame, scope *withScope, names map[string]bool) bool {
 	switch {
 	case node.GetRangeVar() != nil:
@@ -985,7 +986,7 @@ func (use *nameUse) item(node *pgquery.Node, outer, base, left *frame, scope *wi
 		return reads
 	case node.GetRangeTableSample() != nil:
 		sample := node.GetRangeTableSample()
-		use.exprs(append(slices.Clone(sample.GetArgs()), sample.GetRepeatable()), left, scope)
+		use.exprs(append(slices.Clone(sample.GetArgs()), sample.GetRepeatable()), base, scope)
 		return use.item(sample.GetRelation(), outer, base, left, scope, names)
 	case node.GetRangeSubselect() != nil:
 		sub := node.GetRangeSubselect()
@@ -1032,27 +1033,30 @@ func (use *nameUse) readsRelation(name *pgquery.RangeVar, scope *withScope) bool
 	return namesTable(name, use.table)
 }
 
-// updateStmt visits an UPDATE. Its SET, WHERE and RETURNING clauses see its target and its FROM items,
-// and a subquery in its FROM sees its target.
+// updateStmt visits an UPDATE. Its SET, WHERE and RETURNING clauses see its target and its FROM items;
+// in its FROM, a LATERAL subquery or a function sees its target, and a subquery does not.
 func (use *nameUse) updateStmt(stmt *pgquery.UpdateStmt, outer *frame, scope *withScope) bool {
 	scope = use.with(stmt.GetWithClause(), outer, scope)
 	return use.modify(stmt.GetRelation(), stmt.GetFromClause(), outer, scope, append(slices.Clone(stmt.GetTargetList()), stmt.GetWhereClause()), stmt.GetReturningList())
 }
 
-// deleteStmt visits a DELETE. Its WHERE and RETURNING clauses see its target and its USING items, and
-// a subquery in its USING sees its target.
+// deleteStmt visits a DELETE. Its WHERE and RETURNING clauses see its target and its USING items; in
+// its USING, a LATERAL subquery or a function sees its target, and a subquery does not.
 func (use *nameUse) deleteStmt(stmt *pgquery.DeleteStmt, outer *frame, scope *withScope) bool {
 	scope = use.with(stmt.GetWithClause(), outer, scope)
 	return use.modify(stmt.GetRelation(), stmt.GetUsingClause(), outer, scope, []*pgquery.Node{stmt.GetWhereClause()}, stmt.GetReturningList())
 }
 
 // modify visits the target, the FROM or USING items and the clauses of an UPDATE or DELETE, and reports
-// whether its RETURNING list holds each column of the table.
+// whether its RETURNING list holds each column of the table. A LATERAL subquery or a function in FROM
+// or USING sees the target, where PostgreSQL fails on a name that the target has ("invalid reference to
+// FROM-clause entry"); a subquery or a TABLESAMPLE argument there does not see it.
 func (use *nameUse) modify(target *pgquery.RangeVar, from []*pgquery.Node, outer *frame, scope *withScope, clauses, returning []*pgquery.Node) bool {
 	reads := namesTable(target, use.table)
 	name := cmp.Or(target.GetAlias().GetAliasname(), target.GetRelname())
 	names := map[string]bool{name: reads}
-	reads = use.fromList(from, outer, &frame{outer: outer, reads: reads, items: true, names: map[string]bool{name: reads}}, scope, names) || reads
+	lateral := &frame{outer: outer, reads: reads, items: true, names: map[string]bool{name: reads}}
+	reads = use.fromList(from, outer, &frame{outer: outer}, lateral, scope, names) || reads
 	level := &frame{outer: outer, reads: reads, items: true, names: names}
 	use.exprs(clauses, level, scope)
 	use.exprs(returning, level, scope)
