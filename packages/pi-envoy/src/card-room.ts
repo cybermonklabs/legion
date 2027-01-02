@@ -47,7 +47,7 @@ function cutAtLine(text: string, max: number): string {
   if (bytes.length <= max) return text;
   if (max <= 0) return "";
   const line = bytes.lastIndexOf(0x0a, max - 1);
-  if (line >= 0) return bytes.subarray(0, line + 1).toString();
+  if (line >= max / 2) return bytes.subarray(0, line + 1).toString();
   let end = max - 1;
   while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end -= 1;
   return `${bytes.subarray(0, end).toString()}\n`;

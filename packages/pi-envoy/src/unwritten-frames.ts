@@ -763,7 +763,7 @@ export class UnwrittenFrames {
 
   #handWaiting(): void {
     const sessionID = this.#host.sessionID();
-    if (!this.#host.hostIsOn(sessionID) || this.#host.admitsTurns?.() === false) return;
+    if (this.#host.admitsTurns?.() === false) return;
     for (const card of [...this.#cards]) {
       if (card.sessionID !== sessionID || card.handedAt !== undefined || !mayWait(card)) continue;
       if (card.stop !== undefined || card.isStopped) continue;

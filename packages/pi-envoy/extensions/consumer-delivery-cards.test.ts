@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { legacyDispatchIssueSubject } from "@legion/contracts";
 import { until } from "@legion/test-fixtures/wait";
 import type { logger } from "@oh-my-pi/pi-utils";
@@ -260,7 +261,7 @@ describe("consumer delivery", () => {
 
   // If this test fails because it is brittle, delete it.
   test(
-    "a message whose payload is nested 9,999 deep is shown as its text, taken, and logged once with its id",
+    "a message whose payload is nested 9,999 deep is shown as its text in a stub, taken, and logged once with its id",
     inRow(async () => {
       const warnings: { readonly message: string; readonly context?: unknown }[] = [];
       const stopSink = rowLogSink((entry) => {
@@ -281,9 +282,15 @@ describe("consumer delivery", () => {
           );
 
           expect(session.replies(inbox)).toEqual(["received", "done"]);
-          expect(session.cards("evt-deep").map((card) => card.content)).toEqual([
-            expect.stringContaining(`\n  message: ${JSON.stringify(nested)}`),
-          ]);
+          const shown = session.cards("evt-deep").map((card) => card.content);
+          expect(shown).toEqual([expect.stringContaining(`\n  message: "{\\"a\\":{\\"a\\":`)]);
+          const stub = String(shown[0]);
+          expect(Buffer.byteLength(stub)).toBeLessThanOrEqual(2_048);
+          const kept = /the whole card is in (\S+)\]$/.exec(stub)?.[1];
+          expect(kept).toBeDefined();
+          expect(readFileSync(kept ?? "", "utf8")).toContain(
+            `\n  message: ${JSON.stringify(nested)}`
+          );
           expect(warnings.filter(({ message }) => message.includes("shown as its text"))).toEqual([
             {
               message:
