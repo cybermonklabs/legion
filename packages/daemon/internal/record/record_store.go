@@ -124,6 +124,7 @@ type Store interface {
 
 	DispatchClaim(ctx context.Context, tx pgx.Tx, key string) (string, error)
 
+	NoteDispatchApplied(ctx context.Context, tx pgx.Tx, key, project string, seq int64) error
 	DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key string) (int64, error)
 	DispatchIssuesApplied(ctx context.Context, tx pgx.Tx, keys []string) (map[string]int64, error)
 	Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error)
