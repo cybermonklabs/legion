@@ -1412,7 +1412,7 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 		{"a keyword-only search", "pi-envoy/1.4.0 (steps-keywords-only)", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}},
 			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, "bm25_read", searchkit.SearchStepPageForTest, searchkit.SearchStepCountForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, core.AsOfParameter: {cut.String()}},
-			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepPageForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
+			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepSecondConn, searchkit.SearchStepPageForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"a search by meaning at a cut", "dispatch/1.4.0 (steps-meaning-at-a-cut)", url.Values{"q": {"lighthouse"}, core.AsOfParameter: {cut.String()}},
 			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepEmbedForTest, searchkit.SearchStepSecondConn, searchkit.SearchStepWordsRead, searchkit.SearchStepEmbedWait,
 				searchkit.SearchStepPageForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
@@ -1422,7 +1422,7 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepPageForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"documents and comments alone at a cut", "dispatch/1.4.0 (steps-documents-comments-at-a-cut)",
 			url.Values{"q": {"keeper"}, "kind": {"document", "comment"}, core.AsOfParameter: {cut.String()}},
-			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepPageForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
+			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepSecondConn, searchkit.SearchStepPageForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"a query of no lexeme", "Bun/1.3.0", url.Values{"q": {"the of"}},
 			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest}},
 	} {
@@ -1476,6 +1476,7 @@ func TestASearchRecordNamesTheReadAfterThePageThatFailed(t *testing.T) {
 	t.Parallel()
 	hook := &endsTheConnectionOf{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: hook})
+	*api.ServerSearchBesideWaitForTest(served) = apitest.PastTheRun
 	issue := apitest.CreateInteractionIssue(t, handler, "STEPS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	id := apitest.CreateSearchAsk(t, handler, issue.Key, "Which sextant mirror?", "Silver")
 	apitest.AnswerSearchAsk(t, handler, id, map[string]any{"text": "Keep the silver."})

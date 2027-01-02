@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A search for words alone at a past time (`keywords_only`, or kinds that have no vectors) now ranks
+  its documents on a second connection while its first connection ranks the other kinds, as a search
+  by meaning does, where the pool has a connection that is free at once. Its answers are the same. Its
+  search record now holds the step `second_connection`, and `words_read` where it got that connection.
+time: 2027-01-02T05:30:00Z
+custom:
+  Issue: INFRA-7377

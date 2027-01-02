@@ -14,12 +14,25 @@ import (
 
 const meaningArmsExportSQL = `select pg_export_snapshot()`
 
-const meaningArmsExportFailedLine = "dispatch search: exporting the meaning transaction's snapshot failed, so the search began again and reads on its own connection"
+const meaningArmsExportFailedLine = "dispatch search: exporting the search transaction's snapshot failed, so the search began again and reads on its own connection"
 
 const MeaningVectorsMovedFailedLine = "dispatch search: reading whether meaning vectors moved while the search ran failed, so its page is marked degraded"
 
 func (s *Server) beginMeaningSearch(ctx context.Context, parameters SearchParameters, left func() time.Duration, beside bool) (pgx.Tx, string, error) {
-	tx, err := s.BeginMeaningRead(ctx, parameters, left())
+	return s.beginToShare(ctx, parameters, beside, func() (pgx.Tx, error) { return s.BeginMeaningRead(ctx, parameters, left()) })
+}
+
+func (s *Server) beginKeywordSearch(ctx context.Context, parameters SearchParameters, bound time.Duration, beside bool) (pgx.Tx, string, error) {
+	return s.beginToShare(ctx, parameters, beside, func() (pgx.Tx, error) {
+		if beside {
+			return s.BeginSearchScan(ctx, searchSharedKeywordScan(bound), bound)
+		}
+		return s.BeginKeywordRead(ctx, parameters, bound)
+	})
+}
+
+func (s *Server) beginToShare(ctx context.Context, parameters SearchParameters, beside bool, begin func() (pgx.Tx, error)) (pgx.Tx, string, error) {
+	tx, err := begin()
 	if err != nil || !beside {
 		return tx, "", err
 	}
@@ -31,7 +44,7 @@ func (s *Server) beginMeaningSearch(ctx context.Context, parameters SearchParame
 	if ctx.Err() == nil {
 		slog.WarnContext(ctx, meaningArmsExportFailedLine, "error", err, "search_key", parameters.LogKey)
 	}
-	tx, err = s.BeginMeaningRead(ctx, parameters, left())
+	tx, err = begin()
 	return tx, "", err
 }
 
