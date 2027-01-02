@@ -3,7 +3,6 @@
 package docs
 
 import (
-	"context"
 	"fmt"
 	"runtime"
 	"strings"
@@ -101,22 +100,7 @@ func TestTheRoomOfAnEditedDocumentHoldsAboutOneCopy(t *testing.T) {
 			}
 			edit := func(from, to string) {
 				t.Helper()
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-				loaded, err := loadEdit(ctx, service, id)
-				if err != nil {
-					t.Fatalf("load an edit: %v", err)
-				}
-				if err := joinedWriteContext(loaded, service, func(joined context.Context) error {
-					if _, err := service.ApplyOps(joined, id, []model.EditOp{{Op: "replace", Find: from, With: to}}, preloadedAgent, nil); err != nil {
-						return err
-					}
-					_, err := service.SnapshotVersion(joined, id, preloadedAgent)
-					return err
-				}); err != nil {
-					t.Fatalf("edit: %v", err)
-				}
-				waitForLandedAppends(t, service, id)
+				editAndVersion(t, service, id, model.EditOp{Op: "replace", Find: from, With: to})
 			}
 			readBlocks()
 			check("after a read of its blocks")
@@ -136,7 +120,7 @@ func TestTheRoomOfAnEditedDocumentHoldsAboutOneCopy(t *testing.T) {
 			check("after a second agent's and a page's edit")
 			readBlocks()
 			check("after a second agent's and a page's edit, and a read of its blocks")
-			service.closeIdleRooms(service.roomIdleClock.Now().Add(keptTreeAfterEdit))
+			service.closeIdleRooms(service.roomIdleClock.Now().Add(keptTreeAfterUse))
 			readBlocks()
 			check("after a read of its blocks with the tree gone")
 			if problem := roomTreeProblem(live, rendering); problem != "" {

@@ -109,7 +109,7 @@ func openRoomWithTreeTo(t *testing.T, markdown string, logger *slog.Logger) (*Se
 }
 
 func keepTree(live *crdt.Doc, rendering *roomRendering) {
-	live.View(func(*crdt.ApplyView) { rendering.keptTree(time.Now()) })
+	live.View(func(*crdt.ApplyView) { rendering.keptTree() })
 }
 
 func TestThePanicOfACommitNoteForgetsTheRoomsTree(t *testing.T) {
@@ -166,13 +166,39 @@ func TestAnEditReadsOnlyTheBlocksThatChangedSinceTheLast(t *testing.T) {
 	}
 }
 
-func TestARoomKeepsATreeOnlyWhileAgentsEdit(t *testing.T) {
-	t.Parallel()
-	service, _, _, artifactID := newPreloadService(t, stormDocument())
-	holdRoomsResident(t, service)
-	if err := service.warmLiveDocument(t.Context(), artifactID); err != nil {
-		t.Fatalf("open the document: %v", err)
+func editAndVersion(t *testing.T, service *Service, artifactID string, op model.EditOp) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	loaded, err := loadEdit(ctx, service, artifactID)
+	if err != nil {
+		t.Fatalf("load the edit: %v", err)
 	}
+	writeAndVersion(t, loaded, service, artifactID, op)
+}
+
+func writeAndVersion(t *testing.T, loaded context.Context, service *Service, artifactID string, op model.EditOp) {
+	t.Helper()
+	if err := joinedWriteContext(loaded, service, func(joined context.Context) error {
+		if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{op}, preloadedAgent, nil); err != nil {
+			return err
+		}
+		_, err := service.SnapshotVersion(joined, artifactID, preloadedAgent)
+		return err
+	}); err != nil {
+		t.Fatalf("edit: %v", err)
+	}
+	waitForLandedAppends(t, service, artifactID)
+}
+
+func TestARoomKeepsItsTreeFiveMinutesAfterTheLastUse(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	service, idle := newIdleClockService(t, database)
+	holdRoomsResident(t, service)
+	seedServiceText(t, service, artifactID, stormDocument())
+	bob := newRoomPeer(t, service, artifactID, 1, reuseBob, nil)
 	live := service.srv.GetDoc(artifactID)
 	rendering := service.renderingOf(live)
 	check := func(when string, wantTree, wantAnswer bool) {
@@ -186,11 +212,8 @@ func TestARoomKeepsATreeOnlyWhileAgentsEdit(t *testing.T) {
 		if wantTree != (kept > 0) {
 			t.Errorf("%s, the room keeps %d blocks of its tree, want some: %t", when, kept, wantTree)
 		}
-		rendering.resident.mu.Lock()
-		answered := rendering.resident.entry != nil
-		rendering.resident.mu.Unlock()
-		if answered != wantAnswer {
-			t.Errorf("%s, the room keeps the answer of a read: %t, want %t", when, answered, wantAnswer)
+		if answers := residentEntryHeld(t, service, live); answers != wantAnswer {
+			t.Errorf("%s, the room keeps the answer of a read: %t, want %t", when, answers, wantAnswer)
 		}
 		if problem := roomTreeProblem(live, rendering); problem != "" {
 			t.Errorf("%s, %s", when, problem)
@@ -208,37 +231,83 @@ func TestARoomKeepsATreeOnlyWhileAgentsEdit(t *testing.T) {
 		}
 		return answer{markdown, blocks}
 	}
-	loadAnEdit := func() {
+	storedText := func() {
 		t.Helper()
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		if _, err := loadEdit(ctx, service, artifactID); err != nil {
-			t.Fatalf("load an edit: %v", err)
+		builds := service.ResidentReadBuildsForTest()
+		if _, _, err := service.TextWithToken(t.Context(), artifactID); err != nil {
+			t.Fatalf("read the text: %v", err)
+		}
+		if service.ResidentReadBuildsForTest() != builds {
+			t.Fatal("the stored version did not answer the read of the text")
 		}
 	}
-	check("after its load", false, false)
+	edit := func(from, to string) func() {
+		return func() {
+			t.Helper()
+			editAndVersion(t, service, artifactID, model.EditOp{Op: "replace", Find: from, With: to})
+		}
+	}
+	idle.Advance(keptTreeAfterUse)
+	check("five minutes after it was written", false, false)
+	edit("Paragraph 1 opens", "Paragraph 1 starts")()
+	check("after an agent's edit", true, false)
+	idle.Advance(keptTreeAfterUse)
+	check("five minutes after the edit", false, false)
+	storedText()
+	check("after a text that the stored version answers", false, false)
 	before := read()
-	check("after a read", false, true)
-	loadAnEdit()
-	check("after an agent's copy", true, false)
+	check("after a read of the blocks", true, true)
+	for name, use := range map[string]func(){
+		"a repeated read of the blocks":          func() { read() },
+		"a text that the stored version answers": storedText,
+	} {
+		idle.Advance(keptTreeAfterUse - time.Minute)
+		use()
+		idle.Advance(keptTreeAfterUse - time.Minute)
+		check("four minutes after "+name, true, true)
+	}
 	if during := read(); !reflect.DeepEqual(during, before) {
-		t.Error("the tree answers a read otherwise than the document")
+		t.Error("a repeated read answers otherwise than the first")
 	}
-	check("after a read beside the tree", true, false)
-	bob := newRoomPeer(t, service, artifactID, 1, reuseBob, nil)
-	typed := bob.text("Paragraph 1 opens")
+	typed := bob.text("Paragraph 2 opens")
 	bob.send(func(txn *crdt.Transaction) { typed.Insert(txn, 0, "New ", nil) })
-	typedIn := read()
 	check("after a page typed", true, false)
-	edited := service.roomIdleClock.Now()
-	service.closeIdleRooms(edited.Add(keptTreeAfterEdit / 2))
-	check("half the time after the edit", true, false)
-	service.closeIdleRooms(edited.Add(keptTreeAfterEdit))
-	check("the time after the edit", false, false)
-	if after := read(); !reflect.DeepEqual(after, typedIn) || !strings.Contains(after.markdown, "New Paragraph 1 opens") {
-		t.Error("the tree answered a read after a page typed otherwise than the document")
+	beside := read()
+	check("after a read that follows the typing", true, true)
+	idle.Advance(keptTreeAfterUse)
+	check("five minutes after that read", false, false)
+	if anew := read(); !reflect.DeepEqual(anew, beside) || !strings.Contains(anew.markdown, "New Paragraph 2 opens") {
+		t.Error("a read that took the kept blocks answers otherwise than one that read them all")
 	}
-	check("after a read with the tree gone", false, true)
+	idle.Advance(keptTreeAfterUse - time.Minute)
+	edit("Paragraph 3 opens", "Paragraph 3 starts")()
+	idle.Advance(keptTreeAfterUse - time.Minute)
+	check("four minutes after an edit that follows a read", true, false)
+}
+
+func TestAReadAnswersABlockThatTheRoomCannotKeep(t *testing.T) {
+	t.Parallel()
+	service, artifactID, live, rendering := openRoomWithTree(t, "# First\n\nWords to type into.\n\nMore words.\n")
+	bob := newRoomPeer(t, service, artifactID, 1, reuseBob, nil)
+	paragraph := bob.fragment.Children()[1].(*crdt.YXmlElement)
+	bob.send(func(txn *crdt.Transaction) {
+		beside := crdt.NewYXmlText()
+		paragraph.InsertText(txn, 1, beside)
+		beside.Insert(txn, 0, " And words beside them.", nil)
+	})
+	markdown, _, err := service.TextWithBlocks(t.Context(), artifactID)
+	if err != nil {
+		t.Fatalf("read the blocks: %v", err)
+	}
+	if want := "Words to type into. And words beside them."; !strings.Contains(markdown, want) {
+		t.Errorf("the read answers %q, want it to hold %q", markdown, want)
+	}
+	if kept := keptNodes(live, rendering); kept[0] == nil || kept[1] != nil || kept[2] == nil {
+		t.Errorf("the room keeps the blocks %v, want all but the one with two texts side by side", kept)
+	}
+	if problem := roomTreeProblem(live, rendering); problem != "" {
+		t.Error(problem)
+	}
 }
 
 func TestAnOperationWritesInNoBlockThatTheRoomKeeps(t *testing.T) {
@@ -305,19 +374,7 @@ func TestAnOperationWritesInNoBlockThatTheRoomKeeps(t *testing.T) {
 				}
 				copied[at] = node.Clone()
 			}
-			ctx, err := loadEdit(t.Context(), service, artifactID)
-			if err != nil {
-				t.Fatalf("load the edit: %v", err)
-			}
-			if err := joinedWriteContext(ctx, service, func(joined context.Context) error {
-				if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{edit.op()}, preloadedAgent, nil); err != nil {
-					return err
-				}
-				_, err := service.SnapshotVersion(joined, artifactID, preloadedAgent)
-				return err
-			}); err != nil {
-				t.Fatalf("edit: %v", err)
-			}
+			editAndVersion(t, service, artifactID, edit.op())
 			for at, node := range held {
 				if !sameEncodedNode(node, copied[at]) {
 					t.Errorf("the edit wrote in block %d, which the room kept before it", at)

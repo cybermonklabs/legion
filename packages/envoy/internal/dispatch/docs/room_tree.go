@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-const keptTreeAfterEdit = 5 * time.Minute
+const keptTreeAfterUse = 5 * time.Minute
 
 type roomTree struct {
 	mu     sync.Mutex
@@ -24,10 +24,10 @@ type keptBlocks struct {
 	nodes  []*pmdoc.Node
 }
 
-func (r *roomRendering) keptTree(used time.Time) keptBlocks {
+func (r *roomRendering) keptTree() keptBlocks {
 	r.tree.mu.Lock()
 	defer r.tree.mu.Unlock()
-	r.tree.used = used
+	r.tree.used = r.clock.Now()
 	r.readMissingBlocks()
 	return r.standingBlocks()
 }
@@ -36,6 +36,14 @@ func (r *roomRendering) standingTree() keptBlocks {
 	r.tree.mu.Lock()
 	defer r.tree.mu.Unlock()
 	return r.standingBlocks()
+}
+
+func (r *roomRendering) renewTree() {
+	r.tree.mu.Lock()
+	defer r.tree.mu.Unlock()
+	if !r.tree.used.IsZero() {
+		r.tree.used = r.clock.Now()
+	}
 }
 
 func (r *roomRendering) standingBlocks() keptBlocks {
@@ -47,13 +55,7 @@ func (r *roomRendering) standingBlocks() keptBlocks {
 }
 
 func (r *roomRendering) documentOfTree(schema pmdoc.Schema) *pmdoc.Node {
-	r.tree.mu.Lock()
-	defer r.tree.mu.Unlock()
-	if r.tree.used.IsZero() {
-		return nil
-	}
-	r.readMissingBlocks()
-	kept := r.standingBlocks()
+	kept := r.keptTree()
 	if kept.schema != schema || slices.Contains(kept.nodes, nil) {
 		return nil
 	}
@@ -75,6 +77,7 @@ func (r *roomRendering) endTree() {
 	r.forgetBlocks()
 	r.resident.mu.Lock()
 	defer r.resident.mu.Unlock()
+	r.resident.entry, r.resident.flight = nil, nil
 	r.chargeTreeLocked()
 }
 
@@ -84,7 +87,7 @@ func (s *Service) dropUnusedTree(room string, now time.Time) {
 		return
 	}
 	if rendering := s.renderingOf(live); rendering != nil {
-		rendering.dropTree(live, now.Add(-keptTreeAfterEdit))
+		rendering.dropTree(live, now.Add(-keptTreeAfterUse))
 	}
 }
 
@@ -103,13 +106,13 @@ func (r *roomRendering) readMissingBlocks() {
 	if len(missing) == 0 {
 		return
 	}
+	r.paths.treeBlockReads.Add(uint64(len(missing)))
 	for at, node := range pmdoc.ReadKeptBlocks(r.tree.schema, elements) {
 		r.blocks[missing[at]].tree = node
 		r.tree.weight += treeWeight(node)
 	}
 	r.resident.mu.Lock()
 	defer r.resident.mu.Unlock()
-	r.resident.entry = nil
 	r.chargeTreeLocked()
 }
 

@@ -933,10 +933,13 @@ The six share one module, which pins their dependency versions, and one image; t
   The last steps of a `replace` by blocks (`settleBlockReplacement` in `docs/edits.go`) alone are given a tree that shares blocks with the one before it.
   They write only into blocks that the replacement made anew, whose kept answers they drop, and into copies of the blocks that hold an id which they look up, since a document can hold an id twice.
 
-- An open document keeps its tree while agents edit it: each top-level block holds the node that was last read of it (`roomBlock`, `internal/dispatch/docs/room_tree.go`).
-  The first agent's edit reads the whole tree, a commit drops the node of each block that it touched, and the next use reads the missing nodes under the document's lock.
-  The pass that closes unused documents drops the tree five minutes after the last agent's edit began, so a document that is only read holds none.
-  While the tree stands it answers a read of the blocks, and the document keeps no answer of its own beside it (`roomRendering.documentOfTree`).
+- An open document keeps its tree while it is in use: each top-level block holds the node that was last read of it (`roomBlock`, `internal/dispatch/docs/room_tree.go`).
+  An agent's edit uses it, and so does each read that the stored version does not answer: of the blocks, of a block's path, and of a text after a change (`roomRendering.residentRead`).
+  The first use reads the whole tree, a commit drops the node of each block that it touched, and the next use reads the missing nodes under the document's lock.
+  Each use counts five minutes anew, and so does a text that the stored version answers, which begins no tree.
+  After them the pass that closes unused documents drops the tree, so a document that a page only shows holds none.
+  Beside the tree the document keeps the last answer until the next change: its blocks and their tokens.
+  A block's path is found in the tree (`Service.BlockPath`).
   The nodes stand in the list of blocks that each commit brings up to date, so no second list can fall behind the document.
   All are dropped where the note of a commit fails, where that list is made anew, and where the process serves another block schema.
   Every edit of the document takes the same nodes, also at the same time, so the rule above holds for each of them.

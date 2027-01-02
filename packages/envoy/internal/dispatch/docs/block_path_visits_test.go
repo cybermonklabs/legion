@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestBlockPathAnswersAResidentRoomFromItsReadWithoutWalkingItsTree(t *testing.T) {
+func TestBlockPathAnswersAResidentRoomFromTheTreeThatItKeeps(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	service, id := newResidentReadService(t, proseFixture100KiB(t))
@@ -49,8 +49,8 @@ func TestBlockPathAnswersAResidentRoomFromItsReadWithoutWalkingItsTree(t *testin
 			if err != nil || !reflect.DeepEqual(got, modelBlockPath(want)) {
 				t.Fatalf("moved=%t %s: BlockPath = %+v (%v), want %+v", moved, shape, got, err, want)
 			}
-			if built, walked := service.ResidentReadBuildsForTest()-builds, service.BlockPathWalksForTest()-walks; built != 0 || walked != 0 {
-				t.Errorf("moved=%t %s: BlockPath built %d reads and walked the tree %d times, want 0 and 0: the room's read holds the path", moved, shape, built, walked)
+			if built, walked := service.ResidentReadBuildsForTest()-builds, service.BlockPathWalksForTest()-walks; built != 0 || walked != 1 {
+				t.Errorf("moved=%t %s: BlockPath built %d reads and walked the tree %d times, want 0 and 1: the room keeps the tree of its last read", moved, shape, built, walked)
 			}
 		}
 	}

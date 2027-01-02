@@ -985,7 +985,7 @@ func (s *Service) NoteReusedForTest() int64 {
 }
 
 // ResidentEntryHoldsTreeForTest reports whether artifactID's resident room's cached read entry
-// keeps a document tree, and whether that entry records holdsAsk.
+// keeps a document tree beside the one that the room keeps, and whether that entry records holdsAsk.
 func (s *Service) ResidentEntryHoldsTreeForTest(artifactID string) (holdsTree, holdsAsk bool) {
 	_, rendering, err := s.residentRendering(context.Background(), artifactID)
 	if err != nil || rendering == nil {
@@ -997,7 +997,12 @@ func (s *Service) ResidentEntryHoldsTreeForTest(artifactID string) (holdsTree, h
 	if entry == nil {
 		return false, false
 	}
-	return entry.tree != nil, entry.holdsAsk
+	for index, block := range rendering.standingTree().nodes {
+		if entry.tree.Children[index] != block {
+			return true, entry.holdsAsk
+		}
+	}
+	return false, entry.holdsAsk
 }
 
 // RoomLogHoldsBaseForTest runs artifactID's resident room's own drain of its update log under

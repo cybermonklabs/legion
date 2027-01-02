@@ -93,12 +93,11 @@ type documentReadMode uint8
 const (
 	readTreeOnly documentReadMode = iota
 	readRendered
-	readRenderedWithAsks
 	readCommitted
 )
 
 func (mode documentReadMode) holdsCommittedWrites() bool {
-	return mode == readCommitted || mode == readRenderedWithAsks
+	return mode == readCommitted
 }
 
 func (s *Service) readDocument(ctx context.Context, artifactID string) (*documentRead, *pmdoc.Node, error) {
@@ -147,7 +146,7 @@ func (s *Service) heldDocument(ctx context.Context, artifactID string, mode docu
 	}
 	if mode != readTreeOnly {
 		if rendering := s.renderingOf(live); rendering != nil {
-			read, tree, err := rendering.residentRead(ctx, live, mode == readRenderedWithAsks)
+			read, tree, err := rendering.residentRead(ctx, live)
 			return read, tree, true, err
 		}
 	}
@@ -346,12 +345,15 @@ func (s *Service) BlockPath(ctx context.Context, artifactID, blockID string) (mo
 	if err != nil {
 		return model.BlockPath{}, err
 	}
-	if read != nil {
+	if read != nil && read.paths != nil {
 		path, ok := read.paths[blockID]
 		if !ok {
 			return model.BlockPath{}, fmt.Errorf("%w: block %q", pmdoc.ErrTargetNotFound, blockID)
 		}
 		return modelBlockPath(path), nil
+	}
+	if read != nil {
+		tree = read.tree
 	}
 	if tree == nil {
 		return model.BlockPath{}, fmt.Errorf("%w: block %q", pmdoc.ErrTargetNotFound, blockID)

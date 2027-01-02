@@ -14,6 +14,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -45,6 +46,7 @@ type roomRendering struct {
 	paths  *renderPathCounts
 	hooks  *commitHooks
 	logger *slog.Logger
+	clock  clock.Clock
 }
 
 type schemaVerdict int32
@@ -151,6 +153,7 @@ type renderPathCounts struct {
 	residentReadBuilds atomic.Uint64
 	residentReadJoins  atomic.Uint64
 	blockPathWalks     atomic.Uint64
+	treeBlockReads     atomic.Uint64
 }
 
 const maxTouchedBlocks = 64
@@ -794,7 +797,7 @@ type pointRead struct {
 
 func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, load *residentLoad, loaded *layoutRendering, blocks []roomBlock, renderErr error, schema pmdoc.Schema) *roomRendering {
 	fragment := live.GetXmlFragment(fragmentName)
-	rendering := &roomRendering{room: room, log: log, fragment: fragment, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger}
+	rendering := &roomRendering{room: room, log: log, fragment: fragment, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger, clock: s.roomIdleClock}
 	rendering.chargeKept = func(kept int64) { s.chargeKept(load, kept) }
 	rendering.rendering, rendering.resident.rendering = loaded, loaded
 	switch {

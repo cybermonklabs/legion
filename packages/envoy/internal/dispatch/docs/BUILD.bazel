@@ -952,6 +952,7 @@ go_test(
         "room_sync_lane_test.go",
         "room_sync_lanes_test.go",
         "room_sync_test.go",
+        "room_tree_cost_test.go",
         "room_tree_heap_test.go",
         "room_tree_test.go",
         "room_tx_end_test.go",
