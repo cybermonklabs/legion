@@ -484,7 +484,9 @@ func TestBuildTimeFromFile(t *testing.T) {
 	})
 }
 
-func serveBuildTimeStagings(w http.ResponseWriter, fixture map[string]any, day string) {
+func serveBuildTimeStagings(t *testing.T, w http.ResponseWriter, r *http.Request, fixture map[string]any) {
+	t.Helper()
+	day := r.URL.Query().Get("day")
 	stagings := []any{}
 	for _, item := range buildStagings(fixture) {
 		s := item.(map[string]any)
@@ -523,7 +525,7 @@ func serveBuildTimeStagings(w http.ResponseWriter, fixture map[string]any, day s
 		}
 		stagings = append(stagings, row)
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"stagings": stagings})
+	serveList(t, w, r, stagings)
 }
 
 // servedBuildRun is a recorded launch as Dispatch's staging route serves it.
@@ -556,13 +558,14 @@ func TestBuildTimeLiveReadsTheJournalActivityAndAuditLog(t *testing.T) {
 	var days []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/v2/merge-bot/staging":
+		case "/api/internal/merge-bot/staging":
 			if r.URL.Query().Get("repo") != "acme/widgets" || r.URL.Query().Get("by") != "" {
 				t.Errorf("stagings read as %s", r.URL.RawQuery)
 			}
-			day := r.URL.Query().Get("day")
-			days = append(days, day)
-			serveBuildTimeStagings(w, fixture, day)
+			if r.URL.Query().Get("page_token") == "" {
+				days = append(days, r.URL.Query().Get("day"))
+			}
+			serveBuildTimeStagings(t, w, r, fixture)
 		case "/repos/acme/widgets/activity":
 			activity := append([]any{
 				map[string]any{"id": 1, "ref": "refs/heads/automation/merge-bot/c3000001/1", "timestamp": "2026-12-15T12:00:00Z", "activity_type": "branch_creation"},
@@ -632,8 +635,8 @@ func TestBuildTimeLiveReadOfAnOpenWindowIsUnknown(t *testing.T) {
 	fixture := readFixture[map[string]any](t, "build-time", "week")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/v2/merge-bot/staging":
-			serveBuildTimeStagings(w, fixture, r.URL.Query().Get("day"))
+		case "/api/internal/merge-bot/staging":
+			serveBuildTimeStagings(t, w, r, fixture)
 		case "/repos/acme/widgets/activity":
 			activity := append(slices.Clone(fixture["activity"].([]any)),
 				map[string]any{"id": 3, "ref": "refs/heads/main", "timestamp": "2026-12-08T20:00:00Z", "activity_type": "push"})
@@ -701,8 +704,8 @@ func TestBuildTimeActivityPagesStayOnTheGitHubOrigin(t *testing.T) {
 			defer other.Close()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
-				case "/api/v2/merge-bot/staging":
-					serveBuildTimeStagings(w, fixture, r.URL.Query().Get("day"))
+				case "/api/internal/merge-bot/staging":
+					serveBuildTimeStagings(t, w, r, fixture)
 				case "/repos/acme/widgets/activity":
 					if r.Header.Get("Authorization") != "Bearer "+token {
 						t.Error("the GitHub origin did not receive the placeholder credential")

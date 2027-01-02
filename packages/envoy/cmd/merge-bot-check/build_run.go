@@ -907,9 +907,6 @@ func (c *apiClient) landedCommit(ctx context.Context, repo string, s *buildStagi
 		if err := c.dispatchGet(ctx, "journal", repo, date, &journal); err != nil {
 			return nil, err
 		}
-		if journal.Rows == nil {
-			return nil, fmt.Errorf("the merge journal of %s lists no entries", date)
-		}
 		for i, row := range journal.Rows {
 			if row.Staging == s.ID && row.receipt() && len(row.Layers) > 0 && (last == nil || row.ConfirmedAt.After(*last.ConfirmedAt)) {
 				last = &journal.Rows[i]

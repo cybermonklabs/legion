@@ -523,8 +523,8 @@ func TestAuditLogReadEndsAtItsDeadline(t *testing.T) {
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/v2/merge-bot/staging":
-			_ = json.NewEncoder(w).Encode(map[string]any{"stagings": []any{}})
+		case "/api/internal/merge-bot/staging":
+			serveList(t, w, r, []any{})
 		case "/repos/acme/widgets/activity":
 			_ = json.NewEncoder(w).Encode([]any{map[string]any{"id": 1, "ref": "refs/heads/main", "timestamp": "2026-12-01T00:00:00Z", "activity_type": "push"}})
 		default:

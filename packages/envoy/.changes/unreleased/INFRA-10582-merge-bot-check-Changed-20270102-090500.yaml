@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `merge-bot-check` reads its lists from Dispatch at `/api/internal`, page by page, until no page follows: the merge bot's stagings,
+  groups, journal and target reports, the merge window's decisions, and the changes of design gates, plans and acceptance runs. A
+  read whose pages do not hold every row of the day fails by name. Its records keep their form, so `--from-file` replays the old ones.
+time: 2027-01-02T09:05:00Z
+custom:
+  Issue: INFRA-10582

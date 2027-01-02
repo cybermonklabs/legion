@@ -335,20 +335,20 @@ func readTargetReports(source string, raw []byte) ([]dispatchTargetBatch, gaps) 
 	return reports.Batches, g
 }
 
-// dispatchRaw reads a Dispatch route and keeps the bytes. A record of the bytes holds what the
-// read saw, so the strict decode happens where the verdict is made and not before the recording.
 func (c *apiClient) dispatchRaw(ctx context.Context, path string, query url.Values) (json.RawMessage, error) {
-	var raw json.RawMessage
-	err := c.dispatchRead(ctx, path, query, &raw)
-	return raw, err
+	rows, err := c.dispatchRows(ctx, "merge-bot/"+path, query)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string][]json.RawMessage{mergeBotRecords[path]: rows})
 }
 
 func (c *apiClient) dispatchDayRaw(ctx context.Context, path, repo, day string) (json.RawMessage, error) {
-	return c.dispatchRaw(ctx, "merge-bot/"+path, url.Values{"repo": {repo}, "day": {day}})
+	return c.dispatchRaw(ctx, path, url.Values{"repo": {repo}, "day": {day}})
 }
 
 func (c *apiClient) dispatchTargetReportsRaw(ctx context.Context, repo, commit string) (json.RawMessage, error) {
-	return c.dispatchRaw(ctx, "merge-bot/target-reports", url.Values{"repo": {repo}, "commit": {commit}})
+	return c.dispatchRaw(ctx, "target-reports", url.Values{"repo": {repo}, "commit": {commit}})
 }
 
 // buildExit reads a part's Bazel exit from group_exit, which holds the trimmed text of the part's

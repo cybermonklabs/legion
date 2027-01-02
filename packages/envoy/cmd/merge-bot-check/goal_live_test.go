@@ -308,7 +308,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 					}
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"items": rows, "total": len(rows), "next": nil})
-			case path == "/api/v2/merge-bot/groups":
+			case path == "/api/internal/merge-bot/groups":
 				if r.URL.Query().Get("day") <= "2026-12-07" {
 					w.WriteHeader(http.StatusGone)
 					return
@@ -319,8 +319,8 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 						groups = append(groups, g)
 					}
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"groups": groups})
-			case path == "/api/v2/merge-bot/staging":
+				serveList(t, w, r, groups)
+			case path == "/api/internal/merge-bot/staging":
 				stagings, served := []stagingRead{}, fixture.Stagings
 				if fault.buildTested {
 					served = buildStagings
@@ -330,8 +330,8 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 						stagings = append(stagings, s)
 					}
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"stagings": stagings})
-			case path == "/api/v2/merge-bot/journal":
+				serveList(t, w, r, stagings)
+			case path == "/api/internal/merge-bot/journal":
 				day := r.URL.Query().Get("day")
 				rows := []goalJournalRow{}
 				for _, row := range fixture.Journal {
@@ -343,7 +343,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 						rows = append(rows, row)
 					}
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"entries": rows})
+				serveList(t, w, r, rows)
 			case path == "/repos/acme/widgets/actions/workflows/ci.yaml/runs":
 				if fault.saturated {
 					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1000, "workflow_runs": []workflowRun{}})

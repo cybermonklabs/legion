@@ -730,7 +730,7 @@ func TestWriterLiveIntervalReadsPhaseAndActors(t *testing.T) {
 				}
 				commit, _ := strings.CutSuffix(strings.TrimPrefix(path, "/repos/acme/widgets/commits/"), "/pulls")
 				switch {
-				case path == "/api/v2/merge-bot/journal":
+				case path == "/api/internal/merge-bot/journal":
 					day := r.URL.Query().Get("day")
 					mu.Lock()
 					days[day] = true
@@ -746,7 +746,7 @@ func TestWriterLiveIntervalReadsPhaseAndActors(t *testing.T) {
 					} else if day != "2026-12-09" {
 						t.Errorf("journal read for %s, outside the interval", day)
 					}
-					reply(map[string]any{"entries": entries})
+					serveList(t, w, r, entries)
 				case path == "/repos/acme/widgets/git/ref/heads/"+widgets.Branch:
 					reply(map[string]any{"object": map[string]any{"sha": merge}})
 				case path == "/repos/acme/widgets/activity" && r.URL.Query().Get("ref") == "refs/heads/"+widgets.Branch:
@@ -946,8 +946,8 @@ func TestWriterLiveRunLineTakesTargetFromGitHub(t *testing.T) {
 					reply(map[string]any{"full_name": "acme/widgets", "default_branch": "trunk"})
 				case path == "/repos/acme/widgets/rules/branches/trunk":
 					reply(tc.rules)
-				case path == "/api/v2/merge-bot/journal" && q.Get("day") == "2026-12-09":
-					reply(map[string]any{"entries": []any{row}})
+				case path == "/api/internal/merge-bot/journal" && q.Get("day") == "2026-12-09":
+					serveList(t, w, r, []any{row})
 				case path == "/repos/acme/widgets/git/ref/heads/trunk":
 					reply(map[string]any{"object": map[string]any{"sha": merge}})
 				case path == "/repos/acme/widgets/activity" && q.Get("ref") == "refs/heads/trunk":

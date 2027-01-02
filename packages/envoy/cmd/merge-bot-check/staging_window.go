@@ -245,10 +245,6 @@ func readWindowJournal(ctx context.Context, c *apiClient, w *stagingWindowRecord
 		if err := c.dispatchGet(ctx, "staging", w.Repo, day.Format(time.DateOnly), &rows); err != nil {
 			return err
 		}
-		if rows.Stagings == nil {
-			//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
-			return fmt.Errorf("Dispatch merge-bot/staging: the answer for %s lists no stagings", day.Format(time.DateOnly))
-		}
 		for _, s := range rows.Stagings {
 			if !seen[s.ID] {
 				seen[s.ID] = true

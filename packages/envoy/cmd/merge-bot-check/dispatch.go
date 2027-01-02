@@ -5,12 +5,59 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 )
 
+const dispatchPage = "200"
+
+var mergeBotRecords = map[string]string{"staging": "stagings", "groups": "groups", "journal": "entries", "target-reports": "batches"}
+
 func (c *apiClient) dispatchGet(ctx context.Context, path, repo, day string, dst any) error {
-	return c.dispatchRead(ctx, "merge-bot/"+path, url.Values{"repo": {repo}, "day": {day}}, dst)
+	raw, err := c.dispatchDayRaw(ctx, path, repo, day)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
+		return fmt.Errorf("Dispatch merge-bot/%s: invalid JSON", path)
+	}
+	return nil
+}
+
+func (c *apiClient) dispatchRows(ctx context.Context, path string, query url.Values) ([]json.RawMessage, error) {
+	query = maps.Clone(query)
+	query.Set("limit", dispatchPage)
+	rows := []json.RawMessage{}
+	for {
+		var page struct {
+			Items []json.RawMessage `json:"items"`
+			Total *int              `json:"total"`
+			Next  *string           `json:"next"`
+		}
+		if err := c.dispatchInternalRead(ctx, path, query, &page); err != nil {
+			return nil, err
+		}
+		if page.Items == nil || page.Total == nil {
+			//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
+			return nil, fmt.Errorf("Dispatch %s: the answer holds no items list", path)
+		}
+		rows = append(rows, page.Items...)
+		if page.Next == nil {
+			if len(rows) != *page.Total {
+				//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
+				return nil, fmt.Errorf("Dispatch %s: the pages hold %d of %d rows", path, len(rows), *page.Total)
+			}
+			return rows, nil
+		}
+		next, err := url.Parse(*page.Next)
+		if err != nil || next.Path != "/api/internal/"+path || next.Query().Get("page_token") == query.Get("page_token") {
+			//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
+			return nil, fmt.Errorf("Dispatch %s: no page follows %q", path, *page.Next)
+		}
+		query = next.Query()
+	}
 }
 
 func (c *apiClient) dispatchRead(ctx context.Context, path string, query url.Values, dst any) error {

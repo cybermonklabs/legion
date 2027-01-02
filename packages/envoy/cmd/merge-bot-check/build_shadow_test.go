@@ -371,7 +371,7 @@ type shadowLive struct {
 // for pass.json's stagings, recorded by a scratch test of that head. The scratch test recorded
 // placeholder sizes and digests for the objects; each object of a push takes the size and digest of
 // the bytes the stand-in serves for it, as the bot records them. Every other byte is the handler's.
-func recordedStagingRoute(t *testing.T, stagings []shadowStaging) []byte {
+func recordedStagingRoute(t *testing.T, stagings []shadowStaging) json.RawMessage {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "build-shadow", "staging-route-5088277b.json"))
 	if err != nil {
@@ -438,13 +438,12 @@ func recordedStagingRoute(t *testing.T, stagings []shadowStaging) []byte {
 	if objects == 0 {
 		t.Fatal("the recorded answer holds no object of a push, so this stand-in serves nothing to check")
 	}
-	answer["stagings"] = mustJSON(t, answerStagings)
-	return mustJSON(t, answer)
+	return mustJSON(t, answerStagings)
 }
 
 // servedGroups answers Dispatch's groups route for day in the shape of legion#15158's handler at
 // 5088277b: each group under the day of the pass that formed it.
-func servedGroups(groups []shadowGroupMode, day string) map[string]any {
+func servedGroups(groups []shadowGroupMode, day string) []map[string]any {
 	served := []map[string]any{}
 	for _, g := range groups {
 		if g.PassAt.UTC().Format("2006-01-02") != day {
@@ -453,7 +452,7 @@ func servedGroups(groups []shadowGroupMode, day string) map[string]any {
 		served = append(served, map[string]any{"id": g.ID, "pass_at": g.PassAt, "judgement": 7, "base_sha": sha("b0b0"), "members": []any{},
 			"size": 2, "left_out": []any{}, "mode": g.Mode, "waits": nil})
 	}
-	return map[string]any{"groups": served}
+	return served
 }
 
 // newShadowLive serves build-shadow's pass.json through stand-ins for Dispatch, GitHub, the audit
@@ -495,21 +494,21 @@ func newShadowLive(t *testing.T, answer func(w http.ResponseWriter, r *http.Requ
 		q := r.URL.Query()
 		encode := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 		switch path := r.URL.Path; {
-		case path == "/api/v2/merge-bot/staging" && q.Get("repo") == "acme/widgets" && q.Get("day") == "2026-12-24":
-			_, _ = w.Write(stagings)
-		case path == "/api/v2/merge-bot/groups" && q.Get("repo") == "acme/widgets":
+		case path == "/api/internal/merge-bot/staging" && q.Get("repo") == "acme/widgets" && q.Get("day") == "2026-12-24":
+			serveList(t, w, r, stagings)
+		case path == "/api/internal/merge-bot/groups" && q.Get("repo") == "acme/widgets":
 			l.mu.Lock()
 			groups := servedGroups(l.fixture.GroupModes, q.Get("day"))
 			l.mu.Unlock()
-			encode(groups)
-		case path == "/api/v2/merge-bot/journal" && q.Get("repo") == "acme/widgets":
-			encode(map[string]any{"entries": []any{}})
-		case path == "/api/v2/merge-bot/journal" && q.Get("repo") == "acme/stack-test" && q.Get("day") == "2026-12-23":
-			encode(map[string]any{"entries": l.fixture.TestStack.Journal})
-		case path == "/api/v2/merge-bot/journal" && q.Get("repo") == "acme/stack-test":
-			encode(map[string]any{"entries": []any{}})
-		case path == "/api/v2/merge-bot/target-reports" && q.Get("repo") == "acme/widgets" && batches[q.Get("commit")] != nil:
-			encode(map[string]any{"batches": batches[q.Get("commit")]})
+			serveList(t, w, r, groups)
+		case path == "/api/internal/merge-bot/journal" && q.Get("repo") == "acme/widgets":
+			serveList(t, w, r, []any{})
+		case path == "/api/internal/merge-bot/journal" && q.Get("repo") == "acme/stack-test" && q.Get("day") == "2026-12-23":
+			serveList(t, w, r, l.fixture.TestStack.Journal)
+		case path == "/api/internal/merge-bot/journal" && q.Get("repo") == "acme/stack-test":
+			serveList(t, w, r, []any{})
+		case path == "/api/internal/merge-bot/target-reports" && q.Get("repo") == "acme/widgets" && batches[q.Get("commit")] != nil:
+			serveList(t, w, r, batches[q.Get("commit")])
 		case path == "/repos/acme/widgets/actions/runs":
 			_, _ = fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
 		case strings.HasPrefix(path, "/repos/acme/widgets/commits/") && strings.HasSuffix(path, "/check-runs") && q.Get("check_name") == "merge-bot":
@@ -570,10 +569,10 @@ func TestBuildShadowCollectsLiveEvidence(t *testing.T) {
 		t.Fatalf("live read does not pass: %q %q", out.failures, out.unknown)
 	}
 	for _, want := range []string{
-		"/api/v2/merge-bot/groups?day=2026-12-23&repo=acme%2Fwidgets",
-		"/api/v2/merge-bot/journal?day=2026-12-23&repo=acme%2Fwidgets",
-		"/api/v2/merge-bot/journal?day=2026-12-25&repo=acme%2Fwidgets",
-		"/api/v2/merge-bot/journal?day=2026-12-22&repo=acme%2Fstack-test",
+		"/api/internal/merge-bot/groups?day=2026-12-23&limit=200&repo=acme%2Fwidgets",
+		"/api/internal/merge-bot/journal?day=2026-12-23&limit=200&repo=acme%2Fwidgets",
+		"/api/internal/merge-bot/journal?day=2026-12-25&limit=200&repo=acme%2Fwidgets",
+		"/api/internal/merge-bot/journal?day=2026-12-22&limit=200&repo=acme%2Fstack-test",
 		"/repos/acme/widgets/actions/runs?branch=checks%2Fstaged-build%2F" + shadowFailed + "%2F1&page=1&per_page=100",
 		"/repos/acme/widgets/commits/" + sha("a4a4") + "/check-runs?check_name=merge-bot&filter=all&page=1&per_page=100",
 	} {
@@ -607,10 +606,10 @@ func TestBuildShadowLiveReadFailuresAreUnknown(t *testing.T) {
 		{name: "a session file with an unknown key", session: `{"passed": ["x"], "judged": true}`, want: "judged"},
 		{name: "the audit log", failOn: "logging read", want: "exit status 1"},
 		{name: "a staging without its fields", answer: func(w http.ResponseWriter, r *http.Request) bool {
-			if r.URL.Path != "/api/v2/merge-bot/staging" {
+			if r.URL.Path != "/api/internal/merge-bot/staging" {
 				return false
 			}
-			_, _ = fmt.Fprint(w, `{"stagings":[{"id":"x"}]}`)
+			serveList(t, w, r, json.RawMessage(`[{"id":"x"}]`))
 			return true
 		}, want: "Dispatch staging for 2026-12-24"},
 		{name: "a partial list of merge-bot check runs", answer: func(w http.ResponseWriter, r *http.Request) bool {
@@ -621,31 +620,31 @@ func TestBuildShadowLiveReadFailuresAreUnknown(t *testing.T) {
 			return true
 		}, want: "says 1 where the read enumerated 0"},
 		{name: "a group without its mode", answer: func(w http.ResponseWriter, r *http.Request) bool {
-			if r.URL.Path != "/api/v2/merge-bot/groups" {
+			if r.URL.Path != "/api/internal/merge-bot/groups" {
 				return false
 			}
-			_, _ = fmt.Fprint(w, `{"groups":[{"id":"x","pass_at":"2026-12-23T10:00:00Z"}]}`)
+			serveList(t, w, r, json.RawMessage(`[{"id":"x","pass_at":"2026-12-23T10:00:00Z"}]`))
 			return true
 		}, want: "Dispatch groups for 2026-12-23: groups[0].mode is absent"},
 		{name: "no list of groups", answer: func(w http.ResponseWriter, r *http.Request) bool {
-			if r.URL.Path != "/api/v2/merge-bot/groups" {
+			if r.URL.Path != "/api/internal/merge-bot/groups" {
 				return false
 			}
-			_, _ = fmt.Fprint(w, `{"groups":null}`)
+			_, _ = fmt.Fprint(w, `{"items":null,"total":0,"next":null}`)
 			return true
-		}, want: "Dispatch groups for 2026-12-23: groups is null, and only a pointer takes null"},
+		}, want: "Dispatch merge-bot/groups: the answer holds no items list"},
 		{name: "a group listed on two days", answer: func(w http.ResponseWriter, r *http.Request) bool {
-			if r.URL.Path != "/api/v2/merge-bot/groups" {
+			if r.URL.Path != "/api/internal/merge-bot/groups" {
 				return false
 			}
-			_, _ = fmt.Fprint(w, `{"groups":[{"id":"x","pass_at":"2026-12-23T10:00:00Z","mode":"stage"}]}`)
+			serveList(t, w, r, json.RawMessage(`[{"id":"x","pass_at":"2026-12-23T10:00:00Z","mode":"stage"}]`))
 			return true
 		}, want: "Dispatch groups for 2026-12-24 lists group x, which Dispatch groups for 2026-12-23 list too, so its mode is unread"},
 		{name: "a group listed twice on one day", answer: func(w http.ResponseWriter, r *http.Request) bool {
-			if r.URL.Path != "/api/v2/merge-bot/groups" {
+			if r.URL.Path != "/api/internal/merge-bot/groups" {
 				return false
 			}
-			_, _ = fmt.Fprint(w, `{"groups":[{"id":"x","pass_at":"2026-12-23T10:00:00Z","mode":"stage"},{"id":"x","pass_at":"2026-12-23T10:00:00Z","mode":"land"}]}`)
+			serveList(t, w, r, json.RawMessage(`[{"id":"x","pass_at":"2026-12-23T10:00:00Z","mode":"stage"},{"id":"x","pass_at":"2026-12-23T10:00:00Z","mode":"land"}]`))
 			return true
 		}, want: "Dispatch groups for 2026-12-23 lists group x twice, so its mode is unread"},
 	} {

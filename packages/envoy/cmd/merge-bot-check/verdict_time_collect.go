@@ -63,7 +63,7 @@ func verdictDayQuery(repo string, day time.Time) url.Values {
 func (c *apiClient) collectVerdictDispatch(ctx context.Context, r *verdictTimeRecord, day time.Time) {
 	decisions := []journalRow{}
 	for _, offset := range []int{-1, 0, 1} {
-		rows, err := dispatchList[journalRow](ctx, c, "merge-window/decisions", verdictDayQuery(r.Repo, day.AddDate(0, 0, offset)), "events")
+		rows, err := dispatchDay[journalRow](ctx, c, "merge-window/decisions", verdictDayQuery(r.Repo, day.AddDate(0, 0, offset)))
 		if !r.readOK(err) {
 			decisions = nil
 			break
@@ -71,15 +71,15 @@ func (c *apiClient) collectVerdictDispatch(ctx context.Context, r *verdictTimeRe
 		decisions = append(decisions, rows...)
 	}
 	r.Decisions = decisions
-	if changes, err := dispatchList[designGateChange](ctx, c, "design-gate-changes", url.Values{"day": {r.Day}}, "changes"); r.readOK(err) {
+	if changes, err := dispatchDay[designGateChange](ctx, c, "design-gate-changes", url.Values{"day": {r.Day}}); r.readOK(err) {
 		r.DesignGateChanges = changes
 	}
-	if changes, err := dispatchList[workflowChange](ctx, c, "workflow-changes", url.Values{"day": {r.Day}}, "changes"); r.readOK(err) {
+	if changes, err := dispatchDay[workflowChange](ctx, c, "workflow-changes", url.Values{"day": {r.Day}}); r.readOK(err) {
 		r.WorkflowChanges = changes
 	}
 	adjacent := []workflowChange{}
 	for _, offset := range []int{-1, 1} {
-		changes, err := dispatchList[workflowChange](ctx, c, "workflow-changes", url.Values{"day": {day.AddDate(0, 0, offset).Format(time.DateOnly)}}, "changes")
+		changes, err := dispatchDay[workflowChange](ctx, c, "workflow-changes", url.Values{"day": {day.AddDate(0, 0, offset).Format(time.DateOnly)}})
 		if !r.readOK(err) {
 			adjacent = nil
 			break
@@ -87,12 +87,12 @@ func (c *apiClient) collectVerdictDispatch(ctx context.Context, r *verdictTimeRe
 		adjacent = append(adjacent, changes...)
 	}
 	r.AdjacentWorkflowChanges = adjacent
-	if stagings, err := dispatchList[stagingSpan](ctx, c, "merge-bot/staging", verdictDayQuery(r.Repo, day), "stagings"); r.readOK(err) {
+	if stagings, err := dispatchDay[stagingSpan](ctx, c, "merge-bot/staging", verdictDayQuery(r.Repo, day)); r.readOK(err) {
 		r.StagingsStarted = stagings
 	}
 	byEnd := verdictDayQuery(r.Repo, day)
 	byEnd.Set("by", "ended")
-	if stagings, err := dispatchList[stagingSpan](ctx, c, "merge-bot/staging", byEnd, "stagings"); r.readOK(err) {
+	if stagings, err := dispatchDay[stagingSpan](ctx, c, "merge-bot/staging", byEnd); r.readOK(err) {
 		r.StagingsEnded = stagings
 	}
 	events, err := c.verdictEvents(ctx, day)
@@ -108,15 +108,17 @@ func (c *apiClient) collectVerdictDispatch(ctx context.Context, r *verdictTimeRe
 	}
 }
 
-func dispatchList[T any](ctx context.Context, c *apiClient, path string, query url.Values, key string) ([]T, error) {
-	var envelope map[string]json.RawMessage
-	if err := c.dispatchRead(ctx, path, query, &envelope); err != nil {
+func dispatchDay[T any](ctx context.Context, c *apiClient, path string, query url.Values) ([]T, error) {
+	rows, err := c.dispatchRows(ctx, path, query)
+	if err != nil {
 		return nil, err
 	}
-	var list []T
-	if raw, ok := envelope[key]; !ok || json.Unmarshal(raw, &list) != nil || list == nil {
-		//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
-		return nil, fmt.Errorf("Dispatch %s: the answer holds no %s list", path, key)
+	list := make([]T, len(rows))
+	for i, row := range rows {
+		if err := json.Unmarshal(row, &list[i]); err != nil {
+			//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
+			return nil, fmt.Errorf("Dispatch %s: row %d of the answer is unreadable", path, i+1)
+		}
 	}
 	return list, nil
 }
@@ -134,9 +136,16 @@ func (c *apiClient) verdictEvents(ctx context.Context, day time.Time) ([]dispatc
 	events := []dispatchEvent{}
 	query := url.Values{"sort": {"-id"}, "limit": {strconv.Itoa(limit)}}
 	for {
-		page, err := dispatchList[loggedEvent](ctx, c, "events", query, "items")
-		if err != nil {
+		var answer struct {
+			Items []loggedEvent `json:"items"`
+		}
+		if err := c.dispatchRead(ctx, "events", query, &answer); err != nil {
 			return nil, err
+		}
+		page := answer.Items
+		if page == nil {
+			//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
+			return nil, fmt.Errorf("Dispatch events: the answer holds no items list")
 		}
 		for _, logged := range page {
 			event := dispatchEvent{ID: logged.ID, IssueKey: logged.IssueKey, Type: logged.Type, CreatedAt: logged.CreatedAt}

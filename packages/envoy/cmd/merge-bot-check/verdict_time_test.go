@@ -380,21 +380,21 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape
 				repo["default_branch"] = branch
 			}
 			write(repo)
-		case path == "/api/v2/merge-window/decisions":
+		case path == "/api/internal/merge-window/decisions":
 			rows := []any{}
 			for _, row := range fixture["decisions"].([]any) {
 				if strings.HasPrefix(row.(map[string]any)["event_at"].(string), query.Get("day")) {
 					rows = append(rows, row)
 				}
 			}
-			write(map[string]any{"events": rows})
-		case path == "/api/v2/design-gate-changes":
-			write(map[string]any{"changes": fixture["design_gate_changes"]})
-		case path == "/api/v2/workflow-changes":
+			serveList(t, w, r, rows)
+		case path == "/api/internal/design-gate-changes":
+			serveList(t, w, r, fixture["design_gate_changes"])
+		case path == "/api/internal/workflow-changes":
 			// Dispatch answers the writes of the day asked for: the fixture's day's, or those of
 			// the days beside it.
 			if fixture["workflow_changes"] == nil {
-				write(map[string]any{"changes": nil})
+				write(map[string]any{"items": nil})
 				return
 			}
 			changes := []any{}
@@ -406,13 +406,13 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape
 					}
 				}
 			}
-			write(map[string]any{"changes": changes})
-		case path == "/api/v2/merge-bot/staging":
+			serveList(t, w, r, changes)
+		case path == "/api/internal/merge-bot/staging":
 			if query.Get("by") == "ended" {
 				byEnded.Add(1)
-				write(map[string]any{"stagings": fixture["stagings_ended"]})
+				serveList(t, w, r, fixture["stagings_ended"])
 			} else {
-				write(map[string]any{"stagings": fixture["stagings_started"]})
+				serveList(t, w, r, fixture["stagings_started"])
 			}
 		case path == "/api/v2/events":
 			if query.Get("sort") != "-id" {
@@ -786,7 +786,7 @@ func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 		{"a ruleset listed without updated_at is read from its history", "pass", standInShape{noUpdatedAt: true,
 			refuse: map[string]int{"/repos/acme/widgets/rulesets/12331919/history": http.StatusForbidden}}, nil, 1, "FAIL: |rulesets/12331919/history|HTTP 403"},
 		{"every source that cannot be read is named", "pass", standInShape{refuse: map[string]int{
-			"/api/v2/workflow-changes":              http.StatusNotFound,
+			"/api/internal/workflow-changes":        http.StatusNotFound,
 			"/repos/acme/widgets/rulesets/12331919": http.StatusForbidden,
 			"/repos/acme/widgets/issues/13/events":  http.StatusGone,
 		}}, nil, 1, "FAIL: Dispatch workflow-changes: HTTP 404|rulesets/12331919: HTTP 403|issues/13/events|HTTP 410|FAIL: rulesets unread"},
@@ -1044,14 +1044,14 @@ func TestVerdictTimeReadsGitHubBeforeDispatch(t *testing.T) {
 			var mu sync.Mutex
 			open, done, dispatched := 0, 0, false
 			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if strings.HasPrefix(r.URL.Path, "/api/v2/") {
+				if strings.HasPrefix(r.URL.Path, "/api/v2/") || strings.HasPrefix(r.URL.Path, "/api/internal/") {
 					mu.Lock()
 					if open > 0 || done == 0 {
 						t.Errorf("Dispatch %s was read before GitHub's issue events ended (%d open, %d done)", r.URL.Path, open, done)
 					}
 					dispatched = true
 					mu.Unlock()
-					if pending && r.URL.Path == "/api/v2/merge-window/decisions" && r.URL.Query().Get("day") == "2026-12-08" {
+					if pending && r.URL.Path == "/api/internal/merge-window/decisions" && r.URL.Query().Get("day") == "2026-12-08" {
 						// The next day's journal holds the group's end again, still undecided:
 						// the day's own row decides it.
 						rows := []map[string]any{}
@@ -1065,7 +1065,7 @@ func TestVerdictTimeReadsGitHubBeforeDispatch(t *testing.T) {
 							t.Errorf("want the pending closing event, got %v", rows)
 						}
 						w.Header().Set("Content-Type", "application/json")
-						_ = json.NewEncoder(w).Encode(map[string]any{"events": rows})
+						serveList(t, w, r, rows)
 						return
 					}
 				}

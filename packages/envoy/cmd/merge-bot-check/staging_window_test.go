@@ -587,20 +587,22 @@ func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(list), "artifacts": list})
 		case sscan(r.URL.Path, "/repos/acme/widgets/actions/artifacts/%d/zip", &id) && id > 100000 && id < 200000:
 			windowBEPArchive(t, w, *runs[id-100000].BazelBEP, s.buildOff, s.uncached)
-		case r.URL.Path == "/api/v2/merge-bot/staging":
+		case r.URL.Path == "/api/internal/merge-bot/staging":
 			if query.Get("repo") != "acme/widgets" {
 				t.Errorf("journal read for another repository: %s", r.URL)
 			}
-			s.mu.Lock()
-			s.days = append(s.days, query.Get("day"))
-			s.mu.Unlock()
+			if query.Get("page_token") == "" {
+				s.mu.Lock()
+				s.days = append(s.days, query.Get("day"))
+				s.mu.Unlock()
+			}
 			stagings := []stagingRead{}
 			for _, staging := range fixture.Journal {
 				if staging.StartedAt.Format(time.DateOnly) == query.Get("day") {
 					stagings = append(stagings, staging)
 				}
 			}
-			_ = json.NewEncoder(w).Encode(stagingDay{Stagings: stagings})
+			serveList(t, w, r, stagings)
 		default:
 			t.Errorf("unexpected request %s", r.URL)
 			http.NotFound(w, r)
@@ -721,7 +723,7 @@ func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 		{"run-list-reports-a-run-it-does-not-return", "", "list 1 of their total_count 2", 3, false, 1, ""},
 		{"build-json-without-shared-cache", "", "artifact bazel-bep of run 9003 invocation invocation-9003-build has no remote cache", 1, true, 0, ""},
 		{"shared-cache-under-none", "", "artifact bazel-bep of run 9003 invocation invocation-9003 names the remote cache grpc://cache.example.internal:9092, and no shared cache is configured", 1, false, 0, "none"},
-		{"journal-unreadable", "/api/v2/merge-bot/staging", "Dispatch merge-bot/staging: HTTP 503", 3, false, 0, ""},
+		{"journal-unreadable", "/api/internal/merge-bot/staging", "Dispatch merge-bot/staging: HTTP 503", 3, false, 0, ""},
 		{"activity-unreadable", "/repos/acme/widgets/activity", "GitHub GET /repos/acme/widgets/activity", 3, false, 0, ""},
 		{"runs-unreadable", "/repos/acme/widgets/actions/runs", "HTTP 403", 3, false, 0, ""},
 	} {

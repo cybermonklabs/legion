@@ -133,16 +133,16 @@ func replayRecordedStaging(t *testing.T, stagingHead, baseHead, member string) {
 			fmt.Fprintf(w, `{"head":{"sha":%q},"base":{"ref":"main"},"state":"open","changed_files":1}`, member)
 		case repoPath + "/pulls/12269/files":
 			fmt.Fprintf(w, `[{"filename":%q,"status":"modified"}]`, incidentMD)
-		case "/api/v2/merge-bot/staging":
+		case "/api/internal/merge-bot/staging":
 			switch req.URL.Query().Get("day") {
 			case "2026-12-23":
-				_, _ = fmt.Fprint(w, `{"stagings":[]}`)
+				serveList(t, w, req, []any{})
 				return
 			case "2026-12-24":
 			default:
 				t.Errorf("staging query: %s", req.URL)
 			}
-			fmt.Fprintf(w, `{"stagings":[{"id":%q,"sha":%q,"base_sha":%q,"members":[{"number":12269,"head":%q}],"pushes":[{"n":1,"run":%d,"base_runs":[{"run":%d,"attempt":1}]}]}]}`, incidentStaging, stagingHead, baseHead, member, incidentRun, incidentBaseRun)
+			serveList(t, w, req, json.RawMessage(fmt.Sprintf(`[{"id":%q,"sha":%q,"base_sha":%q,"members":[{"number":12269,"head":%q}],"pushes":[{"n":1,"run":%d,"base_runs":[{"run":%d,"attempt":1}]}]}]`, incidentStaging, stagingHead, baseHead, member, incidentRun, incidentBaseRun)))
 		default:
 			t.Errorf("unexpected read %s %s", req.Method, req.URL)
 			http.NotFound(w, req)
@@ -232,8 +232,8 @@ func replayRecordedStaging(t *testing.T, stagingHead, baseHead, member string) {
 				http.Redirect(w, req, auditURL+"/reader.zip", http.StatusFound)
 			case "/reader.zip":
 				_, _ = w.Write(archive.Bytes())
-			case "/api/v2/merge-bot/staging":
-				fmt.Fprintf(w, `{"stagings":[{"id":%q,"sha":%q,"base_sha":%q,"members":[{"number":12269,"head":%q}],"pushes":[{"n":1,"run":%d}]}]}`, incidentStaging, stagingHead, baseHead, member, incidentRun)
+			case "/api/internal/merge-bot/staging":
+				serveList(t, w, req, json.RawMessage(fmt.Sprintf(`[{"id":%q,"sha":%q,"base_sha":%q,"members":[{"number":12269,"head":%q}],"pushes":[{"n":1,"run":%d}]}]`, incidentStaging, stagingHead, baseHead, member, incidentRun)))
 			default:
 				server.Config.Handler.ServeHTTP(w, req)
 			}

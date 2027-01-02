@@ -266,7 +266,7 @@ func buildRunServer(t *testing.T, staging buildStaging, extra func(w http.Respon
 		if extra != nil && extra(w, r) {
 			return
 		}
-		if r.URL.Path != "/api/v2/merge-bot/staging" || r.URL.Query().Get("repo") != "acme/widgets" {
+		if r.URL.Path != "/api/internal/merge-bot/staging" || r.URL.Query().Get("repo") != "acme/widgets" {
 			t.Errorf("unexpected read %s", r.URL)
 			http.NotFound(w, r)
 			return
@@ -275,7 +275,7 @@ func buildRunServer(t *testing.T, staging buildStaging, extra func(w http.Respon
 		if r.URL.Query().Get("day") == "2026-12-24" {
 			stagings = append(stagings, staging)
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"stagings": stagings})
+		serveList(t, w, r, stagings)
 	}))
 }
 
@@ -305,7 +305,7 @@ func TestBuildRunCollectsLiveEvidence(t *testing.T) {
 	var branches []string
 	server := buildRunServer(t, staging, func(w http.ResponseWriter, r *http.Request) bool {
 		switch r.URL.Path {
-		case "/api/v2/merge-bot/journal":
+		case "/api/internal/merge-bot/journal":
 			rows := []goalJournalRow{}
 			if r.URL.Query().Get("day") == "2026-12-24" {
 				rows = append(rows,
@@ -313,7 +313,7 @@ func TestBuildRunCollectsLiveEvidence(t *testing.T) {
 					goalJournalRow{Staging: staging.ID, Action: "success_posted", ConfirmedAt: atp("2026-12-24T10:22:00Z"), Layers: []goalJournalLayer{{Number: 102, Commit: fixture.Landed.Commit}}},
 					goalJournalRow{Staging: staging.ID, Action: "success_posted", Layers: []goalJournalLayer{{Number: 103, Commit: sha("dead")}}})
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"entries": rows})
+			serveList(t, w, r, rows)
 		case "/repos/acme/widgets/git/commits/" + fixture.Landed.Commit:
 			_ = json.NewEncoder(w).Encode(map[string]any{"tree": map[string]any{"sha": fixture.Landed.Tree}})
 		case "/repos/acme/widgets/actions/runs":
@@ -468,12 +468,12 @@ func collectBuildRunLive(t *testing.T, edit func(*buildRunRecord, *buildStaging)
 			return true
 		}
 		switch r.URL.Path {
-		case "/api/v2/merge-bot/journal":
+		case "/api/internal/merge-bot/journal":
 			rows := []goalJournalRow{}
 			if r.URL.Query().Get("day") == "2026-12-24" {
 				rows = append(rows, goalJournalRow{Staging: staging.ID, Action: "success_posted", ConfirmedAt: atp("2026-12-24T10:22:00Z"), Layers: []goalJournalLayer{{Number: 102, Commit: fixture.Landed.Commit}}})
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"entries": rows})
+			serveList(t, w, r, rows)
 		case "/repos/acme/widgets/git/commits/" + fixture.Landed.Commit:
 			_ = json.NewEncoder(w).Encode(map[string]any{"tree": map[string]any{"sha": fixture.Landed.Tree}})
 		case "/repos/acme/widgets/actions/runs":
@@ -504,16 +504,16 @@ func TestBuildRunPartialLiveListsAreUnknown(t *testing.T) {
 			t.Fatalf("a partial list of Actions runs gave %v", err)
 		}
 	})
-	t.Run("journal day without entries", func(t *testing.T) {
+	t.Run("journal day without a list", func(t *testing.T) {
 		_, _, err := collectBuildRunLive(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
-			if r.URL.Path != "/api/v2/merge-bot/journal" || r.URL.Query().Get("day") != "2026-12-25" {
+			if r.URL.Path != "/api/internal/merge-bot/journal" || r.URL.Query().Get("day") != "2026-12-25" {
 				return false
 			}
 			_, _ = fmt.Fprint(w, `{}`)
 			return true
 		})
-		if err == nil || !strings.Contains(err.Error(), "the merge journal of 2026-12-25 lists no entries") {
-			t.Fatalf("a journal day with no entries field gave %v", err)
+		if err == nil || !strings.Contains(err.Error(), "Dispatch merge-bot/journal: the answer holds no items list") {
+			t.Fatalf("a journal day with no list gave %v", err)
 		}
 	})
 	t.Run("main_runs omitted", func(t *testing.T) {
@@ -536,13 +536,13 @@ func TestGroupTargetsCollectsLiveEvidence(t *testing.T) {
 	stub := &stubRunner{objects: map[string][]byte{}}
 	stub.addParts(t, fixture.Push.Build, fixture.Group.Parts, staging.SHA, staging.BaseSHA)
 	server := buildRunServer(t, staging, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.URL.Path != "/api/v2/merge-bot/target-reports" {
+		if r.URL.Path != "/api/internal/merge-bot/target-reports" {
 			return false
 		}
 		if q := r.URL.Query(); q.Get("repo") != "acme/widgets" || q.Get("commit") != staging.SHA {
 			t.Errorf("target reports read as %s", r.URL.RawQuery)
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"batches": fixture.Batches})
+		serveList(t, w, r, fixture.Batches)
 		return true
 	})
 	defer server.Close()
@@ -617,10 +617,10 @@ func collectGroupTargetsLive(t *testing.T, edit func(*groupTargetsRecord), objec
 	stub.addParts(t, fixture.Push.Build, fixture.Group.Parts, staging.SHA, staging.BaseSHA)
 	maps.Copy(stub.objects, objects)
 	server := buildRunServer(t, staging, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.URL.Path != "/api/v2/merge-bot/target-reports" {
+		if r.URL.Path != "/api/internal/merge-bot/target-reports" {
 			return false
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"batches": fixture.Batches})
+		serveList(t, w, r, fixture.Batches)
 		return true
 	})
 	t.Cleanup(server.Close)

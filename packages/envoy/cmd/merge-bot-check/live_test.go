@@ -507,7 +507,7 @@ func writerLiveRecordsWhatItReads(t *testing.T, format string, digits int) {
 				}
 				commit, _ := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/repos/acme/widgets/commits/"), "/pulls")
 				switch path := r.URL.Path; {
-				case path == "/api/v2/merge-bot/journal":
+				case path == "/api/internal/merge-bot/journal":
 					if r.URL.Query().Get("repo") != "acme/widgets" {
 						t.Errorf("journal read as %s", r.URL.RawQuery)
 					}
@@ -526,7 +526,7 @@ func writerLiveRecordsWhatItReads(t *testing.T, format string, digits int) {
 						row(6, 6, head6, boundary, queued, "2026-12-09T00:30:00Z", "2026-12-08T23:59:59.5Z", "2026-12-08T23:59:59.8Z", "2026-12-09T00:30:03Z"),
 						row(7, 7, head7, queued, merge, "2026-12-09T01:00:05Z", "2026-12-09T01:00:00.2Z", "2026-12-09T01:00:01Z", "2026-12-09T01:00:06Z"),
 					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"entries": entries})
+					serveList(t, w, r, entries)
 				case path == "/repos/acme/widgets/git/ref/heads/main":
 					_ = json.NewEncoder(w).Encode(map[string]any{"object": map[string]any{"sha": tc.githubMain}})
 				case path == "/repos/acme/widgets/compare/"+tip+"..."+tc.githubMain && tc.compare != "":
@@ -702,7 +702,7 @@ func TestWriterLiveMainRefIsReadOrRefused(t *testing.T) {
 	dir, _ := writerRepo(t, "2026-12-08T23:00:00Z")
 	t.Setenv("BUILD_WORKSPACE_DIRECTORY", dir)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = fmt.Fprint(w, `{"entries":[]}`)
+		serveList(t, w, r, []any{})
 	}))
 	defer server.Close()
 	t.Setenv("DISPATCH_URL", server.URL)
@@ -730,12 +730,12 @@ func TestWriterLiveShallowHistoryIsUnknown(t *testing.T) {
 	}
 	t.Setenv("BUILD_WORKSPACE_DIRECTORY", clone)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v2/merge-bot/journal" {
+		if r.URL.Path != "/api/internal/merge-bot/journal" {
 			t.Errorf("read %s after a shallow history", r.URL)
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = fmt.Fprint(w, `{"entries":[]}`)
+		serveList(t, w, r, []any{})
 	}))
 	defer server.Close()
 	t.Setenv("DISPATCH_URL", server.URL)
@@ -770,7 +770,7 @@ func TestStagingLiveDefaultSHAUsesDispatchAssociation(t *testing.T) {
 			github := stagingLiveHandler(t, fixture)
 			var previousReads, currentReads atomic.Int64
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/api/v2/merge-bot/staging" {
+				if r.URL.Path != "/api/internal/merge-bot/staging" {
 					github.ServeHTTP(w, r)
 					return
 				}
@@ -790,7 +790,7 @@ func TestStagingLiveDefaultSHAUsesDispatchAssociation(t *testing.T) {
 					http.Error(w, "staging association unavailable", http.StatusServiceUnavailable)
 					return
 				}
-				var rows []any
+				rows := []any{}
 				at := "2026-12-09"
 				if tc.name == "previous_day" {
 					at = "2026-12-08"
@@ -809,7 +809,7 @@ func TestStagingLiveDefaultSHAUsesDispatchAssociation(t *testing.T) {
 					})
 				}
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{"stagings": rows})
+				serveList(t, w, r, rows)
 			}))
 			defer server.Close()
 			t.Setenv("DISPATCH_URL", server.URL)
