@@ -564,6 +564,16 @@ func TestARestartEndsADeadStartingCallWithItsGateProof(t *testing.T) {
 	if kept, ok := r.e.keptAttempt(r.sid, call); !ok || kept.Attempt == uuid.Nil || kept.proven() != nil {
 		t.Fatalf("the closed Run kept %+v, %v; want its admitted attempt, with no proof yet", kept, ok)
 	}
+	s := closing.heldState(r.sid)
+	if s == nil {
+		t.Fatal("the closed executor dropped the session's generation state while its toolwrap lives")
+	}
+	s.mu.Lock()
+	uses := s.uses
+	s.mu.Unlock()
+	if uses < 1 {
+		t.Fatalf("the closed executor holds %d uses of the session's generation while its toolwrap lives; want the Run's use kept", uses)
+	}
 	if err := killHeld(recordPath(r.dir, r.sid, call)); err != nil {
 		t.Fatal(err)
 	}
