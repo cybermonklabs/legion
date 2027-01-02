@@ -213,8 +213,9 @@ func TestTheStartOfARunOfTheNewWayRunsTheAdapterWithNoShimAndNoResume(t *testing
 	if slices.Contains(start.Argv, "worker-shim") {
 		t.Errorf("the argv of a run of the new way starts a worker shim: %q", start.Argv)
 	}
-	if got := start.Argv[len(start.Argv)-len(agentAdapterArgv):]; !slices.Equal(got, agentAdapterArgv) {
-		t.Errorf("the argv ends with %q, want the adapter %q", got, agentAdapterArgv)
+	adapter := agentAdapters[shimwire.AgentProgramClaudeCode]
+	if got := start.Argv[len(start.Argv)-len(adapter):]; !slices.Equal(got, adapter) {
+		t.Errorf("the argv ends with %q, want the adapter %q", got, adapter)
 	}
 	for _, word := range start.Argv {
 		if strings.Contains(word, "--prompt-file") || strings.Contains(word, "--model") {
