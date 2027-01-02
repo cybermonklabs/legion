@@ -51,9 +51,14 @@ const ReviewWithdrawnAtSQL = `coalesce(
 	end
 )`
 
-const reviewAnswerWithdrawalRows = `from events withdrawal
-		where withdrawal.id = any(array(select id from public.dispatch_ask_event_keys(array[artifact_reviews.ask_id::text])))
-			and withdrawal.type = 'ask.opened'
+// The take-back's events are found by the ask's event keys (dispatch_ask_event_keys), listed in the FROM clause. A
+// condition on the event's payload applies a function that is not leakproof to a value of the outer query; with the key
+// list in the WHERE clause, Postgres turns ReviewStandsSQL's not exists into an anti join whose condition it treats as
+// not leakproof. Under row security both plans lose the events index. With the keys in the FROM clause the subquery
+// stays apart, and its join on id keeps the index.
+const reviewAnswerWithdrawalRows = `from unnest(array(select id from public.dispatch_ask_event_keys(array[artifact_reviews.ask_id::text]))) as withdrawal_key(id)
+		join events withdrawal on withdrawal.id = withdrawal_key.id
+		where withdrawal.type = 'ask.opened'
 			and (withdrawal.payload->'withdrawn_answer'->>'at')::timestamptz = artifact_reviews.created_at`
 
 const carriedAnswerWithdrawalRows = `from (
@@ -68,6 +73,7 @@ const carriedAnswerWithdrawalRows = `from (
 			order by carried.event_seq desc nulls last, carried.created_at desc, carried.id desc
 			limit 1
 		) origin
-		join events withdrawal on withdrawal.id = any(array(select id from public.dispatch_ask_event_keys(array[origin.ask_id::text])))
+		cross join lateral unnest(array(select id from public.dispatch_ask_event_keys(array[origin.ask_id::text]))) as withdrawal_key(id)
+		join events withdrawal on withdrawal.id = withdrawal_key.id
 			and withdrawal.type = 'ask.opened'
 			and (withdrawal.payload->'withdrawn_answer'->>'at')::timestamptz = origin.created_at`

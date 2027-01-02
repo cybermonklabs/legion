@@ -107,9 +107,11 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 			select m.at, case when m.event_id is null then 'reply' else 'answer' end as kind, a.id::text as ask_id,
 			       e.payload->'answer' as answer, m.reply_id, c.body, m.event_id, c.edited_at as reply_edited_at,
 			       c.deleted_at, c.deleted_by,
-			       (select min(withdrawal.created_at) from events withdrawal
+			       (select min(withdrawal.created_at)
+			        from unnest(array(select id from public.dispatch_ask_event_keys(array[e.payload->>'id']))) as withdrawal_key(id)
+			        join events withdrawal on withdrawal.id = withdrawal_key.id
 			        where withdrawal.type = 'ask.opened' and withdrawal.payload ? 'withdrawn_answer'
-			          and withdrawal.created_at is not null and withdrawal.payload->>'id' = e.payload->>'id'
+			          and withdrawal.created_at is not null
 			          and withdrawal.payload->'withdrawn_answer'->>'at' = e.payload->'answer'->>'at'
 			          and withdrawal.payload->'withdrawn_answer'->>'user' = e.payload->'answer'->>'user'),
 			       case when m.event_id is null then c.author->'act'
