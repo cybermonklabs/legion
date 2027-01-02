@@ -120,6 +120,24 @@ test("a page-size segmented control draws each part at a page control's face, wi
   }
 });
 
+test("a narrow page-size segmented control keeps 8 px at each side of a part, and a wide one 12 px", () => {
+  const given = {
+    label: "Changed",
+    onChange: press,
+    parts: PARTS,
+    size: "page",
+    value: "all",
+  } as const;
+  const sides = () =>
+    screen
+      .getAllByRole("button")
+      .map((part) => part.className.split(" ").filter((name) => name.startsWith("px-")));
+  const view = render(<SegmentedControl {...given} narrow />);
+  expect(sides()).toEqual([["px-2"], ["px-2"]]);
+  view.rerender(<SegmentedControl {...given} />);
+  expect(sides()).toEqual([["px-3"], ["px-3"]]);
+});
+
 test("a segmented control takes no refusal, because its parts would still act", () => {
   const given = { label: "Kind", onChange: press, parts: PARTS, value: "all" } as const;
   // @ts-expect-error a refused group would be announced, and a press would still choose

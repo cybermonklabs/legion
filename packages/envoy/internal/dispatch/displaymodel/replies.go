@@ -27,7 +27,7 @@ type SuggestionRead struct {
 type ShapedComment struct {
 	model.Comment
 	Moved       bool            `json:"moved,omitempty" description:"True on a comment that was a message: a reply in its thread goes to the mentions it was written with, those with no added_at."`
-	Note        bool            `json:"note,omitempty" description:"True where an agent wrote this root for the issue's people. The server sets it, and no request can."`
+	Note        bool            `json:"note,omitempty" description:"True where an agent or Dispatch itself wrote this root for the issue's people. The server sets it, and no request can."`
 	AddressedTo string          `json:"addressed_to,omitempty" description:"The one session or role that the comment was sent to as a message is: one a message route wrote or carried, or a person's comment on an issue, with no ask and no anchor, whose request gave one entry in mentions and a delivery. A reply that names nobody goes there. Left out where there is none."`
 	Mentions    []MentionRead   `json:"mentions"`
 	BodyTree    DisplayTree     `json:"body_tree,omitempty"`

@@ -111,6 +111,7 @@ func TestSchemaKeepsEveryNameItServes(t *testing.T) {
 	require.Subset(t, slices.Collect(maps.Keys(s.Resources)), []string{
 		"envoy-infra:aws:Dispatch",
 		"envoy-infra:aws:EventStore",
+		"envoy-infra:aws:Fanout",
 		"envoy-infra:aws:NatsService",
 		"envoy-infra:aws:RoleService",
 		"envoy-infra:aws:SecretsBroker",
@@ -398,8 +399,9 @@ func TestSchemaServesTheFanoutComponent(t *testing.T) {
 	require.True(t, fanout.IsComponent)
 	required := []string{"namespace", "name", "image", "natsUrls", "natsAudience"}
 	require.ElementsMatch(t, required, fanout.RequiredInputs)
-	require.ElementsMatch(t, append(required, "kubeconfig", "gkeCluster", "nativeNatsUrls", "instructionsFrom", "quietCopies", "replicas", "cpu", "memory", "metricsNamespaces"),
+	require.ElementsMatch(t, append(required, "kubeconfig", "gkeCluster", "nativeNatsUrls", "instructionsFrom", "quietCopies", "sourceCheck", "replicas", "cpu", "memory", "metricsNamespaces"),
 		slices.Collect(maps.Keys(fanout.InputProperties)))
+	require.Equal(t, "boolean", fanout.InputProperties["sourceCheck"].Type)
 	require.True(t, fanout.InputProperties["kubeconfig"].Secret)
 	require.Equal(t, []string{"serviceAccount"}, slices.Collect(maps.Keys(fanout.Properties)))
 }
@@ -617,13 +619,13 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.True(t, dispatch.InputProperties["regionalNetwork"].Plain)
 	require.False(t, dispatch.InputProperties["regionalNetwork"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "regionalNetwork")
-	for _, input := range []string{"callerOwnsNetworkAdmissionAndSeedIam", "natsSeedGrantsByUid", "ownReplyInbox", "sharedAgentToken"} {
+	for _, input := range []string{"callerOwnsNetworkAdmissionAndSeedIam", "natsSeedGrantsByUid", "ownReplyInbox", "dispatchEndpoints", "sharedAgentToken"} {
 		require.Equal(t, "boolean", dispatch.InputProperties[input].Type, input)
 		require.True(t, dispatch.InputProperties[input].Plain, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
-	for _, input := range []string{"existingNetwork", "databaseName", "databaseUser", "roleDelivery"} {
+	for _, input := range []string{"existingNetwork", "databaseName", "databaseUser", "roleDelivery", "sessionDelivery"} {
 		require.Equal(t, "string", dispatch.InputProperties[input].Type, input)
 		require.True(t, dispatch.InputProperties[input].Plain, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)
@@ -671,7 +673,7 @@ func TestSchemaServesTheNatsServiceComponentWithNoSecretInput(t *testing.T) {
 	require.Equal(t, "#/types/envoy-infra:nats:AuthCallout", s.Types["envoy-infra:aws:Authorization"].Properties["callout"].Ref)
 	require.Equal(t, "boolean", s.Types["envoy-infra:aws:Authorization"].Properties["privateProjects"].Type)
 	require.ElementsMatch(t, []string{
-		"natsImage", "tailscaleImage", "tailnetHostname", "tailnetTags", "tailnetClientSecretArn",
+		"tailscaleImage", "tailnetHostname", "tailnetTags", "tailnetClientSecretArn",
 	}, nats.RequiredInputs)
 	for _, output := range []string{"vpcId", "securityGroupId", "clusterArn", "cloudMapNamespaceId", "cloudMapNamespaceName", "executionRoleArn", "taskRoleArn"} {
 		require.Equal(t, "string", nats.Properties[output].Type, output)

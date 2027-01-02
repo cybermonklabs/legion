@@ -1,6 +1,7 @@
 """Generate the broker reference from the Go packages that implement it."""
 
 load("@rules_go//go:def.bzl", "GoArchive")
+load("//bazel/sh:command_result.bzl", "COMMAND_RESULT_ATTRS", "command_result")
 
 _ENVOY = "packages/envoy/"
 
@@ -68,13 +69,11 @@ if ! cmp -s "$want" "$got"; then
     exit 1
 fi
 """.format(workspace = ctx.workspace_name, want = ctx.file.refusals.short_path, refgen = refgen.short_path, root = root), is_executable = True)
-    return [DefaultInfo(
-        executable = runner,
-        runfiles = ctx.runfiles(
-            files = [refgen, ctx.file.refusals],
-            root_symlinks = {root + "/" + source.path: source for source in _broker_sources(ctx).to_list()},
-        ).merge(ctx.attr._refgen[DefaultInfo].default_runfiles),
-    )]
+    runfiles = ctx.runfiles(
+        files = [refgen, ctx.file.refusals],
+        root_symlinks = {root + "/" + source.path: source for source in _broker_sources(ctx).to_list()},
+    ).merge(ctx.attr._refgen[DefaultInfo].default_runfiles)
+    return [command_result(ctx, runner, runfiles)]
 
 cipher_refusals_test = rule(
     implementation = _cipher_refusals_test_impl,
@@ -83,6 +82,6 @@ cipher_refusals_test = rule(
         default = "//packages/envoy/cmd/cipher-refgen",
         cfg = "target",
         executable = True,
-    )),
+    )) | COMMAND_RESULT_ATTRS,
     test = True,
 )

@@ -1,0 +1,183 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"net"
+	"net/netip"
+	neturl "net/url"
+	"os"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type wavesSize struct {
+	copies, processors, pool int
+	given                    bool
+}
+
+func newWavesSize(t *testing.T) wavesSize {
+	t.Helper()
+	size := wavesSize{copies: 2}
+	for name, field := range map[string]*int{"LEGION_WAVES_COPIES": &size.copies, "LEGION_WAVES_PROCESSORS": &size.processors, "LEGION_WAVES_POOL": &size.pool} {
+		if os.Getenv(name) != "" {
+			*field, size.given = wavesInt(t, name), true
+		}
+	}
+	return size
+}
+
+// database is url with the side's limit on the connections of a pool, which only a pool takes.
+func (size wavesSize) database(t *testing.T, url string) string {
+	t.Helper()
+	if size.pool == 0 {
+		return url
+	}
+	at, err := neturl.Parse(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := at.Query()
+	query.Set("pool_max_conns", strconv.Itoa(size.pool))
+	at.RawQuery = query.Encode()
+	return at.String()
+}
+
+// wavesQueueMost is how many connections may wait at a process until it takes them. The kernel drops those over the
+// length of its queue, which is 1,024 or more.
+const wavesQueueMost = 256
+
+// dialsInTurn dials the processes in turn, each once at a time and only while its queue has room.
+func (s *wavesSide) dialsInTurn() func(ctx context.Context, network, address string) (net.Conn, error) {
+	var next atomic.Int64
+	turns := make([]chan struct{}, len(s.brokers))
+	for i := range turns {
+		turns[i] = make(chan struct{}, 1)
+	}
+	return func(ctx context.Context, _, _ string) (net.Conn, error) {
+		at := int(next.Add(1)) % len(turns)
+		select {
+		case turns[at] <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		defer func() { <-turns[at] }()
+		for {
+			queued, err := wavesQueued(s.brokers[at].Addr)
+			if err != nil {
+				return nil, err
+			}
+			if queued < wavesQueueMost {
+				return wavesConnect(ctx, s.brokers[at].Addr)
+			}
+			if _, ended := testwait.Within(ctx.Done(), 2*time.Millisecond); ended {
+				return nil, ctx.Err()
+			}
+		}
+	}
+}
+
+// wavesQueued is how many connections wait at address until its process takes them. Linux names the listening
+// sockets before all others, so this reads little of the table.
+func wavesQueued(address string) (queued int64, err error) {
+	at, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return 0, err
+	}
+	table, err := os.Open("/proc/net/tcp")
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = table.Close() }()
+	port, lines := fmt.Sprintf(":%04X", at.Port()), bufio.NewScanner(table)
+	for lines.Scan() {
+		if fields := strings.Fields(lines.Text()); fields[3] == "0A" && strings.HasSuffix(fields[1], port) {
+			_, waiting, _ := strings.Cut(fields[4], ":")
+			return strconv.ParseInt(waiting, 16, 64)
+		}
+	}
+	return 0, lines.Err()
+}
+
+type wavesSecond struct {
+	At      int64   `json:"at_ms"`
+	In      int     `json:"in"`
+	Refused int     `json:"refused"`
+	Used    []int64 `json:"cpu_ms"`
+	Pod     *int64  `json:"pod_cpu_ms"`
+}
+
+func (s *wavesSide) watch(t *testing.T, began time.Time, in <-chan struct{}, counted func() (in, refused int)) (seconds []wavesSecond) {
+	t.Helper()
+	before, pod, refused := s.processorTimes(t), wavesPodTime(), 0
+	for ended := false; !ended; {
+		_, ended = testwait.Within(in, time.Until(began.Add(time.Duration(len(seconds)+1)*time.Second)))
+		second := wavesSecond{At: time.Since(began).Milliseconds()}
+		second.In, second.Refused = counted()
+		second.Refused, refused = second.Refused-refused, second.Refused
+		now, nowPod := s.processorTimes(t), wavesPodTime()
+		for i := range now {
+			second.Used = append(second.Used, now[i]-before[i])
+		}
+		if pod != nil && nowPod != nil {
+			used := *nowPod - *pod
+			second.Pod = &used
+		}
+		before, pod, seconds = now, nowPod, append(seconds, second)
+	}
+	return seconds
+}
+
+func (s *wavesSide) processorTimes(t *testing.T) []int64 {
+	t.Helper()
+	times := make([]int64, len(s.brokers))
+	for i, broker := range s.brokers {
+		text, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", broker.Cmd.Process.Pid))
+		if err != nil {
+			t.Errorf("%s: the use of process %d: %v", s.name, i, err)
+			continue
+		}
+		fields := strings.Fields(string(text[strings.LastIndexByte(string(text), ')')+1:]))
+		for _, field := range fields[11:13] {
+			ticks, err := strconv.ParseInt(field, 10, 64)
+			if err != nil {
+				t.Errorf("%s: the use of process %d: %v", s.name, i, err)
+			}
+			times[i] += 10 * ticks
+		}
+	}
+	return times
+}
+
+var wavesPodUsage = regexp.MustCompile(`(?m)^usage_usec (\d+)$`)
+
+func wavesPodTime() *int64 {
+	text, _ := os.ReadFile("/sys/fs/cgroup/cpu.stat")
+	found := wavesPodUsage.FindSubmatch(text)
+	if found == nil {
+		return nil
+	}
+	used, err := strconv.ParseInt(string(found[1]), 10, 64)
+	if err != nil {
+		return nil
+	}
+	used /= 1000
+	return &used
+}
+
+func wavesPodProcessors() float64 {
+	var quota, period float64
+	text, _ := os.ReadFile("/sys/fs/cgroup/cpu.max")
+	if n, _ := fmt.Sscan(string(text), &quota, &period); n == 2 && period > 0 {
+		return quota / period
+	}
+	return float64(runtime.NumCPU())
+}

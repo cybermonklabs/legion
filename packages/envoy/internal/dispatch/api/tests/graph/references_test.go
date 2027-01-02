@@ -613,6 +613,9 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 	citesTwo := message(citing.Key, "It cites "+issueRef+"/comment/"+comment.ID+" and "+issueRef+"/ask/"+ask.ID+" here.")
 	citesMessage := apitest.CreateReferenceAPIAsk(t, handler, citing.Key, "Does "+issueRef+"/message/"+issueMessage.ID+" settle it?")
 	citesPart := apitest.CreateReferenceAPIComment(t, handler, citing.Key, "It cites "+issueRef+"/ask/"+ask.ID+"#b-b2 here.")
+	citesInOption := apitest.CreateSearchAsk(t, handler, citing.Key, "Which way does the option go?", "As "+issueRef+" says", "Another way")
+	citesInAnswer := apitest.CreateSearchAsk(t, handler, citing.Key, "Which way does the answer go?", "One way", "Another way")
+	apitest.AnswerSearchAsk(t, handler, citesInAnswer, map[string]any{"text": "As " + issueRef + " says."})
 	intoRemovedComment := apitest.CreateReferenceAPIComment(t, handler, citing.Key, "It cites "+issueRef+"/comment/"+comment.ID+"#b-b9 here.")
 	intoRemovedMessage := message(citing.Key, "It cites "+issueRef+"/message/"+issueMessage.ID+"#b-b9 here.")
 	intoRemovedPart := upload(citing.Key, "cites-a-removed-part.md", "It cites "+issueRef+"/ask/"+ask.ID+"#b-b9 here.\n")
@@ -629,6 +632,7 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 		citesIssue.ID:  "a document citing the issue", citesBlock.ID: "a document citing a block of the spec",
 		citesSpec.ID: "a comment citing the spec", citesTwo.ID: "a message citing the comment and the ask",
 		citesMessage.ID: "an ask citing the message", citesPart.ID: "a comment citing a part of the ask",
+		citesInOption: "an ask citing the issue in an option", citesInAnswer: "an ask citing the issue in its answer",
 		intoRemovedComment.ID: "a comment citing a removed block of the comment",
 		intoRemovedMessage.ID: "a message citing a removed block of the message",
 		intoRemovedPart.ID:    "a document citing a removed part of the ask",
@@ -656,6 +660,8 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 		linkRow("comment", citesTwo.ID, mentions, "ask", ask.ID),
 		linkRow("ask", citesMessage.ID, mentions, "comment", issueMessage.ID),
 		linkRow("comment", citesPart.ID, mentions, "ask", ask.ID),
+		linkRow("ask", citesInOption, mentions, "issue", issue.Key),
+		linkRow("ask", citesInAnswer, mentions, "issue", issue.Key),
 		linkRow("artifact", childChecks.ID, serves, "artifact", specRefKey),
 	}
 	wantMembers := []model.ReferenceMember{
@@ -719,6 +725,19 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 		if got, want := referenceLinkLines(field.rows, labels), referenceLinkLines(field.want, labels); !slices.Equal(got, want) {
 			t.Errorf("%s holds\n\t%s\nwant one row for each node at the other end of a link\n\t%s", field.name, shownLines(got), shownLines(want))
 		}
+	}
+	found := apitest.SearchResponse(t, handler, url.Values{"q": {issue.Key}}.Encode())
+	var searched, linkedFrom []string
+	for _, result := range found.Results {
+		searched = append(searched, result.Kind+" "+result.ID+" ("+fixtureLabel(labels, result.ID)+")")
+	}
+	for _, row := range answer.LinkedFrom {
+		linkedFrom = append(linkedFrom, strings.Replace(row.Node.Kind, "artifact", "document", 1)+" "+row.Node.ID+" ("+fixtureLabel(labels, row.Node.ID)+")")
+	}
+	if len(searched) == 0 || found.Results[0].ID != issue.Key {
+		t.Errorf("a search for the key lists\n\t%s\nwant the issue first", shownLines(searched))
+	} else if searched = searched[1:]; found.Total != len(linkedFrom)+1 || !slices.Equal(slices.Sorted(slices.Values(searched)), slices.Sorted(slices.Values(linkedFrom))) {
+		t.Errorf("a search for the key counts %d and lists after the issue\n\t%s\nwant what linked_from holds\n\t%s", found.Total, shownLines(searched), shownLines(linkedFrom))
 	}
 	if rows := slices.Concat(answer.Links, answer.LinkedFrom); len(rows) > 0 {
 		nodes := make([]string, len(rows))
@@ -1310,8 +1329,8 @@ func TestReferencesAnswerAroundAnEdgeOfAKindThisBuildCannotAddress(t *testing.T)
 	comment := apitest.CreateReferenceAPIComment(t, handler, source.Key, "see dispatch://"+target.Key)
 	commentRef := "dispatch://" + source.Key + "/comment/" + comment.ID
 	insertUnknownKindEdges(t, database, [][4]string{
-		{"future", "x#y", "issue", target.Key},
-		{"comment", comment.ID, "future", "x#y"},
+		{"invented_future", "x#y", "issue", target.Key},
+		{"comment", comment.ID, "invented_future", "x#y"},
 	})
 
 	incoming := apitest.GraphRequest(t, handler, url.Values{"to": {"dispatch://" + target.Key}})
@@ -1325,7 +1344,7 @@ func TestReferencesAnswerAroundAnEdgeOfAKindThisBuildCannotAddress(t *testing.T)
 		}
 		mention, attached := byKind["mentions"], byKind["attached_to"]
 		if len(edges) != 2 || !apitest.BlockOf(mention.Node, "comment", comment.ID) || attached.Node.Kind != "artifact" || attached.Node.ID != target.PrimaryArtifactID {
-			t.Errorf("backlinks of %s = %#v; want the comment's mention, from its block, and the attached spec, nothing of kind future", target.Key, edges)
+			t.Errorf("backlinks of %s = %#v; want the comment's mention, from its block, and the attached spec, nothing of kind invented_future", target.Key, edges)
 		}
 	}
 
@@ -1335,7 +1354,7 @@ func TestReferencesAnswerAroundAnEdgeOfAKindThisBuildCannotAddress(t *testing.T)
 	} else {
 		edges := apitest.DecodeBody[model.GraphReferences](t, outgoing).Edges
 		if len(edges) != 1 || edges[0].Kind != "mentions" || edges[0].Node.Kind != "issue" || edges[0].Node.ID != target.Key {
-			t.Errorf("links of %s = %#v; want only the mention of %s, nothing of kind future", commentRef, edges, target.Key)
+			t.Errorf("links of %s = %#v; want only the mention of %s, nothing of kind invented_future", commentRef, edges, target.Key)
 		}
 	}
 
@@ -1358,8 +1377,8 @@ func TestArtifactReferencesSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 	design := testserver.CreateProjectDocument(t, handler, "CORE", "Design notes", "# Design\n\nThe plan lives in dispatch://"+issue.Key+" and dispatch://CORE/artifact/missing.\n")
 	comment := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "dispatch://CORE/artifact/design-notes")
 	insertUnknownKindEdges(t, database, [][4]string{
-		{"artifact", design.ID, "future", "x#y"},
-		{"future", "x#y", "artifact", design.RefKey},
+		{"artifact", design.ID, "invented_future", "x#y"},
+		{"invented_future", "x#y", "artifact", design.RefKey},
 	})
 
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+design.ID+"/references", nil, "alice")
@@ -1371,7 +1390,7 @@ func TestArtifactReferencesSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 		{Kind: "artifact", ToID: "CORE/missing"},
 		{Kind: "issue", ToID: issue.Key},
 	}; !reflect.DeepEqual(value.Outgoing, want) {
-		t.Errorf("outgoing references = %#v; want the unresolved issue and missing document, nothing of kind future", value.Outgoing)
+		t.Errorf("outgoing references = %#v; want the unresolved issue and missing document, nothing of kind invented_future", value.Outgoing)
 	}
 	if len(value.ReferencedBy) != 1 || value.ReferencedBy[0].Kind != "comment" || value.ReferencedBy[0].ID != comment.ID {
 		t.Errorf("referenced by = %#v; want only comment %q", value.ReferencedBy, comment.ID)

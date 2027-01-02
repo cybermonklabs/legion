@@ -5,11 +5,11 @@
 # must fail: TestEachFamilysNamedWriterPublishesAndOthersAreRefused
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -522,7 +522,6 @@
+@@ -532,7 +532,6 @@
  		{FanoutAccount, native.MailboxStream, native.SessionMailboxPrefix + ">"},
  		{FanoutAccount, native.MailboxStream, native.MailboxFencePrefix + ">"},
  		{FanoutAccount, bus.Stream, bus.FanoutTopicPrefix + ">"},
 -		{FanoutAccount, bus.Stream, bus.AuthorityTopicPrefix + ">"},
  		{FanoutAccount, bus.Stream, native.RetirePrefix + ">"},
- 		{RoleAccount, native.RoleMailboxStream, native.RoleMailboxPrefix + "*.*.*"},
- 		{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
+ 	}
+ 	for n := range topology.RoleMailStreams {

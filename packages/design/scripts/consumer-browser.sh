@@ -15,9 +15,17 @@ export DESIGN_CONSUMER_ROWS_DIR="$out/rows"
 export DESIGN_CONSUMER_LEG="$leg"
 export TMPDIR="$work"
 
+reporters=list,blob,./scripts/row-lists.ts
+if [[ -n ${XML_OUTPUT_FILE:-} ]]; then
+  reporters+=,../dispatch/e2e/failure-reporter.ts,junit
+  export PLAYWRIGHT_JUNIT_OUTPUT_FILE=$XML_OUTPUT_FILE
+  export PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME=1
+  export PLAYWRIGHT_JUNIT_INCLUDE_RETRIES=1
+fi
+
 set +e
 bun x playwright test --config playwright.config.ts --project "$project" --workers 4 --shard "$shard" \
-  --reporter=list,blob,./scripts/row-lists.ts 2>&1 | tee "$work/playwright-log.txt"
+  --reporter="$reporters" 2>&1 | tee "$work/playwright-log.txt"
 status=${PIPESTATUS[0]}
 set -e
 

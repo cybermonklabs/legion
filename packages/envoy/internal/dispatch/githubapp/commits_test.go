@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -187,6 +188,81 @@ func TestCommitOnBranchReadsAComparisonWhoseFirstPagePassesTheLimit(t *testing.T
 				}
 			})
 		}
+	}
+}
+
+// signedCommitText is the size of the signed text GitHub gave on 2027-01-02 for
+// theorem-labs/agent-infra's 22bfed927f, the squash of the stacked pull request #28277: the
+// verification.payload of its commit object, which holds the commit's whole text, where
+// commit.message stops at about 64 KiB.
+const signedCommitText = 1_724_755
+
+// withSignedText is answer, one of GitHub's compare answers in githubtest's testdata, with size
+// more bytes of message in the signed text (verification.payload) of the first commit object in the
+// answer's member key: a commit with a long message, as GitHub sends it, with its fields in
+// GitHub's order.
+func withSignedText(t *testing.T, answer []byte, key string, size int) []byte {
+	t.Helper()
+	object := regexp.MustCompile(`"` + regexp.QuoteMeta(key) + `":\s*[{\[]`).FindIndex(answer)
+	var payload []int
+	if object != nil {
+		payload = regexp.MustCompile(`"payload":\s*"`).FindIndex(answer[object[1]:])
+	}
+	if payload == nil {
+		t.Fatalf("the answer has no signed commit text in %q", key)
+	}
+	cut := object[1] + payload[1]
+	line := `* a squashed pull request's message line\n`
+	return slices.Concat(answer[:cut], []byte(strings.Repeat(line, size/len(line)+1)), answer[cut:])
+}
+
+// GitHub sends each commit object that a compare answer names (base_commit, merge_base_commit and
+// the one commit of page 2) whole, with its signed text, on every page, and before the status. So
+// one commit with a long message puts each compare that names it past the client's 1 MiB limit,
+// however near the two commits are: on 2027-01-02 theorem-labs/agent-infra's compare
+// 9ed3e15d...22bfed92, page 2 of one commit, answered 1,803,730 bytes, behind by one, of which
+// 1,724,755 were the signed text of the merge base 22bfed92. The compare reads keep only the status
+// and the merge base, so each one answers there as it answers any other answer.
+//
+// Fails where a compare read holds GitHub's whole answer within the 1 MiB limit: each read answers
+// a *ResponseTooLargeError.
+func TestTheCompareReadsAnswerPastACommitWithALongSignedText(t *testing.T) {
+	for _, tc := range []struct {
+		fixture, key, status string
+		held                 bool
+	}{
+		{"compare-behind.json", "merge_base_commit", "behind", true},
+		{"compare-identical.json", "base_commit", "identical", true},
+		{"compare-ahead.json", "commits", "ahead", false},
+		{"compare-diverged.json", "base_commit", "diverged", false},
+	} {
+		t.Run(tc.fixture, func(t *testing.T) {
+			answer := withSignedText(t, githubtest.ReadFixture(t, tc.fixture), tc.key, signedCommitText)
+			var captured struct {
+				URL       string `json:"url"`
+				Status    string `json:"status"`
+				MergeBase struct {
+					SHA string `json:"sha"`
+				} `json:"merge_base_commit"`
+			}
+			if err := json.Unmarshal(answer, &captured); err != nil || captured.Status != tc.status || len(answer) <= responseLimit {
+				t.Fatalf("control: the answer is %d bytes with status %q (%v); want GitHub's %q answer past the %d-byte limit",
+					len(answer), captured.Status, err, tc.status, responseLimit)
+			}
+			base, head, _ := strings.Cut(captured.URL[strings.LastIndex(captured.URL, "/")+1:], "...")
+			client := branchServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(answer) })
+			if held, err := client.CommitOnBranch(t.Context(), "ghs_installation", "cybermonklabs", "legion", base, head); err != nil || held != tc.held {
+				t.Errorf("CommitOnBranch = %t, %v; want %t", held, err, tc.held)
+			}
+			if status, err := client.BranchComparison(t.Context(), "ghs_installation", "cybermonklabs", "legion", base, head); err != nil || status != tc.status {
+				t.Errorf("BranchComparison = %q, %v; want %q", status, err, tc.status)
+			}
+			for _, exact := range []bool{false, true} {
+				if got, err := client.mergeBase(t.Context(), "ghs_installation", "cybermonklabs", "legion", base, head, exact); err != nil || got != captured.MergeBase.SHA {
+					t.Errorf("mergeBase (exact %t) = %q, %v; want %q", exact, got, err, captured.MergeBase.SHA)
+				}
+			}
+		})
 	}
 }
 

@@ -33,6 +33,20 @@ func TestLines_AParentThatDoesNotReadHoldsNothingUp(t *testing.T) {
 	})
 }
 
+func TestLines_TheEndOvertakesNoLine(t *testing.T) {
+	t.Parallel()
+	for range 100 {
+		l := &lines{queue: make(chan []byte, linesKept), over: make(chan struct{}), written: make(chan struct{})}
+		fmt.Fprintln(l, "first")
+		fmt.Fprintln(l, "last")
+		close(l.over)
+		var out strings.Builder
+		if l.writesTo(&out); out.String() != "first\nlast\n" {
+			t.Fatalf("the parent gets %q, want both lines", out.String())
+		}
+	}
+}
+
 func TestLines_AllComeInTheirOrderBeforeTheEnd(t *testing.T) {
 	t.Parallel()
 	var out logtest.Buffer

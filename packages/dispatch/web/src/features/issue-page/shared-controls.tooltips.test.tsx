@@ -8,7 +8,7 @@ import {
   type Subscriber,
 } from "@legion/contracts";
 import type { PrioritiesV2 } from "@legion/contracts/dispatch-api-v2";
-import { Button, Chip, IconButton } from "@legion/design/ui";
+import { Button, Chip, ChipText, IconButton } from "@legion/design/ui";
 import { type RenderResult, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -23,7 +23,6 @@ import { PriorityControl, PriorityEditor } from "../../components/list/priority"
 import { relativeTimeLabel } from "../../components/list/relative-time";
 import { StatusPill } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
-import { LabelPill, Pill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { RefusableButton } from "../../components/RefusableButton";
 import { SearchBox } from "../../components/SearchBox";
@@ -474,12 +473,11 @@ const MOUNTS: readonly Mount[] = [
     ),
   },
   {
-    name: "Pill, LabelPill and StatusPill",
+    name: "ChipText and StatusPill",
     node: () => (
       <>
-        <Pill>3</Pill>
-        <LabelPill>api</LabelPill>
-        <LabelPill selected>2 unread replies</LabelPill>
+        <ChipText label="3" tone="label" />
+        <ChipText label="2 unread replies" />
         <StatusPill status="in_progress">In progress</StatusPill>
       </>
     ),
@@ -1431,7 +1429,7 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   ],
   [mountNamed("MultiSelect, open with a pick, details and a refusal"), ["api", "docs"]],
   [mountNamed("MultiSelect, open with nothing to pick"), []],
-  [mountNamed("Pill, LabelPill and StatusPill"), []],
+  [mountNamed("ChipText and StatusPill"), []],
   [
     mountNamed("PinButton, pinned, unpinned and quiet"),
     ["Unpin CORE-1", "Pin CORE-1", "Pin this turn"],

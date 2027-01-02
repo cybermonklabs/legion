@@ -160,10 +160,18 @@ func (h *hub) record(t *testing.T) presence.ServiceRecord {
 
 func (h *hub) awaitRecord(t *testing.T, what string, holds func(presence.ServiceRecord) bool) presence.ServiceRecord {
 	t.Helper()
-	return testwait.Until(t, what, func() (presence.ServiceRecord, bool) {
-		record := h.record(t)
-		return record, holds(record)
+	var last presence.ServiceRecord
+	testwait.Until(t, what, func() (string, bool) {
+		ctx, cancel := context.WithTimeout(testnats.Context(t), storeTimeout)
+		defer cancel()
+		record, err := presence.ReadServiceRecord(ctx, h.js, native.ReadServiceKey)
+		if err != nil {
+			return fmt.Sprintf("%+v, then %v", last, err), false
+		}
+		last = record
+		return fmt.Sprintf("%+v", record), holds(record)
 	})
+	return last
 }
 
 func (h *hub) instances(t *testing.T, sid sessionID) []string {
@@ -404,6 +412,14 @@ func (r *replica) metric(t *testing.T, series string) float64 {
 	value, err := strconv.ParseFloat(found[1], 64)
 	require.NoError(t, err)
 	return value
+}
+
+func (r *replica) awaitMetric(t *testing.T, series string, want float64) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%s to be %g", series, want), func() (float64, bool) {
+		got := r.metric(t, series)
+		return got, got == want
+	})
 }
 
 func (r *replica) awaitUnderWay(t *testing.T, writes int) {

@@ -416,9 +416,9 @@ func observeCancels(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, n
 //
 // A thrice-cancelled end also writes cooldown_count, which no read of this build takes: the
 // release before decides its waits by it while this release rolls out. The count is the number of
-// stalled or thrice-cancelled ends in a row of the same members in the same order, this end
-// included, at most 4. The release after this one stops writing it, and the release after that
-// drops it (store README, "Rolling releases").
+// stalled, thrice-cancelled or workflows_refused ends in a row of the same members in the same
+// order, this end included, at most 4. The release after this one stops writing it, and the release
+// after that drops it (store README, "Rolling releases").
 func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict mergebot.StagingVerdict, left []mergebot.StagingLeft, halves [][]int, mode string) (bool, error) {
 	return s.transition(ctx, repo, id, expectPush, expectRun, func(tx pgx.Tx) (bool, error) {
 		if lost, err := runVerdictAfterLostWork(ctx, tx, repo, id, expectPush, verdict); err != nil || lost {

@@ -170,7 +170,7 @@ export function PhoneReadingView({
     <div
       className={
         strip
-          ? // biome-ignore lint/plugin/literal-style: cancels main's 20 px phone page gutter (app.tsx px-5) so the reading strip spans the screen
+          ? // biome-ignore lint/plugin/literal-style: cancels main's 20 px phone page gutter (app-shell.tsx px-5) so the reading strip spans the screen
             "relative -mx-5 grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden"
           : "contents"
       }
@@ -180,7 +180,7 @@ export function PhoneReadingView({
     >
       {!strip || selectionShown ? null : (
         <div
-          // biome-ignore lint/plugin/literal-style: the strip's 20 px inset is main's phone page gutter (app.tsx px-5), so Back stands where the page's text starts; z-10 is main's strip layer
+          // biome-ignore lint/plugin/literal-style: the strip's 20 px inset is main's phone page gutter (app-shell.tsx px-5), so Back stands where the page's text starts; z-10 is main's strip layer
           className={`pointer-events-none absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-2 px-5 transition-transform duration-200 [&>*]:pointer-events-auto ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
           data-inbox-reading-bar=""
           data-inbox-strip-hidden={stripHidden ? "" : undefined}

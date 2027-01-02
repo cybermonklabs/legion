@@ -185,6 +185,7 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if asked := askedBy(caller, true, session); s.delivery.askSide(r.Context(), session, &asked.told).Side == sessionpath.NotOld {
 		refusal := asked.refusal(session, errServedElsewhere)
+		s.delivery.countRefusedPath(session, refusal)
 		writeJSON(w, refusal.status, refusal.answer())
 		return
 	}

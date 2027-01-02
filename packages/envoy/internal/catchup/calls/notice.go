@@ -72,7 +72,7 @@ func noticeOf(word string, sent publication, reason native.DeadLetterReason, now
 		EventID:        word,
 		Source:         "envoy",
 		SourceEventID:  source,
-		Topic:          contracts.LegacyAgentSubject(sent.sender),
+		Topic:          contracts.AgentSubject(contracts.NoProject, sent.sender),
 		DedupeKey:      word,
 		IssuedAt:       now.UnixMilli(),
 		PayloadSummary: "A session refused your message for good.",

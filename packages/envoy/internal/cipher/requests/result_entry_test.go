@@ -109,6 +109,9 @@ func TestCompactResultPasswordOpensOnlyItsExactGrant(t *testing.T) {
 		!conn.Minted || conn.Names[oauthwire.AirlockResultsName].Slots[SlotValue] != held {
 		t.Fatal("compact password did not open its exact grant with the original application placeholder")
 	}
+	if id, err := m.ProxyPlaceholderGrant(t.Context(), held); err != nil || id != conn.GrantID {
+		t.Fatalf("the application placeholder diagnosed grant %q, %v; want its own compact-auth grant", id, err)
+	}
 	for _, wrong := range []string{held, strings.TrimSuffix(password, "-r-") + "-a-", password + "A"} {
 		if _, err := m.AirlockConnection(t.Context(), wrong); !errors.Is(err, ErrGrantNotLive) {
 			t.Fatalf("an unissued OAuth proxy credential was not refused: %v", err)

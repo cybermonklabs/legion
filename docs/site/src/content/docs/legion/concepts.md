@@ -722,6 +722,7 @@ Dispatch records a failed check after delivery as a defect.
 The architect plans a new task on the same issue and keeps the original delivery and its valid results.
 The next change starts once the current tasks finish, including waiting tasks.
 An incidental defect from a merger or retro follows the same path.
+Only a fix that a check of a standing, unmerged result needs starts earlier, since that merge waits for the check, whether the plan names the check or the work that the result recorded asks for it.
 
 The new task names the recorded defects it will address. Other defects stay visible in Dispatch.
 

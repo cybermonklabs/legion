@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/frameprojects"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
@@ -21,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
-	"github.com/sjawhar/envoy/internal/frameprojects"
 )
 
 type EventCut struct {
@@ -51,10 +51,11 @@ func (cut EventCut) text(field string) (value string) {
 }
 
 // EventNames is what the reader of a page of events may see of the agents that the events name beside their authors, of the check
-// results, of the messages of direct conversations that they answer, and of the cited items whose project the events do not tell. Attempts
-// holds the attempt of each run of a step, counted among the runs that the reader sees. The zero value shows none, and gives each run the
-// attempt 1.
+// results, of the messages of direct conversations that they answer, and of the cited items whose project the events do not tell.
+// AttemptRules decides about the deliveries of their posts. Attempts holds the attempt of each run of a step, counted among the runs
+// that the reader sees. The zero value shows none, and gives each run the attempt 1.
 type EventNames struct {
+	AttemptRules
 	SeesSession func(session string) bool
 	Results     map[string]string
 	Answered    map[string]bool
@@ -66,22 +67,23 @@ func (names EventNames) seesSession(session string) bool {
 	return names.SeesSession != nil && names.SeesSession(session)
 }
 
-// ReadablePosts reads what viewer may see of the results, messages, cited items and runs that the events of cuts name. q is the
-// server's pool, or the request pool under viewer.
-func (s *Server) ReadablePosts(ctx context.Context, q Queryer, viewer model.Viewer, cuts []EventCut) (EventNames, error) {
+// ReadablePosts reads what viewer may see of the results, messages, cited items, deliveries and runs that the events of cuts name. named
+// is SessionsNamedIn of them. q is the server's pool, or the request pool under viewer.
+func (s *Server) ReadablePosts(ctx context.Context, q Queryer, viewer model.Viewer, named []string, cuts []EventCut) (EventNames, error) {
+	rules, unruled := ReadAttemptRules(ctx, s.Database(), named, postsOf(cuts), viewer)
 	results, unread := s.readableResultRoles(ctx, q, viewer, cuts)
 	answered, unasked := s.readableAnsweredMessages(ctx, q, viewer, cuts)
 	cited, unplaced := s.readableCitedItems(ctx, q, viewer, cuts)
 	attempts, uncounted := attemptsSeen(ctx, q, viewer, cuts)
-	return EventNames{Results: results, Answered: answered, Cited: cited, Attempts: attempts}, errors.Join(unread, unasked, unplaced, uncounted)
+	return EventNames{AttemptRules: rules, Results: results, Answered: answered, Cited: cited, Attempts: attempts}, errors.Join(unruled, unread, unasked, unplaced, uncounted)
 }
 
 func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts []EventCut) error {
-	names, err := s.ReadablePosts(ctx, s.Deps.Store.Pool, viewer, cuts)
+	named, err := SessionsNamedIn(cuts)
 	if err != nil {
 		return err
 	}
-	named, err := SessionsNamedIn(cuts)
+	names, err := s.ReadablePosts(ctx, s.Deps.Store.Pool, viewer, named, cuts)
 	if err != nil {
 		return err
 	}
@@ -102,14 +104,21 @@ func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts
 	return nil
 }
 
-// SessionsNamedIn lists the agents that the events of cuts name beside their authors, and those that gave the reason of a failure.
+// SessionsNamedIn lists the agents that the events of cuts name beside their authors, those that gave the reason of a failure and those
+// that a delivery was for.
 func SessionsNamedIn(cuts []EventCut) ([]string, error) {
 	named := map[string]bool{}
+	name := func(session string) bool {
+		named[session] = true
+		return true
+	}
 	for _, cut := range cuts {
-		if _, err := frameprojects.HideSessions(cut.event.Type, maps.Clone(cut.payload), func(string) bool { return true }, func(session string) bool {
-			named[session] = true
+		if _, err := frameprojects.HideSessions(cut.event.Type, maps.Clone(cut.payload), func(string) bool { return true }, name, name, func(target, _, _ string) bool {
+			if agent, direct := strings.CutPrefix(target, "session:"); direct {
+				name(agent)
+			}
 			return true
-		}, func(string, string) bool { return true }); err != nil {
+		}); err != nil {
 			return nil, fmt.Errorf("read the agents that event %d names: %w", cut.event.ID, err)
 		}
 		if session := cut.gaveReason(); session != "" {
@@ -117,6 +126,16 @@ func SessionsNamedIn(cuts []EventCut) ([]string, error) {
 		}
 	}
 	return slices.Collect(maps.Keys(named)), nil
+}
+
+func postsOf(cuts []EventCut) []string {
+	posts := make([]string, 0, len(cuts))
+	for _, cut := range cuts {
+		if strings.HasPrefix(cut.event.Type, "comment.") {
+			posts = append(posts, cut.text("id"))
+		}
+	}
+	return posts
 }
 
 func (cut EventCut) apply(viewer model.Viewer, seesEveryProject func() bool, names EventNames) error {
@@ -134,7 +153,10 @@ func (cut EventCut) apply(viewer model.Viewer, seesEveryProject func() bool, nam
 	if err != nil {
 		return err
 	}
-	sessionsHidden, err := frameprojects.HideSessions(kind, cut.payload, sees, names.seesSession, func(target, session string) bool {
+	sessionsHidden, err := frameprojects.HideSessions(kind, cut.payload, sees, names.seesSession, names.Agents.Own, func(target, session, state string) bool {
+		if names.isMessage(cut.event.Type, cut.text("id"), target) {
+			return access.ReadsMessageDelivery(viewer, target, session, state, names.Agents)
+		}
 		return access.ReadsDelivery(viewer, target, session)
 	})
 	if err != nil {

@@ -61,7 +61,7 @@ func plantReasoning(t *testing.T, database *store.Store, person, project, issue,
 			select held.kind, held.id, held.supertag, 'project', 'live', held.attributes, now(), jsonb_build_object('kind', 'user', 'id', $1::text), 0, $2
 			from named, lateral (values
 				('lens', lens, 'lens', jsonb_build_object('verdict', 'A verdict on ' || $4::text)),
-				('block', 'lens/' || lens || '#f1', 'finding', '{}'),
+				('block', 'lens/' || lens || '#f1', 'block', '{}'),
 				('lens', chained, 'lens', jsonb_build_object('verdict', 'A chained verdict on ' || $4::text)),
 				('risk', risk, 'risk', jsonb_build_object('heading', 'A risk heading on ' || $4::text, 'early_warning', '', 'prevention', ''))
 			) held (kind, id, supertag, attributes)

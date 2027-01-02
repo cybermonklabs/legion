@@ -17,7 +17,7 @@ type Got = { status: number; text?: string; id?: string; name?: string; input?: 
 
 const bash = { name: "bash", input_schema: { properties: { command: {}, pty: {} } } };
 const roleText = (slot: string) =>
-  `# ${slot[0].toUpperCase()}${slot.slice(1).replace(/-\d+$/, "")}\n\nyour role topic is \`notifications.role.legion-smoke-smoke-7-${slot}\`; the architect`;
+  `# ${slot[0].toUpperCase()}${slot.slice(1).replace(/-\d+$/, "")}\n\nA message on \`notifications.role.<role>\` reaches its holder.\n\nyour role topic is \`notifications.role.legion-smoke-smoke-7-${slot}\`; the architect`;
 
 function world(list: Steps) {
   const name = join(dir, `${servers.length}`);

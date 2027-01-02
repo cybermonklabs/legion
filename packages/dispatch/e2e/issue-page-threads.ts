@@ -2,13 +2,13 @@ import { randomUUID } from "node:crypto";
 import type {
   Actor,
   Agent,
-  AskThreadPage,
   CommentThreadPage,
   CommentWithTrees,
   DispatchEvent,
   IssueCollaborators,
   MyReplyRow,
 } from "@legion/contracts";
+import type { PageOfAskThreadV2 } from "@legion/contracts/dispatch-api-v2";
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { routeUrl } from "../web/src/api/paths";
@@ -857,14 +857,22 @@ export async function readRoutePage(
       }),
     };
   }
-  const page = await readAs<AskThreadPage>(
-    routeUrl("/api/v1/issues/{key}/asks", { key }, { ...shared, thread: "1" }),
+  const page = await readAs<PageOfAskThreadV2>(
+    routeUrl(
+      "/api/v2/issues/{key}/ask-threads",
+      { key },
+      { author: query.author, before: query.before, include: "thread", limit: 20 }
+    ),
     reader
   );
+  const rows = page.items ?? [];
+  const remaining = page.total - rows.length;
+  const oldest = rows.at(-1);
   return {
-    before: page.before,
-    remaining: page.remaining,
-    threads: (page.threads ?? []).map((row) => {
+    before:
+      remaining > 0 && oldest !== undefined ? `${oldest.last_activity_at},${oldest.id}` : null,
+    remaining,
+    threads: rows.map((row) => {
       const thread = { id: row.id, lastActivity: row.last_activity_at, route };
       const root: Entry = {
         answers: null,

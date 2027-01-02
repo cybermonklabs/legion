@@ -105,6 +105,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		workingCopyArg = workflow.engine.WorkingCopyArg
 		repositoryRoles = workflow.repositoryRoleDefinitions()
 		takeTask = s.taskTaker(workflow)
+		workflow.outsideTaskFits = s.proveOutsideTaskCapability(workflow)
 	}
 	var keeper *controllerKeeper
 	controllerLock := new(sync.Mutex)

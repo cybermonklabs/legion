@@ -485,6 +485,76 @@ test("priority is pressable even on a closed card; urgency is the open card's na
   await expect(priority(card)).toHaveText(/No priority/);
 });
 
+const searchPriorities = (page: Page) =>
+  page.getByRole("combobox", { name: "Search priorities", exact: true });
+const markedPriority = (page: Page) =>
+  searchPriorities(page).evaluate(
+    (node) =>
+      document.getElementById(node.getAttribute("aria-activedescendant") ?? "")?.textContent ?? ""
+  );
+
+test("an arrow on the closed priority opens its list at the priority it has, and Escape gives the focus back", async ({
+  page,
+}) => {
+  const card = await open(page, 1440, "closed");
+  const priority = card.getByRole("button", { name: /Priority of CORE-1/ });
+  for (const key of ["ArrowDown", "ArrowUp"]) {
+    await priority.press(key);
+    await expect(searchPriorities(page), `${key}: the focus`).toBeFocused();
+    await expect(searchPriorities(page)).toHaveValue("");
+    await expect.poll(() => markedPriority(page), `${key}: the marked row`).toBe("P1");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("listbox", { name: "Priorities" })).toHaveCount(0);
+    await expect(priority, `${key}, Escape: the focus`).toBeFocused();
+  }
+});
+
+test("letters typed on the closed priority before the next frame all reach its search box, and Enter sets the match", async ({
+  page,
+}) => {
+  const card = await open(page, 1440, "closed");
+  const priority = card.getByRole("button", { name: /Priority of CORE-1/ });
+  await priority.focus();
+  await page.evaluate(() => {
+    const frame = window.requestAnimationFrame.bind(window);
+    const held: FrameRequestCallback[] = [];
+    window.requestAnimationFrame = (callback) => held.push(callback);
+    window.addEventListener(
+      "frames-go-on",
+      () => {
+        window.requestAnimationFrame = frame;
+        for (const callback of held) frame(callback);
+      },
+      { once: true }
+    );
+  });
+  await page.keyboard.type("p2");
+  await page.evaluate(() => window.dispatchEvent(new Event("frames-go-on")));
+  await expect(searchPriorities(page)).toHaveValue("p2");
+  await expect(page.getByRole("option")).toHaveText(["P2"]);
+  await page.keyboard.press("Enter");
+  await expect(priority).toHaveText(/P2/);
+  await expect(priority, "the focus after Enter").toBeFocused();
+});
+
+test("in a low window the marked priority stays in view below the search box", async ({ page }) => {
+  const card = await open(page, 1440, "closed");
+  await page.setViewportSize({ width: 1440, height: 190 });
+  await card.getByRole("button", { name: /Priority of CORE-1/ }).press("ArrowDown");
+  const popup = page.getByRole("dialog", { name: "Priority" });
+  const room = await popup.evaluate((node) => [node.scrollHeight, node.clientHeight]);
+  expect(room[0], "the rows do not all fit").toBeGreaterThan(room[1] ?? 0);
+  for (const word of ["P2", "P3", "Unset", "P0", "P1"]) {
+    await page.keyboard.press("ArrowDown");
+    await expect.poll(() => markedPriority(page)).toBe(word);
+    const row = await box(page.getByRole("option", { name: word, exact: true }));
+    const head = await box(searchPriorities(page));
+    const shown = await box(popup);
+    expect(row.y, `${word} starts below the search box`).toBeGreaterThanOrEqual(head.bottom);
+    expect(row.bottom, `${word} ends inside the popup`).toBeLessThanOrEqual(shown.bottom);
+  }
+});
+
 test("inherited priority names and links its source and selecting Unset leaves it inherited", async ({
   page,
 }) => {
@@ -882,7 +952,7 @@ test("the empty state keeps its dashed frame, message, and one working action", 
 });
 
 const MARK = '[data-place="mark"] label';
-const PRIORITY = '[data-place="urgency"] button[aria-haspopup="listbox"]';
+const PRIORITY = '[data-place="urgency"] button[aria-haspopup="dialog"]';
 
 async function pressAreas(
   card: Locator,
@@ -982,6 +1052,12 @@ test("the priority after the mark stands 8 px from the mark, and from the urgenc
 
 test.describe("the head's press areas with a finger", () => {
   test.use({ hasTouch: true });
+
+  test("a tap on the priority puts the focus in the search box of its list", async ({ page }) => {
+    const card = await open(page, 390, "closed");
+    await card.getByRole("button", { name: /Priority of CORE-1/ }).tap();
+    await expect(searchPriorities(page)).toBeFocused();
+  });
 
   for (const width of [1024, 390] as const) {
     test(`at ${width} px the mark's and the priority's press areas do not overlap`, async ({

@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A second process of a session no longer takes a role from a first one that still runs, while the
+  listener answers each registration of the first with `503`. Some of these answers left no note
+  that the session's roles were not renewed: where the session's 30-day record could not be read
+  or its projects could not be recorded, where the list of private projects could not be read and
+  the caller had no broker token, where a role could not be released, and where the session's
+  consumer was refused. Every `503` of the route now leaves that note. A caller whom the session's
+  entry refuses leaves none, so a stranger cannot keep the role from the session.
+time: 2027-01-02T01:30:00Z
+custom:
+  Issue: INFRA-9352

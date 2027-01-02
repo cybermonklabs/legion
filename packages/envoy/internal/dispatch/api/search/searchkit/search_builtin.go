@@ -10,14 +10,10 @@ import (
 
 const searchBuiltinPath = "builtin"
 
-// builtinSearchWords is the common table expression that holds each word of $1, a question's words, as a query of its
-// own. builtinSearchScore reads it.
 const builtinSearchWords = `builtin_words as materialized (
   select array_agg(('''' || replace(replace(word, '\', '\\'), '''', '''''') || '''')::tsquery) as each
     from unnest(tsvector_to_array(to_tsvector('english', $1))) word)`
 
-// builtinSearchScore renders the two columns that order a vector in the built-in ranking, each the lower the better:
-// how many of the words of $1 it holds, then PostgreSQL's own rank.
 func builtinSearchScore(vector string) string {
 	return `-(select count(*) from unnest((select each from builtin_words)) word where ` + vector + ` @@ word)::float8 as first,
             -ts_rank(` + vector + `, ` + searchBM25AnyWord("$1") + `)::float8 as second`

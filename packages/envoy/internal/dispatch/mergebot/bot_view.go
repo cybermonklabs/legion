@@ -270,22 +270,14 @@ func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 // that run and does not fail pr.
 // Where only required checks still running keep the head from Ready (requiredChecksWhileRunning)
 // and the issue's results allow a wait (issueReadinessWithWait), the answer is a running take
-// (BotTake.Running) that names the checks and the pull request's own ci it waits on, so the bot
-// may hold the head while they run.
+// (BotTake.Running).
 func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest, base string) mergewindow.BotTake {
 	if s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: pr.Number, Head: pr.Head}) {
 		return mergewindow.BotTake{}
 	}
 	r := readyBeforeIssue(pr, nil, s.DefaultBranch, base, s.Producer.DispatchApp)
 	if r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactMergeable {
-		answered := *pr.GitHubReadiness
-		answered.Conflict = mergewindow.MergeableYes
-		if answered.MergeChecks == nil {
-			answered.MergeChecks = &mergewindow.GitHubReadinessChecks{Commit: "unanswered", Contexts: []mergewindow.GitHubCheckEvidence{}}
-		}
-		mergeable := pr
-		mergeable.GitHubReadiness = &answered
-		if take := v.WouldTake(ctx, s, mergeable, base); !take.Take && !take.Running && take.Unread == "" {
+		if take := v.WouldTake(ctx, s, answeredMergeable(pr), base); !take.Take && !take.Running && take.Unread == "" {
 			return take
 		}
 		return takeOf(r, pr)
@@ -336,25 +328,23 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	case issueAllowsHold:
 		ciIsRequired := ciRequired(pr)
 		own, refused := ownCIReadiness(results.CI, ciIsRequired)
-		var waitingOwnCI mergewindow.RunningCheck
+		waitingOwnCI := false
 		if refused {
 			if !ownCIWaiting(results.CI) {
 				take = takeOf(own, pr)
 				break
 			}
-			requiredCIWaits := ciIsRequired && slices.ContainsFunc(waitingChecks, func(check mergewindow.RunningCheck) bool {
-				return check.Name == CICheck
-			})
+			requiredCIWaits := ciIsRequired && slices.Contains(waitingChecks, CICheck)
 			if mergewindow.OwnCIAfterCutover(s.Repo, gitHubRequired(pr)) {
 				waitingOwnCI = mergewindow.WaitingOwnCI(pr)
 			}
-			if !requiredCIWaits && waitingOwnCI.Name == "" {
+			if !requiredCIWaits && !waitingOwnCI {
 				take = takeOf(own, pr)
 				break
 			}
 		}
-		if len(waitingChecks) > 0 || len(results.NotCompleted) > 0 || waitingOwnCI.Name != "" {
-			take = mergewindow.BotTake{Running: true, Checks: slices.Clone(results.NotCompletedRuns), OwnCI: waitingOwnCI}
+		if len(waitingChecks) > 0 || len(results.NotCompleted) > 0 || waitingOwnCI {
+			take = mergewindow.BotTake{Running: true}
 		}
 	default:
 		if issue := refusedOnMissingCIRecord(issueReadiness(pr.Rank.HasIssue, results)); issue.Reason == LeftOutFactNotRead {

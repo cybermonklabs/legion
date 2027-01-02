@@ -50,7 +50,7 @@ func seedDocumentToRead(t *testing.T, database *store.Store) {
 				values ('DOC-1', 1, 'test.version', '{"kind":"user","id":"alice"}', '{}', false) returning id, actor
 			), block as (
 				insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
-				select 'block', 'DOC-1/notes#first', 'paragraph', 'project', 'live', '{}', now(), actor, id, 'DOC' from placed
+				select 'block', 'DOC-1/notes#first', 'block', 'project', 'live', '{}', now(), actor, id, 'DOC' from placed
 			), indexed as (
 				insert into document_blocks (artifact_id, block_id, node_id, node_kind, node_address, type, text_sha256, excerpt, changed_version, changed_at)
 				select id, 'first', 'DOC-1/notes#first', 'block', 'DOC-1/notes#first', 'paragraph', md5('first'), 'The first paragraph.', 1, now() from artifacts where ref_key = 'DOC-1/notes'

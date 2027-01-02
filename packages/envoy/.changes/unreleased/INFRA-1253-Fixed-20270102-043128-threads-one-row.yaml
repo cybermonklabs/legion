@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  In an issue's Threads tab, an open unread reply whose question comes to your Inbox is one row of
+  "Waiting on me". Before, the reply and the question stood in the list as two rows.
+time: 2027-01-02T04:31:28Z
+custom:
+  Issue: INFRA-1253

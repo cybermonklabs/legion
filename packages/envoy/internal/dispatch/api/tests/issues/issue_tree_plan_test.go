@@ -26,6 +26,7 @@ import (
 )
 
 func TestNodeReadDescendantPlanIntegration(t *testing.T) {
+	apitest.DispatchCLI(t)
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateTestProject(t, handler, "TPLN")

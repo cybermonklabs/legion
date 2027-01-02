@@ -291,6 +291,83 @@ func TestTheIssueMapEndsAtAHiddenIssue(t *testing.T) {
 	}
 }
 
+func TestAnIssueInheritsNoStrategicPriorityThroughAHiddenIssue(t *testing.T) {
+	t.Parallel()
+	reads := newHiddenIssueReads(t)
+	const seenPriority = "seen-reads"
+	apitest.CreateTestPriority(t, reads.Rig.Handler, map[string]any{"id": seenPriority, "title": "Seen reads", "owner": "alice"}, "alice")
+	apitest.RequireTaken(t, "give the parent that an outsider sees a priority", reads.Rig.AsPerson(t, http.MethodPatch,
+		"/api/v2/issues/"+reads.belowHidden, map[string]any{"advances": []string{seenPriority}}), http.StatusOK)
+
+	type inheriting struct {
+		Advances         []model.IssueAdvance `json:"advances"`
+		ResolvedPriority *int                 `json:"resolved_priority"`
+		PriorityFrom     *string              `json:"priority_from"`
+	}
+	require := func(what, answer string, seesHidden bool) {
+		t.Helper()
+		body := apitest.DecodeAnswer[struct {
+			inheriting
+			Issue *inheriting `json:"issue"`
+		}](t, []byte(answer))
+		got := body.inheriting
+		if body.Issue != nil {
+			got = *body.Issue
+		}
+		want, from := []model.IssueAdvance{{ID: seenPriority, Inherited: true}}, ""
+		if seesHidden {
+			want, from = append([]model.IssueAdvance{{ID: hiddenReadsPriority, Inherited: true}}, want...), reads.Hidden.Issue
+		} else if strings.Contains(answer, hiddenReadsPriority) {
+			t.Errorf("%s names the priority of a hidden issue: %.900s", what, answer)
+		}
+		if !slices.Equal(got.Advances, want) {
+			t.Errorf("%s answers advances %+v, want %+v", what, got.Advances, want)
+		}
+		if got.ResolvedPriority == nil || *got.ResolvedPriority != 1 || (got.PriorityFrom == nil) != (from == "") ||
+			got.PriorityFrom != nil && *got.PriorityFrom != from {
+			t.Errorf("%s answers the inherited priority %v from %v, want 1 from %q: %.900s", what, got.ResolvedPriority, got.PriorityFrom, from, answer)
+		}
+	}
+
+	leaf := "/issues/" + reads.belowHiddenLeaf
+	past := "?as_of=" + url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
+	requireReads := func(outsiderSeesHidden bool) {
+		t.Helper()
+		for _, target := range []string{"/api/v1" + leaf, "/api/v2" + leaf, "/api/v1" + leaf + past, "/api/v2" + leaf + past} {
+			require("GET "+target+" as a member of HIDDEN", reads.read(t, target, apitest.SightControl), true)
+			require("GET "+target+" as an outsider", reads.read(t, target, apitest.SightOutsider), outsiderSeesHidden)
+		}
+	}
+	requireWrites := func(keys, login, turn string, seesHidden bool) {
+		t.Helper()
+		for index, write := range []struct{ method, path, body string }{
+			{http.MethodPatch, "/api/v1" + leaf, `{"title":"Two below, named again"}`},
+			{http.MethodPatch, "/api/v2" + leaf, `{"title":"Two below, named once more"}`},
+			{http.MethodPut, "/api/v2" + leaf + "/state", `{"state":"todo","reason":"now"}`},
+			{http.MethodPatch, "/api/v2" + leaf, `{"status":"backlog","include_children":true}`},
+		} {
+			what := fmt.Sprintf("%s %s %s as %s, %s", write.method, write.path, write.body, login, turn)
+			answer := reads.KeyedWrite(write.method, write.path, write.body, fmt.Sprintf("%s-%d", keys, index), login)
+			apitest.RequireTaken(t, what, answer, http.StatusOK)
+			require(what, answer.Body.String(), seesHidden)
+		}
+	}
+	requireReads(false)
+	for _, turn := range []string{"sent", "repeated"} {
+		requireWrites("outsider", apitest.SightOutsider, turn, false)
+		requireWrites("member", apitest.SightControl, turn, true)
+	}
+	apitest.AccessWrite(t, reads.Rig.Database, "take the member off HIDDEN's list", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, reads.Rig.Deps.Events, apitest.SightHidden, access.PrincipalPerson, apitest.SightControl,
+			model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	requireWrites("member", apitest.SightControl, "repeated off the list", false)
+	reads.HiddenNoLonger(t)
+	requireReads(true)
+	requireWrites("public", apitest.SightOutsider, "sent while HIDDEN is public", true)
+}
+
 func TestAnIssuesChildrenAndTheirBlockersLeaveOutAHiddenIssue(t *testing.T) {
 	t.Parallel()
 	reads := newHiddenIssueReads(t)
