@@ -44,6 +44,13 @@ func pullRequestPush(t *testing.T, id, before, after, updatedAt string) listener
 	})
 }
 
+func datedPullRequestEvent(t *testing.T, e listenerwire.Envelope) listenerwire.Envelope {
+	t.Helper()
+	return editedPayload(t, e, func(p map[string]any) {
+		p["updated_at"] = time.UnixMilli(e.IssuedAt).UTC().Format(time.RFC3339Nano)
+	})
+}
+
 type checkRun struct{ name, group, disposition string }
 
 func checksSettled(t testing.TB, id, sha string, again bool, runs ...checkRun) listenerwire.Envelope {
@@ -817,13 +824,13 @@ func TestACloseStrictlyAfterAReopenEndsFollows(t *testing.T) {
 	i.following(pullTopic + ".>")
 	var ended []string
 	i.cfg.EndFollows = func(_ string, topics []string, _ pullDelivery) error { ended = append(ended, topics...); return nil }
-	i.Receive(frame(t, 1, pullRequestEvent(t, "first-close", "closed", headA)))
-	i.Receive(frame(t, 2, pullRequestEvent(t, "reopen", "reopened", headA)))
+	i.Receive(frame(t, 1, datedPullRequestEvent(t, pullRequestEvent(t, "first-close", "closed", headA))))
+	i.Receive(frame(t, 2, datedPullRequestEvent(t, pullRequestEvent(t, "reopen", "reopened", headA))))
 	i.isSaved("first-close")
 	require.Empty(t, ended)
 	later := pullRequestEvent(t, "second-close", "closed", headA)
 	later.IssuedAt++
-	i.Receive(frame(t, 3, later))
+	i.Receive(frame(t, 3, datedPullRequestEvent(t, later)))
 	i.isSaved("second-close")
 	require.Equal(t, []string{pullTopic + ".>"}, ended)
 }
@@ -988,7 +995,7 @@ func TestAReopenCancelsAPendingCloseAcrossRestart(t *testing.T) {
 	}
 	require.NoError(t, l.change(func(a *asked) { a.Topics = []string{checksTopic} }))
 	i := mail(l)
-	closed := pullRequestEvent(t, "closed", "closed", headA)
+	closed := datedPullRequestEvent(t, pullRequestEvent(t, "closed", "closed", headA))
 	i.Receive(frame(t, 1, closed))
 	i.isSaved("closed")
 	require.Error(t, l.register(t.Context()))
@@ -996,7 +1003,7 @@ func TestAReopenCancelsAPendingCloseAcrossRestart(t *testing.T) {
 
 	blocked := l.askedFile() + ".new"
 	require.NoError(t, os.Mkdir(blocked, 0o700))
-	i.Receive(frame(t, 2, pullRequestEvent(t, "reopened", "reopened", headA)))
+	i.Receive(frame(t, 2, datedPullRequestEvent(t, pullRequestEvent(t, "reopened", "reopened", headA))))
 	i.isSaved("reopened")
 	i.read(func() { require.NotContains(t, i.replies, "reply-2 done") })
 	require.NotEmpty(t, l.wants().ending())
@@ -1015,7 +1022,7 @@ func TestAReopenCancelsAPendingCloseAcrossRestart(t *testing.T) {
 	require.Equal(t, []string{checksTopic}, restarted.wants().Topics)
 	later := pullRequestEvent(t, "closed-again", "closed", headA)
 	later.IssuedAt++
-	j.Receive(frame(t, 3, later))
+	j.Receive(frame(t, 3, datedPullRequestEvent(t, later)))
 	j.isSaved("closed-again")
 	require.Empty(t, restarted.wants().Topics)
 	require.NotEmpty(t, restarted.wants().ending())
@@ -1203,11 +1210,11 @@ func TestANewerCloseWithNoVisibleFollowsTakesPrecedenceOverAnEarlierReopen(t *te
 	between := pullRequestEvent(t, "between-closes", "reopened", headA)
 	later.IssuedAt += 2
 	between.IssuedAt++
-	i.Receive(frame(t, 1, first))
+	i.Receive(frame(t, 1, datedPullRequestEvent(t, first)))
 	i.isSaved(first.EventID)
-	i.Receive(frame(t, 2, later))
+	i.Receive(frame(t, 2, datedPullRequestEvent(t, later)))
 	i.isSaved(later.EventID)
-	i.Receive(frame(t, 3, between))
+	i.Receive(frame(t, 3, datedPullRequestEvent(t, between)))
 	i.isSaved(between.EventID)
 	require.Empty(t, l.wants().Topics)
 	require.Contains(t, l.wants().ending(), checksTopic)
@@ -1733,4 +1740,24 @@ func TestACutFingerprintDoesNotHideFailingNamesItNeverShowed(t *testing.T) {
 		require.Len(t, i.put, 2)
 		require.Contains(t, text(i.put[1]), "failing_checks:\n- lint:")
 	})
+}
+
+func TestAnUndatedCloseCannotOverrideAReopen(t *testing.T) {
+	t.Parallel()
+	i := startMail(t)
+	i.following(checksTopic)
+	var ended []string
+	i.cfg.EndFollows = func(_ string, topics []string, _ pullDelivery) error {
+		ended = topics
+		return nil
+	}
+	reopened := editedPayload(t, pullRequestEvent(t, "reopen", "reopened", headA), func(p map[string]any) {
+		p["updated_at"] = "2026-09-07T03:10:00Z"
+	})
+	i.Receive(frame(t, 1, reopened))
+	close := pullRequestEvent(t, "close", "closed", headA)
+	i.Receive(frame(t, 2, close))
+	i.isSaved("close")
+	require.Empty(t, ended)
+	i.read(func() { require.NotContains(t, text(i.put[1]), "stops following") })
 }

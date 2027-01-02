@@ -59,7 +59,7 @@ func (p pullDelivery) after(previous pullDelivery) bool {
 }
 
 func reopenedAfterClose(reopened, closed int64, merged bool) bool {
-	return !merged && reopened >= closed
+	return !merged && (reopened == 0 || closed == 0 || reopened >= closed)
 }
 
 func followRequestedAfterClose(since, issuedAt int64) bool {

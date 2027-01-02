@@ -146,11 +146,9 @@ func readPullRequest(e listenerwire.Envelope, pr pullRequestTopic) pullRequestLi
 
 func (p *pullRequests) lifecycle(e listenerwire.Envelope, pr pullRequestTopic, follows followSnapshot) pullRequestView {
 	event, pull := readPullRequest(e, pr), pr.key()
-	at := e.IssuedAt
-	var headAt int64
+	var at int64
 	if updated, err := time.Parse(time.RFC3339Nano, event.UpdatedAt); err == nil {
 		at = updated.UnixMilli()
-		headAt = at
 	}
 	p.clock++
 	position := lifecyclePosition{at: at, arrival: p.clock}
@@ -164,7 +162,7 @@ func (p *pullRequests) lifecycle(e listenerwire.Envelope, pr pullRequestTopic, f
 		p.lifecycleEvents.put(key, position)
 	}
 	if !replay {
-		p.learnHeads(pull, event, headAt)
+		p.learnHeads(pull, event, at)
 	}
 	switch event.Action {
 	case "closed":
