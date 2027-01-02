@@ -342,9 +342,27 @@ func (s *Server) UnsubscribeSession(
 	s.unsubscribeSession(w, r, actor, own, nil, subjects)
 }
 
-// UnsubscribeTopics requests removal of the already validated topics from the named session.
+// UnsubscribeTopics requests removal of the already validated topics the named session follows.
 func (s *Server) UnsubscribeTopics(w http.ResponseWriter, r *http.Request, actor model.Actor, own core.Owner, topics []string) {
-	s.unsubscribeSession(w, r, actor, own, topics, nil)
+	if s.Deps.Envoy == nil {
+		s.WriteHandlerError(w, r, errEnvoyUnconfigured())
+		return
+	}
+	interest, err := s.Deps.Envoy.Interest(r.Context(), r.PathValue("session_id"), "")
+	if errors.Is(err, envoy.ErrNotFound) {
+		s.WriteHandlerError(w, r, errNotSubscribed())
+		return
+	}
+	if err != nil {
+		s.WriteEnvoyError(w, r, err)
+		return
+	}
+	listed := slices.DeleteFunc(topics, func(topic string) bool { return !slices.Contains(interest.Topics, topic) })
+	if len(listed) == 0 {
+		s.WriteHandlerError(w, r, errNotSubscribed())
+		return
+	}
+	s.unsubscribeSession(w, r, actor, own, listed, nil)
 }
 
 func (s *Server) unsubscribeSession(w http.ResponseWriter, r *http.Request, actor model.Actor, own core.Owner, listed []string, subjects []EventSubject) {
@@ -358,9 +376,6 @@ func (s *Server) unsubscribeSession(w http.ResponseWriter, r *http.Request, acto
 	var refusal error
 	if len(subjects) != 0 {
 		listed, refusal = s.listedTopics(r.Context(), sessionID, subjects...)
-	} else if s.Deps.Envoy == nil {
-		s.WriteHandlerError(w, r, errEnvoyUnconfigured())
-		return
 	}
 	if err := s.refuseUnseenSubscriber(r.Context(), w, sessionID, refusal); err != nil {
 		s.WriteEnvoyError(w, r, err)

@@ -451,9 +451,11 @@ func issuesTourSteps() []TourStep {
 			Method: http.MethodPost, Pattern: "/issues/{key}/subscribers/{session_id}/github-unsubscribe", Status: http.StatusAccepted,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
+				const topic = "notifications.github.example.widgets.pr.12.>"
+				session := tour.subscriber(t, tour.ProjectOf(t, issue), topic)
 				return TourRequest{
-					Path: map[string]string{"key": issue.Key, "session_id": tour.SubscribeToIssue(t, issue.Key)},
-					Body: map[string]any{"topics": []string{"notifications.github.example.widgets.pr.12.>"}},
+					Path: map[string]string{"key": issue.Key, "session_id": session},
+					Body: map[string]any{"topics": []string{topic}},
 					As:   alice,
 				}
 			},

@@ -701,12 +701,12 @@ func TestAPersonCanRequestOnlyTheNamedGitHubPullRequestFollows(t *testing.T) {
 	session := apitest.BrokerTestSession
 	rig.register(session, "Pull request follower", 200)
 	const prefix = "notifications.github.example.widgets."
-	removed := []string{prefix + "pr.12", prefix + "pr.12.>", prefix + "pr_workflow.12.*.completed", prefix + "stream.12.events"}
+	removed := []string{prefix + "pr.12", prefix + "pr.12.>", prefix + "pr_workflow.12.*.completed"}
 	kept := []string{prefix + "pr.13.checks", prefix + "pr.>", place.topic}
-	rig.Follow(session, append(slices.Clone(kept), removed[:3]...)...)
+	rig.Follow(session, append(slices.Clone(kept), removed...)...)
 	personToken := testserver.PersonalTokenOwnedBy(t, rig.database, "alice", model.ScopePerson)
 	path := place.removePath + "/" + session + "/github-unsubscribe"
-	body := map[string]any{"topics": append(slices.Clone(removed), removed[0])}
+	body := map[string]any{"topics": append(slices.Clone(removed), removed[0], prefix+"stream.12.events")}
 	const requestKey = "github-pr-follows"
 	remove := func(token string, payload map[string]any) *httptest.ResponseRecorder {
 		return apitest.TokenRequest(t, rig.handler, http.MethodPost, path, payload, token, requestKey)
@@ -798,6 +798,39 @@ func TestAPersonCanRequestOnlyTheNamedGitHubPullRequestFollows(t *testing.T) {
 	apitest.RequireSessionOfAnotherPersonRefused(t, "a repeated request after ownership changed", remove(personToken, body))
 	if got := rig.Stored(t, place, session); len(got) != 2 || rig.attempts() != 2 {
 		t.Fatalf("ownership refusals left %d events and %d listener writes, want two events and two listener writes", len(got), rig.attempts())
+	}
+}
+
+func TestGitHubUnsubscribeRefusesAbsentOrUnreadableInterestsBeforeRecording(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name     string
+		failRead bool
+		refusal  apicode.Code
+	}{
+		{"broader follow only", false, apicode.SubscriberNotFound},
+		{"listener unavailable", true, apicode.EnvoyUnavailable},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			rig := newUnsubscribeRig(t, testserver.TestServerOptions{})
+			place := rig.removals[0]
+			const session = "ses_github_lookup"
+			const broad = "notifications.github.example.widgets.pr.>"
+			rig.Follow(session, broad)
+			if test.failRead {
+				rig.answerInterest(func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) })
+			}
+			token := testserver.PersonalTokenOwnedBy(t, rig.database, "alice", model.ScopePerson)
+			response := apitest.TokenRequest(t, rig.handler, http.MethodPost, place.removePath+"/"+session+"/github-unsubscribe",
+				map[string]any{"topics": []string{"notifications.github.example.widgets.pr.12.checks"}}, token, "github-preflight")
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != test.refusal.Status() ||
+				refusal.Code != test.refusal.Name() {
+				t.Fatalf("response = %d %s, want %d %s", response.Code, response.Body.String(), test.refusal.Status(), test.refusal.Name())
+			}
+			if events := rig.Stored(t, place, session); len(events) != 0 || rig.attempts() != 0 {
+				t.Fatalf("refused request wrote %d events and made %d listener writes, want none", len(events), rig.attempts())
+			}
+		})
 	}
 }
 
