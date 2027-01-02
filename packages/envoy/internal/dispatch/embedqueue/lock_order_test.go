@@ -175,7 +175,7 @@ func seedDeletedPost(t *testing.T, database *store.Store, kind refs.ItemKind, id
 		}); err != nil {
 			return err
 		}
-		written, err := refs.WriteItemWindows(context.Background(), tx, kind, id)
+		written, err := refs.WriteItemWindows(context.Background(), tx, nil, kind, id)
 		if err == nil && !written {
 			err = errors.New("the post has no windows")
 		}
