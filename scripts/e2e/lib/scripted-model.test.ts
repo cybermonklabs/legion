@@ -138,6 +138,22 @@ test("a slot, a role and an agent without a role each have a list, and a new lis
   expect(await said("You are a helper.")).toBe("someone else");
 });
 
+test("an agent whose role text names no topic gets its issue from its first message", async () => {
+  const { agent, log } = world({
+    architect: [{ say: "the issue is ${ISSUE}" }],
+    planner: [{ say: "the issue is ${ISSUE}" }],
+  });
+  const said = async (system: string, text: string) =>
+    (await agent(system).prompt(text)).text?.split("\n")[0];
+  expect(await said("# Architect", "SMOKE-7 is yours and its tree is open.")).toBe(
+    "the issue is SMOKE-7"
+  );
+  expect(await said("# Planner", "Work on task default/planner of SMOKE-8 as planner.")).toBe(
+    "the issue is SMOKE-8"
+  );
+  expect(log().map(({ issue }) => issue)).toEqual(["SMOKE-7", "SMOKE-8"]);
+});
+
 test("a call that fails is asked again and fails again, until the list changes", async () => {
   const { agent, write } = world({ implementer: [{ fail: 529 }] });
   const one = agent(roleText("implementer"));

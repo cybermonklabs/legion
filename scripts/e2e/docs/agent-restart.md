@@ -13,7 +13,7 @@ It then does so for 3 minutes.
 Within 2 minutes after the first refusal, the architect of the issue must get one notice that names the agent and gives the word of the store.
 No second notice may come, and nobody else may be told.
 
-The case `frozen-pod` has twelve runs, each with an issue of its own, and `--run RUN` does one of them alone.
+The case `frozen-pod` has fourteen runs, each with an issue of its own, and `--run RUN` does one of them alone.
 In `paused`, `tool-call` and `no-daemon` the pod must have a readiness probe that asks every 10 seconds and gives up after 30 failures, and nobody may be told.
 A message to a role or to a session counts as telling somebody, and an event of the daemon about an agent does not.
 
@@ -33,8 +33,9 @@ Where `tool_call_limit_seconds` is below 960, the daemon cancels such a call, so
 
 In `cannot-start` and `no-controller` the new pod of the issue freezes again each time, as [`lib/agent-restart-stop.sh`](lib/agent-restart-stop.md) says.
 
-The other seven runs have a fault from outside the pod: a frozen sandbox, a launcher that never releases its lock, a node that says nothing, a pod that Kubernetes refuses, and an old pod that does not go away.
+Seven more runs have a fault from outside the pod: a frozen sandbox, a launcher that never releases its lock, a node that says nothing, a pod that Kubernetes refuses, and an old pod that does not go away.
 They exist only on a copy of the system in a kind cluster, as [`lib/agent-restart-kind.sh`](lib/agent-restart-kind.md) says, and exit 3 anywhere else.
+The last two, `microvm-hypervisor` and `microvm-sandbox`, freeze a microVM, and exist only on such a copy whose agents run in microVMs, as [`lib/agent-restart-microvm.sh`](lib/agent-restart-microvm.md) says.
 
 The script looks at the pod about every 5 seconds until the end of its watch, and in `no-daemon` also at the pods of the daemon.
 It says UNKNOWN when it saw nothing for more than a minute, when no message about the issue came through the door of Envoy, when a message has no answer of Envoy yet, or when somebody else started the daemon.
@@ -77,7 +78,7 @@ On a copy whose model is `scripts/e2e/lib/scripted-model.ts`, `agent-restart-ste
 The runs `daemon-down`, `daemon-stops`, `daemon-rollout`, `no-daemon` and `cannot-start` end the daemon of the whole project, and `cannot-start` and `no-controller` hold its controller, so run them alone.
 On a copy of the whole system (`STAGING_RUN_TARGET=scratch`) the issue also gets the plan `agent-restart-texts/plan.md` when it is made, so its architect only registers it.
 [`agent-restart.runs`](../agent-restart.runs) has the arguments of each run of these three cases but `architect-hangs`, one run a line, and `alone` in front of those six.
-`kind` stands in front of the seven runs that exist only on a copy in a kind cluster, and those run alone too.
+`kind` stands in front of the nine runs that exist only on a copy in a kind cluster, and those run alone too.
 When the script ends early, also by Ctrl-C, SIGTERM or SIGHUP, it starts the daemon again, lets the controller go on, ends the fault and moves an issue that is not done to `backlog`.
 
 For `save-failure`, `AGENT_RESTART_FAULT` is an absolute executable of the staging environment.

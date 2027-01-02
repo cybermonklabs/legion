@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/runtime/sandbox/frozen.go b/packages/daemon/internal/runtime/sandbox/frozen.go
-index 7bc128422524..2e451b5e708b 100644
+index 2e20e22c55ab..1ae2cfcf3144 100644
 --- a/packages/daemon/internal/runtime/sandbox/frozen.go
 +++ b/packages/daemon/internal/runtime/sandbox/frozen.go
-@@ -26,7 +26,8 @@ func unanswered(pod *corev1.Pod) bool {
+@@ -28,14 +28,15 @@ func unanswered(pod *corev1.Pod) bool {
  		return false
  	}
  	status := containerStatus(pod, runtime.IssuePodContainer)
@@ -11,4 +11,12 @@ index 7bc128422524..2e451b5e708b 100644
 +	return status != nil && ready != nil && ready.Status != corev1.ConditionTrue && status.State.Running != nil
  }
  
- // frozen says that the launcher answered since its container started, and no longer does.
+ func frozenFrom(pod *corev1.Pod) (time.Time, bool) {
+ 	if !unanswered(pod) {
+ 		return time.Time{}, false
+ 	}
+-	markedByKubelet := podCondition(pod, corev1.ContainersReady)
++	markedByKubelet := podCondition(pod, corev1.PodReady)
+ 	if markedByKubelet == nil || markedByKubelet.Status != corev1.ConditionFalse ||
+ 		!markedByKubelet.LastTransitionTime.After(containerStatus(pod, runtime.IssuePodContainer).State.Running.StartedAt.Time) {
+ 		return time.Time{}, false

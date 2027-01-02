@@ -1,21 +1,24 @@
 #!/usr/bin/env bash
-# usage: kind-case.sh --program omp|claude-code|codex --case CASE [--run RUN] [--patch FILE]
+# usage: kind-case.sh --program omp|claude-code|codex --case CASE [--run RUN] [--runtime gvisor|microvm] [--patch FILE]
 #   Runs one case of agent-restart.sh, agent-stop.sh, agent-tasks.sh or agent-report.sh on a copy of the whole system
 #   that it makes for itself: Legion's daemon, its controller and the pods of the issues in a kind cluster with gVisor,
 #   and Dispatch, Envoy, PostgreSQL, a stand-in for GitHub and a scripted model beside it on this machine.
 #   --run RUN      one run of a case that has several
+#   --runtime      what the pods of the controller and of the issues run in: gVisor, or a microVM of Kata Containers with
+#                  Cloud Hypervisor, which needs KVM; the runs microvm-* take microvm where none is given, the others gvisor
 #   --patch FILE   builds the system from this checkout with that patch, for a control that must fail
 #   --case up      runs no case: the system starts, and one agent takes its task and answers
 #   The last line is "CASE PROGRAM PASS|FAIL|UNKNOWN scripted-model REASON", and it exits 0, 1 or 2.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 
-program='' case='' run='' control=''
+program='' case='' run='' runtime='' control=''
 while [ "$#" -gt 0 ]; do
   case $1 in
     --program) program=${2:-}; shift 2 ;;
     --case) case=${2:-}; shift 2 ;;
     --run) run=${2:-}; shift 2 ;;
+    --runtime) runtime=${2:-}; shift 2 ;;
     --patch) control=$(realpath -e -- "${2:-}"); shift 2 ;;
     *) sed -n '/^# usage: /,/^set /{/^#/s/^# \{0,1\}//p}' "$0" >&2; exit 2 ;;
   esac
@@ -23,6 +26,10 @@ done
 [ "$program" != claude ] || program=claude-code
 case $program in omp | claude-code | codex) ;; *) echo "--program is omp, claude-code or codex" >&2; exit 2 ;; esac
 [ -n "$case" ] || { echo "--case is needed" >&2; exit 2; }
+if [ -z "$runtime" ]; then
+  case $run in microvm-*) runtime=microvm ;; *) runtime=gvisor ;; esac
+fi
+case $runtime in gvisor | microvm) ;; *) echo "--runtime is gvisor or microvm" >&2; exit 2 ;; esac
 
 started=$SECONDS
 note() { printf '%s %4ss  %s\n' "$(date -u +%H:%M:%S)" "$((SECONDS - started))" "$*"; }
@@ -30,6 +37,8 @@ fail() { said=$*; exit 2; }
 verdict=UNKNOWN said='' judged=''
 # shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/kind-microvm.sh
+. "$root/scripts/e2e/lib/kind-microvm.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/kind-broker.sh
 . "$root/scripts/e2e/lib/kind-broker.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/kind-layer.sh
@@ -119,7 +128,7 @@ trap 'said="it was ended by a signal"; exit 2' INT TERM
 filled() {
   local text name
   text=$(<"$1")
-  for name in PODS_REACH LEGION_E2E_IMAGE PROJECT PASS_THROUGH BROKER_URL ACP_ROLES LEAK_CHECK_REPOSITORY LEAK_CHECK_SHA256; do
+  for name in PODS_REACH LEGION_E2E_IMAGE PROJECT PASS_THROUGH BROKER_URL ACP_ROLES LEAK_CHECK_REPOSITORY LEAK_CHECK_SHA256 SANDBOX; do
     text=${text//"\${$name}"/${!name}}
   done
   printf '%s\n' "$text"
@@ -172,6 +181,11 @@ case $run in silent-node*) agents_node=own ;; *) agents_node= ;; esac
 kind_sandbox_create "kind-case-$$" "$work" "$work/storage" "$agents_node"
 kind_sandbox_install_agent_sandbox "$work"
 kind_sandbox_install_gvisor "$work"
+sandbox='{type: gvisor}'
+if [ "$runtime" = microvm ]; then
+  kind_microvm_install "$work" kind-microvm kind-microvm-nodes
+  sandbox='{type: microvm, microvm: {compute_class: kind-microvm-nodes, runtime_class: kind-microvm, storage_class: standard}}'
+fi
 (kind_sandbox_load_image "$image") >"$evidence/image-pull.log" 2>&1 &
 pull=$!
 children+=("$pull")
@@ -265,7 +279,7 @@ note "the pass-through"
 kind_k_within 60 -n legion create configmap agent-staging --from-file="$root/scripts/e2e/agent-staging.ts" >/dev/null
 # shellcheck disable=SC2034 # filled reads each of these by its name
 PODS_REACH=$reach LEGION_E2E_IMAGE=$worker PROJECT=$project PASS_THROUGH=$pass_through BROKER_URL=$kind_broker_url \
-  ACP_ROLES=${KIND_CASE_ACP_ROLES:-implementer}
+  ACP_ROLES=${KIND_CASE_ACP_ROLES:-implementer} SANDBOX=$sandbox
 # shellcheck disable=SC2034
 LEAK_CHECK_REPOSITORY=$(grep -m1 '"leakCheck"' "$evidence/github.log" | jq -er .leakCheck.repository) &&
   LEAK_CHECK_SHA256=$(grep -m1 '"leakCheck"' "$evidence/github.log" | jq -er .leakCheck.manifest_sha256) ||
@@ -330,9 +344,9 @@ EOF
 done
 chmod +x "$STAGING_RUN_DISPATCH_BIN" "$work/stop" "$work/back"
 STAGING_RUN_SCRATCH_TOKEN=$(<"$(address .dispatch.token_file)")
-KIND_CASE_MODEL_LOG=$evidence/model.jsonl KIND_CASE_GITHUB_LOG=$evidence/github.jsonl KIND_CASE_NODE=$kind_node
+KIND_CASE_MODEL_LOG=$evidence/model.jsonl KIND_CASE_GITHUB_LOG=$evidence/github.jsonl KIND_CASE_NODE=$kind_node KIND_CASE_RUNTIME=$runtime
 export STAGING_RUN_STOP_COMMAND=$work/stop STAGING_RUN_BACK_COMMAND=$work/back
-export STAGING_RUN_DISPATCH_BIN STAGING_RUN_SCRATCH_TOKEN KIND_CASE_MODEL_LOG KIND_CASE_GITHUB_LOG KIND_CASE_NODE
+export STAGING_RUN_DISPATCH_BIN STAGING_RUN_SCRATCH_TOKEN KIND_CASE_MODEL_LOG KIND_CASE_GITHUB_LOG KIND_CASE_NODE KIND_CASE_RUNTIME
 
 answered=0
 if [ "$case" = up ]; then

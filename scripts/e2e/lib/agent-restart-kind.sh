@@ -3,7 +3,11 @@
 kinds='sandbox sandbox-paused launcher-lock silent-node silent-node-restart create-refused old-pod-stays'
 kind_faulty='' thawed_at=''
 
-kind_fault() { bash "$root/scripts/e2e/kind-case/faults.sh" "$@"; }
+kind_fault() {
+  local script=faults.sh
+  [[ $1 != microvm-* ]] || script=microvm-fault.sh
+  bash "$root/scripts/e2e/kind-case/$script" "$@"
+}
 
 kind_reading() {
   frozen_reading paused "$2" | jq --arg run "$1" --slurpfile pod "$2/pod-before.json" --slurpfile looks "$2/looks.jsonl" \
@@ -298,7 +302,7 @@ kind_off() {
   [ -n "$kind_faulty" ] || return 0
   case $what in
     launcher-lock) return 0 ;;
-    sandbox | sandbox-paused)
+    sandbox | sandbox-paused | microvm-sandbox)
       jq -es --slurpfile before "$dir/before.json" 'last.pods | any(.[]; .uid == $before[0].pod)' "$dir/looks.jsonl" >/dev/null 2>&1 ||
         return 0
       ;;
@@ -319,7 +323,8 @@ kind_run() {
   watches 0 false || true
   down_at=$(date +%s)
   case $what in
-    sandbox | sandbox-paused | launcher-lock) kind_freezes ;;
+    sandbox | sandbox-paused | launcher-lock | microvm-sandbox) kind_freezes ;;
+    microvm-hypervisor) microvm_restarts ;;
     silent-node | silent-node-restart) kind_silence ;;
     create-refused | old-pod-stays) kind_cannot_start ;;
   esac

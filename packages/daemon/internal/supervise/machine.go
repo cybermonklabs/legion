@@ -462,6 +462,7 @@ type Deps struct {
 	NoPluginInstall         func(c Claim) bool
 	RefreshHeld             func(ctx context.Context, c Claim, contract int, since time.Time) error
 	ProjectReleaseHolds     func() bool
+	PodRoundYields          func(issue string) bool
 	PaneDataDirs            func(c Claim) []string
 	TaskConfirmed           func(c Claim)
 	RecordStartFailure      func(context.Context, claim.Token, StartObligation, uint64, string) (bool, error)
@@ -3473,8 +3474,10 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
 			"sessionBackend", recorded.Backend, "launchBackend", next.Backend,
 			"sessionRole", recorded.Role, "launchRole", next.Role)
 	}
-	if backend == runtime.BackendCodex && m.claim.SessionFile == "" {
-		return runtime.Locator{}, wayFile, spec.Repository, errors.New("the recorded Codex thread needs its native transcript to resume")
+	bridge := backend == runtime.BackendCodex && spec.AgentProgram == ""
+	if bridge && m.claim.SessionFile == "" {
+		return runtime.Locator{}, wayFile, spec.Repository, fmt.Errorf("only the launcher goes on with the Codex conversation %s: put the role %s back into acp_roles, or start a new one with `legion claims retry --claim %s --fresh-session`",
+			m.claim.Session, m.claim.Role, m.claim.Token)
 	}
 	if profile := spec.RoleProfile(); claude && profile != launched {
 		return m.startFresh(ctx, token, SessionLossProfileChanged, nil,
@@ -3485,7 +3488,7 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
 	}
 	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
 	loc, err := m.resumeProcess(ctx, spec)
-	if backend == runtime.BackendCodex {
+	if bridge {
 		return loc, wayFile, spec.Repository, err
 	}
 	switch {

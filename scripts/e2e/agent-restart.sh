@@ -57,6 +57,8 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 . "$root/scripts/e2e/lib/agent-restart-stop.sh"
 # shellcheck source=scripts/e2e/lib/agent-restart-kind.sh
 . "$root/scripts/e2e/lib/agent-restart-kind.sh"
+# shellcheck source=scripts/e2e/lib/agent-restart-microvm.sh
+. "$root/scripts/e2e/lib/agent-restart-microvm.sh"
 unknown() { printf 'UNKNOWN %s\n' "$*" >&2; exit 2; }
 
 runtime=pods config='' down='' turn_dir='' port='' before='' sender=''
@@ -343,7 +345,7 @@ self_test_restart() {
   jq -rn "$restart_judge"'
     def good:
       {chain: [{pid: 40, start: 900, name: "bash", command: "bash -c end=... date +%s.%N >>/tmp/a/turn"},
-          {pid: 30, start: 800, name: "claude", command: "claude"}, {pid: 20, start: 700, name: "legion", command: "legion worker-shim launcher"},
+          {pid: 30, start: 800, name: "claude", command: "claude"}, {pid: 20, start: 700, name: "legion", command: "legion pane-host launcher"},
           {pid: 10, start: 100, name: "tmux: server", command: "/usr/bin/tmux -L legion-x new-session"}],
         alive: ["40:900", "30:800", "20:700", "10:100"], daemon: {before: "5:50", after: "6:1071"}, mark: 1061,
         killed: 1000, started: 1060, answered: 1070, lines: [range(0; 141) | 990.5 + .],
@@ -1191,6 +1193,12 @@ self_test() {
     printf 'FAIL self-test of the runs on a kind copy: %s\n' "$kind" >&2
     faults=1
   fi
+  local microvm
+  microvm=$(self_test_microvm) || microvm='the judge of the runs in a microVM does not run'
+  if [ -n "$microvm" ]; then
+    printf 'FAIL self-test of the runs in a microVM: %s\n' "$microvm" >&2
+    faults=1
+  fi
   local stop
   stop=$(self_test_stop) || stop='the judge of a pod that cannot start does not run'
   if [ -n "$stop" ]; then
@@ -1236,7 +1244,7 @@ while [ $# -gt 0 ]; do
 done
 case $runtime:$case in
   pods:save-failure | tmux:daemon-restart) each='' ;;
-  pods:frozen-pod) each="$runs $stops $kinds" ;;
+  pods:frozen-pod) each="$runs $stops $kinds $microvms" ;;
   pods:hung-call) each=$calls ;;
   pods:daemon-restart) each=$restarts ;;
   *) unknown "case '$case' with --runtime $runtime" ;;
@@ -1250,7 +1258,7 @@ if [ -n "$each" ]; then
   [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
   if [ -z "$spec" ] && [ -n "$only" ]; then
     spec=$root/scripts/e2e/agent-restart-texts/$only.md
-    [[ " $stops $kinds " != *" $only "* ]] || spec=${spec%/*}/paused.md
+    [[ " $stops $kinds $microvms " != *" $only "* ]] || spec=${spec%/*}/paused.md
     [ "$program" != omp ] || spec=${spec%.md}-omp.md
   fi
 else
@@ -1287,6 +1295,10 @@ fi
 
 if [[ " $kinds " == *" $what "* ]] && [ -z "${KIND_CASE_NODE:-}" ]; then
   printf 'skipped %s %s: only a kind copy of the system has its fault\n' "$program" "$what" >&2
+  exit 3
+fi
+if [[ " $microvms " == *" $what "* ]] && { [ -z "${KIND_CASE_NODE:-}" ] || [ "${KIND_CASE_RUNTIME:-}" != microvm ]; }; then
+  printf 'skipped %s %s: only a kind copy of the system whose pods are microVMs has its fault\n' "$program" "$what" >&2
   exit 3
 fi
 
@@ -1613,6 +1625,9 @@ done
 if [[ " $kinds " == *" $what "* ]]; then
   kind_run
   wrong=$(judge_kind "$what" "$dir/run.json") || unknown "the observations cannot be read"
+elif [[ " $microvms " == *" $what "* ]]; then
+  microvm_run
+  wrong=$(judge_microvm "$what" "$dir/run.json") || unknown "the observations cannot be read"
 elif [[ " $stops " == *" $what "* ]]; then
   stops_starting
   wrong=$(judge_stop "$what" "$issue" "$dir/run.json") || unknown "the observations cannot be read"

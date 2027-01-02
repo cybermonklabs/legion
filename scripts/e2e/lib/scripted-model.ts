@@ -143,7 +143,7 @@ export function askedOfAnthropic(body: string): Asked {
 }
 
 export type Who = { slot: string; role: string; issue: string };
-export function whoIs(system: string): Who {
+export function whoIs(system: string, heard = ""): Who {
   const token = /`notifications\.role\.([^`]+)`/.exec(system)?.[1] ?? "";
   const [, issue = "", slot = ""] =
     /^legion-.+?-([a-z][a-z0-9]*-\d+)-(.+)$/.exec(token) ??
@@ -152,7 +152,10 @@ export function whoIs(system: string): Who {
     /^# (?:Root |Child )?(architect|controller|implementer|merger|planner|reviewer|tester)$/im.exec(
       system
     )?.[1] ?? "";
-  return { slot, role: title.toLowerCase(), issue: issue.toUpperCase() };
+  const [, owned = "", worked = ""] =
+    /\b([A-Z][A-Z0-9]*-\d+) is yours\b|\bWork on task \S+ of ([A-Z][A-Z0-9]*-\d+) as\b/.exec(heard) ??
+    [];
+  return { slot, role: title.toLowerCase(), issue: issue.toUpperCase() || owned || worked };
 }
 
 function listFor(steps: Steps, { slot, role }: Who): [string, Step[]] | undefined {
@@ -370,7 +373,10 @@ export function serve(listen: { hostname: string; port: number }, steps: string,
       if (!pathname.endsWith("/v1/messages")) return Response.json({ input_tokens: 1000 });
       const body = await request.text();
       const asked = askedOfAnthropic(body);
-      const who = whoIs(asked.system);
+      const who = whoIs(
+        asked.system,
+        textOf(asked.messages.filter(({ from }) => from === "outside"))
+      );
       let list: [string, Step[]] | undefined;
       let answer: Answer = { text: nothingLeft };
       let mark = "";
