@@ -161,6 +161,7 @@ type roleSides struct {
 	read   func(ctx context.Context, key string) (rolestore.GroupRead, error)
 	others func(ctx context.Context) (bool, error)
 	last   func(ctx context.Context, stream, subject string) (bus.StreamValue, error)
+	logged func(ctx context.Context, sequence uint64) (bus.StoredMessage, error)
 	link   func() rolePassLifetime
 	clk    clock.Clock
 	logger *logging.Logger
@@ -512,6 +513,9 @@ func newRoleSides(client *bus.Client, machineID string, projects []string, met *
 		others: func(ctx context.Context) (bool, error) { return rolestore.HasOtherStores(ctx, client.Connection()) },
 		last: func(ctx context.Context, stream, subject string) (bus.StreamValue, error) {
 			return bus.LastValue(ctx, bus.JetStreamAPI{Requests: client.APIRequester()}, stream, subject, "role_cutoff")
+		},
+		logged: func(ctx context.Context, sequence uint64) (bus.StoredMessage, error) {
+			return client.StoredMessageAt(ctx, contracts.RoleTopicPrefix+">", sequence)
 		},
 		link: func() rolePassLifetime { return rolePassLifetimeOf(client) },
 		keys: map[string]roleKey{},

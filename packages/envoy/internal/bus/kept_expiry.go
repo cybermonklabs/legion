@@ -70,6 +70,7 @@ type Keep struct {
 	CopyInvalid bool
 	WriterCopy  *KeptCopyIdentity
 	RoleCopy    string
+	Moved       bool
 	On          *LastOn
 	// OriginDropped runs before each send of a copy that goes out without Origin, since only that
 	// header took it past the server's max payload, and is given that copy. No header carries it.
@@ -111,7 +112,7 @@ func KeepOf(subject string, header nats.Header) Keep {
 	}
 	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true", Origin: subject}
 	if _, _, kept := ParseKeptRoleSubject(subject); kept {
-		keep.Keyed = header.Get(KeptKeyedHeader) == "true"
+		keep.Keyed, keep.Moved = header.Get(KeptKeyedHeader) == "true", header.Get(native.RoleMoveHeader) != ""
 	}
 	if millis, err := strconv.ParseInt(header.Get(KeptSinceHeader), 10, 64); err == nil && millis > 0 {
 		keep.Since = time.UnixMilli(millis)
@@ -367,6 +368,8 @@ func (n KeptCopyExpiry) CopyKind() KeptCopyKind {
 	return kind
 }
 
+// PublishKeptCopyExpiry tells Dispatch that a kept copy of a role ended. The write carries the condition that
+// WithLastOn put on ctx.
 func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpiry) error {
 	data, err := json.Marshal(notice)
 	if err != nil {
@@ -374,6 +377,6 @@ func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpir
 	}
 	msgID := KeptExpiryMsgID(notice.Role, notice.Sequence)
 	subject := KeptExpiredSubject(notice.Role)
-	_, err = c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID("kept-expiry", msgID)))
+	_, err = c.publishStoredRaw(ctx, subject, data, withLastOn(ctx, msgIDHeader(c.storageID("kept-expiry", msgID))))
 	return err
 }

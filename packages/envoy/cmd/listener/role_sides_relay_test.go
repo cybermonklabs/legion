@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -154,66 +153,34 @@ func (r *sidesRelay) requireWaiting(t *testing.T, when string, mail []relayedMai
 	}
 }
 
-func TestARoleMessageOnASessionsOwnSubjectReachesItOnlyWhileTheServingSideNamesItAsHolder(t *testing.T) {
+func TestARoleMessageOnASessionsOwnSubjectReachesItOnlyWhileTheListenerServesItsRole(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name       string
-		from       roles.Group
-		lose, back func(t *testing.T, relay *sidesRelay)
+		name string
+		to   roles.Group
 	}{
-		{
-			"another session takes the role at the service", onService(),
-			func(t *testing.T, relay *sidesRelay) { relay.takes(t, relay.other, sidesOther, sidesRole) },
-			func(t *testing.T, relay *sidesRelay) { relay.takes(t, relay.holder, sidesHolder, sidesRole) },
-		},
-		{
-			"the session gives the role up at the service", onService(),
-			func(t *testing.T, relay *sidesRelay) {
-				requireStatus(t, relay.claimRole(t, relay.holder, "/v1/interests/unsubscribe", map[string]any{
-					"session_id": sidesHolder, "topics": []string{contracts.RoleTopicPrefix + sidesRole}, "client_instance_id": "epoch-1",
-				}), 200, "the release")
-			},
-			func(t *testing.T, relay *sidesRelay) { relay.takes(t, relay.holder, sidesHolder, sidesRole) },
-		},
-		{
-			"the session holds an old claim at the listener alone", onListener(),
-			func(t *testing.T, relay *sidesRelay) { relay.serveAtOnce(t, onListener(sidesSmall), onService()) },
-			func(t *testing.T, relay *sidesRelay) { relay.takes(t, relay.holder, sidesHolder, sidesRole) },
-		},
-		{
-			"the group leaves the listener", onListener(),
-			func(t *testing.T, relay *sidesRelay) {
-				relay.serve(t, onListener(sidesSmall), movingFrom(roles.GroupListener))
-			},
-			func(t *testing.T, relay *sidesRelay) { relay.serve(t, onListener(sidesSmall), onListener()) },
-		},
-		{
-			"the group leaves the service", onService(),
-			func(t *testing.T, relay *sidesRelay) {
-				relay.serveAtOnce(t, onListener(sidesSmall), movingFrom(roles.GroupService))
-			},
-			func(t *testing.T, relay *sidesRelay) { relay.serveAtOnce(t, onListener(sidesSmall), onService()) },
-		},
+		{"the service serves the role", onService()},
+		{"the group leaves the listener", movingFrom(roles.GroupListener)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			relay := startSidesRelay(t, row.from, sidesNakDelay)
+			relay := startSidesRelay(t, onListener(), sidesNakDelay)
 			relay.takes(t, relay.holder, sidesHolder, sidesRole)
 			relay.hears(t, "the holder to receive the role's message", relay.roleMail(t, 1)...)
 
-			row.lose(t, relay)
+			relay.serveAtOnce(t, onListener(sidesSmall), row.to)
 			mail := relay.roleMail(t, 3)
 			relay.hearsItsOwnMail(t)
 			relay.areGivenBackAgain(t, mail)
-			relay.requireWaiting(t, "once the session is not the holder", mail)
+			relay.requireWaiting(t, "once the listener does not serve the role", mail)
 
 			relay.ahead.Store(int64(roleKeepWindow + time.Minute))
 			relay.areGivenBackAgain(t, mail)
 			relay.hearsItsOwnMail(t)
 			relay.requireWaiting(t, "more than an hour later", mail)
 
-			row.back(t, relay)
-			relay.hears(t, "the session to receive the role's messages once it is the holder again", mail...)
+			relay.serveAtOnce(t, onListener(sidesSmall), onListener())
+			relay.hears(t, "the holder to receive the role's messages once the listener serves the role again", mail...)
 			awaitAcked(t, relay.consumers, sidesHolder, mail[len(mail)-1].seq)
 			for _, message := range mail {
 				if copies := relay.copiesInLane(t, message.event); copies != 0 || relay.heard.count(message.event) != 1 {
@@ -240,37 +207,16 @@ func TestTheRelayWaitsBeforeItAsksAgainForARoleMessageThatItGaveBack(t *testing.
 	}
 }
 
-func TestAServiceThatTakesTheRelaysQuestionAndNeverAnswersHoldsUpNoOtherMail(t *testing.T) {
-	t.Parallel()
-	relay := startSidesRelay(t, onService(), sidesNakDelay)
-	relay.takes(t, relay.holder, sidesHolder, sidesRole)
-	relay.stopService(t)
-	unanswered := relay.watchCalls(t)
-	mail := relay.roleMail(t, 1)
-	if question := testwait.Receive(t, "the relay's question who holds the role", unanswered); !strings.HasPrefix(question.Subject, native.RoleServicePrefix+native.RoleCallVerbRead+".") {
-		t.Fatalf("UNKNOWN: the listener asked %s, and the test waits for the question who holds the role", question.Subject)
-	}
-	relay.hearsItsOwnMail(t)
-	relay.requireWaiting(t, "while the service gives no answer", mail)
-	relay.startService(t)
-	relay.hears(t, "the holder to receive the role's message once the service answers", mail...)
-}
-
 func TestTheReadersAnswerEndsARoleMessageThatItGotBeforeItsListenerStoppedServingTheRole(t *testing.T) {
 	t.Parallel()
 	for _, side := range []struct {
 		name string
-		lose func(t *testing.T, relay *sidesRelay)
-	}{
-		{"service", func(t *testing.T, relay *sidesRelay) { relay.takes(t, relay.other, sidesOther, sidesRole) }},
-		{"moving", func(t *testing.T, relay *sidesRelay) {
-			relay.serve(t, onListener(sidesSmall), movingFrom(roles.GroupService))
-		}},
-	} {
+		to   roles.Group
+	}{{"service", onService()}, {"moving", movingFrom(roles.GroupListener)}} {
 		for _, refuses := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, refuses %t", side.name, refuses), func(t *testing.T) {
 				t.Parallel()
-				relay := newSidesRig(t, onListener(sidesSmall), onService()).relayWith(sidesNakDelay)
+				relay := newSidesRig(t, onListener(sidesSmall), onListener()).relayWith(sidesNakDelay)
 				handles := answerReceived
 				if refuses {
 					handles, relay.relays.receiptWait = nil, time.Minute
@@ -280,7 +226,7 @@ func TestTheReadersAnswerEndsARoleMessageThatItGotBeforeItsListenerStoppedServin
 				relay.takes(t, relay.holder, sidesHolder, sidesRole)
 				mail := relay.roleMail(t, 1)
 				frame := reader.receive(t, 1)[0]
-				side.lose(t, relay)
+				relay.serveAtOnce(t, onListener(sidesSmall), side.to)
 				if info, err := relay.consumers.Info(testwait.Context(t), sidesHolder); err != nil || info.NumAckPending != 1 {
 					t.Fatalf("UNKNOWN: before the reader's answer the consumer is %+v (%v), want the one message unanswered", info, err)
 				}

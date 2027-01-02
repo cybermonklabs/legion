@@ -63,7 +63,7 @@ func pauseBeforeRetry(ctx context.Context) bool {
 }
 
 func (cfg listenerDeliveryHandlerConfig) forwardAndWait(ctx context.Context, subject string, item contracts.Envelope, msgID string, window time.Duration, keep bus.Keep) (bus.StoredAck, error) {
-	forward := func(window time.Duration) (bus.StoredAck, error) {
+	forward := func(window time.Duration, msgID string) (bus.StoredAck, error) {
 		wait, err := cfg.forwardRole(ctx, subject, item, msgID, window, keep)
 		if err != nil {
 			return bus.StoredAck{}, err
@@ -72,14 +72,14 @@ func (cfg listenerDeliveryHandlerConfig) forwardAndWait(ctx context.Context, sub
 	}
 	role := roleframe.RoleOf(item)
 	if cfg.sides == nil || role == "" {
-		return forward(window)
+		return forward(window, msgID)
 	}
 	storeCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, window)
 	defer cancel()
-	return cfg.sides.store(storeCtx, role, msgID, func(ctx context.Context, on *bus.LastOn) (bus.StoredAck, error) {
+	return cfg.sides.storeAnew(storeCtx, role, msgID, func(ctx context.Context, on *bus.LastOn, msgID string) (bus.StoredAck, error) {
 		keep.On = on
 		left, _ := ctx.Deadline()
-		return forward(min(window, time.Until(left)))
+		return forward(min(window, time.Until(left)), msgID)
 	})
 }
 
@@ -648,7 +648,10 @@ func forwardUnsettled(err error) bool {
 }
 
 func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.SessionEntry) bool {
-	verdict := beforeForward(s.item, s.holder, entry, s.d.confirmed.Seen)
+	verdict := beforeForward(s.item, s.holder, entry, func(key bus.MsgKey, sessionID string) bool {
+		seq, stored := s.d.confirmed.Stored(key, sessionID)
+		return stored && s.d.sides.since(s.role, seq)
+	})
 	switch verdict.kind {
 	case forwardAllowed:
 		return false

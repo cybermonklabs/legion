@@ -833,13 +833,13 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 					return bus.StoredAck{}, err
 				}
 			}
-			return d.sides.store(ctx, item.Role, placed.msgID, func(ctx context.Context, on *bus.LastOn) (ack bus.StoredAck, err error) {
+			return d.sides.storeAnew(ctx, item.Role, placed.msgID, func(ctx context.Context, on *bus.LastOn, msgID string) (ack bus.StoredAck, err error) {
 				if epoch != "" {
-					original, err = d.client.PublishEnrolledDirectSendOn(ctx, placed.subject, item, placed.msgID, *send, epoch, on)
+					original, err = d.client.PublishEnrolledDirectSendOn(ctx, placed.subject, item, msgID, *send, epoch, on)
 					return original, err
 				}
 				keep.On = on
-				return d.client.PublishAckAsKeptFor(ctx, placed.subject, item, placed.msgID, keep)
+				return d.client.PublishAckAsKeptFor(ctx, placed.subject, item, msgID, keep)
 			})
 		}
 		duplicate := false

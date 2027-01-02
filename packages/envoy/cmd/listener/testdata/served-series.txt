@@ -42,6 +42,7 @@
 # TYPE envoy_listener_role_lane_messages_elsewhere_total counter
 # TYPE envoy_listener_role_mail_subscribed gauge
 # TYPE envoy_listener_role_mail_waits_total counter
+# TYPE envoy_listener_role_messages_carried_over_total counter
 # TYPE envoy_listener_role_pass_subscribed gauge
 # TYPE envoy_listener_role_question_subscribed gauge
 # TYPE envoy_listener_role_sends_too_large_for_service_total counter

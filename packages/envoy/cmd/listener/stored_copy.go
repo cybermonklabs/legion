@@ -339,6 +339,12 @@ func lookUpKeyedRepeat(ctx context.Context, r *http.Request, w http.ResponseWrit
 		return nil, false
 	}
 	repeat, err = readKeyedCopy(ctx, d.client, *item, ack.Sequence)
+	if err == nil && repeat.handoff == nil {
+		var done bool
+		if done, err = d.sides.doneInLog(ctx, d.sides.place(item.Role), ack.Sequence); done {
+			return nil, false
+		}
+	}
 	record.charge.forgive()
 	if err != nil {
 		return &keyedRepeat{unread: err}, false
