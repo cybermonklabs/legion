@@ -17,6 +17,23 @@ func readsBlocksOfAnyLengthOf(start *Node, rendered *RenderedDocument) *WrittenR
 	return ReadBacksOf(start, &longer)
 }
 
+func checksWhatItsOperationRead(t *testing.T, name string, end *RenderedDocument, kept *WrittenReadBack) bool {
+	t.Helper()
+	start := kept.proven.rendered
+	if kept.Tree != nil || kept.refused != nil || start == nil || !end.Layout.reading.Known() {
+		return false
+	}
+	windows, _ := changedFrom(start.Tree.Children, end.Tree.Children)
+	read := len(kept.proven.read)
+	if !start.ReadChanges(end, start.RunsTo(end.Tree), kept).Known() {
+		t.Errorf("%s: the changed blocks decide the operation and not the check of the edit", name)
+	}
+	if more := len(kept.proven.read) - read; more > len(windows) {
+		t.Errorf("%s: after the operation has read its parts, the check of the edit reads %d more, want at most the old text of each of the %d changed places", name, more, len(windows))
+	}
+	return true
+}
+
 func sharingUnchangedBlocks(before, after *Node) *Node {
 	held := map[string]*Node{}
 	for _, block := range before.Children {
