@@ -80,7 +80,6 @@ go_test(
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "//packages/envoy/presence",
-        "//packages/envoy/roleresolution",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//micro",
         "@com_github_stretchr_testify//require",
