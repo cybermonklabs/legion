@@ -42,7 +42,7 @@ var Create = routing.Declare(Operations, routing.Operation[CreateInput, CreateAn
 		Caller:     routing.Caller{Kind: routing.CallerSignedIn},
 		Sight:      routing.SightFiltered,
 		Scope:      routing.ScopeProjectInBody,
-		KeptAnswer: routing.KeptQuestion,
+		KeptAnswer: routing.KeptUnderParent,
 		DryRunKey:  "dry_run",
 		OwnerRules: []store.OwnerRule{store.OwnerWeighsRelatedTerms},
 		Refusals: []apicode.Refusal{
