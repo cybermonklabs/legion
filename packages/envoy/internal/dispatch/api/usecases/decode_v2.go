@@ -169,6 +169,9 @@ func (s *Server) ReadV2Upload(decoder *V2Decoder, handler http.HandlerFunc) http
 	return func(w http.ResponseWriter, r *http.Request) {
 		decoded, err := decoder.ReadBody(r)
 		if err != nil {
+			if decoder.HumaReads {
+				core.DropKeyedAnswer(r.Context())
+			}
 			requestkit.Of(s.Server).WriteV2DecodeError(w, r, err)
 			return
 		}
@@ -407,8 +410,15 @@ func (d *V2Decoder) armOf(path core.PathValues, data []byte) (reflect.Type, erro
 	return d.arms[kind], nil
 }
 
-var errMalformedUpload = core.Errorf(apicode.InvalidBody,
-	"invalid multipart body: the Content-Type names a boundary, each part starts with it and has its own headers, and the body ends with it")
+const malformedUpload = "invalid multipart body: the Content-Type names a boundary, each part starts with it and has its own headers, and the body ends with it"
+
+// formFault is the refusal of a form for its shape, in the code that the address has for a fault of its input.
+func (d *V2Decoder) formFault(format string, args ...any) error {
+	if d.HumaReads {
+		return core.Errorf(apicode.InvalidInput, format, args...)
+	}
+	return core.Errorf(apicode.InvalidBody, format, args...)
+}
 
 type uploadBody struct {
 	io.ReadCloser
@@ -467,7 +477,7 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	r.Body = upload
 	reader, err := r.MultipartReader()
 	if err != nil {
-		return errMalformedUpload
+		return d.formFault(malformedUpload)
 	}
 	form, err := reader.ReadForm(1 << 20)
 	if err == nil {
@@ -493,10 +503,9 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		case errors.As(err, &unread):
 			return core.UnreadableBody(r, err)
 		}
-		return errMalformedUpload
+		return d.formFault(malformedUpload)
 	}
-	body, err := requestkit.DecodeUploadForm(d.BodyType, form.Value)
-	if err != nil {
+	if err := d.readFields(form.Value, decoded); err != nil {
 		return err
 	}
 	declared := core.MembersDeclaredBy(d.BodyType)
@@ -518,14 +527,13 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		}
 		slog.DebugContext(r.Context(), "dispatch: upload fields the route does not declare were ignored", "route", r.Pattern, "fields", ignored)
 	}
-	decoded.Body = body
 	files := form.File[requestkit.UploadFilePart]
 	switch len(files) {
 	case 0:
 		return nil
 	case 1:
 	default:
-		return core.Errorf(apicode.InvalidBody, "an upload holds one %s part; this one holds %d", requestkit.UploadFilePart, len(files))
+		return d.formFault("an upload holds one %s part; this one holds %d", requestkit.UploadFilePart, len(files))
 	}
 	file, err := files[0].Open()
 	if err != nil {
@@ -540,6 +548,24 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		Name: files[0].Filename, ContentType: files[0].Header.Get("Content-Type"), Content: content,
 		FilePicker: core.MarksFilePicker(form),
 	}
+	return nil
+}
+
+func (d *V2Decoder) readFields(values map[string][]string, decoded *core.V2Request) error {
+	if !d.HumaReads {
+		body, err := requestkit.DecodeUploadForm(d.BodyType, values)
+		decoded.Body = body
+		return err
+	}
+	fields, err := requestkit.FormAsJSON(d.BodyType, values)
+	if err != nil {
+		return err
+	}
+	read, err := d.keepBody(fields)
+	if err != nil {
+		return err
+	}
+	decoded.Body, decoded.Members, decoded.Raw = read.Body, read.Members, read.Raw
 	return nil
 }
 
