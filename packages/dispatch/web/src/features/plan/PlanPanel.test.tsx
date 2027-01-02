@@ -264,6 +264,16 @@ test("?task= opens the steps with the addressed task's runs open and the others 
   expect(screen.queryByRole("table", { name: "Steps of task old" })).toBeNull();
 });
 
+test("a task whose runs name no plan document draws them in its open fold with no line that it has not run", async () => {
+  renderPanel({ path: "/issues/CORE-1/plan?task=t1" });
+  const table = await screen.findByRole("table", { name: "Steps of task t1" });
+  const row = stepRows().find((one) => one.getAttribute("data-plan-task") === "t1");
+  expect(row?.contains(table)).toBe(true);
+  expect(within(table).getAllByRole("row")).toHaveLength(2);
+  expect(row?.textContent).not.toContain("No step of task t1 has run yet.");
+  expect(row?.textContent).not.toContain("Other task runs");
+});
+
 test("/steps opens the steps with the newest run's task open, and a task the plan does not hold is a row of its own", async () => {
   renderPanel({ path: "/issues/CORE-1/steps" });
   await waitFor(() => expect(pressed(PLAN_WORDS.tasks)).toBe("true"));

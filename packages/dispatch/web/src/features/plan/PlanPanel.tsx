@@ -289,7 +289,7 @@ function TaskRuns({
         <StepReadNotice issueKey={issueKey} query={runs} />
       ) : (
         <AddressedRuns acts={acts} arrival={arrival}>
-          <TaskSection task={rows} />
+          <TaskSection historyBelow task={rows} />
           {others === undefined ? null : <TaskSection standalone task={others} />}
         </AddressedRuns>
       )}
@@ -657,7 +657,7 @@ function StepRow({
           arrival={arrival}
           issueKey={issueKey}
           others={others}
-          rows={rows === undefined ? emptyRuns(task.id) : { ...rows, runsInHistory: false }}
+          rows={rows ?? emptyRuns(task.id)}
           runs={runs}
         />
       ) : null}
