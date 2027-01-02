@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -427,6 +428,7 @@ func TestSetOptionSendsTheConfigOption(t *testing.T) {
 	t.Parallel()
 	c, a := connect(t, loads, nil, newRecorder())
 	s := newSession(t, c, a, "ses-1", "")
+	s.options = []acp.SessionConfigOption{{}}
 	done := make(chan error, 1)
 	go func() { done <- s.SetOption(t.Context(), "model", "sonnet") }()
 	m := a.next(acp.AgentMethodSessionSetConfigOption)
@@ -438,6 +440,59 @@ func TestSetOptionSendsTheConfigOption(t *testing.T) {
 	a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{}}`, string(*m.ID)))
 	if err := <-done; err != nil {
 		t.Fatalf("SetOption = %v", err)
+	}
+	if kept := s.ConfigOptions(); len(kept) != 1 {
+		t.Errorf("after an answer without settings the session keeps %+v, want the settings of before", kept)
+	}
+}
+
+// Configure gives the settings of the answer, and SetMode names the mode. Both let the handler have what
+// came before the answer first.
+func TestAChangeOfASettingWaitsForTheUpdatesBeforeItsAnswer(t *testing.T) {
+	t.Parallel()
+	for method, change := range map[string]func(context.Context, *Session) (string, error){
+		acp.AgentMethodSessionSetConfigOption: func(ctx context.Context, s *Session) (string, error) {
+			options, err := s.Configure(ctx, acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{SessionId: "ses-1", ConfigId: "effort", Value: "max"}})
+			if err != nil || len(options) != 1 || options[0].Select == nil {
+				return "", fmt.Errorf("the settings %+v: %w", options, err)
+			}
+			if kept := s.ConfigOptions(); !reflect.DeepEqual(kept, options) {
+				return "", fmt.Errorf("the session keeps the settings %+v, want the ones of the answer", kept)
+			}
+			return string(options[0].Select.CurrentValue), nil
+		},
+		acp.AgentMethodSessionSetMode: func(ctx context.Context, s *Session) (string, error) { return "max", s.SetMode(ctx, "max") },
+	} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			h := newRecorder()
+			h.holdAt(1)
+			c, a := connect(t, loads, nil, h)
+			s := newSession(t, c, a, "ses-1", "")
+			done := make(chan error, 1)
+			go func() {
+				value, err := change(t.Context(), s)
+				if err == nil && value != "max" {
+					err = fmt.Errorf("the value is %q", value)
+				}
+				done <- err
+			}()
+			m := a.next(method)
+			if !strings.Contains(string(m.Params), `"max"`) || !strings.Contains(string(m.Params), `"sessionId":"ses-1"`) {
+				t.Errorf("%s carried %s", method, m.Params)
+			}
+			a.send(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"current_mode_update","currentModeId":"max"}}}`)
+			a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"configOptions":[{"id":"effort","name":"Effort","type":"select","currentValue":"max","options":[]}]}}`, string(*m.ID)))
+			select {
+			case err := <-done:
+				t.Errorf("the change returned %v before the handler had the update", err)
+			case <-time.After(100 * time.Millisecond):
+			}
+			h.release()
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		})
 	}
 }
 
@@ -857,6 +912,13 @@ func TestAMethodNotOfferedSendsNothing(t *testing.T) {
 		}},
 		{"Session.Close", ErrNotOffered, func(ctx context.Context, c *Conn) error {
 			return (&Session{c: c, id: "ses-1"}).Close(ctx)
+		}},
+		{"Session.Fork", ErrNotOffered, func(ctx context.Context, c *Conn) error {
+			_, _, err := (&Session{c: c, id: "ses-1"}).Fork(ctx, acp.UnstableForkSessionRequest{Cwd: "/w"})
+			return err
+		}},
+		{"Session.Delete", ErrNotOffered, func(ctx context.Context, c *Conn) error {
+			return (&Session{c: c, id: "ses-1"}).Delete(ctx)
 		}},
 		{"Steer", ErrNoSteering, func(ctx context.Context, c *Conn) error {
 			return (&Session{c: c, id: "ses-1"}).Steer(ctx, []acp.ContentBlock{acp.TextBlock("x")}, nil)
