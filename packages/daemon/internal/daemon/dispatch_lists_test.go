@@ -19,7 +19,7 @@ func (l *wholeList[T]) UnmarshalJSON(answer []byte) error {
 	if err := json.Unmarshal(answer, &page); err != nil {
 		return err
 	}
-	if page.Total == nil || page.Limit == nil {
+	if page.Items == nil || page.Total == nil || page.Limit == nil {
 		return fmt.Errorf("the answer is no page of a list: %.300s", answer)
 	}
 	if len(page.Items) >= *page.Limit && *page.Total > len(page.Items) {
@@ -36,7 +36,7 @@ func (l *pageRows[T]) UnmarshalJSON(answer []byte) error {
 	if err := json.Unmarshal(answer, &page); err != nil {
 		return err
 	}
-	if page.Limit == nil {
+	if page.Items == nil || page.Limit == nil {
 		return fmt.Errorf("the answer is no page of a list: %.300s", answer)
 	}
 	*l = page.Items

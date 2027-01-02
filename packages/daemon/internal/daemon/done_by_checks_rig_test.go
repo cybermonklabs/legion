@@ -719,18 +719,25 @@ func (r *doneByChecksRig) reportRefused(c *stepClaimant, opened time.Time, look 
 
 func (r *doneByChecksRig) documentListing(issue, slug string) (string, []int, error) {
 	var artifacts wholeList[struct {
-		ID string `json:"id"`
+		ID   string `json:"id"`
+		Slug string `json:"slug"`
 	}]
 	if err := r.personRead("/api/v2/issues/"+issue+"/artifacts?slug="+url.QueryEscape(slug), &artifacts); err != nil {
 		return "", nil, err
 	}
-	if len(artifacts) == 0 {
+	id := ""
+	for _, artifact := range artifacts {
+		if artifact.Slug == slug {
+			id = artifact.ID
+		}
+	}
+	if id == "" {
 		return "", nil, nil
 	}
 	var versions wholeList[struct {
 		Number int `json:"number"`
 	}]
-	if err := r.personRead("/api/v2/artifacts/"+artifacts[0].ID+"/versions?limit=200", &versions); err != nil {
+	if err := r.personRead("/api/v2/artifacts/"+id+"/versions?limit=200", &versions); err != nil {
 		return "", nil, err
 	}
 	numbers := make([]int, 0, len(versions))
@@ -738,7 +745,7 @@ func (r *doneByChecksRig) documentListing(issue, slug string) (string, []int, er
 		numbers = append(numbers, version.Number)
 	}
 	slices.Sort(numbers)
-	return artifacts[0].ID, numbers, nil
+	return id, numbers, nil
 }
 
 func (r *doneByChecksRig) versionMarkdown(id string, number int) (string, error) {
