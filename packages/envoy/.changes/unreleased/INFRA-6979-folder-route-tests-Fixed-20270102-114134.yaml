@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch's API tests file the example document in a folder on the same issue and trace the database query that lists an issue's folders.
+time: 2027-01-02T11:41:34Z
+custom:
+    Issue: INFRA-6979
