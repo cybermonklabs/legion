@@ -8,6 +8,10 @@ body: |-
   cause with it compares the cause's end instead. `POSSIBLY_DELIVERED_CAUSES` holds it and the
   earlier release's whole sentence, which attempts that release stored still carry, and the
   dashboard warns of a second delivery for a cause that equals one of the list or ends in it.
+  `POSSIBLY_DELIVERED_WORDS` (`rolesend.PossiblyDeliveredWords` in Go) are the words,
+  `may already have been delivered`, that each other failure Dispatch writes of a send that may
+  already have reached its recipient holds, such as that of a send the relay tried and could not
+  settle in time, and the dashboard warns of a second delivery for a cause that holds them too.
 time: 2026-12-04T18:52:06Z
 custom:
   Issue: INFRA-6630

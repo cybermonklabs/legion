@@ -446,12 +446,6 @@ func (a Account) AfterLostTry(cause string) Account {
 	return a
 }
 
-// PossiblyDeliveredWords stand in each text that Dispatch writes of an attempt whose session may have the post, but
-// for the failure of a kept copy whose forward was not confirmed, which ends with contracts.KeptForwardUnconfirmedCause
-// (model.KeptDeliveryFailure): that of an attempt that a Retry took the place of, that of one whose time ran out
-// before a try was answered, and each of PossiblyDeliveredCauses but that one. SaysPossiblyDelivered reads both.
-const PossiblyDeliveredWords = "may already have been delivered"
-
 // SaysPossiblyDelivered says whether text, a failure that Dispatch keeps of an attempt or of its intent, says that the
 // attempt's session may have the post: it holds PossiblyDeliveredWords, or it is one of PossiblyDeliveredCauses or ends
 // with one as its last sentence. SaysPossiblyDeliveredSQL asks the same of a text in SQL.
