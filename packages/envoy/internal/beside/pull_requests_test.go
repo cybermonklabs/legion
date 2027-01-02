@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire"
@@ -250,6 +251,70 @@ func TestARemovalOfAPullRequestsTopicsIsCarriedOut(t *testing.T) {
 			require.NoError(t, l.register(t.Context()))
 			require.Equal(t, []any{pullTopic, pullTopic + ".>"}, left)
 			require.Empty(t, l.wants().Leaving)
+		})
+	}
+}
+
+func TestAFollowOfAPartOfAPullRequestAlsoFollowsThePullRequest(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		topic string
+		also  bool
+	}{
+		{checksTopic, true},
+		{pullTopic + ".review", true},
+		{"notifications.github.o.r.pr_workflow.5.ci_yaml.completed", true},
+		{pullTopic + ".>", true},
+		{"notifications.github.o.r.pr.*.checks", false},
+		{"notifications.github.*.r.pr.5.checks", false},
+		{"notifications.github.o.r.stream.5.>", false},
+		{"notifications.github.o.r.issue.5.comment", false},
+	} {
+		t.Run(row.topic, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var registered, left []string
+			l, _ := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
+				mu.Lock()
+				defer mu.Unlock()
+				listed, _ := body["topics"].([]any)
+				topics := []string{}
+				for _, topic := range listed {
+					topics = append(topics, topic.(string))
+				}
+				switch path {
+				case "/v1/interests/unsubscribe":
+					left = topics
+					return http.StatusOK, listenerwire.UnsubscribeResponse{}
+				case "/v1/interests/subscribe":
+					registered = topics
+				}
+				return http.StatusOK, registeredAnswer(topics...)
+			})
+			follow := func() (said struct{ Added, Already []string }) {
+				answer, err := l.subscribe(t.Context(), []string{row.topic})
+				require.NoError(t, err)
+				raw, err := json.Marshal(answer)
+				require.NoError(t, err)
+				require.NoError(t, json.Unmarshal(raw, &said))
+				return said
+			}
+			want := []string{row.topic}
+			if row.also {
+				want = append(want, pullTopic)
+			}
+			require.Equal(t, want, follow().Added)
+			mu.Lock()
+			require.Equal(t, row.also, slices.Contains(registered, pullTopic), "%v", registered)
+			mu.Unlock()
+			require.Equal(t, want, follow().Already)
+
+			_, err := l.unsubscribe(t.Context(), []string{row.topic})
+			require.NoError(t, err)
+			mu.Lock()
+			defer mu.Unlock()
+			require.Equal(t, row.also, slices.Contains(left, pullTopic), "%v", left)
+			require.Contains(t, left, row.topic)
 		})
 	}
 }
