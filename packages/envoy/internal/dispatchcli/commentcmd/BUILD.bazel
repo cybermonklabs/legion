@@ -1,0 +1,53 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "commentcmd",
+    srcs = [
+        "add.go",
+        "common.go",
+        "delete_message.go",
+        "delete_message_run.go",
+        "edit_message.go",
+        "edit_message_run.go",
+        "message.go",
+        "message_run.go",
+        "send_to_agent.go",
+        "send_to_agent_run.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatchcli/commentcmd",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/dispatchwire/posts",
+        "//packages/envoy/internal/dispatchcli",
+        "//packages/envoy/internal/dispatchcli/advice",
+        "//packages/envoy/internal/dispatchcli/postref",
+        "//packages/envoy/internal/dispatchcli/recipients",
+        "//packages/envoy/internal/dispatchcli/subscribe",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
+
+go_test(
+    name = "commentcmd_test",
+    srcs = [
+        "helpers_test.go",
+        "message_edits_test.go",
+        "message_test.go",
+        "send_to_agent_test.go",
+    ],
+    embed = [":commentcmd"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/dispatchwire/posts",
+        "//packages/envoy/internal/dispatchcli",
+        "//packages/envoy/internal/dispatchcli/cmdtest",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)

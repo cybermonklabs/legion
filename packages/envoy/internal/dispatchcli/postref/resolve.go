@@ -136,6 +136,26 @@ func MessageProblem(argument string) string {
 	return argument + " must be a full message id (uuid) or a dispatch://KEY/message/<id> reference"
 }
 
+// CheckMessage refuses, with exit 2 and before any request, a message reference that MessageID
+// would refuse: anything but a whole id or a dispatch://KEY/message/<id> address whose id is whole
+// or the start of one.
+func CheckMessage(argument, value string) error {
+	if !strings.HasPrefix(value, "dispatch://") {
+		if _, ok := Whole(value); !ok {
+			return clikit.Usage(MessageProblem(argument))
+		}
+		return nil
+	}
+	ref, ok := Parse(value)
+	if !ok || ref.Kind != Message || ref.Block != "" {
+		return clikit.Usage(MessageProblem(argument))
+	}
+	if _, whole := Whole(ref.ID); !whole && !IsStart(ref.ID) {
+		return clikit.Usage(MessageProblem(argument))
+	}
+	return CheckStart(Message, ref.ID)
+}
+
 // MessageID resolves the message that value names, as today's message commands do: a whole id
 // goes as it is, and a dispatch://KEY/message/<id> address has the start of its id looked up among
 // the issue's messages and their replies (step IssueMessages), and the message read (step Message,
@@ -143,23 +163,14 @@ func MessageProblem(argument string) string {
 // input in the refusal of any other value.
 func MessageID(ctx context.Context, x dispatchcli.Exec, argument, value, session string, steps Steps) (string, error) {
 	steps = steps.filled()
-	if !strings.HasPrefix(value, "dispatch://") {
-		whole, ok := Whole(value)
-		if !ok {
-			return "", clikit.Usage(MessageProblem(argument))
-		}
-		return whole, nil
-	}
-	ref, ok := Parse(value)
-	if !ok || ref.Kind != Message || ref.Block != "" {
-		return "", clikit.Usage(MessageProblem(argument))
-	}
-	if _, whole := Whole(ref.ID); !whole && !IsStart(ref.ID) {
-		return "", clikit.Usage(MessageProblem(argument))
-	}
-	if err := CheckStart(Message, ref.ID); err != nil {
+	if err := CheckMessage(argument, value); err != nil {
 		return "", err
 	}
+	if !strings.HasPrefix(value, "dispatch://") {
+		whole, _ := Whole(value)
+		return whole, nil
+	}
+	ref, _ := Parse(value)
 	id, ok := Whole(ref.ID)
 	if !ok {
 		var threads dispatchwire.Page[posts.MessageThread]
@@ -223,7 +234,7 @@ func Missing(err error, kind Kind, id string) error {
 	if !NotFound(err, kind) {
 		return err
 	}
-	return withClause(err, fmt.Sprintf("this Dispatch holds no %s %s", kind, id))
+	return WithClause(err, fmt.Sprintf("this Dispatch holds no %s %s", kind, id))
 }
 
 func missingOfRef(ctx context.Context, x dispatchcli.Exec, err error, ref Ref, id string, steps Steps) error {
@@ -233,17 +244,20 @@ func missingOfRef(ctx context.Context, x dispatchcli.Exec, err error, ref Ref, i
 	if ref.Issue != "" {
 		if _, readErr := x.Step(ctx, steps.Issue, dispatchcli.StepInput{Path: map[string]string{"key": ref.Issue}}, nil); readErr != nil {
 			if answered404(readErr, "NOT_FOUND", "ISSUE_NOT_FOUND") {
-				return withClause(err, "this Dispatch holds no issue "+ref.Issue)
+				return WithClause(err, "this Dispatch holds no issue "+ref.Issue)
 			}
-			return withClause(err, fmt.Sprintf("the read of %s failed, so this does not say whether %s exists or holds %s %s: %s", ref.Issue, ref.Issue, ref.Kind, id, readErr.Error()))
+			return WithClause(err, fmt.Sprintf("the read of %s failed, so this does not say whether %s exists or holds %s %s: %s", ref.Issue, ref.Issue, ref.Kind, id, readErr.Error()))
 		}
 	}
-	return withClause(err, fmt.Sprintf("%s holds no %s %s", ref.OwnerName(), ref.Kind, id))
+	return WithClause(err, fmt.Sprintf("%s holds no %s %s", ref.OwnerName(), ref.Kind, id))
 }
 
 var sentenceEnd = regexp.MustCompile(`[.!?]$`)
 
-func withClause(err error, clause string) error {
+// WithClause is err, when it is Dispatch's answer, with clause added to its detail: after "; ", or
+// as a new sentence when the detail ends one. The code and the status stay; any other err is
+// returned as it is.
+func WithClause(err error, clause string) error {
 	var remote *dispatchclient.Error
 	if !errors.As(err, &remote) {
 		return err
