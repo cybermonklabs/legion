@@ -271,6 +271,7 @@ func nativeHoles() []nativeHole {
 			mayAlso(in, auditRead, one("envoy.question"), nil)
 		}, RuleWritesAndAnswers, "_INBOX.*.ses_a.>"},
 		{"another-listener-answers-dispatch", writesAndAnswers, also(natslayout.Occupant{Kind: natsgrant.KindListener, User: natscred.ServiceUser}, one(answersToDispatch), nil), RuleWritesAndAnswers, answersToDispatch},
+		{"the-listener-beside-dispatch-answers-everybody", writesAndAnswers, also(natslayout.Occupant{Kind: natsgrant.KindDispatchListener, User: natscred.ServiceUser}, one("_INBOX.>"), nil), RuleWritesAndAnswers, "_INBOX.>"},
 		{"another-login-asks-the-listener-beside-dispatch", writesAndAnswers, also(auditRead, one("envoy.sends.v1.resolve.dispatch.*"), nil), RuleWritesAndAnswers, natsgrant.DispatchEndpointsReplyPrefix(testMachine) + ".>"},
 		{"one-login-writes-and-answers-where-it-hears", writesAndAnswers, also(roleStorage, one("_INBOX.>"), one("_INBOX.>")), RuleWritesAndAnswers, "_INBOX.>"},
 
