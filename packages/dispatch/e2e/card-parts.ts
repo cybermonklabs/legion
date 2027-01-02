@@ -13,6 +13,9 @@ export const CARD_PARTS = {
   state: "[data-inbox-approval-state], [data-ask-state]",
 } as const;
 
+export const QUESTION_WORDS =
+  '[data-ask-question], [data-proof-block-type="ask"] [data-proof-block-content]';
+
 export type Drawn = Record<
   string,
   { readonly at: number[]; readonly boxes: { x: number; y: number }[] }
@@ -35,7 +38,11 @@ export async function watchParts(
           const seen = new Map<string, number>();
           for (const node of root.querySelectorAll<HTMLElement>(css)) {
             const box = node.getBoundingClientRect();
-            if (box.height === 0 || !node.checkVisibility()) continue;
+            if (
+              box.height === 0 ||
+              !node.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+            )
+              continue;
             const name =
               part === "button"
                 ? `button ${(node.getAttribute("aria-label") ?? node.textContent ?? "").trim()}`

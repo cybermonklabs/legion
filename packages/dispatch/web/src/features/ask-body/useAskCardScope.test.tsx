@@ -169,3 +169,49 @@ test("Ctrl+Enter from a button in the question's document sends no answer, and f
     unmount();
   }
 });
+
+function CardInItsDocument({
+  actions,
+  children,
+}: {
+  actions: AskCardActions;
+  children: ReactNode;
+}) {
+  const [root, setRoot] = useState<HTMLElement | null>(null);
+  useAskCardScope(root, actions, true);
+  return (
+    <article data-ask-card="own" tabIndex={-1}>
+      <div data-ask-documents="">
+        {children}
+        <section data-ask-answering="" ref={setRoot}>
+          <button data-ask-option="" data-ask-option-key="1" type="button">
+            own option
+          </button>
+        </section>
+      </div>
+    </article>
+  );
+}
+
+test("the letter keys of a question answered in its document act on it when another question stands before it there", async () => {
+  const user = userEvent.setup();
+  const own = recorded();
+  const other = recorded();
+  const { unmount } = render(
+    <KeymapProvider>
+      <CardInItsDocument actions={own.actions}>
+        <Card actions={other.actions} id="other" />
+      </CardInItsDocument>
+    </KeymapProvider>
+  );
+  try {
+    screen.getByRole("button", { name: "own option" }).focus();
+    await user.keyboard("rban");
+    expect({ other: other.calls, own: own.calls }).toEqual({
+      other: [],
+      own: ["rewrite", "askBack", "handOn", "decline"],
+    });
+  } finally {
+    unmount();
+  }
+});

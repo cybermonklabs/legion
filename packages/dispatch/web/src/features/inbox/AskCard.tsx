@@ -28,6 +28,7 @@ import { type AskAnswered, getAskThread, rewriteAsk } from "../ask-body/ask-writ
 import { BlockQuestionSlot } from "../ask-body/block-question";
 import { usePaneHoldsFoot } from "../ask-body/held-foot";
 import { QuestionScroll } from "../ask-body/question-scroll";
+import type { AskBlockSlots } from "../doc/typed-block-drawing";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
 import { type QuoteRef, quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
@@ -94,6 +95,19 @@ export type { AskCardHead } from "./AskFrameHead";
 
 export const ASK_CARD_FRAME = `relative w-full rounded-lg border ${dsCardFrame}`;
 
+export interface DocumentFailure {
+  readonly error: unknown;
+  readonly reason: string;
+  readonly retry: () => void;
+  readonly retrying: boolean;
+}
+
+interface DecisionDocument {
+  // biome-ignore lint/plugin/free-element-prop: the document of a decision, which the Inbox's PaneDocument draws and the card holds as its own content
+  readonly drawn: ReactNode;
+  readonly slots: AskBlockSlots | undefined;
+}
+
 interface AskCardParts {
   artifactSlug?: string;
   ask: OwnedAsk & Partial<Pick<InboxRow, "snoozed_until">>;
@@ -104,9 +118,8 @@ interface AskCardParts {
   // biome-ignore lint/plugin/free-element-prop: the approval's state lines, which the Inbox draws from its own row and hands to the card
   approvalState?: ReactNode;
   approvalAwaits?: boolean;
-  // biome-ignore lint/plugin/free-element-prop: the document of a decision, which the Inbox's PaneDocument draws and the card places after the question
-  documentPanel?: ReactNode;
-  documentLoading?: boolean;
+  decisionDocument?: DecisionDocument;
+  documentFailure?: DocumentFailure;
   // biome-ignore lint/plugin/free-element-prop: the tabs, the version and the document of an approval, which the Inbox draws and the card places below the conversation
   documents?: ReactNode;
   // biome-ignore lint/plugin/free-element-prop: Approve and Request changes, which the Inbox draws and the card holds at its foot
@@ -135,6 +148,9 @@ export type AskCardProps = AskCardParts &
     | { head: AskCardHead | undefined; headFrame: AskCardHeadFrameComponent }
   );
 
+const HEAD_HELD =
+  "[&_[data-ask-card-head]:not(:focus-within)]:pointer-events-none [&_[data-ask-card-head]:not(:focus-within)]:opacity-0";
+
 export const AskCard = memo(function AskCard({
   artifactSlug,
   ask,
@@ -146,8 +162,8 @@ export const AskCard = memo(function AskCard({
   headFrame: HeadFrame,
   approvalState,
   approvalAwaits,
-  documentPanel,
-  documentLoading = false,
+  decisionDocument,
+  documentFailure,
   documents,
   approvalFoot,
   approvalRead,
@@ -168,6 +184,10 @@ export const AskCard = memo(function AskCard({
   children,
 }: AskCardProps): ReactNode {
   const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
+  const blockSlots = decisionDocument?.slots;
+  const awaitsBlock = decisionDocument !== undefined && blockSlots === undefined;
+  const [bodyDrawn, setBodyDrawn] = useState(false);
+  if (!awaitsBlock && !bodyDrawn) setBodyDrawn(true);
   const form = useAskAnswerForm({
     ask,
     findingsSend: approvalFoot === undefined ? undefined : ASK_APPROVAL_WORDS.send_changes,
@@ -178,7 +198,7 @@ export const AskCard = memo(function AskCard({
     listedThread,
     onAnswered,
     onChangeEnd,
-    readThread: nearScreen && !documentLoading,
+    readThread: nearScreen && !awaitsBlock,
     takeInitialChangeFocus,
     versionsRead: approvalFoot === undefined ? undefined : approvalRead,
   });
@@ -308,6 +328,14 @@ export const AskCard = memo(function AskCard({
     );
   // jscpd:ignore-end
   const threadInBody = completed === null || documents !== undefined;
+  const readNotice =
+    form.unsettled === undefined ? null : (
+      <QueryError message={`${INBOX_NOT_REFRESHED} ${form.unsettled}.`} />
+    );
+  const editHistory =
+    completed === null && displayedAsk.rewrite?.state !== "rewritten" ? (
+      <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
+    ) : null;
   const body = (
     <AskBody
       agentNames="live"
@@ -316,7 +344,17 @@ export const AskCard = memo(function AskCard({
       ask={ask}
       approvalAwaits={approvalAwaits}
       approvalState={approvalState}
-      documentPanel={documentPanel}
+      awaitsBlock={awaitsBlock}
+      blockEnd={
+        blockSlots === undefined ? undefined : (
+          <>
+            {readNotice}
+            {editHistory}
+            {referencedByNode}
+          </>
+        )
+      }
+      blockSlots={blockSlots}
       documents={documents}
       approvalFoot={approvalFoot}
       holdsFoot={paneHoldsFoot && head !== undefined && completed === null}
@@ -335,10 +373,6 @@ export const AskCard = memo(function AskCard({
       thread={threadInBody && !outline ? threadNode : undefined}
     />
   );
-  const readNotice =
-    form.unsettled === undefined ? null : (
-      <QueryError message={`${INBOX_NOT_REFRESHED} ${form.unsettled}.`} />
-    );
 
   if (head === undefined || HeadFrame === undefined) {
     const completedCard = outline ? (
@@ -381,9 +415,7 @@ export const AskCard = memo(function AskCard({
           {questionReads}
           {body}
           {readNotice}
-          {outline || displayedAsk.rewrite?.state === "rewritten" ? null : (
-            <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
-          )}
+          {outline ? null : editHistory}
           {outline ? null : referencedByNode}
           {children}
         </article>
@@ -403,19 +435,31 @@ export const AskCard = memo(function AskCard({
     );
   }
 
-  const content = documentLoading ? (
-    documentPanel
-  ) : (
+  const inDocument = decisionDocument !== undefined;
+  const content = (
     <>
-      {questionReads}
-      {body}
-      {readNotice}
-      {completed === null && displayedAsk.rewrite?.state !== "rewritten" ? (
-        <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
-      ) : null}
-      {threadInBody ? null : threadNode}
-      {referencedByNode}
-      {children}
+      {documentFailure === undefined ? null : (
+        <div className="mb-3 max-md:mb-4">
+          <QueryError
+            error={documentFailure.error}
+            message={documentFailure.reason}
+            onRetry={documentFailure.retry}
+            retrying={documentFailure.retrying}
+          />
+        </div>
+      )}
+      {inDocument ? <div data-ask-documents="">{decisionDocument.drawn}</div> : null}
+      <BlockQuestionSlot.Provider
+        value={blockSlots === undefined ? blockQuestionSlot : (blockSlots.question ?? null)}
+      >
+        {awaitsBlock ? null : questionReads}
+        {awaitsBlock && !bodyDrawn ? null : body}
+        {inDocument ? null : readNotice}
+        {inDocument ? null : editHistory}
+        {awaitsBlock || threadInBody ? null : threadNode}
+        {inDocument ? null : referencedByNode}
+        {awaitsBlock ? null : children}
+      </BlockQuestionSlot.Provider>
     </>
   );
 
@@ -424,7 +468,7 @@ export const AskCard = memo(function AskCard({
       {keepsAnswer ? <div aria-hidden="true" ref={setRoomAbove} /> : null}
       <article
         aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
-        className={
+        className={`${
           inBlock
             ? "relative mt-3"
             : inset
@@ -432,9 +476,9 @@ export const AskCard = memo(function AskCard({
               : scrolls
                 ? `${ASK_CARD_FRAME} ${PANE_FILL}`
                 : ASK_CARD_FRAME
-        }
+        }${dense && !bodyDrawn ? ` ${HEAD_HELD}` : ""}`}
         data-ask-card={displayedAsk.id}
-        data-ask-options-pending={documentLoading ? "" : undefined}
+        data-ask-options-pending={awaitsBlock ? "" : undefined}
         data-testid={completed === null ? `ask-${displayedAsk.id}` : undefined}
         ref={setArticle}
         tabIndex={article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined}

@@ -59,7 +59,7 @@ const webkitPhoneRows = [
   /on a phone Reviews in More and Request changes in the foot/,
   /a refused snooze wraps beside its own control and never widens the page:/,
   /on a phone the reading view answers a decision block/,
-  /on a phone Show in the document slides the strip away/,
+  /on a phone Skip to the answer from the document's top slides the strip away/,
   /Attach file adds a saved file to the live draft before Send delivers its reference @phone$/,
   /a ready choice pressed (?:as Safari presses it|the Safari way)/,
   /the Inbox count is the same badge in the phone top bar and the drawer/,

@@ -1157,6 +1157,11 @@ html[data-issue-page-drawn]
   overflow: clip;
 }
 
+.proof-typed-block-ask:has(> [data-dispatch-ask-question] > [data-ask-wording="record"])
+  > [data-proof-block-content] {
+  display: none;
+}
+
 .proof-typed-block-ask[data-ask-original]:not([data-ask-measure]):has(
     > [data-dispatch-ask-question] > [data-ask-question]
   )

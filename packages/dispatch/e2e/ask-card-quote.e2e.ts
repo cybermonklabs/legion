@@ -26,7 +26,17 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
-import { asTester, defineRule, PROJECT, seedProject, seedSurface, selectWords } from "./ask-card";
+import {
+  asTester,
+  defineRule,
+  PICTURE_LINE,
+  PROJECT,
+  REF_LINE,
+  RUN_LINK,
+  seedProject,
+  seedSurface,
+  selectWords,
+} from "./ask-card";
 import {
   COMMENT_QUOTE,
   COMMENT_REWRITTEN,
@@ -2499,16 +2509,36 @@ test("in the Inbox a decision's card offers Quote reply and Define, and its bloc
   await page.goto(`/?item=${block.askId}`);
   const frame = inboxPane(page).locator('[data-proof-block-type="ask"]');
   await expect(frame).toBeVisible();
+  const options = await frame.locator("fieldset").boundingBox();
   await selectWords(frame.locator("[data-proof-block-content]"), "flip audit");
-  await expectNoQuoteReply(page);
-  await selectWords(
-    inboxPane(page).locator(`[data-ask-card="${block.askId}"] fieldset`),
+  expect(await barActions(page)).toEqual(["Quote replyq", "Defined"]);
+  expect(
+    await frame.locator("fieldset").boundingBox(),
+    "the options' place with words of the question selected"
+  ).toEqual(options);
+  await page.keyboard.press("q");
+  const answer = inboxPane(page).locator(
+    `[data-ask-card="${block.askId}"] [data-held-foot] [data-ask-answer]`
+  );
+  await expectQuoted(answer, "> flip audit\n\n");
+
+  await answer.fill("");
+  await frame
+    .locator("[data-proof-block-content] p")
+    .first()
+    .click({ position: { x: 2, y: 2 } });
+  await selectAcross(
+    frame.locator("[data-proof-block-content]"),
+    "flip audit",
+    frame.locator("fieldset"),
     "Run it first"
   );
   expect(await barActions(page)).toEqual(["Quote replyq", "Defined"]);
-  await selectWords(frame.locator("[data-proof-block-content] li").first(), "Run it first");
-  await expect(bar(page)).toHaveCount(0);
-  await expectNoQuoteReply(page);
+  await page.keyboard.press("q");
+  await expectQuoted(
+    answer,
+    `> flip audit run before the ledger moves? The run that found it: ${RUN_LINK} ${REF_LINE} ${PICTURE_LINE}\n>\n> Run it first\n\n`
+  );
 });
 
 // SLOW(>=2s): the phone Inbox, a touch selection's settling time, and one quote.

@@ -173,9 +173,11 @@ async function drawnLines(
 ): Promise<Drawn> {
   await nextFrames(page);
   return card.evaluate((frame, at) => {
-    const root = frame.querySelector<HTMLElement>(
-      at === "foot" ? "[data-held-foot]" : "[data-ask-body]"
-    );
+    const body = frame.querySelector<HTMLElement>("[data-ask-body]");
+    const root =
+      at === "foot"
+        ? frame.querySelector<HTMLElement>("[data-held-foot]")
+        : (body?.closest<HTMLElement>("[data-ask-documents]") ?? body);
     if (root === null) throw new Error(`the card draws no ${at}`);
     const column = root.getBoundingClientRect();
     const conversation = root.querySelector("[data-foot-conversation]");
@@ -187,7 +189,7 @@ async function drawnLines(
       }
       for (const part of conversation.querySelectorAll("*")) measured.add(part);
     }
-    const all = [...(at === "foot" ? [root] : []), ...root.querySelectorAll<HTMLElement>("*")];
+    const all = [...(root === body ? [] : [root]), ...root.querySelectorAll<HTMLElement>("*")];
     const outside = (element: Element) =>
       at === "foot"
         ? !measured.has(element)
@@ -265,7 +267,9 @@ async function drawnLines(
     const replies = [...root.querySelectorAll("[data-ask-thread] [data-reply]")].map((reply) =>
       reply.getBoundingClientRect()
     );
-    const documents = [...(root.querySelector("[data-ask-documents]")?.querySelectorAll("*") ?? [])]
+    const region =
+      root.closest("[data-ask-documents]") ?? root.querySelector("[data-ask-documents]");
+    const documents = [...(region?.querySelectorAll("*") ?? [])]
       .map((part) => part.getBoundingClientRect())
       .filter((part) => part.height > 0);
     const line = root.querySelector("[data-foot-line]")?.getBoundingClientRect();

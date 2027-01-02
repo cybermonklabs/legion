@@ -937,8 +937,11 @@ test("a decision's thread keeps its one level-two heading while its document is 
   const answered = threadRead("ask", SUBJECT) as { ask: Ask };
   const gate = Promise.withResolvers<unknown>();
   const getAsk = spyOn(api, "getAsk").mockImplementation((() => gate.promise) as never);
+  const read = Promise.withResolvers<never>();
+  read.promise.catch(() => undefined);
+  getArtifact.mockImplementation(() => read.promise);
   const documentReads = [
-    spyOn(api, "getArtifactText").mockRejectedValue(new Error("no document is read")),
+    spyOn(api, "getArtifactText").mockImplementation(() => read.promise),
     spyOn(api, "getArtifactTextWithBlocks").mockRejectedValue(new Error("no document is read")),
   ];
   const { view } = drawSubject(subjectRow("ask"));
@@ -959,6 +962,7 @@ test("a decision's thread keeps its one level-two heading while its document is 
     expect(card.querySelector("[data-inbox-document-loading]")).not.toBeNull();
     expect(headings(card), "the decision's document is being read").toEqual([SUBJECT]);
 
+    await act(async () => read.reject(new Error("no document is read")));
     expect(await within(card).findByRole("alert")).toHaveTextContent(
       "Could not open the document."
     );

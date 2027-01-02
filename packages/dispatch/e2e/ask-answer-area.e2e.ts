@@ -908,7 +908,7 @@ async function openWithOuterPicked(
     `${where}: the other decision's card in the opened one's document`
   ).toBeVisible({ timeout: 30_000 });
   const outerOption = outer
-    .locator("[data-ask-option]:not([data-ask-documents] [data-ask-option])")
+    .locator("[data-ask-option]:not([data-ask-documents] [data-ask-card] [data-ask-option])")
     .first();
   if (!(await outerOption.isChecked())) await outerOption.check();
   await expect(

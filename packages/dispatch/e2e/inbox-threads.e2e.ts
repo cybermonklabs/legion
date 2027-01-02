@@ -3,6 +3,7 @@
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { openAgents, setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, getIssue, patchIssue } from "./api";
+import { QUESTION_WORDS } from "./card-parts";
 import { indexedBlockAsk } from "./editor";
 import { listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { drawnBox, expectNoteOverTheHead } from "./head-note";
@@ -359,7 +360,7 @@ for (const host of ["split pane", "drawer"] as const) {
       await pressOnceTheShellListens(page, "i");
       card = page.getByRole("dialog", { name: "Inbox" }).locator(`[data-inbox-row="${ask.id}"]`);
     }
-    const asked = card.locator("[data-ask-question]").getByText(question, { exact: true });
+    const asked = card.locator(QUESTION_WORDS).getByText(question, { exact: true });
     await expect(asked).toBeVisible();
     const more = card.locator("[data-ask-card-head] [data-ask-more]");
     await expect(more).toHaveCount(1);

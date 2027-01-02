@@ -123,6 +123,7 @@ export function useFieldTextarea(
 export interface QuoteTarget {
   readonly quote: (blocks: readonly string[]) => void;
   readonly define?: () => (() => void) | undefined;
+  readonly parts?: () => readonly Element[];
 }
 
 const targets = new WeakMap<Element, QuoteTarget | null>();
@@ -189,7 +190,7 @@ export function quotableSelection(): QuotableSelection | null {
     if (node instanceof Element && targets.has(node)) {
       const target = targets.get(node);
       if (target == null) return null;
-      const blocks = selectionMarkdown(range, node);
+      const blocks = (target.parts?.() ?? [node]).flatMap((part) => selectionMarkdown(range, part));
       if (quoteBlocks(blocks) === "") return null;
       const box = node.getBoundingClientRect();
       const column = box.width > 0 ? box : (node.parentElement?.getBoundingClientRect() ?? box);

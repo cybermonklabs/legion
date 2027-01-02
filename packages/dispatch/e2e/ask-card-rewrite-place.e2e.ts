@@ -131,7 +131,7 @@ async function openPlace(
   paneItem = seeded
 ): Promise<Opened> {
   const cardOf = `[data-ask-card="${seeded.askId}"]`;
-  if (place === "ask in no document" || (place === "reading pane" && paneItem === seeded)) {
+  if (place === "ask in no document") {
     await openSurface(page, "reading pane", seeded);
     const cardSelector = `[data-testid="inbox-pane"] ${cardOf}`;
     const card = page.locator(cardSelector);
@@ -144,16 +144,23 @@ async function openPlace(
       question: card.locator("[data-ask-question]"),
     };
   }
+  const paneCard = `[data-testid="inbox-pane"] ${cardOf}`;
   const blockFrame = `[data-proof-block-type="ask"]:has(${cardOf})`;
   const frameSelector =
-    place === "reading pane" ? `[data-testid="inbox-pane"] ${blockFrame}` : blockFrame;
+    place !== "reading pane"
+      ? blockFrame
+      : paneItem === seeded
+        ? `${paneCard} [data-proof-block-type="ask"]`
+        : `[data-testid="inbox-pane"] ${blockFrame}`;
+  const cardSelector =
+    place === "reading pane" && paneItem === seeded ? paneCard : `${frameSelector} ${cardOf}`;
   await openSurface(page, place === "reading pane" ? "reading pane" : "decision block", paneItem);
   await page.setViewportSize(BLOCK_VIEWPORT);
   const frame = page.locator(frameSelector);
   await expect(frame, `the ${place} draws the decision block`).toHaveCount(1);
   return {
-    card: frame.locator(cardOf),
-    cardSelector: `${frameSelector} ${cardOf}`,
+    card: page.locator(cardSelector),
+    cardSelector,
     frame,
     frameSelector,
     question: frame.locator("[data-proof-block-content]"),
@@ -903,7 +910,7 @@ for (const { place, reduced } of ROWS) {
         decision,
         end: "Rewritten",
         firstWords: firstWord,
-        inBlock: place === "document page",
+        inBlock: decision,
         margin: place === "document page",
         reduced,
       });
