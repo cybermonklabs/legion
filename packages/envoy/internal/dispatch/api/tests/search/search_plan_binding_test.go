@@ -74,7 +74,7 @@ func TestASearchByMeaningKeepsANowPrivatePlanBinding(t *testing.T) {
 			response := get(t, token, path)
 			found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 			api.ServerDetachedForTest(rig.Served).Wait()
-			requireVectorArms(t, path, oneSearchRecord(t, rig.Database, "id = $1::uuid", found.SearchID).Shape)
+			requireMeaningQueueRan(t, path, oneSearchRecord(t, rig.Database, "id = $1::uuid", found.SearchID).Shape)
 			return response, found
 		}
 		const results = "/api/v1/search/results?q="

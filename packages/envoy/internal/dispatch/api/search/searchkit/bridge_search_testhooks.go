@@ -80,6 +80,12 @@ const SearchWordsParamForTest = searchWordsParam
 
 var RelatedKeywordStatementForTest = relatedKeywordStatement
 
+var (
+	RelatedMeaningPlainForTest          = relatedMeaningBoundStatement.plain
+	RelatedMeaningExcludingForTest      = relatedMeaningBoundStatement.excluding
+	RelatedOtherProjectsBoundSQLForTest = relatedOtherProjectsBoundSQL
+)
+
 const RelatedMatchBudgetForTest = relatedMatchBudget
 
 type RelatedPickFieldsForTest struct {
@@ -368,8 +374,6 @@ var SearchParamForTest = searchParam
 func SearchParametersAuthorForTest(v *SearchParameters) *string { return &v.Author }
 
 var SearchParametersBuiltinReadForTest = SearchParameters.builtinRead
-
-var SearchParametersFilteredForTest = SearchParameters.filtered
 
 var SearchParametersKeywordStatementForTest = SearchParameters.keywordStatement
 
@@ -777,8 +781,6 @@ func MeaningVectorArmKindGraphForTest(v *meaningVectorArmKind) store.MeaningGrap
 
 func MeaningVectorArmKindKindForTest(v *meaningVectorArmKind) string { return v.kind }
 
-func MeaningVectorArmKindNameForTest(v *meaningVectorArmKind) string { return v.name }
-
 var MeaningVectorParamsNextForTest = meaningVectorParams.next
 
 func MeaningVectorResidencyClockForTest(v *MeaningVectorResidency) *clock.Clock { return &v.clock }
@@ -933,8 +935,6 @@ var CrossProjectDropReasonForTest = crossProjectDropReason
 
 var ErrMeaningSlotWaitForTest = errMeaningSlotWait
 
-var MeaningArmColumnNamesForTest = meaningArmColumnNames
-
 var MeaningArmsBoundSQLForTest = meaningArmsBoundSQL
 
 const MeaningArmsExportSQLForTest = meaningArmsExportSQL
@@ -942,8 +942,6 @@ const MeaningArmsExportSQLForTest = meaningArmsExportSQL
 const MeaningArmsExportFailedLineForTest = meaningArmsExportFailedLine
 
 const MeaningArmsLockWaitForTest = meaningArmsLockWait
-
-var MeaningArmsUnreadSQLForTest = meaningArmsUnreadSQL
 
 const MeaningCandidatesItemForTest = meaningCandidatesItem
 
@@ -1052,8 +1050,6 @@ type SearchHelpersForTest = searchHelpers
 var SearchMeaningUnreadBoundForTest = searchMeaningUnreadBound
 
 var SearchOutcomeForTest = searchOutcome
-
-var SearchParamsUnreadForTest = searchParamsUnread
 
 const SearchShapeVectorsForTest = searchShapeVectors
 

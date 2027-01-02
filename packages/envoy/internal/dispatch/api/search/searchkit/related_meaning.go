@@ -34,6 +34,15 @@ type RelatedEmbedding struct {
 	answered time.Time
 }
 
+var errMeaningVectorsNotFilled = errors.New("the fill of meaning_vectors is not done")
+
+func (s *Server) meaningVectorsFilled(ctx context.Context) error {
+	if s.meaningVectorsFillOn(ctx, s.Deps.Store.Pool) == core.FillNotDone {
+		return errMeaningVectorsNotFilled
+	}
+	return nil
+}
+
 func (s *Server) StartRelatedEmbedding(ctx context.Context, text string) *RelatedEmbedding {
 	if s.Deps.Embedder == nil || strings.TrimSpace(text) == "" {
 		return nil
@@ -43,6 +52,9 @@ func (s *Server) StartRelatedEmbedding(ctx context.Context, text string) *Relate
 	embedding := &RelatedEmbedding{done: make(chan struct{}), stop: stop}
 	if !s.GoReadWorker(store.WithoutAttempt(embedCtx), func() {
 		defer close(embedding.done)
+		if embedding.err = s.meaningVectorsFilled(embedCtx); embedding.err != nil {
+			return
+		}
 		slot := relatedMeaningSlot{slots: s.MeaningSearchSlots()}
 		defer slot.release()
 		if embedding.err = slot.take(embedCtx); embedding.err != nil {
@@ -109,6 +121,9 @@ func (s *Server) RelatedMeaningStage(
 			return failed(RelatedReasonMeaningTimeout, nil)
 		}
 		if err := embedding.err; err != nil {
+			if errors.Is(err, errMeaningVectorsNotFilled) {
+				return RelatedStage{reason: RelatedReasonNoEmbedder}
+			}
 			if errors.Is(err, context.DeadlineExceeded) {
 				return failed(RelatedReasonMeaningTimeout, err)
 			}
@@ -116,6 +131,9 @@ func (s *Server) RelatedMeaningStage(
 		}
 		vector = embedding.vector
 	} else {
+		if s.meaningVectorsFilled(ctx) != nil {
+			return RelatedStage{reason: RelatedReasonNoEmbedder}
+		}
 		if err := slot.take(ctx); err != nil {
 			return failed(RelatedReasonMeaningTimeout, err)
 		}

@@ -3,7 +3,6 @@
 package routes_test
 
 import (
-	"context"
 	"net/http"
 	"net/url"
 	"slices"

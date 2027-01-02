@@ -162,9 +162,9 @@ func searchShapeOf(t *testing.T, served *api.ServerForTest, database *store.Stor
 	return oneSearchRecord(t, database, "id = $1::uuid", searchID).Shape
 }
 
-func requireVectorArms(t *testing.T, target, shape string, on bool) {
+func requireMeaningQueueRan(t *testing.T, target, shape string) {
 	t.Helper()
-	if want := on && !strings.Contains(target, core.AsOfParameterForTest+"="); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) != want {
+	if want := !strings.Contains(target, core.AsOfParameterForTest+"="); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) != want {
 		t.Errorf("GET %s ran as %q, want its arms over meaning_vectors run: %t, since a search of the present alone runs them", target, shape, want)
 	}
 }
@@ -704,7 +704,7 @@ func TestAWindowOverABlockTheReaderMayNotSeeGivesThemNoVectorHit(t *testing.T) {
 // words, as its statement walks no graph.
 func TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlone(t *testing.T) {
 	t.Parallel()
-	const stale, arms = "vector indexes of their own", "meaning vector arms"
+	const stale, byMeaning = "vector indexes of their own", "comments and documents by meaning"
 	described := map[string]string{}
 	related := ""
 	for _, document := range []struct {
@@ -741,8 +741,8 @@ func TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlon
 		t.Fatalf("read the descriptions of %v, want four", slices.Sorted(maps.Keys(described)))
 	}
 	for name, description := range described {
-		if strings.Contains(description, stale) || !strings.Contains(description, arms) {
-			t.Errorf("%s's description says comments and documents wait for %q, or never names the %s that find them by meaning: %q", name, stale, arms, description)
+		if strings.Contains(description, stale) || !strings.Contains(description, byMeaning) {
+			t.Errorf("%s's description says comments and documents wait for %q, or never says %q: %q", name, stale, byMeaning, description)
 		}
 	}
 }

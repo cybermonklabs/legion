@@ -1,10 +1,6 @@
 package searchkit
 
 import (
-	"context"
-	"slices"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )

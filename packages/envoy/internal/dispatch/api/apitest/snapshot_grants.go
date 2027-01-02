@@ -140,7 +140,7 @@ func (h *BetweenTheStagesReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 			return context.WithValue(ctx, relatedMatchKey{}, true)
 		}
 		_, _ = testwait.ReceiveInHelper("betweenTheStagesReads", "the cross-project leg to read its grants", h.Acted)
-	case searchkit.RelatedOtherProjectsSQLForTest:
+	case searchkit.RelatedOtherProjectsBoundSQLForTest:
 		if h.Leg {
 			h.run()
 		}

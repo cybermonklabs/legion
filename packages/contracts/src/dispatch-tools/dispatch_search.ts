@@ -26,9 +26,8 @@ export function dispatch_search() {
       "Each OR alternative has its own conditions. In `alpha OR beta gamma`, `alpha` alone can match. " +
       `If no item matches the conditions and a search by the positive words finds hits, Dispatch can drop the conditions and print: "${SEARCH_BROADENED_NOTICE}" ` +
       "Open a result to check that it meets the original conditions.\n\n" +
-      "Live search finds comments and documents by keyword, and their meaning can change their rank. " +
-      "On a server whose meaning vector arms are on, it also finds them by meaning alone. " +
-      "If the meaning index of a large project is not ready there, its comments and documents must match by keyword, and the answer says degraded: meaning_partial. " +
+      "Live search finds comments and documents by meaning and by keyword. " +
+      "If the meaning index of a large project is not ready, its comments and documents must match by keyword, and the answer says degraded: meaning_partial. " +
       "A search at a past time finds comments and documents by keyword only. " +
       "A document result can link to a block. A comment result opens the comment itself. " +
       "Live search puts an issue immediately above its highest-ranked matching document unless the issue already ranks higher. " +

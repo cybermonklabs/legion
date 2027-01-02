@@ -34,7 +34,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"(null where it failed), broadened (true where no item the search kept met the conditions its " +
 			"words write, a phrase, an OR or an exclusion, and it found items when it read those words again " +
 			"with none, as its answer's query.broadened says), the shape of its statement, fallback_reason (no_embedder, " +
-			"embed_timeout, embed_cancelled or embed_failed, the four ways it had no query embedding, or " +
+			"where the server has no embedder or has not yet copied every vector that a meaning search reads, embed_timeout, embed_cancelled or embed_failed, the four ways it had no query embedding, or " +
 			"meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, " +
 			"whether that read found hits or none, and at a past time also where the ranking of its words ended at that " +
 			"bound, whatever its embedding did; null where its meaning half did not fall back). A search canceled " +

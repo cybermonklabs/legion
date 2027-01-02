@@ -325,7 +325,7 @@ type hiddenRowsAdded struct {
 type hiddenRowsMeaningMode int
 
 const (
-	hiddenRowsArmsOff hiddenRowsMeaningMode = iota
+	hiddenRowsNoMeaningReads hiddenRowsMeaningMode = iota
 	hiddenRowsExactSlices
 	hiddenRowsWholeGraphs
 )
@@ -351,7 +351,7 @@ type hiddenTwinWorld struct {
 func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode, lists searchkit.SearchKeywordLists) *hiddenTwinWorld {
 	t.Helper()
 	filled := hiddenRowsBaseFilled(t)
-	if meaning != hiddenRowsArmsOff {
+	if meaning != hiddenRowsNoMeaningReads {
 		filled = hiddenRowsVectorBaseFilled(t, filled)
 	}
 	return newHiddenTwinWorldOn(t, side, meaning, storetest.OpenFilled(t, filled), lists)
@@ -362,7 +362,7 @@ func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMo
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	options := hiddenRowsServerOptions(t, database)
 	options.SearchOneKeywordList, options.SearchOneListRestricted = lists == oneList, lists == oneList
-	if meaning != hiddenRowsArmsOff {
+	if meaning != hiddenRowsNoMeaningReads {
 		options.ForceMeaningVectorWalk = meaning == hiddenRowsWholeGraphs
 	}
 	handler, _, deps, served := testserver.NewRegisteredTestServer(t, options)
@@ -371,7 +371,7 @@ func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMo
 		hidden: map[string]map[string]bool{hiddenRowsReader: {}, hiddenRowsScopedReader: {}, hiddenRowsRestrictedReader: {}},
 		labels: map[string]string{}, meaning: meaning, lists: lists, walked: map[string]bool{}, read: map[string]bool{},
 	}
-	if meaning != hiddenRowsArmsOff {
+	if meaning != hiddenRowsNoMeaningReads {
 		searchkit.NewMeaningVectorResidency().Prewarm(t.Context(), database, time.Minute)
 		indexes, err := store.ReadMeaningVectorIndexes(t.Context(), database.Pool)
 		if err != nil || len(indexes) == 0 {
@@ -449,7 +449,7 @@ func hiddenRowsMeaningBounds(t *testing.T, worlds ...*hiddenTwinWorld) {
 	t.Helper()
 	bound := apitest.SharedWaitBound(t)
 	for _, w := range worlds {
-		if w.meaning == hiddenRowsArmsOff {
+		if w.meaning == hiddenRowsNoMeaningReads {
 			continue
 		}
 		(*api.ServerSearchBoundForTest(w.served)) = bound
@@ -482,7 +482,7 @@ func (w *hiddenTwinWorld) takeRead() map[string]bool {
 
 func (w *hiddenTwinWorld) requireRead(t *testing.T, what string, want ...string) map[string]bool {
 	t.Helper()
-	if w.meaning == hiddenRowsArmsOff {
+	if w.meaning == hiddenRowsNoMeaningReads {
 		return nil
 	}
 	read := w.takeRead()
@@ -729,9 +729,7 @@ func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape
 		if degraded != "" {
 			t.Errorf("%s: %s as %s answered degraded %q, want a full answer with its meaning list", w.side, target, login, degraded)
 		}
-		if w.meaning != hiddenRowsArmsOff {
-			requireVectorArms(t, target, oneSearchRecord(t, w.database, "id = $1::uuid", apitest.SearchIDOf(t, what, response)).Shape, true)
-		}
+		requireMeaningQueueRan(t, target, oneSearchRecord(t, w.database, "id = $1::uuid", apitest.SearchIDOf(t, what, response)).Shape)
 	}
 	switch shape {
 	case hiddenRowsMeaningList:
@@ -900,9 +898,6 @@ func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 			t.Helper()
 			b := w.base
 			want := []string{"issue " + b.issue, "document " + b.document, "comment " + b.commentA, "ask " + b.ask, "message " + b.message}
-			if shape == hiddenRowsMeaningList && w.meaning == hiddenRowsArmsOff {
-				want = []string{"issue " + b.issue, "ask " + b.ask, "message " + b.message}
-			}
 			requireHiddenRowsSearchHolds(t, w, target, "before the steps", answer, want)
 		}
 		return read
@@ -1236,7 +1231,7 @@ func (w *hiddenTwinWorld) rewriteDropsDeletes(t *testing.T) {
 }
 
 func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hiddenRowsRoutes, stopped bool, lists searchkit.SearchKeywordLists) {
-	meaning := hiddenRowsArmsOff
+	meaning := hiddenRowsNoMeaningReads
 	if family != hiddenRowsKeywordReaders {
 		meaning = hiddenRowsExactSlices
 		if stopped || routes == hiddenRowsResultsRoute {
@@ -1271,7 +1266,7 @@ func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hidde
 				write(w, t)
 			}
 			w.settle(t)
-			if w == walk.fixture && meaning != hiddenRowsArmsOff && step.copied != nil {
+			if w == walk.fixture && meaning != hiddenRowsNoMeaningReads && step.copied != nil {
 				step.copied(w, t)
 			}
 		})
