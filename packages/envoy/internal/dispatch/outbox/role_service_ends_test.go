@@ -207,7 +207,7 @@ func (rig *servedRig) isAt(stored, moment time.Time) bool {
 type sentPost struct{ kind, id string }
 
 func (post sentPost) reference() string {
-	return "the " + post.kind + " dispatch://" + relayIssue + "/" + post.kind + "/" + post.id
+	return "the " + post.kind + " dispatch://" + servedIssue + "/" + post.kind + "/" + post.id
 }
 
 func (rig *servedRig) comment(t *testing.T) sentPost {
