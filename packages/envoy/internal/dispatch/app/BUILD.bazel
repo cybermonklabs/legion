@@ -10,6 +10,7 @@ go_library(
         "compose.go",
         "compose_testhooks.go",
         "huma.go",
+        "issued_logins.go",
         "modules.go",
         "modules_testhooks.go",
         "openapi.go",
@@ -20,6 +21,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/allroutes",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/usecases",

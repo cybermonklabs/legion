@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch reads the secrets broker's record of a login (`POST /api/internal/access/logins`) with
+  Huma. The broker sends the same body and gets the same answers. A body that the broker never
+  sends, one that is not JSON or has a member of the wrong type, is still 400, and its code is
+  `INVALID_INPUT` in place of `INVALID_JSON`.
+time: 2027-01-02T13:00:00Z
+custom:
+    Issue: INFRA-7181
