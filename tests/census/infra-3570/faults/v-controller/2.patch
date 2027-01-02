@@ -1,0 +1,11 @@
+Fault: the delivered-end recovery reads the issues one at a time, so a held read of one issue keeps another issue's recovered count from committing.
+Expect: recovery let .* read consume the whole window before committing .* verified amendment
+diff --git a/packages/daemon/internal/daemon/late_count_boot.go b/packages/daemon/internal/daemon/late_count_boot.go
+index 5d57e094c04..3d7b103c50d 100644
+--- a/packages/daemon/internal/daemon/late_count_boot.go
++++ b/packages/daemon/internal/daemon/late_count_boot.go
+@@ -21,3 +21,3 @@ import (
+ 
+-const legacyStepEndReaders = 8
++const legacyStepEndReaders = 1
+ 

@@ -1,0 +1,11 @@
+Fault: the state view counts a failed (exhausted) launch as an agent in a turn, a false running report.
+Expect: the daemon.s state view of the failed launch = .*, want it exhausted, in no turn
+diff --git a/packages/daemon/internal/api/state.go b/packages/daemon/internal/api/state.go
+index 2d22ed1fd046..b8d3dcea6240 100644
+--- a/packages/daemon/internal/api/state.go
++++ b/packages/daemon/internal/api/state.go
+@@ -851,3 +851,3 @@ func ClaimWordOf(state supervise.ClaimState) ClaimWord {
+ 
+-func InTurn(state supervise.ClaimState) bool { return state == supervise.StateWorking }
++func InTurn(state supervise.ClaimState) bool { return state == supervise.StateWorking || state == supervise.StateExhausted }
+ 
