@@ -130,11 +130,8 @@ func (r *runner) settleProgram() {
 func (r *runner) nextTry(failure journal.TurnError) (next time.Time, last bool) {
 	retry, _ := r.journal.Retry()
 	failures := retry.Failures + 1
-	if failures > r.settings.NewTries {
+	if failures > r.settings.NewTries || failure.Retryable != nil && !*failure.Retryable {
 		return time.Time{}, true
-	}
-	if failure.Retryable != nil && !*failure.Retryable {
-		return time.Time{}, failure.Code != journal.CodeModelRefused
 	}
 	next = time.Now().Add(backoff.Wait(retryDelay, failures))
 	if failure.RetryAt.After(next) {

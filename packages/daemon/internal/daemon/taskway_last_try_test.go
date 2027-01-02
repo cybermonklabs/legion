@@ -192,7 +192,7 @@ func TestAWorkerAtTheLastTryOfItsLauncherEndsExhaustedAndItsArchitectHearsOnce(t
 		t.Fatalf("the architect has %d worker-died notices for the worker, want exactly 1: %+v", len(died), died)
 	}
 	if n := died[0]; n.Role != worker.Role || n.Failure == nil || n.Failure.Cause != string(supervise.CauseProviderError) ||
-		!strings.Contains(n.Failure.Detail, "new tries after a model error ran out: API Error: 529 Overloaded") {
+		!strings.Contains(n.Failure.Detail, "the launcher tries no more after a model error: API Error: 529 Overloaded") {
 		t.Fatalf("the notice = %+v, want one of the %s with the cause %q and the launcher's error", n, worker.Role, supervise.CauseProviderError)
 	}
 }
@@ -220,9 +220,9 @@ func TestAWorkerEndsAtAModelErrorThatNoNewTryClearsAndItsArchitectHearsOnce(t *t
 			code: journal.CodeContextOverflow, state: supervise.StateFailed,
 			why: "a provider error that cannot clear ended a turn of this claim's agent: API Error: refused",
 		},
-		"refused content at the end of the new tries": {
+		"refused content": {
 			code: journal.CodeModelRefused, state: supervise.StateExhausted,
-			why: "the launcher's new tries after a model error ran out: API Error: refused",
+			why: "the launcher tries no more after a model error: API Error: refused",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

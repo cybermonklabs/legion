@@ -175,11 +175,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A program that cannot say when it asks the model, such as Codex or Oh My Pi, has each of its turns counted as asking it from its start.
 
 - After a model error that a new try can clear, the launcher tries again by itself, as many times in a row as its order says, and the end of the failed turn after that says that it was the last try (`lastTry`).
-  After an error that no new try clears, such as a bad request or a conversation that is too long, the first failed turn is the last try.
+  After an error that no new try clears, such as a bad request, a conversation that is too long or a refusal of the content by the model, the first failed turn is the last try.
   The daemon decides the claim with that end, once, also when the launcher sends the end again.
-  An error that no new try clears fails the claim of each role with the cause `provider_error`, as it does for an agent that the launcher does not run.
-  New tries that ran out end a worker as exhausted, and an architect keeps its process, so its next message gets a new try.
-  When the model refuses the content, the launcher makes no new try and names no last one: the claim goes on, and the next message starts a turn.
+  An error that the next message would meet too fails the claim of each role with the cause `provider_error`, as it does for an agent that the launcher does not run.
+  New tries that ran out and a refusal of the content end a worker as exhausted, and an architect keeps its process, so its next message gets a new try.
 
 - When a message went into a turn that ran and the conversation has it, it is unread until the model answers a request that had it.
   No start or end of a turn, no failure, no compaction and no new launcher changes that: the journal keeps the mark, and only `readUnread` takes it away.

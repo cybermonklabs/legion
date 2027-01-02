@@ -90,13 +90,16 @@ func TestAModelErrorThatNoNewTryClearsIsTheLastTryAtOnce(t *testing.T) {
 		"a forbidden request":              {outcome: failsWith(http.StatusForbidden), next: true},
 		"too many requests":                {outcome: failsWith(http.StatusTooManyRequests), next: true},
 		"an overloaded model":              {outcome: agentruntest.Overloaded(), next: true},
-		"a model that refuses the content": {outcome: agentruntest.Outcome{Stop: acp.StopReasonRefusal}},
+		"a model that refuses the content": {outcome: agentruntest.Outcome{Stop: acp.StopReasonRefusal}, last: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t)
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if turn.Text() == "Go on." {
+						return turn.Reply("Done.")
+					}
 					turn.Show()
 					return tc.outcome
 				}
@@ -110,6 +113,13 @@ func TestAModelErrorThatNoNewTryClearsIsTheLastTryAtOnce(t *testing.T) {
 				if !tc.next {
 					pass(2 * time.Hour)
 					wantPrompts(t, r, "Do it.")
+					r.turn("m2", "Go on.").next()
+					pass(time.Second)
+					wantPrompts(t, r, "Do it.", "Go on.")
+					ends = r.daemon.ends()
+					if last := ends[len(ends)-1]; last.Reason != launcherwire.EndReasonCompleted || last.Conversation != ends[0].Conversation {
+						t.Fatalf("the turn of the next message ended as %+v, want it completed in the conversation %s", last, ends[0].Conversation)
+					}
 				}
 			})
 		})
