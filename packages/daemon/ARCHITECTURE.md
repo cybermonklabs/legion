@@ -105,7 +105,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   In a pod each start makes a new key, which ends the login of the run before, so a start waits until Dispatch has answered the reports of that run.
   It waits for no wait, because the next launch ends that.
   After 20 seconds the launcher says what the start waits for (`waitsFor`), and the daemon orders it again and charges no failure.
-  The daemon replaces no pod whose disk ends with it while a report on the disk has no answer; an answer that came and cannot be written counts, and a wait without an answer does not.
+  A planned update keeps a pod whose disk ends with it while its launcher can still submit a report without a final answer.
+  When Dispatch refuses the sender's authority, the launcher identifies the report's binding, and the daemon checks whether Dispatch retired that launch or its own records show that a successor took over.
+  An unreadable request file, a final answer even if the launcher could not write it, and a wait without an answer hold no pod.
   The same holds for a kept volume that the next pod does not keep, or keeps in another class or size.
   The agent hears of a refusal that its command did not get in a turn of its own, unless another report of that attempt counts by then.
   The journal gives the key of each saved report and wait to exactly one end, also after a restart, and an answered request is deleted only after that.

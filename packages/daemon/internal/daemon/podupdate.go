@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -637,7 +638,7 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		if cacheErr != nil {
 			return fmt.Errorf("%w: %w", errReplacementNotDue, cacheErr)
 		}
-		if unsent := s.unsentReports(issue, pod); unsent != "" {
+		if unsent := s.unsentReports(ctx, issue, pod); unsent != "" {
 			return fmt.Errorf("%w: %s", errReplacementNotDue, unsent)
 		}
 		// due reads the pause before the writes that follow it: the members' holds that replacementDue
@@ -742,12 +743,53 @@ func (s *supervision) scopeEndRecordedSince(ctx context.Context, launch store.Sa
 	return nil
 }
 
-func (s *supervision) unsentReports(issue, pod string) string {
+func (s *supervision) unsentReports(ctx context.Context, issue, pod string) string {
 	reader, ok := s.runtime.(runtime.UnsentReportReader)
 	if !ok {
 		return ""
 	}
-	return reader.UnsentReports(issue, pod).Keeps(pod)
+	held := reader.UnsentReports(issue, pod)
+	if len(held.AuthorityRefusals) == 0 {
+		return held.Keeps(pod)
+	}
+	snapshots := make(map[string]dispatch.WorkflowSnapshot)
+	for _, refused := range held.AuthorityRefusals {
+		if s.plan.reportWorkflows != nil {
+			snapshot, read := snapshots[refused.Issue]
+			if !read {
+				var err error
+				snapshot, err = s.plan.reportWorkflows.WorkflowSnapshot(ctx, refused.Issue)
+				if err != nil {
+					s.log.Warn("the pod update cannot read the Dispatch workflow of a saved report", "issue", refused.Issue, "pod", pod, "error", err)
+					snapshot = dispatch.WorkflowSnapshot{}
+				}
+				snapshots[refused.Issue] = snapshot
+			}
+			if retiredReportLaunch(snapshot, refused) {
+				held.Count--
+				continue
+			}
+		}
+		superseded, err := s.supervisor.store.TaskReportSenderSuperseded(ctx, refused)
+		if err != nil {
+			s.log.Warn("the pod update cannot read the launch of a saved report", "issue", issue, "pod", pod, "report", refused.Key, "error", err)
+			continue
+		}
+		if superseded {
+			held.Count--
+		}
+	}
+	return held.Keeps(pod)
+}
+
+func retiredReportLaunch(snapshot dispatch.WorkflowSnapshot, refused runtime.ReportAuthorityRefusal) bool {
+	if snapshot.Issue != refused.Issue {
+		return false
+	}
+	attempt, found := taskAttemptOf(snapshot, refused.Attempt)
+	return found && slices.ContainsFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
+		return launch.Retired && launch.Number == refused.Launch && launch.BindingID == refused.BindingID && launch.Agent == string(refused.Claim)
+	})
 }
 
 func (s *supervision) overtakenByLaunch(ctx context.Context, recorded store.PodReplacement, round string, asked bool, which string) bool {
@@ -1060,7 +1102,7 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	if held.hold() {
 		return s.keepAtLaunch(issue, round, token, held.refusal())
 	}
-	if unsent := s.unsentReports(issue, podUID); unsent != "" {
+	if unsent := s.unsentReports(ctx, issue, podUID); unsent != "" {
 		return s.keepAtLaunch(issue, round, token, unsent)
 	}
 	reasons := s.roundTerms(group, round)

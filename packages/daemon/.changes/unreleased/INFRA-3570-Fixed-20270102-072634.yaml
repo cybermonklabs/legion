@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A planned worker pod update can proceed after Dispatch refuses a saved report's sender and the daemon
+  confirms Dispatch retired that exact launch or records that a successor took over. The report still holds
+  the pod after its process exits or the 30-minute notice is queued if its launch can still send it.
+time: 2027-01-02T07:26:34Z
+custom:
+  Issue: INFRA-3570

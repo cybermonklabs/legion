@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -250,6 +252,195 @@ func TestAPodUpdateWaitsForBothThePluginWriterAndTheLaunchersReport(t *testing.T
 				options.Preconditions.UID == nil || string(*options.Preconditions.UID) != pod.uid {
 				t.Fatalf("the eviction was %+v, want pod %s with UID precondition %s", eviction, pod.name, pod.uid)
 			}
+		})
+	}
+}
+
+func TestAPodUpdateKeepsAnAuthorityRefusalUntilItsLaunchEndsOrReports(t *testing.T) {
+	t.Parallel()
+	for _, finish := range []string{"another daemon retires the launch", "retirement survives a daemon restart", "successor binds", "binding arrives after the notice"} {
+		t.Run(finish, func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			worker := rig.claimOf(claim.RoleImplementer)
+			token := worker.Token
+			launch := recordsLaunchersTask(t, rig.st, worker, podUpdateIssue)
+			binding := launch.BindingID
+			worker.ProcessEnded = supervise.EndedProcess{At: rig.clock.Now(), Generation: worker.Generation, Incarnation: worker.Locator.Incarnation}
+			if _, err := rig.st.PutClaim(t.Context(), worker); err != nil {
+				t.Fatal(err)
+			}
+			if err := rig.st.RecordTaskProcessExit(t.Context(), launch); err != nil {
+				t.Fatal(err)
+			}
+			_, err := rig.st.Pool().Exec(t.Context(), `update task_agent_launches set execution_ended_at = $2 where binding_id = $1::uuid`,
+				binding, worker.ProcessEnded.At)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			states := t.TempDir()
+			state := filepath.Join(states, string(claim.RoleImplementer), "agent")
+			leaveAnAgentsFiles(t, state)
+			request := filepath.Join(state, "saved", savedReportKey+launcherwire.SavedRequestSuffix)
+			body := fmt.Sprintf(`{"summary":"Done.","body":"{}","launch":1,"binding_id":%q}`, binding)
+			saveAt := func(at time.Time) {
+				t.Helper()
+				writeRoleFile(t, request+".next", string(savedReportFile(t, 1, func(report *launcherwire.SavedReport) {
+					report.Issue, report.Path, report.BindingID, report.SavedAt = podUpdateIssue, podUpdateReportPath, binding, at
+					report.Body = body
+				})))
+				if err := os.Rename(request+".next", request); err != nil {
+					t.Fatal(err)
+				}
+			}
+			saveAt(time.Now().Add(-25 * time.Minute))
+			allowed := make(chan struct{})
+			retired := make(chan struct{})
+			retirementPath := strings.TrimSuffix(podUpdateReportPath, "/reports") + "/launches/1"
+			workflowPath := "/api/v2/issues/" + podUpdateIssue + "/workflow"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodGet && r.URL.Path == workflowPath && r.Header.Get("Authorization") == "Bearer daemon-reader" {
+					if finish == "successor binds" {
+						http.Error(w, "workflow temporarily unreadable", http.StatusServiceUnavailable)
+						return
+					}
+					view := dispatch.WorkflowLaunch{Number: launch.Launch, BindingID: binding, Agent: string(token)}
+					select {
+					case <-retired:
+						view.Retired = true
+					default:
+						if finish == "retirement survives a daemon restart" {
+							view.Retired, view.BindingID = true, ""
+						}
+					}
+					_ = json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{
+						Issue: podUpdateIssue, Project: podUpdateProject,
+						Attempts: []dispatch.WorkflowAttempt{{ID: launch.Attempt, Launches: []dispatch.WorkflowLaunch{view}}},
+					})
+					return
+				}
+				if r.Method == http.MethodDelete && r.URL.Path == retirementPath && r.Header.Get("Authorization") == "Bearer other-daemon" {
+					close(retired)
+					_, _ = fmt.Fprint(w, `{}`)
+					return
+				}
+				if r.Method == http.MethodPost && r.URL.Path == "/legion/v1/claims/activity" {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				if r.Method != http.MethodPut || r.URL.Path != podUpdateReportPath ||
+					r.Header.Get("Authorization") != "Bearer report-test" || r.Header.Get("Idempotency-Key") != savedReportKey {
+					t.Errorf("unexpected saved report request %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				sent, err := io.ReadAll(r.Body)
+				if err != nil || string(sent) != body {
+					t.Errorf("the report body was %q (%v), want %q", sent, err, body)
+					http.Error(w, "changed report body", http.StatusBadRequest)
+					return
+				}
+				select {
+				case <-allowed:
+					w.Header().Set("Idempotency-Key", savedReportKey)
+					_, _ = fmt.Fprint(w, `{"id":"receipt","status":"accepted"}`)
+				default:
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = fmt.Fprint(w, `{"code":"RUN_REPORT_FORBIDDEN","error":"the login does not hold the launch"}`)
+				}
+			}))
+			t.Cleanup(server.Close)
+			rig.s.plan.reportWorkflows = dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("daemon-reader", nil))
+			runs := newTaskwayRuns()
+			runs.serve(taskway.NewAgents(), taskway.NewRegistry(), rig.sup.post, rig.st, rig.clock.Now, quietLogger())
+			notices := make(chan string, 2)
+			keepNotice := lateNoticeKeeper(rig.st)
+			runs.refusals.tellLate = func(ctx context.Context, issue, key, reason string, worker claim.Token) error {
+				err := keepNotice(ctx, issue, key, reason, worker)
+				if err == nil {
+					notices <- key + " " + reason
+				}
+				return err
+			}
+			evictions := make(chan reportRoundEviction, 4)
+			pod := podOfRealLaunchers(t, rig, runs, states, server.URL, evictions)
+			rig.s.runtime = pod
+			loc := *podUpdateLocator(token, podUpdateIssue, pod.uid)
+			loc.Sandbox.Name = pod.name
+			testwait.WithinPolling(t, reportStateBound, testwait.Poll, "Dispatch answered without accepting the report", func() bool {
+				n, known := pod.pods.UnansweredReports(loc)
+				held := pod.UnsentReports(podUpdateIssue, podUpdatePod)
+				return known && n == 0 && held.Count == 1 && len(held.AuthorityRefusals) == 1
+			})
+			newPodUpdateRoute(t, rig.s, rig.sup, rig.log).answered(podUpdateIssue, requestedRound)
+			wantHeld := func(when string) {
+				t.Helper()
+				rig.sweepSettled()
+				got, live := pod.cluster.controllerSandboxPodOf(pod.name)
+				if !live || got.uid != pod.uid || len(evictions) != 0 {
+					t.Fatalf("%s: pod UID %q, live %t, %d evictions, want original UID %s held", when, got.uid, live, len(evictions), pod.uid)
+				}
+			}
+			wantHeld("the daemon recorded the process exit and Dispatch refused its authority, but Dispatch has not proved retirement")
+			select {
+			case notice := <-notices:
+				t.Fatalf("the architect heard before 30 minutes: %q", notice)
+			default:
+			}
+
+			switch finish {
+			case "another daemon retires the launch", "retirement survives a daemon restart":
+				other := dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("other-daemon", nil))
+				if _, err = other.RetireReportLaunch(t.Context(), launch.Issue, launch.Attempt, launch.Launch); err != nil {
+					t.Fatal(err)
+				}
+				if finish == "retirement survives a daemon restart" {
+					rig = rig.restart()
+					rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+					pod.Runtime = rig.rt
+					rig.s.runtime = pod
+					rig.s.plan.reportWorkflows = dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("daemon-reader", nil))
+				}
+			case "successor binds":
+				_, err = rig.st.Pool().Exec(t.Context(), `insert into task_agent_launches
+					(issue, task_key, attempt, launch, claim_token, team_run, session, process_generation)
+					select issue, task_key, attempt, launch + 1, claim_token, team_run, 'next-session', 2
+					from task_agent_launches where binding_id = $1::uuid`, binding)
+			case "binding arrives after the notice":
+				saveAt(time.Now().Add(-31 * time.Minute))
+				notice := testwait.ReceiveWithin(t, reportStateBound, "the 30-minute notice", "no report notice was stored", notices)
+				if !strings.HasPrefix(notice, "unanswered/"+savedReportKey+" ") || !strings.Contains(notice, "403 RUN_REPORT_FORBIDDEN") {
+					t.Fatalf("the architect heard %q, want the refusal of %s", notice, savedReportKey)
+				}
+				rig.clockAt(podUpdateStart.Add(72 * time.Hour))
+				wantHeld("the report still has an open launch after the notice")
+				close(allowed)
+				testwait.WithinPolling(t, reportStateBound, testwait.Poll, "the launcher receives the report receipt", func() bool {
+					return pod.UnsentReports(podUpdateIssue, podUpdatePod).Count == 0
+				})
+				select {
+				case notice = <-notices:
+					t.Fatalf("the architect heard again: %q", notice)
+				default:
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			rig.sweepSettled()
+			if pod.cluster.pod(pod.name) || len(evictions) != 1 {
+				t.Fatalf("%s: original pod live %t and %d evictions, want one eviction", finish, pod.cluster.pod(pod.name), len(evictions))
+			}
+			eviction := <-evictions
+			opts := eviction.DeleteOptions
+			if eviction.Name != pod.name || opts == nil || opts.Preconditions == nil ||
+				opts.Preconditions.UID == nil || string(*opts.Preconditions.UID) != pod.uid {
+				t.Fatalf("the eviction was %+v, want pod %s and UID %s", eviction, pod.name, pod.uid)
+			}
+			t.Logf("evicted %s with original UID %s", pod.name, pod.uid)
 		})
 	}
 }

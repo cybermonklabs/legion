@@ -147,6 +147,10 @@ func refusedLogin(err error) error {
 	return fmt.Errorf("log in to Dispatch: %w", err)
 }
 
+type reportAuthorityRefused struct{ error }
+
+func (e reportAuthorityRefused) Unwrap() error { return e.error }
+
 // undecidedAnswer says why an answer of Dispatch is not final, or gives nil. An answer with a code of Dispatch
 // comes from Dispatch itself, and not from a proxy before it.
 func undecidedAnswer(answer dispatch.ReportAnswer) error {
@@ -167,7 +171,11 @@ func undecidedAnswer(answer dispatch.ReportAnswer) error {
 	case said.Code == dispatch.IdempotencyKeyInFlight, answer.Status == http.StatusUnauthorized,
 		answer.Status == http.StatusRequestTimeout, answer.Status == http.StatusTooManyRequests:
 		return why
-	case answer.Status == http.StatusForbidden && said.Code != "", said.Code == dispatch.IdempotencyAnswerNotKept:
+	case answer.Status == http.StatusForbidden && said.Code == "RUN_REPORT_FORBIDDEN":
+		return reportAuthorityRefused{fmt.Errorf("%w: %w", agentrun.ErrNotYet, why)}
+	case answer.Status == http.StatusForbidden && said.Code == "":
+		return why
+	case answer.Status == http.StatusForbidden, said.Code == dispatch.IdempotencyAnswerNotKept:
 		return fmt.Errorf("%w: %w", agentrun.ErrNotYet, why)
 	case verdict == dispatch.Landed, verdict == dispatch.Refused:
 		return nil

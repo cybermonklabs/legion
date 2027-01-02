@@ -384,6 +384,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.cacheRepositories = workflow.cacheRepositories
 		plan.rootTask, plan.designNews, plan.taskText, plan.workingCopy = workflow.rootTask, workflow.designNews, workflow.taskText, workflow.workingCopy
 		plan.retireBoundReports = workflow.retireBoundReports
+		plan.reportWorkflows, _ = workflow.dispatch.(dispatch.WorkflowSnapshotReader)
 		plan.readReportRetryStart = workflow.readReportRetryStart
 		plan.reportTaskText = workflow.reportTaskText
 		plan.taskConfirmed = workflow.taskConfirmed

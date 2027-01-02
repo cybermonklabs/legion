@@ -115,6 +115,16 @@ func (r *Runtime) toldReports(issue, podUID string) (held runtime.UnsentReports)
 			held.Unknown = append(held.Unknown, fmt.Sprintf("the launcher of the %s cannot list its reports", role))
 		}
 		held.Count += state.UnsentReports
+		if len(state.ReportAuthorityRefusals) <= state.UnsentReports {
+			seen := make(map[string]bool, len(state.ReportAuthorityRefusals))
+			for _, refused := range state.ReportAuthorityRefusals {
+				if refused.Key == "" || refused.Issue == "" || refused.Attempt == "" || refused.Launch == 0 || refused.BindingID == "" || seen[refused.Key] {
+					continue
+				}
+				seen[refused.Key] = true
+				held.AuthorityRefusals = append(held.AuthorityRefusals, runtime.ReportAuthorityRefusal{Claim: token, LauncherReportAuthorityRefusal: refused})
+			}
+		}
 	}
 	slices.Sort(held.Unknown)
 	return held
