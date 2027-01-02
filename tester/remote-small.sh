@@ -40,9 +40,19 @@ git diff --stat
 run control-prune 1 '^(TestZTAReadmission|TestAReadmissionBesideAPrune)' internal/dispatch/processes
 fi
 git checkout --quiet -- $d/processes.go; rm -f $d/zz_prune_test.go $g/zz_going_test.go
-run delivery-columns-head 0 '^(TestAChangedEventKeepsItsDeliveryAndRefreshesItsSchedule|TestAControllerFeedEventHasItsStateAndItsPlaceInTheQueue|TestTheColumnDropRefusesADatabaseWhoseOlderSearchWorkWaits|TestTheColumnDropRefusesAHeldReaderWithoutPartialChange|TestTheEventLogHoldsNoDeliveryColumn)$' internal/dispatch/store
-run delivery-columns-head-again 0 '^(TestAChangedEventKeepsItsDeliveryAndRefreshesItsSchedule|TestAControllerFeedEventHasItsStateAndItsPlaceInTheQueue|TestTheColumnDropRefusesADatabaseWhoseOlderSearchWorkWaits|TestTheColumnDropRefusesAHeldReaderWithoutPartialChange|TestTheEventLogHoldsNoDeliveryColumn)$' internal/dispatch/store
+w=packages/envoy/internal/dispatch/docs/moved_window_marks.go
+run moved-windows-head 0 '^(TestTheMarkOfOldPosts|TestAMovedPostIsWindowedAsAnyCommentIs|TestADeleteOnEitherSideLeavesNoWindowOfThePost)' internal/dispatch/docs
+python3 -I - $w <<'PY'
+import sys
+p=sys.argv[1]; s=open(p).read()
+new="""	    and not exists (select from embeddings w where w.kind = 'comment_block' and split_part(w.id, '#', 1) = 'comment/' || c.id::text)
+	    and not exists (select from embedding_queue w where w.kind = 'comment_block' and split_part(w.id, '#', 1) = 'comment/' || c.id::text)
+"""
+assert s.count(new)==1
+open(p,'w').write(s.replace(new,"	    and not exists (select from embedding_window_states w where w.kind = 'comment_block' and w.owner_key = 'comment/' || c.id::text)\n"))
+PY
+git diff --stat
+run control-moved-windows 1 '^TestTheMarkOfOldPostsPassesOverAPostThatHoldsItsWindows$' internal/dispatch/docs
+git checkout --quiet -- $w
 git checkout --quiet $base && put && rm -f $d/zz_prune_test.go
 run control-going-base 1 '^TestZTGoingRunOfAReadRow$' internal/dispatch/api/tests/going
-run delivery-columns-main 0 '^(TestAChangedEventKeepsItsDeliveryAndRefreshesItsSchedule|TestAControllerFeedEventHasItsStateAndItsPlaceInTheQueue|TestTheColumnDropRefusesADatabaseWhoseOlderSearchWorkWaits|TestTheColumnDropRefusesAHeldReaderWithoutPartialChange|TestTheEventLogHoldsNoDeliveryColumn)$' internal/dispatch/store
-run delivery-columns-main-again 0 '^(TestAChangedEventKeepsItsDeliveryAndRefreshesItsSchedule|TestAControllerFeedEventHasItsStateAndItsPlaceInTheQueue|TestTheColumnDropRefusesADatabaseWhoseOlderSearchWorkWaits|TestTheColumnDropRefusesAHeldReaderWithoutPartialChange|TestTheEventLogHoldsNoDeliveryColumn)$' internal/dispatch/store

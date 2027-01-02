@@ -121,6 +121,11 @@ func TestZZWritesKept(t *testing.T) {
 	old := builds.startPrevious(t, fence.settings(t))
 	t.Logf("the older build is %s", builds.build.commit)
 
+	earlier := uniqueProjectKey(t, "KEPTE")
+	old.createProject(t, earlier, "Written before the migration")
+	earlierIssue, _ := old.createIssueIn(t, earlier, "An issue from before the migration", "")
+	earlierMessage := zzID(t, old.call(t, http.MethodPost, "/api/v1/issues/"+earlierIssue+"/messages", jsonBody(t, map[string]string{"body": "First words quokkaearlier.\n\nSecond paragraph, with more words in it."}), http.StatusCreated))
+
 	page := lanePage(t)
 	step := startLaneMigrate(t, builds.executable, builds.databaseURL(t), page, nil)
 	commit := requireLaneMigrate(t, builds.database, page, step)
@@ -139,6 +144,21 @@ func TestZZWritesKept(t *testing.T) {
 	current := builds.startCurrent(t, fence.settings(t))
 	all := map[string]*dispatchProcess{"the older build": old, "the new build": current}
 	zzProcesses(t, ctx, builds, "with both builds up")
+	for name, p := range all {
+		testwait.Until(t, "the message from before the migration in a list of "+name, func() (string, bool) {
+			listed := zzMessageLists(t, p, earlierIssue, "quokkaearlier")
+			return listed, listed != ""
+		})
+		t.Logf("%s lists the message from before the migration in %s", name, zzMessageLists(t, p, earlierIssue, "quokkaearlier"))
+	}
+	windows := 0
+	for began := time.Now(); windows == 0 && time.Since(began) < 30*time.Second; time.Sleep(time.Second) {
+		if err := db.QueryRow(ctx, `select (select count(*) from embedding_queue where split_part(id, '#', 1) in ($1, $2))
+			+ (select count(*) from embeddings where split_part(id, '#', 1) in ($1, $2))`, "comment/"+earlierMessage, "message/"+earlierMessage).Scan(&windows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("the message from before the migration has %d search windows", windows)
 
 	project := uniqueProjectKey(t, "KEPT")
 	old.createProject(t, project, "Writes kept")
@@ -356,6 +376,9 @@ func TestZZWritesKept(t *testing.T) {
 		} else {
 			t.Logf("the older build alone lists the message of %s in %s", s.name, listed)
 		}
+	}
+	if listed := zzMessageLists(t, again, earlierIssue, "quokkaearlier"); listed == "" {
+		t.Error("the older build alone lists the message from before the migration nowhere")
 	}
 	for _, word := range posted {
 		if !strings.Contains(text, "Paragraph "+word) {
