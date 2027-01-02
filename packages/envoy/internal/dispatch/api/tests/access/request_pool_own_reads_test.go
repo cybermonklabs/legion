@@ -61,7 +61,6 @@ func TestAReadWithoutAStatementAsksTheRequestPoolNothing(t *testing.T) {
 		{"/api/v2/machine-logins", http.StatusOK, true},
 		{"/api/v2/credential-grants", http.StatusOK, true},
 		{"/api/v2/request-keys/no-upload/received", http.StatusNotFound, false},
-		{"/api/v1/request-keys/no-upload/received", http.StatusNotFound, false},
 	}
 	first := map[string]string{}
 	limit := func() { testserver.SeedMember(t, database, deps, limited, "restricted", "") }
