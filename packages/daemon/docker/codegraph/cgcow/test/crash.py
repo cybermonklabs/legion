@@ -210,7 +210,6 @@ def ordinals(total, all_points):
 def campaign(args):
     base = args.directory / "base.db"
     initialize(base)
-    references = {mode: reference(args.directory, base, mode) for mode in ("wal", "delete")}
     loader = load(args.production)
     initial_hash = file_digest(base)
     expected = {
@@ -219,7 +218,9 @@ def campaign(args):
     }
     rng = random.Random(6812)
     for mode, modes in expected.items():
-        plain_states = references[mode]
+        if args.journal and args.journal != mode:
+            continue
+        plain_states = reference(args.directory, base, mode)
         _, events, _ = run_case(loader, base, args.directory / "measure", args.hooks, mode,
                                       plain_states, trace=True)
         assert modes <= events.keys(), (mode, events)
@@ -438,6 +439,7 @@ def main():
     test.add_argument("production", type=Path)
     test.add_argument("hooks", type=Path)
     test.add_argument("directory", type=Path)
+    test.add_argument("--journal", choices=("wal", "delete"))
     test.add_argument("--external", type=int, default=8)
     test.add_argument("--all-points", action="store_true")
     test = sub.add_parser("control")

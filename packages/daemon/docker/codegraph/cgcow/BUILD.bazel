@@ -98,6 +98,7 @@ cc_binary(
 harness_test(
     name = "cgcow_test",
     size = "medium",
+    shard_count = 4,
     src = "test/cgcow.test.sh",
     args = [
         "$(rootpath :cgcow.so)",
