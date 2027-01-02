@@ -409,14 +409,21 @@ func TestARefusalOfARoleByAHiddenSessionReadsAsKept(t *testing.T) {
 		keptReceipt   = `{"comment_id":"c1","ask_id":null,` + role + `"session_id":null,"state":"queued","reply_id":null}`
 		ofMessage     = `{"message_id":"m1",` + role + `"session_id":"","title":"Builds PRIV-2","state":"failed","error":` + refusal + `}`
 		keptOfMessage = `{"message_id":"m1",` + role + `"session_id":"","title":"","state":"queued"}`
+
+		named          = `{"comment_id":"c1",` + role + `"session_id":"ses_v","envelope_id":null,"state":"failed","error":` + refusal + `,"resolve_error":` + refusal + `}`
+		namedReceipt   = `{"comment_id":"c1","ask_id":null,` + role + `"session_id":"ses_v","state":"failed","error":` + refusal + `,"reply_id":null}`
+		namedOfMessage = `{"message_id":"m1",` + role + `"session_id":"ses_v","title":"Builds PRIV-2","state":"failed","error":` + refusal + `}`
 	)
 	for _, row := range []struct{ name, kind, payload, want string }{
 		{"a comment with its attempt", "comment.created", `{"deliveries":[` + refused + `]}`, `{"deliveries":[` + kept + `]}`},
 		{"the receipt of a comment", "comment.delivery", receipt, keptReceipt},
 		{"the receipt of a message", "message.delivery", ofMessage, keptOfMessage},
+		{"a comment whose attempt names the session", "comment.created", `{"deliveries":[` + named + `]}`, `{"deliveries":[` + kept + `]}`},
+		{"the receipt of a comment that names the session", "comment.delivery", namedReceipt, keptReceipt},
+		{"the receipt of a message that names the session", "message.delivery", namedOfMessage, keptOfMessage},
 	} {
 		for hidden, want := range map[bool]string{true: row.want, false: row.payload} {
-			if !hidden && row.kind == "message.delivery" {
+			if !hidden && row.payload == ofMessage {
 				want = strings.Replace(row.payload, `"title":"Builds PRIV-2"`, `"title":""`, 1)
 			}
 			var payload, wanted map[string]json.RawMessage

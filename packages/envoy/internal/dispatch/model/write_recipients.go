@@ -24,7 +24,7 @@ type WriteRecipientAttempt struct {
 	Kept      bool    `json:"kept"`
 	Attempt   int     `json:"attempt"`
 	Delivery  string  `json:"delivery"`
-	// RefusedBy is the session that refused the attempt, where the attempt itself names none.
+	// RefusedBy is the holder of a role that refused the attempt for its mode.
 	RefusedBy string `json:"-"`
 }
 

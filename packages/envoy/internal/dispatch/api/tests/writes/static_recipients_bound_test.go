@@ -154,7 +154,6 @@ func requireOneLeftOutWarning(t *testing.T, logs *logtest.Buffer, event int64, r
 	}
 }
 
-// longRoles drives an issue's events to its route's role through a real outbox and the role service's stand-in.
 type longRoles struct {
 	handler  http.Handler
 	database *store.Store
@@ -247,8 +246,6 @@ func (rig *longRoles) Publish(t *testing.T, events ...int64) {
 	})
 }
 
-// requireOneCopy reads what the role service stored: one message of event for role, which holder has, or which is kept where
-// holder is empty.
 func (rig *longRoles) requireOneCopy(t *testing.T, role, holder string, event int64) {
 	t.Helper()
 	copies := slices.DeleteFunc(rig.roles.Sends(), func(send envoytest.Send) bool {
@@ -290,8 +287,6 @@ func TestALongRoleGetsItsCopyAndHoldsNothingBack(t *testing.T) {
 	rig.Publish(t, event)
 	rig.requireOneCopy(t, role, holder, event)
 
-	// A process that dies between the role service's answer and its record leaves the event as it was
-	// read, and the next one sends it again.
 	if _, err := rig.database.Pool.Exec(t.Context(), `
 		update event_delivery_state set published_at = null, next_attempt_at = null, published_destinations = '{}' where id = $1
 	`, event); err != nil {

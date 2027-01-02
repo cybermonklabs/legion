@@ -97,7 +97,7 @@ func (s *server) withoutHiddenDeliveries(ctx context.Context, header http.Header
 	kept := 0
 	for _, attempt := range attempts {
 		switch {
-		case waits(attempt), attempt.refuser != "" && attempt.session == "" && hidesReasons(attempt):
+		case waits(attempt), attempt.refuser != "" && strings.HasPrefix(attempt.target, "role:") && hidesReasons(attempt):
 			waiting, err := keptForRole(body[attempt.span.start:attempt.span.end])
 			if err != nil {
 				return nil, err
@@ -152,8 +152,6 @@ func (s *server) hiddenReasons(ctx context.Context, readers []model.Viewer, atte
 
 const hiddenReasonJSON = `"` + contracts.HiddenDeliveryCause + `"`
 
-// answeredAttempt is one delivery that an answer holds, or one mention of a role that names the session which held it. message is the id
-// of its message as long as its target is not read. refuser is the session that a reason names as the one that refused the delivery.
 type answeredAttempt struct {
 	session, target, message, refuser string
 	span                              jsonSpan

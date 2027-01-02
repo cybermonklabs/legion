@@ -451,7 +451,7 @@ func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Eve
 				return err
 			}
 			attempt.Kept = attempt.State == "queued"
-			if attempt.SessionID == nil && strings.HasPrefix(attempt.Target, "role:") {
+			if strings.HasPrefix(attempt.Target, "role:") {
 				attempt.RefusedBy = contracts.ModeRefuser(reason)
 			}
 			recipient := model.WriteRecipient{Kind: "session", ID: strings.TrimPrefix(attempt.Target, "session:"), State: "attempted", Attempts: []model.WriteRecipientAttempt{attempt}}

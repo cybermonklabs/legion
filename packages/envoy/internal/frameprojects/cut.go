@@ -592,7 +592,7 @@ func waitingForRole(none string) map[string]string {
 }
 
 func (r Reader) refusedUnseen(delivery map[string]json.RawMessage, target string) bool {
-	if r.seesListed == nil || roleframe.JSONText(delivery["session_id"]) != "" || !strings.HasPrefix(target, "role:") {
+	if r.seesListed == nil || !strings.HasPrefix(target, "role:") {
 		return false
 	}
 	refuser := contracts.ModeRefuser(cmp.Or(roleframe.JSONText(delivery["error"]), roleframe.JSONText(delivery["resolve_error"])))
