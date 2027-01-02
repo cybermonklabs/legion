@@ -2478,13 +2478,7 @@ export class DispatchClient {
   }
 
   async credentialPending(): Promise<CredentialPendingRow[]> {
-    return this.#everyRow(
-      ["api", "v2", "credential-requests"],
-      (row) => row.record_id,
-      {},
-      {},
-      LIST_KEPT_CHANGING
-    );
+    return this.#wholeList(["api", "v2", "credential-requests"], (row) => row.record_id);
   }
 
   async createProject(input: CreateProjectInput): Promise<WithWriteRecipients<ProjectV2>> {
@@ -2492,16 +2486,13 @@ export class DispatchClient {
   }
 
   async listProjects(): Promise<ProjectV2[]> {
-    return this.#everyRow(["api", "v2", "projects"], (row) => row.key, {}, {}, LIST_KEPT_CHANGING);
+    return this.#wholeList(["api", "v2", "projects"], (row) => row.key);
   }
 
   async listArchitectureSources(project: string): Promise<ArchitectureSource[]> {
-    return this.#everyRow(
+    return this.#wholeList(
       ["api", "v2", "projects", project, "architecture-sources"],
-      (row) => row.repo,
-      {},
-      {},
-      LIST_KEPT_CHANGING
+      (row) => row.repo
     );
   }
 
@@ -3713,13 +3704,7 @@ export class DispatchClient {
   }
 
   async listFinishedIssues(project: string, window: PlansWindow): Promise<FinishedIssue[]> {
-    return this.#everyRow(
-      ["api", "v2", "projects", project, "plans"],
-      (row) => row.issue,
-      window,
-      {},
-      LIST_KEPT_CHANGING
-    );
+    return this.#wholeList(["api", "v2", "projects", project, "plans"], (row) => row.issue, window);
   }
 
   async listFinishedIssuePage(
@@ -3919,6 +3904,14 @@ export class DispatchClient {
     options: WriteOptions = {}
   ): Promise<T> {
     return (await this.#writeAnswer<T>(method, path, row, body, options)).payload;
+  }
+
+  #wholeList<Row>(
+    path: readonly string[],
+    keyOf: (row: Row) => string,
+    query: object = {}
+  ): Promise<Row[]> {
+    return this.#everyRow(path, keyOf, query, {}, LIST_KEPT_CHANGING);
   }
 
   async #everyRow<T>(
