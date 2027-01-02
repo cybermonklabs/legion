@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { DISPATCH_WEB_BUILD_HEADER } from "@legion/contracts/dispatch-api-limits";
 
+import type { Result } from "../../web/src/api/paths";
 import { getEndpoint } from "./endpoint";
 import { shellEndpoints } from "./endpoints/shell";
 import { openLive } from "./live-client";
@@ -616,6 +617,22 @@ test("the build poll reports the running build as the one serving", async () => 
     total: 1,
   });
   expect(running.unanswered).toEqual([]);
+});
+
+test("the list of projects is answered by pages of 200, with the whole count on each", async () => {
+  const keys = Array.from({ length: 201 }, (_, index) => `P${index}`);
+  const running = fake(
+    shellEndpoints,
+    world({ projects: keys.map((key) => ({ key, name: key })), signedInAs: person("alice") })
+  );
+  const page = async (offset: number) => {
+    const response = await fetch(`${running.url}/api/v2/projects?limit=200&offset=${offset}`);
+    const { items, ...counts } = (await response.json()) as Result<"/api/v2/projects", "get">;
+    return { ...counts, keys: items?.map(({ key }) => key) };
+  };
+
+  expect(await page(0)).toEqual({ keys: keys.slice(0, 200), limit: 200, offset: 0, total: 201 });
+  expect(await page(199)).toEqual({ keys: keys.slice(199), limit: 200, offset: 199, total: 201 });
 });
 
 test("the shell scenario keeps a thread's read mark, and the Inbox counts it read", async () => {
