@@ -111,6 +111,7 @@ Each round that decides an owed issue also marks each live group that holds a pu
 The run keeps its summary within 60,000 bytes and says how much it left out.
 A read of the queue equal to the last one marks nothing.
 The writer stores each changed decision of a group (`verification_group_decisions`), whose revision its run names, and posts it through the window's publisher, which keeps the journal row of the run in `check_run_verdicts`.
+The writer logs the group's posted run as a run that no pull request decides, with `pr` 0 and the revision of the group decision that the run names, and a group whose run it could not read or record after the publish step keeps its mark, so a later round logs it.
 Just before it posts a success, the publisher asks whether the group is still live, the decision is still the group's newest, and a new read decides the same pass with the same members.
 At boot, the writer first binds each live group that its repository's stored queue read lists and no read bound, such as a group recorded before this release, then marks each live group whose newest decision no confirmed run of its App carries.
 
