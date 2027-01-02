@@ -65,8 +65,8 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 					t.Fatalf("create CORE-3: %v", err)
 				}
 				if _, err := tx.Exec(ctx, `
-					insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-					values ('comment', $1::uuid, '', 'mentions', 'issue', 'CORE-3', $2)
+					insert into refs (from_kind, from_id, to_kind, to_id, created_at)
+					values ('comment', $1, 'issue', 'CORE-3', $2)
 				`, comment, commentAt); err != nil {
 					t.Fatalf("write the reference the older build indexed: %v", err)
 				}
@@ -221,13 +221,13 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 			}
 			links := commentRows(t, database, "comment's block mentions", `
 				select block_id || ' ' || to_kind || ' ' || to_id
-				from text_links where from_kind = 'comment' and from_id = $1::uuid and block_id <> '' order by block_id, to_id
+				from comment_block_refs where comment_id = $1::uuid order by block_id, to_id
 			`, comment)
 			if !slices.Equal(links, drainer.wantMentions) {
 				t.Errorf("the comment's block mentions = %v, want %v: what the edited body cites, from the block holding it", links, drainer.wantMentions)
 			}
 			held := commentRows(t, database, "comment's references", `
-				select distinct to_kind || ' ' || to_id from text_links where from_kind = 'comment' and from_id = $1::uuid order by 1
+				select to_kind || ' ' || to_id from refs where from_kind = 'comment' and from_id = $1 order by to_id
 			`, comment)
 			if !slices.Equal(held, drainer.wantRefs) {
 				t.Errorf("the comment's references = %v, want %v: the dropped paragraph's mention is gone", held, drainer.wantRefs)

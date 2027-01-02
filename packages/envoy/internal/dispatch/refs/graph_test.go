@@ -19,13 +19,292 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// TestEdgesIntoANodesBlocksListTheLinksWrittenIntoThem holds refs.Edges' in read of a document
-// (WholeDocuments false, and true with Kinds mentions), a message, a comment and an ask (with no
-// exclusion, and with AskBacklinkExclusions as its panel reads it) to the fixture's own links: the
-// raw rows of the statement Edges sends first, run again, are the rows the fixture wrote for the
-// read to list, in order, and no other. The rows are compared before Edges resolves them, because a
-// source block with no position resolves to no node, so a comparison of resolved edges would miss a
-// statement that lists one.
+// The constants below are main's text, at commit b459fa923705, of statements of the graph read.
+// refs.Edges' in reads, as readEdgeRows writes each for the Query each caller named sends (a
+// document with WholeDocuments false and true, a message, a comment, an ask and the ask panel,
+// and the issue read, the first arm of every in read), are the statements this change alters; the
+// four loaders resolveNodes runs for the comments, asks, messages and blocks at the other end of an
+// edge are the ones the graph read's one-hop change alters. Each was captured from that commit's
+// code by a throwaway test that called the function through a Queryer recording the text it sent
+// and the arguments it bound, and each is held here letter for letter as b459fa923705 wrote it, as
+// mainClosureQuery is: a text built from the package's own fragments would move with them, and main
+// and the head would then agree however the head's statement changed. The ids a capture bound are
+// not in any text: every statement binds them.
+
+// mainEdgesInDocument is readEdgeRows' in read of a document by its ref_key, Query{Direction:
+// "in", Kind: "artifact", WholeDocuments: false, ExcludeKinds: ["part_of"]}: the Query
+// GET /api/v1/references?to=<document> sends with no ?kind=, which the issue page's Referenced
+// by panel and `dispatch read` read. It binds $1 the kind "artifact", $2 the document's ref_key
+// and $3 the excluded kinds.
+const mainEdgesInDocument = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
+			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
+		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
+		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.ask_id::text = g.from_id))))
+			union all
+			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, g.to_id
+			from graph_edges g where g.to_kind = 'block' and g.to_id in (select d.node_id from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = $2) and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
+		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
+		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.ask_id::text = g.from_id)))))
+		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true and not (kind = any($3)) order by created_at desc, kind, other_kind, other_id, at_block`
+
+// mainEdgesInWholeDocument is readEdgeRows' in read of a document by its ref_key as
+// refs.ReferencedBy sends it, Query{Direction: "in", Kind: "artifact", WholeDocuments: true,
+// Kinds: ["mentions"]}, for GET /api/v1/artifacts/{id}/references. It binds $1 the kind
+// "artifact", $2 the document's ref_key and $3 the kinds.
+const mainEdgesInWholeDocument = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
+			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and g.from_kind not in ('block', 'comment_block', 'message_block', 'ask_block')
+			union all
+			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, g.to_id
+			from graph_edges g where g.to_kind = 'block' and g.to_id in (select d.node_id from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = $2) and g.from_kind not in ('block', 'comment_block', 'message_block', 'ask_block')
+			union all
+			select r.kind, 'ask', r.ask_id::text, max(r.created_at), max(r.source_seq), null::text
+		from ask_block_refs r
+		join ask_blocks b on b.ask_id = r.ask_id and b.block_id = r.block_id
+		where b.position is not null
+		and r.to_kind = 'artifact' and r.to_id = $2
+		group by r.kind, r.ask_id
+		union all
+		select r.kind, 'ask', r.ask_id::text, max(r.created_at), max(r.source_seq), r.to_id
+		from ask_block_refs r
+		join ask_blocks b on b.ask_id = r.ask_id and b.block_id = r.block_id
+		where b.position is not null
+		and r.to_kind = 'block' and r.to_id in (select d.node_id from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = $2)
+		group by r.kind, r.ask_id, r.to_id)
+		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true and kind = any($3) order by created_at desc, kind, other_kind, other_id, at_block`
+
+// mainEdgesInMessage is readEdgeRows' in read of a message by its uuid, Query{Direction: "in",
+// Kind: "message", ExcludeKinds: ["part_of"]}: the Query GET /api/v1/references?to=<message>
+// sends with no ?kind=, which the issue page's Referenced by panel and `dispatch read` read. It
+// binds $1 the kind "message", $2 the message's id, $3 the same id, which the statement casts to
+// the uuid the message's blocks are keyed by, and $4 the excluded kinds.
+const mainEdgesInMessage = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
+			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
+		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
+		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.ask_id::text = g.from_id)))) and not (g.kind = 'replies_to' and g.from_kind = 'message' and g.from_id in (
+		select r.id::text from messages r where r.replies_to_block in (select b.node_id from message_blocks b where b.message_id = $3::uuid and b.position is not null)))
+			union all
+			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, g.to_id
+			from graph_edges g where g.to_kind = 'message_block' and g.to_id in (select b.node_id from message_blocks b where b.message_id = $3::uuid and b.position is not null) and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
+		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
+		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.ask_id::text = g.from_id)))))
+		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true and not (kind = any($4)) order by created_at desc, kind, other_kind, other_id, at_block`
+
+// mainEdgesInComment is readEdgeRows' in read of a comment by its uuid, Query{Direction: "in",
+// Kind: "comment", ExcludeKinds: ["part_of"]}: the Query GET /api/v1/references?to=<comment>
+// sends with no ?kind=, which the issue page's Referenced by panel and `dispatch read` read; with
+// replies_to neither asked for nor excluded, it folds a reply's answers edge into its replies_to
+// edge (foldsAnswers). It binds $1 the kind "comment", $2 the comment's id, $3 the same id, which
+// the statement casts to the uuid the comment's blocks are keyed by, and $4 the excluded kinds.
+const mainEdgesInComment = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
+			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
+		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
+		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.ask_id::text = g.from_id)))) and not (g.kind = 'replies_to' and g.from_kind = 'comment' and g.from_id in (
+		select r.id::text from comments r where r.replies_to_block in (select b.node_id from comment_blocks b where b.comment_id = $3::uuid and b.position is not null)))
+			union all
+			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, g.to_id
+			from graph_edges g where g.to_kind = 'comment_block' and g.to_id in (select b.node_id from comment_blocks b where b.comment_id = $3::uuid and b.position is not null) and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
+		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
+		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.ask_id::text = g.from_id)))))
+		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true and not (kind = any($4)) and not (kind = 'answers' and exists (select 1 from comments c where c.id::text = other_id and (c.reply_to::text = $2 or c.replies_to_block in (select b.node_id from comment_blocks b where b.comment_id = $3::uuid and b.position is not null)))) order by created_at desc, kind, other_kind, other_id, at_block`
+
+// mainEdgesInAsk is readEdgeRows' in read of an ask by its uuid with no Kinds and no
+// ExcludeKinds, Query{Direction: "in", Kind: "ask"}: the read of a caller of refs.Edges that
+// names no kind and excludes none. No route sends it for an ask, since GET /api/v1/references
+// excludes AskBacklinkExclusions from an ask's in read whenever ?kind= is empty
+// (mainEdgesInAskPanel). It binds $1 the kind "ask", $2 the ask's id and $3 the same id, which
+// the statement casts to the uuid the ask's parts are keyed by.
+const mainEdgesInAsk = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
+			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
+		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
+		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.ask_id::text = g.from_id)))) and not (g.kind = 'replies_to' and g.from_kind = 'comment' and g.from_id in (
+		select r.id::text from comments r where r.replies_to_block in (select b.node_id from ask_blocks b where b.ask_id = $3::uuid and b.position is not null)))
+			union all
+			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, g.to_id
+			from graph_edges g where g.to_kind = 'ask_block' and g.to_id in (select b.node_id from ask_blocks b where b.ask_id = $3::uuid and b.position is not null) and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
+		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
+		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.ask_id::text = g.from_id)))))
+		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true order by created_at desc, kind, other_kind, other_id, at_block`
+
+// mainEdgesInAskPanel is readEdgeRows' in read of an ask by its uuid, Query{Direction: "in", Kind:
+// "ask", ExcludeKinds: AskBacklinkExclusions}: the Query GET /api/v1/references?to=<ask> sends
+// with no ?kind=, which the ask's Referenced by panel on the issue page and `dispatch read --ask`
+// read. Its text is mainEdgesInAsk's with the exclusion added. It binds $1 the kind "ask", $2 the
+// ask's id, $3 the same id, which the statement casts to the uuid the ask's parts are keyed by,
+// and $4 the excluded kinds, replies_to and part_of.
+const mainEdgesInAskPanel = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
+			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
+		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
+		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.ask_id::text = g.from_id)))) and not (g.kind = 'replies_to' and g.from_kind = 'comment' and g.from_id in (
+		select r.id::text from comments r where r.replies_to_block in (select b.node_id from ask_blocks b where b.ask_id = $3::uuid and b.position is not null)))
+			union all
+			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, g.to_id
+			from graph_edges g where g.to_kind = 'ask_block' and g.to_id in (select b.node_id from ask_blocks b where b.ask_id = $3::uuid and b.position is not null) and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
+		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
+		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.ask_id::text = g.from_id)))))
+		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true and not (kind = any($4)) order by created_at desc, kind, other_kind, other_id, at_block`
+
+// mainEdgesInIssue is readEdgeRows' in read of an issue by its key with no Kinds and no
+// ExcludeKinds, Query{Direction: "in", Kind: "issue"}: the Query GET /api/v1/references?to=<issue>
+// sends with no ?kind=, which the issue page's Referenced by panel and `dispatch read` read. Its
+// one arm is the first arm of every in read, with no arm over blocks, so
+// it is also the text of the in read of a component, a session, a block, an ask's part and a
+// comment's or a message's block, each with its own kind bound as $1. It binds $1 the kind
+// "issue" and $2 the issue's key. It was captured as the constants above were, from graph.go as
+// b459fa923705 holds it, by a throwaway test that compared readEdgeRows' text for each of those
+// kinds with it, letter for letter.
+const mainEdgesInIssue = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
+			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
+		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
+		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
+		and b.ask_id::text = g.from_id)))))
+		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true order by created_at desc, kind, other_kind, other_id, at_block`
+
+// mainLoadCommentNodes is loadCommentNodes' statement, which resolveNodes sends for every
+// comment at the other end of an edge (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the
+// comments' ids, as text.
+const mainLoadCommentNodes = `
+		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), c.body,
+		       c.author, c.created_at, c.edited_at, c.reply_to::text, c.replies_to_block, c.ask_id::text, doc.id::text, doc.issue_key, coalesce(doc.project_key, ''), doc.session_id, doc.slug, doc.kind, doc.is_primary,
+		       case when c.anchor->>'artifact_id' is not null then case when c.anchor->>'version' ~ '^[1-9][0-9]{0,8}$' then (c.anchor->>'version')::int end else c.written_version end
+		from comments c
+		left join issues i on i.key = c.issue_key
+		left join artifacts a on a.id = c.artifact_id
+		left join artifacts doc on doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id)
+		where c.id::text = any($1)`
+
+// mainLoadAskNodes is loadAskNodes' statement, which resolveNodes sends for every ask at the
+// other end of an edge (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the asks' ids, as
+// text.
+const mainLoadAskNodes = `
+		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), k.question,
+		       k.author, k.created_at, k.edited_at, edit.edited_by, doc.id::text, doc.issue_key, coalesce(doc.project_key, ''), doc.session_id, doc.slug, doc.kind, doc.is_primary,
+		       case
+		         when (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end) is not null then case when k.anchor->>'version' ~ '^[1-9][0-9]{0,8}$' then (k.anchor->>'version')::int end
+		         when k.block_artifact_id is not null then case when first.known then first.version end
+		         else k.written_version
+		       end
+		from asks k
+		left join issues i on i.key = k.issue_key
+		left join artifacts a on a.id = k.artifact_id
+		left join artifacts doc on doc.id = case
+		  when (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end) is not null then (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end)
+		  when k.block_artifact_id is not null then k.block_artifact_id
+		  when k.kind = 'approval' then (k.approval->>'artifact_id')::uuid
+		  else k.artifact_id
+		end
+		left join lateral (
+			select e.payload->'edited_by' as edited_by from events e
+			where e.type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited') and e.type = 'ask.edited'
+			  and e.payload->>'id' = k.id::text
+			order by e.id desc limit 1
+		) edit on k.edited_at is not null
+		left join lateral (
+		select t.version,
+		       t.version = 1 or exists (
+		         select 1 from document_indexed_versions i where i.artifact_id = t.artifact_id and i.version = t.version - 1
+		       ) as known,
+		       v.authors, v.created_at
+		from document_block_texts t
+		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
+		where t.artifact_id = k.block_artifact_id and t.block_id = k.block_id and t.text is not null
+		order by t.version limit 1
+	) first on true
+		where k.id::text = any($1)`
+
+// mainLoadBlockNodes is loadBlockNodes' statement, which resolveNodes sends for every block of a
+// document at the other end of an edge, and for the blocks a document's read lists edges at
+// (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the blocks' node ids,
+// '<document ref_key>#<block id>'.
+const mainLoadBlockNodes = `
+		select d.node_id, d.block_id, d.excerpt, d.changed_version, d.changed_at, changed.authors,
+		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary, first.version, first.known, first.authors, first.created_at
+		from document_blocks d join artifacts a on a.id = d.artifact_id
+		left join artifact_versions changed on changed.artifact_id = d.artifact_id and changed.number = d.changed_version
+		left join lateral (
+		select t.version,
+		       t.version = 1 or exists (
+		         select 1 from document_indexed_versions i where i.artifact_id = t.artifact_id and i.version = t.version - 1
+		       ) as known,
+		       v.authors, v.created_at
+		from document_block_texts t
+		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
+		where t.artifact_id = d.artifact_id and t.block_id = d.block_id and t.text is not null
+		order by t.version limit 1
+	) first on true
+		where d.node_id = any($1)`
+
+// TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid is c-graph-edges. refs.Edges' in read of a
+// document (WholeDocuments false, and true with Kinds mentions), a message, a comment and an ask
+// (with no exclusion, and with AskBacklinkExclusions as its panel reads it) answers, row for row
+// and in order, what main's statement answered over the same data: the raw rows of the statement
+// Edges sends first, run again, against main's text held above. The rows are compared before Edges
+// resolves them, because a source block with no position resolves to no node, so a comparison of
+// resolved edges would miss a statement that lists one.
 //
 // The fixture writes a link of each kind that can end at a block into each read node's blocks. The
 // plan of each of the six statements, read under explain (analyze) with sequential scans off and
@@ -34,8 +313,9 @@ import (
 // whole, and none into a hash join but by an index probe; and reads comments and messages by
 // replies_to_block wherever it tests it. Every table the plans read holds at least
 // edgesOutsideNodes rows, written by COPY and analyzed, so the default settings plan from real
-// sizes. With -v the test logs the in statement of a document, on one line.
-func TestEdgesIntoANodesBlocksListTheLinksWrittenIntoThem(t *testing.T) {
+// sizes. With -v the test logs the head's in statement of a document, on one line that starts
+// "head in statement, document:", for c-production-load.
+func TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
 	fixture := newEdgesFixture(t)
 	pool := fixture.database.Pool
@@ -71,9 +351,12 @@ func TestEdgesIntoANodesBlocksListTheLinksWrittenIntoThem(t *testing.T) {
 		for _, read := range reads {
 			t.Run(read.name, func(t *testing.T) {
 				if read.query.Kind == "artifact" && !read.query.WholeDocuments {
-					t.Logf("in statement, document: %s", strings.Join(strings.Fields(read.statement.sql), " "))
+					// One line, which c-production-load looks for: strings.Fields cuts the
+					// statement at every run of spaces, tabs and newlines, and the words are joined
+					// again by one space each.
+					t.Logf("head in statement, document: %s", strings.Join(strings.Fields(read.statement.sql), " "))
 				}
-				requireListedRows(t, pool, read)
+				requireMainsRows(t, pool, read)
 			})
 		}
 	})
@@ -102,7 +385,7 @@ func TestEdgesIntoANodesBlocksListTheLinksWrittenIntoThem(t *testing.T) {
 	t.Run("other nodes", func(t *testing.T) {
 		for _, read := range others {
 			t.Run(read.name, func(t *testing.T) {
-				requireListedRows(t, pool, read)
+				requireMainsRows(t, pool, read)
 			})
 		}
 	})
@@ -196,11 +479,14 @@ func sortedEdgeKeys(keys []edgeKey) []edgeKey {
 }
 
 // edgesRead is one in read of the test: the Query refs.Edges is given, the statement it sent and
-// that statement's plan under each of edgesPlanSettings, and the answer it is held to: every key
-// of listed and none of hidden.
+// that statement's plan under each of edgesPlanSettings, and the answer it is held to: main's
+// statement with the arguments main bound, which must list every key of listed and none of
+// hidden, so a fixture main did not answer as it was written to decides nothing.
 type edgesRead struct {
 	name           string
 	query          Query
+	main           string
+	mainArgs       []any
 	listed, hidden []edgeKey
 	statement      recordedStatement
 	plans          [len(edgesPlanSettings)]json.RawMessage
@@ -227,10 +513,21 @@ func edgeStatementRows(t *testing.T, q store.Queryer, statement recordedStatemen
 		t.Fatalf("run the in statement: %v\n%s", err, statement.sql)
 	}
 	defer rows.Close()
+	fields := rows.FieldDescriptions()
+	switch {
+	case len(fields) == 7 && fields[6].Name == "dependency_kind":
+		kinds = []*string{}
+	case len(fields) != 6:
+		t.Fatalf("the in statement answers %d columns, want main's six, and dependency_kind seventh on the head's", len(fields))
+	}
 	for rows.Next() {
 		var row edgeRow
 		var kind *string
-		if err := rows.Scan(&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock, &kind); err != nil {
+		targets := []any{&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock}
+		if kinds != nil {
+			targets = append(targets, &kind)
+		}
+		if err := rows.Scan(targets...); err != nil {
 			t.Fatalf("scan a row of the in statement: %v", err)
 		}
 		key := edgeKey{kind: row.kind, otherKind: row.otherKind, otherID: row.otherID, createdAt: row.createdAt.UnixMicro(), sourceSeq: -1}
@@ -240,7 +537,10 @@ func edgeStatementRows(t *testing.T, q store.Queryer, statement recordedStatemen
 		if row.sourceSeq != nil {
 			key.sourceSeq = *row.sourceSeq
 		}
-		keys, kinds = append(keys, key), append(kinds, kind)
+		keys = append(keys, key)
+		if kinds != nil {
+			kinds = append(kinds, kind)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate the rows of the in statement: %v", err)
@@ -248,29 +548,47 @@ func edgeStatementRows(t *testing.T, q store.Queryer, statement recordedStatemen
 	return keys, kinds
 }
 
-// requireListedRows holds the rows of read's statement to the keys of read.listed, in the order
-// the statement sorts them, with none of read.hidden. The statement answers dependency_kind besides,
-// which only a depends_on edge carries: a row of any other kind that carries one fails.
-func requireListedRows(t *testing.T, q store.Queryer, read edgesRead) {
+// requireMainsRows holds read's statement to main's: main's rows list every key of read.listed
+// and none of read.hidden, and the head's rows are main's as this build reads them, in order,
+// compared by main's six fields. This build lists no edge that starts at a message or at one of
+// its blocks, whose comment with the same id and its blocks hold it (releaseOneEdge), and reads a
+// message, or a block of one, as that comment or its block (MovedPostTarget): main's rows of the
+// comment beside the message's own, an edge at a block of the message listed at the comment's
+// block of the same id. The head's statement answers dependency_kind besides, which only a
+// depends_on edge carries: a row of any other kind that carries one fails.
+func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
 	t.Helper()
-	got, kinds := edgeStatementRows(t, q, read.statement)
-	listed, hidden := read.listed, read.hidden
-	if read.query.Kind == string(ItemMessage) {
-		listed, hidden = asComments(listed), asComments(hidden)
+	want, _ := edgeStatementRows(t, q, recordedStatement{sql: read.main, args: read.mainArgs})
+	want = slices.Compact(want)
+	answered := map[edgeKey]bool{}
+	for _, key := range want {
+		answered[key] = true
 	}
-	for _, key := range hidden {
-		if slices.Contains(got, key) {
-			t.Errorf("the in statement lists %s, which the fixture wrote as a row no read lists", key)
+	for _, key := range read.listed {
+		if !answered[key] {
+			t.Errorf("main's statement does not list %s, which the fixture wrote for it to list, so the fixture decides nothing of that row", key)
 		}
 	}
-	want := slices.Clone(listed)
-	slices.SortFunc(want, func(left, right edgeKey) int {
-		return cmp.Or(cmp.Compare(right.createdAt, left.createdAt), strings.Compare(left.kind, right.kind),
-			strings.Compare(left.otherKind, right.otherKind), strings.Compare(left.otherID, right.otherID),
-			strings.Compare(left.atBlock, right.atBlock))
-	})
+	for _, key := range read.hidden {
+		if answered[key] {
+			t.Errorf("main's statement lists %s, which the fixture wrote as a row no read lists", key)
+		}
+	}
+	want = releaseOneRows(want)
+	if twin, args, ok := commentTwinRead(read); ok {
+		for index := range want {
+			want[index].atBlock = commentSpelling(want[index].atBlock)
+		}
+		twinRows, _ := edgeStatementRows(t, q, recordedStatement{sql: twin, args: args})
+		want = append(want, releaseOneRows(twinRows)...)
+		slices.SortFunc(want, inStatementOrder)
+	}
+	got, kinds := edgeStatementRows(t, q, read.statement)
 	if !slices.Equal(got, want) {
-		t.Errorf("the in statement answered %d rows that are not the %d the fixture wrote for it, in order: %s", len(got), len(want), edgeRowsDifference(got, want))
+		t.Errorf("the in statement answered %d rows that are not main's %d, in order: %s", len(got), len(want), edgeRowsDifference(got, want))
+	}
+	if kinds == nil {
+		t.Errorf("the in statement answers no dependency_kind beside main's six columns")
 	}
 	for index, kind := range kinds {
 		if kind != nil && got[index].kind != "depends_on" {
@@ -279,22 +597,46 @@ func requireListedRows(t *testing.T, q store.Queryer, read edgesRead) {
 	}
 }
 
-// asComments names each message of keys as the comment of the same id, which a read of a message answers with.
-func asComments(keys []edgeKey) []edgeKey {
-	named := slices.Clone(keys)
-	for index, key := range named {
-		if key.otherKind == string(ItemMessage) {
-			named[index].otherKind = string(ItemComment)
-		}
-		if block, ok := strings.CutPrefix(key.atBlock, string(ItemMessage)+"/"); ok {
-			named[index].atBlock = string(ItemComment) + "/" + block
-		}
-	}
-	return named
+func releaseOneRows(rows []edgeKey) []edgeKey {
+	return slices.DeleteFunc(rows, func(key edgeKey) bool {
+		return key.otherKind == string(ItemMessage) || key.otherKind == ItemMessage.BlockKind()
+	})
 }
 
-// edgeRowsDifference names how got differs from want: the rows only one of them holds, or, when
-// both hold the same rows, the first place their orders part.
+func commentTwinRead(read edgesRead) (string, []any, bool) {
+	args := slices.Clone(read.mainArgs)
+	switch read.query.Kind {
+	case string(ItemMessage):
+		args[0] = string(ItemComment)
+		return mainEdgesInComment, args, true
+	case ItemMessage.BlockKind():
+		args[0], args[1] = ItemComment.BlockKind(), commentSpelling(args[1].(string))
+		return read.main, args, true
+	}
+	return "", nil, false
+}
+
+func commentSpelling(id string) string {
+	if rest, ok := strings.CutPrefix(id, string(ItemMessage)+"/"); ok {
+		return string(ItemComment) + "/" + rest
+	}
+	return id
+}
+
+func inStatementOrder(left, right edgeKey) int {
+	nullLast := func(key edgeKey) int {
+		if key.atBlock == "" {
+			return 1
+		}
+		return 0
+	}
+	return cmp.Or(cmp.Compare(right.createdAt, left.createdAt), cmp.Compare(left.kind, right.kind),
+		cmp.Compare(left.otherKind, right.otherKind), cmp.Compare(left.otherID, right.otherID),
+		cmp.Compare(nullLast(left), nullLast(right)), cmp.Compare(left.atBlock, right.atBlock))
+}
+
+// edgeRowsDifference names how got differs from want: the rows only one of them answered, or,
+// when both answered the same rows, the first place their orders part.
 func edgeRowsDifference(got, want []edgeKey) string {
 	count := map[edgeKey]int{}
 	for _, key := range got {
@@ -307,9 +649,9 @@ func edgeRowsDifference(got, want []edgeKey) string {
 	for _, key := range sortedEdgeKeys(slices.Concat(got, want)) {
 		switch n := count[key]; {
 		case n > 0:
-			only = append(only, fmt.Sprintf("\n\tnot written for the read (%d): %s", n, key))
+			only = append(only, fmt.Sprintf("\n\tonly the head's (%d): %s", n, key))
 		case n < 0:
-			only = append(only, fmt.Sprintf("\n\tnot answered (%d): %s", -n, key))
+			only = append(only, fmt.Sprintf("\n\tonly main's (%d): %s", -n, key))
 		}
 		count[key] = 0
 	}
@@ -318,13 +660,13 @@ func edgeRowsDifference(got, want []edgeKey) string {
 	}
 	for index := range got {
 		if got[index] != want[index] {
-			return fmt.Sprintf("the same rows, whose orders part at row %d: %s is answered, %s wanted", index, got[index], want[index])
+			return fmt.Sprintf("the same rows, whose orders part at row %d: the head's %s, main's %s", index, got[index], want[index])
 		}
 	}
 	return "no difference"
 }
 
-// requireKeyedReads holds plan to one rule, over every scan that ran: a scan the
+// requireKeyedReads holds plan to c-graph-edges' plan rule, over every scan that ran: a scan the
 // executor never ran read no row and is not judged. Every scan of a link table reads the table by
 // target, with an Index Cond on to_id, its own or its bitmap's: a scan keyed by to_kind alone
 // reads every link of that kind in the database. No read of a blocks table is a sequential scan
@@ -514,10 +856,6 @@ func bitmapIndexScans(node edgesPlanTree, indexes []edgesPlanTree) []edgesPlanTr
 	return indexes
 }
 
-// requireCountedReads holds plan to the count case: the scans of each link table that ran read at most
-// counts[table] rows in all, the rows that end at the node read or at one of its current blocks. Actual
-// Rows is an average for each loop, rounded to two decimals, so the bound allows 0.005 times the loops
-// beyond it.
 func requireCountedReads(t *testing.T, plan json.RawMessage, counts map[string]int) {
 	t.Helper()
 	for _, table := range edgesLinkTables {
@@ -642,7 +980,8 @@ const edgesFixtureActor = `{"kind":"user","id":"alice"}`
 var edgesFixtureEpoch = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 
 // edgesFixtureTables is every table the fixture copies rows into, with the columns its rows
-// carry, in the order the copies run: each after the tables its foreign keys name.
+// carry, in the order the copies run: each after the tables its foreign keys name, graph_nodes
+// before block_refs, whose node_kind and node_address name a node of it.
 var edgesFixtureTables = []copyTable{
 	{name: "projects", columns: []string{"key", "name", "default_assignee", "created_at"}},
 	{name: "architecture_sources", columns: []string{"id", "project_key", "repo", "branch", "installation_id", "created_by", "created_at"}},
@@ -662,9 +1001,13 @@ var edgesFixtureTables = []copyTable{
 	{name: "ask_blocks", columns: []string{"ask_id", "block_id", "node_id", "position", "type", "text_sha256", "excerpt", "made_at", "changed_revision", "changed_at", "removed_at", "created_at"}},
 	{name: "comment_blocks", columns: []string{"comment_id", "block_id", "node_id", "position", "type", "text_sha256", "excerpt", "made_at", "changed_revision", "changed_at", "removed_at", "created_at"}},
 	{name: "message_blocks", columns: []string{"message_id", "block_id", "node_id", "position", "type", "text_sha256", "excerpt", "made_at", "changed_at", "removed_at", "created_at"}},
-	{name: "text_links", columns: []string{"from_kind", "from_id", "block_id", "kind", "to_kind", "to_id", "created_at"}},
+	{name: "refs", columns: []string{"from_kind", "from_id", "to_kind", "to_id", "kind", "created_at"}},
 	{name: "graph_nodes", columns: []string{"kind", "id", "supertag", "visibility", "state", "made_at", "made_by", "source_event"}},
+	{name: "block_refs", columns: []string{"artifact_id", "block_id", "from_node", "to_kind", "to_id", "kind", "to_types", "created_version", "created_at", "node_kind", "node_address"}},
 	{name: "graph_tuples", columns: []string{"from_kind", "from_id", "kind", "to_kind", "to_id", "at", "who", "source_event", "legacy_source_seq", "asserted"}},
+	{name: "ask_block_refs", columns: []string{"ask_id", "block_id", "from_node", "to_kind", "to_id", "kind", "created_at"}},
+	{name: "comment_block_refs", columns: []string{"comment_id", "block_id", "from_node", "to_kind", "to_id", "kind", "created_at"}},
+	{name: "message_block_refs", columns: []string{"message_id", "block_id", "from_node", "to_kind", "to_id", "kind", "created_at"}},
 }
 
 // newEdgesFixture writes the fixture in bulk (loadFixture), a COPY for each table.
@@ -689,12 +1032,18 @@ func newEdgesFixture(t *testing.T) edgesFixture {
 
 	partOf, mentions := []string{"part_of"}, []string{"mentions"}
 	reads := []edgesRead{
-		document.read("document", Query{Direction: "in", Kind: "artifact", ID: document.node.ID, ExcludeKinds: partOf}),
-		whole.read("whole document", Query{Direction: "in", Kind: "artifact", ID: document.node.ID, Kinds: mentions, WholeDocuments: true}),
-		message.read("message", Query{Direction: "in", Kind: "message", ID: message.node.ID, ExcludeKinds: partOf}),
-		comment.read("comment", Query{Direction: "in", Kind: "comment", ID: comment.node.ID, ExcludeKinds: partOf}),
-		ask.read("ask", Query{Direction: "in", Kind: "ask", ID: ask.node.ID}),
-		ask.read("ask panel", Query{Direction: "in", Kind: "ask", ID: ask.node.ID, ExcludeKinds: AskBacklinkExclusions}),
+		document.read("document", Query{Direction: "in", Kind: "artifact", ID: document.node.ID, ExcludeKinds: partOf},
+			mainEdgesInDocument, "artifact", document.node.ID, partOf),
+		whole.read("whole document", Query{Direction: "in", Kind: "artifact", ID: document.node.ID, Kinds: mentions, WholeDocuments: true},
+			mainEdgesInWholeDocument, "artifact", document.node.ID, mentions),
+		message.read("message", Query{Direction: "in", Kind: "message", ID: message.node.ID, ExcludeKinds: partOf},
+			mainEdgesInMessage, "message", message.node.ID, message.node.ID, partOf),
+		comment.read("comment", Query{Direction: "in", Kind: "comment", ID: comment.node.ID, ExcludeKinds: partOf},
+			mainEdgesInComment, "comment", comment.node.ID, comment.node.ID, partOf),
+		ask.read("ask", Query{Direction: "in", Kind: "ask", ID: ask.node.ID},
+			mainEdgesInAsk, "ask", ask.node.ID, ask.node.ID),
+		ask.read("ask panel", Query{Direction: "in", Kind: "ask", ID: ask.node.ID, ExcludeKinds: AskBacklinkExclusions},
+			mainEdgesInAskPanel, "ask", ask.node.ID, ask.node.ID, AskBacklinkExclusions),
 	}
 	return edgesFixture{
 		database: database, subjects: []edgesSubject{document, message, comment, ask},
@@ -797,24 +1146,23 @@ func (w *edgesFixtureWriter) itemBlock(kind ItemKind, itemID, blockID string, po
 	return node, at
 }
 
-// link writes a link of kind from block blockID of the text fromKind fromID, or from the whole
-// text where blockID is empty, and answers its time.
-func (w *edgesFixtureWriter) link(fromKind, fromID, blockID, kind string, to Target) time.Time {
-	at := w.at()
-	w.add("text_links", fromKind, fromID, blockID, kind, graphstore.StoredLinkKind(to.Kind), to.ID, at)
+// ref writes a mention in the text of the item fromKind fromID, and answers its time.
+func (w *edgesFixtureWriter) ref(fromKind, fromID string, to Target) time.Time {
+	return w.refAt(fromKind, fromID, to, w.at())
+}
+
+func (w *edgesFixtureWriter) refAt(fromKind, fromID string, to Target, at time.Time) time.Time {
+	w.add("refs", fromKind, fromID, to.Kind, to.ID, "mentions", at)
 	return at
 }
 
-// ref writes a mention in the text of the item fromKind fromID, which no block of the text holds,
-// and answers its time.
-func (w *edgesFixtureWriter) ref(fromKind, fromID string, to Target) time.Time {
-	return w.link(fromKind, fromID, "", "mentions", to)
-}
-
-// blockRef writes a link of kind from block blockID of document, and answers its source node id
-// and its time.
-func (w *edgesFixtureWriter) blockRef(document edgesDocument, blockID, kind string, to Target) (string, time.Time) {
-	return document.refKey + "#" + blockID, w.link("artifact", document.id, blockID, kind, to)
+// blockRef writes a link of kind from block blockID of document, a typed pointer when toTypes
+// names the types its attribute allows, in a row that names no node, which graph_edges answers
+// from its arm over block_refs, and answers its source node id and its time.
+func (w *edgesFixtureWriter) blockRef(document edgesDocument, blockID, kind string, to Target, toTypes *string) (string, time.Time) {
+	node, at := document.refKey+"#"+blockID, w.at()
+	w.add("block_refs", document.id, blockID, node, to.Kind, to.ID, kind, toTypes, 1, at, nil, nil)
+	return node, at
 }
 
 // storeNode writes the store's node of kind and id, in state, once. It records no event, as a
@@ -833,36 +1181,59 @@ func (w *edgesFixtureWriter) storeTuple(fromKind, fromID, kind string, to Target
 	w.add("graph_tuples", fromKind, fromID, kind, to.Kind, to.ID, at, edgesFixtureActor, int(graphstore.NoEvent), nil, strconv.FormatBool(asserted))
 }
 
-// shapedTie writes an answered ask's shaped tie to block to: the ask's node, the ask, which names
-// block blockID of document as its question, and the shaped link of that block. It answers the
-// ask's id and the tie's time.
+// tupleLink writes a mention from block blockID of document as this build's block index writes
+// one, which graph_edges answers from its tuple arm (migration 20261125163554): the block's node,
+// in state; the block_refs row of the link, naming that node; and the link's tuple, followed by a
+// retraction of it where retracted. It answers the block's node id and the time of the tuple the
+// view answers the edge at.
+func (w *edgesFixtureWriter) tupleLink(document edgesDocument, blockID string, to Target, state string, retracted bool) (string, time.Time) {
+	node := document.refKey + "#" + blockID
+	w.storeNode(BlockNodeKind, node, BlockSupertag, state)
+	at := w.at()
+	w.storeTuple(BlockNodeKind, node, "mentions", to, at, true)
+	if retracted {
+		w.storeTuple(BlockNodeKind, node, "mentions", to, w.at(), false)
+	} else {
+		w.add("block_refs", document.id, blockID, node, to.Kind, to.ID, "mentions", nil, 1, at, BlockNodeKind, node)
+	}
+	return node, at
+}
+
+// shapedTie writes an answered ask's shaped tie to block to, as the store states it (migration
+// 20261125163553): the ask's node, its tuple, and the block_refs row of the ask's block blockID of
+// document that names the ask's node. It answers the ask's id and the tie's time.
 func (w *edgesFixtureWriter) shapedTie(document edgesDocument, blockID string, to Target) (string, time.Time) {
 	ask := w.uuid()
 	w.storeNode(graphstore.KindAsk, ask, graphstore.KindAsk, graphstore.StateLive)
-	w.add("asks", ask, nil, document.id, nil, edgesFixtureActor, "Which?", w.at(), document.id, blockID)
-	_, at := w.blockRef(document, blockID, graphstore.TupleShaped, to)
+	at := w.at()
+	w.add("asks", ask, nil, document.id, nil, edgesFixtureActor, "Which?", at, document.id, blockID)
+	w.add("block_refs", document.id, blockID, document.refKey+"#"+blockID, to.Kind, to.ID, graphstore.TupleShaped, nil, 1, at, graphstore.KindAsk, ask)
+	w.storeTuple(graphstore.KindAsk, ask, graphstore.TupleShaped, to, at, true)
 	return ask, at
 }
 
 // itemBlockRef writes a mention from block blockID of an item, and answers its source node id
 // and its time.
 func (w *edgesFixtureWriter) itemBlockRef(kind ItemKind, itemID, blockID string, to Target) (string, time.Time) {
-	return itemBlockNodeID(kind, itemID, blockID), w.link(string(kind), itemID, blockID, "mentions", to)
+	node, at := string(kind)+"/"+itemID+"#"+blockID, w.at()
+	w.add(oldLinkTable(kind), itemID, blockID, node, to.Kind, to.ID, "mentions", at)
+	return node, at
 }
 
 // outsideGraph writes edgesOutsideNodes issues of OUT, and under them as many documents, asks,
 // comments and messages, each with one current block, b1, whose links no read of the test
-// lists: a mention in the text of one item for each issue, and one from each block of a document,
-// an ask or a comment, each to a block of another of them, to a document, comment, message or ask
-// whole, or to an issue. The targets turn through these kinds, so text_links holds thousands of
-// links into nodes of each, and a read of it by to_kind alone reads all of them. Replies name blocks
+// lists: a mention in the text of one item for each issue, and one from each block, each to a
+// block of another of them, to a document, comment, message or ask whole, or to an issue. The
+// targets turn through these kinds, so every link table holds about a thousand links into nodes
+// of each, and a read of a link table by to_kind alone reads all of them. Replies name blocks
 // too: a third of the comments reply to a block of the comment before them, a third answer a
 // part of an ask in its thread, and every other message replies to a block of the message
 // before it. Each issue is also blocked by the next, has a component that is part of the one
 // before and depends on the next, and a session follows each ask, so the arms an issue's, a
-// component's and a session's in read reads hold as many rows. The store holds each document's
-// block's node, and a lens for each issue, invoked on one of the targets, so graph_nodes and
-// graph_tuples, which the reads' predicates and keyedStoreArm read, hold as many rows.
+// component's and a session's in read reads hold as many rows. A document's block's link is one
+// this build's block index writes, its row naming the block's node beside the node and its
+// tuple (tupleLink), so graph_nodes and graph_tuples, which the reads' predicates and
+// graph_edges' tuple arm read, hold as many rows.
 func (w *edgesFixtureWriter) outsideGraph() {
 	const n = edgesOutsideNodes
 	documents := make([]edgesDocument, n)
@@ -932,25 +1303,24 @@ func (w *edgesFixtureWriter) outsideGraph() {
 		switch index % 4 {
 		case 0:
 			w.ref("artifact", documents[index].id, target(index))
-		case 1, 2:
+		case 1:
 			w.ref("comment", comments[index], target(index))
+		case 2:
+			w.ref("message", messages[index], target(index))
 		case 3:
 			w.ref("ask", asks[index], target(index))
 		}
-		w.storeNode(BlockNodeKind, documents[index].refKey+"#b1", BlockSupertag, graphstore.StateLive)
-		w.blockRef(documents[index], "b1", "mentions", target(index+1))
+		w.tupleLink(documents[index], "b1", target(index+1), graphstore.StateLive, false)
 		w.itemBlockRef(ItemAsk, asks[index], "b1", target(index+2))
 		w.itemBlockRef(ItemComment, comments[index], "b1", target(index+3))
-		lens := w.uuid()
-		w.storeNode(graphstore.KindLens, lens, graphstore.KindLens, graphstore.StateLive)
-		w.storeTuple(graphstore.KindLens, lens, graphstore.TuplePartOf, target(index+4), w.at(), true)
+		w.itemBlockRef(ItemMessage, messages[index], "b1", target(index+4))
 	}
 }
 
 // edgesSubject is a node of the five reads as the fixture wrote it: the target it is read as, the
 // kind its blocks are stored under, its two current blocks, a block no read lists (one its item
-// removed, or one no current version of its document holds), and the edges a read lists and must
-// not list of the rows written around it, before its kind filters.
+// removed, or one no current version of its document holds), and the edges main's statement
+// lists and must not list of the rows written around it, before a read's kind filters.
 type edgesSubject struct {
 	node           Target
 	blockKind      string
@@ -963,10 +1333,10 @@ func (s *edgesSubject) block(index int) Target {
 	return Target{Kind: s.blockKind, ID: s.blocks[index]}
 }
 
-// read is the subject read by query: what it lists and must not list once query's Kinds and
-// ExcludeKinds have dropped the edges of the kinds they drop.
-func (s *edgesSubject) read(name string, query Query) edgesRead {
-	read := edgesRead{name: name, query: query, hidden: slices.Clone(s.hidden)}
+// read is the subject read by query: main's statement with mainArgs, and what it lists and must
+// not list once query's Kinds and ExcludeKinds have dropped the edges of the kinds they drop.
+func (s *edgesSubject) read(name string, query Query, main string, mainArgs ...any) edgesRead {
+	read := edgesRead{name: name, query: query, main: main, mainArgs: mainArgs, hidden: slices.Clone(s.hidden)}
 	for _, key := range s.listed {
 		if (len(query.Kinds) == 0 || slices.Contains(query.Kinds, key.kind)) && !slices.Contains(query.ExcludeKinds, key.kind) {
 			read.listed = append(read.listed, key)
@@ -977,8 +1347,8 @@ func (s *edgesSubject) read(name string, query Query) edgesRead {
 	return read
 }
 
-// edgesCiter is a document, an ask or a comment of CORE-2 that cites a subject, with two current
-// blocks, b1 and b2.
+// edgesCiter is a document, an ask, a comment or a message of CORE-2 that cites a subject, with
+// two current blocks, b1 and b2.
 type edgesCiter struct {
 	kind, id, blockKind string
 	document            edgesDocument
@@ -998,11 +1368,11 @@ func (w *edgesFixtureWriter) citer(kind string) edgesCiter {
 	return edgesCiter{kind: kind, id: id, blockKind: item.BlockKind()}
 }
 
-// blockLink writes a mention from block blockID of citer, and answers its source node id and its
-// time.
+// blockLink writes a mention from block blockID of citer, in its kind's block link table, and
+// answers its source node id and its time.
 func (w *edgesFixtureWriter) blockLink(citer edgesCiter, blockID string, to Target) (string, time.Time) {
 	if citer.kind == "artifact" {
-		return w.blockRef(citer.document, blockID, "mentions", to)
+		return w.blockRef(citer.document, blockID, "mentions", to, nil)
 	}
 	return w.itemBlockRef(ItemKind(citer.kind), citer.id, blockID, to)
 }
@@ -1010,57 +1380,78 @@ func (w *edgesFixtureWriter) blockLink(citer edgesCiter, blockID string, to Targ
 // cite writes the links of two citers of each kind into subject, one row for each arm of the in
 // statement that can end at a block, and records in whole what a whole-document read lists of
 // them, which for an item is thrown away. The first citer mentions the node in its text alone;
-// the first current block from its block b1, so a mention of its own beside the block's is hidden;
-// the second current block in its text alone; and the gone block from its block b2, which no read
-// lists. The second citer mentions the node from its block b1. A whole-document read lists each
-// citer by one mention of its own, whichever block holds it, and no block.
+// the first current block in its text and from its block b1, so its own mention is hidden behind
+// the block's; the second current block in its text alone; and the gone block in
+// its text and from its block b2, which no read lists. The second
+// citer mentions the node in its text and from its block b1, so its own mention is hidden behind
+// the block's. A whole-document read lists each citer by its own mentions, held or not, and an
+// ask by the mentions of its current parts, and no block.
 func (w *edgesFixtureWriter) cite(subject, whole *edgesSubject) {
 	gone := Target{Kind: subject.blockKind, ID: subject.gone}
-	for _, kind := range []string{"artifact", "comment", "ask"} {
+	for _, kind := range []string{"artifact", "comment", "message", "ask"} {
 		citer := w.citer(kind)
 		alone := edgeAt("mentions", citer.kind, citer.id, "", w.ref(citer.kind, citer.id, subject.node))
 		subject.listed = append(subject.listed, alone)
 		whole.listed = append(whole.listed, alone)
 
 		node, at := w.blockLink(citer, "b1", subject.block(0))
-		held := edgeAt("mentions", citer.kind, citer.id, subject.blocks[0], at)
+		held := edgeAt("mentions", citer.kind, citer.id, subject.blocks[0], w.refAt(citer.kind, citer.id, subject.block(0), at))
 		subject.hidden = append(subject.hidden, held)
 		whole.listed = append(whole.listed, held)
 		subject.listed = append(subject.listed, edgeAt("mentions", citer.blockKind, node, subject.blocks[0], at))
 		whole.hidden = append(whole.hidden, edgeAt("mentions", citer.blockKind, node, subject.blocks[0], at))
+		if kind == "ask" {
+			whole.listed = append(whole.listed, edgeAt("mentions", "ask", citer.id, subject.blocks[0], at))
+		}
 
 		second := edgeAt("mentions", citer.kind, citer.id, subject.blocks[1], w.ref(citer.kind, citer.id, subject.block(1)))
 		subject.listed = append(subject.listed, second)
 		whole.listed = append(whole.listed, second)
 
 		node, at = w.blockLink(citer, "b2", gone)
-		goneLinks := []edgeKey{
-			edgeAt("mentions", citer.kind, citer.id, subject.gone, at),
-			edgeAt("mentions", citer.blockKind, node, subject.gone, at),
+		goneAlone := edgeAt("mentions", citer.kind, citer.id, subject.gone, w.refAt(citer.kind, citer.id, gone, at))
+		subject.hidden = append(subject.hidden, goneAlone)
+		whole.hidden = append(whole.hidden, goneAlone)
+		subject.hidden = append(subject.hidden, edgeAt("mentions", citer.blockKind, node, subject.gone, at))
+		whole.hidden = append(whole.hidden, edgeAt("mentions", citer.blockKind, node, subject.gone, at))
+		if kind == "ask" {
+			whole.hidden = append(whole.hidden, edgeAt("mentions", "ask", citer.id, subject.gone, at))
 		}
-		subject.hidden = append(subject.hidden, goneLinks...)
-		whole.hidden = append(whole.hidden, goneLinks...)
 
 		other := w.citer(kind)
 		node, at = w.blockLink(other, "b1", subject.node)
-		ownHeld := edgeAt("mentions", other.kind, other.id, "", at)
+		ownHeld := edgeAt("mentions", other.kind, other.id, "", w.refAt(other.kind, other.id, subject.node, at))
 		subject.hidden = append(subject.hidden, ownHeld)
 		whole.listed = append(whole.listed, ownHeld)
 		subject.listed = append(subject.listed, edgeAt("mentions", other.blockKind, node, "", at))
 		whole.hidden = append(whole.hidden, edgeAt("mentions", other.blockKind, node, "", at))
+		if kind == "ask" {
+			whole.listed = append(whole.listed, edgeAt("mentions", "ask", other.id, "", at))
+		}
 	}
 
+	// A document of CORE-2 whose blocks' links this build's block index wrote, which graph_edges
+	// answers from its tuple arm (tupleLink): b1's to the first current block, listed from b1; b2's
+	// to it too, from a block whose node is gone, and b3's to the second, whose tuple a later one
+	// retracts, neither of which any read lists. A whole-document read lists no block.
 	stored := w.document(new("CORE-2"), "CORE", w.slug("stored"))
-	block, _ := w.documentBlock(stored, "b1", "paragraph")
-	w.storeNode(BlockNodeKind, block, BlockSupertag, graphstore.StateLive)
-	node, at := w.blockRef(stored, "b1", "mentions", subject.block(0))
-	own := edgeAt("mentions", "artifact", stored.id, subject.blocks[0], at)
+	for _, block := range []string{"b1", "b2", "b3"} {
+		w.documentBlock(stored, block, "paragraph")
+	}
+	node, at := w.tupleLink(stored, "b1", subject.block(0), graphstore.StateLive, false)
+	own := edgeAt("mentions", "artifact", stored.id, subject.blocks[0], w.refAt("artifact", stored.id, subject.block(0), at))
 	subject.hidden = append(subject.hidden, own)
 	whole.listed = append(whole.listed, own)
 	subject.listed = append(subject.listed, edgeAt("mentions", "block", node, subject.blocks[0], at))
 	whole.hidden = append(whole.hidden, edgeAt("mentions", "block", node, subject.blocks[0], at))
+	node, at = w.tupleLink(stored, "b2", subject.block(0), graphstore.StateGone, true)
+	subject.hidden = append(subject.hidden, edgeAt("mentions", "block", node, subject.blocks[0], at))
+	whole.hidden = append(whole.hidden, edgeAt("mentions", "block", node, subject.blocks[0], at))
+	node, at = w.tupleLink(stored, "b3", subject.block(1), graphstore.StateLive, true)
+	subject.hidden = append(subject.hidden, edgeAt("mentions", "block", node, subject.blocks[1], at))
+	whole.hidden = append(whole.hidden, edgeAt("mentions", "block", node, subject.blocks[1], at))
 
-	// The store's own relations into the subject's blocks, which graph_ties answers from the
+	// The store's own relations into the subject's blocks, which graph_edges answers from the
 	// tuples alone (keyedStoreArm): a lens invoked on the first current block, by its part_of; a
 	// risk whose check the second current block is, by its prevented_by; and a finding of a lens
 	// by the same relation, which the view answers as lens_block. None of these is listed: a gone
@@ -1091,9 +1482,10 @@ func (w *edgesFixtureWriter) cite(subject, whole *edgesSubject) {
 
 // subjectDocument writes the document of the two document reads, of CORE-1, with two current
 // blocks and the links of cite into it. Beside them it writes a typed pointer into its first block
-// whose target type the pointer's attribute does not allow, which block_ref_listed hides and a
-// whole-document read lists as the document's mention; an answered ask's shaped tie to its first
-// block, which the question's block states (shapedTie); and the asks and comments anchored to it and
+// whose target type the pointer's attribute does not allow, which block_ref_listed hides, and the
+// pointer's document's own mention of that block, which the pointer's block holds;
+// an answered ask's shaped tie to its first block, which the store states on the ask's node and
+// graph_edges answers from its tuple arm (shapedTie); and the asks and comments anchored to it and
 // owned by it. It answers the subject as the read with WholeDocuments false lists it, and as the
 // read with WholeDocuments true does.
 func (w *edgesFixtureWriter) subjectDocument() (edgesSubject, edgesSubject) {
@@ -1110,8 +1502,8 @@ func (w *edgesFixtureWriter) subjectDocument() (edgesSubject, edgesSubject) {
 
 	pointer := w.document(new("CORE-2"), "CORE", w.slug("pointer"))
 	w.documentBlock(pointer, "b1", "check")
-	node, at := w.blockRef(pointer, "b1", "serves", subject.block(0))
-	mention := edgeAt("mentions", "artifact", pointer.id, subject.blocks[0], at)
+	node, at := w.blockRef(pointer, "b1", "serves", subject.block(0), new("{requirement}"))
+	mention := edgeAt("mentions", "artifact", pointer.id, subject.blocks[0], w.refAt("artifact", pointer.id, subject.block(0), at))
 	subject.hidden = append(subject.hidden, mention)
 	whole.listed = append(whole.listed, mention)
 	subject.hidden = append(subject.hidden, edgeAt("serves", "block", node, subject.blocks[0], at))
@@ -1119,11 +1511,11 @@ func (w *edgesFixtureWriter) subjectDocument() (edgesSubject, edgesSubject) {
 
 	decisions := w.document(new("CORE-2"), "CORE", w.slug("decisions"))
 	ask, at := w.shapedTie(decisions, "q1", subject.block(0))
-	own := edgeAt("mentions", "artifact", decisions.id, subject.blocks[0], at)
+	own := edgeAt("mentions", "artifact", decisions.id, subject.blocks[0], w.refAt("artifact", decisions.id, subject.block(0), at))
 	subject.hidden = append(subject.hidden, own)
 	whole.listed = append(whole.listed, own)
 	subject.listed = append(subject.listed, edgeAt(graphstore.TupleShaped, "ask", ask, subject.blocks[0], at))
-	whole.hidden = append(whole.hidden, edgeAt(graphstore.TupleShaped, "ask", ask, subject.blocks[0], at))
+	whole.listed = append(whole.listed, edgeAt(graphstore.TupleShaped, "ask", ask, subject.blocks[0], at))
 
 	anchor := new(`{"artifact_id":"` + document.id + `","version":1}`)
 	for _, item := range []struct {
@@ -1201,8 +1593,8 @@ func (w *edgesFixtureWriter) subjectItem(kind ItemKind) edgesSubject {
 
 	pointer := w.document(new("CORE-2"), "CORE", w.slug("pointer"))
 	w.documentBlock(pointer, "b1", "check")
-	node, at := w.blockRef(pointer, "b1", "serves", subject.block(1))
-	subject.hidden = append(subject.hidden, edgeAt("mentions", "artifact", pointer.id, subject.blocks[1], at))
+	node, at := w.blockRef(pointer, "b1", "serves", subject.block(1), new("{requirement}"))
+	subject.hidden = append(subject.hidden, edgeAt("mentions", "artifact", pointer.id, subject.blocks[1], w.refAt("artifact", pointer.id, subject.block(1), at)))
 	subject.listed = append(subject.listed, edgeAt("serves", "block", node, subject.blocks[1], at))
 	return subject
 }
@@ -1211,13 +1603,16 @@ func (w *edgesFixtureWriter) citedIssue() edgesRead {
 	issue := Target{Kind: "issue", ID: "CORE-3"}
 	read := edgesRead{
 		name: "an issue that many documents cite", query: Query{Direction: "in", Kind: issue.Kind, ID: issue.ID},
+		main: mainEdgesInIssue, mainArgs: []any{issue.Kind, issue.ID},
 	}
 	for range edgesCitingDocuments {
 		document := w.document(nil, "CORE", w.slug("probe"))
-		for _, blockID := range []string{"b1", "b2"} {
+		for index, blockID := range []string{"b1", "b2"} {
 			w.documentBlock(document, blockID, "paragraph")
-			node, at := w.blockRef(document, blockID, "mentions", issue)
-			read.hidden = append(read.hidden, edgeAt("mentions", "artifact", document.id, "", at))
+			node, at := w.blockRef(document, blockID, "mentions", issue, nil)
+			if index == 0 {
+				read.hidden = append(read.hidden, edgeAt("mentions", "artifact", document.id, "", w.refAt("artifact", document.id, issue, at)))
+			}
 			read.listed = append(read.listed, edgeAt("mentions", "block", node, "", at))
 		}
 	}
@@ -1233,13 +1628,17 @@ func (w *edgesFixtureWriter) kindsComponent() Target {
 	return Target{Kind: "component", ID: "CORE/kinds-component"}
 }
 
-// kindsMembers writes a node n for each read of edgesReadNodes, with a document D that mentions n
-// from its current block b1, and a document E that mentions n in its text alone; for a document, an
-// ask, a comment and a message, D and E also mention a current block of n in the same two ways. Each
-// read is the Query GET /api/v1/references?to=<n> sends with no ?kind= (graph.parseReferencesQuery), a
-// session's, which no reference names, with no filter, and the whole-document read as
-// refs.ReferencedBy sends it. Each lists E's mentions and those of D's block, and hides D's own; the
-// whole-document read lists D and E by their own mentions and no block.
+// kindsMembers writes a node n for each read of edgesReadNodes, with a document D that
+// mentions n in its own text and from its current block b1, and a document E that mentions n in
+// its text alone; for a document, an ask, a comment and a message, D and E also mention a current
+// block of n in the same two ways. Each read is the Query GET /api/v1/references?to=<n> sends with
+// no ?kind= (graph.parseReferencesQuery), a session's, which no reference names, with no filter, and
+// the whole-document read as refs.ReferencedBy sends it. Each is held to main's statement for that
+// Query: mainEdgesInIssue with n's kind bound as $1 for kinds with no arm over
+// blocks, and the held text of its read for a document, an ask, a comment, a message and the whole
+// document. Main lists E's mentions and those of D's block, and hides D's own behind its block's,
+// which a probe of D's block links found; the whole-document read lists D and E by their own
+// mentions and no block.
 func (w *edgesFixtureWriter) kindsMembers(t *testing.T) []edgesRead {
 	t.Helper()
 	members := make([]edgesRead, 0, len(edgesReadNodes))
@@ -1274,14 +1673,27 @@ func (w *edgesFixtureWriter) kindsMembers(t *testing.T) []edgesRead {
 			// The member is the block itself, which has no blocks of its own.
 			node, blocks = blocks[0], nil
 		}
-		member := edgesRead{name: name, query: Query{Direction: "in", Kind: node.Kind, ID: node.ID}}
+		member := edgesRead{
+			name: name, query: Query{Direction: "in", Kind: node.Kind, ID: node.ID},
+			main: mainEdgesInIssue, mainArgs: []any{node.Kind, node.ID},
+		}
+		partOf := []string{"part_of"}
 		switch name {
-		case "artifact", "comment", "message":
-			member.query.ExcludeKinds = []string{"part_of"}
+		case "artifact":
+			member.query.ExcludeKinds = partOf
+			member.main, member.mainArgs = mainEdgesInDocument, []any{"artifact", node.ID, partOf}
+		case "comment":
+			member.query.ExcludeKinds = partOf
+			member.main, member.mainArgs = mainEdgesInComment, []any{"comment", node.ID, node.ID, partOf}
+		case "message":
+			member.query.ExcludeKinds = partOf
+			member.main, member.mainArgs = mainEdgesInMessage, []any{"message", node.ID, node.ID, partOf}
 		case "ask":
 			member.query.ExcludeKinds = AskBacklinkExclusions
+			member.main, member.mainArgs = mainEdgesInAskPanel, []any{"ask", node.ID, node.ID, AskBacklinkExclusions}
 		case edgesWholeDocumentRead:
 			member.query.Kinds, member.query.WholeDocuments = []string{"mentions"}, true
+			member.main, member.mainArgs = mainEdgesInWholeDocument, []any{"artifact", node.ID, []string{"mentions"}}
 		}
 		d := w.document(nil, "CORE", w.slug("kinds-d"))
 		w.documentBlock(d, "b1", "paragraph")
@@ -1291,8 +1703,8 @@ func (w *edgesFixtureWriter) kindsMembers(t *testing.T) []edgesRead {
 			if target != node {
 				atBlock = target.ID
 			}
-			source, at := w.blockRef(d, "b1", "mentions", target)
-			own := edgeAt("mentions", "artifact", d.id, atBlock, at)
+			source, at := w.blockRef(d, "b1", "mentions", target, nil)
+			own := edgeAt("mentions", "artifact", d.id, atBlock, w.refAt("artifact", d.id, target, at))
 			byBlock := edgeAt("mentions", "block", source, atBlock, at)
 			alone := edgeAt("mentions", "artifact", e.id, atBlock, w.ref("artifact", e.id, target))
 			if member.query.WholeDocuments {

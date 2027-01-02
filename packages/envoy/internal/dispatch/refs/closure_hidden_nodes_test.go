@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -42,8 +41,8 @@ func TestTheReferencesReadTestsItsOwnNodesOffTheHiddenNodes(t *testing.T) {
 		comments = append(comments, comment)
 	}
 	insertReference(t, tx, "comment", comments[0], "artifact", citedKey)
-	insertHiddenFixtureBlockLink(t, tx, cited, "c1", "block", specKey+"#b0")
-	insertHiddenFixtureBlockLink(t, tx, cited, "c1", "comment_block", "comment/"+comments[1]+"#b0")
+	insertHiddenFixtureBlockLink(t, tx, cited, "c1", citedKey+"#c1", "block", specKey+"#b0")
+	insertHiddenFixtureBlockLink(t, tx, cited, "c1", citedKey+"#c1", "comment_block", "comment/"+comments[1]+"#b0")
 	createReferenceProject(t, tx, "CITE")
 	createReferenceIssue(t, tx, "CITE-1", "CITE")
 	insertReference(t, tx, "comment", createReferenceComment(t, tx, "CITE-1"), "issue", "HIDE-1")
@@ -135,12 +134,12 @@ func insertHiddenFixtureCommentBlock(t *testing.T, tx pgx.Tx, comment, block str
 	}
 }
 
-func insertHiddenFixtureBlockLink(t *testing.T, tx pgx.Tx, artifact, block, toKind, toID string) {
+func insertHiddenFixtureBlockLink(t *testing.T, tx pgx.Tx, artifact, block, fromNode, toKind, toID string) {
 	t.Helper()
 	if _, err := tx.Exec(context.Background(), `
-		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
-		values ('artifact', $1::uuid, $2, 'mentions', $3, $4, now(), 1)
-	`, artifact, block, graphstore.StoredLinkKind(toKind), toID); err != nil {
-		t.Fatalf("link block %s of %s to %s %s: %v", block, artifact, toKind, toID, err)
+		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version)
+		values ($1::uuid, $2, $3, $4, $5, 1)
+	`, artifact, block, fromNode, toKind, toID); err != nil {
+		t.Fatalf("link %s to %s %s: %v", fromNode, toKind, toID, err)
 	}
 }

@@ -58,7 +58,7 @@ func TestANewArtifactNamePastTheBoundIsRefused(t *testing.T) {
 	stored := func(t *testing.T) map[string]string {
 		t.Helper()
 		all := apitest.DatabaseFingerprint(t, database)
-		return map[string]string{"artifacts": all["artifacts"], "artifact_versions": all["artifact_versions"], "events": all["events"], "text_links": all["text_links"]}
+		return map[string]string{"artifacts": all["artifacts"], "artifact_versions": all["artifact_versions"], "events": all["events"], "refs": all["refs"]}
 	}
 
 	for _, target := range nameBoundTargets(issue.Key, session) {

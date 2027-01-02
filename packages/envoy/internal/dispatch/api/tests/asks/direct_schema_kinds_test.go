@@ -97,7 +97,7 @@ func TestDirectPostKindsRefuseNewlyWaitingBlocksWithoutStoringIndexesOrEvents(t 
 }
 
 type directCounts struct {
-	comments, messages, broadcasts, events, commentBlocks, messageBlocks, links, intents int
+	comments, messages, broadcasts, events, commentBlocks, messageBlocks, refs, intents int
 }
 
 func directStoredCounts(t *testing.T, database *store.Store) directCounts {
@@ -107,9 +107,9 @@ func directStoredCounts(t *testing.T, database *store.Store) directCounts {
 		select (select count(*) from comments), (select count(*) from messages),
 		       (select count(*) from broadcasts), (select count(*) from events where type like 'comment.%' or type like 'message.%' or type like 'broadcast.%' or type like 'ask.%'),
 		       (select count(*) from comment_blocks), (select count(*) from message_blocks),
-		       (select count(*) from text_links where from_kind <> 'artifact'), (select count(*) from delivery_intents)
+		       (select count(*) from refs where from_kind in ('comment', 'message', 'ask')), (select count(*) from delivery_intents)
 	`).Scan(&counts.comments, &counts.messages, &counts.broadcasts, &counts.events,
-		&counts.commentBlocks, &counts.messageBlocks, &counts.links, &counts.intents); err != nil {
+		&counts.commentBlocks, &counts.messageBlocks, &counts.refs, &counts.intents); err != nil {
 		t.Fatal(err)
 	}
 	return counts

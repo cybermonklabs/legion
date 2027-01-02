@@ -187,7 +187,7 @@ func testABlockPointerAttributeLinksEachDistinctTargetOnce(t *testing.T) {
 			}
 		}
 		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("%s: c1's links = %q, want %q", stage, got, want)
+			t.Fatalf("%s: c1's block_refs rows = %q, want %q", stage, got, want)
 		}
 	}
 

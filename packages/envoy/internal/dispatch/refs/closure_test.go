@@ -24,10 +24,72 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
+const mainClosureQuery = `
+		with recursive closure as (
+			select case when r.to_kind = 'block' then split_part(r.to_id, '#', 1) else r.to_id end as ref_key, 1 as depth, r.from_kind as via_kind, r.from_id as via_id
+			from refs r
+			left join lateral (
+				select 1 as held from document_blocks d
+				where r.to_kind = 'block' and d.node_id = r.to_id
+				limit 1
+			) block_target on true
+			where (r.to_kind in ('artifact', 'block') and (r.to_kind = 'artifact' or block_target.held is not null)) and (
+				  (r.from_kind = 'ask'      and r.from_id in (select id::text from asks      where issue_key = $1))
+				or (r.from_kind = 'comment'  and r.from_id in (select id::text from comments  where issue_key = $1))
+				or (r.from_kind = 'message'  and r.from_id in (select id::text from messages  where issue_key = $1))
+				or (r.from_kind = 'artifact' and r.from_id in (select id::text from artifacts where issue_key = $1))
+			)
+			union
+			select case when r.to_kind = 'block' then split_part(r.to_id, '#', 1) else r.to_id end, 1, 'ask', r.ask_id::text
+		from ask_block_refs r
+		join ask_blocks b on b.ask_id = r.ask_id and b.block_id = r.block_id
+			left join lateral (
+				select 1 as held from document_blocks d
+				where r.to_kind = 'block' and d.node_id = r.to_id
+				limit 1
+			) block_target on true
+		where b.position is not null
+			  and r.ask_id in (select id from asks where issue_key = $1)
+			  and (r.to_kind in ('artifact', 'block') and (r.to_kind = 'artifact' or block_target.held is not null))
+			union
+			select case when r.to_kind = 'block' then split_part(r.to_id, '#', 1) else r.to_id end, c.depth + 1, 'artifact', a.id::text
+			from closure c
+			join artifacts a on a.ref_key = c.ref_key
+			join refs r on r.from_kind = 'artifact' and r.from_id = a.id::text
+			left join lateral (
+				select 1 as held from document_blocks d
+				where r.to_kind = 'block' and d.node_id = r.to_id
+				limit 1
+			) block_target on true
+			where c.depth < 9 and (r.to_kind in ('artifact', 'block') and (r.to_kind = 'artifact' or block_target.held is not null))
+		)
+		select distinct on (c.ref_key) c.ref_key, c.depth, c.via_kind, c.via_id
+		from closure c
+		join artifacts a on a.ref_key = c.ref_key
+		where a.issue_key is distinct from $1
+		order by c.ref_key, c.depth, c.via_kind, c.via_id
+	`
+
+func mainDepthOneQuery(t testing.TB) string {
+	t.Helper()
+	const bound, cut = "c.depth < 9", "c.depth < 1"
+	if held := strings.Count(mainClosureQuery, bound); held != 1 {
+		t.Fatalf("mainClosureQuery holds %q %d times; its cut to depth 1 replaces exactly one", bound, held)
+	}
+	return strings.Replace(mainClosureQuery, bound, cut, 1)
+}
+
+type closureRow struct {
+	refKey  string
+	depth   int
+	viaKind string
+	viaID   string
+}
+
 type closureFixture struct {
 	database          *store.Store
-	firstDocument     string
 	heldBlockDocument string
+	droppedBlock      string
 	comment           string
 }
 
@@ -66,7 +128,7 @@ func newClosureFixture(t *testing.T) closureFixture {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the closure fixture: %v", err)
 	}
-	return closureFixture{database: database, firstDocument: refs["d1"], heldBlockDocument: heldRef, comment: comment}
+	return closureFixture{database: database, heldBlockDocument: heldRef, droppedBlock: droppedRef, comment: comment}
 }
 
 func insertDocumentBlock(t *testing.T, tx pgx.Tx, artifactID, blockID, nodeID string) {
@@ -77,6 +139,27 @@ func insertDocumentBlock(t *testing.T, tx pgx.Tx, artifactID, blockID, nodeID st
 	`, artifactID, blockID, nodeID); err != nil {
 		t.Fatalf("index block %q: %v", nodeID, err)
 	}
+}
+
+func closureStatementRows(t *testing.T, database *store.Store, statement string, args ...any) []closureRow {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), statement, args...)
+	if err != nil {
+		t.Fatalf("run the closure statement: %v", err)
+	}
+	defer rows.Close()
+	var got []closureRow
+	for rows.Next() {
+		var row closureRow
+		if err := rows.Scan(&row.refKey, &row.depth, &row.viaKind, &row.viaID); err != nil {
+			t.Fatalf("scan a closure row: %v", err)
+		}
+		got = append(got, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate the closure rows: %v", err)
+	}
+	return got
 }
 
 func documentMember(t *testing.T, q store.Queryer, refKey string, via model.ReferenceVia) Member {
@@ -93,14 +176,22 @@ func documentMember(t *testing.T, q store.Queryer, refKey string, via model.Refe
 		RefKey: refKey, Depth: 1, Via: via}
 }
 
-func TestTheClosureAnswersTheDocumentsTheIssuesContentLinksTo(t *testing.T) {
+func TestTheClosureAnswersWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
 	fixture := newClosureFixture(t)
-	via := model.ReferenceVia{Kind: "comment", ID: fixture.comment}
-	if diff := issueMembersDiff(t, fixture.database, "CORE-1", map[string]model.ReferenceVia{
-		fixture.firstDocument: via, fixture.heldBlockDocument: via,
-	}); diff != "" {
-		t.Error(diff)
+	wantMembers := requireTheCutAgrees(t, fixture.database, "CORE-1")
+	references, err := Closure(context.Background(), fixture.database.Pool, model.ServerReader, "CORE-1", text.Origins{})
+	if err != nil {
+		t.Fatalf("read the closure: %v", err)
+	}
+	members := references.Members
+	if !reflect.DeepEqual(members, wantMembers) {
+		t.Fatalf("Closure = %#v; want main's rows of depth 1 %#v", members, wantMembers)
+	}
+	for _, member := range members {
+		if member.RefKey == fixture.droppedBlock {
+			t.Errorf("the closure holds %s, whose only citation names a block no current version holds", fixture.droppedBlock)
+		}
 	}
 }
 
@@ -118,8 +209,8 @@ func TestTheReferencesReadLeavesOutALinkFromABlockOfTheIssuesOwnContent(t *testi
 	spec, specRef := createReferenceArtifact(t, tx, "CORE-1", "CORE", "spec")
 	block := specRef + "#b1"
 	insertDocumentBlock(t, tx, spec, "b1", block)
-	insertHiddenFixtureBlockLink(t, tx, spec, "b1", "issue", "CORE-1")
-	insertHiddenFixtureBlockLink(t, tx, spec, "b1", "artifact", specRef)
+	insertReference(t, tx, "block", block, "issue", "CORE-1")
+	insertReference(t, tx, "block", block, "artifact", specRef)
 	outside, _ := createReferenceArtifact(t, tx, "", "CORE", "outside")
 	insertReference(t, tx, "artifact", outside, "issue", "CORE-1")
 	if err := tx.Commit(ctx); err != nil {
@@ -146,7 +237,7 @@ func TestTheReferencesReadLeavesOutALinkFromABlockOfTheIssuesOwnContent(t *testi
 	}
 }
 
-func TestTheReferencesReadLeavesOutAPointerAtAnUndeclaredTypeAndALinkOfAReservedBlock(t *testing.T) {
+func TestTheReferencesReadOutStatementHidesMentionsHeldByABlock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -178,16 +269,22 @@ func TestTheReferencesReadLeavesOutAPointerAtAnUndeclaredTypeAndALinkOfAReserved
 	insertDocumentBlock(t, tx, targetUnlisted, "p1", targetUnlistedRef+"#p1")
 	targetHidden, targetHiddenRef := createReferenceArtifact(t, tx, "", "CORE", "hidden-md")
 
-	for _, link := range []struct{ block, kind, toKind, toID string }{
+	insertReference(t, tx, "artifact", doc, "block", targetListedRef+"#r1")
+	insertReference(t, tx, "artifact", doc, "block", targetUnlistedRef+"#p1")
+	insertReference(t, tx, "artifact", doc, "artifact", targetHiddenRef)
+
+	for _, row := range []struct {
+		block, kind, toKind, toID string
+	}{
 		{"b1", "serves", "block", targetListedRef + "#r1"},
 		{"b2", "serves", "block", targetUnlistedRef + "#p1"},
 		{"b3", "mentions", "artifact", targetHiddenRef},
 	} {
 		if _, err := tx.Exec(ctx, `
-			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
-			values ('artifact', $1::uuid, $2, $3, $4, $5, now(), 1)
-		`, doc, link.block, link.kind, link.toKind, link.toID); err != nil {
-			t.Fatalf("link block %s: %v", link.block, err)
+			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+			values ($1::uuid, $2, $3, $4, $5, $6, 1)
+		`, doc, row.block, docRef+"#"+row.block, row.toKind, row.toID, row.kind); err != nil {
+			t.Fatalf("insert block_refs for %s: %v", row.block, err)
 		}
 	}
 	reserveForAuthor(t, tx, "block", docRef+"#b3")
@@ -213,7 +310,7 @@ func TestTheReferencesReadLeavesOutAPointerAtAnUndeclaredTypeAndALinkOfAReserved
 		relatedSummary("artifact", targetListed, "listed-md", []string{"serves"}, via),
 	}
 	if got := summarize(other.Links); !slices.Equal(got, wantOther) {
-		t.Errorf("another person's links = %v; want %v (the listed pointer alone, with neither the unlisted pointer nor the reserved block's mention)", got, wantOther)
+		t.Errorf("another person's links = %v; want %v (listed pointer alone, with neither the unlisted pointer nor the reserved block's target falling back to mentions)", got, wantOther)
 	}
 
 	author, err := Closure(ctx, database.Pool, recordedReader(t, database.Pool, privateAuthor), "CORE-1", text.Origins{})
@@ -254,12 +351,12 @@ func TestTheClosureProbesDocumentBlocksThroughItsNodeIndex(t *testing.T) {
 	explaintest.NewIndexKeys(fixture.database.Pool).RequireIndexKeyed(t, plan,
 		"document_blocks_node_id", "the closure", explaintest.CondRequired)
 	for _, scan := range explaintest.IndexScans(t, plan) {
-		if scan.Relation == "text_links" && scan.Cond == "" {
-			t.Errorf("the closure reads %s with no index condition, so it reads every row of text_links:\n%s", scan, plan)
+		if scan.Relation == "refs" && scan.Cond == "" {
+			t.Errorf("the closure reads %s with no index condition, so it reads every refs row:\n%s", scan, plan)
 		}
 	}
-	if explaintest.SeqScansRelation(t, plan, "text_links") {
-		t.Errorf("the closure reads text_links whole:\n%s", plan)
+	if explaintest.SeqScansRelation(t, plan, "refs") {
+		t.Errorf("the closure reads refs whole:\n%s", plan)
 	}
 }
 
@@ -278,12 +375,16 @@ func TestTheOutStatementResolvesOnlyALinkToABlockAsABlock(t *testing.T) {
 	var links, blockLinks float64
 	if err := fixture.database.Pool.QueryRow(ctx, `
 		with sources (kind, id) as (
-			select 'artifact', a.id from artifacts a where a.issue_key = $1
-			union all select 'comment', x.id from comments x where x.issue_key = $1
-			union all select 'ask', x.id from asks x where x.issue_key = $1
+			select 'artifact', a.id::text from artifacts a where a.issue_key = $1
+			union all select 'comment', x.id::text from comments x where x.issue_key = $1
+			union all select 'message', x.id::text from messages x where x.issue_key = $1
+			union all select 'ask', x.id::text from asks x where x.issue_key = $1
+		), held (to_kind) as (
+			select r.to_kind from sources s join refs r on r.from_kind = s.kind and r.from_id = s.id
+			union all select r.to_kind from artifacts a join block_refs r on r.artifact_id = a.id where a.issue_key = $1
+			union all select r.to_kind from asks x join ask_block_refs r on r.ask_id = x.id where x.issue_key = $1
 		)
-		select count(*), count(*) filter (where l.to_kind = 'block') from sources s
-		join text_links l on l.from_kind = s.kind and l.from_id = s.id`, fixture.issue).Scan(&links, &blockLinks); err != nil {
+		select count(*), count(*) filter (where to_kind = 'block') from held`, fixture.issue).Scan(&links, &blockLinks); err != nil {
 		t.Fatalf("count the links of %s's own content: %v", fixture.issue, err)
 	}
 	if blockLinks == 0 || links < blockLinks+10 {
@@ -347,16 +448,17 @@ func TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex(t *testing.T)
 	in := explaintest.Statement{SQL: recorder.statements[1].sql, Args: recorder.statements[1].args}
 	keys := explaintest.NewIndexKeys(fixture.database.Pool)
 	for _, table := range linkTables {
-		index := blockRangeIndexes[table]
-		var key, collation string
-		if err := fixture.database.Pool.QueryRow(ctx, `
-			select pg_get_indexdef(c.oid, 2, true), coalesce((select l.collname from pg_collation l where l.oid = i.indcollation[1]), '')
-			from pg_index i join pg_class c on c.oid = i.indexrelid where c.relname = $1`,
-			index).Scan(&key, &collation); err != nil {
-			t.Fatalf("read the second key column of %s: %v", index, err)
-		}
-		if key != "to_id" || collation != "C" {
-			t.Errorf("%s keys %s in collation %q as its second column, not to_id in \"C\"", index, key, collation)
+		for _, index := range blockRangeIndexes[table] {
+			var key, collation string
+			if err := fixture.database.Pool.QueryRow(ctx, `
+				select pg_get_indexdef(c.oid, 2, true), coalesce((select l.collname from pg_collation l where l.oid = i.indcollation[1]), '')
+				from pg_index i join pg_class c on c.oid = i.indexrelid where c.relname = $1`,
+				index).Scan(&key, &collation); err != nil {
+				t.Fatalf("read the second key column of %s: %v", index, err)
+			}
+			if key != "to_id" || collation != "C" {
+				t.Errorf("%s keys %s in collation %q as its second column, not to_id in \"C\"", index, key, collation)
+			}
 		}
 	}
 	for _, mode := range explaintest.PlanCacheModes {
@@ -377,7 +479,7 @@ func TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex(t *testing.T)
 					name, index, cond = name+" through "+nodes[child].String(), nodes[child].Index, nodes[child].IndexCond
 				}
 			}
-			if blockRangeIndexes[node.Relation] == index && explaintest.CondNamesFirstKey(cond, keys.FirstKey(t, index)) &&
+			if slices.Contains(blockRangeIndexes[node.Relation], index) && explaintest.CondNamesFirstKey(cond, keys.FirstKey(t, index)) &&
 				rangeLow.MatchString(cond) && rangeHigh.MatchString(cond) {
 				continue
 			}
@@ -397,7 +499,7 @@ func TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex(t *testing.T)
 }
 
 var (
-	blockRangeIndexes = map[string]string{"text_links": "text_links_to"}
+	blockRangeIndexes = map[string][]string{TextLinksCopy: {"text_links_to"}}
 	rangeLow          = regexp.MustCompile(`\bto_id\)?(?:::text)? >= (?:g(?:_\d+)?\.low\b|"\*SELECT\* \d+"\.)`)
 	rangeHigh         = regexp.MustCompile(`\bto_id\)?(?:::text)? < (?:g(?:_\d+)?\.high\b|"\*SELECT\* \d+"\.)`)
 )
@@ -444,7 +546,7 @@ func memberLines(members []Member) []string {
 	return lines
 }
 
-func membersDiff(members, want []Member, wantName string) string {
+func membersDiff(members, want []Member, wantName string) (string, []Member) {
 	got := slices.Clone(members)
 	sort.Slice(got, func(left, right int) bool { return got[left].RefKey < got[right].RefKey })
 	var problems []string
@@ -456,7 +558,7 @@ func membersDiff(members, want []Member, wantName string) string {
 		problems = append(problems, fmt.Sprintf("%d members against the %d %s: %s",
 			len(got), len(want), wantName, lineDiff(memberLines(got), memberLines(want))))
 	}
-	return strings.Join(problems, "; ")
+	return strings.Join(problems, "; "), got
 }
 
 func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
@@ -464,11 +566,11 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 	fixture := newOneHopFixture(t)
 	ctx := context.Background()
 	sizes := fixture.sizes(t)
-	bound := sizes.out + sizes.in
+	bound := sizes.out + sizes.in + sizes.held
 	scale := sizes.own + sizes.out + sizes.in + len(fixture.links) + len(fixture.linkedFrom)
-	t.Logf("R = %d: %d rows out of the issue's own content and %d rows into it; "+
+	t.Logf("R = %d: %d rows out of the issue's own content, %d rows into it, %d mentions a block holds; "+
 		"count two's bound is 20 × %d (%d own nodes, the rows out and in, and %d rows of links and linked_from)",
-		bound, sizes.out, sizes.in, scale, sizes.own, len(fixture.links)+len(fixture.linkedFrom))
+		bound, sizes.out, sizes.in, sizes.held, scale, sizes.own, len(fixture.links)+len(fixture.linkedFrom))
 
 	tx, err := fixture.database.Pool.Begin(ctx)
 	if err != nil {
@@ -485,11 +587,6 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 		t.Logf("Closure answered in %s", took.Round(time.Millisecond))
 	}
 	fixture.checkAnswer(t, references)
-	for _, refKey := range fixture.reached {
-		if !slices.ContainsFunc(references.Members, func(member Member) bool { return member.RefKey == refKey }) {
-			t.Errorf("the members hold no %s, a document of the first layer, each of which the issue's own content links to", refKey)
-		}
-	}
 
 	statements := recorder.statements
 	for index, statement := range statements {
@@ -513,6 +610,7 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 
 	keys := explaintest.NewIndexKeys(fixture.database.Pool)
 	var readTables []string
+	outNodeRows := -1.0
 	for _, setting := range []struct {
 		name string
 		set  []string
@@ -533,6 +631,9 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 				setting.name, index+1, counts.linkRows, counts.nodeRows, len(counts.unkeyed))
 			for _, unkeyed := range counts.unkeyed {
 				t.Errorf("count three, under %s, statement %d: %s", setting.name, index+1, unkeyed)
+			}
+			if index == 0 && setting.set == nil {
+				outNodeRows = counts.nodeRows
 			}
 			total.add(counts)
 		}
@@ -562,20 +663,90 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 			t.Errorf("the fixture's %s holds %d rows, which a recorded statement reads; every such table holds %d or more", relation, held, oneHopMinimumRows)
 		}
 	}
+
+	if diff, _ := depthOneDiff(t, fixture.database, fixture.issue, fixture.reached...); diff != "" {
+		t.Error(diff)
+	}
+
+	mainStatement := recordedStatement{sql: mainClosureQuery, args: []any{fixture.issue}}
+	mainNodeRows := -1.0
+	walked := time.Now()
+	if plan, err := explainAnalyzedWith(t, fixture.database.Pool, untimedAnalyze, mainStatement); err != nil {
+		t.Errorf("control: mainClosureQuery's counts are not read: its explain failed: %v", err)
+	} else {
+		counts := countPlan(t, keys, plan)
+		mainNodeRows = counts.nodeRows
+		t.Logf("mainClosureQuery, under the default settings and no bound (%s): count one %.2f rows of the link tables, count two %.2f rows of plan nodes, count three %d unkeyed reads",
+			time.Since(walked).Round(time.Millisecond), counts.linkRows, counts.nodeRows, len(counts.unkeyed))
+	}
+	if mainNodeRows < 0 || outNodeRows < 0 || mainNodeRows < 10*outNodeRows {
+		t.Errorf("control: main's statement's plan nodes read %.2f rows, not ten times the out statement's %.2f (-1: not read): the fixture is not as hard as the real graph",
+			mainNodeRows, outNodeRows)
+	} else {
+		t.Logf("control: main's statement read %.2f rows of plan nodes, ten times or more the out statement's %.2f", mainNodeRows, outNodeRows)
+	}
 }
 
-func issueMembersDiff(t *testing.T, database *store.Store, issueKey string, vias map[string]model.ReferenceVia) string {
+func mainsDepthOneMembers(t *testing.T, database *store.Store, issueKey string) []Member {
 	t.Helper()
-	want := make([]Member, 0, len(vias))
-	for refKey, via := range vias {
-		want = append(want, documentMember(t, database.Pool, refKey, via))
+	rows := closureStatementRows(t, database, mainDepthOneQuery(t), issueKey)
+	for _, row := range rows {
+		if row.depth != 1 {
+			t.Fatalf("mainDepthOneQuery answered %+v for %s, a row of depth %d", row, issueKey, row.depth)
+		}
 	}
-	sort.Slice(want, func(left, right int) bool { return want[left].RefKey < want[right].RefKey })
+	return depthOneMembers(t, database, rows)
+}
+
+func depthOneMembers(t *testing.T, database *store.Store, rows []closureRow) []Member {
+	t.Helper()
+	members := []Member{}
+	for _, row := range rows {
+		if row.depth == 1 {
+			members = append(members, documentMember(t, database.Pool, row.refKey, model.ReferenceVia{Kind: row.viaKind, ID: row.viaID}))
+		}
+	}
+	sort.Slice(members, func(left, right int) bool { return members[left].RefKey < members[right].RefKey })
+	return members
+}
+
+func requireTheCutAgrees(t *testing.T, database *store.Store, issueKey string) []Member {
+	t.Helper()
+	walk := closureStatementRows(t, database, mainClosureQuery, issueKey)
+	if !slices.ContainsFunc(walk, func(row closureRow) bool { return row.depth > 1 }) {
+		t.Fatalf("main's walk answers no row past depth 1 for %s, so the cut has nothing to leave out; its rows: %+v", issueKey, walk)
+	}
+	want := depthOneMembers(t, database, walk)
+	if len(want) == 0 {
+		t.Fatalf("main's walk answers no row of depth 1 for %s, so the cut has nothing to keep; its rows: %+v", issueKey, walk)
+	}
+	if cut := mainsDepthOneMembers(t, database, issueKey); !reflect.DeepEqual(cut, want) {
+		t.Fatalf("mainDepthOneQuery answers %+v for %s; main's walk answers %+v at depth 1", cut, issueKey, want)
+	}
+	return want
+}
+
+func depthOneDiff(t *testing.T, database *store.Store, issueKey string, reached ...string) (string, []Member) {
+	t.Helper()
+	want := mainsDepthOneMembers(t, database, issueKey)
+	for _, refKey := range reached {
+		if !slices.ContainsFunc(want, func(member Member) bool { return member.RefKey == refKey }) {
+			t.Fatalf("main's statement answers %s at no depth 1 for %s, so the fixture decides nothing; its rows of depth 1: %v", refKey, issueKey, want)
+		}
+	}
 	references, err := Closure(context.Background(), database.Pool, model.ServerReader, issueKey, text.Origins{})
 	if err != nil {
 		t.Fatalf("read %s's references: %v", issueKey, err)
 	}
-	return membersDiff(references.Members, want, "documents its content links to")
+	return membersDiff(references.Members, want, "rows of depth 1 of main's statement")
+}
+
+func memberOf(members []Member, refKey string) (Member, bool) {
+	index := slices.IndexFunc(members, func(member Member) bool { return member.RefKey == refKey })
+	if index < 0 {
+		return Member{}, false
+	}
+	return members[index], true
 }
 
 func insertItemWithID(t *testing.T, tx pgx.Tx, kind ItemKind, id, issueKey string) {
@@ -591,7 +762,7 @@ func insertItemWithID(t *testing.T, tx pgx.Tx, kind ItemKind, id, issueKey strin
 	}
 }
 
-func TestTheReferencesReadAnswersADocumentOnceByTheLowestOfItsNearEnds(t *testing.T) {
+func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 	t.Parallel()
 	t.Run("many vias at one depth", func(t *testing.T) {
 		database := storetest.Open(t)
@@ -615,7 +786,7 @@ func TestTheReferencesReadAnswersADocumentOnceByTheLowestOfItsNearEnds(t *testin
 			kind ItemKind
 			id   string
 		}{
-			{ItemComment, "99999999-0000-4000-8000-000000000004"},
+			{ItemMessage, "99999999-0000-4000-8000-000000000004"},
 			{ItemAsk, "33333333-0000-4000-8000-000000000005"},
 			{ItemComment, "11111111-0000-4000-8000-000000000006"},
 		} {
@@ -636,12 +807,18 @@ func TestTheReferencesReadAnswersADocumentOnceByTheLowestOfItsNearEnds(t *testin
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatalf("commit the fixture: %v", err)
 		}
-		if diff := issueMembersDiff(t, database, "CORE-1", map[string]model.ReferenceVia{
+		diff, got := depthOneDiff(t, database, "CORE-1", byCommentsRef, byItemsRef, byDocumentRef)
+		if diff != "" {
+			t.Error(diff)
+		}
+		for refKey, via := range map[string]model.ReferenceVia{
 			byCommentsRef: {Kind: "comment", ID: "55555555-0000-4000-8000-000000000002"},
 			byItemsRef:    {Kind: "ask", ID: "33333333-0000-4000-8000-000000000005"},
 			byDocumentRef: {Kind: "artifact", ID: spec},
-		}); diff != "" {
-			t.Error(diff)
+		} {
+			if member, found := memberOf(got, refKey); !found || member.Via != via {
+				t.Errorf("the member %s is %+v (found %t); want it via %s %s, the lowest of its near ends", refKey, member, found, via.Kind, via.ID)
+			}
 		}
 	})
 
@@ -667,8 +844,12 @@ func TestTheReferencesReadAnswersADocumentOnceByTheLowestOfItsNearEnds(t *testin
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatalf("commit the fixture: %v", err)
 		}
-		if diff := issueMembersDiff(t, database, "CORE-1", map[string]model.ReferenceVia{heldRef: {Kind: "comment", ID: comment}}); diff != "" {
+		diff, got := depthOneDiff(t, database, "CORE-1", heldRef)
+		if diff != "" {
 			t.Error(diff)
+		}
+		if _, found := memberOf(got, droppedRef); found {
+			t.Errorf("%s is a member, though the only link to it names a block no current version holds", droppedRef)
 		}
 	})
 
@@ -684,14 +865,18 @@ func TestTheReferencesReadAnswersADocumentOnceByTheLowestOfItsNearEnds(t *testin
 		createReferenceIssue(t, tx, "CORE-1", "CORE")
 		_, far := createReferenceArtifact(t, tx, "", "CORE", "far-md")
 		reached := map[string]string{}
-		for _, source := range []string{"comment", "comment-block", "question", "part", "document"} {
+		for _, source := range []string{"comment", "comment-block", "message", "question", "part", "document"} {
 			id, refKey := createReferenceArtifact(t, tx, "", "CORE", "by-"+source+"-md")
 			insertReference(t, tx, "artifact", id, "artifact", far)
 			reached[source] = refKey
 		}
 		comment := createReferenceComment(t, tx, "CORE-1")
 		insertReference(t, tx, "comment", comment, "artifact", reached["comment"])
-		indexed := insertIndexedItem(t, tx, ItemComment, "CORE-1", "Intro.\n\nSee dispatch://CORE/artifact/by-comment-block-md.")
+		insertIndexedItem(t, tx, ItemComment, "CORE-1", "Intro.\n\nSee dispatch://CORE/artifact/by-comment-block-md.")
+		const message = "77777777-0000-4000-8000-000000000001"
+		insertItemWithID(t, tx, ItemMessage, message, "CORE-1")
+		insertReference(t, tx, "message", message, "artifact", reached["message"])
+		insertReference(t, tx, "comment", message, "artifact", reached["message"])
 		question := insertAsk(t, tx, "CORE-1", "Ship dispatch://CORE/artifact/by-question-md first?", model.AskOption{Label: "Yes"})
 		mentions := NewReader(ctx, tx, question.Author, "ask", question.ID, testOrigins).Mentions(question.Question)
 		if _, err := replaceRefs(ctx, tx, "ask", question.ID, text.Refs(mentions), nil, false); err != nil {
@@ -706,13 +891,12 @@ func TestTheReferencesReadAnswersADocumentOnceByTheLowestOfItsNearEnds(t *testin
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatalf("commit the fixture: %v", err)
 		}
-		if diff := issueMembersDiff(t, database, "CORE-1", map[string]model.ReferenceVia{
-			reached["comment"]:       {Kind: "comment", ID: comment},
-			reached["comment-block"]: {Kind: "comment", ID: indexed},
-			reached["question"]:      {Kind: "ask", ID: question.ID},
-			reached["part"]:          {Kind: "ask", ID: part.ID},
-			reached["document"]:      {Kind: "artifact", ID: spec},
-		}); diff != "" {
+		refKeys := make([]string, 0, len(reached))
+		for _, refKey := range reached {
+			refKeys = append(refKeys, refKey)
+		}
+		slices.Sort(refKeys)
+		if diff, _ := depthOneDiff(t, database, "CORE-1", refKeys...); diff != "" {
 			t.Error(diff)
 		}
 	})
@@ -749,8 +933,14 @@ func TestTheReferencesReadAnswersADocumentOnceByTheLowestOfItsNearEnds(t *testin
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatalf("commit the fixture: %v", err)
 		}
-		if diff := issueMembersDiff(t, database, "CORE-1", map[string]model.ReferenceVia{reachedRef: {Kind: "comment", ID: comment}}); diff != "" {
+		diff, got := depthOneDiff(t, database, "CORE-1", reachedRef)
+		if diff != "" {
 			t.Error(diff)
+		}
+		for _, refKey := range []string{byAskRef, byCommentRef} {
+			if _, found := memberOf(got, refKey); found {
+				t.Errorf("%s is a member, though only an item the issue's document owns links to it", refKey)
+			}
 		}
 	})
 
@@ -774,8 +964,12 @@ func TestTheReferencesReadAnswersADocumentOnceByTheLowestOfItsNearEnds(t *testin
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatalf("commit the fixture: %v", err)
 		}
-		if diff := issueMembersDiff(t, database, "CORE-1", map[string]model.ReferenceVia{reachedRef: {Kind: "comment", ID: comment}}); diff != "" {
+		diff, got := depthOneDiff(t, database, "CORE-1", reachedRef)
+		if diff != "" {
 			t.Error(diff)
+		}
+		if _, found := memberOf(got, specRef); found {
+			t.Errorf("%s, the issue's own document, is a member", specRef)
 		}
 	})
 
@@ -786,14 +980,15 @@ func TestTheReferencesReadAnswersADocumentOnceByTheLowestOfItsNearEnds(t *testin
 				// Not parallel: run in parallel, each chunk queues for a slot behind the binary's other tests, and that queue counts as this case's time.
 				database := storetest.Open(t)
 				graphs := loadRandomGraphs(t, database, first, first+chunk)
+				requireTheCutAgrees(t, database, graphs[0].issue)
 				var differ []string
 				for _, graph := range graphs {
-					if diff := issueMembersDiff(t, database, graph.issue, graph.vias); diff != "" {
+					if diff, _ := depthOneDiff(t, database, graph.issue, graph.reached); diff != "" {
 						differ = append(differ, graph.issue+": "+diff)
 					}
 				}
 				if len(differ) > 0 {
-					t.Errorf("%d of %d random graphs answer other members than the documents their content links to; the first:\n%s",
+					t.Errorf("%d of %d random graphs answer other members than main's rows of depth 1; the first:\n%s",
 						len(differ), len(graphs), strings.Join(differ[:min(3, len(differ))], "\n"))
 				}
 			})
@@ -833,6 +1028,7 @@ func TestTheReferencesReadListsTheIssueOfARetiredDocumentOnce(t *testing.T) {
 	insertReference(t, tx, "comment", comment, "artifact", decisionsKey)
 	insertReference(t, tx, "artifact", decisions, "issue", "CORE-1")
 	insertReference(t, tx, "artifact", notes, "issue", "CORE-1")
+	stateTheLinks(t, tx)
 
 	references, err := Closure(ctx, tx, model.ServerReader, "CORE-1", text.Origins{})
 	if err != nil {
@@ -885,20 +1081,16 @@ func TestTheReferencesReadListsTheIssueOfARetiredDocumentOnce(t *testing.T) {
 	}
 }
 
-type randomGraph struct {
-	issue string
-	vias  map[string]model.ReferenceVia
-}
+type randomGraph struct{ issue, reached string }
 
 func loadRandomGraphs(t *testing.T, database *store.Store, first, end int) []randomGraph {
 	t.Helper()
-	at := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
 	rows := map[string][][]any{}
 	written := map[[4]string]bool{}
 	ref := func(fromKind, fromID, toKind, toID string) {
 		if key := [4]string{fromKind, fromID, toKind, toID}; !written[key] {
 			written[key] = true
-			rows["text_links"] = append(rows["text_links"], []any{fromKind, fromID, "", "mentions", toKind, toID, at})
+			rows["refs"] = append(rows["refs"], []any{fromKind, fromID, toKind, toID})
 		}
 	}
 	graphs := make([]randomGraph, 0, end-first)
@@ -919,17 +1111,7 @@ func loadRandomGraphs(t *testing.T, database *store.Store, first, end int) []ran
 				refKeys[index] = issueKey + "/" + slug
 			}
 			rows["artifacts"] = append(rows["artifacts"], []any{ids[index].String(), owner, "RAND", slug, slug, "doc", edgesFixtureActor, refKeys[index]})
-			rows["document_blocks"] = append(rows["document_blocks"], []any{ids[index].String(), "b1", refKeys[index] + "#b1", "paragraph", "sha", slug, 1, at})
-		}
-		vias := map[string]model.ReferenceVia{}
-		cite := func(from model.ReferenceVia, to int, kind, toID string) {
-			ref(from.Kind, from.ID, kind, toID)
-			if to < 2 || toID == refKeys[to]+"#b9" {
-				return
-			}
-			if via, reached := vias[refKeys[to]]; !reached || viaBefore(from, via) {
-				vias[refKeys[to]] = from
-			}
+			rows["document_blocks"] = append(rows["document_blocks"], []any{ids[index].String(), "b1", refKeys[index] + "#b1", "paragraph", "sha", slug, 1, time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)})
 		}
 		target := func(index int) (string, string) {
 			switch choice := random.IntN(10); {
@@ -948,24 +1130,18 @@ func loadRandomGraphs(t *testing.T, database *store.Store, first, end int) []ran
 					to++
 				}
 				kind, toID := target(to)
-				if index < 2 {
-					cite(model.ReferenceVia{Kind: "artifact", ID: id.String()}, to, kind, toID)
-				} else {
-					ref("artifact", id.String(), kind, toID)
-				}
+				ref("artifact", id.String(), kind, toID)
 			}
 		}
 		comment := seededUUID(random)
 		rows["comments"] = append(rows["comments"], []any{comment.String(), issueKey, edgesFixtureActor, "cites"})
-		commentVia := model.ReferenceVia{Kind: "comment", ID: comment.String()}
-		cited := 2 + random.IntN(len(ids)-2)
-		cite(commentVia, cited, "artifact", refKeys[cited])
+		reached := 2 + random.IntN(len(ids)-2)
+		ref("comment", comment.String(), "artifact", refKeys[reached])
 		for range random.IntN(4) {
-			to := random.IntN(len(ids))
-			kind, toID := target(to)
-			cite(commentVia, to, kind, toID)
+			kind, toID := target(random.IntN(len(ids)))
+			ref("comment", comment.String(), kind, toID)
 		}
-		graphs = append(graphs, randomGraph{issue: issueKey, vias: vias})
+		graphs = append(graphs, randomGraph{issue: issueKey, reached: refKeys[reached]})
 	}
 	loadFixture(t, database.Pool, []copyTable{
 		{"projects", []string{"key", "name", "default_assignee"}},
@@ -973,7 +1149,7 @@ func loadRandomGraphs(t *testing.T, database *store.Store, first, end int) []ran
 		{"artifacts", []string{"id", "issue_key", "project_key", "slug", "name", "kind", "created_by", "ref_key"}},
 		{"document_blocks", []string{"artifact_id", "block_id", "node_id", "type", "text_sha256", "excerpt", "changed_version", "changed_at"}},
 		{"comments", []string{"id", "issue_key", "author", "body"}},
-		{"text_links", []string{"from_kind", "from_id", "block_id", "kind", "to_kind", "to_id", "created_at"}},
+		{"refs", []string{"from_kind", "from_id", "to_kind", "to_id"}},
 	}, rows)
 	return graphs
 }

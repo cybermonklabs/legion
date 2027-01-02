@@ -62,6 +62,10 @@ func (*serviceSeams) runAfterSettleReconcile(string) {}
 
 func (*serviceSeams) runAfterSettleItemsCounted() {}
 
+func (*serviceSeams) runAfterExcerptRead(string) {}
+
+func (*serviceSeams) runAfterExcerptLock(string) {}
+
 func (*serviceSeams) runBeforeIndexCheck(string) {}
 
 func (*serviceSeams) runAfterLiveChange() {}

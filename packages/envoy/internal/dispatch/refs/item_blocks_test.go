@@ -30,7 +30,9 @@ func indexItemAsAWriteDoes(t *testing.T, tx pgx.Tx, kind ItemKind, itemID, body 
 	}
 }
 
-var baseMessageTables = itemTables{items: "messages", blocks: "message_blocks", item: "message_id", state: "message_block_state"}
+var baseMessageTables = itemTables{items: "messages", blocks: "message_blocks", item: "message_id", state: "message_block_state", refs: "message_block_refs"}
+
+func oldLinkTable(kind ItemKind) string { return string(kind) + "_block_refs" }
 
 func testTables(t testing.TB, kind ItemKind) itemTables {
 	t.Helper()
@@ -68,8 +70,11 @@ func indexBaseMessageAsAWriteDid(t *testing.T, tx pgx.Tx, itemID, body string, o
 	if err := storetest.IndexBaseMessage(ctx, tx, itemID, at, origins, mentions...); err != nil {
 		t.Fatal(err)
 	}
+	toKinds, toIDs := refTargets(text.Refs(located))
+	for index, toKind := range toKinds {
+		insertReference(t, tx, string(ItemMessage), itemID, toKind, toIDs[index])
+	}
 }
-
 func TestItemBlockPairsStartAtTheBlockHoldingEachMention(t *testing.T) {
 	t.Parallel()
 	body := "Intro cites dispatch://CORE-1 and dispatch://CORE-1 again.\n\n" +

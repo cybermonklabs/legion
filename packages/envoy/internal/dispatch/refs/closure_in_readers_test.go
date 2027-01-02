@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -130,10 +129,14 @@ func TestTheReferencesReadListsALinkIntoAnOwnBlockToEachReaderWhoMayReadIt(t *te
 		}
 	}
 	blockLink := func(kind ItemKind, issue string, target ownBlockTarget) (id, node string) {
+		tables, err := kind.tables()
+		if err != nil {
+			t.Fatal(err)
+		}
 		id = item(kind, issue)
 		node = itemBlock(kind, id, "b1", 0, false)
-		if _, err := tx.Exec(ctx, `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-			values ($1, $2::uuid, 'b1', 'mentions', $3, $4, now())`, string(kind), id, graphstore.StoredLinkKind(target.kind), target.node); err != nil {
+		if _, err := tx.Exec(ctx, `insert into `+oldLinkTable(kind)+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind)
+			values ($1::uuid, 'b1', $2, $3, $4, 'mentions')`, id, node, target.kind, target.node); err != nil {
 			t.Fatalf("link the %s %s to %s: %v", kind, id, target.name, err)
 		}
 		return id, node
@@ -143,9 +146,9 @@ func TestTheReferencesReadListsALinkIntoAnOwnBlockToEachReaderWhoMayReadIt(t *te
 		slug := "citing-" + string(rune('a'+number))
 		document, documentKey := createReferenceArtifact(t, tx, "", "CITE", slug)
 		insertDocumentBlock(t, tx, document, "c1", documentKey+"#c1")
-		insertHiddenFixtureBlockLink(t, tx, document, "c1", target.kind, target.node)
+		insertHiddenFixtureBlockLink(t, tx, document, "c1", documentKey+"#c1", target.kind, target.node)
 		expect("a document's link to "+target.name, "artifact", document, target.via, target.audience)
-		for _, kind := range []ItemKind{ItemAsk, ItemComment} {
+		for _, kind := range itemKinds {
 			id, _ := blockLink(kind, "CITE-1", target)
 			expect("the "+string(kind)+"'s link to "+target.name, string(kind), id, target.via, target.audience)
 		}
@@ -175,6 +178,7 @@ func TestTheReferencesReadListsALinkIntoAnOwnBlockToEachReaderWhoMayReadIt(t *te
 		expect("the issue's own former message's mention of "+target.name, "comment", ownMoved, target.via, seenByNobody)
 	}
 
+	stateTheLinks(t, tx)
 	for at, reader := range readers {
 		var got []string
 		for _, row := range referencesOf(t, tx, reader.who).LinkedFrom {

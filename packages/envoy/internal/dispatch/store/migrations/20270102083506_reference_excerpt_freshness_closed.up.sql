@@ -1,9 +1,3 @@
--- 20270102083506_reference_excerpt_freshness_closed.up.sql: reference_excerpt_freshness takes no new value.
---
--- The passage of a link comes from the first block that has it, so no excerpt is owed here any more.
-set local lock_timeout = '500ms';
-
-create trigger old_links_closed before insert or update of
-    artifact_id, version
-  on public.reference_excerpt_freshness for each row execute function public.old_links_closed();
-alter table public.reference_excerpt_freshness enable always trigger old_links_closed;
+-- replaces: 20270102083506_reference_excerpt_freshness_closed.up.sql sha256:a681cbf350915f98b95033798e1702b5a507e002f24c077ca7f1b13fc046dcae
+-- Taken back before it ran in production. A database that ran the first text keeps what it did.
+select 1;

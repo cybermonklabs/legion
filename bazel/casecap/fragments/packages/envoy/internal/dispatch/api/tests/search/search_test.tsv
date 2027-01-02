@@ -35,6 +35,7 @@
 ["TestAQueueWriteWithNoEventWakesTheWorker"]	300
 ["TestAReadOnlyTokensSearchStoresItsRecord"]	300
 ["TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee"]	300
+["TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites"]	300
 ["TestARefreshWithNoChangeLeavesTheRowAsItWas"]	300
 ["TestARefreshWithNoChangeReadsNoItem"]	300
 ["TestARouteSearchRecordsTheHandlersTimeAndStatus"]	300

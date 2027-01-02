@@ -1493,7 +1493,7 @@ func TestTheBaseAloneWindowsBothSidesAfterARollback(t *testing.T) {
 	releaseOneEmbeddedBefore(t, roll.database, "message", first)
 	releaseOneEmbeddedBefore(t, roll.database, "message", second)
 	stop(t, base, indexer)
-	if err := storetest.MigrateToMovedPostsCopy(testwait.Context(t), roll.database); err != nil {
+	if err := roll.database.Migrate(testwait.Context(t)); err != nil {
 		t.Fatalf("run release 1's migrations: %v", err)
 	}
 	storetest.CopyMovedPosts(t, roll.database)

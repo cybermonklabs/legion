@@ -1066,7 +1066,7 @@ func PreventionRetractions(ctx context.Context, q store.Queryer, blocks string, 
 // and each asserted constrained_by whose near end is one of them, a requirement held to a
 // constraint. A constrained_by points at a constraint, never at a block, so the one a gone block
 // takes with it starts there. Each retraction is dated at, the version's time, and signed by
-// writer.
+// writer, as the dropped link of a block is.
 //
 // The read is the plan's own (PlanBlocks), through q in the version writer's read phase, and the
 // retractions ride with the facts the pass states for the version's event (BlockIndexing.Stated),

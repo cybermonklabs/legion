@@ -37,8 +37,8 @@ var reportTables = []string{
 	"architecture_snapshots", "components", "component_depends",
 	"artifacts", "artifact_versions", "document_blocks", "document_block_texts",
 	"document_block_versions", "document_indexed_versions", "asks", "ask_followers", "ask_blocks",
-	"ask_block_texts", "ask_block_state", "comments",
-	"comment_blocks", "comment_block_texts", "comment_block_state", "text_links",
+	"ask_block_texts", "ask_block_state", "ask_block_refs", "comments",
+	"comment_blocks", "comment_block_texts", "comment_block_state", "refs", "block_refs", "comment_block_refs",
 	"events", "embeddings", "embedding_queue", "search_term_stats", "search_term_totals",
 	"legion_settings", "legion_observations", "legion_current", "workflow_nodes", "workflow_tuples",
 	"issue_facts", "issue_facts_computed", "issue_filings",
@@ -133,7 +133,8 @@ func (r *seedRun) reportExpertPressCounts(counts map[string]int) error {
 		{"artifacts", s.Documents},
 		{"asks", s.Asks + s.reader.asks()},
 		{"comments", s.Comments + s.Messages + s.reader.comments() + s.reader.directPosts()},
-		{"text_links", s.DocumentBlockRefs + s.AskMentions + s.CommentMentions + s.MessageMentions + 1},
+		{"refs", s.DocumentMentions + s.AskMentions + s.CommentMentions + s.MessageMentions + 1},
+		{"block_refs", s.DocumentBlockRefs},
 		{"events", s.TotalEvents},
 		{"document_blocks", s.DocumentBlocks},
 		{"artifact_versions", s.Versions},
@@ -269,8 +270,7 @@ func (r *seedRun) distributionReadings(deliveries string) []reading {
 			'/' || count(distinct split_part(id, '#', 1)) from items where kind in ` + refs.WindowKinds + ` group by kind order by kind`},
 		{"issues with a repository of their own", `select count(*) || ' of ' || (select count(*) from issues) from issues where repo is not null`},
 		{"graph edges by kind", `select kind || '->' || to_kind || '=' || rows from (
-			select kind, to_kind, count(*) as rows
-			from (select kind, to_kind from graph_ties union all select kind, to_kind from text_links) every_edge group by 1, 2) e order by kind, to_kind`},
+			select kind, to_kind, count(*) as rows from (select kind, to_kind from graph_ties union all select kind, to_kind from text_links) edge group by 1, 2) e order by kind, to_kind`},
 		{"issues advancing a priority", `with recursive ` + priorityMemberTerms + `
 			select 'priorities=' || (select count(*) from priority_nodes where state = '` + prioritystore.StateLive + `') ||
 			       ' relations stated=' || (select count(*) from stated) ||
@@ -317,7 +317,7 @@ func (r *seedRun) distributionReadings(deliveries string) []reading {
 				from counts`},
 			reading{"expert-press blocks per document", `select n || ' blocks=' || count(*)
 				from (select count(*) n from document_blocks group by artifact_id) b group by n order by n`},
-			reading{"expert-press mentions by source", `select from_kind || '=' || count(distinct (from_id, to_kind, to_id)) from text_links group by from_kind order by from_kind`},
+			reading{"expert-press refs by source", `select from_kind || '=' || count(*) from refs group by from_kind order by from_kind`},
 		)
 	}
 	return readings

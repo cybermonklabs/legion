@@ -153,7 +153,7 @@ func TestAMessageCitingAnotherMessageRecordsAReferenceToItsComment(t *testing.T)
 
 	var toKind, toID string
 	if err := database.Pool.QueryRow(context.Background(), `
-		select to_kind, to_id from text_links where from_kind = 'comment' and from_id = $1
+		select to_kind, to_id from refs where from_kind = 'comment' and from_id = $1
 	`, citing.ID).Scan(&toKind, &toID); err != nil {
 		t.Fatalf("read stored reference: %v", err)
 	}

@@ -554,6 +554,7 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 	}
 	var directions, projects [2]string
 	var running sync.WaitGroup
+	var afterCorpus [2]func(*testing.T)
 	for index, writer := range sides {
 		reader := sides[1-index]
 		directions[index] = writer.name + " writes, " + reader.name + " reads"
@@ -577,12 +578,17 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 					requireApprovalCarriedAcrossBuilds(t, writer, reader, project)
 				})
 				t.Run("references", func(t *testing.T) {
-					requireReferencesKeptAcrossBuilds(t, builds, writer, reader, project)
+					afterCorpus[index] = requireReferencesKeptAcrossBuilds(t, builds, writer, reader, project)
 				})
 			})
 		})
 	}
 	running.Wait()
+	for index, requireRebuiltEdges := range afterCorpus {
+		if requireRebuiltEdges != nil {
+			t.Run(directions[index]+" restores edges after rebuild", requireRebuiltEdges)
+		}
+	}
 }
 
 func (m blockManifest) readsLinkedImages() bool {
@@ -1315,8 +1321,8 @@ func documentRefs(t *testing.T, builds *twoBuilds, artifactID string) []string {
 }
 
 func tryDocumentRefs(ctx context.Context, builds *twoBuilds, artifactID string) ([]string, error) {
-	return tryQueryRows(ctx, builds, "read the document's links", `
-		select distinct to_kind || ' ' || to_id from text_links
+	return tryQueryRows(ctx, builds, "read the document's refs", `
+		select to_kind || ' ' || to_id from refs
 		where from_kind = 'artifact' and from_id = $1
 		order by 1
 	`, artifactID)
@@ -1333,8 +1339,8 @@ func documentBlockEdges(t *testing.T, builds *twoBuilds, artifactID string) []st
 
 func tryDocumentBlockEdges(ctx context.Context, builds *twoBuilds, artifactID string) ([]string, error) {
 	return tryQueryRows(ctx, builds, "read the document's block edges", `
-		select to_kind || ' ' || to_id from text_links
-		where from_kind = 'artifact' and from_id = $1 and block_id <> ''
+		select to_kind || ' ' || to_id from block_refs
+		where artifact_id = $1::uuid
 		order by 1
 	`, artifactID)
 }
@@ -1390,29 +1396,39 @@ func waitForNoOwnerOwedWindows(t *testing.T, db *store.Store) {
 	waitForBlockIndex(t, db, "the head's block index to owe no owner blocks or windows", `select `+noOwnerOwedWindows)
 }
 
-func requireReferencesKeptAcrossBuilds(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) {
+func requireReferencesKeptAcrossBuilds(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) func(*testing.T) {
 	shared, writerOnly := referencesMarkdown(t, writer.fixtures, reader.fixtures)
-	_, artifactID := createDocument(t, writer.process, project, "Every reference form", shared)
+	key, artifactID := createDocument(t, writer.process, project, "Every reference form", shared)
 	written := documentRefs(t, builds, artifactID)
 	if len(written) == 0 {
-		t.Fatalf("the %s wrote no links for the body holding every reference form of its text/testdata", writer.name)
+		t.Fatalf("the %s wrote no refs rows for the body holding every reference form of its text/testdata", writer.name)
 	}
 	apart := hrefsReadApart(t, writer, reader)
 	appendParagraph(t, reader.process, artifactID, "Rewritten on the "+reader.name+".")
 	requireRefsKept(t, documentRefs(t, builds, artifactID), written, apart, "after the "+reader.name+" rewrote the body", writer.name, reader)
 	var rewritten documentEdgesWritten
+	var triggers formsTriggerDocuments
 	if writerOnly != "" {
 		rewritten = rewriteWriterOnlyReferences(t, builds, writer, reader, project, writerOnly)
+		if reader.process == builds.previous() && readsTabAddresses(t, writer.fixtures) && !readsTabAddresses(t, reader.fixtures) {
+			triggers = seedFormsTriggerDocuments(t, builds, writer, reader, project, key)
+		}
 	}
 	waitForSettlementOwed(t, builds.database, artifactID, false)
 	awaitReferencesSettled(t, builds, artifactID)
 	dropped := requireRefsKept(t, documentRefs(t, builds, artifactID), written, apart, "after the "+reader.name+"'s rewrite settled", writer.name, reader)
-	t.Logf("%d of the %d links the %s wrote survived the %s's rewrite", len(written)-len(dropped), len(written), writer.name, reader.name)
+	t.Logf("%d of the %d refs rows the %s wrote survived the %s's rewrite", len(written)-len(dropped), len(written), writer.name, reader.name)
 	if writerOnly == "" {
 		t.Logf("the %s's tables hold every reference form of the %s's: no body of forms only the %s reads", reader.name, writer.name, writer.name)
-		return
+		return nil
 	}
 	requireWriterOnlyReferencesBack(t, builds, writer, reader, rewritten)
+	if triggers.versionOwed.id == "" {
+		return nil
+	}
+	return func(t *testing.T) {
+		requireEachTriggerOwesTheDocument(t, builds, writer, reader, triggers)
+	}
 }
 
 func rewriteWriterOnlyReferences(t *testing.T, builds *twoBuilds, writer, reader documentSide, project, markdown string) documentEdgesWritten {
@@ -1430,7 +1446,7 @@ func requireWriterOnlyReferencesBack(t *testing.T, builds *twoBuilds, writer, re
 	artifactID, written, writtenBlocks := rewrite.id, rewrite.refs, rewrite.blocks
 	waitForSettlementOwed(t, builds.database, artifactID, false)
 	reading := testwait.ReadingContext(t)
-	wakeTwoBuildBlockIndexUntil(t, builds.database, fmt.Sprintf("all %d links and %d block edges the %s wrote of the forms only it reads to be back after the %s's rewrite",
+	wakeTwoBuildBlockIndexUntil(t, builds.database, fmt.Sprintf("all %d refs rows and %d block edges the %s wrote of the forms only it reads to be back after the %s's rewrite",
 		len(written), len(writtenBlocks), writer.name, reader.name), func() (string, bool) {
 		got, err := tryDocumentRefs(reading, builds, artifactID)
 		if err != nil {
@@ -1444,17 +1460,177 @@ func requireWriterOnlyReferencesBack(t *testing.T, builds *twoBuilds, writer, re
 		if len(lost) == 0 && len(added) == 0 && slices.Equal(blocks, writtenBlocks) {
 			return "all back", true
 		}
-		return fmt.Sprintf("its links lack %d of the %d the %s wrote\n%s\nand hold %d rows of kinds the %s wrote that it did not write\n%s\nall rows now:\n%s\nits blocks hold the edges\n%s\nwhere the %s wrote\n%s",
+		return fmt.Sprintf("its refs rows lack %d of the %d the %s wrote\n%s\nand hold %d rows of kinds the %s wrote that it did not write\n%s\nall rows now:\n%s\nits blocks hold the edges\n%s\nwhere the %s wrote\n%s",
 			len(lost), len(written), writer.name, refRowsText(lost),
 			len(added), writer.name, refRowsText(added), refRowsText(got), refRowsText(blocks), writer.name, refRowsText(writtenBlocks)), false
 	})
-	t.Logf("all %d links and %d block edges the %s wrote of the forms only it reads were back after the %s's rewrite",
+	t.Logf("all %d refs rows and %d block edges the %s wrote of the forms only it reads were back after the %s's rewrite",
 		len(written), len(writtenBlocks), writer.name, reader.name)
+}
+
+func readsTabAddresses(t *testing.T, fixtures string) bool {
+	t.Helper()
+	for _, row := range readReferenceTables(t, fixtures).texts {
+		if strings.Contains(row.Body, "dispatch://CORE-45/plan") {
+			return true
+		}
+	}
+	return false
+}
+
+func formsOnlyMarkdown(key string) string {
+	return "# Forms only the writer reads\n\nThe plan: dispatch://" + key + "/plan.\n\nThe verification: dispatch://" + key + "/verification.\n"
+}
+
+func issueTwiceMarkdown(key string) string {
+	return "# The issue twice\n\nThe issue is " + key + ".\n\nIts plan: dispatch://" + key + "/plan.\n"
 }
 
 type documentEdgesWritten struct {
 	id           string
 	refs, blocks []string
+}
+
+func writtenEdges(t *testing.T, builds *twoBuilds, artifactID string) documentEdgesWritten {
+	t.Helper()
+	written := documentEdgesWritten{id: artifactID, refs: documentRefs(t, builds, artifactID), blocks: documentBlockEdges(t, builds, artifactID)}
+	if len(written.refs) == 0 || len(written.blocks) == 0 {
+		t.Fatalf("the writer indexed document %s to refs rows %v and block edges %v, want both", artifactID, written.refs, written.blocks)
+	}
+	return written
+}
+
+func (written documentEdgesWritten) back(ctx context.Context, builds *twoBuilds) (bool, error) {
+	refs, err := tryDocumentRefs(ctx, builds, written.id)
+	if err != nil || !slices.Equal(refs, written.refs) {
+		return false, err
+	}
+	blocks, err := tryDocumentBlockEdges(ctx, builds, written.id)
+	return err == nil && slices.Equal(blocks, written.blocks), err
+}
+
+func formsOwed(t *testing.T, builds *twoBuilds, artifactID string) bool {
+	t.Helper()
+	owed, err := tryFormsOwed(context.Background(), builds, artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return owed
+}
+
+func tryFormsOwed(ctx context.Context, builds *twoBuilds, artifactID string) (bool, error) {
+	var owed bool
+	if err := builds.database.Pool.QueryRow(ctx, `
+		select exists (select 1 from refs_forms_owed where kind = 'artifact' and id = $1::uuid)
+	`, artifactID).Scan(&owed); err != nil {
+		return false, fmt.Errorf("read whether %s is owed: %w", artifactID, err)
+	}
+	return owed, nil
+}
+
+type formsTriggerDocuments struct {
+	onlyForms, twice, versionOwed documentEdgesWritten
+}
+
+func seedFormsTriggerDocuments(t *testing.T, builds *twoBuilds, writer, reader documentSide, project, key string) formsTriggerDocuments {
+	t.Helper()
+	_, twin := createDocument(t, writer.process, project, "Forms only the writer reads, written by it", formsOnlyMarkdown(key))
+	onlyForms := writtenEdges(t, builds, twin)
+	_, issueTwice := createDocument(t, writer.process, project, "The issue twice", issueTwiceMarkdown(key))
+	twice := writtenEdges(t, builds, issueTwice)
+	_, readerWrote := createDocument(t, reader.process, project, "Forms only the writer reads, written by the reader", formsOnlyMarkdown(key))
+	versionOwed := documentEdgesWritten{id: readerWrote, refs: onlyForms.refs, blocks: onlyForms.blocks}
+	return formsTriggerDocuments{onlyForms: onlyForms, twice: twice, versionOwed: versionOwed}
+}
+
+func requireEachTriggerOwesTheDocument(t *testing.T, builds *twoBuilds, writer, reader documentSide, documents formsTriggerDocuments) {
+	reading := testwait.ReadingContext(t)
+	onlyForms, twice, versionOwed := documents.onlyForms, documents.twice, documents.versionOwed
+	twin, issueTwice := onlyForms.id, twice.id
+	testwait.Until(t, "the "+writer.name+" to write its edges of the forms only it reads for the document the "+reader.name+" created holding them, owed by its version alone",
+		func() (string, bool) {
+			return edgesBack(reading, builds, versionOwed)
+		})
+
+	waitForSettlementOwed(t, builds.database, twin, false)
+	waitForSettlementOwed(t, builds.database, issueTwice, false)
+	testwait.Until(t, "the "+writer.name+"'s documents to owe nothing", func() (string, bool) {
+		twinOwed, err := tryFormsOwed(reading, builds, twin)
+		if err != nil {
+			return err.Error(), false
+		}
+		twiceOwed, err := tryFormsOwed(reading, builds, issueTwice)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("the document holding forms only it reads owed: %t; the document naming its issue twice owed: %t", twinOwed, twiceOwed),
+			!twinOwed && !twiceOwed
+	})
+	stop(t, reader.process)
+	stop(t, writer.process)
+	if formsOwed(t, builds, twin) || formsOwed(t, builds, issueTwice) {
+		t.Fatalf("a document the %s wrote was owed once both processes stopped", writer.name)
+	}
+
+	output := runRebuildRefs(t, builds.build.executable(), builds.databaseURL(t))
+	t.Logf("the %s's rebuild-refs: %s", reader.name, strings.TrimSpace(output))
+	if !formsOwed(t, builds, twin) {
+		t.Fatalf("after the %s's rebuild-refs deleted the edges of the forms only the %s reads, the document is not owed: its refs rows are %v",
+			reader.name, writer.name, documentRefs(t, builds, twin))
+	}
+	if formsOwed(t, builds, issueTwice) {
+		t.Fatalf("after the %s's rebuild-refs the document naming its issue twice is owed, though its refs rows %v keep the edge the bare key finds",
+			reader.name, documentRefs(t, builds, issueTwice))
+	}
+
+	reader.process = builds.startPrevious(t, referenceEnv())
+	testwait.Until(t, "the "+reader.name+"'s block index to index the document naming its issue twice", func() (string, bool) {
+		var version *int
+		if err := builds.database.Pool.QueryRow(reading,
+			`select version from document_block_versions where artifact_id = $1::uuid`, issueTwice).Scan(&version); err != nil {
+			err = fmt.Errorf("read the block index of %s: %w", issueTwice, err)
+			failOnAnswer(t, err)
+			return err.Error(), false
+		}
+		if version == nil {
+			return "no version indexed", false
+		}
+		return "version " + strconv.Itoa(*version) + " indexed", true
+	})
+	if !formsOwed(t, builds, issueTwice) {
+		t.Fatalf("after the %s's block index dropped a block's edge of the document naming its issue twice, the document is not owed: its blocks hold %v",
+			reader.name, documentBlockEdges(t, builds, issueTwice))
+	}
+
+	writer.process = builds.startCurrent(t, referenceEnv())
+	testwait.Until(t, "the "+writer.name+" to write back the edges of the documents the "+reader.name+"'s rebuild-refs and block index re-indexed",
+		func() (string, bool) {
+			return edgesBack(reading, builds, onlyForms, twice)
+		})
+}
+
+func edgesBack(ctx context.Context, builds *twoBuilds, documents ...documentEdgesWritten) (string, bool) {
+	for _, written := range documents {
+		back, err := written.back(ctx, builds)
+		if err != nil {
+			return err.Error(), false
+		}
+		if !back {
+			return "the edges of document " + written.id + " are not back", false
+		}
+	}
+	return "back", true
+}
+
+func runRebuildRefs(t *testing.T, binary twoBuildExecutable, databaseURL string) string {
+	t.Helper()
+	output, err := runTwoBuildCommand(t, binary, dispatchCommand(t, binary.path, map[string]string{
+		"DATABASE_URL": databaseURL, "DISPATCH_SERVER_URL": referenceServerURL,
+	}, "rebuild-refs"))
+	if err != nil {
+		t.Fatalf("%s rebuild-refs: %v\n%s", binary.path, err, output)
+	}
+	return string(output)
 }
 
 func refRowsMoved(got, written []string) (lost, added []string) {
@@ -1527,7 +1703,7 @@ func requireRefsKept(t *testing.T, got, written []string, apart map[string]hrefR
 			when, len(regrammared), strings.Join(regrammared, ""))
 	}
 	if len(lost) > 0 || len(added) > 0 {
-		t.Fatalf("%s, the body's links lack %d of the %d the %s wrote\n%s\nand hold %d rows of kinds the %s wrote that it did not write\n%s\nall rows now:\n%s",
+		t.Fatalf("%s, the body's refs rows lack %d of the %d the %s wrote\n%s\nand hold %d rows of kinds the %s wrote that it did not write\n%s\nall rows now:\n%s",
 			when, len(lost), len(written), writer, refRowsText(lost), len(added), writer, refRowsText(added), refRowsText(got))
 	}
 	return dropped
@@ -1630,7 +1806,7 @@ func removalFingerprint(t *testing.T, builds *twoBuilds, id string) string {
 			(select count(*) from comments where anchor->>'artifact_id' = $1::text),
 			(select count(*) from asks where block_artifact_id = $1::uuid),
 			(select count(*) from artifact_deletions where artifact_id = $1::uuid),
-			(select count(*) from text_links where from_kind = 'artifact' and from_id = $1::uuid),
+			(select count(*) from refs where from_kind = 'artifact' and from_id = $1::text),
 			coalesce((select delete_count from artifact_deletions where artifact_id = $1::uuid), 0))
 	`, id).Scan(&held); err != nil {
 		t.Fatalf("read what the database holds of document %s: %v", id, err)

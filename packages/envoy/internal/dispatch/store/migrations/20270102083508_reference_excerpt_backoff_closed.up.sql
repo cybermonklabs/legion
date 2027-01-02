@@ -1,9 +1,3 @@
--- 20270102083508_reference_excerpt_backoff_closed.up.sql: reference_excerpt_backoff takes no new value.
---
--- The passage of a link comes from the first block that has it, so no excerpt is owed here any more.
-set local lock_timeout = '500ms';
-
-create trigger old_links_closed before insert or update of
-    artifact_id, version, attempts, next_attempt_at
-  on public.reference_excerpt_backoff for each row execute function public.old_links_closed();
-alter table public.reference_excerpt_backoff enable always trigger old_links_closed;
+-- replaces: 20270102083508_reference_excerpt_backoff_closed.up.sql sha256:6fff19ac0190bb73e6d87f5c2455481a7df2f2b9a54e7e0b34281eb1f3e664fd
+-- Taken back before it ran in production. A database that ran the first text keeps what it did.
+select 1;

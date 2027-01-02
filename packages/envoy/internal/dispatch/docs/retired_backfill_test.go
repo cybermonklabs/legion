@@ -20,7 +20,7 @@ func TestABlockBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocument(t *te
 	t.Parallel()
 	database, service := blockIndexService(t)
 	document := preStoreDocument(t, database, service, "retiring-blocks")
-	blocks := blocksNamingNoNode(t, database, document)
+	blocks, _ := rowsNamingNoNode(t, database, document)
 	if blocks == 0 {
 		t.Fatalf("the document holds no block row naming no node, so the block batch has nothing of it to write and this test proves nothing")
 	}
@@ -34,7 +34,7 @@ func TestABlockBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocument(t *te
 		t.Fatalf("backfill the store across the retirement of %s: %v", document, err)
 	}
 
-	if naming := blocksNamingNoNode(t, database, document); naming != blocks {
+	if naming, _ := rowsNamingNoNode(t, database, document); naming != blocks {
 		t.Errorf("%d of the retired document's %d block rows name no node after the backfill, want all %d left as they stood",
 			naming, blocks, blocks)
 	}
@@ -58,8 +58,8 @@ func TestABackfillAfterARetirementLeavesTheRetiredDocumentsRowsAsTheyStood(t *te
 	ctx := context.Background()
 	database, service := blockIndexService(t)
 	document := preStoreDocument(t, database, service, "retired")
-	if blocks, links := blocksNamingNoNode(t, database, document), countBlockLinks(t, database, document); blocks == 0 || links == 0 {
-		t.Fatalf("the document holds %d block rows naming no node and %d links of its blocks, want some of each: this test would prove nothing", blocks, links)
+	if blocks, links := rowsNamingNoNode(t, database, document); blocks == 0 || links == 0 {
+		t.Fatalf("the document holds %d block rows and %d block references naming no node, want some of each: this test would prove nothing", blocks, links)
 	}
 	retireCommitted(t, database, document)
 	before := retiredDocumentFingerprints(t, database, document)
@@ -191,10 +191,16 @@ func storeOwedAt(t *testing.T, database *store.Store, document string) string {
 
 type documentRows struct{ table, where string }
 
+var (
+	documentBlockRefRows = documentRows{"block_refs", `artifact_id = $1::uuid`}
+	documentRefRows      = documentRows{"refs", `from_kind = 'artifact' and from_id = $1::text`}
+)
+
 var retiredDocumentRows = []documentRows{
 	{"document_blocks", `artifact_id = $1::uuid`},
+	documentBlockRefRows,
 	{"document_block_texts", `artifact_id = $1::uuid`},
-	documentLinkRows,
+	documentRefRows,
 }
 
 func retiredDocumentFingerprints(t *testing.T, database *store.Store, document string) []string {

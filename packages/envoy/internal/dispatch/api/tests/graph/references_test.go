@@ -52,7 +52,7 @@ func TestIssueReferencesClosureDepthViaAndETag(t *testing.T) {
 
 	var crossProjectReferences int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from text_links
+		select count(*) from refs
 		where from_kind = 'artifact' and from_id = $1 and to_kind = 'artifact' and to_id = $2
 	`, design.ID, diagram.RefKey).Scan(&crossProjectReferences); err != nil {
 		t.Fatalf("read cross-project reference: %v", err)
@@ -584,13 +584,13 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 	var pointers int
 	var targetType string
 	if err := database.Pool.QueryRow(ctx, `
-		select (select count(*) from text_links where from_kind = 'artifact' and from_id = $1 and block_id = 'k2' and kind = 'serves' and to_kind = 'block' and to_id = $2),
+		select (select count(*) from block_refs where artifact_id = $1 and block_id = 'k2' and kind = 'serves' and to_kind = 'block' and to_id = $2),
 		       coalesce((select type from document_blocks where node_id = $2), '')
 	`, checks.ID, design.RefKey+"#r2").Scan(&pointers, &targetType); err != nil {
 		t.Fatalf("read the pointer at the fourth document: %v", err)
 	}
 	if pointers != 1 || targetType != "callout" {
-		t.Fatalf("checks.md's serves pointer at %s#r2 has %d rows of text_links, and its target's block is of type %q; want the row kept and the block a callout, so the pointer is hidden and not dangling",
+		t.Fatalf("checks.md's serves pointer at %s#r2 has %d block_refs rows, and its target's block is of type %q; want the row kept and the block a callout, so the pointer is hidden and not dangling",
 			design.RefKey, pointers, targetType)
 	}
 
@@ -1289,17 +1289,15 @@ func TestReferencesIncludeStructuralEdgesAndDocumentBlockExcerpts(t *testing.T) 
 	}
 }
 
-func insertUnknownKindEdges(t *testing.T, database *store.Store, textKind, textID, toKind, toID string) {
+func insertUnknownKindEdges(t *testing.T, database *store.Store, edges [][4]string) {
 	t.Helper()
-	apitest.SeedExec(t, database, "a text's mention of a node of an unknown kind", `
-		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-		values ($1, $2, '', 'mentions', 'future', 'x#y', now())`, textKind, textID)
-	apitest.SeedExec(t, database, "a node of an unknown kind", `
-		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
-		values ('future', 'x#y', 'future', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0, 'CORE')`)
-	apitest.SeedExec(t, database, "the tie of a node of an unknown kind", `
-		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		values ('future', 'x#y', 'constrained_by', $1, $2, now(), '{"kind":"user","id":"alice"}', 0)`, toKind, toID)
+	for _, edge := range edges {
+		if _, err := database.Pool.Exec(context.Background(), `
+			insert into refs (from_kind, from_id, to_kind, to_id) values ($1, $2, $3, $4)
+		`, edge[0], edge[1], edge[2], edge[3]); err != nil {
+			t.Fatalf("insert reference %v: %v", edge, err)
+		}
+	}
 }
 
 func TestReferencesAnswerAroundAnEdgeOfAKindThisBuildCannotAddress(t *testing.T) {
@@ -1311,7 +1309,10 @@ func TestReferencesAnswerAroundAnEdgeOfAKindThisBuildCannotAddress(t *testing.T)
 	source := apitest.CreateReferenceAPIIssue(t, handler, "OPS")
 	comment := apitest.CreateReferenceAPIComment(t, handler, source.Key, "see dispatch://"+target.Key)
 	commentRef := "dispatch://" + source.Key + "/comment/" + comment.ID
-	insertUnknownKindEdges(t, database, "comment", comment.ID, "issue", target.Key)
+	insertUnknownKindEdges(t, database, [][4]string{
+		{"future", "x#y", "issue", target.Key},
+		{"comment", comment.ID, "future", "x#y"},
+	})
 
 	incoming := apitest.GraphRequest(t, handler, url.Values{"to": {"dispatch://" + target.Key}})
 	if incoming.Code != http.StatusOK {
@@ -1356,7 +1357,10 @@ func TestArtifactReferencesSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
 	design := testserver.CreateProjectDocument(t, handler, "CORE", "Design notes", "# Design\n\nThe plan lives in dispatch://"+issue.Key+" and dispatch://CORE/artifact/missing.\n")
 	comment := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "dispatch://CORE/artifact/design-notes")
-	insertUnknownKindEdges(t, database, "artifact", design.ID, "artifact", design.RefKey)
+	insertUnknownKindEdges(t, database, [][4]string{
+		{"artifact", design.ID, "future", "x#y"},
+		{"future", "x#y", "artifact", design.RefKey},
+	})
 
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+design.ID+"/references", nil, "alice")
 	if response.Code != http.StatusOK {
@@ -1445,9 +1449,9 @@ func TestCitationsOfAnIDDecodingToNULDoNotFailTheWrite(t *testing.T) {
 }
 
 type refRow struct {
-	FromKind, FromID, BlockID, ToKind, ToID, Kind string
-	SourceSeq                                     *int64
-	CreatedAt                                     string
+	FromKind, FromID, ToKind, ToID, Kind string
+	SourceSeq                            *int64
+	CreatedAt                            string
 }
 
 func readRefRows(t *testing.T, database *store.Store) []refRow {
@@ -1463,7 +1467,7 @@ func readRefRows(t *testing.T, database *store.Store) []refRow {
 	var result []refRow
 	for rows.Next() {
 		var row refRow
-		if err := rows.Scan(&row.FromKind, &row.FromID, &row.BlockID, &row.ToKind, &row.ToID, &row.Kind, &row.SourceSeq, &row.CreatedAt); err != nil {
+		if err := rows.Scan(&row.FromKind, &row.FromID, &row.ToKind, &row.ToID, &row.Kind, &row.SourceSeq, &row.CreatedAt); err != nil {
 			t.Fatalf("scan ref: %v", err)
 		}
 		result = append(result, row)
@@ -1562,12 +1566,12 @@ func TestRebuildRefsConvergesOnTheLiveIndex(t *testing.T) {
 		}
 		recreated := row.FromKind == "comment" && row.ToID == issue.Key+"/spec"
 		if recreated {
-			if got.BlockID != "" || got.SourceSeq != nil || got.CreatedAt == row.CreatedAt {
+			if got.SourceSeq != nil || got.CreatedAt == row.CreatedAt {
 				t.Fatalf("recreated edge %#v kept provenance %#v", got, row)
 			}
 			continue
 		}
-		if got.BlockID != row.BlockID || got.SourceSeq == nil || *got.SourceSeq != *row.SourceSeq || got.CreatedAt != row.CreatedAt {
+		if got.SourceSeq == nil || *got.SourceSeq != *row.SourceSeq || got.CreatedAt != row.CreatedAt {
 			t.Fatalf("surviving edge %#v lost provenance %#v", got, row)
 		}
 	}

@@ -34,11 +34,11 @@ func seedStatementAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 	const alice = `'{"kind":"user","id":"alice"}'`
 	seedInOneTransaction(t, ctx, pool, "statement access fixture", []struct{ what, statement string }{
 		{"comment on PUB-2", `insert into comments (id, issue_key, author, body) values ('` + accessCitingComment + `', 'PUB-2', ` + alice + `, 'A comment of PUB that cites PUB-1')`},
-		{"link X's comment and PUB-2's", `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values
-			('comment', '` + accessPublicComment + `', '', 'mentions', 'issue', 'PRIV-2', now()),
-			('comment', '` + accessCitingComment + `', '', 'mentions', 'issue', '` + accessIssue + `', now())`},
-		{"link X's document's block", `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version) values
-			('artifact', '` + accessPublicDocument + `', 'b1', 'mentions', 'block', 'PRIV-1/secret#b1', now(), 1)`},
+		{"link X's comment and PUB-2's", `insert into refs (from_kind, from_id, to_kind, to_id, kind) values
+			('comment', '` + accessPublicComment + `', 'issue', 'PRIV-2', 'mentions'),
+			('comment', '` + accessCitingComment + `', 'issue', '` + accessIssue + `', 'mentions')`},
+		{"link X's document's block", `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version) values
+			('` + accessPublicDocument + `', 'b1', 'PUB-1/open#b1', 'block', 'PRIV-1/secret#b1', 'mentions', 1)`},
 		{"place X under PRIV-1", `update issues set parent_key = 'PRIV-1' where key = '` + accessIssue + `'`},
 		{"place PRIV-2 under X", `update issues set parent_key = '` + accessIssue + `' where key = 'PRIV-2'`},
 		{"block X and by X", `insert into issue_links (issue_key, kind, target_key) values
@@ -66,7 +66,7 @@ func linkToOwnBlocks(t *testing.T, ctx context.Context, pool *store.Pool, issue,
 		{"links-to-a-documents-block", BlockNodeKind, "PUB-1/open#b1"},
 		{"links-to-a-comments-block", ItemComment.BlockKind(), itemBlockNodeID(ItemComment, accessPublicComment, "b1")},
 	} {
-		for _, kind := range []ItemKind{ItemAsk, ItemComment} {
+		for _, kind := range itemKinds {
 			tables, err := kind.tables()
 			if err != nil {
 				t.Fatal(err)
@@ -81,16 +81,15 @@ func linkToOwnBlocks(t *testing.T, ctx context.Context, pool *store.Pool, issue,
 				t.Fatalf("index the block of the %s of %s: %v", kind, issue, err)
 			}
 			if _, err := tx.Exec(ctx, `
-				insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-				values ($1, $2::uuid, 'b1', 'mentions', $3, $4, now())
-			`, string(kind), id, graphstore.StoredLinkKind(target.kind), target.node); err != nil {
+				insert into `+oldLinkTable(kind)+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind) values ($1::uuid, 'b1', $2, $3, $4, 'mentions')
+			`, id, node, target.kind, target.node); err != nil {
 				t.Fatalf("link the %s of %s to %s: %v", kind, issue, target.node, err)
 			}
 			add(string(kind), id, id)
 		}
 		document, refKey := createReferenceArtifact(t, tx, "", project, target.slug)
 		insertDocumentBlock(t, tx, document, "b1", refKey+"#b1")
-		insertHiddenFixtureBlockLink(t, tx, document, "b1", target.kind, target.node)
+		insertHiddenFixtureBlockLink(t, tx, document, "b1", refKey+"#b1", target.kind, target.node)
 		add("artifact", document, refKey)
 		whole := uuid.NewString()
 		insertItemWithID(t, tx, ItemComment, whole, issue)
@@ -375,8 +374,8 @@ func TestTheLinksInStatementLooksACitingDocumentUpOnce(t *testing.T) {
 	seedStatementAccess(t, ctx, database.Pool)
 	const issue = "PUB-2"
 	seedInOneTransaction(t, ctx, database.Pool, "citing documents", []struct{ what, statement string }{
-		{"cite PUB-2 from a document of PUB and one of PRIV", `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-			select 'artifact', id, '', 'mentions', 'issue', '` + issue + `', now() from artifacts where ref_key in ('PUB-1/open', 'PRIV-1/secret')`},
+		{"cite PUB-2 from a document of PUB and one of PRIV", `insert into refs (from_kind, from_id, to_kind, to_id, kind)
+			select 'artifact', id::text, 'issue', '` + issue + `', 'mentions' from artifacts where ref_key in ('PUB-1/open', 'PRIV-1/secret')`},
 	})
 	if _, in := closureStatementLines(t, ctx, database.Pool, accessOutsider, issue); len(in) != 1 || !strings.Contains(in[0], "PUB-1/open") {
 		t.Fatalf("the documents that cite %s are answered to bob as %q, want PUB-1/open alone", issue, in)

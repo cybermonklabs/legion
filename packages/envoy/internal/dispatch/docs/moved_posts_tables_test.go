@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -89,16 +90,18 @@ func TestTheCopyOfTheMessagesFillsTheNewTables(t *testing.T) {
 	}
 	reconcileRefsForms(t, blockIndexProcess(t, database, ""))
 	log := slog.New(slog.DiscardHandler)
-	job := database.NewTableCopyJob(refs.TextEditionsCopy, &refs.TextEditions{}, log, clock.Real(), 0)
-	for more := true; more; {
-		var err error
-		if more, err = job.Step(t.Context()); err != nil {
-			t.Fatalf("the job of the editions: %v", err)
+	for name, copied := range map[string]store.TableCopier{refs.TextLinksCopy: refs.NewTextLinks(log), refs.TextEditionsCopy: &refs.TextEditions{}} {
+		job := database.NewTableCopyJob(name, copied, log, clock.Real(), 0)
+		for more := true; more; {
+			var err error
+			if more, err = job.Step(t.Context()); err != nil {
+				t.Fatalf("the job of %s: %v", name, err)
+			}
 		}
+		read("the comparison of "+name, []string{"true"}, `select (compared_at is not null)::text from table_copies where copy = $1`, name)
+		read("what stands open in "+name, nil, `select concat_ws(' ', kind, id, why, detail) from table_copy_open where copy = $1`, name)
 	}
-	read("the comparison of the editions", []string{"true"}, `select (compared_at is not null)::text from table_copies where copy = $1`, refs.TextEditionsCopy)
-	read("what stands open of the editions", nil, `select concat_ws(' ', kind, id, why, detail) from table_copy_open where copy = $1`, refs.TextEditionsCopy)
-	links("after the job")
+	links("after the jobs")
 	for id, want := range map[string][]string{
 		edited:  {"1 - here 1 The first wording.", "2 - here 2 The second wording.", "3 1 item 0"},
 		deleted: {"1 - here 1 Words that somebody deleted.", "2 1 item 0"},
@@ -111,9 +114,9 @@ func TestTheCopyOfTheMessagesFillsTheNewTables(t *testing.T) {
 }
 
 // TestTheNewTablesFollowEveryMovedMessage: each shape of a message becomes a comment and stands as it is, is edited, or is
-// deleted. At each of these points the rows of text_editions that the triggers wrote, the ones that the job writes over them,
-// and the ones that it writes into an empty table are equal to the older places. The job changes no row of the triggers,
-// except that it leaves the lists of parts of a deleted comment empty: its parts have no text any more.
+// deleted. At each of these points the rows that the triggers wrote, the ones that the jobs write over them, and the ones
+// that the jobs write into empty tables are equal to the old tables. A job changes no row of the triggers, except that it
+// leaves the lists of parts of a deleted comment empty: its parts have no text any more.
 func TestTheNewTablesFollowEveryMovedMessage(t *testing.T) {
 	t.Parallel()
 	ctx, database := t.Context(), openMovedPostsBase(t)
@@ -155,18 +158,20 @@ func TestTheNewTablesFollowEveryMovedMessage(t *testing.T) {
 	compare := func(when string) {
 		t.Helper()
 		movedExec(t, database.Pool, `update table_copies set compared_at = null`)
-		job := database.NewTableCopyJob(refs.TextEditionsCopy, &refs.TextEditions{}, log, clock.Real(), time.Nanosecond)
-		for more := true; more; {
-			var err error
-			if more, err = job.Step(ctx); err != nil {
-				t.Fatalf("%s: the job of the editions: %v", when, err)
+		for name, copied := range map[string]store.TableCopier{refs.TextLinksCopy: refs.NewTextLinks(log), refs.TextEditionsCopy: &refs.TextEditions{}} {
+			job := database.NewTableCopyJob(name, copied, log, clock.Real(), time.Nanosecond)
+			for more := true; more; {
+				var err error
+				if more, err = job.Step(ctx); err != nil {
+					t.Fatalf("%s: the job of %s: %v", when, name, err)
+				}
 			}
 		}
 		if open := rows(`select concat_ws(' ', copy, kind, id, why, detail) from table_copy_open order by 1`); len(open) > 0 {
 			t.Errorf("%s, these stand open: %q", when, open)
 		}
-		if unequal := rows(`select copy from table_copies where copy = 'text_editions' and compared_at is null`); len(unequal) > 0 {
-			t.Errorf("%s, the comparison of the editions is not clean", when)
+		if unequal := rows(`select copy from table_copies where copy in ('text_links', 'text_editions') and compared_at is null`); len(unequal) > 0 {
+			t.Errorf("%s, the comparison of %v is not clean", when, unequal)
 		}
 		if missing := rows(`
 			select c.id::text from comments c where c.moved and not exists (select from text_editions e where e.comment_id = c.id and e.words_in = 'item')`); len(missing) > 0 {
@@ -189,7 +194,7 @@ func TestTheNewTablesFollowEveryMovedMessage(t *testing.T) {
 		}
 		compare(when)
 		before := rows(editions)
-		const fillAgain = `update table_copies set place = '{}', copied_at = null where copy = 'text_editions'`
+		const fillAgain = `update table_copies set place = '{}', copied_at = null where copy in ('text_links', 'text_editions')`
 		movedExec(t, database.Pool, fillAgain)
 		compare(when + " and a second fill")
 		for index, row := range rows(editions) {
@@ -198,9 +203,9 @@ func TestTheNewTablesFollowEveryMovedMessage(t *testing.T) {
 				break
 			}
 		}
-		movedExec(t, database.Pool, `truncate text_editions`)
+		movedExec(t, database.Pool, `truncate text_links, text_editions`)
 		movedExec(t, database.Pool, fillAgain)
-		compare(when + " and a fill of the empty table")
+		compare(when + " and a fill of empty tables")
 	}
 	save := func(ids []string, write func(tx pgx.Tx, id, body string, at time.Time) error) {
 		t.Helper()

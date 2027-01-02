@@ -2,6 +2,7 @@
 ["TestABaselineHoldsMigrateThroughTargets"]	1800
 ["TestABaselineProofKeepsTheSourceRunnersAppliedTexts"]	1800
 ["TestABaselineRunsOnlyOnAnEmptyTable"]	1800
+["TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner"]	1800
 ["TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild"]	1800
 ["TestABootCancelledWaitingForTheKeyClosesItsConnectionOutOfThePool"]	1800
 ["TestABootJudgesOnlyTheMigrationsItsPrepareDidNotReadAsRecorded"]	1800
@@ -93,6 +94,8 @@
 ["TestEverySessionDispatchOpensRunsWithJITOff"]	1800
 ["TestEveryWriteOfAQuestionMapInputMovesItsKeys"]	1800
 ["TestExecNonTransactionalUnderTheCallersContextLeavesABuildItEndsInvalid"]	1800
+["TestGraphEdgesCarryBlockMentionsAndPartOf"]	1800
+["TestGraphEdgesUnionsMentionsWithEveryStructuralRelation"]	1800
 ["TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry"]	1800
 ["TestHealthyAnswersAcrossTheWideningOfTheVersionColumn"]	1800
 ["TestHealthyAnswersWhileCloseWaitsForAConnectionInUse"]	1800
@@ -100,6 +103,7 @@
 ["TestHorizonIsServedWhileTheSharedPoolIsFullyAcquired"]	1800
 ["TestIndexRetiredAnswersForTheAllKindGraphAlone"]	1800
 ["TestIssueResolvedRecomputeRefusesAFixedSnapshot"]	1800
+["TestItemBlockArmsAreGraphEdges"]	1800
 ["TestListenerIsServedWhileTheSharedPoolIsFullyAcquired"]	1800
 ["TestMeaningVectorAttachQueuesDistinctMovedOwnersAndRollsBack"]	1800
 ["TestMeaningVectorAttachRepairsConcurrentSourceRemoval"]	1800
@@ -263,6 +267,7 @@
 ["TestTheRefsDecisionsFormsDrainReadsItsIndexesInOrder"]	1800
 ["TestTheRefsFormsDeleteRelaysToTheDecisionsQueue"]	1800
 ["TestTheRefsFormsDeleteRelaysToTheStoreFormsQueue"]	1800
+["TestTheRefsFormsDeleteTriggerOwesEverySourceADeleteTouches"]	1800
 ["TestTheRefsFormsDrainReadsItsIndexInOrder"]	1800
 ["TestTheRefsFormsTriggersOweWhatAnyBuildWrites"]	1800
 ["TestTheRefsGrammarTriggersOweWhatAnyBuildWrites"]	1800

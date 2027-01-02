@@ -117,7 +117,7 @@ func TestAV2AskWriteCountsItsBacklinksAsItsCaller(t *testing.T) {
 	author := model.Actor{Kind: "user", ID: "alice"}
 	comment := testserver.SeedAuthorOnlyComment(t, database, issue.Key, author, "A remark alice keeps to herself.")
 	if _, err := database.Pool.Exec(ctx, `
-		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values ('comment', $1, '', 'mentions', 'ask', $2, now())
+		insert into refs (from_kind, from_id, kind, to_kind, to_id) values ('comment', $1, 'mentions', 'ask', $2)
 	`, comment, ask); err != nil {
 		t.Fatalf("write the private comment's mention of the ask: %v", err)
 	}
@@ -305,7 +305,7 @@ func TestMalformedReferencesNeverFailAWrite(t *testing.T) {
 
 	var stored int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from text_links where from_kind = 'comment' and from_id = $1 and to_id = 'hello'
+		select count(*) from refs where from_kind = 'comment' and from_id = $1 and to_id = 'hello'
 	`, commentID).Scan(&stored); err != nil {
 		t.Fatalf("count stored malformed references: %v", err)
 	}

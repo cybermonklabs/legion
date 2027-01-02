@@ -40,9 +40,9 @@ func TestALinkThePreviousReleaseAddsBeforeThisBuildsNextVersionReachesTheStore(t
 	registerProcess(t, database, "")
 	previousLeaves := registerProcess(t, database, previousReleaseCommit)
 
-	replaced := replaceBlockAsThePreviousRelease(t, database, service, document, "overwritten")
-	if unnamed := blocksNamingNoNode(t, database, document); unnamed != 1 {
-		t.Fatalf("the previous release left %d block row(s) of %s naming no node, want the one it added: this test proves nothing", unnamed, document)
+	added := moveLinkAsThePreviousRelease(t, database, service, document, "overwritten")
+	if blocks, links := rowsNamingNoNode(t, database, document); links == 0 {
+		t.Fatalf("the previous release's link row of %s names its node (%d block row(s) name none), so this test proves nothing", document, blocks)
 	}
 
 	tx, err := database.Pool.Begin(ctx)
@@ -79,8 +79,8 @@ func TestALinkThePreviousReleaseAddsBeforeThisBuildsNextVersionReachesTheStore(t
 	if after := latestVersionNumber(t, service, document); after == before {
 		t.Fatalf("this build wrote no version of %s after the previous release's, so this test proves nothing", document)
 	}
-	if holder := holderOf(t, service, document, "dispatch://CORE-2"); holder != replaced.added {
-		t.Fatalf("this build's version moved the mention to block %s, want it kept on %s: this test proves nothing", holder, replaced.added)
+	if holder := holderOf(t, service, document, "dispatch://CORE-2"); holder != added.blockID {
+		t.Fatalf("this build's version moved the mention to block %s, want it kept on %s: this test proves nothing", holder, added.blockID)
 	}
 
 	awaitedBlockIndexTick(t, service)
@@ -89,7 +89,7 @@ func TestALinkThePreviousReleaseAddsBeforeThisBuildsNextVersionReachesTheStore(t
 	awaitedBlockIndexTick(t, service)
 	drainBlockIndex(t, service, "after the previous release left")
 
-	requireVersionInTheStore(t, database, document, replaced.added)
-	requireDroppedBlockGone(t, database, blockAddressOf(t, database, document, replaced.dropped))
+	requireEveryBlockNamesItsNode(t, database, document)
+	requireTheLinkStands(t, database, document, added, true)
 	requireCensusReadsZero(t, database, "after this build wrote the version after the previous release's and ticked, with no second backfill")
 }

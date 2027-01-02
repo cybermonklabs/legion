@@ -57,15 +57,15 @@ func readPlacements(t *testing.T, database *store.Store, refKey string, blocks [
 	t.Helper()
 	ctx := context.Background()
 	rows, err := database.Pool.Query(ctx, `
-		select from_id from graph_ties
+		select from_id from graph_edges
 		where from_kind = 'block' and kind = 'part_of' and to_kind = 'artifact' and to_id = $1
 	`, refKey)
 	if err != nil {
-		t.Fatalf("read the blocks graph_ties places in %s: %v", refKey, err)
+		t.Fatalf("read the blocks graph_edges places in %s: %v", refKey, err)
 	}
 	edges, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("read the blocks graph_ties places in %s: %v", refKey, err)
+		t.Fatalf("read the blocks graph_edges places in %s: %v", refKey, err)
 	}
 	slices.Sort(edges)
 	counts, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{Kind: "user", ID: "alice"}, graphstore.KindArtifact, []string{refKey}, nil)
@@ -85,10 +85,10 @@ func requirePlacements(t *testing.T, database *store.Store, moment, refKey strin
 		return slices.DeleteFunc(slices.Clone(edges), func(block string) bool { return !slices.Contains(blocks, block) })
 	}
 	got := readPlacements(t, database, refKey, blocks)
-	t.Logf("%s: rows %v; graph_ties places %d blocks, %v among them; the count is %d; the census reads %v",
+	t.Logf("%s: rows %v; graph_edges places %d blocks, %v among them; the count is %d; the census reads %v",
 		moment, stored, len(got.edges), among(got.edges), got.count, got.placed)
 	if !slices.Equal(got.edges, want.edges) {
-		t.Errorf("%s graph_ties places %d blocks in the document, %v among them, want %d and %v",
+		t.Errorf("%s graph_edges places %d blocks in the document, %v among them, want %d and %v",
 			moment, len(got.edges), among(got.edges), len(want.edges), among(want.edges))
 	}
 	if got.count != want.count {
@@ -125,7 +125,7 @@ func TestEachReaderPlacesTheBlocksOfALargeVersionBetweenItsTwoPasses(t *testing.
 	kept, removed, added := document.RefKey+"#kept", document.RefKey+"#removed", document.RefKey+"#added"
 	before := readPlacements(t, database, document.RefKey, []string{kept, removed, added})
 	if !slices.Contains(before.edges, kept) || !slices.Contains(before.edges, removed) || before.count != len(before.edges) {
-		t.Fatalf("graph_ties places %v in the small version and the count is %d, want both decisions and one count for each block",
+		t.Fatalf("graph_edges places %v in the small version and the count is %d, want both decisions and one count for each block",
 			before.edges, before.count)
 	}
 	upload(small + decision("added", "We add a queue.") + strings.Repeat("- item\n", largeVersionItems))

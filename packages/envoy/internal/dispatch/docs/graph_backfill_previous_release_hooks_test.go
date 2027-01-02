@@ -173,8 +173,8 @@ func restateAsThePreviousRelease(t *testing.T, database *store.Store, service *S
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	version, versionAt := settleVersionAsThePreviousRelease(t, tx, document, markdown)
-	indexVersionAsThePreviousRelease(t, tx, document, version, versionAt, markdown, blocks)
+	version, versionAt, event := settleVersionAsThePreviousRelease(t, tx, document, markdown)
+	indexVersionAsThePreviousRelease(t, tx, document, version, versionAt, event, markdown, blocks, nil, nil)
 	if _, err := tx.Exec(ctx, `delete from refs_grammar_owed where kind = 'artifact' and id = $1::uuid`, document); err != nil {
 		t.Fatalf("settle the re-index queue's row of %s as the previous release's version write does: %v", document, err)
 	}

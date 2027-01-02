@@ -215,6 +215,11 @@ func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string
 	return text.markdown, slices.Clone(text.blocks), nil
 }
 
+func (s *Service) indexedRead(ctx context.Context, artifactID string) (markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error) {
+	rendered, hasState, err := s.indexedDocument(ctx, artifactID)
+	return rendered.markdown, rendered.offsets, hasState, err
+}
+
 func (s *Service) indexedDocument(ctx context.Context, artifactID string) (rendered renderedDocument, hasState bool, err error) {
 	text, err := s.renderedRead(ctx, artifactID, readRendered, renderDocumentTree)
 	if text == nil {

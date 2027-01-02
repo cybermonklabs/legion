@@ -602,7 +602,7 @@ func storedLensKinds(t *testing.T, ctx context.Context, database *store.Store) [
 	rows, err := database.Pool.Query(ctx, `
 		select kind.id, kind.attributes->>'words', source.id, source.attributes->>'standard', source.attributes->>'reference'
 		from graph_nodes kind
-		join graph_ties tie on tie.from_kind = kind.kind and tie.from_id = kind.id and tie.kind = 'constrained_by'
+		join graph_edges tie on tie.from_kind = kind.kind and tie.from_id = kind.id and tie.kind = 'constrained_by'
 		join graph_nodes source on source.kind = tie.to_kind and source.id = tie.to_id
 		where kind.kind = $1 and kind.state = 'live'
 		order by kind.id collate "C"`, graphstore.KindLensKind)

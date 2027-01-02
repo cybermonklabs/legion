@@ -30,22 +30,20 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 		{"a comment's citation added, edited and removed", func(w *keptWorld) {
 			c := w.ids.comment
 			w.change(marks, func() {
-				w.write(`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-					values ('comment', $1::uuid, 'b1', 'cites', 'ask', $2, now())`, c, w.ids.ask)
+				w.write(keptLinks(`('comment', $1, 'b1', 'cites', 'ask', $2)`), c, w.ids.ask)
 			})
 			w.change(marks, func() {
-				w.write(`update text_links set kind = 'replies_to' where from_kind = 'comment' and from_id = $1::uuid and kind = 'cites'`, c)
+				w.write(`update text_links set to_id = $2 where from_id = $1::uuid and kind = 'cites'`, c, w.ids.other)
 			})
 			w.change(marks, func() {
-				w.write(`delete from text_links where from_kind = 'comment' and from_id = $1::uuid and to_id = $2 and kind = 'mentions'`, c, w.ids.ask)
+				w.write(`delete from text_links where from_id = $1::uuid and to_id = $2 and kind = 'mentions'`, c, w.ids.ask)
 			})
 		}},
 		{"a comment's citation of a part added, edited and removed", func(w *keptWorld) {
-			r, part := w.ids.reply, "ask/"+w.ids.ask+"#p1"
+			m, part := w.ids.message, "ask/"+w.ids.ask+"#p1"
 			before := w.liveOfEach(w.ids.ask)
 			w.change(marks, func() {
-				w.write(`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-					values ('comment', $1::uuid, 'b1', 'mentions', 'block', $2, now())`, r, part)
+				w.write(keptLinks(`('comment', $1, 'b1', 'mentions', 'ask_block', $2)`), m, part)
 			})
 			for i, count := range w.liveOfEach(w.ids.ask) {
 				if count != before[i]+1 {
@@ -53,54 +51,49 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 				}
 			}
 			w.change(marks, func() {
-				w.write(`update text_links set to_id = 'ask/' || $2 || '#p9' where from_kind = 'comment' and from_id = $1::uuid and to_id = $3`, r, w.ids.ask, part)
+				w.write(`update text_links set to_id = 'ask/' || $2 || '#p9' where from_id = $1::uuid and to_id = $3`, m, w.ids.ask, part)
 			})
-			w.change(marks, func() { w.write(`delete from text_links where from_kind = 'comment' and from_id = $1::uuid`, r) })
+			w.change(marks, func() { w.write(`delete from text_links where from_id = $1::uuid`, m) })
 		}},
 		{"another ask's part citing the ask, added, edited and removed", func(w *keptWorld) {
 			s := w.ids.source
 			w.change(marks, func() {
-				w.write(`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-					values ('ask', $1::uuid, 'b1', 'cites', 'ask', $2, now())`, s, w.ids.ask)
+				w.write(keptLinks(`('ask', $1, 'b1', 'cites', 'ask', $2)`), s, w.ids.ask)
 			})
 			w.change(marks, func() {
-				w.write(`update text_links set to_id = $2 where from_kind = 'ask' and from_id = $1::uuid and kind = 'cites'`, s, w.ids.other)
+				w.write(`update text_links set to_id = $2 where from_id = $1::uuid and kind = 'cites'`, s, w.ids.other)
 			})
-			w.change(marks, func() { w.write(`delete from text_links where from_kind = 'ask' and from_id = $1::uuid`, s) })
+			w.change(marks, func() { w.write(`delete from text_links where from_id = $1::uuid`, s) })
 		}},
 		{"a document version's link added, edited and removed", func(w *keptWorld) {
 			d, a := w.ids.artifact, w.ids.ask
 			w.change(marks, func() {
-				w.write(`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
-					values ('artifact', $1::uuid, 'b3', 'mentions', 'ask', $2, now(), 2)`, d, a)
+				w.write(keptLinks(`('artifact', $1, 'b3', 'mentions', 'ask', $2)`), d, a)
 			})
 			w.change(marks, func() {
-				w.write(`update text_links set to_id = $2 where from_kind = 'artifact' and from_id = $1::uuid and block_id = 'b3'`, d, w.ids.other)
+				w.write(`update text_links set to_id = $2 where from_id = $1::uuid and block_id = 'b3'`, d, w.ids.other)
 			})
-			w.change(marks, func() {
-				w.write(`delete from text_links where from_kind = 'artifact' and from_id = $1::uuid and block_id = 'b1'`, d)
-			})
+			w.change(marks, func() { w.write(`delete from text_links where from_id = $1::uuid and block_id = 'b1'`, d) })
 		}},
-		{"a document version's pointer added, changed and removed", func(w *keptWorld) {
+		{"a document version's pointer changed and removed", func(w *keptWorld) {
 			w.pointer()
-			w.block("b7", "pointer-tag")
-			w.linkWritten("b7", "owner", "ask", w.ids.ask, w.ids.other)
+			w.carried("b7", "pointer-tag", "owner", "ask", w.ids.ask)
+			w.linkMoved("b7", w.ids.ask, w.ids.other)
 		}},
-		{"a deleted comment and a removed document, their links going with them", func(w *keptWorld) {
+		{"a comment and a document deleted with their links", func(w *keptWorld) {
 			w.replica(`insert into artifacts (id, slug, name, kind, created_by, ref_key, project_key) values ($1::uuid, 'gone', 'Gone', 'doc', '{}', 'KEPT/gone', 'KEPT');
-				insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-					values ('artifact', $1::uuid, 'b1', 'mentions', 'ask', $2, now())`, "00000000-0000-4000-8000-00000000000d", w.ids.ask)
+				`+keptLinks(`('artifact', $1, 'b1', 'mentions', 'ask', $2)`), "00000000-0000-4000-8000-00000000000d", w.ids.ask)
 			w.settle()
 			w.change(keptChecks{noMarkCheck: true, noPendingCheck: true}, func() {
-				w.write(`delete from text_links where from_kind = 'comment' and from_id = $1::uuid; delete from comments where id = $1::uuid`, w.ids.comment)
+				w.write(`delete from text_links where from_id = $1::uuid; delete from comments where id = $1::uuid`, w.ids.comment)
 			})
 			w.change(keptChecks{noMarkCheck: true, noPendingCheck: true}, func() {
-				w.write(`delete from text_links where from_kind = 'artifact' and from_id = $1::uuid; delete from artifacts where id = $1::uuid`, "00000000-0000-4000-8000-00000000000d")
+				w.write(`delete from text_links where from_id = $1::uuid; delete from artifacts where id = $1::uuid`, "00000000-0000-4000-8000-00000000000d")
 			})
 		}},
-		{"a source ask deleted, its parts and their citations going with it", func(w *keptWorld) {
+		{"a source ask deleted with its parts and their citations", func(w *keptWorld) {
 			w.change(keptChecks{noMarkCheck: true, noPendingCheck: true}, func() {
-				w.write(`delete from text_links where from_kind = 'ask' and from_id = $1::uuid; delete from asks where id = $1::uuid`, w.ids.source)
+				w.write(`delete from text_links where from_id = $1::uuid; delete from asks where id = $1::uuid`, w.ids.source)
 			})
 		}},
 		{"a citing comment's visibility changed, and its author", func(w *keptWorld) {
@@ -113,25 +106,25 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 		}},
 		{"a write under session_replication_role = replica", func(w *keptWorld) {
 			w.change(marks, func() {
-				w.replica(keptCitation, w.ids.ask, "replica-comment")
+				w.replica(keptCitation("replica-message", "ask", w.ids.ask))
 			})
 			for _, event := range keptCountEvents {
 				w.exec(`alter table text_links enable trigger backlink_mark_text_links_` + event)
 			}
-			w.replica(keptCitation, w.ids.ask, "replica-comment-2")
+			w.replica(keptCitation("replica-message-2", "ask", w.ids.ask))
 			w.requireAsLive("after a replica write with the triggers in mode O")
 			w.requireControlDiffers(storage, "after a replica write with the triggers in mode O")
 		}},
 		{"a delete under DISABLE TRIGGER", func(w *keptWorld) {
 			w.change(storage, func() {
 				w.exec(`alter table text_links disable trigger backlink_mark_text_links_delete`)
-				w.write(`delete from text_links where from_kind = 'comment' and from_id = $1::uuid and to_id = $2`, w.ids.comment, w.ids.other)
+				w.write(`delete from text_links where from_id = $1::uuid and to_id = $2`, w.ids.comment, w.ids.other)
 				w.exec(`alter table text_links enable always trigger backlink_mark_text_links_delete`)
 			})
 		}},
 		{"a data-only restore with --disable-triggers", func(w *keptWorld) {
 			path := w.dump("--data-only", "--table=public.text_links")
-			w.write(`delete from text_links where from_kind = 'comment' and from_id = $1::uuid`, w.ids.private)
+			w.write(`delete from text_links where from_id = $1::uuid`, w.ids.private)
 			w.settle()
 			w.requireStored(w.ids.ask, "after the delete the restore takes back")
 			w.write(`delete from text_links`)
@@ -141,7 +134,7 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 			w.requireControlDiffers(storage, "after the data-only restore")
 		}},
 		{"pg_restore --clean of a dump that left the marks' rows out", func(w *keptWorld) {
-			w.cite("before-the-dump")
+			w.write(keptCitation("before-the-dump", "ask", w.ids.ask))
 			path := w.dump("--exclude-table-data=public.backlink_marks")
 			w.restoreTolerant(path, "--clean", "--if-exists")
 			w.reopen()
@@ -161,14 +154,14 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 		}},
 		{"the database's backends ended after a write no worker counted", func(w *keptWorld) {
 			w.change(marks, func() {
-				w.cite("before-the-end")
+				w.write(keptCitation("before-the-end", "ask", w.ids.ask))
 				w.exec(`select pg_terminate_backend(pid) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()`)
 				w.reopen()
 			})
 		}},
 		{"VACUUM FULL of a counted table between a write and its count", func(w *keptWorld) {
 			w.change(keptChecks{noMarkCheck: true, noStorageCheck: true}, func() {
-				w.cite("vacuumed")
+				w.write(keptCitation("vacuumed", "ask", w.ids.ask))
 				w.exec(`vacuum full text_links`)
 			})
 		}},
@@ -190,8 +183,7 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 		}},
 		{"an artifact row appearing under a link from it, and its ref_key changed", func(w *keptWorld) {
 			private := "00000000-0000-4000-8000-0000000000a1"
-			w.replica(`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-					values ('artifact', $1::uuid, '', 'mentions', 'ask', $2, now());
+			w.replica(keptLinks(`('artifact', $1, '', 'mentions', 'ask', $2)`)+`;
 				insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 					values ('artifact', 'KEPT/private', 'doc', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)`, private, w.ids.ask)
 			w.settle()
@@ -203,11 +195,11 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 		}},
 		{"a marking trigger's function replaced", func(w *keptWorld) {
 			w.exec(`create or replace function public.backlink_mark_text_links() returns trigger language plpgsql as $$ begin return null; end $$`)
-			w.cite("unmarked")
+			w.replica(keptCitation("unmarked", "ask", w.ids.ask))
 			w.requireAsLive("after a write the replaced function did not mark")
 			w.requireControlDiffers(storage, "after a write the replaced function did not mark")
 			w.settle()
-			w.cite("unmarked-after")
+			w.replica(keptCitation("unmarked-after", "ask", w.ids.ask))
 			w.requireAsLive("after the workers ran and another unmarked write")
 			var manifest string
 			if err := w.pools[0].QueryRow(w.ctx, keptCountManifestSQL).Scan(&manifest); err != nil {
@@ -215,7 +207,7 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 			}
 			w.workers[0].manifest, w.workers[1].manifest = manifest, manifest
 			w.settle()
-			w.cite("unmarked-last")
+			w.replica(keptCitation("unmarked-last", "ask", w.ids.ask))
 			w.requireControlDiffers(keptChecks{}, "after a worker that trusted the replaced trigger counted")
 		}},
 		{"a count stored under another build's definition", func(w *keptWorld) {
@@ -226,8 +218,7 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 		{"the ask's own part cited, removed from the ask and restored", func(w *keptWorld) {
 			a := w.ids.ask
 			w.change(marks, func() {
-				w.write(`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-					values ('comment', md5('part-citer')::uuid, '', 'mentions', 'block', 'ask/' || $1 || '#p1', now())`, a)
+				w.write(keptCitation("part-citer", "ask_block", "ask/"+a+"#p1"))
 			})
 			w.change(keptChecks{noMarkCheck: true, noPendingCheck: true}, func() {
 				w.write(`update ask_blocks set position = null, removed_at = now() where ask_id = $1::uuid and block_id = 'p1'`, a)
@@ -235,13 +226,11 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 			w.change(keptChecks{noMarkCheck: true, noPendingCheck: true}, func() {
 				w.write(`update ask_blocks set position = 1, removed_at = null where ask_id = $1::uuid and block_id = 'p1'`, a)
 			})
-			w.change(marks, func() { w.write(`delete from text_links where from_id = md5('part-citer')::uuid`) })
+			w.change(marks, func() { w.write(`delete from text_links where from_id = $1::uuid`, keptCiter("part-citer")) })
 		}},
 		{"a citing node's row inserted after its links and deleted", func(w *keptWorld) {
 			d, a := w.ids.artifact, w.ids.ask
-			w.replica(`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values
-				('artifact', $1::uuid, 'b5', 'mentions', 'ask', $2, now()),
-				('comment', '00000000-0000-4000-8000-000000001a7e', '', 'mentions', 'ask', $2, now())`, d, a)
+			w.replica(keptLinks(`('artifact', $1, 'b5', 'mentions', 'ask', $2)`, `('comment', '00000000-0000-4000-8000-000000001a7e', '', 'mentions', 'ask', $2)`), d, a)
 			w.settle()
 			w.change(pending, func() {
 				w.write(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
@@ -262,7 +251,7 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback(w.ctx) }()
-			if _, err := tx.Exec(w.ctx, keptSQL(keptCitation, w.ids.ask, "in-the-write")); err != nil {
+			if _, err := tx.Exec(w.ctx, keptCitation("in-the-write", "ask", w.ids.ask)); err != nil {
 				t.Fatal(err)
 			}
 			for _, who := range w.readers {
@@ -290,12 +279,12 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 		{"a count of zero, stored and after its last link goes", func(w *keptWorld) {
 			w.requireStored(w.ids.bare, "for an ask no link names")
 			w.change(marks, func() {
-				w.write(`delete from text_links where from_kind = 'comment' and from_id = $1::uuid and to_id = $2`, w.ids.comment, w.ids.other)
+				w.write(`delete from text_links where from_id = $1::uuid and to_id = $2`, w.ids.comment, w.ids.other)
 			})
 			w.requireStored(w.ids.other, "after the other ask's last link went")
 		}},
 		{"the worker's backend ended before its unit commits", func(w *keptWorld) {
-			w.cite("cut-short")
+			w.write(keptCitation("cut-short", "ask", w.ids.ask))
 			w.workers[0].BeforeCommit = func([]string) {
 				w.exec(`select pg_terminate_backend(pid) from pg_stat_activity
 					where datname = current_database() and pid <> pg_backend_pid() and state = 'idle in transaction'
@@ -400,7 +389,7 @@ func TestAUnitHeldPastItsBoundEndsThereAndTheNextUnitCountsTheAsk(t *testing.T) 
 	t.Parallel()
 	t.Run("a statement past its statement_timeout", func(t *testing.T) {
 		w := newKeptWorld(t)
-		w.cite("a-held-writer")
+		w.write(keptCitation("a-held-writer", "ask", w.ids.ask))
 		holder, err := w.pools[1].Begin(w.ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -423,7 +412,7 @@ func TestAUnitHeldPastItsBoundEndsThereAndTheNextUnitCountsTheAsk(t *testing.T) 
 	})
 	t.Run("a client stall past its transaction_timeout", func(t *testing.T) {
 		w := newKeptWorld(t)
-		w.cite("a-stalled-writer")
+		w.write(keptCitation("a-stalled-writer", "ask", w.ids.ask))
 		worker := &KeptCounts{Pool: w.pools[0]}
 		var stalled bool
 		var stall time.Duration

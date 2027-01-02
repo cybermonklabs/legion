@@ -113,6 +113,13 @@ func execAll(t *testing.T, tx pgx.Tx, args []any, statements ...string) {
 	}
 }
 
+func execAsTheReleaseBefore(t *testing.T, tx pgx.Tx, args []any, statements ...string) {
+	t.Helper()
+	execAll(t, tx, nil, `select set_config('dispatch.text_links_queued', '', true)`)
+	execAll(t, tx, args, statements...)
+	execAll(t, tx, nil, `set constraints all immediate`, `set constraints all deferred`, `select set_config('dispatch.text_links_queued', '', true)`)
+}
+
 func drainOwedFrom(t *testing.T, tx pgx.Tx, queue OwedQueue, kind, id string) {
 	t.Helper()
 	ctx := context.Background()
@@ -137,8 +144,7 @@ func settleFormsQueue(t *testing.T, q Execer) {
 func edgesFrom(t *testing.T, q store.Queryer, fromKind, fromID string) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
-		select distinct h.to_kind || ' ' || h.to_id from text_links h
-		where h.from_kind = $1 and h.from_id = $2::uuid and ($1 <> 'ask' or `+isLinkOfTheQuestion+`) order by 1
+		select to_kind || ' ' || to_id from refs where from_kind = $1 and from_id = $2 order by 1
 	`, fromKind, fromID)
 	if err != nil {
 		t.Fatalf("read the edges of %s %s: %v", fromKind, fromID, err)
@@ -146,6 +152,21 @@ func edgesFrom(t *testing.T, q store.Queryer, fromKind, fromID string) []string 
 	edges, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		t.Fatalf("scan the edges of %s %s: %v", fromKind, fromID, err)
+	}
+	return edges
+}
+
+func blockEdgesOf(t *testing.T, q store.Queryer, table, column, owner string) []string {
+	t.Helper()
+	rows, err := q.Query(context.Background(), `
+		select block_id || ' ' || to_kind || ' ' || to_id from `+table+` where `+column+` = $1::uuid order by 1
+	`, owner)
+	if err != nil {
+		t.Fatalf("read the %s rows of %s: %v", table, owner, err)
+	}
+	edges, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("scan the %s rows of %s: %v", table, owner, err)
 	}
 	return edges
 }
@@ -257,7 +278,7 @@ func TestAWriteLeavesNothingOwedInTheFormsQueue(t *testing.T) {
 	if edges := edgesFrom(t, tx, "comment", comment); !slices.Equal(edges, []string{"issue CORE-1"}) {
 		t.Fatalf("the comment's edges are %v, want the tab address's issue", edges)
 	}
-	if edges := blockLinksOf(t, tx, "comment", comment); len(edges) != 1 {
+	if edges := blockEdgesOf(t, tx, "comment_block_refs", "comment_id", comment); len(edges) != 1 {
 		t.Fatalf("the comment's blocks hold %v, want the tab address's edge", edges)
 	}
 	if owed := formsOwed(t, tx); len(owed) != 0 {
@@ -268,7 +289,7 @@ func TestAWriteLeavesNothingOwedInTheFormsQueue(t *testing.T) {
 	if edges := edgesFrom(t, tx, "comment", comment); len(edges) != 0 {
 		t.Fatalf("the comment's edges are %v after an edit that cites nothing, want none", edges)
 	}
-	if edges := blockLinksOf(t, tx, "comment", comment); len(edges) != 0 {
+	if edges := blockEdgesOf(t, tx, "comment_block_refs", "comment_id", comment); len(edges) != 0 {
 		t.Fatalf("the comment's blocks hold %v after an edit that cites nothing, want none", edges)
 	}
 	if owed := formsOwed(t, tx); len(owed) != 0 {
@@ -284,9 +305,19 @@ func TestAWriteLeavesNothingOwedInTheFormsQueue(t *testing.T) {
 		}
 		requireNoRelayedFormsOwed(t, tx, fmt.Sprintf("after version %d indexed its own text", number+1))
 	}
-	if edges := blockLinksOf(t, tx, "artifact", document); len(edges) != 0 {
+	if edges := blockEdgesOf(t, tx, "block_refs", "artifact_id", document); len(edges) != 0 {
 		t.Fatalf("the document's blocks hold %v after a version that cites nothing, want none", edges)
 	}
+
+	insertReference(t, tx, "comment", comment, "issue", "CORE-1")
+	insertReference(t, tx, "artifact", document, "issue", "CORE-1")
+	if _, err := tx.Exec(ctx, `delete from refs where from_id = any($1)`, []string{comment, document}); err != nil {
+		t.Fatalf("delete the edges as an older build's re-index does: %v", err)
+	}
+	if owed, want := formsOwed(t, tx), []string{"artifact " + document, "comment " + comment}; !slices.Equal(owed, want) {
+		t.Fatalf("after a bare delete the queue holds %v, want %v", owed, want)
+	}
+	requireNoRelayedFormsOwed(t, tx, "after a bare delete of edges, which a trigger on refs owes the forms queue alone")
 }
 
 func TestAVersionThatLeavesItsBlocksToTheBlockIndexStaysOwed(t *testing.T) {
@@ -340,9 +371,7 @@ func TestAnOlderBuildsAnswerLeavesTheAskOwed(t *testing.T) {
 	if owed := formsOwed(t, tx); !slices.Equal(owed, []string{"ask " + ask.ID}) {
 		t.Fatalf("after an older build's answer wrote the ask's row the queue holds %v, want the ask owed", owed)
 	}
-	if _, err := tx.Exec(ctx, `delete from text_links where from_kind = 'ask' and from_id = $1::uuid and block_id <> ''`, ask.ID); err != nil {
-		t.Fatalf("re-index the parts as an older build does: %v", err)
-	}
+	execAsTheReleaseBefore(t, tx, []any{ask.ID}, `delete from ask_block_refs where ask_id = $1::uuid`)
 
 	listed, err := ListOwed(ctx, tx, RefsFormsOwed, 10)
 	if err != nil || len(listed) != 1 || listed[0].ID != ask.ID {
@@ -407,6 +436,60 @@ func TestFormsDrainIndexesPartsOfBothHeldAndUnheldAsks(t *testing.T) {
 	}
 }
 
+func TestABareDeleteFromEachBlockTableLeavesItsOwnerOwed(t *testing.T) {
+	t.Parallel()
+	tx := askPartFixture(t)
+	ctx := context.Background()
+	document, _ := createReferenceArtifact(t, tx, "CORE-1", "CORE", "spec")
+	indexDocumentVersion(t, tx, document, 1, []part{{"b1", "paragraph", "See dispatch://CORE-1/plan."}})
+	comment := insertIndexedItem(t, tx, ItemComment, "CORE-1", "See dispatch://CORE-1/plan.")
+	message := insertIndexedItem(t, tx, ItemMessage, "CORE-1", "See dispatch://CORE-1/plan.")
+	ask := insertAsk(t, tx, "CORE-1", "Is dispatch://CORE-1/plan right?", model.AskOption{Label: "Yes"})
+	writeAskText(t, tx, NewReader(ctx, tx, ask.Author, "ask", ask.ID, testOrigins), ask, time.Now(), true)
+	if owed := formsOwed(t, tx); len(owed) != 0 {
+		t.Fatalf("the queue holds %v after this build indexed every owner, want it empty", owed)
+	}
+
+	for _, owner := range []struct {
+		table, column, kind, id string
+	}{
+		{"block_refs", "artifact_id", "artifact", document},
+		{"comment_block_refs", "comment_id", "comment", comment},
+		{"message_block_refs", "message_id", "message", message},
+		{"ask_block_refs", "ask_id", "ask", ask.ID},
+	} {
+		if edges := blockEdgesOf(t, tx, owner.table, owner.column, owner.id); len(edges) != 1 {
+			t.Fatalf("%s holds %v for the %s, want its one edge", owner.table, edges, owner.kind)
+		}
+		if _, err := tx.Exec(ctx, `delete from `+owner.table+` where `+owner.column+` = $1::uuid and to_id = 'CORE-9'`, owner.id); err != nil {
+			t.Fatalf("delete nothing from %s: %v", owner.table, err)
+		}
+		if owed := formsOwed(t, tx); len(owed) != 0 {
+			t.Fatalf("a delete from %s that removed nothing owes %v, want nothing", owner.table, owed)
+		}
+		if _, err := tx.Exec(ctx, `delete from `+owner.table+` where `+owner.column+` = $1::uuid`, owner.id); err != nil {
+			t.Fatalf("delete the %s's edges from %s as an older build's re-index does: %v", owner.kind, owner.table, err)
+		}
+		want := []string{owner.kind + " " + owner.id}
+		if owed := formsOwed(t, tx); !slices.Equal(owed, want) {
+			t.Fatalf("after a bare delete from %s the queue holds %v, want %v owed", owner.table, owed, want)
+		}
+		settleFormsQueue(t, tx)
+	}
+
+	reply := insertIndexedItem(t, tx, ItemComment, "CORE-1", "Again: dispatch://CORE-1/plan.")
+	settleFormsQueue(t, tx)
+	if _, err := tx.Exec(ctx, `delete from comments where id = $1::uuid`, reply); err != nil {
+		t.Fatalf("delete the comment: %v", err)
+	}
+	if edges := blockEdgesOf(t, tx, "comment_block_refs", "comment_id", reply); len(edges) != 0 {
+		t.Fatalf("the deleted comment's block edges %v outlived it", edges)
+	}
+	if owed := formsOwed(t, tx); len(owed) != 0 {
+		t.Fatalf("the delete its owner's delete cascaded to owes %v, want nothing", owed)
+	}
+}
+
 func TestThisBuildsAskWritesSettleAfterTheirParts(t *testing.T) {
 	t.Parallel()
 	tx := askPartFixture(t)
@@ -429,7 +512,7 @@ func TestThisBuildsAskWritesSettleAfterTheirParts(t *testing.T) {
 		t.Fatalf("the queue holds %v after an edit whose parts dropped an edge, want it empty", owed)
 	}
 
-	insertReference(t, tx, "ask", ask.ID, "issue", "CORE-9")
+	execAsTheReleaseBefore(t, tx, []any{ask.ID}, `insert into refs (from_kind, from_id, to_kind, to_id) values ('ask', $1, 'issue', 'CORE-9')`)
 	writeAskAnswer(t, tx, &ask, "bob", []string{"No"}, "See dispatch://CORE-2/verification.")
 	if owed := formsOwed(t, tx); !slices.Equal(owed, []string{"ask " + ask.ID}) {
 		t.Fatalf("the answer's row write owes %v, want the ask", owed)
@@ -445,14 +528,10 @@ func TestThisBuildsAskWritesSettleAfterTheirParts(t *testing.T) {
 		t.Fatalf("the queue holds %v after this build's answer, want it empty", owed)
 	}
 
-	for _, statement := range []string{
-		`delete from text_links where from_kind = 'ask' and from_id = $1::uuid`,
-		`update ask_block_state set owed_at = now() where ask_id = $1::uuid`,
-	} {
-		if _, err := tx.Exec(ctx, statement, ask.ID); err != nil {
-			t.Fatalf("leave the ask as an older build's re-index does: %v", err)
-		}
-	}
+	execAsTheReleaseBefore(t, tx, []any{ask.ID},
+		`delete from refs where from_kind = 'ask' and from_id = $1`,
+		`delete from ask_block_refs where ask_id = $1::uuid`,
+		`update ask_block_state set owed_at = now() where ask_id = $1::uuid`)
 	if indexed, err := IndexOwedItemBlocks(ctx, tx.Begin, OwedItemBlock{Kind: ItemAsk, ID: ask.ID}, testOrigins); err != nil || !indexed {
 		t.Fatalf("block-index the owed ask = %v (%v), want it indexed", indexed, err)
 	}
@@ -578,16 +657,12 @@ func TestTheFormsQueueDrainOfAGoneSourceLeavesNothingOwed(t *testing.T) {
 		t.Fatalf("write the comment: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-		values ('comment', $1::uuid, '', 'mentions', 'issue', 'CORE-1', now())
+		insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'issue', 'CORE-1');
 	`, comment); err != nil {
 		t.Fatalf("write the comment's edge: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `delete from comments where id = $1`, comment); err != nil {
 		t.Fatalf("delete the comment: %v", err)
-	}
-	if edges := edgesFrom(t, database.Pool, "comment", comment); !slices.Equal(edges, []string{"issue CORE-1"}) {
-		t.Fatalf("the gone comment holds edges %v before the drain, want the one it wrote", edges)
 	}
 	listed, err := ListOwed(ctx, database.Pool, RefsFormsOwed, 10)
 	if err != nil || len(listed) != 1 || listed[0].ID != comment {
@@ -623,9 +698,9 @@ func TestRebuildRefsLeavesEachSourceOwedUntilThisBuildsBlockIndex(t *testing.T) 
 		t.Fatalf("draw a uuid: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values
-			('comment', $1::uuid, '', 'mentions', 'issue', 'CORE-9', now()),
-			('comment', $2::uuid, '', 'mentions', 'issue', 'CORE-1', now())
+		insert into refs (from_kind, from_id, to_kind, to_id) values
+			('comment', $1, 'issue', 'CORE-9'),
+			('comment', $2, 'issue', 'CORE-1')
 	`, comment, gone); err != nil {
 		t.Fatalf("write a stale edge and an orphan: %v", err)
 	}
@@ -676,7 +751,7 @@ func TestRebuildRefsLeavesEachSourceOwedUntilThisBuildsBlockIndex(t *testing.T) 
 	if indexed, err := IndexOwedItemBlocks(ctx, database.Pool.Begin, OwedItemBlock{Kind: ItemComment, ID: comment}, testOrigins); err != nil || !indexed {
 		t.Fatalf("block-index the comment = %v (%v), want it indexed", indexed, err)
 	}
-	if edges := blockLinksOf(t, database.Pool, "comment", comment); len(edges) != 1 {
+	if edges := blockEdgesOf(t, database.Pool, "comment_block_refs", "comment_id", comment); len(edges) != 1 {
 		t.Fatalf("the comment's blocks hold %v after this build's block index, want the tab address's edge", edges)
 	}
 	if owed := formsOwed(t, database.Pool); len(owed) != 0 {

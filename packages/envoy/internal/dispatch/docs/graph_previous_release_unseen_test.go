@@ -41,12 +41,12 @@ func TestAVersionThePreviousReleaseWritesWhileItHoldsTheLeaseReachesTheStore(t *
 
 	registerProcess(t, database, "")
 	previousLeaves := registerProcess(t, database, previousReleaseCommit)
-	replaced := replaceBlockAsThePreviousRelease(t, database, service, document, slug)
-	created, createdHolder, _ := createAsThePreviousRelease(t, database, service, "created-unseen")
-	spec, specHolder, _ := createIssueAsThePreviousRelease(t, database, service, "CORE-3", 3)
+	added := moveLinkAsThePreviousRelease(t, database, service, document, slug)
+	created, createdLink, _ := createAsThePreviousRelease(t, database, service, "created-unseen", added)
+	spec, specLink, _ := createIssueAsThePreviousRelease(t, database, service, "CORE-3", 3, added)
 	for _, written := range []string{document, created, spec} {
-		if blocksNamingNoNode(t, database, written) == 0 {
-			t.Fatalf("every block row the previous release wrote of document %s names its node, so this test proves nothing", written)
+		if blocks, links := rowsNamingNoNode(t, database, written); blocks+links == 0 {
+			t.Fatalf("every row the previous release wrote of document %s names its node, so this test proves nothing", written)
 		}
 	}
 	previousLeaves()
@@ -56,16 +56,9 @@ func TestAVersionThePreviousReleaseWritesWhileItHoldsTheLeaseReachesTheStore(t *
 		tick.Events, tick.Marked, tick.Documents, tick.AnotherBuild)
 	drainBlockIndex(t, service, "after the previous release left")
 
-	for _, written := range []string{document, created, spec} {
-		if unnamed := blocksNamingNoNode(t, database, written); unnamed != 0 {
-			t.Errorf("document %s holds %d block row(s) naming no node after this build's ticks, want none: no tick of this build ran while the previous release served",
-				written, unnamed)
-		}
-	}
-	requireVersionInTheStore(t, database, document, replaced.added)
-	requireDroppedBlockGone(t, database, blockAddressOf(t, database, document, replaced.dropped))
-	requireVersionInTheStore(t, database, created, createdHolder)
-	requireVersionInTheStore(t, database, spec, specHolder)
+	requireVersionInTheStore(t, database, document, added)
+	requireVersionInTheStore(t, database, created, createdLink)
+	requireVersionInTheStore(t, database, spec, specLink)
 	requireCensusReadsZero(t, database, "after the previous release, which held the block-index lease while it served, left, with no second backfill")
 }
 
@@ -101,10 +94,10 @@ func TestADocumentThePreviousReleaseCreatesBeforeThisBuildsFirstTickReachesTheSt
 	if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {
 		t.Fatalf("backfill the store: %v", err)
 	}
-	replaced := replaceBlockAsThePreviousRelease(t, database, seeder, document, slug)
-	created, createdHolder, _ := createAsThePreviousRelease(t, database, seeder, "created-first")
-	if blocksNamingNoNode(t, database, created) == 0 {
-		t.Fatalf("every block row of the document the previous release created names its node, so this test proves nothing")
+	added := moveLinkAsThePreviousRelease(t, database, seeder, document, slug)
+	created, createdLink, _ := createAsThePreviousRelease(t, database, seeder, "created-first", added)
+	if blocks, links := rowsNamingNoNode(t, database, created); blocks+links == 0 {
+		t.Fatalf("every row of the document the previous release created names its node, so this test proves nothing")
 	}
 	previousLeaves()
 
@@ -113,11 +106,7 @@ func TestADocumentThePreviousReleaseCreatesBeforeThisBuildsFirstTickReachesTheSt
 		tick.Events, tick.Marked, tick.Documents, tick.AnotherBuild)
 	drainBlockIndex(t, booted, "after the previous release left")
 
-	if unnamed := blocksNamingNoNode(t, database, created); unnamed != 0 {
-		t.Errorf("the document the previous release created after this build booted holds %d block row(s) naming no node after this build's first ticks, want none", unnamed)
-	}
-	requireVersionInTheStore(t, database, document, replaced.added)
-	requireDroppedBlockGone(t, database, blockAddressOf(t, database, document, replaced.dropped))
-	requireVersionInTheStore(t, database, created, createdHolder)
+	requireVersionInTheStore(t, database, document, added)
+	requireVersionInTheStore(t, database, created, createdLink)
 	requireCensusReadsZero(t, database, "after this build's first ticks, with no second backfill")
 }

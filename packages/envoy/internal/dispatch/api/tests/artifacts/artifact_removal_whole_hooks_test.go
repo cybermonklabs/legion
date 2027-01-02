@@ -79,14 +79,14 @@ func assertCitedFromAnAskPartAlone(t *testing.T, database *store.Store, document
 	t.Helper()
 	var parts, others int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) filter (where from_kind = 'ask' and block_id <> '')::int,
-		       count(*) filter (where from_kind <> 'ask' or block_id = '')::int
-		from text_links where to_kind = 'artifact' and to_id = $1
+		select (select count(*)::int from ask_block_refs where to_kind = 'artifact' and to_id = $1),
+		       (select count(*)::int from refs where to_kind = 'artifact' and to_id = $1)
+		     + (select count(*)::int from block_refs where to_kind = 'artifact' and to_id = $1)
 	`, document.RefKey).Scan(&parts, &others); err != nil {
 		t.Fatalf("read what cites %s: %v", document.Slug, err)
 	}
 	if parts != 1 || others != 0 {
-		t.Fatalf("%s is cited by %d ask parts and %d other rows of text_links, want one ask part and nothing else",
+		t.Fatalf("%s is cited by %d ask parts and %d rows of refs and block_refs, want one ask part and nothing else",
 			document.Slug, parts, others)
 	}
 }

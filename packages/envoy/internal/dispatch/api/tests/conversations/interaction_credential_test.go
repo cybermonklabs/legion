@@ -482,14 +482,14 @@ func requireTheViewAnswersTheRunsTuplesFromTheStoreAlone(t *testing.T, database 
 	} {
 		var rows int
 		if err := database.Pool.QueryRow(ctx, `
-			select count(*) from graph_ties
+			select count(*) from graph_edges
 			where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = $4 and to_id = $5
 		`, edge.fromKind, edge.fromID, edge.kind, edge.toKind, edge.toID).Scan(&rows); err != nil {
-			t.Fatalf("read %s out of graph_ties: %v", edge.what, err)
+			t.Fatalf("read %s out of graph_edges: %v", edge.what, err)
 		}
-		t.Logf("graph_ties answers %s %d time(s)", edge.what, rows)
+		t.Logf("graph_edges answers %s %d time(s)", edge.what, rows)
 		if rows != 1 {
-			t.Errorf("graph_ties answers %s %d times, want once, from its tuple", edge.what, rows)
+			t.Errorf("graph_edges answers %s %d times, want once, from its tuple", edge.what, rows)
 		}
 	}
 }

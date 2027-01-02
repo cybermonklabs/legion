@@ -75,38 +75,38 @@ func seedReferenceSources(t *testing.T, database *store.Store, project string, n
 	statement := strings.ReplaceAll(`
 		with alice as (select '{"kind":"user","id":"alice"}'::jsonb as actor), cs as (
 			insert into comments (issue_key, author, body) select 'PROJECT-1', actor, 'A comment' from alice, generate_series(1, $1::int) returning id
-		), held as (
-			insert into comments (issue_key, author, body) select 'PROJECT-1', actor, 'A comment block' from alice, generate_series(1, $1::int) returning id
+		), cbs as (
+			insert into comments (issue_key, author, body) select 'PROJECT-1', actor, 'A comment in blocks' from alice, generate_series(1, $1::int) returning id
 		), ks as (
 			insert into asks (issue_key, author, question) select 'PROJECT-1', actor, 'A question?' from alice, generate_series(1, $1::int) returning id
 		), cb as (
 			insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
-			select id, 'b1', 'comment/' || id || '#b1', 0, 'paragraph', 'sum', 'A comment block', 1, now() from held returning comment_id, block_id
+			select id, 'b1', 'comment/' || id || '#b1', 0, 'paragraph', 'sum', 'A comment block', 1, now() from cbs
 		), doc as (
 			insert into artifacts (project_key, slug, name, kind, created_by)
 			select 'PROJECT', 'source-' || i, 'Source', 'doc', actor from alice, generate_series(1, $1::int) i returning id
-		), paged as (
+		), docb as (
 			insert into artifacts (project_key, slug, name, kind, created_by)
-			select 'PROJECT', 'paged-' || i, 'Paged', 'doc', actor from alice, generate_series(1, $1::int) i returning id, ref_key
+			select 'PROJECT', 'source-in-blocks-' || i, 'Source', 'doc', actor from alice, generate_series(1, $1::int) i returning id, ref_key
 		), b as (
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
-			select id, 'b1', ref_key || '#b1', 'paragraph', 'sum', 'A document block', 1, now() from paged returning artifact_id, block_id
+			select id, 'b1', ref_key || '#b1', 'paragraph', 'sum', 'A document block', 1, now() from docb
 		), src as (
 			insert into issues (key, project_key, number, title, created_by, rank)
 			select 'PROJECT-' || (i + 1), 'PROJECT', i + 1, 'Source issue', actor, 'W' from alice, generate_series(1, $1::int) i returning key
-		), blocked as (
-			insert into issue_links (issue_key, kind, target_key) select key, 'blocked_by', 'RLOAD-1' from src
 		), lens as (
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
 			select 'lens', gen_random_uuid()::text, 'lens', 'project', 'live', now(), actor, 0, 'PROJECT' from alice, generate_series(1, $1::int) returning id
 		), placed as (
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select 'lens', id, 'part_of', 'issue', 'RLOAD-1', now(), actor, 0, true from alice, lens
+		), blocking as (
+			insert into issue_links (issue_key, kind, target_key) select key, 'blocked_by', 'RLOAD-1' from src
 		)
-		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-		select kind, id, block_id, 'mentions', 'issue', 'RLOAD-1', now() from (
-			select 'artifact' as kind, id, '' as block_id from doc union all select 'artifact', artifact_id, block_id from b
-			union all select 'comment', id, '' from cs union all select 'comment', comment_id, block_id from cb
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+		select kind, id, block, 'mentions', 'issue', 'RLOAD-1', now(), case when kind = 'artifact' and block <> '' then 1 end from (
+			select 'artifact' as kind, id, '' as block from doc union all select 'artifact', id, 'b1' from docb
+			union all select 'comment', id, '' from cs union all select 'comment', id, 'b1' from cbs
 			union all select 'ask', id, '' from ks
 		) source`, "PROJECT", project)
 	if _, err := database.Pool.Exec(t.Context(), statement, n); err != nil {

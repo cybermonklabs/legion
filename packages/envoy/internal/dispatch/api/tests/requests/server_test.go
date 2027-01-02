@@ -1372,7 +1372,7 @@ func TestDocumentUploadIndexesDispatchReferences(t *testing.T) {
 	}
 	var references int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from text_links
+		select count(*) from refs
 		where from_kind = 'artifact' and from_id = $1 and to_kind = 'artifact' and to_id = 'TEST-1/spec'
 	`, artifact.Artifact.ID).Scan(&references); err != nil {
 		t.Fatalf("count uploaded document references: %v", err)
@@ -1401,7 +1401,7 @@ func TestIssueDocumentCreationIndexesDispatchReferences(t *testing.T) {
 	}
 	var references int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from text_links
+		select count(*) from refs
 		where from_kind = 'artifact' and from_id = $1 and to_kind = 'artifact' and to_id = 'TEST-1/spec'
 	`, issue.PrimaryArtifactID).Scan(&references); err != nil {
 		t.Fatalf("count created document references: %v", err)
@@ -1443,7 +1443,7 @@ func TestADocumentsLinkToATabOfAnIssueIsAnEdgeToTheIssue(t *testing.T) {
 	}
 	var references int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from text_links
+		select count(*) from refs
 		where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = $2
 	`, artifact.Artifact.ID, issue.Key).Scan(&references); err != nil {
 		t.Fatalf("count the document's edges to its issue: %v", err)

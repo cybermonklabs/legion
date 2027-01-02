@@ -275,7 +275,7 @@ func TestASeededSpecPointsIntoItsParentsSpec(t *testing.T) {
 				return
 			}
 		}
-		t.Fatalf("links of the seeded spec = %#v, want t1's serves edge at %s", rows, target)
+		t.Fatalf("block_refs of the seeded spec = %#v, want t1's serves edge at %s", rows, target)
 	}
 	rootR1 := "dispatch://" + root.Key + "/spec#b-r1"
 
@@ -376,7 +376,7 @@ func testABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved(t *testing.T) 
 
 	stored := readBlockRefs(t, database, checks.ID)
 	if len(stored) != 1 || stored[0].BlockID != "c1" || stored[0].Kind != "serves" || stored[0].ToID != issue.Key+"/spec#nowhere" {
-		t.Fatalf("links of checks.md = %#v, want c1's serves link to the missing block", stored)
+		t.Fatalf("block_refs of checks.md = %#v, want c1's serves row at the missing block", stored)
 	}
 	requireReferenceNotFound(t, handler, url.Values{"to": {missing}}, `no block "nowhere" in dispatch://`+issue.Key+"/spec")
 }

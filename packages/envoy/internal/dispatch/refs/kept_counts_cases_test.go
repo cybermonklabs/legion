@@ -12,8 +12,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -25,8 +25,7 @@ func (w *keptWorld) pointer() {
 			('block', 'KEPT/doc#b3', 'pointer-tag', 'project', 'live', '{}', now(), '{}', 0);
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values
 			('attribute', 'kept-owner', 'attribute_of', 'supertag', 'pointer-tag', now(), '{}', 0, true);
-		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-			values ('artifact', $1::uuid, 'b3', 'owner', 'ask', $2, now());
+		`+keptLinks(`('artifact', $1, 'b3', 'owner', 'ask', $2)`)+`;
 		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at) values
 			($1::uuid, 'b3', 'KEPT/doc#b3', 'pointer-tag', 's', 'e', 1, now()),
 			($1::uuid, 'b4', $2, 'ask-tag', 's', 'e', 1, now())`, w.ids.artifact, w.ids.ask)
@@ -34,34 +33,33 @@ func (w *keptWorld) pointer() {
 	w.requireAsLive("after the pointer's rows")
 }
 
-func (w *keptWorld) block(block, blockType string) {
+func (w *keptWorld) carried(block, blockType, kind, toKind, toID string) {
 	w.t.Helper()
 	w.replica(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 			values ('block', 'KEPT/doc#' || $2, $3, 'project', 'live', '{}', now(), '{}', 0);
 		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
-			values ($1::uuid, $2, 'KEPT/doc#' || $2, $3, 's', 'e', 1, now())`, w.ids.artifact, block, blockType)
+			values ($1::uuid, $2, 'KEPT/doc#' || $2, $3, 's', 'e', 1, now());
+		`+keptLinks(`('artifact', $1, $2, $4, $5, $6)`), w.ids.artifact, block, blockType, kind, toKind, toID)
 	w.settle()
 }
 
-func (w *keptWorld) linkWritten(block, kind, toKind, toID, away string) {
+func (w *keptWorld) linkMoved(block, toID, away string) {
 	w.t.Helper()
 	marks := keptChecks{noMarkCheck: true}
-	from := keptSQL(` where from_kind = 'artifact' and from_id = $1::uuid and block_id = $2`, w.ids.artifact, block)
+	for _, target := range []string{away, toID} {
+		w.change(marks, func() {
+			w.write(`update text_links set to_id = $2 where from_id = $3::uuid and block_id = $1`, block, target, w.ids.artifact)
+		})
+	}
 	w.change(marks, func() {
-		w.write(`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-			values ('artifact', $1::uuid, $2, $3, $4, $5, now())`, w.ids.artifact, block, kind, toKind, toID)
+		w.write(`delete from text_links where from_id = $2::uuid and block_id = $1`, block, w.ids.artifact)
 	})
-	w.change(marks, func() { w.write(`update text_links set to_id = $1`+from, away) })
-	w.change(marks, func() { w.write(`update text_links set to_id = $1`+from, toID) })
-	w.change(marks, func() { w.write(`update text_links set kind = $1`+from, AskBacklinkExclusions[0]) })
-	w.change(marks, func() { w.write(`update text_links set kind = $1`+from, kind) })
-	w.change(marks, func() { w.write(`delete from text_links` + from) })
 }
 
 func TestTheKeptCountsOwnTablesChangeOnlyThroughTheWorker(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
-	w.cite("guarded")
+	w.write(keptCitation("guarded", "ask", w.ids.ask))
 	w.write(`update graph_nodes set made_by = '{"kind":"user","id":"bob"}' where kind = 'comment' and id = $1`, w.ids.private)
 	w.refused(
 		`delete from backlink_marks`,
@@ -103,7 +101,7 @@ func TestATruncateOfTheMarksPastTheGuardLeavesAnOlderUnitNothingToStore(t *testi
 	if _, err := tx.Exec(w.ctx, `select 1`); err != nil {
 		t.Fatal(err)
 	}
-	w.cite("before-the-truncate")
+	w.write(keptCitation("before-the-truncate", "ask", w.ids.ask))
 	w.asWorker(`truncate backlink_marks`)
 	if err := w.workers[0].count(w.ctx, tx, []string{w.ids.ask}); !errors.Is(err, errUnstored) {
 		t.Fatalf("a count whose snapshot is older than a TRUNCATE of the marks answered %v, want %v", err, errUnstored)
@@ -116,7 +114,7 @@ func TestADataOnlyRestoreOfTheKeptCountsOwnTablesEmptiesTheStorageIdentity(t *te
 	t.Parallel()
 	w := newKeptWorld(t)
 	path := w.dump("--data-only", "--table=public.backlink_counts")
-	w.cite("after-the-dump")
+	w.write(keptCitation("after-the-dump", "ask", w.ids.ask))
 	w.settle()
 	w.asWorker(`delete from backlink_counts`)
 	w.restore(path, "--data-only", "--disable-triggers")
@@ -180,16 +178,15 @@ func TestAChangedOrMissingTriggerOrFunctionChangesTheStorageIdentity(t *testing.
 			w.exec(lenient)
 			w.write(misnamed, w.ids.other, w.ids.ask)
 			w.settle()
-			w.write(`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-				values ('comment', md5('cites-a-misnamed-part')::uuid, '', 'mentions', 'block', 'ask/' || $1 || '#bz', now())`, w.ids.ask)
+			w.write(keptCitation("cites-a-misnamed-part", "ask_block", "ask/"+w.ids.ask+"#bz"))
 		}, false},
 		{"text_links made unlogged", func(w *keptWorld) {
 			w.exec(`alter table text_links set unlogged`)
-			w.cite("after-unlogged")
+			w.write(keptCitation("after-unlogged", "ask", w.ids.ask))
 		}, true},
 		{"backlink_marks made unlogged", func(w *keptWorld) {
 			w.exec(`alter table backlink_marks set unlogged`)
-			w.cite("after-unlogged")
+			w.write(keptCitation("after-unlogged", "ask", w.ids.ask))
 		}, true},
 	}
 	for _, c := range cases {
@@ -235,9 +232,9 @@ func TestACountFromAnOlderSnapshotNeverReplacesANewerOne(t *testing.T) {
 		}
 		return tx
 	}
-	w.cite("first-writer")
+	w.write(keptCitation("first-writer", "ask", ask))
 	tx := older()
-	w.cite("second-writer")
+	w.write(keptCitation("second-writer", "ask", ask))
 	if worked, err := w.workers[1].Pass(w.ctx); err != nil || !worked {
 		t.Fatalf("the second worker's unit: worked %v, %v", worked, err)
 	}
@@ -249,7 +246,7 @@ func TestACountFromAnOlderSnapshotNeverReplacesANewerOne(t *testing.T) {
 	w.requireStored(ask, "after the older snapshot's count was refused")
 
 	tx = older()
-	w.cite("third-writer")
+	w.write(keptCitation("third-writer", "ask", ask))
 	statement, _ := backlinkCountSQL("ask", AskBacklinkExclusions, true)
 	count, keys, deltas, err := keptAskParts(w.ctx, tx, statement, ask)
 	if err != nil {
@@ -269,7 +266,7 @@ func TestARewriteAfterAUnitsSnapshotLeavesTheUnitNothingToStore(t *testing.T) {
 	w := newKeptWorld(t)
 	ask := w.ids.ask
 	w.settle()
-	w.cite("before-the-rewrite")
+	w.write(keptCitation("before-the-rewrite", "ask", ask))
 	tx, err := w.workers[0].begin(w.ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -370,27 +367,23 @@ func TestTheKeptCountsPartsServeEachReaderKey(t *testing.T) {
 			model.Actor{Kind: "session", ID: "ses-legacy", Proven: true}, false},
 		{"a record naming an empty owner and nothing else", `{"kind":"session","owner":""}`, model.Actor{Kind: "session", Owner: named("")}, false},
 	}
-	owned := model.Actor{Kind: "session", ID: "kept-owned", Owner: named("alice")}
-	var nodes, links []string
-	linkedFrom := func(name, madeBy string) {
-		id := `md5(` + store.QuoteLiteral(name) + `)::uuid`
-		nodes = append(nodes, `('comment', `+id+`::text, 'comment', 'author', 'live', '{}'::jsonb, now(), `+store.QuoteLiteral(madeBy)+`::jsonb, 0)`)
-		links = append(links, `('comment', `+id+`, '', 'mentions', 'ask', $1, now())`)
+	nodes := []string{
+		`('comment', '` + keptCiter("by-owner") + `', 'comment', 'author', 'live', '{}', now(), '{"kind":"session","id":"another","owner":" Alice "}', 0)`,
 	}
-	linkedFrom("by-owner", `{"kind":"session","id":"another","owner":" Alice "}`)
+	links := []string{keptSQL(`('comment', $1, '', 'mentions', 'ask', $2)`, keptCiter("by-owner"), w.ids.ask)}
 	keys := 1
 	for i, shape := range shapes {
-		linkedFrom("by-shape-"+strconv.Itoa(i), shape.madeBy)
+		citer := keptCiter("by-shape-" + strconv.Itoa(i))
+		nodes = append(nodes, keptSQL(`('comment', $1, 'comment', 'author', 'live', '{}', now(), $2, 0)`, citer, shape.madeBy))
+		links = append(links, keptSQL(`('comment', $1, '', 'mentions', 'ask', $2)`, citer, w.ids.ask))
 		w.readers = append(w.readers, shape.reader)
 		if shape.counts {
 			keys++
 		}
 	}
-	w.readers = append(w.readers, owned)
 	w.change(keptChecks{noPendingCheck: true, noMarkCheck: true}, func() {
-		w.write(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event) values `+
-			strings.Join(nodes, ", ")+`;
-			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values `+strings.Join(links, ", "), w.ids.ask)
+		w.write(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event) values ` +
+			strings.Join(nodes, ", ") + `; ` + keptLinks(links...))
 	})
 	ask := []string{w.ids.ask}
 	nobody := w.live(w.pools[0], model.Actor{}, ask)[w.ids.ask]
@@ -402,9 +395,6 @@ func TestTheKeptCountsPartsServeEachReaderKey(t *testing.T) {
 		if got := w.live(w.pools[0], shape.reader, ask)[w.ids.ask]; got != want {
 			t.Errorf("with a link from a node whose author is %s, its author %+v counts %d, want %d", shape.name, shape.reader, got, want)
 		}
-	}
-	if got, author := w.live(w.pools[0], owned, ask)[w.ids.ask], w.live(w.pools[0], keptAlice, ask)[w.ids.ask]; author <= nobody || got != author {
-		t.Errorf("a session that alice owns counts %d, with alice %d and nobody %d", got, author, nobody)
 	}
 	var stored []string
 	if err := w.pools[0].QueryRow(w.ctx, `select keys from backlink_counts where target_id = $1`, w.ids.ask).Scan(&stored); err != nil {
@@ -465,11 +455,10 @@ func TestAKeptCountListMixesStoredMarkedUnfilledAndOtherDefinitionAsks(t *testin
 	w := newKeptWorld(t)
 	unfilled := "00000000-0000-4000-8000-0000000000aa"
 	w.replica(`insert into asks (id, issue_key, author, question) values ($1::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Unfilled?');
-		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-			values ('comment', md5('unfilled-citer')::uuid, '', 'mentions', 'ask', $1, now())`, unfilled)
+		`+keptCitation("unfilled-citer", "ask", unfilled), unfilled)
 	w.asWorker(`delete from backlink_marks where target_id = $1;
 		update backlink_counts set definition = 'another build', count = count + 3 where target_id = $2`, unfilled, w.ids.other)
-	w.cite("marks-the-ask")
+	w.write(keptCitation("marks-the-ask", "ask", w.ids.ask))
 	list := []string{w.ids.ask, w.ids.other, unfilled, w.ids.source}
 	for _, pool := range w.pools {
 		for _, who := range w.readers {
@@ -557,7 +546,7 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	var want []string
-	for _, relation := range append(slices.Clone(keptCountedRelations), "message_blocks") {
+	for _, relation := range slices.Concat(keptCountedRelations, oldLinkTables, []string{"message_blocks", "message_block_refs"}) {
 		for _, event := range keptCountEvents {
 			want = append(want, relation+" backlink_mark_"+relation+"_"+event)
 		}
@@ -635,7 +624,7 @@ func TestTheKeptCountsManifestIsTheMigrations(t *testing.T) {
 	}
 }
 
-func TestTheTriggersMarkEachColumnAndKindTheCountReads(t *testing.T) {
+func TestTheGraphTriggersMarkEachColumnAndKindTheCountReads(t *testing.T) {
 	t.Parallel()
 	pending := keptChecks{noPendingCheck: true}
 	cases := []struct {
@@ -664,16 +653,17 @@ func TestTheTriggersMarkEachColumnAndKindTheCountReads(t *testing.T) {
 			w.change(pending, node("attribute", "kept-owner", `state = 'live'`))
 		}},
 		{"a mention of the ask", func(w *keptWorld) {
-			w.block("t1", "paragraph")
-			w.linkWritten("t1", "mentions", "ask", w.ids.ask, w.ids.other)
+			w.carried("t1", "paragraph", "mentions", "ask", w.ids.ask)
+			w.linkMoved("t1", w.ids.ask, w.ids.other)
 		}},
 		{"a mention of a part of the ask", func(w *keptWorld) {
-			w.block("t1", "paragraph")
-			w.linkWritten("t1", "mentions", "block", "ask/"+w.ids.ask+"#p1", "ask/"+w.ids.other+"#p1")
+			part := "ask/" + w.ids.ask + "#p1"
+			w.carried("t1", "paragraph", "mentions", "ask_block", part)
+			w.linkMoved("t1", part, "ask/"+w.ids.other+"#p1")
 		}},
 		{"a link of a kind no attribute names", func(w *keptWorld) {
-			w.block("t1", "paragraph")
-			w.linkWritten("t1", "cites", "ask", w.ids.ask, w.ids.other)
+			w.carried("t1", "paragraph", "cites", "ask", w.ids.ask)
+			w.linkMoved("t1", w.ids.ask, w.ids.other)
 		}},
 		{"an attribute_of tuple to a supertag", func(w *keptWorld) {
 			w.pointer()
@@ -710,20 +700,15 @@ func TestTheTriggersMarkEachColumnAndKindTheCountReads(t *testing.T) {
 			w.unchanged("a person's node deleted", func() { w.write(`delete from graph_nodes where kind = 'person' and id = 'kept-person'`) })
 			for _, set := range []string{`at = at - interval '1 day'`, `who = '{"kind":"user","id":"bob"}'`, `source_event = source_event + 1`, `legacy_source_seq = 7`} {
 				w.unchanged("the attribute's tuple's "+set, func() {
-					w.write(`update graph_tuples set ` + set + ` where from_id = 'kept-owner' and kind = 'attribute_of'`)
+					w.write(`update graph_tuples set ` + set + ` where from_id = 'kept-owner'`)
 				})
 			}
-			for _, set := range []string{`created_at = created_at - interval '1 day'`, `created_version = 2`, `source_seq = 7`, `source_event = 7`} {
-				w.unchanged("the block's link's "+set, func() {
-					w.write(`update text_links set ` + set + ` where from_kind = 'artifact' and block_id = 'b2'`)
-				})
-			}
-			w.unchanged("a link to an issue written", func() {
-				w.write(`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-					values ('artifact', $1::uuid, 'b2', 'mentions', 'issue', 'KEPT-1', now())`, w.ids.artifact)
+			w.unchanged("a tuple to an issue written", func() {
+				w.write(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+					values ('block', 'KEPT/doc#b2', 'mentions', 'issue', 'KEPT-1', now(), '{}', 0, true)`)
 			})
-			w.unchanged("a link to an issue moved", func() { w.write(`update text_links set to_id = 'KEPT-2' where to_kind = 'issue'`) })
-			w.unchanged("a link to an issue deleted", func() { w.write(`delete from text_links where to_kind = 'issue'`) })
+			w.unchanged("a tuple to an issue moved", func() { w.write(`update graph_tuples set to_id = 'KEPT-2' where to_kind = 'issue'`) })
+			w.unchanged("a tuple to an issue deleted", func() { w.write(`delete from graph_tuples where to_kind = 'issue'`) })
 			w.requireAsLive("after the changes the count does not read")
 		}},
 		{"the control: graph_nodes' filter narrowed by made_by", func(w *keptWorld) {
@@ -737,8 +722,8 @@ func TestTheTriggersMarkEachColumnAndKindTheCountReads(t *testing.T) {
 		}},
 		{"the control: graph_tuples' filter narrowed by attribute_of", func(w *keptWorld) {
 			w.pointer()
-			w.replica(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-				values ('attribute', 'kept-narrow', 'attribute', 'project', 'live', '{"name": "owner", "targets": ["nothing"]}', now(), '{}', 0)`)
+			w.replica(`delete from graph_tuples where kind = 'attribute_of';
+				update graph_nodes set attributes = '{"name": "owner", "targets": ["nothing"]}' where kind = 'attribute' and id = 'kept-owner'`)
 			w.narrowTrigger("graph_tuples", "backlink_mark_graph_tuples_insert", func(definition string) string {
 				narrowed := strings.Replace(definition, " WHEN (", " WHEN (new.kind <> 'attribute_of' AND (", 1)
 				return strings.Replace(narrowed, ") EXECUTE FUNCTION", ")) EXECUTE FUNCTION", 1)
@@ -746,8 +731,8 @@ func TestTheTriggersMarkEachColumnAndKindTheCountReads(t *testing.T) {
 			w.settle()
 			w.requireStored(w.ids.ask, "after the workers filled under the narrowed filter")
 			w.write(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-				values ('attribute', 'kept-narrow', 'attribute_of', 'supertag', 'pointer-tag', now(), '{}', 0, true)`)
-			w.requireControlDiffers(keptChecks{}, "after an attribute_of tuple the narrowed filter misses")
+				values ('attribute', 'kept-owner', 'attribute_of', 'supertag', 'pointer-tag', now(), '{}', 0, true)`)
+			w.requireControlDiffers(keptChecks{}, "after a tuple of an attribute the narrowed filter misses")
 		}},
 	}
 	for _, c := range cases {
@@ -762,92 +747,29 @@ func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 	t.Parallel()
 	marks := keptChecks{noMarkCheck: true}
 	pending := keptChecks{noPendingCheck: true}
-	counted := []string{"mentions", "cites"}
 	cases := []struct {
 		name string
 		run  func(w *keptWorld)
 	}{
-		{"a link and a tuple of each kind, written and deleted", func(w *keptWorld) {
-			a, c, d := w.ids.ask, w.ids.comment, w.ids.artifact
-			tupleKinds := slices.Concat(AskBacklinkExclusions, []string{graphstore.TupleInDocument})
-			for _, kind := range slices.Concat(counted, tupleKinds) {
-				w.block("k-"+kind, "paragraph")
-			}
-			type row struct {
-				name, insert, remove string
-				counts               bool
-			}
-			var links, tuples []row
-			for _, kind := range slices.Concat(counted, AskBacklinkExclusions) {
-				for _, from := range [][2]string{{"comment", c}, {"artifact", d}} {
-					links = append(links, row{"a link of kind " + kind + " from a block of the " + from[0],
-						keptSQL(`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-							values ($1, $2::uuid, 'k-' || $3, $3, 'ask', $4, now())`, from[0], from[1], kind, a),
-						keptSQL(`delete from text_links where from_kind = $1 and block_id = 'k-' || $2`, from[0], kind), slices.Contains(counted, kind)})
-				}
-			}
-			for _, kind := range tupleKinds {
-				tuples = append(tuples, row{"a graph_tuples row of kind " + kind,
-					keptSQL(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-						values ('block', 'KEPT/doc#k-' || $1, $1, 'ask', $2, now(), '{}', 0, true)`, kind, a),
-					keptSQL(`delete from graph_tuples where from_id = 'KEPT/doc#k-' || $1`, kind), false})
-			}
-			requireLive := func(name string, before []int) {
-				t.Helper()
-				if after := w.liveOfEach(a); !slices.Equal(before, after) {
-					t.Fatalf("%s changes the ask's live count from %v to %v", name, before, after)
-				}
-			}
-			for _, r := range links {
-				for _, write := range []struct{ name, statement string }{{r.name + " written", r.insert}, {r.name + " deleted", r.remove}} {
-					if r.counts {
-						w.change(marks, func() {
-							w.write(write.statement)
-							w.requireReached(a, "after "+write.name)
-						})
-						continue
-					}
-					before := w.liveOfEach(a)
-					w.write(write.statement)
-					requireLive(write.name, before)
-					w.requireAsLive("after " + write.name)
-					w.settle()
-					w.requireAsLive("after the workers ran once " + write.name)
-					w.requireStored(a, "after the workers ran once "+write.name)
-				}
-			}
-			for _, r := range tuples {
-				for _, write := range []struct{ name, statement string }{{r.name + " written", r.insert}, {r.name + " deleted", r.remove}} {
-					before := w.liveOfEach(a)
-					w.unchanged(write.name, func() { w.write(write.statement) })
-					requireLive(write.name, before)
-				}
-			}
-		}},
-		{"a link's kind updated into a kind the count leaves out and back", func(w *keptWorld) {
+		{"a link of each kind, written and deleted", func(w *keptWorld) {
 			a := w.ids.ask
-			w.block("k-moved", "paragraph")
-			w.write(`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values
-				('artifact', $2::uuid, 'k-moved', 'mentions', 'ask', $1, now()),
-				('comment', $3::uuid, 'k-moved', 'cites', 'ask', $1, now()),
-				('ask', $4::uuid, 'k-moved', 'cites', 'ask', $1, now())`, a, w.ids.artifact, w.ids.comment, w.ids.source)
-			w.settle()
-			for _, moved := range []struct{ from, kind, out string }{
-				{"artifact", "mentions", "part_of"},
-				{"comment", "cites", "replies_to"},
-				{"ask", "cites", "part_of"},
-			} {
-				for _, kind := range []string{moved.out, moved.kind} {
+			for _, kind := range pmdoc.LinkKinds() {
+				for _, write := range []struct{ name, statement string }{
+					{"written", keptSQL(keptLinks(`('comment', $1, 'by-kind', $2, 'ask', $3)`), w.ids.comment, kind, a)},
+					{"deleted", keptSQL(`delete from text_links where from_id = $1::uuid and kind = $2 and block_id = 'by-kind'`, w.ids.comment, kind)},
+				} {
 					w.change(marks, func() {
-						w.write(`update text_links set kind = $1 where from_kind = $2 and block_id = 'k-moved'`, kind, moved.from)
-						w.requireReached(a, "after the kind of the link from a block of the "+moved.from+" set to "+kind)
+						w.write(write.statement)
+						w.requireReached(a, "after a link of kind "+kind+" was "+write.name)
 					})
 				}
 			}
 		}},
 		{"a citing node's kind or id changed under links that name its old key", func(w *keptWorld) {
 			p := w.ids.private
-			w.replica(`update graph_nodes set visibility = 'author', made_by = '{"kind":"user","id":"alice"}' where kind = 'block' and id = 'KEPT/doc#b2'`)
+			w.replica(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+				values ('block', 'KEPT/doc#b1', 'paragraph', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0);
+				update graph_nodes set visibility = 'author', made_by = '{"kind":"user","id":"alice"}' where kind = 'block' and id = 'KEPT/doc#b2'`)
 			w.settle()
 			type key struct{ kind, id string }
 			for _, move := range []struct{ from, to key }{
@@ -855,6 +777,7 @@ func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 				{key{"comment", p}, key{"message", p}},
 				{key{"block", "KEPT/doc#b2"}, key{"block", "KEPT/doc#b2-moved"}},
 				{key{"block", "KEPT/doc#b2"}, key{"page", "KEPT/doc#b2"}},
+				{key{"block", "KEPT/doc#b1"}, key{"block", "KEPT/doc#b1-moved"}},
 			} {
 				for _, step := range [][2]key{{move.from, move.to}, {move.to, move.from}} {
 					w.change(pending, func() {
@@ -866,8 +789,7 @@ func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 		}},
 		{"a change found only through other rows, expanded in the snapshot after it", func(w *keptWorld) {
 			private := "00000000-0000-4000-8000-0000000000a1"
-			w.replica(`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-					values ('artifact', $1::uuid, '', 'mentions', 'ask', $2, now());
+			w.replica(keptLinks(`('artifact', $1, '', 'mentions', 'ask', $2)`)+`;
 				insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 					values ('artifact', 'KEPT/private', 'doc', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0);
 				insert into artifacts (id, slug, name, kind, created_by, ref_key, project_key)

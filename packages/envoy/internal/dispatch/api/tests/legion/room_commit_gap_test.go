@@ -268,11 +268,7 @@ func requireGapRecords(t *testing.T, rig *refusedWriteRig, issue, artifact, kind
 	}
 	links, err := rig.Database.Pool.Query(context.Background(), `
 		select e.from_kind, e.from_id, e.to_id
-		from (
-			select from_kind, from_id, to_kind, to_id from graph_ties
-			union all
-			select from_kind, from_id::text || case when block_id = '' then '' else '#' || block_id end, to_kind, to_id from text_links
-		) e join artifacts a on split_part(e.to_id, '#', 1) = a.ref_key
+		from graph_edges e join artifacts a on split_part(e.to_id, '#', 1) = a.ref_key
 		where e.to_kind = 'block' and a.id = $1`, artifact)
 	if err != nil {
 		t.Fatal(err)

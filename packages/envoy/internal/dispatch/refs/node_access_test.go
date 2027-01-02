@@ -97,8 +97,8 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 		{"index the documents' blocks", `insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
 			select id, 'b1', ref_key || '#b1', 'paragraph', 'sha', 'Block of ' || slug, 1, now() from artifacts
 			where id in ('` + accessPrivateDocument + `', '` + accessPublicDocument + `')`},
-		{"cite the issue from the block of PRIV's document", `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
-			select 'artifact', id, 'b1', 'mentions', 'issue', '` + accessIssue + `', now(), 1 from artifacts
+		{"cite the issue from the block of PRIV's document", `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+			select id, 'b1', ref_key || '#b1', 'issue', '` + accessIssue + `', 'mentions', 1 from artifacts
 			where id = '` + accessPrivateDocument + `'`},
 		{"create the comments", `insert into comments (id, issue_key, author, body) values
 			('` + accessPrivateComment + `', 'PRIV-1', ` + alice + `, 'A comment of PRIV that cites PUB-1'),
@@ -106,8 +106,7 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 		{"create the comments of the projects' documents", `insert into comments (id, artifact_id, author, body) values
 			('` + accessPrivateDocComment + `', '` + accessPrivateProjectDoc + `', ` + alice + `, 'A comment on a document of PRIV'),
 			('` + accessPublicDocComment + `', '` + accessPublicProjectDoc + `', ` + alice + `, 'A comment on a document of PUB')`},
-		{"cite the issue from PRIV's comment", `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values
-			('comment', '` + accessPrivateComment + `', '', 'mentions', 'issue', '` + accessIssue + `', now())`},
+		{"cite the issue from PRIV's comment", `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', '` + accessPrivateComment + `', 'issue', '` + accessIssue + `')`},
 		{"index the comments' blocks", `insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at, removed_at)
 			select c.id, b.block_id, 'comment/' || c.id || '#' || b.block_id, b.position, 'paragraph', 'sha', 'Block of a comment', 1, now(),
 				case when b.position is null then now() end

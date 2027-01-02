@@ -158,6 +158,7 @@
 ["TestAFindReachesASpaceAtABlocksEndThatDocReadPrintsAsAnEntity"]	300
 ["TestAFindSpellingASpansMarkupInsideItWithAWithOfTheSameMarkupIsTaken"]	300
 ["TestAFirstForkTracksTheClientIDItsHistoryLeavesIt"]	300
+["TestAFirstIndexOfATargetAnotherBlockHeldPublishesItsTupleAtItsOwnEvent"]	300
 ["TestAFlushStoresTheRoomsHeldUpdateOnceWithItsCredit"]	300
 ["TestAFlushStoresTheRoomsOwnClassWhenTheShadowIsReleasedUnderIt"]	300
 ["TestAFoldedHistoryReadsAsTheMergedHistory"]	300
@@ -935,6 +936,7 @@
 ["TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork"]	300
 ["TestFormattingTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite"]	300
 ["TestGeneratedRowInsertsReadBackAsTheLiveDocument"]	300
+["TestGraphEdgesLosesEveryArmOverAMovedKind"]	300
 ["TestHeldVersionBlocksGivesAnEditedUntypedBlockItsRowWithTheVersionsText"]	300
 ["TestHeldVersionBlocksGivesIdenticalParagraphsTheirOwnRows"]	300
 ["TestHeldVersionBlocksMatchesAVersionAcrossCrossedEdits"]	300

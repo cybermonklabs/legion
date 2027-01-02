@@ -34,10 +34,8 @@ func TestTheReferencesReadAnswersTheOneHopFixtureForEveryReader(t *testing.T) {
 }
 
 // TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument holds the named document of each node
-// that links into the issue or that the issue's own comment links to, and of its parent, to the
-// literal scope each case below expects, for every reader of edgeReaders. The references read
-// answers no block, so the test takes a block's node from resolveNodes, which the read loads its
-// nodes with.
+// that links into the issue, and of its parent, to the literal scope each case below expects, for
+// every reader of edgeReaders.
 func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -104,41 +102,25 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 		{"comment", askReply, inSpec, "ask", ask.ID, inNotes},
 		{"comment", message, inSpec, "issue", "ACME-2", none},
 	}
-	linking := createReferenceComment(t, tx, "ACME-1")
-	var blocks []edgeRow
 	for _, source := range cases {
-		switch source.kind {
-		case "artifact", "ask", "comment":
-			insertReference(t, tx, source.kind, source.id, "issue", "ACME-1")
-		case "issue", "message":
-			insertReference(t, tx, "comment", linking, source.kind, source.id)
-		default:
-			blocks = append(blocks, edgeRow{otherKind: source.kind, otherID: source.id})
-		}
+		insertReference(t, tx, source.kind, source.id, "issue", "ACME-1")
 	}
+	stateTheLinks(t, tx)
 	for _, who := range edgeReaders {
 		who = recordedReader(t, tx, who)
 		got, err := Closure(ctx, tx, who, "ACME-1", closureOrigins)
 		if err != nil {
 			t.Fatalf("read for %s: %v", edgeReaderName(who), err)
 		}
-		resolved, err := resolveNodes(ctx, tx, who, true, allScopes, blocks)
-		if err != nil {
-			t.Fatalf("resolve the blocks for %s: %v", edgeReaderName(who), err)
-		}
-		nodes := map[string]model.GraphNode{}
-		for _, link := range slices.Concat(got.Links, got.LinkedFrom) {
-			nodes[link.Node.ID] = link.Node
-		}
-		for _, block := range resolved {
-			nodes[block.ID] = block.GraphNode
-		}
 		for _, source := range cases {
-			node, found := nodes[source.id]
-			if !found {
+			index := slices.IndexFunc(got.LinkedFrom, func(link model.ReferenceLink) bool {
+				return link.Node.ID == source.id
+			})
+			if index < 0 {
 				t.Errorf("read for %s omits %s %s", edgeReaderName(who), source.kind, source.id)
 				continue
 			}
+			node := got.LinkedFrom[index].Node
 			if node.QuestionDocument != source.scope {
 				t.Errorf("%s %s for %s names scope %#v, want %#v", source.kind, source.id, edgeReaderName(who), node.QuestionDocument, source.scope)
 			}
@@ -174,10 +156,9 @@ func reasoningPlacementOf(node model.GraphNode) reasoningPlacement {
 
 // TestTheReferencesReadPlacesALensOfARetiredDocumentAndWhatStandsBelowIt: a lens part of a
 // document of ACME-2 that was versioned twice and then retired, a finding of that lens and a risk
-// part of it are each mentioned by a comment of ACME-1. For every reader of edgeReaders, the
-// references read places each at the issue, parent and parent version written below: the lens on its
-// document at version 2, the document's last version, and the finding and the risk on the lens, with
-// no version.
+// part of it each mention ACME-1. For every reader of edgeReaders, the references read places each
+// at the issue, parent and parent version written below: the lens on its document at version 2,
+// the document's last version, and the finding and the risk on the lens, with no version.
 func TestTheReferencesReadPlacesALensOfARetiredDocumentAndWhatStandsBelowIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

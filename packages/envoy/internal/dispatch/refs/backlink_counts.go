@@ -72,7 +72,10 @@ func queueCountStatement(b *pgx.Batch, toKind, statement string, args []any, cou
 // whose source who may not see raises no count. Each arm binds its source's predicate whole,
 // whatever the source's kind, where the list (readEdgeRows) binds it through the gate
 // (authorOnlyGate). The gate and predicate agree on every row the store's writers store, so a count
-// and its list agree on every such row.
+// and its list agree on every such row. The count is
+// held to main's statement at 16d6d3e2 (refstest.Main16d6d3e2BacklinkCountSQL), which tests every
+// source, over whatever rows the tables hold, a row that reserves for its author a node of a kind
+// no writer reserves so among them.
 //
 // One address is bound as itself rather than as an array, so the planner knows the read
 // addresses one node. A multi-address read binds an array. Direct calls can use PostgreSQL's
@@ -315,11 +318,12 @@ func projectionCarries(table, fromKind, alias string) string {
 		where projected.node_kind = '` + fromKind + `' and projected.node_address = ` + alias + `.from_id` + session + `)`
 }
 
-// TupleKinds is every relation kind that text_links or a tuple states and a graph read answers, but for
-// in_document, sorted: a block's in_document, which the view answers from the block's
+// TupleKinds is every relation kind this build writes as tuples and graph_edges answers, from
+// them but for in_document, sorted: a block's in_document, which the view answers from the block's
 // document_blocks row, and its mentions, the pointer kinds the installed block schema
 // declares (pmdoc.LinkKinds), a comment's and an ask's anchored_to and owned_by, an ask's
-// followed_by, and a decision block's from_ask and decided_by, and
+// followed_by, and a decision block's from_ask and decided_by, which the
+// arm renders through the block_refs row of the pair as it renders a block's every other link, and
 // the kinds the view answers from the tuples alone, with no projection row behind them (its store
 // class, migration 20261126050002), which the graph read's store arm reads by the same lists
 // (keyedStoreArm): storeArmPointers out of any node, and storeArmPlacements and authored_by out of

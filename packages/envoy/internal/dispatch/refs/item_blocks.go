@@ -35,8 +35,9 @@ const (
 
 // itemTables is the storage of one item kind and its blocks: the items table, the blocks table,
 // the column naming the item in every block table, the state table and the table of each revision's
-// block texts. makers is whether a block of the kind records its own maker (made_by): an ask's
-// answer part was made by whoever answered, where every block of a comment was made by its author.
+// block texts. makers is whether a block of the kind records its own
+// maker (made_by): an ask's answer part was made by whoever answered, where every block of a
+// comment was made by its author.
 type itemTables struct {
 	kind                              ItemKind
 	items, blocks, item, state, texts string
@@ -1017,7 +1018,7 @@ func scanItemState(row pgx.Row, kind ItemKind, tables itemTables, itemID string)
 }
 
 // heldItemBlockLinks is the block mentions the item's blocks hold, so the index knows what it
-// moves before it writes. For an ask the same statement reads the targets of the question's own links
+// moves before it writes. For an ask the same statement reads the targets of the ask's own refs rows
 // too, with the predicate HeldTargets reads them by (refs, read true): a write of an ask's parts
 // alone reconciles its question's references after them (PlanAskParts), and plans that against
 // these rows rather than a read of its own (ItemIndex.HeldRefs).
@@ -1304,7 +1305,7 @@ func OwedItemBlocks(ctx context.Context, q store.Queryer, limit int) ([]OwedItem
 // It runs from the block-index reconciliation (docs.(*Service).ReconcileBlockIndex) and indexes
 // through IndexItemIfOwed, which indexes nothing unless the item's index is owed, so every
 // mention it records is of text an earlier write already appended an event for. A block mention
-// takes the source_seq of the whole text's link to its target at the item's first indexing
+// takes the source_seq of the item's own refs row for its target at the item's first indexing
 // (PlanItemIndex) and none otherwise, and no ?since= read lists a row with none until a later
 // write of the item stamps it (Stamp). Its index is the item's whole text - the blocks, then the
 // item's own references, an ask's question's after its parts - so it settles what the forms queue

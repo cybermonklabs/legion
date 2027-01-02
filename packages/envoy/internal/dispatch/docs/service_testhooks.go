@@ -121,6 +121,8 @@ type serviceSeams struct {
 	afterSettleReconcile        func(room string)
 	afterSettleItemsCounted     func()
 	afterSettleVersionRead      func(room string)
+	afterExcerptRead            func(artifactID string)
+	afterExcerptLock            func(artifactID string)
 	beforeIndexCheck            func(owner string)
 	afterLiveChange             func()
 	afterDocumentRead           func(artifactID string)
@@ -232,6 +234,14 @@ func (h *serviceSeams) runAfterSettleItemsCounted() {
 	if h.afterSettleItemsCounted != nil {
 		h.afterSettleItemsCounted()
 	}
+}
+
+func (h *serviceSeams) runAfterExcerptRead(artifactID string) {
+	runHook(h.afterExcerptRead, artifactID)
+}
+
+func (h *serviceSeams) runAfterExcerptLock(artifactID string) {
+	runHook(h.afterExcerptLock, artifactID)
 }
 
 func (h *serviceSeams) runBeforeIndexCheck(owner string) { runHook(h.beforeIndexCheck, owner) }

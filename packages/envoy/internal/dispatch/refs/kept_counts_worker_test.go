@@ -62,7 +62,7 @@ func TestACancelByRequestIsNoEndAtAUnitsBound(t *testing.T) {
 func TestTheWorkerWaitsAfterAUnitThatStoresNothing(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
-	w.cite("a-marking-writer")
+	w.write(keptCitation("a-marking-writer", "ask", w.ids.ask))
 	clk := clocktest.New(time.Now())
 	worker := &KeptCounts{Pool: w.pools[0], Clock: clk, manifest: "another build's", fillAfter: clk.Now().Add(-time.Minute)}
 	ctx, cancel := context.WithCancel(w.ctx)
@@ -141,8 +141,7 @@ func TestAMarkedAskIsCountedOnItsNotification(t *testing.T) {
 	})
 	clk.AwaitArmedAt(t, "the idle worker's wait", idleUntil)
 
-	w.write(`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-		values ('comment', $1::uuid, '', 'mentions', 'ask', $2, now())`, w.ids.comment, w.ids.bare)
+	w.write(keptLinks(`('comment', $1, '', 'mentions', 'ask', $2)`), w.ids.comment, w.ids.bare)
 	testwait.Until(t, "the worker to count the ask's new link", func() (int, bool) {
 		count := stored()
 		return count, count == before+1
@@ -163,15 +162,14 @@ const keptIndexBuildLockTimeout = 8 * time.Second
 // waits for each transaction whose snapshot is older than the build, a unit of the worker's among
 // them, and gives up at its lock_timeout. Under the unit's bounds the build completes while the
 // worker counts an ask whose statement cannot end: a session of the test holds text_links, which
-// the count reads, in access exclusive mode, so the unit's statement waits until its
-// statement_timeout ends the unit, and the build completes once it has. Once the holder lets go the
-// worker counts the ask, and every read of the world's asks answers as the live count does. Control:
-// with no bound the unit waits until keptUnitGuard, and the build gives up at its lock_timeout
-// (55P03) first.
+// the count reads, in access exclusive mode, so the unit's statement waits until its statement_timeout
+// ends the unit, and the build completes once it has. Once the holder lets go the worker counts the
+// ask, and every read of the world's asks answers as the live count does. Control: with no bound
+// the unit waits until keptUnitGuard, and the build gives up at its lock_timeout (55P03) first.
 func TestAConcurrentIndexBuildCompletesWhileTheWorkerCountsASlowAsk(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
-	w.cite("a-slow-count")
+	w.write(keptCitation("a-slow-citer", "ask", w.ids.ask))
 	holder, err := w.pools[1].Begin(w.ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -234,38 +232,34 @@ func TestAConcurrentIndexBuildCompletesWhileTheWorkerCountsASlowAsk(t *testing.T
 	w.countOnward(worker, "once text_links was free")
 }
 
-// keptKeysUnrelated is how many links from blocks, and how many graph_tuples rows from blocks, that
-// name none of the world's targets the reader-keys test adds, so a read that reads a table rather
-// than the ask's own rows of it shows in its row count.
-const keptKeysUnrelated = 20000
+// keptKeysUnrelatedTuples is how many graph_tuples rows from blocks that name none of the world's
+// targets the reader-keys test adds, so a read that reads the table rather than the ask's links
+// shows in its row count.
+const keptKeysUnrelatedTuples = 20000
 
-// keptKeysFromComments is how many links and how many graph_tuples rows from comments the
-// reader-keys test holds when the planner's statistics are taken, each naming an issue of its own,
-// so those statistics read a target as named by few rows.
-const keptKeysFromComments = 1000
+// keptKeysCommentTuples is how many graph_tuples rows from comments the reader-keys test holds when
+// the planner's statistics are taken, each naming an issue of its own, so those statistics read a
+// target as named by few tuples.
+const keptKeysCommentTuples = 1000
 
-// The reader-keys read of one ask reads only the ask's own rows of text_links and of graph_tuples,
-// under a generic plan and under a custom one, while the planner's statistics are those of a store
-// whose tuples all came from comments and that held no node reserved for its author beyond the
-// world's one, so they read `from_kind = 'block'` as about one row and such nodes as few. A read
-// that scans either table, or keys graph_tuples_as_of_out on the kind of source, reads every row
-// from a block, and one that reads the sources once for each such node reads the ask's rows that
-// many times; at production's size, tens of millions of rows, either outlasts the unit's bounds.
-// Controls: without the graph_tuples arm's to_kind <> 'value' alone, the read reads that table once;
-// without the byte order of its from_kind test, every block tuple; without the lateral lookup alone,
-// the ask's rows once for each such node.
+// The reader-keys read of one ask reads only the ask's own links from graph_tuples, under a generic
+// plan and under a custom one, while the planner's statistics are those of a store whose tuples all
+// came from comments and that held no node reserved for its author beyond the world's one, so they
+// read `from_kind = 'block'` as about one row and such nodes as few. A read that scans the table,
+// or keys graph_tuples_as_of_out on the kind of source, reads every block tuple, and one that reads
+// the sources once for each such node reads the ask's links that many times; at production's size,
+// tens of millions of tuples, either outlasts the unit's bounds. Controls: the statement now in
+// production reads every block tuple once for each such node; without the graph_tuples arm's
+// to_kind <> 'value' alone, the table once; without the byte order of its from_kind test, every
+// block tuple; without the lateral lookup alone, the ask's links once for each such node.
 func TestTheReaderKeysReadOfAnAskReadsOnlyItsOwnLinks(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
 	w.write(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		select 'comment', 'kept-comment-' || g, 'mentions', 'issue', 'KEPT-' || g, now(), '{}', 0, true
-		from generate_series(1, ` + strconv.Itoa(keptKeysFromComments) + `) g`)
-	w.write(`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-		select 'comment', md5('kept-comment-' || g)::uuid, '', 'mentions', 'issue', 'KEPT-' || g, now()
-		from generate_series(1, ` + strconv.Itoa(keptKeysFromComments) + `) g`)
-	// With autovacuum off on the three tables, nothing analyzes them again after these statistics.
+		from generate_series(1, ` + strconv.Itoa(keptKeysCommentTuples) + `) g`)
+	// With autovacuum off on both tables, nothing analyzes them again after these statistics.
 	for _, statement := range []string{
-		`alter table text_links set (autovacuum_enabled = false)`,
 		`alter table graph_tuples set (autovacuum_enabled = false)`,
 		`alter table graph_nodes set (autovacuum_enabled = false)`,
 	} {
@@ -273,8 +267,8 @@ func TestTheReaderKeysReadOfAnAskReadsOnlyItsOwnLinks(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	if err := testdb.ExecSetupMaintenance(w.ctx, w.pools[1], `analyze text_links, graph_tuples, graph_nodes`); err != nil {
-		t.Fatalf("analyze text_links, graph_tuples, graph_nodes: %v", err)
+	if err := testdb.ExecSetupMaintenance(w.ctx, w.pools[1], `analyze graph_tuples, graph_nodes`); err != nil {
+		t.Fatalf("analyze graph_tuples, graph_nodes: %v", err)
 	}
 	statistics := `select pg_restore_attribute_stats('schemaname', 'public', 'relname', 'graph_tuples', 'attname', 'from_kind', 'inherited', false,
 		'null_frac', 0::real, 'avg_width', 8::integer, 'n_distinct', 1::real,
@@ -283,27 +277,15 @@ func TestTheReaderKeysReadOfAnAskReadsOnlyItsOwnLinks(t *testing.T) {
 		t.Fatalf("%s: %v", statistics, err)
 	}
 	w.write(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		select 'block', 'KEPT/doc#u' || g, 'in_document', 'artifact', 'KEPT/doc-' || g, now(), '{}', 0, true
-		from generate_series(1, ` + strconv.Itoa(keptKeysUnrelated) + `) g`)
-	w.write(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		values ('block', 'KEPT/doc#b2', 'part_of', 'ask', $1, now(), '{}', 0, true)`, w.ids.ask)
-	w.write(`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-		select 'artifact', $1::uuid, 'u' || g, 'mentions', 'issue', 'KEPT-' || g, now()
-		from generate_series(1, `+strconv.Itoa(keptKeysUnrelated)+`) g`, w.ids.artifact)
+		select 'block', 'KEPT/doc#u' || g, 'mentions', 'issue', 'KEPT-' || g, now(), '{}', 0, true
+		from generate_series(1, ` + strconv.Itoa(keptKeysUnrelatedTuples) + `) g`)
 	w.write(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 		select 'session', 'kept-hidden-' || g, 'session', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0
 		from generate_series(1, 7) g`)
-	named := map[string]int{"text_links": 0, "graph_tuples": 0}
-	for table := range named {
-		var count int
-		if err := w.pools[1].QueryRow(w.ctx, `select count(*) from `+table+`
-			where to_id = $1 or to_id in (select node_id from ask_blocks where ask_id = $1::uuid)`, w.ids.ask).Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-		if count == 0 {
-			t.Fatalf("no row of %s names the ask or a part of it", table)
-		}
-		named[table] = count
+	var linked int
+	if err := w.pools[1].QueryRow(w.ctx, `select count(*) from graph_tuples where to_kind in ('ask', 'ask_block')
+		and (to_id = $1 or to_id in (select node_id from ask_blocks where ask_id = $1::uuid))`, w.ids.ask).Scan(&linked); err != nil {
+		t.Fatal(err)
 	}
 	conn, err := w.pools[1].Acquire(w.ctx)
 	if err != nil {
@@ -320,19 +302,17 @@ func TestTheReaderKeysReadOfAnAskReadsOnlyItsOwnLinks(t *testing.T) {
 		"custom": explaintest.AnalyzedPlanUnder(t, w.ctx, w.pools[1], keptCountKeysSQL, nil, w.ids.ask, credentialComparedKinds),
 	}
 	for _, mode := range []string{"generic", "custom"} {
-		read := map[string]float64{}
+		read := 0.0
 		for _, scan := range explaintest.ScanReads(t, plans[mode]) {
 			// A bitmap read is reported for its index scan and its heap scan; the heap scan's is the read.
-			if scan.Node.Type != "Bitmap Index Scan" {
-				read[scan.Relation] += scan.RowsRead
+			if scan.Relation == "graph_tuples" && scan.Node.Type != "Bitmap Index Scan" {
+				read += scan.RowsRead
 			}
 		}
-		for table, count := range named {
-			t.Logf("%s plan: the reader-keys read read %.0f %s rows, and %d name the ask or a part of it", mode, read[table], table, count)
-			if read[table] > float64(count) {
-				t.Errorf("%s plan: the reader-keys read of one ask read %.0f %s rows, where %d name the ask or a part of it, beside %d others: it reads the table, or the ask's rows more than once. Plan: %s",
-					mode, read[table], table, count, keptKeysUnrelated+keptKeysFromComments, plans[mode])
-			}
+		t.Logf("%s plan: the reader-keys read read %.0f graph_tuples rows, and %d name the ask or a part of it", mode, read, linked)
+		if read > float64(linked) {
+			t.Errorf("%s plan: the reader-keys read of one ask read %.0f graph_tuples rows, where %d name the ask or a part of it, out of %d: it reads the table, or the ask's links more than once. Plan: %s",
+				mode, read, linked, keptKeysUnrelatedTuples+keptKeysCommentTuples+linked, plans[mode])
 		}
 	}
 }

@@ -122,7 +122,7 @@ func (w listedWrite) deleteNamingItsDocumentInText() explaintest.Statement {
 }
 
 var listedTables = map[string]string{
-	"document_blocks": "artifact_id", "document_block_texts": "artifact_id", "text_links": "from_id",
+	"document_blocks": "artifact_id", "document_block_texts": "artifact_id", "refs": "from_id", "text_links": "from_id",
 	"comment_blocks": "comment_id",
 }
 
@@ -133,6 +133,10 @@ func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherD
 		if _, err := write.database.Pool.Exec(ctx, fmt.Sprintf(`alter table %s set (autovacuum_enabled = off)`, table)); err != nil {
 			t.Fatalf("keep %s from being analyzed on its own: %v", table, err)
 		}
+	}
+	if _, err := write.database.Pool.Exec(ctx, `alter table refs disable trigger text_links_follow_insert,
+		disable trigger text_links_follow_update, disable trigger text_links_follow_delete`); err != nil {
+		t.Fatalf("keep the links of refs out of text_links: %v", err)
 	}
 	if err := pgx.BeginFunc(ctx, write.database.Pool, func(tx pgx.Tx) error {
 		createReferenceProject(t, tx, "CORE")
@@ -158,6 +162,8 @@ func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherD
 				from generate_series(1, 2 * %[2]d) n;
 			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_version, created_at)
 				select 'artifact', id::uuid, 'b' || n, 'mentions', 'issue', 'CORE-' || n, 1, now() from source;
+			insert into refs (from_kind, from_id, to_kind, to_id)
+				select 'artifact', id, 'issue', 'CORE-' || n from source;
 			insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
 				select id::uuid, 'b' || n, id || '#b' || n, n, 'paragraph', '', '', 1, now() from source where id <> '%[1]s';
 			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)

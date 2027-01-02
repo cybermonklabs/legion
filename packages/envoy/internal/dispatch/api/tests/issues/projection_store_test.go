@@ -173,19 +173,19 @@ func newProjectionRun(t *testing.T) *projectionRun {
 	// is answered, so the subtests read those rows and no settlement runs beside one. The wait reads
 	// the rows the settlements leave the store with: no settlement owed, the block index of each of
 	// the three documents (document_blocks) and the link the project document's citation holds
-	// (text_links).
-	apitest.AwaitSettledOn(t, "the run's documents to settle (owed, then the document_blocks rows of the spec, the project document and the mover, then the links of their blocks)", func() (string, bool) {
+	// (block_refs).
+	apitest.AwaitSettledOn(t, "the run's documents to settle (owed, then the document_blocks rows of the spec, the project document and the mover, then the block_refs rows)", func() (string, bool) {
 		var owed, spec, project, mover, links int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select (select count(*) from doc_settlements_pending),
 			       (select count(*) from document_blocks where artifact_id = $1::uuid),
 			       (select count(*) from document_blocks where artifact_id = $2::uuid),
 			       (select count(*) from document_blocks where artifact_id = $3::uuid),
-			       (select count(*) from text_links where from_kind = 'artifact' and block_id <> '')
+			       (select count(*) from block_refs)
 		`, run.specID, run.projectID, run.moverID).Scan(&owed, &spec, &project, &mover, &links); err != nil {
 			t.Fatalf("read the run's settlements owed and its block index rows: %v", err)
 		}
-		return fmt.Sprintf("%d owed; document_blocks: spec %d, project document %d, mover %d; links of their blocks %d", owed, spec, project, mover, links),
+		return fmt.Sprintf("%d owed; document_blocks: spec %d, project document %d, mover %d; block_refs %d", owed, spec, project, mover, links),
 			owed == 0 && spec > 0 && project > 0 && mover > 0 && links > 0
 	}, documentClock)
 	return run
@@ -208,6 +208,15 @@ func requireTheForeignKeyRefusesInsideTheStatement(t *testing.T, ctx context.Con
 			table: "document_blocks",
 			sql: `update document_blocks set node_kind = $1, node_address = gen_random_uuid()::text
 				where (artifact_id, block_id) = (select artifact_id, block_id from document_blocks order by artifact_id, block_id limit 1)`,
+			args: []any{refs.BlockNodeKind},
+		},
+		{
+			table: "block_refs",
+			sql: `update block_refs set node_kind = $1, node_address = gen_random_uuid()::text
+				where (artifact_id, block_id, from_node, kind, to_kind, to_id) = (
+					select artifact_id, block_id, from_node, kind, to_kind, to_id
+					from block_refs order by artifact_id, block_id, from_node, kind, to_kind, to_id limit 1
+				)`,
 			args: []any{refs.BlockNodeKind},
 		},
 	} {

@@ -2,46 +2,66 @@ package refstest
 
 import (
 	"context"
-	"fmt"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const EveryEdge = `
-	select from_kind, kind, to_kind, to_id from graph_ties
-	union all
-	select case when l.block_id = '' then l.from_kind when l.from_kind = 'artifact' then 'block' else l.from_kind || '_block' end,
-		l.kind,
-		case when l.to_kind <> 'block' then l.to_kind when l.to_id like 'ask/%' then 'ask_block'
-			when l.to_id like 'comment/%' then 'comment_block' when l.to_id like 'lens/%' then 'lens_block' else 'block' end,
-		l.to_id
-	from text_links l
-	left join artifacts document on l.from_kind = 'artifact' and l.block_id <> '' and document.id = l.from_id
-	where (l.kind = 'mentions' or block_ref_listed(block_pointer_targets(document.ref_key || '#' || l.block_id, l.kind), l.to_id))`
+func viewBacklinkCount(view string) string {
+	return `select g.to_id from ` + view + ` g
+where g.to_kind = $1 and g.to_id = any($2)`
+}
 
-const edgesIntoItsBlocks = ` union all
-	select part.%[1]s_id::text, e.from_kind, e.kind from edge e
-	join %[1]s_blocks part on part.node_id = e.to_id and part.position is not null
-	where e.to_kind = '%[1]s_block' and part.%[1]s_id::text = any($2)`
+var viewBacklinkCountAtItsBlocks = map[string]func(view string) string{
+	"comment": func(view string) string {
+		return `select part.comment_id::text from ` + view + ` g
+	join comment_blocks part on part.node_id = g.to_id and part.position is not null
+	where g.to_kind = 'comment_block' and part.comment_id::text = any($2)`
+	},
+	"message": func(view string) string {
+		return `select part.message_id::text from ` + view + ` g
+	join message_blocks part on part.node_id = g.to_id and part.position is not null
+	where g.to_kind = 'message_block' and part.message_id::text = any($2)`
+	},
+	"ask": func(view string) string {
+		return `select part.ask_id::text from ` + view + ` g
+	join ask_blocks part on part.node_id = g.to_id and part.position is not null
+	where g.to_kind = 'ask_block' and part.ask_id::text = any($2)`
+	},
+}
 
-func EdgeBacklinkCounts(t testing.TB, q store.Queryer, toKind string, ids, nodeKinds, excludeKinds []string) map[string]int {
-	t.Helper()
-	into := `select e.to_id, e.from_kind, e.kind from edge e where e.to_kind = $1 and e.to_id = any($2)`
-	switch toKind {
-	case "ask", "comment":
-		into += fmt.Sprintf(edgesIntoItsBlocks, toKind)
+const viewBacklinkCountNarrow = `
+  and g.from_kind = any($3)
+  and not (g.kind = 'mentions' and (
+    (g.from_kind = 'artifact' and exists (select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id and b.artifact_id::text = g.from_id))
+    or (g.from_kind = 'comment' and exists (select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id and b.comment_id::text = g.from_id))
+    or (g.from_kind = 'message' and exists (select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id and b.message_id::text = g.from_id))
+    or (g.from_kind = 'ask' and exists (select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id and b.ask_id::text = g.from_id))))`
+
+const viewBacklinkCountExcluded = `
+  and not (g.kind = any($4))`
+
+func ViewBacklinkCountSQL(view, toKind string, excluded bool) string {
+	narrow := viewBacklinkCountNarrow
+	if excluded {
+		narrow += viewBacklinkCountExcluded
 	}
-	rows, err := q.Query(context.Background(), `
-		with edge as (
-			select from_kind, kind, case to_kind when 'message' then 'comment' when 'message_block' then 'comment_block' else to_kind end to_kind,
-				case to_kind when 'message_block' then 'comment/' || substr(to_id, 9) else to_id end to_id
-			from (`+EveryEdge+`) every_edge)
-		select counted.id, count(*)::int from (`+into+`) counted (id, from_kind, kind)
-		where counted.from_kind = any($3) and not (counted.kind = any(coalesce($4::text[], '{}')))
-		group by counted.id`, toKind, ids, nodeKinds, excludeKinds)
+	arms := viewBacklinkCount(view) + narrow
+	if atBlocks, ok := viewBacklinkCountAtItsBlocks[toKind]; ok {
+		arms += "\nunion all\n" + atBlocks(view) + narrow
+	}
+	return `select id, count(*)::int from (` + arms + `) e (id) group by id`
+}
+
+func ViewBacklinkCounts(t testing.TB, q store.Queryer, view, toKind string, ids, nodeKinds, excludeKinds []string) map[string]int {
+	t.Helper()
+	args := []any{toKind, ids, nodeKinds}
+	if len(excludeKinds) > 0 {
+		args = append(args, excludeKinds)
+	}
+	rows, err := q.Query(context.Background(), ViewBacklinkCountSQL(view, toKind, len(excludeKinds) > 0), args...)
 	if err != nil {
-		t.Fatalf("count the edges into %s nodes: %v", toKind, err)
+		t.Fatalf("count %s backlinks over %s: %v", toKind, view, err)
 	}
 	defer rows.Close()
 	counts := map[string]int{}
@@ -49,12 +69,12 @@ func EdgeBacklinkCounts(t testing.TB, q store.Queryer, toKind string, ids, nodeK
 		var id string
 		var count int
 		if err := rows.Scan(&id, &count); err != nil {
-			t.Fatalf("scan a count of the edges into a %s: %v", toKind, err)
+			t.Fatalf("scan a %s backlink count over %s: %v", toKind, view, err)
 		}
 		counts[id] = count
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read the counts of the edges into %s nodes: %v", toKind, err)
+		t.Fatalf("read the %s backlink counts over %s: %v", toKind, view, err)
 	}
 	return counts
 }
