@@ -1,5 +1,5 @@
+import type { PriorityRow } from "@legion/contracts/dispatch-api-v2";
 import { useMemo } from "react";
-import type { PriorityRow } from "../../api/types";
 import type { IssueStatus } from "../../lib/issue-status";
 import { ageOf, AGES as ISSUE_AGES, runningIssueStatuses } from "../project/issues-table-model";
 import { columnsById, phoneHidden, type TableColumn, tableLayout } from "./priority-table-model";

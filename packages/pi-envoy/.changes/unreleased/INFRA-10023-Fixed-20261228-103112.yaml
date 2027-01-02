@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  When the Envoy server reports that it no longer holds some of this session's messages,
+  a labeled warning appears in the conversation without starting a model turn. The warning
+  and the gap state it describes are saved to the session journal: if the process restarts,
+  the consumer resumes from where it left off and shows the warning again when the saved
+  notice entry was lost. After a successful restart where the notice entry survived, the
+  warning is not repeated. Each warning carries its own identity so that an unrelated notice
+  from a prior session does not suppress the retell of a lost current warning.
+time: 2026-12-28T10:31:15Z
+custom:
+    Issue: INFRA-10023
