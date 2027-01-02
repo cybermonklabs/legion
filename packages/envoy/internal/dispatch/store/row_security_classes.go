@@ -370,6 +370,7 @@ var RowSecurityClasses = RowSecurityList{
 	"going_run_grants":                     {Class: RowSecurityServer, Holds: "a run, and the person and the token it acts for", Requests: true},
 	"graph_copies_run":                     {Class: RowSecurityServer, Holds: "the block that the run of the removed command `graph-copies` reached, and blocks of the documents that it compared"},
 	"issue_facts_computed":                 {Class: RowSecurityServer, Holds: "a project", Requests: true},
+	"issue_role_failure_occurrences":       {Class: RowSecurityServer, Holds: "the private occurrence key for an issue's agent failure event"},
 	"key_fill_control":                     {Class: RowSecurityServer, Holds: "whether the background key fill is paused, its pace, and how long it is watched", Requests: true, Surface: "content", Activated: true},
 	"key_fills":                            {Class: RowSecurityServer, Holds: "the row that a key fill reached", Requests: true},
 	"meaning_vectors":                      {Class: RowSecurityServer, Holds: "the vector of an item's text", Requests: true},
