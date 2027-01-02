@@ -105,21 +105,29 @@ type SessionStep struct {
 	ErrorType string    `json:"error_type"`
 }
 
-// SpanTime is where a session's time inside the window went, in milliseconds: ActiveMs is the union
-// of its model and tool calls, ModelMs the union of its model calls, ToolMs the union of its tool
-// calls, WaitingMs the union of the tool calls that waited (a wait kind is set), WorkMs the union of
-// its model calls and of the tool calls that waited on nothing, each counted once where calls
-// overlap and clipped to the window, and SpanMs the time from the start of its first span to the
-// end of its newest, clipped the same way. WaitingMs lies inside ToolMs and ActiveMs, and it
-// overlaps WorkMs where the session worked while it waited; the time it only waited is ActiveMs
-// less WorkMs. The rest of SpanMs is between steps. ByTool holds each tool's union and count of
-// calls. Time after the newest span is not known, and no part counts it.
+// SpanTime is where a session's time inside the window went, in milliseconds, each part counted once
+// where calls overlap and clipped to the window: ActiveMs is the union of its model and tool calls,
+// ModelMs the union of its model calls and ToolMs the union of its tool calls. ActiveMs is divided
+// into WorkMs, WaitingMs and UnknownMs, which do not overlap and sum to it. A tool call is of one
+// part, by the rule of the store's hour table: a shell call (bash, Bash, exec_command, shell) that
+// names no wait kind is unknown; a shell call of wait kind mixed_poll waits where it ran longer than
+// 15 seconds as a background job (async true), is unknown where it ran longer and async is not
+// known, and else works; a shell call of wait kind sleep or poll_loop that was not such a background
+// job is unknown where it ran longer and async is not known, and else waits; a call longer than 15
+// seconds that ran as a background job waits; a wait tool (wait, collab.wait, clock.sleep, Monitor)
+// waits; another call longer than 15 seconds whose async is not known is unknown; a call of wait
+// kind poll waits; every other call works. Time in a call that works is work, then time in an
+// unknown call is unknown, then time in a waiting call is waiting, and time in a model call that
+// none of these holds is work. SpanMs is the time from the start of its first span to the end of its
+// newest, clipped the same way; the rest of SpanMs is between steps. ByTool holds each tool's union
+// and count of calls. Time after the newest span is not known, and no part counts it.
 type SpanTime struct {
 	ActiveMs  int64               `json:"active_ms"`
 	WorkMs    int64               `json:"work_ms"`
 	ModelMs   int64               `json:"model_ms"`
 	ToolMs    int64               `json:"tool_ms"`
 	WaitingMs int64               `json:"waiting_ms"`
+	UnknownMs int64               `json:"unknown_ms"`
 	SpanMs    int64               `json:"span_ms"`
 	ByTool    map[string]ToolTime `json:"by_tool" nullable:"false"`
 }
@@ -132,8 +140,8 @@ type ToolTime struct {
 }
 
 // SpanBucket is one bucket of the window in which a session did something: its number from the
-// window's start and the instant it starts, the time of model calls, tool calls, waits, work and
-// activity inside it, each as SpanTime counts it, and how many compactions. A bucket with nothing
+// window's start and the instant it starts, the time of model calls, tool calls, waits, unknown
+// calls, work and activity inside it, each as SpanTime counts it, and how many compactions. A bucket with nothing
 // in it is left out.
 type SpanBucket struct {
 	Bucket      int       `json:"bucket"`
@@ -143,6 +151,7 @@ type SpanBucket struct {
 	ModelMs     int64     `json:"model_ms"`
 	ToolMs      int64     `json:"tool_ms"`
 	WaitingMs   int64     `json:"waiting_ms"`
+	UnknownMs   int64     `json:"unknown_ms"`
 	Compactions int       `json:"compactions"`
 }
 

@@ -15,12 +15,14 @@ func handCountedSpans() []Span {
 	late.CreatedAt = at(24*60 + 10)
 	dup := span("A", "t2", SpanTool, "read", 5, 6)
 	dup.CreatedAt = at(6.5)
+	t2 := span("A", "t2", SpanTool, "read", 5, 7)
+	t2.Async = "false"
 	t3 := span("A", "t3", SpanTool, "bash", 11, 41)
-	t3.WaitKind, t3.IsError, t3.ErrorType = "ci", true, "exit"
+	t3.WaitKind, t3.Async, t3.IsError, t3.ErrorType = "sleep", "false", true, "exit"
 	return []Span{
 		span("A", "m1", SpanModel, "claude", 0, 2),
 		span("A", "t1", SpanTool, "bash", 2, 10),
-		span("A", "t2", SpanTool, "read", 5, 7),
+		t2,
 		dup,
 		span("A", "m2", SpanModel, "claude", 10, 11),
 		t3,
@@ -33,17 +35,64 @@ func handCountedSpans() []Span {
 	}
 }
 
+func TestAWaitToolWaitsAndAShellCallWithNoWaitKindIsUnknown(t *testing.T) {
+	f := measure([]Span{span("A", "w1", SpanTool, "wait", 0, 10), span("A", "s1", SpanTool, "bash", 10, 20)}, activityWindow(8*time.Hour))
+	min := func(m float64) int64 { return int64(m * 60000) }
+	if f.time.WaitingMs != min(10) || f.time.UnknownMs != min(10) || f.time.WorkMs != 0 || f.time.ActiveMs != min(20) {
+		t.Errorf("time = %+v, want waiting 10 minutes, unknown 10 minutes, no work, 20 minutes active", f.time)
+	}
+	var waiting, unknown int64
+	for _, b := range f.activity {
+		waiting, unknown = waiting+b.WaitingMs, unknown+b.UnknownMs
+	}
+	if waiting != min(10) || unknown != min(10) {
+		t.Errorf("buckets hold waiting %d and unknown %d, want 10 minutes each", waiting, unknown)
+	}
+}
+
+func TestEachToolCallFallsInOnePartByTheHourTablesRule(t *testing.T) {
+	call := func(name, waitKind, async string, minutes float64) Span {
+		s := span("A", name+waitKind+async, SpanTool, name, 0, minutes)
+		s.WaitKind, s.Async = waitKind, async
+		return s
+	}
+	for _, tc := range []struct {
+		span Span
+		want toolPart
+	}{
+		{call("bash", "", "false", 0.1), toolUnknown},
+		{call("bash", "poll", "", 10), toolUnknown},
+		{call("bash", "mixed_poll", "true", 10), toolWaiting},
+		{call("bash", "mixed_poll", "", 10), toolUnknown},
+		{call("bash", "mixed_poll", "false", 10), toolWork},
+		{call("bash", "sleep", "false", 10), toolWaiting},
+		{call("bash", "poll_loop", "", 10), toolUnknown},
+		{call("bash", "sleep", "true", 10), toolWaiting},
+		{call("read", "", "true", 10), toolWaiting},
+		{call("wait", "", "", 10), toolWaiting},
+		{call("read", "", "", 10), toolUnknown},
+		{call("read", "", "", 0.1), toolWork},
+		{call("read", "poll", "false", 10), toolWaiting},
+		{call("read", "", "false", 10), toolWork},
+	} {
+		if got := partOf(tc.span); got != tc.want {
+			t.Errorf("%s wait kind %q async %q over %v: part %d, want %d", tc.span.Name, tc.span.WaitKind, tc.span.Async,
+				spanEnd(tc.span).Sub(tc.span.StartTime), got, tc.want)
+		}
+	}
+}
+
 func TestMeasureMatchesAHandCount(t *testing.T) {
 	f := measure(latestSpans(handCountedSpans(), t0.Add(24*time.Hour)), activityWindow(8*time.Hour))
 	min := func(m float64) int64 { return int64(m * 60000) }
-	wantTime := SpanTime{ActiveMs: min(43), WorkMs: min(13), ModelMs: min(5), ToolMs: min(38), WaitingMs: min(30), SpanMs: min(43),
+	wantTime := SpanTime{ActiveMs: min(43), WorkMs: min(7), ModelMs: min(5), ToolMs: min(38), WaitingMs: min(30), UnknownMs: min(6), SpanMs: min(43),
 		ByTool: map[string]ToolTime{"bash": {Ms: min(38), Calls: 2}, "read": {Ms: min(2), Calls: 1}}}
 	if !reflect.DeepEqual(f.time, wantTime) {
 		t.Errorf("time = %+v, want %+v", f.time, wantTime)
 	}
 	wantBuckets := []SpanBucket{
-		{Bucket: 0, At: at(0), ActiveMs: min(5), WorkMs: min(5), ModelMs: min(2), ToolMs: min(3)},
-		{Bucket: 1, At: at(5), ActiveMs: min(5), WorkMs: min(5), ToolMs: min(5)},
+		{Bucket: 0, At: at(0), ActiveMs: min(5), WorkMs: min(2), ModelMs: min(2), ToolMs: min(3), UnknownMs: min(3)},
+		{Bucket: 1, At: at(5), ActiveMs: min(5), WorkMs: min(2), ToolMs: min(5), UnknownMs: min(3)},
 		{Bucket: 2, At: at(10), ActiveMs: min(5), WorkMs: min(1), ModelMs: min(1), ToolMs: min(4), WaitingMs: min(4)},
 		{Bucket: 3, At: at(15), ActiveMs: min(5), ToolMs: min(5), WaitingMs: min(5)},
 		{Bucket: 4, At: at(20), ActiveMs: min(5), ToolMs: min(5), WaitingMs: min(5), Compactions: 1},
@@ -68,7 +117,7 @@ func TestMeasureMatchesAHandCount(t *testing.T) {
 	if want := []string{"t3", "t1", "t2"}; !reflect.DeepEqual(longest, want) {
 		t.Errorf("longest = %v, want %v (the stored-last copy of t2 ends at 7)", longest, want)
 	}
-	if f.longest[0].DurationMs != min(30) || f.longest[0].WaitKind != "ci" || !f.longest[0].IsError || f.longest[0].ErrorType != "exit" {
+	if f.longest[0].DurationMs != min(30) || f.longest[0].WaitKind != "sleep" || !f.longest[0].IsError || f.longest[0].ErrorType != "exit" {
 		t.Errorf("longest call = %+v", f.longest[0])
 	}
 	if want := []SessionCompaction{{ID: "c1", At: at(20)}}; !reflect.DeepEqual(f.compactions, want) {

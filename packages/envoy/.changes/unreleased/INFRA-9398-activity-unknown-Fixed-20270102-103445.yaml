@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The session and issue activity reads no longer give a waiting time of 0 where the harness sent
+  no wait marker. A tool call now falls in one part by the rule of the store's hour table: a shell
+  call that names no wait kind is unknown; a call longer than 15 seconds that ran as a background
+  job waits; a wait tool (`wait`, `collab.wait`, `clock.sleep`, `Monitor`) waits; another call
+  longer than 15 seconds whose background state is not known is unknown; and the rest work, with
+  the shell wait kinds `mixed_poll`, `sleep` and `poll_loop` and the wait kind `poll` read as that
+  table reads them. `time_by_part` and each bucket of `activity` carry `unknown_ms`, which is never
+  inside `waiting_ms` or `work_ms`: `work_ms`, `waiting_ms` and `unknown_ms` do not overlap and sum
+  to `active_ms`. The span read takes each span's `async`.
+time: 2027-01-02T10:34:45Z
+custom:
+    Issue: INFRA-9398
