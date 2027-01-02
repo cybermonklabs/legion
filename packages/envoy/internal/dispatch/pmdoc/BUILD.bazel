@@ -441,6 +441,7 @@ go_test(
         "update_runs_test.go",
         "update_test.go",
         "update_text_equality_test.go",
+        "update_untouched_blocks_test.go",
         "valid_document_test.go",
         "valid_layout_test.go",
         "valid_methods_bench_test.go",
