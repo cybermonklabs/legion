@@ -36,8 +36,8 @@ rows=(
   authorization-login-level-6-judge.golden
   authorization-login-level-7.golden
   authorization-login-level-8.golden
-  authorization-login-level-8-judge.golden
   authorization-login-level-9.golden
+  authorization-login-level-9-judge.golden
   authorization-login-level-none.golden
   authorization-login-level-none-judge.golden
   authorization-login-level-none-queued.golden
@@ -180,7 +180,7 @@ check "authorization-login-level-none.golden reads its three users and a callout
 check "authorization-login-level-none-queued.golden names the publishers of authorization-login-level-none.golden" \
   "$(publishers <"${goldens[authorization-login-level-none.golden]}")" \
   "$(publishers <"${goldens[authorization-login-level-none-queued.golden]}")"
-for level in none 6 8; do
+for level in none 6 9; do
   check "authorization-login-level-$level-judge.golden names the publishers of authorization-login-level-$level.golden" \
     "$(publishers <"${goldens[authorization-login-level-$level.golden]}")" \
     "$(publishers <"${goldens[authorization-login-level-$level-judge.golden]}")"
