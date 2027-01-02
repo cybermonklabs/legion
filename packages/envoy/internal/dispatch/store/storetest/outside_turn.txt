@@ -29,11 +29,13 @@ internal/dispatch/docs.(*Service).SeedStoredVersionForTest
 internal/dispatch/docs.(*Service).beginIndexTransaction
 internal/dispatch/docs.(*Service).commitBlockBatch
 internal/dispatch/docs.(*Service).lockWindowOwner
+internal/dispatch/docs.(*Service).oweMovedWindows
 internal/dispatch/docs.(*Service).readEventsAfterCursor
 internal/dispatch/docs.(*Service).recordReconciledExcerpts
 internal/dispatch/docs.(*Service).repairWindowOwner
 internal/dispatch/docs.(*Service).windowItem
 internal/dispatch/docs.(*roomLockWaits).tryUnderLock
+internal/dispatch/docs.drainCopiedBatch
 internal/dispatch/graphcensus.StateOrphanedGone
 internal/dispatch/graphcensus.StateStaleLensesGone
 internal/dispatch/graphcensus.markStaleBatch

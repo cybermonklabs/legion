@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -82,8 +81,8 @@ func TestARefusedCallerIsNeitherReadOnlyNorApproveOnly(t *testing.T) {
 // project's own daemon alone (gateProjectDaemon), or that decides on the project or the service a
 // broker token names (withinProjectScope, WriteNeedsASignedInPerson, holdToSight's write branch),
 // or that builds a command-bar run's grant (gateRunGrant), names a document's writer
-// (withDocumentWriter) or reads who asks for a session's conversations
-// (conversationViewer), to the caller the gate admitted (admittedCredential,
+// (withDocumentWriter) or lists a session's conversations (listAgentMessages,
+// listAgentComments), to the caller the gate admitted (admittedCredential,
 // brokerCredentialActor, delegatedCaller, admittedCaller):
 // sent a request whose caller a layer outside the gate decided (resolvedCallerKey), and which
 // carries no caller the gate admitted, each answers the server's own fault, 500, and runs nothing
@@ -274,17 +273,12 @@ func TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt(t *testi
 					Caller: core.CallerRuleForTest{Kind: core.CallerPersonalCredentialForTest}}}), next)
 			},
 			func() *http.Request { return decidedAs(personalCaller, http.MethodPost, "/api/v2/going-runs") }},
-		{"the visibility of a session's conversations, for a personal token that holds person",
-			func(next http.HandlerFunc) http.HandlerFunc {
-				return func(w http.ResponseWriter, r *http.Request) {
-					if _, err := conversations.ConversationViewerForTest(r.Context(), nil); err != nil {
-						api.ServerWriteHandlerErrorForTest(served, w, r, err)
-						return
-					}
-					next(w, r)
-				}
-			},
+		{"the message list of a session's conversations, for a personal token that holds person",
+			func(http.HandlerFunc) http.HandlerFunc { return api.ServerListAgentMessagesFuncForTest(served) },
 			func() *http.Request { return decidedAs(personalCaller, http.MethodGet, "/api/v2/agents/s-1/messages") }},
+		{"the comment list of a session's conversations, for a personal token that holds person",
+			func(http.HandlerFunc) http.HandlerFunc { return api.ServerListAgentCommentsFuncForTest(served) },
+			func() *http.Request { return decidedAs(personalCaller, http.MethodGet, "/api/v2/agents/s-1/comments") }},
 	}
 	for _, layer := range layers {
 		t.Run(layer.why, func(t *testing.T) {
@@ -405,6 +399,15 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 			}
 		}
 	}
+	ofPost := func(gate layer) layer {
+		return func(served *api.ServerForTest, route core.ApiRouteForTest, next http.HandlerFunc) http.HandlerFunc {
+			gated := gate(served, route, next)
+			return func(w http.ResponseWriter, r *http.Request) {
+				r.SetPathValue("id", held)
+				gated(w, r)
+			}
+		}
+	}
 	delegatedV1 := func(served *api.ServerForTest, route core.ApiRouteForTest, next http.HandlerFunc) http.HandlerFunc {
 		return api.ServerGateDelegatedWriteForTest(served, route, nil, next)
 	}
@@ -442,10 +445,17 @@ func TestAServerWithNoDatabaseRefusesWithoutReading(t *testing.T) {
 		{"a read of a message by an id", http.MethodGet, "/api/v2/messages/{id}", "", proven, reading(held), http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
 		{"a read of an ask by a short id", http.MethodGet, "/api/v2/asks/{id}", "", proven,
 			api.ServerResolveIDPrefixesForTest, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
-		{"a write of a comment whose owner decides", http.MethodPatch, "/api/v2/comments/{id}", "", proven,
-			answering(func(served *api.ServerForTest, r *http.Request) error {
-				return served.OwnerlessRefusalAfterBody(r, held)
+		{"a read of a post whose conversation decides", http.MethodGet, "/api/v2/comments/{id}", "", proven,
+			ofPost(func(served *api.ServerForTest, _ core.ApiRouteForTest, next http.HandlerFunc) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					if api.ServerAdmitsDirectPostReadForTest(served, w, r) {
+						next(w, r)
+					}
+				}
 			}),
+			http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
+		{"an answer to a post whose conversation decides", http.MethodPost, "/api/v2/comments/{id}/direct-replies", `{}`, proven,
+			ofPost(api.ServerGateDeliveryAnswerForTest),
 			http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
 		{"a session that a person's credential names and does not prove", http.MethodPost, "/api/v2/issues/{key}/comments", "", personsAgent,
 			naming(personsAgent, named), http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE"},
