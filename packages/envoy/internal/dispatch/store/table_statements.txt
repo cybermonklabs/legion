@@ -185,7 +185,7 @@ event_horizon duty | the newest event up to which no earlier one can still appea
 event_recipients link | the addressees of each event, and why each gets it
 event_recipients_catch_up duty | how far the addressees of older events are filled in | until that filling is done in every database, then INFRA-10507 deletes it
 event_recipients_written duty | the events whose addressees are written | until one table holds every delivery of a post, then INFRA-10505 deletes it
-event_write_ids event | which event a daemon's write with a given name made, so that its repeat is refused | until request_keys answers the repeats, then INFRA-10507 deletes it | into request_keys
+event_write_ids event | which event a daemon's write with a given name made, so that its repeat is refused | until the index events_write_id is valid in every database and no running build writes it, then INFRA-10507 deletes it | into events
 events event | the changes that Dispatch recorded, in order: what happened, to what, who did it, and where Envoy was sent it
 file_text text | the text of an uploaded text file, such as a log, up to a limit, and the state of its reading
 file_text_backlog_turn duty | when the next older files may be read for the search
