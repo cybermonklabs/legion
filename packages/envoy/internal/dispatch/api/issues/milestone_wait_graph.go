@@ -91,12 +91,12 @@ func visibleMilestoneWaits(owner string, refs []string, summaries milestoneSumma
 		issue, id := splitMilestoneWait(owner, ref)
 		target, seen := summaries.waitTargets[ref]
 		if issue == owner {
-			local, visible := summaries.issues[owner]
+			local, seesOwner := summaries.issues[owner]
 			target = workflowstore.MilestoneWaitTarget{
 				IssueKey: owner, IssueTitle: local.Title, IssueStatus: local.Status, IssueClosedAt: local.ClosedAt,
 				Milestone: summaries.local[id],
 			}
-			seen = visible
+			seen = seesOwner
 		}
 		if !seen {
 			continue
@@ -147,14 +147,11 @@ func checkMilestoneWaitGraph(ctx context.Context, tx pgx.Tx, owner string, recor
 	}
 	removed := false
 	for id, change := range changes {
-		switch {
-		case change == nil:
+		if change == nil {
 			delete(graph, id)
 			removed = true
-		default:
-			if _, exists := graph[id]; !exists {
-				graph[id] = nil
-			}
+		} else if _, exists := graph[id]; !exists {
+			graph[id] = nil
 		}
 	}
 	ordered := slices.Sorted(maps.Keys(graph))
@@ -194,13 +191,7 @@ func checkMilestoneWaitGraph(ctx context.Context, tx pgx.Tx, owner string, recor
 		if change == nil || change.WaitsFor == nil {
 			continue
 		}
-		var added []string
-		for _, ref := range change.WaitsFor.Milestones {
-			if !slices.Contains(before[id], ref) {
-				added = append(added, ref)
-			}
-		}
-		if err := walk.rejectCycle(ctx, tx, id, added); err != nil {
+		if err := walk.rejectCycle(ctx, tx, id, graph[id]); err != nil {
 			return nil, err
 		}
 	}
@@ -213,15 +204,13 @@ type milestoneWaitWalk struct {
 	targets map[string]workflowstore.MilestoneWaitTarget
 }
 
-func (walk *milestoneWaitWalk) rejectCycle(ctx context.Context, q store.Queryer, id string, added []string) error {
+func (walk *milestoneWaitWalk) rejectCycle(ctx context.Context, q store.Queryer, id string, waits []string) error {
 	hidden := map[string]bool{}
 	for {
-		path, err := walk.cycle(ctx, q, id, added, hidden)
+		path, err := walk.cycle(ctx, q, id, waits, hidden)
 		if err != nil || len(path) == 0 {
 			return err
 		}
-		// A project can change access between traversal queries. Name a path only if all
-		// its issues are visible in one snapshot, and look for other paths if any are hidden.
 		keys := make(map[string]bool, len(path))
 		for _, ref := range path {
 			issue, _ := splitMilestoneWait(walk.owner, ref)
@@ -235,6 +224,9 @@ func (walk *milestoneWaitWalk) rejectCycle(ctx context.Context, q store.Queryer,
 			return core.IssueNotFoundOf(pgx.ErrNoRows, walk.owner)
 		}
 		if len(visible) == len(keys) {
+			if len(keys) > 1 {
+				core.DropKeyedAnswer(ctx)
+			}
 			return core.Errorf(apicode.DependencyCycle, "milestones would wait in a circle: %s", strings.Join(path, " -> "))
 		}
 		for issue := range keys {
@@ -245,7 +237,7 @@ func (walk *milestoneWaitWalk) rejectCycle(ctx context.Context, q store.Queryer,
 	}
 }
 
-func (walk *milestoneWaitWalk) cycle(ctx context.Context, q store.Queryer, id string, added []string, hidden map[string]bool) ([]string, error) {
+func (walk *milestoneWaitWalk) cycle(ctx context.Context, q store.Queryer, id string, waits []string, hidden map[string]bool) ([]string, error) {
 	goal := walk.owner + "/" + id
 	var frontier []string
 	previous := map[string]string{}
@@ -260,7 +252,7 @@ func (walk *milestoneWaitWalk) cycle(ctx context.Context, q store.Queryer, id st
 			frontier = append(frontier, next)
 		}
 	}
-	for _, ref := range added {
+	for _, ref := range waits {
 		enqueue(walk.owner, ref, "")
 	}
 	for len(frontier) > 0 {

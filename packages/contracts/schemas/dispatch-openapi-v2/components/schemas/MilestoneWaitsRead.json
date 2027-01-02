@@ -13,6 +13,12 @@
       },
       "type": "array"
     },
+    "milestone_details": {
+      "items": {
+        "$ref": "#/components/schemas/MilestoneWaitDetail"
+      },
+      "type": "array"
+    },
     "milestones": {
       "items": {
         "type": "string"
@@ -24,12 +30,17 @@
     },
     "omitted_issues": {
       "type": "integer"
+    },
+    "omitted_milestones": {
+      "type": "integer"
     }
   },
   "required": [
     "milestones",
     "issues",
     "asks",
+    "milestone_details",
+    "omitted_milestones",
     "omitted_issues",
     "omitted_asks"
   ],

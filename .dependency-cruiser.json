@@ -55,6 +55,7 @@
           "^packages/dispatch/web/src/features/artifacts/ArtifactUpload\\.tsx$",
           "^packages/dispatch/web/src/features/artifacts/CreateDocument\\.tsx$",
           "^packages/dispatch/web/src/features/artifacts/DeletedDocument\\.tsx$",
+          "^packages/dispatch/web/src/features/artifacts/artifact-signs\\.ts$",
           "^packages/dispatch/web/src/features/artifacts/data-address\\.ts$",
           "^packages/dispatch/web/src/features/artifacts/file-words\\.ts$",
           "^packages/dispatch/web/src/features/artifacts/useVersionPages\\.tsx$",
@@ -263,6 +264,7 @@
           "^packages/dispatch/web/src/features/issue-page/first-new-row\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/focused-node\\.tsx$",
           "^packages/dispatch/web/src/features/issue-page/margin-slot\\.tsx$",
+          "^packages/dispatch/web/src/features/issue-page/node-row-chip\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/page-structure\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/page-words\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/property-labels\\.ts$",
@@ -272,6 +274,7 @@
           "^packages/dispatch/web/src/features/issue-page/scroll-box\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/statement-rules\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/target-naming\\.ts$",
+          "^packages/dispatch/web/src/features/issue-page/timeline/Timeline\\.tsx$",
           "^packages/dispatch/web/src/features/issue-page/waiting\\.ts$",
           "^packages/dispatch/web/src/features/issue-threads/MessageBox\\.tsx$",
           "^packages/dispatch/web/src/features/issue-threads/NewMessageThread\\.tsx$",
@@ -599,6 +602,17 @@
         "pathNot": "^packages/$1/",
         "dependencyTypes": ["local"],
         "dependencyTypesNot": ["aliased"]
+      }
+    },
+    {
+      "name": "timeline-leaves-the-outline",
+      "comment": "The timeline's folder, its tests too, reaches the outline only through the Gantt chart's files in plan-filter, which it is built on. Move what else both need out of the outline's files.",
+      "severity": "error",
+      "from": {
+        "path": "^packages/dispatch/web/src/features/issue-page/timeline/"
+      },
+      "to": {
+        "path": "^packages/dispatch/web/src/features/issue-page/((issue-tree|IssueTree|outline-reads|presets)\\.tsx?|slots/view-plan\\.tsx)$"
       }
     },
     {

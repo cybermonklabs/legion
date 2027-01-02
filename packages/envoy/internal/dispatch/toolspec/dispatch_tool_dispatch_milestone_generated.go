@@ -16,7 +16,7 @@ var _ = declareTool(9750, DispatchTool{
 		{Name: "order", Kind: ToolFieldNumber, Description: "The order for set. Lower values appear first."},
 		{Name: "tasks", Kind: ToolFieldArray, Description: "All task keys of the milestone, in order. The list replaces the previous tasks. Repeat --task to give several. Use --clear-tasks for none.", Item: &ToolField{Kind: ToolFieldString, Required: true}},
 		{Name: "issues", Kind: ToolFieldArray, Description: "Ordered issue keys. Repeat --issue-member to replace the visible members. Use --clear-issues to clear the visible members.", Item: &ToolField{Kind: ToolFieldString, Required: true, Min: new(float64(1))}},
-		{Name: "wait_for_milestones", Kind: ToolFieldArray, Description: "Other milestone IDs of this issue to wait for. Give all visible waits to keep.", Min: new(float64(1)), Item: &ToolField{Kind: ToolFieldString, Required: true, Min: new(float64(1))}},
+		{Name: "wait_for_milestones", Kind: ToolFieldArray, Description: "Milestones to wait for. Use a bare ID on this issue and KEY/id on another visible issue. Repeat --wait-for-milestone and give all visible waits to keep.", Min: new(float64(1)), Item: &ToolField{Kind: ToolFieldString, Required: true, Min: new(float64(1))}},
 		{Name: "wait_for_issues", Kind: ToolFieldArray, Description: "Other issue keys to wait for. Give all visible waits to keep.", Min: new(float64(1)), Item: &ToolField{Kind: ToolFieldString, Required: true, Min: new(float64(1))}},
 		{Name: "wait_for_asks", Kind: ToolFieldArray, Description: "Ask IDs to wait for. An answered or withdrawn ask fulfills the wait.", Min: new(float64(1)), Item: &ToolField{Kind: ToolFieldString, Required: true, Min: new(float64(1))}},
 		{Name: "clear_waits", Kind: ToolFieldBoolean, Description: "Clear visible milestone, issue and ask waits."},
@@ -26,5 +26,5 @@ var _ = declareTool(9750, DispatchTool{
 		{Name: "status_note", Kind: ToolFieldString, Description: "The reason required for blocked, at most 200 characters."},
 		{Name: "due_date", Kind: ToolFieldString, Description: "A date a person gave you (YYYY-MM-DD). Pass an empty string to clear it."},
 	},
-	Example: json.RawMessage("{\"action\":\"set\",\"issue\":\"DSP-1\",\"id\":\"first-eval\",\"name\":\"First evaluation available\",\"expected_at\":\"2030-04-05T12:00:00Z\"}"),
+	Example: json.RawMessage("{\"action\":\"set\",\"issue\":\"DSP-1\",\"id\":\"first-eval\",\"name\":\"First evaluation available\",\"wait_for_milestones\":[\"DSP-2/review\"],\"expected_at\":\"2030-04-05T12:00:00Z\"}"),
 })

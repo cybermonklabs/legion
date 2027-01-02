@@ -71,13 +71,11 @@ const shellHandlers: RequestHandler[] = [
     if (url.searchParams.get("exclude") !== "artifacts") return;
     const readsCheckIn = include.includes("check_in");
     const readsReminders = include.includes("check_in_reminders");
-    const readsMilestones = include.includes("milestones");
-    if (!readsCheckIn && !readsReminders && !readsMilestones) return;
+    if (!readsCheckIn && !readsReminders) return;
     return Response.json({
       key: params.key,
       ...(readsCheckIn ? { check_in: null } : {}),
       ...(readsReminders ? { check_in_reminders: [] } : {}),
-      ...(readsMilestones ? { milestones: [] } : {}),
     });
   }),
   http.get(

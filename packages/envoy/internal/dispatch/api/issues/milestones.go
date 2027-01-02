@@ -38,7 +38,8 @@ const milestonePatchText = " milestones writes a part of the issue and goes alon
 	"Each task must be in the plan. Member issue keys are ordered, can name visible issues in any tree, and cannot name the milestone's issue. " +
 	"A task or member issue belongs to at most one milestone of this issue. An unseen or missing issue gets the same refusal. " +
 	"Replacing a member or wait list keeps entries the caller cannot read. waits_for replaces visible milestone and issue waits, and visible ask waits when an asks list is supplied. " +
-	"Give a bare milestone ID on this issue or KEY/id on another issue the caller can read. The write refuses a visible circle or a new wait on a missing milestone. " +
+	"Give a bare milestone ID on this issue or KEY/id on another issue the caller can read. A new wait on a missing milestone is refused. " +
+	"A replacement that adds or keeps a visible circle through the milestone is refused and names the circle. Dispatch checks a cross-issue circle again when the caller repeats a refused write under the same idempotency key. " +
 	"Removing a milestone clears same-issue waits for it. Cross-issue waits keep the reference and report the removal. A milestone cannot wait for its own issue. " +
 	"An ask can belong to any issue the caller can read. A missing or unreadable ask gets the same refusal. An answered or withdrawn ask fulfills its wait and stays in the list. " +
 	"expected_at gives the writer's expected delivery time in RFC 3339 form. The server records who set it, when they set it, and the first expected delivery time. Null clears the estimate. " +

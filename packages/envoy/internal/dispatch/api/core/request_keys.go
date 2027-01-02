@@ -16,6 +16,9 @@ import (
 
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -399,11 +402,14 @@ func (s *Server) storePointOutside(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	tag, err := tx.Exec(ctx, `
-		update request_keys set recovery = coalesce(recovery, jsonb_build_object('`+PointOutside+`', attempt))
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
-	`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
-	if err != nil {
+	var tag pgconn.CommandTag
+	if err := store.AsOwner(ctx, tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) (err error) {
+		tag, err = tx.Exec(ctx, `
+			update request_keys set recovery = coalesce(recovery, jsonb_build_object('`+PointOutside+`', attempt))
+			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
+		`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
+		return err
+	}); err != nil {
 		return fmt.Errorf("store the recovery point of a write outside the database: %w", err)
 	}
 	if tag.RowsAffected() == 0 {

@@ -137,6 +137,8 @@ describe("the dispatch command surface", () => {
       "ACME-14",
       "--wait-for-milestone",
       "prototype",
+      "--wait-for-milestone",
+      "OPEN-9/review",
       "--wait-for-issue",
       "OPEN-8",
       "--wait-for-ask",
@@ -155,7 +157,7 @@ describe("the dispatch command surface", () => {
         issue: "ACME-12",
         id: "first-eval",
         issues: ["OPEN-9", "ACME-14"],
-        wait_for_milestones: ["prototype"],
+        wait_for_milestones: ["prototype", "OPEN-9/review"],
         wait_for_issues: ["OPEN-8"],
         wait_for_asks: [
           "86529d41-f4dd-4981-8498-758675c04298",

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -83,20 +84,20 @@ func TestMilestoneCrossIssueWaitReadsTheTarget(t *testing.T) {
 		"name": "Review the evaluation", "status": "under_way", "expected_at": later, "due_date": due,
 	}}), "review")
 	written := crossIssueMilestone(t, patch(parentPath, map[string]any{
-		"publish":  map[string]any{"name": "Publish", "expected_at": ownerTime, "waits_for": waitsForMilestones(ref, "assemble")},
+		"publish":  map[string]any{"name": "Publish", "expected_at": ownerTime, "waits_for": waitsForMilestones("assemble", ref)},
 		"assemble": map[string]any{"name": "Assemble the report", "expected_at": earlier},
 	}), "publish")
-	assertTimes := func(row readCrossIssueMilestone, wait string) {
+	assertTimes := func(step string, row readCrossIssueMilestone, wait string) {
 		t.Helper()
 		if row.ExpectedAt == nil || row.ExpectedAt.Format(time.RFC3339) != ownerTime ||
 			row.WaitsUntil == nil || row.WaitsUntil.Format(time.RFC3339) != wait {
-			t.Fatalf("expected_at and waits_until = %v, %v, want %s, %s", row.ExpectedAt, row.WaitsUntil, ownerTime, wait)
+			t.Fatalf("%s: expected_at and waits_until = %v, %v, want %s, %s", step, row.ExpectedAt, row.WaitsUntil, ownerTime, wait)
 		}
 	}
-	assertTimes(written, later)
+	assertTimes("write with two open waits", written, later)
 	row := read()
-	assertTimes(row, later)
-	if !slices.Equal(row.WaitsFor.Milestones, []string{ref, "assemble"}) || len(row.WaitsFor.MilestoneDetails) != 2 {
+	assertTimes("read with two open waits", row, later)
+	if !slices.Equal(row.WaitsFor.Milestones, []string{"assemble", ref}) || len(row.WaitsFor.MilestoneDetails) != 2 {
 		t.Fatalf("waits are missing or reordered: %+v", row.WaitsFor)
 	}
 	var legacyWaits []string
@@ -108,7 +109,7 @@ func TestMilestoneCrossIssueWaitReadsTheTarget(t *testing.T) {
 	if !slices.Equal(legacyWaits, []string{"assemble"}) {
 		t.Fatalf("an earlier server can read a qualified reference in the local wait fact: %v", legacyWaits)
 	}
-	detail := row.WaitsFor.MilestoneDetails[0]
+	detail := row.WaitsFor.MilestoneDetails[1]
 	if detail.Ref != ref || detail.IssueKey != target.Key || detail.IssueTitle != "A toured issue" || detail.ID != "review" ||
 		detail.Name == nil || *detail.Name != "Review the evaluation" || detail.Missing || detail.DoneAt != nil ||
 		detail.Status == nil || *detail.Status != "under_way" || detail.ExpectedAt == nil || detail.ExpectedAt.Format(time.RFC3339) != later ||
@@ -117,24 +118,25 @@ func TestMilestoneCrossIssueWaitReadsTheTarget(t *testing.T) {
 	}
 	milestoneChange(t, patch(targetPath, map[string]any{"review": map[string]any{"name": "Approve the evaluation", "done": true}}), "review")
 	row = read()
-	assertTimes(row, earlier)
-	detail = row.WaitsFor.MilestoneDetails[0]
+	assertTimes("read after the target milestone completed", row, earlier)
+	detail = row.WaitsFor.MilestoneDetails[1]
 	if detail.Name == nil || *detail.Name != "Approve the evaluation" || detail.DoneAt == nil {
 		t.Fatalf("the rename and completion did not reach the wait: %+v", detail)
 	}
 	milestoneChange(t, patch(targetPath, map[string]any{"review": map[string]any{"done": false}}), "review")
-	assertTimes(read(), later)
+	assertTimes("read after the target milestone reopened", read(), later)
 	apitest.WantStatus(t, "close the prerequisite issue", apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, targetPath, map[string]any{"status": "done"}, "alice"), http.StatusOK)
 	row = read()
-	assertTimes(row, earlier)
-	if detail = row.WaitsFor.MilestoneDetails[0]; detail.IssueClosedAt == nil {
+	assertTimes("read after the target issue closed", row, earlier)
+	if detail = row.WaitsFor.MilestoneDetails[1]; detail.IssueClosedAt == nil {
 		t.Fatalf("the wait lost the issue's close: %+v", detail)
 	}
 	apitest.WantStatus(t, "reopen the prerequisite issue", apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, targetPath, map[string]any{"status": "in_progress"}, "alice"), http.StatusOK)
+	assertTimes("read after the target issue reopened", read(), later)
 	apitest.WantStatus(t, "remove the prerequisite milestone", patch(targetPath, map[string]any{"review": nil}), http.StatusOK)
 	row = read()
-	assertTimes(row, earlier)
-	if detail = row.WaitsFor.MilestoneDetails[0]; detail.Ref != ref || !detail.Missing || detail.Name != nil || detail.ExpectedAt != nil {
+	assertTimes("read after the target milestone was removed", row, earlier)
+	if detail = row.WaitsFor.MilestoneDetails[1]; detail.Ref != ref || !detail.Missing || detail.Name != nil || detail.ExpectedAt != nil {
 		t.Fatalf("the missing reference was dropped or kept stale fields: %+v", detail)
 	}
 }
@@ -159,6 +161,9 @@ func TestMilestoneCrossIssueWaitRefusesVisibleCircleAndHidesPrivatePath(t *testi
 	milestoneChange(t, patch(secret.Key, "alice", map[string]any{"name": "Private target", "expected_at": "2039-12-10T01:00:00Z", "waits_for": waitsForMilestones(bRef)}), "work")
 	milestoneChange(t, patch(a.Key, "alice", map[string]any{"name": "Start", "waits_for": waitsForMilestones(secretRef)}), "work")
 	refused := patch(b.Key, "alice", map[string]any{"waits_for": waitsForMilestones(aRef)})
+	if refused.Code == http.StatusOK {
+		t.Fatalf("the visible cycle was accepted: %s", refused.Body)
+	}
 	apitest.RequireRefused(t, refused, http.StatusConflict, "ISSUE_CYCLE")
 	for _, ref := range []string{aRef, bRef, secretRef} {
 		if !strings.Contains(refused.Body.String(), ref) {
@@ -175,11 +180,56 @@ func TestMilestoneCrossIssueWaitRefusesVisibleCircleAndHidesPrivatePath(t *testi
 		t.Fatalf("private wait leaked through the reference or estimate: %s", privateRead.Body)
 	}
 	milestoneChange(t, patch(b.Key, reader, map[string]any{"waits_for": waitsForMilestones(aRef)}), "work")
+	retained := patch(b.Key, "alice", map[string]any{"waits_for": waitsForMilestones(aRef)})
+	if retained.Code == http.StatusOK {
+		t.Fatalf("the existing visible cycle was accepted: %s", retained.Body)
+	}
+	apitest.RequireRefused(t, retained, http.StatusConflict, "ISSUE_CYCLE")
+	if !strings.Contains(retained.Body.String(), secretRef) {
+		t.Fatalf("resubmitting the wait did not name the now visible cycle: %s", retained.Body)
+	}
 	milestoneChange(t, patch(tour.IssueIn(t, visibleProject).Key, "alice",
 		map[string]any{"name": "An independent wait", "waits_for": waitsForMilestones(aRef)}), "work")
 	milestoneChange(t, patch(a.Key, reader, map[string]any{"waits_for": waitsForMilestones()}), "work")
 	if row = crossIssueMilestone(t, read(a.Key, "alice"), "work"); !slices.Equal(row.WaitsFor.Milestones, []string{secretRef}) {
 		t.Fatalf("replacing visible waits dropped a private one: %+v", row.WaitsFor)
+	}
+}
+
+func TestMilestoneCrossIssueWaitDoesNotReplayANowHiddenCycle(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	source, first := tour.Issue(t), tour.Issue(t)
+	project := tour.Project(t)
+	hidden := tour.IssueIn(t, project)
+	sourceRef, firstRef, hiddenRef := source.Key+"/work", first.Key+"/work", hidden.Key+"/work"
+	makeMilestone := func(key string, waits ...string) {
+		t.Helper()
+		milestoneChange(t, apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v2/issues/"+key,
+			milestonePatch("work", map[string]any{"name": "Prepare the release", "waits_for": waitsForMilestones(waits...)}),
+			"alice"), "work")
+	}
+	makeMilestone(source.Key)
+	makeMilestone(hidden.Key, sourceRef)
+	makeMilestone(first.Key, hiddenRef)
+	send := func() *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, tour.Handler, http.MethodPatch, "/api/v2/issues/"+source.Key,
+			milestonePatch("work", map[string]any{"waits_for": waitsForMilestones(firstRef)}), "bob", "wait-for-review")
+	}
+	refused := send()
+	apitest.RequireRefused(t, refused, http.StatusConflict, "ISSUE_CYCLE")
+	if !strings.Contains(refused.Body.String(), hiddenRef) {
+		t.Fatalf("the visible cycle did not name its intermediate milestone: %s", refused.Body)
+	}
+
+	testserver.MakeDependencyNoticeProjectPrivate(t, tour, project)
+	answer := send()
+	if strings.Contains(answer.Body.String(), hidden.Key) {
+		t.Fatalf("retry exposed the now-hidden circle: %s", answer.Body)
+	}
+	written := crossIssueMilestone(t, answer, "work")
+	if apitest.Replayed(answer) || !slices.Equal(written.WaitsFor.Milestones, []string{firstRef}) {
+		t.Fatalf("the retry should check and store the currently visible wait: %s", answer.Body)
 	}
 }
 
@@ -291,9 +341,13 @@ func TestMilestoneCrossIssueWaitReplayHidesAFormerlyVisibleTarget(t *testing.T) 
 	ownerPath := "/api/v2/issues/" + owner.Key
 	const secret = "A target that becomes private"
 	const hiddenTime = "2039-12-10T01:00:00Z"
+	const visibleTime = "2039-12-09T01:00:00Z"
+	const visibleID = "prepare"
+	milestoneChange(t, apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, ownerPath, milestonePatch(visibleID,
+		map[string]any{"name": "Prepare the release", "expected_at": visibleTime}), "alice"), visibleID)
 	milestoneChange(t, apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, targetPath, milestonePatch("review",
 		map[string]any{"name": secret, "expected_at": hiddenTime}), "alice"), "review")
-	body := milestonePatch("publish", map[string]any{"name": "Publish", "waits_for": waitsForMilestones(target.Key + "/review")})
+	body := milestonePatch("publish", map[string]any{"name": "Publish", "waits_for": waitsForMilestones(target.Key+"/review", visibleID)})
 	const key = "write-before-target-becomes-private"
 	send := func() *httptest.ResponseRecorder {
 		return apitest.KeyedRequest(t, tour.Handler, http.MethodPatch, ownerPath, body, "bob", key)
@@ -315,12 +369,22 @@ func TestMilestoneCrossIssueWaitReplayHidesAFormerlyVisibleTarget(t *testing.T) 
 		t.Fatalf("expected a saved reply: %s", replay.Body)
 	}
 	read := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, ownerPath+milestoneInclude, nil, "bob")
-	for _, response := range []*httptest.ResponseRecorder{read, replay} {
-		row := crossIssueMilestone(t, response, "publish")
-		if row.WaitsFor.OmittedMilestones != 1 || row.WaitsUntil != nil ||
-			len(row.WaitsFor.Milestones) != 0 || len(row.WaitsFor.MilestoneDetails) != 0 {
-			t.Errorf("expected just one omitted wait: %+v", row)
+	wantVisible := func(row readCrossIssueMilestone) {
+		t.Helper()
+		got := row.WaitsFor
+		if got.OmittedMilestones != 1 || row.WaitsUntil == nil || row.WaitsUntil.Format(time.RFC3339) != visibleTime ||
+			!slices.Equal(got.Milestones, []string{visibleID}) || len(got.MilestoneDetails) != 1 ||
+			got.MilestoneDetails[0].Ref != visibleID || got.MilestoneDetails[0].Name == nil ||
+			*got.MilestoneDetails[0].Name != "Prepare the release" {
+			t.Errorf("expected the visible wait and one omission: %+v", row)
 		}
+	}
+	written := apitest.DecodeBody[struct {
+		Change map[string]readCrossIssueMilestone `json:"milestones_change"`
+	}](t, replay)
+	wantVisible(written.Change["publish"])
+	for _, response := range []*httptest.ResponseRecorder{read, replay} {
+		wantVisible(crossIssueMilestone(t, response, "publish"))
 		for _, value := range []string{target.Key, secret, hiddenTime} {
 			if strings.Contains(response.Body.String(), value) {
 				t.Errorf("hidden target data remained in the response: %s", response.Body)
@@ -372,7 +436,7 @@ func TestMilestoneCrossIssueWaitConcurrentWritesCannotCloseACircle(t *testing.T)
 	for _, key := range []string{a.Key, b.Key} {
 		milestoneChange(t, patch(key, map[string]any{"name": "Work"}), "work")
 	}
-	first, second := make(chan *httptest.ResponseRecorder, 1), make(chan *httptest.ResponseRecorder, 1)
+	first := make(chan *httptest.ResponseRecorder, 1)
 	release := sync.OnceFunc(func() { close(gate.release) })
 	defer release()
 	gate.armed.Store(true)
@@ -384,14 +448,16 @@ func TestMilestoneCrossIssueWaitConcurrentWritesCannotCloseACircle(t *testing.T)
 	case <-time.After(10 * time.Second):
 		t.Fatal("first write did not reach storage")
 	}
-	go func() { second <- patch(b.Key, map[string]any{"waits_for": waitsForMilestones(a.Key + "/work")}) }()
-	select {
-	case early := <-second:
-		t.Fatalf("second write answered before the first could commit: %d %s", early.Code, early.Body)
-	case <-time.After(500 * time.Millisecond):
+	reverse := map[string]any{"waits_for": waitsForMilestones(a.Key + "/work")}
+	request := apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v2/issues/"+b.Key, milestonePatch("work", reverse), "alice")
+	request = request.WithContext(store.WithTurnWait(request.Context(), 250*time.Millisecond))
+	blocked := tour.Serve(request)
+	if blocked.Code == http.StatusOK {
+		t.Fatalf("the second wait was accepted while the first was held: %s", blocked.Body)
 	}
+	apitest.RequireRefused(t, blocked, http.StatusTooManyRequests, "EDIT_QUEUE_FULL")
 	release()
 	apitest.WantStatus(t, "first concurrent wait", testwait.Receive(t, "the first wait", first), http.StatusOK)
-	refused := testwait.Receive(t, "the second wait", second)
+	refused := patch(b.Key, reverse)
 	apitest.RequireRefused(t, refused, http.StatusConflict, "ISSUE_CYCLE")
 }
