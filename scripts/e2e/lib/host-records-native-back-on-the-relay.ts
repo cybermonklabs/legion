@@ -129,4 +129,5 @@ export async function goesBackOnTheRelay(session: NativeSession): Promise<void> 
   assert.deepEqual(copiesForTheNewer, [0, 0], "Envoy put mail of the older conversation into the newer one's mailbox");
   assert.deepEqual(atTheEnd, { onTheRelay: [1, 0], again: [1, 0], onNative: [1, 0], waits: [1, 0], comesLater: [1, 0], ofTheNewer: [0, 1], beforeTheMove: [0, 1], own: [0, 1], afterTheWatch: [0, 1] }, "A message does not show once, in its own conversation");
   assert(readAtHome.every(Boolean), "The older conversation shows its mail, and no request to the model holds it");
+  assert.deepEqual(lossesIn(A_LOSS, said.inTheOlder, said.inTheNewer), [], "An agent reads of a loss although nothing was lost");
 }
