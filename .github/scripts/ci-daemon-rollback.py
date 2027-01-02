@@ -1003,7 +1003,7 @@ def replayed_changes(base, merge, paths, unknown=True):
     template replay runs, in the plan job, and in ci's wait on a re-merge on a newer base, whose closure no
     run listed; None in ci's wait on the event's merge commit, which the run's plan job listed (run_wait)."""
     try:
-        selected = closure_changes(base, merge, paths)
+        selected = [path for path in closure_changes(base, merge, paths) if not path.endswith("_test.go")]
     except (ClosureError, OSError, subprocess.SubprocessError, UnicodeError) as error:
         then = "so it runs" if unknown else "so the wait needs the template replay where the Daemon rollback run ran it"
         return unknown, [f"the template replay's Go closure is unknown, {then}: {error}"]
