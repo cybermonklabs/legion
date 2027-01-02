@@ -953,9 +953,7 @@ test("a #id in an Inbox thread subject projects as its question where the row na
   answerTheAsk();
   const thread = { ...threadRow, muted: false, subject: "Decide #q2 now" } as MyReplyRow;
   const view = draw(
-    <RowDismissContext.Provider
-      value={{ dismiss: () => {}, pending: new Map(), show: "inbox" }}
-    >
+    <RowDismissContext.Provider value={{ dismiss: () => {}, pending: new Map(), show: "inbox" }}>
       <MuteControl place="head" thread={thread} />
       <DismissControl shown thread={thread} />
       <Line markdown={thread.subject} />

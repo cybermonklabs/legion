@@ -480,7 +480,11 @@ test("in Done a muted thread's head says Muted in its status place and offers no
     answers: () => answersPage([]),
     dismissed: [
       replyRow("c2", { dismissed_at: "2026-10-08T06:00:00Z", muted: true, subject: "Stays muted" }),
-      replyRow("c1", { dismissed_at: "2026-10-08T05:00:00Z", muted: false, subject: "Replay window" }),
+      replyRow("c1", {
+        dismissed_at: "2026-10-08T05:00:00Z",
+        muted: false,
+        subject: "Replay window",
+      }),
     ],
   });
   const restoreViewport = besideTheColumn();

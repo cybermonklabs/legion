@@ -51,6 +51,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { FIRST_BACKOFF_MS, SendExpiredError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { SECOND_PRESS_MS } from "../writes/second-press";
 import { writesOf } from "../writes/useWrites";
 import { DismissControl, RowDismissContext } from "./DismissControl";
 import { AS_OF, renderInbox, seedInbox, threadMark, threadsRead } from "./dismiss-fixture";
@@ -566,7 +567,12 @@ test.each([
     const initial = [thread, control];
     const client = seeded(initial, [], answersPage([answerEntry()]));
     const mark = spyOn(api, "getThreadMark").mockResolvedValue(threadMark(id, false));
-    restores.push(mark);
+    restores.push(
+      mark,
+      spyOn(api, "getAsk").mockReturnValue(new Promise(() => {})),
+      spyOn(api, "getComment").mockReturnValue(new Promise(() => {})),
+      spyOn(api, "getMessage").mockReturnValue(new Promise(() => {}))
+    );
     renderInbox(client);
     const both = [row, "reply:c9"].sort();
     await waitFor(() => expect(rowIds().sort()).toEqual(both));
@@ -704,6 +710,7 @@ test.each(["replayed", "expired"] as const)("keeps an unconfirmed Mute (%s)", as
       if (retry === "expired") {
         jest.setSystemTime(Date.now() + IDEMPOTENCY_KEY_TTL_MS);
       }
+      await tick(SECOND_PRESS_MS);
       await user.click(pending.getByRole("button", { name: /^Retry$/ }));
       await tick(0);
       if (retry === "expired") {

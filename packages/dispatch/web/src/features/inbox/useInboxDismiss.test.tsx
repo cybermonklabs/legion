@@ -74,13 +74,16 @@ async function keptLine(): Promise<HTMLElement> {
   });
 }
 
-test("Mute is offered on an issue's thread that is not muted, and never on an Agent conversation", () => {
-  expect(offersMute(replyRow("c1"))).toBe(true);
-  expect(offersMute(replyRow("ask-1", { ask_type: "question", kind: "ask" }))).toBe(true);
-  expect(offersMute(replyRow("m1", { kind: "message" }))).toBe(true);
+test("Mute is offered on an issue's thread whose row says it is not muted, never on a row that does not say, and never on an Agent conversation", () => {
+  expect(offersMute(replyRow("c1", { muted: false }))).toBe(true);
+  expect(offersMute(replyRow("ask-1", { ask_type: "question", kind: "ask", muted: false }))).toBe(
+    true
+  );
+  expect(offersMute(replyRow("m1", { kind: "message", muted: false }))).toBe(true);
   expect(offersMute(replyRow("c2", { muted: true }))).toBe(false);
+  expect(offersMute(replyRow("c3"))).toBe(false);
   expect(offersMute(agentRow("a1"))).toBe(false);
-  expect(offersMute(plannerAgentRow())).toBe(false);
+  expect(offersMute({ ...plannerAgentRow(), muted: false })).toBe(false);
 });
 
 test("nothing went out: a dismissal a reload interrupted before its request went out says Not sent beside one Pending changes row with no alert, and its Retry makes it", async () => {

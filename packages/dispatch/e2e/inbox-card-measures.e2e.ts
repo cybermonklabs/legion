@@ -422,9 +422,7 @@ for (const pointer of ["mouse", "finger"] as const) {
             numbers[`${name} ${kind} ${size.width} ${pointer}`] = height;
           }
           const drawn =
-            kind === "thread" &&
-            size.width >= 768 &&
-            (await headSpace(card)) >= MUTE_ROOM
+            kind === "thread" && size.width >= 768 && (await headSpace(card)) >= MUTE_ROOM
               ? ["Priority", "Mute", "Dismiss", "More"]
               : DRAWN_CONTROLS[kind];
           expect
