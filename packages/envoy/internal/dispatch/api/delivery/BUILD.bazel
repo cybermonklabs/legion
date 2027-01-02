@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "delivery",
     srcs = [
+        "base_merge_operations.go",
         "bridge_access_testhooks.go",
         "bridge_asks_testhooks.go",
         "bridge_checks_testhooks.go",
@@ -88,6 +89,7 @@ go_library(
         "//packages/envoy/cievidence",
         "//packages/envoy/cirecord",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchops/basemerges",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/contracts",
@@ -120,6 +122,7 @@ go_library(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/apiform",
+        "//packages/envoy/internal/dispatch/platform/keyset",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/platform/writequeue",
         "//packages/envoy/internal/dispatch/processes",

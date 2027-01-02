@@ -133,6 +133,13 @@ func stepsTourSteps() []TourStep {
 			},
 			Missing: []TourMissing{issueMissing},
 		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/base-merges", Internal: true, Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Path: map[string]string{"key": tour.Issue(t).Key}, As: TourPerson("alice")}
+			},
+			Missing: []TourMissing{issueMissing},
+		},
 	}
 }
 

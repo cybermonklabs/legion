@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `GET /api/internal/issues/{key}/base-merges` tells the plugins' `legion` tool what came after each record that the merge of
+  an issue's pull requests rests on. A record is a standing pass of a task that attests work, the architect's acceptance, or
+  an approval on GitHub. `later_commits` is `none`, `base_merges_only`, `others`, or `unknown` with a `reason`. The conflict
+  worker compares the commits, as it does for the gate, so the answer can take minutes. The gate's own answer is the same as
+  before.
+time: 2027-01-02T03:56:00Z
+custom:
+  Issue: INFRA-10463
