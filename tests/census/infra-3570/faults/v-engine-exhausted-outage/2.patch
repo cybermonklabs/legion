@@ -1,0 +1,19 @@
+Fault: the old outage route is back: a worker's or child architect's run of provider errors is queued as a notice to the project's controller (one recipient sees the outage of every session)
+Expect: the outage queued a controller_notice row for .*want issue notices alone: no notice of the outage goes to the controller
+diff --git a/packages/daemon/internal/daemon/workflow_supervision.go b/packages/daemon/internal/daemon/workflow_supervision.go
+index 72a58eec558..393dbd914ae 100644
+--- a/packages/daemon/internal/daemon/workflow_supervision.go
++++ b/packages/daemon/internal/daemon/workflow_supervision.go
+@@ -237,3 +237,3 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
+ 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+-			row, err := record.NewOutboxRow(c.Issue, notice, time.Now().UTC())
++			row, err := record.NewOutboxRow(c.Issue, record.ControllerNotice(notice), time.Now().UTC())
+ 			if err != nil {
+diff --git a/packages/daemon/internal/record/outbox.go b/packages/daemon/internal/record/outbox.go
+index 15fb30ef415..69c6809800a 100644
+--- a/packages/daemon/internal/record/outbox.go
++++ b/packages/daemon/internal/record/outbox.go
+@@ -257,2 +257,3 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
+ 	StallStoppedNotice:             ClassAlert,
++	ProviderErrorsNotice:           ClassWake,
+ }

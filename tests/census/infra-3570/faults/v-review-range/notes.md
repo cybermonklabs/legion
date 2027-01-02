@@ -1,0 +1,1 @@
+- 1: one patch (the review request drops the preceding report reference and its revision) turns both brief tests red at their assertions; both rows name 1.patch. The first-review subtest stays green with the patch, as the words say a first review has no previous report reference.
