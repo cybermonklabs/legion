@@ -116,15 +116,9 @@ test("a live socket that opens only after the page was given up on fails at each
 }, 60_000);
 
 test("a page without the live socket fails at each size", async () => {
-  const settleMs = LIMITS.settleMs;
-  LIMITS.settleMs = 2_000;
-  try {
-    expect(failures(await fixture.shot("/no-socket.html"))).toEqual(
-      eachSize("the live socket /ws/live did not open")
-    );
-  } finally {
-    LIMITS.settleMs = settleMs;
-  }
+  expect(failures(await fixture.shot("/no-socket.html"))).toEqual(
+    eachSize("the live socket /ws/live did not open")
+  );
 }, 60_000);
 
 test("a live socket that opens and then closes fails at each size", async () => {

@@ -1,9 +1,42 @@
 import type { Version } from "@legion/contracts";
 import { ListboxAction } from "@legion/design/ui";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { type ReactNode, useMemo } from "react";
 import { api, canReadAgain } from "../../api/client";
 import { QueryError } from "../../components/QueryError";
+
+/** What a document still has to read of its versions, for a menu that lists them. */
+export interface OlderVersions {
+  readonly count: number;
+  readonly error: Error | null;
+  readonly isFetching: boolean;
+  readonly more: (() => void) | undefined;
+  readonly onScrollEnd: (() => void) | undefined;
+}
+
+export function MoreVersions({ older }: { readonly older: OlderVersions | undefined }): ReactNode {
+  if (older === undefined) return null;
+  const { error, isFetching, more } = older;
+  if (isFetching) {
+    return (
+      <p className="px-2 py-1 text-sm" role="status">
+        Loading versions…
+      </p>
+    );
+  }
+  if (error !== null && !canReadAgain(error)) {
+    return (
+      <div className="px-2 py-1">
+        <QueryError error={error} message="Could not load older versions." />
+      </div>
+    );
+  }
+  return more === undefined ? null : (
+    <ListboxAction onClick={more}>
+      {error === null ? "Load older versions" : "Retry loading versions"}
+    </ListboxAction>
+  );
+}
 
 export function useVersionPages(
   artifactId: string,
@@ -31,27 +64,19 @@ export function useVersionPages(
     }
     return [...byNumber.values()].sort((left, right) => right.number - left.number);
   }, [pages, seed]);
-  const more = () => {
+  const readMore = () => {
     if (query.isFetching) return;
-    if (query.hasNextPage) void query.fetchNextPage();
-    else if (query.isError && pages === undefined) void query.refetch();
+    if (query.isError && !query.isFetchNextPageError) void query.refetch();
+    else if (query.hasNextPage) void query.fetchNextPage();
   };
-  const afterOptions = !paged ? null : query.isFetching ? (
-    <p className="px-2 py-1 text-sm" role="status">
-      Loading versions…
-    </p>
-  ) : query.isError && !canReadAgain(query.error) ? (
-    <div className="px-2 py-1">
-      <QueryError error={query.error} message="Could not load older versions." />
-    </div>
-  ) : query.isError || query.hasNextPage ? (
-    <ListboxAction onClick={more}>
-      {query.isError ? "Retry loading versions" : "Load older versions"}
-    </ListboxAction>
-  ) : null;
-  return {
-    afterOptions,
-    onScrollEnd: paged && !query.isError && query.hasNextPage ? more : undefined,
-    versions,
-  };
+  const older: OlderVersions | undefined = paged
+    ? {
+        count,
+        error: query.error,
+        isFetching: query.isFetching,
+        more: query.isError || query.hasNextPage ? readMore : undefined,
+        onScrollEnd: !query.isError && query.hasNextPage ? readMore : undefined,
+      }
+    : undefined;
+  return { older, read: paged ? query : undefined, versions };
 }

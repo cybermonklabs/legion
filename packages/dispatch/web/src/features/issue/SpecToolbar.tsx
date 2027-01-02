@@ -5,7 +5,7 @@ import { armHeldClick, refusedFor } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { successText } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
-import { useVersionPages } from "../artifacts/useVersionPages";
+import { MoreVersions, useVersionPages } from "../artifacts/useVersionPages";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { CopyRefButton } from "../refs/CopyRefButton";
@@ -34,7 +34,7 @@ export function SpecToolbar({
   const [versionsOpen, setVersionsOpen] = useState(false);
   const nameRefusal = isClosed ? CLOSED_ISSUE_VERSION_REFUSAL : undefined;
   const shown = version === undefined ? "" : String(version);
-  const { afterOptions, onScrollEnd, versions } = useVersionPages(
+  const { older, versions } = useVersionPages(
     toolbar.artifactId,
     toolbar.versionCount,
     toolbar.versions,
@@ -55,7 +55,7 @@ export function SpecToolbar({
     >
       <div className="flex min-w-0 max-w-48">
         <MultiSelect
-          afterOptions={afterOptions}
+          afterOptions={<MoreVersions older={older} />}
           emptyMessage="No version matches that."
           label="Version"
           mode="single"
@@ -63,7 +63,7 @@ export function SpecToolbar({
           onPick={(value) => {
             if (value !== shown) onVersionChange(value === "" ? null : Number(value));
           }}
-          onScrollEnd={onScrollEnd}
+          onScrollEnd={older?.onScrollEnd}
           open={versionsOpen}
           optionDetail={(value) =>
             toolbar.approvedVersion !== undefined && value === String(toolbar.approvedVersion)
