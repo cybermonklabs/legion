@@ -10,7 +10,6 @@ import type {
   IssueClaim,
   IssueComponents,
   IssueCoverage,
-  IssueDetails,
   IssueProgress,
   IssueReferencesAnswer,
   IssueRouteStatus,
@@ -28,19 +27,30 @@ import {
 } from "@legion/contracts";
 import type {
   AgentStateRow,
+  IssueReachV2,
+  IssueReadV2,
   ReferenceDirectionV2,
   ReferenceSummaryV2,
 } from "@legion/contracts/dispatch-api-v2";
 import { actorText, deletedMark, withEditedMark } from "../actor-text";
 import { askAnswerText, textHead } from "../ask-answer";
 import { commandLine } from "../dispatch-command";
-import type { DispatchClient } from "../dispatch-http";
+import {
+  DispatchCheckInsUnsupportedError,
+  type DispatchClient,
+  type IssueCheckIn,
+  type IssueCheckInRead,
+  type IssueWith,
+} from "../dispatch-http";
 import { dispatchIssueRef } from "../dispatch-owner";
+import { messageFor } from "../errors";
 import { humanEditHead } from "../human-edit";
 import { nodeChangeHead } from "../node-change";
 import { LEFT_OUT, leftOutAt, orLeftOut, type ReadCut } from "./as-of";
 import { approvalLine, documentListLines } from "./document-targets";
+import { dispatchAnswered } from "./failures";
 import { indexOwedLines } from "./index-owed";
+import { legionLines } from "./legion-state";
 import { linkFor } from "./links";
 import {
   type EdgeDirection,
@@ -182,7 +192,15 @@ export function sessionsOf(actors: readonly (Actor | null | undefined)[]): reado
 }
 
 export type RoutedIssue = Pick<Issue, "route"> &
-  Partial<Pick<IssueDetails, "route_status" | "route_holder" | "route_status_reason">>;
+  Partial<Pick<IssueReachV2, "route_status" | "route_holder" | "route_status_reason">>;
+
+interface Reaching {
+  readonly reach?: IssueReachV2;
+}
+
+export function routeOf({ route, reach }: Pick<Issue, "route"> & Reaching): RoutedIssue {
+  return { route, ...reach };
+}
 
 function isRouteStatus(value: string): value is IssueRouteStatus {
   return ISSUE_ROUTE_STATUSES.some((status) => status === value);
@@ -508,8 +526,62 @@ function referenceSections(
   };
 }
 
+export type CheckInRead = IssueCheckInRead | string | undefined;
+
+export async function readIssueCheckIn(
+  client: DispatchClient,
+  key: string,
+  cut: ReadCut | undefined
+): Promise<CheckInRead> {
+  if (cut !== undefined) return cut.leave(LEFT_OUT.checkIn);
+  try {
+    return await client.issueCheckIn(key);
+  } catch (error) {
+    if (error instanceof DispatchCheckInsUnsupportedError) {
+      return "not shown: this Dispatch does not give an issue's check-in";
+    }
+    if (dispatchAnswered(error, 404)) return undefined;
+    return `unavailable: ${messageFor(error)}`;
+  }
+}
+
+const MINUTE_MS = 60_000;
+
+function checkInAge(ms: number): string {
+  const minutes = Math.max(0, Math.floor(ms / MINUTE_MS));
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest === 0 || hours >= 10 ? `${hours} h` : `${hours} h ${rest} min`;
+}
+
+const CHECK_IN_MARK_WORDS: Readonly<Partial<Record<IssueCheckIn["mark"]["kind"], string>>> = {
+  silent: "Silent",
+  not_reminded: "Not reminded",
+};
+
+function checkInMarkText({ mark, now }: IssueCheckIn): string {
+  if (mark === undefined) return "";
+  const words = CHECK_IN_MARK_WORDS[mark.kind];
+  if (words === undefined) return "";
+  const elapsed = Date.parse(now) - Date.parse(mark.since ?? "");
+  return Number.isNaN(elapsed) ? ` · ${words}` : ` · ${words} ${checkInAge(elapsed)}`;
+}
+
+function checkInLine(checkIn: IssueCheckIn): string {
+  const title = checkIn.session_title ? ` (${checkIn.session_title})` : "";
+  const due = checkIn.next_due_at === null ? "" : ` · next due ${checkIn.next_due_at}`;
+  return `dispatch://${checkIn.issue_key}/comment/${checkIn.thread_id} · ${checkIn.session_id}${title} · every ${checkIn.interval_hours} h · ${checkIn.state}${due}${checkInMarkText(checkIn)}`;
+}
+
+function checkInSection(read: CheckInRead): string[] {
+  if (read === undefined) return [];
+  if (typeof read === "string") return [`Check-in: ${read}`];
+  return read.check_in === null ? [] : [`Check-in: ${checkInLine(read.check_in)}`];
+}
+
 export function issueSummary(
-  issue: IssueDetails,
+  issue: IssueWith<"artifacts" | "open_asks" | "progress"> & Reaching,
   events: readonly DispatchEvent[],
   references: IssueReferencesRead,
   inside: readonly string[],
@@ -517,8 +589,10 @@ export function issueSummary(
   outgoing: GraphReferences | string,
   linkBase: string | undefined,
   coverage: IssueCoverage | string,
+  legion: IssueReadV2 | string,
   agents?: LiveAgents,
-  asOf?: string
+  asOf?: string,
+  checkIn?: CheckInRead
 ): string {
   const asks = issue.open_asks ?? [];
   const labels = issue.labels ?? [];
@@ -541,12 +615,13 @@ export function issueSummary(
     `Link: ${linkFor(`/issues/${encodeURIComponent(issue.key)}`, linkBase)}`,
     `Status: ${issue.status}`,
     `Assignee: ${issue.assignee ?? "unassigned"}`,
-    `Claimed by: ${issue.claim === null ? "nobody" : claimText(issue.claim, agents, { read: issue, asOf })}`,
+    `Claimed by: ${issue.claim === null ? "nobody" : claimText(issue.claim, agents, { read: issue.reach ?? {}, asOf })}`,
     ...(priority === undefined ? [] : [`Priority: ${priority}`]),
     `Labels: ${labels.length === 0 ? "none" : labels.join(", ")}`,
+    ...legionLines(legion, labels),
     componentsLine(issue.components, asOf),
     advancesLine(issue),
-    `Route: ${routeText(issue, { titles: agents?.titles, asOf })}`,
+    `Route: ${routeText(routeOf(issue), { titles: agents?.titles, asOf })}`,
     repositoryLine(issue),
     dueDateLine(issue),
     `Progress: ${progressText(issue.progress, ", ") || "none"}`,
@@ -572,6 +647,7 @@ export function issueSummary(
           const question: string | undefined = ask.question;
           return `- ${ask.id}: ${orLeftOut(question, asOf)}`;
         })),
+    ...checkInSection(checkIn),
     "References:",
     ...sections.references,
     "Events:",
@@ -581,7 +657,7 @@ export function issueSummary(
   ].join("\n");
 }
 
-export function logSummary(issue: IssueDetails, events: readonly DispatchEvent[]): string {
+export function logSummary(issue: IssueWith, events: readonly DispatchEvent[]): string {
   return [
     `Key: ${issue.key}`,
     "Events:",
@@ -711,7 +787,7 @@ function eventLine(event: DispatchEvent): string {
   return `- #${event.seq} ${event.type}${ref === undefined ? "" : ` ${ref}`}${under === undefined ? "" : ` under ${under}`} · ${eventActorText(event.actor)} · ${event.created_at}${head === undefined || head === "" ? "" : ` · ${head}`}`;
 }
 
-export function childrenSummary(issue: IssueDetails): string {
+export function childrenSummary(issue: IssueWith<"children">): string {
   return [
     `Key: ${issue.key}`,
     "Children:",

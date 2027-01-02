@@ -401,3 +401,111 @@ func TestAPushToTheDefaultBranchKeepsTheLastConflictResultOutsideALanding(t *tes
 		t.Fatalf("the repair's read at the new base did not replace the last answer: %+v, %+v", got, p.GitHubReadiness)
 	}
 }
+
+// GitHub can answer MERGEABLE with a test merge of the head on an older commit of the default
+// branch: where the branch moves faster than GitHub computes test merges, the merge it shows lags
+// the branch for hours. Where GitHub's comparison places that commit in the history of the tip the
+// read saw, the answer is GitHub's conflict result there, as a read there would have stored it, so
+// the window counts it outside a landing as it counts its last answer after a push. A landing's
+// member counts only a read at the tip it saw, also where Dispatch's own record of the tip is still
+// that older commit. A test merge of another head, or on a commit outside the default branch's
+// history (a branch that a retargeted pull request left, or a rewritten branch), answers nothing.
+//
+// Fails where a read keeps a MERGEABLE answer only at the commit it read as the branch's tip: each
+// read that the default branch outran stores no conflict result, and no pull request is ready.
+func TestAReadThatGetsATestMergeOfAnOlderBaseKeepsGitHubsConflictResultThere(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ baseRefOID, head, inMain string }{
+		// #21295 on 2027-01-01: baseRefOid and the test merge name the same older commit.
+		"base_of_the_pull_request": {baseRefOID: "older-base", head: "head-7"},
+		// #21012 on 2027-01-01: the test merge is newer than baseRefOid and older than the tip.
+		"between_base_and_tip": {baseRefOID: "oldest-base", head: "head-7"},
+		"another_head":         {baseRefOID: "oldest-base", head: "previous-head"},
+		"outside_the_branch":   {baseRefOID: "oldest-base", head: "head-7", inMain: "diverged"},
+		"newer_than_the_tip":   {baseRefOID: "oldest-base", head: "head-7", inMain: "ahead"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			pull := readinessTestPull("MERGEABLE", "older-base")
+			pull["baseRefOid"] = c.baseRefOID
+			pull["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 1)
+			pull["potentialMergeCommit"].(map[string]any)["parents"].(map[string]any)["nodes"].([]any)[1] =
+				map[string]any{"oid": c.head}
+			fake.pulls = []map[string]any{pull}
+			fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+			if c.inMain != "" {
+				fake.comparisonOf = map[string]string{"base...older-base": c.inMain}
+			}
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			// A test merge that answers nothing leaves the read uncovered, so that sweep is incomplete.
+			swept := r.sweepGitHubReadiness(ctx)
+			p, got := readinessSnapshotOfSeven(t, ctx, r)
+			if c.head != "head-7" || c.inMain != "" {
+				if got.Ready || p.GitHubReadiness == nil || p.GitHubReadiness.Conflict != "UNKNOWN" || p.GitHubReadiness.MergeCommit != "" ||
+					p.GitHubReadiness.Base != "base" || p.GitHubReadiness.BaseBehindRead || swept == nil {
+					t.Fatalf("a test merge that answers nothing counted for #7 (sweep %v): %+v, %+v", swept, got, p.GitHubReadiness)
+				}
+				return
+			}
+			if o := p.GitHubReadiness; o == nil || o.Conflict != "MERGEABLE" || o.Base != "older-base" || !o.BaseBehindRead ||
+				o.MergeCommit != "test-merge" || o.MergeChecks == nil || o.MergeabilityPending {
+				t.Fatalf("the read did not keep GitHub's conflict result at the test merge's base: %+v", o)
+			}
+			fake.mu.Lock()
+			compared := slices.Contains(fake.comparisons, "base...older-base")
+			fake.mu.Unlock()
+			if !compared {
+				t.Fatal("the read kept the older test merge without asking GitHub whether its base is in the default branch")
+			}
+			if swept != nil {
+				t.Fatalf("the sweep that kept #7's answer is incomplete: %v", swept)
+			}
+			if !p.ReadinessBeforePush || !got.Ready {
+				t.Fatalf("#7 = %+v with its answer at an older base counted: %t; want it ready", got, p.ReadinessBeforePush)
+			}
+			var tip string
+			if err := r.pool.QueryRow(ctx, `select sha from workflow_task_readiness_base_tips
+				where repo = 'acme/widgets' and base_ref = 'main'`).Scan(&tip); err != nil || tip != "base" {
+				t.Fatalf("the read recorded %q as the tip of main (%v), want the tip it read: base", tip, err)
+			}
+			if _, err := r.pool.Exec(ctx, `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, verdict)
+				values ('acme/widgets', gen_random_uuid(), gen_random_uuid(), 'base', '[{"number":7,"head":"head-7"}]', '[]', 'passed')`); err != nil {
+				t.Fatal(err)
+			}
+			if _, got := readinessSnapshotOfSeven(t, ctx, r); got.Ready || got.Fact != mergewindow.UnreadState {
+				t.Fatalf("a landing's member counts a test merge of an older base: %+v", got)
+			}
+			// Dispatch's record of the tip can lag the tip that the read saw: the landing's member
+			// still counts only a read at the tip it saw.
+			if _, err := r.pool.Exec(ctx, `update merge_window_repositories set base_sha = 'older-base' where repo = 'acme/widgets'`); err != nil {
+				t.Fatal(err)
+			}
+			if p, got := readinessSnapshotOfSeven(t, ctx, r); got.Ready || got.Fact != mergewindow.UnreadState || p.ReadinessBeforePush {
+				t.Fatalf("a landing's member counts a test merge on the commit Dispatch still takes for the tip: %+v", got)
+			}
+			reads := readinessReadsOfSeven(fake)
+			if _, err := r.refreshGitHubReadiness(ctx); err != nil || readinessReadsOfSeven(fake) == reads {
+				t.Fatalf("the repair did not read the landing's member again: %d reads, %v", readinessReadsOfSeven(fake)-reads, err)
+			}
+		})
+	}
+}
+
+// Another base branch than the default one counts only a read at its tip, so there a test merge of
+// an older commit stays a pending conflict result.
+func TestATestMergeOfAnOlderCommitOfAnotherBaseBranchStaysPending(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	pull := readinessTestPull("MERGEABLE", "older-base")
+	pull["baseRefName"], pull["baseRefOid"] = "release", "older-base"
+	fake.pulls = []map[string]any{pull}
+	primeReadiness(t, r)
+	if got := readGitHubReadinessTest(t, r); got["conflict"] != "UNKNOWN" || got["mergeability_pending"] != true ||
+		got["base"] != "base" || got["merge_commit"] != nil {
+		t.Fatalf("a test merge of an older commit of release counted as a conflict result: %v", got)
+	}
+}

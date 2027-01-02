@@ -78,6 +78,8 @@ type Walker struct {
 	Clock clock.Clock
 	// Old may be nil. Then all that the replica does not give out by itself waits.
 	Old Old
+	// Timed hears how long each read of one number took, and may be nil.
+	Timed func(time.Duration)
 	// Took may be nil. It gets each entry that was read, also one for which the run then has no room, and several at once.
 	Took func(copies.Entry)
 	// Elsewhere may be nil. It hears each ErrElsewhere of Old, several at once too.

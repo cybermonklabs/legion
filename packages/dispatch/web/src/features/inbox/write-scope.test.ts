@@ -60,9 +60,15 @@ const writes: readonly (readonly [name: string, filters: InboxFilters, scope: In
     ["no Type filter", {}, { kind: ["reply", "agent"] }],
     [
       "every type",
-      { type: ["reply", "approval", "decision", "question"] },
+      { type: ["reply", "approval", "decision", "question", "check-in"] },
       { kind: ["reply", "agent"] },
     ],
+    [
+      "every type but Check-ins",
+      { type: ["reply", "approval", "decision", "question"] },
+      { type: ["question", "decision", "approval", "comment", "message", "agent"] },
+    ],
+    ["Check-ins", { type: ["check-in"] }, { type: ["check-in"] }],
     ["Question", { type: ["question"] }, { type: ["question"] }],
     ["Threads", { type: ["reply"] }, { type: ["comment", "message", "agent"] }],
     [
@@ -79,6 +85,15 @@ test.each(writes)("a list narrowed by %s writes its scope", (_name, filters, sco
 const threads: Readonly<Record<string, MyReplyRow>> = {
   agent: agentRow("agent"),
   approval: replyRow("approval", { ask_type: "approval", kind: "ask" }),
+  checkIn: replyRow("checkIn", {
+    check_in: {
+      id: "check-in-1",
+      mark: { kind: "", since: null },
+      next_due_at: null,
+      state: "paused",
+    },
+    kind: "comment",
+  }),
   comment: replyRow("comment", { kind: "comment" }),
   decision: replyRow("decision", { ask_type: "decision", kind: "ask" }),
   message: replyRow("message", { kind: "message" }),
@@ -91,9 +106,26 @@ function written(filters: InboxFilters): string[] {
 }
 
 test("a write narrowed by type takes the threads of those types and no other, as the server does", () => {
-  expect(written({})).toEqual(["agent", "approval", "comment", "decision", "message", "question"]);
+  expect(written({})).toEqual([
+    "agent",
+    "approval",
+    "checkIn",
+    "comment",
+    "decision",
+    "message",
+    "question",
+  ]);
   expect(written({ type: ["reply"] })).toEqual(["agent", "comment", "message"]);
   expect(written({ type: ["question"] })).toEqual(["question"]);
+  expect(written({ type: ["check-in"] })).toEqual(["checkIn"]);
+  expect(written({ type: ["approval", "decision", "question", "reply"] })).toEqual([
+    "agent",
+    "approval",
+    "comment",
+    "decision",
+    "message",
+    "question",
+  ]);
   expect(written({ type: ["approval", "reply"] })).toEqual([
     "agent",
     "approval",

@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -157,7 +158,7 @@ func TestAMessageStoredAfterAnInPlaceReconnectReachesTheSessionAtOnce(t *testing
 			link := testnats.StartProxy(t, url)
 			direct := testnats.Connect(t, url)
 			if mode == consumernames.ModeFresh {
-				if _, err := consumernames.CreateSessionBucket(giveUp, direct, bus.ConnRequester{Conn: direct}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+				if _, err := consumernames.CreateSessionBucket(giveUp, direct, bustest.ConnRequester{Conn: direct}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 					t.Fatalf("create the selection bucket: %v", err)
 				}
 			}

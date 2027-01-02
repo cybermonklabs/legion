@@ -190,7 +190,7 @@ func testCrossRankContention(t *testing.T) {
 				_, err := next.Exec(context.Background(), `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, "BB")
 				queued <- err
 			}()
-			nextPID := store.BackendPID(next)
+			nextPID := store.ConnForTest(next).PgConn().PID()
 			testwait.Eventually(t, "the next blocker to queue behind the held key", func() bool {
 				queued, err := storetest.QueuedBehind(context.Background(), holder, nextPID)
 				if err != nil {
@@ -369,7 +369,7 @@ func testCrossRankNamesIssueCreatedMeanwhile(t *testing.T) {
 			if err := holder.Commit(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			apitest.RequireRefusedNaming(t, "the equal move", testwait.Receive(t, "equal move to finish", move), http.StatusBadRequest, naming.code, unborn)
+			apitest.RequireRefused(t, testwait.Receive(t, "equal move to finish", move), http.StatusBadRequest, naming.code, unborn)
 		})
 	}
 }

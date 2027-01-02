@@ -25,7 +25,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.PersonAnswer{},
 			NoETag: "Its as_of is the database's now() of the read's own statement (access.PersonAnswer)."},
 		Resource: "person", Kind: routing.KindSingleton,
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, AccessAccountRefusal, accessPersonMissingRefusal},
-		RefusalForm: routing.RefusalProblem,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, AccessAccountRefusal, accessPersonMissingRefusal},
 	}
 })

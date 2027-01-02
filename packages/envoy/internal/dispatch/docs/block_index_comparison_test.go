@@ -80,9 +80,14 @@ func inOneRequest(t *testing.T, database *store.Store, document, statements stri
 func keepRows(t *testing.T, database *store.Store, document, name string, kept []keptRows) {
 	t.Helper()
 	var statements strings.Builder
+	keep := func(table, read, where string) {
+		fmt.Fprintf(&statements, "drop table if exists %[1]s; create table %[1]s as select * from %[2]s where %[3]s; analyze %[1]s;\n", keptTable(name, table), read, where)
+	}
 	for _, rows := range kept {
-		into := keptTable(name, rows.table)
-		fmt.Fprintf(&statements, "drop table if exists %[1]s; create table %[1]s as select * from %[2]s where %[3]s; analyze %[1]s;\n", into, rows.table, rows.where)
+		keep(rows.table, rows.table, rows.where)
+		if rows.table == "graph_tuples" {
+			keep("stated_tuples", "("+storetest.StatedRowsSQL+") stated", rows.where)
+		}
 	}
 	inOneRequest(t, database, document, statements.String())
 }
@@ -126,13 +131,15 @@ var comparedIndexRows = []comparedRows{
 	// A block that a batch of an older version added, and a later version dropped, keeps its membership and its
 	// parent as every removed block does, and a pass alone never wrote it.
 	{what: "current tuples", rows: `select from_id, kind, to_kind, to_id from (
-		select distinct on (from_id, kind, to_kind, to_id) from_id, kind, to_kind, to_id, asserted from kept_%[1]s_graph_tuples
+		select distinct on (from_id, kind, to_kind, to_id) from_id, kind, to_kind, to_id, asserted from kept_%[1]s_stated_tuples
 		where to_kind <> 'value' order by from_id, kind, to_kind, to_id, seq desc) stated
 		where asserted and from_id in (select node_address from kept_%[1]s_document_blocks)
 		union all select from_id, kind, to_kind, to_id from (
-		select distinct on (from_id, kind) from_id, kind, to_kind, to_id, asserted from kept_%[1]s_graph_tuples
+		select distinct on (from_id, kind) from_id, kind, to_kind, to_id, asserted from kept_%[1]s_stated_tuples
 		where to_kind = 'value' order by from_id, kind, seq desc) valued
 		where asserted and from_id in (select node_address from kept_%[1]s_document_blocks)`},
+	{what: "stored first rows", dated: true, rows: `select from_id, kind, count(*) from kept_%[1]s_graph_tuples
+		where kind in ('state', 'in_document') and from_id in (select node_address from kept_%[1]s_document_blocks) group by from_id, kind`},
 }
 
 // compareIndexes compares two kept indexes of one document, and answers indexEqual or what differs.

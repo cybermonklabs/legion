@@ -675,14 +675,14 @@ func TestARelayUnsubscribesItsPullWhenItsTermEndsSoTheNextHolderTakesEachMessage
 }
 
 // A message that reaches a relay's pull after the relay's term ended is neither forwarded nor
-// answered: the pull drops it where it arrives (bus.ConsumerBound), and the session takes it once,
-// from the pod that holds the lease next, whose restart of the consumer at its ack floor hands the
-// message to it again. The old pod's term ends by its lease's loss deadline passing on the fake
-// clock, with the term's context still live: the pull's wait, which runs on the real clock and was
-// timed to the 30 s then left, does not wake, so the run neither unsubscribes its pull nor is
-// cancelled. That holds open the gap between a term's end and the unsubscribe that follows it
-// (relayNATS), in which the old pod's pull request still waits at the consumer, so the server
-// delivers the message to the old pod.
+// answered: the pull keeps it from the relay (bus.ConsumerBound), and nothing gives it back, since
+// the hand-over's bound has run out too. The session takes it once, from the pod that holds the
+// lease next, whose restart of the consumer at its ack floor hands the message to it again. The
+// old pod's term ends by its lease's loss deadline passing on the fake clock, with the term's
+// context still live: the pull's wait, which runs on the real clock and was timed to the 30 s then
+// left, does not wake, so the run neither unsubscribes its pull nor is cancelled. That holds open
+// the gap between a term's end and the unsubscribe that follows it (relayNATS), in which the old
+// pod's pull request still waits at the consumer, so the server delivers the message to the old pod.
 func TestARelayLeavesAMessageArrivingAfterItsTermEndedForTheNextHolder(t *testing.T) {
 	// Not parallel: the old pull must take the message within the 1 s the row watches.
 	old := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)

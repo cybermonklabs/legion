@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -474,7 +475,7 @@ func rowPlaces(t *testing.T, markdown string, table *pmdoc.Node) editPlaces {
 			})
 		}
 		if phrase := uniquePhrase(markdown, longest); phrase != "" {
-			encoded, err := pmdoc.EncodeTokenJSON(paragraph, nil)
+			encoded, err := pmdoctest.EncodeTokenJSON(paragraph)
 			if err != nil {
 				t.Fatalf("encode the paragraph of a cell: %v", err)
 			}

@@ -31,6 +31,7 @@ import {
   placeCaret,
   selectTextIn,
 } from "./editor";
+import { versionPath } from "./file-kinds";
 import { watchWritesUnder } from "./keyed-writes";
 import { requestRoundTrip } from "./round-trips";
 import { answeredPost, holdPosts } from "./sends";
@@ -106,14 +107,8 @@ async function pickFile(page: Page, after: string, file: DocumentFile, touch = f
   });
 }
 
-async function expectPixels(
-  page: Page,
-  document: SeededDocument,
-  file: DocumentFile,
-  slug: string,
-  version: number
-) {
-  const src = `${uploadPath(document)}/${slug}/versions/${version}`;
+async function expectPixels(page: Page, file: DocumentFile, id: string, version: number) {
+  const src = versionPath({ id }, version);
   const img = documentEditor(page)
     .locator(`img[src="${src}"]`)
     .and(page.getByRole("img", { name: file.name, exact: true }));
@@ -142,7 +137,7 @@ for (const { name, seed } of DOCUMENT_PAGES) {
         document,
         `Left${syntax(shot, address(document, pic.slug, 1))} right.\n`
       );
-      await expectPixels(peer, document, shot, pic.slug, 1);
+      await expectPixels(peer, shot, pic.id, 1);
     });
   });
 }
@@ -231,15 +226,13 @@ test("adds a picture: ignores clipboard HTML with a file, pins versions, and mov
     `First${v1} here.\n\nSecond${v2} here.\n\nMove here.\n\nPlain here.\n`
   );
 
-  const red = await expectPixels(page, document, shot, first.slug, 1);
-  await expectPixels(page, document, shot, first.slug, 2);
+  const red = await expectPixels(page, shot, first.id, 1);
+  await expectPixels(page, shot, first.id, 2);
   for (const [version, base64] of [
     [1, PNG_RED],
     [2, PNG_BLUE],
   ] as const) {
-    const bytes = await page.request.get(
-      `${uploadPath(document)}/${first.slug}/versions/${version}`
-    );
+    const bytes = await page.request.get(versionPath(first, version));
     await expect(bytes).toBeOK();
     expect((await bytes.body()).toString("base64")).toBe(base64);
   }
@@ -362,7 +355,7 @@ test("office paste: an image-only whitespace body uploads the PNG despite Office
   const pic = await uploaded(page, document, shot);
   await expectSaved(page, document, `catXha${syntax(shot, address(document, pic.slug, 1))}t\n`);
   await expect(pendingPicture(page)).toHaveCount(0);
-  await expectPixels(page, document, shot, pic.slug, 1);
+  await expectPixels(page, shot, pic.id, 1);
   expect(uploads.posts()).toBe(1);
   expect((await artifacts(page, document)).map(({ id }) => id).sort()).toEqual(
     [...before, pic.id].sort()
@@ -442,7 +435,7 @@ test("pending picture: each reader sees the words Uploading shot.png… in the e
 
     uploads.release(1);
     const pic = await uploaded(page, document, shot);
-    await expectPixels(peer, document, shot, pic.slug, 1);
+    await expectPixels(peer, shot, pic.id, 1);
     await expect(documentEditor(peer)).not.toContainText("Uploading", { useInnerText: true });
     await pickVersion(peer, numbered);
     await readsWords(past);

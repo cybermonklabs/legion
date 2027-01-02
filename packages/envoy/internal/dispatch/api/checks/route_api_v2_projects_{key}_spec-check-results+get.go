@@ -21,9 +21,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"PROJECT_NOT_FOUND for a project that does not exist. A results token is refused it.",
 		Handler:  (&Server{Server: s}).listSpecCheckResultsV2,
 		Resource: "spec-check-results", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:       specCheckResultsV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[model.SpecCheckResult]{}},
-		Refusals:    core.ListRefusals(core.ProjectMissingRefusal, specReadCommitInvalidRefusal),
-		RefusalForm: core.RefusalProblem,
+		Query:    specCheckResultsV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[model.SpecCheckResult]{}},
+		Refusals: core.ListRefusals(core.ProjectMissingRefusal, specReadCommitInvalidRefusal),
 	}
 })

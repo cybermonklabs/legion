@@ -120,8 +120,9 @@ func TestSideBySideList(t *testing.T) {
 	requests := callerfixture.CallerRequests(t, mounts)
 	list := sidebyside.List{Form: sidebyside.Form}
 	for _, mount := range mounts {
+		method, pattern, caseName := mount.Address()
 		list.Mounts = append(list.Mounts, sidebyside.Mount{
-			Method: mount.Method, Pattern: mount.Pattern, Hook: mount.Hook, Writes: mount.Writes(), Socket: mount.Socket,
+			Method: method, Pattern: pattern, Case: caseName, Hook: mount.Hook, Writes: mount.Writes(), Socket: mount.Socket,
 			Driven: requests[mount.Name()] != nil, Refusals: sideBySideRefusals(mount), Optional: sideBySideOptional(mount),
 		})
 	}

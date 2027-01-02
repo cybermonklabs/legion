@@ -118,6 +118,10 @@ func readRankOrders(ctx context.Context, tx pgx.Tx, projects []string) (rankOrde
 	return orders, nil
 }
 
+func lockProjectRows(ctx context.Context, tx pgx.Tx, projects []string) error {
+	return store.ExecLockWait(ctx, tx, `select 1 from projects where key = any($1) order by key for no key update`, projects)
+}
+
 const RankRevisionQuery = `select revision from delivery_rank_project_revisions where project_key = $1`
 
 func (s *Server) QueueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, orders rankOrders, appended *[]*model.Event) error {

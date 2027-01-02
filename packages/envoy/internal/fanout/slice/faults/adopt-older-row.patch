@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
 --- a/packages/envoy/internal/fanout/slice/session.go
 +++ b/packages/envoy/internal/fanout/slice/session.go
-@@ -503,6 +503,8 @@
+@@ -504,6 +504,8 @@
  		c.r.count.olderRows.Add(1)
  		slog.ErrorContext(c.ctx, "fanout: an older row stood in place of the one the slice stored, and is written back whole",
  			"slice", c.cfg.Slice, "session", w.s.name, "revision", stands.revision, "copy", w.row.Copy)

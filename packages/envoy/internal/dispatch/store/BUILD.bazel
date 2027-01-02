@@ -87,10 +87,19 @@ _GENERATED_SQL = [
     "TestTheDatabaseHoldsWhatTheGeneratorRenders",
     "TestTheFunctionListIsTheMigratedDatabases",
     "TestTheMigrationsFunctionListIsTheMigrations",
+    "TestTheSearchStampReadsTheProjectsOfAKeyAsTheServersRuleDoes",
 ]
 
 # keep
 _CALIBRATION = ["TestTheNewestBaselineHasACalibrationOfItsOwn"]
+
+# keep: each checks the set of migrations and needs no database, so a new migration must run them in the required ci
+_MIGRATION_FILES = [
+    "TestMigrationSetTakesNumbersThenTimestamps",
+    "TestNoMigrationWritesAgainWhatAnotherWrote",
+    "TestTheEmbeddedMigrationsPassEveryCheckLoadMakes",
+    "TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates",
+]
 
 go_library(
     name = "store",
@@ -117,6 +126,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store/internal/sqlclass",
         "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/dispatch/subjectnames",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pgmigrate",
@@ -144,7 +154,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(_DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _GENERATED_SQL + _CALIBRATION + _ONE_SOURCE + [
+        anchored(_DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _GENERATED_SQL + _CALIBRATION + _MIGRATION_FILES + _ONE_SOURCE + [
             test
             for _, tests in _BY_SERVICE.values()
             for test in tests
@@ -207,6 +217,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/aborttest",
         "//packages/envoy/internal/dispatch/store/storetest/facts",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
@@ -342,6 +353,20 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_CALIBRATION),
+    ],
+    deadline = 60,
+    tags = ["no-test-services"],
+)
+
+# keep
+go_test_part(
+    name = "store_migration_files_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_MIGRATION_FILES),
     ],
     deadline = 60,
     tags = ["no-test-services"],

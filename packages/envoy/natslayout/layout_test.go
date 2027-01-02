@@ -1389,11 +1389,20 @@ func TestTopologyInputsDerivesCatchupStorageCallsFromTheProductionGrant(t *testi
 		{Call: "$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail", Target: "ENVOY_MAILBOXES", Response: single},
 		{Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail", Target: "ENVOY_MAILBOXES", Response: ResponseStream},
 		{Call: "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.catchup-old-mail", Target: "ENVOY_MAILBOXES", Response: single},
+		{Call: "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES", Target: "ENVOY_CI_COPIES", Response: single},
 	}
 	for _, stream := range []string{"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_private_projects", "KV_envoy_transfers", "KV_envoy_presence"} {
 		want = append(want,
 			CatchupStorageCall{Call: "$JS.API.STREAM.INFO." + stream, Target: stream, Response: single},
 			CatchupStorageCall{Call: "$JS.API.STREAM.MSG.GET." + stream, Target: stream, Response: single},
+		)
+	}
+	for topic := 1; topic <= 12; topic++ {
+		durable := fmt.Sprintf("ENVOY_NOTIFICATIONS.catchup-topic-%d", topic)
+		want = append(want,
+			CatchupStorageCall{Call: "$JS.API.CONSUMER.CREATE." + durable, Target: "ENVOY_NOTIFICATIONS", Response: single},
+			CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT." + durable, Target: "ENVOY_NOTIFICATIONS", Response: ResponseStream},
+			CatchupStorageCall{Call: "$JS.API.CONSUMER.DELETE." + durable, Target: "ENVOY_NOTIFICATIONS", Response: single},
 		)
 	}
 	require.ElementsMatch(t, want, in.CatchupStorageCalls)
@@ -1424,6 +1433,8 @@ func TestEachCatchupStorageCallTakesItsResponseFromTheCall(t *testing.T) {
 		{"consumer-info", CatchupStorageCall{Call: "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: single}, Response{}, nil},
 		{"consumer-reset", CatchupStorageCall{Call: "$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: single}, Response{}, nil},
 		{"consumer-step-down", CatchupStorageCall{Call: "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: single}, Response{}, nil},
+		{"reader-create", CatchupStorageCall{Call: "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.fixture-reader", Target: "ENVOY_NOTIFICATIONS", Response: single}, Response{}, nil},
+		{"reader-delete", CatchupStorageCall{Call: "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.fixture-reader", Target: "ENVOY_NOTIFICATIONS", Response: single}, Response{}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1718,6 +1729,46 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 			require.NoError(t, err, "%s refuses a peer call that names its target", step)
 		}
 	})
+}
+
+// The operator signs in to CLIENTS, so each of its calls for the check of a slice's note reaches the
+// account that holds the store, and no other call of fan-out's bucket or the mailboxes crosses.
+func TestTheChecksOfASignCrossIntoCLIENTSByTheirExactNames(t *testing.T) {
+	t.Parallel()
+	const fanout, mailboxes = "KV_envoy_fanout", "ENVOY_MAILBOXES"
+	calls := map[string]string{
+		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS":         "ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES":             mailboxes,
+		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS":                 "ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES":                     mailboxes,
+		"$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.sign.*": fanout,
+		"$KV.envoy_fanout.sign.*":                                    fanout,
+	}
+	for _, step := range declaredSteps {
+		l := declared(t, step, Inputs{})
+		for call, stream := range calls {
+			var from []string
+			for _, i := range mustAccount(t, l, "CLIENTS").ServiceImports {
+				if bus.SubjectContains(i.Subject, call) {
+					from = append(from, i.From)
+				}
+			}
+			require.Equal(t, []string{holderOf(l, stream)}, from, "the accounts from which CLIENTS takes %s at %s", call, step)
+		}
+	}
+
+	contained := declared(t, StepContainment, Inputs{})
+	var crossed []string
+	for stream, own := range map[string][]string{fanout: {"$KV.envoy_fanout.>"}, mailboxes: nil} {
+		services, _ := importsReaching(t, contained, "CLIENTS", stream, own...)
+		for _, i := range services {
+			crossed = append(crossed, i.Subject)
+		}
+	}
+	require.ElementsMatch(t, []string{
+		"$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.sign.*", "$KV.envoy_fanout.sign.*",
+		"$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES", "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES",
+	}, crossed, "CLIENTS' imports that reach %s and %s after the containment cut", fanout, mailboxes)
 }
 
 func TestThePresenceBucketCrossesIntoCLIENTSWithNoConsumerCall(t *testing.T) {

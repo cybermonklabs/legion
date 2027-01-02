@@ -226,7 +226,7 @@ func (store nativeStore) makeOver(t *testing.T, conn *nats.Conn) {
 	t.Helper()
 	js, err := conn.JetStream()
 	if err == nil {
-		_, err = js.AddStream(&nats.StreamConfig{Name: store.stream, Subjects: []string{store.subjects}})
+		_, err = js.AddStream(&nats.StreamConfig{Name: store.stream, Subjects: []string{store.subjects}, AllowDirect: strings.HasPrefix(store.stream, "KV_")})
 	}
 	readers := append(topology.FanoutReaders(), topology.FixedReader{Stream: native.MailboxStream, Consumer: topology.CatchupOldMail()})
 	for _, reader := range readers {

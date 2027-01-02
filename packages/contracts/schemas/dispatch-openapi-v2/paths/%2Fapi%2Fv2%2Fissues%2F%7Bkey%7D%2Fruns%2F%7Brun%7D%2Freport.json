@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read the run's newest accepted, returned or applied receipt if one exists, or its newest historical receipt. Only the issue's own proven daemon or the receipt's proven worker can read it. A run with no report answers 404 to a caller who sees the project or is its daemon, and 403 to any other. For an issue that the caller sees, a token that does not cover its project gets 403, whether or not the run has a report. With Dispatch-Trees: 1, field_trees holds the display trees of the body as a handoff read does.",
+    "description": "Read the run's newest accepted, returned or applied receipt if one exists, or its newest historical receipt. Only the issue's own proven daemon or the receipt's proven worker can read it. A run with no report answers 404 to a caller who sees the project or is its daemon, and 403 to any other. For an issue that the caller sees, a token that does not cover its project gets 403, whether or not the run has a report. With Dispatch-Trees: 1, field_trees holds the display trees of the body as a handoff read does. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
     "operationId": "getApiV2IssuesByKeyRunsByRunReport",
     "parameters": [
       {
@@ -135,6 +135,7 @@
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
       "REQUEST_TIMEOUT": 503,
+      "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "RUN_REPORT_FORBIDDEN": 403,
       "RUN_REPORT_INPUT": 400,

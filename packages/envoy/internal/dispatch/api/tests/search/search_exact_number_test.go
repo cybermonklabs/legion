@@ -1027,9 +1027,9 @@ func TestExactNumberProjectionUsesTheSearchesRemainingBound(t *testing.T) {
 				t.Fatalf("timed-out projection = %+v, want no partial classification", projected)
 			}
 			const bound = 15 * time.Second
-			ended := searchkit.SearchFailedForTest(t.Context(), searchkit.SearchEndedAt(err, bound))
+			ended := searchkit.SearchFailed(t.Context(), searchkit.SearchEndedAt(err, bound))
 			var statement *searchkit.EndedSearchStatement
-			if !errors.Is(ended, searchkit.ErrSearchTimedOutForTest) || !errors.As(ended, &statement) || statement.Bound != bound {
+			if !errors.Is(ended, searchkit.ErrSearchTimedOut) || !errors.As(ended, &statement) || statement.Bound != bound {
 				t.Fatalf("ended search = %v, want a search timeout carrying the original %s bound", ended, bound)
 			}
 		})
@@ -1086,7 +1086,7 @@ func TestExactNumberStatementsKeepTheirMeaningAndRemainingBounds(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := clocktest.New(time.Now())
-			statements := searchkit.SearchStatementsExactNumberForTest(searchkit.SearchKindsStatementsForTest(searchkit.SearchKindsForTest(0)))
+			statements := searchkit.SearchStatementsExactNumberForTest(searchkit.SearchKindsStatementsForTest(searchkit.SearchKinds(0)))
 			candidates := searchkit.SearchStatementsMeaningEveryForTest(statements)
 			if row.keywordsOnly {
 				candidates = searchkit.SearchStatementsKeywordForTest(statements)

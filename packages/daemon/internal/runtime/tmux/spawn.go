@@ -958,7 +958,7 @@ func (r *Runtime) createPane(ctx context.Context, spec runtime.SpawnSpec, argv [
 	res, err := r.run(creating, r.conditionalPane(argv, permit))
 	if errors.Is(context.Cause(creating), runtime.ErrProcessStartStopped) ||
 		err == nil && res.exitCode == 0 && strings.TrimSpace(res.stdout) == "legion-start-refused" {
-		return paneReport{}, runtime.ErrProcessStartStopped
+		return paneReport{}, runtime.NoProcessStarted(runtime.ErrProcessStartStopped)
 	}
 	if err == nil {
 		var report paneReport
