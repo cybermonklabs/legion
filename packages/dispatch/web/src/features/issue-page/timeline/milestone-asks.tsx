@@ -1,4 +1,5 @@
 import type { MilestoneRead } from "@legion/contracts/dispatch-api-v2";
+import { CONTROL_TARGET } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 
@@ -44,7 +45,7 @@ export function NeedsYouLink({
     <>
       <Link
         aria-label={TIMELINE_WORDS.needs_you_title(first.title)}
-        className={`inline-flex min-h-6 items-center rounded-full px-2 text-xs font-medium max-md:min-h-11 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
+        className={`inline-flex min-h-6 items-center rounded-full px-2 text-xs font-medium ${CONTROL_TARGET} ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
         data-timeline-milestone-needs-you={first.id}
         tabIndex={-1}
         to={to(first)}
