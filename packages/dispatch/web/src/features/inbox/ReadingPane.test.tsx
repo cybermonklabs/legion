@@ -3122,10 +3122,9 @@ test.each([
       state: "answered",
       urgency: "high",
     };
-    const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([
-      { ...answered, last_reply: null },
-    ]);
-    const listArtifactAsks = spyOn(api, "listArtifactAsks").mockResolvedValue([answered]);
+    const row = { ...answered, last_reply: null };
+    const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([row]);
+    const listArtifactAsks = spyOn(api, "listArtifactAsks").mockResolvedValue([row]);
     const { view } = renderPane({
       ask: approvalAsk(),
       createEditor: drawAskBlock(latest, {

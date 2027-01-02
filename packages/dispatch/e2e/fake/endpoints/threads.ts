@@ -311,6 +311,7 @@ export function issueAskRow(thread: AskThread, world: World): IssueAskRow {
   return {
     ...ask,
     last_reply: last === undefined ? null : { author: actor(last.author), created_at: last.at },
+    resolved_priority: null,
   };
 }
 

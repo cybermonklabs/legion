@@ -2,7 +2,6 @@ import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import type {
   AcceptSuggestionResponse,
   Artifact,
-  AskWithTrees,
   Comment,
   CommentWithTrees,
   DecisionEntry,
@@ -559,6 +558,7 @@ test("a document owner loads asks and comments from the artifact routes, hides p
       id: "ask-1",
       issue_key: null,
       kind: "question",
+      last_reply: null,
       multiple: false,
       opened_event_id: 1,
       options: [],
@@ -599,7 +599,7 @@ test("a document owner loads asks and comments from the artifact routes, hides p
   }
 });
 
-function documentAsk(id: string, fields: Partial<AskWithTrees> = {}): AskWithTrees {
+function documentAsk(id: string, fields: Partial<IssueAskRow> = {}): IssueAskRow {
   return {
     anchor: null,
     answer: null,
@@ -614,6 +614,7 @@ function documentAsk(id: string, fields: Partial<AskWithTrees> = {}): AskWithTre
     id,
     issue_key: null,
     kind: "question",
+    last_reply: null,
     multiple: false,
     opened_event_id: 1,
     options: [],
@@ -630,7 +631,6 @@ function issueAskRow(id: string, fields: Partial<IssueAskRow> = {}): IssueAskRow
     ...documentAsk(id),
     artifact_id: null,
     issue_key: "CORE-1",
-    last_reply: null,
     ...fields,
   };
 }
@@ -662,7 +662,7 @@ function OpenAsks({ closed, owner }: { closed?: boolean; owner: MarginOwner }): 
 
 async function openAsksOf(
   owner: MarginOwner,
-  asks: readonly (AskWithTrees | IssueAskRow)[],
+  asks: readonly IssueAskRow[],
   { closed, comments = [] }: { closed?: boolean; comments?: Comment[] } = {}
 ): Promise<string> {
   const getInbox = spyOn(api, "getInbox");
@@ -670,7 +670,7 @@ async function openAsksOf(
     getInbox,
     spyOn(api, "getMyState").mockResolvedValue({}),
     owner.kind === "issue"
-      ? spyOn(api, "listIssueAsks").mockResolvedValue(asks as IssueAskRow[])
+      ? spyOn(api, "listIssueAsks").mockResolvedValue([...asks])
       : spyOn(api, "listArtifactAsks").mockResolvedValue([...asks]),
     owner.kind === "issue"
       ? spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage(comments))

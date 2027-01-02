@@ -109,7 +109,7 @@ test("a document's questions are its own list and the issue's open one, asked fo
 
   const rows = await client.listIssueAsks("CORE-1", "all", "spec-1", true);
 
-  expect(asked.toSorted()).toEqual(Object.keys(lists));
+  expect([...asked].sort()).toEqual(Object.keys(lists));
   expect(rows.map(({ id, state }) => `${id} ${state}`)).toEqual([
     "ask-1 answered",
     "ask-2 open",

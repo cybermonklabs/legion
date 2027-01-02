@@ -3181,9 +3181,17 @@ test("Back to a document margin cannot restore an answered ask from a read that 
     project: other.project,
     slug: other.slug,
   });
-  const question = { ...anchoredAsk, artifact_id: documentArtifact.id, issue_key: null };
-  const pending = { ...unanchoredAsk, artifact_id: documentArtifact.id, issue_key: null };
-  const answered: Ask = {
+  const question = askRow({
+    ...anchoredAsk,
+    artifact_id: documentArtifact.id,
+    issue_key: null,
+  });
+  const pending = askRow({
+    ...unanchoredAsk,
+    artifact_id: documentArtifact.id,
+    issue_key: null,
+  });
+  const answered: IssueAskRow = {
     ...question,
     answer: { at: "2026-09-10T00:01:00Z", selected: ["Ship"], text: null, user: "alice" },
     state: "answered",
@@ -3199,8 +3207,8 @@ test("Back to a document margin cannot restore an answered ask from a read that 
   }
   client.setQueryData(["artifact", other.id, "asks"], []);
   client.setQueryData(key, [question, pending]);
-  const stale = Promise.withResolvers<Ask[]>();
-  const fresh = Promise.withResolvers<Ask[]>();
+  const stale = Promise.withResolvers<IssueAskRow[]>();
+  const fresh = Promise.withResolvers<IssueAskRow[]>();
   let reads = 0;
   const lists = spyOn(api, "listArtifactAsks").mockImplementation((id) => {
     if (id !== documentArtifact.id) return Promise.resolve([]);
@@ -3227,7 +3235,7 @@ test("Back to a document margin cannot restore an answered ask from a read that 
     await act(async () => {
       void client.refetchQueries({ exact: true, queryKey: key });
     });
-    await waitFor(() => expect(lists).toHaveBeenCalledWith(documentArtifact.id, "all"));
+    await waitFor(() => expect(lists).toHaveBeenCalledWith(documentArtifact.id));
     const updates = client.getQueryState(key)?.dataUpdateCount ?? 0;
     await user.click(within(card).getByRole("button", { name: /^Answer$/ }));
     await waitFor(() => expect(write).toHaveBeenCalled());
