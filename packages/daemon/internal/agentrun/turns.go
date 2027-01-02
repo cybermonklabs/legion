@@ -471,6 +471,7 @@ func (t *turn) lasts(ctx context.Context, wait time.Duration) bool {
 type handler struct{ *runner }
 
 func (h handler) Update(update acpclient.Update) {
+	update = h.timed(update)
 	if !h.again(update) && !h.hub.Update(h.offered(update)) {
 		return
 	}

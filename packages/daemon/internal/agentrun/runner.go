@@ -253,6 +253,7 @@ type runner struct {
 	texts        map[string]written
 	saved        map[string]bool
 	played       part
+	times        Times // what Dater.Times gave, which only the program's updates read
 	items        []*item
 	inserted     map[string]bool
 	commands     map[string]bool
