@@ -437,6 +437,15 @@ class Arm(base.Case):
             lambda: self.prompt_count(1, ended), failure=AssertionError))
 
 
+def stopped_team_notices(publications, issue, session, task):
+    recipients = {f'notifications.role.legion-acme-{issue.lower()}-architect',
+                  f'notifications.agent.{session}'}
+    identity = f'{task["key"]} ({task["issue"]}, attempt {task["attempt"]}, launch {task["launch"]})'
+    return [row for row in publications if row.get('to') in recipients and
+            identity in (row.get('payload') or {}).get('reason', '') and
+            NOTICE in (row.get('payload') or {}).get('reason', '')]
+
+
 class Takeover(Arm):
     def __init__(self):
         super().__init__('takeover')
@@ -461,6 +470,7 @@ class Takeover(Arm):
         source.run_cli('start')
         base.keep(source.dir / 'selected.json', base.until('source selects the supplied plan', 360, source.selected))
         old_architect = base.until('source architect is active', 80, lambda: architect_session(source))
+        self.source_architect = old_architect
         _, local = base.until('source has a distinct local worker', 360, lambda: source.launch('local-work'))
         base.keep(source.dir / 'local-launch.json', local)
         base.keep(source.dir / 'local-claim.json', base.until('the source local worker is still running', 100,
@@ -529,9 +539,8 @@ class Takeover(Arm):
                    failure=AssertionError)
         self.check_quiet('outside-escalation', 1, 1, second)
         with manifest(self.source):
-            wrong = [row for row in self.source.get('published') if
-                     row.get('to') == f'notifications.role.legion-acme-{self.source.issue.lower()}-architect'
-                     and NOTICE in (row.get('payload') or {}).get('reason', '')]
+            wrong = stopped_team_notices(self.source.get('published'), self.source.issue,
+                                        self.source_architect, self.read)
             base.keep(self.source.dir / 'notices-to-stopped-team.json', wrong)
             base.need(not wrong, 'the stopped source team was sent a silence escalation')
 
