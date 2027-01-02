@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -196,6 +197,7 @@ func (s *Server) relatedCheckTimed(ctx context.Context, input RelatedInput) (*di
 func (s *Server) RunRelatedCheck(
 	ctx context.Context, input RelatedInput, started time.Time,
 ) (*displaymodel.Suggestions, RelatedRecord) {
+	ctx = access.WithoutDeleted(ctx)
 	bounded, cancel, allowance := s.RelatedBounds(ctx)
 	defer cancel()
 	record := RelatedRecord{Project: input.Project, Terms: []string{}}

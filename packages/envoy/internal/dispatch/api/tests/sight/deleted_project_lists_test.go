@@ -22,7 +22,9 @@ import (
 
 // unreachedDeletedWrites names each write that neither the owner nor the project's agent reaches, so the walk below sees no
 // PROJECT_DELETED of it.
-var unreachedDeletedWrites = map[string]string{}
+var unreachedDeletedWrites = map[string]string{
+	"POST /api/v1/projects/{key}/results": "only the token of a CI run posts results",
+}
 
 type deletedListRead struct {
 	route  string
