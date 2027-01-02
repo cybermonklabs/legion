@@ -123,6 +123,7 @@ var writtenAgainBy = map[string]string{
 	"20270102081212_pull_request_commits_left_switch.up.sql":   "the first forms read or write the replaced commits in pull_request_former_heads, which the triggers of this file keep equal to pull_request_item_heads, and no row keeps anything else of them",
 	"20270102081213_ci_repair_needs_reads_item_commits.up.sql": "a view holds no row, so nothing keeps what the first one answered",
 	"20270102114523_pull_request_commit_reading_switch.up.sql": "the first forms take the keys of the commits from pull_request_heads, and the file compares them with those of the item before it ends",
+	"20270102124001_pull_request_heads_reading_gone.up.sql":    "the first forms also write or read the reading in pull_request_heads, whose columns this file drops once it found the same reading in the item",
 
 	"20261229191607_event_delivery_insert_schedule.up.sql":  "both keep the same rows of an event's delivery, and the later one only skips the reads that an insert does not need",
 	"20270101084000_search_records_policies.up.sql":         "the first form hides from an agent a search that it made for its person, and no row keeps what a policy answered",

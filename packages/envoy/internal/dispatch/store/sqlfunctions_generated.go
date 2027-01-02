@@ -253,7 +253,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"pull_request_former_heads_to_items":                   {},
 	"pull_request_heads_item_claims":                       {},
 	"pull_request_heads_left_commits":                      {},
-	"pull_request_heads_reading_to_item":                   {},
+	"pull_request_heads_reading_leaves":                    {},
 	"pull_request_item_heads_to_former":                    {},
 	"pull_request_items_item_heads":                        {},
 	"pull_request_moves_owe":                               {},

@@ -2914,7 +2914,8 @@ The six share one module, which pins their dependency versions, and one image; t
   The item also keeps the last stored reading of the commits: the keys that their messages name, with the commit, the base and the rule that they were read for (`commit_reading_head`, `commit_reading_base`, `commit_reading_version`).
   A refresh stores a reading, and an event stores none, because its list names no base.
   The two lists of a reading stand in the item only where `own_inputs` holds others, and `pull_request_item_reading_list` gives them from either place.
-  `store_pull_request_commit_keys` writes a reading into the head row, where an older build looks for it, and a trigger copies each such write into the item until those columns go.
+  `store_pull_request_commit_keys` writes a reading, and only for the commit and the base that the head row has.
+  A head row that gets another repository name takes the reading along, and with a head row that goes the reading ends.
 
 - A pull request whose words were all read once keeps its last decision after a push or an edit until the new words are read, and its item names the commit that is owed (`own_words_owed_head`).
   The keys of its delivery row claim it too, but don't prove that every word was read.

@@ -82,8 +82,8 @@ func (r pullKeysRoll) read(t *testing.T, number int, action, issue string) {
 	}
 	testwait.Until(t, fmt.Sprintf("the keys of #%d at %s", number, head), func() (string, bool) {
 		var stored string
-		err := r.database.Pool.QueryRow(t.Context(), `select coalesce(commit_keys_head, '') || case when checked_at is null then ' unread' else '' end
-			from pull_request_heads where repo = $1 and number = $2`, windowOffRepo, number).Scan(&stored)
+		err := r.database.Pool.QueryRow(t.Context(), `select coalesce(i.commit_reading_head, '') || case when h.checked_at is null then ' unread' else '' end
+			from pull_request_heads h left join pull_request_items i on i.repo = h.repo and i.number = h.number where h.repo = $1 and h.number = $2`, windowOffRepo, number).Scan(&stored)
 		return fmt.Sprintf("%s, %v", stored, err), err == nil && stored == head
 	})
 }
@@ -103,9 +103,5 @@ func (r pullKeysRoll) require(t *testing.T, when string) {
 	}
 	if wanted := strings.Join(want, "\n"); stored != wanted {
 		t.Errorf("once %s, the items say\n%s\nwant\n%s", when, stored, wanted)
-	}
-	var apart int
-	if err := r.database.Pool.QueryRow(t.Context(), `select count(*) from pull_request_commit_readings_apart()`).Scan(&apart); err != nil || apart != 0 {
-		t.Errorf("once %s, the two places say different readings of %d pull requests (%v), want none", when, apart, err)
 	}
 }

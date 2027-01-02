@@ -3,17 +3,15 @@
 package delivery
 
 import (
-	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
 	itemClaimHeadInputs = `repo, number, head_sha, head_ref, base_ref, read_via, issue_key, attribution_source, title,
-                commit_keys, commit_trailer_keys, commit_keys_head, commit_keys_base, commit_keys_version, read_inputs_digest`
+                read_inputs_digest`
 	itemClaimDeliveryInputs = `repo, number, title, url, issue_key, attribution_title_keys, attribution_cited_issues, attribution_branch_keys,
                 attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys,
                 attribution_head_repo, attribution_inputs_stale`
@@ -31,7 +29,6 @@ func itemClaimRemovedHeadsSQL(removed string) string {
                 cross join lateral unnest(
                     case when n.own_decided then array[h.issue_key] else '{}'::text[] end
                     || coalesce(ak.title_keys, '{}'::text[]) || coalesce(ak.branch_keys, '{}'::text[])
-                    || case when h.commits_current or not n.words_present then coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[]) else '{}'::text[] end
                 ) k(key)
                 order by k.key
             ),
@@ -40,16 +37,12 @@ func itemClaimRemovedHeadsSQL(removed string) string {
             'own_unread', n.words_unread and not n.own_decided,
             'own_words_unread', n.words_unread))
         from (
-            select ` + itemClaimHeadColumns + `,
-        h.commit_keys, h.commit_trailer_keys, coalesce(h.commit_keys_head = h.head_sha and h.commit_keys_base = h.base_ref and h.commit_keys_version = ` + strconv.Itoa(attributiontext.Version) + `, false) as commits_current, h.read_via
+            select ` + itemClaimHeadColumns + `, h.read_via
             from jsonb_populate_recordset(null::public.pull_request_heads, ` + removed + `) h
         ) h
         cross join lateral (select regexp_replace(lower(h.repo), '\.git$', '') as repo) named
         cross join lateral (
             select named.repo, h.issue_key is not null and h.attribution_source in ` + itemClaimOwnSources + ` as own_decided,
-                exists (select from public.pull_request_items s
-                    where s.repo = named.repo and s.number = h.number and ` + itemClaimInputsWhole + `
-                        and not ` + itemClaimInputsDiffer + `) as words_present,
                 not exists (select from public.pull_request_items s
                     where s.repo = named.repo and s.number = h.number and ` + itemClaimInputsWhole + `
                         and (not ` + itemClaimInputsDiffer + ` or s.own_words_owed_head is not null and s.item_claims_gone_since is null
@@ -100,9 +93,9 @@ func itemClaimLeftKeySQL(columns ...string) string {
         where r.gone is not null and not r.respelled;`
 }
 
-func itemClaimDroppedKeysSQL(keys, trailerKeys string) string {
+func itemClaimDroppedDeliveryKeysSQL() string {
 	named := func(row string) string {
-		return "coalesce(" + row + "." + keys + ", '{}'::text[]) || coalesce(" + row + "." + trailerKeys + ", '{}'::text[])"
+		return "coalesce(" + row + ".attribution_commit_keys, '{}'::text[]) || coalesce(" + row + ".attribution_commit_trailer_keys, '{}'::text[])"
 	}
 	return `-- A list of commits that replaces another can be cut off. The keys that it lacks stay with the item until a whole read.
         select coalesce(v_writes, '[]'::jsonb) || coalesce(jsonb_agg(jsonb_build_object('repo', dropped.repo, 'number', dropped.number, 'head_sha', '', 'own_issue_keys', dropped.keys)), '[]'::jsonb)
@@ -146,7 +139,6 @@ begin
                 and not exists (select from public.pull_request_items i
                 where i.repo = regexp_replace(lower(o.repo), '\.git$', '') and i.number = o.number)
         ) h;
-        ` + itemClaimDroppedKeysSQL("commit_keys", "commit_trailer_keys") + `
         ` + itemClaimLeftKeySQL("head_sha") + `
     end if;
     if v_removed is not null then
@@ -199,7 +191,7 @@ begin
             except
             select ` + itemClaimDeliveryInputs + ` from old_rows
         ) d;
-        ` + itemClaimDroppedKeysSQL("attribution_commit_keys", "attribution_commit_trailer_keys") + `
+        ` + itemClaimDroppedDeliveryKeysSQL() + `
         ` + itemClaimLeftKeySQL("url", "issue_key", "attribution_title_keys", "attribution_cited_issues", "attribution_branch_keys",
 		"attribution_commit_keys", "attribution_body_trailer_keys", "attribution_commit_trailer_keys", "attribution_title_only_keys",
 		"attribution_head_repo", "attribution_inputs_stale") + `

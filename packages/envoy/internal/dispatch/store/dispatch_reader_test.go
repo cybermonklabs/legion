@@ -276,15 +276,14 @@ func readAs(t *testing.T, tx pgx.Tx, role, query string) error {
 // where it stands, and test the grant on a database that holds the column.
 func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	t.Parallel()
-	headColumns := []string{
-		"commit_keys_head",
-		"commit_keys_base",
-		"commit_keys",
-		"commit_trailer_keys",
-		"commit_keys_version",
-		"read_inputs_digest",
+	readingColumns := []string{
+		"commit_reading_head",
+		"commit_reading_base",
+		"commit_reading_version",
+		"commit_reading_keys",
+		"commit_reading_trailer_keys",
 	}
-	headRead := "select " + strings.Join(headColumns, ", ") + " from public.pull_request_heads limit 1"
+	readingRead := "select " + strings.Join(readingColumns, ", ") + " from public.pull_request_items limit 1"
 	const everyProcess = "select * from public.server_processes limit 1"
 	withheld := slices.Concat(readerTaskWorkflowWithheld, readerFormerReplayGrants, readerFormerInvocationGrants, readerWorkerReportWithheld, []string{"search_records.acting_session"})
 	tx := readerTx(t, openTestStore(t))
@@ -300,8 +299,8 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	if err := readAs(t, tx, role, query); err != nil {
 		t.Errorf("%s as a member of dispatch_reader: %v", query, err)
 	}
-	if err := readAs(t, tx, role, headRead); err != nil {
-		t.Errorf("%s as a member of dispatch_reader: %v", headRead, err)
+	if err := readAs(t, tx, role, readingRead); err != nil {
+		t.Errorf("%s as a member of dispatch_reader: %v", readingRead, err)
 	}
 	if err := readAs(t, tx, role, everyProcess); err != nil {
 		t.Errorf("%s as a member of dispatch_reader: %v", everyProcess, err)

@@ -238,7 +238,7 @@ func TestAStoredKeyCountsUntilThePullRequestWasReadWhole(t *testing.T) {
 	const pushed = `update pull_request_heads set head_sha = 'second' where number = 932`
 	const pushedAgain = `update pull_request_heads set head_sha = 'third' where number = 932`
 	const settled = `select settle_pull_request_item_claim_marks('acme/removed', 932)`
-	const wordsStored = `update pull_request_items i set own_inputs = jsonb_build_object('version', RULE-VERSION, 'head_sha', h.head_sha, 'base_ref', h.base_ref,
+	const wordsStored = `update pull_request_items i set own_issue_keys = '{}', own_inputs = jsonb_build_object('version', RULE-VERSION, 'head_sha', h.head_sha, 'base_ref', h.base_ref,
 			'head_ref', h.head_ref, 'title', h.title, 'read_inputs_digest', h.read_inputs_digest, 'url', 'x', 'inputs',
 			'{"TitleKeys":[],"CitedIssues":[],"BranchKeys":["OWN-KEY"],"CommitKeys":[],"CommitTrailerKeys":[],"TitleOnlyKeys":[],"HeadRepo":"acme/removed","BodyTrailerKeys":[]}'::jsonb)
 		from pull_request_heads h where h.number = i.number;

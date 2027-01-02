@@ -10,6 +10,7 @@ const (
 	commitReadingVersion   = 20270102114500
 	commitReadingFirstPart = 20270102114503
 	commitReadingSwitch    = 20270102114523
+	commitReadingGone      = 20270102124001
 )
 
 const commitReadingOfItem = `select format('%s %s %s %s %s', i.commit_reading_head, i.commit_reading_base, i.commit_reading_version,
@@ -132,19 +133,28 @@ func TestTheReadingOfTheCommitsMovesToTheItem(t *testing.T) {
 
 func TestBothBuildsShareTheReadingOfTheCommits(t *testing.T) {
 	t.Parallel()
+	byTheFunction := func(t *testing.T, db *Store, number int, head string, keys, trailerKeys []string) {
+		t.Helper()
+		execFixture(t, t.Context(), db, "store the reading", `select store_pull_request_commit_keys('acme/w', $1, $2, 'main', $3, $4, 1)`, number, head, keys, trailerKeys)
+	}
 	for _, build := range []struct {
-		name  string
-		store func(t *testing.T, db *Store, number int, head string, keys, trailerKeys []string)
+		name   string
+		schema int
+		store  func(t *testing.T, db *Store, number int, head string, keys, trailerKeys []string)
 	}{
-		{"the release before", storeReadingAsTheReleaseBefore},
-		{"this release", func(t *testing.T, db *Store, number int, head string, keys, trailerKeys []string) {
-			t.Helper()
-			execFixture(t, t.Context(), db, "store the reading", `select store_pull_request_commit_keys('acme/w', $1, $2, 'main', $3, $4, 1)`, number, head, keys, trailerKeys)
-		}},
+		{"the release before the move", commitReadingSwitch, storeReadingAsTheReleaseBefore},
+		{"the release with the move", commitReadingSwitch, byTheFunction},
+		{"a release after the old columns went", commitReadingGone, byTheFunction},
 	} {
 		t.Run(build.name, func(t *testing.T) {
 			t.Parallel()
-			db := openMigratedTestStore(t, commitReadingSwitch)
+			db := openMigratedTestStore(t, build.schema)
+			requireNoReadingApart := func(t *testing.T, db *Store, when string) {
+				t.Helper()
+				if build.schema < commitReadingGone {
+					requireNoReadingApart(t, db, when)
+				}
+			}
 			storeIssuesNamed(t, db, 9)
 			const number = 7
 			none := []string{}
@@ -207,4 +217,21 @@ func TestBothBuildsShareTheReadingOfTheCommits(t *testing.T) {
 			requireNoReadingApart(t, db, "after the head row went")
 		})
 	}
+}
+
+func TestTheOldReadingOfTheCommitsGoesOnlyWhereTheItemSaysTheSame(t *testing.T) {
+	t.Parallel()
+	db := openMigratedTestStore(t, migrationBefore(t, commitReadingGone))
+	storePullWithRead(t, db, 7, "a")
+	storeReadingAsTheReleaseBefore(t, db, 7, "a", []string{"ACME-1"}, []string{})
+	execFixture(t, t.Context(), db, "give the item another reading", `update pull_request_items set commit_reading_keys = array['ACME-2'] where number = 7`)
+	if err := applyAboveWith(t.Context(), db, shippedMigrations(t), 0, commitReadingGone, (*Store).applyMigration); err == nil || !strings.Contains(err.Error(), "different readings of the commits: acme/w#7") {
+		t.Fatalf("with two different readings the migration answers %v, want a refusal that names acme/w#7", err)
+	}
+	if got := readLines(t, db, "the old reading", `select commit_keys::text from pull_request_heads where number = 7`); !slices.Equal(got, []string{"{ACME-1}"}) {
+		t.Errorf("after the refusal the head row holds %q, want its reading", got)
+	}
+	execFixture(t, t.Context(), db, "give the item the same reading", `update pull_request_items set commit_reading_keys = array['ACME-1'] where number = 7`)
+	migrateThrough(t, db, commitReadingGone)
+	requireLines(t, db, "after the old columns went", "the reading", commitReadingOfItem, 7, "a main 1 {ACME-1} {}")
 }

@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  `pull_request_heads` loses `commit_keys_head`, `commit_keys_base`, `commit_keys_version`, `commit_keys` and `commit_trailer_keys`. The issue keys that the commits of a pull request name stand in `pull_request_items`. The migration compares the two places first and stops if they differ.
+time: 2027-01-02T12:40:00Z
+custom:
+  Issue: INFRA-10506
