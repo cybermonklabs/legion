@@ -264,6 +264,48 @@ func requireOwnerRules(t *testing.T, ctx context.Context, begin func(*testing.T)
 			t.Fatal(err)
 		}
 	})
+	t.Run("a message as the owner that fails leaves no owner behind", func(t *testing.T) {
+		refused := errors.New("row refused")
+		refuse := func(pgx.Row) error { return refused }
+		writeOwnerBatch := func(tx pgx.Tx, queue func(*WriteBatch)) error {
+			return RunWrite(ctx, tx, func(b *WriteBatch) error {
+				QueueAsOwner(b, probeRule, queue)
+				return nil
+			})
+		}
+		fails := func(err error) bool { return ReadSQLState(err).Is(pgerrcode.DivisionByZero) }
+		refuses := func(err error) bool { return errors.Is(err, refused) }
+		unsendable := func(err error) bool { return err != nil && strings.Contains(err.Error(), "unable to encode") }
+		for name, row := range map[string]struct {
+			send func(pgx.Tx) error
+			want func(error) bool
+		}{
+			"a write phase with a failing statement": {func(tx pgx.Tx) error {
+				return writeOwnerBatch(tx, func(b *WriteBatch) { b.Queue("", `select 1/0`) })
+			}, fails},
+			"a write phase with a refused row": {func(tx pgx.Tx) error {
+				return writeOwnerBatch(tx, func(b *WriteBatch) { b.Queue("", `select 1`).QueryRow(refuse) })
+			}, refuses},
+			"a write phase whose second message, behind a lock's lift, is never sent": {func(tx pgx.Tx) error {
+				return writeOwnerBatch(tx, func(b *WriteBatch) {
+					b.QueueLockWait("", `select 1 from rls_probe where id = $1 for update`, struct{}{})
+				})
+			}, unsendable},
+		} {
+			tx := begin(t)
+			var before, after string
+			if err := tx.QueryRow(ctx, `select current_user`).Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			if err := row.send(tx); !row.want(err) {
+				t.Errorf("%s answered %v, want its own error", name, err)
+			}
+			if err := tx.QueryRow(ctx, `select current_user`).Scan(&after); err == nil && after != before {
+				t.Errorf("after %s the transaction goes on as %s, want %s or its end", name, after, before)
+			}
+			_ = tx.Rollback(ctx)
+		}
+	})
 	t.Run("undeclared operation sends no batch", func(t *testing.T) {
 		undeclared := WithOwnerRules(ctx, "GET /probe", nil)
 		tx := begin(t)

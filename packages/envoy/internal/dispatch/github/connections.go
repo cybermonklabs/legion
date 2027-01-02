@@ -84,29 +84,24 @@ func (s *Connections) Unlink(ctx context.Context, pool *store.Pool, principal au
 		return Connection{}, fmt.Errorf("begin GitHub disconnect: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `delete from github_pending_links where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject); err != nil {
-		return Connection{}, fmt.Errorf("end the principal's pending GitHub link flows: %w", err)
-	}
 	var sealed *string
 	var githubUserID *int64
-	if err := store.AsOwner(ctx, tx, OwnerEndsOwnConnection, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `select access_token, github_user_id from github_connections
-			where issuer = $1 and subject = $2 and state <> 'unlinked' for update`, principal.Issuer, principal.Subject).Scan(&sealed, &githubUserID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("read the GitHub connection of the principal: %w", err)
-		}
-		if _, err := endConnections(ctx, tx, unlinkedByItsPrincipal, principal.Issuer, principal.Subject); err != nil {
-			return fmt.Errorf("end the GitHub connection of the principal: %w", err)
-		}
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		b.Queue("end the principal's pending GitHub link flows", `delete from github_pending_links where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject)
+		store.QueueAsOwner(b, OwnerEndsOwnConnection, func(b *store.WriteBatch) {
+			b.QueueLockRows("read the GitHub connection of the principal", `select access_token, github_user_id from github_connections
+				where issuer = $1 and subject = $2 and state <> 'unlinked' for update`, principal.Issuer, principal.Subject).QueryRow(func(row pgx.Row) error {
+				if err := row.Scan(&sealed, &githubUserID); !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				return nil
+			})
+			b.Queue("end the GitHub connection of the principal", string(unlinkedByItsPrincipal), principal.Issuer, principal.Subject)
+			b.Queue("delete the principal's GitHub reader proofs", `delete from github_reader_proofs where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject)
+		})
 		return nil
 	}); err != nil {
 		return Connection{}, err
-	}
-	if err := store.AsOwner(ctx, tx, OwnerEndsReaderProofs, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `delete from github_reader_proofs where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject)
-		return err
-	}); err != nil {
-		return Connection{}, fmt.Errorf("delete the principal's GitHub reader proofs: %w", err)
 	}
 	ended, err := s.AccountOn(ctx, tx, principal)
 	if err != nil {

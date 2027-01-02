@@ -910,8 +910,8 @@ func MarkRequestKeyCommitted(claim core.RequestKeyClaim, running *atomic.Bool, c
 			return nil
 		}
 		var wrote, marked bool
-		if err := store.AsOwner(ctx, tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) error {
-			return tx.QueryRow(ctx, `
+		if err := store.AsOwnerIn(ctx, tx, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
+			return q.QueryRow(ctx, `
 				with wrote as (
 					select txid_current_if_assigned() is not null as yes
 				), marked as (
