@@ -5,13 +5,17 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
+
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest/pace"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 func TestRunRefusesArgumentsThatNameNoWholeRun(t *testing.T) {
@@ -86,6 +90,74 @@ func TestRunRefusesMembersThatMakeNoTwoSets(t *testing.T) {
 		if code := run(t.Context(), c.args, &stderr, &stderr); code != 2 || !strings.Contains(stderr.String(), c.names) {
 			t.Errorf("%s: exit %d with %q, want 2 and %q", c.name, code, stderr.String(), c.names)
 		}
+	}
+}
+
+func TestPlayRefusesArgumentsThatNameNoWholePlay(t *testing.T) {
+	needed := []string{"-servers=127.0.0.1:1", "-replay=r", "-out=" + filepath.Join(t.TempDir(), "out"), "-job-ends=2027-01-02T12:00:00Z"}
+	with := func(more ...string) []string { return slices.Concat(needed, more) }
+	for _, c := range []struct {
+		name  string
+		args  []string
+		names string
+	}{
+		{"no load", needed, "-arrangement"},
+		{"no servers", append(slices.Clone(needed[1:]), "-arrangement=busiest-1h"), "-servers"},
+		{"no such load", with("-arrangement=busiest-5h"), "busiest-5h"},
+		{"a load that does not keep the day's pace", with("-arrangement=day"), "-arrangement=day does not keep the day's pace"},
+		{"a load that is judged by what fan-out read", with("-arrangement=busiest-15m"), "only the harness's replica tells"},
+		{"a load that is judged by what fan-out read within 2 s", with("-arrangement=burst"), "only the harness's replica tells"},
+		{"a load that is judged by old blocks", with("-arrangement=busiest-15m-one-set"), "only the harness's own servers tell"},
+		{"an end that is no time", with("-arrangement=busiest-1h", "-job-ends=soon"), "soon"},
+		{"a login in an address", with("-arrangement=busiest-1h", "-servers=nats://me:secret@127.0.0.1:1"), "holds a login"},
+		{"a login in an address that another follows", with("-arrangement=busiest-1h", "-servers=nats://me:secret@127.0.0.1:1", "-servers=127.0.0.1:1"), "holds a login"},
+		{"a login in an address of the log", with("-arrangement=busiest-1h", "-log-servers=secret@127.0.0.1:1"), "holds a login"},
+		{"a word that is no argument", with("-arrangement=busiest-1h", "burst"), "burst"},
+	} {
+		var stderr bytes.Buffer
+		if code := play(t.Context(), c.args, &stderr, &stderr); code != 2 || !strings.Contains(stderr.String(), c.names) || strings.Contains(stderr.String(), "secret") {
+			t.Errorf("%s: exit %d with %q, want 2 and %q, and no secret", c.name, code, stderr.String(), c.names)
+		}
+	}
+}
+
+func TestPlaySignsInByTheSeedFileThatTheEnvironmentNames(t *testing.T) {
+	seed, public := testnats.User(t)
+	stranger, _ := testnats.User(t)
+	server, _ := testnats.StartOptions(t, &natsserver.Options{Host: "127.0.0.1", Port: natsserver.RANDOM_PORT, NoSigs: true, Nkeys: []*natsserver.NkeyUser{{Nkey: public}}})
+	for _, c := range []struct {
+		name, seed string
+		within     time.Duration
+		code       int
+		says       string
+	}{
+		{"the seed of a user", seed, time.Minute, notPlayed, "no-such-replay"},
+		{"the seed of nobody there", stranger, 2 * time.Second, 1, "sign in at the servers"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path, out := filepath.Join(t.TempDir(), "seed"), t.TempDir()
+			if err := os.WriteFile(path, []byte(c.seed), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("NATS_NKEY_SEED_FILE", path)
+			var said bytes.Buffer
+			code := play(t.Context(), []string{"-servers=" + server.ClientURL(), "-replay=no-such-replay", "-out=" + out, "-arrangement=busiest-1h", "-job-ends=" + time.Now().Add(c.within).Format(time.RFC3339)}, &said, &said)
+			if code != c.code || !strings.Contains(said.String(), c.says) {
+				t.Errorf("exit %d with %q, want %d and %q", code, said.String(), c.code, c.says)
+			}
+			files, err := filepath.Glob(filepath.Join(out, "*.json"))
+			if err != nil || (len(files) > 0) != (c.code == notPlayed) {
+				t.Fatalf("the play left %q, %v", files, err)
+			}
+			for _, file := range files {
+				if data, err := os.ReadFile(file); err != nil || bytes.Contains(data, []byte(c.seed)) {
+					t.Errorf("%s: %v, or it holds the seed", file, err)
+				}
+			}
+			if strings.Contains(said.String(), c.seed) {
+				t.Error("the play says the seed")
+			}
+		})
 	}
 }
 
