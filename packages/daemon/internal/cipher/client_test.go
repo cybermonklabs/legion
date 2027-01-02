@@ -342,6 +342,229 @@ func isKeySetOutage(err error) bool {
 	return errors.As(err, &api) && api.Status == http.StatusServiceUnavailable && api.Code == "ISSUER_UNAVAILABLE" && !IsPermanent(err)
 }
 
+type guardedTransport func(*http.Request) (*http.Response, error)
+
+func (f guardedTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestKeeperRechecksRefusalAndSplitBody(t *testing.T) {
+	for _, cut := range []string{"current refusal", "stale refusal", "split", "after copy"} {
+		t.Run(cut, func(t *testing.T) {
+			ctx := t.Context()
+			file := t.Name()
+			uncertain := errors.New("copy release unknown")
+			stale := errors.New("superseded file")
+			armed, reads := false, 0
+			r := PodSessionRenewal{PodUID: t.Name(), Session: t.Name(), Thumbprint: t.Name(), Generation: 4, Now: time.Now}
+			r.After = func(time.Duration, func()) func() bool {
+				armed = true
+				return func() bool { return true }
+			}
+			r.Prepare = func(context.Context) (int, func(context.Context, func(string) error) error, error) {
+				selected := file
+				encoded, _ := json.Marshal(t.Name())
+				return len(encoded), func(_ context.Context, use func(string) error) error {
+					reads++
+					if selected != file {
+						return stale
+					}
+					if err := use(t.Name()); err != nil {
+						return err
+					}
+					if cut == "after copy" {
+						return uncertain
+					}
+					return nil
+				}, nil
+			}
+			client := &Client{TokenFile: tokenFile(t, t.Name())}
+			client.HTTP = &http.Client{Transport: guardedTransport(func(req *http.Request) (*http.Response, error) {
+				defer req.Body.Close()
+				buf := make([]byte, 8)
+				n, err := req.Body.Read(buf)
+				if cut == "after copy" {
+					if n != 0 || !errors.Is(err, uncertain) || !bytes.Equal(buf, make([]byte, len(buf))) {
+						t.Fatal("uncertain bytes escaped the reader", n, err)
+					}
+					return nil, err
+				}
+				if n != len(buf) || err != nil {
+					t.Fatal("expected first body segment", n, err)
+				}
+				if cut == "split" {
+					file += "-changed"
+				}
+				rest, err := io.ReadAll(req.Body)
+				if cut == "split" {
+					if len(rest) != 0 || !errors.Is(err, stale) {
+						t.Fatal("later segment crossed owners", err)
+					}
+					return nil, err
+				}
+				if err != nil || int64(n+len(rest)) != req.ContentLength {
+					t.Fatal("incomplete body", err)
+				}
+				if cut == "stale refusal" {
+					file += "-changed"
+				}
+				answer, _ := json.Marshal(map[string]any{"pod_uid": r.PodUID, "thumbprint": r.Thumbprint + "-wrong", "generation": r.Generation, "expires_at": time.Now().Add(time.Hour)})
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(answer))}, nil
+			})}
+			k := &podSessionKeeper{client: client, r: r, ctx: ctx, active: true}
+			k.flying.Add(1)
+			err := k.write()
+			current := cut == "current refusal"
+			if err == nil || IsPermanent(err) != current || k.ended != current || k.taken || armed == current || reads == 0 {
+				t.Fatal("terminal disposition crossed selection", err, reads, armed, k.ended)
+			}
+		})
+	}
+}
+
+func TestKeeperDispositionBelongsToCheckedOwner(t *testing.T) {
+	for _, cut := range []string{"after check", "after refusal", "current"} {
+		t.Run(cut, func(t *testing.T) {
+			ctx := t.Context()
+			file := t.Name()
+			requests, terminals := 0, 0
+			var timer func()
+			r := PodSessionRenewal{PodUID: t.Name(), Session: t.Name(), Thumbprint: t.Name(), Generation: 4, Binding: true, Now: time.Now}
+			r.After = func(_ time.Duration, f func()) func() bool {
+				if timer != nil {
+					t.Fatal("duplicate renewal")
+				}
+				timer = f
+				return func() bool { timer = nil; return true }
+			}
+			r.Prepare = func(context.Context) (int, func(context.Context, func(string) error) error, error) {
+				selected := file
+				encoded, _ := json.Marshal(t.Name())
+				return len(encoded), func(_ context.Context, use func(string) error) error {
+					if selected != file {
+						return errors.New("different file")
+					}
+					if requests != 0 {
+						terminals++
+					}
+					return use(t.Name())
+				}, nil
+			}
+			client := &Client{TokenFile: tokenFile(t, t.Name())}
+			client.HTTP = &http.Client{Transport: guardedTransport(func(req *http.Request) (*http.Response, error) {
+				defer req.Body.Close()
+				if n, err := io.Copy(io.Discard, req.Body); err != nil || n != req.ContentLength {
+					t.Fatal("incomplete body", n, err)
+				}
+				requests++
+				thumbprint := r.Thumbprint
+				if requests == 1 {
+					thumbprint += "-wrong"
+				}
+				answer, _ := json.Marshal(map[string]any{"pod_uid": r.PodUID, "thumbprint": thumbprint, "generation": r.Generation, "expires_at": time.Now().Add(time.Hour)})
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(answer))}, nil
+			})}
+			k := &podSessionKeeper{client: client, r: r, ctx: ctx, active: true}
+			k.r.OwnerRevision = func() string { return file }
+			owner := k.currentOwner()
+			expires, stage, err := k.attempt(ctx, owner)
+			if !IsPermanent(err) || requests != 1 || terminals != 1 {
+				t.Fatal("missing authorized permanent answer", requests, terminals, err)
+			}
+			refresh := func() {
+				file += "-new"
+				k.ownerChanged()
+			}
+			if cut == "after check" {
+				refresh()
+			}
+			err = k.finishAttempt(owner, expires, stage, err)
+			if cut != "after check" && (!IsPermanent(err) || !k.ended || timer != nil) {
+				t.Fatal("current permanent answer did not terminate", err)
+			}
+			if cut == "current" {
+				// A delayed notification for the already selected owner is inert.
+				k.ownerChanged()
+				if !k.ended || timer != nil {
+					t.Fatal("current refusal was undone")
+				}
+				k.halt("test complete")
+				refresh()
+				if !k.ended || timer != nil {
+					t.Fatal("stopped refusal restarted")
+				}
+				return
+			}
+			if cut == "after refusal" {
+				refresh()
+			}
+			if k.ended || timer == nil || cut == "after check" && IsPermanent(err) {
+				t.Fatal("previous owner ended the new registration", err)
+			}
+			fire := timer
+			timer = nil
+			fire()
+			if requests != 2 || k.ended || !k.taken || timer == nil {
+				t.Fatal("new owner failed to renew", requests)
+			}
+			k.halt("test complete")
+			refresh()
+			if !k.ended || timer != nil {
+				t.Fatal("stopped keeper restarted")
+			}
+		})
+	}
+}
+
+func TestRegistrarTransportRequiresSelectedAttempt(t *testing.T) {
+	for _, cut := range []string{"replace", "cancel", "live", "before receipt"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		live, selected, received := true, false, false
+		denied := errors.New("owner changed")
+		r := PodSessionRenewal{PodUID: t.Name(), Session: t.Name(), Thumbprint: t.Name(), Generation: 4}
+		r.Prepare = func(context.Context) (int, func(context.Context, func(string) error) error, error) {
+			selected = true
+			encoded, _ := json.Marshal(t.Name())
+			return len(encoded), func(_ context.Context, use func(string) error) error {
+				if !live || ctx.Err() != nil {
+					return denied
+				}
+				return use(t.Name())
+			}, nil
+		}
+		client := &Client{TokenFile: tokenFile(t, t.Name())}
+		client.HTTP = &http.Client{Transport: guardedTransport(func(req *http.Request) (*http.Response, error) {
+			defer req.Body.Close()
+			if !selected || req.GetBody != nil {
+				t.Fatal("unbound or replayable request")
+			}
+			if cut == "replace" {
+				live = false
+			} else if cut == "cancel" {
+				cancel()
+			}
+			data, err := io.ReadAll(req.Body)
+			received = len(data) > 0
+			if err != nil {
+				return nil, err
+			}
+			var sent podSessionBody
+			if int64(len(data)) != req.ContentLength || json.Unmarshal(data, &sent) != nil || sent.PodToken != t.Name() || sent.Generation != r.Generation {
+				t.Fatal("invalid handoff")
+			}
+			if cut == "before receipt" {
+				live = false
+			}
+			answer, _ := json.Marshal(map[string]any{"pod_uid": r.PodUID, "thumbprint": r.Thumbprint, "generation": r.Generation, "expires_at": time.Now().Add(time.Hour)})
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(answer))}, nil
+		})}
+		k := &podSessionKeeper{client: client, r: r, ctx: ctx}
+		_, _, err := k.attempt(ctx, k.currentOwner())
+		if !selected || received != (cut == "live" || cut == "before receipt") || (err == nil) != (cut == "live") {
+			t.Fatal("unexpected handoff or receipt", cut, received, err)
+		}
+	}
+}
+
 func TestATokenLoginNamesTheClientsService(t *testing.T) {
 	for _, tc := range []struct{ name, service, want string }{
 		{"a client that names no service", "", "legion-daemon"},
@@ -502,7 +725,9 @@ func TestARefusedRenewalLeavesTheHeldCredentialIssued(t *testing.T) {
 		t.Fatalf("Enroll under the still-live credential: %v", err)
 	}
 	eventually(t, func() bool { return c.LoginStatus().State == "failed" }, "the credential to expire")
-	if _, err := c.Enroll(ctx, podEnrollment); !isNoCredential(err, "RATE_LIMITED") {
+	requests := broker.enrollCount()
+	var unsent *proofNotSent
+	if _, err := c.Enroll(ctx, podEnrollment); !isNoCredential(err, "RATE_LIMITED") || !errors.As(err, &unsent) || !EnrollmentRefused(err) || broker.enrollCount() != requests {
 		t.Fatalf("Enroll once the credential expired = %v, want NO_MACHINE_CREDENTIAL naming the refusal", err)
 	}
 }
@@ -578,7 +803,7 @@ func TestARefusedProofLogsInAgain(t *testing.T) {
 	if err := c.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Enroll(ctx, podEnrollment); !isNoCredential(err, "refused") {
+	if _, err := c.Enroll(ctx, podEnrollment); !isNoCredential(err, "refused") || !EnrollmentRefused(err) {
 		t.Fatalf("Enroll refused by the broker = %v, want NO_MACHINE_CREDENTIAL", err)
 	}
 	eventually(t, func() bool { return broker.loginCount() == 2 && c.snapshot().cred != nil }, "the login loop to log in again")
@@ -762,7 +987,7 @@ func TestEnrollSendsTheContractBodyAndReadsACreatedEnrollment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.ID != "enr-1" || !got.LeaseExpires.Equal(time.Date(2026, 9, 26, 12, 15, 0, 0, time.UTC)) {
+	if !got.Created || got.ID != "enr-1" || !got.LeaseExpires.Equal(time.Date(2026, 9, 26, 12, 15, 0, 0, time.UTC)) {
 		t.Fatalf("enrollment = %+v", got)
 	}
 	req := broker.lastEnrollRequest()
@@ -916,8 +1141,16 @@ func TestEnrollTreatsAnExistingEnrollmentAsTheSame(t *testing.T) {
 	broker, c := newIssuedClient(t)
 	broker.enrollAnswers = []enrollAnswer{{status: http.StatusOK, body: `{"enrollment_id":"enr-existing","lease_expires_at":"2026-09-26T12:15:00Z"}`}}
 	got, err := c.Enroll(context.Background(), podEnrollment)
-	if err != nil || got.ID != "enr-existing" {
+	if err != nil || got.Created || got.ID != "enr-existing" {
 		t.Fatalf("got %+v, %v; want the existing enrollment on 200", got, err)
+	}
+}
+
+func TestUnansweredEnrollmentIsNotARefusal(t *testing.T) {
+	for _, err := range []error{context.DeadlineExceeded, io.ErrUnexpectedEOF, &APIError{Status: http.StatusServiceUnavailable}} {
+		if EnrollmentRefused(err) {
+			t.Fatal("unknown enrollment outcome became a refusal")
+		}
 	}
 }
 
@@ -925,7 +1158,7 @@ func TestEnrollWithAValidBodyMissingEnrollmentIDNamesItWithNoWrappedNil(t *testi
 	broker, c := newIssuedClient(t)
 	broker.enrollAnswers = []enrollAnswer{{status: http.StatusCreated, body: `{"lease_expires_at":"2026-09-26T12:15:00Z"}`}}
 	_, err := c.Enroll(context.Background(), podEnrollment)
-	if err == nil || !strings.Contains(err.Error(), "enrollment_id") {
+	if err == nil || EnrollmentRefused(err) || !strings.Contains(err.Error(), "enrollment_id") {
 		t.Fatalf("err %v, want a refusal naming enrollment_id", err)
 	}
 	if strings.Contains(err.Error(), "%!") {

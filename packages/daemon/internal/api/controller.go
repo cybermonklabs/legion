@@ -349,6 +349,19 @@ func (s *server) registerLaunchedController(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+func (s *server) servingController(stored controller.Record) bool {
+	if !s.controllerLaunched {
+		return true
+	}
+	m, ok := s.supervisor.Machine(claim.ControllerToken(s.project))
+	if !ok || m == nil {
+		return false
+	}
+	c := m.Published()
+	return c.Session != "" && storetext.Text(c.Session) == stored.Session && len(c.CapabilityHash) != 0 &&
+		subtle.ConstantTimeCompare(c.CapabilityHash, stored.SecretHash) == 1 && s.bootTokens.serves(c)
+}
+
 func (s *server) controllerSessionGrant(w http.ResponseWriter, r *http.Request, req GrantRequest) {
 	s.controllerMu.Lock()
 	defer s.controllerMu.Unlock()
@@ -358,7 +371,7 @@ func (s *server) controllerSessionGrant(w http.ResponseWriter, r *http.Request, 
 		s.writeFailure(w, r, http.StatusInternalServerError, "GRANT_MINT_FAILED", "could not mint grant")
 		return
 	}
-	if !found || !controllerSessionRegistered(stored, req.SessionID, req.Secret) {
+	if !found || !controllerSessionRegistered(stored, req.SessionID, req.Secret) || !s.servingController(stored) {
 		s.writeFailure(w, r, http.StatusForbidden, "INVALID_SESSION_SECRET", claim.InvalidSecret.Message)
 		return
 	}

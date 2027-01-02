@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -107,19 +108,19 @@ func TestALaunchWhoseLauncherReconnectsBeforeItsStartIsWrittenFailsAndTheNextTry
 
 	done := awaitLaunch(t, result)
 	t.Logf("Spawn of generation 2, its launcher reconnected before the Start was written: locator %+v, error %v", done.loc.Sandbox, done.err)
-	if done.err == nil || !strings.Contains(done.err.Error(), "start through its authenticated launcher: launcher connection closed") {
+	if !errors.Is(done.err, launcherconn.ErrLauncherUnsent) || !strings.Contains(done.err.Error(), "start through its authenticated launcher:") {
 		t.Fatalf("Spawn = %+v, %v; want it failed on the closed session its start was prepared for", done.loc.Sandbox, done.err)
 	}
 	if got := commandsOf(g.sent(workerToken)); got != "start 1, stop 1" {
 		t.Fatalf("the connection that dropped was sent %q, want generation 1 started and stopped, and no start of generation 2", got)
 	}
-	if got := again.commands(); got != "stop 2" {
-		t.Fatalf("the reconnected launcher was sent %q, want the stop of the generation the unwritten Start named", got)
+	if got := again.commands(); got != "" {
+		t.Fatalf("new launcher received %q for a start that was never written", got)
 	}
 
 	retried := retryLaunch(t, g, first, 3)
-	if got := again.commands(); got != "stop 2, start 3" {
-		t.Fatalf("after the next try the reconnected launcher was sent %q, want generation 3 started (%+v)", got, retried.Sandbox)
+	if got := again.commands(); got != "start 3" {
+		t.Fatalf("new launcher received %q after retry, want only start 3 for %v", got, retried.Sandbox)
 	}
 }
 
@@ -338,8 +339,13 @@ func redialWaiting(t *testing.T, g *rig, token claim.Token, running uint64, hang
 }
 
 func (l *redialedLauncher) serve(conn net.Conn, running uint64, hangUp bool) {
-	writer := shimwire.NewWriter(conn)
-	if writer.WriteFrame(launcherFirstState(running)) != nil {
+	l.serveWithReceipt(conn, shimwire.NewWriter(conn), running, hangUp, nil)
+}
+
+func (l *redialedLauncher) serveWithReceipt(conn net.Conn, writer *shimwire.Writer, running uint64, hangUp bool, last *shimwire.LauncherStartResult) {
+	state := launcherFirstState(running)
+	state.LastStart = last
+	if writer.WriteFrame(state) != nil {
 		return
 	}
 	frames := shimwire.NewReader(conn)

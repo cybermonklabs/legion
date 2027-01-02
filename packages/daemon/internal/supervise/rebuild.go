@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -28,6 +29,9 @@ type claimRefusal struct {
 }
 
 func (m *Machine) refused() error {
+	if m.rereadOwed == socketClaimWrite {
+		return m.rereadWait()
+	}
 	if m.refusal == nil {
 		return nil
 	}
@@ -60,10 +64,12 @@ func (m *Machine) writeClaim(ctx context.Context, call func(context.Context) (bo
 	}
 	var over bool
 	ctx = m.withOwedTaskStartRefusal(ctx)
+	ctx = m.ownerWrite(ctx)
 	err := m.write(ctx, m.withPauseOwed(func(ctx context.Context) (err error) {
 		over, err = call(ctx)
 		return err
 	}))
+	m.checkOwnerWrite(ctx, err)
 	if err == nil {
 		m.claim.Over = over
 		m.claim.BootRelaunchCancelled = false
@@ -124,10 +130,71 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 	m.reread(ctx, refusal.store, hold)
 }
 
+const socketClaimWrite = "socket claim write"
+
+type claimCommitBarrier struct{}
+
+// AwaitingClaimCommit indicates that an earlier write may still be committing.
+// The store must wait for its row lock before taking a new read snapshot.
+func AwaitingClaimCommit(ctx context.Context) bool {
+	pending, _ := ctx.Value(claimCommitBarrier{}).(bool)
+	return pending
+}
+
+// ReadAfterSocketWrite waits for the preceding claim transaction. Restore
+// also needs this barrier before it can normalize or write a boot snapshot.
+func ReadAfterSocketWrite(ctx context.Context, deps *Deps, c Claim) (Claim, bool, error) {
+	reading, cancel := boundClaimWrite(ctx, deps)
+	defer cancel()
+	return deps.Store.ReadClaim(context.WithValue(reading, claimCommitBarrier{}, true), c.Token)
+}
+
+func (m *Machine) readSocketOutcome(ctx context.Context) (Claim, bool, error) {
+	row, found, err := ReadAfterSocketWrite(ctx, &m.deps, m.claim)
+	if err != nil || !found {
+		return row, found, err
+	}
+	if known := m.retryEnrollmentResult; known != nil {
+		// Only this exact intent can still need the buffered result. A
+		// different attempt or a stored answer is reconciled from the row.
+		prior := row.PendingEnrollment
+		if prior != nil && *prior == known.WithResult(EnrollmentResult{}) && (known.BrokerID != "" || known.Refused) {
+			if m.deps.EnrollmentReceipt == nil {
+				return Claim{}, false, runtime.ErrHarnessUnconfirmed
+			}
+			if err := m.recordEnrollmentAttempt(ctx, *known); err != nil {
+				return Claim{}, false, err
+			}
+			row, found, err = ReadAfterSocketWrite(ctx, &m.deps, m.claim)
+			if err != nil || !found {
+				return row, found, err
+			}
+		}
+		m.retryEnrollmentResult = nil
+	}
+	if pending := row.PendingEnrollment; pending != nil {
+		if err := m.clearEnrollmentReceipt(ctx, *pending); err != nil {
+			return Claim{}, false, err
+		}
+		row, found, err = ReadAfterSocketWrite(ctx, &m.deps, m.claim)
+		if err != nil || !found || row.PendingEnrollment != nil {
+			return Claim{}, false, err
+		}
+	}
+	return row, true, nil
+}
+
 func (m *Machine) reread(ctx context.Context, store string, hold time.Duration) {
-	reading, cancel := m.bounded(ctx)
-	row, found, err := m.deps.Store.ReadClaim(reading, m.claim.Token)
-	cancel()
+	var row Claim
+	var found bool
+	var err error
+	if store == socketClaimWrite {
+		row, found, err = m.readSocketOutcome(ctx)
+	} else {
+		reading, cancel := m.bounded(ctx)
+		row, found, err = m.deps.Store.ReadClaim(reading, m.claim.Token)
+		cancel()
+	}
 	probe := m.deps.Timeouts.Probe
 	if err != nil || !found {
 		m.rereadOwed = store
@@ -138,6 +205,11 @@ func (m *Machine) reread(ctx context.Context, store string, hold time.Duration) 
 	owed, dropped := m.rereadOwed != "", m.rereadDropped
 	m.rereadOwed, m.rereadDropped = "", nil
 	advance := m.rereadWork(&row)
+	if m.owner != ownerOf(row) || store == socketClaimWrite && !sameSocketOwner(m.claim, row) {
+		// A reread can skip intermediate revisions. Only our own confirmed
+		// write can move an existing permit across a revision change.
+		m.retireSocket(m.owner)
+	}
 	m.rebuild(ctx, row)
 	if hold > 0 {
 		m.writesWaitUntil = m.deps.Clock.Now().Add(hold)
@@ -169,7 +241,13 @@ func (m *Machine) awaitRead(ctx context.Context, ev Event) error {
 		if pass, err := m.fence(ctx, ev); !pass {
 			return err
 		}
-		m.reread(ctx, m.rereadOwed, m.deps.Timeouts.Probe)
+		hold := m.deps.Timeouts.Probe
+		if m.rereadOwed == socketClaimWrite {
+			// A settled socket outcome can accept a fresh authenticated peer
+			// immediately. The ordinary refusal backoff would lose its hello.
+			hold = 0
+		}
+		m.reread(ctx, m.rereadOwed, hold)
 		return nil
 	}
 	_, request := requestName(ev)
@@ -183,7 +261,27 @@ func (m *Machine) awaitRead(ctx context.Context, ev Event) error {
 	if end, numbered := ev.(StreamTurnEnd); request || (numbered && end.Number != 0) {
 		return m.rereadWait()
 	}
-	if hello, ok := ev.(StreamHello); ok && hello.Generation == m.claim.Generation {
+	if m.rereadOwed == socketClaimWrite {
+		switch incoming := ev.(type) {
+		case StreamClosed:
+			m.rereadHello = nil
+			m.identity = nil
+		case StreamHello:
+			if incoming.Claim == m.claim.Token && incoming.Generation == m.claim.Generation {
+				if m.claim.acceptsHelloPermit(incoming.Permit) && incoming.Permit.Use(m.claim.Token, m.claim.Generation, func() {
+					if incoming.AgentSecrets != nil {
+						identity := *incoming.AgentSecrets
+						incoming.AgentSecrets = &identity
+					}
+					m.rereadHello = &incoming
+				}) {
+					return nil
+				}
+			}
+			incoming.Permit.Retire()
+		}
+	}
+	if hello, ok := ev.(StreamHello); ok && m.rereadOwed != socketClaimWrite && hello.Generation == m.claim.Generation {
 		// The hello decides nothing until the read, but what it says of its shim stays: its shim
 		// says hello once per connection, and the rebuild keeps it where the row records the process.
 		m.unnumberedShim = !hello.TurnEnds
@@ -221,7 +319,7 @@ func (m *Machine) giveBackHeld() {
 func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	process, enrollment := m.claim.Locator, m.claim.Enrollment
 	m.keepRowsProcess(row)
-	if enrollment != nil && (row.Enrollment == nil || *row.Enrollment != *enrollment) {
+	if enrollment != nil && (row.Enrollment == nil || row.Enrollment.ID != enrollment.ID) && m.owner == ownerOf(row) {
 		m.revoke(*enrollment)
 	}
 	if p := m.previous; p != nil && row.Locator != nil && p.Incarnation == row.Locator.Incarnation {

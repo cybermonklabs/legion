@@ -137,6 +137,7 @@ type commitScope struct {
 	hooks             []func()
 	unknown           []func()
 	beforeRelease     []func()
+	checks            []func(context.Context) error
 	releasing         bool
 	tx                pgx.Tx
 	pool              BeginPool
@@ -148,6 +149,13 @@ type commitScope struct {
 func scopeOf(ctx context.Context) *commitScope {
 	scope, _ := ctx.Value(commitHooksKey{}).(*commitScope)
 	return scope
+}
+
+// CheckAtCommit registers a nonblocking observation after all transactional
+// work, including before-commit hooks. A failed check aborts the outer write.
+func CheckAtCommit(ctx context.Context, check func(context.Context) error) {
+	scope := writingScope(ctx, "CheckAtCommit")
+	scope.checks = append(scope.checks, check)
 }
 
 func OnCommit(ctx context.Context, fn func()) {
@@ -280,6 +288,11 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 		hooks = append(scope.first, scope.hooks...)
 	}
 
+	for _, check := range scope.checks {
+		if err := check(ctx); err != nil {
+			return err
+		}
+	}
 	err = tx.Commit(committing)
 	stop()
 	switch {
@@ -340,8 +353,10 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 	if err != nil {
 		return err
 	}
+	checks := 0
 	registered, first, uncertain, before := 0, 0, 0, 0
 	if scope != nil {
+		checks = len(scope.checks)
 		registered, first, uncertain, before = len(scope.hooks), len(scope.first), len(scope.unknown), len(scope.beforeRelease)
 	}
 	held := treelock.HeldOf(ctx)
@@ -357,6 +372,7 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 		if scope != nil {
 			scope.hooks, scope.first, scope.unknown = scope.hooks[:registered], scope.first[:first], scope.unknown[:uncertain]
 			scope.beforeRelease = scope.beforeRelease[:before]
+			scope.checks = scope.checks[:checks]
 		}
 		if held != nil {
 			held.Rewind(mark)

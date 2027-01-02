@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const (
@@ -87,6 +89,7 @@ type ImageProbe struct {
 	Resources          corev1.ResourceRequirements
 	image              string
 	blockWork          bool
+	harnesses          []corev1.EnvVar
 }
 
 func probeCommandBudget(budget time.Duration) time.Duration {
@@ -117,6 +120,11 @@ func (p ImageProbe) startupBudgetDuration() time.Duration {
 // ProbeImage: the daemon retries if it cannot finish reading the returned stream within 1 MiB. It
 // keeps a separate, redacted tail for diagnostics.
 func (r *Runtime) ProbeImage(ctx context.Context, p ImageProbe) (bootprobe.ImageReport, error) {
+	return r.BootProber().ProbeImage(ctx, p)
+}
+
+func (run *Prober) ProbeImage(ctx context.Context, p ImageProbe) (bootprobe.ImageReport, error) {
+	r := run.r
 	if p.Contract < 1 || p.Budget <= 0 || p.Retry.Initial <= 0 || p.Retry.Max < p.Retry.Initial {
 		return bootprobe.ImageReport{}, errors.New("image probe: a contract, a positive budget, and a positive retry wait are required")
 	}
@@ -128,6 +136,9 @@ func (r *Runtime) ProbeImage(ctx context.Context, p ImageProbe) (bootprobe.Image
 	}
 	if _, err := promptrefs.Decode(p.RoleReferences.Encode()); err != nil {
 		return bootprobe.ImageReport{}, fmt.Errorf("image probe: ImageProbe.RoleReferences: %w", err)
+	}
+	if err := run.selectClients(&p); err != nil {
+		return bootprobe.ImageReport{}, err
 	}
 	var report bootprobe.ImageReport
 	waits, reason := 0, ""
@@ -203,7 +214,26 @@ func probeName(project, hex, run string) string {
 	return prefix + dnsName(project, maxNameLength-len(prefix)-len(suffix)) + suffix
 }
 
-type Prober struct{ r *Runtime }
+type Prober struct {
+	r         *Runtime
+	once      sync.Once
+	harnesses []corev1.EnvVar
+	err       error
+}
+
+// BootProber binds the clients once for a boot. Preflight fingerprints after
+// probing and the daemon fingerprints before deciding whether to probe. A
+// projection change between those calls belongs to the next boot or launch.
+func (r *Runtime) BootProber() *Prober { return &Prober{r: r} }
+
+func (run *Prober) selectClients(p *ImageProbe) error {
+	run.once.Do(func() { run.harnesses, run.err = run.r.harnessEnvironment() })
+	if run.err != nil {
+		return fmt.Errorf("image probe: %w", run.err)
+	}
+	p.harnesses = run.harnesses
+	return nil
+}
 
 func NewProber(ctx context.Context, rc *rest.Config, opts Options) (*Prober, error) {
 	c, err := clients(rc)
@@ -227,14 +257,18 @@ func newProber(ctx context.Context, c runtimeClients, opts Options, clk clock.Cl
 	if err := r.startInformers(ctx, c); err != nil {
 		return nil, err
 	}
-	return &Prober{r: r}, nil
-}
-
-func (p *Prober) ProbeImage(ctx context.Context, probe ImageProbe) (bootprobe.ImageReport, error) {
-	return p.r.ProbeImage(ctx, probe)
+	return r.BootProber(), nil
 }
 
 func (r *Runtime) ProbeInputDigest(p ImageProbe) (string, error) {
+	return r.BootProber().ProbeInputDigest(p)
+}
+
+func (run *Prober) ProbeInputDigest(p ImageProbe) (string, error) {
+	if err := run.selectClients(&p); err != nil {
+		return "", err
+	}
+	r := run.r
 	p.CommandBudget = p.commandBudget()
 	probes := r.imageProbes(p)
 	in := struct {
@@ -243,11 +277,13 @@ func (r *Runtime) ProbeInputDigest(p ImageProbe) (string, error) {
 		PaneNATSUser       string
 		RequireSessionID   bool
 		RequireResumeInCWD bool
+		RequireClientProof bool `json:",omitempty"`
 	}{
 		Pod:                r.probeManifest("", probes[0], time.Time{}).Spec.PodTemplate,
 		PaneNATSUser:       r.natsUser,
 		RequireSessionID:   r.agentSecrets != nil && r.agentSecrets.ExchangeAudience != "",
 		RequireResumeInCWD: p.RequireResumeInCWD,
+		RequireClientProof: len(p.harnesses) > 0,
 	}
 	if len(probes) > 1 {
 		block := r.probeManifest("", probes[1], time.Time{}).Spec.PodTemplate
@@ -258,10 +294,6 @@ func (r *Runtime) ProbeInputDigest(p ImageProbe) (string, error) {
 		return "", fmt.Errorf("encode boot probe inputs: %w", err)
 	}
 	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
-}
-
-func (p *Prober) ProbeInputDigest(probe ImageProbe) (string, error) {
-	return p.r.ProbeInputDigest(probe)
 }
 
 func (r *Runtime) probeAttempt(ctx context.Context, p ImageProbe, name, digest string) bootprobe.Outcome {
@@ -1017,6 +1049,20 @@ func (r *Runtime) judge(name, digest string, pod *corev1.Pod, transcript probeTr
 	if p.RequireResumeInCWD && resumeInCWD != bootprobe.OmpFlagTaken {
 		return imageRefusal(digest, "%s — log tail: %s", resumeInCWDRefusal(name, version, resumeInCWD), logTail)
 	}
+	selected, err := shimwire.HarnessSelections(r.harnessFetchEnvironment(p.harnesses))
+	if err != nil {
+		return imageRefusal(digest, "invalid selected client settings: %v", err)
+	}
+	var checks []string
+	for _, h := range selected {
+		if reported, _, _ := strings.Cut(version, "_"); h.Tool == "omp" && reported != h.VersionToken() {
+			return imageRefusal(digest, "pod %s reported a different Oh My Pi version than the selected client", name)
+		}
+		checks = append(checks, bootprobe.CheckedClient(h.Tool, h.Version, h.SHA256))
+	}
+	if result.CheckedClients != strings.Join(checks, ",") {
+		return imageRefusal(digest, "pod %s did not confirm exactly the selected client versions and executable digests on its OK line", name)
+	}
 	report := bootprobe.ImageReport{ModelFallback: result.ModelFallback}
 	r.log.Info("sandbox runtime: the worker image passed its probe", "image", p.image, "sandbox", name,
 		"daemon-api-version", result.Contract, "session-storage", result.SessionStorage, "extensions-discovered", result.ExtensionsDiscovered,
@@ -1137,7 +1183,7 @@ func (r *Runtime) probeManifest(name string, p ImageProbe, shutdown time.Time) p
 		Name:            probeContainer,
 		Image:           cmp.Or(p.image, r.image),
 		Command:         command,
-		Env:             slices.Concat(r.probeOperatorEnv(), r.providersPointers(), r.sessionDSNPointer(), []corev1.EnvVar{{Name: bootprobe.ImageProbeRunVariable, Value: bootprobe.ImageProbeRunBoot}}),
+		Env:             slices.Concat(r.probeOperatorEnv(), p.harnesses, r.providersPointers(), r.sessionDSNPointer(), []corev1.EnvVar{{Name: bootprobe.ImageProbeRunVariable, Value: bootprobe.ImageProbeRunBoot}}),
 		VolumeMounts:    slices.Concat([]corev1.VolumeMount{{Name: roleProbeVolume, MountPath: RoleProbeDir}}, providersMounts, r.pod.VolumeMounts),
 		Resources:       p.Resources,
 		SecurityContext: restrictedContainer(),

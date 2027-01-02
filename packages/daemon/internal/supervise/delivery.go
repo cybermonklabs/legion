@@ -2217,11 +2217,17 @@ func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 }
 
 func (m *Machine) takeBackConfirmation(p *Delivery) (cleared, handshakeMoved bool) {
+	cleared, handshakeMoved = m.unconfirmDelivery(p)
+	m.clearRestoredDoubt()
+	m.copyTurnNews(p)
+	return cleared, handshakeMoved
+}
+
+// unconfirmDelivery changes only the claim copy being prepared for storage.
+func (m *Machine) unconfirmDelivery(p *Delivery) (cleared, handshakeMoved bool) {
 	cleared = !p.ConfirmedAt.IsZero()
 	handshake, handshakeMoved := m.claim.Handshake.unconfirmed(*p)
 	p.ConfirmedAt = time.Time{}
-	m.clearRestoredDoubt()
-	m.copyTurnNews(p)
 	if handshakeMoved {
 		m.claim.Handshake = handshake
 	}

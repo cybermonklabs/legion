@@ -3,9 +3,11 @@ package sandbox
 import (
 	"cmp"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"maps"
 	"math"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -192,37 +194,40 @@ var roleNamespacePaths = []string{"/dev/shm", "/run/lock", "/tmp", "/var/tmp"}
 var roleReplacedPaths = []string{"/dev/mqueue", "/dev/ptmx", "/dev/pts", "/proc"}
 
 type launch struct {
-	spec             runtime.SpawnSpec
-	name             string
-	kind             podKind
-	microVM          *MicroVM
-	virtual          *Virtual
-	roles            []claim.Role
-	agentRoles       map[claim.Agent]claim.Role
-	workspace        string
-	taskBranches     []string
-	secrets          map[string]string
-	prompt           string
-	promptArms       string
-	cacheURL         string
-	gitCacheURL      string
-	gitHubDirs       map[claim.Role][]string
-	gitHubOwners     []string
-	gitHubDefault    string
-	gitHubCredential *shimwire.LauncherGitHubCredential
-	gh               string
-	claude           claudeInputs
-	codex            codexInputs
-	codexArms        rolestart.Overlays
-	omp              ompInputs
-	ompRules         bool
-	envoyProgram     bool
-	kept             *keptPod
-	gatewayMark      gatewayMark
-	pool             bool
-	keptLimited      bool
-	keptRefusal      *keptRefusal
-	workDiskNonce    string
+	spec              runtime.SpawnSpec
+	name              string
+	kind              podKind
+	microVM           *MicroVM
+	virtual           *Virtual
+	roles             []claim.Role
+	agentRoles        map[claim.Agent]claim.Role
+	workspace         string
+	taskBranches      []string
+	secrets           map[string]string
+	prompt            string
+	promptArms        string
+	harnesses         []corev1.EnvVar
+	prepareDefaultOMP bool
+	envoyProgram      bool
+	cacheURL          string
+	gitCacheURL       string
+	gitHubDirs        map[claim.Role][]string
+	gitHubOwners      []string
+	gitHubDefault     string
+	gitHubCredential  *shimwire.LauncherGitHubCredential
+	guestSecrets      *guestSecrets
+	gh                string
+	claude            claudeInputs
+	codex             codexInputs
+	codexArms         rolestart.Overlays
+	omp               ompInputs
+	ompRules          bool
+	kept              *keptPod
+	gatewayMark       gatewayMark
+	pool              bool
+	keptLimited       bool
+	keptRefusal       *keptRefusal
+	workDiskNonce     string
 }
 
 type gatewayMark struct {
@@ -466,7 +471,7 @@ func (l launch) slot() claim.Agent {
 	return slot
 }
 
-func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
+func (r *Runtime) prepare(spec runtime.SpawnSpec, snapshot ...[]corev1.EnvVar) (launch, error) {
 	if err := runtime.ValidateSpawnSpec(spec, r.specOwned()); err != nil {
 		return launch{}, err
 	}
@@ -485,6 +490,12 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	}
 	slot, _ := spec.Claim.Slot()
 	l := launch{spec: spec, name: r.sandboxOf(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
+	var err error
+	if len(snapshot) != 0 {
+		l.harnesses = snapshot[0]
+	} else if l.harnesses, err = r.harnessEnvironment(); err != nil {
+		return launch{}, refuse("%v", err)
+	}
 	where := r.sandboxConfig.Controller()
 	if _, issue := l.kind.(issuePod); issue {
 		where = r.sandboxConfig.Of(spec.Issue)
@@ -510,6 +521,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		l.microVM = l.microVM.retainingVolume()
 	}
 	if l.runsCodex() {
+		l.harnesses = nil
 		codex, err := r.codexInputs(l)
 		if err != nil {
 			return launch{}, refuse("%v", err)
@@ -650,10 +662,15 @@ func (l launch) agentArgv(agent []string) []string {
 	return append(argv, "--mode", "rpc", "--append-system-prompt", systemPromptPath(l.spec.Generation))
 }
 
+func (l launch) claudeExecutable() string {
+	if l.selectedHarness("CLAUDE") {
+		return shimwire.ClaudeRuntimeExecutable
+	}
+	return rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(l.slot())), l.spec.Generation)
+}
+
 func (l launch) claudeArgv() []string {
-	slot := l.slot()
-	claude := rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), l.spec.Generation)
-	paths := claudelaunch.Paths{Legion: l.claude.legion, Claude: claude, PluginDir: claudePluginDir}
+	paths := claudelaunch.Paths{Legion: l.claude.legion, Claude: l.claudeExecutable(), PluginDir: claudePluginDir}
 	args := claudelaunch.Args{
 		Role:       l.spec.Role,
 		MCPConfig:  generationDir(l.spec.Generation) + "/" + claudeMCPFile,
@@ -1072,9 +1089,57 @@ func (r *Runtime) providersPointers() []corev1.EnvVar {
 	return env
 }
 
+const harnessConfigFile = shimwire.HarnessConfigFileVariable
+
+func (r *Runtime) harnessEnvironment() ([]corev1.EnvVar, error) {
+	selected := map[string]string{}
+	for name, value := range r.pod.Env {
+		if shimwire.HarnessSelectionVariable(name) {
+			selected[name] = value
+		}
+	}
+	if file, set := r.pod.Env[harnessConfigFile]; set {
+		if len(selected) != 0 {
+			return nil, fmt.Errorf("%s cannot be combined with direct harness selections", harnessConfigFile)
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", harnessConfigFile, err)
+		}
+		if err := jsonv2.Unmarshal(data, &selected); err != nil {
+			return nil, fmt.Errorf("decode %s: %w", harnessConfigFile, err)
+		}
+		if selected == nil {
+			return nil, fmt.Errorf("%s must contain a JSON object", harnessConfigFile)
+		}
+	}
+	var env []corev1.EnvVar
+	var values []string
+	for _, name := range sortedKeys(selected) {
+		if !shimwire.HarnessSelectionVariable(name) {
+			return nil, fmt.Errorf("%s names an unknown harness field %q", harnessConfigFile, name)
+		}
+		env = append(env, corev1.EnvVar{Name: name, Value: selected[name]})
+		values = append(values, name+"="+selected[name])
+	}
+	if _, err := shimwire.HarnessSelections(values); err != nil {
+		return nil, err
+	}
+	return env, nil
+}
+
+func (l launch) selectedHarness(name string) bool {
+	return slices.ContainsFunc(l.harnesses, func(v corev1.EnvVar) bool {
+		return v.Name == "LEGION_HARNESS_"+name+"_VERSION" || v.Name == "LEGION_HARNESS_"+name+"_SHA256"
+	})
+}
+
 func (r *Runtime) operatorEnv() []corev1.EnvVar {
 	var env []corev1.EnvVar
 	for _, name := range sortedKeys(r.pod.Env) {
+		if shimwire.HarnessLaunchVariable(name) {
+			continue
+		}
 		env = append(env, corev1.EnvVar{Name: name, Value: r.pod.Env[name]})
 	}
 	return env
@@ -1250,8 +1315,11 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.uid"},
 	}})
 	env = append(env, r.roleOperatorEnv(l)...)
+	env = append(env, l.harnesses...)
 	for _, name := range sortedKeys(spec.Env) {
-		add(name, spec.Env[name])
+		if !shimwire.HarnessLaunchVariable(name) {
+			add(name, spec.Env[name])
+		}
 	}
 	for _, name := range sortedKeys(l.secrets) {
 		add(name+"_FILE", generationDir(l.spec.Generation)+"/"+name)

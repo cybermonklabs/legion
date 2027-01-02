@@ -59,6 +59,46 @@ func TestSetBeforeCommitSeesTheFinalStateAfterSavepoints(t *testing.T) {
 	}
 }
 
+func TestCommitCheckFollowsHooksAndSavepoints(t *testing.T) {
+	t.Parallel()
+	pool, _ := tracedPool(t, "legion_pg_before_failure")
+	failed := errors.New("refuse final publication")
+	committed := false
+	var order []string
+	pool.SetBeforeCommit(func(context.Context, pgx.Tx) error {
+		order = append(order, "hook")
+		return nil
+	})
+	err := pool.Write(t.Context(), func(ctx context.Context, tx Tx) error {
+		if _, err := tx.Exec(ctx, Write("insert into statement_probe values (1)")); err != nil {
+			return err
+		}
+		OnCommit(ctx, func() { committed = true })
+		if err := tx.Savepoint(ctx, func(inner context.Context, _ Tx) error {
+			CheckAtCommit(inner, func(context.Context) error {
+				order = append(order, "discarded")
+				return failed
+			})
+			return failed
+		}); !errors.Is(err, failed) {
+			return errors.New("expected a rolled back savepoint")
+		}
+		if err := tx.Savepoint(ctx, func(inner context.Context, _ Tx) error {
+			CheckAtCommit(inner, func(context.Context) error {
+				order = append(order, "check")
+				return failed
+			})
+			return nil
+		}); err != nil {
+			return err
+		}
+		return nil
+	})
+	if !errors.Is(err, failed) || committed || !slices.Equal(order, []string{"hook", "check"}) || probeRows(t, pool) != 0 {
+		t.Fatal("final observation did not fence the outer commit after all hooks")
+	}
+}
+
 func TestSetBeforeCommitFailureRollsBackTheBodyAndCommitHooks(t *testing.T) {
 	t.Parallel()
 	pool, _ := tracedPool(t, "legion_pg_before_failure")

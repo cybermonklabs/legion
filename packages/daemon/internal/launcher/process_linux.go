@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -206,11 +207,15 @@ func (g *pidGuard) endBelow(take func() error) error {
 // first look can miss what one of them leaves. The second look sees it, because no other one starts by
 // then.
 func endEvery(look func() ([]descendant, error)) error {
+	return endEveryWith(look, killListed)
+}
+
+func endEveryWith(look func() ([]descendant, error), end func(descendant) error) error {
 	bound := time.Now().Add(roleEndRetry)
 	for empty := 0; ; time.Sleep(namespaceReapPoll) {
 		left, err := look()
 		for _, process := range left {
-			err = errors.Join(err, killListed(process))
+			err = errors.Join(err, end(process))
 		}
 		switch {
 		case err != nil || len(left) != 0:
@@ -245,16 +250,24 @@ func (g *pidGuard) within(spaces []*roleSpace) ([]descendant, error) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	pids, err := procPIDs("/proc")
+	root := cmp.Or(g.namespaceRoot, "/proc")
+	open := g.openNamespace
+	if open == nil {
+		open = os.Open
+	}
+	pids, err := procPIDs(root)
 	if err != nil {
 		return nil, fmt.Errorf("list the role's processes: %w", err)
+	}
+	if !slices.Contains(pids, os.Getpid()) {
+		return nil, errors.New("cannot verify the launcher in the process listing")
 	}
 	var left []descendant
 	for _, pid := range pids {
 		if pid == os.Getpid() {
 			continue
 		}
-		process, in, err := inUserNamespaces(pid, roles)
+		process, in, err := inUserNamespacesAt(root, pid, roles, open)
 		failed = cmp.Or(failed, err)
 		switch {
 		case !in:
@@ -272,13 +285,60 @@ func (g *pidGuard) within(spaces []*roleSpace) ([]descendant, error) {
 
 // endNamespace ends what a program of the launcher's own left in its user namespace.
 func (g *pidGuard) endNamespace(user *os.File) error {
-	return endEvery(func() ([]descendant, error) { return g.within([]*roleSpace{{user: user}}) })
+	role, err := probeNamespace(user)
+	if err != nil {
+		return errors.Join(errRoleMayRun, err)
+	}
+	return endEveryWith(func() ([]descendant, error) {
+		return g.within([]*roleSpace{{user: user}})
+	}, func(p descendant) error {
+		return signalThroughPidfd(p.pid, syscall.SIGKILL, "end probe process", func() (bool, error) {
+			return sameProbeProcess(p, role)
+		})
+	})
+}
+
+// The probe is created with CLONE_NEWUSER directly below this launcher.
+// Refuse an unverified descriptor before listing any signal targets.
+func probeNamespace(user *os.File) (unix.Stat_t, error) {
+	var role, parent, self unix.Stat_t
+	if err := unix.Fstat(int(user.Fd()), &role); err != nil {
+		return role, err
+	}
+	up, err := namespaceParent(user)
+	if err != nil {
+		return role, err
+	}
+	defer up.Close()
+	if err := unix.Fstat(int(up.Fd()), &parent); err != nil {
+		return role, err
+	}
+	if err := unix.Stat("/proc/self/ns/user", &self); err != nil {
+		return role, err
+	}
+	if sameStat(role, self) || !sameStat(parent, self) {
+		return role, errors.New("probe did not hold a private child user namespace")
+	}
+	return role, nil
+}
+
+// A PID can be reused within a single clock tick. Recheck ancestry as well
+// as the start time after opening the pidfd that will receive the signal.
+func sameProbeProcess(p descendant, role unix.Stat_t) (bool, error) {
+	if p.start == 0 {
+		return false, errors.New("unknown probe process start time")
+	}
+	current, in, err := inUserNamespaces(p.pid, []unix.Stat_t{role})
+	if err != nil || !in {
+		return false, err
+	}
+	return current.live && current.start == p.start, nil
 }
 
 // endSpaces ends every process in spaces, and lets go of them only once it has seen that none is left.
 // It takes the hold that holdLocked did not get.
 func (m *manager) endSpaces(spaces ...*roleSpace) error {
-	err := endEvery(func() ([]descendant, error) {
+	err := endEveryWith(func() ([]descendant, error) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		var held []*roleSpace
@@ -299,6 +359,24 @@ func (m *manager) endSpaces(spaces ...*roleSpace) error {
 		}
 		left, err := m.guard.within(held)
 		return left, errors.Join(unheld, err)
+	}, func(p descendant) error {
+		return signalThroughPidfd(p.pid, syscall.SIGKILL, "end role process", func() (bool, error) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			for _, space := range spaces {
+				if !m.spaces[space] || space.user == nil {
+					continue
+				}
+				var role unix.Stat_t
+				if err := unix.Fstat(int(space.user.Fd()), &role); err != nil {
+					return false, err
+				}
+				if same, err := sameProbeProcess(p, role); err != nil || same {
+					return same, err
+				}
+			}
+			return false, nil
+		})
 	})
 	if err != nil {
 		return err
@@ -379,32 +457,137 @@ func walkUserNamespaces(file *os.File, what string, each func(unix.Stat_t) bool)
 		}
 		current = parent
 	}
-	return false, nil
+	return false, errors.New("user namespace ancestry exceeded the kernel nesting limit")
 }
 
 func inUserNamespaces(pid int, roles []unix.Stat_t) (descendant, bool, error) {
-	state, parent, _, start, ok, err := readStat("/proc", pid)
-	if err != nil || !ok {
+	return inUserNamespacesAt("/proc", pid, roles, os.Open)
+}
+
+func inUserNamespacesAt(root string, pid int, roles []unix.Stat_t, open func(string) (*os.File, error)) (descendant, bool, error) {
+	state, parent, _, start, ok, err := readStat(root, pid)
+	if err != nil {
 		return descendant{}, false, err
 	}
-	task, err := readLiveTask("/proc", pid, state)
+	if !ok {
+		// A malformed stat for a still-visible process is not proof of exit.
+		_, err := os.Stat(root + "/" + strconv.Itoa(pid))
+		if err == nil {
+			err = fmt.Errorf("cannot identify process %d", pid)
+		} else if errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
+		return descendant{}, false, err
+	}
+	task, err := readLiveTask(root, pid, state)
 	if err != nil {
 		return descendant{}, false, err
 	}
 	process := descendant{pid: pid, parent: parent, start: start, live: task != 0}
-	// All threads of a process are in one user namespace, and a main thread that is dead still names it.
-	file, err := os.Open("/proc/" + strconv.Itoa(pid) + "/ns/user")
+	// The group leader may already have exited while a thread still runs.
+	// Keep the group in the path so a reused thread ID cannot cross groups.
+	base := root + "/" + strconv.Itoa(pid)
+	if task != 0 && task != pid {
+		base += "/task/" + strconv.Itoa(task)
+	}
+	dir, err := os.Open(base)
 	if err != nil {
-		if f := fault.ProcNamespaceLinkError(err); f != nil && f.Class != fault.Gone {
-			return process, false, fmt.Errorf("open the user namespace of process %d: %w", pid, f.Err)
+		return process, false, err
+	}
+	defer dir.Close()
+	file, err := open(base + "/ns/user")
+	if err != nil {
+		if len(roles) != 0 && errors.Is(err, os.ErrPermission) && outsideRoleScope(root, base, dir, process) {
+			return process, false, nil
 		}
-		return process, false, nil
+		// Losing the selected thread does not prove that its siblings exited.
+		// Retry the scan unless the group already had no live task.
+		if f := fault.ProcNamespaceLinkError(err); f != nil && f.Class == fault.Gone && !process.live {
+			return process, false, nil
+		}
+		return process, false, fmt.Errorf("open the user namespace of process %d: %w", pid, err)
 	}
 	defer func() { _ = file.Close() }()
 	in, err := walkUserNamespaces(file, "the user namespace of process "+strconv.Itoa(pid), func(each unix.Stat_t) bool {
 		return slices.ContainsFunc(roles, func(role unix.Stat_t) bool { return sameStat(each, role) })
 	})
 	return process, in, err
+}
+
+// A role maps one launcher UID. Nested user namespaces can only narrow
+// that map. A wider map cannot belong to a role, even after reparenting.
+// This check can only exclude a task. It cannot authorize a signal.
+func outsideRoleScope(root, base string, dir *os.File, p descendant) bool {
+	if !p.live || p.start == 0 {
+		return false
+	}
+	body, err := os.ReadFile(base + "/uid_map")
+	if err != nil {
+		return false
+	}
+	wide, mapped := false, false
+	for line := range strings.Lines(string(body)) {
+		fields := strings.Fields(line)
+		if len(fields) != 3 {
+			return false
+		}
+		inside, a := strconv.ParseUint(fields[0], 10, 32)
+		outside, b := strconv.ParseUint(fields[1], 10, 32)
+		count, c := strconv.ParseUint(fields[2], 10, 32)
+		if a != nil || b != nil || c != nil || count == 0 || inside+count > 1<<32-1 || (outside != 1<<32-1 && outside+count > 1<<32-1) {
+			return false
+		}
+		// An unmapped outside ID does not change the extent width.
+		mapped = true
+		wide = wide || count > 1
+	}
+	if !mapped || !wide && !inLauncherSession(root, p) {
+		return false
+	}
+	// A lost task or recycled PID must invalidate the scan. Keep the task
+	// directory pinned across both lookups and recheck the group start.
+	_, _, _, start, ok, err := readStat(root, p.pid)
+	if err != nil || !ok || start != p.start {
+		return false
+	}
+	held, err := dir.Stat()
+	if err != nil {
+		return false
+	}
+	current, err := os.Stat(base)
+	return err == nil && os.SameFile(held, current)
+}
+
+// A successful microVM role launch has called setsid before exec. Neither
+// reparenting nor a further setsid can put its descendants back into the
+// launcher's live session. Other session IDs give no ownership evidence.
+func inLauncherSession(root string, p descendant) bool {
+	session := func(pid int, wantStart uint64) int {
+		data, err := os.ReadFile(root + "/" + strconv.Itoa(pid) + "/stat")
+		if err != nil {
+			return 0
+		}
+		line := string(data)
+		end := strings.LastIndexByte(line, ')')
+		if end < 0 || !strings.HasPrefix(line, strconv.Itoa(pid)+" (") {
+			return 0
+		}
+		fields := strings.Fields(line[end+1:])
+		if len(fields) < 20 {
+			return 0
+		}
+		start, err := strconv.ParseUint(fields[19], 10, 64)
+		if err != nil || start == 0 || wantStart != 0 && start != wantStart {
+			return 0
+		}
+		sid, err := strconv.Atoi(fields[3])
+		if err != nil || sid <= 0 {
+			return 0
+		}
+		return sid
+	}
+	own := session(os.Getpid(), 0)
+	return own != 0 && session(p.pid, p.start) == own
 }
 
 // waitForGroup waits for the first process of a group, ends the others and waits until none is left.

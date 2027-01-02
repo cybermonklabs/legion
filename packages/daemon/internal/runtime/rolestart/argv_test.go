@@ -1022,3 +1022,48 @@ func TestEachInstallOfTheStartScriptWritesItsOutputToTheErrorOutput(t *testing.T
 		}
 	})
 }
+
+func TestSelectedStartKeepsTheRecordedWrapperAndPreparedFile(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	wrapper := filepath.Join(root, "recorded-wrapper")
+	script := `#!/bin/sh
+set -eu
+[ "$LEGION_HARNESS_PREPARED_FD" = 3 ]
+[ "$1" = --session-id ]
+IFS= read -r selected <&3
+printf '%s %s\n' "$selected" "$2"
+`
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	client := filepath.Join(root, "client")
+	if err := os.WriteFile(client, []byte("selected\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setup := []string{"/bin/sh", "-c", `test -z "${LEGION_HARNESS_PREPARED_FD:-}"`}
+	agent := []string{wrapper, "--session-id", "recorded"}
+	argv := SelectedHarnessArgv(root, 1, nil, "", setup, agent, 1)
+	run := func(withFile bool) (string, error) {
+		t.Helper()
+		cmd := exec.CommandContext(testwait.Context(t), argv[0], argv[1:]...)
+		cmd.Env = []string{"LEGION_HARNESS_RECORDED_OMP=1", "legion_omp_runtime=/bin/false"}
+		if withFile {
+			f, err := os.Open(client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			cmd.ExtraFiles = []*os.File{f}
+			cmd.Env = append(cmd.Env, "LEGION_HARNESS_PREPARED_FD=3")
+		}
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	if out, err := run(false); err == nil || strings.Contains(out, "selected recorded") {
+		t.Fatalf("start without a prepared file returned %v, output %q", err, out)
+	}
+	if out, err := run(true); err != nil || out != "selected recorded\n" {
+		t.Fatalf("start with the recorded wrapper returned %v, output %q", err, out)
+	}
+}

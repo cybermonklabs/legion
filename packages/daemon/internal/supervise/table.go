@@ -30,6 +30,7 @@ type StreamHello struct {
 	// TurnEnds is true when the shim numbers each turn end and, after this hello, sends again
 	// each end the daemon did not acknowledge. A shim from before numbered turn ends omits it.
 	TurnEnds bool
+	Permit   *runtime.HelloPermit `json:"-"`
 }
 
 // StreamTurnStart is the start of a turn of the claim's agent. Generation is the launch that began it, 0 from a stream
@@ -38,6 +39,7 @@ type StreamHello struct {
 // turn whose program has not asked the model yet. Such a turn moves no issue, so its start leaves StepRecord.TurnStartedAt
 // as it is.
 type StreamTurnStart struct {
+	Permit     *runtime.HelloPermit `json:"-"`
 	Claim      claim.Token
 	DeliveryID string
 	Generation uint64
@@ -48,6 +50,7 @@ type StreamTurnStart struct {
 // StreamTurnEnd is the end of the claim's turn the shim reported. Number is the shim's number of
 // that end, 0 from a shim that numbers none, and Generation is the run of the stream that sent it.
 type StreamTurnEnd struct {
+	Permit     *runtime.HelloPermit `json:"-"`
 	Claim      claim.Token
 	Number     uint64
 	Generation uint64
@@ -806,10 +809,8 @@ func fillTable(t *builder) {
 		processless...)
 
 	t.row(onPodStartTimer, "the issue pod's gate granted this claim's parked launch its start: ask the runtime for its process now", podStartDue,
-		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateLaunching)
-	t.ignore(onPodStartTimer, "no launch waits at the issue pod's gate: a parked launch keeps its claim launching, and every decision that moves the claim out of launching lets that launch go with its park",
-		StateQueued, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle,
-		StateFailed)
+		[]ClaimState{StateLaunching, StateFailed, StateQueued}, live...)
+	t.ignore(onPodStartTimer, "no process or launch holds a pod start slot", processless...)
 
 	t.ignore(onRereadTimer, "no read of the claim is owed: a read after a refused claim write that landed built the machine again over the row, which leaves this timer disarmed",
 		slices.Concat(live, processless)...)

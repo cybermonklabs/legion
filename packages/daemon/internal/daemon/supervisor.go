@@ -340,8 +340,21 @@ func (s *supervisor) Step(ctx context.Context, token claim.Token) (supervise.Ste
 func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]claim.Token, error) {
 	var unfinished []claim.Token
 	for i, c := range claims {
+		retried := false
+	reload:
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		// The boot snapshot can predate both the intent and its attachment.
+		if retried || c.PendingEnrollment != nil || c.Locator != nil && s.deps.EnrollmentReceipt != nil {
+			settled, found, err := supervise.ReadAfterSocketWrite(ctx, &s.deps, c)
+			if err != nil {
+				return nil, err
+			}
+			if !found {
+				return nil, runtime.ErrHarnessUnconfirmed
+			}
+			c, claims[i] = settled, settled
 		}
 		dropped := supervise.DropStaleStartFailure(&c)
 		unfinishedLaunch := c.UnfinishedLaunch()
@@ -357,6 +370,10 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 			writing, endWriting := s.claimCall(ctx, restoreWriteCall(c.Token))
 			over, err := s.deps.Store.PutClaim(writing, supervise.StoredClaim(c))
 			endWriting()
+			if !retried && errors.Is(err, runtime.ErrHarnessRetirementChanged) {
+				retried = true
+				goto reload
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -705,11 +722,144 @@ func (s *supervisor) wait() {
 	}
 }
 
+// When the pending write rolls back, the durable row alone still names the
+// incumbent. A retired sandbox child cannot use that row to keep serving.
+func (s *supervisor) watchHarness(c supervise.Claim) runtime.HarnessObservation {
+	h := c.BoundHarness
+	owners, ok := s.deps.Runtime.(runtime.HarnessOwners)
+	if !ok || h == nil || c.Locator == nil || h.Target.Sandbox == nil || c.Locator.Sandbox == nil ||
+		h.Target.Claim != c.Token || h.Target.Incarnation != c.Locator.Incarnation ||
+		*h.Target.Sandbox != *c.Locator.Sandbox || c.Generation != h.Target.Sandbox.Generation {
+		return runtime.HarnessObservation{}
+	}
+	proof := owners.WatchHarness(*h)
+	if proof.Terminal || !proof.Current() {
+		return runtime.HarnessObservation{}
+	}
+	return proof
+}
+
+func (s *supervisor) watchIncumbent(loc runtime.Locator) runtime.HarnessObservation {
+	owners, ok := s.deps.Runtime.(runtime.GenerationWatcher)
+	if !ok {
+		return runtime.HarnessObservation{}
+	}
+	return owners.WatchGeneration(loc)
+}
+
+func (s *supervisor) publishedBoot(token claim.Token) (supervise.Claim, bool) {
+	m, ok := s.supervisedMachine(token)
+	if !ok || m == nil {
+		return supervise.Claim{}, false
+	}
+	return m.Published(), true
+}
+
+func (s *supervisor) servingBoot(c supervise.Claim) bool {
+	if c.Handoff != nil {
+		return false
+	}
+	if c.Locator == nil || c.Locator.Sandbox == nil {
+		if c.BoundHarness != nil {
+			return false
+		}
+		live, ok := s.publishedBoot(c.Token)
+		if !ok {
+			// The resolver waits for restore and resolves a second time before
+			// binding. Only the initial lookup can precede machine creation.
+			select {
+			case <-s.restored:
+				return false
+			default:
+				return true
+			}
+		}
+		return supervise.SameClaimOwner(c, live)
+	}
+	select {
+	case <-s.restored:
+	default:
+		return false
+	}
+	m, ok := s.supervisedMachine(c.Token)
+	if !ok || m == nil {
+		return false
+	}
+	live := m.Published()
+	owners, ok := s.deps.Runtime.(runtime.HarnessOwners)
+	if !ok || !supervise.SameClaimOwner(c, live) || live.Handoff != nil || live.Locator == nil || live.Locator.Incarnation != c.Locator.Incarnation ||
+		live.Generation != c.Generation || c.Generation != c.Locator.Sandbox.Generation {
+		return false
+	}
+	if h := c.BoundHarness; h != nil {
+		bound := live.BoundHarness
+		if bound == nil || bound.Command != h.Command || bound.Launcher != h.Launcher || bound.Credential != h.Credential ||
+			!slices.Equal(bound.Commitment, h.Commitment) || !slices.Equal(live.BootTokenHash, c.BootTokenHash) {
+			return false
+		}
+		return s.watchHarness(c).Current()
+	}
+	return live.BoundHarness == nil && slices.Equal(live.BootTokenHash, c.BootTokenHash) && owners.ServingGeneration(*c.Locator)
+}
+
+func (s *supervisor) awaitingHarness(raw string) *runtime.HelloPermit {
+	select {
+	case <-s.restored:
+	default:
+		return nil
+	}
+	owners, ok := s.deps.Runtime.(runtime.HarnessStarts)
+	if !ok || s.ctx.Err() != nil {
+		return nil
+	}
+	for _, m := range s.supervised() {
+		c := m.Published()
+		if p := c.AwaitHarness(raw, owners); p != nil {
+			admit, bounded := p.Admit, p.AdmitContext
+			p.AdmitContext = func(ctx context.Context, apply func() bool) bool {
+				check := func() bool {
+					live := m.Published()
+					return ctx.Err() == nil && s.ctx.Err() == nil && slices.Contains(s.supervised(), m) && live.Token == c.Token && live.Generation == c.Generation &&
+						live.Handoff != nil && live.BoundHarness == nil && !live.Over && !live.StopHolds() &&
+						live.State == supervise.StateLaunching && live.Locator == nil && len(live.BootTokenHash) == 0 &&
+						len(live.CapabilityHash) == 0 && live.Session == c.Session && live.SessionFile == c.SessionFile &&
+						live.Handoff.Command == c.Handoff.Command && slices.Equal(live.Handoff.Commitment, c.Handoff.Commitment) && apply()
+				}
+				if bounded != nil {
+					return bounded(ctx, check)
+				}
+				return admit(check)
+			}
+			p.Admit = func(apply func() bool) bool { return p.AdmitContext(context.Background(), apply) }
+			return p
+		}
+	}
+	return nil
+}
+
 func (s *supervisor) helloResolver(tokens *api.BootTokens, timeout time.Duration) stream.HelloResolver {
 	resolve := func(bootToken string) (api.BootToken, bool, error) {
 		ctx, cancel := context.WithTimeout(pg.Worker(s.ctx, pg.ClassSupervise), timeout)
 		defer cancel()
-		return tokens.Resolve(ctx, bootToken)
+		launch, known, err := tokens.ResolveHello(ctx, bootToken)
+		if err != nil || known {
+			return launch, known, err
+		}
+		select {
+		case <-s.restored:
+		default:
+			return api.BootToken{}, false, nil
+		}
+		for _, m := range s.supervised() {
+			if !m.Published().MatchesHarness(bootToken) {
+				continue
+			}
+			if err := m.RecoverHarness(ctx, bootToken); err != nil {
+				return api.BootToken{}, false, err
+			}
+			return tokens.Resolve(ctx, bootToken)
+		}
+		return api.BootToken{}, false, nil
 	}
 	return func(bootToken string) (claim.Token, uint64, bool, bool, error) {
 		if _, known, err := resolve(bootToken); err != nil || !known {
@@ -774,15 +924,15 @@ func (s *supervisor) recordTaskScopeEnd(ctx context.Context, token claim.Token, 
 func superviseEvent(ev stream.Event) (supervise.Event, error) {
 	switch ev := ev.(type) {
 	case stream.Hello:
-		hello := supervise.StreamHello{Claim: ev.Claim, Generation: ev.Generation, TurnEnds: ev.TurnEnds}
+		hello := supervise.StreamHello{Claim: ev.Claim, Generation: ev.Generation, TurnEnds: ev.TurnEnds, Permit: ev.Permit}
 		if ev.AgentSecrets != nil {
 			hello.AgentSecrets = &supervise.AgentSecretsIdentity{Thumbprint: ev.AgentSecrets.Thumbprint, PodToken: ev.AgentSecrets.PodToken}
 		}
 		return hello, nil
 	case stream.TurnStart:
-		return supervise.StreamTurnStart{Claim: ev.Claim, DeliveryID: ev.DeliveryID}, nil
+		return supervise.StreamTurnStart{Permit: ev.Permit, Claim: ev.Claim, DeliveryID: ev.DeliveryID}, nil
 	case stream.TurnEnd:
-		return supervise.StreamTurnEnd{Claim: ev.Claim, Number: ev.Number, Generation: ev.Generation}, nil
+		return supervise.StreamTurnEnd{Permit: ev.Permit, Claim: ev.Claim, Number: ev.Number, Generation: ev.Generation}, nil
 	case stream.ToolStep:
 		return supervise.StreamToolStep{Claim: ev.Claim, Tool: ev.Tool, CallID: ev.CallID,
 			ArgsBytes: ev.ArgsBytes, ArgsHash: ev.ArgsHash, End: ev.End, ConnSequence: ev.ConnSequence}, nil
@@ -830,6 +980,9 @@ func knownClaims(claims []supervise.Claim, unread map[claim.Token]bool) []runtim
 	for _, c := range claims {
 		if !unread[c.Token] {
 			entry := runtime.Known{Claim: c.Token, Locator: c.Locator}
+			if entry.Locator == nil && c.Handoff != nil {
+				entry.Locator = &c.Handoff.Target
+			}
 			if c.Locator != nil && c.Locator.Runtime == runtime.RuntimeTmux && c.SessionRun.Backend == runtime.BackendCodex {
 				entry.Backend, entry.Generation = c.SessionRun.Backend, c.Generation
 			}

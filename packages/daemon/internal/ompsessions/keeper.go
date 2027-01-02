@@ -215,15 +215,34 @@ func originalKeeperRow(ctx context.Context, p pinned, path string) (KeeperRow, b
 	return row, true, err
 }
 
-func claimSources(ctx context.Context, p pinned, fence KeeperFence, files KeeperFiles, held KeeperState, opens bool, capture KeeperSources) (KeeperRow, bool, error) {
-	row, exists, err := originalKeeperRow(ctx, p, files.Sources)
+// PreviewKeeperSources computes the source row a new owner would claim.
+// Acquisition repeats the decision under the keeper lock with fresh evidence.
+func PreviewKeeperSources(ctx context.Context, conn *Conn, fence KeeperFence, files KeeperFiles, capture KeeperSources) (KeeperRow, bool, []byte, error) {
+	var held KeeperState
+	metadata, found, err := Read(ctx, conn, fence.path())
 	if err != nil {
-		return KeeperRow{}, false, err
+		return KeeperRow{}, false, nil, err
 	}
-	transcript, transcriptExists, err := originalKeeperRow(ctx, p, files.Transcript)
+	if found {
+		if err := json.Unmarshal(metadata, &held); err != nil {
+			return KeeperRow{}, false, nil, err
+		}
+	}
+	list, exists, err := Read(ctx, conn, files.Sources)
 	if err != nil {
-		return KeeperRow{}, false, err
+		return KeeperRow{}, false, nil, err
 	}
+	transcript, present, err := Read(ctx, conn, files.Transcript)
+	if err != nil {
+		return KeeperRow{}, false, nil, err
+	}
+	row, pending := plannedKeeperSources(fence, files, held, held.Fence != fence, capture,
+		KeeperRow{Content: list}, exists, KeeperRow{Content: transcript}, present)
+	return row, pending, transcript, nil
+}
+
+func plannedKeeperSources(fence KeeperFence, files KeeperFiles, held KeeperState, opens bool, capture KeeperSources,
+	row KeeperRow, exists bool, transcript KeeperRow, transcriptExists bool) (KeeperRow, bool) {
 	local := KeeperSourceEvidence{KeeperRow: row}
 	if capture != nil {
 		local = capture(files, transcript)
@@ -238,11 +257,6 @@ func claimSources(ctx context.Context, p pinned, fence KeeperFence, files Keeper
 		owned && spoken && held.Files.Sources == ""
 	content, pending := ReconcileKeeperSources(fence.Session, row.Content,
 		held.SourcesPending || !exists && !spoken && held.Files.Sources == "", local)
-	if !exists {
-		if _, err := p.exec(ctx, "INSERT INTO public.omp_session_files (path, content, mtime_ms, byte_len) VALUES ($1, '', 0, 0)", files.Sources); err != nil {
-			return KeeperRow{}, false, err
-		}
-	}
 	if bytes.Equal(content, known) {
 		content = row.Content
 	}
@@ -256,10 +270,28 @@ func claimSources(ctx context.Context, p pinned, fence KeeperFence, files Keeper
 	if written.Before(row.Written) {
 		written = row.Written
 	}
-	if err := replaceContent(ctx, p, files.Sources, content, written); err != nil {
+	return KeeperRow{Content: content, Written: written}, pending
+}
+
+func claimSources(ctx context.Context, p pinned, fence KeeperFence, files KeeperFiles, held KeeperState, opens bool, capture KeeperSources) (KeeperRow, bool, error) {
+	row, exists, err := originalKeeperRow(ctx, p, files.Sources)
+	if err != nil {
 		return KeeperRow{}, false, err
 	}
-	return KeeperRow{Content: content, Written: written}, pending, nil
+	transcript, transcriptExists, err := originalKeeperRow(ctx, p, files.Transcript)
+	if err != nil {
+		return KeeperRow{}, false, err
+	}
+	planned, pending := plannedKeeperSources(fence, files, held, opens, capture, row, exists, transcript, transcriptExists)
+	if !exists {
+		if _, err := p.exec(ctx, "INSERT INTO public.omp_session_files (path, content, mtime_ms, byte_len) VALUES ($1, '', 0, 0)", files.Sources); err != nil {
+			return KeeperRow{}, false, err
+		}
+	}
+	if err := replaceContent(ctx, p, files.Sources, planned.Content, planned.Written); err != nil {
+		return KeeperRow{}, false, err
+	}
+	return planned, pending, nil
 }
 
 func appendParts(ctx context.Context, p pinned, path string, row []byte) ([]byte, error) {

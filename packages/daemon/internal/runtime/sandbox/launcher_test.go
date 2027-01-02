@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -202,6 +203,19 @@ func TestALauncherHelloIsAcceptedWhenTheConfiguredProjectCarriesCharactersAClaim
 		PodUID:     loc.Sandbox.PodUID,
 		LauncherID: "l-1",
 	}
+	stale := hello
+	stale.Token += "-stale"
+	if handler, _, reason := g.r.LauncherResolver()(stale); handler != nil || reason != "launcher token is not current" {
+		t.Fatalf("the stale credential got handler=%t and reason %q", handler != nil, reason)
+	}
+	g.eventually("the architect serving generation 1", func() bool {
+		state, ready := g.r.launchers.State(token, loc.Sandbox.PodUID)
+		return ready && state.Child != nil && state.Child.Generation == 1
+	})
+	next := g.resumeNext(loc, &spec)
+	if got := commandsOf(g.sent(token)); got != "start 1, stop 1, start 2" || next.Sandbox.PodUID != loc.Sandbox.PodUID || next.Sandbox.Generation != 2 {
+		t.Fatalf("restart on pod %s got %q and locator %+v", loc.Sandbox.PodUID, got, next.Sandbox)
+	}
 	if handler, _, reason := g.r.LauncherResolver()(hello); handler == nil {
 		t.Fatalf("the architect's own launcher, of a project whose label carries characters its claim token drops, was refused: %s", reason)
 	}
@@ -308,6 +322,171 @@ func TestRejectedLauncherHellosDoNotSpendKubernetesRequests(t *testing.T) {
 		if action.GetVerb() == "get" && action.GetResource().Resource == "secrets" {
 			t.Fatal("unauthenticated launcher hello issued a Kubernetes Secret GET")
 		}
+	}
+}
+
+func TestAStartKeepsItsHarnessSelectionAcrossAConfigChange(t *testing.T) {
+	t.Parallel()
+	const version = "LEGION_HARNESS_OMP_VERSION"
+	const digest = "LEGION_HARNESS_OMP_SHA256"
+	file := filepath.Join(t.TempDir(), "harness.json")
+	writeSelection := func(release, hash string) {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{version: release, digest: hash})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldHash, newHash := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	writeSelection("1.2.3", oldHash)
+	opts := goldenOptions()
+	opts.Pod.Env = map[string]string{harnessConfigFile: file}
+	r, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := workerSpec(t)
+	old := launchOf(t, r, spec)
+	writeSelection("1.2.4", newHash)
+	next := launchOf(t, r, spec)
+	for _, item := range []struct {
+		l       launch
+		release string
+		hash    string
+	}{{old, "1.2.3", oldHash}, {next, "1.2.4", newHash}} {
+		command := launcherCommand(item.l, r)
+		if shimwire.EnvValue(command.Env, version) != item.release || shimwire.EnvValue(command.Env, digest) != item.hash ||
+			shimwire.EnvValue(command.Env, harnessConfigFile) != "" {
+			t.Fatalf("launch environment lost or mixed the pinned selection: %v", command.Env)
+		}
+	}
+}
+
+func TestDirectHarnessSelectionIsSnapshottedAndCannotMixWithTheFile(t *testing.T) {
+	t.Parallel()
+	const version = "LEGION_HARNESS_OMP_VERSION"
+	const digest = "LEGION_HARNESS_OMP_SHA256"
+	want := strings.Repeat("a", 64)
+	opts := goldenOptions()
+	opts.Pod.Env = map[string]string{version: "1.2.3", digest: want}
+	r, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := launchOf(t, r, workerSpec(t))
+	if selected := l.harnesses; len(selected) != 2 || envOf(corev1.Container{Env: selected})[digest] != want {
+		t.Fatalf("direct settings did not reach the image probe input: %v", selected)
+	}
+	projection := filepath.Join(t.TempDir(), "selection.json")
+	opts.Pod.Env[harnessConfigFile] = projection
+	if _, err := configure(opts); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
+		t.Fatalf("expected a mixed selection error before opening the projection, got %v", err)
+	}
+	delete(opts.Pod.Env, harnessConfigFile)
+	delete(opts.Pod.Env, digest)
+	if _, err := configure(opts); err == nil {
+		t.Fatal("configuration accepted an incomplete harness selection")
+	}
+	opts.Pod.Env[digest] = want
+	opts.Pod.Env[version] = "latest"
+	if _, err := configure(opts); err == nil || !strings.Contains(err.Error(), "not an exact supported release") {
+		t.Fatalf("expected a malformed direct release to fail at configuration, got %v", err)
+	}
+	delete(opts.Pod.Env, version)
+	delete(opts.Pod.Env, digest)
+	opts.Pod.Env[harnessConfigFile] = projection
+	if _, err := configure(opts); err != nil {
+		t.Fatalf("a file-only selection must not be opened until launch: %v", err)
+	}
+}
+
+func TestProjectedHarnessSelectionRequiresUniqueStringFields(t *testing.T) {
+	t.Parallel()
+	digest := strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name, content string
+		backend       runtime.Backend
+		wantClient    string
+		refuse        bool
+	}{
+		{name: "explicit empty", content: "{}", backend: runtime.BackendOmp},
+		{name: "null object", content: "null", backend: runtime.BackendOmp, refuse: true},
+		{name: "repeated key", content: `{"LEGION_HARNESS_OMP_VERSION":"1.2.2","LEGION_HARNESS_OMP_VERSION":"1.2.3","LEGION_HARNESS_OMP_SHA256":"` + digest + `"}`, backend: runtime.BackendOmp, refuse: true},
+		{name: "escaped repeated key", content: `{"LEGION_HARNESS_OMP_VERSION":"1.2.3","LEGION_HARNESS_OMP_VERSIO\u004e":"1.2.3","LEGION_HARNESS_OMP_SHA256":"` + digest + `"}`, backend: runtime.BackendOmp, refuse: true},
+		{name: "null value", content: `{"LEGION_HARNESS_OMP_VERSION":null,"LEGION_HARNESS_OMP_SHA256":"` + digest + `"}`, backend: runtime.BackendOmp, refuse: true},
+		{name: "oh my pi", content: `{"LEGION_HARNESS_OMP_VERSION":"1.2.3","LEGION_HARNESS_OMP_SHA256":"` + digest + `"}`, backend: runtime.BackendOmp, wantClient: "omp"},
+		{name: "claude code", content: `{"LEGION_HARNESS_CLAUDE_VERSION":"2.1.311","LEGION_HARNESS_CLAUDE_SHA256":"` + digest + `"}`, backend: runtime.BackendClaude, wantClient: "claude"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "selection.json")
+			g := newRig(t, nil, withOptions(func(o *Options) { o.Pod.Env = map[string]string{harnessConfigFile: path} }))
+			g.prepareHarness = func(_ string, command shimwire.LauncherPrepareHarness) shimwire.LauncherPrepareHarnessResult {
+				return shimwire.LauncherPrepareHarnessResult{ID: command.ID, OK: true, Harness: command.Harness}
+			}
+			if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			spec := workerSpec(t)
+			if tc.backend == runtime.BackendClaude {
+				spec = claudeWorkerSpec(t)
+			}
+			g.launcher(spec.Claim)
+			g.clearActions()
+			loc, err := g.r.Spawn(g.ctx, spec)
+			if tc.refuse {
+				if err == nil || len(g.writes()) != 0 || len(g.sent(spec.Claim)) != 0 {
+					t.Fatalf("invalid projection: locator %v, refusal %v, %d writes, %d launcher frames", loc, err, len(g.writes()), len(g.sent(spec.Claim)))
+				}
+				return
+			}
+			if err != nil || loc.Sandbox == nil {
+				t.Fatalf("valid selection did not start: %v", err)
+			}
+			var tool string
+			for _, frame := range g.sent(spec.Claim) {
+				if prepare, ok := frame.(shimwire.LauncherPrepareHarness); ok {
+					if prepare.Harness.SHA256 != digest || tool != "" {
+						t.Fatalf("unexpected preparation %v with previous selection %q", prepare.Harness, tool)
+					}
+					tool = prepare.Harness.Tool
+				}
+			}
+			if tool != tc.wantClient {
+				t.Fatalf("prepared %q, want %q", tool, tc.wantClient)
+			}
+		})
+	}
+}
+
+func TestAnOlderLauncherGetsNeitherPrepareNorStopForASelectedHarness(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "selected.json")
+	if err := os.WriteFile(file, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g := newRig(t, nil, withOptions(func(o *Options) { o.Pod.Env = map[string]string{harnessConfigFile: file} }))
+	spec := workerSpec(t)
+	previous := g.spawn(spec)
+	if err := os.WriteFile(file, []byte(`{"LEGION_HARNESS_OMP_VERSION":"1.2.3","LEGION_HARNESS_OMP_SHA256":"`+strings.Repeat("a", 64)+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := len(g.sent(spec.Claim))
+	_, release, err := g.r.PrepareHarnessStart(g.ctx, previous, spec.Generation+1, func(context.Context) (runtime.Backend, error) {
+		return runtime.BackendOmp, nil
+	})
+	if release != nil || err == nil || !strings.Contains(err.Error(), "did not advertise harness preparation") {
+		t.Fatalf("attempt to prepare with an earlier launcher answered %v", err)
+	}
+	if sent := g.sent(spec.Claim); len(sent) != before {
+		t.Fatalf("the unsupported launcher received frames %v", sent[before:])
+	}
+	state, connected := g.r.launchers.State(spec.Claim, previous.Sandbox.PodUID)
+	if !connected || state.Child == nil || state.Child.Generation != spec.Generation {
+		t.Fatalf("the earlier launcher no longer reports generation %d running: %+v", spec.Generation, state)
 	}
 }
 

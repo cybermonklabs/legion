@@ -465,6 +465,29 @@ func (f LauncherStart) validateAgent() error {
 	case slices.ContainsFunc(order.Beside, func(argv []string) bool { return len(argv) == 0 }):
 		return malformed("names a program in beside without a command")
 	}
+	return f.ValidateAgentHarness()
+}
+
+// ValidateAgentHarness checks the client binding before the daemon records an agent order.
+func (f LauncherStart) ValidateAgentHarness() error {
+	if f.Agent == nil {
+		return nil
+	}
+	if f.Agent.Program == AgentProgramClaudeCode {
+		selection, err := HarnessSelections(f.Env)
+		if err != nil {
+			return err
+		}
+		selected := false
+		for _, h := range selection {
+			selected = selected || h.Tool == "claude"
+		}
+		if selected != (f.PreparedHarness != "") || selected != (f.Agent.Executable == ClaudeRuntimeExecutable) {
+			return fmt.Errorf("%w: selected Claude needs its prepared executable and wrapper", ErrMalformedFrame)
+		}
+	} else if f.PreparedHarness != "" {
+		return fmt.Errorf("%w: the agent program does not accept a prepared client", ErrMalformedFrame)
+	}
 	return nil
 }
 

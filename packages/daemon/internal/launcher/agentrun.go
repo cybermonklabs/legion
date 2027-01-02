@@ -44,12 +44,14 @@ func (m *manager) agentRunner() func(context.Context, agentrun.Settings, agentru
 }
 
 const (
-	agentSocketFile  = "agent.sock"
-	agentClientsFile = "acp.sock"
-	agentJournalDir  = "agent/journal"
-	agentSavedDir    = "agent/saved"
-	agentConfigDir   = "claude"
-	codexHomeDir     = "codex"
+	agentClientSocket = "client.sock"
+	agentClientPrefix = "socket:"
+	agentSocketFile   = "agent.sock"
+	agentClientsFile  = "acp.sock"
+	agentJournalDir   = "agent/journal"
+	agentSavedDir     = "agent/saved"
+	agentConfigDir    = "claude"
+	codexHomeDir      = "codex"
 )
 
 // agentEndBound is how long the launcher waits, after an order to end the run, for the runner to send
@@ -148,6 +150,14 @@ type agentHost struct {
 }
 
 func (h *agentHost) start(cmd agentrun.Command) (*roleProcess, *os.File, *os.File, error) {
+	if h.active.harness != nil {
+		dir := h.active.dir
+		if h.m.namespaced {
+			dir = generationDir(filepath.Join(h.m.cfg.fixedRoot(), RolePrivateDir), h.generation)
+		}
+		cmd.Environment = append(withoutHarnessSelection(cmd.Environment), h.active.harness.request.Harness.Environment()...)
+		cmd.Environment = append(cmd.Environment, shimwire.PreparedHarnessFDVariable+"="+agentClientPrefix+filepath.Join(dir, agentClientSocket))
+	}
 	process, err := h.m.command(shimwire.LauncherStart{Generation: h.generation, Argv: cmd.Argv}, cmd.Environment, h.active.agent != "")
 	if err != nil {
 		return nil, nil, nil, err
@@ -722,9 +732,13 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 	var program agentrun.Program
 	switch order.Program {
 	case shimwire.AgentProgramClaudeCode:
+		executable := order.Executable
+		if command.PreparedHarness != "" && m.cfg.agentClaudeWrapper != "" {
+			executable = m.cfg.agentClaudeWrapper
+		}
 		program, err = claudecode.Prepare(claudecode.Settings{
 			Adapter:     command.Argv,
-			Claude:      order.Executable,
+			Claude:      executable,
 			Environment: env,
 			Directory:   order.Directory,
 			ConfigDir:   agentConfig(command, env),

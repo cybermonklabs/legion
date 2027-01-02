@@ -36,28 +36,64 @@ func (f *keptFile) compare(row, local []byte) ompsessions.KeeperTranscriptCompar
 	}
 }
 
-func (k *claudeKeeper) restoreList(f *keptFile, row ompsessions.KeeperRow) error {
-	list, _, err := readList(f.path)
+type sourceListRestore struct {
+	want, local []byte
+	missing     bool
+	replace     bool
+}
+
+func (k *claudeKeeper) planList(path string, row, transcript []byte, pending bool) (sourceListRestore, error) {
+	list, _, err := readList(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return sourceListRestore{}, err
 	}
-	f.saved, f.tail, f.mtime = int64(len(row.Content)), row.Content, row.Written
-	known, _ := ompsessions.KeeperSourceLines(row.Content)
+	plan := sourceListRestore{local: list, missing: errors.Is(err, os.ErrNotExist)}
+	known, _ := ompsessions.KeeperSourceLines(row)
 	entries, whole := ompsessions.KeeperSourceLines(list)
 	seen := ompsessions.KeeperSourceEvidence{KeeperRow: ompsessions.KeeperRow{Content: list}}
 	if len(entries) < len(known) {
 		conversation, _, err := readHead(k.transcript.path, math.MaxInt64)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+			return sourceListRestore{}, err
 		}
-		seen.Comparison = k.transcript.compare(k.claimed[k.transcript.path].Content, conversation)
+		seen.Comparison = k.transcript.compare(transcript, conversation)
 	}
-	want, pending := ompsessions.ReconcileKeeperSources(k.session, row.Content, k.sourcesPending, seen)
-	f.seen = want
-	if pending || whole && len(list) <= ompsessions.KeeperSourcesMaxBytes && bytes.Equal(want, entries) {
+	plan.want, pending = ompsessions.ReconcileKeeperSources(k.session, row, pending, seen)
+	plan.replace = !pending && !(whole && len(list) <= ompsessions.KeeperSourcesMaxBytes && bytes.Equal(plan.want, entries))
+	return plan, nil
+}
+
+func (k *claudeKeeper) checkListForStart(ctx context.Context, path string) error {
+	if !k.fenced() {
 		return nil
 	}
-	return writeRestored(f.path, want, nil)
+	if err := k.readLocals(); err != nil {
+		return err
+	}
+	defer func() { k.locals = nil }()
+	files := ompsessions.KeeperFiles{Transcript: k.transcript.path, Sources: path, Phase: k.record.path, Records: k.hostRecords.path}
+	row, pending, transcript, err := ompsessions.PreviewKeeperSources(ctx, k.conn, *k.fence, files, k.captureSources)
+	if err != nil {
+		return err
+	}
+	plan, err := k.planList(path, row.Content, transcript, pending)
+	if err != nil || !plan.replace {
+		return err
+	}
+	return checkRestoreDirectory(filepath.Dir(path), true)
+}
+
+func (k *claudeKeeper) restoreList(f *keptFile, row ompsessions.KeeperRow) error {
+	plan, err := k.planList(f.path, row.Content, k.claimed[k.transcript.path].Content, k.sourcesPending)
+	if err != nil {
+		return err
+	}
+	f.saved, f.tail, f.mtime = int64(len(row.Content)), row.Content, row.Written
+	f.seen = plan.want
+	if !plan.replace {
+		return nil
+	}
+	return writeRestored(f.path, plan.want, plan.local, plan.missing)
 }
 
 func (k *claudeKeeper) fillList(f *keptFile, transcriptRow []byte) error {

@@ -362,6 +362,41 @@ func TestASupersededControllerLaunchNeverRegistersAfterARestart(t *testing.T) {
 	}
 }
 
+func TestRetiredControllerCannotUseThePriorRowBeforeReplacement(t *testing.T) {
+	t.Parallel()
+	h := newControllerHarness(t, true)
+	token, first := h.launchController()
+	generation := h.stored(token).Generation
+	serving := true
+	h.tokens.Serving = func(c supervise.Claim) bool {
+		return c.Token == token && c.Generation == generation && serving
+	}
+	registration := h.registeredController(first, "ses_first")
+	recorder := h.controllerSessionGrant("ses_first", registration.Secret)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("initial controller grant returned %d", recorder.Code)
+	}
+	var earlier GrantResponse
+	decodeInto(t, recorder, &earlier)
+	// The stopped child lost ownership. Its pending transaction rolled back,
+	// so the controller record and registered claim still name the old child.
+	serving = false
+	if _, known, err := h.tokens.Resolve(t.Context(), first); known || err != nil {
+		t.Fatal("retired boot authorized the prior durable row")
+	}
+	if got := h.register(first, "retired"); got.Code != claim.InvalidBootToken.Status {
+		t.Fatal("retired boot registered")
+	}
+	refused(t, h.controllerSessionGrant("ses_first", registration.Secret), http.StatusForbidden, "INVALID_SESSION_SECRET")
+	if got := h.request(http.MethodPost, "/legion/v1/issues/pod-update",
+		PodUpdateRequest{GrantID: earlier.GrantID, Issue: "LEGION-208"}, nil); got.Code != http.StatusForbidden {
+		t.Fatal("a previously issued controller grant still served")
+	}
+	if h.stored(token).Generation != generation {
+		t.Fatal("test accidentally installed the replacement")
+	}
+}
+
 func TestALaunchedControllersBootTokenNeverRegistersAsTheOperatorsCapability(t *testing.T) {
 	t.Parallel()
 	h := newControllerHarness(t, true)

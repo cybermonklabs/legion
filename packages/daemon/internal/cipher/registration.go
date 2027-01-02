@@ -36,10 +36,15 @@ type PodSessionRenewal struct {
 	Taken      func()
 	Verified   func(time.Time)
 	Latest     func() int64
-	Token      func(ctx context.Context) (string, error)
-	After      func(d time.Duration, f func()) (stop func() bool)
-	Now        func() time.Time
-	Bound      time.Duration
+	// OwnerRevision reads an immutable published snapshot without acquiring locks.
+	// OnOwnerChange installs the keeper callback synchronously before the first write.
+	OwnerRevision func() string
+	OnOwnerChange func(func())
+	Prepare       func(context.Context) (int, func(context.Context, func(string) error) error, error)
+	Token         func(ctx context.Context) (string, error)
+	After         func(d time.Duration, f func()) (stop func() bool)
+	Now           func() time.Time
+	Bound         time.Duration
 }
 
 func (c *Client) KeepPodSession(ctx context.Context, r PodSessionRenewal) (stop func(), err error) {
@@ -47,6 +52,9 @@ func (c *Client) KeepPodSession(ctx context.Context, r PodSessionRenewal) (stop 
 		r.Now = c.clockOrReal().Now
 	}
 	k := &podSessionKeeper{client: c, r: r, ctx: ctx}
+	if r.OnOwnerChange != nil {
+		r.OnOwnerChange(k.ownerChanged)
+	}
 	unhook := context.AfterFunc(ctx, func() { k.halt("context ended") })
 	stop = func() {
 		unhook()
@@ -71,6 +79,8 @@ type podSessionKeeper struct {
 	ctx    context.Context
 
 	mu      sync.Mutex
+	refused string
+	stopped bool
 	pending func() bool
 	waiting string
 	reason  string
@@ -109,18 +119,48 @@ func (k *podSessionKeeper) requestLocked() bool {
 	return true
 }
 
+func (k *podSessionKeeper) currentOwner() string {
+	if k.r.OwnerRevision == nil {
+		return ""
+	}
+	return k.r.OwnerRevision()
+}
+
+// A compatible publication shares the permit but starts a new owner for
+// terminal decisions. Never acquire claim or permit authority under k.mu.
+func (k *podSessionKeeper) ownerChanged() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.stopped || k.reason != "" || k.ctx.Err() != nil {
+		return
+	}
+	if k.ended && k.refused != k.currentOwner() {
+		k.refused = ""
+		k.ended = false
+		k.failed = 0
+		k.armLocked(0, "renewal")
+	}
+}
+
 func (k *podSessionKeeper) write() error {
 	defer k.flying.Done()
+	owner := k.currentOwner()
 	writing, cancel := k.ctx, context.CancelFunc(func() {})
 	if k.r.Bound > 0 {
 		writing, cancel = k.client.clockOrReal().WithTimeout(k.ctx, k.r.Bound)
 	}
-	expires, stage, err := k.attempt(writing)
+	expires, stage, err := k.attempt(writing, owner)
 	cancel()
+	return k.finishAttempt(owner, expires, stage, err)
+}
 
+func (k *podSessionKeeper) finishAttempt(owner string, expires time.Time, stage string, err error) error {
 	k.mu.Lock()
 	k.active = false
 	reason := k.cancellationLocked()
+	if owner != k.currentOwner() {
+		err = errors.New("registration owner changed before disposition")
+	}
 	log := k.log().With("write", k.writes)
 	var wait time.Duration
 	var waiting string
@@ -142,6 +182,7 @@ func (k *podSessionKeeper) write() error {
 		if reason != "" {
 			k.cancelRegistrationLocked("write", stage)
 		} else {
+			k.refused = owner
 			k.ended = true
 		}
 	case reason != "":
@@ -167,11 +208,32 @@ func (k *podSessionKeeper) write() error {
 	return err
 }
 
-func (k *podSessionKeeper) attempt(ctx context.Context) (time.Time, string, error) {
+func (k *podSessionKeeper) attempt(ctx context.Context, owner string) (time.Time, string, error) {
 	if err := ctx.Err(); err != nil {
 		return time.Time{}, "pod token", err
 	}
-	token, err := k.r.Token(ctx)
+	var token string
+	var err error
+	var receipt *registrationBody
+	if k.r.Prepare != nil {
+		size, release, prepareErr := k.r.Prepare(ctx)
+		err = prepareErr
+		if err == nil {
+			if owner != k.currentOwner() {
+				return time.Time{}, "prepare", errors.New("registration owner changed during selection")
+			}
+			if size <= 2 || release == nil {
+				return time.Time{}, "selection", errors.New("missing registration authority")
+			}
+			reading, stop := context.WithCancel(ctx)
+			defer stop()
+			receipt = &registrationBody{ctx: reading, cancel: stop, tokenSize: size, release: release,
+				payload: podSessionBody{Session: k.r.Session, Thumbprint: k.r.Thumbprint, Generation: k.r.Generation}}
+			ctx = context.WithValue(ctx, registrationKey{}, receipt)
+		}
+	} else {
+		token, err = k.r.Token(ctx)
+	}
 	if err != nil {
 		return time.Time{}, "pod token", fmt.Errorf("read the pod's token: %w", err)
 	}
@@ -182,6 +244,19 @@ func (k *podSessionKeeper) attempt(ctx context.Context) (time.Time, string, erro
 	stage := "call"
 	if answered {
 		stage = "answered"
+	}
+	if receipt != nil && (err == nil || IsPermanent(err)) {
+		if err == nil && !receipt.complete.Load() {
+			return time.Time{}, stage, errors.New("incomplete registration submission")
+		}
+		// An answer can end the keeper only while its original selection
+		// is still current. Never wrap the stale permanent error on refusal.
+		if check := receipt.release(ctx, func(string) error { return ctx.Err() }); check != nil {
+			return time.Time{}, stage, check
+		}
+		if ctx.Err() != nil {
+			return time.Time{}, stage, ctx.Err()
+		}
 	}
 	return expires, stage, err
 }
@@ -250,6 +325,7 @@ func (k *podSessionKeeper) cancelWaitLocked(waiting string) {
 func (k *podSessionKeeper) halt(reason string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	k.stopped = true
 	if k.ended || k.reason != "" {
 		return
 	}

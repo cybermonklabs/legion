@@ -69,11 +69,15 @@ func TestALaunchThatReplacesAPodWhoseStreamMovedSaysWhatItTook(t *testing.T) {
 	var took tookLaunches
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
+	reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
+	if reviewer.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatal("the reviewer did not start alongside the tester")
+	}
 	r2 := restartedOver(t, g, loc, func(o *Options) {
 		moveStream(o)
 		o.LaunchTook = took.record
 	})
-	g.connectRunning(otherToken, 1)
+	g.connectRunning(otherToken, reviewer.Sandbox.Generation)
 	fresh := resumeTester(t, g, r2, loc)
 	if fresh.Sandbox.PodUID == loc.Sandbox.PodUID {
 		t.Fatalf("Resume kept the pod %s, whose launchers dial a stream this daemon does not serve", loc.Sandbox.PodUID)
@@ -252,11 +256,62 @@ func TestFirstNativeTaskStartRechecksItsSandboxAndPod(t *testing.T) {
 	}
 }
 
+func TestMovedStreamProtectsAnUnrecordedRunningReviewer(t *testing.T) {
+	t.Parallel()
+	var took tookLaunches
+	g := newRig(t, nil)
+	loc := g.spawn(workerSpec(t))
+	r := restartedOver(t, g, loc, func(o *Options) {
+		moveStream(o)
+		o.LaunchTook = took.record
+	})
+	g.connectRunning(otherToken, 1)
+	if state, ok := r.launchers.State(otherToken, loc.Sandbox.PodUID); !ok || state.Child == nil || state.Child.Generation != 1 {
+		t.Fatal("the reviewer was not running on the original pod")
+	}
+	if g.sandbox(loc.Sandbox.Name).Annotations[addressesAnnotation(claim.RoleReviewer)] != "" {
+		t.Fatal("the reviewer unexpectedly had a launch record")
+	}
+	g.clearActions()
+	spec := nextGeneration(workerSpec(t), 2)
+	spec.ResumeSessionFile = resumeSession
+	fresh, err := r.Resume(g.ctx, &loc, spec)
+	if !errors.Is(err, runtime.ErrSiblingInUse) || fresh.Sandbox != nil || len(took.all()) != 0 || len(g.writes()) != 0 {
+		t.Fatalf("unrecorded reviewer allowed displacement, error %v, receipts %d, writes %d", err, len(took.all()), len(g.writes()))
+	}
+}
+
+func recordSupersededReviewer(t *testing.T, g *rig, generation uint64) {
+	t.Helper()
+	g.connectRunning(otherToken, 1)
+	session := launcherSessionOf(g, otherToken)
+	s := g.sandbox(SandboxName(otherToken))
+	if session == nil || s == nil || session.PodUID != string(g.pod(s.Name).UID) {
+		t.Fatal("reviewer is not connected to the superseded pod")
+	}
+	if err := g.r.recordAddresses(g.ctx, s, claim.RoleReviewer, generation, false, false, "", session, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSupersededDiskRejectsGenerationMismatch(t *testing.T) {
+	t.Parallel()
+	var took tookLaunches
+	g := supersededIssue(t, withWorkspaceRead(oneCommitRead), withOptions(func(o *Options) { o.LaunchTook = took.record }))
+	recordSupersededReviewer(t, g, 2)
+	g.launcher(workerToken)
+	g.clearActions()
+	loc, err := g.r.Spawn(g.ctx, workerSpec(t))
+	if !errors.Is(err, runtime.ErrSiblingInUse) || loc.Sandbox != nil || len(took.all()) != 0 || len(g.writes()) != 0 || len(g.workspaceReadsSent()) != 0 {
+		t.Fatalf("conflicting reviewer generation returned %v, %v, receipts %d, writes %d, reads %d", loc.Sandbox, err, len(took.all()), len(g.writes()), len(g.workspaceReadsSent()))
+	}
+}
+
 func TestALaunchThatReplacesASandboxOfTheSupersededDiskShapeSaysWhatItTook(t *testing.T) {
 	t.Parallel()
 	var took tookLaunches
 	g := supersededIssue(t, withOptions(func(o *Options) { o.LaunchTook = took.record }))
-	g.connectRunning(otherToken, 1)
+	recordSupersededReviewer(t, g, 1)
 	loc := g.spawn(workerSpec(t))
 	if loc.Sandbox.PodUID == "uid-pod-old" {
 		t.Fatalf("the launch kept the pod uid-pod-old of the superseded disk shape, want a pod of the Sandbox it created")
@@ -271,11 +326,15 @@ func TestALaunchThatCannotReadAKeptPodsTemplateSaysWhatItTook(t *testing.T) {
 	var took tookLaunches
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
+	reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
+	if reviewer.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatal("the reviewer did not start alongside the tester")
+	}
 	r2 := restartedOver(t, g, loc, func(o *Options) {
 		withBrokerAndOverlay(o)
 		o.LaunchTook = took.record
 	})
-	g.connectRunning(otherToken, 1)
+	g.connectRunning(otherToken, reviewer.Sandbox.Generation)
 	if drifted := driftOf(t, g, r2, loc); len(drifted) == 0 {
 		t.Fatalf("the pod has drifted from nothing, so this case proves nothing")
 	}

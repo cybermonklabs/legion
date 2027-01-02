@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/procchildren"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 	"golang.org/x/sys/unix"
@@ -1702,7 +1703,7 @@ func TestTheRoleNamespaceCheckRunsARoleGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	check := exec.Command(self, reentry(t, "TestTheRoleNamespaceCheckRunsARoleGeneration")...)
-	check.Env = append(os.Environ(), roleCheckEnv+"="+stageMountPoint(t))
+	check.Env = append(os.Environ(), roleCheckEnv+"="+stageMountPoint(t), shimwire.PreparedHarnessFDVariable+"=99")
 	check.SysProcAttr = roleStageAttr()
 	output, err := check.CombinedOutput()
 	if err != nil {

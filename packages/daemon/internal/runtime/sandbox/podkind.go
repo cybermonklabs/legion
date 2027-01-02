@@ -734,7 +734,7 @@ func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox
 		}
 		data = r.provisionData(token, bearer)
 	}
-	if err := r.upsertSecret(ctx, corev1.Secret{
+	if err := r.writeLaunchSecret(ctx, l, corev1.Secret{
 		ObjectMeta: r.secretMeta(s, *l, secretName(s.Name)),
 		Type:       corev1.SecretTypeOpaque,
 		Data:       data,

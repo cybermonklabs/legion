@@ -85,8 +85,8 @@ func (b *expiringBroker) taken() []podSessionWrite {
 
 type enrollsEveryPod struct{}
 
-func (enrollsEveryPod) Enroll(_ context.Context, e supervise.PodEnrollment) (string, error) {
-	return "enr-" + e.PodUID, nil
+func (enrollsEveryPod) Enroll(_ context.Context, e supervise.PodEnrollment) (supervise.EnrollmentResult, error) {
+	return supervise.EnrollmentResult{ID: "enr-" + e.PodUID, Created: true}, nil
 }
 
 func (enrollsEveryPod) Revoke(context.Context, string) error { return nil }
@@ -126,14 +126,16 @@ func TestRegistrationsAreRenewedBeforeTheyLapse(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	sup := newSupervisor(ctx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
+	rows := &outboxClaimStore{}
 	sup.deps = supervise.Deps{
-		Runtime: rt, Conns: conns, Store: &outboxClaimStore{}, Specs: outboxSpecs{}, Clock: clock, Log: quietLogger(),
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 2, RPC: 5 * time.Second, Probe: time.Hour, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: api.DaemonAPIVersion(),
-		Secrets:        enrollsEveryPod{},
-		Registrar:      registrar,
-		RefreshGate:    supervise.NewRefreshGate(0),
+		Runtime: rt, Conns: conns, Store: rows, Specs: outboxSpecs{}, Clock: clock, Log: quietLogger(),
+		Limits:            supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts:          supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 2, RPC: 5 * time.Second, Probe: time.Hour, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract:    api.DaemonAPIVersion(),
+		Secrets:           enrollsEveryPod{},
+		EnrollmentReceipt: rows.recordEnrollment,
+		Registrar:         registrar,
+		RefreshGate:       supervise.NewRefreshGate(0),
 	}
 	t.Cleanup(sup.stop)
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: project, Tree: "LEGION-840", Issue: "LEGION-840",

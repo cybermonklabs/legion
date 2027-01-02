@@ -85,6 +85,8 @@ type Config struct {
 	Argv              []string
 	Env               []string
 	ProviderEnv       []string
+	PreparedHarness   *os.File
+	HarnessReadyPath  string
 	AgentSecrets      *AgentSecrets
 	WarmCodegraph     func(ctx context.Context, start procgroup.Starter, dir string, launched time.Time)
 	ReapOrphans       bool
@@ -480,8 +482,17 @@ func (s *shim) spawnOnce() bool {
 	}
 	argv, session := agentSession(s.cfg.Argv, s.cfg.Env, s.cfg.ResumedSession)
 	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Env = agentSessionEnv(shimwire.PreloadedAgentEnv(s.cfg.Env, s.cfg.ProviderEnv, os.Getpid()), session)
+	provider := slices.DeleteFunc(slices.Clone(s.cfg.ProviderEnv), func(pair string) bool {
+		name, _, _ := strings.Cut(pair, "=")
+		return shimwire.HarnessLaunchVariable(name)
+	})
+	cmd.Env = agentSessionEnv(shimwire.PreloadedAgentEnv(s.cfg.Env, provider, os.Getpid()), session)
 	cmd.Env = shimwire.WithoutEnv(cmd.Env, shimwire.WarmCodegraphEnv)
+	cmd.Env = shimwire.WithoutEnv(cmd.Env, shimwire.PreparedHarnessFDVariable)
+	if s.cfg.PreparedHarness != nil {
+		cmd.ExtraFiles = []*os.File{s.cfg.PreparedHarness}
+		cmd.Env = append(cmd.Env, shimwire.PreparedHarnessFDVariable+"="+strconv.Itoa(shimwire.PreparedHarnessFD))
+	}
 	if s.cfg.WarmCodegraph != nil {
 		cmd.Env = append(cmd.Env, shimwire.WarmCodegraphEnv+"=1")
 	}
@@ -499,7 +510,11 @@ func (s *shim) spawnOnce() bool {
 		return false
 	}
 	cmd.Stdout = childStdout
-	if _, err := s.children.Start(cmd); err != nil {
+	_, err = s.children.Start(cmd)
+	if s.cfg.PreparedHarness != nil {
+		_ = s.cfg.PreparedHarness.Close()
+	}
+	if err != nil {
 		_ = stdout.Close()
 		_ = childStdout.Close()
 		s.exiting = true
@@ -660,7 +675,16 @@ func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, raw []byte, si
 			return
 		case "message_end":
 			s.totals.call(f.JSON)
-		case "ready":
+		case "ready", shimwire.ClaudeInitialized:
+			if path := s.cfg.HarnessReadyPath; path != "" {
+				if err := os.Mkdir(path, 0o700); err != nil {
+					s.log.Printf("[worker-shim] cannot signal harness readiness: %v", err)
+				}
+				s.cfg.HarnessReadyPath = ""
+			}
+			if f.Type == shimwire.ClaudeInitialized {
+				return
+			}
 			if id := s.totals.askReady(); id != "" {
 				s.askHarness(id)
 			}

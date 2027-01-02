@@ -174,6 +174,7 @@ func sessionHoldHarness(t *testing.T) (*harness, *enrollmentRecorder) {
 	h := newHarness(t)
 	broker := &enrollmentRecorder{}
 	h.supervisor.deps.Secrets = broker
+	h.supervisor.deps.EnrollmentReceipt = h.store.EnrollmentReceipt
 	return h, broker
 }
 
@@ -219,11 +220,11 @@ type enrollmentRecorder struct {
 	asked       int
 }
 
-func (e *enrollmentRecorder) Enroll(_ context.Context, p supervise.PodEnrollment) (string, error) {
+func (e *enrollmentRecorder) Enroll(_ context.Context, p supervise.PodEnrollment) (supervise.EnrollmentResult, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.enrollments = append(e.enrollments, p)
-	return fmt.Sprintf("enr-%d", len(e.enrollments)), nil
+	return supervise.EnrollmentResult{ID: fmt.Sprintf("enr-%d", len(e.enrollments)), Created: true}, nil
 }
 
 func (e *enrollmentRecorder) Revoke(context.Context, string) error {

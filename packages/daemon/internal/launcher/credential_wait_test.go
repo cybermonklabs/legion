@@ -495,6 +495,54 @@ func TestAStopTheLauncherRefusesEndsNoStartsWait(t *testing.T) {
 	testwait.Eventually(t, "the started child to run", func() bool { _, err := os.Stat(marker); return err == nil })
 }
 
+func TestIdleLaunchChecksAllGitHubFilesBeforeExecution(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		secondary string
+		canStart  bool
+	}{
+		{"stale_secondary", ghconfig.Hosts("ghs_secondary_fixture"), false},
+		{"verified_secondary_removal", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const token = "ghs_constant_fixture"
+			root := credentialFiles(t, token, "review")
+			const hosts = "sjawhar/hosts.yml"
+			const removed = "acme/hosts.yml"
+			if err := os.Mkdir(filepath.Join(root, "acme"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, removed), []byte(tc.secondary), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			g := newSessionRig(t, Config{GHDir: root})
+			if got := g.start(shimwire.LauncherStart{ID: "old", Generation: 1, Argv: []string{"/bin/true"}}); !got.OK {
+				t.Fatal("the initial generation failed to start")
+			}
+			if exit := g.awaitExit(1); exit.Code != 0 || exit.Signal != "" {
+				t.Fatal("the initial generation did not exit normally")
+			}
+			credential := credentialFor(token, 300*time.Millisecond)
+			credential.FileDigests = shimwire.GitHubFileDigests(map[string]string{hosts: ghconfig.Hosts(token), removed: ""})
+			start := shimwire.LauncherStart{ID: "idle", Generation: 2, Argv: []string{"/bin/sleep", "60"}, GitHubCredential: credential}
+			if err := start.Validate(); err != nil {
+				t.Fatalf("the idle slot cannot ask to verify files before execution: %v", err)
+			}
+			got := g.start(start)
+			if tc.canStart {
+				if !got.OK || got.RunningGeneration != 2 {
+					t.Fatalf("the verified file removal did not permit the new child: %v", got.Error)
+				}
+				g.stop(2)
+			} else if got.OK || got.RunningGeneration != 0 || !strings.Contains(got.Error, "the role's gh files") {
+				t.Fatal("the new child started with the previous role's secondary access")
+			}
+		})
+	}
+}
+
 var credentialExpiry = time.Date(2026, 10, 8, 13, 0, 0, 0, time.UTC)
 
 func credentialFiles(t *testing.T, token, app string) string {

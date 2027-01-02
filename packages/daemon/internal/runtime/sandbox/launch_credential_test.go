@@ -4,7 +4,13 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -211,6 +218,763 @@ func TestALaunchOfAReroledClaimWritesItsSlotsCredentialAtOnce(t *testing.T) {
 	}
 }
 
+func TestIdleKeptSlotDoesNotInheritThePreviousRolesGitHubAccess(t *testing.T) {
+	t.Parallel()
+	for _, adopted := range []bool{false, true} {
+		layout := "projected"
+		if adopted {
+			layout = "adopted"
+		}
+		for _, legacy := range []bool{false, true} {
+			peer := "file_verification"
+			if legacy {
+				peer = "default_token_only"
+			}
+			t.Run(layout+"/"+peer, func(t *testing.T) {
+				t.Parallel()
+				checkIdleKeptSlotGitHub(t, adopted, legacy)
+			})
+		}
+	}
+}
+
+func checkIdleKeptSlotGitHub(t *testing.T, adopted, legacy bool) {
+	t.Helper()
+	selection := filepath.Join(t.TempDir(), "harnesses.json")
+	if err := os.WriteFile(selection, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	options := withOptions(func(o *Options) {
+		o.Pod.Env = map[string]string{harnessConfigFile: selection}
+		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			bundle, err := namedAppBundle("current")(ctx, issue, claim.RoleImplementer, repo)
+			target := "acme/new"
+			if role == claim.RoleTester {
+				delete(bundle.Dirs, "acme")
+				target = "sjawhar/new"
+			}
+			bundle.Pairs = []ghrepo.Rename{ghrepo.MustRename("example/old", target)}
+			return bundle, err
+		})
+	})
+	var g *rig
+	var guest string
+	if adopted {
+		g = newWarmRig(t, 1, options)
+		guest = g.awaitReadyGuests(1)[0].Name
+	} else {
+		g = newRig(t, nil, options)
+	}
+	g.spawn(rootSpec(t))
+	old := g.spawn(testSpec(t, implementerToken, claim.RoleImplementer, testTree))
+	if adopted && old.Sandbox.Name != guest {
+		t.Fatal("the incumbent did not start in the adopted warm pod")
+	}
+	slot := roleSecretName(old.Sandbox.Name, claim.RoleImplementer)
+	before := g.secret(slot).DeepCopy()
+	for owner, want := range map[string]string{"sjawhar": "ghs_implement_current", "acme": "ghs_implement_current_read"} {
+		if got, err := ghconfig.TokenFromHosts(before.Data[GitHubHostsKey(owner)]); err != nil || got != want {
+			t.Fatalf("incumbent did not have the expected credential for %s", owner)
+		}
+	}
+	process := exec.CommandContext(g.ctx, "/bin/cat")
+	stdin, err := process.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	serving := launcherFirstState(old.Sandbox.Generation)
+	serving.Child.PID = process.Process.Pid
+	g.connectWithState(old.Claim, serving)
+	_ = stdin.Close()
+	if err := process.Wait(); err != nil {
+		t.Fatalf("the incumbent did not exit normally: %v", err)
+	}
+	if err := os.WriteFile(selection, []byte(`{"LEGION_HARNESS_OMP_VERSION":"1.2.3","LEGION_HARNESS_OMP_SHA256":"`+strings.Repeat("a", 64)+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g.prepareHarness = func(_ string, command shimwire.LauncherPrepareHarness) shimwire.LauncherPrepareHarnessResult {
+		return shimwire.LauncherPrepareHarnessResult{ID: command.ID, OK: true, Harness: command.Harness}
+	}
+	g.legacyGitHubHandoff = legacy
+	g.connectWithState(old.Claim, shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: old.Sandbox.Generation}})
+	spec := reroledSpec(t)
+	spec.Generation = old.Sandbox.Generation + 1
+	from, adoptions := len(g.sent(spec.Claim)), len(g.adoptionsOf(old.Sandbox.Name))
+	loc, err := g.r.Spawn(g.ctx, spec)
+	var start *shimwire.LauncherStart
+	var delivered map[string]string
+	for _, frame := range g.sent(spec.Claim)[from:] {
+		switch frame := frame.(type) {
+		case shimwire.LauncherStop, shimwire.LauncherCredentialReady:
+			t.Errorf("an idle reuse sent %T", frame)
+		case shimwire.LauncherRefreshGitHub:
+			if start == nil {
+				delivered = frame.GH
+			}
+		case shimwire.LauncherStart:
+			if start != nil {
+				t.Fatal("the idle reuse sent two starts")
+			}
+			start = &frame
+		}
+	}
+	if legacy {
+		if err == nil || start != nil {
+			t.Fatalf("an older peer lacking full file verification received the narrower role's start: %v", err)
+		}
+		return
+	}
+	if err != nil || loc.Sandbox == nil || loc.Sandbox.PodUID != old.Sandbox.PodUID || start == nil {
+		t.Fatalf("the narrower role did not start in its authenticated idle slot: %v", err)
+	}
+	if adopted {
+		updates := g.adoptionsOf(old.Sandbox.Name)[adoptions:]
+		if len(updates) == 0 {
+			t.Fatal("the narrower role received no warm adoption")
+		}
+		if len(updates) != 1 {
+			t.Errorf("got %d credential adoptions for the narrower launch, want one", len(updates))
+		}
+		delivered = updates[len(updates)-1].Roles[string(claim.RoleImplementer)].GH
+	}
+	after := g.secret(slot)
+	if !slices.Equal(after.Data[GitHubHostsKey("sjawhar")], before.Data[GitHubHostsKey("sjawhar")]) {
+		t.Fatal("the test must keep the default credential unchanged")
+	}
+	for _, file := range []string{"acme/hosts.yml", "acme/config.yml"} {
+		body, deliveredFile := delivered[file]
+		if !deliveredFile || body != "" {
+			t.Errorf("the narrower role received the incumbent's %s after its natural exit", file)
+		}
+	}
+	const routing = "example/old sjawhar/new\n"
+	if delivered[ghconfig.PairsFile] != routing {
+		t.Error("the narrower role did not receive the changed repository routing")
+	}
+	want := shimwire.GitHubFileDigests(map[string]string{
+		"sjawhar/hosts.yml":              string(before.Data[GitHubHostsKey("sjawhar")]),
+		"sjawhar/config.yml":             string(before.Data[GitHubConfigKey("sjawhar")]),
+		"acme/hosts.yml":                 "",
+		"acme/config.yml":                "",
+		ghconfig.PairsFile:               routing,
+		ghconfig.PrepushRepositoriesFile: string(before.Data[PrepushRepositoriesKey]),
+	})
+	if credential := start.GitHubCredential; start.Replace != nil || start.AwaitCredential || credential == nil ||
+		credential.AfterStop || credential.TokenDigest != shimwire.GitHubTokenDigest("ghs_implement_current") ||
+		!maps.Equal(credential.FileDigests, want) {
+		t.Error("the idle start did not require readback of the complete narrowed credential before execution")
+	}
+}
+
+func TestPreparedRoleChangeGatesGitHubAccessOnRetirement(t *testing.T) {
+	t.Parallel()
+	for _, adopted := range []bool{false, true} {
+		layout := "projected"
+		if adopted {
+			layout = "adopted"
+		}
+		for _, outcome := range []string{"preserved", "confirmed", "secondary_removed", "denied_after_stop", "old_peer", "different_launcher", "refused_recovery"} {
+			t.Run(layout+"/"+outcome, func(t *testing.T) {
+				t.Parallel()
+				checkPreparedRoleChangeGitHubAccess(t, adopted, outcome)
+			})
+		}
+	}
+}
+
+func checkPreparedRoleChangeGitHubAccess(t *testing.T, adopted bool, outcome string) {
+	t.Helper()
+	selection := filepath.Join(t.TempDir(), "harnesses.json")
+	if err := os.WriteFile(selection, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var rotated atomic.Bool
+	narrow := outcome == "secondary_removed"
+	confirmed := outcome == "confirmed" || narrow
+	options := withOptions(func(o *Options) {
+		o.Pod.Env = map[string]string{harnessConfigFile: selection}
+		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			lease := "current"
+			if rotated.Load() {
+				lease = "rotated"
+			}
+			bundle, err := namedAppBundle(lease)(ctx, issue, role, repo)
+			if narrow && role == claim.RoleTester {
+				delete(bundle.Dirs, "acme")
+			}
+			return bundle, err
+		})
+	})
+	var g *rig
+	var guest string
+	if adopted {
+		g = newWarmRig(t, 1, options)
+		guest = g.awaitReadyGuests(1)[0].Name
+	} else {
+		g = newRig(t, nil, options)
+	}
+	g.spawn(rootSpec(t))
+	serving := testSpec(t, implementerToken, claim.RoleImplementer, testTree)
+	old := g.spawn(serving)
+	if adopted && old.Sandbox.Name != guest {
+		t.Fatal("the serving generation did not start in the adopted warm pod")
+	}
+	slot := roleSecretName(old.Sandbox.Name, claim.RoleImplementer)
+	before := g.secret(slot).DeepCopy()
+	if generation, role, ok := readLaunched(before.Annotations[launchedRoleAnnotation]); !ok || role != claim.RoleImplementer || generation != old.Sandbox.Generation {
+		t.Fatal("the fixture must begin with an authenticated implementer generation")
+	}
+	const hosts = "sjawhar/hosts.yml"
+	const secondaryHosts = "acme/hosts.yml"
+	dir := t.TempDir()
+	path := filepath.Join(dir, hosts)
+	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, before.Data[GitHubHostsKey("sjawhar")], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secondary := filepath.Join(dir, secondaryHosts)
+	if narrow {
+		if err := os.Mkdir(filepath.Dir(secondary), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(secondary, before.Data[GitHubHostsKey("acme")], 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	privateWrite := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.Header.Get("Authorization") {
+		case "Bearer " + "ghs_implement_current", "Bearer " + "ghs_implement_rotated", "Bearer " + "ghs_implement_current_read":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	defer privateWrite.Close()
+	accessOn := func(file string) int {
+		t.Helper()
+		token, err := ghconfig.DirToken(filepath.Dir(file))
+		if err != nil {
+			return http.StatusForbidden
+		}
+		req, err := http.NewRequestWithContext(g.ctx, http.MethodPut, privateWrite.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		response, err := privateWrite.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		return response.StatusCode
+	}
+	access := func() int { return accessOn(path) }
+	if narrow && accessOn(secondary) != http.StatusNoContent {
+		t.Fatal("the fixture must exercise the incumbent's working secondary credential")
+	}
+	if access() != http.StatusNoContent {
+		t.Fatal("the incumbent cannot exercise the fixture's implementer access before the attempted launch")
+	}
+	g.preserveReplacement = outcome == "preserved"
+	g.legacyGitHubHandoff = outcome == "old_peer"
+	g.prepareHarness = func(_ string, command shimwire.LauncherPrepareHarness) shimwire.LauncherPrepareHarnessResult {
+		return shimwire.LauncherPrepareHarnessResult{ID: command.ID, OK: true, Harness: command.Harness}
+	}
+	if err := os.WriteFile(selection, []byte(`{"LEGION_HARNESS_OMP_VERSION":"1.2.3","LEGION_HARNESS_OMP_SHA256":"`+strings.Repeat("a", 64)+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := g.r
+	g.connectRunning(old.Claim, old.Sandbox.Generation)
+	spec := reroledSpec(t)
+	spec.Generation, spec.ResumeSessionFile = old.Sandbox.Generation+1, resumeSession
+	frames := len(g.sent(spec.Claim))
+	adoptions := len(g.adoptionsOf(old.Sandbox.Name))
+	use := func(files map[string]string) {
+		t.Helper()
+		if body, ok := files[hosts]; ok {
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if body, ok := files[secondaryHosts]; narrow && ok {
+			if err := os.WriteFile(secondary, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	applyFiles := func() {
+		t.Helper()
+		for _, frame := range g.sent(spec.Claim)[frames:] {
+			switch frame := frame.(type) {
+			case shimwire.LauncherRefreshGitHub:
+				use(frame.GH)
+			case shimwire.LauncherCredentialReady:
+				if frame.GitHub != nil {
+					use(frame.GitHub.Files)
+				}
+			}
+		}
+		for _, frame := range g.adoptionsOf(old.Sandbox.Name)[adoptions:] {
+			use(frame.Roles[string(claim.RoleImplementer)].GH)
+		}
+	}
+	secretUntouched := func() bool {
+		after := g.secret(slot)
+		return maps.EqualFunc(before.Data, after.Data, slices.Equal) && before.Annotations[launchedRoleAnnotation] == after.Annotations[launchedRoleAnnotation]
+	}
+	ctx := g.ctx
+	var callbacks int
+	if outcome == "different_launcher" {
+		apply, discard, err := r.PrepareHarnessStart(ctx, old, spec.Generation, func(context.Context) (runtime.Backend, error) { return runtime.BackendOmp, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if discard == nil {
+			t.Fatal("the serving launcher did not prepare the candidate")
+		}
+		defer discard()
+		ctx = apply(ctx)
+		g.connectWithIdentity(old.Claim, launcherFirstState(old.Sandbox.Generation), "successor")
+	}
+	if outcome == "refused_recovery" {
+		g.connect(old.Claim)
+		harness := shimwire.HarnessIdentity{Tool: "omp", Version: "1.2.3", SHA256: strings.Repeat("a", 64)}
+		ctx = runtime.WithHarnessRecovery(ctx, &runtime.HarnessStartRecovery{LauncherID: "test-" + string(old.Claim), Claim: old.Claim,
+			PodUID: old.Sandbox.PodUID, FailedGeneration: spec.Generation,
+			Receipt: shimwire.LauncherHarnessRecovery{ID: "retained", StoppedGeneration: old.Sandbox.Generation, Harness: harness}})
+		spec.Generation++
+	}
+	if outcome != "preserved" {
+		ctx = runtime.WithHarnessCredential(ctx, func(commit context.Context) error {
+			callbacks++
+			applyFiles()
+			if !secretUntouched() || access() != http.StatusNoContent {
+				t.Error("the handoff changed the serving credential before its retirement callback")
+			}
+			if _, hasDeadline := commit.Deadline(); !hasDeadline {
+				t.Error("the retirement publication does not share the bounded start deadline")
+			}
+			if outcome == "denied_after_stop" {
+				return errors.New("fixture did not publish the boot credential")
+			}
+			return nil
+		})
+	}
+	var loc runtime.Locator
+	var err error
+	if confirmed {
+		gate := make(chan struct{})
+		release := sync.OnceFunc(func() { close(gate) })
+		defer release()
+		g.commandsMu.Lock()
+		g.holdStart = gate
+		g.commandsMu.Unlock()
+		done := make(chan error, 1)
+		go func() {
+			var startErr error
+			loc, startErr = r.Resume(ctx, &old, spec)
+			done <- startErr
+		}()
+		g.eventually("the candidate start to reach the launcher while its incumbent is serving", func() bool {
+			return slices.ContainsFunc(g.sent(spec.Claim)[frames:], func(frame shimwire.Frame) bool {
+				start, ok := frame.(shimwire.LauncherStart)
+				return ok && start.Generation == spec.Generation
+			})
+		})
+		rotated.Store(true)
+		r.refreshGitHubCredentials(ctx)
+		r.pushAdoptions(ctx)
+		applyFiles()
+		if !secretUntouched() || access() != http.StatusNoContent || narrow && accessOn(secondary) != http.StatusNoContent {
+			t.Error("a concurrent refresh or adoption displaced the running implementer")
+		}
+		release()
+		err = testwait.Receive(t, "the prepared role change", done)
+	} else {
+		loc, err = r.Resume(ctx, &old, spec)
+	}
+	applyFiles()
+	sent := g.sent(spec.Claim)[frames:]
+	var starts, grants int
+	for _, frame := range sent {
+		switch frame := frame.(type) {
+		case shimwire.LauncherRefreshGitHub:
+			t.Error("the candidate sent a separate GitHub refresh before its start")
+		case shimwire.LauncherStart:
+			starts++
+			credential := frame.GitHubCredential
+			if frame.Replace == nil || frame.Replace.Generation != old.Sandbox.Generation || !frame.AwaitCredential ||
+				credential == nil || !credential.AfterStop ||
+				credential.TokenDigest != shimwire.GitHubTokenDigest("ghs_review_current") || credential.WaitMs <= 0 {
+				t.Error("the prepared start did not require the candidate's bounded post-retirement credential")
+			}
+		case shimwire.LauncherCredentialReady:
+			grants++
+			if frame.Ready != confirmed || (frame.GitHub != nil) != (!adopted && frame.Ready) {
+				t.Error("retirement resumed with an unexpected GitHub grant")
+			}
+		}
+	}
+	if confirmed {
+		if err != nil || loc.Sandbox == nil || loc.Sandbox.PodUID != old.Sandbox.PodUID {
+			t.Fatalf("the confirmed replacement did not start on the same pod: %v", err)
+		}
+		if starts != 1 || grants != 1 || callbacks != 1 {
+			t.Fatalf("want one start, retirement callback and grant, got %d, %d and %d", starts, callbacks, grants)
+		}
+		after := g.secret(slot)
+		if generation, role, ok := readLaunched(after.Annotations[launchedRoleAnnotation]); !ok || role != claim.RoleTester || generation != spec.Generation {
+			t.Error("the acknowledged launch did not record the candidate role and generation")
+		}
+		if token, err := ghconfig.DirToken(filepath.Dir(path)); err != nil || token != "ghs_review_current" || access() != http.StatusForbidden {
+			t.Error("the new role did not receive the review App's lease after retirement")
+		}
+		if narrow {
+			_, err := ghconfig.TokenFromHosts(after.Data[GitHubHostsKey("acme")])
+			if err == nil || accessOn(secondary) != http.StatusForbidden {
+				t.Error("the replacement inherited the incumbent's secondary GitHub access")
+			}
+		}
+		r.refreshGitHubCredentials(ctx)
+		if token, err := ghconfig.TokenFromHosts(g.secret(slot).Data[GitHubHostsKey("sjawhar")]); err != nil || token != "ghs_review_rotated" {
+			t.Error("after retirement the slot refreshed the wrong role")
+		}
+		return
+	}
+	if err == nil || loc.Sandbox != nil || !secretUntouched() || access() != http.StatusNoContent {
+		t.Error("the refused launch or handoff republished the serving generation's GitHub access")
+	}
+	switch outcome {
+	case "preserved":
+		var preserved *runtime.HarnessStartPreserved
+		state, connected := r.launchers.State(old.Claim, old.Sandbox.PodUID)
+		if !errors.As(err, &preserved) || !connected || state.Child == nil || state.Child.Generation != old.Sandbox.Generation || starts != 1 || grants != 0 {
+			t.Fatalf("the active generation was not proven preserved: %v", err)
+		}
+	case "denied_after_stop":
+		if callbacks != 1 || starts != 1 || grants != 1 {
+			t.Fatalf("the denied handoff did not stop at its only retirement grant: %d, %d, %d", callbacks, starts, grants)
+		}
+	default:
+		if starts != 0 || callbacks != 0 || grants != 0 || (outcome != "old_peer" && !errors.Is(err, runtime.ErrHarnessUnconfirmed)) {
+			t.Fatal("an older or different launcher received a start or a credential grant")
+		}
+	}
+	rotated.Store(true)
+	r.refreshGitHubCredentials(ctx)
+	if token, err := ghconfig.TokenFromHosts(g.secret(slot).Data[GitHubHostsKey("sjawhar")]); err != nil || token != "ghs_implement_rotated" {
+		t.Error("after a refusal the slot refreshed the wrong role or retained the launch's lock")
+	}
+}
+
+func TestPreparedControllerRefusesRoutingChangesOnDefaultTokenOnlyLauncher(t *testing.T) {
+	t.Parallel()
+	selection := filepath.Join(t.TempDir(), "harnesses.json")
+	if err := os.WriteFile(selection, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.Pod.Env = map[string]string{harnessConfigFile: selection}
+	}))
+	spec := controllerSpec(t)
+	old := g.spawn(spec)
+	role := roleSecretName(old.Sandbox.Name, claim.RoleController)
+	before := g.secret(role).DeepCopy()
+	if len(before.Data[GitHubHostsKey("sjawhar")]) == 0 {
+		t.Fatal("the controller fixture has no default credential")
+	}
+	layout, found := ghProjectionOf(g.pod(old.Sandbox.Name), claim.RoleController)
+	if !found || !layout.secret || layout.shared {
+		t.Fatal("the controller fixture needs a dedicated Secret mount")
+	}
+	if err := os.WriteFile(selection, []byte(`{"LEGION_HARNESS_OMP_VERSION":"1.2.3","LEGION_HARNESS_OMP_SHA256":"`+strings.Repeat("a", 64)+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g.legacyGitHubHandoff = true
+	g.prepareHarness = func(_ string, command shimwire.LauncherPrepareHarness) shimwire.LauncherPrepareHarnessResult {
+		return shimwire.LauncherPrepareHarnessResult{ID: command.ID, OK: true, Harness: command.Harness}
+	}
+	r := secondRuntime(t, g, func(o *Options) {
+		o.Pod.Env = map[string]string{harnessConfigFile: selection}
+		o.PrepushRepositories = []string{"https://github.com/example/repository.git"}
+	})()
+	g.connectRunning(controllerToken, old.Sandbox.Generation)
+	started := len(g.sent(controllerToken))
+	if r.prepushRepositories == string(before.Data[PrepushRepositoriesKey]) {
+		t.Fatal("the controller fixture did not change its routing files")
+	}
+	published := 0
+	ctx := runtime.WithHarnessCredential(g.ctx, func(context.Context) error { published++; return nil })
+	spec.Generation++
+	spec.ResumeSessionFile = controllerSession
+	_, err := r.Resume(ctx, &old, spec)
+	if !slices.ContainsFunc(g.sent(controllerToken)[started:], func(frame shimwire.Frame) bool {
+		_, ok := frame.(shimwire.LauncherPrepareHarness)
+		return ok
+	}) {
+		t.Fatalf("the routing-only candidate did not reach preparation: %v", err)
+	}
+	writes := slices.ContainsFunc(g.sent(controllerToken)[started:], func(frame shimwire.Frame) bool {
+		switch frame.(type) {
+		case shimwire.LauncherStart, shimwire.LauncherStop, shimwire.LauncherCredentialReady, shimwire.LauncherRefreshGitHub:
+			return true
+		default:
+			return false
+		}
+	})
+	state, connected := r.launchers.State(controllerToken, old.Sandbox.PodUID)
+	after := g.secret(role)
+	if err == nil || writes || published != 0 || !connected || state.Child == nil || state.Child.Generation != old.Sandbox.Generation ||
+		!maps.EqualFunc(before.Data, after.Data, slices.Equal) {
+		t.Fatalf("a routing change reached a default-token-only launcher: wrote=%t published=%d preserved=%t refused=%t",
+			writes, published, connected && state.Child != nil && state.Child.Generation == old.Sandbox.Generation, err != nil)
+	}
+}
+
+func TestPreparedReplacementDeliversARefreshThatOnlyReachedTheSecret(t *testing.T) {
+	t.Parallel()
+	for _, layout := range []string{"projected", "adopted"} {
+		for _, change := range []string{"default", "secondary", "routing"} {
+			for _, legacy := range []bool{false, true} {
+				name := layout + "/" + change
+				if legacy {
+					name += "/older_peer"
+				}
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					checkPreparedRefreshDelivery(t, layout == "adopted", legacy, change)
+				})
+			}
+		}
+	}
+}
+
+func checkPreparedRefreshDelivery(t *testing.T, adopted, legacy bool, change string) {
+	t.Helper()
+	selection := filepath.Join(t.TempDir(), "harnesses.json")
+	if err := os.WriteFile(selection, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var refreshed atomic.Bool
+	options := withOptions(func(o *Options) {
+		o.Pod.Env = map[string]string{harnessConfigFile: selection}
+		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			bundle, err := namedAppBundle("before")(ctx, issue, role, repo)
+			if err == nil && refreshed.Load() {
+				switch change {
+				case "default":
+					bundle.Dirs["sjawhar"] = ghconfig.Render("ghs_refreshed_primary", "review", staticCredentialExpiry)
+				case "secondary":
+					bundle.Dirs["acme"] = ghconfig.Render("ghs_refreshed_secondary", "review", staticCredentialExpiry)
+				case "routing":
+					bundle.Pairs = []ghrepo.Rename{ghrepo.MustRename("example/old", "acme/new")}
+				}
+			}
+			return bundle, err
+		})
+	})
+	var g *rig
+	if adopted {
+		g = newWarmRig(t, 1, options)
+		g.awaitReadyGuests(1)
+	} else {
+		g = newRig(t, nil, options)
+	}
+	root := g.spawn(rootSpec(t))
+	spec := workerSpec(t)
+	old := g.spawn(spec)
+	if old.Sandbox.PodUID != root.Sandbox.PodUID || adopted != poolGuestSpec(g.pod(old.Sandbox.Name).Spec) {
+		t.Fatal("the serving generation did not start in the requested layout")
+	}
+	key := roleSecretName(old.Sandbox.Name, claim.RoleTester)
+	before := g.secret(key).DeepCopy()
+	var changedKey, path, expected string
+	switch change {
+	case "default":
+		changedKey, path, expected = GitHubHostsKey("sjawhar"), "sjawhar/hosts.yml", ghconfig.Hosts("ghs_refreshed_primary")
+	case "secondary":
+		changedKey, path, expected = GitHubHostsKey("acme"), "acme/hosts.yml", ghconfig.Hosts("ghs_refreshed_secondary")
+	case "routing":
+		changedKey, path, expected = GitHubPairsKey, ghconfig.PairsFile, "example/old acme/new\n"
+	}
+	if _, exists := before.Data[changedKey]; !exists {
+		t.Fatal("the incumbent does not have the file this fixture rotates")
+	}
+	g.legacyGitHubHandoff = legacy
+	g.prepareHarness = func(_ string, cmd shimwire.LauncherPrepareHarness) shimwire.LauncherPrepareHarnessResult {
+		return shimwire.LauncherPrepareHarnessResult{ID: cmd.ID, OK: true, Harness: cmd.Harness}
+	}
+	g.connectRunning(old.Claim, old.Sandbox.Generation)
+	frames, adoptions := len(g.sent(spec.Claim)), len(g.adoptionsOf(old.Sandbox.Name))
+	refreshed.Store(true)
+	g.r.refreshGitHubCredentials(g.ctx)
+	current := g.secret(key).DeepCopy()
+	if string(current.Data[changedKey]) != expected || slices.Equal(before.Data[changedKey], current.Data[changedKey]) ||
+		(change != "default" && !slices.Equal(before.Data[GitHubHostsKey("sjawhar")], current.Data[GitHubHostsKey("sjawhar")])) {
+		t.Fatal("the Secret-only refresh did not create the intended file mismatch")
+	}
+	if err := os.WriteFile(selection, []byte(`{"LEGION_HARNESS_OMP_VERSION":"1.2.3","LEGION_HARNESS_OMP_SHA256":"`+strings.Repeat("a", 64)+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec.Generation, spec.ResumeSessionFile = old.Sandbox.Generation+1, resumeSession
+	var callback int
+	ctx := runtime.WithHarnessCredential(g.ctx, func(context.Context) error {
+		callback++
+		return nil
+	})
+	var loc runtime.Locator
+	var err error
+	if legacy {
+		loc, err = g.r.Resume(ctx, &old, spec)
+	} else {
+		gate := make(chan struct{})
+		release := sync.OnceFunc(func() { close(gate) })
+		defer release()
+		g.commandsMu.Lock()
+		g.holdStart = gate
+		g.commandsMu.Unlock()
+		done := make(chan error, 1)
+		go func() {
+			var startErr error
+			loc, startErr = g.r.Resume(ctx, &old, spec)
+			done <- startErr
+		}()
+		g.eventually("the prepared replacement to fence its slot", func() bool {
+			return slices.ContainsFunc(g.sent(spec.Claim)[frames:], func(frame shimwire.Frame) bool {
+				s, ok := frame.(shimwire.LauncherStart)
+				return ok && s.Generation == spec.Generation
+			})
+		})
+		g.r.pushAdoptions(g.ctx)
+		if len(g.adoptionsOf(old.Sandbox.Name)) != adoptions {
+			t.Fatal("the adopted pod delivered refreshed files before retirement")
+		}
+		release()
+		err = testwait.Receive(t, "the prepared refresh handoff", done)
+	}
+	var starts, grants int
+	var file string
+	for _, frame := range g.sent(spec.Claim)[frames:] {
+		switch frame := frame.(type) {
+		case shimwire.LauncherStart:
+			starts++
+		case shimwire.LauncherRefreshGitHub:
+			t.Fatal("the fenced projected slot received a standalone file write")
+		case shimwire.LauncherCredentialReady:
+			grants++
+			if frame.GitHub != nil {
+				file = frame.GitHub.Files[path]
+			}
+		}
+	}
+	for _, frame := range g.adoptionsOf(old.Sandbox.Name)[adoptions:] {
+		file = frame.Roles[string(claim.RoleTester)].GH[path]
+	}
+	if legacy {
+		state, connected := g.r.launchers.State(old.Claim, old.Sandbox.PodUID)
+		if err == nil || starts != 0 || grants != 0 || callback != 0 || file != "" || !connected ||
+			state.Child == nil || state.Child.Generation != old.Sandbox.Generation {
+			t.Fatalf("unverified live files reached an older launcher's start: started=%d granted=%d published=%d refused=%t", starts, grants, callback, err != nil)
+		}
+	} else if err != nil || loc.Sandbox == nil || loc.Sandbox.PodUID != old.Sandbox.PodUID ||
+		starts != 1 || grants != 1 || callback != 1 || file != expected {
+		t.Fatalf("the Secret-only refresh did not reach the replacement: started=%d granted=%d published=%d file-delivered=%t error=%v",
+			starts, grants, callback, file == expected, err)
+	}
+	if after := g.secret(key); !maps.EqualFunc(current.Data, after.Data, slices.Equal) ||
+		after.Annotations[launchedRoleAnnotation] != current.Annotations[launchedRoleAnnotation] {
+		t.Fatal("the replacement rewrote an already refreshed Secret")
+	}
+}
+
+func TestAnOlderPreparingLauncherCanKeepTheSlotsUnchangedGitHubAccess(t *testing.T) {
+	t.Parallel()
+	for _, adopted := range []bool{false, true} {
+		layout := "projected"
+		if adopted {
+			layout = "adopted"
+		}
+		t.Run(layout, func(t *testing.T) {
+			t.Parallel()
+			checkOlderPreparedGitHub(t, adopted)
+		})
+	}
+}
+
+func checkOlderPreparedGitHub(t *testing.T, adopted bool) {
+	t.Helper()
+	selection := filepath.Join(t.TempDir(), "harnesses.json")
+	if err := os.WriteFile(selection, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	options := withOptions(func(o *Options) {
+		o.GitHubBundles = appauth.BundlesOf(namedAppBundle("current"))
+		o.Pod.Env = map[string]string{harnessConfigFile: selection}
+	})
+	var g *rig
+	if adopted {
+		g = newWarmRig(t, 1, options)
+		g.awaitReadyGuests(1)
+	} else {
+		g = newRig(t, nil, options)
+	}
+	g.spawn(rootSpec(t))
+	spec := workerSpec(t)
+	old := g.spawn(spec)
+	adoptions := len(g.adoptionsOf(old.Sandbox.Name))
+	if adopted != poolGuestSpec(g.pod(old.Sandbox.Name).Spec) {
+		t.Fatal("the incumbent did not start in the requested layout")
+	}
+	slot := roleSecretName(old.Sandbox.Name, claim.RoleTester)
+	before := g.secret(slot).DeepCopy()
+	g.legacyGitHubHandoff = true
+	g.prepareHarness = func(_ string, command shimwire.LauncherPrepareHarness) shimwire.LauncherPrepareHarnessResult {
+		return shimwire.LauncherPrepareHarnessResult{ID: command.ID, OK: true, Harness: command.Harness}
+	}
+	g.connectRunning(old.Claim, old.Sandbox.Generation)
+	if err := os.WriteFile(selection, []byte(`{"LEGION_HARNESS_OMP_VERSION":"1.2.3","LEGION_HARNESS_OMP_SHA256":"`+strings.Repeat("a", 64)+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec.Generation, spec.ResumeSessionFile = old.Sandbox.Generation+1, resumeSession
+	frames := len(g.sent(spec.Claim))
+	loc, err := g.r.Resume(g.ctx, &old, spec)
+	if err != nil || loc.Sandbox == nil || loc.Sandbox.PodUID != old.Sandbox.PodUID {
+		t.Fatalf("the older launcher refused an unchanged slot: %v", err)
+	}
+	if len(g.adoptionsOf(old.Sandbox.Name)) != adoptions {
+		t.Fatal("the unchanged slot triggered a fresh adoption")
+	}
+	after := g.secret(slot)
+	if !maps.EqualFunc(before.Data, after.Data, slices.Equal) || before.Annotations[launchedRoleAnnotation] != after.Annotations[launchedRoleAnnotation] {
+		t.Fatal("the older launcher was given a different GitHub credential")
+	}
+	var starts, grants int
+	for _, frame := range g.sent(spec.Claim)[frames:] {
+		switch frame := frame.(type) {
+		case shimwire.LauncherStart:
+			starts++
+			if frame.GitHubCredential == nil || frame.GitHubCredential.AfterStop || !frame.AwaitCredential {
+				t.Fatal("the older launcher was given the new credential protocol")
+			}
+		case shimwire.LauncherCredentialReady:
+			grants++
+			if !frame.Ready || frame.GitHub != nil {
+				t.Fatal("the older launcher received an unexpected retirement grant")
+			}
+		case shimwire.LauncherRefreshGitHub:
+			t.Fatal("the unchanged slot was sent GitHub files")
+		}
+	}
+	if starts != 1 || grants != 1 {
+		t.Fatalf("want an old-protocol start and grant, got %d and %d", starts, grants)
+	}
+}
+
 func TestALaunchIntoAKeptPodNamesNoCredentialToALauncherThatDoesNotWait(t *testing.T) {
 	t.Parallel()
 	logs := &lockedLog{}
@@ -371,7 +1135,18 @@ func TestOutsideWorkerCredentialsStayOnTheSourceRepositoryAcrossRefresh(t *testi
 			}
 		}
 	}
-	start, _, release, err := g.r.writeLaunchCredential(g.ctx, pod, &l, true, time.Now().Add(time.Minute))
+	g.launcher(worker.Claim)
+	session := launcherSessionOf(g, worker.Claim)
+	if session == nil {
+		t.Fatal("the task slot has no launcher")
+	}
+	wrong := &launcherconn.Session{Token: worker.Claim, PodUID: session.PodUID, Issue: session.Issue, CredentialWait: true}
+	_, _, release, err := g.r.launchCredential(g.ctx, pod, &l, wrong, true, time.Now().Add(time.Minute))
+	release()
+	if !errors.Is(err, runtime.ErrSiblingInUse) {
+		t.Fatalf("a different launcher received the task credential: %v", err)
+	}
+	start, _, release, err := g.r.launchCredential(g.ctx, pod, &l, session, false, time.Now().Add(time.Minute))
 	release()
 	if err != nil || start == nil || start.TokenDigest != shimwire.GitHubTokenDigest(leases[0]) {
 		t.Fatalf("credential handoff did not wait for the scoped token: %v", err)
@@ -429,7 +1204,7 @@ func TestOutsideWorkerCredentialsStayOnTheSourceRepositoryAcrossRefresh(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, release, err = g.r.writeLaunchCredential(g.ctx, pod, &l, true, time.Now().Add(time.Minute))
+	_, _, release, err = g.r.launchCredential(g.ctx, pod, &l, session, false, time.Now().Add(time.Minute))
 	release()
 	if err != nil {
 		t.Fatal(err)

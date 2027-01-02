@@ -243,6 +243,14 @@ exports_files(
 # keep
 exports_files(
     [
+        "docker/claude-runtime.sh",
+    ],
+    visibility = ["//packages/daemon/cmd/legion:__pkg__"],
+)
+
+# keep
+exports_files(
+    [
         "docker/gh",
     ],
     visibility = [

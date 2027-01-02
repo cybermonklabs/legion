@@ -28,6 +28,293 @@ const (
 
 func testLaunchers() *Launchers { return New(nil, nil, slog.New(slog.DiscardHandler)) }
 
+// Hold the first write before any bytes reach the peer. The replacement must
+// interrupt it without changing membership underneath it or stalling another claim.
+type errorAfterLine struct{ net.Conn }
+
+func (c errorAfterLine) Write(line []byte) (int, error) {
+	n, err := c.Conn.Write(line)
+	if n == len(line) && err == nil {
+		return n, net.ErrClosed
+	}
+	return n, err
+}
+
+func deliveredHeldLease(t *testing.T) (*Launchers, *Session, shimwire.LauncherHello, net.Conn, runtime.HarnessBoot, <-chan error) {
+	t.Helper()
+	d := testLaunchers()
+	hello := shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher", Token: t.Name(), PreparesHarnesses: true}
+	s := d.Accept(workerToken, testTree, time.Time{}, hello)
+	server, peer := net.Pipe()
+	t.Cleanup(func() { _ = peer.Close() })
+	wire := errorAfterLine{server}
+	go s.ServeLauncher(wire, bufio.NewReader(wire), shimwire.NewWriter(wire))
+	receipt := shimwire.LauncherHarnessRecovery{ID: "held", StoppedGeneration: 1}
+	prior := &shimwire.LauncherStartResult{ID: "failed", RetiredGeneration: 1, Error: "refused", Recovery: &receipt}
+	if err := shimwire.NewWriter(peer).WriteFrame(shimwire.LauncherState{LastStart: prior, LastExit: &shimwire.LauncherExit{Generation: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "first stopped report", s.FirstState())
+	ctx := runtime.WithHarnessRecovery(t.Context(), &runtime.HarnessStartRecovery{Claim: workerToken,
+		LauncherID: hello.LauncherID, PodUID: hello.PodUID, Credential: s.credential, FailedGeneration: 2,
+		Receipt: receipt, PriorCommand: prior.ID, PriorPreparation: "old"})
+	leases := make(chan runtime.HarnessBoot, 1)
+	ctx = runtime.WithHarnessBoot(ctx, func(boot runtime.HarnessBoot) func() {
+		leases <- boot
+		return func() {}
+	})
+	cmd := shimwire.LauncherStart{ID: "retry", Generation: 3, PreparedHarness: receipt.ID, Argv: []string{"client"}}
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := d.requestSessionAnswer(ctx, s, cmd, cmd.ID, 0, cmd.Generation, nil)
+		done <- err
+	}()
+	boot := testwait.Receive(t, "preinstalled boot callback", leases)
+	if _, err := shimwire.NewReader(peer).ReadLine(); err != nil {
+		t.Fatal(err)
+	}
+	return d, s, hello, peer, boot, done
+}
+
+func TestCompleteHeldWriteKeepsOnlyProvisionalLease(t *testing.T) {
+	_, _, _, peer, boot, done := deliveredHeldLease(t)
+	ctx := t.Context()
+	if !boot.Valid(ctx) || !boot.Admit(func() bool { return true }) || boot.Promoted() {
+		t.Fatal("complete delivery with an error lost or promoted the provisional lease")
+	}
+	_ = peer.Close()
+	if err := testwait.Receive(t, "reply was lost", done); err == nil || errors.Is(err, ErrLauncherUnsent) || boot.Valid(ctx) || boot.Promoted() {
+		t.Fatal("a lost reply cannot imply non-delivery, success or retained authority")
+	}
+}
+
+type beforeFirstByte struct {
+	net.Conn
+	entered chan struct{}
+	cut     chan struct{}
+	resume  chan struct{}
+}
+
+func (c *beforeFirstByte) WriteContext(ctx context.Context, line []byte) (int, error) {
+	close(c.entered)
+	<-ctx.Done()
+	close(c.cut)
+	<-c.resume
+	return 0, ctx.Err()
+}
+
+func TestAuthenticatedRotationAtFirstByte(t *testing.T) {
+	for _, discard := range []bool{false, true} {
+		t.Run(map[bool]string{false: "held", true: "discard"}[discard], func(t *testing.T) {
+			d := testLaunchers()
+			hello := shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher", Token: t.Name(), PreparesHarnesses: true}
+			old := d.Accept(workerToken, testTree, time.Time{}, hello)
+			server, peer := net.Pipe()
+			defer peer.Close()
+			wall := &beforeFirstByte{server, make(chan struct{}), make(chan struct{}), make(chan struct{})}
+			defer func() {
+				select {
+				case <-wall.resume:
+				default:
+					close(wall.resume)
+				}
+			}()
+			go old.ServeLauncher(wall, bufio.NewReader(wall), shimwire.NewWriter(wall))
+			receipt := shimwire.LauncherHarnessRecovery{ID: "held", StoppedGeneration: 1}
+			prior := &shimwire.LauncherStartResult{ID: "refused", RetiredGeneration: 1, Error: "refused", Recovery: &receipt}
+			if err := shimwire.NewWriter(peer).WriteFrame(shimwire.LauncherState{LastStart: prior, LastExit: &shimwire.LauncherExit{Generation: 1}}); err != nil {
+				t.Fatal(err)
+			}
+			<-old.FirstState()
+			ctx := runtime.WithHarnessRecovery(t.Context(), &runtime.HarnessStartRecovery{Claim: workerToken,
+				LauncherID: hello.LauncherID, PodUID: hello.PodUID, Credential: old.credential, FailedGeneration: 2,
+				Receipt: receipt, PriorCommand: prior.ID, PriorPreparation: "candidate"})
+			returned := make(chan error, 1)
+			go func() {
+				if discard {
+					d.DiscardHarness(ctx, old, 3, receipt.ID)
+					returned <- nil
+					return
+				}
+				cmd := shimwire.LauncherStart{ID: "retry", Generation: 3, PreparedHarness: receipt.ID, Argv: []string{"program"}}
+				_, _, err := d.RequestSession(ctx, old, cmd, cmd.ID)
+				returned <- err
+			}()
+			testwait.Receive(t, "write entered", wall.entered)
+			rotated := hello
+			rotated.Token += "-replacement"
+			next := make(chan *Session, 1)
+			go func() { next <- d.Accept(workerToken, testTree, time.Time{}, rotated) }()
+			testwait.Receive(t, "write interrupted", wall.cut)
+			other := make(chan *Session, 1)
+			go func() { other <- d.Accept(claim.Token("other"), testTree, time.Time{}, rotated) }()
+			testwait.Receive(t, "independent claim", other).Close()
+			if old.ownership.Err() != nil || old.draining.Err() == nil || d.SessionFor(workerToken) != old {
+				t.Fatal("membership changed during the old write")
+			}
+			latest := rotated
+			latest.Token += "-newer"
+			winner := make(chan *Session, 1)
+			go func() { winner <- d.Accept(workerToken, testTree, time.Time{}, latest) }()
+			testwait.Eventually(t, "latest authentication is waiting for this writer", func() bool {
+				d.mu.Lock()
+				defer d.mu.Unlock()
+				candidate := d.accepting[workerToken]
+				return candidate != nil && candidate.sequence == old.sequence+3
+			})
+			close(wall.resume)
+			current := testwait.Receive(t, "credential installed", winner)
+			if superseded := testwait.Receive(t, "superseded authentication", next); d.Current(superseded) || superseded.ownership.Err() == nil {
+				t.Fatal("an overtaken rotation acquired authority")
+			}
+			defer current.Close()
+			if err := testwait.Receive(t, "old write returned", returned); !discard && !errors.Is(err, ErrLauncherUnsent) {
+				t.Fatal("interrupted attempt was not classified as unsent")
+			}
+			if d.SessionFor(workerToken) != current || current.MatchesCredential(old.credential) {
+				t.Fatal("wrong owner installed")
+			}
+			if n, err := peer.Read(make([]byte, 1)); err == nil || n != 0 {
+				t.Fatal("a stale byte crossed the credential change")
+			}
+		})
+	}
+}
+
+// Hold an ordinary net.Conn before its underlying write. Let the pipe become
+// writable while the deadline callback is scheduled but has not run yet.
+type writableBeforeDeadline struct {
+	net.Conn
+	entered, allow, deadline, resume chan struct{}
+}
+
+func (w *writableBeforeDeadline) Write(b []byte) (int, error) {
+	close(w.entered)
+	<-w.allow
+	return w.Conn.Write(b)
+}
+
+func (w *writableBeforeDeadline) SetWriteDeadline(d time.Time) error {
+	if !d.IsZero() && !d.After(time.Now()) {
+		close(w.deadline)
+		<-w.resume
+	}
+	return w.Conn.SetWriteDeadline(d)
+}
+
+func TestRotationWaitsForWritableSocket(t *testing.T) {
+	for _, discard := range []bool{false, true} {
+		t.Run(map[bool]string{false: "held", true: "discard"}[discard], func(t *testing.T) {
+			d := testLaunchers()
+			hello := shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher", Token: t.Name(), PreparesHarnesses: true}
+			old := d.Accept(workerToken, testTree, time.Time{}, hello)
+			server, peer := net.Pipe()
+			defer peer.Close()
+			wall := &writableBeforeDeadline{server, make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})}
+			defer func() {
+				for _, ch := range []chan struct{}{wall.allow, wall.resume} {
+					select {
+					case <-ch:
+					default:
+						close(ch)
+					}
+				}
+			}()
+			go old.ServeLauncher(wall, bufio.NewReader(wall), shimwire.NewWriter(wall))
+			receipt := shimwire.LauncherHarnessRecovery{ID: "held", StoppedGeneration: 1}
+			prior := &shimwire.LauncherStartResult{ID: "refused", RetiredGeneration: 1, Error: "refused", Recovery: &receipt}
+			if err := shimwire.NewWriter(peer).WriteFrame(shimwire.LauncherState{LastStart: prior, LastExit: &shimwire.LauncherExit{Generation: 1}}); err != nil {
+				t.Fatal(err)
+			}
+			<-old.FirstState()
+			ctx := runtime.WithHarnessRecovery(t.Context(), &runtime.HarnessStartRecovery{Claim: workerToken,
+				LauncherID: hello.LauncherID, PodUID: hello.PodUID, Credential: old.credential, FailedGeneration: 2,
+				Receipt: receipt, PriorCommand: prior.ID, PriorPreparation: "candidate"})
+			returned := make(chan error, 1)
+			go func() {
+				if discard {
+					d.DiscardHarness(ctx, old, 3, receipt.ID)
+					returned <- nil
+					return
+				}
+				cmd := shimwire.LauncherStart{ID: "retry", Generation: 3, PreparedHarness: receipt.ID, Argv: []string{"program"}}
+				_, _, err := d.RequestSession(ctx, old, cmd, cmd.ID)
+				returned <- err
+			}()
+			testwait.Receive(t, "write entered", wall.entered)
+			rotated := hello
+			rotated.Token += "-replacement"
+			next := make(chan *Session, 1)
+			go func() { next <- d.Accept(workerToken, testTree, time.Time{}, rotated) }()
+			testwait.Receive(t, "deadline request pending", wall.deadline)
+			close(wall.allow)
+			if err := peer.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			line, err := shimwire.NewReader(peer).ReadLine()
+			if err != nil {
+				t.Fatal(err)
+			}
+			frame, err := shimwire.Decode(line)
+			_, start := frame.(shimwire.LauncherStart)
+			_, drop := frame.(shimwire.LauncherDiscardHarness)
+			if err != nil || start == discard || drop != discard || old.ownership.Err() != nil || d.SessionFor(workerToken) != old {
+				t.Fatal("delivery must finish under the original authority")
+			}
+			close(wall.resume)
+			winner := testwait.Receive(t, "rotation after complete write", next)
+			defer winner.Close()
+			if d.SessionFor(workerToken) != winner || old.ownership.Err() == nil {
+				t.Fatal("old owner survived completed rotation")
+			}
+			if err := testwait.Receive(t, "reply loss after complete write", returned); !discard && (err == nil || errors.Is(err, ErrLauncherUnsent)) {
+				t.Fatal("a completed start was misclassified")
+			}
+		})
+	}
+}
+
+func TestRotationCannotSplitAdmission(t *testing.T) {
+	d, old, hello, peer, proof, done := deliveredHeldLease(t)
+	defer peer.Close()
+	entered, release := make(chan struct{}), make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	finished := make(chan bool, 1)
+	go func() {
+		finished <- proof.Admit(func() bool {
+			close(entered)
+			<-release
+			return proof.Revoked.Err() == nil && d.SessionFor(workerToken) == old
+		})
+	}()
+	testwait.Receive(t, "entered admission", entered)
+	next := make(chan *Session, 1)
+	hello.Token += "-new"
+	go func() { next <- d.Accept(workerToken, testTree, time.Time{}, hello) }()
+	testwait.Receive(t, "writer interruption", old.draining.Done())
+	other := make(chan *Session, 1)
+	go func() { other <- d.Accept(claim.Token("unrelated"), testTree, time.Time{}, hello) }()
+	testwait.Receive(t, "other claim progressed during admission", other).Close()
+	close(release)
+	if !testwait.Receive(t, "completed admission", finished) {
+		t.Fatal("authority revoked between admission and callback")
+	}
+	winner := testwait.Receive(t, "rotation", next)
+	defer winner.Close()
+	if err := testwait.Receive(t, "lost reply after admission", done); err == nil {
+		t.Fatal("lost result became success")
+	}
+	if proof.Revoked.Err() == nil || proof.Admit(func() bool { return true }) {
+		t.Fatal("late callback admitted under displaced authority")
+	}
+}
+
 func TestLauncherWithoutInitialStateIsUncertain(t *testing.T) {
 	t.Parallel()
 	launchers := testLaunchers()
@@ -314,6 +601,29 @@ func TestLauncherExitBeforeStartResultStaysExited(t *testing.T) {
 	}
 }
 
+func TestLauncherRefusalSnapshotsStartedGenerationBeforeAnotherReply(t *testing.T) {
+	t.Parallel()
+	for _, previous := range []uint64{0, 7, 9} {
+		d := testLaunchers()
+		s := d.Accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+		cmd := shimwire.LauncherStart{ID: "start", Generation: 7}
+		replies := make(chan launcherReply, 1)
+		s.waiters[cmd.ID] = launcherWaiter{request: cmd, answer: replies}
+		if previous != 0 {
+			s.deliver("earlier", shimwire.LauncherStartResult{ID: "earlier", OK: true, RunningGeneration: previous})
+		}
+		s.deliver(cmd.ID, shimwire.LauncherStartResult{ID: cmd.ID, Disposition: shimwire.StartNotStarted, Error: "refused"})
+		s.deliver("later", shimwire.LauncherStartResult{ID: "later", OK: true, RunningGeneration: 10})
+		reply := testwait.Receive(t, "refusal", replies)
+		if reply.startedGeneration != previous || s.startedGeneration != 10 || s.state.Child != nil {
+			t.Fatal("lost ordered process evidence or synthesized an unconfirmed child")
+		}
+		if _, ok := <-replies; ok {
+			t.Fatal("more than one answer")
+		}
+	}
+}
+
 func TestStartRefusalsUseTheAnsweringSessionsOrderedProcessEvidence(t *testing.T) {
 	t.Parallel()
 	const generation = 7
@@ -429,12 +739,71 @@ func TestLauncherClosesAnOversizedUnterminatedFrame(t *testing.T) {
 	}
 }
 
+func checkCanceledSessionAdmission(t *testing.T, session *Session, loc runtime.Locator) {
+	t.Helper()
+	session.mu.Lock()
+	session.reported = session.state
+	bound := session.observationLocked(loc, runtime.HarnessObservation{})
+	session.mu.Unlock()
+	for _, proof := range []runtime.HarnessObservation{session.owner.WatchGeneration(loc), bound} {
+		if proof.AdmitContext == nil || !proof.Current() {
+			t.Fatal("missing launch observation")
+		}
+		p := &runtime.HelloPermit{Claim: loc.Claim, Generation: loc.Sandbox.Generation,
+			Revoked: proof.Revoked, Admit: proof.Admit, AdmitContext: proof.AdmitContext}
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		acquired := make(chan struct{})
+		ctx = runtime.WithSecretWrite(runtime.WithHelloPermit(ctx, p), func(_ context.Context, apply func() error) error {
+			close(acquired)
+			return apply()
+		})
+		session.mu.Lock()
+		called := make(chan struct{}, 1)
+		result := make(chan error, 1)
+		go func() {
+			result <- runtime.WriteSecret(ctx, p, func() error { called <- struct{}{}; return nil })
+		}()
+		select {
+		case <-acquired:
+		case <-time.After(time.Second):
+			session.mu.Unlock()
+			cancel()
+			t.Fatal("did not reach claim guard")
+		}
+		select {
+		case err := <-result:
+			session.mu.Unlock()
+			cancel()
+			if !errors.Is(err, context.DeadlineExceeded) || len(called) != 0 || !p.Current() {
+				t.Fatal("canceled launcher wait affected a later admission", err)
+			}
+		case <-time.After(time.Second):
+			session.mu.Unlock()
+			cancel()
+			t.Fatal("launcher retained the claim past deadline")
+		}
+	}
+}
+
 func TestLauncherFromPreviousPodCannotAnswerForReplacement(t *testing.T) {
 	t.Parallel()
 	launchers := testLaunchers()
 	old := launchers.Accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "old-pod", LauncherID: "old-launcher"})
 	old.state.Child = &shimwire.LauncherChild{Generation: 7}
 	close(old.ready)
+	loc := runtime.Locator{Claim: workerToken, Sandbox: &runtime.SandboxLocator{PodUID: old.PodUID, Generation: 7}}
+	checkCanceledSessionAdmission(t, old, loc)
+	proof := launchers.WatchGeneration(loc)
+	applied := false
+	if !proof.Current() || !proof.Admit(func() bool {
+		if old.mu.TryLock() {
+			old.mu.Unlock()
+			t.Fatal("incumbent callback ran outside the launcher lock")
+		}
+		return true
+	}) {
+		t.Fatal("live incumbent refused")
+	}
 	if state, connected := launchers.State(workerToken, "new-pod"); connected {
 		t.Fatalf("replacement pod inherited old launcher state: %+v", state)
 	}
@@ -444,6 +813,9 @@ func TestLauncherFromPreviousPodCannotAnswerForReplacement(t *testing.T) {
 		t.Fatalf("replacement launch was routed to the old pod: session=%p, err=%v", got, err)
 	}
 	current := launchers.Accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "new-pod", LauncherID: "new-launcher"})
+	if proof.Admit(func() bool { applied = true; return true }) || applied || proof.Current() {
+		t.Fatal("displaced launcher admitted the checked incumbent")
+	}
 	close(current.ready)
 	if got, err := launchers.Await(context.Background(), workerToken, "new-pod"); err != nil || got != current {
 		t.Fatalf("replacement launcher not selected: session=%p, err=%v", got, err)

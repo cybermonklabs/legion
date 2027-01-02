@@ -8,6 +8,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -162,7 +164,15 @@ type IssueHome struct {
 	RunsElsewhere string
 }
 
+var ErrSiblingInUse = errors.New("the live pod still has a running generation")
+
 var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update round")
+
+var ErrHarnessUnconfirmed = errors.New("the serving launcher did not confirm the outcome of the client replacement")
+
+// ErrFreshHarnessRefused means the launcher confirmed both the retirement
+// and an unsuccessful fresh start, with no child or held session remaining.
+var ErrFreshHarnessRefused = errors.New("the launcher confirmed the fresh client failed to start")
 
 type AwaitingPodRound struct {
 	Pod    Locator
@@ -175,6 +185,393 @@ type AwaitingPodRound struct {
 func (e *AwaitingPodRound) Error() string { return ErrAwaitingPodRound.Error() + ": " + e.Reason }
 
 func (e *AwaitingPodRound) Unwrap() error { return ErrAwaitingPodRound }
+
+// HarnessPreflighter selects and prepares a replacement while the earlier generation is registered.
+// A non-nil cleanup releases a preparation the start did not consume.
+type HarnessPreflighter interface {
+	PrepareHarnessStart(ctx context.Context, previous Locator, generation uint64, backend func(context.Context) (Backend, error)) (apply func(context.Context) context.Context, cleanup func(), err error)
+}
+
+type HarnessStartPreserved struct {
+	Previous Locator
+	Cause    error
+}
+
+func (e *HarnessStartPreserved) Error() string { return e.Cause.Error() }
+func (e *HarnessStartPreserved) Unwrap() error { return e.Cause }
+
+type HarnessStartRecovery struct {
+	Cause            error
+	Claim            claim.Token
+	PodUID           string
+	LauncherID       string
+	FailedGeneration uint64
+	Receipt          shimwire.LauncherHarnessRecovery
+	Credential       [32]byte
+	Revoked          context.Context
+	PriorCommand     string
+	PriorPreparation string
+}
+
+func (e *HarnessStartRecovery) Error() string { return e.Cause.Error() }
+func (e *HarnessStartRecovery) Unwrap() error { return e.Cause }
+
+// AdmissionMutex shares one exclusion point between existing synchronous
+// users and callers whose authority is bounded by a deadline.
+type AdmissionMutex struct {
+	once sync.Once
+	held chan struct{}
+}
+
+func (g *AdmissionMutex) LockContext(ctx context.Context) bool {
+	g.once.Do(func() { g.held = make(chan struct{}, 1) })
+	select {
+	case <-ctx.Done():
+		return false
+	case g.held <- struct{}{}:
+		if ctx.Err() != nil {
+			g.Unlock()
+			return false
+		}
+		return true
+	}
+}
+
+func (g *AdmissionMutex) Lock()   { g.LockContext(context.Background()) }
+func (g *AdmissionMutex) Unlock() { <-g.held }
+
+func (g *AdmissionMutex) TryLock() bool {
+	g.once.Do(func() { g.held = make(chan struct{}, 1) })
+	select {
+	case g.held <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+// A HelloPermit belongs to one authenticated socket. An incumbent has no
+// launcher lease, so its admission ends with the socket or a change of owner.
+type HelloPermit struct {
+	Claim        claim.Token
+	Generation   uint64
+	Incumbent    bool
+	transition   AdmissionMutex
+	launcher     atomic.Pointer[<-chan struct{}]
+	owner        atomic.Pointer[string]
+	Disconnect   context.CancelFunc
+	Open         func(func()) bool
+	Publish      func() bool
+	Revoked      context.Context
+	Admit        func(func() bool) bool
+	AdmitContext func(context.Context, func() bool) bool
+	Paired       func()
+}
+
+// PinOwner binds a pending launch at its first admission. Established
+// connections are pinned when the boot token is resolved.
+func (p *HelloPermit) PinOwner(revision string) bool {
+	if p == nil {
+		return true
+	}
+	if p.owner.CompareAndSwap(nil, &revision) {
+		return true
+	}
+	return *p.owner.Load() == revision
+}
+
+// MoveOwnerAndPublish and Use take the same lock. A hello cannot acknowledge
+// one revision and validate installation against a half-published successor.
+func (p *HelloPermit) MoveOwnerAndPublish(before, after string, publish func()) {
+	if p == nil {
+		return
+	}
+	p.transition.Lock()
+	defer p.transition.Unlock()
+	if old := p.owner.Load(); old != nil && *old == before {
+		p.owner.Store(&after)
+		publish()
+		if p.Paired != nil {
+			p.Paired()
+		}
+	}
+}
+
+// AlignOpening catches a publication that completed before registration
+// exposed this permit. The caller holds the matching committed claim row.
+func (p *HelloPermit) AlignOpening(ctx context.Context, before, after string) bool {
+	if !p.transition.LockContext(ctx) {
+		return false
+	}
+	defer p.transition.Unlock()
+	if p.Owns(before) {
+		p.owner.Store(&after)
+	}
+	return p.Owns(after)
+}
+
+// PinLauncher publishes the late observation before subscribing to its
+// asynchronous callback. The registry can inspect cancellation without
+// entering admission while it holds the listener lock.
+func (p *HelloPermit) PinLauncher(revoked context.Context) {
+	done := revoked.Done()
+	p.launcher.Store(&done)
+}
+
+func (p *HelloPermit) Displaced() bool {
+	if p == nil {
+		return false
+	}
+	if p.Revoked != nil && p.Revoked.Err() != nil {
+		return true
+	}
+	observed := p.launcher.Load()
+	if observed == nil {
+		return false
+	}
+	select {
+	case <-*observed:
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *HelloPermit) Owns(revision string) bool {
+	if p == nil {
+		return false
+	}
+	old := p.owner.Load()
+	return old != nil && *old == revision
+}
+
+// Retire closes this connection only. Repeating it cannot affect a redial.
+func (p *HelloPermit) Retire() {
+	if p != nil && p.Disconnect != nil {
+		p.transition.Lock()
+		defer p.transition.Unlock()
+		p.Disconnect()
+	}
+}
+
+type socketPermitKey struct{}
+
+func WithHelloPermit(ctx context.Context, p *HelloPermit) context.Context {
+	return context.WithValue(ctx, socketPermitKey{}, p)
+}
+
+func HelloPermitFrom(ctx context.Context) *HelloPermit {
+	p, _ := ctx.Value(socketPermitKey{}).(*HelloPermit)
+	return p
+}
+
+var ErrSecretFrameWritten = errors.New("complete secret frame preceded the release error")
+
+type secretWriteKey struct{}
+
+// WithSecretWrite supplies the committed-row check for one secret request.
+// The callback holds the row only for the final bounded emission.
+func WithSecretWrite(ctx context.Context, guard func(context.Context, func() error) error) context.Context {
+	return context.WithValue(ctx, secretWriteKey{}, guard)
+}
+
+func WriteSecret(ctx context.Context, p *HelloPermit, emit func() error) error {
+	guard, _ := ctx.Value(secretWriteKey{}).(func(context.Context, func() error) error)
+	if p == nil || p != HelloPermitFrom(ctx) || guard == nil {
+		return ErrTokenRefused
+	}
+	return guard(ctx, func() error {
+		var result error
+		if !p.UseContext(ctx, p.Claim, p.Generation, func() {
+			if ctx.Err() != nil {
+				result = context.Cause(ctx)
+				return
+			}
+			result = emit()
+		}) {
+			if ctx.Err() != nil {
+				return context.Cause(ctx)
+			}
+			return ErrTokenRefused
+		}
+		return result
+	})
+}
+
+func (p *HelloPermit) Use(owner claim.Token, generation uint64, apply func()) bool {
+	return p.UseContext(context.Background(), owner, generation, apply)
+}
+
+func (p *HelloPermit) UseContext(ctx context.Context, owner claim.Token, generation uint64, apply func()) bool {
+	if p == nil {
+		apply()
+		return true
+	}
+	if p.Claim != owner || p.Generation != generation || p.Admit == nil || p.Revoked == nil {
+		return false
+	}
+	if !p.transition.LockContext(ctx) {
+		return false
+	}
+	defer p.transition.Unlock()
+	use := func() bool {
+		if ctx.Err() != nil || p.Revoked.Err() != nil {
+			return false
+		}
+		apply()
+		return true
+	}
+	if p.AdmitContext != nil {
+		return p.AdmitContext(ctx, use)
+	}
+	return p.Admit(use)
+}
+
+func (p *HelloPermit) Current() bool {
+	return p == nil || p.Use(p.Claim, p.Generation, func() {})
+}
+
+type harnessBootKey struct{}
+
+// The sender owns the provisional connection through the exact grant. On a
+// successful reply the supervisor takes it through the locator transaction.
+type HarnessBoot struct {
+	Valid        func(context.Context) bool
+	Revoked      context.Context
+	Admit        func(func() bool) bool
+	AdmitContext func(context.Context, func() bool) bool
+	Promoted     func() bool
+	Finish       func(committed bool)
+}
+
+func WithHarnessBoot(ctx context.Context, allow func(HarnessBoot) func()) context.Context {
+	return context.WithValue(ctx, harnessBootKey{}, allow)
+}
+
+func HarnessBootFrom(ctx context.Context) func(HarnessBoot) func() {
+	allow, _ := ctx.Value(harnessBootKey{}).(func(HarnessBoot) func())
+	return allow
+}
+
+// HarnessPredecessor binds a held attempt to the exact refusal that owns
+// its executable. It contains no boot token or registration authority.
+type HarnessPredecessor struct {
+	Command     string
+	Preparation string
+	Generation  uint64
+	Receipt     shimwire.LauncherHarnessRecovery
+}
+
+// HarnessHandoff locates a prepared command. No field is a bearer or a
+// credential accepted by the boot registry.
+type HarnessHandoff struct {
+	Target       Locator
+	Command      string
+	Launcher     string
+	Credential   [32]byte
+	Agent        bool
+	Conversation string
+	Commitment   []byte
+	Preparation  string
+	Previous     *Locator
+	Session      string
+	SessionFile  string
+	Fresh        bool
+	Held         bool
+	RetryOf      *HarnessPredecessor `json:",omitempty"`
+}
+
+// A zero observation or a revoked observation never authorizes an action.
+// A terminal report has no live child and cannot authorize a boot.
+type HarnessObservation struct {
+	Valid        func() bool
+	Revoked      context.Context
+	Admit        func(func() bool) bool
+	AdmitContext func(context.Context, func() bool) bool
+	Terminal     bool
+	Unsent       bool
+	Recovery     *HarnessStartRecovery
+	Fresh        bool
+}
+
+func (o HarnessObservation) Current() bool {
+	return o.Valid != nil && o.Revoked != nil && o.Revoked.Err() == nil && o.Valid()
+}
+
+// HarnessStarts observes a real installed child that has not completed its
+// readiness handshake. This evidence never identifies a serving owner.
+type HarnessStarts interface {
+	WatchStartingHarness(HarnessHandoff) HarnessObservation
+}
+
+type GenerationWatcher interface {
+	WatchGeneration(Locator) HarnessObservation
+}
+
+type HarnessOwners interface {
+	HarnessOwner(HarnessHandoff) func() bool
+	WatchHarness(HarnessHandoff) HarnessObservation
+	ServingGeneration(Locator) bool
+}
+
+type handoffKey struct{}
+
+func WithHarnessHandoff(ctx context.Context, stage func(HarnessHandoff) error) context.Context {
+	return context.WithValue(ctx, handoffKey{}, stage)
+}
+
+func HarnessHandoffFrom(ctx context.Context) func(HarnessHandoff) error {
+	stage, _ := ctx.Value(handoffKey{}).(func(HarnessHandoff) error)
+	return stage
+}
+
+type harnessCredentialKey struct{}
+
+// WithHarnessCredential keeps the serving token valid until its launcher
+// confirms the old process has stopped. The new shim must not dial before then.
+func WithHarnessCredential(ctx context.Context, publish func(context.Context) error) context.Context {
+	return context.WithValue(ctx, harnessCredentialKey{}, publish)
+}
+
+func HarnessCredentialFrom(ctx context.Context) func(context.Context) error {
+	publish, _ := ctx.Value(harnessCredentialKey{}).(func(context.Context) error)
+	return publish
+}
+
+// ErrHarnessRetirementChanged means the stop evidence for this particular
+// challenge was revoked. A newer stop needs its own challenge.
+var ErrHarnessRetirementChanged = fmt.Errorf("%w: retirement report changed", ErrHarnessUnconfirmed)
+
+type harnessRetirementKey struct{}
+
+// WithHarnessRetirement carries a nonblocking validity check through the
+// credential callback and its claim transaction. No launcher lock spans I/O.
+func WithHarnessRetirement(ctx context.Context, valid func() bool) context.Context {
+	return context.WithValue(ctx, harnessRetirementKey{}, valid)
+}
+
+func HarnessRetirementFrom(ctx context.Context) func() bool {
+	valid, _ := ctx.Value(harnessRetirementKey{}).(func() bool)
+	return valid
+}
+
+func CheckHarnessRetirement(ctx context.Context) error {
+	if valid := HarnessRetirementFrom(ctx); valid != nil && (ctx.Err() != nil || !valid()) {
+		return ErrHarnessRetirementChanged
+	}
+	return nil
+}
+
+type harnessRecoveryKey struct{}
+
+func WithHarnessRecovery(ctx context.Context, recovery *HarnessStartRecovery) context.Context {
+	return context.WithValue(ctx, harnessRecoveryKey{}, recovery)
+}
+
+func HarnessRecoveryFrom(ctx context.Context) *HarnessStartRecovery {
+	recovery, _ := ctx.Value(harnessRecoveryKey{}).(*HarnessStartRecovery)
+	return recovery
+}
 
 var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a session up by its id")
 

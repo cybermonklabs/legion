@@ -344,7 +344,7 @@ func TestTheDaemonsOwnEndOfAPodIsObservedAsItsOwn(t *testing.T) {
 		orphan := claim.Token("legion-legion-legion-209-architect")
 		name := SandboxName(orphan)
 		oldTree := map[string]string{labelProject: testProject, labelTree: labelValue(testTree), labelIssue: labelValue("LEGION-209")}
-		g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-old-tree", modeRunning, oldTree)})
+		g := newRig(t, []k8sruntime.Object{sandboxWithLegacySlots(t, name, "uid-sandbox-old-tree", oldTree)})
 		g.store.running["LEGION-209"] = runningClaim{tree: "LEGION-209", claim: "legion-legion-legion-209-planner:launching"}
 		g.eventually("the old tree's pod", func() bool { return g.pod(name) != nil })
 		old := string(g.pod(name).UID)
@@ -367,7 +367,7 @@ func TestTheDaemonsOwnEndOfAPodIsObservedAsItsOwn(t *testing.T) {
 		name := SandboxName(orphan)
 		oldTree := map[string]string{labelProject: testProject, labelTree: labelValue(testTree), labelIssue: labelValue("LEGION-209")}
 		release := make(chan struct{})
-		g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-old-tree", modeRunning, oldTree)},
+		g := newRig(t, []k8sruntime.Object{sandboxWithLegacySlots(t, name, "uid-sandbox-old-tree", oldTree)},
 			withHeldPodEvents(release, heldPodAdd(name)))
 		g.store.running["LEGION-209"] = runningClaim{tree: "LEGION-209", claim: "legion-legion-legion-209-planner:launching"}
 		g.eventually("the old tree's pod in the API", func() bool { return g.pod(name) != nil })
@@ -378,6 +378,7 @@ func TestTheDaemonsOwnEndOfAPodIsObservedAsItsOwn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		g.launcher(orphan)
 		if g.r.storedPod(name) != nil {
 			t.Fatal("the pod store holds the old tree's pod; this case is about a relabel the store lags")
 		}

@@ -392,6 +392,19 @@ func (s *memStore) holdOf(h Hold) (claim.Token, bool) {
 
 func sessionID(id string) Hold { return Hold{Kind: HoldSessionID, Name: id} }
 
+func (s *memStore) recordEnrollment(ctx context.Context, receipt EnrollmentReceipt, revoke func(context.Context, string) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.claims[receipt.Claim]
+	next, err := receipt.Next(ctx, c, revoke)
+	if err != nil {
+		return err
+	}
+	c.PendingEnrollment = next
+	s.claims[receipt.Claim] = c
+	return nil
+}
+
 func (s *memStore) PutClaim(ctx context.Context, c Claim) (bool, error) {
 	if err := s.stopIfNamed(ctx, "PutClaim"); err != nil {
 		return false, err
@@ -1589,22 +1602,22 @@ func (f *fakeEnroller) askedCarried() [][]string {
 	return slices.Clone(f.asked)
 }
 
-func (f *fakeEnroller) Enroll(_ context.Context, e PodEnrollment) (string, error) {
+func (f *fakeEnroller) Enroll(_ context.Context, e PodEnrollment) (EnrollmentResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.enrollErr != nil {
-		return "", f.enrollErr
+		return EnrollmentResult{Refused: true}, f.enrollErr
 	}
 	expires, ok := tokenExpiry(e.PodToken)
 	switch {
 	case !ok:
-		return "", permanentErr{"broker answered 403 POD_IDENTITY_MISMATCH: the projected token does not identify this pod"}
+		return EnrollmentResult{Refused: true}, permanentErr{"broker answered 403 POD_IDENTITY_MISMATCH: the projected token does not identify this pod"}
 	case !expires.After(f.now()):
-		return "", expiredTokenErr{"broker answered 403 POD_TOKEN_EXPIRED: the projected token has expired (oidc: token expired at " + expires.UTC().Format(time.RFC3339) + ")"}
+		return EnrollmentResult{Refused: true}, expiredTokenErr{"broker answered 403 POD_TOKEN_EXPIRED: the projected token has expired (oidc: token expired at " + expires.UTC().Format(time.RFC3339) + ")"}
 	}
 	f.enrollments = append(f.enrollments, e)
 	f.next++
-	return fmt.Sprintf("enr-%d", f.next), nil
+	return EnrollmentResult{ID: fmt.Sprintf("enr-%d", f.next), Created: true}, nil
 }
 
 func (f *fakeEnroller) Revoke(_ context.Context, id string) error {
@@ -1679,6 +1692,7 @@ func (h *harness) withSecrets() *fakeEnroller {
 	h.t.Helper()
 	f := &fakeEnroller{now: h.clock.Now}
 	h.deps.Secrets = f
+	h.deps.EnrollmentReceipt = h.store.recordEnrollment
 	h.start(h.store.load(h.token))
 	return f
 }

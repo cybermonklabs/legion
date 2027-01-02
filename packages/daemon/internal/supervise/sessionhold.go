@@ -151,7 +151,9 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 	if err = m.withheld(); err == nil {
 		releasing, cancel := m.bounded(m.withOwedTaskStartRefusal(ctx))
 		var over bool
+		releasing = m.ownerWrite(releasing)
 		released.Freed, over, err = m.deps.Store.ReleaseHolds(releasing, c, free)
+		m.checkOwnerWrite(releasing, err)
 		cancel()
 		if err == nil {
 			m.claim.Over = over

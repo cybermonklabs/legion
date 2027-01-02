@@ -51,6 +51,17 @@ func runClaudeBridge(ctx context.Context, cmd *cobra.Command, args []string, std
 			cfg.Argv = append(cfg.Argv, "--settings", arg)
 		}
 	}
+	if err == nil {
+		cfg.PreparedHarness, err = preparedHarnessFile()
+		if cfg.PreparedHarness != nil {
+			defer cfg.PreparedHarness.Close()
+			if argv[0] != shimwire.ClaudeRuntimeExecutable {
+				err = fmt.Errorf("a prepared Claude harness requires %s", shimwire.ClaudeRuntimeExecutable)
+			} else if cfg.SessionID != os.Getenv(claudelaunch.SessionVariable) {
+				err = fmt.Errorf("the prepared Claude harness does not name the launcher's session")
+			}
+		}
+	}
 	if err != nil {
 		redact.PrintRefusal(stderr, "legion claude-bridge", err)
 		fmt.Fprintln(stderr, claudeBridgeUsage)

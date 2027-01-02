@@ -135,6 +135,19 @@ func (r renewingRegistrar) ReleasePodSessions(ctx context.Context, names []strin
 	return brokerRegistrar{client: r.client}.ReleasePodSessions(ctx, names)
 }
 
+func (s *outboxClaimStore) recordEnrollment(ctx context.Context, receipt supervise.EnrollmentReceipt, revoke func(context.Context, string) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.claims[receipt.Claim]
+	next, err := receipt.Next(ctx, c, revoke)
+	if err != nil {
+		return err
+	}
+	c.PendingEnrollment = next
+	s.claims[receipt.Claim] = c
+	return nil
+}
+
 func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testing.T) {
 	t.Parallel()
 	const (
@@ -186,12 +199,14 @@ func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testi
 		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-legion-840", PodUID: pod, Container: runtime.IssuePodContainer, Generation: 1},
 	}})
 	sup := newSupervisor(ctx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
+	rows := &outboxClaimStore{}
 	sup.deps = supervise.Deps{
-		Runtime: rt, Conns: listener, Store: &outboxClaimStore{}, Specs: outboxSpecs{}, Clock: renewals, Log: quietLogger(),
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 2, RPC: rpc, Probe: time.Hour, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: api.DaemonAPIVersion(),
-		Secrets:        enrollsEveryPod{},
+		Runtime: rt, Conns: listener, Store: rows, Specs: outboxSpecs{}, Clock: renewals, Log: quietLogger(),
+		Limits:            supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts:          supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 2, RPC: rpc, Probe: time.Hour, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract:    api.DaemonAPIVersion(),
+		Secrets:           enrollsEveryPod{},
+		EnrollmentReceipt: rows.recordEnrollment,
 		Registrar: renewingRegistrar{
 			client:   &cipher.Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile, Log: quietLogger()},
 			renewals: renewals,

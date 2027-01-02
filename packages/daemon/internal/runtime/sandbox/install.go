@@ -128,6 +128,13 @@ func rejectLegacyIssueSandboxes(ctx context.Context, sandboxes dynamic.ResourceI
 			}
 			continue
 		}
+		if labels := object.GetLabels(); labels[labelPool] == poolGuest && labels[labelIssue] == "" {
+			guest, err := decodeSandbox(&object)
+			if err != nil || !guest.waitingGuest(project) {
+				refused = append(refused, "invalid waiting warm pod "+object.GetName())
+			}
+			continue
+		}
 		kind, err := podKindOf(object.GetLabels())
 		if err != nil {
 			refused = append(refused, "legacy issue Sandbox "+object.GetName()+": "+err.Error())

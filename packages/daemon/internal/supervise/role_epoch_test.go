@@ -103,6 +103,67 @@ func (r *clearRig) wantSuperseded(epoch, highest uint64) {
 	}
 }
 
+func TestPreparedControllerClearsOnlyAtTheConfirmedEpoch(t *testing.T) {
+	t.Parallel()
+	for _, outcome := range []string{"accepted", "superseded", "preserved"} {
+		t.Run(outcome, func(t *testing.T) {
+			t.Parallel()
+			r := newClearRig(t, 5)
+			r.age()
+			gen := r.generation()
+			prev := &runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: r.token, Incarnation: runtime.SandboxIncarnation("controller", gen),
+				Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "pod", PodUID: "controller", Container: runtime.ControllerPodContainer, Generation: gen}}
+			r.m.claim.Locator = prev
+			if err := r.m.persist(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+			r.m.deps.Runtime = &harnessPreflightRuntime{Runtime: r.rt}
+			calls := 0
+			r.rt.OnSpawn = func(ctx context.Context) error {
+				calls++
+				if r.m.claim.Session != r.old || r.store.load(r.token).Session != r.old || len(r.records.of(sessionAgedOutLine)) != 0 {
+					t.Fatal("preparation forgot the incumbent before retirement")
+				}
+				if outcome == "preserved" {
+					return &runtime.HarnessStartPreserved{Previous: *prev, Cause: errors.New("refused before stop")}
+				}
+				if outcome == "superseded" {
+					r.store.seenEpoch(string(r.token), 6)
+				}
+				publish := runtime.HarnessCredentialFrom(ctx)
+				if publish == nil {
+					t.Fatal("no credential handoff")
+				}
+				return publish(ctx)
+			}
+			err := r.m.launchNow(r.ctx, false, false, false, endStalePlugin)
+			if calls != 1 || (err == nil) != (outcome == "accepted") {
+				t.Fatalf("got %d fresh attempts and %v for %s", calls, err, outcome)
+			}
+			stored := r.store.load(r.token)
+			if outcome == "accepted" {
+				epoch, err := r.store.HighestRoleEpoch(r.ctx, string(r.token))
+				if err != nil || epoch != 5 || r.m.claim.Session != "" || stored.Session != "" || stored.Abandoned.Session != r.old || len(r.records.of(sessionAgedOutLine)) != 1 {
+					t.Fatalf("clear at epoch %d (%v) left %q and abandoned %q", epoch, err, stored.Session, stored.Abandoned.Session)
+				}
+				return
+			}
+			r.wantKept("after the refused preparation or clear")
+			if len(r.records.of(sessionAgedOutLine)) != 0 || r.m.leaving != nil {
+				t.Fatal("the refused clear was announced or left pending")
+			}
+			if outcome == "superseded" {
+				if !errors.Is(err, ErrForgetWaitsForRole) || stored.State != StateFailed || stored.Locator != nil {
+					t.Fatalf("superseded retirement returned %v and recorded %s with locator %v", err, stored.State, stored.Locator)
+				}
+				r.wantSuperseded(5, 6)
+			} else if stored.Generation != gen || stored.Locator == nil || stored.Locator.Incarnation != prev.Incarnation {
+				t.Fatal("pre-stop refusal lost the serving generation")
+			}
+		})
+	}
+}
+
 func TestARefusedClearClearsNothing(t *testing.T) {
 	t.Parallel()
 	raisedAfterTheRead := func(r *clearRig, epoch uint64) {

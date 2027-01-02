@@ -10,6 +10,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -87,10 +88,34 @@ const claimColumns = claimColumnsHead + claimOperatorTree + claimColumnsTail + `
 const claimFrom = ` from claims c left join pending_task_deliveries d on d.claim_token = c.token`
 const claimSelect = claimColumns + claimFrom
 
+// The write may join an outer transaction, including one carrying worker
+// events. A successful savepoint alone cannot authorize a credential.
+func guardClaimCommit(ctx context.Context) {
+	if valid := runtime.HarnessRetirementFrom(ctx); valid != nil {
+		// A joined write's own deadline context ends with its savepoint.
+		// Use the committing transaction's lifetime and the original proof.
+		pg.CheckAtCommit(ctx, func(committing context.Context) error {
+			return runtime.CheckHarnessRetirement(runtime.WithHarnessRetirement(committing, valid))
+		})
+	}
+}
+
+// Unmarked rows retain their original session JSON. The handoff has no
+// boot authority and is never indexed as a credential.
+type storedSessionRun struct {
+	supervise.SessionRun
+	Handoff                *runtime.HarnessHandoff      `json:"prepared_handoff,omitempty"`
+	BoundHarness           *runtime.HarnessHandoff      `json:"bound_harness,omitempty"`
+	PendingEnrollment      *supervise.EnrollmentReceipt `json:"pending_enrollment,omitempty"`
+	OwnerRevision          string                       `json:"owner_revision,omitempty"`
+	EnrollmentCompensating bool                         `json:"enrollment_compensating,omitempty"`
+}
+
 func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
 	var over bool
 	var wrote error
 	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		guardClaimCommit(ctx)
 		over, wrote = s.putClaim(ctx, tx, c)
 		return wrote
 	}); err != nil {
@@ -235,9 +260,28 @@ func (p *architectFailurePublication) atLimit(count int) bool {
 	return count > 0 && count%p.limit == 0
 }
 
+type lockedOwnerKey struct{}
+
 func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim, oldEndIsDone bool) (over, stale bool, err error) {
 	if err := clearAtEpoch(ctx, tx, c); err != nil {
 		return false, false, err
+	}
+	row, err := lockedEnrollmentClaim(ctx, tx, c.Token)
+	missing := errors.Is(err, pgx.ErrNoRows)
+	if err != nil && !missing {
+		return false, false, err
+	}
+	if missing {
+		row = supervise.Claim{}
+	} else {
+		if supervise.NeedsSocketCheck(ctx, c) {
+			if err := supervise.CheckSocketWrite(ctx, c, row); err != nil {
+				return false, false, err
+			}
+		}
+		// A concurrent first insert cannot turn an absent-row read into
+		// permission to overwrite the winner of the insert race.
+		ctx = context.WithValue(ctx, lockedOwnerKey{}, true)
 	}
 	save := upsertClaimAndWork
 	if c.Issue != "" {
@@ -254,23 +298,40 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim, o
 	worker := s.queuesWorker(c)
 	failure := s.architectFailureAtLimit(c)
 	news := s.newsLookOf(c)
-	if !holders && !left && worker == nil && failure == nil && news == nil && c.Locator != nil && c.ProcessEndedAt().IsZero() {
-		over, err := save(ctx, tx, c)
-		return over, false, err
-	}
-	stored, err := lockedClaim(ctx, tx, c)
-	if err != nil {
-		return false, false, fmt.Errorf("put claim %s: %w", c.Token, err)
-	}
-	if staleProcessEnd(c, stored) {
-		if c.Generation < stored.generation && !oldEndIsDone {
-			return false, false, staleWriter(c, stored)
+	fast := !holders && !left && worker == nil && failure == nil && news == nil && c.Locator != nil && c.ProcessEndedAt().IsZero() && c.Generation >= row.Generation
+	var stored storedClaim
+	if !fast {
+		stored, err = lockedClaim(ctx, tx, c)
+		if err != nil {
+			return false, false, fmt.Errorf("put claim %s: %w", c.Token, err)
 		}
-		return stored.over, true, nil
+		// A completed process may report its stop again after a replacement.
+		// A delivery or socket write still needs its original owner.
+		staleEnd := staleProcessEnd(c, stored)
+		if oldEndIsDone && !supervise.NeedsSocketCheck(ctx, c) && runtime.HarnessRetirementFrom(ctx) == nil &&
+			(staleEnd && c.RunsNothing() || c.Generation < stored.generation && replaysPauseStop(ctx, c)) {
+			return stored.over, true, nil
+		}
+		if c.Generation < stored.generation {
+			return false, false, errors.Join(staleWriter(c, stored), runtime.ErrHarnessRetirementChanged)
+		}
+		if staleEnd {
+			return false, false, runtime.ErrHarnessRetirementChanged
+		}
+	}
+	committed, err := supervise.PrepareClaimOwner(ctx, &c, row)
+	if err != nil {
+		return false, false, err
 	}
 	over, err = save(ctx, tx, c)
 	if err != nil {
 		return false, false, err
+	}
+	if fast {
+		if committed != nil {
+			pg.OnCommitFirst(ctx, committed)
+		}
+		return over, false, nil
 	}
 	if failure != nil && stored.role == claim.RoleArchitect && !over {
 		if stored.launchFailures < c.Budgets.LaunchFailures && failure.atLimit(c.Budgets.LaunchFailures) {
@@ -308,6 +369,9 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim, o
 			return false, false, fmt.Errorf("put claim %s: %w", c.Token, err)
 		}
 		pg.OnCommit(ctx, func() { s.wakeLeftSessionRelease(c.Issue) })
+	}
+	if committed != nil {
+		pg.OnCommitFirst(ctx, committed)
 	}
 	return over, false, nil
 }
@@ -417,7 +481,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		}
 		endCause = encoded
 	}
-	sessionRun, err := json.Marshal(c.SessionRun)
+	sessionRun, err := json.Marshal(storedSessionRun{SessionRun: c.SessionRun, OwnerRevision: c.OwnerRevision, Handoff: c.Handoff, BoundHarness: c.BoundHarness})
 	if err != nil {
 		return false, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its session's run: %w", c.Token, err)
 	}
@@ -432,6 +496,12 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 			enrollmentIncarnation = &c.Enrollment.Incarnation
 		}
 	}
+	var retiringID, retiringIncarnation *string
+	if prior := c.RetiringEnrollment; prior != nil {
+		retiringID, retiringIncarnation = &prior.ID, &prior.Incarnation
+	}
+	receipt, attach := supervise.EnrollmentAttachment(ctx)
+	previousRegistration := supervise.PreviousRegistration(ctx, c)
 	delivered := c.DeliveredRows
 	if delivered == nil {
 		delivered = []int64{}
@@ -595,7 +665,12 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		end_kept_task = excluded.end_kept_task,
 		end_cause = excluded.end_cause,
 		release_stopped = excluded.release_stopped,
-		session_run = excluded.session_run,
+		session_run = case when claims.session_run ? 'pending_enrollment'
+			then excluded.session_run || jsonb_build_object('pending_enrollment', claims.session_run->'pending_enrollment')
+				|| case when claims.session_run ? 'enrollment_compensating'
+					then jsonb_build_object('enrollment_compensating', claims.session_run->'enrollment_compensating')
+					else '{}'::jsonb end
+			else excluded.session_run end,
 		handshake_entry = excluded.handshake_entry,
 		handshake_generation = excluded.handshake_generation,
 		handshake_queued_at = excluded.handshake_queued_at,
@@ -673,6 +748,18 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 			-- A claim follows its issue to another tree by this write too, so a changed tree alone is no sign of an older write.
 			and (claims.tree = excluded.tree or not exists (select 1 from issues i
 				where i.key = $4 and lower(i.project) = $2 and i.tree <> $3))
+		-- Older generations cannot write even when both identities match.
+		-- Within one generation a changed pair must name the exact prior
+		-- pair. Only an attachment that consumes its receipt may install one.
+		and $109::boolean and (claims.generation < excluded.generation
+		   or (claims.generation = excluded.generation
+		       and (claims.agent_secrets_enrollment is not distinct from excluded.agent_secrets_enrollment
+		            and claims.agent_secrets_enrollment_incarnation is not distinct from excluded.agent_secrets_enrollment_incarnation
+		            or (claims.agent_secrets_enrollment is not distinct from $105::text
+		                and claims.agent_secrets_enrollment_incarnation is not distinct from nullif($106::text, '')
+		                and (excluded.agent_secrets_enrollment is null or $107::boolean)))
+		       and (claims.agent_secrets_registered_incarnation is not distinct from excluded.agent_secrets_registered_incarnation
+		            or coalesce(claims.agent_secrets_registered_incarnation, '') = $108::text)))
 		returning claims.over`,
 		string(c.Token), c.Project, c.Tree, c.Issue, string(c.Role), int64(c.Generation), c.OperatorTree,
 		c.Session, c.SessionFile, locator, storedClaimState(c.State), c.Failure,
@@ -700,16 +787,36 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		answeredModel, startObligation, c.ProjectReleaseStopped, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration),
 		c.StoppedStartRow, c.NativeTaskStartBinding, c.BootRelaunchOwed, c.BootRelaunchCancelled, exhaustedAtOf(c),
 		c.ArchitectExitStreak, string(c.ArchitectExitStep), endCause,
+		retiringID, retiringIncarnation, attach, previousRegistration, ctx.Value(lockedOwnerKey{}) == true,
 	).Scan(&over)
 	if errors.Is(err, pgx.ErrNoRows) {
 		stored, err := lockedClaim(ctx, tx, c)
 		if err != nil {
 			return false, fmt.Errorf("put claim %s: %w", c.Token, err)
 		}
-		return false, staleWriter(c, stored)
+		if stored.generation > c.Generation || stored.tree != c.Tree {
+			return false, errors.Join(staleWriter(c, stored), runtime.ErrHarnessRetirementChanged)
+		}
+		return false, runtime.ErrHarnessRetirementChanged
 	}
 	if err != nil {
 		return false, fmt.Errorf("put claim %s: %w", c.Token, err)
+	}
+	if attach {
+		encoded, err := json.Marshal(receipt)
+		if err != nil {
+			return false, err
+		}
+		tag, err := tx.Exec(ctx, `update claims set session_run = session_run - 'pending_enrollment'
+			where token = $1 and session_run->'pending_enrollment' = $2::jsonb
+			and agent_secrets_enrollment = $3 and agent_secrets_enrollment_incarnation = $4`,
+			string(c.Token), encoded, c.Enrollment.ID, receipt.Incarnation)
+		if err != nil {
+			return false, err
+		}
+		if tag.RowsAffected() != 1 {
+			return false, runtime.ErrHarnessRetirementChanged
+		}
 	}
 	return over, nil
 }
@@ -1330,12 +1437,138 @@ func readClaimStartStop(ctx context.Context, tx pgx.Tx, query string, token clai
 	return stop, nil
 }
 
+func lockedEnrollmentClaim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, error) {
+	return scanClaim(tx.QueryRow(ctx, claimSelect+" where c.token = $1 for update of c", string(token)))
+}
+
+// WithSocketClaim orders one bounded secret publication against claim writers.
+// A joined transaction could expose an owner that has not committed. The
+// callback must not wait for a reply or call the broker.
+func (s *Store) WithSocketClaim(ctx context.Context, token claim.Token, use func(supervise.Claim) error) error {
+	if pg.CommitScoped(ctx) || use == nil {
+		return runtime.ErrTokenRefused
+	}
+	return TransactWith(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, tx pgx.Tx) error {
+		row, err := lockedEnrollmentClaim(ctx, tx, token)
+		if err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		return use(row)
+	})
+}
+
+// Coalesce concurrent cleanup of the same immutable attempt in this process.
+// The durable reservation survives a restart or an ambiguous delete reply.
+var settlingEnrollments sync.Map
+
+func (s *Store) EnrollmentReceipt(ctx context.Context, receipt supervise.EnrollmentReceipt, revoke func(context.Context, string) error) error {
+	if revoke == nil {
+		return s.updateEnrollment(ctx, receipt, nil, false)
+	}
+	if pg.CommitScoped(ctx) {
+		// Compensation must not run inside a caller's open transaction.
+		return runtime.ErrHarnessUnconfirmed
+	}
+	if _, busy := settlingEnrollments.LoadOrStore(receipt, struct{}{}); busy {
+		return runtime.ErrHarnessUnconfirmed
+	}
+	defer settlingEnrollments.Delete(receipt)
+	var id string
+	reserve := func(_ context.Context, created string) error {
+		id = created
+		return nil
+	}
+	if err := s.updateEnrollment(ctx, receipt, reserve, false); err != nil || id == "" {
+		return err
+	}
+	// No claim lock or open transaction crosses the remote call. The
+	// reservation prevents attaching this ID while the answer is uncertain.
+	if err := revoke(ctx, id); err != nil {
+		return err
+	}
+	return s.updateEnrollment(ctx, receipt, reserve, true)
+}
+
+func (s *Store) updateEnrollment(ctx context.Context, receipt supervise.EnrollmentReceipt, reserve func(context.Context, string) error, finish bool) error {
+	return TransactWith(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, tx pgx.Tx) error {
+		token := receipt.Claim
+		row, err := lockedEnrollmentClaim(ctx, tx, token)
+		if err != nil {
+			return err
+		}
+		var requested bool
+		var plan func(context.Context, string) error
+		if reserve != nil {
+			plan = func(ctx context.Context, id string) error {
+				requested = true
+				return reserve(ctx, id)
+			}
+		}
+		next, err := receipt.Next(ctx, row, plan)
+		if err != nil {
+			return err
+		}
+		if finish && (!row.EnrollmentCompensating || !requested) {
+			return runtime.ErrHarnessRetirementChanged
+		}
+		if requested && !finish {
+			if row.EnrollmentCompensating {
+				return nil
+			}
+			_, err = tx.Exec(ctx, `update claims set session_run = jsonb_set(session_run, '{enrollment_compensating}', 'true'::jsonb)
+				where token = $1`, string(token))
+			return err
+		}
+		if next == nil {
+			if row.PendingEnrollment == nil {
+				return nil
+			}
+			_, err = tx.Exec(ctx, `update claims set session_run = session_run - 'pending_enrollment' - 'enrollment_compensating' where token = $1`, string(token))
+			return err
+		}
+		if row.PendingEnrollment != nil && *row.PendingEnrollment == *next {
+			return nil
+		}
+		encoded, err := json.Marshal(next)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `update claims set session_run = jsonb_set(session_run, '{pending_enrollment}', $2::jsonb)
+			where token = $1`, string(token), encoded)
+		return err
+	})
+}
+
 func (s *Store) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	if supervise.AwaitingClaimCommit(ctx) {
+		return s.readAfterClaimWrite(ctx, token)
+	}
 	c, found, err := s.claimWhere(ctx, "c.token = $1", string(token))
 	if err != nil {
 		return supervise.Claim{}, false, fmt.Errorf("read claim %s: %w", token, err)
 	}
 	return c, found, nil
+}
+
+// Wait for the uncertain update, then start a separate READ COMMITTED
+// statement so registration, enrollment and any pending delivery agree.
+func (s *Store) readAfterClaimWrite(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	var row supervise.Claim
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := lockedClaim(ctx, tx, supervise.Claim{Token: token}); err != nil {
+			return err
+		}
+		var err error
+		row, err = scanClaim(tx.QueryRow(ctx, claimSelect+" where "+"c.token = $1", string(token)))
+		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return supervise.Claim{}, false, nil
+	}
+	return row, err == nil, err
 }
 
 func (s *Store) claimWhere(ctx context.Context, where string, arg any) (supervise.Claim, bool, error) {
@@ -1506,6 +1739,7 @@ func (s *Store) PutClaimAndDeliveryTx(ctx context.Context, tx pgx.Tx, c supervis
 
 // PutClaimAndDeliveryResultTx reports whether the delivery was written under the claim-row lock.
 func (s *Store) PutClaimAndDeliveryResultTx(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery) (over, delivered bool, err error) {
+	guardClaimCommit(ctx)
 	replay := replaysPauseStop(ctx, c)
 	over, stale, err := s.putClaimRow(ctx, tx, c, replay)
 	if err != nil {
@@ -1816,9 +2050,14 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			return supervise.Claim{}, fmt.Errorf("read claim %s: decode the cause of its last end: %w", token, err)
 		}
 	}
-	if err := json.Unmarshal(sessionRun, &c.SessionRun); err != nil {
+	var savedRun storedSessionRun
+	if err := json.Unmarshal(sessionRun, &savedRun); err != nil {
 		return supervise.Claim{}, fmt.Errorf("read claim %s: decode its session's run: %w", token, err)
 	}
+	c.SessionRun, c.Handoff = savedRun.SessionRun, savedRun.Handoff
+	c.BoundHarness = savedRun.BoundHarness
+	c.PendingEnrollment = savedRun.PendingEnrollment
+	c.OwnerRevision, c.EnrollmentCompensating = savedRun.OwnerRevision, savedRun.EnrollmentCompensating
 	c.LastTurnStart, c.LastTurnEnd, c.LastReady = orZero(turnStart), orZero(turnEnd), orZero(lastReady)
 	c.MessageMarkAt, c.SignOffMarkAt = orZero(messageMark), orZero(signOffMark)
 	c.LastDeathAt = causeTime(c.LastDeathCause, deathAt, deathDigest)

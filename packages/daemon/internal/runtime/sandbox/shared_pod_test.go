@@ -199,7 +199,20 @@ func TestReplacingALivePodNamesItBesideEveryOtherAnnotation(t *testing.T) {
 		return false, nil, nil
 	})
 
-	reviewerLoc := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
+	g.launcher(otherToken)
+	g.clearActions()
+	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+	if loc, err := g.r.Spawn(g.ctx, reviewer); !errors.Is(err, runtime.ErrSiblingInUse) || loc.Sandbox != nil || wrote.Load() || len(g.writes()) != 0 {
+		t.Fatalf("unrecorded live tester allowed replacement, locator %v, error %v, writes %d", loc.Sandbox, err, len(g.writes()))
+	}
+	if err := g.r.Stop(g.ctx, testerLoc); err != nil {
+		t.Fatal(err)
+	}
+	g.eventually("tester stopped on the original pod", func() bool {
+		state, ok := g.r.launchers.State(workerToken, testerLoc.Sandbox.PodUID)
+		return ok && state.Child == nil && state.LastExit != nil && state.LastExit.Generation == testerLoc.Sandbox.Generation
+	})
+	reviewerLoc := g.spawn(reviewer)
 	if reviewerLoc.Sandbox.PodUID == testerLoc.Sandbox.PodUID {
 		t.Fatalf("the reviewer's launch kept pod %s, whose reviewer Secret is gone", testerLoc.Sandbox.PodUID)
 	}

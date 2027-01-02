@@ -53,8 +53,8 @@ func (b *registrationBroker) registrations() []registration {
 
 type noEnrollments struct{}
 
-func (noEnrollments) Enroll(_ context.Context, e supervise.PodEnrollment) (string, error) {
-	return "enr-" + e.PodUID + "-" + e.Session, nil
+func (noEnrollments) Enroll(_ context.Context, e supervise.PodEnrollment) (supervise.EnrollmentResult, error) {
+	return supervise.EnrollmentResult{ID: "enr-" + e.PodUID + "-" + e.Session, Created: true}, nil
 }
 
 func (noEnrollments) Revoke(context.Context, string) error { return nil }
@@ -67,6 +67,7 @@ func newRegistrationHarness(t *testing.T, registrar supervise.Registrar) *harnes
 	t.Helper()
 	h := newHarness(t)
 	h.supervisor.deps.Secrets = noEnrollments{}
+	h.supervisor.deps.EnrollmentReceipt = h.store.EnrollmentReceipt
 	h.supervisor.deps.Registrar = registrar
 	return h
 }
@@ -105,9 +106,14 @@ func inPod(h *harness, token claim.Token, uid string, generation uint64, resume 
 
 func (h *harness) hello(token claim.Token, uid, thumbprint string) {
 	h.t.Helper()
+	h.admittedHello(token, uid, thumbprint, nil)
+}
+
+func (h *harness) admittedHello(token claim.Token, uid, thumbprint string, permit *runtime.HelloPermit) {
+	h.t.Helper()
 	m, _ := h.supervisor.Machine(token)
 	if err := m.Handle(h.ctx, supervise.StreamHello{
-		Claim: token, Generation: m.Claim().Generation,
+		Claim: token, Generation: m.Claim().Generation, Permit: permit,
 		AgentSecrets: &supervise.AgentSecretsIdentity{Thumbprint: thumbprint, PodToken: podToken(uid)},
 	}); err != nil {
 		h.t.Fatalf("the hello of %s: %v", token, err)
@@ -135,7 +141,13 @@ func runRole(h *harness, b *registrationBroker, role claim.Role, uid, session, t
 	inPod(h, token, uid, 1, false)
 	_, boot := h.launch("LEGION-840", role)
 	h.connected(token, uid)
-	h.hello(token, uid, thumbprint)
+	m, _ := h.supervisor.Machine(token)
+	valid, release, permit := h.tokens.BindHello(h.ctx, boot, token, m.Claim().Generation, func() {})
+	h.t.Cleanup(release)
+	if !valid() || permit == nil || !permit.Incumbent || !permit.Current() {
+		h.t.Fatal("the authenticated incumbent has no live socket permit")
+	}
+	h.admittedHello(token, uid, thumbprint, permit)
 	var run roleRun
 	count := func() int {
 		if b == nil {
@@ -162,6 +174,11 @@ func TestTheDaemonRegistersEachRoleSession(t *testing.T) {
 	broker := &registrationBroker{}
 	h := newRegistrationHarness(t, broker)
 	tester, omp := runRole(h, broker, claim.RoleTester, "pod-uid-tester", "ses_tester", "tp-tester")
+	stored, found, err := h.store.ReadClaim(h.ctx, tester)
+	if err != nil || !found || stored.Enrollment == nil || stored.PendingEnrollment != nil ||
+		stored.Locator == nil || stored.Enrollment.Incarnation != stored.Locator.Incarnation {
+		t.Fatal("the authenticated incumbent did not commit the exact receipt", err)
+	}
 	if omp.atHello != 0 || omp.atRegistration != 1 {
 		t.Errorf("the Oh My Pi role %s: %d registrations after its hello and %d once its registration was answered, want 0 and 1",
 			tester, omp.atHello, omp.atRegistration)

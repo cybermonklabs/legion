@@ -222,3 +222,24 @@ func StartArgv(stateHome string, generation uint64, plugins *runtime.PluginInsta
 	argv := []string{"/bin/sh", "-c", startScript(stateHome, generation, plugins, claudeDir, lockWait), startName, strconv.Itoa(len(setup))}
 	return append(append(argv, setup...), agent...)
 }
+
+// SelectedHarnessArgv starts the wrapper with a previously prepared executable.
+func SelectedHarnessArgv(stateHome string, generation uint64, plugins *runtime.PluginInstall, claudeDir string, setup, agent []string, lockWait int) []string {
+	script := "set -eu\n" +
+		"prepared_harness_fd=${LEGION_HARNESS_PREPARED_FD:?}\n" +
+		"unset LEGION_HARNESS_PREPARED_FD\n"
+	if claudeDir != "" {
+		script += "mkdir -p -- " + shellprefix.Literal(claudeDir) + "\n"
+	}
+	if plugins != nil {
+		script += installBlock(stateHome, generation, plugins, lockWait)
+	}
+	script += setupBlock
+	if claudeDir == "" {
+		script += "if [ \"${LEGION_HARNESS_RECORDED_OMP:-}\" != 1 ]; then\n" +
+			"  shift\n  set -- /opt/legion/lib/omp-runtime \"$@\"\nfi\n"
+	}
+	script += "export LEGION_HARNESS_PREPARED_FD=\"$prepared_harness_fd\"\nexec \"$@\"\n"
+	argv := []string{"/bin/sh", "-c", script, startName, strconv.Itoa(len(setup))}
+	return append(append(argv, setup...), agent...)
+}

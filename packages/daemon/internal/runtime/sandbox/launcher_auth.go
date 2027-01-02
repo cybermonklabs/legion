@@ -123,6 +123,12 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 		if subtle.ConstantTimeCompare(credential.hash[:], hash[:]) != 1 {
 			return nil, shimwire.LauncherHelloAck{}, "launcher token is not current"
 		}
+		if poolGuestSpec(view.pod.Spec) {
+			owner, err := r.warmRoleOwner(ctx, view.sandbox, credential.issue)
+			if err != nil || credential.podUID != hello.PodUID || firstAdoption(owner) && owner.Annotations[launcherImageAnnotation] != boundGuest+hello.PodUID {
+				return nil, shimwire.LauncherHelloAck{}, "launcher pod is not the assigned warm pod"
+			}
+		}
 		if credential.podUID != hello.PodUID {
 			switch err := r.bindAtHello(ctx, view.sandbox, view.pod, role, hash); {
 			case errors.Is(err, errTokenNotCurrent):
@@ -221,8 +227,16 @@ func credentialFromSecret(secret *corev1.Secret) launcherCredential {
 		issue: secret.Annotations[annotationIssue], hash: sha256.Sum256(secret.Data[LauncherTokenFile])}
 }
 
+func (r *Runtime) warmRoleOwner(ctx context.Context, s *sandbox, issue string) (*sandbox, error) {
+	current, err := r.assignedGuest(ctx, issue)
+	if err != nil || !current.ownsGuest(s, issue) || current.mode() != modeRunning || current.rebuildingGuest() {
+		return nil, errNotBindable
+	}
+	return current, nil
+}
+
 func bindable(s *sandbox, pod *corev1.Pod) bool {
-	return s.mode() != modeSuspended && pod.DeletionTimestamp == nil && !terminal(pod)
+	return s.mode() != modeSuspended && pod.DeletionTimestamp == nil && !terminal(pod) && !poolGuestSpec(pod.Spec)
 }
 
 func (r *Runtime) bindAtHello(ctx context.Context, s *sandbox, pod *corev1.Pod, role claim.Role, hash [sha256.Size]byte) error {
@@ -270,6 +284,18 @@ func (r *Runtime) bindCurrentPod(name string, sandboxUID, podUID types.UID, role
 	r.cacheLauncherCredential(v.sandbox, secret)
 	if subtle.ConstantTimeCompare(current.hash[:], hash[:]) != 1 {
 		return errTokenNotCurrent
+	}
+	if v.sandbox.Labels[labelIssue] != "" {
+		owner, err := r.issueSandbox(current.issue)
+		if err != nil || owner != name {
+			return errNotBindable
+		}
+		if v.sandbox.Labels[labelPool] == poolGuest {
+			assigned, err := r.warmRoleOwner(ctx, v.sandbox, current.issue)
+			if err != nil || firstAdoption(assigned) || assigned.issuedGuest() || poolGuestSpec(assigned.Spec.PodTemplate.Spec) {
+				return errNotBindable
+			}
+		}
 	}
 	var unbound []claim.Role
 	for _, each := range templateRoles(v.sandbox) {

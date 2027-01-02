@@ -20,14 +20,17 @@ type Hello struct {
 	Generation   uint64
 	AgentSecrets *AgentSecretsIdentity
 	TurnEnds     bool
+	Permit       *runtime.HelloPermit `json:"-"`
 }
 
 type TurnStart struct {
+	Permit     *runtime.HelloPermit `json:"-"`
 	Claim      claim.Token
 	DeliveryID string
 }
 
 type TurnEnd struct {
+	Permit     *runtime.HelloPermit `json:"-"`
 	Claim      claim.Token
 	Number     uint64
 	Generation uint64

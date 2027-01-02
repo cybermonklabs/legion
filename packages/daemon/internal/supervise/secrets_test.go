@@ -494,18 +494,20 @@ func TestAnExpiredTokenRefusalReadsTheTokenAgainAtTheNextObservation(t *testing.
 
 type nulIDEnroller struct{ *fakeEnroller }
 
-func (e nulIDEnroller) Enroll(ctx context.Context, p PodEnrollment) (string, error) {
-	id, err := e.fakeEnroller.Enroll(ctx, p)
+func (e nulIDEnroller) Enroll(ctx context.Context, p PodEnrollment) (EnrollmentResult, error) {
+	result, err := e.fakeEnroller.Enroll(ctx, p)
 	if err != nil {
-		return "", err
+		return result, err
 	}
-	return id + "\x00", nil
+	result.ID += "\x00"
+	return result, nil
 }
 
 func TestABrokerEnrollmentIDWithNULIsHeldAsTheStoreKeepsIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.deps.Secrets = nulIDEnroller{&fakeEnroller{now: h.clock.Now}}
+	h.deps.EnrollmentReceipt = h.store.recordEnrollment
 	h.start(h.store.load(h.token))
 	h.launch()
 	h.helloWithIdentity()

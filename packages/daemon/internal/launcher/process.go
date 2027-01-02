@@ -132,6 +132,9 @@ type pidGuard struct {
 	run map[int]bool
 	// began is the start time of each process.
 	began map[int]uint64
+
+	namespaceRoot string
+	openNamespace func(string) (*os.File, error)
 }
 
 func (g *pidGuard) start(cmd *exec.Cmd) (int, error) {

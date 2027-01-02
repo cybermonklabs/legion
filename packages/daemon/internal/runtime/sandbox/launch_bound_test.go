@@ -88,7 +88,7 @@ func TestALaunchTryThatRunsOutIsChargedAndTheNextTryRuns(t *testing.T) {
 	g.autoStart.Store(false)
 	g.r.launchBound = 500 * time.Millisecond
 	spec := workerSpec(t)
-	machine, _, _ := supervisedSandboxMachine(t, g, spec)
+	machine, store, _ := supervisedSandboxMachine(t, g, spec)
 	launched := make(chan error, 1)
 	go func() { launched <- machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}) }()
 
@@ -102,8 +102,11 @@ func TestALaunchTryThatRunsOutIsChargedAndTheNextTryRuns(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "the launch try's bound of 500ms ran out") {
 		t.Fatalf("the launch ended with %v, want the last try's error naming the bound", err)
 	}
-	if got := machine.Claim(); got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Generation != 3 {
-		t.Fatalf("claim after the launch = %s at generation %d with %d launch failures, want exhausted at 3 with 3", got.State, got.Generation, got.Budgets.LaunchFailures)
+	if got := machine.Claim(); got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Generation != 3 || got.Locator != nil {
+		t.Fatalf("after three timeouts got %s, generation %d, failures %d, locator %v", got.State, got.Generation, got.Budgets.LaunchFailures, got.Locator)
+	}
+	if got := store.claim; got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Generation != 3 || got.Locator != nil {
+		t.Fatalf("stored after three timeouts got %s, generation %d, failures %d, locator %v", got.State, got.Generation, got.Budgets.LaunchFailures, got.Locator)
 	}
 	if g.ctx.Err() != nil {
 		t.Fatalf("the caller's context ended with the tries: %v", g.ctx.Err())

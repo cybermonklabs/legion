@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -135,6 +137,9 @@ type claudeKeeper struct {
 	ordered               bool
 	transcript, sources   *keptFile
 	record, hostRecords   *keptFile
+	confirming            atomic.Bool
+	restoredSum           [sha256.Size]byte
+	rejected              *rejectedTranscript
 	appendRow, replaceRow rowWrite
 	fence                 *ompsessions.KeeperFence
 	claimFence            *ompsessions.KeeperFence
@@ -533,13 +538,19 @@ func (k *claudeKeeper) files() [4]*keptFile {
 }
 
 func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) error {
+	return k.openForStart(parent, conn, true)
+}
+
+func (k *claudeKeeper) openForStart(parent context.Context, conn *ompsessions.Conn, restore bool) error {
 	if k == nil {
 		closeSessions(conn)
 		return nil
 	}
-	if err := k.readLocals(); err != nil {
-		closeSessions(conn)
-		return fmt.Errorf("keep %s session %s: %w", k.program.name, k.session, err)
+	if restore {
+		if err := k.readLocals(); err != nil {
+			closeSessions(conn)
+			return fmt.Errorf("keep %s session %s: %w", k.program.name, k.session, err)
+		}
 	}
 	ctx, cancel := context.WithTimeout(parent, k.sessions.lookup.bound())
 	defer cancel()
@@ -547,6 +558,9 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 	ready := func(ctx context.Context, conn *ompsessions.Conn) error {
 		if err := k.ensureTables(ctx, conn); err != nil {
 			return err
+		}
+		if !restore {
+			return nil
 		}
 		err := k.acquire(ctx, conn)
 		if errors.Is(err, ompsessions.ErrStaleKeeper) || errors.Is(err, ompsessions.ErrKeeperFiles) {
@@ -579,6 +593,105 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 		k.claimed = nil
 		return nil
 	}
+	if !restore {
+		return k.checkRestoreForStart(ctx)
+	}
+	return k.restoreForStart(ctx)
+}
+
+func (k *claudeKeeper) checkRestoreForStart(ctx context.Context) error {
+	if k.transcript.path == "" {
+		return nil
+	}
+	restoreTranscript := false
+	for _, f := range k.files() {
+		if f.path == "" {
+			continue
+		}
+		if f.list {
+			if err := k.checkListForStart(ctx, f.path); err != nil {
+				return fmt.Errorf("session %s source list %s: %w", k.session, f.path, err)
+			}
+			continue
+		}
+		row, found, err := ompsessions.Read(ctx, k.conn, f.path)
+		if err != nil {
+			return fmt.Errorf("keep Claude Code session %s: read %s before replacement: %w", k.session, f.path, err)
+		}
+		if f == k.transcript && k.confirming.Load() {
+			if !found || blank(row) {
+				return shimwire.SessionGone
+			}
+			if err := k.checkMessages(ctx, bytes.NewReader(row)); err != nil {
+				return err
+			}
+			if k.rejected != nil && sha256.Sum256(row) != k.rejected.original {
+				return errors.New("the recorded Claude Code session changed since the failed start")
+			}
+		}
+		if !found {
+			continue
+		}
+		replace, extends, err := restoresFile(f.path, row)
+		if err == nil && !extends && f == k.transcript && k.confirming.Load() && k.rejected == nil {
+			err = errors.New("the local Claude Code transcript differs from the recorded session")
+		}
+		if err == nil && replace {
+			err = checkRestoreDirectory(filepath.Dir(f.path), true)
+		}
+		if err != nil {
+			return fmt.Errorf("keep Claude Code session %s: restore %s before replacement: %w", k.session, f.path, err)
+		}
+		if f == k.transcript {
+			restoreTranscript = replace
+		}
+	}
+	marker := k.transcript.path + SavedMarkerSuffix
+	info, err := os.Lstat(marker)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		err = checkRestoreDirectory(filepath.Dir(marker), restoreTranscript)
+	case err == nil && !info.Mode().IsRegular():
+		err = fmt.Errorf("is a %s", rolefile.Kind(info.Mode()))
+	case err == nil:
+		err = unix.Access(marker, unix.W_OK)
+	}
+	if err != nil {
+		return fmt.Errorf("keep Claude Code session %s: check saved marker %s before replacement: %w", k.session, marker, err)
+	}
+	return nil
+}
+
+func checkRestoreDirectory(dir string, create bool) error {
+	for {
+		info, err := os.Stat(dir)
+		switch {
+		case err == nil && info.IsDir():
+			if err := unix.Access(dir, unix.W_OK|unix.X_OK); err != nil {
+				return fmt.Errorf("write in %s: %w", dir, err)
+			}
+			return nil
+		case err == nil:
+			return fmt.Errorf("%s is not a directory", dir)
+		case !create || !errors.Is(err, os.ErrNotExist):
+			return err
+		}
+		if _, linkErr := os.Lstat(dir); linkErr == nil {
+			return err
+		} else if !errors.Is(linkErr, os.ErrNotExist) {
+			return linkErr
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return err
+		}
+		dir = parent
+	}
+}
+
+func (k *claudeKeeper) restoreForStart(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, k.sessions.lookup.bound())
+	defer cancel()
 	if k.fence == nil && k.transcript.path == "" {
 		return nil
 	}
@@ -662,11 +775,28 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 	if f.list {
 		return k.restoreList(f, row)
 	}
-	if f == k.transcript && k.resumes && blank(row.Content) {
+	confirm := f == k.transcript && k.confirming.Load()
+	if f == k.transcript && (k.resumes || confirm) && blank(row.Content) {
 		return shimwire.SessionGone
 	}
 	if !ok {
 		return nil
+	}
+	if confirm {
+		if err := k.checkMessages(ctx, bytes.NewReader(row.Content)); err != nil {
+			return err
+		}
+		k.restoredSum = sha256.Sum256(row.Content)
+		if rejected := k.rejected; rejected != nil {
+			original := k.restoredSum
+			if k.fenced() && bytes.HasSuffix(row.Content, []byte{'\n'}) {
+				original = sha256.Sum256(row.Content[:len(row.Content)-1])
+			}
+			if err := rejected.restore(f.path, row.Content, original); err != nil {
+				return err
+			}
+			k.rejected = nil
+		}
 	}
 	f.saved = int64(len(row.Content))
 	if _, err := rolefile.StatFile(f.path); f == k.transcript && k.ordered && blank(row.Content) && errors.Is(err, os.ErrNotExist) {
@@ -683,6 +813,9 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 	case missing && f == k.record && string(bytes.TrimRight(row.Content, "\n")) == ompsessions.KeeperEmptyPhase:
 		return nil
 	case missing || !bytes.HasPrefix(local, row.Content):
+		if confirm && !bytes.HasPrefix(row.Content, local) {
+			return errors.New("the local Claude Code transcript differs from the recorded session")
+		}
 		rest, agrees := f.behind(row.Content, local)
 		if !agrees {
 			if k.fence == nil {
@@ -698,7 +831,7 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 				f.path, len(local), stamp(written), len(row.Content), stamp(row.Written), taken)
 			if localWins {
 				if whole := f.complete(local); len(whole) < len(local) {
-					return writeRestored(f.path, whole, nil)
+					return writeRestored(f.path, whole, local, false)
 				}
 				return nil
 			}
@@ -711,13 +844,30 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 				return err
 			}
 		}
-		if err := writeRestored(f.path, row.Content, rest); err != nil {
+		if err := writeRestored(f.path, slices.Concat(row.Content, rest), local, missing); err != nil {
 			return err
 		}
 	}
-	info, err := rolefile.StatFile(f.path)
+	file, err := openJournalFile(f.path, unix.O_RDONLY)
 	if err != nil {
 		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if confirm && (!info.Mode().IsRegular() || info.Size() != f.saved) {
+		return errors.New("the local Claude Code transcript has unrecorded changes")
+	}
+	if confirm {
+		sum, err := transcriptSum(file, f.saved)
+		if err != nil {
+			return err
+		}
+		if sum != k.restoredSum {
+			return errors.New("the local Claude Code transcript changed during restore")
+		}
 	}
 	f.extends, f.confirmed = true, confirmedPrefix{}
 	f.source, f.tail, f.digest = f.saved, lastWindow(row.Content), digestOf(row.Content)
@@ -757,6 +907,9 @@ func (k *claudeKeeper) readLocals() error {
 }
 
 func (k *claudeKeeper) unsaved(path string, row []byte) ([]byte, time.Time) {
+	if path == k.transcript.path && k.confirming.Load() {
+		return nil, time.Time{}
+	}
 	local, there := k.locals[path]
 	if !there || local.err != nil {
 		return nil, time.Time{}
@@ -804,6 +957,20 @@ func (f *keptFile) behind(row, local []byte) (rest []byte, agrees bool) {
 
 func (f *keptFile) holdsRecords() bool {
 	return f.grows && f.extends && (f.source > int64(len(f.tail)) || !blank(f.tail))
+}
+
+func restoresFile(path string, row []byte) (replace, extends bool, err error) {
+	local, _, err := readHead(path, int64(len(row))+1)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return true, true, nil
+	case err != nil:
+		return false, false, err
+	case len(local) < len(row) && bytes.HasPrefix(row, local):
+		return true, true, nil
+	default:
+		return false, bytes.HasPrefix(local, row), nil
+	}
 }
 
 func (k *claudeKeeper) run() {
@@ -867,7 +1034,168 @@ func (k *claudeKeeper) close() {
 	closeSessions(k.conn)
 }
 
+type rejectedTranscript struct {
+	file     os.FileInfo
+	original [sha256.Size]byte
+	written  [sha256.Size]byte
+}
+
+func transcriptSum(file *os.File, size int64) (sum [sha256.Size]byte, err error) {
+	hash := sha256.New()
+	if _, err := io.CopyN(hash, io.NewSectionReader(file, 0, size), size); err != nil {
+		return sum, err
+	}
+	copy(sum[:], hash.Sum(nil))
+	return sum, nil
+}
+
+func (k *claudeKeeper) stoppedTranscript() *rejectedTranscript {
+	r := k.rejected
+	f := k.transcript
+	if r == nil && (!k.confirming.Load() || !f.extends || f.saved <= 0) {
+		return nil
+	}
+	file, err := openJournalFile(f.path, unix.O_RDONLY)
+	if err != nil {
+		return r
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return r
+	}
+	// A child can exit before readiness. Only claim an append to the exact
+	// file and prefix we restored. The retry also checks the final bytes.
+	length, expected, original := f.saved, k.restoredSum, k.restoredSum
+	if r != nil {
+		if !os.SameFile(r.file, info) {
+			return r
+		}
+		length, expected, original = r.file.Size(), r.written, r.original
+	} else if dev, ino := fileID(info); dev != f.dev || ino != f.ino {
+		return nil
+	}
+	if info.Size() <= length {
+		return r
+	}
+	if prefix, err := transcriptSum(file, length); err != nil || prefix != expected {
+		return r
+	}
+	sum, err := transcriptSum(file, info.Size())
+	if err != nil {
+		return r
+	}
+	return &rejectedTranscript{file: info, original: original, written: sum}
+}
+
+func (r *rejectedTranscript) restore(path string, row []byte, original [sha256.Size]byte) error {
+	if original != r.original {
+		return errors.New("the recorded Claude Code session changed since the failed start")
+	}
+	parent, name, err := rolefile.Walk(path)
+	if err != nil {
+		return err
+	}
+	defer rolefile.CloseWalked(parent)
+	file, err := rolefile.OpenRegular(parent, name, path, unix.O_RDONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !os.SameFile(r.file, info) || r.file.Size() != info.Size() {
+		return errors.New("the rejected transcript was replaced or resized")
+	}
+	sum, err := transcriptSum(file, info.Size())
+	if err != nil || sum != r.written {
+		return errors.New("the rejected transcript was changed")
+	}
+	archive := ".legion-rejected-" + randomID()
+	if err := rolefile.RenameNoReplace(parent, name, archive); err != nil {
+		return err
+	}
+	moved, err := rolefile.OpenRegular(parent, archive, archive, unix.O_RDONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer moved.Close()
+	if held, err := moved.Stat(); err != nil || !os.SameFile(info, held) {
+		return fmt.Errorf("the transcript changed during recovery; preserved at %s", archive)
+	}
+	return installRestored(parent, name, row, true)
+}
+
+func (k *claudeKeeper) confirmResume(ctx context.Context) error {
+	f := k.transcript
+	file, err := openJournalFile(f.path, unix.O_RDONLY)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	dev, ino := fileID(info)
+	if !f.extends || dev != f.dev || ino != f.ino {
+		return errors.New("the Claude Code transcript changed during resume")
+	}
+	err = k.checkMessages(ctx, io.LimitReader(file, info.Size()))
+	if err == nil && info.Size() < f.saved {
+		err = errors.New("the Claude Code transcript was shortened during resume")
+	}
+	if err == nil {
+		sum, readErr := transcriptSum(file, f.saved)
+		if readErr != nil {
+			return readErr
+		}
+		if sum != k.restoredSum {
+			err = errors.New("the recorded messages in the Claude Code transcript changed during resume")
+		}
+	}
+	if err != nil {
+		if sum, readErr := transcriptSum(file, info.Size()); readErr == nil && sum != k.restoredSum {
+			k.rejected = &rejectedTranscript{file: info, original: k.restoredSum, written: sum}
+		}
+		return err
+	}
+	k.confirming.Store(false)
+	return nil
+}
+
+func (k *claudeKeeper) checkMessages(ctx context.Context, reader io.Reader) error {
+	decoder := json.NewDecoder(reader)
+	found := false
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var entry struct {
+			Type      string `json:"type"`
+			SessionID string `json:"sessionId"`
+		}
+		if err := decoder.Decode(&entry); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return fmt.Errorf("read the resumed Claude Code transcript: %w", err)
+		}
+		if entry.Type == "user" || entry.Type == "assistant" {
+			if entry.SessionID != k.session {
+				return errors.New("the Claude Code transcript contains messages from a different session")
+			}
+			found = true
+		}
+	}
+	if !found {
+		return errors.New("the Claude Code transcript has no messages for the recorded session")
+	}
+	return nil
+}
+
 func (k *claudeKeeper) save(ctx context.Context) {
+	if k.confirming.Load() {
+		return
+	}
 	k.missed = nil
 	k.saveAll(ctx)
 	if k.stale {
@@ -1055,7 +1383,7 @@ func (k *claudeKeeper) saveFile(ctx context.Context, f *keptFile) error {
 }
 
 func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile) error {
-	file, err := rolefile.OpenFile(f.path, unix.O_RDONLY, 0)
+	file, err := openJournalFile(f.path, unix.O_RDONLY)
 	if errors.Is(err, os.ErrNotExist) {
 		return k.saveSources(ctx, f)
 	}
@@ -1235,51 +1563,75 @@ func (k *claudeKeeper) logf(format string, args ...any) {
 	}
 }
 
+func openJournalFile(path string, flags int) (*os.File, error) {
+	return rolefile.OpenFile(path, flags, 0o600)
+}
+
 func writeMarker(transcript string) error {
 	path := transcript + SavedMarkerSuffix
-	marker, err := rolefile.OpenFile(path, unix.O_WRONLY|unix.O_CREAT, 0o600)
+	marker, err := openJournalFile(path, unix.O_WRONLY|unix.O_CREAT)
 	if err != nil {
 		return err
 	}
 	return marker.Close()
 }
 
-func writeRestored(path string, row, rest []byte) error {
+func writeRestored(path string, content, expected []byte, missing bool) error {
+	parent, name, err := restoreParent(path)
+	if err != nil {
+		return err
+	}
+	defer rolefile.CloseWalked(parent)
+	if missing {
+		return installRestored(parent, name, content, true)
+	}
+	existing, err := rolefile.OpenRegular(parent, name, path, unix.O_RDONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer existing.Close()
+	partial, err := io.ReadAll(io.LimitReader(existing, int64(len(expected))+1))
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(partial, expected) {
+		return errors.New("the transcript changed before restore")
+	}
+	return installRestored(parent, name, content, false)
+}
+
+func restoreParent(path string) (int, string, error) {
 	if err := rolefile.MakeDirectories(filepath.Dir(path), 0o700); err != nil {
-		return err
+		return -1, "", err
 	}
-	dirfd, name, err := rolefile.Walk(path)
+	return rolefile.Walk(path)
+}
+
+func installRestored(parent int, name string, content []byte, exclusive bool) error {
+	temp := ".legion-restore-" + randomID()
+	staged, err := rolefile.OpenRegular(parent, temp, temp, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
-	defer rolefile.CloseWalked(dirfd)
-	staged, err := rolefile.CreateTemp(dirfd, filepath.Dir(path), ".legion-restore-")
-	if err != nil {
-		return err
-	}
-	temporary := filepath.Base(staged.Name())
-	if _, err = staged.Write(row); err == nil {
-		_, err = staged.Write(rest)
-	}
-	if err == nil {
+	if _, err = staged.Write(content); err == nil {
 		err = staged.Sync()
 	}
 	if closeErr := staged.Close(); err == nil {
 		err = closeErr
 	}
-	if err == nil {
-		if err = unix.Renameat(dirfd, temporary, dirfd, name); err != nil {
-			err = &os.LinkError{Op: "rename", Old: staged.Name(), New: path, Err: err}
-		}
+	if err == nil && exclusive {
+		err = unix.Linkat(parent, temp, parent, name, 0)
+	} else if err == nil {
+		err = unix.Renameat(parent, temp, parent, name)
 	}
-	if err != nil {
-		_ = rolefile.Unlinkat(dirfd, temporary, 0)
+	if err != nil || exclusive {
+		_ = rolefile.Unlinkat(parent, temp, 0)
 	}
 	return err
 }
 
 func readHead(path string, limit int64) (head []byte, written time.Time, err error) {
-	file, err := rolefile.OpenFile(path, unix.O_RDONLY, 0)
+	file, err := openJournalFile(path, unix.O_RDONLY)
 	if err != nil {
 		return nil, time.Time{}, err
 	}

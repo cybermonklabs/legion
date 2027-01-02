@@ -38,6 +38,8 @@ type Grant struct {
 	generation     uint64
 }
 
+func (g Grant) ControllerGeneration() uint64 { return g.generation }
+
 type Grants struct {
 	now func() time.Time
 

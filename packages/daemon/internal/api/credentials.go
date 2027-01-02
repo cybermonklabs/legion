@@ -286,6 +286,14 @@ func (s *server) redeem(w http.ResponseWriter, r *http.Request, id string) (cred
 		return credential.Grant{}, false
 	}
 	if grant.Controller {
+		if s.controllerLaunched && !grant.Operator {
+			stored, found, err := s.controller.Controller(r.Context(), s.project)
+			if err != nil || !found || !stored.Registered() || stored.Generation != grant.ControllerGeneration() ||
+				string(stored.Session) != grant.Session || !s.servingController(stored) {
+				s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
+				return credential.Grant{}, false
+			}
+		}
 		return grant, true
 	}
 	held, holds := s.claimHolds(grant)

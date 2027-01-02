@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1928,6 +1929,454 @@ func TestProbeNameIsTheProjectAndTheImage(t *testing.T) {
 	longRun := probeName(strings.Repeat("widgets", 12), testDigestHex, "0a1b2c3d")
 	if len(longRun) > maxNameLength || !strings.HasPrefix(longRun, "legion-probe-widgetswidgets") || !strings.HasSuffix(longRun, "-1d10089a0000-0a1b2c3d") {
 		t.Errorf("probeName of a long project with a run = %q (%d characters), want a DNS label ending in the digest and the run", longRun, len(longRun))
+	}
+}
+
+func TestACompatibleWorkerMustCheckTheSelectedExecutable(t *testing.T) {
+	t.Parallel()
+	fixture, err := os.ReadFile(filepath.Join("testdata", "probe", "boot-run-before-the-boot-signal.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		log      string
+		contract int
+	}{
+		{"before boot signal", string(fixture), 256},
+		{"same version without executable identity", okLine(api.DaemonAPIVersion()), api.DaemonAPIVersion()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := probeOptions(t)
+			p.Contract = tc.contract
+			if err := newProbeRig(t, nil, asProber()).succeeds(tc.log).probe(p); err != nil {
+				t.Fatalf("default client on a compatible worker: %v", err)
+			}
+			g := newProbeRig(t, nil, asProber(), withOptions(func(o *Options) {
+				o.Pod.Env = map[string]string{
+					"LEGION_HARNESS_OMP_VERSION": "18.18.6",
+					"LEGION_HARNESS_OMP_SHA256":  strings.Repeat("a", 64),
+				}
+			})).succeeds(tc.log)
+			if err := g.probe(p); err == nil || !strings.Contains(err.Error(), "selected client") || g.creates.Load() != 1 {
+				t.Fatalf("a compatible default report must refuse the selected build, got %v after %d creates", err, g.creates.Load())
+			}
+		})
+	}
+}
+
+func TestEachWorkerMustConfirmExactlyItsSelectedClients(t *testing.T) {
+	t.Parallel()
+	omp := "omp@18.18.6:" + strings.Repeat("a", 64)
+	claude := "claude@2.1.311:" + strings.Repeat("b", 64)
+	both := omp + "," + claude
+	legacy := okLine(3)
+	checked := func(clients string) string {
+		return strings.Replace(legacy, " daemon-api-version=", " checked-clients="+clients+" daemon-api-version=", 1)
+	}
+	good := checked(both)
+	for _, tc := range []struct {
+		name, selection, first, second string
+		refuse                         int
+	}{
+		{"omp", "omp", checked(omp), checked(omp), 0},
+		{"claude", "claude", checked(claude), checked(claude), 0},
+		{"both", "both", good, good, 0},
+		{"unrequested", "", checked(omp), legacy, 1},
+		{"different client", "claude", checked(omp), checked(claude), 1},
+		{"unrelated line", "omp", "checked-clients=" + omp + "\n" + legacy, checked(omp), 1},
+		{"wrong version", "both", checked(strings.Replace(both, "2.1.311", "2.1.312", 1)), good, 1},
+		{"wrong build", "both", checked(strings.Replace(both, ":a", ":c", 1)), good, 1},
+		{"duplicate client", "both", checked(both + "," + omp), good, 1},
+		{"duplicate mark", "both", checked(both + " checked-clients=" + both), good, 1},
+		{"two successes", "both", legacy + "\n" + good, good, 1},
+		{"contradictory version", "both", strings.Replace(good, "omp/18.18.6", "omp/18.18.7", 1), good, 1},
+		{"second image predates check", "both", good, legacy, 2},
+		{"second image omitted claude", "both", good, checked(omp), 2},
+		{"second image changed claude build", "both", good, checked(strings.Replace(both, ":b", ":d", 1)), 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newProbeRig(t, nil, withOptions(func(o *Options) {
+				vm := testMicroVM()
+				vm.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: testWorkDiskWorkerImage}
+				o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: vm}
+				o.Pod.Env = map[string]string{}
+				if tc.selection == "omp" || tc.selection == "both" {
+					o.Pod.Env["LEGION_HARNESS_OMP_VERSION"] = "18.18.6"
+					o.Pod.Env["LEGION_HARNESS_OMP_SHA256"] = strings.Repeat("a", 64)
+				}
+				if tc.selection == "claude" || tc.selection == "both" {
+					o.Pod.Env["LEGION_HARNESS_CLAUDE_VERSION"] = "2.1.311"
+					o.Pod.Env["LEGION_HARNESS_CLAUDE_SHA256"] = strings.Repeat("b", 64)
+				}
+			})).succeeds(tc.first)
+			g.with(func() {
+				finish := g.finish
+				g.finish = func(pod *corev1.Pod) {
+					if g.creates.Load() == 2 {
+						g.with(func() { g.log = tc.second })
+					}
+					finish(pod)
+				}
+			})
+			err := g.probe(probeOptions(t))
+			if tc.refuse == 0 {
+				if err != nil || g.creates.Load() != 2 {
+					t.Fatalf("wanted both images to pass, got %v after %d creates", err, g.creates.Load())
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "selected client") || int(g.creates.Load()) != tc.refuse {
+				t.Fatalf("wanted image %d to fail its client check, got %v after %d creates", tc.refuse, err, g.creates.Load())
+			}
+		})
+	}
+}
+
+func TestProbeBindsSelectedClientsToTheSingleResultRecord(t *testing.T) {
+	t.Parallel()
+	o := testOptions()
+	o.Pod.Env = map[string]string{
+		"LEGION_HARNESS_CLAUDE_VERSION": "2.1.311",
+		"LEGION_HARNESS_CLAUDE_SHA256":  strings.Repeat("b", 64),
+	}
+	r, err := configure(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := probeOptions(t)
+	p.harnesses, err = r.harnessEnvironment()
+	if err != nil || len(p.harnesses) == 0 {
+		t.Fatalf("selection missing, error %v", err)
+	}
+	p.Contract = 3
+	p.image = testImage
+	pod := &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodSucceeded, ContainerStatuses: []corev1.ContainerStatus{terminated(probeContainer, 0, "Completed")}}}
+	client := bootprobe.CheckedClient("claude", "2.1.311", strings.Repeat("b", 64))
+	mark := bootprobe.ClientMark([]string{client})
+	recordWithVersion := func(version string, marks ...string) string {
+		return bootprobe.OKLine("/usr/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, bootprobe.ModelFallbackOff, version, bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken, marks...)
+	}
+	record := func(marks ...string) string { return recordWithVersion("1.0.0", marks...) }
+	both := record(bootprobe.VwsdRunnableMark, mark)
+	parsed, err := bootprobe.ParseResult(both)
+	if err != nil || !parsed.VwsdRunnable || parsed.CheckedClients != client || parsed.Contract != p.Contract {
+		t.Fatalf("incomplete combined proof, error %v", err)
+	}
+	for _, tc := range []struct {
+		name, evidence string
+		pass           bool
+	}{
+		{"selected", record(mark), true},
+		{"with virtual workspace", both, true},
+		{"missing", record(), false},
+		{"wrong digest", record(mark + "0"), false},
+		{"duplicate identity", record(bootprobe.ClientMark([]string{client, client})), false},
+		{"duplicate field", record(mark, mark), false},
+		{"empty field", record(bootprobe.ClientMark(nil)), false},
+		{"conflicting results", both + "\n" + record(), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			outcome := r.judge("probe", "image", pod, probeTranscript{evidence: tc.evidence, tail: both}, nil, p)
+			if outcome.Passed != tc.pass || (!tc.pass && outcome.Refusal == nil) {
+				t.Fatalf("unexpected client evidence decision for %s", tc.name)
+			}
+		})
+	}
+	const release = "19.9.0-sami.20270101-113110"
+	o.Pod.Env["LEGION_HARNESS_OMP_VERSION"] = release
+	o.Pod.Env["LEGION_HARNESS_OMP_SHA256"] = strings.Repeat("a", 64)
+	paired, err := configure(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.harnesses, err = paired.harnessEnvironment()
+	if err != nil || len(p.harnesses) != 4 {
+		t.Fatalf("expected two selected clients, error %v", err)
+	}
+	bootInput := p
+	bootInput.CommandBudget = 2 * time.Minute
+	manifest := paired.probeManifest(probeSandboxName, bootInput, time.Now())
+	worker := containerNamed(t, manifest.Spec.PodTemplate.Spec, probeContainer)
+	bootEnv := envOf(worker)
+	if bootEnv[bootprobe.ImageProbeRunVariable] != bootprobe.ImageProbeRunBoot {
+		t.Fatal("paired worker command is missing the boot marker")
+	}
+	for _, entry := range p.harnesses {
+		if entry.Value == "" || bootEnv[entry.Name] != entry.Value {
+			t.Fatalf("paired boot command lost %s", entry.Name)
+		}
+	}
+	wantCommand := []string{paired.tools.Legion, "probe-image", "--daemon-api-version", "3", "--plugin-root", legionPlugin, "--envoy-plugin-root", envoyPlugin, "--pod-safety"}
+	wantCommand = append(wantCommand, "--probe-budget", bootInput.CommandBudget.String())
+	if paired.mountsProviders() {
+		wantCommand = append(wantCommand, "--provider-env-dir", ProvidersDir)
+	}
+	wantCommand = append(wantCommand, "--role-references", testRoleReferencesJSON, "--role-namespaces", RoleProbeDir)
+	if !slices.Equal(slices.Concat(worker.Command, worker.Args), wantCommand) {
+		t.Fatal("paired boot invocation differs from the complete expected command")
+	}
+	capabilitySkip := func(c *corev1.Container) string {
+		for _, arg := range slices.Concat(c.Command, c.Args) {
+			flag, _, _ := strings.Cut(arg, "=")
+			if flag == "--skip-agent-models" || flag == "--skip-browser" {
+				return flag
+			}
+		}
+		return ""
+	}
+	for _, flag := range []string{"--skip-agent-models", "--skip-browser"} {
+		for _, arg := range []string{flag, flag + "=true"} {
+			altered := worker.DeepCopy()
+			altered.Args = append(altered.Args, arg)
+			if capabilitySkip(altered) != flag {
+				t.Fatalf("missed %s appended to paired boot arguments", arg)
+			}
+		}
+	}
+	if flag := capabilitySkip(worker.DeepCopy()); flag != "" {
+		t.Fatalf("paired boot invocation contains %s", flag)
+	}
+	omp := bootprobe.CheckedClient("omp", release, strings.Repeat("a", 64))
+	pairedRecord := func(marks ...string) string { return recordWithVersion("omp/"+release, marks...) }
+	complete := pairedRecord(bootprobe.VwsdRunnableMark, bootprobe.ClientMark([]string{omp, client}))
+	for _, reported := range []string{"omp/18.18.6", "omp/19.9.0"} {
+		crossed := recordWithVersion(reported, bootprobe.VwsdRunnableMark, bootprobe.ClientMark([]string{omp, client}))
+		outcome := paired.judge("probe", "image", pod, probeTranscript{evidence: crossed, tail: complete}, nil, p)
+		if outcome.Passed || outcome.Refusal == nil {
+			t.Fatal("accepted mismatched selected OMP release")
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		clients []string
+		pass    bool
+	}{
+		{"both selected", []string{omp, client}, true},
+		{"missing OMP", []string{client}, false},
+		{"missing Claude", []string{omp}, false},
+		{"reversed", []string{client, omp}, false},
+		{"wrong OMP digest", []string{bootprobe.CheckedClient("omp", release, strings.Repeat("b", 64)), client}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			evidence := pairedRecord(bootprobe.VwsdRunnableMark, bootprobe.ClientMark(tc.clients))
+			outcome := paired.judge("probe", "image", pod, probeTranscript{evidence: evidence, tail: complete}, nil, p)
+			if outcome.Passed != tc.pass || !tc.pass && outcome.Refusal == nil {
+				t.Fatalf("unexpected two-client verdict for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestOnlySelectedProbeVerdictsRequireClientEvidence(t *testing.T) {
+	t.Parallel()
+	for _, selected := range []bool{false, true} {
+		o := testOptions()
+		if selected {
+			o.Pod.Env = map[string]string{
+				"LEGION_HARNESS_CLAUDE_VERSION": "2.1.311",
+				"LEGION_HARNESS_CLAUDE_SHA256":  strings.Repeat("b", 64),
+			}
+		}
+		r, err := configure(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := probeOptions(t)
+		got, err := r.ProbeInputDigest(p)
+		if err != nil || got == "" {
+			t.Fatalf("probe digest = %q, %v", got, err)
+		}
+		p.CommandBudget = p.commandBudget()
+		p.harnesses, err = r.harnessEnvironment()
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacy, err := json.Marshal(struct {
+			Pod                podTemplate
+			PaneNATSUser       string
+			RequireSessionID   bool
+			RequireResumeInCWD bool
+		}{
+			Pod:              r.probeManifest("", p, time.Time{}).Spec.PodTemplate,
+			PaneNATSUser:     r.natsUser,
+			RequireSessionID: r.agentSecrets != nil && r.agentSecrets.ExchangeAudience != "",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if same := got == fmt.Sprintf("%x", sha256.Sum256(legacy)); same == selected {
+			t.Fatalf("selected=%t reused the pre-evidence verdict=%t", selected, same)
+		}
+	}
+}
+
+func TestProbeUsesTheSameClientSelectionForEveryImageAndItsVerdict(t *testing.T) {
+	t.Parallel()
+	const version, digest = "LEGION_HARNESS_OMP_VERSION", "LEGION_HARNESS_OMP_SHA256"
+	const cache = "LEGION_HARNESS_CACHE_URL"
+	const endpoint = "http://cache.example"
+	selection := map[string]string{
+		version: "18.1.0", digest: strings.Repeat("a", 64),
+		"LEGION_HARNESS_CLAUDE_VERSION": "2.1.311", "LEGION_HARNESS_CLAUDE_SHA256": strings.Repeat("b", 64),
+	}
+	file := filepath.Join(t.TempDir(), "selection.json")
+	write := func() {
+		t.Helper()
+		data, err := json.Marshal(selection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	options := func(o *Options) {
+		vm := testMicroVM()
+		vm.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: testWorkDiskWorkerImage}
+		o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: vm}
+		o.Pod.Env = map[string]string{cache: endpoint}
+	}
+	p := probeOptions(t)
+	direct := func(values map[string]string) string {
+		t.Helper()
+		o := testOptions()
+		options(&o)
+		for name, value := range values {
+			o.Pod.Env[name] = value
+		}
+		r, err := configure(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fingerprint, err := r.ProbeInputDigest(p)
+		if err != nil || fingerprint == "" {
+			t.Fatalf("fingerprint = %q, %v", fingerprint, err)
+		}
+		return fingerprint
+	}
+	want := direct(selection)
+	if direct(nil) == want {
+		t.Error("explicit clients have the same fingerprint as the defaults")
+	}
+	for _, mode := range []string{"direct", "projected", "digest first"} {
+		write()
+		projected := mode != "direct"
+		g := newProbeRig(t, nil, asProber(), withOptions(options), withOptions(func(o *Options) {
+			o.Pod.Env["LEGION_HARNESS_RECORDED_OMP"] = "1"
+			o.Pod.Env["LEGION_HARNESS_PREPARED_FD"] = "7"
+			if projected {
+				o.Pod.Env[harnessConfigFile] = file
+			} else {
+				for name, value := range selection {
+					o.Pod.Env[name] = value
+				}
+			}
+		})).succeeds("probe-image: OK (/opt/legion/lib/omp-runtime) session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=off " +
+			"omp-version=omp/18.1.0 omp-session-id=taken omp-resume-in-cwd=taken checked-clients=omp@18.1.0:" + strings.Repeat("a", 64) +
+			",claude@2.1.311:" + strings.Repeat("b", 64) + " daemon-api-version=3\n")
+		attempts := 1
+		if mode == "digest first" {
+			if got, err := g.p.ProbeInputDigest(p); err != nil || got != want {
+				t.Fatalf("initial fingerprint = %q, %v, want %q", got, err, want)
+			}
+			if err := os.WriteFile(file, []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			attempts++
+			g.with(func() {
+				finish := g.finish
+				g.finish = func(pod *corev1.Pod) {
+					if g.creates.Load() == 1 {
+						pod.Spec.NodeName = "probe-node"
+						pod.Status = corev1.PodStatus{Phase: corev1.PodFailed, Reason: "OutOfcpu", Message: "Pod was rejected"}
+						return
+					}
+					finish(pod)
+				}
+			})
+		} else if projected {
+			var once sync.Once
+			g.dyn.PrependReactor("create", "sandboxes", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+				once.Do(func() {
+					if err := os.WriteFile(file, []byte("{}"), 0o600); err != nil {
+						t.Error(err)
+					}
+				})
+				return false, nil, nil
+			})
+		}
+		if err := g.probe(p); err != nil {
+			t.Fatal(err)
+		}
+		images := map[string]int{}
+		for _, action := range g.writes() {
+			if action.verb != "create" || action.resource != "sandboxes" {
+				continue
+			}
+			var created probeSandbox
+			if err := k8sruntime.DefaultUnstructuredConverter.FromUnstructured(action.object.(*unstructured.Unstructured).Object, &created); err != nil {
+				t.Fatal(err)
+			}
+			c := containerNamed(t, created.Spec.PodTemplate.Spec, probeContainer)
+			images[c.Image]++
+			env := envOf(c)
+			for name, value := range selection {
+				if env[name] != value {
+					t.Errorf("%s, image %s lost %s", mode, c.Image, name)
+				}
+			}
+			if env[cache] != endpoint || c.Env[len(c.Env)-1].Name != bootprobe.ImageProbeRunVariable {
+				t.Errorf("image %s lost its cache or final boot marker", c.Image)
+			}
+			for _, name := range []string{harnessConfigFile, "LEGION_HARNESS_RECORDED_OMP", "LEGION_HARNESS_PREPARED_FD", "ENVOY_TOKEN", "NATS_NKEY_SEED"} {
+				if _, set := env[name]; set {
+					t.Errorf("image %s received %s", c.Image, name)
+				}
+			}
+		}
+		if len(images) != 2 || images[testImage] != attempts || images[testWorkDiskWorkerImage] != 1 {
+			t.Fatalf("unexpected probe creations %v", images)
+		}
+		if got, err := g.p.ProbeInputDigest(p); err != nil || got != want {
+			t.Fatalf("%s, fingerprint=%q, %v, want the selection actually probed %q", mode, got, err, want)
+		}
+		if projected {
+			if got, err := g.r.ProbeInputDigest(p); err != nil || got != direct(nil) {
+				t.Fatalf("a fresh boot missed the changed projection, got %q and %v", got, err)
+			}
+		}
+	}
+	for _, name := range []string{digest, "LEGION_HARNESS_CLAUDE_SHA256"} {
+		old := selection[name]
+		selection[name] = strings.Repeat("c", 64)
+		if direct(selection) == want {
+			t.Errorf("a change to %s alone reused the previous fingerprint", name)
+		}
+		selection[name] = old
+	}
+}
+
+func TestProbeRefusesAnInvalidSelectionBeforeCreatingASandbox(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "selection.json")
+	g := newProbeRig(t, nil, withOptions(func(o *Options) {
+		o.Pod.Env = map[string]string{harnessConfigFile: file}
+	})).succeeds(okLine(3))
+	for _, data := range []string{"", `{"LEGION_HARNESS_PREPARED_FD":"7"}`, `{"LEGION_HARNESS_OMP_VERSION":"18.1.0"}`} {
+		if data != "" {
+			if err := os.WriteFile(file, []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := g.r.ProbeInputDigest(probeOptions(t)); err == nil {
+			t.Errorf("fingerprinted an invalid selection %q", data)
+		}
+		if err := g.probe(probeOptions(t)); err == nil || g.creates.Load() != 0 {
+			t.Fatalf("invalid selection %q, err=%v, creates=%d", data, err, g.creates.Load())
+		}
 	}
 }
 

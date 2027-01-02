@@ -88,29 +88,60 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}()
 	ctx = launching(ctx)
-	l, err := r.prepare(spec)
+	preflight, _ := ctx.Value(harnessStartKey{}).(*harnessStart)
+	var snapshot [][]corev1.EnvVar
+	recovery := runtime.HarnessRecoveryFrom(ctx)
+	if recovery != nil {
+		if prev == nil || prev.Sandbox == nil || prev.Sandbox.PodUID != recovery.PodUID || prev.Sandbox.Generation != recovery.Receipt.StoppedGeneration ||
+			spec.Claim != recovery.Claim || spec.Generation != recovery.FailedGeneration+1 || recovery.Receipt.Harness.Tool != string(runtime.Of(spec.Backend)) {
+			return runtime.Locator{}, errors.New("cannot recover a harness for another role, pod or generation")
+		}
+		var prior []corev1.EnvVar
+		for _, pair := range recovery.Receipt.Harness.Environment() {
+			name, value, _ := strings.Cut(pair, "=")
+			prior = append(prior, corev1.EnvVar{Name: name, Value: value})
+		}
+		snapshot = append(snapshot, prior)
+		preflight = nil
+	} else if preflight != nil && preflight.generation == spec.Generation && preflight.claim == spec.Claim {
+		snapshot = append(snapshot, preflight.selection)
+	} else {
+		preflight = nil
+	}
+	previousUntouched := true
+	defer func() {
+		if failed != nil && previousUntouched && preflight != nil && preflight.id != "" {
+			failed = &runtime.HarnessStartPreserved{Previous: preflight.previous, Cause: failed}
+		}
+	}()
+	l, err := r.prepare(spec, snapshot...)
 	if err != nil {
 		return runtime.Locator{}, err
 	}
 	taskPod := spec.TaskPodUID != ""
-	if !taskPod && !spec.KeepIssueVolume {
-		r.forget(spec.Claim)
+	if l.name == "" {
+		return runtime.Locator{}, fmt.Errorf("resolve the launch's sandbox: %w", runtime.ErrSiblingInUse)
 	}
-	release, err := r.lockPod(ctx, l.name)
+	turn := SandboxName(spec.Claim)
+	release, err := r.lockPod(ctx, turn)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("launch %s: take its pod's launch turn: %w", spec.Claim, err)
 	}
-	defer func() { release() }()
+	defer release()
 	// A launch that waited for its issue's own Sandbox's turn while another launch of the issue
 	// adopted a warm pod launches into that warm pod, under the warm pod's turn, which the adopting
 	// launch held until its end.
-	if adopted := r.sandboxOf(spec.Claim); adopted != l.name {
-		release()
-		l.name = adopted
-		if release, err = r.lockPod(ctx, l.name); err != nil {
-			release = func() {}
-			return runtime.Locator{}, fmt.Errorf("launch %s: take its warm pod's launch turn: %w", spec.Claim, err)
+	if adopted := r.sandboxOf(spec.Claim); adopted == "" {
+		return runtime.Locator{}, fmt.Errorf("confirm the launch's sandbox: %w", runtime.ErrSiblingInUse)
+	} else {
+		if adopted != turn {
+			unlock, err := r.lockPod(ctx, adopted)
+			if err != nil {
+				return runtime.Locator{}, fmt.Errorf("launch %s: take its warm pod's launch turn: %w", spec.Claim, err)
+			}
+			defer unlock()
 		}
+		l.name = adopted
 	}
 	// Read the plan for the pod's extra slots once the launch holds the turn, so a launch that
 	// waited out another's try reads it fresh, and tryBound counts the slots it adds.
@@ -171,6 +202,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			defer guestRelease()
 			adopts = true
 		}
+		if _, issue := l.kind.(issuePod); issue && l.name == SandboxName(spec.Claim) && len(spec.Issue) <= maxNameLength {
+			assigned, err := r.assignedGuest(bounded, spec.Issue)
+			if err != nil {
+				return fail("confirm the issue assignment", err)
+			}
+			if assigned != nil {
+				return fail("keep the issue assignment", runtime.ErrSiblingInUse)
+			}
+		}
 		s, err = r.ensureSandbox(bounded, l)
 		if err != nil {
 			if guestRelease != nil {
@@ -178,9 +218,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			}
 			return fail("ensure its sandbox", err)
 		}
-	}
-	if !taskPod && spec.KeepIssueVolume {
-		r.forget(spec.Claim)
 	}
 	if ownsScopedVolume(s) && !l.spec.KeepIssueVolume {
 		l.spec.KeepIssueVolume = true
@@ -201,7 +238,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		lostCreate = s.UID
 	}
 	nativeTaskStart := !taskPod && !spec.WaitForPodRound && spec.PrepareTaskPodStart != nil
-	pod := r.storedPod(s.Name)
+	var pod *corev1.Pod
 	if nativeTaskStart {
 		s, err = r.pinnedIssueSandbox(bounded, s)
 		if err != nil {
@@ -223,9 +260,26 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if err != nil {
 			return fail("read the issue pod for its task start", err)
 		}
+	} else {
+		pod, err = r.apiPod(bounded, s.Name)
+		if err != nil {
+			return fail("identify its current pod", err)
+		}
 	}
 	if taskPod && (pod == nil || string(pod.UID) != spec.TaskPodUID || !r.livePod(s, pod) || beforeLaunchers(pod)) {
 		return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
+	}
+	if s.Labels[labelPool] == poolGuest && !poolGuestSpec(s.Spec.PodTemplate.Spec) && !s.issuedGuest() && s.Annotations[launcherImageAnnotation] == "" {
+		return fail("identify the installed guest credentials", runtime.ErrSiblingInUse)
+	}
+	if s.issuedGuest() {
+		if taskPod || prev != nil || recovery != nil || spec.ResumeSession != "" || spec.ResumeSessionFile != "" || spec.InPlaceOfResume {
+			return fail("resume the assigned pod", runtime.ErrSiblingInUse)
+		}
+		s, pod, err = r.resumeIssuedGuest(bounded, l, s, pod)
+		if err != nil {
+			return fail("confirm the issued guest credentials", guestFailure(err))
+		}
 	}
 	liveness := r.podLiveness(pod, s.UID, s.mode() == modeSuspended, ownsKeptVolume(s))
 	live := liveness.live
@@ -250,20 +304,37 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			}
 		}
 	}
-	// The live pod of a warm pod its issue adopted is kept and given the issue's secrets over its
-	// pool launcher's connection on every launch into it (completeAdoption). One whose adoption
-	// cannot be completed — its pool launcher gone, its provision refused — is replaced, as a pod
-	// whose init failed is, by an issue pod of the launch's own shape in the same Sandbox, which the
-	// issue keeps; a launch whose own bound or caller ended is failed instead.
 	guest := live && poolGuestSpec(pod.Spec)
+	rebuilding := s.rebuildingGuest()
+	recreated := false
+	if s.mode() == modeRunning && pod != nil && !terminal(pod) && firstAdoption(s) && poolGuestSpec(s.Spec.PodTemplate.Spec) {
+		uid, mode := string(pod.UID), s.Annotations[launcherImageAnnotation]
+		recreated = !provisioningFor(mode, uid, l.spec.Issue) && mode != boundGuest+uid
+	}
+	if recreated || rebuilding {
+		resuming := prev != nil || recovery != nil || spec.ResumeSession != "" || spec.ResumeSessionFile != "" || spec.InPlaceOfResume
+		prepared := preflight != nil && (preflight.id != "" || preflight.previous.Sandbox != nil)
+		if resuming || prepared || rebuilding && s.mode() != modeSuspended || recreated && !guest {
+			return fail("confirm the pending warm assignment", runtime.ErrSiblingInUse)
+		}
+	}
+	coldGuest := false
 	if guest {
 		if err := r.checkCodexPodIdentity(l, pod); err != nil {
 			return runtime.Locator{}, err
 		}
 	}
 	if guest && !taskPod {
-		if err := r.completeAdoption(bounded, &l, s, pod); err != nil {
-			if bounded.Err() != nil {
+		_, moved := r.movedStream(pod, runtime.IssuePodContainer)
+		if firstAdoption(s) {
+			if recovery != nil || preflight != nil && preflight.id != "" || prev != nil && prev.Sandbox != nil && prev.Sandbox.PodUID == string(pod.UID) || !recreated && !r.unstartedGuest(l, s, pod) {
+				return fail("confirm the pending warm assignment", runtime.ErrSiblingInUse)
+			}
+			coldGuest = recreated || moved || !slices.Equal(l.roles, builtRoles(pod.Spec)) ||
+				!r.renames.Same(s.Annotations[annotationPoolRepo], l.spec.Repository.String())
+		}
+		if !moved && !coldGuest {
+			if err := r.completeAdoption(bounded, &l, s, pod); err != nil {
 				return fail("complete its warm pod's adoption", err)
 			}
 			if !adopts {
@@ -271,9 +342,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 					return fail("keep the adopted warm pod for its reports", err)
 				}
 			}
-			r.log.Warn("sandbox runtime: replacing an adopted warm pod whose adoption could not be completed",
-				"pod", pod.Name, "uid", pod.UID, "claim", spec.Claim, "err", err)
-			live, guest = false, false
 		}
 	}
 	// A pod still before its launchers (beforeLaunchers) whose workspace-init fills a clone of
@@ -326,6 +394,8 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	moved := live && slices.ContainsFunc(judgedRoles, func(role claim.Role) bool { return len(r.movedInPod(pod, role)) > 0 })
 	var forced string
 	switch {
+	case coldGuest:
+		forced = "the unstarted warm pod's stream, repository or role layout changed"
 	case !live:
 		forced = notLive
 	case replacement != "" && !drifted && !(liveVirtual && replacement == replacedToKeepVolume):
@@ -481,6 +551,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if !replace && !installing && l.resumesOMP() && r.anotherContract(s, l.shapeKey()) {
 		l.spec.Plugins = r.plugins
 	}
+	if recovery != nil && (replace || pod == nil || string(pod.UID) != recovery.PodUID) {
+		return fail("recover its previous harness", errors.New("the pod that holds the executable is no longer available"))
+	}
 	if replace {
 		if taskPod {
 			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
@@ -504,6 +577,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				return fail("keep the live issue pod for its reports", err)
 			}
 		}
+		if s.issuedGuest() {
+			if !coldGuest || !guest || !firstAdoption(s) || s.Annotations[launcherImageAnnotation] != boundGuest+string(pod.UID) {
+				return fail("keep the pod issued these credentials", runtime.ErrSiblingInUse)
+			}
+			recreated = true
+		}
+		if !coldGuest && r.selectedHarnessKeepsLivePod(l, s, pod, preflight) {
+			return fail("replace its pod", fmt.Errorf("a selected harness must be prepared in the replacement pod; %w", runtime.ErrSiblingInUse))
+		}
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err
 		}
@@ -511,6 +593,16 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			if err := r.checkScopedDisplacementCache(bounded, l, s, pod); err != nil {
 				return fail("check the repository cache for its replacement", err)
 			}
+		}
+		if recreated || rebuilding {
+			if replacement != "" {
+				return fail("keep the assigned warm guest", runtime.ErrSiblingInUse)
+			}
+			if err := r.checkUnenrolledGuest(bounded, l, s); err != nil {
+				return fail("check the unstarted warm assignment", guestFailure(err))
+			}
+		} else {
+			r.forget(spec.Claim)
 		}
 		taken := launchTaken(&l, s, pod, kind, replacement, took)
 		if taken != nil && r.launchTakes != nil {
@@ -526,7 +618,13 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		var names suspensionNames = daemonEnd{}
 		step := "suspend its sandbox"
+		previousUntouched = false
 		switch {
+		case recreated:
+			s, err = r.suspendRecreatedGuest(bounded, l, s, pod)
+			if err != nil {
+				return fail("confirm the pending warm assignment", guestFailure(err))
+			}
 		case live:
 			if kind == roundReplacement {
 				if err := r.evictRoundPod(bounded, s.Name, pod.UID); err != nil {
@@ -551,6 +649,12 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				return fail("wait out its previous pod", fmt.Errorf("%w: %v", runtime.ErrTaskPodHeld, err))
 			}
 			return fail("wait out its previous pod", r.podFailed(ctx, s, spec.Claim, "", err))
+		}
+		if recreated || rebuilding {
+			s, err = r.finishGuestSuspension(bounded, &l, s)
+			if err != nil {
+				return fail("confirm the suspended warm assignment", guestFailure(err))
+			}
 		}
 		if replacement != "" {
 			if s, err = r.replaceSupersededSandbox(bounded, l, s, replacement); err != nil {
@@ -592,6 +696,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("settle its gateway-class mark", err)
 		}
 		r.holdLaunch(bounded, r.launchBeforeRunning, l, s)
+		if l.guestSecrets != nil {
+			if err := r.checkGuestProvision(bounded, last, l); err != nil {
+				return fail("confirm new guest credentials", guestFailure(err))
+			}
+		}
 		if err := r.releaseHolds("launch " + string(spec.Claim) + ": set its sandbox running"); err != nil {
 			return runtime.Locator{}, err
 		}
@@ -610,7 +719,12 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("wait for its new pod", err)
 		}
 		s = running
-		if err := r.bindLauncherSecrets(bounded, s, l.roles, string(pod.UID)); err != nil {
+		if l.guestSecrets != nil {
+			s, err = r.bindIssuedGuest(bounded, s, pod, l.guestSecrets)
+			if err != nil {
+				return fail("bind launchers to the assigned pod", guestFailure(err))
+			}
+		} else if err := r.bindLauncherSecrets(bounded, s, l.roles, string(pod.UID)); err != nil {
 			return fail("bind its role launchers to the new pod", err)
 		}
 	}
@@ -629,6 +743,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	starting, cancel := r.clock.WithDeadline(bounded, deadline.Add(r.terminationGrace))
 	defer cancel()
 	if ended {
+		if recovery != nil || (preflight != nil && preflight.id != "") {
+			previousUntouched = false
+			return fail("resume the recorded client", runtime.ErrHarnessUnconfirmed)
+		}
 		if cause := endedInStart(r.storedPod(s.Name), loc.Sandbox.PodUID); cause != nil {
 			if cause = r.podFailed(ctx, s, spec.Claim, loc.Sandbox.PodUID, cause); errors.Is(cause, runtime.ErrPodFailed) {
 				return fail("wait for its role launcher", cause)
@@ -640,8 +758,20 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if spec.WaitForPodRound || nativeTaskStart {
 			return fail("keep the selected issue pod", runtime.ErrTaskPodHeld)
 		}
+		r.forget(spec.Claim)
 		r.join(loc)
 		return loc, nil
+	}
+	// Recheck the pinned pod after the launcher wait, before publishing a
+	// launch record or sending credentials. Check it again before task setup.
+	if spec.WaitForPodRound && !taskPod {
+		current, err := r.pinnedIssuePod(starting, s)
+		if err != nil {
+			return fail("recheck pinned pod before launch", err)
+		}
+		if current == nil || string(current.UID) != loc.Sandbox.PodUID || !r.livePod(s, current) {
+			return fail("recheck pinned pod before launch", runtime.ErrTaskPodHeld)
+		}
 	}
 	if spec.AgentProgram == "" && spec.ResumeSession != "" && !spec.ResumeByAgent && runtime.Of(spec.Backend) != runtime.BackendClaude &&
 		!r.launchers.ResumesBySession(spec.Claim, loc.Sandbox.PodUID) {
@@ -649,19 +779,111 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			"sandbox %s's pod %s: its launcher has not said in its hello that it can look a session up by its id, so it was sent nothing: %w",
 			loc.Sandbox.Name, loc.Sandbox.PodUID, runtime.ErrSessionLookupUnavailable))
 	}
-	if state, connected := r.launchers.State(spec.Claim, string(pod.UID)); taskPod {
-		if !connected || state.Child != nil {
-			return fail("keep the selected role slot", runtime.ErrTaskPodHeld)
+	preparingLauncher, err := r.launchers.Await(starting, spec.Claim, string(pod.UID))
+	if err != nil {
+		return fail("read its role launcher's capabilities", err)
+	}
+	if preparingLauncher.DefaultOMP == nil && !r.launchers.installedImage(s, string(pod.UID)) {
+		return fail("confirm its role launcher's image default", runtime.ErrHarnessUnconfirmed)
+	}
+	harness, err := r.launchHarness(l.harnesses, l.spec.Backend, preparingLauncher.DefaultOMP)
+	if err != nil {
+		return fail("read its selected harness", err)
+	}
+	if l.spec.AgentProgram == shimwire.AgentProgramClaudeCode && (harness != nil || l.selectedHarness("CLAUDE")) {
+		if harness == nil || harness.Tool != "claude" || !preparingLauncher.PreparedAgentClaude {
+			return fail("checking the selected agent client", runtime.ErrHarnessUnconfirmed)
 		}
-	} else if connected && state.Child != nil && state.Child.Generation < spec.Generation {
-		stale := state.Child.Generation
-		if err := r.launchers.Stop(starting, spec.Claim, string(pod.UID), r.stopFrame(stale)); err != nil {
-			return fail(fmt.Sprintf("stop its earlier generation %d", stale), err)
+	}
+	var preparation string
+	if preflight != nil && preflight.id != "" && (harness == nil || preflight.harness != *harness) {
+		return fail("use its prepared executable", errors.New("the role's selected harness changed during the start"))
+	}
+	var replaceEarlier *shimwire.LauncherStop
+	if harness != nil {
+		l.prepareDefaultOMP = l.runsOMP() && !l.selectedHarness("OMP")
+		if recovery != nil {
+			if preparingLauncher.ID() != recovery.LauncherID || !preparingLauncher.MatchesCredential(recovery.Credential) ||
+				*harness != recovery.Receipt.Harness || recovery.Revoked != nil && recovery.Revoked.Err() != nil {
+				return fail("verify retained launcher", runtime.ErrHarnessUnconfirmed)
+			}
+			preparation = recovery.Receipt.ID
+		} else if preflight != nil && preflight.id != "" {
+			if !sameHarnessLauncher(preflight.session, preparingLauncher) {
+				return fail("use its prepared executable", runtime.ErrHarnessUnconfirmed)
+			}
+			preparation = preflight.id
+		} else {
+			preparation, err = r.launchers.PrepareHarness(starting, preparingLauncher, spec.Generation, *harness, r.harnessFetchEnvironment(l.harnesses))
+			if err != nil {
+				return fail("prepare its selected executable", err)
+			}
+		}
+		if recovery == nil {
+			defer func() {
+				if failed != nil {
+					r.launchers.DiscardHarness(ctx, preparingLauncher, spec.Generation, preparation)
+				}
+			}()
+		}
+	} else if !taskPod {
+		r.forget(spec.Claim)
+	}
+	if err := r.checkRoleCredential(starting, s, preparingLauncher); err != nil {
+		return fail("confirm the role launcher credential", err)
+	}
+	state, connected := r.launchers.State(spec.Claim, string(pod.UID))
+	if taskPod && (!connected || state.Child != nil) {
+		return fail("keep the selected role slot", runtime.ErrTaskPodHeld)
+	}
+	if preparation == "" && !spec.Claim.IsController() && connected && state.Child != nil && (state.Child.Generation >= spec.Generation || prev != nil && prev.Sandbox != nil && prev.Sandbox.PodUID == preparingLauncher.PodUID && prev.Sandbox.Generation != state.Child.Generation) {
+		return fail("confirm the previous role generation", runtime.ErrSiblingInUse)
+	}
+	if s.issuedGuest() && (!connected || state.Child != nil || state.LastStart != nil || state.LastExit != nil) {
+		return fail("confirm the assigned role has not started", runtime.ErrSiblingInUse)
+	}
+	if preparation != "" && (!connected || state.Child != nil && state.Child.Generation >= spec.Generation) {
+		return fail("confirm its launcher is idle or serves an earlier generation", runtime.ErrHarnessUnconfirmed)
+	}
+	if connected && state.Child != nil && state.Child.Generation < spec.Generation {
+		if recovery != nil {
+			return fail("recover its previous harness", errors.New("the launcher reports a running role"))
+		}
+		stop := r.stopFrame(state.Child.Generation)
+		if preparation != "" {
+			if prev != nil && (prev.Sandbox == nil || prev.Sandbox.PodUID != string(pod.UID) || prev.Sandbox.Generation != stop.Generation) {
+				return fail("confirm the generation this prepared start is replacing", runtime.ErrHarnessUnconfirmed)
+			}
+			replaceEarlier = &stop
+		} else {
+			if err := r.checkLaunchDelivery(starting, s, preparingLauncher); err != nil {
+				return fail("confirm authority to stop its earlier generation", err)
+			}
+			current, ok := r.launchers.State(spec.Claim, preparingLauncher.PodUID)
+			if !ok || current.Child == nil || current.Child.Generation != stop.Generation || !r.launchers.Current(preparingLauncher) {
+				return fail("confirm its earlier generation", runtime.ErrHarnessUnconfirmed)
+			}
+			previousUntouched = false
+			if err := r.launchers.StopSession(starting, preparingLauncher, stop); err != nil {
+				return fail(fmt.Sprintf("stop its earlier generation %d", stop.Generation), err)
+			}
 		}
 	}
 	carried := l.secrets[dispatchTokenKey] != ""
-	if err := r.recordAddresses(starting, s, launcherOf(l.slot()), spec.Generation, l.enrolls(r), carried, spec.RoleProfile()); err != nil {
-		return fail("record the addresses its generation is handed", err)
+	recordAddresses := func(ctx context.Context) error {
+		return r.recordAddresses(ctx, s, launcherOf(l.slot()), spec.Generation, l.enrolls(r), carried, spec.RoleProfile(), preparingLauncher, preparation != "")
+	}
+	firstGuestStart := guest && !replace && replaceEarlier == nil && firstAdoption(s)
+	publish := runtime.HarnessCredentialFrom(starting)
+	if replaceEarlier == nil {
+		if publish != nil {
+			return fail("confirm the serving generation before recording its replacement", runtime.ErrHarnessUnconfirmed)
+		}
+		if !firstGuestStart {
+			if err := recordAddresses(starting); err != nil {
+				return fail("record the addresses its generation is handed", err)
+			}
+		}
 	}
 	if err := r.releaseHolds("launch " + string(spec.Claim) + ": start its role"); err != nil {
 		return runtime.Locator{}, err
@@ -688,27 +910,114 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		return fail("prepare its assigned worktree", err)
 	}
+	if preparation != "" && (!sameHarnessLauncher(preparingLauncher, session) || !r.launchers.Current(session)) {
+		return fail("use its prepared executable", runtime.ErrHarnessUnconfirmed)
+	}
+	var projectedGitHub *shimwire.LauncherGitHubFiles
 	var owners []string
 	if !replace || l.spec.TaskRepositoryCredential != nil {
-		credential, held, release, err := r.writeLaunchCredential(starting, pod, &l, session.CredentialWait, deadline)
+		staging := replaceEarlier != nil
+		credential, held, release, err := r.launchCredential(starting, pod, &l, session, preparation != "" || s.issuedGuest(), deadline)
 		defer release()
 		if err != nil {
-			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, boundRanOut(ctx, bounded, tryBound, err))
+			return fail("prepare its slot's GitHub access", err)
 		}
 		l.gitHubCredential = credential
-		// An adopted warm pod projects no role Secret: its launcher writes the slot's gh files
-		// the credential names once it is sent the adoption again, as the Secret now holds it.
-		if guest && !replace {
-			if err := r.pushAdoption(starting, s, pod); err != nil {
-				return fail("send its warm pod the slot's github credential", err)
+		projected := slotSecretProjection(pod, launcherOf(l.slot())) != nil
+		if held.staged != nil && (!s.issuedGuest() || held.update || preparation != "") || staging {
+			projectedGitHub, err = r.preparedGitHubFiles(pod, l.slot(), session, credential, held, guest, staging)
+			if err != nil {
+				if staging {
+					return fail("protect its serving GitHub access", err)
+				}
+				return fail("verify its slot's GitHub access", err)
 			}
 		}
-		if slotSecretProjection(pod, launcherOf(l.slot())) != nil {
-			if err := r.pushSlotGitHub(starting, pod, session); err != nil {
-				return fail("send the launcher its slot's github credential", err)
+		writeGitHub := func(ctx context.Context) error {
+			if !held.update {
+				return nil
+			}
+			if s.issuedGuest() {
+				next, err := r.rotateGuestSecret(ctx, s, session.PodUID, held.staged, func() bool {
+					state, ok := r.launchers.State(session.Token, session.PodUID)
+					return ok && state.Child == nil && r.launchers.Current(session)
+				})
+				if err == nil {
+					s = next
+				}
+				return err
+			}
+			_, err := r.kube.CoreV1().Secrets(r.namespace).Update(ctx, held.staged, metav1.UpdateOptions{})
+			return err
+		}
+		if staging {
+			starting = runtime.WithHarnessCredential(starting, func(commit context.Context) error {
+				commit, cancel := r.clock.WithDeadline(commit, deadline)
+				defer cancel()
+				if err := commit.Err(); err != nil {
+					return err
+				}
+				check := func() error {
+					if err := runtime.CheckHarnessRetirement(commit); err != nil {
+						return err
+					}
+					if err := r.checkLaunchDelivery(commit, s, session); err != nil {
+						return err
+					}
+					return r.checkHandoff(session, replaceEarlier.Generation)
+				}
+				if err := check(); err != nil {
+					return err
+				}
+				if publish != nil {
+					if err := publish(commit); err != nil {
+						return err
+					}
+				}
+				if err := check(); err != nil {
+					return err
+				}
+				if err := recordAddresses(commit); err != nil {
+					return err
+				}
+				if err := check(); err != nil {
+					return err
+				}
+				if err := writeGitHub(commit); err != nil {
+					return fmt.Errorf("publish its retired slot's GitHub credential: %w", err)
+				}
+				if projectedGitHub != nil {
+					r.rememberSlotGitHub(slotKey{sandbox: pod.Name, slot: l.slot()}, session, nil)
+				}
+				if guest && credential != nil && credential.AfterStop {
+					if err := r.adoptCurrentSecrets(commit, s, pod, false, session, replaceEarlier.Generation); err != nil {
+						return err
+					}
+				}
+				return check()
+			})
+		} else {
+			if held.staged != nil {
+				state, connected := r.launchers.State(spec.Claim, session.PodUID)
+				if !connected || state.Child != nil || !r.launchers.Current(session) {
+					return fail("confirm its idle launcher before publishing its GitHub credential", runtime.ErrHarnessUnconfirmed)
+				}
+			}
+			if err := writeGitHub(starting); err != nil {
+				return fail("publish its idle slot's GitHub credential", err)
+			}
+			if guest {
+				if err := r.adoptCurrentSecrets(starting, s, pod, false, session, 0); err != nil {
+					return fail("send its warm pod the slot's github credential", err)
+				}
+			}
+			if projected {
+				if err := r.pushSlotGitHub(starting, pod, session, s); err != nil {
+					return fail("send the launcher its slot's github credential", err)
+				}
 			}
 		}
-		owners = held
+		owners = held.owners
 	}
 	if covered {
 		if replace {
@@ -750,6 +1059,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			})
 		}
 		return fail("bring Codex its messages", errCodexMessages)
+	}
+	command.PreparedHarness, command.Replace = preparation, replaceEarlier
+	command.AwaitCredential = replaceEarlier != nil
+	if preparation != "" {
+		command.ID += "-" + preparation
 	}
 	if err := l.checkStartFrame(command); err != nil {
 		return fail("measure its start frame", err)
@@ -800,6 +1114,58 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		defer func() { finish(unresolved) }()
 	}
+	if firstGuestStart {
+		s, err = r.checkFirstStart(starting, s, spec.Issue, session, boundGuest+session.PodUID)
+		if err != nil {
+			return fail("check the first warm start", err)
+		}
+		if err := recordAddresses(starting); err != nil {
+			return fail("record the addresses its generation is handed", err)
+		}
+	}
+	confirmStart := func() error {
+		if _, issue := l.kind.(issuePod); issue {
+			var err error
+			if s.Labels[labelPool] == poolGuest && replaceEarlier == nil {
+				_, err = r.checkFirstStart(starting, s, spec.Issue, session, imageMode(session))
+			} else {
+				err = r.checkLaunchDelivery(starting, s, session)
+			}
+			if err == nil {
+				err = r.checkLaunchState(session, replaceEarlier)
+			}
+			if err == nil {
+				err = r.releaseHolds("start the assigned role")
+			}
+			if err != nil {
+				return errors.Join(launcherconn.ErrLauncherUnsent, err)
+			}
+		}
+		if spec.OrderProcessStart != nil && !taken.CompareAndSwap(false, true) {
+			return errors.Join(launcherconn.ErrLauncherUnsent, runtime.ErrProcessStartStopped)
+		}
+		previousUntouched = false
+		issued = true
+		return nil
+	}
+	if recovery != nil && (session.ID() != recovery.LauncherID || !session.MatchesCredential(recovery.Credential) ||
+		!r.launchers.Current(session) || recovery.Revoked != nil && recovery.Revoked.Err() != nil) {
+		return fail("verify recovery before publication", runtime.ErrHarnessUnconfirmed)
+	}
+	if stage := runtime.HarnessHandoffFrom(starting); stage != nil {
+		h, err := session.PreparedHandoff(loc, command)
+		if err != nil {
+			return fail("identify prepared launch", err)
+		}
+		if err := stage(h); err != nil {
+			if recovery != nil {
+				// A lost commit reply can leave a marker on a connection whose
+				// first report described the incumbent. Require a new report.
+				session.Close()
+			}
+			return fail("record prepared launch", err)
+		}
+	}
 	if r.launchers.beforeStart != nil {
 		r.launchers.beforeStart(starting, spec.Claim)
 	}
@@ -808,17 +1174,25 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("keep the issue pod after confirming the task", errors.Join(runtime.ErrTaskPreparation, err))
 		}
 	}
-	if spec.OrderProcessStart != nil && !taken.CompareAndSwap(false, true) {
-		return fail("start through its authenticated launcher", runtime.ErrProcessStartStopped)
-	}
-	issued = true
-	if err := r.launchers.Start(starting, spec.Claim, session, command); err != nil {
+	if err := r.launchers.StartChecked(starting, spec.Claim, session, command, projectedGitHub, confirmStart); err != nil {
+		if errors.Is(err, launcherconn.ErrLauncherUnsent) {
+			issued = false
+		}
+		if recovery != nil {
+			// Only an authenticated final result may retire a staged retry.
+			// Closing also gets a first report after a local pre-write refusal.
+			session.Close()
+			err = errors.Join(runtime.ErrHarnessUnconfirmed, err)
+		}
 		var notWritten launcherconn.RequestNotWritten
-		if errors.As(err, &notWritten) {
+		if preparation == "" && errors.As(err, &notWritten) {
 			issued = false
 			if !taskPod && spec.PrepareTaskPodStart != nil {
 				return fail("start through its authenticated launcher", errors.Join(runtime.ErrTaskPreparation, runtime.ErrTaskPodHeld, err))
 			}
+		}
+		if preparation != "" || errors.Is(err, launcherconn.ErrLauncherUnsent) {
+			return fail("start through its authenticated launcher", err)
 		}
 		stopErr := r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)
 		var refused launcherconn.StartRefusal
@@ -837,6 +1211,23 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			err = &workspace.TaskCheckoutUnavailable{Revision: spec.TaskWorktree.Revision, Err: err}
 		}
 		return fail("start through its authenticated launcher", errors.Join(err, stopErr))
+	}
+	if s.issuedGuest() {
+		recording, done := call(context.WithoutCancel(ctx))
+		err := r.clearIssuedGuest(recording, s)
+		done()
+		if err != nil {
+			r.log.Warn("sandbox runtime: could not clear the assigned pod credential receipt after Start", "sandbox", s.Name, "err", err)
+		}
+	}
+	if projectedGitHub != nil {
+		r.rememberSlotGitHub(slotKey{sandbox: pod.Name, slot: l.slot()}, session, command.GitHubCredential.FileDigests)
+	}
+	if preflight != nil && preparation == preflight.id {
+		preflight.used = true
+	}
+	if preparation != "" {
+		r.forget(spec.Claim)
 	}
 	if len(l.codexArms.NotCarried) > 0 {
 		r.log.Warn("sandbox runtime: Codex starts without the Oh My Pi overlays its assigned experiment arms require",
@@ -940,6 +1331,218 @@ func prepareTaskPodStart(ctx context.Context, spec runtime.SpawnSpec, loc runtim
 		return errors.Join(runtime.ErrTaskPreparation, err)
 	}
 	return nil
+}
+
+type harnessStartKey struct{}
+
+type harnessStart struct {
+	claim      claim.Token
+	generation uint64
+	selection  []corev1.EnvVar
+	previous   runtime.Locator
+	session    *launcherconn.Session
+	harness    shimwire.HarnessIdentity
+	id         string
+	used       bool
+}
+
+// PrepareHarnessStart holds the selected executable before supervision retires the current generation.
+func (r *Runtime) PrepareHarnessStart(ctx context.Context, previous runtime.Locator, generation uint64, backend func(context.Context) (runtime.Backend, error)) (func(context.Context) context.Context, func(), error) {
+	selection, err := r.harnessEnvironment()
+	if err != nil {
+		return nil, nil, err
+	}
+	held := &harnessStart{claim: previous.Claim, previous: previous, generation: generation, selection: selection}
+	apply := func(ctx context.Context) context.Context { return context.WithValue(ctx, harnessStartKey{}, held) }
+	if previous.Sandbox == nil {
+		return apply, nil, nil
+	}
+	bounded, cancel := context.WithTimeout(launching(ctx), r.bootTimeout)
+	defer cancel()
+	pod, err := r.apiPod(bounded, previous.Sandbox.Name)
+	if err != nil {
+		return nil, nil, err
+	}
+	uid := previous.Sandbox.PodUID
+	if pod == nil || string(pod.UID) != uid || terminal(pod) || beforeLaunchers(pod) {
+		return apply, nil, nil
+	}
+	s, err := r.readSandbox(bounded, pod.Name)
+	if err != nil {
+		return nil, nil, err
+	}
+	if s == nil || !ownedBy(pod, s.UID) {
+		return nil, nil, fmt.Errorf("confirm the serving pod's owner: %w", runtime.ErrHarnessUnconfirmed)
+	}
+	issue, _ := previous.Claim.Issue()
+	if err := r.confirmGuest(bounded, s, issue); err != nil {
+		return nil, nil, fmt.Errorf("confirm the serving assignment: %w: %w", err, runtime.ErrHarnessUnconfirmed)
+	}
+	installed := r.launchers.installedImage(s, uid)
+	var tool runtime.Backend
+	var selected *shimwire.HarnessIdentity
+	if !installed || len(selection) > 0 {
+		tool, err = backend(bounded)
+		if err != nil {
+			return nil, nil, err
+		}
+		selected, err = r.launchHarness(selection, tool, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	var session *launcherconn.Session
+	if !installed || selected != nil {
+		if _, connected := r.launchers.State(previous.Claim, uid); !connected {
+			return nil, nil, fmt.Errorf("the serving pod's role launcher has not reconnected: %w", runtime.ErrHarnessUnconfirmed)
+		}
+		session, err = r.launchers.Await(bounded, previous.Claim, uid)
+		if err != nil {
+			return nil, nil, fmt.Errorf("read the current role launcher before preparing its replacement: %w", err)
+		}
+		if !installed && session.DefaultOMP == nil {
+			return nil, nil, fmt.Errorf("the serving launcher no longer reports its image default: %w", runtime.ErrHarnessUnconfirmed)
+		}
+		if selected == nil && r.usesImageOMP(tool) {
+			selected = session.DefaultOMP
+		}
+	}
+	if selected == nil {
+		if !r.unpreparedLaunch(s, uid, previous.Claim, previous.Sandbox.Generation) {
+			return nil, nil, fmt.Errorf("cannot confirm the serving generation started without a prepared executable: %w", runtime.ErrHarnessUnconfirmed)
+		}
+		slot, _ := previous.Claim.Slot()
+		if _, moved := r.movedStream(pod, podContainer(launcherOf(slot))); moved {
+			if r.rolesKeepLivePod(s, pod, issue, !installed) {
+				return nil, nil, fmt.Errorf("cannot retire a pod that may serve a selected sibling: %w", runtime.ErrHarnessUnconfirmed)
+			}
+		}
+		return apply, nil, nil
+	}
+	id, err := r.launchers.PrepareHarness(bounded, session, generation, *selected, r.harnessFetchEnvironment(selection))
+	if err != nil {
+		return nil, nil, fmt.Errorf("prepare the replacement's selected executable: %w", err)
+	}
+	held.session, held.harness, held.id = session, *selected, id
+	return apply, func() {
+		if !held.used {
+			r.launchers.DiscardHarness(ctx, session, generation, id)
+		}
+	}, nil
+}
+
+func (r *Runtime) launchHarness(selection []corev1.EnvVar, backend runtime.Backend, defaultOMP *shimwire.HarnessIdentity) (*shimwire.HarnessIdentity, error) {
+	selects, err := shimwire.HarnessSelections(r.harnessFetchEnvironment(selection))
+	if err != nil {
+		return nil, err
+	}
+	for _, h := range selects {
+		if h.Tool == string(runtime.Of(backend)) {
+			return &h, nil
+		}
+	}
+	if r.usesImageOMP(backend) {
+		return defaultOMP, nil
+	}
+	return nil, nil
+}
+
+func (r *Runtime) usesImageOMP(backend runtime.Backend) bool {
+	return runtime.Of(backend) == runtime.BackendOmp && shimwire.IsImageOMP(r.agent[0])
+}
+
+func (r *Runtime) harnessFetchEnvironment(selection []corev1.EnvVar) []string {
+	var env []string
+	for _, entry := range selection {
+		env = append(env, entry.Name+"="+entry.Value)
+	}
+	for _, name := range []string{"LEGION_HARNESS_CACHE_URL", "LEGION_HARNESS_CACHE_DIR", "LEGION_HARNESS_OMP_MIRROR", "LEGION_HARNESS_CLAUDE_MIRROR"} {
+		if value, set := r.pod.Env[name]; set {
+			env = append(env, name+"="+value)
+		}
+	}
+	return env
+}
+
+func sameHarnessLauncher(first, second *launcherconn.Session) bool {
+	return first != nil && first.SameHarnessOwner(second)
+}
+
+func (r *Runtime) unpreparedLaunch(s *sandbox, uid string, token claim.Token, generation uint64) bool {
+	slot, ok := token.Slot()
+	if !ok {
+		return false
+	}
+	raw := s.Annotations[addressesAnnotation(launcherOf(slot))]
+	state, connected := r.launchers.State(token, uid)
+	if connected && state.Child == nil {
+		return true
+	}
+	if raw == "" {
+		return !connected && generation == 0
+	}
+	var record addressRecord
+	if json.Unmarshal([]byte(raw), &record) != nil || record.Generation == 0 || record.Prepared ||
+		generation != 0 && record.Generation != generation || connected && state.Child.Generation != record.Generation {
+		return false
+	}
+	if record.PodUID != "" {
+		return record.PodUID == uid
+	}
+	return connected && ordinaryStartReceipt(state.LastStart, record.Generation)
+}
+
+func (r *Runtime) servingRole(ctx context.Context, s *sandbox, role claim.Role, session *launcherconn.Session) *guestChild {
+	raw := s.Annotations[addressesAnnotation(role)]
+	var record addressRecord
+	if raw != "" && json.Unmarshal([]byte(raw), &record) == nil && record.Generation != 0 && (record.PodUID == session.PodUID || record.PodUID == "" && !record.Prepared) {
+		child := &guestChild{role: role, session: session, generation: record.Generation, address: raw, legacy: record.PodUID == ""}
+		if child.live() {
+			return child
+		}
+	}
+	return nil
+}
+
+func ordinaryStartReceipt(last *shimwire.LauncherStartResult, generation uint64) bool {
+	return last != nil && last.OK && last.Error == "" && last.RunningGeneration == generation && last.ID == "start-"+strconv.FormatUint(generation, 10)
+}
+
+func (r *Runtime) selectedHarnessKeepsLivePod(l launch, s *sandbox, pod *corev1.Pod, preflight *harnessStart) bool {
+	if pod == nil || terminal(pod) || beforeLaunchers(pod) {
+		return false
+	}
+	needsPreparation := !r.launchers.installedImage(s, string(pod.UID)) || l.selectedHarness(strings.ToUpper(string(runtime.Of(l.spec.Backend))))
+	if preflight != nil && preflight.id != "" && preflight.previous.Sandbox != nil && preflight.previous.Sandbox.PodUID == string(pod.UID) {
+		needsPreparation = true
+		state, connected := r.launchers.State(l.spec.Claim, string(pod.UID))
+		if !connected || state.Child != nil {
+			return true
+		}
+	}
+	return r.rolesKeepLivePod(s, pod, l.spec.Issue, needsPreparation)
+}
+
+func (r *Runtime) rolesKeepLivePod(s *sandbox, pod *corev1.Pod, issue string, needsPreparation bool) bool {
+	kind, err := podKindOf(s.Labels)
+	roles := builtRoles(pod.Spec)
+	if err != nil || len(roles) == 0 {
+		return true
+	}
+	for _, role := range roles {
+		token, err := kind.claimToken(r.project, issue, claim.Agent(role))
+		if err != nil {
+			return true
+		}
+		if !needsPreparation && r.unpreparedLaunch(s, string(pod.UID), token, 0) {
+			continue
+		}
+		state, connected := r.launchers.State(token, string(pod.UID))
+		if !connected || state.Child != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Runtime) livePod(s *sandbox, pod *corev1.Pod) bool {
@@ -1459,6 +2062,17 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 		if s.Labels[labelProject] != r.project {
 			return nil, fmt.Errorf("sandbox %s exists but is not project %s's (%s=%q)", l.name, r.project, labelProject, s.Labels[labelProject])
 		}
+		if err := r.confirmGuest(ctx, s, l.spec.Issue); err != nil {
+			return nil, err
+		}
+		if (s.rebuildingGuest() || s.issuedGuest()) && s.Labels[labelTree] != tree {
+			return nil, runtime.ErrSiblingInUse
+		}
+		if s.Labels[labelPool] == poolGuest {
+			if err := r.checkIssueOwner(ctx, s, l.spec.Issue); err != nil {
+				return nil, guestFailure(err)
+			}
+		}
 		r.tellKeptRefusal(ctx, l.spec.Issue, s)
 		if err := l.checkIssueVolume(s); err != nil {
 			return nil, err
@@ -1541,13 +2155,16 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 						return nil, err
 					}
 				}
+				reading, cancel := call(ctx)
+				pod, err := r.apiPod(reading, s.Name)
+				cancel()
+				if err != nil {
+					return nil, err
+				}
+				if r.selectedHarnessKeepsLivePod(l, s, pod, nil) {
+					return nil, fmt.Errorf("relabel sandbox %s: %w", l.name, runtime.ErrSiblingInUse)
+				}
 				if ownsScopedVolume(s) {
-					reading, cancel := call(ctx)
-					pod, err := r.apiPod(reading, s.Name)
-					cancel()
-					if err != nil {
-						return nil, fmt.Errorf("read the pod of sandbox %s before relabelling it: %w", s.Name, err)
-					}
 					if err := r.checkScopedDisplacementCache(ctx, l, s, pod); err != nil {
 						return nil, err
 					}
@@ -1999,8 +2616,18 @@ func (r *Runtime) writeLaunchTemplate(ctx context.Context, l *launch, s *sandbox
 		template := r.podTemplate(*l)
 		built, fenced = &template, nil
 		fields := append(markFields(read.Name, string(read.UID), want), "value", carried.value(), "counter", carried.counter(), "cause", want.cause())
-		_, err = r.sendMark(ctx, read, append(markFence(read, m, decision.op == markRemove),
-			jsonPatchOp{Op: "add", Path: "/spec/podTemplate", Value: template}))
+		ops := markFence(read, m, decision.op == markRemove)
+		if l.guestSecrets != nil {
+			if l.guestSecrets.receipt("") == "" {
+				return runtime.ErrSiblingInUse
+			}
+			if err := r.checkGuestProvision(ctx, s, *l); err != nil {
+				return guestFailure(err)
+			}
+			ops = append(ops, jsonPatchOp{Op: "test", Path: guestProgressPath(), Value: s.Annotations[launcherImageAnnotation]},
+				jsonPatchOp{Op: "remove", Path: guestProgressPath()}, jsonPatchOp{Op: "replace", Path: "/metadata/annotations/" + labelPatchEscape.Replace(guestRebuild), Value: l.guestSecrets.receipt("")}, jsonPatchOp{Op: "remove", Path: "/metadata/annotations/" + labelPatchEscape.Replace(guestConfirmed)})
+		}
+		_, err = r.sendMark(ctx, read, append(ops, jsonPatchOp{Op: "add", Path: "/spec/podTemplate", Value: template}))
 		if err == nil {
 			if decision.op != markNone {
 				r.log.Info(markWrittenLine, fields...)
@@ -2075,6 +2702,11 @@ func (r *Runtime) setLaunchRunning(ctx context.Context, l launch, last *sandbox,
 	for {
 		if !backFenced {
 			patched, err := resend(ctx, r, "patch sandboxes "+last.Name, func() (*sandbox, error) {
+				if l.guestSecrets != nil {
+					if err := r.checkGuestProvision(ctx, fence, l); err != nil {
+						return nil, guestFailure(err)
+					}
+				}
 				return r.sendMark(ctx, fence, runningOps(fence, settled))
 			})
 			if err == nil {
@@ -2300,7 +2932,7 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 		if role != claim.RoleController {
 			meta.Annotations[builtAppAnnotation] = written.App
 		}
-		if err := r.upsertSecret(ctx, corev1.Secret{
+		if err := r.writeLaunchSecret(ctx, l, corev1.Secret{
 			ObjectMeta: meta,
 			Type:       corev1.SecretTypeOpaque,
 			Data:       data,
@@ -2409,13 +3041,23 @@ func (r *Runtime) upsertSecret(ctx context.Context, want corev1.Secret) error {
 func (r *Runtime) writeSecret(ctx context.Context, want corev1.Secret) error {
 	secrets := r.kube.CoreV1().Secrets(r.namespace)
 	existing, err := secrets.Get(ctx, want.Name, metav1.GetOptions{})
+	if strings.HasPrefix(want.Name, poolNamePrefix) && want.Annotations[annotationIssue] != "" {
+		if held := r.releaseHolds("write assigned credentials"); held != nil {
+			return held
+		}
+	}
 	switch {
 	case fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone:
 		_, err = secrets.Create(ctx, &want, metav1.CreateOptions{})
 		return err
 	case err != nil:
 		return err
+	case strings.HasPrefix(want.Name, poolNamePrefix) && want.Annotations[annotationIssue] != "" && (!ownedBySandbox(existing.OwnerReferences, want.OwnerReferences[0].UID) || existing.Annotations[annotationIssue] != want.Annotations[annotationIssue]):
+		return runtime.ErrSiblingInUse
 	case ownedBySandbox(existing.OwnerReferences, want.OwnerReferences[0].UID):
+		if want.Name == secretName(want.OwnerReferences[0].Name) && strings.HasPrefix(want.Name, poolNamePrefix) {
+			delete(existing.Annotations, adoptionRecordAnnotation)
+		}
 		existing.Labels, existing.OwnerReferences, existing.Data, existing.StringData = want.Labels, want.OwnerReferences, want.Data, nil
 		if existing.Annotations == nil {
 			existing.Annotations = map[string]string{}
