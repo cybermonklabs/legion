@@ -19,15 +19,15 @@ import "github.com/sjawhar/envoy/internal/dispatch/access"
 // direct message's root is the comment with its id. Each read is one pass over its own roots with
 // index probes per root: the person's roots (comments_direct_roots), the replies of one root's
 // thread, every one stored against the root (comments_reply_to), the person's marks on their
-// conversations (user_threads_conversations), the session's marks and the replies read by id.
+// conversations (user_threads_conversations) and the session's marks.
 //
 // The definition of "a reply this login has not read in this session" is unread_replies.go's
 // (UnreadDirectRepliesCTE), which the Agents page's New replies badge and the conversation window
 // read: a session's own reply under a root this person wrote to that session, newer than the
 // latest of their read mark and their Clear (user_agents) and the time up to which they read the
-// conversation (user_threads), and not one they have read by its id (user_agent_reply_read). The
-// reads here ask that question of one root at a time rather than of every root at once. UnreadReply
-// spells it for both, so the two can differ in what they cost and not in what they mean.
+// conversation (user_threads). The reads here ask that question of one root at a time rather than
+// of every root at once. UnreadReply spells it for both, so the two can differ in what they cost
+// and not in what they mean.
 //
 // Parameters are UnreadDirectRepliesCTE's own (UnreadDirectRepliesArgs): $1 and $2 both hold the
 // person's canonical login. The first free one is $4, the number of rows a page read takes (null for

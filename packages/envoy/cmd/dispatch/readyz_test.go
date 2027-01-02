@@ -170,7 +170,7 @@ func TestReadyzNamesAMiddleMigrationBelowTheHighest(t *testing.T) {
 
 func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	t.Parallel()
-	for _, pass := range []string{"moved-post-writers-copy", "workflow-step-order-fill", "workflow-task-attempt-keys-fill", "person-nodes-fill", "dashboard-assets"} {
+	for _, pass := range []string{"moved-post-writers-copy", "read-replies-fold", "workflow-step-order-fill", "workflow-task-attempt-keys-fill", "person-nodes-fill", "dashboard-assets"} {
 		t.Run(pass, func(t *testing.T) {
 			db := storetest.Open(t)
 			env := stepEnvironment(t, db)
@@ -265,6 +265,45 @@ func TestAStepOnServerListsWhatTheReleasePassFilledForAPerson(t *testing.T) {
 	if written := migrateRead[int](t, db, `select count(*) from person_nodes`); written != 0 {
 		t.Errorf("migrate wrote %d rows of person_nodes after an earlier release had filled the table, want none: the triggers alone write it from then on", written)
 	}
+}
+
+// TestTheFoldPassRunsOnceForADatabase: the first release that holds the pass moves the time of a conversation as far as the
+// list of read replies reaches. A later one moves nothing and writes its own receipt, and so does one without the list.
+func TestTheFoldPassRunsOnceForADatabase(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	const (
+		moved    = `select count(*) from user_threads where login = 'operator@example.com' and read_through = '2026-12-01T09:01:00Z'`
+		receipts = `select count(*) from release_pass_receipts where pass = 'read-replies-fold'`
+	)
+	want := func(when string, conversations, written int) {
+		t.Helper()
+		releaseResult(t, env, 0, "", "migrate")
+		if got := migrateRead[int](t, db, moved); got != conversations {
+			t.Errorf("%s, migrate left %d conversations at the time of the reply, want %d", when, got, conversations)
+		}
+		if got := migrateRead[int](t, db, receipts); got != written {
+			t.Errorf("%s, migrate left %d receipts, want %d", when, got, written)
+		}
+	}
+	migrateSQL(t, db, `
+		insert into comments (id, direct_session_id, author, body, created_at)
+		values ('00000000-0000-4000-8000-000000000011', 's1', '{"kind":"user","id":"operator@example.com"}', 'Is it lit?', '2026-12-01T09:00:00Z');
+		insert into comments (id, direct_session_id, reply_to, author, body, created_at)
+		values ('00000000-0000-4000-8000-000000000012', 's1', '00000000-0000-4000-8000-000000000011', '{"kind":"session","id":"s1"}', 'It is.', '2026-12-01T09:01:00Z');
+		insert into user_agent_reply_read (login, session_id, reply_id) values ('operator@example.com', 's1', '00000000-0000-4000-8000-000000000012');
+		delete from release_pass_receipts where pass = 'read-replies-fold';`)
+	want("with no receipt", 1, 1)
+	migrateSQL(t, db, `
+		delete from user_threads where login = 'operator@example.com';
+		update release_pass_receipts set build = 'the-release-before' where pass = 'read-replies-fold';`)
+	want("with the receipt of an earlier release", 0, 2)
+	migrateSQL(t, db, `
+		drop table user_agent_reply_read cascade;
+		delete from release_pass_receipts where pass = 'read-replies-fold';`)
+	want("without the list", 0, 1)
 }
 
 const (

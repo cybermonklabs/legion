@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -40,6 +41,7 @@ type releasePassEnv struct {
 const (
 	movedPostsCopyReleasePass = iota
 	movedPostWritersReleasePass
+	readRepliesReleasePass
 	workflowStepOrderReleasePass
 	workflowTaskAttemptKeysReleasePass
 	personNodesReleasePass
@@ -73,6 +75,25 @@ var releasePasses = [...]releasePass{
 			slog.Info("dispatch: every comment and attempt has what its message says about its writer, and the pass has its receipt",
 				"pass", readiness.PassMovedPostWritersCopy, "rows", done.Copied)
 			return nil
+		},
+	},
+	readRepliesReleasePass: {
+		Name: readiness.PassReadRepliesFold,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			ended, err := readiness.PassEnded(ctx, env.Database.Pool, readiness.PassReadRepliesFold)
+			if err != nil {
+				return err
+			}
+			if !ended {
+				folded, err := inbox.FoldReadReplies(ctx, env.Database.Pool)
+				if err != nil {
+					return err
+				}
+				slog.Info("dispatch: the time of each conversation says which replies a person read",
+					"pass", readiness.PassReadRepliesFold, "people", folded.People, "conversations", folded.Conversations,
+					"replies_unread_again", folded.UnreadAgain, "second_agent_conversations", folded.SecondAgent)
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassReadRepliesFold, env.Build)
 		},
 	},
 	workflowStepOrderReleasePass: {

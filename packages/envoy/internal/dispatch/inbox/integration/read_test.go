@@ -343,9 +343,10 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 		), replied as (
 			insert into messages (target, author, body, in_reply_to)
 			select target, jsonb_build_object('kind', 'session', 'id', substr(target, 9)), 'It was.', id from asked
-			returning id, target
+			returning in_reply_to, target, created_at
 		)
-		insert into user_agent_reply_read (login, session_id, reply_id) select $2, substr(target, 9), id from replied`,
+		insert into user_threads (login, thread_id, kind, agent_session_id, read_through)
+		select $2, in_reply_to, 'comment', substr(target, 9), created_at from replied`,
 		map[string]string{"kind": "user", "id": alice}, alice)
 	sessions := map[string]string{}
 	rows, err := s.db.Pool.Query(t.Context(), `select id::text, substr(target, 9) from messages where in_reply_to is null and target like 'session:%'`)

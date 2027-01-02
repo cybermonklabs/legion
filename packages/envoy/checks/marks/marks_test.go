@@ -34,6 +34,7 @@ var usesWithoutAPart = map[string]string{
 	"internal/dispatch/api/access/seen_target.go, unseenThreadsStatement":               "it asks who sees the project of a row, also where the row holds a snooze alone",
 	"internal/dispatch/api/core/conversationkit/thread_pages.go, commentThreadsWith":    onlyAQuestionLacksAPart,
 	"internal/dispatch/api/core/write_recipients.go, Server.addHumanWriteRecipients":    "it asks for replied_at, which only a row with a part has",
+	"internal/dispatch/api/inbox/fold_read_replies.go, foldListedReplies":               "it reads the row of the first post of a conversation, and such a row holds no snooze",
 	"internal/dispatch/api/inbox/inbox_dismiss.go, inboxDismissCheckAgentRoots":         onlyConversations,
 	"internal/dispatch/api/inbox/inbox_dismiss_handlers.go, inboxDismissSeenTakesAgent": noRead,
 	"internal/dispatch/api/inbox/inbox_dismiss_handlers.go, inboxDismissSeenTakesReply": noRead,

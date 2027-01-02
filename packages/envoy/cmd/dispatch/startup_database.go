@@ -184,6 +184,7 @@ func (startup *startupState) openDatabase() {
 		}{
 			{movedPostsCopyReleasePass, "dispatch: copy the moved posts to the comment side"},
 			{movedPostWritersReleasePass, "dispatch: give comments what the messages that they were made from say about their writers"},
+			{readRepliesReleasePass, "dispatch: move the time of each conversation as far as the list of read replies reaches"},
 			{workflowStepOrderReleasePass, "dispatch: fill workflow step order for the runs stored before this release"},
 			{workflowTaskAttemptKeysReleasePass, "dispatch: fill workflow task attempt keys for the attempts stored before this release"},
 			{personNodesReleasePass, "dispatch: fill person_nodes for the ties stored before this release"},

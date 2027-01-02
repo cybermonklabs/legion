@@ -214,6 +214,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/github",
         "//packages/envoy/internal/dispatch/api/going",
         "//packages/envoy/internal/dispatch/api/graph/graphkit",
+        "//packages/envoy/internal/dispatch/api/inbox",
         "//packages/envoy/internal/dispatch/api/indexretirement",
         "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/api/platform",

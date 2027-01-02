@@ -627,6 +627,7 @@ order:
   No run of this version applies it: `envoy-dispatch migrate` refuses such a database and names the release to run first ([Migrations](#migrations)).
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
   `pass moved-post-writers-copy` (while this build's receipt is missing and the pass has left nothing open),
+  `pass read-replies-fold` (while this build's receipt is missing),
   `pass workflow-step-order-fill` (until the fill is done),
   `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
   `pass person-nodes-fill` (while this build's receipt is missing),
@@ -2034,6 +2035,7 @@ files and configuration that its servers will use:
    table under its recorded partitioning migrations, naming the release that gives the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the copy of what messages say about their writers,
+   the fold of the read replies,
    the workflow step order fill, the workflow task attempt keys fill,
    the `person_nodes` fill,
    the parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
@@ -2404,6 +2406,14 @@ What most of the release passes leave, and how some of them fail:
   Where one post alone meets it, `migrate` logs that post as `stopped_at` and goes on, the row stays open,
   and there is no receipt until a later release has brought the rest.
   With the receipt, `migrate` logs "the pass has its receipt" and `"pass":"moved-post-writers-copy"`.
+- The fold of the read replies moves the time up to which a person read a conversation with an agent,
+  as far as the list of single read replies (`user_agent_reply_read`) reaches, and stops before the first reply that the person missed.
+  A reply of the list after that one is unread again.
+  One transaction takes up to 500 conversations of one person, whose marks and replies wait for it.
+  If `migrate` stops before the pass is done, the next run starts it again and moves no time a second time.
+  At its end `migrate` logs `"pass":"read-replies-fold"` with four counts: `people`, `conversations` whose time moved, `replies_unread_again`,
+  and `second_agent_conversations`, which hold a missed reply of a second agent before a listed one of the first.
+  The pass runs once for a database, and each later release only records its receipt.
 - The workflow step order fill indexes runs stored before the triggers were installed. It commits
   each batch of up to 128 runs with the cursor. If `migrate` stops before the fill is done, run it
   again with the same database. The triggers index writes from serving versions while the fill runs.

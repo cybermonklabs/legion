@@ -103,14 +103,14 @@ func readDismissedScaleThreads(t *testing.T, shape *apitest.DismissedScaleShape,
 func readDismissedScaleAgentThreads(t *testing.T, shape *apitest.DismissedScaleShape, label string, count int) {
 	t.Helper()
 	tag, err := shape.Database.Pool.Exec(context.Background(), `
-		insert into user_agent_reply_read (login, session_id, reply_id)
-		select $1, $2, reply.id
+		insert into user_threads (login, thread_id, kind, agent_session_id, read_through)
+		select $1, root.id, 'comment', $2, reply.created_at
 		from comments reply
 		join comments root on root.id = reply.reply_to
 		where root.direct_session_id = $2 and root.body like $3
 		order by root.created_at
 		limit $4::int
-		on conflict do nothing
+		on conflict (login, thread_id) do update set read_through = excluded.read_through
 	`, apitest.DismissedScaleLogin, apitest.DismissedScaleSession, label+" ask %", count)
 	if err != nil {
 		t.Fatalf("read %d %s agent threads: %v", count, label, err)

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Whether a reply of an agent is unread depends on two times alone: the one up to which the person read
+  the conversation, and the one up to which they read or cleared the agent. The release pass
+  `read-replies-fold` runs once for a database and moves the first of them as far as the list of single
+  read replies (`user_agent_reply_read`) reached. A reply that a person read after one that they missed
+  is unread again, until they have seen both. So is each reply that they read after a reply that is
+  stored late. `/readyz` names `pass read-replies-fold` until the pass has ended.
+time: 2027-01-02T11:00:00Z
+custom:
+    Issue: INFRA-10516

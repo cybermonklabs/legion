@@ -85,8 +85,9 @@ func (rig seenRig) conversationsListed(t *testing.T) (listed map[string][]string
 	return listed, unread
 }
 
-// TestEachListAgreesOnWhatIsUnread: a reply is read by the time up to which the person read its agent, by the one up to which
-// they read its conversation, or by its id, and each list that names a conversation says the same of it.
+// TestEachListAgreesOnWhatIsUnread: a reply is read by the time up to which the person read its agent or by the one up to
+// which they read its conversation, and each list that names a conversation says the same of it. The list of read replies that
+// an older build keeps makes none of them read.
 func TestEachListAgreesOnWhatIsUnread(t *testing.T) {
 	t.Parallel()
 	rig := newSeenRig(t)
@@ -128,12 +129,11 @@ func TestEachListAgreesOnWhatIsUnread(t *testing.T) {
 	exec("read two conversations", `insert into user_threads (login, thread_id, kind, agent_session_id, read_through)
 		select $1, reply.reply_to, 'comment', $2, min(reply.created_at) from comments reply where reply.reply_to = any($3::uuid[]) group by reply.reply_to`,
 		session, []string{byConversation, readOn})
-	exec("leave the time of the conversations alone", `delete from user_agent_reply_read where login = $1`)
 	want[byConversation], want[readOn] = lines(false), lines(true, later)
 
 	byID, listed := begin()
 	exec("read a reply by its id", `insert into user_agent_reply_read (login, session_id, reply_id) values ($1, $2, $3)`, session, listed)
-	want[byID] = lines(false)
+	want[byID] = lines(true, listed)
 
 	before, after := rig.issueMessage(t, rig.issue(t, project), "first wick"), rig.issueMessage(t, rig.issue(t, project), "last wick")
 	rig.dismiss(t, "a message on an issue", before)
@@ -156,8 +156,8 @@ func TestEachListAgreesOnWhatIsUnread(t *testing.T) {
 	if len(answered) != 0 {
 		t.Errorf("the lists name %q too", answered)
 	}
-	if count != 2 {
-		t.Errorf("the agent has %d unread replies, want 2, of %s and %s", count, byNothing, readOn)
+	if count != 3 {
+		t.Errorf("the agent has %d unread replies, want 3, of %s, %s and %s", count, byNothing, readOn, byID)
 	}
 
 	pages := "/api/v2/me/threads?kind=reply,agent&state=dismissed&limit=1"
@@ -337,8 +337,8 @@ func TestAReadThroughANarrowCredentialLeavesWhatItHid(t *testing.T) {
 	}
 }
 
-// TestALateReplyIsUnread: a reply that is stored with a time up to which the person read the conversation is unread, and what
-// they read after it stays read.
+// TestALateReplyIsUnread: a reply that is stored with a time up to which the person read the conversation is unread, and so is
+// each later one that they read.
 func TestALateReplyIsUnread(t *testing.T) {
 	t.Parallel()
 	rig := newSeenRig(t)
@@ -351,7 +351,7 @@ func TestALateReplyIsUnread(t *testing.T) {
 	rig.wantUnread(t, "after a read of the reply that was stored first", root)
 	first := testserver.WriteAgentReply(t, slow.Tx, root, "session", agent, at)
 	slow.Commit(t)
-	rig.wantUnread(t, "after an earlier reply was stored", root, first)
+	rig.wantUnread(t, "after an earlier reply was stored", root, first, second)
 }
 
 // TestAMarkWaitsForAReplyThatIsBeingStored: a mark reads the replies of a conversation after it holds the first post, so a

@@ -298,6 +298,7 @@ type releasePassFixture struct{ name, change, table, verb, when, missing string 
 var releasePassFixtures = []releasePassFixture{
 	{"moved-posts-copy", `update moved_posts_copy set done = false`, "moved_posts_copy", "update", "", "pass moved-posts-copy"},
 	{"moved-post-writers-copy", `delete from release_pass_receipts where pass = 'moved-post-writers-copy'`, "release_pass_receipts", "insert", "new.pass = 'moved-post-writers-copy'", "pass moved-post-writers-copy"},
+	{"read-replies-fold", `delete from release_pass_receipts where pass = 'read-replies-fold'`, "release_pass_receipts", "insert", "new.pass = 'read-replies-fold'", "pass read-replies-fold"},
 	{"workflow-step-order-fill", `update workflow_step_fill set done = false`, "workflow_step_fill", "update", "new.done", "pass workflow-step-order-fill"},
 	{"workflow-task-attempt-keys-fill", `update workflow_task_attempt_keys_fill set done = false`, "workflow_task_attempt_keys_fill", "update", "new.done", "pass workflow-task-attempt-keys-fill"},
 	{"person-nodes-fill", `delete from release_pass_receipts where pass = 'person-nodes-fill'`, "release_pass_receipts", "insert", "new.pass = 'person-nodes-fill'", "pass person-nodes-fill"},
@@ -817,6 +818,7 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 			requireReleasedAssets(t, db, env["DISPATCH_WEB_DIST"])
 			for sql, want := range map[string]bool{
 				`select count(*) = 1 from release_pass_receipts where pass = 'moved-post-writers-copy'`: true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'read-replies-fold'`:       true,
 				`select done from workflow_step_fill where singleton`:                                   true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'person-nodes-fill'`:       true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'parent-status-repair'`:    seeded,
