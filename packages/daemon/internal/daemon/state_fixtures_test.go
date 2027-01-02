@@ -19,14 +19,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/apifixture"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
-	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -56,25 +54,6 @@ func TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds(t *testing.T) {
 			t.Parallel()
 			s := newSeeding(t)
 			composed := tc.seed(s)
-			if tc.name == "populated" {
-				project, err := claim.ProjectToken(composed.cfg.Project)
-				s.must("the project token", err)
-				claims, err := snapshotClaims(s.ctx, s.st, project)
-				s.must("the claims", err)
-				prepared := false
-				for _, c := range claims {
-					if c.Locator == nil || c.Locator.Sandbox == nil {
-						continue
-					}
-					hold := supervise.PodReplacementHold{Operation: "internal-preparation", Incarnation: c.Locator.Incarnation, PodUID: c.Locator.Sandbox.PodUID}
-					held, err := s.st.HoldPodReplacement(s.ctx, c.Token, supervise.PodRound(hold.PodUID), time.Time{}, hold)
-					s.must("the internal preparation", err)
-					prepared = prepared || held
-				}
-				if !prepared {
-					t.Fatal("the populated state has no prepared claim, so it cannot prove preparations stay off the wire")
-				}
-			}
 			body, taken := apifixture.WithoutContractMarks(t, withNoSchemaVersion(t, s.served(composed)), "daemon", "caller")
 			if own := api.DaemonAPIVersion(); !maps.Equal(taken, map[string]int{"daemon": own, "caller": own}) {
 				t.Fatalf("the state route marked the body %v, want the daemon and the caller mark both at %d, the marks of a caller at this daemon's own contract", taken, own)
@@ -88,18 +67,15 @@ func TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds(t *testing.T) {
 }
 
 type composition struct {
-	cfg            config.Config
-	now            time.Time
-	startedAt      time.Time
-	wakes          []supervise.WaitingWake
-	dispatchTokens *sandbox.DispatchTokens
-	secretsIssued  bool
-	probed         bool
-	image          bootprobe.ImageReport
-	caches         []sandbox.CacheStatus
-	repositories   *repositories
-	consumers      []intake.ConsumerLag
-	armed          bool
+	cfg          config.Config
+	now          time.Time
+	startedAt    time.Time
+	wakes        []supervise.WaitingWake
+	probed       bool
+	image        bootprobe.ImageReport
+	repositories *repositories
+	consumers    []intake.ConsumerLag
+	armed        bool
 }
 
 func (s *seeding) served(c composition) []byte {
@@ -117,9 +93,6 @@ func (s *seeding) served(c composition) []byte {
 		repos = newRepositories(cfg.Project, cfg.RepositoryRenames)
 	}
 	p := plan{project: projectToken, clock: clock, repositories: repos}
-	if c.secretsIssued {
-		p.secretsLogin = issuedSecretsLogin(s.t)
-	}
 	var machines *supervisor
 	if c.armed {
 		if !c.startedAt.IsZero() {
@@ -132,9 +105,6 @@ func (s *seeding) served(c composition) []byte {
 	}
 	supervising := newSupervision(cfg, log, p, nil, machines, claims, reports)
 	supervising.imageReport, supervising.probed = c.image, c.probed
-	if c.caches != nil {
-		supervising.cacheStatuses = func() []sandbox.CacheStatus { return c.caches }
-	}
 	records := projectRecords{Store: s.records, project: cfg.Project}
 	stateRun := ""
 	if cfg.DispatchURL != "" {
@@ -142,13 +112,6 @@ func (s *seeding) served(c composition) []byte {
 	}
 	view := stateSource(cfg, s.st, records, c.startedAt, supervising, p, nil, stateRun, cfg.DispatchURL == "")
 	view.wakes = func() []supervise.WaitingWake { return c.wakes }
-	if c.dispatchTokens != nil {
-		if !cfg.DispatchTokenBroker {
-			s.t.Fatal("the seed gives Dispatch token counts to a daemon without dispatch_token_broker, which reads none (dispatchTokensOf)")
-		}
-		tokens := *c.dispatchTokens
-		view.dispatchTokens = func() sandbox.DispatchTokens { return tokens }
-	}
 	opts := api.Options{State: view, StateTransactions: s.st.Pool(), Steps: cfg.Gates.Steps(), OperatorToken: testOperatorToken, Log: log}
 	if c.consumers != nil {
 		opts.ConsumerLag = func(context.Context) []intake.ConsumerLag { return c.consumers }
@@ -207,33 +170,6 @@ func withNoSchemaVersion(t testing.TB, body []byte) []byte {
 		t.Fatalf("the state body names %s %d times, want once", version, n)
 	}
 	return bytes.Replace(body, version, []byte(`"schemaVersion":0`), 1)
-}
-
-func issuedSecretsLogin(t *testing.T) *cipher.Client {
-	t.Helper()
-	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/launcher-credentials/token" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"credential_id": "cred-fixture", "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
-		})
-	}))
-	t.Cleanup(broker.Close)
-	tokenFile := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(tokenFile, []byte("the-daemon's-token\n"), 0o600); err != nil {
-		t.Fatalf("write the token file: %v", err)
-	}
-	login := &cipher.Client{URL: broker.URL, HTTP: broker.Client(), TokenFile: tokenFile, Log: quietLogger()}
-	if _, err := login.Login(context.Background()); err != nil {
-		t.Fatalf("log in at the stand-in broker: %v", err)
-	}
-	if state := login.LoginStatus().State; state != "issued" {
-		t.Fatalf("the broker login reads %q, want issued", state)
-	}
-	return login
 }
 
 type seeding struct {

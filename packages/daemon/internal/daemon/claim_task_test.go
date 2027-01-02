@@ -56,7 +56,7 @@ func TestADroppedFirstTaskIsAnsweredToItsPluginAndPromptedOnce(t *testing.T) {
 	t.Parallel()
 	issue, role := fleetIssueB, claim.RolePlanner
 	rig := newFleetRig(t,
-		fleetIssue{key: issue, phase: phase.Planning, pod: fleetPodB, roles: []claim.Role{claim.RoleArchitect, role}})
+		fleetIssue{key: issue, phase: phase.Planning, roles: []claim.Role{claim.RoleArchitect, role}})
 	token := rig.token(issue, role)
 	const secret = "the planner's secret"
 	rig.registerSecret(issue, role, secret)

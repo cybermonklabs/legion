@@ -21,12 +21,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -507,18 +504,14 @@ func populatedOutbox(s *seeding) populatedRows {
 		return err
 	})
 	tried240 := s.lease(checker240, at(22, 8, 36, 10), time.Minute)
-	waits240 := fmt.Errorf("%s%s of %s: the pod %s was built before the issue's plan named %s; its update round or its release replaces it: %w",
-		pods.StartWaitsForPodPrefix, populatedChecker, "LEGION-240", "legion-legion-legion-240", populatedChecker, runtime.ErrAwaitsPodUpdate)
-	waited240 := at(22, 8, 36, 10)
-	s.in("the wait of LEGION-240's checker for its pod", func(ctx context.Context, tx pgx.Tx) error {
+	waits240 := fmt.Errorf("start the %s of %s: the runtime did not answer its resume: %w", populatedChecker, "LEGION-240", context.DeadlineExceeded)
+	s.in("the retry of LEGION-240's checker start", func(ctx context.Context, tx pgx.Tx) error {
 		return s.records.RetryOutbox(ctx, tx, tried240.ID, tried240.LeaseToken, at(22, 9, 36, 10), waits240.Error())
 	})
 	checker220 := s.enqueue("LEGION-220", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: "checker", Generation: 1}, at(22, 9, 17, 40))
 	tried220 := s.lease(checker220, at(22, 9, 17, 41), time.Minute)
-	waits220 := fmt.Errorf("%s%s of %s, in the pod %s: %w", pods.StartWaitsForPodPrefix, "checker", "LEGION-220",
-		"legion-legion-legion-220", runtime.ErrAwaitsPodUpdate)
-	waited220 := at(22, 9, 17, 41)
-	s.in("the wait of LEGION-220's checker for its pod", func(ctx context.Context, tx pgx.Tx) error {
+	waits220 := fmt.Errorf("start the %s of %s: the runtime did not answer its resume: %w", "checker", "LEGION-220", context.DeadlineExceeded)
+	s.in("the retry of LEGION-220's checker start", func(ctx context.Context, tx pgx.Tx) error {
 		return s.records.RetryOutbox(ctx, tx, tried220.ID, tried220.LeaseToken, at(22, 9, 18, 41), waits220.Error())
 	})
 	owed := s.enqueue("LEGION-220", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer,
@@ -570,21 +563,8 @@ func populatedDeployment(s *seeding) composition {
 			{Claim: s.token("LEGION", "LEGION-207", claim.RoleImplementer), Issue: "LEGION-207", Role: claim.RoleImplementer, Kind: supervise.WakePluginRefresh, At: at(22, 9, 17, 56)},
 			{Claim: s.token("LEGION", "LEGION-208", claim.RolePlanner), Issue: "LEGION-208", Role: claim.RolePlanner, Kind: supervise.WakeLaunch, At: at(22, 9, 18, 11)},
 		},
-		dispatchTokens: &sandbox.DispatchTokens{TransitionLaunches: 2, LastTransitionLaunch: at(22, 9, 17, 3), LiveLaunches: 3, Complete: true},
-		secretsIssued:  true, probed: true,
-		image: bootprobe.ImageReport{ModelFallback: "on", CapacityWaits: 2, CapacityReason: "0/3 nodes are available: 3 Insufficient cpu."},
-		caches: []sandbox.CacheStatus{
-			{Repo: ghrepo.MustParse("acme/widgets"), Sandbox: "legion-legion-cache-acme-widgets-d782c874", State: "ready", Ready: true,
-				Address: "http://legion-legion-cache-acme-widgets-d782c874.legion.svc:8418", Claim: "cache-legion-legion-cache-acme-widgets-d782c874",
-				Health: &repocache.Health{Ready: true, Repo: "acme/widgets", Head: "34a7ac80e9c3389ffbc1bbeece371ccacc043992",
-					LastFetchAt: at(22, 9, 2, 30), Bytes: 6612345678, VolumeBytes: new(uint64(20 << 30)), AvailableBytes: new(uint64(107374182)),
-					RepackOutOfSpaceAt: time.Date(2126, 9, 16, 2, 15, 33, 0, time.UTC)}},
-			{Repo: ghrepo.MustParse("zeta/tools"), Sandbox: "legion-legion-cache-zeta-tools-1b2c3d4e", State: "failing",
-				Reason: "container cache CrashLoopBackOff: back-off 5m0s restarting failed container (restarted 4 times)",
-				Claim:  "cache-legion-legion-cache-zeta-tools-1b2c3d4e"},
-			{Repo: ghrepo.MustParse("acme/legacy"), Sandbox: "legion-legion-cache-acme-legacy-0a1b2c3d", State: "starting",
-				RetainedUntil: time.Date(2126, 9, 29, 9, 0, 0, 0, time.UTC), Claim: "cache-legion-legion-cache-acme-legacy-0a1b2c3d"},
-		},
+		probed:       true,
+		image:        bootprobe.ImageReport{ModelFallback: "on"},
 		repositories: repos,
 		consumers: []intake.ConsumerLag{
 			{Name: "legion-go-LEGION-dispatch", LastHandledAt: at(22, 9, 17, 50)},

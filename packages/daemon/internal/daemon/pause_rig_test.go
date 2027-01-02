@@ -303,7 +303,7 @@ func (r *pauseRuntime) IssuePod(issue string) (string, bool) {
 }
 
 func (r *pauseRuntime) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
-	_ ...func(context.Context, runtime.ActRead) error) error {
+	_ ...func(context.Context) error) error {
 	act, err := authorize(ctx)
 	if err != nil || !act {
 		return err

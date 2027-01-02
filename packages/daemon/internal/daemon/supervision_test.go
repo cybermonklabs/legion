@@ -922,7 +922,7 @@ func TestRunBootRepairRevokesAStaleSecretBeforeItMintsAGrant(t *testing.T) {
 	putClaim(t, cfg, supervise.Claim{
 		Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-4", Role: claim.RoleReviewer,
 		Generation: 1, State: supervise.StateReady, Session: "ses_reviewer", SessionFile: "/sessions/reviewer.jsonl",
-		CapabilityHash: capability[:], Enrollment: &supervise.Enrollment{ID: "enr-reviewer", Incarnation: "pane-1"},
+		CapabilityHash: capability[:],
 		PluginContract: api.DaemonAPIVersion(),
 	})
 	rt := fake.NewRuntime()
@@ -937,8 +937,8 @@ func TestRunBootRepairRevokesAStaleSecretBeforeItMintsAGrant(t *testing.T) {
 	if status != http.StatusForbidden || !strings.Contains(string(body), claim.InvalidSecret.Message) {
 		t.Fatalf("a stale registration secret minted a grant = %d %s, want %q", status, body, claim.InvalidSecret.Message)
 	}
-	if stored := storedClaim(t, cfg, token); stored.State != supervise.StateLaunching || len(stored.CapabilityHash) != 0 || stored.Enrollment != nil {
-		t.Fatalf("the repaired store claim is %+v, want launching with no capability or enrollment", stored)
+	if stored := storedClaim(t, cfg, token); stored.State != supervise.StateLaunching || len(stored.CapabilityHash) != 0 {
+		t.Fatalf("the repaired store claim is %+v, want launching with no capability", stored)
 	}
 }
 

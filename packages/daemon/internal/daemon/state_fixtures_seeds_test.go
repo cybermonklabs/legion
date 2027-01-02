@@ -100,7 +100,7 @@ func seedLastPause(s *seeding) composition {
 	caughtUp := ended.EndedAt.Add(19 * time.Minute)
 	s.published(cfg.Project, caughtUp)
 	return composition{cfg: cfg, now: ended.EndedAt.Add(20 * time.Minute), startedAt: startedAt,
-		secretsIssued: true, probed: true, image: bootprobe.ImageReport{ModelFallback: "on"},
+		probed: true, image: bootprobe.ImageReport{ModelFallback: "on"},
 		consumers: []intake.ConsumerLag{
 			{Name: "legion-go-LEGION-dispatch", LastHandledAt: caughtUp},
 			{Name: "legion-go-LEGION-github", LastHandledAt: caughtUp},
@@ -190,7 +190,7 @@ func seedDaemonController(s *seeding) composition {
 	s.ranked(cfg.Project, caughtUp, "LEGION-211", []string{"LEGION-211"}, []record.RankHolder{{Issue: "LEGION-208"}},
 		record.RankBand{Band: "none", Starting: []string{"LEGION-210", "LEGION-211"}})
 	return composition{cfg: cfg, now: admitted.Add(time.Minute), startedAt: admitted.Add(-time.Minute),
-		secretsIssued: true, probed: true, image: bootprobe.ImageReport{ModelFallback: "on"},
+		probed: true, image: bootprobe.ImageReport{ModelFallback: "on"},
 		consumers: []intake.ConsumerLag{
 			{Name: "legion-go-LEGION-dispatch", LastHandledAt: caughtUp},
 			{Name: "legion-go-LEGION-github", LastHandledAt: caughtUp},

@@ -239,28 +239,17 @@ func TestARealConstraintRefusalOfAnEndLeavesTheClaimAndItsProcessAsStored(t *tes
 	rig := newOwedWriteRig(t, unmeasuredClaimWrite, owedRole{claim.RoleImplementer, supervise.StateIdle})
 	token := rig.token(claim.RoleImplementer)
 
-	seeded, found, err := rig.st.ReadClaim(ctx, token)
-	if err != nil || !found {
-		t.Fatalf("read the seeded claim = %v, %v", found, err)
-	}
-	enrollment := supervise.Enrollment{ID: "enr-refused-end", Incarnation: seeded.Locator.Incarnation}
-	seeded.Enrollment = &enrollment
-	if _, err := rig.st.PutClaim(ctx, seeded); err != nil {
-		t.Fatalf("record the claim's enrollment: %v", err)
-	}
-
 	workflowLog := &syncBuffer{}
 	w := refusalWorkflow(rig.pool, slog.New(slog.NewJSONHandler(workflowLog, nil)))
-	broker := &recordingEnroller{}
 	clock := &heldClock{}
 	rig.extend = func(deps *supervise.Deps) {
-		deps.ClaimWriteRefused, deps.Secrets, deps.Clock = w.claimWriteRefused, broker, clock
+		deps.ClaimWriteRefused, deps.Clock = w.claimWriteRefused, clock
 	}
 	rig.sup.stop()
 	rig.boot()
 	machine := rig.machine(claim.RoleImplementer)
-	if c := machine.Claim(); c.State != supervise.StateIdle || c.Locator == nil || c.Enrollment == nil {
-		t.Fatalf("the booted claim is %s recording process %+v and enrollment %+v, want idle with both", c.State, c.Locator, c.Enrollment)
+	if c := machine.Claim(); c.State != supervise.StateIdle || c.Locator == nil {
+		t.Fatalf("the booted claim is %s recording process %+v, want idle with a process", c.State, c.Locator)
 	}
 	process := *machine.Claim().Locator
 
@@ -270,7 +259,7 @@ func TestARealConstraintRefusalOfAnEndLeavesTheClaimAndItsProcessAsStored(t *tes
 		t.Fatalf("add the constraint that refuses the end of the claim's session: %v", err)
 	}
 
-	err = rig.handle(claim.RoleImplementer, supervise.RequestEnd{Claim: token})
+	err := rig.handle(claim.RoleImplementer, supervise.RequestEnd{Claim: token})
 	var refusal *pgconn.PgError
 	if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != constraint {
 		t.Fatalf("the end answered %v, want the server's 23514 naming %s", err, constraint)
@@ -300,12 +289,6 @@ func TestARealConstraintRefusalOfAnEndLeavesTheClaimAndItsProcessAsStored(t *tes
 	held := machine.Claim()
 	if !reflect.DeepEqual(held.Locator, &process) || !reflect.DeepEqual(row.Locator, &process) {
 		t.Errorf("memory records the process %+v and the row %+v, want both %+v", held.Locator, row.Locator, process)
-	}
-	if held.Enrollment == nil || *held.Enrollment != enrollment || row.Enrollment == nil || *row.Enrollment != enrollment {
-		t.Errorf("memory holds the enrollment %+v and the row %+v, want both %+v: the capability stands", held.Enrollment, row.Enrollment, enrollment)
-	}
-	if revoked := broker.revocations(); len(revoked) != 0 {
-		t.Errorf("the broker revoked %v, want the agent's capability standing", revoked)
 	}
 
 	testwait.Eventually(t, "the notices of the refusal to commit, or the workflow's line that it could not write them", func() bool {

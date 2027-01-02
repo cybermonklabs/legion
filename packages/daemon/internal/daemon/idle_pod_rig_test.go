@@ -44,7 +44,7 @@ func (r *releaseRuntime) IssueSandbox(issue string) (string, bool) {
 }
 
 func (r *releaseRuntime) SuspendIssue(ctx context.Context, _, _ string, authorize func(context.Context) (bool, error),
-	_ ...func(context.Context, runtime.ActRead) error) error {
+	_ ...func(context.Context) error) error {
 	r.mu.Lock()
 	r.teardowns = append(r.teardowns, "SuspendIssue")
 	hook := r.beforeAuthorize

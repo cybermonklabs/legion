@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -95,3 +96,12 @@ func contractEntryNumber(t *testing.T, slug string) int {
 func onClaudeCode(claim.Role) runtime.Backend { return runtime.BackendClaude }
 
 func everyRoleOnClaudeCode(claim.Role) string { return shimwire.AgentProgramClaudeCode }
+
+func liveClaimsOf(t *testing.T, st *store.Store, project string) []supervise.Claim {
+	t.Helper()
+	claims, err := st.LiveClaims(t.Context(), project)
+	if err != nil {
+		t.Fatalf("read the live claims: %v", err)
+	}
+	return claims
+}

@@ -328,119 +328,8 @@ func TestARenameWriteThatFailsIsLoggedAndTheNextBootWritesIt(t *testing.T) {
 	}
 }
 
-type renamePodRuntime struct{ *releaseRuntime }
-
-func (r renamePodRuntime) IssuePod(issue string) (string, bool) {
-	if _, present := r.IssueSandbox(issue); present {
-		return releasedPodUID, true
-	}
-	return "", true
-}
-
 func (r *idleRig) podBuiltFrom(repo string) {
 	r.rt.ScriptPodRepository(r.token, repo)
-}
-
-func TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds(t *testing.T) {
-	t.Parallel()
-	rig := noRoleRig(t)
-	ctx := context.Background()
-	if _, err := rig.pool.Exec(ctx, "update issues set repo = $2, github_repo = $2 where key = $1", rig.issue.Key, renameFrom); err != nil {
-		t.Fatal(err)
-	}
-	rig.podBuiltFrom(renameFrom)
-	var logged syncBuffer
-	rig.w.log = slog.New(slog.NewJSONHandler(&logged, nil))
-	rig.w.repositories = transferredRepositories()
-	rig.w.launched = map[string]ghbranch.Repository{strings.ToLower(rig.issue.Key): {Name: ghrepo.MustParse(renameFrom), DefaultBranch: "main"}}
-	rt := renamePodRuntime{rig.rt}
-	rig.runner.podEnded = rig.w.podEndsOn(rt)
-
-	rig.w.renameAtBoot(ctx, rt)
-	if names := storedRepositoryNames(t, rig.pool, rig.issue.Key); !namedAll(names, renameFrom) {
-		t.Fatalf("%s's stored names after the boot = %v, want them left on %s under its live pod", rig.issue.Key, names, renameFrom)
-	}
-	kept := renameLines(t, logged.String(), renameKeptLine)
-	if len(kept) != 1 || kept[0].Issue != rig.issue.Key || !strings.Contains(kept[0].Reason, rig.rt.sandboxName) {
-		t.Fatalf("kept lines = %+v, want one naming %s and its Sandbox %s", kept, rig.issue.Key, rig.rt.sandboxName)
-	}
-
-	idlePasses(rig)
-	rig.drain(t)
-	if suspended := rig.rt.authorizedTeardowns(); suspended != 1 {
-		t.Fatalf("Sandbox teardowns = %d, want the close's one", suspended)
-	}
-	if names := storedRepositoryNames(t, rig.pool, rig.issue.Key); !namedAll(names, renameTo) {
-		t.Fatalf("%s's stored names after its pod's close = %v, want each on %s", rig.issue.Key, names, renameTo)
-	}
-	if _, held := rig.w.launched[strings.ToLower(rig.issue.Key)]; held {
-		t.Fatalf("the repository kept for %s outlived its pod", rig.issue.Key)
-	}
-	if got := renameTables(t, logged.String())["issues"]; got != (renameTableTally{written: 1}) {
-		t.Fatalf("the pod end's issues line = %+v, want one row written and none left", got)
-	}
-}
-
-func TestTheNextPodAfterARenameWorksTheNewName(t *testing.T) {
-	t.Parallel()
-	rig := noRoleRig(t)
-	ctx := context.Background()
-	key := rig.issue.Key
-	if _, err := rig.pool.Exec(ctx, "update issues set repo = $2, github_repo = $2 where key = $1", key, renameFrom); err != nil {
-		t.Fatal(err)
-	}
-	rig.podBuiltFrom(renameFrom)
-	rig.w.repositories = transferredRepositories()
-	rig.w.liveWake = make(chan struct{}, 1)
-	rig.runner.podEnded = rig.w.podEndsOn(renamePodRuntime{rig.rt})
-	var atTeardown struct {
-		repo string
-		err  error
-	}
-	rig.rt.beforeAuthorize = func() {
-		atTeardown.err = rig.pool.QueryRow(ctx, "select repo from issues where key = $1", key).Scan(&atTeardown.repo)
-	}
-
-	idlePasses(rig)
-	rig.drain(t)
-	if suspended := rig.rt.authorizedTeardowns(); suspended != 1 {
-		t.Fatalf("Sandbox teardowns = %d, want the close's one", suspended)
-	}
-	if atTeardown.err != nil || atTeardown.repo != renameFrom {
-		t.Fatalf("at the close's teardown %s's record names %q (%v), want %s", key, atTeardown.repo, atTeardown.err, renameFrom)
-	}
-	if names := storedRepositoryNames(t, rig.pool, key); !namedAll(names, renameTo) {
-		t.Errorf("%s's stored names after its close's pod end = %v, want each on %s", key, names, renameTo)
-	}
-	select {
-	case <-rig.w.liveWake:
-	default:
-		t.Errorf("the pod end woke no read of the live records, want one: its pass wrote %s's rows", key)
-	}
-	if _, err := rig.pool.Exec(ctx, "update issues set status = 'todo', dispatch_status = 'todo' where key = $1", key); err != nil {
-		t.Fatalf("bring %s back to work for its next pod: %v", key, err)
-	}
-	rig.w.records = rig.issues
-	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error { return rig.w.refreshCacheRepositories(ctx, tx) }); err != nil {
-		t.Fatalf("read the live records again: %v", err)
-	}
-	if cached := repositoryNames(rig.w.cacheRepositories()); !slices.Contains(cached, renameTo) || slices.Contains(cached, renameFrom) {
-		t.Errorf("the cache set after the read of the live records = %v, want %s in it and %s out of it", cached, renameTo, renameFrom)
-	}
-
-	composer, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatalf("compose the shipped prompts: %v", err)
-	}
-	launches := specs{stateDir: t.TempDir(), project: "legion", prompts: composer, appOwners: noAppOwners, repository: rig.w.issueLaunchRepository}
-	spec, err := launches.SpawnSpec(ctx, rig.machine.Claim())
-	if err != nil {
-		t.Fatalf("build the next launch of %s: %v", rig.token, err)
-	}
-	if spec.Repository.String() != renameTo || spec.DefaultBranch != "main" {
-		t.Errorf("the next launch's spec works %s at %s, want %s at main: the pod after the rename works the new name",
-			spec.Repository, spec.DefaultBranch, renameTo)
-	}
 }
 
 func TestALaunchWhoseRecordKeepsTheOldNameNamesTheCurrentRepository(t *testing.T) {
@@ -454,12 +343,6 @@ func TestALaunchWhoseRecordKeepsTheOldNameNamesTheCurrentRepository(t *testing.T
 	rig.podBuiltFrom(renameFrom)
 	rig.w.repositories = transferredRepositories()
 	rig.w.launched = map[string]ghbranch.Repository{strings.ToLower(key): {Name: ghrepo.MustParse(renameFrom), DefaultBranch: "main"}}
-	rt := renamePodRuntime{rig.rt}
-	rig.runner.podEnded = rig.w.podEndsOn(rt)
-	rig.w.renameAtBoot(ctx, rt)
-	if names := storedRepositoryNames(t, rig.pool, key); !namedAll(names, renameFrom) {
-		t.Fatalf("%s's stored names after the boot = %v, want them left on %s under its retained Sandbox", key, names, renameFrom)
-	}
 	if _, err := rig.pool.Exec(ctx, "update issues set status = 'todo', dispatch_status = 'todo' where key = $1", key); err != nil {
 		t.Fatalf("bring %s back to work for its launch: %v", key, err)
 	}
@@ -488,7 +371,7 @@ func TestALaunchWhoseRecordKeepsTheOldNameNamesTheCurrentRepository(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			spec, err := launches.SpawnSpec(tc.ctx, implementer)
 			if err != nil {
-				t.Fatalf("build a launch of %s in its retained Sandbox: %v", implementer.Token, err)
+				t.Fatalf("build a launch of %s: %v", implementer.Token, err)
 			}
 			if spec.Repository.String() != renameFrom {
 				t.Errorf("the launch works %s, want %s, the name its kept checkout is under", spec.Repository, renameFrom)
@@ -499,112 +382,6 @@ func TestALaunchWhoseRecordKeepsTheOldNameNamesTheCurrentRepository(t *testing.T
 					runtime.SpendAttributesVariable, attributes, want, renameFrom)
 			}
 		})
-	}
-}
-
-func TestAPodEndThatKeepsTheVolumeLeavesTheIssueOnItsOldName(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		kept   bool
-		want   string
-		issues renameTableTally
-	}{
-		{name: "a pod end that keeps the issue's volume", kept: true, want: renameFrom, issues: renameTableTally{left: 1}},
-		{name: "a pod end that keeps no volume", kept: false, want: renameTo, issues: renameTableTally{written: 1}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rig := noRoleRig(t)
-			ctx := context.Background()
-			key := rig.issue.Key
-			if _, err := rig.pool.Exec(ctx, "update issues set repo = $2, github_repo = $2 where key = $1", key, renameFrom); err != nil {
-				t.Fatal(err)
-			}
-			rig.podBuiltFrom(renameFrom)
-			var logged syncBuffer
-			rig.w.log = slog.New(slog.NewJSONHandler(&logged, nil))
-			rig.w.repositories = transferredRepositories()
-			rig.runner.podEnded = rig.w.podEndsOn(renamePodRuntime{rig.rt})
-			if tc.kept {
-				rig.rt.ScriptKeptVolume(key, time.Now().Add(-time.Hour))
-			}
-
-			idlePasses(rig)
-			rig.drain(t)
-			if suspended := rig.rt.authorizedTeardowns(); suspended != 1 {
-				t.Fatalf("Sandbox teardowns = %d, want the close's one", suspended)
-			}
-			if names := storedRepositoryNames(t, rig.pool, key); !namedAll(names, tc.want) {
-				t.Errorf("%s's stored names after its close's pod end = %v, want each on %s", key, names, tc.want)
-			}
-			kept := renameLines(t, logged.String(), renameKeptLine)
-			switch {
-			case tc.kept && (len(kept) != 1 || kept[0].Issue != key || kept[0].Reason != renameKeptVolume):
-				t.Errorf("kept lines = %+v, want one naming %s with the reason %q", kept, key, renameKeptVolume)
-			case !tc.kept && len(kept) != 0:
-				t.Errorf("kept lines = %+v, want none: the runtime keeps no volume of %s", kept, key)
-			}
-			if got := renameTables(t, logged.String())["issues"]; got != tc.issues {
-				t.Errorf("the pod end's issues line = %+v, want %+v", got, tc.issues)
-			}
-			if tc.kept {
-				rig.rt.ScriptKeptVolume(key, time.Time{})
-				rig.w.podEndsOn(renamePodRuntime{rig.rt})(ctx, []string{key})
-				if names := storedRepositoryNames(t, rig.pool, key); !namedAll(names, renameTo) {
-					t.Errorf("%s's stored names after a pod end with no kept volume left = %v, want each on %s", key, names, renameTo)
-				}
-				if got := renameTables(t, logged.String())["issues"]; got != (renameTableTally{written: 1}) {
-					t.Errorf("the issues line of the pod end with no kept volume left = %+v, want one row written and none left", got)
-				}
-			}
-		})
-	}
-}
-
-type presenceRuntime struct {
-	*fake.Runtime
-	pods   map[string]string
-	unread map[string]bool
-}
-
-func (r presenceRuntime) IssueSandbox(string) (string, bool) { return "", false }
-
-func (r presenceRuntime) IssuePod(issue string) (string, bool) {
-	if r.unread[issue] {
-		return "", false
-	}
-	return r.pods[issue], true
-}
-
-func TestABootKeepsEachIssueWhoseWorkspaceTheRuntimeMayStillHold(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	seedRenameRecords(t, pool, "LEGION",
-		renameSeed{key: "LEGION-1", repo: renameFrom}, renameSeed{key: "LEGION-2", repo: renameFrom}, renameSeed{key: "LEGION-3", repo: renameFrom},
-		renameSeed{key: "LEGION-4", repo: renameFrom})
-	var logged syncBuffer
-	w := &workflowRuntime{pool: pool, dispatchProject: "LEGION", stateDir: t.TempDir(), repositories: transferredRepositories(),
-		log: slog.New(slog.NewJSONHandler(&logged, nil))}
-	rt := presenceRuntime{Runtime: fake.NewRuntime(), unread: map[string]bool{"LEGION-1": true},
-		pods: map[string]string{"LEGION-2": "pod-of-legion-2"}}
-	rt.ScriptKeptVolume("LEGION-4", time.Now().Add(-time.Hour))
-	w.renameAtBoot(context.Background(), rt)
-
-	for key, repo := range map[string]string{"LEGION-1": renameFrom, "LEGION-2": renameFrom, "LEGION-3": renameTo, "LEGION-4": renameFrom} {
-		if names := storedRepositoryNames(t, pool, key); !namedAll(names, repo) {
-			t.Errorf("%s's stored names = %v, want them on %s", key, names, repo)
-		}
-	}
-	reasons := map[string]string{}
-	for _, line := range renameLines(t, logged.String(), renameKeptLine) {
-		reasons[line.Issue] = line.Reason
-	}
-	if want := map[string]string{"LEGION-1": "the runtime cannot say whether it holds a pod of the issue",
-		"LEGION-2": "the runtime holds its pod pod-of-legion-2", "LEGION-4": renameKeptVolume}; !reflect.DeepEqual(reasons, want) {
-		t.Errorf("kept lines = %v, want %v", reasons, want)
-	}
-	if got := renameTables(t, logged.String())["issues"]; got != (renameTableTally{written: 1, left: 3}) {
-		t.Errorf("issues line = %+v, want one written and the three kept left", got)
 	}
 }
 
@@ -646,7 +423,7 @@ func TestUnderTmuxAnIssueKeepsItsNamesWhileItsWorkspaceIsUnderTheOldName(t *test
 		log: slog.New(slog.NewJSONHandler(&logged, nil))}
 	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: st,
 		project: "legion", stateDir: stateDir, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	runner.podEnded = w.podEndsOn(rt)
+	runner.podEnded = w.podEndsOn()
 
 	if err := runner.execute(ctx, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "tree_close", Tree: root.Key, Role: claim.RoleArchitect,
 		Generation: 1, Linger: 1}, time.Now())); err != nil {
@@ -666,7 +443,7 @@ func TestUnderTmuxAnIssueKeepsItsNamesWhileItsWorkspaceIsUnderTheOldName(t *test
 	if err := os.RemoveAll(located.Dir); err != nil {
 		t.Fatal(err)
 	}
-	w.renameAtBoot(ctx, rt)
+	w.renameAtBoot(ctx)
 	if names := storedRepositoryNames(t, pool, child.Key); !namedAll(names, renameTo) {
 		t.Fatalf("%s's stored names after a boot with its workspace gone = %v, want each on %s", child.Key, names, renameTo)
 	}
@@ -678,7 +455,7 @@ type closingRuntime struct {
 }
 
 func (r *closingRuntime) SuspendIssue(ctx context.Context, _, _ string, authorize func(context.Context) (bool, error),
-	_ ...func(context.Context, runtime.ActRead) error) error {
+	_ ...func(context.Context) error) error {
 	act, err := authorize(ctx)
 	if err == nil && act {
 		r.stopped++
@@ -723,7 +500,7 @@ func TestAnIssueCloseEndsItsPodOnlyWhenTheStoreAuthorizedIt(t *testing.T) {
 				log: quietLogger(), launched: map[string]ghbranch.Repository{strings.ToLower(key): {Name: ghrepo.MustParse(renameFrom), DefaultBranch: "main"}}}
 			runner := &outbox{pool: pool, records: record.NewStore(), project: "legion", dispatchProject: "LEGION", supervisor: sup,
 				trees: closeAuthority{authorized: tc.authorized}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-			runner.podEnded = w.podEndsOn(rt)
+			runner.podEnded = w.podEndsOn()
 
 			if err := runner.execute(ctx, mustOutboxRow(t, key, record.IssueSuspend{Tree: key, Generation: 1, TreeGeneration: 1}, time.Now())); err != nil {
 				t.Fatalf("run the close: %v", err)
@@ -759,7 +536,7 @@ func TestAPairConfiguredBeforeItsTransferIsLeftUntilGitHubShowsIt(t *testing.T) 
 	var logged syncBuffer
 	w := renameRuntime(t, pool, installs, github, &logged)
 
-	w.renameAtBoot(ctx, rt)
+	w.renameAtBoot(ctx)
 	for _, key := range []string{"LEGION-1", "LEGION-2"} {
 		if names := storedRepositoryNames(t, pool, key); !namedAll(names, renameFrom) {
 			t.Fatalf("%s's stored names after the boot = %v, want them left on %s: GitHub does not show the transfer", key, names, renameFrom)
@@ -776,14 +553,14 @@ func TestAPairConfiguredBeforeItsTransferIsLeftUntilGitHubShowsIt(t *testing.T) 
 
 	installs.setMissing(true, "implement "+renameFrom, "review "+renameFrom)
 	w.readPairs(ctx, false)
-	w.podEndsOn(rt)(ctx, []string{"LEGION-1"})
+	w.podEndsOn()(ctx, []string{"LEGION-1"})
 	for key, repo := range map[string]string{"LEGION-1": renameTo, "LEGION-2": renameFrom} {
 		if names := storedRepositoryNames(t, pool, key); !namedAll(names, repo) {
 			t.Fatalf("%s's stored names after LEGION-1's pod end = %v, want them on %s", key, names, repo)
 		}
 	}
 
-	renameRuntime(t, pool, installs, github, &logged).renameAtBoot(ctx, rt)
+	renameRuntime(t, pool, installs, github, &logged).renameAtBoot(ctx)
 	if names := storedRepositoryNames(t, pool, "LEGION-2"); !namedAll(names, renameTo) {
 		t.Fatalf("LEGION-2's stored names after the next boot = %v, want each on %s", names, renameTo)
 	}
@@ -818,7 +595,7 @@ func TestAPairWhoseReadsDoNotAnswerIsLeft(t *testing.T) {
 			installs := &installations{missing: map[string]bool{"implement " + renameFrom: true, "review " + renameFrom: true}}
 			installs.setFailing(&appauth.TransientError{Err: errors.New("GitHub answered 502")}, tc.fail...)
 			var logged syncBuffer
-			renameRuntime(t, pool, installs, tc.github(t), &logged).renameAtBoot(context.Background(), fake.NewRuntime())
+			renameRuntime(t, pool, installs, tc.github(t), &logged).renameAtBoot(context.Background())
 			if names := storedRepositoryNames(t, pool, "LEGION-1"); !namedAll(names, renameFrom) {
 				t.Fatalf("LEGION-1's stored names = %v, want them left on %s: GitHub's read did not answer", names, renameFrom)
 			}
@@ -837,7 +614,7 @@ func TestAPairWhoseNewNameARoleAppIsNotInstalledOnIsLeft(t *testing.T) {
 	installs := &installations{missing: map[string]bool{"implement " + renameFrom: true, "review " + renameFrom: true, "review " + renameTo: true}}
 	var logged syncBuffer
 	renameRuntime(t, pool, installs, newNamedGitHub(t, map[string]string{renameTo: renameTo + "@main"}).url, &logged).
-		renameAtBoot(context.Background(), fake.NewRuntime())
+		renameAtBoot(context.Background())
 	if names := storedRepositoryNames(t, pool, "LEGION-1"); !namedAll(names, renameFrom) {
 		t.Fatalf("LEGION-1's stored names = %v, want them left on %s: the review App is not installed on %s", names, renameFrom, renameTo)
 	}
@@ -889,7 +666,7 @@ func TestAGitHubRedirectOfAPairsOldNameShowsItsTransfer(t *testing.T) {
 	var logged syncBuffer
 	w := renameRuntime(t, pool, installs, server.URL, &logged)
 
-	w.renameAtBoot(context.Background(), fake.NewRuntime())
+	w.renameAtBoot(context.Background())
 	if served := w.repositories.serving(ghrepo.MustParse(renameFrom)); served.String() != renameTo {
 		t.Fatalf("a record on %s is served as %s, want %s: GitHub redirects the old name", renameFrom, served, renameTo)
 	}
@@ -979,7 +756,7 @@ func TestTheRenamePassSendsGitHubNoRequestForAPairNoRowNames(t *testing.T) {
 	}
 
 	var boot syncBuffer
-	process(&boot).renameAtBoot(ctx, rt)
+	process(&boot).renameAtBoot(ctx)
 	if asked := github.take(); len(asked) != 0 {
 		t.Errorf("the boot's rename pass sent GitHub %v, want no request: no row names %s", asked, renameFrom)
 	}
@@ -994,7 +771,7 @@ func TestTheRenamePassSendsGitHubNoRequestForAPairNoRowNames(t *testing.T) {
 	}
 
 	var podEnd syncBuffer
-	process(&podEnd).podEndsOn(rt)(ctx, []string{"LEGION-1", "LEGION-2"})
+	process(&podEnd).podEndsOn()(ctx, []string{"LEGION-1", "LEGION-2"})
 	if asked := github.take(); len(asked) != 0 {
 		t.Errorf("the pod end's rename pass sent GitHub %v, want no request: no row of its issues names %s", asked, renameFrom)
 	}
@@ -1007,7 +784,7 @@ func TestTheRenamePassSendsGitHubNoRequestForAPairNoRowNames(t *testing.T) {
 
 	seedRenameRecords(t, pool, "LEGION", renameSeed{key: "LEGION-3", repo: renameFrom})
 	var next syncBuffer
-	process(&next).renameAtBoot(ctx, rt)
+	process(&next).renameAtBoot(ctx)
 	asked := github.take()
 	for _, read := range []string{"GET /repos/" + renameFrom + "/installation", "GET /repos/" + renameTo + "/installation", "GET /repos/" + renameTo} {
 		if !slices.Contains(asked, read) {
@@ -1046,7 +823,7 @@ func TestFlowRenameRunsWhenOnlyRepositoryHistoryNamesTheOldRepo(t *testing.T) {
 			var logged syncBuffer
 			w := renameRuntime(t, pool, github.apps, github.url, &logged)
 			w.defaultBranches = newDefaultBranches(github.apps, w.repositories, github.url, defaultBranchTTL, time.Now)
-			w.renameAtBoot(ctx, fake.NewRuntime())
+			w.renameAtBoot(ctx)
 			var got string
 			if err := pool.QueryRow(ctx, tc.read).Scan(&got); err != nil || got != renameTo {
 				t.Fatalf("rename with only %s: got %q (%v), want %q\n%s", tc.name, got, err, renameTo, logged.String())
@@ -1101,7 +878,7 @@ func TestFlowReadingCountsKeptRunsUnderConfirmedRepositoryName(t *testing.T) {
 	idle.podBuiltFrom(renameFrom)
 	idle.w.repositories = transferredRepositories()
 	idle.w.launched = map[string]ghbranch.Repository{strings.ToLower(r.issue.Key): {Name: ghrepo.MustParse(renameFrom), DefaultBranch: "main"}}
-	idle.w.renameAtBoot(t.Context(), renamePodRuntime{idle.rt})
+	idle.w.renameAtBoot(t.Context())
 	if names := storedRepositoryNames(t, r.pool, r.issue.Key); !namedAll(names, renameFrom) {
 		t.Fatalf("live workspace: got stored names %v, want names on %s", names, renameFrom)
 	}

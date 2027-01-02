@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -21,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -162,66 +160,12 @@ const (
 	defaultChangeSecondRound = "pod:" + defaultChangeSecondPod
 )
 
-func TestRepositoryCorrectionOpensAnOrdinaryRoundForEachIssueADefaultChangeMoved(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		late bool
-	}{
-		{name: "no round post held"},
-		{name: "the second ask queued after the lane last ran", late: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			hold := newHeldRoundPost(mustClaimToken(t, defaultChangeSecondIssue, claim.RoleImplementer))
-			var opts podUpdateRigOptions
-			if tc.late {
-				opts.beforeDecision = hold.before
-			}
-			rig := newPodUpdateRigWith(t, opts, readyWorker(claim.RoleImplementer))
-			t.Cleanup(hold.let)
-			second := rig.secondIssue(defaultChangeSecondIssue, defaultChangeSecondPod)
-
-			rig.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch)
-			rig.correctsIssue(defaultChangeSecondIssue, podUpdateCorrectedRepo, podUpdateCorrectedBranch)
-
-			rig.tick()
-
-			first := rig.awaitInRound(claim.RoleImplementer, podUpdateRound)
-			if first.UpdateReasons != podUpdateRepositoryReason {
-				t.Errorf("%s's round reasons = %q, want %q", podUpdateIssue, first.UpdateReasons, podUpdateRepositoryReason)
-			}
-			if tc.late {
-				testwait.Receive(t, "the round's post to "+string(second)+" held on its feed", hold.reached)
-				if c := rig.machineClaim(second); c.UpdateRound != "" {
-					t.Fatalf("%s records the round %q as the first wait ends, want none while its post is held", second, c.UpdateRound)
-				}
-				if asks := rig.asksOn(defaultChangeSecondIssue); len(asks) != 0 {
-					t.Fatalf("%s was asked %d times while its round's post was held, want no ask yet", defaultChangeSecondIssue, len(asks))
-				}
-				hold.let()
-			}
-			other := rig.awaitInRoundOf(second, defaultChangeSecondRound)
-			if other.UpdateReasons != podUpdateRepositoryReason {
-				t.Errorf("%s's round reasons = %q, want %q", defaultChangeSecondIssue, other.UpdateReasons, podUpdateRepositoryReason)
-			}
-			if first.UpdateRound == other.UpdateRound {
-				t.Fatalf("both issues are in the round %q, want a round of each issue's own pod", first.UpdateRound)
-			}
-		})
-	}
-}
-
 type heldRoundPost struct {
 	token   claim.Token
 	reached chan struct{}
 	letGo   chan struct{}
 	held    sync.Once
 	free    sync.Once
-}
-
-func newHeldRoundPost(token claim.Token) *heldRoundPost {
-	return &heldRoundPost{token: token, reached: make(chan struct{}), letGo: make(chan struct{})}
 }
 
 func (h *heldRoundPost) before(token claim.Token, ev supervise.Event) {
@@ -234,41 +178,4 @@ func (h *heldRoundPost) before(token claim.Token, ev supervise.Event) {
 
 func (h *heldRoundPost) let() {
 	h.free.Do(func() { close(h.letGo) })
-}
-
-func (r *podUpdateRig) secondIssue(issue, pod string) claim.Token {
-	r.t.Helper()
-	r.second[issue] = true
-	token := mustClaimToken(r.t, issue, claim.RoleImplementer)
-	c := supervise.Claim{
-		Token: token, Project: podUpdateProject, Tree: issue, Issue: issue, Role: claim.RoleImplementer,
-		Generation: 1, State: supervise.StateReady, PluginContract: api.DaemonAPIVersion(),
-		Session: "ses_" + issue, SessionFile: "/sessions/" + issue + ".jsonl",
-		Locator: podUpdateLocator(token, issue, pod),
-	}
-	seedWorkflowTree(r.t, r.pool.Config().ConnString(), podUpdateProject, record.Issue{
-		Key: issue, Repo: podUpdateRepo, DefaultBranch: "main", GitHubRepo: podUpdateRepo,
-		Project: "LEGION", Tree: issue, Title: "another issue on the project's default", Phase: phase.Implementing,
-		Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U",
-	}, c)
-	stored, err := r.sup.IssueClaims(r.ctx, issue)
-	if err != nil {
-		r.t.Fatalf("read the seeded claims: %v", err)
-	}
-	fresh := make([]supervise.Claim, 0, 1)
-	for _, seeded := range stored {
-		if seeded.Issue == issue {
-			fresh = append(fresh, seeded)
-		}
-	}
-	if _, err := r.sup.restore(r.ctx, fresh); err != nil {
-		r.t.Fatalf("restore the claims of %s: %v", issue, err)
-	}
-	r.rt.ScriptPodRepository(token, podUpdateRepo)
-	return token
-}
-
-func (r *podUpdateRig) correctsIssue(issue, repo, branch string) {
-	r.t.Helper()
-	correctRecord(r.t, r.pool, r.records, issue, repo, branch, r.clock.Now())
 }
