@@ -375,7 +375,7 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token, 
 	if len(launches) > 0 || len(gone) > 0 || len(under) > 0 {
 		bounded, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
-		bound := clock.AfterFunc(streamDrainBound, func() { cancel(errTotalsBound) })
+		bound := time.AfterFunc(250*time.Millisecond, func() { cancel(errTotalsBound) })
 		defer bound.Stop()
 		var read sync.WaitGroup
 		for _, launch := range launches {
