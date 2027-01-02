@@ -85,6 +85,9 @@ func (f *appGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		f.t.Errorf("read the request body: %v", err)
 	}
+	if sent := r.Header.Get("Content-Type"); (len(body) != 0) != (sent == "application/json") {
+		f.t.Errorf("%s %s sent Content-Type %q with a body of %d bytes; want application/json with a body alone", r.Method, r.URL.Path, sent, len(body))
+	}
 	signer, issuer := r.Header.Get("Authorization"), ""
 	if token, ok := strings.CutPrefix(signer, "Bearer "); ok {
 		signer = token

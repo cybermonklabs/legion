@@ -1474,10 +1474,10 @@ whole minute: one `github_rate` message for each scope of its set, also in a min
 The set is each live installation the rate reading last listed (none until its first list; a list
 GitHub refuses keeps the installations listed before it), any that a repository-scoped mint or a
 broker write grant of this process used within 7 days, the App (its numeric id, `DISPATCH_APP_ID`;
-a server without it publishes no App message), and the server's none scope, which holds the calls under no installation and
-no App. The last message of an installation that leaves the set carries `leaving` true. The
-messages make no call to GitHub: the windows and calls are the server's own count, from GitHub's
-answers.
+a server without it publishes no App message), and the server's none scope, which holds the calls
+under no installation and no App. The last message of an installation that leaves the set carries
+`leaving` true. The messages make no call to GitHub: the windows and calls are the server's own
+count, from GitHub's answers.
 
 The subjects are `notifications.envoy.github_rate.<account>._` for an installation,
 `notifications.envoy.github_rate._app.<app id>` for an App and
