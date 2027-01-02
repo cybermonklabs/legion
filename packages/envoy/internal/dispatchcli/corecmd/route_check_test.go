@@ -85,7 +85,7 @@ func routeCheckTestCatalogue() []tools.Declaration {
 		{Tool: "dispatch_issue_update", Steps: []tools.Step{{
 			Name: "update", Role: tools.Main,
 			Route: tools.Route{Method: "PATCH", Path: "/api/v2/issues/{key}", Document: tools.Public, BodyMembers: []string{"state", "reason"}},
-			Final: &tools.Route{Method: "PUT", Path: "/api/v2/future", Document: tools.Public},
+			Final: []tools.Route{{Method: "PUT", Path: "/api/v2/future", Document: tools.Public}},
 		}}},
 		{Tool: "dispatch_task_start", Steps: []tools.Step{{
 			Name: "read", Role: tools.Main,
