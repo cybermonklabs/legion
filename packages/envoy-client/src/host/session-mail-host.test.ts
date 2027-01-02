@@ -4730,6 +4730,55 @@ describe("what a start gives back", () => {
     });
   });
 
+  const builds = (key: string) => `notifications.dispatch.issue.${key}.message`;
+  const [OLDER, NEWEST] = [builds("CORE-1"), builds("CORE.CORE-1")];
+  test.each([
+    { how: "stays", reason: "changed_elsewhere", left: "builds", again: "builds" },
+    { how: "stays in its newer spelling", reason: "changed_elsewhere", left: OLDER, again: NEWEST },
+    { how: "stays in its older spelling", reason: "changed_elsewhere", left: NEWEST, again: OLDER },
+    { how: "ends", reason: "person", left: "builds", again: "builds" },
+    { how: "ends", reason: "a_later_reason", left: "builds", again: "builds" },
+  ])(
+    "a topic that another process leaves and follows again on the relay $how where Envoy then takes it off as $reason",
+    async ({ how, reason, left, again }) => {
+      const world = new World(
+        follows("alerts", left),
+        native({ list: { topics: ["alerts", left], leavesOut: [], at: SAVED_AT } })
+      );
+      const { mail } = await world.start();
+      await world.relayRecords().saveFollows({ topics: ["alerts"] });
+      await world.relayRecords().saveFollows({ topics: ["alerts", again] });
+      const removal = { topic: left, reason };
+      await mail.host.save(news({ list: newer("alerts"), takenOff: [removal] }));
+      const view = await world.view();
+      expect({
+        saved: await topicsOf(world),
+        toAsk: notAtEnvoy(view),
+        told: [...view.native.notices.values()].map(({ text }) => text),
+      }).toEqual(
+        how === "ends"
+          ? { saved: ["alerts"], toAsk: [], told: [refusedWords(removal)] }
+          : { saved: ["alerts", again], toAsk: [again], told: [] }
+      );
+    }
+  );
+
+  test("a topic that another process left on the relay, and that nobody follows since, is told as ended where Envoy then takes it off as changed elsewhere", async () => {
+    const world = new World(
+      follows("alerts", "builds"),
+      native({ list: { topics: ["alerts", "builds"], leavesOut: [], at: SAVED_AT } })
+    );
+    const { mail } = await world.start();
+    await world.relayRecords().saveFollows({ topics: ["alerts"] });
+    const removal = { topic: "builds", reason: "changed_elsewhere" } as const;
+    await mail.host.save(news({ list: newer("alerts"), takenOff: [removal] }));
+    const { notices } = (await world.view()).native;
+    expect({
+      saved: await topicsOf(world),
+      told: [...notices.values()].map(({ text }) => text),
+    }).toEqual({ saved: ["alerts"], told: [refusedWords(removal)] });
+  });
+
   test("a topic that another process left on the relay, and that Envoy's next list names, is asked of Envoy by nobody", async () => {
     const world = new World(
       follows("alerts", "builds"),

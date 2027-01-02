@@ -307,12 +307,22 @@ function listWithout(
 
 export function stepOfNews(
   view: RecordView,
-  news: SessionNews,
+  heard: SessionNews,
   writer: NewsWriter
 ): NativeStep | undefined {
   const { native } = view;
   const savedBefore = savedFollows(view);
   const saved = savedBefore.state;
+  const isFollowed = normalized(saved?.topics ?? []);
+  const isAskedAgain = (topic: string): boolean =>
+    savedBefore.leftSinceListed.has(topic) &&
+    topicForms(normalizeSubscriptionTopic(topic)).some((form) => isFollowed.has(form));
+  const news: SessionNews = {
+    ...heard,
+    takenOff: heard.takenOff.filter(
+      ({ topic, reason }) => reason !== "changed_elsewhere" || !isAskedAgain(topic)
+    ),
+  };
   const { list } = news;
   const closed = new Set(
     news.takenOff.flatMap(({ topic, reason }) => (reason === "changed_elsewhere" ? [] : [topic]))
@@ -321,7 +331,6 @@ export function stepOfNews(
   for (const { id, topic, wasFollowed } of native.changes.values())
     if (wasFollowed === true && closed.has(topic)) answered.add(id);
   const made = news.changes ?? [];
-  const isFollowed = normalized(saved?.topics ?? []);
   const standing = [...native.changes.values()].filter(
     ({ topic, kind }) => kind === "follow" || !isFollowed.has(normalizeSubscriptionTopic(topic))
   );
