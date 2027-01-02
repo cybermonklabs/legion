@@ -185,6 +185,8 @@ func TestAHandlerReadsTheSameInputWhoeverReadTheRequest(t *testing.T) {
 		{"a list that ends in a comma", "/api/v2/read/1?labels=a,", "", nil, func(in *readInput) { in.Labels = []string{"a", ""} }},
 		{"that list as the address of a next page gives it", "/api/v2/read/1?labels=a&labels=", "", nil, func(in *readInput) { in.Labels = []string{"a", ""} }},
 		{"a key that is written with an escape", "/api/v2/read/1?lim%69t=7", "", nil, func(in *readInput) { in.Limit = 7 }},
+		{"half of a surrogate pair", "/api/v2/read/1", `{"title":"\ud800b"}`, nil, func(in *readInput) { in.Body = &readBody{Title: "\ufffdb"} }},
+		{"a byte that is not UTF-8", "/api/v2/read/1", "{\"title\":\"\xffb\"}", nil, func(in *readInput) { in.Body = &readBody{Title: "\ufffdb"} }},
 		{"a member that is null", "/api/v2/read/1", `{"title":"t","depth":null}`, nil, func(in *readInput) { in.Body = &readBody{Title: "t"} }},
 	}
 	for reader, decoded := range map[string]bool{"Huma": false, "the decoder": true} {
@@ -513,6 +515,12 @@ func TestAnInputThatNoReaderCouldReadWholeIsRefused(t *testing.T) {
 		}]("/a")), "Notify"},
 		"a raw body":         {refusal(declares[struct{ RawBody []byte }]("/a")), "no reader fills"},
 		"a body of any type": {refusal(declares[struct{ Body any }]("/a")), "no arms"},
+		"an arm with a default": {refusal(declaresArm[struct {
+			Rows []struct {
+				Notify bool `json:"notify" default:"true"`
+			} `json:"rows"`
+		}]), "Notify"},
+		"an arm with a Resolve": {refusal(declaresArm[struct{ Filters []ExclusiveFilters }]), "ExclusiveFilters"},
 	} {
 		if !strings.Contains(test.said, test.want) || !strings.Contains(test.said, "POST /a") || !strings.Contains(test.said, "scratch") {
 			t.Errorf("%s: the declaration said %q, want a refusal that names %q, the operation and its module", name, test.said, test.want)
@@ -543,6 +551,12 @@ func declares[I any](path string) func() {
 	}
 }
 
+func declaresArm[A any]() {
+	Declare(NewSet("scratch", Policy{}), Operation[struct{ Body any }, struct{}]{
+		Huma: huma.Operation{Method: http.MethodPost, Path: "/a"}, Body: BodyForm{Kind: BodyStateUnion, Arms: map[string]reflect.Type{"wet": reflect.TypeFor[A]()}},
+	})
+}
+
 func TestAnInputsChainIsNotReadBeforeItsHandler(t *testing.T) {
 	defer func() {
 		if said, _ := recover().(string); !strings.Contains(said, "RequestOf") {
@@ -558,13 +572,14 @@ func TestABodyIsReadOneWay(t *testing.T) {
 	}
 	for sent, want := range map[string]string{
 		`{"title":"a \ud83d\ude00","other":1}`: "a 😀", `{"Title":"t"}`: "", `null`: "",
+		`{"title":"\ud800b"}`: "\ufffdb", "{\"title\":\"\xffb\"}": "\ufffdb",
 	} {
 		var into body
 		if err := ReadJSON([]byte(sent), &into); err != nil || into.Title != want {
 			t.Errorf("%s read as %q, %v, want %q", sent, into.Title, err, want)
 		}
 	}
-	for _, sent := range []string{``, `{`, `{} {}`, `{"title":1}`, `{"title":"a","title":"b"}`, `{"other":{"a":1,"a":2}}`, `{"other":"\u0000"}`, "{\"title\":\"\xff\"}"} {
+	for _, sent := range []string{``, `{`, `{} {}`, `{"title":1}`, `{"title":"a","title":"b"}`, `{"other":{"a":1,"a":2}}`, `{"other":"\u0000"}`} {
 		if err := ReadJSON([]byte(sent), new(body)); err == nil {
 			t.Errorf("%q is read, want it refused", sent)
 		}
@@ -636,5 +651,32 @@ func TestTheKeysOfAQueryThatHumaReads(t *testing.T) {
 	}
 	if _, declared := keys.Field("unstated"); declared {
 		t.Error("a key that the query does not hold is declared")
+	}
+}
+
+func TestHumaHoldsAPageWhoseRowsAreRenderedToItsOwnBound(t *testing.T) {
+	type input struct {
+		Chain
+		Limit   int      `query:"limit" minimum:"1" maximum:"200" default:"50"`
+		Include []string `query:"include" enum:"body,text" renders:"body"`
+	}
+	heard := 0
+	server := serveRead(t, false, Bind(Operation[input, struct{}]{
+		Huma:   huma.Operation{Method: http.MethodPost, Path: "/rendered"},
+		Policy: Policy{Versions: OnlyV2, List: ListBounds{Default: 50, Max: 200}},
+	}, func(_ context.Context, in *input) (*struct{}, error) { heard = in.Limit; return nil, nil }, Hooks{}))
+	for query, want := range map[string]int{
+		"": 50, "?include=text": 50, "?include=text&limit=21": 21,
+		"?include=body": IncludedPageMax, "?include=text,body": IncludedPageMax, "?include=body&limit=20": 20, "?include=body&limit=3": 3,
+		"?include=body&limit=21": 0, "?include=text,body&limit=200": 0,
+	} {
+		heard = 0
+		answer := sendRead(server, "/api/v2/rendered"+query, "", nil)
+		if heard != want {
+			t.Errorf("%q: the handler heard a limit of %d, want %d; the answer is %d %s", query, heard, want, answer.Code, answer.Body)
+		}
+		if refused := want == 0; refused && (answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), "from 1 to 20 with include=body")) {
+			t.Errorf("%q: the answer is %d %s, want a refusal that says the bound", query, answer.Code, answer.Body)
+		}
 	}
 }

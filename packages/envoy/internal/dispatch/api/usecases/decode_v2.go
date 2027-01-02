@@ -227,8 +227,9 @@ func (d *V2Decoder) ReadQuery(r *http.Request) (*http.Request, error) {
 	return read, nil
 }
 
-// keepQuery keeps the query for the layers that look at it, where Huma reads the request: its refusal
-// of the query comes last, so that a caller without the right learns nothing of what the route takes.
+// keepQuery keeps the query for the layers that look at it, where Huma reads the request: the query is
+// refused behind every gate (KeyedWrites for a write with a key, else Huma), so that a caller without
+// the right learns nothing of what the route takes.
 func (d *V2Decoder) keepQuery(r *http.Request) *http.Request {
 	given := r.URL.Query()
 	d.noteListQuery(r, given)
@@ -321,7 +322,7 @@ func (d *V2Decoder) decodeBody(path core.PathValues, data []byte) (*core.V2Reque
 		return nil, d.tooLarge
 	}
 	if d.HumaReads {
-		return d.keepBody(data)
+		return d.keepBody(path, data)
 	}
 	typ, err := d.armOf(path, data)
 	if err != nil {
@@ -360,12 +361,23 @@ func (d *V2Decoder) decodeBody(path core.PathValues, data []byte) (*core.V2Reque
 }
 
 // keepBody reads data as Huma will read it, for the layers that look at the body.
-func (d *V2Decoder) keepBody(data []byte) (*core.V2Request, error) {
-	value := reflect.New(d.BodyType)
+func (d *V2Decoder) keepBody(path core.PathValues, data []byte) (*core.V2Request, error) {
 	if len(data) == 0 {
 		return nil, core.Errorf(apicode.InvalidInput, "body: the request has none, and this operation takes one")
 	}
-	if err := routing.ReadJSON(data, value.Interface()); err != nil {
+	typ := d.BodyType
+	if len(d.arms) > 0 {
+		var err error
+		if typ, err = (routing.RequestBody{Kind: d.BodyKind, Arms: d.arms}).Arm(d.Pattern, path, data); err != nil {
+			return nil, err
+		}
+	}
+	value := reflect.New(typ)
+	read := routing.ReadJSON
+	if d.TextChecked {
+		read = routing.ReadJSONWithNUL
+	}
+	if err := read(data, value.Interface()); err != nil {
 		return nil, routing.RefuseBody(err)
 	}
 	decoded := &core.V2Request{BodyRead: true, Raw: data, Body: value.Elem().Interface()}

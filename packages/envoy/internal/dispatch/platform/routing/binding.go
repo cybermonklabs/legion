@@ -263,9 +263,13 @@ func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error),
 		return output, err
 	}
 	return Binding{facts: facts, shape: shape, output: reflect.TypeFor[O](), hooks: hooks, typed: true, handled: h != nil, register: func(api huma.API, facts OperationFacts) {
+		picked := pickedBodyOf(api, facts)
 		register(api, facts, shape, func(ctx context.Context, input *I) (*O, error) {
 			return handle(ctx, input, func(value reflect.Value, request *Request) error {
-				if err := shape.complete(value, request); err != nil {
+				if err := shape.complete(value, request, picked); err != nil {
+					return err
+				}
+				if err := shape.boundRenderedPage(facts.Policy, value, request); err != nil {
 					return err
 				}
 				return shape.openPage(facts.Policy, value, request)
@@ -294,8 +298,11 @@ func register[I, O any](api huma.API, facts OperationFacts, shape inputShape, re
 		huma.Register(api, facts.Huma, func(ctx context.Context, _ *struct{}) (*O, error) { return given(ctx) })
 		return
 	}
+	if facts.Body.Arms != nil {
+		facts.Huma.RequestBody = anyBody(facts.Body.Optional)
+	}
 	huma.Register(api, facts.Huma, read)
-	shape.finishParameters(RegisteredOperation(api, facts.Huma))
+	shape.finishParameters(RegisteredOperation(api, facts.Huma), facts.Policy.List)
 }
 
 // RegisteredOperation is the operation that Huma registered on api for registered.
@@ -406,14 +413,15 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 		registered.Huma.MaxBodyBytes = -1
 		registered.Huma.RejectUnknownQueryParameters = true
 		registered.Huma.Middlewares = huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
-			if err := binding.shape.passedOver(ctx, !facts.Policy.NoSession); err != nil {
+			request, _ := humago.Unwrap(ctx)
+			if err := facts.PassedOver(request); err != nil {
 				_ = huma.WriteErr(api, ctx, http.StatusBadRequest, err.Error(), err)
 				return
 			}
 			next(ctx)
 		}}
 	}
-	binding.register(layeredAPI{API: api, chain: func(operation *huma.Operation, answer func(huma.Context)) http.Handler {
+	binding.register(layeredAPI{API: api, textChecked: facts.Body.TextChecked, chain: func(operation *huma.Operation, answer func(huma.Context)) http.Handler {
 		return layer.Chain(facts)(binding.innermost(layer, facts.Reader, operation, answer))
 	}}, registered)
 }
@@ -487,7 +495,16 @@ func (readContext) SetReadDeadline(time.Time) error { return nil }
 // layeredAPI mounts an operation behind the chain that chain builds around Huma's own work on it.
 type layeredAPI struct {
 	huma.API
-	chain func(operation *huma.Operation, answer func(huma.Context)) http.Handler
+	textChecked bool
+	chain       func(operation *huma.Operation, answer func(huma.Context)) http.Handler
+}
+
+// Unmarshal is the wrapped API's, which is not told the operation whose body it reads.
+func (api layeredAPI) Unmarshal(contentType string, data []byte, into any) error {
+	if api.textChecked {
+		return ReadJSONWithNUL(data, into)
+	}
+	return api.API.Unmarshal(contentType, data, into)
 }
 
 // Config is the wrapped API's, which Huma asks an API for outside the huma.API interface.
