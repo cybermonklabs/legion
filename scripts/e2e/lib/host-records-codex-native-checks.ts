@@ -5,6 +5,7 @@ import { freeze, inspect, signal } from "./host-records-codex-process";
 import { shownRows } from "./host-records-codex-rollout";
 import type { CodexScenarios } from "./host-records-codex-scenarios";
 import { endsUnreadOnNative, gapsOnNative, type NativeSession, originOnNative } from "./host-records-native-checks";
+import { losesItsRecord } from "./host-records-native-lost-record";
 import { quietCardsOnNative } from "./host-records-native-quiet";
 import { losesAProject, movesThereAndBack, writesToARoleOnTheRelay, stopsOnNative } from "./host-records-native-moves";
 import { marker, registersForThePodOf, servicesOf } from "./host-records-pi-real-native";
@@ -34,24 +35,30 @@ async function stopsInOrder(host: CodexHost): Promise<Json> {
   }
 }
 
-/** Codex in a terminal. Codex names a thread only once a person has written in it, so the broker hears of it then. */
-function codexNative(scenarios: CodexScenarios, dir: string): NativeSession {
+/**
+ * Codex in a terminal. Codex names a thread only once a person has written in it, so the broker hears of it then. Under `podSession` the session has the id
+ * that its pod gave. `podOf` is the host that ran in the same pod before, whose registration stands.
+ */
+function codexNative(scenarios: CodexScenarios, dir: string, podSession?: string, podOf?: CodexHost): NativeSession & { readonly host: CodexHost } {
   servicesOf(scenarios);
   const { rig, relay, model } = scenarios;
-  const host = scenarios.host(dir);
+  const host = scenarios.host(dir, undefined, undefined, undefined, podSession);
+  if (podOf !== undefined) host.isInThePodOf(podOf);
   const requests = (words: string): number => model.requests.filter(({ whole }) => whole.includes(words)).length;
-  const registers = (): Promise<number> => registersForThePodOf(rig.realServices!, { dir: host.dir, id: host.machine }, host.thread);
+  const registers = (): Promise<number> => registersForThePodOf(rig.realServices!, { dir: host.dir, id: host.machine }, host.id);
+  const threadOf = (session: string): string => (session === host.id ? host.thread : session);
   const log = (): string => JSON.stringify(host.pluginState().said).slice(-3_000);
   let first = "";
   return {
+    host,
     rig,
     relay,
     dir: host.dir,
-    id: () => host.thread,
+    id: () => host.id,
     begin: async () => {
       await host.start(undefined, false);
       first = host.thread;
-      await registers();
+      if (podOf === undefined) await registers();
     },
     resume: () => host.resume(false),
     prompt: (words) => host.prompt(withATool(words)),
@@ -100,8 +107,9 @@ function codexNative(scenarios: CodexScenarios, dir: string): NativeSession {
       await host.resume(false);
     },
     oldMayTakeIt: false,
-    rows: async (session) => shownRows(host.allRollouts().filter(({ thread }) => thread === session), "").map(({ text }) => text),
-    records: async (session) => (session === host.thread ? host.records() : []),
+    rows: async (session) => shownRows(host.allRollouts().filter(({ thread }) => thread === threadOf(session)), "").map(({ text }) => text),
+    records: async (session) => (session === host.id ? host.records() : []),
+    recordsFile: () => (podSession === undefined ? undefined : host.recordsPath),
     requests,
     log,
     capture: (label) => host.capture(label),
@@ -109,6 +117,11 @@ function codexNative(scenarios: CodexScenarios, dir: string): NativeSession {
 }
 
 export const codexGapsOnNative = (scenarios: CodexScenarios, dir: string): Promise<void> => gapsOnNative(codexNative(scenarios, dir), () => codexNative(scenarios, join(dir, "another-new-session")));
+export const codexLosesItsRecord = (scenarios: CodexScenarios, dir: string): Promise<void> => {
+  const givenByThePod = Bun.randomUUIDv7();
+  const before = codexNative(scenarios, dir, givenByThePod);
+  return losesItsRecord(before, () => codexNative(scenarios, join(dir, "new-pod"), givenByThePod, before.host));
+};
 export const codexEndsWithUnreadMail = (scenarios: CodexScenarios, dir: string): Promise<void> => endsUnreadOnNative(codexNative(scenarios, dir));
 export const codexOriginOnNative = (scenarios: CodexScenarios, dir: string): Promise<void> => originOnNative(codexNative(scenarios, dir));
 export const codexMovesThereAndBack = (scenarios: CodexScenarios, dir: string): Promise<void> => movesThereAndBack(codexNative(scenarios, dir));

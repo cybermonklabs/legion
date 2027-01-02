@@ -13,7 +13,7 @@ const REACHES_MS = 10_000;
 const WIDE = "notifications.dispatch.issue.>";
 
 /** Takes the mailboxes' stream away while the services run. The topology job of a deployment makes it again, empty and with an identity of its own. */
-async function losesTheMailboxes(session: NativeSession, whileAway: () => Promise<void>): Promise<Json> {
+export async function losesTheMailboxes(session: NativeSession, whileAway: () => Promise<void>): Promise<Json> {
   const services = servicesOf(session);
   if (services.nativeServers === undefined) throw new Refusal("This case needs the mailboxes on servers of their own");
   const { streams } = await session.relay.manager();

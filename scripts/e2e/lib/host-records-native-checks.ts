@@ -33,6 +33,8 @@ export interface NativeSession {
   readonly begin: () => Promise<void>;
   /** Starts the program again in the same conversation. A host that can start with no word of a person gets none. */
   readonly resume: () => Promise<void>;
+  /** Empties the disk of the stopped program, as a new pod finds it. */
+  readonly losesItsDisk?: () => void;
   /** Asks the agent for a turn as a person does, and waits for its end. */
   readonly prompt: (words: string) => Promise<void>;
   readonly kill: () => Promise<void>;

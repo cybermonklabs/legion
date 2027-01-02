@@ -14,6 +14,7 @@ import { commandsAroundAClear, commandsOnTheRelay, commandsUnderAnotherId } from
 import { quietCardsOnNative } from "./host-records-native-quiet";
 import { tellsHowManyWait } from "./host-records-native-held";
 import { losesMailboxes, neverSeesAProject } from "./host-records-native-loss";
+import { losesItsRecord } from "./host-records-native-lost-record";
 import { savedOnTheRelay } from "./host-records-native-saved";
 import { losesAProject, movesThereAndBack, stopsBesideAQuestion, stopsOnNative } from "./host-records-native-moves";
 import { marker, registersForThePodOf, servicesOf } from "./host-records-pi-real-native";
@@ -104,6 +105,7 @@ function claudeNative(scenarios: Scenarios, dir: string, environment: Readonly<R
       await prompt("HOST-RECORDS-START-1");
     },
     resume: () => host.start(true, undefined, false),
+    losesItsDisk: () => host.emptyRoot(),
     prompt,
     kill: () => program.kill(),
     onRelay: (isOnRelay) => {
@@ -421,6 +423,13 @@ export const claudeStopsBesideAQuestion = (other: "steer" | "aside", questionFir
   stopsBesideAQuestion(claudeNative(scenarios, dir), { asked: (mark) => scenarios.model.asked(mark), hold: (words) => scenarios.model.holdSilently(words), release: (words) => scenarios.model.release(words) }, other, questionFirst);
 export const claudeCommandsOnTheRelay = (scenarios: Scenarios, dir: string): Promise<void> => commandsOnTheRelay(claudeNative(scenarios, dir), asksOf(scenarios));
 export const claudeCommandsAroundAClear = (scenarios: Scenarios, dir: string): Promise<void> => commandsAroundAClear(claudeNative(scenarios, dir), asksOf(scenarios));
+export const claudeLosesItsRecord = (scenarios: Scenarios, dir: string): Promise<void> => {
+  const session = claudeNative(scenarios, dir);
+  return losesItsRecord(session, () => {
+    session.losesItsDisk!();
+    return session;
+  });
+};
 export const claudeCommandsUnderAnotherId = (scenarios: Scenarios, dir: string): Promise<void> => {
   const other = randomUUID();
   return commandsUnderAnotherId(claudeNative(scenarios, dir, { HOST_RECORDS_ENVOY_SESSION_ID: other }), other, asksOf(scenarios));

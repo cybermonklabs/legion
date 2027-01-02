@@ -259,6 +259,10 @@ export class CodexHost {
   environment: Readonly<Record<string, string | undefined>> = {};
   /** The session that the broker of Envoy's real services knows this Codex's machine by, since a thread has no name before its first prompt. */
   readonly machine = randomUUID();
+  /** Runs in the pod of another host, so it signs in with that pod's token. */
+  isInThePodOf(other: CodexHost): void {
+    this.namedServers = other.native();
+  }
   private native(): NativeServers {
     this.namedServers ??= nativeServersFor(this.dir, this.rig.accessBroker, this.rig.realServices, this.machine);
     return this.namedServers;
