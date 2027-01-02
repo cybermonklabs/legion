@@ -32,16 +32,16 @@ import {
 } from "../../theme/shell-classes";
 import { ComponentPicker } from "../architecture/ComponentPicker";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { buildIssuePath } from "../refs/page-routes";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { ARCHITECTURE_SOURCES_HEADING_ID } from "../settings/ArchitectureSourcesSection";
 import { useDetailsRefusal } from "./HeaderDetails";
 import { useIssueComponents } from "./useIssueComponents";
 
 export const SOURCES_LOADING = "Loading architecture sources…";
 export const NO_SOURCE = "This project has no architecture source to take components from.";
 export const ADD_SOURCE = "Add one in Settings";
-export const ADD_SOURCE_PATH = `/settings#${ARCHITECTURE_SOURCES_HEADING_ID}`;
+export const addSourcePath = (project: string): string =>
+  buildProjectPath({ kind: "settings", project });
 
 function editsOwnSet(components: Pick<IssueComponents, "inherited_from" | "mode">): boolean {
   return components.mode === "explicit" && components.inherited_from === null;
@@ -250,7 +250,7 @@ export function IssueComponentsLine({
           {NO_SOURCE}{" "}
           <Link
             className={`dispatch-inline-link underline ${linkText} ${linkHoverText}`}
-            to={ADD_SOURCE_PATH}
+            to={addSourcePath(issue.project)}
           >
             {ADD_SOURCE}
           </Link>

@@ -14,7 +14,7 @@ import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
 import { artifactSign } from "../../artifacts/artifact-signs";
 import { GitHubLink, isPullRequestLink } from "../../issue/GitHubLink";
 import {
-  ADD_SOURCE_PATH,
+  addSourcePath,
   COMPONENT_CHIP,
   type ComponentSources,
   componentChipIds,
@@ -110,7 +110,7 @@ export function CodeGroup({
   const sourcesRetry = useRetryHandOff(() =>
     firstUsable(
       ...(componentPages.list.current?.querySelectorAll<HTMLElement>(
-        `a[href="${ADD_SOURCE_PATH}"], button`
+        `a[href="${addSourcePath(issue.project)}"], button`
       ) ?? []),
       groupHeading("code")
     )
@@ -119,7 +119,10 @@ export function CodeGroup({
     sources.state === "none" ? (
       <span className={`w-full text-xs ${pageQuietText}`} {...pageChrome}>
         {STATE_LINES.components_no_source}{" "}
-        <Link className={`dispatch-inline-link underline ${pageInkText}`} to={ADD_SOURCE_PATH}>
+        <Link
+          className={`dispatch-inline-link underline ${pageInkText}`}
+          to={addSourcePath(issue.project)}
+        >
           {CONTROL_LABELS.components_add_source}
         </Link>
       </span>

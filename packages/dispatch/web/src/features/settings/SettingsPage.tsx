@@ -15,9 +15,7 @@ import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { AgentTokensSection } from "./AgentTokensSection";
 import { AnswerCardPreference } from "./AnswerCardPreference";
-import { ArchitectureSourcesSection } from "./ArchitectureSourcesSection";
 import { GitHubAccountSection } from "./GitHubAccountSection";
-import { LegionDaemonsSection } from "./LegionDaemonsSection";
 import { ProjectsSection } from "./ProjectsSection";
 
 const MembersSection = lazy(() =>
@@ -108,7 +106,6 @@ export function SettingsPage(): ReactNode {
             <SignInsSection />
           </>
         )}
-        <ArchitectureSourcesSection />
         <section aria-labelledby="preview-heading">
           <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="preview-heading">
             Preview
@@ -116,7 +113,6 @@ export function SettingsPage(): ReactNode {
           <IssuePagePreference />
           <AnswerCardPreference />
         </section>
-        <LegionDaemonsSection />
         <Suspense fallback={null}>
           <PhoneNotifications />
         </Suspense>
