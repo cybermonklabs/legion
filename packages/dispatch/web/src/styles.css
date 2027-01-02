@@ -764,6 +764,29 @@ html[data-issue-page-drawn]
   max-width: 24em;
 }
 
+.proof-cell-line-measurement {
+  position: fixed;
+  inset: 0 auto auto 0;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+  contain: strict;
+}
+
+[data-markdown-table-scroll]
+  > table:not([data-markdown-table-resized])
+  th[data-proof-column-line]::after {
+  content: "";
+  display: grid;
+  grid-template-columns: minmax(
+      min(var(--proof-column-line, 0px), 24em),
+      var(--proof-column-line, 0px)
+    );
+  height: 0;
+}
+
 :is(.dispatch-doc .milkdown, .dispatch-markdown)
   :is(th, td, [data-markdown-table-header-text])
   > .proof-cell-line

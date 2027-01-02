@@ -608,6 +608,86 @@ test("a Markdown table with long text takes the width of the Conversation tab @w
   }
 });
 
+// SLOW(>=2s): opens the same 51-row table in a spec and a comment and changes the shown page.
+test("a table uses its widest cell on every page @webkit @firefox", async ({ page }) => {
+  const markdown = markdownTable(
+    ["Note", "Rank"],
+    [...Array.from({ length: 50 }, () => ["ok", "A"]), [LONG_PROSE, "Z"]]
+  );
+  await page.setViewportSize(DESKTOP);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `Intro.\n\n${markdown}\n`,
+    title: "Paged table widths",
+  });
+  const comment = await createComment(issue.key, { body: markdown }, { login: "bob" });
+  await pinFontFaces(page);
+
+  for (const where of ["spec", "comment"] as const) {
+    await test.step(where, async () => {
+      let table: Locator;
+      if (where === "spec") {
+        await openSpec(page, issue.key, "Intro.");
+        table = documentEditor(page).locator("table");
+      } else {
+        await page.goto(`/issues/${issue.key}/conversation`);
+        table = (await openTableComment(page, comment.id)).locator(POST_TABLE);
+      }
+      await expectPinnedFaces(page);
+      const frame = table.locator("xpath=ancestor::*[@data-markdown-table-frame][1]");
+      const pager = frame.locator("[data-markdown-table-pager]");
+      const shown = table.locator("tr:visible > td:first-child");
+      const heading = table.getByRole("columnheader", { name: /^Note\b/ });
+      const width = () =>
+        settledValue(`${where} Note width`, () =>
+          heading.evaluate((cell) => cell.getBoundingClientRect().width)
+        );
+
+      await expect(pager.getByText("Page 1 of 2", { exact: true })).toBeVisible();
+      await expect(shown).toHaveCount(50);
+      await expect(shown.last()).toHaveText("ok");
+      await expect
+        .configure({ soft: true })
+        .poll(
+          () =>
+            table.evaluate((element) =>
+              Math.abs(
+                element.getBoundingClientRect().width - (element.parentElement?.clientWidth ?? 0)
+              )
+            ),
+          { message: `${where} page one fills the scroller` }
+        )
+        .toBeLessThanOrEqual(WIDTH_TOLERANCE);
+      const first = await width();
+
+      await pager.getByRole("button", { name: /Next/ }).click();
+      await expect(shown).toHaveText([LONG_PROSE]);
+      const second = await width();
+      const { cap, room, tableWidth } = await shown.first().evaluate((cell) => ({
+        cap: 24 * Number.parseFloat(getComputedStyle(cell.querySelector("p") ?? cell).fontSize),
+        room: cell.closest("[data-markdown-table-scroll]")?.clientWidth ?? 0,
+        tableWidth: cell.closest("table")?.getBoundingClientRect().width ?? 0,
+      }));
+      expect(second, `${where} page two grows the long column past its text cap`).toBeGreaterThan(
+        cap
+      );
+      expectPixels(tableWidth, room, `${where} page two fills the scroller`);
+      expect
+        .soft(Math.abs(first - second), `${where} page one width ${first}, page two ${second}`)
+        .toBeLessThanOrEqual(WIDTH_TOLERANCE);
+
+      await table.getByRole("button", { name: "Sort by Rank", exact: true }).click();
+      await expect(shown).toHaveCount(50);
+      await expect(shown.last()).toHaveText("ok");
+      const sorted = await width();
+      expect
+        .soft(Math.abs(sorted - second), `${where} sorted page one ${sorted}, page two ${second}`)
+        .toBeLessThanOrEqual(WIDTH_TOLERANCE);
+    });
+  }
+});
+
 // SLOW(>=2s): stores four Inbox threads and measures them in the reading pane.
 test("a Markdown table with long text takes the width of the Inbox's reading pane @webkit @firefox", async ({
   page,

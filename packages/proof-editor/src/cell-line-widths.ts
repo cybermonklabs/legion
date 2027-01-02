@@ -1,10 +1,15 @@
+import { FIRST_PAGE_ATTR, TABLE_PAGE_SIZE } from "./table-rows";
+
 const CELL_LINE = "--proof-cell-line";
+const COLUMN_LINE = "--proof-column-line";
+const COLUMN_LINE_ATTR = "data-proof-column-line";
 
 export const CELL_LINE_CLASS = "proof-cell-line";
 
 const COPY_CLASS = "proof-cell-line-copy";
 
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+const HIDDEN_CELLS_PER_FRAME = 64;
 
 type CellLineHost = "body" | "editor";
 
@@ -21,7 +26,11 @@ interface CellLines {
 const roots = new Set<CellLines>();
 const readerOf = new WeakMap<Element, CellLines>();
 const made = new WeakSet<Node>();
+const widths = new WeakMap<HTMLTableCellElement, number>();
+const paged = new WeakSet<HTMLTableElement>();
+const columnHints = new Set<HTMLTableElement>();
 let waiting = new Map<HTMLTableCellElement, CellLines>();
+let deferred = new Map<HTMLTableCellElement, CellLines>();
 let wholes = new Set<HTMLTableElement>();
 let frame: number | undefined;
 let sizes: ResizeObserver | undefined;
@@ -76,30 +85,79 @@ function fontOf(table: HTMLTableElement): string {
   ].join("|");
 }
 
+function canRead(cells: ReadonlyMap<HTMLTableCellElement, CellLines>): boolean {
+  for (const lines of cells.values()) if (!lines.composing) return true;
+  return false;
+}
+
 function schedule(): void {
-  if (frame !== undefined || (waiting.size === 0 && wholes.size === 0)) return;
+  if (frame !== undefined || (waiting.size === 0 && wholes.size === 0 && !canRead(deferred)))
+    return;
   frame = requestAnimationFrame(readWaitingCells);
 }
 
+function firstHiddenRow(table: HTMLTableElement): number {
+  const frame = table.parentElement?.parentElement;
+  if (frame?.hasAttribute("data-markdown-table-active")) return 1;
+  if (frame?.hasAttribute(FIRST_PAGE_ATTR)) return TABLE_PAGE_SIZE + 1;
+  return Infinity;
+}
+
+function queueCell(lines: CellLines, cell: HTMLTableCellElement, isHidden: boolean): void {
+  if (isHidden) {
+    waiting.delete(cell);
+    deferred.set(cell, lines);
+  } else {
+    deferred.delete(cell);
+    waiting.set(cell, lines);
+  }
+}
+
 function waitForTable(lines: CellLines, table: HTMLTableElement): void {
-  const cells = Array.from(table.rows, (row) => Array.from(row.cells))
-    .flat()
-    .filter((cell) => reads(lines, cell));
-  if (cells.length === 0) return;
+  const firstHidden = firstHiddenRow(table);
+  const source = table.tBodies[0];
+  let sourceIndex = 0;
+  let queued = false;
+  for (const row of table.rows) {
+    const inSource = row.parentElement === source;
+    const isHidden = inSource && sourceIndex >= firstHidden;
+    if (inSource) sourceIndex++;
+    for (const cell of row.cells) {
+      if (!isHidden && !reads(lines, cell)) continue;
+      queueCell(lines, cell, isHidden);
+      queued = true;
+    }
+  }
+  if (!queued) return;
+  if (
+    firstHidden < Infinity ||
+    (source?.hasAttribute("data-markdown-table-content") && sourceIndex > TABLE_PAGE_SIZE + 1)
+  ) {
+    paged.add(table);
+  }
+  if (paged.has(table)) columnHints.add(table);
   if (!lines.tables.has(table)) {
     lines.tables.add(table);
     readerOf.set(table, lines);
     sizes?.observe(table);
   }
   wholes.add(table);
-  for (const cell of cells) waiting.set(cell, lines);
 }
 
 function waitForCell(lines: CellLines, cell: HTMLTableCellElement): void {
   const table = cell.closest("table");
   if (table === null || !lines.root.contains(table) || !reads(lines, cell)) return;
-  if (lines.tables.has(table)) waiting.set(cell, lines);
-  else waitForTable(lines, table);
+  if (!lines.tables.has(table)) {
+    waitForTable(lines, table);
+    return;
+  }
+  const row = cell.closest<HTMLTableRowElement>("tr");
+  const isHidden =
+    row !== null &&
+    row.sectionRowIndex >= firstHiddenRow(table) &&
+    row.parentElement?.hasAttribute("data-markdown-table-content") === true;
+  queueCell(lines, cell, isHidden);
+  if (paged.has(table)) columnHints.add(table);
 }
 
 function inBox(node: Node): boolean {
@@ -146,6 +204,9 @@ function forgetRemoved(lines: CellLines, removed: Element): void {
     for (const cell of waiting.keys()) {
       if (table.contains(cell)) waiting.delete(cell);
     }
+    for (const cell of deferred.keys()) {
+      if (table.contains(cell)) deferred.delete(cell);
+    }
     forget(lines, table);
   }
 }
@@ -174,6 +235,7 @@ function forget(lines: CellLines, table: HTMLTableElement): void {
   sizes?.unobserve(table);
   readerOf.delete(table);
   lines.tables.delete(table);
+  columnHints.delete(table);
 }
 
 function waitForPage(lines: CellLines, table: HTMLTableElement): void {
@@ -183,9 +245,51 @@ function waitForPage(lines: CellLines, table: HTMLTableElement): void {
 
 interface CellRead {
   readonly cell: HTMLTableCellElement;
+  readonly source: HTMLTableElement | undefined;
   readonly temporary: boolean;
   readonly box: HTMLElement;
   readonly copies: readonly HTMLElement[];
+}
+
+function measureOutsideTable(table: HTMLTableElement): HTMLTableRowElement {
+  const doc = table.ownerDocument;
+  const holder = doc.createElement("div");
+  holder.className = "proof-cell-line-measurement";
+  holder.setAttribute("aria-hidden", "true");
+  holder.contentEditable = "false";
+  const sample = doc.createElement("table");
+  const body = doc.createElement("tbody");
+  const row = doc.createElement("tr");
+  body.append(row);
+  sample.append(body);
+  holder.append(sample);
+  made.add(holder);
+  table.after(holder);
+  return row;
+}
+
+function setColumnHint(cell: HTMLTableCellElement, width: number): void {
+  cell.toggleAttribute(COLUMN_LINE_ATTR, width > 0);
+  const length = width > 0 ? `${width}px` : "";
+  if (cell.style.getPropertyValue(COLUMN_LINE) !== length) {
+    cell.style.setProperty(COLUMN_LINE, length);
+  }
+}
+
+function writeColumnHints(table: HTMLTableElement): void {
+  const source = table.tBodies[0];
+  const header = table.rows[0];
+  if (source === undefined || header === undefined) return;
+  const widest = Array.from(header.cells, () => 0);
+  for (const row of table.rows) {
+    if (row === header || row.parentElement !== source) continue;
+    for (const [column, cell] of Array.from(row.cells).entries()) {
+      widest[column] = Math.max(widest[column] ?? 0, widths.get(cell) ?? 0);
+    }
+  }
+  for (const [column, cell] of Array.from(header.cells).entries()) {
+    setColumnHint(cell, widest[column] ?? 0);
+  }
 }
 
 function readWaitingCells(): void {
@@ -194,6 +298,17 @@ function readWaitingCells(): void {
   const tables = wholes;
   waiting = new Map();
   wholes = new Set();
+  const readDeferred = deferred.size > 0 && !canRead(cells);
+  if (readDeferred) {
+    let count = 0;
+    for (const [cell, lines] of deferred) {
+      if (lines.composing) continue;
+      deferred.delete(cell);
+      cells.set(cell, lines);
+      if (++count >= HIDDEN_CELLS_PER_FRAME) break;
+    }
+  }
+  const samples = new Map<HTMLTableElement, HTMLTableRowElement>();
   const placed: CellRead[] = [];
   for (const [cell, lines] of cells) {
     if (!lines.live || !cell.isConnected) continue;
@@ -212,22 +327,43 @@ function readWaitingCells(): void {
       copy.classList.add(COPY_CLASS);
       copies.push(copy);
     }
-    box.append(...copies);
-    if (editor === undefined) {
-      made.add(box);
-      cell.append(box);
+    const table = readDeferred ? (cell.closest("table") ?? undefined) : undefined;
+    if (table === undefined) {
+      box.append(...copies);
+      if (editor === undefined) {
+        made.add(box);
+        cell.append(box);
+      }
+    } else {
+      let row = samples.get(table);
+      if (row === undefined) {
+        row = measureOutsideTable(table);
+        samples.set(table, row);
+      }
+      const sample = cellLineBox(cell.ownerDocument);
+      sample.append(...copies);
+      const sampleCell = cell.ownerDocument.createElement("td");
+      sampleCell.append(sample);
+      row.append(sampleCell);
     }
-    placed.push({ box, cell, copies, temporary: editor === undefined });
+    placed.push({ box, cell, copies, source: table, temporary: editor === undefined });
   }
+  const drawnSources = new Map(
+    [...samples.keys()].map((table) => [table, table.getBoundingClientRect().width > 0])
+  );
   const read = placed.map((placing) => {
     const widths = placing.copies.map(
       (copy) => Number.parseFloat(getComputedStyle(copy).width) || 0
     );
-    const drawn = placing.cell.getBoundingClientRect().width > 0;
+    const drawn =
+      placing.source === undefined
+        ? placing.cell.getBoundingClientRect().width > 0
+        : drawnSources.get(placing.source) === true;
     return { ...placing, drawn, width: Math.max(0, ...widths) };
   });
+  for (const row of samples.values()) row.closest(".proof-cell-line-measurement")?.remove();
   const undrawn = new Set<HTMLTableElement>();
-  for (const { box, cell, copies, drawn, temporary, width } of read) {
+  for (const { box, cell, copies, drawn, source, temporary, width } of read) {
     for (const copy of copies) copy.remove();
     if (temporary) box.remove();
     if (!drawn) {
@@ -235,7 +371,14 @@ function readWaitingCells(): void {
       if (table !== null) undrawn.add(table);
       continue;
     }
-    const length = `${Math.ceil(width * 64) / 64}px`;
+    const rounded = Math.ceil(width * 64) / 64;
+    widths.set(cell, rounded);
+    const header = source?.rows[0]?.cells[cell.cellIndex];
+    if (header !== undefined) {
+      const hinted = Number.parseFloat(header.style.getPropertyValue(COLUMN_LINE)) || 0;
+      if (rounded > hinted) setColumnHint(header, rounded);
+    }
+    const length = `${rounded}px`;
     if (temporary) {
       if (cell.style.getPropertyValue(CELL_LINE) !== length) {
         cell.style.setProperty(CELL_LINE, length);
@@ -262,6 +405,14 @@ function readWaitingCells(): void {
     lines.pending.delete(table);
     lines.fonts.set(table, fontOf(table));
   }
+  if (deferred.size === 0) {
+    for (const table of columnHints) {
+      if (readerOf.get(table)?.composing) continue;
+      writeColumnHints(table);
+      columnHints.delete(table);
+    }
+  }
+  if (canRead(deferred)) schedule();
 }
 
 export function drawCellLineWidths(root: HTMLElement, host: CellLineHost = "body"): () => void {
@@ -303,6 +454,9 @@ export function drawCellLineWidths(root: HTMLElement, host: CellLineHost = "body
     for (const [cell, reader] of waiting) {
       if (reader === lines) waiting.delete(cell);
     }
+    for (const [cell, reader] of deferred) {
+      if (reader === lines) deferred.delete(cell);
+    }
     for (const table of [...lines.tables]) {
       wholes.delete(table);
       forget(lines, table);
@@ -315,6 +469,7 @@ export function drawCellLineWidths(root: HTMLElement, host: CellLineHost = "body
     if (frame !== undefined) cancelAnimationFrame(frame);
     frame = undefined;
     waiting = new Map();
+    deferred = new Map();
     wholes = new Set();
   };
 }
