@@ -212,7 +212,9 @@ start_broker() {
   await_start "$name" "$broker_pid" 90 "the broker to answer the servers' sign-in calls" \
     grep -q 'the NATS auth service is answering' "$evidence/logs/$name.log"
 }
-start_broker broker "${HOST_RECORDS_AGENT_PROJECTS:-NAT}" 127.0.0.1:0
+agent_projects=${HOST_RECORDS_AGENT_PROJECTS:-NAT}
+[ "$agent_projects" != PRIV ] || agent_projects=NAT
+start_broker broker "$agent_projects" 127.0.0.1:0
 broker_url=$(python3 -I - "$evidence/logs/broker.log" <<'PY'
 import json, sys
 for line in open(sys.argv[1]):
