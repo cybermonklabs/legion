@@ -442,6 +442,40 @@ func TestACarryTakesItsWordsFromAPassItsWriterSees(t *testing.T) {
 	withholds("after a carry of each carry")
 }
 
+func TestACarryIsListedAtAPastTimeBesideThePassThatItRepeats(t *testing.T) {
+	t.Parallel()
+	results := newHiddenResults(t, testserver.TestServerOptions{})
+	passes := map[string]string{
+		"both":   results.record(t, results.parent, "both", shownResultRun).ID,
+		"hidden": results.record(t, results.child, "hidden", hiddenResultRun).ID,
+	}
+	apitest.WriteHeadOf(t, results.Rig.Database, hiddenResultsRepo, 7, results.parent, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+	carries := map[string]string{}
+	for check := range passes {
+		answer := apitest.DispatchRequest(t, results.Rig.Handler, http.MethodPost, "/api/v1/issues/"+results.parent+"/result-carries",
+			map[string]any{"check": check, "commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": "The push changes a comment alone."}, apitest.SightControl)
+		apitest.RequireTaken(t, "carry "+check, answer, http.StatusCreated)
+		carries[check] = apitest.DecodeBody[apitest.RecordedResult](t, answer).Result.ID
+	}
+	cut := apitest.DatabaseCut(t, results.Rig.Database)
+	apitest.AwaitDatabasePast(t, results.Rig.Database, cut.Time())
+	path := testserver.WithAsOf(t, "/api/v1/issues/"+results.parent+"/results", cut)
+	requireListed := func(when, check string, want ...string) {
+		t.Helper()
+		checks, _ := results.checks(t, path, apitest.SightOutsider)
+		if got := resultIDs(checks[check]); !slices.Equal(got, want) {
+			t.Errorf("%s GET %s lists the results %v of %s, want %v", when, path, got, check, want)
+		}
+	}
+	requireListed("with both passes", "both", carries["both"], passes["both"])
+	requireListed("with both passes", "hidden")
+	for check, pass := range passes {
+		apitest.SeedExec(t, results.Rig.Database, "start the pass of "+check+" after the time that is read",
+			`update check_results set created_at = $2 where id = $1::uuid`, pass, cut.Time().Add(time.Minute))
+		requireListed("before the pass", check)
+	}
+}
+
 func TestTheAdviceOnAnEditNamesNoGateOfAHiddenIssue(t *testing.T) {
 	t.Parallel()
 	results := newHiddenResults(t, testserver.TestServerOptions{})
