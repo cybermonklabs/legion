@@ -11,7 +11,7 @@ import (
 
 var _ = declareTool(4800, DispatchTool{
 	Name:        "dispatch_issues",
-	Description: "List the issues of one project or of all projects. Without a project, list them by board rank. With project, list them by status, then rank. Both break ties by creation time and key. Rows include status, resolved priority, parent, labels, open asks and progress on spec tasks and direct children. Text rows show a route only if it has no live holder or its status is unknown. Use --json for all routes. Use dispatch search to find issues by keyword or phrase. For a paged read, use the total and offsets to continue. Changes between pages can skip or repeat issues. Use --all when you need every matching issue in one read.",
+	Description: "Without a project, list all projects' issues by board rank. With project, list that project's issues by status, then rank. Both break ties by creation time and key. Rows include status, resolved priority, parent, labels, open asks and progress on spec tasks and direct children. Text rows show a route only if it has no live holder or its status is unknown. Use --json for all routes. Use dispatch search to find issues by keyword or phrase. For a paged read, use the total and offsets to continue. Changes between pages can skip or repeat issues. Use --all when you need every matching issue in one read.",
 	Arguments: []ToolField{
 		{Name: "project", Kind: ToolFieldString, Description: "Project key. Omit it to find board neighbors across projects before moving an issue with dispatch issue-update."},
 		{Name: "status", Kind: ToolFieldEnum, Description: "Optional lifecycle status filter.", Values: model.IssueStatuses},

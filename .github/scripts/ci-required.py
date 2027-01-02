@@ -289,8 +289,8 @@ E2E_PROGRAM_READERS = {'scripts/e2e/lib': {'typecheck'}}
 # The same package holds the scan that reads all shell scripts of scripts/e2e together.
 E2E_SCRIPT = re.compile(r'scripts/e2e/.+\.sh')
 E2E_SCRIPT_READERS = {'scripts/e2e/lib': {'bun_test_start_settings_checkout'}}
-PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, COMMAND: COMMAND_TESTS, MIGRATION: MIGRATION_READERS,
-                E2E_PROGRAM: E2E_PROGRAM_READERS, E2E_SCRIPT: E2E_SCRIPT_READERS}
+PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS, E2E_PROGRAM: E2E_PROGRAM_READERS,
+                E2E_SCRIPT: E2E_SCRIPT_READERS, COMMAND: COMMAND_TESTS}
 PATH_READERS[re.compile(ENVOY + r'/.+\.go')] = MODULE_READERS
 PATH_READERS[re.compile(MIGRATION.pattern + r'\.sql')] = CHANNEL_READERS
 # What the server's operations are declared in, and the versions of the modules that render them.
