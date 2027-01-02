@@ -86,7 +86,8 @@ func (r *directReviewProcessRig) tmuxCommand(args ...string) *exec.Cmd {
 func (r *directReviewProcessRig) idlePane(token claim.Token, generation uint64) runtime.Locator {
 	t := r.t
 	t.Helper()
-	cmd := r.tmuxCommand("new-session", "-d", "-P", "-F", "#{window_id} #{pane_id} #{pane_pid}", "sleep", "infinity")
+	cmd := r.tmuxCommand("new-session", "-d", "-P", "-F", "#{window_id} #{pane_id} #{pane_pid}",
+		"bash", "-c", "exec -a omp sleep infinity")
 	out, err := cmd.CombinedOutput()
 	fields := strings.Fields(string(out))
 	if err != nil || len(fields) != 3 {
@@ -218,6 +219,7 @@ func directReviewDispatch(t *testing.T, project string) string {
 	t.Helper()
 	broker := sharedScratchBroker()
 	projectPath := "/api/v1/projects/" + project
+	projectPathV2 := "/api/v2/projects/" + project
 	key := project + "-208"
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -236,6 +238,21 @@ func directReviewDispatch(t *testing.T, project string) string {
 			write(map[string]any{"session": caller.Session, "project": project, "owner": caller.Person})
 		case "GET " + projectPath + "/legion/daemon":
 			write(nil)
+		case "PUT " + projectPath + "/controller", "PUT " + projectPathV2 + "/controller":
+			var publication struct {
+				Session       *string `json:"session"`
+				StatusSession *string `json:"status_session"`
+				Revision      int64   `json:"revision"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&publication); err != nil {
+				t.Errorf("read local Dispatch controller publication: %v", err)
+				http.Error(w, "invalid controller publication", http.StatusBadRequest)
+				return
+			}
+			write(publication)
+		case "GET /api/v1/github/app-installation/" + directReviewRepository,
+			"GET /api/v2/repositories/" + directReviewRepository + "/app-installation":
+			write(map[string]bool{"installed": true})
 		case "GET /api/v1/projects":
 			write([]map[string]string{{"key": project, "default_repo": "acme/widgets"}})
 		case "GET /api/v1/issues":
@@ -254,6 +271,11 @@ func directReviewDispatch(t *testing.T, project string) string {
 			r.URL.Path = "/api/v2/projects/" + project + "/delivery-rank"
 			serveFixtureRank(t, w, r, project, nil)
 		default:
+			if r.Method == http.MethodPut && (strings.HasPrefix(r.URL.Path, "/api/v1/issues/"+key+"/steps/") ||
+				strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+key+"/steps/")) {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
 			if !servedBootCall(t, w, r, project) {
 				t.Errorf("local Dispatch received unexpected request %s %s", r.Method, r.URL.Path)
 				http.NotFound(w, r)

@@ -432,12 +432,18 @@ func seedDirectReview(t *testing.T, r *directReviewProcessRig, immutable bool) {
 		t.Fatal(err)
 	}
 	if err := store.TransactScoped(ctx, st.Pool(), "seed the exact earlier review assignment and launch", treelock.ForIssues(issue), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into tree_lifecycles (project,tree,epoch,authority) values ($1,$2,1,'workflow')`, project, issue); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into slots (issue,index,admitted_at) values ($1,1,now())`, issue); err != nil {
+			return err
+		}
 		if err := record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: directReviewRepository,
 			Number: 42, Branch: claim.IssueBranch(issue), Base: "main", State: record.PullRequestOpen, HeadSHA: directReviewHead}); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `insert into claims (token,project,tree,issue,role,generation,session,session_file,state,boot_token_hash,serving_generation,served_entry,given_entry,review_launch_head,review_launch_generation,locator,launch_failures,prompt_failures,prompt_retires,uncertain_streak)
-			values ($1,$2,$3,$3,'reviewer',1,$4,'','idle',$5,1,1,1,$6,1,$7,0,0,0,0)`, reviewer, project, issue, directReviewSession,
+		if _, err := tx.Exec(ctx, `insert into claims (token,project,tree,issue,role,generation,session,session_file,state,boot_token_hash,serving_generation,served_entry,given_entry,review_launch_head,review_launch_generation,locator,launch_failures,prompt_failures,prompt_retires,uncertain_streak,tree_epoch)
+			values ($1,$2,$3,$3,'reviewer',1,$4,'','idle',$5,1,1,1,$6,1,$7,0,0,0,0,1)`, reviewer, project, issue, directReviewSession,
 			supervise.HashBootToken(directReviewBoot), directReviewHead, locator); err != nil {
 			return err
 		}
