@@ -36,7 +36,7 @@ func TestAMergeTaskOfUnchangedWorkHoldsNeitherConsumer(t *testing.T) {
 		t.Helper()
 		attempt := f.Take(t, task, f.Team)
 		worker := f.Worker(t, "session-unchanged-"+task)
-		f.ReportFor(t, attempt, f.Confirm(t, attempt, f.Team, worker), worker, report.Facts{Summary: summary})
+		f.ReportFor(t, attempt, f.Confirm(t, attempt, f.Team, worker), worker, report.Facts{Summary: summary, Body: "{}"})
 		return attempt
 	}
 	startsOn := func(view workflowstore.TaskWorkflow, dependent, named, input string) bool {
