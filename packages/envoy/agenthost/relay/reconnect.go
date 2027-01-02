@@ -2,9 +2,12 @@ package relay
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/coder/websocket"
@@ -38,11 +41,35 @@ func (e *RefusalError) Error() string {
 	return fmt.Sprintf("the listener relay refused %q (%s)", e.Subject, e.Code)
 }
 
-// UpgradeError is an unsuccessful HTTP response to the WebSocket upgrade.
-type UpgradeError struct{ Status int }
+// UpgradeError is an unsuccessful HTTP response to the WebSocket upgrade. ProvedFor is the URL that
+// the upgrade's DPoP proof named, set only for an HTTP 401 with a JSON body and no code: that is
+// how the listener refuses a proof for a URL that is not its ENVOY_PUBLIC_URL or an entry of its
+// ENVOY_PROOF_ORIGINS.
+type UpgradeError struct {
+	Status    int
+	ProvedFor string
+}
 
 func (e *UpgradeError) Error() string {
-	return fmt.Sprintf("the listener relay refused the WebSocket upgrade (HTTP %d)", e.Status)
+	refused := fmt.Sprintf("the listener relay refused the WebSocket upgrade (HTTP %d)", e.Status)
+	if e.ProvedFor == "" {
+		return refused
+	}
+	origin := e.ProvedFor
+	if proved, err := url.Parse(e.ProvedFor); err == nil {
+		origin = proved.Scheme + "://" + proved.Host
+	}
+	return fmt.Sprintf("%s: if the listener refused the DPoP proof, its ENVOY_PUBLIC_URL or an entry of its ENVOY_PROOF_ORIGINS must be %s, because the proof was for %s",
+		refused, origin, e.ProvedFor)
+}
+
+func uncodedRefusal(response *http.Response) bool {
+	var answer struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<10))
+	return err == nil && json.Unmarshal(body, &answer) == nil && answer.Error != "" && answer.Code == ""
 }
 
 // CloseError is the end of one relay connection. Run can reopen it, including after a slow consumer.

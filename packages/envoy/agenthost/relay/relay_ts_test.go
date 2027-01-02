@@ -163,12 +163,14 @@ func (l *listener) none(t *testing.T, what string) {
 type ask struct {
 	status int
 	auth   string
+	arms   int
 }
 
 type gate struct {
 	server *httptest.Server
 	status atomic.Int32
 	asked  chan ask
+	clock  atomic.Pointer[clocktest.Fake]
 }
 
 func newGate(t *testing.T, behind *httptest.Server) *gate {
@@ -181,6 +183,9 @@ func newGate(t *testing.T, behind *httptest.Server) *gate {
 	g := &gate{asked: make(chan ask, 64)}
 	g.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		a := ask{status: int(g.status.Load()), auth: req.Header.Get("Authorization")}
+		if c := g.clock.Load(); c != nil {
+			a.arms = c.Arms()
+		}
 		if a.status == 0 {
 			a.status = http.StatusSwitchingProtocols
 		}
@@ -197,9 +202,26 @@ func newGate(t *testing.T, behind *httptest.Server) *gate {
 
 func (g *gate) next(t *testing.T, status int, auth string) {
 	t.Helper()
-	if got := receive(t, g.asked); got.status != status || got.auth != auth {
+	g.nextArms(t, status, auth)
+}
+
+func (g *gate) nextArms(t *testing.T, status int, auth string) (arms int) {
+	t.Helper()
+	got := receive(t, g.asked)
+	if got.status != status || got.auth != auth {
 		t.Fatalf("the upgrade was answered %d and presented %q, want %d and %q", got.status, got.auth, status, auth)
 	}
+	return got.arms
+}
+
+func waitOutAfter(t *testing.T, c *clocktest.Fake, arms int, wait time.Duration, none func(what string)) {
+	t.Helper()
+	at := c.Now().Add(wait)
+	c.AwaitArmedWhere(t, fmt.Sprintf("the wait before the relay opens again, armed after the upgrade's bound and due %s from now", wait), func(armed []time.Time) bool {
+		return c.Arms() > arms && len(armed) == 1 && armed[0].Equal(at)
+	})
+	none("before its wait of " + wait.String() + " ended")
+	c.Advance(wait)
 }
 
 func (g *gate) none(t *testing.T, what string) {
@@ -219,12 +241,8 @@ type trades struct {
 
 func refusingBroker(t *testing.T) (*cipherclient.Client, *trades) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
 	tr := &trades{}
-	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	return brokerServing(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		tr.asked.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		switch status := int(tr.refuse.Load()); status {
@@ -237,7 +255,16 @@ func refusingBroker(t *testing.T) (*cipherclient.Client, *trades) {
 			w.WriteHeader(status)
 			fmt.Fprint(w, `{"error":"temporarily_unavailable","error_description":"the test answers no trade"}`)
 		}
-	}))
+	})), tr
+}
+
+func brokerServing(t *testing.T, trade http.Handler) *cipherclient.Client {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker := httptest.NewServer(trade)
 	t.Cleanup(broker.Close)
 	client, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: cipheraddr.New(broker.URL), Key: key, Subject: brokerIdentity{},
@@ -246,7 +273,7 @@ func refusingBroker(t *testing.T) (*cipherclient.Client, *trades) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return client, tr
+	return client
 }
 
 type trace struct {
@@ -526,6 +553,7 @@ func TestAfterA1013UpgradesRefused503WaitFiveSecondsDoublingOnTheTokenItHolds(t 
 	g := newGate(t, l.server)
 	r := newRelay(t, g.server)
 	c := fakeClock(r)
+	g.clock.Store(c)
 	runRelay(t, r)
 	none := func(what string) { g.none(t, what) }
 	g.next(t, http.StatusSwitchingProtocols, token(1))
@@ -536,9 +564,9 @@ func TestAfterA1013UpgradesRefused503WaitFiveSecondsDoublingOnTheTokenItHolds(t 
 	waitOut(t, c, 5*time.Second, none)
 	g.next(t, http.StatusServiceUnavailable, token(1))
 	waitOut(t, c, 10*time.Second, none)
-	g.next(t, http.StatusServiceUnavailable, token(1))
+	arms := g.nextArms(t, http.StatusServiceUnavailable, token(1))
 	g.status.Store(0)
-	waitOut(t, c, 20*time.Second, none)
+	waitOutAfter(t, c, arms, 20*time.Second, none)
 	g.next(t, http.StatusSwitchingProtocols, token(1))
 	if second := l.next(t); second.auth != token(1) {
 		t.Fatalf("the socket opened again with %q, want the token it holds", second.auth)
