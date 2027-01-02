@@ -137,46 +137,27 @@ func (c *apiClient) intervalPullNumbers(ctx context.Context, repo string, day, e
 }
 
 func (c *apiClient) verdictIssuePulls(ctx context.Context, issue string) ([]issuePull, error) {
-	const limit = 200
-	path := "issues/" + url.PathEscape(issue) + "/pull-requests"
-	pulls := []issuePull{}
-	seen := map[string]bool{}
-	total := -1
-	var revision string
-	for offset := 0; ; {
-		var page struct {
-			Items                []issuePull `json:"items"`
-			Revision             string      `json:"revision"`
-			Total, Limit, Offset *int
-		}
-		q := url.Values{"limit": {strconv.Itoa(limit)}, "offset": {strconv.Itoa(offset)}}
-		if err := c.dispatchRead(ctx, path, q, &page); err != nil {
-			return nil, err
-		}
-		if page.Total == nil || *page.Total < 0 || page.Offset == nil || *page.Offset != offset || page.Limit == nil || *page.Limit != limit ||
-			page.Items == nil || len(page.Items) != min(limit, *page.Total-offset) || total >= 0 && *page.Total != total {
-			//nolint:staticcheck // Dispatch is the service's proper name.
-			return nil, fmt.Errorf("Dispatch %s: incomplete or moving association list at offset %d", path, offset)
-		}
-		if strings.TrimSpace(page.Revision) == "" || revision != "" && page.Revision != revision {
-			return nil, fmt.Errorf("missing or changed list revision in Dispatch %s at offset %d", path, offset)
-		}
-		revision = page.Revision
-		total = *page.Total
-		for _, p := range page.Items {
-			key := strings.ToLower(p.Repo) + "#" + strconv.Itoa(p.Number)
-			if p.Repo == "" || p.Number <= 0 || seen[key] {
-				//nolint:staticcheck // Dispatch is the service's proper name.
-				return nil, fmt.Errorf("Dispatch %s: incomplete or repeated pull request %s", path, key)
-			}
-			seen[key] = true
-			pulls = append(pulls, p)
-		}
-		offset += len(page.Items)
-		if offset >= total {
-			return pulls, nil
-		}
+	path := "issues/" + url.PathEscape(issue)
+	var answer struct {
+		PullRequests []issuePull `json:"pull_requests"`
 	}
+	if err := c.dispatchRead(ctx, path, url.Values{"exclude": {"artifacts"}, "include": {"pull_requests"}}, &answer); err != nil {
+		return nil, err
+	}
+	if answer.PullRequests == nil {
+		//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
+		return nil, fmt.Errorf("Dispatch %s: the answer holds no pull_requests list", path)
+	}
+	seen := map[string]bool{}
+	for _, p := range answer.PullRequests {
+		key := strings.ToLower(p.Repo) + "#" + strconv.Itoa(p.Number)
+		if p.Repo == "" || p.Number <= 0 || seen[key] {
+			//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
+			return nil, fmt.Errorf("Dispatch %s: incomplete or repeated pull request %s", path, key)
+		}
+		seen[key] = true
+	}
+	return answer.PullRequests, nil
 }
 
 func (r *verdictTimeRecord) associationMoves() []dispatchEvent {

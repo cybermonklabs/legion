@@ -23,10 +23,10 @@ ENQUEUE = '''mutation($id:ID!,$head:GitObjectID!){
  enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{id enqueuer{login}}}
 }'''
 ROUTES = {
-    'decisions': ('merge-window/decisions', 'events'),
-    'groups': ('merge-bot/groups', 'groups'),
-    'staging': ('merge-bot/staging', 'stagings'),
-    'journal': ('merge-bot/journal', 'entries'),
+    'decisions': '/api/internal/merge-window/decisions',
+    'groups': '/api/internal/merge-bot/groups',
+    'staging': '/api/internal/merge-bot/staging',
+    'journal': '/api/internal/merge-bot/journal',
 }
 RULE_SOURCES = {'ruleset_id', 'ruleset_source', 'ruleset_source_type'}
 KNOWN_RULES = {'pull_request', 'required_status_checks', 'merge_queue', 'creation', 'update', 'deletion',
@@ -129,23 +129,31 @@ class Live:
                   and host.hostname and not (host.username or host.password or host.query or host.fragment),
                   'Dispatch URL must pin a disposable HTTPS server or localhost')
         token = os.environ['GITHUB_PROBE_DISPATCH_TOKEN']
-        query = parse.urlencode({'repo': self.repo, 'day': day})
-        paths = {key: (f'/api/v2/{path}?{query}', field) for key, (path, field) in ROUTES.items()}
-        if route == 'native':
-            paths = {'decisions': paths['decisions'],
-                     'tail': (f'/api/v2/merge-window/tail?{parse.urlencode({"repo": self.repo})}', None)}
         opener = request.build_opener(NoRedirect)
-        answer = {}
-        for key, (path, field) in paths.items():
+
+        def read(key, path):
             req = request.Request(url + path, headers={'Authorization': 'Bearer ' + token})
             try:
                 with opener.open(req, timeout=30) as res:
                     self.need(res.geturl() == req.full_url and res.status == 200, f'candidate {route}/{key} redirected')
-                    data = json.load(res)
-                    answer[key] = data if field is None else data[field]
+                    return json.load(res)
             except (error.URLError, ValueError) as exc:
                 raise ValueError(f'cannot read candidate {route}/{key}: {type(exc).__name__}') from None
-        return answer
+
+        def rows(key):
+            following, gathered = f'{ROUTES[key]}?{parse.urlencode({"repo": self.repo, "day": day, "limit": 200})}', []
+            while following:
+                self.need(following.startswith(ROUTES[key] + '?'), f'candidate {route}/{key} names a page of another list')
+                page = read(key, following)
+                gathered += page['items']
+                following = page['next']
+            self.need(len(gathered) == page['total'], f'candidate {route}/{key} pages hold {len(gathered)} of {page["total"]} rows')
+            return gathered
+
+        if route == 'native':
+            return {'decisions': rows('decisions'),
+                    'tail': read('tail', f'/api/v2/merge-window/tail?{parse.urlencode({"repo": self.repo})}')}
+        return {key: rows(key) for key in ROUTES}
 
     def raw_rules(self):
         # More than one page must not look like a complete restored rule set.

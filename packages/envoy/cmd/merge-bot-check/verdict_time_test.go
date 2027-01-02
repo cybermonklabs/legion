@@ -233,7 +233,7 @@ func TestVerdictTimeCollectorKeepsHistoricalPullRequests(t *testing.T) {
 		name, source, kind string
 	}{
 		{"now closed", "github", "ready_for_review"},
-		{"credit on continuation page", "dispatch", "result"},
+		{"credit after two hundred others", "dispatch", "result"},
 		{"credit moved after the day", "dispatch", "result"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -252,7 +252,7 @@ func TestVerdictTimeCollectorKeepsHistoricalPullRequests(t *testing.T) {
 				historical.SourceID = "plan-9101"
 				fixture["workflow_changes"] = append(fixture["workflow_changes"].([]any),
 					workflowChange{Node: "plan-9101", Kind: "plan", Issue: issue, ChangedAt: at})
-				if tc.name == "credit on continuation page" {
+				if tc.name == "credit after two hundred others" {
 					credits := make([]issuePull, 201)
 					for i := range credits[:200] {
 						credits[i] = issuePull{Repo: "acme/other", Number: i + 1}
@@ -423,25 +423,18 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape
 				return
 			}
 			write(map[string]any{"items": eventLogPage(t, fixture["events"].([]any), shape.pagedEvents, query), "total": nil, "limit": 1000, "offset": 0})
-		case strings.HasPrefix(path, "/api/v2/issues/") && strings.HasSuffix(path, "/pull-requests"):
-			key := strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/issues/"), "/pull-requests")
-			rows := []any{}
-			switch p := fixture["issue_pulls"].(map[string]any)[key].(type) {
+		case strings.HasPrefix(path, "/api/v2/issues/") && query.Get("include") == "pull_requests":
+			pulls := []any{}
+			switch p := fixture["issue_pulls"].(map[string]any)[strings.TrimPrefix(path, "/api/v2/issues/")].(type) {
 			case nil:
 			case []issuePull:
 				for _, pull := range p {
-					rows = append(rows, pull)
+					pulls = append(pulls, pull)
 				}
 			default:
-				rows = append(rows, p)
+				pulls = append(pulls, p)
 			}
-			offset, err := strconv.Atoi(query.Get("offset"))
-			if err != nil || offset < 0 || offset > len(rows) {
-				t.Errorf("unexpected association offset in %s", r.URL)
-				http.NotFound(w, r)
-				return
-			}
-			write(map[string]any{"items": rows[offset:min(offset+200, len(rows))], "total": len(rows), "limit": 200, "offset": offset, "revision": key})
+			write(map[string]any{"pull_requests": pulls})
 		case path == "/repos/acme/widgets/rulesets":
 			if query.Get("includes_parents") != "true" || query.Get("targets") != "branch" {
 				t.Errorf("the rulesets are read with %q, want includes_parents=true and targets=branch", r.URL.RawQuery)
@@ -638,43 +631,6 @@ func TestVerdictTimeLiveWithoutIndependentCaptureFails(t *testing.T) {
 	code := run(t.Context(), append([]string{"verdict-time", "--repo", "acme/widgets", "--day", "2026-12-07", "--github-api", server.URL}, verdictFixtureFlags(fixture)...), &stdout, &stderr)
 	if code != 1 || !strings.Contains(stderr.String(), "FAIL: an independent source manifest is required") {
 		t.Fatalf("live verdict without independent source manifest: exit=%d, want FAIL (1): %s%s", code, &stdout, &stderr)
-	}
-}
-
-func TestVerdictIssuePullsRejectsMixedPagesWithUnchangedCount(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path != "/api/v2/issues/ACME-1/pull-requests" || req.URL.Query().Get("limit") != "200" {
-			t.Errorf("unexpected association request %s", req.URL)
-			http.NotFound(w, req)
-			return
-		}
-		var items []map[string]any
-		var offset int
-		var revision string
-		switch req.URL.Query().Get("offset") {
-		case "0":
-			revision = "before"
-			for number := 1; number <= 200; number++ {
-				items = append(items, map[string]any{"repo": "acme/widgets", "number": number, "state": "open"})
-			}
-		case "200":
-			offset, revision = 200, "after"
-			items = []map[string]any{{"repo": "acme/widgets", "number": 202, "state": "open"}}
-		default:
-			t.Errorf("unexpected association offset in %s", req.URL)
-			http.NotFound(w, req)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"items": items, "total": 201, "limit": 200, "offset": offset, "revision": revision,
-		})
-	}))
-	defer server.Close()
-	c := apiClient{http: server.Client(), dispatch: server.URL}
-	pulls, err := c.verdictIssuePulls(t.Context(), "ACME-1")
-	if err == nil || !strings.Contains(err.Error(), "revision") || pulls != nil {
-		t.Fatalf("mixed association lists: got %d pulls and %v, want no pulls and a revision error", len(pulls), err)
 	}
 }
 
@@ -910,51 +866,45 @@ func TestVerdictTimeBounds(t *testing.T) {
 	}
 }
 
-func TestVerdictIssuePullsReadsEveryPage(t *testing.T) {
-	for _, mode := range []string{"complete", "truncated", "repeated", "missing", "null", "missing revision"} {
-		t.Run(mode, func(t *testing.T) {
+func TestVerdictIssuePullsReadsTheWholeListOrRefuses(t *testing.T) {
+	t.Parallel()
+	many := make([]issuePull, 201)
+	for i := range many {
+		many[i] = issuePull{Repo: "acme/widgets", Number: i + 1, State: "closed"}
+	}
+	for _, tc := range []struct {
+		name    string
+		status  int
+		answer  map[string]any
+		want    []issuePull
+		refusal string
+	}{
+		{"every pull request in one answer", http.StatusOK, map[string]any{"pull_requests": many}, many, ""},
+		{"an issue with none", http.StatusOK, map[string]any{"pull_requests": []issuePull{}}, []issuePull{}, ""},
+		{"no list", http.StatusOK, map[string]any{"key": "ACME-1"}, nil, "holds no pull_requests list"},
+		{"a null list", http.StatusOK, map[string]any{"pull_requests": nil}, nil, "holds no pull_requests list"},
+		{"a pull request given twice", http.StatusOK, map[string]any{"pull_requests": append(many[:1:1], many...)}, nil, "repeated pull request acme/widgets#1"},
+		{"a pull request with no number", http.StatusOK, map[string]any{"pull_requests": []issuePull{{Repo: "acme/widgets"}}}, nil, "incomplete"},
+		{"an unknown issue", http.StatusNotFound, map[string]any{"code": "ISSUE_NOT_FOUND"}, nil, "HTTP 404"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				if req.URL.Path != "/api/v2/issues/ACME-1/pull-requests" {
-					t.Errorf("association read used %s", req.URL.Path)
-					http.NotFound(w, req)
-					return
+				if got := req.URL.String(); got != "/api/v2/issues/ACME-1?exclude=artifacts&include=pull_requests" {
+					t.Errorf("the pull requests are read at %s", got)
 				}
 				w.Header().Set("Content-Type", "application/json")
-				offset, _ := strconv.Atoi(req.URL.Query().Get("offset"))
-				if offset == 200 && mode == "truncated" {
-					fmt.Fprint(w, `{"items":[],"total":201,"limit":200,"offset":200,"revision":"stable"}`)
-					return
-				}
-				if offset == 200 && mode == "missing" {
-					fmt.Fprint(w, `{"total":201,"limit":200,"offset":200,"revision":"stable"}`)
-					return
-				}
-				if offset == 200 && mode == "null" {
-					fmt.Fprint(w, `{"items":null,"total":201,"limit":200,"offset":200,"revision":"stable"}`)
-					return
-				}
-				items := make([]issuePull, min(200, 201-offset))
-				for i := range items {
-					items[i] = issuePull{Repo: "acme/widgets", Number: offset + i + 1}
-				}
-				if offset == 200 && mode == "repeated" {
-					items[0].Number = 1
-				}
-				page := map[string]any{"items": items, "total": 201, "limit": 200, "offset": offset}
-				if offset == 0 || mode != "missing revision" {
-					page["revision"] = "stable"
-				}
-				_ = json.NewEncoder(w).Encode(page)
+				w.WriteHeader(tc.status)
+				_ = json.NewEncoder(w).Encode(tc.answer)
 			}))
 			defer server.Close()
 			c := apiClient{http: server.Client(), dispatch: server.URL}
 			pulls, err := c.verdictIssuePulls(t.Context(), "ACME-1")
-			if mode == "complete" {
-				if err != nil || len(pulls) != 201 || pulls[200].Number != 201 {
-					t.Fatalf("last page absent: %d pulls, %v", len(pulls), err)
-				}
-			} else if err == nil {
-				t.Fatalf("%s page was accepted as complete", mode)
+			if tc.refusal == "" && err != nil || tc.refusal != "" && (err == nil || !strings.Contains(err.Error(), tc.refusal)) {
+				t.Fatalf("read with the error %v, want %q", err, tc.refusal)
+			}
+			if !slices.Equal(pulls, tc.want) || (pulls == nil) != (tc.want == nil) {
+				t.Errorf("read %d pull requests, want %d", len(pulls), len(tc.want))
 			}
 		})
 	}

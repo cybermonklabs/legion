@@ -379,12 +379,17 @@ type statesAppGroup struct {
 }
 
 func (r *statesProof) appGroups(repo string) []statesAppGroup {
-	var answer struct {
-		Groups []statesAppGroup `json:"groups"`
+	query := url.Values{"repo": {repo}, "day": {time.Now().UTC().Format("2006-01-02")}, "limit": {"200"}}
+	var groups []statesAppGroup
+	for next := "/api/internal/merge-bot/groups?" + query.Encode(); next != ""; {
+		var page struct {
+			Items []statesAppGroup `json:"items"`
+			Next  string           `json:"next"`
+		}
+		r.dispatch.agentGet(next, &page)
+		groups, next = append(groups, page.Items...), page.Next
 	}
-	query := url.Values{"repo": {repo}, "day": {time.Now().UTC().Format("2006-01-02")}}
-	r.dispatch.agentGet("/api/v2/merge-bot/groups?"+query.Encode(), &answer)
-	return answer.Groups
+	return groups
 }
 
 func (r *statesProof) appGroupIDs(repo string) map[string]bool {
