@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "api.go",
         "api_run.go",
+        "auth_view.go",
         "auth_view_run.go",
         "route_check_run.go",
     ],
@@ -12,6 +13,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clikit",
+        "//packages/envoy/dispatchwire/access",
         "//packages/envoy/dispatchwire/tools",
         "//packages/envoy/internal/dispatchcli",
         "@com_github_spf13_cobra//:cobra",
