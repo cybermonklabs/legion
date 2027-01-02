@@ -47,3 +47,10 @@ if "ENVOY_LOGIN_PROGRAM_AGENT_ACCOUNTS" not in s:
     assert s.count(line) == 1
     open(root + names, "w").write(s.replace(line, line + '\t\t"ENVOY_LOGIN_PROGRAM_AGENT_ACCOUNTS",\n\t\t"ENVOY_LOGIN_PROGRAM_GOOGLE_PROJECTS",\n'))
 print("resolved")
+p = root + "packages/envoy/internal/cipher/natslogin/sets_test.go"
+s = open(p).read()
+if "sets.answerNewServers(t.Context(), options, deps" in s:
+    for a, b in (("\toptions := Options{\n", "\tlogin := &Login{options: Options{\n"), ('{"example-project"}},\n\t}\n', '{"example-project"}},\n\t}}\n'), ("&Login{options: options}, deps", "login, deps"), ("answerNewServers(t.Context(), options, deps", "answerNewServers(t.Context(), login, deps")):
+        assert s.count(a) == 1, a
+        s = s.replace(a, b)
+    open(p, "w").write(s)

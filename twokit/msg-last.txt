@@ -1,0 +1,18 @@
+fix(envoy): envoy-follow goes on without a word on newer copies, and after one it never saw
+
+A read service before release 104.0.0 never says whether a newer copy of a
+program runs. A command that owed its program a gap then handed on nothing
+for good, also where the program runs alone. After 30 seconds without a word
+it now says so, hands on its own gap and goes on with the messages of its own
+topics, as it did before it owed gaps.
+
+An older copy could also miss a list between two that it took in: a third
+copy had signed in without one of its topics, and one with that topic after
+it. The library now says with each list whether another process has signed in
+since the list before, and the command brings a gap then.
+
+The live test of a topic that Envoy puts off no longer restarts the read
+service, which took ten seconds, and fits into its limit on the build cluster.
+
+Legion-Role: implementer
+Omp-Session: 01a2afd6-344d-70c1-98d7-9dd0e9d7af92
