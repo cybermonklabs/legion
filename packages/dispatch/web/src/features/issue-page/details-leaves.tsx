@@ -3,9 +3,9 @@ import { createContext, useContext, useRef, useState } from "react";
 
 import { type ListMoreValue, ShowMoreLabel } from "../../components/ShowMore";
 import { SHOW_MORE_WORDS } from "../../components/show-more-words";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { usePressAndFocus } from "../../hooks/usePressAndFocus";
 import { pageQuietText } from "../../theme/shell-classes";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { GROUP_LIST_PAGE, PHONE_GROUP_LIST_PAGE } from "./group-list-page";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";

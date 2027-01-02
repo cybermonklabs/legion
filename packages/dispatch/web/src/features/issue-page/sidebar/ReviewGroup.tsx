@@ -3,11 +3,11 @@ import { type ReactNode, useRef, useState } from "react";
 
 import type { Artifact, IssueDetails } from "../../../api/types";
 import { LoadingLine } from "../../../components/LoadingLine";
+import { useKeymap } from "../../../hooks/keymap";
 import { pressClearance, pressClearanceAround } from "../../../theme/shell-classes";
 import { requestedDocument, useWaitingItems } from "../../dashboard/useWaitingItems";
 import { ApprovalSteps } from "../../issue/ApprovalSteps";
 import { gatedStepEntries, STEP_LABELS } from "../../issue/gated-steps";
-import { useKeymap } from "../../shell/keymap";
 import { chipOfLostAction, focusedApprovalAction } from "../approval-chip-box";
 import { useFocusKeeper } from "../focus-keeper";
 import { pageChrome } from "../page-structure";

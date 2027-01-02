@@ -1,9 +1,9 @@
 import type { IssuePriority } from "@legion/contracts";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { STATUS_TRIGGER_SELECTOR } from "../../components/list/status-select";
+import { takesPageKeys, useKeymap } from "../../hooks/keymap";
 import { outsideAskCard } from "../inbox/ask-card";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
-import { takesPageKeys, useKeymap } from "../shell/keymap";
 import { ISSUE_ACTIONS_BUTTON } from "./IssueActionsMenu";
 import { EDIT_TITLE_BUTTON } from "./IssueTitleRow";
 import { usableControl } from "./usable-control";

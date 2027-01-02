@@ -3,9 +3,9 @@ import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 
 import { abortOnReaderAct } from "../../components/reader-acts";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { DOCKED_DRAWER_HEIGHT, DOCKED_DRAWER_QUERY } from "../issue-page/margin-slot";
 import { usePageReadsPending } from "../refs/reference-reads-together";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { MarginProps } from "./Margin";
 import { MARGIN_COLUMN_CLASS, type MarginLayout, useMarginLayout } from "./useMarginLayout";
 

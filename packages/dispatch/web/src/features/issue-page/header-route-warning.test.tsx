@@ -12,10 +12,10 @@ import {
 } from "../../__tests__/proof-document";
 import { api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { useKeymapScope } from "../../hooks/keymap";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import { parseIssuePath } from "../refs/page-routes";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymapScope } from "../shell/keymap";
 import { HeaderSlot } from "./slots/header";
 import { IssueWritesProvider } from "./useIssueHeaderWrites";
 

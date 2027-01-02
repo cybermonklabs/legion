@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
-import { placeInView } from "../../doc/readers-place";
+import { placeInView } from "../../../lib/readers-place";
 import type { AssigneeControlFailure } from "../../issue/AssigneeControl";
 import { DetailsErrorLine } from "../details-error";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "../details-rows";

@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { useUserPreference } from "../../hooks/userPreference";
-import { useMediaQuery } from "../shell/useDialog";
 import {
   DOCKED_DRAWER_QUERY,
   type MarginDrawer,

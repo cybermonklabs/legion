@@ -11,9 +11,9 @@ import { api } from "../../../api/client";
 import { issueQuery } from "../../../api/queries";
 import { DispatchQueryClient } from "../../../api/query-client";
 import type { ArtifactReview, Ask, IssueDetails } from "../../../api/types";
+import { appKeymap, useKeymapScope } from "../../../hooks/keymap";
 import { useDetailsFocusKeeper } from "../../margin/details-focus-keeper";
 import { issue as marginIssue, specArtifact } from "../../margin/margin-fixture";
-import { appKeymap, useKeymapScope } from "../../shell/keymap";
 import { emptyDetailsReads } from "../details-reads-fixture";
 import {
   DETAILS_ATTRIBUTE,

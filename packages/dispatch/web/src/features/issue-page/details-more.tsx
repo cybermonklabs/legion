@@ -3,13 +3,13 @@ import { type ReactNode, useCallback, useContext, useEffect, useRef, useState } 
 import { UNSAFE_NavigationContext, useLocation, useNavigate } from "react-router-dom";
 import { primarySpec } from "../../api/issue-cache";
 import { useDelayedFocus } from "../../components/reader-acts";
-import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../doc/readers-place";
+import { useKeymap } from "../../hooks/keymap";
+import { PHONE_VIEWPORT_QUERY } from "../../hooks/useDialog";
+import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../../lib/readers-place";
+import { isPageMainFocus } from "../../lib/roving";
+import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../../lib/viewport-watch";
 import { stateForIssue } from "../issue/pins";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
-import { useKeymap } from "../shell/keymap";
-import { isPageMainFocus } from "../shell/roving";
-import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
-import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../shell/viewport-watch";
 import { outlineItemRoute, useAddressFallback, useAddressTarget } from "./address-target";
 import { DETAILS_ROW_ATTRIBUTE, useOpenDetailsAt } from "./details-rows";
 import { FocusedNodeFacts } from "./FocusedNodeFacts";

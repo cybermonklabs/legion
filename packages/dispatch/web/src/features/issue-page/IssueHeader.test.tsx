@@ -40,6 +40,8 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, type SubscriberList } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { appKeymap, useKeymapScope } from "../../hooks/keymap";
 import * as waitingItems from "../dashboard/useWaitingItems";
 import {
   answerStatusChanges,
@@ -50,8 +52,6 @@ import { useDetailsFocusKeeper } from "../margin/details-focus-keeper";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";
 import { ACTION_WORDS } from "./approval-chip-box";

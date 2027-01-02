@@ -8,9 +8,9 @@ import type {
   IssueCollaborators,
   IssueDetails,
 } from "../../../api/types";
+import { PHONE_VIEWPORT_QUERY } from "../../../hooks/useDialog";
 import { COMPONENT_CHIP, componentsControlName } from "../../issue/IssueComponentsLine";
 import { specArtifact } from "../../margin/margin-fixture";
-import { PHONE_VIEWPORT_QUERY } from "../../shell/useDialog";
 import { GROUP_LIST_PAGE } from "../group-list-page";
 import { ANSWER_LINES, CONTROL_LABELS } from "../page-words";
 import { PROPERTY_LABELS } from "../property-labels";
