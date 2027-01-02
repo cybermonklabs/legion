@@ -41,7 +41,9 @@ type ranOutRoot struct {
 	questions    string
 }
 
-func newRanOutRoot(t *testing.T) *ranOutRoot {
+// newRanOutRoot makes the ranOutRoot. Each sequence in took is a re-admission of the root that the stored claim took
+// before it ran out, as a claim a release before the join brought back and that then ran out again.
+func newRanOutRoot(t *testing.T, took ...int64) *ranOutRoot {
 	t.Helper()
 	r := &p0StartLive{liveProof: newLiveProofOn(t, workflowNATS(t)), logs: &syncBuffer{}}
 	r.cfg.AdmissionCap = 1
@@ -86,6 +88,9 @@ func newRanOutRoot(t *testing.T) *ranOutRoot {
 	ended := held
 	ended.State, ended.Generation, ended.FailureCause = supervise.StateFailed, held.Generation+1, supervise.CauseLaunchRefused
 	ended.Failure, ended.FailedAt = "launch failures ran out: the runtime refuses this launch", o.clock.Now()
+	for _, seq := range took {
+		ended.Readmissions = ended.Readmissions.With(supervise.Readmission{Issue: o.key, Seq: seq})
+	}
 	if _, err := r.st.PutClaim(context.Background(), ended); err != nil {
 		t.Fatalf("store %s's architect as a release before the join ended it: %v", o.key, err)
 	}

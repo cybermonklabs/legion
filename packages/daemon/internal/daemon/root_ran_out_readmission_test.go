@@ -62,41 +62,33 @@ func (o *ranOutRoot) readClaim(t *testing.T) supervise.Claim {
 
 // A re-admission brings a ran-out root architect back once. A start that carries a re-admission the claim took
 // already is no new act of a person: it launches nothing, and the root's assignee is asked no further question.
+//
+// On the join a re-admission brings the architect back on a new budget, and INFRA-3570's hour hold then holds its
+// launch at the limit: the claim does not fail again. So the ran-out claim that took a re-admission is one a release
+// before the join stored: it took the re-admission at sequence 99 and then ran out again (newRanOutRoot's took).
 func TestAStartThatCarriesAReadmissionTheRanOutClaimTookLaunchesNothing(t *testing.T) {
 	t.Parallel()
-	o := newRanOutRoot(t)
+	o := newRanOutRoot(t, 99)
 	readmitted := func(issue record.Issue) record.SuperviseRequest {
 		return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect,
 			Generation: issue.GenerationOf("start", claim.RoleArchitect), Readmission: &record.Readmission{Issue: issue.Key, Seq: 99}}
 	}
-	o.queue(t, readmitted)
-	if !testwait.Holds(60*time.Second, 100*time.Millisecond, func() bool {
-		o.passTheHour(t, 100*time.Millisecond)
-		held := o.readClaim(t)
-		return held.State == supervise.StateFailed && held.Generation > o.ended.Generation && held.Readmissions.Took(supervise.Readmission{Issue: o.key, Seq: 99})
-	}) {
-		held := o.readClaim(t)
-		t.Fatalf("premise: after %s's re-admission start at sequence 99 its architect was launched %d times in all and its claim is %s at generation %d (ended at %d, re-admissions %v); "+
-			"want it launched again, failed again at a later generation, with the re-admission taken", o.key, o.launches.Load(), held.State, held.Generation,
-			o.ended.Generation, held.Readmissions)
-	}
-	o.passTheHour(t, 3*time.Second)
 	again, launched, asked := o.readClaim(t), o.launches.Load(), len(ranOutQuestionsTo(o.questions))
-	if !rootArchitectRanOut(again) || launched <= 3 {
-		t.Fatalf("premise: after %s's re-admission its architect was launched %d times in all and its claim is %s (%q); want more than 3 launches and the claim failed with a budget spent",
-			o.key, launched, again.State, again.Failure)
+	if !rootArchitectRanOut(again) || !again.Readmissions.Took(supervise.Readmission{Issue: o.key, Seq: 99}) {
+		t.Fatalf("premise: %s's architect is %s (%q) with re-admissions %v; want it failed with a budget spent and the re-admission at "+
+			"sequence 99 taken", o.key, again.State, again.Failure, again.Readmissions)
 	}
 
 	o.queue(t, readmitted)
 	o.passTheHour(t, 5*time.Second)
 	held := o.readClaim(t)
 	if got := o.launches.Load(); got != launched || held.State != supervise.StateFailed || held.Generation != again.Generation {
-		t.Errorf("a second start that carries %s's re-admission at sequence 99, which the claim took, launched its architect %d more times "+
+		t.Errorf("a start that carries %s's re-admission at sequence 99, which the claim took, launched its architect %d more times "+
 			"and left its claim %s at generation %d; want no launch and the claim failed at generation %d", o.key, got-launched,
 			held.State, held.Generation, again.Generation)
 	}
 	if now := len(ranOutQuestionsTo(o.questions)); now != asked {
-		t.Errorf("a second start that carries %s's taken re-admission left Dispatch with %d questions about its ended claim, want the %d it held before",
+		t.Errorf("a start that carries %s's taken re-admission left Dispatch with %d questions about its ended claim, want the %d it held before",
 			o.key, now, asked)
 	}
 }
