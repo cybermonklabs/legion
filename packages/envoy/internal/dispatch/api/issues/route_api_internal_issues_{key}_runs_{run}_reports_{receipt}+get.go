@@ -40,5 +40,5 @@ func (s *Server) getNamedOrLatestRunReport(w http.ResponseWriter, r *http.Reques
 	if receipt == latestReceipt {
 		receipt, missing = "", errRunHasNoReport
 	}
-	s.readRunReport(w, r, receipt, missing, core.RunReportRecovery{})
+	s.answerRunReport(w, r, receipt, missing)
 }

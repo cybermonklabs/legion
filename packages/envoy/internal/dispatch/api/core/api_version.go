@@ -42,7 +42,12 @@ func RequestRefusalForm(r *http.Request) refusalform.Form {
 	if r == nil {
 		return refusalform.V1
 	}
-	served, ok := r.Context().Value(MountKey{}).(*Mount)
+	return RefusalFormOf(r.Context())
+}
+
+// RefusalFormOf is RequestRefusalForm for a request's context.
+func RefusalFormOf(ctx context.Context) refusalform.Form {
+	served, ok := ctx.Value(MountKey{}).(*Mount)
 	switch {
 	case !ok:
 		return refusalform.V1
