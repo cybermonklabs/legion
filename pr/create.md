@@ -44,7 +44,7 @@ Two open pull requests change small parts of `issuekit/issue_create.go`: #22164 
 
 ## Verification
 
-On the build cluster at `4330ab2c11996007e820329cc6a84e34d395627f`:
+On the build cluster at `4330ab2c11996007e820329cc6a84e34d395627f` (Job `legion-rt-mvplr`):
 
 ```
 go build ./...                                                                      (packages/envoy)  ok
@@ -57,5 +57,7 @@ bazel test //packages/envoy/internal/dispatch/api/tests/{issues,issuelists,reque
            //packages/envoy/cmd/dispatch:openapi_check //packages/envoy/cmd/dispatch:openapi_hooks_check //:gazelle_test
 Executed 313 out of 313 tests: 313 tests pass.
 ```
+
+`Larger package tests / ci`, which is not a required check, is red at this head. Five shards reached their 300 seconds on that runner, and each failure is a wait that gave up before that limit. In the run above the four shards of `issues`, `legion` and `routes` pass, each in less than 150 seconds: `issues_test_shard_1` and `_2`, `legion_test_shard_2`, `routes_test_shard_1`. The fifth, `closes_test_shard_1`, is not in that run.
 
 Checks: `dispatch results --issue INFRA-7486` at `4330ab2c11996007e820329cc6a84e34d395627f`
