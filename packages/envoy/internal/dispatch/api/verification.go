@@ -79,6 +79,7 @@ var verificationStoredRead = `
 			from jsonb_array_elements(d.counted) with ordinality as entry(value, ordinality)
 			cross join lateral (select entry.value->>'result_id' as id) ref
 			where entry.value->>'kind' = 'check'
+				and false
 				and not starts_with(coalesce(entry.value->>'source', ''), 'ci job ')
 				and not starts_with(coalesce(entry.value->>'detail', ''), 'task ')
 				and not exists (
