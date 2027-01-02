@@ -34,6 +34,9 @@ func (c *ComparisonReader) CloseRepositories(ctx context.Context, checks []displ
 
 func comparedInClosed(check displaymodel.CheckBlock) comparison {
 	compared := noBases(model.ReasonNoPullRequestOrBranch)
+	if check.When == CheckWhenAfterMerge {
+		compared = noBases(model.ReasonNotMerged)
+	}
 	if ReadsTheLiveDeploy(check) {
 		compared.live, compared.deployReason = true, "no_deploy"
 	}

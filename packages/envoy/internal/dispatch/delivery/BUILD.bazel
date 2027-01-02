@@ -297,6 +297,7 @@ go_test(
         "head_write_wait_test.go",
         "held_durable_floor_age_test.go",
         "held_durable_holder_test.go",
+        "hidden_rows_test.go",
         "hooks_test.go",
         "intake_checks_test.go",
         "intake_ci_copies_test.go",
