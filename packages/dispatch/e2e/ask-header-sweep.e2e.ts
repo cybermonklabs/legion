@@ -51,7 +51,7 @@ import {
 import { expectRootFont } from "./default-font";
 import { documentEditor, indexedBlockAsk, marginCard, setSheet } from "./editor";
 import { changeItems } from "./hand-written-rows";
-import { askCard, DONE, pressChangeAnswer } from "./inbox-pane";
+import { askCard, DONE, headMenu, pressChangeAnswer } from "./inbox-pane";
 import { marginResizeHandle } from "./issue-page";
 import { openView } from "./issue-views";
 import { isPhone } from "./reading-pane";
@@ -330,11 +330,8 @@ test("an open ask's narrow header clears a long question, for a person and a tok
     await page.goto("/");
     const ownedCard = await askCard(page, owned.id);
     const ownedName = ownedCard.locator("[data-ask-byline] [data-byline-name]");
-    await expect(
-      ownedCard.locator("[data-ask-card-head] [data-ask-more-menu]").getByText("Copy ID", {
-        exact: true,
-      })
-    ).toHaveCount(1);
+    await expect((await openMore(ownedCard)).getByText("Copy ID", { exact: true })).toHaveCount(1);
+    await page.keyboard.press("Escape");
     await expect(ownedName).toContainText(`${planner.title} (for alice)`);
     const shown = await ownedName.evaluate((element) => {
       const part = element.querySelector<HTMLElement>("[data-agent-attribution]");
@@ -743,7 +740,7 @@ function expectSameBoxes(is: PartBoxes, was: PartBoxes, what: string): void {
 async function openMore(card: Locator): Promise<Locator> {
   const head = card.locator("[data-ask-card-head]").first();
   await head.locator("[data-ask-more]").click();
-  const menu = head.locator("[data-ask-more-menu]");
+  const menu = headMenu(card.page());
   await expect(menu).toBeVisible();
   return menu;
 }
@@ -754,14 +751,14 @@ async function holdsFailedCopyInMore(card: Locator, issueKey: string, what: stri
   await holdsAt(head, drawn, [NARROWEST, WIDEST], `${what}'s head, before its copy`);
   const before = await headParts(head, drawn);
   const menu = await openMore(card);
-  const copy = menu.locator("[data-copy-ref] button");
+  const copy = menu.getByRole("menuitem", { name: /^Copy reference / });
   await copy.click();
   const words = menu.locator(FAILED_COPY);
   await expect(words).toContainText("Copy failed");
   expectSameBoxes(await headParts(head, drawn), before, `${what}, its copy failed`);
   const place = await words.evaluate((failure) => {
     const own = failure.getBoundingClientRect();
-    const menu = failure.closest("[data-ask-more-menu]");
+    const menu = failure.closest('[role="menu"]');
     const beside: string[] = [];
     for (const item of menu?.querySelectorAll("button, a, [role='menuitem']") ?? []) {
       if (failure.contains(item) || item.contains(failure)) continue;
@@ -771,7 +768,7 @@ async function holdsFailedCopyInMore(card: Locator, issueKey: string, what: stri
         beside.push((item.getAttribute("aria-label") ?? item.textContent ?? "").trim());
       }
     }
-    const control = menu?.querySelector("[data-copy-ref] button")?.getBoundingClientRect();
+    const control = menu?.querySelector('[aria-label^="Copy reference "]')?.getBoundingClientRect();
     return { below: control === undefined ? -1 : own.top - control.bottom, beside };
   });
   expect(place.beside, `${what}: what stands beside the failed copy's words`).toEqual([]);
@@ -797,7 +794,7 @@ async function holdsCopiedInMore(card: Locator, issueKey: string, what: string):
   await holdsAt(head, drawn, [NARROWEST, WIDEST], `${what}'s head, before its copy`);
   const before = await headParts(head, drawn);
   const menu = await openMore(card);
-  const control = menu.locator("[data-copy-ref] button");
+  const control = menu.getByRole("menuitem", { name: /^Copy reference / });
   const boxes = async () => ({
     control: await control.boundingBox(),
     menu: await menu.boundingBox(),
@@ -807,7 +804,7 @@ async function holdsCopiedInMore(card: Locator, issueKey: string, what: string):
   const status = menu.locator('[data-copy-status="copied"]');
   await expect(status).toHaveText("Copied");
   await expect(
-    control.locator("[data-copy-mark]"),
+    control.locator('[data-icon="check"]'),
     `${what}: the copy control draws its check mark while it says Copied`
   ).toBeVisible();
   const is = await boxes();

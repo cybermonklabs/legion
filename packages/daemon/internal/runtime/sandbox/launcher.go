@@ -472,8 +472,11 @@ func takesEnvoyProgram(l launch, env []string) bool {
 }
 
 func runEnvoyProgram(command *shimwire.LauncherStart, l launch, stateHome string) {
-	command.Agent.Beside = append(command.Agent.Beside,
-		[]string{launcher.EnvoyProgram, "-role", string(l.spec.Claim), "-title", l.spec.Issue + " " + string(l.spec.Role)})
+	program := []string{launcher.EnvoyProgram, "-role", string(l.spec.Claim), "-title", strings.TrimSpace(l.spec.Issue + " " + string(l.spec.Role))}
+	if l.spec.Role == claim.RoleController {
+		program = append(program, "-every-event")
+	}
+	command.Agent.Beside = append(command.Agent.Beside, program)
 	command.Env = append(command.Env, "ENVOY_INBOUND=off", "ENVOY_AGENT_SOCKET="+launcher.BesideSocket(stateHome))
 }
 
