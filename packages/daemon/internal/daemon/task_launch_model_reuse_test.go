@@ -1281,10 +1281,11 @@ func TestImportedSessionSurvivesARefusedStart(t *testing.T) {
 				var applied bool
 				err := p.st.Pool().QueryRow(t.Context(), `select exists(select from claim_launches where claim = $1 and generation > 1)`,
 					string(p.worker)).Scan(&applied)
-				if err != nil || applied || c.Session != session || c.Generation <= 1 || c.Pending == nil ||
-					c.Pending.TaskLaunch == nil || launch.Launch != 1 || launch.ProcessGeneration != 0 {
-					t.Fatalf("refusal did not leave an adopted start without a process: session %q, generation %d, launch %d, process %d, receipt %t (%v)",
-						c.Session, c.Generation, launch.Launch, launch.ProcessGeneration, applied, err)
+				if err != nil || applied || c.Session != session || c.Generation <= 1 || c.Pending == nil || c.Pending.ID != p.queued.ID ||
+					!c.Pending.DeliveredAt.IsZero() || !c.Pending.ConfirmedAt.IsZero() ||
+					c.Pending.TaskLaunch != nil && *c.Pending.TaskLaunch != launch.TaskLaunch || launch.Launch != 1 || launch.ProcessGeneration != 0 {
+					t.Fatalf("refusal did not keep the original delivery unsent for a start without a process: session %q, generation %d, pending %+v, launch %d, process %d, receipt %t (%v)",
+						c.Session, c.Generation, c.Pending, launch.Launch, launch.ProcessGeneration, applied, err)
 				}
 				if i+1 == tc.refusals {
 					p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return nil } })
@@ -1333,7 +1334,9 @@ func TestTaskSessionReuseKeepsTheActualRepositoryRoleType(t *testing.T) {
 		{name: "matching restored plan role", retained: []string{"testing"}, answered: model, reuse: true, planDefined: true},
 		{name: "restored plan role without historical type keeps its session", answered: model, reuse: true, planDefined: true},
 		{name: "different restored plan role", retained: []string{"implementation"}, answered: model, planDefined: true},
-		{name: "plan role whose session recorded another type keeps it as for every task", recorded: "implementation",
+		{name: "plan role whose session recorded another type starts fresh as for every task", recorded: "implementation",
+			retained: []string{"testing"}, answered: model, planDefined: true},
+		{name: "plan role whose session recorded its type keeps it as for every task", recorded: "testing",
 			retained: []string{"implementation"}, answered: model, reuse: true, planDefined: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
