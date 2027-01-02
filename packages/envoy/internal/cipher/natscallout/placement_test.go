@@ -378,7 +378,7 @@ func TestEachStepPlacesEveryOccupantAsTheReviewedListSays(t *testing.T) {
 					continue
 				}
 				phase := natsgrant.OperatorPhaseHeld
-				if row.Kind == natsgrant.KindConnectionCut {
+				if row.Kind == natsgrant.KindConnectionCut || row.Kind == natsgrant.KindBuckets {
 					phase = natsgrant.OperatorPhaseReleased
 				}
 				r.setPhase(t, phase)

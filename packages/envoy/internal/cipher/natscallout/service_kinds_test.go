@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/nats-io/jwt/v2"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -151,7 +152,9 @@ func TestTheClickHouseUserIsRoutedByItsPassword(t *testing.T) {
 		}
 		decision, err := Decide(t.Context(), deps, r.services, jwtRequest)
 		require.NoError(t, err)
-		require.Equal(t, "clickhouse/"+jwtRequest.UserNkey, decision.Name)
+		user, err := jwt.DecodeUserClaims(jwtRequest.Password)
+		require.NoError(t, err)
+		require.Equal(t, "clickhouse/"+user.Subject, decision.Name)
 		require.Equal(t, natsgrant.ForCallout(natsgrant.ClickHouse()), decision.Grant)
 		require.False(t, decision.Drawn)
 	})
