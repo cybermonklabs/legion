@@ -132,6 +132,16 @@ const lateCopy = (item: MessageCopy): MessageCopy => {
   return { ...item, envelope: { ...item.envelope, event_id: "late", payload } };
 };
 
+const onIssue = (item: MessageCopy): MessageCopy => {
+  const { event, delivery } = JSON.parse(item.envelope.payload ?? "");
+  const post = { ...event.payload, issue_key: "CORE-1", direct_session_id: null };
+  const payload = JSON.stringify({
+    event: { ...event, issue_key: "CORE-1", payload: post },
+    delivery,
+  });
+  return { ...item, envelope: { ...item.envelope, payload } };
+};
+
 const noWord = () => new Promise<never>(() => undefined);
 const CLOSED = new DispatchServiceError("REPLY_FORBIDDEN", 403, "the thread is closed");
 const AWAY = new DispatchServiceError("UNAVAILABLE", 503, "starting");
@@ -2470,6 +2480,19 @@ describe("a person's message", () => {
       expect(world.read).toEqual(card === undefined ? [] : [`${MAY_BE_A_REPEAT}\n${card}`]);
       expect(world.posts).toHaveLength(card === undefined ? 1 : 0);
     });
+  });
+
+  test("a mention of the session shows while the relay answers a side question that the same comment asks through a role", async () => {
+    const world = new World();
+    const mention = onIssue(personsMessage("m-1", "look at this too"));
+    const answer = { kind: "dispatch-answer", resource: "comment", id: POST, attempt: 1 } as const;
+    const outcome = { kind: "answered-side-question", shown: true } as const;
+    world.stillHandling = (identity) =>
+      identity.person?.id === POST && identity.person.attempt === 1
+        ? Promise.resolve({ ...outcome, answer: { ...answer, confirmedAt: T0 } })
+        : undefined;
+    expect(await (await world.start()).handle(mention)).toBe("handled");
+    expect(world.read).toEqual(["look at this too"]);
   });
 
   test("a side question whose words look like a command is asked, and runs no command", async () => {

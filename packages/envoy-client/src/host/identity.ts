@@ -217,7 +217,7 @@ export function isSameMessage(held: HandledIdentity, next: HandledIdentity): boo
 }
 
 export function joins(live: HandledIdentity, next: HandledIdentity): boolean {
-  return live.person?.mode === next.person?.mode && isSameMessage(live, next);
+  return postOf(live)?.mode === postOf(next)?.mode && isSameMessage(live, next);
 }
 
 export function effectTime(effect: DurableEffect): number {

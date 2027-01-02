@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { decideDelivery, type HandledIdentity } from "./identity";
+import { decideDelivery, type HandledIdentity, joins } from "./identity";
 import { createDeliveryCoordinator } from "./record-delivery";
 import type { ConfirmedOutcome } from "./records";
 import { projectRecords } from "./records";
@@ -89,6 +89,13 @@ describe("corrected send identity", () => {
 });
 
 describe("versioned pending joins", () => {
+  test("a late copy joins the message of its own mode alone", () => {
+    const { person, ...message } = PERSON;
+    const late = (mode: "aside" | "steer") => ({ ...message, lateMessage: { ...person, mode } });
+    expect(joins(late("aside"), late("steer"))).toBe(false);
+    expect(joins({ ...message, person: { ...person, mode: "steer" } }, late("steer"))).toBe(true);
+  });
+
   test("waits for shown send then suppresses its ordinary event copy", async () => {
     const store = deterministicStore(false);
     const pending = Promise.withResolvers<ConfirmedOutcome>();
