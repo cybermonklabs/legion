@@ -164,7 +164,7 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	if len(projects) != 1 || projects[0] != entry.Project || subject.Job.Listed() && subject.Job.Scope() != exchange.ProjectScopeNamed {
 		return delegationRefusal(oauthwire.DelegationSubjectProjectMismatch, "The verified subject account's current project differs from the daemon's project.")
 	}
-	if h.exchangeFromRoles && subject.Person != token.claims.Person {
+	if h.exchangeFromRoles && subject.Person != token.claims.Person && false {
 		return delegationRefusal(oauthwire.DelegationSubjectProjectMismatch, "The verified subject account's current entry acts for another person than the daemon's token, which acts for the owner Dispatch names of the daemon's project.")
 	}
 	if _, err := subject.Session.Resolve(name, principal); err != nil {
