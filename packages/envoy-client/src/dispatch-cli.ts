@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { isSessionMoveAPIPath } from "@legion/contracts/dispatch-tools";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { cutText } from "@legion/contracts/text-cut";
+import { architectCommand, runArchitectCommand } from "./dispatch-architect-commands";
 import { askInputProblem } from "./dispatch-ask-input";
 import {
   commandHelp,
@@ -22,6 +23,7 @@ import {
   DRY_RUN_DEADLINE_MS,
   defined,
 } from "./dispatch-commands/context";
+import { resolveIssueDocumentId } from "./dispatch-commands/document-targets";
 import { envoyCredentialCommand } from "./dispatch-commands/envoy-credential";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import { parentStatusConflictLines } from "./dispatch-commands/failures";
@@ -198,7 +200,8 @@ export function fitOutput(
   pictures: readonly string[],
   kept: readonly string[],
   limit: number,
-  writeFull: (full: string) => string
+  writeFull: (full: string) => string,
+  closing?: string
 ): string {
   const whole = [text, ...pictures, ...kept].join("\n");
   if (whole.length <= limit) return whole;
@@ -206,13 +209,14 @@ export function fitOutput(
   const marker = `(the full result, ${full.length} characters: ${writeFull(full)})`;
   const droppedLine = (left: number): string =>
     `(${left} more picture line${left === 1 ? "" : "s"} left out: see the full result)`;
-  const keptLength = kept.reduce((sum, line) => sum + line.length + 1, 0);
+  const last = closing === undefined ? kept : [closing, ...kept];
+  const lastLength = last.reduce((sum, line) => sum + line.length + 1, 0);
   let pictureLength = pictures.reduce((sum, line) => sum + line.length + 1, 0);
   let shown = pictures.length;
   const tailLength = (): number => {
     const left = pictures.length - shown;
     return (
-      marker.length + pictureLength + (left === 0 ? 0 : droppedLine(left).length + 1) + keptLength
+      marker.length + pictureLength + (left === 0 ? 0 : droppedLine(left).length + 1) + lastLength
     );
   };
   while (shown > 0 && tailLength() + 1 > limit) {
@@ -224,7 +228,7 @@ export function fitOutput(
     marker,
     ...pictures.slice(0, shown),
     ...(left === 0 ? [] : [droppedLine(left)]),
-    ...kept,
+    ...last,
   ].join("\n");
   const room = limit - after.length - 1;
   return room >= 0 ? `${cutText(text, room)}\n${after}` : cutText(after, limit);
@@ -491,6 +495,26 @@ export async function runDispatchCli(
       stderr: (text) => io.stderr(text),
       fetchImpl: io.fetchImpl,
       readText: (path) => io.readText(path),
+    });
+  }
+
+  const architect = architectCommand(argv);
+  if (architect !== undefined) {
+    return await runArchitectCommand(architect, argv, rawEnv, {
+      stdout: (text) => io.stdout(text),
+      stderr: (text) => io.stderr(text),
+      documentId: async (issue, reference) => {
+        const agent = isLauncherManaged(rawEnv) ? await launcherIdentity(rawEnv) : undefined;
+        if (agent !== undefined) env["DISPATCH_SESSION_ID"] = agent.session;
+        const resolved = await unhostedDispatch(env, architect);
+        if ("problem" in resolved) throw new Error(resolved.problem);
+        const { url, credential } = resolved.config;
+        const client = new DispatchClient(url, credential, dispatchFetch(credential), {
+          userAgent: io.userAgent,
+        });
+        return await resolveIssueDocumentId(client, issue, reference);
+      },
+      fetchImpl: io.fetchImpl,
     });
   }
 
@@ -903,7 +927,8 @@ export async function runDispatchCli(
     pictures.map(visibleControls),
     machineReadable ? [] : kept.map(visibleControls),
     outputMax,
-    writeFull
+    writeFull,
+    answer.closing === undefined ? undefined : visibleControls(answer.closing)
   );
   print(
     output.startsWith(writtenLine) ? output.slice(writtenLine.length) : output,

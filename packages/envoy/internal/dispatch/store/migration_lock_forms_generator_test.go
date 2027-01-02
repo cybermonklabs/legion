@@ -43,6 +43,11 @@ func (l lockTrace) alone(standing map[string]standingRelation) []string {
 			failures = append(failures, fmt.Sprintf("stops the reads of the busy table %s beside other relations", name))
 		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(l.locks)) {
+		if busy != "" && name != busy && !slices.Contains(standing[name].pointsTo, busy) {
+			failures = append(failures, fmt.Sprintf("drops %s beside the busy table %s, to which it does not point", name, busy))
+		}
+	}
 	for _, name := range l.idle {
 		failures = append(failures, fmt.Sprintf("stops the reads of %s and leaves it as it was", name))
 	}
@@ -148,6 +153,7 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 		{"a busy table beside a table that it drops, a command between the locks", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; create table fresh (a text); lock table marks in access exclusive mode nowait; drop table marks`, "runs a command between its lock of projects and those of the tables that it drops"},
 		{"a busy table beside a table that it drops and one that stays", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; lock table marks, quiet in access exclusive mode nowait; drop table marks; alter table quiet add column b text`, "stops the reads of the busy table projects beside other relations"},
 		{"a busy table beside a table that it drops and that does not point there", `set local lock_timeout = '500ms'; lock table comments in access exclusive mode; lock table quiet_too in access exclusive mode nowait; drop table quiet_too`, "stops the reads of comments and leaves it as it was"},
+		{"a busy table beside two tables that it drops, one of which does not point there", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; lock table marks, quiet_too in access exclusive mode nowait; drop table marks; drop table quiet_too`, "drops quiet_too beside the busy table projects, to which it does not point"},
 		{"a table that is not busy, waited for, beside a table that it drops", `set local lock_timeout = '500ms'; lock table quiet in access exclusive mode; lock table quiet_too in access exclusive mode nowait; alter table quiet add column b text; drop table quiet_too`, "does not lock quiet_too with its first lock"},
 		{"a partitioned table at once", `lock table meaning_vectors in access exclusive mode nowait; alter table meaning_vectors add column b text`, ""},
 		{"a partitioned table, waited for", `set local lock_timeout = '3s'; alter table meaning_vectors add column b text`, "waits for meaning_vectors_default while it holds meaning_vectors"},

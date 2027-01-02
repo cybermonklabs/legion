@@ -1,0 +1,17 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "items": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "kind": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "items"
+  ],
+  "type": "object"
+}

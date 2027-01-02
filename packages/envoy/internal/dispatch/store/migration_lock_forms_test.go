@@ -23,15 +23,18 @@ const longestLockWait = 3 * time.Second
 const longestBusyWait = 500 * time.Millisecond
 
 // A standingRelation is a table or view that a migration finds. root is itself, or the partitioned table that it belongs to.
+// pointsTo are the tables that its foreign keys name.
 type standingRelation struct {
 	root        string
 	partitioned bool
+	pointsTo    []string
 }
 
 func readStandingRelations(t *testing.T, ctx context.Context, db *Store) map[string]standingRelation {
 	t.Helper()
 	rows, err := db.Pool.Query(ctx, `
-		select c.relname, coalesce(root.relname, c.relname), c.relkind = 'p'
+		select c.relname, coalesce(root.relname, c.relname), c.relkind = 'p',
+			array(select distinct r.relname::text from pg_constraint k join pg_class r on r.oid = k.confrelid where k.conrelid = c.oid and k.contype = 'f')
 		from pg_class c left join pg_class root on root.oid = pg_partition_root(c.oid)
 		where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p', 'v') and c.relname <> 'schema_migrations'`)
 	if err != nil {
@@ -40,7 +43,7 @@ func readStandingRelations(t *testing.T, ctx context.Context, db *Store) map[str
 	standing := map[string]standingRelation{}
 	var name string
 	var relation standingRelation
-	if _, err := pgx.ForEachRow(rows, []any{&name, &relation.root, &relation.partitioned}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&name, &relation.root, &relation.partitioned, &relation.pointsTo}, func() error {
 		standing[name] = relation
 		return nil
 	}); err != nil {
@@ -115,8 +118,8 @@ func strongLocks(locks map[string][]string, standing map[string]standingRelation
 // column if not exists" before it looks for the column, so a migration names no table that it leaves as it was.
 //
 // The drop of a table that points to a busy one locks both. So a migration may wait for one busy table, longestBusyWait at
-// most and while it holds no other, and then drop tables beside it, each of which it takes without a wait. A table that the
-// migration drops is not busy, whatever its name.
+// most and while it holds no other, and then drop tables that point to it, each of which it takes without a wait. A table that
+// the migration drops is not busy, whatever its name.
 type lockTrace struct {
 	// wait is the lock_timeout under which the first of these locks was asked for.
 	wait time.Duration

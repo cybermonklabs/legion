@@ -213,6 +213,14 @@ func (p *acknowledgingPublisher) PublishAsync(item contracts.Envelope) <-chan er
 	return answer
 }
 
+func (p *acknowledgingPublisher) Request(subject string, item contracts.Envelope, options bus.RequestOptions) <-chan error {
+	p.reading.Lock()
+	defer p.reading.Unlock()
+	answer := p.recordingPublisher.Request(subject, item, options)
+	p.read[answer] = p.clock.Now()
+	return answer
+}
+
 func (p *acknowledgingPublisher) AcknowledgedAt(answer <-chan error) time.Time {
 	p.reading.Lock()
 	defer p.reading.Unlock()

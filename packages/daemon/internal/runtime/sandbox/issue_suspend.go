@@ -92,7 +92,7 @@ func (r *Runtime) SuspendIssueWithReceipt(ctx context.Context, issue, tree strin
 		}
 		end.issueSuspensionReceipt = fmt.Sprintf("%s/%s/%d", receipt.Key, s.UID, generation)
 	}
-	s, err = r.suspendOver(ctx, s, nil, end)
+	s, err = r.suspendOver(ctx, s, nil, end, false)
 	if err != nil {
 		return false, fmt.Errorf("suspend issue %s: %w", issue, err)
 	}

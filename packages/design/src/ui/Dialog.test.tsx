@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
 import { useCallback, useState } from "react";
+import { dialogBackdropLook } from "./dialog-look";
 import { Dialog, DialogPopup, type DialogPopupProps, DialogTitle } from "./index";
 
 function classesOf(props: Partial<DialogPopupProps>): string[] {
@@ -21,6 +22,15 @@ test("the top placement spans the width under 1280 px and caps it above", () => 
   expect(top).toEqual(expect.arrayContaining(["inset-x-0", "w-full", "xl:max-w-lg"]));
   expect(top).not.toContain("max-w-lg");
   expect(top).not.toContain("rounded-lg");
+});
+
+test("a dialog under the app's top bar leaves the bar in view under 1280 px and stands with the other dialogs above", () => {
+  const under = classesOf({ placement: "under-bar", width: "2xl" });
+  expect(under).toEqual(
+    expect.arrayContaining(["inset-x-0", "top-12", "w-full", "xl:top-20", "xl:max-w-2xl"])
+  );
+  expect(under).toContain("max-h-[calc(100dvh_-_var(--spacing)*12_-_var(--dialog-foot,0px))]");
+  expect(under).not.toContain("max-w-2xl");
 });
 
 test("a card near the top keeps its width and its corners at every size", () => {
@@ -66,6 +76,14 @@ test("an open dialog marks the page that it hides as behind it, and a closed one
   rerender(draw(false));
   expect(hiddenBy()).toBeUndefined();
   expect(document.querySelector("[data-behind-modal]")).toBeNull();
+});
+
+test("a picture covers the window with no surface of its own, and the page behind it is dimmed to 80 %", () => {
+  const picture = classesOf({ backdrop: 80, placement: "picture" });
+  expect(picture).toEqual(expect.arrayContaining(["inset-0", "p-4", "cursor-zoom-out"]));
+  expect(picture.filter((name) => /^(?:bg-|border|rounded|shadow|max-w-)/.test(name))).toEqual([]);
+  expect(dialogBackdropLook(80)).toContain("bg-backdrop/80");
+  expect(classesOf({ placement: "full" })).toContain("bg-surface");
 });
 
 test("a dialog whose owner draws again keeps its popup's ref", () => {

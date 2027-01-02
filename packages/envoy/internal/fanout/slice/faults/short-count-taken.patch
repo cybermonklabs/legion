@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/bus/kv.go b/packages/envoy/internal/bus/kv.go
 --- a/packages/envoy/internal/bus/kv.go
 +++ b/packages/envoy/internal/bus/kv.go
-@@ -1427,7 +1427,7 @@
+@@ -1492,7 +1492,7 @@
  			return fmt.Errorf("%w: it names %s, another peer", ErrNotFromLeader, peer.Name)
  		}
  	}
