@@ -1,8 +1,10 @@
 import type { Version } from "@legion/contracts";
+import type { PageOfVersion } from "@legion/contracts/dispatch-api-v2";
 import { ListboxAction } from "@legion/design/ui";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { type InfiniteData, type QueryClient, useInfiniteQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 import { api, canReadAgain } from "../../api/client";
+import { replaceQueryData } from "../../api/query-client";
 import { QueryError } from "../../components/QueryError";
 
 /** What a document still has to read of its versions, for a menu that lists them. */
@@ -38,6 +40,21 @@ export function MoreVersions({ older }: { readonly older: OlderVersions | undefi
   );
 }
 
+const versionPagesKey = (artifactId: string) => ["artifact", artifactId, "versions"] as const;
+
+export function listNewVersion(client: QueryClient, artifactId: string, created: Version): void {
+  replaceQueryData<InfiniteData<PageOfVersion>>(client, versionPagesKey(artifactId), (read) => {
+    const [first, ...older] = read?.pages ?? [];
+    if (read === undefined || first === undefined) return read;
+    const items = first.items ?? [];
+    if (items.some(({ number }) => number === created.number)) return read;
+    return {
+      ...read,
+      pages: [{ ...first, items: [created, ...items], total: first.total + 1 }, ...older],
+    };
+  });
+}
+
 export function useVersionPages(
   artifactId: string,
   count: number | undefined,
@@ -47,7 +64,7 @@ export function useVersionPages(
   const paged = count !== undefined && count > seed.length;
   const query = useInfiniteQuery({
     enabled: open && paged,
-    queryKey: ["artifact", artifactId, "versions"],
+    queryKey: versionPagesKey(artifactId),
     queryFn: ({ pageParam, signal }) => api.listArtifactVersions(artifactId, pageParam, signal),
     initialPageParam: 0,
     getNextPageParam: ({ items, offset, total }) => {

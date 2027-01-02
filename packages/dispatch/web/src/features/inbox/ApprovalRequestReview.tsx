@@ -1,4 +1,5 @@
-import type { Artifact, Ask, AskApprovalDocument, InboxRow } from "@legion/contracts";
+import type { Ask, AskApprovalDocument, InboxRow } from "@legion/contracts";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -83,7 +84,7 @@ export type RequestDocument =
       readonly state: "pending" | "failed";
     }
   | {
-      readonly artifact: Artifact;
+      readonly artifact: ArtifactV2;
       readonly document: AskApprovalDocument;
       readonly state: "approved" | "awaiting";
     };
@@ -171,13 +172,13 @@ function dropSentNote(askId: string, sent: string | undefined): void {
 function invalidateRequestReviewReads(
   queryClient: QueryClient,
   ask: Ask,
-  lead: Artifact | undefined
+  lead: ArtifactV2 | undefined
 ): void {
   const keys = ownerReadKeys(ask);
   const owner = lead ?? { issue_key: ask.issue_key, project: ask.approval_artifact?.project ?? "" };
   for (const { artifact_id: id } of approvalDocuments(ask.approval)) {
     const document =
-      queryClient.getQueryData<Artifact>(["artifact", id]) ??
+      queryClient.getQueryData(artifactQueryOptions(id).queryKey) ??
       (id === lead?.id ? lead : { id, issue_key: owner.issue_key, project: owner.project });
     keys.push(...reviewReadKeys(document));
   }
@@ -292,7 +293,7 @@ export function ApprovalRequestReview({
   refusalShownBy,
   versionHeld = false,
 }: {
-  artifact: Artifact | undefined;
+  artifact: ArtifactV2 | undefined;
   ask: InboxRow;
   documents: readonly RequestDocument[];
   held?: boolean;

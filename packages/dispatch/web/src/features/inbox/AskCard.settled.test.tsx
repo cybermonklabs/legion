@@ -2,6 +2,7 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { Artifact, Ask, AskRead, Comment } from "@legion/contracts";
 import { screen, waitFor, within } from "@testing-library/react";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { documentRow } from "../../__tests__/document-rows";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -202,13 +203,15 @@ for (const [state, answer] of [
 ] as const) {
   test(`a framed card's ${state} approval of two documents links each at the version it names`, async () => {
     const screenIs = installIntersectionObserver(() => ({}));
-    const getArtifactWithVersions = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
-      id: "artifact-2",
-      issue_key: "CORE-1",
-      primary: false,
-      project: "CORE",
-      slug: "verification-md",
-    } as Artifact);
+    const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(
+      documentRow({
+        id: "artifact-2",
+        issue_key: "CORE-1",
+        primary: false,
+        project: "CORE",
+        slug: "verification-md",
+      } as Artifact)
+    );
     const ask = answeredAsk({
       answer: answer as Ask["answer"],
       approval: {
@@ -249,7 +252,7 @@ for (const [state, answer] of [
     } finally {
       view.unmount();
       screenIs.restore();
-      getArtifactWithVersions.mockRestore();
+      getArtifact.mockRestore();
     }
   });
 }

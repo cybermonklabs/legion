@@ -27,7 +27,13 @@ import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
-import { documentRow, listedRows } from "../../__tests__/document-rows";
+import {
+  documentRow,
+  documentVersionsHandler,
+  fileVersion,
+  listedRows,
+  versionsPage,
+} from "../../__tests__/document-rows";
 import {
   type FakeDocumentRuntime,
   type FakeEditor,
@@ -2762,9 +2768,11 @@ test("a child's row link whose tree read fails, and a child's plain Conversation
 test("IssuePage keeps the Spec mounted across tabs", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
-  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
-    ...issue.artifacts[0],
-  });
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(
+    documentRow({
+      ...issue.artifacts[0],
+    })
+  );
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "The mounted specification",
     version: 1,
@@ -3316,9 +3324,11 @@ test("IssuePage highlights a historical quote from its comment deep link", async
     throw new Error("IssuePage test fixture needs a primary document.");
   }
   const restore = stubIssuePage(issue);
-  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
-    ...primaryArtifact,
-  });
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(
+    documentRow({
+      ...primaryArtifact,
+    })
+  );
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "SQLite is local",
     version: 1,
@@ -3396,9 +3406,11 @@ test("IssuePage reports an ambiguous historical quote as changed text", async ()
     throw new Error("IssuePage test fixture needs a primary document.");
   }
   const restore = stubIssuePage(issue);
-  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
-    ...primaryArtifact,
-  });
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(
+    documentRow({
+      ...primaryArtifact,
+    })
+  );
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "SQLite and SQLite",
     version: 1,
@@ -3655,9 +3667,11 @@ test("IssuePage opens a non-spec document at its version route", async () => {
     ],
   };
   const restore = stubIssuePage({ ...issue, artifacts: [...issue.artifacts, documentArtifact] });
-  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
-    ...documentArtifact,
-  });
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(
+    documentRow({
+      ...documentArtifact,
+    })
+  );
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Design",
     version: 1,
@@ -3719,9 +3733,11 @@ test("a document page's Version list holds a text box that narrows its versions"
     ],
   };
   const restore = stubIssuePage({ ...issue, artifacts: [...issue.artifacts, documentArtifact] });
-  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
-    ...documentArtifact,
-  });
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(
+    documentRow({
+      ...documentArtifact,
+    })
+  );
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Design",
     version: 3,
@@ -3852,9 +3868,11 @@ test("IssuePage opens a document at its current name when its slug kept an earli
     ],
   };
   const restore = stubIssuePage({ ...issue, artifacts: [...issue.artifacts, documentArtifact] });
-  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
-    ...documentArtifact,
-  });
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(
+    documentRow({
+      ...documentArtifact,
+    })
+  );
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Notes",
     version: 1,
@@ -3876,6 +3894,47 @@ test("IssuePage opens a document at its current name when its slug kept an earli
   }
 });
 
+test("a document of the issue with more versions than one read brings lists its newest at once, and the older ones on request", async () => {
+  const user = userEvent.setup();
+  const notes: Artifact = {
+    created_at: "2026-09-09T01:00:00Z",
+    created_by: { id: "alice", kind: "user" },
+    id: "artifact-notes",
+    issue_key: "CORE-1",
+    project: "CORE",
+    kind: "file",
+    name: "notes.bin",
+    primary: false,
+    ref_key: "CORE-1/notes-bin",
+    session_id: null,
+    slug: "notes-bin",
+    versions: Array.from({ length: 60 }, (_, index) =>
+      fileVersion(index + 1, "application/octet-stream")
+    ),
+  };
+  const restore = stubIssuePage({ ...issue, artifact_count: 2 });
+  answerRequests(
+    http.get("/api/v2/issues/CORE-1/artifacts", () => Response.json(listedRows(notes))),
+    documentVersionsHandler(() => notes)
+  );
+  const view = renderIssuePage("/issues/CORE-1/artifacts/notes-bin");
+
+  try {
+    const listed = within(await screen.findByRole("region", { name: "Versions for notes.bin" }));
+    await user.click(await listed.findByRole("button", { name: "Show all versions" }));
+    expect(listed.getAllByRole("listitem")).toHaveLength(50);
+    expect(listed.queryByRole("link", { name: "Download version 10" })).toBeNull();
+
+    await user.click(listed.getByRole("button", { name: "Load older versions" }));
+    await waitFor(() => expect(listed.getAllByRole("listitem")).toHaveLength(60));
+    expect(listed.getByRole("link", { name: "Download version 1" })).toBeInTheDocument();
+    expect(listed.queryByRole("button", { name: "Load older versions" })).toBeNull();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
 test("IssuePage opens a document that the issue's list leaves out, by its slug", async () => {
   const retired: Artifact = {
     created_at: "2026-09-09T01:00:00Z",
@@ -3889,15 +3948,19 @@ test("IssuePage opens a document that the issue's list leaves out, by its slug",
     ref_key: "CORE-1/notes-md",
     session_id: null,
     slug: "notes-md",
-    versions: [],
+    versions: [fileVersion(1, "text/markdown")],
   };
   const restore = stubIssuePage({ ...issue, artifact_count: 1 });
-  const byId = spyOn(api, "getArtifactWithVersions").mockResolvedValue(retired);
   const asked: string[] = [];
+  const versions: string[] = [];
   answerRequests(
     http.get("/api/v2/issues/CORE-1/artifacts", ({ request }) => {
       asked.push(new URL(request.url).search);
       return Response.json({ items: [documentRow(retired)], limit: 50, offset: 0, total: 1 });
+    }),
+    http.get("/api/v2/artifacts/artifact-notes/versions", ({ request }) => {
+      versions.push(new URL(request.url).search);
+      return Response.json(versionsPage(retired, 0));
     })
   );
   const view = renderIssuePage("/issues/CORE-1/artifacts/notes-md");
@@ -3905,10 +3968,9 @@ test("IssuePage opens a document that the issue's list leaves out, by its slug",
   try {
     await screen.findByRole("heading", { name: "notes.md" });
     expect(asked).toEqual(["?include_deleted=true&slug=notes-md"]);
-    expect(byId.mock.calls[0]).toEqual(["artifact-notes"]);
+    await waitFor(() => expect(versions).toEqual(["?limit=50&offset=0&sort=-number"]));
   } finally {
     view.unmount();
-    byId.mockRestore();
     restore();
   }
 });
@@ -4017,9 +4079,11 @@ test("IssuePage encodes primary-document version selection in the artifact route
     ],
   };
   const restore = stubIssuePage(versionedIssue);
-  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
-    ...versionedIssue.artifacts[0],
-  });
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(
+    documentRow({
+      ...versionedIssue.artifacts[0],
+    })
+  );
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Primary",
     version: 1,
@@ -4111,7 +4175,7 @@ test("the Spec view's Version list holds a text box that narrows its versions", 
     versions: [documentVersion(1, "Initial spec"), documentVersion(2, "Settled spec")],
   };
   const restore = stubIssuePage({ ...issue, artifacts: [versioned] });
-  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({ ...versioned });
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(documentRow({ ...versioned }));
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Primary",
     version: 2,
@@ -4167,9 +4231,11 @@ test("IssuePage renders exactly one Version list in the Spec view", async () => 
     throw new Error("IssuePage test fixture needs a primary document.");
   }
   const restore = stubIssuePage(issue);
-  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
-    ...primaryArtifact,
-  });
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(
+    documentRow({
+      ...primaryArtifact,
+    })
+  );
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Primary",
     version: 1,
@@ -4193,9 +4259,11 @@ test("IssuePage renders exactly one Version list in the Spec view", async () => 
 test("IssuePage keeps version controls in the Spec panel, and no other tab draws them", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
-  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
-    ...issue.artifacts[0],
-  });
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(
+    documentRow({
+      ...issue.artifacts[0],
+    })
+  );
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Primary",
     version: 1,
@@ -4230,9 +4298,11 @@ test.each(["answered", "cancelled while it is out"] as const)(
   async (how) => {
     const user = userEvent.setup();
     const restore = stubIssuePage(issue);
-    const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
-      ...issue.artifacts[0],
-    });
+    const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(
+      documentRow({
+        ...issue.artifacts[0],
+      })
+    );
     const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "# Primary",
       version: 1,
@@ -4298,9 +4368,11 @@ test("IssuePage copies the issue key on click, its reference on a modifier click
   const writeText = spyOn({ writeText: async () => undefined }, "writeText");
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   const restore = stubIssuePage(issue);
-  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
-    ...issue.artifacts[0],
-  });
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(
+    documentRow({
+      ...issue.artifacts[0],
+    })
+  );
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Primary",
     version: 1,
@@ -4645,9 +4717,11 @@ test("IssuePage keeps an unrequested draft approval passive", async () => {
 
 test("IssuePage shows a failed historical document version", async () => {
   const restore = stubIssuePage(issue);
-  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
-    ...issue.artifacts[0],
-  });
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(
+    documentRow({
+      ...issue.artifacts[0],
+    })
+  );
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Primary",
     version: 1,
@@ -4677,9 +4751,11 @@ test("IssuePage shows a failed historical document version", async () => {
 test("IssuePage closes an issue and reopens it into Backlog", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
-  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
-    ...issue.artifacts[0],
-  });
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(
+    documentRow({
+      ...issue.artifacts[0],
+    })
+  );
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "The mounted specification",
     version: 1,

@@ -1,5 +1,4 @@
 import type {
-  Artifact,
   ArtifactText,
   Ask,
   AskWithTrees,
@@ -33,7 +32,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { versionsNewestFirst } from "../../api/artifact-version";
+import { versionCountOf, versionsNewestFirst } from "../../api/artifact-version";
 import {
   api,
   isArtifactDeleted,
@@ -51,11 +50,7 @@ import {
   issueDocumentAsksQuery,
   type SignedInUser,
 } from "../../api/queries";
-import {
-  invalidateWaitingForPaused,
-  lastReadContext,
-  replaceQueryData,
-} from "../../api/query-client";
+import { invalidateWaitingForPaused, lastReadContext } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
 import type { ShownArtifact } from "../../api/read-shapes";
@@ -82,6 +77,7 @@ import {
   CLOSED_ISSUE_UPLOAD_REFUSAL,
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
+import { listNewVersion } from "../artifacts/useVersionPages";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { editorPlacement, markAnchor } from "../conversation/composer-model";
 import { AskCard } from "../inbox/AskCard";
@@ -470,15 +466,10 @@ export function ProofDocument({
   const failedText = tooltips ? dangerText : pageFailedText;
   const palette = tooltips ? null : "page";
   const countPill = `flex h-6 shrink-0 items-center rounded-full px-2 text-xs font-semibold ${tooltips ? `${badgeMed.bg} ${badgeMed.text}` : pageLabelChip}`;
-  const versionCount =
-    "version_count" in artifact && typeof artifact.version_count === "number"
-      ? artifact.version_count
-      : undefined;
-  const withVersions = "versions" in artifact ? artifact : undefined;
-  const artifactQuery = useQuery({
-    ...artifactQueryOptions(artifact.id),
-    enabled: versionCount === undefined,
-  });
+  const counted = versionCountOf(artifact);
+  const row = useQuery({ ...artifactQueryOptions(artifact.id), enabled: counted === undefined });
+  const versionCount = counted ?? row.data?.version_count;
+  const keptVersions = "versions" in artifact ? artifact.versions : undefined;
   const liveTextQuery = useQuery(liveTextQueryOptions(artifact.id));
   const uploadOwner = owner.kind === "issue" ? { issue: owner.key } : { project: owner.project };
   const [admission, setAdmission] = useState<AdmissionBlock | undefined>(undefined);
@@ -633,18 +624,7 @@ export function ProofDocument({
     onSuccess: (created) => {
       setIsNameDialogOpen(false);
       if (created === null) return;
-      replaceQueryData<Artifact>(queryClient, ["artifact", artifact.id], (current) => {
-        const source = current ?? (versionCount === undefined ? withVersions : undefined);
-        return (
-          source && {
-            ...source,
-            versions: [
-              ...(source.versions ?? []).filter(({ number }) => number !== created.number),
-              created,
-            ],
-          }
-        );
-      });
+      listNewVersion(queryClient, artifact.id, created);
       onVersionChange(created.number);
     },
   });
@@ -664,10 +644,7 @@ export function ProofDocument({
       ? versionQuery.data.markdown
       : undefined;
   const versions = useMemo(() => {
-    if (versionCount === undefined) {
-      return versionsNewestFirst(artifactQuery.data?.versions ?? withVersions?.versions ?? null);
-    }
-    const kept = withVersions?.versions ?? [];
+    const kept = keptVersions ?? [];
     const selected = versionQuery.data;
     return versionsNewestFirst(
       selected !== undefined &&
@@ -676,7 +653,7 @@ export function ProofDocument({
         ? [...kept, selected]
         : kept
     );
-  }, [artifactQuery.data?.versions, withVersions?.versions, versionCount, versionQuery.data]);
+  }, [keptVersions, versionQuery.data]);
   const specMarks = useSpecMarks({
     artifact,
     enabled: page && version === undefined && artifact.primary && owner.kind === "issue",

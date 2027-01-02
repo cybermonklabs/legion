@@ -1,4 +1,4 @@
-import type { AskApprovalDocument, Version } from "@legion/contracts";
+import type { AskApprovalDocument } from "@legion/contracts";
 import { Tab, TabList, Tabs } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { StripMeasure } from "../../components/strip-measure";
@@ -60,24 +60,18 @@ export function DocumentTabs({
 }
 
 export function VersionControl({
+  latest,
   named,
   onPick,
   shown,
-  versions,
 }: {
+  latest: number;
   named?: number | undefined;
   onPick: (version: number) => void;
   shown: number;
-  versions: readonly Version[];
 }): ReactNode {
-  if (versions.length === 0) return null;
-  const numbers = [
-    ...new Set([
-      shown,
-      ...(named === undefined ? [] : [named]),
-      ...versions.map(({ number }) => number),
-    ]),
-  ].sort((left, right) => right - left);
+  const newest = Math.max(latest, shown, named ?? 0);
+  const numbers = Array.from({ length: newest }, (_, index) => newest - index);
   return (
     <span className="ds-press mb-2 inline-flex max-w-56 min-w-0">
       {/* biome-ignore lint/plugin/native-control: a native select, which its tests read as an HTMLSelectElement; the design Select opens a popup list, which changes how a version is chosen */}

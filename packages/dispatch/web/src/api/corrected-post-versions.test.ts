@@ -71,20 +71,6 @@ test("a version a comment's delete renamed takes its new name in the issue's det
   expect(read.kept).not.toContain(WORDS);
 });
 
-test("a version a comment's delete renamed takes its new name in the document's own read, whose refetch fails", async () => {
-  const read = await readAroundAFailedRefetch(
-    ["artifact", DOCUMENT],
-    documentRead(),
-    deleteEvent(),
-    versionNames
-  );
-  expect({ after: read.after, before: read.before }).toEqual({
-    after: [null, RENAMED],
-    before: [null, NAMED_AFTER_THE_BODY],
-  });
-  expect(read.kept).not.toContain(WORDS);
-});
-
 test("a version a comment's delete renamed takes its new name in the pages of a project document's versions, whose refetch fails", async () => {
   const versions: InfiniteData<PageOfVersion> = {
     pageParams: [0],

@@ -3,7 +3,7 @@ import { Button, ButtonLink } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { versionsNewestFirst } from "../../api/artifact-version";
+import { versionCountOf, versionsNewestFirst } from "../../api/artifact-version";
 import type { BarActionProps } from "../../components/BarAction";
 import { CopyButton } from "../../components/CopyButton";
 import { CONTROL, controlIn } from "../../components/control-names";
@@ -137,7 +137,7 @@ export function ArtifactHeader({
   const [versionsOpen, setVersionsOpen] = useState(false);
   const listed = useVersionPages(
     artifact.id,
-    comparison === undefined ? toolbar?.versionCount : undefined,
+    comparison === undefined ? (toolbar?.versionCount ?? versionCountOf(artifact)) : undefined,
     seed,
     versionsOpen
   );

@@ -132,6 +132,19 @@ export function documentReadHandler(
   });
 }
 
+export function documentVersionsHandler(
+  recordOf: (id: string) => Artifact | undefined
+): RequestHandler {
+  return http.get("/api/v2/artifacts/:id/versions", ({ params, request }) => {
+    const record = recordOf(String(params.id));
+    return record === undefined
+      ? undefined
+      : Response.json(
+          versionsPage(record, Number(new URL(request.url).searchParams.get("offset") ?? 0))
+        );
+  });
+}
+
 export function documentTextHandler(
   answer: (request: Request) => Response | Promise<Response>
 ): RequestHandler {

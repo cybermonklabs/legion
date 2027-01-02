@@ -14,7 +14,6 @@ import {
 import { errorWorthRetry } from "../../api/client";
 import {
   artifactQueryOptions,
-  artifactRowQuery,
   issueQuery,
   type SignedInUser,
   whoAmIQuery,
@@ -234,17 +233,7 @@ function useDocumentAtBlock({
     enabled: issueKey !== null,
   });
   const queryClient = useQueryClient();
-  const readWithVersions = () =>
-    queryClient.getQueryState(artifactQueryOptions(artifactId).queryKey);
-  const artifactQuery = useQuery({
-    ...artifactRowQuery(artifactId),
-    enabled: settled,
-    initialData: () => readWithVersions()?.data,
-    initialDataUpdatedAt: () => {
-      const read = readWithVersions();
-      return read?.isInvalidated === true ? 0 : read?.dataUpdatedAt;
-    },
-  });
+  const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
   const textQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: settled });
 
   const artifact = artifactQuery.data;

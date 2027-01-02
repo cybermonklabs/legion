@@ -1,4 +1,9 @@
 import type { ArtifactText, ArtifactVersionContent, Version } from "@legion/contracts";
+import type { ShownArtifact } from "./read-shapes";
+
+export function versionCountOf(artifact: ShownArtifact): number | undefined {
+  return "version_count" in artifact ? artifact.version_count : undefined;
+}
 
 export function versionsNewestFirst(versions: readonly Version[] | null): Version[] {
   return [...(versions ?? [])].sort((left, right) => right.number - left.number);

@@ -51,7 +51,6 @@ import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { APP_QUERY_DEFAULTS, queryRetry } from "./query-client";
 import { type ReadContext, readContext, readingAs, sameRead, sharedRead } from "./read-purpose";
-import type { ShownArtifact } from "./read-shapes";
 import { LARGEST_PAGE, WALKS, wholeList } from "./whole-list";
 
 /** The signed-in person: whoami's answer without the event head, which moves with every event. */
@@ -504,14 +503,8 @@ export const myRepliesKey = ["me", "replies"] as const;
 
 export const artifactQueryOptions = (artifactId: string) =>
   queryOptions({
-    queryFn: () => api.getArtifactWithVersions(artifactId),
+    queryFn: () => api.getArtifact(artifactId),
     queryKey: ["artifact", artifactId],
-  });
-
-export const artifactRowQuery = (artifactId: string) =>
-  queryOptions({
-    queryFn: (): Promise<ShownArtifact> => api.getArtifact(artifactId),
-    queryKey: ["artifact", artifactId, "row"],
   });
 
 export const askThreadQuery = (threadId: string) =>

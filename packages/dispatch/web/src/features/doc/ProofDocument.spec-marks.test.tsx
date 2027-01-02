@@ -9,6 +9,7 @@ import type {
   Version,
 } from "@legion/contracts";
 import { act, cleanup, waitFor, within } from "@testing-library/react";
+import { documentRow } from "../../__tests__/document-rows";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import {
@@ -152,7 +153,7 @@ function readOf(version: number | null): DocumentRead {
 }
 
 function stubReads(readVersion: number | null, decisionsRead: IssueDecisions = decisions) {
-  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue(spec);
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(documentRow(spec));
   const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead);
   const getDocumentRead = spyOn(api, "getDocumentRead").mockResolvedValue(readOf(readVersion));
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(parts);

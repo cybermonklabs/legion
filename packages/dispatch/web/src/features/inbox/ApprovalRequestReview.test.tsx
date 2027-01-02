@@ -1,9 +1,11 @@
 import { expect, jest, spyOn, test } from "bun:test";
-import type { Artifact, Ask, InboxRow } from "@legion/contracts";
+import type { Ask, InboxRow } from "@legion/contracts";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
+import { documentRow } from "../../__tests__/document-rows";
 import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { FINAL_REFUSALS } from "../../__tests__/final-refusals";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
@@ -49,8 +51,8 @@ const S4_APPROVAL =
 const droppedApproval = () =>
   new NetworkError("/api/v1/asks/ask-a/answer", new TypeError("Failed to fetch"));
 
-function leadDocument(): Artifact {
-  return {
+function leadDocument(): ArtifactV2 {
+  return documentRow({
     approval: { ask_id: "ask-a", carries_version: null, latest_version: 4, state: "awaiting" },
     created_at: "2026-10-01T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
@@ -64,7 +66,7 @@ function leadDocument(): Artifact {
     session_id: null,
     slug: "spec",
     versions: [],
-  };
+  });
 }
 
 function approvalRow(): InboxRow {

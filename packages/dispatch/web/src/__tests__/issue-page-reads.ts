@@ -1,10 +1,10 @@
 import type { Artifact, GraphReferences, IssueCoverage, IssueReferences } from "@legion/contracts";
 import type { IssueTimeline } from "@legion/contracts/dispatch-api-v2";
 import { http, type RequestHandler } from "msw";
-import { documentReadHandler, listedRows } from "./document-rows";
+import { documentReadHandler, documentVersionsHandler, listedRows } from "./document-rows";
 import { type GraphNode, graphNode } from "./graph-fixture";
 import { answerRequests } from "./network";
-import { artifactRecordHandler, decisionsAndReadMarkHandlers } from "./proof-document";
+import { decisionsAndReadMarkHandlers } from "./proof-document";
 
 export function emptyTimelineHandler(): RequestHandler {
   return http.get("/api/v2/issues/:key", ({ params, request }) => {
@@ -68,7 +68,7 @@ export function answerIssuePageReads(
     }),
     emptyTimelineHandler(),
     documentReadHandler(recordOf),
-    artifactRecordHandler(recordOf),
+    documentVersionsHandler(recordOf),
     ...decisionsAndReadMarkHandlers()
   );
 }

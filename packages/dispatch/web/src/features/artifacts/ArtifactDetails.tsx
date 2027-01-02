@@ -9,18 +9,21 @@ import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { ComparedVersions } from "./ComparedVersions";
 import { formatArtifactBytes } from "./file-words";
+import { MoreVersions, type OlderVersions } from "./useVersionPages";
 import { versionLabel } from "./VersionMenu";
 import { artifactVersionUrl } from "./version-address";
 
 function CompareVersionSelect({
   ariaLabel,
   label,
+  older,
   onChange,
   value,
   versions,
 }: {
   ariaLabel: string;
   label: string;
+  older: OlderVersions | undefined;
   onChange: (version: number) => void;
   value: number | undefined;
   versions: readonly Version[];
@@ -33,11 +36,13 @@ function CompareVersionSelect({
     <div className={`${FIELD_STACK} text-xs font-medium ${textSecondaryOnSurface}`}>
       <span aria-hidden="true">{label}</span>
       <MultiSelect
+        afterOptions={<MoreVersions older={older} />}
         emptyMessage="No version matches that."
         label={ariaLabel}
         mode="single"
         onOpenChange={setOpen}
         onPick={(number) => onChange(Number(number))}
+        onScrollEnd={older?.onScrollEnd}
         open={open}
         optionLabel={(number) => labels.get(number) ?? `Version ${number}`}
         options={versions.map((version) => String(version.number))}
@@ -49,7 +54,13 @@ function CompareVersionSelect({
   );
 }
 
-export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode {
+export function ArtifactDetails({
+  artifact,
+  older,
+}: {
+  artifact: Artifact;
+  older?: OlderVersions | undefined;
+}): ReactNode {
   const [showAllVersions, setShowAllVersions] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
   const versions = versionsNewestFirst(artifact.versions);
@@ -99,6 +110,7 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
             ))}
           </ul>
         )}
+        <MoreVersions older={older} />
       </section>
 
       {versions.length >= 2 ? (
@@ -119,6 +131,7 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
                 <CompareVersionSelect
                   ariaLabel={`Compare ${artifact.name} from`}
                   label="From"
+                  older={older}
                   onChange={setBefore}
                   value={beforeVersion}
                   versions={versions}
@@ -126,6 +139,7 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
                 <CompareVersionSelect
                   ariaLabel={`Compare ${artifact.name} to`}
                   label="To"
+                  older={older}
                   onChange={setAfter}
                   value={afterVersion}
                   versions={versions}

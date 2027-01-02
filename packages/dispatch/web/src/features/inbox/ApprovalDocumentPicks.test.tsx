@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { AskApprovalDocument, Version } from "@legion/contracts";
+import type { AskApprovalDocument } from "@legion/contracts";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { act } from "react";
@@ -21,16 +21,6 @@ const VERIFICATION = requestDocument({
   requested_version: 1,
   version: 2,
 });
-
-function version(number: number): Version {
-  return {
-    authors: [{ id: "alice", kind: "user" }],
-    created_at: "2026-10-02T00:00:00Z",
-    named: false,
-    number,
-    summary: null,
-  };
-}
 
 function tabs(): HTMLElement[] {
   return within(screen.getByRole("tablist", { name: REQUEST_DOCUMENTS_LABEL })).getAllByRole("tab");
@@ -137,9 +127,7 @@ test("a request over one document draws no tab row", () => {
 });
 
 test("the version picker lists every version of the document and names the one shown", () => {
-  const view = render(
-    <VersionControl onPick={() => {}} shown={4} versions={[version(4), version(3), version(2)]} />
-  );
+  const view = render(<VersionControl latest={4} onPick={() => {}} shown={4} />);
   try {
     const picker = screen.getByRole("combobox", { name: "Version 4" });
     expect(picker).toHaveAttribute("data-approval-version", "");
@@ -147,7 +135,7 @@ test("the version picker lists every version of the document and names the one s
       within(picker)
         .getAllByRole("option")
         .map((option) => option.textContent)
-    ).toEqual(["Version 4", "Version 3", "Version 2"]);
+    ).toEqual(["Version 4", "Version 3", "Version 2", "Version 1"]);
     expect((picker as HTMLSelectElement).value).toBe("4");
   } finally {
     view.unmount();
@@ -157,11 +145,7 @@ test("the version picker lists every version of the document and names the one s
 test("picking an older version names its number", async () => {
   const picked: number[] = [];
   const view = render(
-    <VersionControl
-      onPick={(number) => picked.push(number)}
-      shown={4}
-      versions={[version(4), version(3)]}
-    />
+    <VersionControl latest={4} onPick={(number) => picked.push(number)} shown={4} />
   );
   try {
     await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: "Version 4" }), "3");
@@ -171,24 +155,15 @@ test("picking an older version names its number", async () => {
   }
 });
 
-test("a document with no version draws no picker", () => {
-  const view = render(<VersionControl onPick={() => {}} shown={1} versions={[]} />);
-  try {
-    expect(screen.queryByRole("combobox")).toBeNull();
-  } finally {
-    view.unmount();
-  }
-});
-
 test("a document with one version draws its picker", () => {
-  const view = render(<VersionControl onPick={() => {}} shown={4} versions={[version(4)]} />);
+  const view = render(<VersionControl latest={1} onPick={() => {}} shown={1} />);
   try {
-    const picker = screen.getByRole("combobox", { name: "Version 4" });
+    const picker = screen.getByRole("combobox", { name: "Version 1" });
     expect(
       within(picker)
         .getAllByRole("option")
         .map((option) => option.textContent)
-    ).toEqual(["Version 4"]);
+    ).toEqual(["Version 1"]);
   } finally {
     view.unmount();
   }

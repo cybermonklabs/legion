@@ -3,7 +3,6 @@
   "reads": [
     "/api/v1/agents",
     "/api/v1/agents/{session_id}/messages",
-    "/api/v1/artifacts/{id}",
     "/api/v1/artifacts/{id}/asks",
     "/api/v1/artifacts/{id}/comments",
     "/api/v1/asks/{id}",

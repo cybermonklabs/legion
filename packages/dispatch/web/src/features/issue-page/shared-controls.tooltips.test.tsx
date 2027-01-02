@@ -12,6 +12,7 @@ import { Button, Chip, IconButton } from "@legion/design/ui";
 import { type RenderResult, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
+import { documentRow } from "../../__tests__/document-rows";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
@@ -147,7 +148,7 @@ function githubAnswer(body: unknown): Response {
 interface Stubs {
   readonly defineWords: Mock<typeof api.defineWords>;
   readonly getArchitecture: Mock<typeof api.getArchitecture>;
-  readonly getArtifact: Mock<typeof api.getArtifactWithVersions>;
+  readonly getArtifact: Mock<typeof api.getArtifact>;
   readonly getArtifactBlocks: Mock<typeof api.getArtifactBlocks>;
   readonly getArtifactText: Mock<typeof api.getArtifactText>;
   readonly getDocumentRead: Mock<typeof api.getDocumentRead>;
@@ -179,7 +180,7 @@ beforeEach(() => {
   stubs = {
     defineWords: spyOn(api, "defineWords"),
     getArchitecture: spyOn(api, "getArchitecture"),
-    getArtifact: spyOn(api, "getArtifactWithVersions"),
+    getArtifact: spyOn(api, "getArtifact"),
     getArtifactBlocks: spyOn(api, "getArtifactBlocks"),
     getArtifactText: spyOn(api, "getArtifactText"),
     getDocumentRead: spyOn(api, "getDocumentRead"),
@@ -214,7 +215,7 @@ function answerDefaults(stalledSeen?: number): void {
   stubs.defineWords.mockImplementation(async (input) => definitionOf(input.words?.[0] ?? ""));
   stubs.getArchitecture.mockResolvedValue(architecture);
   stubs.getArtifact.mockImplementation(async (id) =>
-    id === specDocument.id ? specDocument : notes
+    documentRow(id === specDocument.id ? specDocument : notes)
   );
   stubs.getArtifactBlocks.mockResolvedValue([
     {

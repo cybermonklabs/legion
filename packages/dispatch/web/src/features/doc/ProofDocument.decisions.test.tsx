@@ -1,9 +1,11 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import type { Artifact, Ask, IssueAskRow } from "@legion/contracts";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { documentRow } from "../../__tests__/document-rows";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -666,8 +668,8 @@ test("a draw of the document that changes nothing of a decision block does not d
     const before = { ...drawn };
     expect(before.block).toBeGreaterThan(0);
     await act(async () => {
-      queryClient.setQueryData<Artifact>(["artifact", "artifact-1"], (current) => ({
-        ...(current ?? artifact),
+      queryClient.setQueryData<ArtifactV2>(["artifact", "artifact-1"], (current) => ({
+        ...(current ?? documentRow(artifact)),
         updated_at: "2026-11-16T09:00:00Z",
       }));
     });
@@ -723,7 +725,7 @@ test.each([
       slug: "notes",
     };
     const queryClient = createQueryClient();
-    queryClient.setQueryData(["artifact", notes.id], notes);
+    queryClient.setQueryData(["artifact", notes.id], documentRow(notes));
     queryClient.setQueryData(["artifact", notes.id, "asks"], []);
     queryClient.setQueryData(["artifact", notes.id, "text"], text);
     const { editors, sync, view } = renderProofDocument({

@@ -6,6 +6,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { documentRow } from "../../__tests__/document-rows";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { keyMinted, reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
@@ -202,9 +203,15 @@ const requestCard = (ask: InboxRow, version: number) => () => (
   <AskCard
     approvalFoot={({ held, note }) => (
       <ApprovalRequestReview
-        artifact={artifact}
+        artifact={documentRow(artifact)}
         ask={ask}
-        documents={[{ artifact, document: { ...document4, version }, state: "awaiting" }]}
+        documents={[
+          {
+            artifact: documentRow(artifact),
+            document: { ...document4, version },
+            state: "awaiting",
+          },
+        ]}
         held={held}
         note={note}
         onAnswered={() => undefined}
@@ -693,7 +700,7 @@ test("findings on an Approve of the Inbox whose document got a newer version sta
   const inbox = spyOn(api, "getInbox").mockResolvedValue([approval, other]);
   const asks = mockAskReads([approval, other]);
   const issues = mockIssueReads();
-  const documents = spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact);
+  const documents = spyOn(api, "getArtifact").mockResolvedValue(documentRow(artifact));
   const versions = spyOn(api, "getArtifactVersion").mockReturnValue(never());
   const refused = Promise.withResolvers<never>();
   const sent = answers().mockImplementation(() => refused.promise);

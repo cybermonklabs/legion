@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ComponentProps, type ReactNode, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
-import { artifactRowQuery } from "../../api/queries";
+import { artifactQueryOptions } from "../../api/queries";
 import type { AgentComment, AgentCommentRow } from "../../api/read-shapes";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { Timestamp } from "../../components/list/age";
@@ -304,7 +304,7 @@ export function AgentTargetedMessage({
 export function AgentConversation(props: Omit<AgentExchangeProps, "document">): ReactNode {
   const artifactId = props.read.artifact_id;
   const artifact = useQuery({
-    ...artifactRowQuery(artifactId ?? ""),
+    ...artifactQueryOptions(artifactId ?? ""),
     enabled: artifactId !== null,
   });
   const data = artifact.data;

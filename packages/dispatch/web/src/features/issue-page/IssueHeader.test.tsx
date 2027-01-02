@@ -19,6 +19,7 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
+import { documentReadHandler } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
 import {
@@ -32,10 +33,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
 import { pickNamed, rows } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
-import {
-  artifactRecordHandler,
-  decisionsAndReadMarkHandlers,
-} from "../../__tests__/proof-document";
+import { decisionsAndReadMarkHandlers } from "../../__tests__/proof-document";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -208,7 +206,7 @@ function answerHeaderReads(): void {
     http.get("/api/v1/issues/:key/asks", () =>
       Response.json((stubbedIssue.open_asks ?? []).filter((ask) => ask.state === "open"))
     ),
-    artifactRecordHandler((id) => (stubbedIssue.artifacts ?? []).find((each) => each.id === id)),
+    documentReadHandler((id) => (stubbedIssue.artifacts ?? []).find((each) => each.id === id)),
     ...decisionsAndReadMarkHandlers()
   );
 }

@@ -1,18 +1,19 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import type {
-  Artifact,
   Ask,
   IssueDetails,
   IssueReferenceSummary,
   ReferenceTarget,
   Version,
 } from "@legion/contracts";
+import type { PageOfVersion } from "@legion/contracts/dispatch-api-v2";
 import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-editor/testing";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
+import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { fileVersion } from "../../__tests__/document-rows";
+import { fileVersion, versionsPage } from "../../__tests__/document-rows";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
@@ -26,6 +27,7 @@ import {
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
 import { appKeymap } from "../../hooks/keymap";
+import { useVersionPages } from "../artifacts/useVersionPages";
 import { heldSends } from "../conversation/held-sends";
 import { marginComposeSendKey } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -331,32 +333,41 @@ test("a version named with its answer lost closes the dialog and says it was mad
   }
 });
 
-test("a read of the document asked before a version is named does not take the version back off the list", async () => {
+test("a read of the versions asked before a version is named does not take the version back off the list", async () => {
   const user = userEvent.setup();
   const queryClient = createQueryClient();
-  const before = Promise.withResolvers<Artifact>();
-  const getArtifact = spyOn(api, "getArtifactWithVersions")
-    .mockResolvedValueOnce(artifact)
-    .mockReturnValueOnce(before.promise);
-  const named: Version = {
-    authors: [{ id: "alice", kind: "user" }],
-    created_at: "2026-09-10T00:00:00Z",
-    named: true,
-    number: 1,
-    summary: "Settled the rollout",
-  };
+  const before = Promise.withResolvers<PageOfVersion>();
+  const first = fileVersion(1);
+  const named: Version = { ...fileVersion(2), named: true, summary: "Settled the rollout" };
+  const page = (...versions: Version[]) => versionsPage({ ...artifact, versions }, 0);
+  const listVersions = spyOn(api, "listArtifactVersions")
+    .mockResolvedValueOnce(page(first))
+    .mockReturnValueOnce(before.promise)
+    .mockResolvedValue(page(first, named));
   const answer = Promise.withResolvers<Version>();
   const createArtifactVersion = spyOn(api, "createArtifactVersion").mockReturnValue(answer.promise);
-  const { toolbar, view } = renderProofDocument({ queryClient });
+  const NONE: readonly Version[] = [];
+  function Listed(): ReactNode {
+    const { versions } = useVersionPages(artifact.id, 1, NONE, true);
+    return <output>{versions.map(({ number }) => number).join(", ")}</output>;
+  }
+  const { toolbar, view } = renderProofDocument({
+    queryClient,
+    wrapPage: (page) => (
+      <>
+        {page}
+        <Listed />
+      </>
+    ),
+  });
+  const listed = () => view.container.querySelector("output")?.textContent;
   try {
-    await waitFor(() =>
-      expect(queryClient.getQueryState(["artifact", artifact.id])?.status).toBe("success")
-    );
+    await waitFor(() => expect(listed()).toBe("1"));
     await act(async () => {
-      void queryClient.invalidateQueries({ exact: true, queryKey: ["artifact", artifact.id] });
+      void queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id, "versions"] });
       await settle();
     });
-    expect(getArtifact).toHaveBeenCalledTimes(2);
+    expect(listVersions).toHaveBeenCalledTimes(2);
 
     act(() => toolbar.current?.requestNamedVersion());
     const dialog = await screen.findByRole("dialog", { name: "Name this version" });
@@ -364,24 +375,23 @@ test("a read of the document asked before a version is named does not take the v
     await user.paste("Settled the rollout");
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(createArtifactVersion).toHaveBeenCalledTimes(1));
-    getArtifact.mockResolvedValueOnce({ ...artifact, versions: [named] });
     await act(async () => {
       answer.resolve(named);
       await settle();
     });
-    await waitFor(() => expect(toolbar.current?.versions).toEqual([named]));
+    await waitFor(() => expect(listed()).toBe("2, 1"));
 
     await act(async () => {
-      before.resolve(artifact);
+      before.resolve(page(first));
       await settle();
     });
     await waitFor(() =>
-      expect(queryClient.getQueryState(["artifact", artifact.id])?.fetchStatus).toBe("idle")
+      expect(queryClient.isFetching({ queryKey: ["artifact", artifact.id, "versions"] })).toBe(0)
     );
-    expect(toolbar.current?.versions).toEqual([named]);
-    expect(getArtifact).toHaveBeenCalledTimes(3);
+    expect(listed()).toBe("2, 1");
+    expect(listVersions).toHaveBeenCalledTimes(3);
   } finally {
-    getArtifact.mockRestore();
+    listVersions.mockRestore();
     createArtifactVersion.mockRestore();
     view.unmount();
   }

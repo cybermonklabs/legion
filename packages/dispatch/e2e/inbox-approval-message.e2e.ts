@@ -11,6 +11,7 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
+import { readsDocument } from "./document-reads";
 import { holdFirstRequest } from "./editor";
 import { nextFrames } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
@@ -44,8 +45,8 @@ const QUESTION = "[data-ask-question]";
 const FOOT = "[data-held-foot]";
 const NOTE = { name: "Note (optional)" } as const;
 
-function documentRead(artifactId: string): RegExp {
-  return new RegExp(`/api/v1/artifacts/${artifactId}$`, "u");
+function documentRead(artifactId: string): (url: URL) => boolean {
+  return (url) => readsDocument(url, artifactId);
 }
 
 const WORDS_BEFORE = "The retry budget is three attempts per lease.";
@@ -242,7 +243,7 @@ test("an approval whose document cannot be read falls back to the card, which dr
     const pane = inboxPane(page);
 
     let refused = 0;
-    await page.route(`**/api/v1/artifacts/${seed.artifactId}`, async (route) => {
+    await page.route(documentRead(seed.artifactId), async (route) => {
       refused += 1;
       await route.fulfill({
         body: JSON.stringify({
@@ -276,7 +277,7 @@ test("an approval whose document cannot be read says so with Retry, keeps no roo
   try {
     const page = await alice.newPage();
     const pane = inboxPane(page);
-    const refusedRead = `**/api/v1/artifacts/${seed.artifactId}`;
+    const refusedRead = documentRead(seed.artifactId);
     await page.route(refusedRead, (route) =>
       route.fulfill({
         body: JSON.stringify({

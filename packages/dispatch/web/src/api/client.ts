@@ -2488,10 +2488,8 @@ export class DispatchApiClient {
     return documentAt(items ?? [], address, "issue" in owner ? owner.issue : owner.project);
   }
 
-  async getIssueArtifact(key: string, slug: string) {
-    const same = sameRead();
-    const { id } = await this.#documentAt({ issue: key }, slug);
-    return same(() => this.getArtifactWithVersions(id));
+  getIssueArtifact(key: string, slug: string): Promise<ArtifactV2> {
+    return this.#documentAt({ issue: key }, slug);
   }
 
   listArtifactVersions(id: string, offset: number, signal?: AbortSignal) {
@@ -2529,10 +2527,6 @@ export class DispatchApiClient {
 
   getArtifact(id: string) {
     return this.read("/api/v2/artifacts/{id}", { id });
-  }
-
-  getArtifactWithVersions(id: string) {
-    return this.read("/api/v1/artifacts/{id}", { id });
   }
 
   getProjectArtifact(key: string, slug: string): Promise<ArtifactV2> {

@@ -5,7 +5,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
-import { fileVersion } from "../../__tests__/document-rows";
+import { documentRow, fileVersion } from "../../__tests__/document-rows";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { listOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
@@ -93,9 +93,11 @@ async function pickCompared(user: UserEvent, side: string, version: string): Pro
 
 test("ArtifactDetails compares selected blob versions side by side", async () => {
   const user = userEvent.setup();
-  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
-    ...artifact,
-  });
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(
+    documentRow({
+      ...artifact,
+    })
+  );
   const getReferences = noReferences(artifact);
 
   try {
@@ -380,7 +382,7 @@ test("ArtifactDetails fetches and renders a document diff only after the reader 
       ({ mime: _mime, sha256: _sha256, size: _size, ...version }) => version
     ),
   };
-  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue(doc);
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(documentRow(doc));
   const getReferences = noReferences(doc);
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
     async (_id, version) => ({

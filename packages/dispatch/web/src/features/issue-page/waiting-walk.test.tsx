@@ -21,10 +21,7 @@ import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { type FakeLiveSockets, installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { answerRequests } from "../../__tests__/network";
-import {
-  artifactRecordHandler,
-  decisionsAndReadMarkHandlers,
-} from "../../__tests__/proof-document";
+import { decisionsAndReadMarkHandlers } from "../../__tests__/proof-document";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { issueQuery, myRepliesKey } from "../../api/queries";
@@ -172,7 +169,6 @@ function serve(store: Store): void {
   );
   const recordOf = (id: string) => store.issue.artifacts?.find((each) => each.id === id);
   answerRequests(
-    artifactRecordHandler(recordOf),
     documentReadHandler(recordOf),
     http.get("/api/v1/issues/:key/references", () =>
       Response.json({

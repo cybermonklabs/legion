@@ -77,20 +77,6 @@ export function decisionsAndReadMarkHandlers(): RequestHandler[] {
   ];
 }
 
-export function artifactRecordHandler(
-  recordOf: (id: string) => Artifact | undefined
-): RequestHandler {
-  return http.get("/api/v1/artifacts/:id", ({ params }) => {
-    const record = recordOf(String(params.id));
-    return record === undefined
-      ? Response.json(
-          { code: "ARTIFACT_NOT_FOUND", error: `no artifact ${String(params.id)}` },
-          { status: 404 }
-        )
-      : Response.json(record);
-  });
-}
-
 export function documentSurfaceHandlers({
   asks = () => [],
 }: {
@@ -98,7 +84,6 @@ export function documentSurfaceHandlers({
 } = {}): RequestHandler[] {
   const recordOf = (id: string) => (id === artifact.id ? artifact : undefined);
   return [
-    artifactRecordHandler(recordOf),
     documentReadHandler(recordOf),
     http.get("/api/v2/dashboard-builds", () =>
       Response.json({ items: [], limit: 50, offset: 0, total: 0 } satisfies PageOfDashboardBuildV2)

@@ -1234,7 +1234,7 @@ const versionOffsets = () =>
 test("a project's document shows its text while its versions are read, and its menus read the older ones a page at a time", async () => {
   const user = userEvent.setup();
   const saved = manyVersions({ 40: "First draft", 80: "Second draft" });
-  const wholeRead = spyOn(api, "getArtifactWithVersions");
+  const wholeRead = spyOn(api, "getArtifact");
   const mocks = [...documentReads(), ...answerProjectDocuments(saved), wholeRead];
   const listed = Promise.withResolvers<void>();
   spyOn(api, "listArtifactVersions").mockImplementationOnce(async (_id, offset) => {

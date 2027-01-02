@@ -180,6 +180,7 @@
           "^packages/dispatch/web/src/features/doc/scroll-block\\.ts$",
           "^packages/dispatch/web/src/features/doc/spec-marks\\.ts$",
           "^packages/dispatch/web/src/features/doc/typed-block-drawing\\.ts$",
+          "^packages/dispatch/web/src/features/document/useDocumentVersions\\.ts$",
           "^packages/dispatch/web/src/features/document/useProjectArtifact\\.ts$",
           "^packages/dispatch/web/src/features/going/PriorityValue\\.tsx$",
           "^packages/dispatch/web/src/features/going/answer-status\\.ts$",

@@ -365,14 +365,6 @@ const ROWS: readonly WriteRow[] = [
     kind: "comment",
   },
   {
-    answer: DOCUMENT,
-    copies: () => [],
-    deleted: ACCEPTED_DELETE,
-    family: "artifact",
-    key: ["artifact", "doc-1"],
-    kind: "comment",
-  },
-  {
     answer: VERSION_TWO,
     copies: () => [],
     deleted: ACCEPTED_DELETE,

@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
   AnswerAskInput,
-  Artifact,
   ArtifactVersionContent,
   Ask,
   AskAnswer,
@@ -12,6 +11,7 @@ import type {
   CreateCommentInput,
   InboxRow,
 } from "@legion/contracts";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste does not carry
 import { act, fireEvent, type RenderResult, render, waitFor, within } from "@testing-library/react";
@@ -21,7 +21,7 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { holdNotifications } from "../../__tests__/commits";
 import { precedes } from "../../__tests__/document-order";
-import { fileVersion } from "../../__tests__/document-rows";
+import { documentRow, fileVersion } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressSendTwice, SECOND_PRESSES } from "../../__tests__/held-press";
@@ -2314,8 +2314,8 @@ const NOTE_DOCUMENTS = [
   },
 ];
 
-function noteDocument(askId: string): Artifact {
-  return {
+function noteDocument(askId: string): ArtifactV2 {
+  return documentRow({
     approval: { ask_id: askId, carries_version: null, latest_version: 12, state: "awaiting" },
     created_at: "2026-10-01T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
@@ -2329,7 +2329,7 @@ function noteDocument(askId: string): Artifact {
     session_id: null,
     slug: "spec-md",
     versions: [],
-  };
+  });
 }
 
 function NoteWrites({ children }: { children: ReactNode }): ReactNode {
