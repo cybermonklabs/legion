@@ -93,7 +93,7 @@ func (d *handbackDispatch) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	t, take := d.t, d.take
 	task := "/api/v2/issues/" + take.Issue + "/tasks/" + take.Task + "/release/"
 	switch r.Method + " " + r.URL.Path {
-	case "GET /api/v2/issues/" + take.Issue + "/workflow":
+	case "GET /api/internal/issues/" + take.Issue + "/workflow":
 		view := d.snapshot()
 		d.served = append(d.served, view)
 		writeOutsideTaskTestJSON(t, w, view)

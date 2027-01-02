@@ -165,7 +165,7 @@ func testAdmissionHonorsCurrentWaitEligibility(t *testing.T) {
 		{name: "a slotless root eligible for fresh admission cannot use the old answer", status: "todo", revision: 13, eligible: true, slotless: true},
 		{name: "the eligible Dispatch read is older than the local record", status: "in_progress", revision: 9, eligible: true, retry: true},
 		{name: "Dispatch could not serve the read yet", err: &dispatch.Error{Status: http.StatusServiceUnavailable}, retry: true},
-		{name: "older Dispatch has no workflow route", err: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}, starts: 1},
+		{name: "Dispatch lacks the workflow route", err: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}, retry: true},
 		{name: "current Dispatch no longer has the issue", err: &dispatch.Error{Status: http.StatusNotFound, Code: "ISSUE_NOT_FOUND"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

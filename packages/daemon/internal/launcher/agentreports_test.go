@@ -64,7 +64,7 @@ func leaveReportIn(t *testing.T, states, role, file string) (journalDir string) 
 }
 
 const (
-	reportOnBoard       = "PUT /api/v2/issues/LEG-7/runs/a1/reports r1 {}"
+	reportOnBoard       = "POST /api/internal/issues/LEG-7/runs/a1/reports r1 {}"
 	receiptOfLeft       = `{"id":"receipt-1","status":"accepted"}`
 	enrolmentTokenOfPod = "the token of the pod, for the audience of enrolment"
 	exchangeTokenOfPod  = "the token of the pod, for the audience of the exchange"
@@ -493,7 +493,7 @@ func TestTheNextLauncherOfAPaneSendsTheReportThatALauncherOfV49Kept(t *testing.T
 	command.Env = []string{"XDG_STATE_HOME=" + filepath.Join(m.cfg.StateHome, m.role)}
 	m.cfg.StateHome = t.TempDir()
 	m.start(t.Context(), command, startMark{})
-	want := strings.Join([]string{http.MethodPut, "/api/v2/issues/LEGION-311/runs/3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d/reports", key, file.Body}, " ")
+	want := strings.Join([]string{http.MethodPost, "/api/internal/issues/LEGION-311/runs/3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d/reports", key, file.Body}, " ")
 	if got := board.reports(); !slices.Equal(got, []string{want}) {
 		t.Errorf("Dispatch got %q, want the report that the launcher of v49.2.0 kept in the pane's files, once", got)
 	}
@@ -637,7 +637,7 @@ func TestAWaitThatTheLastAgentLeftGoesToDispatchAndHoldsNoStart(t *testing.T) {
 	board := newReportBoard(t)
 	cfg := board.podWithLogin(t)
 	m := managerWithReport(t, cfg)
-	want := "PUT /api/v2/issues/LEG-7/workflow/waits/w1 w1 " + leaveWait(t, m, "w1")
+	want := "PUT /api/internal/issues/LEG-7/waits/w1 w1 " + leaveWait(t, m, "w1")
 	board.answersWith(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/waits/") {
 			losesAnswers(w, r)
@@ -689,7 +689,7 @@ func TestTheLauncherTradesTheExchangeTokenOfThePodForAReportAndAWait(t *testing.
 	t.Parallel()
 	board := newReportBoard(t)
 	m := managerWithReport(t, board.podWithLogin(t))
-	wait := "PUT /api/v2/issues/LEG-7/workflow/waits/w1 w1 " + leaveWait(t, m, "w1")
+	wait := "PUT /api/internal/issues/LEG-7/waits/w1 w1 " + leaveWait(t, m, "w1")
 	board.answersWith(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/waits/") {
 			answers(http.StatusOK, `{"task_wait":{"id":"w1","current":true}}`)(w, r)
@@ -739,7 +739,7 @@ func TestTheLauncherOfAPaneSendsAgainAWaitThatDispatchCannotTakeYet(t *testing.T
 	m := managerWithReport(t, Config{StateHome: t.TempDir(), roleFixedRoot: t.TempDir(), PaneDispatch: func() (*dispatch.HTTPClient, error) {
 		return dispatch.New(board.URL, 1, dispatch.BearerTransport("pane", nil)), nil
 	}})
-	sent := "PUT /api/v2/issues/LEG-7/workflow/waits/w1 w1 " + leaveWait(t, m, "w1")
+	sent := "PUT /api/internal/issues/LEG-7/waits/w1 w1 " + leaveWait(t, m, "w1")
 	board.answersWith(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/waits/") {
 			answers(http.StatusForbidden, `{"code":"WORKER_WAIT_NOT_YET","error":"a worker cannot declare a wait yet"}`)(w, r)

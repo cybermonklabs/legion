@@ -980,11 +980,11 @@ func (d *subArchitectDispatch) servePlanner(w http.ResponseWriter, req *http.Req
 	b := d.board
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	requestPath := req.URL.Path
+	requestPath, execution := calledLaunchPath(req)
 	placement := report.Placement{Workspace: "issue", PlaceKey: issue, Repository: liveRepo, Revision: subArchitectHead}
 	var answer any
 	switch {
-	case req.Method == http.MethodGet && req.URL.Path == path+"/workflow" && b.issues[issue].status == "in_progress":
+	case req.Method == http.MethodGet && req.URL.Path == internalPath(path)+"/workflow" && b.issues[issue].status == "in_progress":
 		snapshot, _ := b.workflowLocked(issue)
 		revision := b.lastSeq(issue)
 		slot := dispatch.WorkflowTaskSlot{ID: subArchitectPlanTask, Key: subArchitectPlanKey, Role: "planner", ReadinessRevision: revision}
@@ -1011,7 +1011,7 @@ func (d *subArchitectDispatch) servePlanner(w http.ResponseWriter, req *http.Req
 		}
 		snapshot["tasks"] = []dispatch.WorkflowTaskSlot{slot}
 		answer = snapshot
-	case req.Method == http.MethodPost && req.URL.Path == path+"/tasks/"+subArchitectPlanKey+"/take":
+	case req.Method == http.MethodPost && req.URL.Path == internalPath(path)+"/tasks/"+subArchitectPlanKey+"/take":
 		var take dispatch.TaskTake
 		if err := json.NewDecoder(req.Body).Decode(&take); err != nil || take.TeamRun == "" || take.RequestID == "" ||
 			b.issues[issue].status != "in_progress" {
@@ -1034,21 +1034,21 @@ func (d *subArchitectDispatch) servePlanner(w http.ResponseWriter, req *http.Req
 			return true
 		}
 		answer = dispatch.TaskGrant{Task: subArchitectPlanKey, Attempt: subArchitectPlanRun, TeamRun: take.TeamRun}
-	case req.Method == http.MethodPut && strings.HasPrefix(requestPath, launchPrefix) && strings.HasSuffix(requestPath, "/execution"):
-		launch, bound := d.plannerLaunches[strings.TrimSuffix(requestPath, "/execution")]
-		var execution report.LaunchExecution
-		if err := json.NewDecoder(req.Body).Decode(&execution); err != nil || !bound ||
-			execution.TeamRun != launch.binding.TeamRun || execution.BindingID != launch.binding.BindingID {
+	case req.Method == http.MethodPut && execution && strings.HasPrefix(requestPath, launchPrefix):
+		launch, bound := d.plannerLaunches[requestPath]
+		var sent report.LaunchExecution
+		if err := json.NewDecoder(req.Body).Decode(&sent); err != nil || !bound ||
+			sent.TeamRun != launch.binding.TeamRun || sent.BindingID != launch.binding.BindingID {
 			b.t.Errorf("report the execution of the planning launch %s of %s: %+v (bound %t, binding %+v), decode error %v",
-				requestPath, issue, execution, bound, launch.binding, err)
+				requestPath, issue, sent, bound, launch.binding, err)
 			w.WriteHeader(http.StatusBadRequest)
 			return true
 		}
-		if execution.ScopeEnd == nil {
+		if sent.ScopeEnd == nil {
 			w.WriteHeader(http.StatusNoContent)
 			return true
 		}
-		answer = report.LaunchExecutionReceipt{ScopeEnd: execution.ScopeEnd}
+		answer = report.LaunchExecutionReceipt{ScopeEnd: sent.ScopeEnd}
 	case req.Method == http.MethodPut && strings.HasPrefix(requestPath, launchPrefix):
 		number, unnumbered := strconv.ParseUint(strings.TrimPrefix(requestPath, launchPrefix), 10, 64)
 		var binding report.Binding

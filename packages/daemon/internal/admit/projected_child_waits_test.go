@@ -37,7 +37,7 @@ func TestTheStateNamesTheChildWaitsLiveAdmissionJudges(t *testing.T) {
 	}{
 		{name: "under the task workflow", taskWorkflow: true},
 		{name: "without the task workflow", want: []string{cfFirst}},
-		{name: "on a Dispatch without the workflow route", noRoute: true, want: []string{cfFirst}},
+		{name: "on a Dispatch without the workflow route", noRoute: true},
 		{name: "on a plan whose tasks name no role", positional: true, want: []string{cfFirst}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -191,7 +191,7 @@ func (f *composedOutside) racePlanTakes(source scratchIssue, revision int64, fir
 		if err != nil {
 			f.t.Fatal(err)
 		}
-		path := "/api/v2/issues/" + source.Key + "/tasks/" + url.PathEscape(composedPlanTask) + "/take"
+		path := "/api/internal/issues/" + source.Key + "/tasks/" + url.PathEscape(composedPlanTask) + "/take"
 		request, err := http.NewRequestWithContext(ctx, http.MethodPost, f.origin+path, bytes.NewReader(data))
 		if err != nil {
 			f.t.Fatal(err)
