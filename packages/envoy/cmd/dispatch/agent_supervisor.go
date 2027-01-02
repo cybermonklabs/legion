@@ -322,7 +322,7 @@ func (s *agentSupervisor) watch(ctx context.Context, child *agentChild) (memory,
 		if last.Before(child.started) {
 			last = child.started
 		}
-		if time.Since(last) > s.bounds.renewalLimit {
+		if time.Since(last) > s.bounds.renewalLimit/2 {
 			s.kill(ctx, child)
 			s.log.Error("dispatch: agent killed for missing its renewals", "last_renewal", last, "limit", s.bounds.renewalLimit, "pid", child.pid)
 			return false, ctx.Err() != nil
