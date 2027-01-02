@@ -1,24 +1,15 @@
 # nats-loss-revoke-redirect-followed: a redirect takes a revoke and the account token to another address, whose 200 reads as the broker's yes
 # package: ./internal/dispatch/api/tests/access/
 # must fail: TestARevokeThatTheBrokersAddressRedirectsIsNotReportedAsDone
-# package: ./internal/dispatch/cipher/
+# package: ./ciphercontrol/
 # must fail: TestOnlyA204OfTheBrokerItselfIsAYesToTheLosses
---- a/packages/envoy/internal/dispatch/cipher/client.go
-+++ b/packages/envoy/internal/dispatch/cipher/client.go
-@@ -21,7 +21,6 @@
- 	"github.com/sjawhar/envoy/cipherwire"
- 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
- 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
--	"github.com/sjawhar/envoy/internal/redirects"
- )
- 
- const CallTimeout = 5 * time.Second
-@@ -43,7 +42,7 @@
- 	return &Client{
- 		URL:     strings.TrimSuffix(baseURL, "/"),
- 		Account: ciphertoken.NewAccountToken(TokenFileSetting, tokenFile),
--		HTTP:    redirects.Refused(&http.Client{Timeout: CallTimeout}),
-+		HTTP:    &http.Client{Timeout: CallTimeout},
- 	}
+--- a/packages/envoy/ciphercontrol/approver.go
++++ b/packages/envoy/ciphercontrol/approver.go
+@@ -38,7 +38,6 @@
+ // broker's yes.
+ func NewApprover(brokerURL string, token func() (string, error), client *http.Client) *Approver {
+ 	direct := *client
+-	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+ 	return &Approver{url: strings.TrimSuffix(brokerURL, "/"), token: token, http: &direct}
  }
  
