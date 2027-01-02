@@ -15,6 +15,7 @@
 # TYPE envoy_catchup_own_record_timestamp_seconds gauge
 # TYPE envoy_catchup_own_record_try_timestamp_seconds gauge
 # TYPE envoy_catchup_stored_left_out_total counter
+# TYPE envoy_catchup_take_offs_failed_total counter
 # TYPE envoy_catchup_text_seconds histogram
 # TYPE envoy_catchup_write_seconds histogram
 # TYPE envoy_catchup_writes_under_way gauge
