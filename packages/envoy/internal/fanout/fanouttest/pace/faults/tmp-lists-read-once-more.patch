@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/fanout/fanouttest/pace/play.go
++++ b/packages/envoy/internal/fanout/fanouttest/pace/play.go
+@@ -131,6 +131,9 @@
+ 	var laterListsErr error
+ 	for {
+ 		stood := len(rec.Lists)
++		if laterListsErr == nil && stood > 0 {
++			break
++		}
+ 		if rec.Lists, _, laterListsErr = beside.MoreLists(reading, cfg.Lists, w, loaded, lastOfLog, rec.Lists); laterListsErr == nil {
+ 			listsErr = nil
+ 		}

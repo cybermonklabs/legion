@@ -291,8 +291,8 @@ The two minutes before its window count like the window, but for the 2 seconds: 
 - After the load it waits until each owed copy is stored and 2 seconds more, or until none of them came for 5 minutes.
   Then it reads the log's times, and at its end the lists and the mailboxes once more, for a list or a second copy that came meanwhile.
   That last reading begins 17 seconds after the first one's end (`SecondWithin`): a slice may take 15 seconds to change hands (`TakeoverWithin`), and the process that takes it has 2 seconds for its copies.
-  Where that shows a list that did not stand before, it waits for the mail of that list as it did after the load.
-  A list or a second copy that comes after that is not seen.
+  Where that shows a list that did not stand before, it waits for the mail of that list as it did after the load, and reads the lists again, until no new one shows.
+  A second copy of that mail has no 17 seconds of its own, and a list or a second copy that comes after all this is not seen.
 
 - It reads the log and the mailboxes on any of their servers, and ends only where the stream's leader has nothing more.
   A server that gives no entry for 4 seconds is left for another one, also where it still sends heartbeats.
@@ -300,9 +300,10 @@ The two minutes before its window count like the window, but for the 2 seconds: 
   The NATS client would make a lost consumer again for as long as that fails, also after the read's own time is over.
   So the client may try once (`MaxResetAttempts: 1`), and the read makes the next consumer itself.
 
-- Where the copies could not be read at first and the last reading gave them, they are whole, and the play is judged like any other.
+- Where the lists or the copies could not be read at first and the last reading gave them, they are whole, and the play is judged like any other.
   A play in which any other reading failed never passes, and says which one it was.
   It is still judged, and its misses are named, where only the log's times or the last reading failed.
+  Only where that reading showed a new list and the copies could then not be read, it isn't, since the mail of that list would count as lost.
 
 - The record holds all that the judge needs of the two streams, so they need not stand until it is judged.
   `lists` has the entries by which the read service wrote the day's list changes: number, subject, time, headers and body.

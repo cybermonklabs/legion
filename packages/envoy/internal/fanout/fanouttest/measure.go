@@ -493,7 +493,8 @@ func Judge(w *Window, l *Loaded, run ReplicaRun, stored []StoredCopy, known map[
 
 func (j *judge) loggedAt(seq uint64) (int64, bool) {
 	if j.run.TimesFrom == 0 || seq < j.run.TimesFrom || seq-j.run.TimesFrom >= uint64(len(j.run.LogTimes)) {
-		return 0, false
+		at, isList := j.l.ListTimes[seq]
+		return at, isList
 	}
 	return j.run.Started.UnixNano() + j.run.LogTimes[seq-j.run.TimesFrom], true
 }
