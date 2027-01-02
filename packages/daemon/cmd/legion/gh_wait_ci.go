@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ func runGhWaitCI(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		fmt.Fprintln(stderr, "Usage: legion gh wait-ci --repo OWNER/REPO --pr NUMBER --sha SHA [--timeout DURATION]")
 		fmt.Fprintln(stderr, "Wait for an Envoy check settlement and print its JSON. Use the full head SHA and the repository spelling from GitHub.")
 		fmt.Fprintln(stderr, "The timeout defaults to 10m and accepts up to 24h. Envoy credential expiry can end the wait sooner.")
+		fmt.Fprintln(stderr, "When Envoy already holds the most open waits it serves, the command waits the Retry-After it answers and asks Envoy again, until the timeout; it asks GitHub nothing.")
 		fmt.Fprintln(stderr, "Exit 0: settled. Exit 1: Envoy or delivery error. Exit 2: invalid arguments. Exit 3: checks cancelled. Exit 4: deadline. Exit 130: interrupted.")
 	}
 	repo := flags.String("repo", "", "GitHub repository")
@@ -55,29 +57,49 @@ func runGhWaitCI(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	waitUntil, _ := waitCtx.Deadline()
 	wait.Deadline = waitUntil
 	endpoint.RawQuery = wait.Query().Encode()
-	req, err := http.NewRequestWithContext(waitCtx, http.MethodGet, endpoint.String(), nil)
-	if err != nil {
-		fmt.Fprintln(stderr, "legion gh wait-ci: invalid Envoy request")
-		return 1
-	}
-	if err := authorizeGhWait(req); err != nil {
-		return ghWaitEnd(waitCtx.Err(), wait, stderr, err.Error())
-	}
-	if err := waitCtx.Err(); err != nil {
-		return ghWaitEnd(err, wait, stderr, "Envoy subscription connection failed")
-	}
-	wait.Timeout = time.Until(waitUntil)
-	if wait.Timeout <= 0 {
-		return ghWaitEnd(context.DeadlineExceeded, wait, stderr, "")
-	}
-	req.URL.RawQuery = wait.Query().Encode()
 	replyCtx, stopReply := context.WithDeadline(ctx, waitUntil.Add(ghWaitReplyGrace))
 	defer stopReply()
-	req = req.WithContext(replyCtx)
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	response, err := client.Do(req)
-	if err != nil {
-		return ghWaitEnd(waitCtx.Err(), wait, stderr, "Envoy subscription connection failed")
+	var response *http.Response
+	for {
+		req, err := http.NewRequestWithContext(waitCtx, http.MethodGet, endpoint.String(), nil)
+		if err != nil {
+			fmt.Fprintln(stderr, "legion gh wait-ci: invalid Envoy request")
+			return 1
+		}
+		if err := authorizeGhWait(req); err != nil {
+			return ghWaitEnd(waitCtx.Err(), wait, stderr, err.Error())
+		}
+		if err := waitCtx.Err(); err != nil {
+			return ghWaitEnd(err, wait, stderr, "Envoy subscription connection failed")
+		}
+		wait.Timeout = time.Until(waitUntil)
+		if wait.Timeout <= 0 {
+			return ghWaitEnd(context.DeadlineExceeded, wait, stderr, "")
+		}
+		req.URL.RawQuery = wait.Query().Encode()
+		response, err = client.Do(req.WithContext(replyCtx))
+		if err != nil {
+			return ghWaitEnd(waitCtx.Err(), wait, stderr, "Envoy subscription connection failed")
+		}
+		pause, refusal, full := ghWaitFull(response)
+		if !full {
+			break
+		}
+		response.Body.Close()
+		if pause >= time.Until(waitUntil) {
+			fmt.Fprintf(stderr, "legion gh wait-ci: %s; the wait ends before Envoy's Retry-After of %s for %s #%s at %s\n", refusal, pause, wait.Repo, wait.PR, wait.SHA)
+			<-waitCtx.Done()
+			return ghWaitEnd(waitCtx.Err(), wait, stderr, "")
+		}
+		fmt.Fprintf(stderr, "legion gh wait-ci: %s; asking Envoy again in %s for %s #%s at %s\n", refusal, pause, wait.Repo, wait.PR, wait.SHA)
+		again := time.NewTimer(pause)
+		select {
+		case <-again.C:
+		case <-waitCtx.Done():
+			again.Stop()
+			return ghWaitEnd(waitCtx.Err(), wait, stderr, "")
+		}
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusRequestTimeout {
@@ -162,4 +184,28 @@ func ghWaitEnd(err error, wait listenerwire.CheckWait, stderr io.Writer, message
 	}
 	fmt.Fprintf(stderr, "legion gh wait-ci: %s for %s #%s at %s\n", message, wait.Repo, wait.PR, wait.SHA)
 	return code
+}
+
+// ghWaitMostRetryAfter bounds the Retry-After the command reads, which a wait of at most 24h
+// never outlasts.
+const ghWaitMostRetryAfter = 24 * 60 * 60
+
+// ghWaitFull reads the listener's answer that it, or the caller, already holds the most open check
+// waits it serves (listenerwire.CodeCheckWaitsFull, CodeCheckWaitsCallerFull): the Retry-After to
+// wait before asking again, at least 1 s, and the listener's words. Any other answer is no such
+// refusal, and the command reads it as before.
+func ghWaitFull(response *http.Response) (time.Duration, string, bool) {
+	if response.StatusCode != http.StatusTooManyRequests && response.StatusCode != http.StatusServiceUnavailable {
+		return 0, "", false
+	}
+	var problem listenerwire.APIError
+	if json.NewDecoder(io.LimitReader(response.Body, 4<<10)).Decode(&problem) != nil ||
+		(problem.Code != listenerwire.CodeCheckWaitsCallerFull && problem.Code != listenerwire.CodeCheckWaitsFull) {
+		return 0, "", false
+	}
+	seconds, err := strconv.Atoi(strings.TrimSpace(response.Header.Get("Retry-After")))
+	if err != nil || seconds < 1 {
+		seconds = 1
+	}
+	return time.Duration(min(seconds, ghWaitMostRetryAfter)) * time.Second, problem.Error, true
 }

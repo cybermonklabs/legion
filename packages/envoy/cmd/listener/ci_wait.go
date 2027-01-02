@@ -40,6 +40,10 @@ var (
 type checkWaitCurrent func(context.Context, listenerwire.CheckWait, string, *checkWaitResult) (bool, error)
 
 func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWaitCurrent) http.HandlerFunc {
+	limits := d.checkWaitLimits
+	if limits == nil {
+		limits = newCheckWaitLimits(checkWaitMaxPerCaller, checkWaitMaxPerListener)
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		wait := listenerwire.CheckWaitQuery(r.URL.Query())
 		if !wait.Valid() {
@@ -57,6 +61,13 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 			writeJSONError(w, http.StatusRequestTimeout, "no matching settlement before the deadline")
 			return
 		}
+		// The slot is taken before any other work and given back last, after the consumer's cleanup.
+		release, status, refusal := limits.admit(checkWaitCaller(r))
+		if release == nil {
+			refuseCheckWait(w, status, refusal)
+			return
+		}
+		defer release()
 		ctx, cancel := context.WithDeadline(r.Context(), waitUntil)
 		defer cancel()
 		if d.checkWaitShutdown != nil {

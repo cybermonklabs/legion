@@ -1082,6 +1082,10 @@ const streamGenerationKey = "dispatch.stream-generation"
 
 const streamMaxConsumers = 24000
 
+// StreamMaxConsumers is the stream's consumer cap (streamMaxConsumers), which every consumer on the
+// stream counts against: each session's, and each open check wait's (cmd/listener, ci_wait_limit.go).
+const StreamMaxConsumers = streamMaxConsumers
+
 const streamMaxConsumersFloor = "v2.12.5"
 
 const (
