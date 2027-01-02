@@ -201,7 +201,6 @@ go_test(
         "//packages/daemon:docker/gh",  # keep
         "//packages/daemon:docker/jj",  # keep
         "//packages/daemon/cmd/legiond",  # keep
-        "//packages/daemon/cmd/legiond:legiond_plugin_fixture",  # keep
         "//packages/daemon/internal/api:legion_release_fixture",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],  # keep
@@ -210,7 +209,6 @@ go_test(
     env = {
         "LEGION_TEST_FIXTURE_CLI": "$(rlocationpath :legion_cli_fixture)",
         "LEGION_TEST_FIXTURE_DAEMON": "$(rlocationpath //packages/daemon/cmd/legiond)",
-        "LEGION_TEST_FIXTURE_DAEMON_PLUGINS": "$(rlocationpath //packages/daemon/cmd/legiond:legiond_plugin_fixture)",
         "LEGION_TEST_FIXTURE_GIT_CLOSER": "$(rlocationpath :git_closer_fixture)",
         "LEGION_TEST_FIXTURE_GIT_DESCRIPTOR": "$(rlocationpath :git_descriptor_fixture)",
         "LEGION_TEST_FIXTURE_GIT_HOST": "$(rlocationpath :git_host_fixture)",
