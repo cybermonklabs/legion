@@ -192,14 +192,18 @@ async function landedWithNote(tree: Drawn, id: string, what: string): Promise<vo
   expect(notes(), `${what} said it at more than one row`).toHaveLength(1);
 }
 
-test("a daemon's message the tree does not draw, addressed, lands the tree on its own landing row with the note that the thread is in the history, which leaves when the reader moves to another row", async () => {
+test("a daemon's message the tree does not draw, addressed, lands the tree on its own landing row with the note that the thread is in the history, which stays at that row when the reader moves to another row, so no row under it moves", async () => {
   const user = userEvent.setup();
   const tree = drawTree({ id: DAEMONS.message.id, kind: "message" });
   await landedWithNote(tree, OPENING_ROW, "the daemon's message");
   expect(tree.row(rowIdOf("comment", DAEMONS.message.id)), "the tree drew the message").toBeNull();
   await user.keyboard("j");
   await waitFor(() => expect(selected()).toEqual([HEAD_ROW]));
-  expect(notes(), "the note stayed after the reader moved on").toEqual([]);
+  expect(
+    tree.row(OPENING_ROW)?.querySelector("[data-tree-told]")?.textContent,
+    "the note left its row as the reader moved on, and every row under it moved up"
+  ).toBe(KEY_REPORTS.agents_thread);
+  expect(notes(), "the note went to another row as the reader moved on").toHaveLength(1);
 });
 
 test("an agent's reply the tree does not draw, addressed, lands on the row it answers with the note, and waits for the reads before it lands anywhere", async () => {
