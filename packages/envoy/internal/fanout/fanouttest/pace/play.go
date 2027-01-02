@@ -1,6 +1,7 @@
 package pace
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,11 +23,13 @@ type PlayConfig struct {
 	Lists          route.ListDecoder
 	Replay, Out    string
 	Ends           time.Time
+	secondWithin   time.Duration
 }
 
 // Play loads the arrangement's window into a log that others write to as well, and waits for fan-out's copies.
 // It starts no server and no replica, and changes nothing but the log. It records what the log and the mailboxes
-// then hold, and judges nothing.
+// then hold, and judges nothing. Where a reading fails it goes on with the others, so that a play of hours can still
+// be judged by what it read: the record counts as read once it has the lists and the copies.
 func Play(ctx context.Context, cfg PlayConfig, rec *Record) {
 	if err := playBeside(ctx, cfg, rec); err != nil {
 		rec.Result.Ended = err.Error()
@@ -46,8 +49,6 @@ func RequirePlayable(a fanouttest.Arrangement) error {
 	return nil
 }
 
-// playBeside reads the lists, the copies and the log's times one after another, also where one of them fails: the record
-// of a play of hours keeps what can still be read.
 func playBeside(ctx context.Context, cfg PlayConfig, rec *Record) (err error) {
 	a, r := cfg.Arrangement, &rec.Result
 	r.NotPlayed, r.StoresOnly, r.Arrangement = true, true, a
@@ -62,7 +63,7 @@ func playBeside(ctx context.Context, cfg PlayConfig, rec *Record) (err error) {
 		return err
 	}
 	rec.window, r.From, r.End = w, w.From, w.To
-	if err := (Config{Arrangement: a, Ends: cfg.Ends}).requireTime("the play", a.Lead+a.Span+fanouttest.LostAfter+readWithin); err != nil {
+	if err := (Config{Arrangement: a, Ends: cfg.Ends}).requireTime("the play", a.Lead+a.Span+fanouttest.LostAfter+fanouttest.SecondWithin+readWithin); err != nil {
 		return err
 	}
 	starting, stopStarting := context.WithTimeout(ctx, startWithin)
@@ -107,26 +108,36 @@ func playBeside(ctx context.Context, cfg PlayConfig, rec *Record) (err error) {
 		stopWaiting()
 	}
 	defer context.AfterFunc(waiting, func() { time.AfterFunc(readWithin, stopReading) })()
-	var unread []error
+	var listsErr, copiesErr error
 	if loaded.FirstSeq != 0 {
-		loaded.ListSeqs, rec.Lists, err = beside.ListsStood(reading, cfg.Lists, w, loaded.Began, lastOfLog)
-		unread = append(unread, notRead("the lists", err))
+		rec.Lists, listsErr = beside.ListsStood(reading, cfg.Lists, w, loaded, lastOfLog)
 	}
-	rec.Stored, err = beside.AwaitCopies(reading, waiting, w, loaded, before)
-	unread = append(unread, notRead("the copies", err))
+	rec.Stored, copiesErr = beside.AwaitCopies(reading, waiting, w, loaded, before)
 	r.noteEnd(ctx, nil)
 	if loaded.FirstSeq == 0 {
-		err = errors.Join(unread...)
-		rec.Read = err == nil
-		return err
+		rec.Read = copiesErr == nil
+		return notRead("the copies", copiesErr)
 	}
+	second := time.After(cmp.Or(cfg.secondWithin, fanouttest.SecondWithin))
 	times, timesErr := beside.LogTimes(reading, loaded.FirstSeq, loaded.LastSeq)
 	for _, at := range times {
 		r.Run.LogTimes = append(r.Run.LogTimes, at-loaded.Began.UnixNano())
 	}
-	err = errors.Join(append(unread, notRead("the log's times", timesErr))...)
-	rec.Read, rec.LogRead = err == nil, timesErr == nil
-	return err
+	select {
+	case <-second:
+	case <-waiting.Done():
+	}
+	r.noteEnd(ctx, nil)
+	if len(rec.Stored) > 0 {
+		before = rec.Stored[len(rec.Stored)-1].Seq
+	}
+	later, laterErr := beside.CopiesPast(reading, before)
+	rec.Stored = append(rec.Stored, later...)
+	if laterErr == nil {
+		copiesErr = nil
+	}
+	rec.Read, rec.LogRead = listsErr == nil && copiesErr == nil, timesErr == nil
+	return errors.Join(notRead("the lists", listsErr), notRead("the copies", copiesErr), notRead("the log's times", timesErr), notRead("the copies once more", laterErr))
 }
 
 func notRead(what string, err error) error {

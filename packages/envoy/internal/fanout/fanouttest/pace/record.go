@@ -45,11 +45,9 @@ func (rec *Record) ReadHosts(dirs []string) (err error) {
 	return err
 }
 
-// FindLists looks anew, by this build's rules, where the day's list changes came into the log. The record holds the
-// entries, which decoder reads. One from before that keeps what its own build found.
-func (rec *Record) FindLists(decoder route.ListDecoder) (err error) {
+func (rec *Record) findLists(decoder route.ListDecoder) (err error) {
 	if len(rec.Lists) != 0 {
-		rec.Loaded.ListSeqs, _, err = rec.window.ListsAt(decoder, rec.Loaded.Began, rec.Lists)
+		_, err = rec.window.FindLists(rec.Loaded, decoder, rec.Lists)
 	}
 	return err
 }
@@ -86,9 +84,11 @@ func (rec *Record) Write(dir string) error {
 }
 
 // OpenRecord reads the record at path, and its window from the staged day at replay, which has to be the file that
-// was played. It judges by this build's bars of the arrangement, and refuses a record whose load this build would
-// make otherwise.
-func OpenRecord(path, replay string) (*Record, error) {
+// was played. It judges by this build's rules: by its bars of the arrangement, and by where it finds the day's list
+// changes, and each session's first entry, among the entries that the record holds, which lists reads. Without these
+// the record keeps the places that its own build found. It refuses a record whose load this build would make
+// otherwise, or would not play beside services.
+func OpenRecord(path, replay string, lists route.ListDecoder) (*Record, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -101,6 +101,9 @@ func OpenRecord(path, replay string) (*Record, error) {
 	rec := &Record{}
 	if err := json.NewDecoder(packed).Decode(rec); err != nil {
 		return nil, fmt.Errorf("read the record %s: %w", path, err)
+	}
+	if l := rec.Loaded; l != nil && l.Shared != rec.Result.StoresOnly {
+		return nil, fmt.Errorf("the record %s says both that it was played beside services and that it was not", path)
 	}
 	played := rec.Result.Replay
 	if given, err := fanouttest.HashFile(replay); err != nil {
@@ -122,10 +125,17 @@ func OpenRecord(path, replay string) (*Record, error) {
 	if then := rec.Result.Arrangement; loadOf(then) != loadOf(now) {
 		return nil, fmt.Errorf("the record %s is of %+v, and this build's %s is %+v", path, then, now.Name, now)
 	}
+	if rec.Result.StoresOnly {
+		if err := RequirePlayable(now); err != nil {
+			return nil, fmt.Errorf("the record %s is of a play beside services: %w", path, err)
+		}
+	}
 	now.JudgeQuiet = now.JudgeQuiet || rec.Result.Arrangement.JudgeQuiet
 	rec.Result.Arrangement = now
-	rec.window, err = readWindow(replay, now)
-	return rec, err
+	if rec.window, err = readWindow(replay, now); err != nil {
+		return nil, err
+	}
+	return rec, rec.findLists(lists)
 }
 
 func (rec *Record) clocks(s *Servers) (apart time.Duration) {
@@ -159,10 +169,7 @@ func (rec *Record) Judge(processes []string, dir string) (string, error) {
 	var copies []fanouttest.JudgedCopy
 	apart := rec.clocks(&r.Servers)
 	if rec.Read {
-		terms := fanouttest.Terms{Apart: apart, NoClocks: r.Servers.lacksClocks() != "", OneLeader: r.Servers.Leads.oneLeader(), LogRead: rec.LogRead, StoresOnly: r.StoresOnly, Hosts: rec.hosts, Stop: rec.stop}
-		if r.StoresOnly && terms.Hosts == nil {
-			terms.Hosts = &fanouttest.Hosts{}
-		}
+		terms := fanouttest.Terms{Apart: apart, NoClocks: r.Servers.lacksClocks() != "", OneLeader: r.Servers.Leads.oneLeader(), LogRead: rec.LogRead, Hosts: rec.hosts, Stop: rec.stop}
 		if r.Signal != nil {
 			terms.ByHand = r.Signal.At
 		}
@@ -172,7 +179,13 @@ func (rec *Record) Judge(processes []string, dir string) (string, error) {
 		if stop := r.Judged.Stop; stop != nil {
 			r.Judged.Stop = &fanouttest.ServerStop{Server: stop.Server, At: stop.At, Back: stop.Back}
 		}
-		r.Judged = fanouttest.Judged{Copies: r.Judged.Copies, Lead: r.Judged.Lead, Lost: r.Judged.Lost, EndedBefore: r.Judged.EndedBefore, OfOthers: r.Judged.OfOthers, Away: r.Judged.Away, Lists: r.Judged.Lists, Hosts: r.Judged.Hosts, Stop: r.Judged.Stop, Messages: r.Judged.Messages, Sent: fanouttest.Lateness{Copies: r.Judged.Sent.Copies}, Logged: fanouttest.Lateness{Copies: r.Judged.Logged.Copies}}
+		if t := r.Judged.HostTimes; t != nil {
+			r.Judged.HostTimes = &fanouttest.HostTimes{Lateness: fanouttest.Lateness{Sessions: t.Sessions, Copies: t.Copies}, Never: t.Never, NotThere: t.NotThere, Behind: t.Behind}
+		}
+		if b := r.Judged.Returns; b != nil {
+			r.Judged.Returns = &fanouttest.Returns{Sessions: b.Sessions, Never: b.Never, NotBack: b.NotBack, NotAway: b.NotAway, Early: b.Early}
+		}
+		r.Judged = fanouttest.Judged{Copies: r.Judged.Copies, Lead: r.Judged.Lead, Lost: r.Judged.Lost, EndedBefore: r.Judged.EndedBefore, OfOthers: r.Judged.OfOthers, Away: r.Judged.Away, Lists: r.Judged.Lists, KnownFault: r.Judged.KnownFault, Hosts: r.Judged.Hosts, HostTimes: r.Judged.HostTimes, Returns: r.Judged.Returns, Stop: r.Judged.Stop, Messages: r.Judged.Messages, Sent: fanouttest.Lateness{Copies: r.Judged.Sent.Copies}, Logged: fanouttest.Lateness{Copies: r.Judged.Logged.Copies}}
 	}
 	if rec.Loaded != nil && !r.StoresOnly {
 		from, to := r.Run.Started, r.Run.Started.Add(time.Duration(r.Run.Seconds*float64(time.Second)))
@@ -325,9 +338,9 @@ func writeTimes(dir string, w *fanouttest.Window, l *fanouttest.Loaded, run fano
 		return 0
 	}
 	err := writePacked(filepath.Join(dir, "copies.tsv.gz"), func(w io.Writer) {
-		fmt.Fprintln(w, "session\tslice\tmailbox_seq\tlog_seq\tmessage_stored_ns\tcopy_stored_ns\tlead\tflooded\tleft_out\tomitted\theld\tbehind_quiet_when_stored\tbehind_quiet_when_had\tsent_ns\tanswered_ns\tquiet\tready_ns\thost_ns")
+		fmt.Fprintln(w, "session\tslice\tmailbox_seq\tlog_seq\tmessage_stored_ns\tcopy_stored_ns\tlead\tflooded\tleft_out\tomitted\theld\tbehind_quiet_when_stored\tbehind_quiet_when_had\tsent_ns\tanswered_ns\tquiet\tready_ns\thost_ns\twaited")
 		for _, c := range copies {
-			fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", c.Session, c.Slice, c.Seq, c.LogSeq, c.LogTime, c.StoredAt, flag(c.Lead), flag(c.Flooded), flag(c.LeftOut), flag(c.Omitted), flag(c.Held), flag(c.BehindQuiet[slices.Index(fanouttest.BehindReadings[:], fanouttest.WhenStored)]), flag(c.BehindQuiet[slices.Index(fanouttest.BehindReadings[:], fanouttest.WhenHad)]), c.WrittenAt, c.AnsweredAt, flag(c.Quiet), c.ReadyAt, c.HostAt)
+			fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", c.Session, c.Slice, c.Seq, c.LogSeq, c.LogTime, c.StoredAt, flag(c.Lead), flag(c.Flooded), flag(c.LeftOut), flag(c.Omitted), flag(c.Held), flag(c.BehindQuiet[slices.Index(fanouttest.BehindReadings[:], fanouttest.WhenStored)]), flag(c.BehindQuiet[slices.Index(fanouttest.BehindReadings[:], fanouttest.WhenHad)]), c.WrittenAt, c.AnsweredAt, flag(c.Quiet), c.ReadyAt, c.HostAt, flag(c.Waited))
 		}
 	})
 	if err != nil {

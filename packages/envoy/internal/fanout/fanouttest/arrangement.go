@@ -1,6 +1,7 @@
 package fanouttest
 
 import (
+	"cmp"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -202,12 +203,16 @@ type Window struct {
 	Away                          Away
 
 	written, listSeqs []uint64
+	subjects          []string
+	marks             map[string]map[uint64]listMark
+	newcomers         map[string]newcomer
 }
 
 // EndedBefore is the direct mail that the day owes a session after its own end and a load owes nobody: the own
 // end came before the load's first entry, and there is no list between the own end and the message. So where the
-// message stands in the load's log, nothing has told the replica of the session. Messages counts one set, and
-// Copies all of them.
+// message stands in the load's log, nothing has told the replica of the session. Beside services a later list of the
+// load brings the session that mail (ListsStood), and As leaves it out here, for each set by itself. Messages counts
+// one set, and Copies all of them.
 type EndedBefore struct {
 	Messages int64             `json:"messages"`
 	Copies   int64             `json:"copies"`
@@ -400,14 +405,27 @@ func (w *Window) As(l *Loaded) *Window {
 	for i := copy(as.written, l.Seqs); i < len(as.written); i++ {
 		as.written[i] = math.MaxUint64 - uint64(len(as.written)-1-i)
 	}
-	day := map[uint64]int{}
-	as.EndedBefore.Mail = slices.Clone(w.EndedBefore.Mail)
-	for i, mail := range as.EndedBefore.Mail {
-		day[mail.Message] = i
+	as.byLog(l.FirstLists)
+	left := map[uint64]EndedBeforeMail{}
+	for _, mail := range w.EndedBefore.Mail {
+		left[mail.Message] = mail
 	}
+	as.EndedBefore = EndedBefore{}
 	as.each(func(r WindowRecord, at []uint64) {
-		if i, ok := day[r.Message.Seq]; ok {
-			as.EndedBefore.Mail[i].LogFirst, as.EndedBefore.Mail[i].LogLast = at[0], at[len(at)-1]
+		mail, isLeft := left[r.Message.Seq]
+		if !isLeft {
+			return
+		}
+		mail.LogFirst, mail.LogLast = 0, 0
+		for set, seq := range at {
+			if mark := as.marks[SetName(mail.Session, set, len(at))][seq]; mark != markGained && mark != markWaited {
+				as.EndedBefore.Copies++
+				mail.LogFirst, mail.LogLast = cmp.Or(mail.LogFirst, seq), seq
+			}
+		}
+		if mail.LogFirst != 0 {
+			as.EndedBefore.Messages++
+			as.EndedBefore.Mail = append(as.EndedBefore.Mail, mail)
 		}
 	})
 	return &as

@@ -2,6 +2,7 @@ package fanouttest
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -208,7 +209,7 @@ func TestAListCountsFromItsPlaceInTheLog(t *testing.T) {
 			for i := range 6 {
 				l.Seqs, l.Sent, l.Blocked = append(l.Seqs, uint64(110+10*i), uint64(111+10*i)), append(l.Sent, at(uint64(110+10*i)).Sub(began).Nanoseconds()), append(l.Blocked, 0)
 			}
-			judged, _ := Judge(w, l, run, stored, nil, Terms{StoresOnly: true})
+			judged, _ := Judge(w, l, run, stored, nil, Terms{})
 			judged.Lists.LatestSeconds = math.Round(10*judged.Lists.LatestSeconds) / 10
 			if judged.Lists != c.lists || !slices.Equal(judged.missed(), c.missed) {
 				t.Errorf("the lists are %+v and missed is %q; want %+v and %q", judged.Lists, judged.missed(), c.lists, c.missed)
@@ -220,4 +221,149 @@ func TestAListCountsFromItsPlaceInTheLog(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestASessionIsOwedItsOwnMailThatWaitedForItsFirstList(t *testing.T) {
+	const own, subagents, topic, came = "notifications.agent.comes", "notifications.agent.subagent~Y29tZXM~worker", issueTopic + "DEMO.DEMO-1.comment.created", 165
+	began := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	at := func(seq uint64) time.Time { return began.Add(time.Duration(seq-105) * 100 * time.Millisecond) }
+	entry := func(seq uint64, topics ...string) route.ListEntry {
+		return route.ListEntry{Kind: route.EntryList, Seq: seq, StoredAt: at(seq).UnixNano(), Topics: topics}
+	}
+	withTopic := entry(came, issueTopic+"DEMO.>")
+	for _, c := range []struct {
+		name                   string
+		comes, stays           []uint64
+		subjects               map[uint64]string
+		first                  route.ListEntry
+		gap                    string
+		wrongRights, noEntries bool
+		missed                 []string
+		explained              uint64
+		gaps, waited           int64
+		late                   bool
+	}{
+		{name: "each copy", comes: []uint64{110, 160, 170, 180}, waited: 3},
+		{name: "one that waited is lost", comes: []uint64{160, 170, 180}, waited: 3, missed: []string{"1 of 8 copies were not stored"}},
+		{name: "one that waited comes twice", comes: []uint64{110, 110, 160, 170, 180}, waited: 3, missed: []string{"1 of 8 copies were stored twice"}},
+		{name: "one that waited comes out of order", comes: []uint64{160, 110, 170, 180}, waited: 3, missed: []string{"1 of 8 copies were stored out of order"}},
+		{name: "one that waited for another session", comes: []uint64{110, 160, 170, 180}, stays: []uint64{110}, waited: 3, missed: []string{"1 of 9 stored copies are owed to nobody"}},
+		{name: "one to its subagent, from before its list", comes: []uint64{110, 120, 160, 170, 180}, waited: 3, explained: 120},
+		{name: "one on its topic, from before its list", comes: []uint64{110, 150, 160, 170, 180}, waited: 3, explained: 150},
+		{name: "one on a topic that its first entry lacks", comes: []uint64{110, 150, 160, 170, 180}, first: entry(came), waited: 3, missed: []string{"1 of 9 stored copies are owed to nobody"}},
+		{name: "one on its topic, from before its first direct mail", comes: []uint64{110, 120, 160, 170, 180}, subjects: map[uint64]string{110: topic, 120: own}, waited: 3, missed: []string{"1 of 9 stored copies are owed to nobody"}},
+		{name: "one to its subagent, under other rights", comes: []uint64{110, 120, 160, 170, 180}, wrongRights: true, waited: 3, missed: []string{"1 of 9 stored copies are owed to nobody"}},
+		{name: "one to its subagent twice", comes: []uint64{110, 120, 120, 160, 170, 180}, waited: 3, explained: 120, missed: []string{"1 of 8 copies were stored twice"}},
+		{name: "one to its subagent out of order", comes: []uint64{110, 160, 120, 170, 180}, waited: 3, explained: 120, missed: []string{"1 of 8 copies were stored out of order"}},
+		{name: "a gap for its subagents' mail", comes: []uint64{0, 110, 160, 170, 180}, gap: native.FanoutGapSubagentMailBeforeList, waited: 3, gaps: 1},
+		{name: "a second gap for its subagents' mail", comes: []uint64{0, 0, 110, 160, 170, 180}, gap: native.FanoutGapSubagentMailBeforeList, waited: 3, gaps: 1, missed: []string{"1 of 9 stored copies are owed to nobody"}},
+		{name: "a gap for its subagents' mail, which has only some after its list", comes: []uint64{0, 110, 160, 170, 180}, subjects: map[uint64]string{120: "notifications.agent.elsewhere", 180: subagents}, gap: native.FanoutGapSubagentMailBeforeList, waited: 3, missed: []string{"1 of 9 stored copies are owed to nobody"}},
+		{name: "another gap", comes: []uint64{0, 110, 160, 170, 180}, gap: native.FanoutGapRowLost, waited: 3, missed: []string{"1 of 9 stored copies are owed to nobody"}},
+		{name: "a gap whose reason the record lacks", comes: []uint64{0, 110, 160, 170, 180}, waited: 3, missed: []string{"1 of 9 stored copies are owed to nobody"}},
+		{name: "one from after a first entry that lacks the topic", comes: []uint64{110, 160, 170, 180}, first: entry(155), waited: 2, late: true},
+		{name: "each copy, in a record without the lists' entries", comes: []uint64{110, 160, 170, 180}, noEntries: true, waited: 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			message := func(seq uint64, subject string, to ...int32) ReplayRecord {
+				return messageAt(seq, time.Duration(seq)*time.Second, cmp.Or(c.subjects[100+10*seq], subject), to...)
+			}
+			w := readWindow(t, replayOf(t, []string{"comes", "returns", "stays"},
+				listAt(0, "returns", ListKind), listAt(0, "stays", ListKind, issueTopic+"DEMO.>"), listAt(100*time.Millisecond, "returns", OwnEndKind),
+				message(1, own), message(2, subagents), message(3, "notifications.agent.returns", 1), message(4, topic, 2),
+				listAt(4200*time.Millisecond, "comes", ListKind, issueTopic+"DEMO.>"), listAt(4200*time.Millisecond, "returns", ListKind),
+				message(5, topic, 0, 2), message(6, own, 0), message(7, topic, 0, 2), message(8, own, 0),
+			), Arrangement{Name: "test", From: 500 * time.Millisecond, Span: time.Minute, Sets: 1, Paced: true, NoConditions: true, JudgeQuiet: true, Bars: CopyBars})
+			if c.first.Seq == 0 {
+				c.first = withTopic
+			}
+			l := &Loaded{Shared: true, ListSeqs: []uint64{came, came + 1}, FirstSeq: 110, LastSeq: 180, Messages: 8, Began: began, Ended: at(180), Whole: true}
+			if !c.noEntries {
+				l.FirstLists = map[string]route.ListEntry{"comes": c.first, "returns": entry(came + 1)}
+			}
+			run := ReplicaRun{Started: began, TimesFrom: l.FirstSeq}
+			for seq := l.FirstSeq; seq <= l.LastSeq; seq++ {
+				if run.LogTimes = append(run.LogTimes, at(seq).Sub(began).Nanoseconds()); seq%10 == 0 {
+					l.Seqs, l.Sent, l.Blocked = append(l.Seqs, seq), append(l.Sent, at(seq).Sub(began).Nanoseconds()), append(l.Blocked, 0)
+				}
+			}
+			var stored []StoredCopy
+			hosts := &Hosts{signIns: map[string][]signIn{}, got: map[string][]hosted{}, returns: map[string][]int64{}}
+			for session, of := range map[string][]uint64{"comes": c.comes, "returns": {130}, "stays": append(c.stays, 140, 150, 170)} {
+				in, from := began.Add(-time.Hour), uint64(0)
+				if session != "stays" {
+					in, from = at(came-10), came+20
+				}
+				hosts.signIns[session] = []signIn{{in.UnixNano(), FixtureContext(session)}}
+				for _, seq := range of {
+					s := StoredCopy{Session: session, Context: FixtureContext(session), Seq: uint64(len(stored) + 1), Kind: native.SessionMailCopyKindMessage, LogSeq: seq, StoredAt: at(max(seq, from)).Add(time.Duration(seq) * time.Millisecond).UnixNano()}
+					if seq == 0 {
+						s.Kind, s.Reason = native.SessionLiveGap, c.gap
+					} else {
+						s.LogTime = at(seq).UnixNano()
+						hosts.got[session] = append(hosts.got[session], hosted{seq, s.StoredAt + 1e6})
+					}
+					if c.wrongRights && seq == 120 {
+						s.Context = FixtureContext("another")
+					}
+					stored = append(stored, s)
+				}
+				slices.SortFunc(hosts.got[session], func(a, b hosted) int { return cmp.Compare(a.seq, b.seq) })
+			}
+			judged, _ := Judge(w, l, run, stored, nil, Terms{Hosts: hosts})
+			if !c.late && !slices.Equal(judged.missed(), c.missed) {
+				t.Errorf("missed is %q; want %q", judged.missed(), c.missed)
+			}
+			if c.late && (len(judged.Lost) != 0 || judged.HostTimes.Late != 1 || !slices.ContainsFunc(judged.Failures, func(failure string) bool {
+				return strings.Contains(failure, "stored 1 of 3 judged copies more than 2s")
+			})) {
+				t.Errorf("missed is %q, and %d copies were late at their hosts; want one late copy of three, there and in its mailbox", judged.missed(), judged.HostTimes.Late)
+			}
+			judged.Lists.LatestSeconds = math.Round(10*judged.Lists.LatestSeconds) / 10
+			if want := (ListsStood{Changes: 2, LatestSeconds: 2.4, Dropped: 1, Waited: c.waited}); judged.Lists != want || judged.EndedBefore.Messages != 0 {
+				t.Errorf("the lists are %+v, and %d messages are left out; want %+v and none", judged.Lists, judged.EndedBefore.Messages, want)
+			}
+			copies, number := int64(0), "a gap"
+			if c.explained != 0 {
+				copies, number = 1, fmt.Sprintf("the copy of %d", c.explained)
+			}
+			if fault := judged.KnownFault; fault.Copies != copies || fault.Gaps != c.gaps || int64(len(fault.Examples)) != copies+c.gaps || slices.ContainsFunc(fault.Examples, func(example string) bool {
+				return !strings.HasPrefix(example, "comes of slice ") || !strings.Contains(example, number)
+			}) {
+				t.Errorf("of the known fault are %+v; want %d copies and %d gaps, each of them named with %q of comes", fault, copies, c.gaps, number)
+			}
+			stopped, _ := Judge(w, l, run, stored, nil, Terms{Hosts: hosts, ByHand: at(230)})
+			timed, upToStop := int64(0), int64(0)
+			for i := range judged.Slices {
+				timed, upToStop = timed+judged.Slices[i].Whole.Copies, upToStop+stopped.Slices[i].UpToStop.Copies
+			}
+			if want := 8 - c.waited; timed != want || judged.HostTimes.Copies != want || upToStop != want {
+				t.Errorf("the times count %d copies, those at the hosts %d, and those up to a stop %d; want %d, which waited for no session", timed, judged.HostTimes.Copies, upToStop, want)
+			}
+			var waited WaitedTimes
+			if judged.WaitedTimes != nil {
+				waited = *judged.WaitedTimes
+				for _, seconds := range []*float64{&waited.Median, &waited.P99, &waited.Most} {
+					*seconds = math.Round(1000**seconds) / 1000
+				}
+			}
+			switch {
+			case c.noEntries && waited != WaitedTimes{Unknown: 3}:
+				t.Errorf("the times of the mail that waited are %+v; want those of three copies unknown", waited)
+			case c.name == "each copy" && waited != WaitedTimes{Copies: 3, Median: 2.11, P99: 2.16, Most: 2.16, Session: "comes", LogSeq: 160}:
+				t.Errorf("the times of the mail that waited are %+v; want three from the first entry on, the longest 2.16 s for comes's 160", waited)
+			}
+		})
+	}
+	t.Run("a session that had its list all along", func(t *testing.T) {
+		w := readWindow(t, replayOf(t, []string{"stays"}, listAt(0, "stays", ListKind), messageAt(1, time.Second, "notifications.agent.stays", 0), listAt(2*time.Second, "stays", ListKind, issueTopic+"DEMO.>")),
+			Arrangement{Name: "test", From: 500 * time.Millisecond, Span: time.Minute, Sets: 1, Paced: true, JudgeQuiet: true, Bars: CopyBars})
+		l := &Loaded{Shared: true, ListSeqs: []uint64{came}, FirstLists: map[string]route.ListEntry{"stays": withTopic}, FirstSeq: 150, LastSeq: 150, Messages: 1, Seqs: []uint64{150}, Sent: []int64{0}, Blocked: []int64{0}, Began: began, Ended: began, Whole: true}
+		stored := []StoredCopy{{Session: "stays", Context: FixtureContext("stays"), Seq: 1, Kind: native.SessionMailCopyKindMessage, LogSeq: 150, LogTime: began.UnixNano(), StoredAt: began.Add(6 * time.Second).UnixNano()}}
+		judged, copies := Judge(w, l, ReplicaRun{Started: began, TimesFrom: 150, LogTimes: []int64{0}}, stored, nil, Terms{})
+		if judged.Lists.Waited != 0 || len(copies) != 1 || copies[0].Waited || !slices.ContainsFunc(judged.Failures, func(failure string) bool {
+			return strings.Contains(failure, "stored 1 of 1 judged copies more than 2s")
+		}) {
+			t.Errorf("its direct mail from before a change of its topics: the lists are %+v, the copies %+v, missed is %q; want one late copy, which did not wait", judged.Lists, copies, judged.missed())
+		}
+	})
 }

@@ -1,10 +1,10 @@
 diff --git a/packages/envoy/internal/fanout/fanouttest/measure.go b/packages/envoy/internal/fanout/fanouttest/measure.go
 --- a/packages/envoy/internal/fanout/fanouttest/measure.go
 +++ b/packages/envoy/internal/fanout/fanouttest/measure.go
-@@ -672,7 +672,7 @@
+@@ -742,7 +742,7 @@
  			of.Stored++
  			seen[c.LogSeq], newest = true, max(newest, c.LogSeq)
- 			judgedCopy := JudgedCopy{StoredCopy: c, Slice: slice, SentAt: j.sent[c.LogSeq], ReadyAt: j.ready[c.LogSeq], Lead: c.LogSeq < j.first, Flooded: flooded[session],
+ 			judgedCopy := JudgedCopy{StoredCopy: c, Slice: slice, SentAt: j.sent[c.LogSeq], ReadyAt: j.ready[c.LogSeq], Lead: c.LogSeq < j.first, Flooded: flooded[session], Waited: marks[c.LogSeq] == markWaited,
 -				Quiet: owed.rested[c.LogSeq], LeftOut: !a.JudgeQuiet && owed.rested[c.LogSeq], Omitted: !a.JudgeQuiet && owed.omitted[c.LogSeq], HadAt: j.hadAt(slice, c.LogSeq)}
 +				Quiet: !a.JudgeQuiet && owed.rested[c.LogSeq], LeftOut: !a.JudgeQuiet && owed.rested[c.LogSeq], Omitted: !a.JudgeQuiet && owed.omitted[c.LogSeq], HadAt: j.hadAt(slice, c.LogSeq)}
  			if write, ok := j.writes[copyKey{session, c.LogSeq}]; ok {

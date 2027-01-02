@@ -44,7 +44,6 @@ type Hosts struct {
 	returns map[string][]int64
 }
 
-// hosted is a message, by its number in the log, and when the session's host got it.
 type hosted struct {
 	seq uint64
 	at  int64
@@ -103,7 +102,6 @@ func ReadHosts(dirs []string) (*Hosts, error) {
 	return h, nil
 }
 
-// readTable gives take the values under names of each line of the table at path, whose first line names its columns.
 func readTable(path string, names []string, take func(row []string) error) error {
 	file, err := os.Open(path)
 	if err != nil {
@@ -159,7 +157,6 @@ func (h *Hosts) ownContext(c StoredCopy) (own, known bool) {
 	return own, len(signIns) > 0
 }
 
-// hadAt is when the session's host first got the copy's message, and 0 where it never did.
 func (h *Hosts) hadAt(c StoredCopy) int64 {
 	got := h.got[c.Session]
 	if i, isHad := slices.BinarySearchFunc(got, c.LogSeq, func(m hosted, seq uint64) int { return cmp.Compare(m.seq, seq) }); isHad {
@@ -185,8 +182,8 @@ type HostsJudged struct {
 // HostTimes are how long the window's messages took from when the log stored each to when its session's host had it,
 // for the sessions that were there: signed in when the log stored the message, and by the day's lists still there
 // CopyWithin later. Never are those of its Late copies that no host got, so Median, P99 and Most are without them.
-// NotThere are the copies of sessions that were not there, and Behind those of sessions that still got mail from
-// before their sign-in.
+// NotThere are the copies of sessions that were not there, or had no list yet (ListsStood.Waited), and Behind those of
+// sessions that still got mail from before their sign-in.
 type HostTimes struct {
 	Lateness
 	Never    int64 `json:"never"`
@@ -212,8 +209,6 @@ type Returns struct {
 
 const hostExamples = 20
 
-// stay is a time in which a session was there by the day's lists, in the play's time. It signed in for it at in,
-// which is never where it did not, and had the mail from before that by current, at most ReturnWithin later.
 type stay struct{ from, to, in, current int64 }
 
 const never = math.MaxInt64
@@ -264,10 +259,9 @@ func (h *Hosts) signedIn(session string, stays []stay, copies []*JudgedCopy) {
 	}
 }
 
-// judgeHosts judges by the driver's record which copies reached their host, and how long that took.
 func (j *judge) judgeHosts() {
 	h := j.terms.Hosts
-	if h == nil || h.got == nil {
+	if h == nil {
 		return
 	}
 	copies, hosts, soonest := map[string][]*JudgedCopy{}, &j.out.Hosts, math.Inf(1)
@@ -310,7 +304,7 @@ func (j *judge) judgeHosts() {
 			returns.NotBack++
 		case hasAll:
 			after = append(after, seconds)
-			if seconds-ReturnWithin.Seconds() > -j.hostSlack().Seconds() {
+			if isLate(seconds, ReturnWithin, j.hostSlack()) {
 				returns.example("%s had all its mail after %.1f s", session, seconds)
 			}
 		default:
@@ -332,13 +326,11 @@ func (j *judge) judgeHosts() {
 	sessions := times.Sessions
 	times.Lateness = latenessOf(took, CopyWithin, j.hostSlack())
 	times.Sessions, times.Copies, times.Late = sessions, times.Copies+times.Never, times.Late+times.Never
-	bars := j.w.Arrangement.Bars
-	if j.out.HostTimes = times; (bars == CopyBars || bars == BurstBars) && times.Share() > LateShare {
+	if j.out.HostTimes = times; j.w.Arrangement.Bars == CopyBars && times.Share() > LateShare {
 		j.out.Failures = append(j.out.Failures, fmt.Sprintf("%d of %d copies were not at their host within %s of when the log stored their messages, though their session was there, want at most %.0f%%", times.Late, times.Copies, CopyWithin, 100*LateShare))
 	}
 }
 
-// hostSlack is how much the clocks count against a time that a server's clock began and the driver's ended.
 func (j *judge) hostSlack() time.Duration {
 	if j.out.Hosts.OtherClock {
 		return -noClocks
@@ -361,16 +353,15 @@ func (j *judge) reached(copies []*JudgedCopy, gone func(*JudgedCopy) bool) {
 	}
 }
 
-// hostTimes counts the window's copies of one session in times, and gives the seconds of those that count and came.
 func (j *judge) hostTimes(times *HostTimes, stays []stay, copies []*JudgedCopy) (took []float64) {
 	counted := false
 	for _, c := range copies {
-		if c.Lead || j.outside(*c) {
+		if c.Lead {
 			continue
 		}
 		at := slices.IndexFunc(stays, func(s stay) bool { return s.in <= c.LogTime && c.LogTime+CopyWithin.Nanoseconds() < s.to })
 		switch {
-		case at < 0:
+		case at < 0 || c.Waited:
 			times.NotThere++
 			continue
 		case c.LogTime < stays[at].current:
@@ -403,8 +394,6 @@ func (h *Hosts) returnFrom(session string, from int64) (at int64, isBack bool) {
 	return h.returns[session][i], true
 }
 
-// sinceReturn is how long after its return at back, or after the store of the last of them, a session had all the
-// copies whose messages the log held at its return.
 func sinceReturn(copies []*JudgedCopy, back int64) (seconds float64, hasAll bool) {
 	from, had := back, back
 	for _, c := range copies {

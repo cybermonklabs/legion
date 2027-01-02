@@ -249,6 +249,12 @@ func TestReadWindowOwesDirectMailToEachSessionButOneWhoseOwnEndCameBeforeTheLoad
 			if !reflect.DeepEqual(w.EndedBefore, want) {
 				t.Errorf("left out: %+v, want %+v", w.EndedBefore, want)
 			}
+			if c.left && later < len(c.entries) {
+				beside := w.As(&Loaded{Shared: true, Seqs: []uint64{21, 22, 23}, ListSeqs: []uint64{0, 31, 0}})
+				if want := (EndedBefore{Messages: 1, Copies: 2, Mail: []EndedBeforeMail{{Message: day, Session: "gone", LogFirst: 21, LogLast: 23}}}); !reflect.DeepEqual(beside.EndedBefore, want) {
+					t.Errorf("left out beside services, where the second of three sets got its list: %+v, want %+v", beside.EndedBefore, want)
+				}
+			}
 		})
 	}
 }
@@ -299,6 +305,15 @@ func TestALoadWhoseSessionsAreAwayIsOwedByTheListsAtItsStart(t *testing.T) {
 	if w, err = ReadWindow(replayOf(t, []string{"stays", "changes", "ends", "comes", "returns"}, records...), a); err != nil || w.Lists != 4 || w.Away != (Away{}) || !slices.Equal(w.Records[len(w.Records)-1].Message.To, []int32{4}) {
 		t.Errorf("with its sessions there: %v, %+v; want the day's own four lists and recipients", err, w)
 	}
+}
+
+func readWindow(t *testing.T, staged *bytes.Buffer, a Arrangement) *Window {
+	t.Helper()
+	w, err := ReadWindow(staged, a)
+	if err != nil {
+		t.Fatalf("ReadWindow: %v", err)
+	}
+	return w
 }
 
 func replayOf(t *testing.T, sessions []string, records ...ReplayRecord) *bytes.Buffer {

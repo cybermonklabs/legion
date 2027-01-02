@@ -21,6 +21,15 @@ const (
 	listsWithin  = 10 * time.Second
 )
 
+// TakeoverWithin is the longest that a slice may take to go on in another process once its own has ended. It is what
+// fan-out is held to, and not how long a takeover took when one was timed.
+const TakeoverWithin = 15 * time.Second
+
+// SecondWithin is how long a play waits for a second copy after the owed ones: where their slice is taken just then, as
+// late as it may be, the process that takes it has CopyWithin for its copies, as any other has. It is no bound on when
+// one can come, since a write of the slice's former owner can land much later.
+const SecondWithin = TakeoverWithin + CopyWithin
+
 // Beside are the log and the mailboxes of services that run already. Others write to both, and entries of both
 // can have gone, so nothing is read from how many they hold.
 type Beside struct {
@@ -68,54 +77,69 @@ type StoredList struct {
 	Body     []byte      `json:"body"`
 }
 
-// ListsAt finds where the day's list changes of w stand in the log after a load that began at began, for
-// Loaded.ListSeqs, and how many of them have no entry among entries, which are in the log's order. decoder reads them.
-func (w *Window) ListsAt(decoder route.ListDecoder, began time.Time, entries []StoredList) (seqs []uint64, absent int, err error) {
-	by := map[string][]route.ListEntry{}
+// FindLists notes in l, a load of w, where the day's list changes stand in the log, and each session's first entry
+// there. It says how many changes have none among entries, which are those of the load in the log's order. decoder
+// reads them.
+func (w *Window) FindLists(l *Loaded, decoder route.ListDecoder, entries []StoredList) (absent int, err error) {
+	by, firsts := map[string][]route.ListEntry{}, map[string]route.ListEntry{}
 	for _, entry := range entries {
 		list, err := decoder.DecodeList(entry.Subject, entry.Header, entry.Body)
 		if err != nil {
-			return nil, 0, fmt.Errorf("read the list at %d of the log: %w", entry.Seq, err)
+			return 0, fmt.Errorf("read the list at %d of the log: %w", entry.Seq, err)
 		}
 		list.Seq, list.StoredAt = entry.Seq, entry.StoredAt
+		if _, again := firsts[list.Session]; !again {
+			firsts[list.Session] = list
+		}
 		by[list.Session] = append(by[list.Session], list)
 	}
-	return w.stood(began, by)
+	seqs, absent, err := w.stood(l.Began, by)
+	if err == nil {
+		l.ListSeqs, l.FirstLists = seqs, firsts
+	}
+	return absent, err
 }
 
-// ListsStood finds where the day's list changes of w came into the log past the number after, in a load that began at
-// began, for Loaded.ListSeqs, and gives the entries that it found there. decoder reads them. It waits up to
-// listsWithin for those of changes at the load's end.
-func (b *Beside) ListsStood(ctx context.Context, decoder route.ListDecoder, w *Window, began time.Time, after uint64) ([]uint64, []StoredList, error) {
+// ListsStood is FindLists by the entries that came into the log past the number after, which it gives. It reads on for
+// a while, for those of changes at the load's end, and where that fails it keeps what it has beside the error.
+func (b *Beside) ListsStood(ctx context.Context, decoder route.ListDecoder, w *Window, l *Loaded, after uint64) (stored []StoredList, err error) {
 	if len(w.listChanges()) == 0 {
-		return nil, nil, nil
+		return nil, nil
 	}
 	for until := time.Now().Add(listsWithin); ; {
-		info, err := b.log.state(ctx)
-		if err != nil {
-			return nil, nil, err
+		info, readErr := b.log.state(ctx)
+		if readErr == nil {
+			readErr = b.log.eachEntry(ctx, native.SessionListPrefix+">", false, after+1, info.State.LastSeq, func(entry jetstream.Msg, meta *jetstream.MsgMetadata) error {
+				after = meta.Sequence.Stream
+				stored = append(stored, StoredList{Seq: after, Subject: entry.Subject(), StoredAt: meta.Timestamp.UnixNano(), Header: entry.Headers(), Body: entry.Data()})
+				return nil
+			})
 		}
-		var stored []StoredList
-		readErr := b.log.eachEntry(ctx, jetstream.OrderedConsumerConfig{FilterSubjects: []string{native.SessionListPrefix + ">"}}, after+1, info.State.LastSeq, func(entry jetstream.Msg, meta *jetstream.MsgMetadata) error {
-			stored = append(stored, StoredList{Seq: meta.Sequence.Stream, Subject: entry.Subject(), StoredAt: meta.Timestamp.UnixNano(), Header: entry.Headers(), Body: entry.Data()})
-			return nil
-		})
-		seqs, absent, err := w.ListsAt(decoder, began, stored)
+		absent, err := w.FindLists(l, decoder, stored)
 		if err = errors.Join(readErr, err); err != nil || absent == 0 || time.Now().After(until) {
-			return seqs, stored, err
+			return stored, err
 		}
 		select {
 		case <-time.After(copiesPoll):
 		case <-ctx.Done():
-			return seqs, stored, ctx.Err()
+			return stored, ctx.Err()
 		}
 	}
 }
 
-// AwaitCopies reads the mailboxes past the number after. It returns CopyWithin after they hold each copy that l
-// owes, in which a second one would show, or once none of these came for LostAfter, or with what they hold at the
-// end of waiting. The time without a copy begins with the call, and not with the last message, so that fan-out
-// may start again after the load and write for longer than LostAfter.
+// CopiesPast reads what the mailboxes hold past the number after.
+func (b *Beside) CopiesPast(ctx context.Context, after uint64) ([]StoredCopy, error) {
+	last, err := b.LastCopy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return readCopies(ctx, b.mailboxes, after, last)
+}
+
+// AwaitCopies reads the mailboxes past the number after. It returns CopyWithin after they hold each copy that l owes,
+// or once none of these came for LostAfter, or with what they hold at the end of waiting. A second copy can come
+// later still, and only CopiesPast then shows it. The time without a copy begins with the call, and not with the last
+// message, so that fan-out may start again after the load and write for longer than LostAfter.
 func (b *Beside) AwaitCopies(ctx, waiting context.Context, w *Window, l *Loaded, after uint64) ([]StoredCopy, error) {
 	owed, _ := owedTo(w.As(l))
 	missing, seen := 0, map[string][]bool{}
@@ -125,19 +149,14 @@ func (b *Beside) AwaitCopies(ctx, waiting context.Context, w *Window, l *Loaded,
 	var copies []StoredCopy
 	came := time.Now()
 	for {
-		last, err := b.LastCopy(ctx)
-		var more []StoredCopy
-		if err == nil {
-			more, err = readCopies(ctx, b.mailboxes, after, last)
-		}
-		if err == nil {
-			copies, after = append(copies, more...), max(after, last)
-			for _, c := range more {
-				if o := owed[c.Session]; o != nil {
-					if i, isOwed := slices.BinarySearch(o.seqs, c.LogSeq); isOwed && !seen[c.Session][i] {
-						seen[c.Session][i], came = true, time.Now()
-						missing--
-					}
+		more, err := b.CopiesPast(ctx, after)
+		copies = append(copies, more...)
+		for _, c := range more {
+			after = c.Seq
+			if o := owed[c.Session]; o != nil {
+				if i, isOwed := slices.BinarySearch(o.seqs, c.LogSeq); isOwed && !seen[c.Session][i] {
+					seen[c.Session][i], came = true, time.Now()
+					missing--
 				}
 			}
 		}

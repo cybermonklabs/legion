@@ -12,18 +12,21 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/look"
+	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // StoredCopy is one entry of a session's mailbox: the context whose rights it was stored under, its number
-// there, and the number and time at which the log stored its message, which a gap can lack.
+// there, and the number and time at which the log stored its message, which a gap can lack. Reason is a gap's, and a
+// record from before the judge read it lacks it.
 type StoredCopy struct {
 	Session  string
 	Context  string
 	Seq      uint64
 	Kind     string
+	Reason   string `json:",omitempty"`
 	LogSeq   uint64
 	LogTime  int64
 	StoredAt int64
@@ -74,24 +77,41 @@ func readCopies(ctx context.Context, mailboxes readStream, after, last uint64) (
 		copies = append(copies, StoredCopy{Session: session, Context: context, Seq: meta.Sequence.Stream, Kind: header.Kind, LogSeq: header.LogSeq, LogTime: header.LogTime, StoredAt: meta.Timestamp.UnixNano()})
 		return nil
 	})
+	for i, c := range copies {
+		if c.Kind != native.SessionLiveGap {
+			continue
+		}
+		reason, gapErr := mailboxes.gapReason(ctx, c.Seq)
+		if gapErr != nil {
+			return copies[:i], errors.Join(err, fmt.Errorf("read the gap at %d of %s: %w", c.Seq, native.MailboxStream, gapErr))
+		}
+		copies[i].Reason = reason
+	}
 	return copies, err
 }
 
-// readStream is a stream to read from number to number. Its consumers stand on any of its servers, and one that lags
-// ends before the newest entries, so only the leader's word ends a read.
+func (s readStream) gapReason(ctx context.Context, seq uint64) (string, error) {
+	ctx, stop := context.WithTimeout(ctx, s.patience)
+	defer stop()
+	entry, err := untilAnswered(ctx, s.within, func(ctx context.Context) (route.Message, error) { return s.leader.Get(ctx, seq) })
+	if err != nil {
+		return "", err
+	}
+	gap, err := native.DecodeFanoutGap(entry.Data)
+	return gap.Reason, err
+}
+
 type readStream struct {
 	jetstream.Stream
-	leader *look.StreamLeader
-	within time.Duration
+	leader           *look.StreamLeader
+	within, patience time.Duration
 }
 
 func openRead(ctx context.Context, js jetstream.JetStream, name string) (readStream, error) {
 	stream, err := openStream(ctx, js, name)
-	return readStream{Stream: stream, leader: look.NewStreamLeader(js, name), within: js.Options().DefaultTimeout}, err
+	return readStream{Stream: stream, leader: look.NewStreamLeader(js, name), within: js.Options().DefaultTimeout, patience: answerWithin}, err
 }
 
-// ofLeader asks for the stream's state once. While the stream has no leader another of its servers answers, with its own
-// clock and with the entries that it has itself.
 func (s readStream) ofLeader(ctx context.Context) (*jetstream.StreamInfo, error) {
 	info, err := s.Info(ctx)
 	if err == nil {
@@ -100,47 +120,43 @@ func (s readStream) ofLeader(ctx context.Context) (*jetstream.StreamInfo, error)
 	return info, err
 }
 
-// state waits up to answerWithin for the leader's answer: a stream has none for some seconds after its server stopped, and
-// one lost answer must not cost a play.
 func (s readStream) state(ctx context.Context) (*jetstream.StreamInfo, error) {
-	ctx, stop := context.WithTimeout(ctx, answerWithin)
+	ctx, stop := context.WithTimeout(ctx, s.patience)
 	defer stop()
 	return untilAnswered(ctx, s.within, s.ofLeader)
 }
 
-// silentWithin is how long a server that gives entries may say nothing before the read takes its consumer for lost. A
-// consumer goes without a word with its server or its stream.
 const silentWithin = 4 * time.Second
 
 type takeEntry = func(jetstream.Msg, *jetstream.MsgMetadata) error
 
 func (s readStream) eachHeader(ctx context.Context, from, to uint64, take takeEntry) error {
-	return s.eachEntry(ctx, jetstream.OrderedConsumerConfig{HeadersOnly: true, FilterSubjects: []string{">"}}, from, to, take)
+	return s.eachEntry(ctx, ">", true, from, to, take)
 }
 
-// eachEntry gives take the entries under the one subject of of.FilterSubjects, each once. It reads on past a lost answer,
-// and ends with it where no entry came for answerWithin. By itself the client makes a lost consumer again for as long as
-// that fails, whatever ctx says, so each try here is one of the read's own.
-func (s readStream) eachEntry(ctx context.Context, of jetstream.OrderedConsumerConfig, from, to uint64, take takeEntry) error {
-	of.MaxResetAttempts = 1
+func (s readStream) eachEntry(ctx context.Context, subject string, headersOnly bool, from, to uint64, take takeEntry) error {
+	of := jetstream.OrderedConsumerConfig{FilterSubjects: []string{subject}, HeadersOnly: headersOnly, MaxResetAttempts: 1}
 	for came := time.Now(); from <= to; {
 		next, err := s.entriesOfOneServer(ctx, of, from, to, take)
 		if next > from {
 			came = time.Now()
 		}
 		if from = next; err == nil && from <= to {
-			if next, err = s.leader.Next(ctx, of.FilterSubjects[0], from); err == nil {
+			if next, err = s.leader.Next(ctx, subject, from); err == nil {
 				from = next
 			}
 		}
 		isLost := unanswered.Is(err) || errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
+		isOver := time.Since(came) > s.patience
 		switch {
 		case errors.Is(err, nats.ErrMsgNotFound):
 			return nil
-		case err != nil && (!isLost || time.Since(came) > answerWithin):
+		case err != nil && (!isLost || isOver):
 			return fmt.Errorf("read the entries of %s from %d on: %w", s.CachedInfo().Config.Name, from, err)
 		case from > to:
 			return nil
+		case isOver:
+			return fmt.Errorf("read the entries of %s: the stream's leader holds %d, and for %s no server gave it", s.CachedInfo().Config.Name, from, s.patience)
 		}
 		select {
 		case <-time.After(100 * time.Millisecond):
@@ -151,20 +167,25 @@ func (s readStream) eachEntry(ctx context.Context, of jetstream.OrderedConsumerC
 	return nil
 }
 
-// entriesOfOneServer reads until that server has nothing more, and returns the number after the last one it gave.
+func nextEntry(ctx context.Context, entries jetstream.MessagesContext) (jetstream.Msg, error) {
+	ctx, stop := context.WithTimeout(ctx, silentWithin)
+	defer stop()
+	return entries.Next(jetstream.NextContext(ctx))
+}
+
 func (s readStream) entriesOfOneServer(ctx context.Context, of jetstream.OrderedConsumerConfig, from, to uint64, take takeEntry) (uint64, error) {
 	of.DeliverPolicy, of.OptStartSeq = jetstream.DeliverByStartSequencePolicy, from
 	consumer, err := unanswered.Ask(ctx, s.within, func(ctx context.Context) (jetstream.Consumer, error) { return s.OrderedConsumer(ctx, of) })
 	if err != nil || consumer.CachedInfo().NumPending == 0 {
 		return from, err
 	}
-	entries, err := consumer.Messages(jetstream.PullHeartbeat(silentWithin / 2))
+	entries, err := consumer.Messages()
 	if err != nil {
 		return from, err
 	}
 	defer entries.Stop()
 	for from <= to {
-		entry, err := entries.Next(jetstream.NextContext(ctx))
+		entry, err := nextEntry(ctx, entries)
 		if err != nil {
 			return from, err
 		}
