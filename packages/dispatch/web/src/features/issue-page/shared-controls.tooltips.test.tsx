@@ -434,7 +434,7 @@ const MOUNTS: readonly Mount[] = [
         within(view.container).getByRole("button", { name: "Copy issue key CORE-1" })
       );
       await within(view.container).findByText("Copied");
-      await within(view.container).findByText(/Copy failed/);
+      await within(view.container).findByText(/Copy failed -/);
     },
   },
   {
@@ -1786,7 +1786,6 @@ test("inside NoTooltips every shared control keeps an accessible name", async ()
         for (const element of scope.queryAllByRole(role)) {
           if (!drawn.has(element)) continue;
           if (role === "status" && element.childNodes.length === 0) continue;
-          if (role === "status" && element.hasAttribute("data-copy-status")) continue;
           read.set(role, (read.get(role) ?? 0) + 1);
           if (!named.has(element)) unnamed.push(`${mount.name}: ${role} ${element.outerHTML}`);
         }

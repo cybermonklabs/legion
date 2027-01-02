@@ -25,7 +25,7 @@ import { heldPress } from "./held-press";
 import type { MenuEntry } from "./MoreMenuBody";
 import { usePanelParts } from "./panel-parts-store";
 import { bringAnchorIntoSight } from "./panel-room";
-import { useTooltips } from "./tooltips";
+import { PagePalette, useTooltips } from "./tooltips";
 import { WaitingPanel } from "./WaitingPanel";
 
 const LABEL = "More";
@@ -141,8 +141,10 @@ export function MoreMenu({
               >
                 {words(action)}
               </MoreMenuItem>
-              {copied === undefined ? null : (
-                <CopyResult {...copied} className="block max-w-64 px-2 wrap-anywhere" marked />
+              {copied?.status !== "failed" ? null : (
+                <PagePalette>
+                  <CopyResult className="block max-w-64 px-2 wrap-anywhere" state={copied} />
+                </PagePalette>
               )}
             </Fragment>
           );

@@ -765,7 +765,7 @@ export function RowActs({
           {CONTROL_LABELS.copy_reference}
         </LineAct>
       )}
-      {status !== "copied" && status !== "failed" ? null : (
+      {status === "idle" ? null : (
         <span
           aria-live="polite"
           className={status === "copied" ? pageStateText.passed : pageFailedText}

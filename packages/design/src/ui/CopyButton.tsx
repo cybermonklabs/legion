@@ -1,6 +1,6 @@
 import type { MouseEvent } from "react";
 import { createPortal } from "react-dom";
-import { CopyResult, useCopy } from "./copy";
+import { CopyResult, useCopy, useCopyHeard } from "./copy";
 import { IconButton } from "./IconButton";
 
 export interface CopyButtonProps {
@@ -18,16 +18,12 @@ export function CopyButton({
   label,
   text,
 }: CopyButtonProps) {
-  const { copy, failedText, pending, status } = useCopy();
+  const { copy, state, status } = useCopy();
+  useCopyHeard(state);
   const marked = copiedMark && status === "copied";
   const host = status === "failed" ? (failureIn ?? null) : null;
   const note = (
-    <CopyResult
-      className={host === null ? "ml-1" : ""}
-      failedText={failedText}
-      marked={copiedMark}
-      status={status}
-    />
+    <CopyResult className={host === null ? "ml-1" : ""} marked={copiedMark} state={state} />
   );
   return (
     <>
@@ -38,10 +34,8 @@ export function CopyButton({
           data-copy-mark={marked ? "" : undefined}
           icon={marked ? "check" : "copy"}
           label={label}
-          onClick={(event) =>
-            copy(typeof text === "string" ? text : text(event), event.currentTarget)
-          }
-          pending={pending}
+          onClick={(event) => copy(typeof text === "string" ? text : text(event), event)}
+          pending={state.pending}
           title={label}
         />
       </span>

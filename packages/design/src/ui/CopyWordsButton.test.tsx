@@ -1,7 +1,7 @@
 import { expect, mock, test } from "bun:test";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { CopyWordsButton } from "./CopyWordsButton";
-import { installClipboard, installExecCommand } from "./clipboard-fixture";
+import { heardLine, installClipboard, installExecCommand } from "./clipboard-fixture";
 import { PaletteScope } from "./PaletteScope";
 import { TooltipsOff } from "./TooltipsOff";
 
@@ -32,7 +32,7 @@ test("a copy button with words shows them with its icon, keeps its full name and
     act(() => button.focus());
     fireEvent.click(button);
     const feedback = await screen.findByText("Copied");
-    expect(feedback.getAttribute("role")).toBe("status");
+    expect(heardLine().textContent).toBe("Copied to the clipboard");
     expect(feedback.getAttribute("data-palette")).toBe("page");
     expect(writeText.mock.calls).toEqual([["planner-0001"]]);
     expect(document.activeElement).toBe(button);
@@ -55,7 +55,9 @@ test("a copy that fails leaves the text of a button with words on the page to se
       />
     );
     fireEvent.click(screen.getByRole("button", { name: "Copy session ID planner-0001" }));
-    expect((await screen.findByRole("status")).textContent).toBe("Copy failed - planner-0001");
+    expect((await screen.findByText(/^Copy failed -/)).textContent).toBe(
+      "Copy failed - planner-0001"
+    );
     expect(screen.getByText("planner-0001").tagName).toBe("CODE");
   } finally {
     restoreCommand();
@@ -84,7 +86,7 @@ test("a copy the browser refuses after a newer copy does not copy over it", asyn
     fireEvent.pointerDown(title);
     fireEvent.click(title);
     held.reject(new Error("Clipboard permission denied"));
-    expect(await screen.findByText(/^Copy failed/)).toBeDefined();
+    expect(await screen.findByText(/^Copy failed -/)).toBeDefined();
     expect(execCopy).not.toHaveBeenCalled();
     expect(written).toEqual(["planner-0001", "Planner"]);
   } finally {
@@ -107,7 +109,7 @@ test("a copy the hidden text box takes puts the focus on the button that was pre
       />
     );
     const button = screen.getByRole("button", { name: "Copy session ID planner-0001" });
-    fireEvent.click(button);
+    fireEvent.click(button, { detail: 1 });
     expect(await screen.findByText("Copied")).toBeDefined();
     expect(document.activeElement === button).toBe(true);
   } finally {
@@ -152,7 +154,7 @@ test("a copy the hidden text box takes puts the focus on the button where an ele
     );
     const button = screen.getByRole("button", { name: "Copy session ID planner-0001" });
     act(() => screen.getByRole("region", { name: "Details" }).focus());
-    fireEvent.click(button);
+    fireEvent.click(button, { detail: 1 });
     expect(await screen.findByText("Copied")).toBeDefined();
     expect(document.activeElement === button).toBe(true);
   } finally {
@@ -174,7 +176,7 @@ test("the text to select after a failure is the text of the press, not the text 
       <CopyWordsButton label="Copy session title" text="Planner, second day" words="title" />
     );
     held.reject(new Error("Clipboard permission denied"));
-    expect(await screen.findByText(/^Copy failed/)).toBeDefined();
+    expect(await screen.findByText(/^Copy failed -/)).toBeDefined();
     expect(screen.getByText("Planner").tagName).toBe("CODE");
     expect(screen.queryByText("Planner, second day")).toBeNull();
   } finally {

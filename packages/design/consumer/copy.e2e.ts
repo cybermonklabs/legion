@@ -43,7 +43,7 @@ test("a copy button with words copies by keyboard and says Copied under itself",
   const before = await box(button);
   await button.focus();
   await page.keyboard.press("Enter");
-  const said = page.getByRole("status").filter({ hasText: "Copied" });
+  const said = page.getByText("Copied", { exact: true });
   await expect(said).toBeVisible();
   await expect(button).toBeFocused();
   await expect(page.locator("html")).toHaveAttribute("data-copied-text", "planner-0001");
@@ -66,7 +66,7 @@ for (const [width, font] of [
     await open(page, width);
     await setRootFont(page, font);
     const under = page.getByTestId("narrow").getByRole("button");
-    const said = page.getByRole("status").filter({ hasText: "Copied" });
+    const said = page.getByText("Copied", { exact: true });
     await sessionId(page).click();
     const first = await box(said);
     expect(first.y).toBeGreaterThanOrEqual(
@@ -83,7 +83,7 @@ test("a press on Copied reaches the button under it", async ({ browserName, page
   await recordCopies(page, browserName);
   await open(page, 1440);
   await sessionId(page).click();
-  const said = page.getByRole("status").filter({ hasText: "Copied" });
+  const said = page.getByText("Copied", { exact: true });
   await expect(said).toBeVisible();
   const under = page.getByTestId("narrow").getByRole("button");
   const [note, next] = [await box(said), await box(under)];
@@ -104,7 +104,7 @@ test("Copy failed stands in the line with the text to select and covers no contr
   });
   await open(page, 1440);
   await sessionId(page).click();
-  const said = page.getByRole("status").filter({ hasText: "Copy failed" });
+  const said = page.getByText(/^Copy failed - /);
   await expect(said).toBeVisible();
   const text = page.getByText("planner-0001", { exact: true });
   const next = await box(page.getByTestId("narrow").getByRole("button"));
@@ -135,7 +135,7 @@ test("a key press before the browser refuses a copy gives the hidden text box up
   await open(page, 1440);
   await sessionId(page).click();
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("status").filter({ hasText: "Copy failed" })).toBeVisible();
+  await expect(page.getByText(/^Copy failed - /)).toBeVisible();
   await expect(page.getByText("planner-0001", { exact: true })).toBeVisible();
   await expect(page.locator("html")).not.toHaveAttribute("data-fallback-text");
 });
@@ -167,7 +167,7 @@ test("a copy the browser refuses after a newer copy does not copy over it", asyn
   const newer = page.getByTestId("narrow").getByRole("button");
   await sessionId(page).click();
   await newer.click();
-  await expect(page.getByRole("status").filter({ hasText: "Copy failed" })).toBeVisible();
+  await expect(page.getByText(/^Copy failed - /)).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute(
     "data-copied-text",
     (await newer.textContent()) ?? ""
@@ -184,7 +184,7 @@ test("a copy the hidden text box takes puts the focus on the button", async ({ p
   await open(page, 1440);
   const button = sessionId(page);
   await button.click();
-  await expect(page.getByRole("status").filter({ hasText: "Copied" })).toBeVisible();
+  await expect(page.getByText("Copied", { exact: true })).toBeVisible();
   await expect(button).toBeFocused();
 });
 
@@ -228,7 +228,7 @@ for (const [where, hasTouch, granted] of [
       await page.mouse.down();
       await page.mouse.move(line.x + 120, line.y + 8, { steps: 8 });
       await page.mouse.up();
-      await expect(page.getByRole("status").filter({ hasText: "Copied" })).toBeVisible();
+      await expect(page.getByText("Copied", { exact: true })).toBeVisible();
       const selected = await page.evaluate(() => getSelection()?.toString() ?? "");
       expect(selected.length).toBeGreaterThan(3);
       expect(await words.textContent()).toContain(selected);
