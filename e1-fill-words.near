@@ -1,0 +1,11 @@
+file jitoff.py 3fae7be48b6f6add8b0594ef0fb687fbdf37e8bb72a8b2e74b9878deb1652b02
+file words-fill.py 8d533fd4415e75eec06f5b912e4ca21a9b455f8b0ba92e28698d317ab11b28be
+file documents-filled.sql f43c52c938c2dcf4c226514fb0ec686b9524b7de866c1a81a10c3a6c9872b72f
+file words-whole.sql 060844077432c633f42b9595f2caab97de717602519e202d7d529a28640d8fc2
+step script jitoff.py jit turn=off
+step sql words-whole.sql z_own_ends
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=4194304 checkpoint_timeout=900 max_wal_size=65536
+step script words-fill.py fill db=z_own_ends docs=1000 most=90
+step sql documents-filled.sql z_own_ends
+step sizes z_own_ends z_places.words_filled
+step sizes z_own_ends z_places.documents_filled
