@@ -50,3 +50,15 @@ type ArtifactBlockChange struct {
 	Type   string `json:"type"`
 	Change string `json:"change" enum:"changed,added,removed"`
 }
+
+// MarkdownRoundTripV2Input asks what Dispatch would store for a text, or for the bytes of a file.
+type MarkdownRoundTripV2Input struct {
+	Markdown    *string `json:"markdown" doc:"The text that an inline upload sends as its content. The body names this or file."`
+	File        *[]byte `json:"file" doc:"The bytes of a file that an upload sends as its file part. The body names this or markdown."`
+	NewDocument bool    `json:"new_document,omitempty"`
+}
+
+// MarkdownRoundTripResponse is the markdown that Dispatch would store for a text or a file.
+type MarkdownRoundTripResponse struct {
+	Markdown string `json:"markdown"`
+}
