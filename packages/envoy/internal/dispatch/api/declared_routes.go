@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"reflect"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -13,9 +14,15 @@ type MountedRoute struct {
 	Pattern string
 }
 
-func DeclaredRoutes() []MountedRoute {
+// DeclaredRoutes is the address of each of routes, the composed routes of a server, and of each route
+// that Dispatch mounts beside them, once, in the patterns' order.
+func DeclaredRoutes(routes []core.Route) []MountedRoute {
+	return mountedRoutes(composedRoutes(routes, nil))
+}
+
+func mountedRoutes(routes []core.ApiRoute) []MountedRoute {
 	var out []MountedRoute
-	for _, route := range (&server{Server: &core.Server{Deps: EveryRouteDeps()}}).routes() {
+	for _, route := range routes {
 		out = append(out, MountedRoute{Method: route.Method, Pattern: route.Pattern})
 	}
 	for _, row := range routing.All() {
@@ -27,15 +34,17 @@ func DeclaredRoutes() []MountedRoute {
 	return slices.Compact(out)
 }
 
-// DryRunRoutes is each declared route whose query takes dry_run, so that a request can only try what
-// the route does.
-func DryRunRoutes() []MountedRoute {
+// DryRunRoutes is each of routes, the composed routes of a server, whose query takes dry_run, so that a
+// request can only try what the route does.
+func DryRunRoutes(routes []core.Route) []MountedRoute {
 	var out []MountedRoute
-	for _, route := range (&server{Server: &core.Server{Deps: EveryRouteDeps()}}).routes() {
-		if query, err := core.CompileV2Query(route.Query); err == nil {
-			if _, takes := query.Field("dry_run"); takes {
-				out = append(out, MountedRoute{Method: route.Method, Pattern: route.Pattern})
-			}
+	for _, route := range composedRoutes(routes, nil) {
+		query, err := core.CompileV2Query(route.Query)
+		if err != nil {
+			query = routing.QueryKeys(reflect.TypeOf(route.Query))
+		}
+		if _, takes := query.Field("dry_run"); takes {
+			out = append(out, MountedRoute{Method: route.Method, Pattern: route.Pattern})
 		}
 	}
 	return out
