@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The shared text-reference table reads `dispatch://requirement/<uuid>` and `dispatch://check/<uuid>`
+  as references, with the uuid in lower case. `GraphNode` kinds take `requirement` and `check`, and
+  `ReferenceTarget` carries `issue` for a requirement or a check that is not gone: the key of the issue
+  whose conversation holds it.
+time: 2027-01-02T11:41:00Z
+custom:
+  Issue: INFRA-1253
