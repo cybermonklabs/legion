@@ -19,11 +19,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestPodUpdatePluginWriterHoldsUntilItsActivityClears(t *testing.T) {
-	t.Parallel()
-	const role = claim.RoleImplementer
+func reportPluginActivity(t *testing.T, rig *podUpdateRig, role claim.Role) func(claim.BackgroundWork) {
+	t.Helper()
 	const secret = "pod-update-plugin-secret"
-	rig := newPodUpdateRig(t, readyWorker(role), readyWorker(claim.RoleTester))
 	worker := rig.claimOf(role)
 	capability := sha256.Sum256([]byte(secret))
 	rig.handle(role, supervise.RequestRegister{
@@ -33,7 +31,7 @@ func TestPodUpdatePluginWriterHoldsUntilItsActivityClears(t *testing.T) {
 	server := api.NewServer("127.0.0.1", 0, api.Options{
 		Supervisor: rig.sup, Project: podUpdateProject, DispatchProject: "LEGION", ClaimActivity: rig.st, Log: quietLogger(),
 	})
-	postActivity := func(work claim.BackgroundWork) {
+	return func(work claim.BackgroundWork) {
 		t.Helper()
 		body, err := json.Marshal(claim.ActivityRequest{
 			ClaimToken: worker.Token, SessionID: worker.Session, Secret: secret,
@@ -49,11 +47,18 @@ func TestPodUpdatePluginWriterHoldsUntilItsActivityClears(t *testing.T) {
 			t.Fatalf("the plugin's activity report returned %d: %s", reply.Code, reply.Body)
 		}
 	}
+}
+
+func TestPodUpdatePluginWriterHoldsUntilItsActivityClears(t *testing.T) {
+	t.Parallel()
+	const role = claim.RoleImplementer
+	rig := newPodUpdateRig(t, readyWorker(role), readyWorker(claim.RoleTester))
+	postActivity := reportPluginActivity(t, rig, role)
 
 	rig.envoyTurn(role)
 	rig.clock.advance(time.Second)
 	postActivity(claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}})
-	rig.handle(role, supervise.StreamTurnEnd{Claim: worker.Token})
+	rig.handle(role, supervise.StreamTurnEnd{Claim: rig.claimOf(role).Token})
 	if c := rig.claimOf(role); c.State == supervise.StateWorking {
 		t.Fatalf("the plugin worker is still in its turn: %s", c.State)
 	}

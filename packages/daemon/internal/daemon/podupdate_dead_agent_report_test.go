@@ -188,6 +188,7 @@ func TestAPodUpdateWaitsForBothThePluginWriterAndTheLaunchersReport(t *testing.T
 		t.Run(first+" clears first", func(t *testing.T) {
 			t.Parallel()
 			rig := newPodUpdateRig(t, readyWorker(converted), readyWorker(plugin))
+			postActivity := reportPluginActivity(t, rig, plugin)
 			runs := newTaskwayRuns()
 			runs.serve(taskway.NewAgents(), taskway.NewRegistry(), rig.sup.post, rig.st, rig.clock.Now, quietLogger())
 			rig.s.plan.agentRuns = runs
@@ -213,7 +214,7 @@ func TestAPodUpdateWaitsForBothThePluginWriterAndTheLaunchersReport(t *testing.T
 				t.Fatalf("Dispatch received report %q, want %s", key, savedReportKey)
 			}
 			reportCount(1)
-			rig.reportsBackgroundWork(plugin, "subagent")
+			postActivity(claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}})
 			rig.drifts(podUpdateDrift)
 			rig.tick()
 			rig.awaitRound(plugin, podUpdateRound)
@@ -232,7 +233,7 @@ func TestAPodUpdateWaitsForBothThePluginWriterAndTheLaunchersReport(t *testing.T
 					answer()
 					reportCount(0)
 				},
-				"writer": func() { rig.reportsNothingRunning(plugin) },
+				"writer": func() { postActivity(claim.BackgroundWork{}) },
 			}
 			release[first]()
 			wantKept("only the " + first + " cleared")
