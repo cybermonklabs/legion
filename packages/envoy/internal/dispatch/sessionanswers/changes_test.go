@@ -1320,6 +1320,13 @@ func TestAnAfterReadReadsPublishedEventsThroughBoundedIndexes(t *testing.T) {
 				t.Fatalf("analyze event_recipients_catch_up: %v", err)
 			}
 			arguments := []any{newest, test.since, serverVisibility}
+			mask := 4
+			if hasCursor {
+				mask = 2
+			}
+			checkSplitPositionPlans(t, f.database.Pool, arguments, mask, func(plan json.RawMessage, subject string, _ bool) {
+				readsPublishedEventsThroughBoundedIndexes(t, plan, subject, hasCursor, test.maxRows)
+			})
 			parameters, literals := benchtime.PreparedArguments(t, test.name, arguments...)
 			for textNumber, text := range []struct {
 				name, statement string
@@ -1633,6 +1640,10 @@ func TestAnUncursoredPositionSkipsHistoryBeforeTheOldestVisiblePublication(t *te
 			}
 			defer connection.Release()
 			arguments := []any{newest, since, `{"person":"bob","open":true,"private":true,"sees":["OP"],"lists":[]}`}
+			checkSplitPositionPlans(t, f.database.Pool, arguments, 4, func(plan json.RawMessage, subject string, _ bool) {
+				readsByIndexRanges(t, plan, subject)
+				readsPublishedEventsThroughBoundedIndexes(t, plan, subject, false, 64)
+			})
 			for number, text := range []struct {
 				name, statement string
 				control         bool
@@ -1796,6 +1807,30 @@ func TestAnUnpublishedPositionReadsOnlyItsQueueAsHistoryGrows(t *testing.T) {
 					t.Errorf("the position is unsettled at %s, want oldest readable person's queued event at %s", position.Unsettled, want)
 				}
 				args := []any{horizon, since, `{"person":"bob","open":true,"private":true,"sees":["OP"],"lists":[]}`}
+				mask := 0
+				if queued > 0 {
+					mask = 1
+				}
+				checkSplitPositionPlans(t, f.database.Pool, args, mask, func(plan json.RawMessage, subject string, candidate bool) {
+					if !candidate {
+						check(t, plan, subject, queued)
+						return
+					}
+					readsByIndexRanges(t, plan, subject)
+					var events, delivery float64
+					for _, read := range explaintest.ScanReads(t, plan) {
+						switch read.Relation {
+						case "events":
+							events += read.RowsRead
+						case "event_delivery_state":
+							delivery += read.RowsRead
+						}
+					}
+					if events < 1 || events > float64(queued+1) || delivery > float64(queued) || (queued > 0 && delivery == 0) {
+						t.Errorf("%s read %.0f events and %.0f delivery rows with %d queued, want at most the horizon and the queue:\n%s",
+							subject, events, delivery, queued, plan)
+					}
+				})
 				for _, mode := range explaintest.PlanCacheModes {
 					subject := fmt.Sprintf("the position with %d published and %d queued under %s", history, queued, mode)
 					plan := explaintest.ExplainBuffered(t, ctx, f.database.Pool,
@@ -1815,6 +1850,27 @@ func TestAnUnpublishedPositionReadsOnlyItsQueueAsHistoryGrows(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+func checkSplitPositionPlans(t *testing.T, pool *store.Pool, args []any, mask int, check func(json.RawMessage, string, bool)) {
+	t.Helper()
+	type positionPlan struct {
+		name      string
+		statement explaintest.Statement
+		candidate bool
+	}
+	plans := []positionPlan{{"cursor candidates", explaintest.Statement{SQL: positionCandidates, Args: args[:2]}, true}}
+	if mask != 0 {
+		plans = append(plans, positionPlan{"cursor visibility", explaintest.Statement{SQL: positionQueries[mask], Args: args}, false})
+	}
+	for _, mode := range explaintest.PlanCacheModes {
+		for _, probe := range plans {
+			subject := fmt.Sprintf("%s (mask %d) under %s", probe.name, mask, mode)
+			plan := explaintest.ExplainBuffered(t, t.Context(), pool, probe.statement, mode, "json")
+			check(plan, subject, probe.candidate)
+			t.Logf("checked %s", subject)
 		}
 	}
 }
