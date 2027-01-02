@@ -400,9 +400,9 @@ func TestAQuoteHasAsLongAsASearchOfTheResults(t *testing.T) {
 	}
 }
 
-// TestTheLongFilesSayHowFarTheyWereRead: the list says that the server searches no files, that the time
-// ran out, and that stored files still wait for their pieces or that no worker has looked for them. It says that it reads 1 MiB of each file
-// where none of these holds and it was asked for files.
+// TestTheLongFilesSayHowFarTheyWereRead: a list that was read to its end says that it reads 1 MiB of each file, and one
+// that was not, or that was asked for no files, says no number. It says that files wait for their pieces once one has for
+// more than ten seconds, a new one or one stored before, and until a worker has looked for the stored ones.
 func TestTheLongFilesSayHowFarTheyWereRead(t *testing.T) {
 	t.Parallel()
 	rig := newLongFilesRig(t)
@@ -416,27 +416,27 @@ func TestTheLongFilesSayHowFarTheyWereRead(t *testing.T) {
 	requireBytes("of every file", rig.requireNames(t, "quokka", "", "worker.log"), filetext.TextLimit)
 	requireBytes("of comments alone", rig.requireNames(t, "quokka", "&kind=comment"), 0)
 
-	apitest.SeedExec(t, rig.database, "owe the file as one stored before", `insert into file_text_pieces_owed (artifact_id, owed_at, stored_before) values ($1, now(), true)`, id)
-	filling := rig.requireNames(t, "quokka", "", "worker.log")
-	if !filling.Filling {
-		t.Error("the list does not say that a stored file waits for its pieces")
+	requireWaiting := func(what string, filling bool) {
+		t.Helper()
+		results := rig.requireNames(t, "quokka", "", "worker.log")
+		if results.Filling != filling {
+			t.Errorf("the list %s says filling %t, want %t", what, results.Filling, filling)
+		}
+		requireBytes(what, results, filetext.TextLimit)
 	}
-	requireBytes("while a stored file waits", filling, 0)
+	apitest.SeedExec(t, rig.database, "owe the file as one that comes now", `insert into file_text_pieces_owed (artifact_id, owed_at) values ($1, now() + interval '1 minute')`, id)
+	requireWaiting("while a new file waits", false)
+	apitest.SeedExec(t, rig.database, "let it wait", `update file_text_pieces_owed set owed_at = now() - interval '11 seconds'`)
+	requireWaiting("while a new file has waited for 11 seconds", true)
+	apitest.SeedExec(t, rig.database, "owe the file as one stored before", `update file_text_pieces_owed set stored_before = true`)
+	requireWaiting("while a stored file waits", true)
 	apitest.SeedExec(t, rig.database, "owe no file", `delete from file_text_pieces_owed`)
 	apitest.SeedExec(t, rig.database, "no worker has looked for the files stored before", `update file_text_pieces_fill set stored_files_owed = false`)
-	unknown := rig.requireNames(t, "quokka", "", "worker.log")
-	if !unknown.Filling {
-		t.Error("the list does not say that no worker has looked for the files stored before")
-	}
-	requireBytes("before a worker's first look", unknown, 0)
+	requireWaiting("before a worker's first look", true)
 	if _, err := rig.database.OweFilePiecesOfStoredFiles(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	looked := rig.requireNames(t, "quokka", "", "worker.log")
-	if looked.Filling {
-		t.Error("the list says that stored files wait for their pieces once a worker has looked and owes none")
-	}
-	requireBytes("once a worker has looked", looked, filetext.TextLimit)
+	requireWaiting("once a worker has looked", false)
 
 	release := rig.lockPieces(t)
 	(*api.ServerSearchBoundForTest(rig.served)) = 100 * time.Millisecond
@@ -453,6 +453,40 @@ func TestTheLongFilesSayHowFarTheyWereRead(t *testing.T) {
 		t.Errorf("the list of a server that searches no files is %q in state %q, want none and %q", longFileNames(off), off.State, search.LongFilesOff)
 	}
 	requireBytes("of a server that searches no files", off, 0)
+}
+
+// TestASearchForOnlyAKeyReadsNoFile: a search whose whole text is an issue's key lists what references the issue, so no
+// file is found by it and neither answer says how much of a file is searched. In quotes the key is a text like any other,
+// and so is a key of no project.
+func TestASearchForOnlyAKeyReadsNoFile(t *testing.T) {
+	t.Parallel()
+	rig := newLongFilesRig(t)
+	id := rig.upload(t, "worker.log", longText("", "the run of "+rig.issue+" and of NONE-7 stopped"))
+	apitest.SeedExec(t, rig.database, "another file waits", `insert into file_text_pieces_owed (artifact_id, owed_at) values ($1, now() - interval '1 hour')`, id)
+	for _, c := range []struct {
+		q     string
+		names []string
+		bytes int
+	}{
+		{rig.issue, nil, 0},
+		{`"` + rig.issue + `"`, []string{"worker.log"}, filetext.TextLimit},
+		{"NONE-7", []string{"worker.log"}, filetext.TextLimit},
+	} {
+		list := rig.requireNames(t, c.q, "", c.names...)
+		if list.FileBytesSearched != c.bytes || list.Filling != (c.bytes > 0) {
+			t.Errorf("the long files of %s say file_bytes_searched %d, filling %t, want %d and %t", c.q, list.FileBytesSearched, list.Filling, c.bytes, c.bytes > 0)
+		}
+		for _, path := range []string{"/api/v1/search?q=", "/api/v2/search-results?q="} {
+			response := apitest.DispatchRequest(t, rig.handler, http.MethodGet, path+url.QueryEscape(c.q), nil, "alice")
+			apitest.Succeeded(t, "search for a key", response)
+			results := apitest.DecodeBody[struct {
+				FileBytesSearched int `json:"file_bytes_searched"`
+			}](t, response)
+			if want := min(c.bytes, filetext.SearchLimit); results.FileBytesSearched != want {
+				t.Errorf("%s%s says file_bytes_searched %d, want %d", path, c.q, results.FileBytesSearched, want)
+			}
+		}
+	}
 }
 
 // TestAHitSaysHowFarItsFileIsSearchedWithTheLongFiles: a hit in a file longer than 64 KiB says how large the file is

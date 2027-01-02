@@ -636,9 +636,9 @@ describe("searchAnswer: a search that reads the first part of each uploaded file
       [first("1 MiB"), first("64 KiB")],
     ],
     [
-      "stored files wait for the list",
-      fakeLongFileResults([], { filling: true }),
-      under,
+      "some files wait for the list",
+      fakeLongFileResults([], { file_bytes_searched: MIB, filling: true }),
+      under.replace("64 KiB", "1 MiB"),
       [first("1 MiB"), first("64 KiB")],
     ],
     [
@@ -781,7 +781,7 @@ describe("searchAnswer: the files found further back", () => {
     expect(uncounted.at(-1)).not.toMatch(/\d/u);
   });
 
-  test("say that the time ran out and that older files are still being prepared, found or not", () => {
+  test("say that the time ran out and that long files are still being prepared, found or not", () => {
     expect(
       linesAfterResults(read(1, { filling: true, state: "timed_out", total_capped: true }))
     ).toEqual([

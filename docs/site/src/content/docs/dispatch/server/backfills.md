@@ -240,6 +240,7 @@ So 200,000 files with 5 GB of such text take about six hours on a database that 
 
 Search finds a file text longer than 64 KiB also by what stands behind its first 64 KiB, through the words of its pieces in `file_text_pieces`.
 A file whose text comes after migration `20270102041116` gets its pieces at once, whatever the fill does.
+After each such file the process rests three times as long as the file took, so of many long files that come at once the newest get theirs first and the last can wait for minutes.
 The fill (`documents.RunFilePieces`) writes the pieces of the files stored before, the newest first, in every process with the role `worker` and at every value of `DISPATCH_FILE_SEARCH`.
 The processes take turns, one file at a time, so more processes do not make it faster.
 
@@ -259,7 +260,8 @@ The processes take turns, one file at a time, so more processes do not make it f
 
 - `next_at`: when the next file can begin.
 
-- `stored_files_owed`: true once a process with the role `worker` has looked for the files stored before. The list of long files says until then that it is still being filled.
+- `stored_files_owed`: true once a process with the role `worker` has looked for the files stored before.
+  The list of long files says until then that it is still being filled.
 
 With `DISPATCH_FILE_SEARCH=all` the fill begins no file while the results still have files stored before to take in (`file_text_search_owed`), so the two never load the database together, and looks again every 10 seconds.
 The fill also begins no file while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the database are in a transaction; its log says when such a pause begins and ends.
@@ -289,6 +291,15 @@ select count(*) from file_text_pieces_owed where stored_before;
 
 A file that could not be written stays owed and is tried again after a minute, then after twice as long each time up to a day, while the fill goes on with the others.
 Its `failures` in `file_text_pieces_owed` counts the tries, and the log names the file.
+While a file has waited for more than 10 seconds, a new one too, the list of long files says to everyone that some long files are still being prepared.
+So a file that fails again and again keeps that notice there.
+To see whether one does:
+
+```sql
+select artifact_id, failures, stored_before from file_text_pieces_owed where failures > 0;
+```
+
+The log line says `the pieces of a long file could not be written`, with the file as `artifact`, the number of tries as `failures` and the cause as `error`.
 
 ### The version pass
 

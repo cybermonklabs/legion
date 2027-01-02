@@ -30,11 +30,12 @@ const longFilesIndexScan = `set local enable_seqscan = off; set local work_mem =
 
 // LongFilesFound is a page of the long files that a search finds. Total counts the files known to match,
 // and More says that files were left unread, because the page was full or, with TimedOut, because the time
-// ran out. Filling says that files stored before the list existed still wait for their pieces.
+// ran out. Filling says that files have waited for their pieces for more than ten seconds, or that no worker has looked
+// for the files stored before. ReadsNoText says that the search is one for only an issue's key, which finds references.
 type LongFilesFound struct {
-	Items                   []displaymodel.SearchResult `json:"-" dispatch:"private"`
-	Total                   int                         `json:"-" dispatch:"private"`
-	More, TimedOut, Filling bool                        `json:"-" dispatch:"private"`
+	Items                                []displaymodel.SearchResult `json:"-" dispatch:"private"`
+	Total                                int                         `json:"-" dispatch:"private"`
+	More, TimedOut, Filling, ReadsNoText bool                        `json:"-" dispatch:"private"`
 }
 
 type longFile struct {
@@ -57,8 +58,11 @@ func (s *Server) SearchLongFiles(ctx context.Context, search SearchParameters) (
 	var query longFilesQuery
 	var files []longFile
 	err := readLongFiles(ctx, s.Deps.Store, time.Until(deadline), func(tx pgx.Tx) (err error) {
+		if found.ReadsNoText, err = readsReferences(ctx, tx, search); err != nil || found.ReadsNoText {
+			return err
+		}
 		if err := tx.QueryRow(ctx, `
-			select exists (select from file_text_pieces_owed where stored_before)
+			select exists (select from file_text_pieces_owed where owed_at < now() - interval '10 seconds')
 			    or not exists (select from file_text_pieces_fill where stored_files_owed)`).Scan(&found.Filling); err != nil {
 			return err
 		}

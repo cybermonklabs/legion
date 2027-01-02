@@ -526,8 +526,9 @@ Where Dispatch searches uploaded text files, a second list stands below the resu
 in long files**. It holds the files that match by what comes after their first 64 KiB. This search
 takes longer, so the results come first and the list follows. The palette shows 10 files at a time,
 and **Show more** adds the next ones. `dispatch search` prints the first 5 and says how many more
-match. Both say when the time ran out before every long file was searched, and when older files are
-still being prepared for the list.
+match. Both say when the time ran out before every long file was searched, and when some long files
+are still being prepared for the list. A search for only an issue's key has no such list, since it
+shows what links to the issue; put the key in quotes to find it in files too.
 
 [Keyboard shortcuts](/legion/dispatch/keyboard/#the-help-and-the-palette) covers the palette's
 other modes.

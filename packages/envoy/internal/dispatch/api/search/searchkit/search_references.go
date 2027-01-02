@@ -26,6 +26,17 @@ func (p SearchParameters) onlyKey(keys []string) string {
 	return keys[0]
 }
 
+func readsReferences(ctx context.Context, tx pgx.Tx, parameters SearchParameters) (readable bool, err error) {
+	keys, _ := searchKeyForms(parameters.Text)
+	key := parameters.onlyKey(keys)
+	if key == "" {
+		return false, nil
+	}
+	project, _, _ := strings.Cut(key, "-")
+	err = tx.QueryRow(ctx, searchKeyProjectReadableSQL, []string{project}, access.VisibilityArgument(parameters.Viewer)).Scan(&readable)
+	return readable, err
+}
+
 var searchReferencesScan = []string{
 	searchClientConnectionCheck,
 	`set local plan_cache_mode = force_generic_plan`,

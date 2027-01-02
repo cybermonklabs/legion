@@ -939,7 +939,7 @@ export function searchWordsLeftOutNotice(count: number): string {
 export const LONG_FILES_HEADING = "Further back in long files";
 
 export const LONG_FILES_FILLING_NOTICE =
-  "Older files are still being prepared for this list, so some can be missing.";
+  "Some long files are still being prepared for this list, so they can be missing.";
 
 export const LONG_FILES_FAILED_NOTICE = "Long files could not be searched.";
 

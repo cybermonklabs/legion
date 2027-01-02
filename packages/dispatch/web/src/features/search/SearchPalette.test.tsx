@@ -1929,9 +1929,12 @@ test("the words on how much of a file is searched name 1 MiB where the list of l
     expect(said()).toEqual([undefined, "1 MiB", "64 KiB"]);
     await act(async () => answer.resolve(longFilesResponse([], { file_bytes_searched: MIB })));
     await waitFor(() => expect(said()).toEqual(["1 MiB", "1 MiB", "64 KiB"]));
-    longFiles.mockResolvedValue(longFilesResponse([], { filling: true }));
+    longFiles.mockResolvedValue(
+      longFilesResponse([], { file_bytes_searched: MIB, filling: true })
+    );
     await searchFor(user, "brass quillfeather");
-    await waitFor(() => expect(said()).toEqual(["64 KiB", "1 MiB", "64 KiB"]));
+    await waitFor(() => expect(screen.getByText(LONG_FILES_FILLING_NOTICE)).toBeVisible());
+    expect(said()).toEqual(["1 MiB", "1 MiB", "64 KiB"]);
     longFiles.mockResolvedValue(longFilesResponse([], { state: "timed_out" }));
     await searchFor(user, "brass sextant");
     await waitFor(() => expect(said()).toEqual(["64 KiB", "64 KiB", "64 KiB", "64 KiB"]));
@@ -3121,7 +3124,7 @@ test.each<[string, () => Promise<LongFileSearchResults>, readonly string[]]>([
     [LONG_FILES_HEADING, longFilesTimedOutNotice(0)],
   ],
   [
-    "older files still wait to be prepared",
+    "long files still wait to be prepared",
     async () => longFilesResponse([], { filling: true }),
     [LONG_FILES_HEADING, LONG_FILES_FILLING_NOTICE],
   ],

@@ -485,7 +485,8 @@ A file can therefore stand in both lists.
 The palette and `dispatch search` name the part of a file that the results and this list read together: 1 MiB where the list reads the file, and 64 KiB elsewhere.
 A hit holds `file_bytes_listed` once the pieces of its file's latest version are written.
 The search waits at most a second for that, and a hit goes without the field where it cannot be read.
-The answer of this list holds `file_bytes_searched` where the time did not run out and no stored file waits for its pieces.
+The answer of this list holds `file_bytes_searched` where the time did not run out.
+A file that still waits for its pieces does not change that number: the hit in it says 64 KiB, and `filling` brings the notice that some long files can be missing.
 `file_bytes_searched` of a search stays at what the results alone read, because a client of an earlier release shows no list and says that number.
 Words, quoted phrases, `OR` and a leading minus hold over the whole stored text, which is the file's first 1 MiB: an excluded word takes the file out wherever it stands.
 
@@ -503,7 +504,10 @@ No request may read `file_text_pieces`: the server finds the files as itself, an
 
 With `DISPATCH_FILE_SEARCH=off` the answer's `state` is `off` and the list is not shown.
 The pieces are written at every value of the setting, so the list is whole once the setting lets it be read.
-`filling` is true while the [fill of the files stored before](/legion/dispatch/server/backfills/#backfilling-the-pieces-of-long-files) still has files to write, and until a worker has looked for them once.
+`filling` is true while a file, a new one or one that the [fill of the files stored before](/legion/dispatch/server/backfills/#backfilling-the-pieces-of-long-files) still has to write, has waited for its pieces for more than 10 seconds, and until a worker has looked for the stored ones once.
+A single upload gets its pieces within seconds, so it brings no notice.
+
+A search whose whole text is one issue key, of a project that the reader may read, reads no text, so the list holds no file for it, and neither answer holds `file_bytes_searched`.
 
 ### The switch to search upkeep
 

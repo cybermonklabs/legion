@@ -254,6 +254,9 @@ func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	if trace != nil && trace.Shape == searchkit.SearchShapeIssueKey {
 		response.Query.Operators = []string{}
 	}
+	if trace != nil && trace.Shape == searchkit.SearchShapeReferences {
+		response.FileBytesSearched = 0
+	}
 	response.SearchID = trace.RecordID()
 	return response, nil
 }

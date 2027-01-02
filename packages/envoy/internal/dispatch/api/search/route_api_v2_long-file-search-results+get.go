@@ -26,7 +26,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Files with more of the words come first, where a rare word counts more, and then the newest. " +
 			"The list has a time limit of its own, so a page asks for it beside the results and shows the results first. " +
 			"state says how far it was read: read, every prepared file was asked; timed_out, the time ran out first, and items holds what was found until then; off, this server searches no files. " +
-			"total_capped says that more files may match than total counts. filling says that files stored before the server had this list still wait to be prepared, so older files can be missing. " +
+			"total_capped says that more files may match than total counts. filling says that long files have waited for more than 10 seconds to be prepared, so they can be missing. " +
+			"A q that is one issue key of a project the caller may read, and nothing else (CORE-1042), lists no file, as GET /api/v2/search-results reads no text for it; quote the key to look for it in files. " +
 			fmt.Sprintf("limit 1 to %d (default %d) and offset. A q over %d characters is 400 CAP_EXCEEDED. 400 INVALID_INPUT is a q under 2 characters that is not a digit, a project that is not a project key, "+
 				"a status or an author that is none, and a from not before to.", longFilesMaxLimit, longFilesDefaultLimit, contracts.SearchQueryMax),
 		Handler:  (&Server{Server: s}).longFileSearchResults,

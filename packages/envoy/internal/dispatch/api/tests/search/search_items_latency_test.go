@@ -82,12 +82,13 @@ func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency(t *testing.T) 
 // the pieces takes it as a new one, as when many long files come at once. Each upload is as long, so
 // that writer has new files in every run. A write starts every quarter second, whether or not the ones
 // before it have arrived, so the moments that a worker spends on a backlog file have their share of the
-// writes.
+// writes. The fill of the pieces looks for the files stored before only as it starts, so each run seeds
+// its backlog first.
 //
 // It takes eight minutes, so it runs only where DISPATCH_SEARCH_BACKLOG_MEASURE is 1.
 //
-// Negative control: a writer that does not rest after a new file (filePiecesFreshRest) fails the last run
-// for the files.
+// Negative control: with a writer that does not rest after a new file (filePiecesFreshRest), the uploads of
+// the last run miss the bound in most runs, and come close to it in the others.
 //
 //nolint:paralleltest // it times each write, and a parallel test's load would be in that time.
 func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatencyDuringTheFileTextBacklog(t *testing.T) {
@@ -176,8 +177,6 @@ func newSearchLatencyRun(t *testing.T) searchLatencyRun {
 	return searchLatencyRun{handler: handler, database: database, processes: processes, objects: objects, issue: issue}
 }
 
-// startFilePieces starts the writer of the long files' pieces in both processes. Its fill looks for the files stored
-// before only as it starts, so a test seeds them first.
 func (run searchLatencyRun) startFilePieces(t *testing.T) {
 	t.Helper()
 	for _, process := range run.processes {
@@ -264,8 +263,6 @@ func searchItemsLatencyItems(n int) []searchItemsLatencyItem {
 	return items
 }
 
-// followWritesWithinTheLatency starts a write of each item in turn every every, and holds each kind to the bound. An
-// upload's text ends with behind.
 func followWritesWithinTheLatency(t *testing.T, server searchLatencyRun, every time.Duration, behind []byte) {
 	t.Helper()
 	reads := time.NewTicker(testwait.Poll)

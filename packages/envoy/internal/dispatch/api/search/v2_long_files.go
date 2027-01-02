@@ -27,7 +27,8 @@ type longFilesQuery struct {
 
 // LongFileSearchResults is a page of the files that a search finds by what stands behind their first 64 KiB, and how far
 // the server has read for it. FileBytesSearched is how many bytes of each uploaded file the results and this list read
-// together. It is absent where some file was not read so far: the time ran out, or a stored file waits for its pieces.
+// together. It is absent where the time ran out first, and for a search that reads no text. With Filling, some long files
+// wait to be prepared, and nothing of them but their first 64 KiB is read yet.
 type LongFileSearchResults struct {
 	core.Page[displaymodel.SearchResult] `dispatch:"private"`
 
@@ -74,7 +75,7 @@ func (s *Server) longFileSearchResults(w http.ResponseWriter, r *http.Request) {
 		}
 		if found.TimedOut {
 			results.State = LongFilesTimedOut
-		} else if !found.Filling {
+		} else if !found.ReadsNoText {
 			results.FileBytesSearched = filetext.TextLimit
 		}
 	}

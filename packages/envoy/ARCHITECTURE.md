@@ -2438,6 +2438,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A search looks each word up once a segment, and rules a sequential scan out: PostgreSQL's estimate of one leaves out the words, which stand beside the rows, so at some size it would read all of them for each word.
   The pieces of a version are written in one transaction that drops the earlier version's, and a read joins them to the version that `file_text` holds, so an earlier version's words stop finding the file at once.
   The trigger `file_text_pieces_owe` owes the pieces in the transaction that stores the text, whichever build writes it.
+  After each new file the writer rests three times as long as the file took, because uploads have two seconds to reach the search table and the pieces have no such bound: without the rest, many long files at once made other uploads late.
   The table is closed to requests: the server finds the files as itself, under the access rule in its own statement, and reads each name and passage as the caller.
 
 - Each search of the present turns `pg_textsearch`'s shared cache of an index's unwritten rows off for its whole transaction (`pg_textsearch.memtable_cache_enabled`), because a search that finds a row which the cache lacks waits there for every other search that reads the index.
