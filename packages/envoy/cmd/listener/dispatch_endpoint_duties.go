@@ -322,11 +322,12 @@ func successorsForDispatch(ctx context.Context, d *listenerDeps, logger *logging
 }
 
 func sessionRoles(ctx context.Context, d *listenerDeps, request listenerwire.SessionsRolesRequest) (string, any, error) {
-	if d.known == nil || d.known.Unreadable() {
-		return "", nil, session.ErrKnownSessionsUnavailable
-	}
-	if d.known.BucketMissing() {
+	records := d.known.Look()
+	if records.BucketMissing() {
 		return "", nil, fmt.Errorf("%s: %w", bus.KnownSessionBucket, bus.ErrBucketMissing)
+	}
+	if err := records.Err(); err != nil && !errors.Is(err, kvwatch.ErrRefilling) {
+		return "", nil, err
 	}
 	query := listenerwire.SessionsQuery{IncludeUnresponsive: true}
 	var gone []session.ListEntry
@@ -340,7 +341,7 @@ func sessionRoles(ctx context.Context, d *listenerDeps, request listenerwire.Ses
 	}
 	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
-	running, err := listedWithoutEntry(readCtx, d, d.known.Look(), nil, held, query, gone, nil)
+	running, err := listedWithoutEntry(readCtx, d, records, nil, held, query, gone, nil)
 	if err != nil {
 		return "", nil, err
 	}

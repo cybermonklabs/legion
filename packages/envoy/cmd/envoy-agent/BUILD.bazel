@@ -12,6 +12,7 @@ go_library(
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/legionacp",
         "//packages/envoy/natscred",
+        "@com_github_google_uuid//:uuid",
     ],
 )
 
