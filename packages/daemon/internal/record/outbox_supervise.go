@@ -118,6 +118,17 @@ func (r SuperviseRequest) LevelResume() bool { return r.ResumeTask && r.ResendEn
 
 func (r SuperviseRequest) StartsWork() bool { return r.Op == "start" && !r.News }
 
+// RestoresArchitectEntry recognizes the handout-only form written before repairs carried a reason.
+// A plain handout can also be reissued when a stop is lifted; neither form records a new answer.
+func (r SuperviseRequest) RestoresArchitectEntry() bool {
+	if r.Reason == ArchitectEntryRepairReason {
+		return true
+	}
+	return r.Entry != 0 && r == (SuperviseRequest{
+		Op: "start", Tree: r.Tree, Role: claim.RoleArchitect, Generation: r.Generation, Task: r.Task, Entry: r.Entry, Kept: r.Kept,
+	})
+}
+
 // HeldAcceptanceArchitect identifies the root architect of a task held at acceptance.
 func HeldAcceptanceArchitect(issue Issue, role claim.Role) bool {
 	return claim.IsTreeArchitect(role, issue.Key, issue.Tree) &&

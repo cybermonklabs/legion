@@ -83,11 +83,7 @@ func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, 
 	var fact intake.Fact
 	switch state {
 	case supervise.StateReady:
-		ready := intake.ClaimReady{Issue: c.Issue, Role: c.Role, Claim: intake.NamedClaim(c), Launch: c.Generation}
-		if c.EndedWork.Tells() {
-			ready.Relaunch = supervise.RelaunchSentence(c.EndedWork)
-		}
-		fact = ready
+		fact = claimReadyFact(c)
 	case supervise.StateFailed, supervise.StateExhausted:
 		fact = intake.ClaimFailedOf(c, w.limits)
 	case architectStopped:
@@ -98,6 +94,37 @@ func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, 
 	_, err := intake.ApplyFact(ctx, w.pool, terminalSource, terminalEventID(c, state), fact, w.handlers...)
 	if err != nil {
 		return fmt.Errorf("apply %s for %s: %w", state, c.Token, err)
+	}
+	return nil
+}
+
+func claimReadyFact(c supervise.Claim) intake.ClaimReady {
+	ready := intake.ClaimReady{Issue: c.Issue, Role: c.Role, Claim: intake.NamedClaim(c), Launch: c.Generation}
+	if c.EndedWork.Tells() {
+		ready.Relaunch = supervise.RelaunchSentence(c.EndedWork)
+	}
+	return ready
+}
+
+func (r *outbox) catchUpRunningArchitect(ctx context.Context, row record.OutboxRow, issue record.Issue,
+	start record.SuperviseRequest, c supervise.Claim,
+) error {
+	fact := intake.ClaimReady{Issue: issue.Key, Role: start.Role, Claim: intake.NamedClaim(c), Launch: c.Generation, Paced: true}
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		if start.Awaiting != nil {
+			if start.Entry > 0 {
+				fact.CatchUpInput = fmt.Sprintf("%s:%d:%d:%d", c.Token, c.Generation, start.Generation, start.Entry)
+			}
+		} else if start.RestoresArchitectEntry() {
+			if _, err := intake.ApplyFact(ctx, r.pool, terminalSource, terminalEventID(c, supervise.StateReady),
+				claimReadyFact(c), r.handlers...); err != nil {
+				return fmt.Errorf("apply readiness of the restored architect of %s: %w", issue.Key, err)
+			}
+			fact.SkipCatchUp = true
+		}
+	}
+	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("start-running:%s:%d", c.Token, row.ID), fact, r.handlers...); err != nil {
+		return fmt.Errorf("tell the running architect of %s its issues: %w", issue.Key, err)
 	}
 	return nil
 }
