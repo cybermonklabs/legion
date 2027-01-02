@@ -1843,6 +1843,10 @@ test.each(["the native path", "the relay"])(
       await relayOpens(envoy)
     }
     await process.change(ELSEWHERE, "clear")
+    if (path === "the native path") {
+      await until("the next session's path to open", () => envoy.library !== old)
+      envoy.library.listStored()
+    }
     line.letIn()
 
     const saved = async (session: string): Promise<readonly string[]> =>

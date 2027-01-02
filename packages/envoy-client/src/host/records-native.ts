@@ -1,7 +1,7 @@
 import { normalizeSubscriptionTopic } from "@legion/contracts";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
-import type { HostRecord, OwedPayload, RecordView } from "./records";
+import type { DurableEffect, HostRecord, OwedPayload, RecordView } from "./records";
 
 export type TopicChange = {
   readonly id: string;
@@ -81,6 +81,7 @@ export type NativeSession = MissingMailFacts & {
   readonly notices: ReadonlyMap<string, Notice>;
   readonly noticeIds: ReadonlySet<string>;
   readonly gapIds: ReadonlySet<string>;
+  readonly shownGap?: { readonly detail: string; readonly effect: DurableEffect } | undefined;
   readonly replays: ReadonlyMap<string, ReadonlySet<number>>;
 };
 
@@ -276,9 +277,16 @@ export function createNativeProjection(): NativeProjection {
             if (ended.has(normalizeSubscriptionTopic(topic))) changes.delete(id);
           break;
         }
-        case "notice-shown":
-          noticeIds.add(record.payload.noticeId);
-          notices.delete(record.payload.noticeId);
+        case "notice-shown": {
+          const { effect, noticeId } = record.payload;
+          const notice = notices.get(noticeId);
+          if (notice?.gapId !== undefined) native.shownGap = { detail: notice.text, effect };
+          noticeIds.add(noticeId);
+          notices.delete(noticeId);
+          break;
+        }
+        case "gap":
+          native.shownGap = record.payload;
           break;
         case "operator-replay": {
           const { messageId, givenAt } = record.payload;

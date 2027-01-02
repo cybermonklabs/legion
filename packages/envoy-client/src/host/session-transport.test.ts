@@ -8,6 +8,7 @@ import { StandInLibrary } from "../../test/native/stand-in-library";
 import { messageFor } from "../errors";
 import type { HostWord, RoleName } from "../native/host";
 import type { RoleHolder } from "../native/mail-options";
+import { encodeProjectRecord } from "../native/project-record";
 import type { NatsToken } from "../nats-credential";
 import { createNativeRegistry, type NativeRegistry } from "./native-registry";
 import type { RecordRuntime } from "./record-runtime";
@@ -26,6 +27,7 @@ import {
   type Process,
   ProtoWorld,
   personsMessage,
+  POST,
   REMOVED,
   RemovalAgent,
   removalMessage,
@@ -34,6 +36,7 @@ import {
   World,
 } from "./session-mail-host-test-fixtures";
 import {
+  COMMAND_NOT_RUN,
   claimedAgainWords,
   HANDLED_ELSEWHERE,
   movingWords,
@@ -1146,7 +1149,10 @@ describe("a saved card that another session handled", () => {
     const { native, owed } = await world.view();
     const waits = owed.map(({ identity }) => desk.transport.untilEnded(identity));
     expect(waits).toEqual([expect.any(Promise)]);
-    if (movesBack) await desk.moveTo("native");
+    if (movesBack) {
+      await desk.moveTo("native");
+      desk.library.listStored();
+    }
     expect(world.read).toEqual([]);
     await world.becomeFree();
     expect(world.read).toEqual([`${HANDLED_ELSEWHERE}\n(card) words m-14`]);
@@ -1156,6 +1162,117 @@ describe("a saved card that another session handled", () => {
     expect(native.oldestOpenStoredAt).toEqual(expect.any(Number));
     expect(after.native.oldestOpenStoredAt).toBe(native.oldestOpenStoredAt);
     await desk.transport.close();
+  });
+
+  const ELSEWHERE = { mail: { handled_elsewhere: "yes", origin_project: "ACME" } } as const;
+  const postOf = (id: string) => `${id.slice(2)}${POST.slice(2)}`;
+  const savedOnNative = async (
+    words: (id: string) => string,
+    ...projects: readonly string[]
+  ): Promise<World> => {
+    const world = new World(follows());
+    world.hasQueue = true;
+    world.isBusy = true;
+    const desk = new Desk(world);
+    await desk.start();
+    const { host } = desk.library.options;
+    await host.save(news({ projectRecord: encodeProjectRecord({ losses: [], projects }) }));
+    for (let index = 10; index < 15; index += 1) {
+      const id = `m-${index}`;
+      const item = personsMessage(id, words(id), ELSEWHERE, { post: postOf(id) });
+      void host.give({ ...item, answer: () => undefined } as SessionGiven);
+    }
+    await world.settle();
+    await desk.transport.close();
+    return world;
+  };
+  const onRelay = async (world: World): Promise<Desk> => {
+    const desk = new Desk(world);
+    desk.path = "legacy";
+    await desk.start();
+    return desk;
+  };
+
+  test("is taken back by a Stop on the relay, for good", async () => {
+    const world = await savedOnNative((id) => `words ${id}`);
+    const desk = await onRelay(world);
+    const stopped = await desk.transport.stopUnfinished();
+    expect(stopped?.map(({ delivery, end }) => [delivery.id, end])).toEqual([
+      [postOf("m-14"), "not-known"],
+    ]);
+    await world.becomeFree();
+    await desk.transport.close();
+    await (await onRelay(world)).transport.close();
+    expect(world.read).toEqual([]);
+    expect((await world.view()).owed).toEqual([]);
+  });
+
+  test.each([
+    { which: "that the session has lost since", before: ["ACME", "SECRET"], shows: false },
+    { which: "that it never had by name", before: ["ACME"], shows: true },
+  ])("of a project $which shows on the relay: $shows", async ({ before, shows }) => {
+    const world = await savedOnNative((id) => `words ${id}`, ...before);
+    const { owed } = await world.view();
+    for (const { identity, debt } of owed) {
+      if (debt.kind !== "card" || debt.handledElsewhere === undefined) continue;
+      const handledElsewhere = { ...debt.handledElsewhere, project: "SECRET" };
+      world.seed({ kind: "owed", payload: { identity, debt: { ...debt, handledElsewhere } } });
+    }
+    world.isBusy = false;
+    const desk = await onRelay(world);
+    expect(world.read).toEqual(shows ? [`${HANDLED_ELSEWHERE}\n(card) words m-14`] : []);
+    expect((await world.view()).owed).toEqual([]);
+    await desk.transport.close();
+  });
+
+  test.each([
+    { when: "at once", dies: false },
+    { when: "after a death between its line and the answer", dies: true },
+  ])("that is a command tells its sender on the relay that it did not run, $when", async ({
+    dies,
+  }) => {
+    const world = await savedOnNative((id) => `!deploy ${id}`);
+    world.isBusy = false;
+    const neverSaved = new Promise<never>(() => undefined);
+    if (dies)
+      world.holdWrite = (batch) =>
+        batch.some(({ kind, payload }) => kind === "owed" && payload.debt.kind === "answer")
+          ? neverSaved
+          : undefined;
+    let desk = await onRelay(world);
+    expect(world.read).toHaveLength(1);
+    expect(world.posts).toHaveLength(dies ? 0 : 1);
+    world.holdWrite = () => undefined;
+    await desk.transport.close();
+    desk = await onRelay(world);
+    await desk.transport.close();
+    expect(world.read).toEqual([expect.stringContaining("!deploy m-14")]);
+    expect(world.posts).toEqual([
+      { id: postOf("m-14"), result: { body: COMMAND_NOT_RUN, followUp: true } },
+    ]);
+    expect((await world.view()).owed).toEqual([]);
+  });
+
+  test("an answer that the native path had saved goes out on the relay, once", async () => {
+    const world = new World(follows());
+    const first = new Desk(world);
+    await first.start();
+    world.refusePost = () => new TypeError("fetch failed");
+    const command = personsMessage("m-1", "!deploy");
+    void first.library.options.host.give({ ...command, answer: () => undefined } as SessionGiven);
+    await world.settle();
+    await first.transport.close();
+    expect([world.commands, world.posts]).toEqual([["!deploy"], []]);
+    world.refusePost = () => undefined;
+    for (let start = 0; start < 2; start += 1) {
+      const desk = await onRelay(world);
+      await world.pass(60_000);
+      await desk.transport.close();
+    }
+    expect(world.posts).toEqual([
+      { id: POST, result: { body: "ran !deploy", command_outcome: "ran" } },
+    ]);
+    expect(world.commands).toEqual(["!deploy"]);
   });
 
   test("shows although the store gives no answer as the relay starts and the record of another card is damaged", async () => {
