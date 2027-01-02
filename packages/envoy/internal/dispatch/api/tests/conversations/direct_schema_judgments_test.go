@@ -76,7 +76,7 @@ func TestAMessageRefusalAnInstallOvertakesIsJudgedAgain(t *testing.T) {
 				t.Fatalf("the message was judged %d times, want 2", attempts)
 			}
 			var stored int
-			if err := tour.Database.Pool.QueryRow(t.Context(), `select count(*) from messages where body like '%A newly waiting question.%'`).Scan(&stored); err != nil {
+			if err := tour.Database.Pool.QueryRow(t.Context(), `select count(*) from comments where body like '%A newly waiting question.%'`).Scan(&stored); err != nil {
 				t.Fatal(err)
 			}
 			if stored != 1 {
@@ -205,7 +205,7 @@ func TestAnUnkeyedWriteItsClientClosedIsLoggedAs499(t *testing.T) {
 		t.Errorf("a write its client closed wrote level=ERROR lines:\n%s", strings.Join(faults, "\n"))
 	}
 	var stored int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from messages where issue_key = $1`, issue.Key).Scan(&stored); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from comments where issue_key = $1`, issue.Key).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	if stored != 0 {
