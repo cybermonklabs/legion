@@ -2,14 +2,17 @@
 # package: ./internal/cipher/config/
 # must fail: TestNATSCalloutSettings/the_new_servers_one_of_todays_without_its_port
 # must fail: TestNATSCalloutSettings/the_new_servers_one_of_todays_in_capitals
---- a/packages/envoy/internal/cipher/config/nats.go
-+++ b/packages/envoy/internal/cipher/config/nats.go
-@@ -99,7 +99,7 @@
+--- a/packages/envoy/natsurl/natsurl.go
++++ b/packages/envoy/natsurl/natsurl.go
+@@ -108,9 +108,9 @@
+ func Shared(first, second []string) int {
+ 	taken := map[string]bool{}
+ 	for _, server := range Named(first) {
+-		taken[address(server)] = true
++		taken[server] = true
  	}
- 	todays = natsurl.Named(todays)
- 	for index, entry := range natsurl.Named(urls) {
--		if slices.ContainsFunc(todays, func(today string) bool { return hubAddress(today) == hubAddress(entry) }) {
-+		if slices.ContainsFunc(todays, func(today string) bool { return today == entry }) {
- 			return nil, fmt.Errorf("%s entry %d is an address of BROKER_NATS_URLS too: name each server in the list of its own set alone", NativeNATSURLsVariable, index+1)
- 		}
- 	}
+-	return 1 + slices.IndexFunc(Named(second), func(server string) bool { return taken[address(server)] })
++	return 1 + slices.IndexFunc(Named(second), func(server string) bool { return taken[server] })
+ }
+ 
+ func address(server string) string {

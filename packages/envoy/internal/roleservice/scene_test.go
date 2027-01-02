@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -232,9 +233,9 @@ func eventOn(issue, kind, payload string) string {
 	return `{"id":1,"type":"` + kind + `","issue_key":"` + issue + `","project":"` + project + `","actor":{"kind":"user","id":"alice"},"payload":` + payload + `}`
 }
 
-func refuses(what string) storetest.Hook {
+func refuses(what ...string) storetest.Hook {
 	return func(_ context.Context, call storetest.Call, do func() error) error {
-		if call.Name == what {
+		if slices.Contains(what, call.Name) {
 			return rolemailbox.ErrTryAgain
 		}
 		return do()

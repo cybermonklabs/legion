@@ -398,13 +398,9 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, Refusals(machineID)...)
 	removed = append(removed, LastSeen()...)
 	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
-<<<<<<< cd80a998ecfe81228779168d581db7a8ffcc50ea
 	removed = append(removed, migrationNames, RolesTogether)
-	removed = append(removed, successorsRead(machineID)...)
-=======
-	removed = append(removed, migrationNames)
 	removed = append(removed, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket)
->>>>>>> bf7470e294e0
+	removed = append(removed, successorsRead(machineID)...)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
@@ -865,6 +861,8 @@ func Daemon() Permissions {
 			jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + ".>",
 			jsAck + bus.Stream + ".>",
 			githubRateLane,
+			daemonStateLane,
+			daemonWorkerLane,
 		},
 		Subscribe: []string{
 			listenerwire.GitHubRepositoryCacheSubject,
@@ -1224,7 +1222,8 @@ const TopologyInbox = ReplyRoot + "._topology"
 // topology.Declared does not name: an earlier envoy-infra topology reads it, and stops at the first read that is refused.
 // It updates the notification stream, whose session listener makes it, for deny_delete and deny_purge and for the lanes
 // that ENVOY_TOPOLOGY_ADD_LANES names.
-// It deletes topology.LeftoverStream, and no other stream.
+// It deletes topology.LeftoverStream, and no other stream. It reads the two stores of the role groups and writes the
+// record of each group there, since the run that makes them writes the first ones (internal/rolestore.CreateGroup).
 func Topology() Permissions {
 	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {
@@ -1235,6 +1234,10 @@ func Topology() Permissions {
 			jsAPI+"STREAM.UPDATE."+stream,
 		)
 		publish = append(publish, declaredConsumerCalls(store)...)
+	}
+	for _, bucket := range []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket} {
+		publish = append(publish, jsAPI+"STREAM.MSG.GET."+kvStream+bucket,
+			kvSubjects+bucket+"."+bus.RoleGroupSmall, kvSubjects+bucket+"."+bus.RoleGroupRest)
 	}
 	publish = append(publish, jsAPI+"STREAM.INFO.KV_envoy_privacy_answer", jsAPI+"STREAM.INFO."+bus.Stream, jsAPI+"STREAM.UPDATE."+bus.Stream)
 	for _, reader := range topology.FanoutLogReaders() {

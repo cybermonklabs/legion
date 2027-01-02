@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/rolemailbox/rolemailboxtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -53,7 +54,7 @@ func newFixture() *fixture {
 
 func (f *fixture) put(t *testing.T, to rolemailbox.Name, id rolemailbox.ID, body string) rolemailbox.Ref {
 	t.Helper()
-	if there, err := f.Put(t.Context(), to, id, map[string]string{"record": string(id)}, []byte(body)); err != nil || there != nil {
+	if there, err := f.Put(t.Context(), to, id, map[string]string{"record": string(id)}, []byte(body), rolemailbox.Cutoff{}); err != nil || there != nil {
 		t.Fatalf("put %s: %+v, %v", id, there, err)
 	}
 	c, err := f.store.Read(t.Context(), string(to)+"."+string(id))
@@ -318,6 +319,36 @@ func TestTheFirstEndOfACopyStandsAndAPageHidesACopyItsAgeMayEnd(t *testing.T) {
 	}
 	if len(f.ended) != 2 || !f.ended[0].Expired || !f.ended[1].Confirmed {
 		t.Errorf("the box heard the ends %+v, want the age of old and the receipt of taken, each once", f.ended)
+	}
+}
+
+func TestFinishEndsEndsNothingForItsAge(t *testing.T) {
+	t.Parallel()
+	f := newFixture()
+	store := f.watch()
+	o := &owner{decided: map[rolemailbox.ID]rolemailbox.End{}}
+	for id, stands := range map[rolemailbox.ID]rolemailbox.End{"old": {Expired: true}, "refused": {Reason: "no form for it"}, "taken": {Confirmed: true}} {
+		stands.Sequence = f.put(t, inbox, id, "x").Sequence
+		o.decided[id] = stands
+	}
+	o.still = func(id rolemailbox.ID) bool { return slices.Contains(strings.Fields(f.ids(t)), string(id)) }
+	f.put(t, inbox, "broken", "x")
+	f.breakCopy(inbox, "broken")
+	f.put(t, inbox, "due", "x")
+	f.now = f.now.Add(maxAge)
+	store.reads()
+
+	for _, read := range []string{"broken due old refused taken", "broken due"} {
+		unreadable, err := f.FinishEnds(t.Context(), inbox, o)
+		if got, left := store.reads(), f.ids(t); got != read || left != "broken due" || unreadable != 1 || err != nil {
+			t.Errorf("it read %q and left %q, unreadable %d, %v; want %q, %q and 1", got, left, unreadable, err, read, "broken due")
+		}
+	}
+	if want := []string{"told expired old", "gap old", "told no form for it refused"}; !slices.Equal(o.log, want) {
+		t.Errorf("the owner heard %q\nwant %q", o.log, want)
+	}
+	if _, err := f.Expire(t.Context(), inbox, o); err != nil || f.ids(t) != "broken" || !o.decided["due"].Expired {
+		t.Errorf("once its age counts, a copy whose end could have stood leaves %q, %v", f.ids(t), err)
 	}
 }
 
@@ -689,16 +720,16 @@ func TestPutAndFind(t *testing.T) {
 	f := newFixture()
 	f.PageBytes = 4
 	f.put(t, inbox, "a", "four")
-	if _, err := f.Put(t.Context(), inbox, "b", nil, []byte("fives")); !errors.Is(err, rolemailbox.ErrTooLarge) {
+	if _, err := f.Put(t.Context(), inbox, "b", nil, []byte("fives"), rolemailbox.Cutoff{}); !errors.Is(err, rolemailbox.ErrTooLarge) {
 		t.Errorf("one byte more than a page takes: %v", err)
 	}
 	for _, id := range []rolemailbox.ID{"", "*", "b.c", "b c"} {
 		_, err := f.Find(t.Context(), inbox, id)
-		if _, put := f.Put(t.Context(), inbox, id, nil, nil); !errors.Is(put, rolemailbox.ErrInvalid) || !errors.Is(err, rolemailbox.ErrInvalid) {
+		if _, put := f.Put(t.Context(), inbox, id, nil, nil, rolemailbox.Cutoff{}); !errors.Is(put, rolemailbox.ErrInvalid) || !errors.Is(err, rolemailbox.ErrInvalid) {
 			t.Errorf("the id %q: put %v, find %v", id, put, err)
 		}
 	}
-	if there, err := f.Put(t.Context(), inbox, "a", nil, []byte("more")); err != nil || there == nil || string(there.Body) != "four" {
+	if there, err := f.Put(t.Context(), inbox, "a", nil, []byte("more"), rolemailbox.Cutoff{}); err != nil || there == nil || string(there.Body) != "four" {
 		t.Errorf("a put under an id that is taken gives back %+v, %v, want the copy that is there", there, err)
 	}
 	if left := f.ids(t); left != "a" {
@@ -748,6 +779,7 @@ func TestStoreContract(t *testing.T) {
 				return []string{"notifications.agent.ses_1", "notifications.agent.ses_2"}, "notifications.agent.ses_3"
 			},
 			Stored: func(*testing.T) []string { return store.Stored() },
+			CutOff: func(_ *testing.T, group contracts.CutoffGroup, number uint64) { store.CutOff(group, number) },
 			StopLeader: func(*testing.T) func() {
 				store.StopLeader(true)
 				return func() { store.StopLeader(false) }

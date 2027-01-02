@@ -16,6 +16,8 @@ import { number, objectText, quoted, wholeNumberText } from "./envoy-native-text
 export const ROLE_PASS_READ_SUBJECT = "envoy.roles.v1.pass.read";
 export const ROLE_PASS_MAIL_SUBJECT = "envoy.roles.v1.pass.mail";
 export const ROLE_GROUP_NUMBER_HEADER = "Envoy-Role-Group-Number";
+export const ROLE_SIDE_CHANGED_HEADER = "Envoy-Role-Side-Changed";
+export const ROLE_MOVE_HEADER = "Envoy-Role-Move";
 
 const ROLE_PASS_PROTOCOL = 1;
 const ROLE_PASS_READ = "role pass read";

@@ -1,6 +1,7 @@
 package contracts
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -21,7 +22,8 @@ const (
 )
 
 // KeptCutoffSubject is the subject of a cutoff in the notification stream: a message by which the stream
-// refuses the late writes of a group that has moved.
+// refuses the late writes of a group that has moved. A server lets one write at a time rest on a cutoff, so a
+// group has several. number is topology.RoleMailStreamOf of the role: with another one, a late write passes.
 func KeptCutoffSubject(group CutoffGroup, number uint64) string {
 	return fmt.Sprintf("%s%s-%d", keptCutoffPrefix, group, number)
 }
@@ -31,6 +33,9 @@ func KeptCutoffSubject(group CutoffGroup, number uint64) string {
 func RoleMailboxCutoffSubject(stream uint64, group CutoffGroup, number, message uint64) string {
 	return fmt.Sprintf("%s%d", roleMailboxCutoff(stream, group, number), message)
 }
+
+// RoleMailboxCutoffs takes every message of every cutoff in a stream of role mail, after the stream's prefix.
+const RoleMailboxCutoffs = cutoffWord + "*.n.*"
 
 // RoleMailboxCutoffFilter takes every message of one cutoff in a stream of role mail, for the condition of
 // a write.
@@ -57,3 +62,30 @@ func CutoffKey(group CutoffGroup) string { return fmt.Sprintf("%s%s-0", cutoffWo
 
 // IsCutoffKey says whether a key of one of those two stores names a cutoff and not a role.
 func IsCutoffKey(key string) bool { return strings.HasPrefix(key, cutoffWord) }
+
+// CutoffRecord is what the value under the name of a cutoff says. One that is not Ours was written by no mover, and
+// counts as no cutoff. One that is Ours without a Number stands for the first move that no record of the group tells
+// of any more.
+type CutoffRecord struct {
+	Ours   bool
+	Number uint64
+}
+
+// CutoffValue is the value of the cutoff of the move with this number.
+func CutoffValue(number uint64) []byte { return fmt.Appendf(nil, `{"v":1,"number":%d}`, number) }
+
+// ReadCutoff reads the value under the name of a cutoff, in any of the four stores.
+func ReadCutoff(value []byte) CutoffRecord {
+	var fields map[string]json.RawMessage
+	var form int64
+	if json.Unmarshal(value, &fields) != nil || !wholeNumber(fields["v"], &form) {
+		return CutoffRecord{}
+	}
+	record := CutoffRecord{Ours: true}
+	wholeNumber(fields["number"], &record.Number)
+	return record
+}
+
+func wholeNumber[N int64 | uint64](value json.RawMessage, into *N) bool {
+	return len(value) > 0 && string(value) != "null" && json.Unmarshal(value, into) == nil
+}
