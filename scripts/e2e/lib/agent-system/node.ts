@@ -232,6 +232,7 @@ class Container {
     const { httpGet, tcpSocket, exec, periodSeconds, timeoutSeconds, failureThreshold } = probe;
     let failures = 0;
     while (child.exitCode === null && !child.signalCode) {
+      const began = Date.now();
       let good = false;
       try {
         const named = (port: unknown) =>
@@ -263,7 +264,8 @@ class Container {
         this.ready = ready && child.exitCode === null;
         await this.pod.tell();
       }
-      await Bun.sleep(ready ? periodSeconds * 1000 : 500);
+      // As the kubelet: the period counts from the start of a probe, so a probe that waits for its whole time limit adds nothing to it.
+      await Bun.sleep(ready ? Math.max(0, began + periodSeconds * 1000 - Date.now()) : 500);
     }
   }
 
