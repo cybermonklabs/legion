@@ -61,6 +61,7 @@ type StartLeft struct {
 	FollowsTree Answer
 	// OthersEnded says if the other launches of this worker let it take the task.
 	OthersEnded Answer
+	OthersOver  bool
 
 	// Merges says that the task merges its issue, and MayMerge if the gates of a merge are open.
 	Merges   bool
@@ -102,7 +103,7 @@ func nextSettle(f StartFacts) (StartStep, bool) {
 			return step, true
 		}
 	}
-	if step, left := answers(l.OthersEnded, EndOtherLaunches, MissingOtherEnd); left {
+	if step, left := answers(l.OthersEnded, EndOtherLaunches, MissingOtherEnd); left && !leavesOthers(f) {
 		return step, true
 	}
 	if l.Merges {
@@ -130,6 +131,10 @@ func nextSettle(f StartFacts) (StartStep, bool) {
 		return blocks(MissingMoveEnd)
 	}
 	return settles(HoldWorker)
+}
+
+func leavesOthers(f StartFacts) bool {
+	return f.Left.OthersOver && f.Worker.Process == ProcessRuns && f.Worker.State == WorkerFree
 }
 
 func leftByWorker(f StartFacts) (StartStep, bool) {

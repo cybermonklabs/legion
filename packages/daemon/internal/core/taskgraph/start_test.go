@@ -21,6 +21,12 @@ func TestNextStartNamesOneStep(t *testing.T) {
 			set(f)
 		}
 	}
+	leaves := func(set func(*StartFacts)) func(*StartFacts) {
+		return func(f *StartFacts) {
+			f.Worker, f.Left.OthersOver, f.Confirmed = free, true, true
+			set(f)
+		}
+	}
 	left := func(set func(*StartFacts)) func(*StartFacts) {
 		return func(f *StartFacts) {
 			f.Left = StartLeft{FormerAgents: Yes, Exists: true, Found: true, FollowsTree: Yes, OthersEnded: Yes}
@@ -49,6 +55,12 @@ func TestNextStartNamesOneStep(t *testing.T) {
 			f.Left.Message, f.Worker.State = LeftMessageReported, WorkerInTurn
 		}), StartStep{Do: StartWaits, Missing: MissingTurnEnd}},
 		{"another launch keeps the worker", left(func(f *StartFacts) { f.Left.OthersEnded = No }), StartStep{Do: StartWaits, Missing: MissingOtherEnd}},
+		{"a free worker leaves the launches of tasks that are over", left(func(f *StartFacts) {
+			f.Worker, f.Left.OthersEnded, f.Left.OthersOver = free, No, true
+		}), StartStep{Do: HoldWorker}},
+		{"a worker in its turn keeps the launches of tasks that are over", left(func(f *StartFacts) {
+			f.Worker, f.Worker.State, f.Left.OthersEnded, f.Left.OthersOver = free, WorkerInTurn, No, true
+		}), StartStep{Do: StartWaits, Missing: MissingOtherEnd}},
 		{"a merger that is typed its tasks ends its turn first", left(func(f *StartFacts) { f.Left.Merges, f.Worker.State = true, WorkerInTurn }), StartStep{Do: StartWaits, Missing: MissingTurnEnd}},
 		{"a merger that reads its tasks by command asks for its gates in its turn", left(func(f *StartFacts) {
 			f.Left.Merges, f.Worker.State, f.RunsByCommand = true, WorkerInTurn, true
@@ -133,6 +145,13 @@ func TestNextStartNamesOneStep(t *testing.T) {
 			f.Worker, f.Launch.Session, f.StartsByCommand, f.StartsWithKey = held, "kept", true, true
 		}, StartStep{Do: ConfirmLaunch, Way: ResumeSession, ByCommand: true, SessionUntold: true}},
 		{"a live session in another place is replaced", func(f *StartFacts) { f.Worker, f.Place, f.Confirmed = free, PlaceDiffers, true }, StartStep{Do: ReplaceSession, Reason: otherWorkspace}},
+		{"a free session whose other tasks are over is replaced for a taken task", leaves(func(f *StartFacts) { f.Outside = true }), StartStep{Do: ReplaceSession, Reason: otherTaskOver}},
+		{"a free session whose other tasks are over is replaced for a task of the team", leaves(func(*StartFacts) {}), StartStep{Do: ReplaceSession, Reason: otherTaskOver}},
+		{"the launch is confirmed before such a session is replaced", leaves(func(f *StartFacts) { f.Outside, f.Confirmed = true, false }), StartStep{Do: ConfirmLaunch, Way: ReplaceSession}},
+		{"such a session keeps the message that it holds", leaves(func(f *StartFacts) { f.Outside, f.Message = true, MessageOther }), StartStep{Do: StartWaits, Missing: MissingMessageEnd}},
+		{"such a session in its turn is not replaced", leaves(func(f *StartFacts) { f.Outside, f.Worker.State = true, WorkerInTurn }), StartStep{Do: StartWaits, Missing: MissingTurnEnd}},
+		{"a launch that has another process does not replace such a session", leaves(func(f *StartFacts) { f.Outside, f.Launch.Generation = true, 2 }), StartStep{Do: StartWaits, Missing: MissingSession}},
+		{"a free session with another task that goes on is not replaced", leaves(func(f *StartFacts) { f.Outside, f.Left.OthersOver, f.Place = true, false, PlaceMatches }), StartStep{Do: StartWaits, Missing: MissingSession}},
 		{"a live session starts again at the commit of the task", func(f *StartFacts) {
 			f.Worker, f.Place, f.Fit.Read, f.NeedsNewProcess, f.Confirmed = free, PlaceMatches, true, true, true
 		}, StartStep{Do: RestartProcess}},
@@ -169,6 +188,7 @@ func TestNextStartLeavesAWorkerInItsTurnItsProcess(t *testing.T) {
 		Worker: StartWorker{State: WorkerInTurn, Process: ProcessRuns, Session: "kept"}, Fit: SessionFit{Read: true}}
 	changes := []func(*StartFacts){
 		func(f *StartFacts) { f.Outside = true },
+		func(f *StartFacts) { f.Left.OthersOver = true },
 		func(f *StartFacts) { f.RunsByCommand = false },
 		func(f *StartFacts) { f.StartsByCommand = true },
 		func(f *StartFacts) { f.StartsForMessage = true },

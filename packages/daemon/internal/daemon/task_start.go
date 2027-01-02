@@ -48,6 +48,8 @@ type taskStart struct {
 	unpin, moved func()
 	c            supervise.Claim
 	held         []store.SavedTaskLaunch
+	over         []store.SavedTaskLaunch
+	waitsFor     claim.TaskLaunch
 	// endedLaunch is the number of the launch that this pass already ended in Dispatch, and byCommand says that
 	// its agent got its task by command.
 	endedLaunch uint64
@@ -499,6 +501,18 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 		if step.Reason != "" {
 			s.m.TaskMessageBlocked(step.Reason)
 		}
+		switch {
+		case !s.outside && !s.facts.Left.OthersOver:
+		case s.facts.Worker.State == taskgraph.WorkerFree:
+			soon()
+		default:
+			later()
+		}
+	case taskgraph.MissingOtherEnd:
+		s.tellOtherLaunchWait()
+		if s.waitsFor.Issue != s.snapshot.Issue {
+			later()
+		}
 	case taskgraph.MissingSession:
 		if step.Unbound {
 			later()
@@ -818,6 +832,9 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 				expected.Pending = nil
 			}
 			err = m.EndIncompatibleTaskSession(ctx, expected, s.kind, s.role, step.Reason)
+		}
+		if err == nil {
+			err = s.endOverWithProcess(ctx)
 		}
 		if err != nil {
 			return true, err

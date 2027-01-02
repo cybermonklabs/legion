@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -359,11 +361,11 @@ func (s *taskStart) followTree(ctx context.Context) error {
 	return err
 }
 
-// endOtherLaunches ends the released launches of other teams that this worker still has, and says if the
-// rest let it take the task.
+// endOtherLaunches ends the launches of other tasks that are over, where the worker no longer runs their process, and says
+// if the rest let it take the task.
 func (s *taskStart) endOtherLaunches(ctx context.Context) (err error) {
 	l := &s.facts.Left
-	l.OthersEnded = taskgraph.No
+	l.OthersEnded, l.OthersOver, s.over = taskgraph.No, false, nil
 	if s.held, err = s.w.bootStore.TaskClaimLaunches(ctx, s.worker); err != nil {
 		return err
 	}
@@ -374,24 +376,98 @@ func (s *taskStart) endOtherLaunches(ctx context.Context) (err error) {
 			if outsideTaskNeverStarted(other) || other.ScopeEnd != nil || outsideScopeEndedInSnapshot(s.snapshot, other) {
 				continue
 			}
-			if other.EndedAt == nil {
-				return nil
-			}
-			if err := s.w.endReleasedTaskLaunch(ctx, other); err != nil {
+			if over, err := s.endOver(ctx, other); !over || err != nil {
 				return err
 			}
 		case s.outside:
-			if other.ProcessGeneration != 0 && other.EndedAt == nil {
-				return nil
+			if other.ProcessGeneration == 0 || other.EndedAt != nil {
+				continue
+			}
+			if over, err := s.endOver(ctx, other); !over || err != nil {
+				return err
 			}
 		default:
 			if a, recorded := taskAttemptOf(s.snapshot, other.Attempt); recorded && a.Current && !taskReportReceipted(a, other) {
+				s.waitsFor = other.TaskLaunch
 				return nil
 			}
 		}
 	}
+	if l.OthersOver = len(s.over) != 0; l.OthersOver {
+		s.waitsFor = s.over[0].TaskLaunch
+		return nil
+	}
 	l.OthersEnded = taskgraph.Yes
+	s.w.formerWaits.Delete(s.otherLaunchWait())
 	return nil
+}
+
+func (s *taskStart) endOver(ctx context.Context, other store.SavedTaskLaunch) (over bool, err error) {
+	s.waitsFor = other.TaskLaunch
+	if other.EndedAt == nil {
+		if over, err := s.otherTaskOver(ctx, other); !over || err != nil {
+			return false, err
+		}
+		if other.ProcessGeneration == s.c.Generation && !s.c.RunsNothing() {
+			s.over = append(s.over, other)
+			return true, nil
+		}
+	}
+	return true, s.w.endReleasedTaskLaunch(ctx, other)
+}
+
+func (s *taskStart) otherTaskOver(ctx context.Context, other store.SavedTaskLaunch) (bool, error) {
+	snapshot, err := readOutsideTaskSnapshot(ctx, s.client.WorkflowSnapshot, other.Issue)
+	if err != nil {
+		return false, fmt.Errorf("read if task %s of %s is over: %w", other.Task, other.Issue, err)
+	}
+	a, recorded := taskAttemptOf(snapshot, other.Attempt)
+	closed := slices.ContainsFunc(taskSlots(snapshot), func(slot dispatch.WorkflowTaskSlot) bool {
+		return slot.Attempt == other.Attempt && (slot.Cancelled || slot.ClosedAt != nil)
+	})
+	if !recorded || a.Current && !closed && !taskReportReceipted(a, other) {
+		return false, nil
+	}
+	if isOutsideTaskLaunch(other) {
+		return true, nil
+	}
+	name, _ := s.worker.Slot()
+	for _, slot := range taskSlots(snapshot) {
+		next, held := taskAttemptOf(snapshot, slot.Attempt)
+		if held && launchReady(slot, next, other.TeamRun) && taskSlotName(taskAgentKey(snapshot, next)) == string(name) {
+			s.waitsFor = claim.TaskLaunch{Issue: snapshot.Issue, Task: slot.Key, Attempt: next.ID, Launch: uint64(len(next.Launches) + 1)}
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func (s *taskStart) endOverWithProcess(ctx context.Context) error {
+	for _, other := range s.over {
+		if err := s.w.endReleasedTaskLaunch(ctx, other); err != nil {
+			return err
+		}
+	}
+	s.w.formerWaits.Delete(s.otherLaunchWait())
+	return nil
+}
+
+type otherLaunchWait struct{ issue, task, attempt string }
+
+func (s *taskStart) otherLaunchWait() otherLaunchWait {
+	return otherLaunchWait{s.snapshot.Issue, s.slot.Key, s.attempt.ID}
+}
+
+func (s *taskStart) tellOtherLaunchWait() {
+	other := s.waitsFor
+	if other == (claim.TaskLaunch{}) {
+		return
+	}
+	if told, _ := s.w.formerWaits.Swap(s.otherLaunchWait(), other); told != other {
+		s.w.log.Info("a task waits for another launch of its agent", "issue", s.snapshot.Issue, "task", s.slot.Key, "attempt", s.attempt.ID,
+			"worker", s.worker, "worker_state", s.c.State, "waits_for_issue", other.Issue, "waits_for_task", other.Task,
+			"waits_for_attempt", other.Attempt, "waits_for_launch", other.Launch)
+	}
 }
 
 func (s *taskStart) readMergeGate(ctx context.Context) error {

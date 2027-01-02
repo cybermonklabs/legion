@@ -31,7 +31,6 @@ const (
 	otherLaunchDelay = "the next pass over the task"
 )
 
-// teamPod is the pod of one team, which has a slot for each role.
 type teamPod struct {
 	*productionPodRuntime
 	withdrawn bool
@@ -48,7 +47,6 @@ func (p *teamPod) StopTaskScope(ctx context.Context, loc runtime.Locator, _ uint
 	return p.Stop(ctx, loc)
 }
 
-// oneSlotTeam has one slot of a role, for its own tasks and for those that it took from another issue.
 type oneSlotTeam struct {
 	*pacedLaunchRig
 	role      claim.Role
@@ -118,7 +116,6 @@ func newOneSlotTeam(t *testing.T, key string) *oneSlotTeam {
 	return r
 }
 
-// has gives the team one more task of an issue, which Dispatch has ready for its agent.
 func (r *oneSlotTeam) has(issue *dispatch.WorkflowSnapshot, key, attempt string) {
 	r.t.Helper()
 	take, err := r.st.ReserveTaskTake(r.ctx, issue.Issue, key, 5)
@@ -190,7 +187,6 @@ func (r *oneSlotTeam) row(issue *dispatch.WorkflowSnapshot, key, attempt string)
 	return launch
 }
 
-// begins registers the process that the slot has, and has it begin the turn of a task.
 func (r *oneSlotTeam) begins(issue *dispatch.WorkflowSnapshot, key, attempt string) {
 	r.t.Helper()
 	generation := r.machine().Claim().Generation
@@ -230,7 +226,6 @@ func (r *oneSlotTeam) reports(issue *dispatch.WorkflowSnapshot, key, attempt str
 	})
 }
 
-// isOver starts a task of an issue in the slot, has its agent report it, and leaves the agent idle.
 func (r *oneSlotTeam) isOver(issue *dispatch.WorkflowSnapshot, key, attempt string) {
 	r.t.Helper()
 	r.pass(issue.Issue)
@@ -245,7 +240,6 @@ func (r *oneSlotTeam) isOver(issue *dispatch.WorkflowSnapshot, key, attempt stri
 
 func (r *oneSlotTeam) starts() int { return len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")) }
 
-// endsTold counts the ends of a launch that the daemon has for Dispatch.
 func (r *oneSlotTeam) endsTold(attempt string) int {
 	r.t.Helper()
 	var count int
@@ -256,7 +250,6 @@ func (r *oneSlotTeam) endsTold(attempt string) int {
 	return count
 }
 
-// startedAfter checks that the slot ended the process of the first launch, and has a second process for the next one.
 func (r *oneSlotTeam) startedAfter(ended, next store.SavedTaskLaunch) {
 	r.t.Helper()
 	if r.starts() != 2 || next.Launch != 1 || next.ProcessGeneration <= ended.ProcessGeneration || next.ProcessLocator == nil || next.EndedAt != nil {
@@ -270,7 +263,6 @@ func (r *oneSlotTeam) startedAfter(ended, next store.SavedTaskLaunch) {
 	}
 }
 
-// keptFor checks that the slot still has its first process, and that the next task says once what it waits for.
 func (r *oneSlotTeam) keptFor(held store.SavedTaskLaunch, waiting string) {
 	r.t.Helper()
 	c := r.machine().Claim()

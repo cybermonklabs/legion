@@ -347,7 +347,9 @@ func NextStart(f StartFacts) StartStep {
 		return startWaits(MissingPodRound)
 	case f.PodPlaceOnly:
 		return StartStep{Do: RefusePodPlace}
-	case free && f.Place == PlaceUnread:
+	case leavesOthers(f) && f.Message != MessageNone:
+		return startWaits(MissingMessageEnd)
+	case free && f.Place == PlaceUnread && !leavesOthers(f):
 		return StartStep{Do: ReadPlace}
 	}
 	step, decided := heldMessage(f, free, byCommand)
@@ -430,6 +432,7 @@ const (
 	messageOfOther      = "the held message is not the recovery notice of this unbound launch"
 	messageOfOtherStart = "the recovery notice does not match the recorded predecessor process"
 	otherWorkspace      = "the live session is not in this task's bound workspace"
+	otherTaskOver       = "the live session served another task, which is over"
 )
 
 // heldMessage decides what becomes of the message that the worker holds. It answers false when the start
@@ -496,11 +499,14 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 	endedQueued := w.State == WorkerQueued && w.Process == ProcessEnded
 	kept := w.State == WorkerQueued && w.Process == ProcessNone && !l.Prepared
 	unbound := l.Generation == 0 && held == ""
-	if free && f.Outside && (!w.OwnsLaunch || f.Place == PlaceDiffers) {
+	leaves := leavesOthers(f)
+	if leaves && !unbound || free && f.Outside && !leaves && (!w.OwnsLaunch || f.Place == PlaceDiffers) {
 		return waits
 	}
 	var replace string
 	switch {
+	case leaves:
+		replace = otherTaskOver
 	case free && f.Place == PlaceDiffers:
 		replace = otherWorkspace
 	case !f.Outside && unbound && w.Session != "" && (free || endedQueued || kept):
@@ -511,7 +517,7 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 	}
 	restart := free && !f.Outside && replace == "" && unbound && f.NeedsNewProcess
 	attach := free && replace == "" && !restart && w.Session != ""
-	if f.Outside && !attach && (l.Generation != 0 || runs) {
+	if f.Outside && !attach && !leaves && (l.Generation != 0 || runs) {
 		return waits
 	}
 	dispatchOnly := !f.Outside && f.Dispatch.Session != "" && f.Dispatch.Open && l.Session == "" && l.Generation == 0 &&
