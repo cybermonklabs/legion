@@ -118,6 +118,11 @@ func validateSteps(name string, decl Declaration) []error {
 		}
 		for j, final := range step.Final {
 			errs = append(errs, validateRoute(fmt.Sprintf("%s final route %d", where, j+1), final)...)
+			for _, key := range final.QueryKeys {
+				if key == "offset" || key == "next" {
+					fault("%s final route %d: the query key %q; a final list takes limit and page_token and names next in its answer (INFRA-2946 R1.4)", where, j+1, key)
+				}
+			}
 		}
 		if step.BuiltFrom != "" && !seen[step.BuiltFrom] {
 			fault("%s: built from %q, which is no earlier step", where, step.BuiltFrom)
