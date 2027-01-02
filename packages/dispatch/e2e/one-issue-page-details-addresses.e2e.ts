@@ -348,6 +348,33 @@ test("t v and t o open Details at the history and at the collaborators from the 
       const row = node.closest("[data-tree-row]")?.getAttribute("data-tree-row") ?? "";
       return `${node.tagName}.${node.className.toString().slice(0, 40)} row=${row} connected=${node.isConnected} href=${node.getAttribute("href") ?? ""}`;
     };
+    const rows = (label: string) => {
+      const tree = document.querySelector('[role="tree"]');
+      const all = tree === null ? [] : [...tree.querySelectorAll("[data-tree-row]")].map((row) => {
+        const box = row.getBoundingClientRect();
+        const active = document.activeElement;
+        return `${(row.getAttribute("data-tree-row") ?? "").slice(0, 16)} k=${row.getAttribute("data-tree-kind") ?? ""} t=${Math.round(box.top)} h=${Math.round(box.height)} md=${row.querySelectorAll(".dispatch-markdown").length} a=${row.querySelectorAll("a").length} f=${active !== null && row.contains(active) ? 1 : 0} kids=${row.childElementCount}`;
+      });
+      const blank = document.querySelector("[data-tree-blank]")?.getBoundingClientRect();
+      log.push(`${at()} ROWS ${label} blank=${blank ? `${Math.round(blank.top)}/${Math.round(blank.height)}` : "none"} :: ${all.join(" | ")}`);
+    };
+    document.addEventListener("pointerdown", () => rows("pointerdown"), true);
+    document.addEventListener("pointerup", () => rows("pointerup"), true);
+    document.addEventListener("focusin", (event) => {
+      if (!(event.target instanceof Element) || event.target.closest('[role="tree"]') === null) return;
+      rows("focusin");
+      requestAnimationFrame(() => rows("focusin+1f"));
+    }, true);
+    const treeNow = document.querySelector('[role="tree"]');
+    if (treeNow !== null) {
+      new MutationObserver((records) => {
+        for (const record of records) {
+          const row = record.target instanceof Element ? record.target.closest("[data-tree-row]")?.getAttribute("data-tree-row") ?? "" : "";
+          for (const node of record.addedNodes) if (node instanceof Element) log.push(`${at()} added ${node.tagName}.${node.className.toString().slice(0, 50)} in row=${row.slice(0, 16)}`);
+          for (const node of record.removedNodes) if (node instanceof Element) log.push(`${at()} gone ${node.tagName}.${node.className.toString().slice(0, 50)} in row=${row.slice(0, 16)}`);
+        }
+      }).observe(treeNow, { childList: true, subtree: true });
+    }
     let down: Element | null = null;
     for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
       document.addEventListener(type, (event) => {
