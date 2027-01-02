@@ -556,7 +556,13 @@ async function arm(mode) {
       { g0Kept: after.includes(g0), generations: after.length }
     );
     // control: gc with the reader records cut out
-    const blind = mutant(w, "blindgc", "podstore.mjs", "isRead(repoDir, b.generation)", "false");
+    const blind = mutant(
+      w,
+      "blindgc",
+      "podstore.mjs",
+      "  return isRead(repoDir, base.generation);\n",
+      "  return false;\n"
+    );
     const bgc = tool(w, ["gc"], {}, blind);
     const left = generations();
     const ag3 = answers(w, good);
