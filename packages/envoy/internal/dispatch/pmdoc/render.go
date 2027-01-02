@@ -35,7 +35,8 @@ type renderer struct {
 	checkboxEnd                        int
 	scopes                             []scope
 	asteriskRule                       bool
-	otherListMarker                    bool
+	otherListMarker, belowOpenRule     bool
+	keepsUnwrittenLines                bool
 	footnoteLabels                     footnoteLabelSet
 	bareEmptyCode, wroteBlankEmptyCode bool
 	spanBudget                         int
@@ -62,8 +63,8 @@ func Render(doc *Node) (string, error) {
 	return r.b.String(), nil
 }
 
-func renderSpanless(doc *Node) (string, error) {
-	r, err := render(doc, 0)
+func renderSpanless(doc *Node, keepsUnwrittenLines bool) (string, error) {
+	r, err := renderDocument(doc, renderer{keepsUnwrittenLines: keepsUnwrittenLines}, true, false)
 	if err != nil {
 		return "", err
 	}
@@ -94,7 +95,7 @@ func (d ValidDocument) RenderWithBlockOffsets() (string, []BlockOffset, error) {
 }
 
 func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, error) {
-	r, err := renderDocument(doc, maxSpanCells, validate, false)
+	r, err := renderDocument(doc, renderer{spanBudget: maxSpanCells}, validate, false)
 	if err != nil {
 		return "", nil, err
 	}
@@ -102,10 +103,10 @@ func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, er
 }
 
 func render(doc *Node, spanCells int) (*renderer, error) {
-	return renderDocument(doc, spanCells, true, false)
+	return renderDocument(doc, renderer{spanBudget: spanCells}, true, false)
 }
 
-func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
+func renderDocument(doc *Node, settings renderer, validate, recordLayout bool) (r *renderer, err error) {
 	defer recoverPanic(&r, &err, "rendering a document")
 	if doc == nil || doc.Type != "doc" {
 		if doc == nil {
@@ -122,30 +123,34 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	breakLineHTML := htmlOnBreakLines(doc, written)
 	doc = written
 	if holdsOnlyAnEmptyParagraph(doc) {
-		r = &renderer{spanBudget: spanCells, written: written}
+		r = &renderer{spanBudget: settings.spanBudget, written: written}
 		if recordLayout {
 			r.layout = onlyAnEmptyParagraphLayout()
 		}
 		return r, nil
 	}
-	labels, size := definedFootnoteLabels(doc), bufferSize(doc)
-	r = renderBlocks(doc, labels, size, breakLineHTML, false, spanCells, recordLayout)
+	size := bufferSize(doc)
+	settings.footnoteLabels, settings.breakLineHTML = definedFootnoteLabels(doc), breakLineHTML
+	settings.belowOpenRule = doc.Children[0].Type == "hr" && !holdsAContainerTheBrowserDrops(doc)
+	r = renderBlocks(doc, settings, size, recordLayout)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, size, breakLineHTML, true, spanCells, recordLayout)
+		settings.bareEmptyCode = true
+		r = renderBlocks(doc, settings, size, recordLayout)
 	}
 	if r.err != nil {
 		return nil, r.err
 	}
 	r.written = written
 	if recordLayout {
-		r.layout.finish(doc, spanCells, r, blankEmptyCode)
+		r.layout.finish(doc, settings.spanBudget, r, blankEmptyCode)
 	}
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, size int, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
-	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
+func renderBlocks(doc *Node, settings renderer, size int, recordLayout bool) *renderer {
+	run := settings
+	r := &run
 	r.b.Grow(size)
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
@@ -155,7 +160,12 @@ func renderBlocks(doc *Node, labels footnoteLabelSet, size int, breakLineHTML ma
 		return r
 	}
 	if doc.Children[0].Type == "hr" {
-		if front, _, _ := parseFrontmatterBlock(r.b.Bytes()); front != nil || holdsAContainerTheBrowserDrops(doc) {
+		front, _, _ := parseFrontmatterBlock(r.b.Bytes())
+		if front != nil && settings.belowOpenRule {
+			settings.belowOpenRule = false
+			return renderBlocks(doc, settings, size, recordLayout)
+		}
+		if front != nil || holdsAContainerTheBrowserDrops(doc) {
 			copy(r.b.Bytes(), "***")
 		}
 	}
@@ -247,7 +257,7 @@ func (r *renderer) blocks(nodes []*Node, prefix string) {
 		}
 		r.otherListMarker = otherMarkers[i]
 		spans := r.spanBudget
-		r.block(n, prefix)
+		r.block(r.spacedAsItsLists(n), prefix)
 		if r.layout != nil {
 			r.layout.record(r, n, otherMarkers[i], spans)
 		}
@@ -317,7 +327,7 @@ func (r *renderer) block(n *Node, prefix string) {
 	}
 	switch n.Type {
 	case "paragraph":
-		r.paragraphInline(n.Children, prefix)
+		r.paragraph(n.Children, prefix)
 	case "heading":
 		r.heading(n, prefix)
 	case "blockquote":
@@ -442,7 +452,7 @@ func loosenessReadsSpread(list *Node) bool {
 }
 
 func holdsOnlyAnEmptyParagraph(n *Node) bool {
-	return len(n.Children) == 1 && n.Children[0].Type == "paragraph" && len(n.Children[0].Children) == 0
+	return len(n.Children) == 1 && isUnwritten(n.Children[0])
 }
 
 func typedFence(n *Node, column int) int {
@@ -451,23 +461,19 @@ func typedFence(n *Node, column int) int {
 
 func (r *renderer) heading(n *Node, prefix string) {
 	level := HeadingLevel(n)
-	if !spansLines(n.Children) {
-		r.writeSyntax(strings.Repeat("#", level) + " ")
-		r.headingInline(n.Children, prefix)
-		return
-	}
-	switch level {
-	case 1, 2:
-		underline := "---"
+	if level <= 2 && spansLines(n.Children) {
+		from, underline := r.b.Len(), "---"
 		if level == 1 {
 			underline = "==="
 		}
-		r.setextInline(n.Children, prefix)
-		r.writeSyntax("\n" + prefix + underline)
-	default:
-		r.writeSyntax(strings.Repeat("#", level) + " ")
-		r.headingInline(hardBreaksAsSpaces(n.Children), prefix)
+		r.setextHeading(n.Children, prefix, underline)
+		if !r.wroteHTMLBlock(n.Children, from) {
+			return
+		}
+		r.b.Truncate(from)
 	}
+	r.writeSyntax(strings.Repeat("#", level) + " ")
+	r.headingInline(breaksAsSpaces(n.Children), prefix)
 }
 
 func (r *renderer) list(n *Node, prefix string) {
@@ -910,29 +916,6 @@ func spansLines(nodes []*Node) bool {
 	return slices.ContainsFunc(nodes, func(node *Node) bool {
 		return node.Type == "hardbreak" || strings.Contains(node.Text, "\n") || node.Type == "html" && strings.Contains(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value(), "\n")
 	})
-}
-
-func holdsHardBreak(nodes []*Node) bool {
-	for _, n := range nodes {
-		if n.Type == "hardbreak" {
-			return true
-		}
-	}
-	return false
-}
-
-func hardBreaksAsSpaces(nodes []*Node) []*Node {
-	if !holdsHardBreak(nodes) {
-		return nodes
-	}
-	out := make([]*Node, len(nodes))
-	for index, n := range nodes {
-		if n.Type == "hardbreak" {
-			n = &Node{Type: "text", Text: " "}
-		}
-		out[index] = n
-	}
-	return out
 }
 
 func asWritten(doc *Node) *Node {

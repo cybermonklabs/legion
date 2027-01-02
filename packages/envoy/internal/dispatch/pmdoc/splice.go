@@ -737,7 +737,7 @@ func afterRange(node *Node, path []int, textblockStart, cut int, rows *CutRows) 
 }
 
 func EmptyDocument(doc *Node) bool {
-	return len(doc.Children) == 1 && doc.Children[0].Type == "paragraph" && len(doc.Children[0].Children) == 0
+	return holdsOnlyAnEmptyParagraph(doc)
 }
 
 func fitReplacement(parent, with, openingListItem *Node, kept []*Node, openingItemStands bool) ([]*Node, bool) {

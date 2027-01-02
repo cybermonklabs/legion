@@ -15,9 +15,8 @@ func fencedCodeText(code *ast.FencedCodeBlock, source []byte) []*Node {
 
 func fencedCodeTextPieces(code *ast.FencedCodeBlock, source []byte, pieces *[]sourcePiece) []*Node {
 	value := strings.TrimSuffix(segmentsTextPieces(code.Lines(), source, pieces), "\n")
-	_, closed := code.Attribute(fenceClosedAttr)
 	_, endsEmpty := code.Attribute(fenceEndsEmptyAttr)
-	if endsEmpty || !closed && blankTaker(code, source) != nil {
+	if endsEmpty || losesItsLastLine(code, source) {
 		value = strings.TrimSuffix(value, "\n")
 	}
 	if pieces != nil {
@@ -27,6 +26,19 @@ func fencedCodeTextPieces(code *ast.FencedCodeBlock, source []byte, pieces *[]so
 		return nil
 	}
 	return []*Node{{Type: "text", Text: value}}
+}
+
+func settleOpenFences(root ast.Node, source []byte) {
+	for node := root; node != nil; node = nextInTree(root, node) {
+		if code, ok := node.(*ast.FencedCodeBlock); ok && losesItsLastLine(code, source) {
+			code.SetAttribute(fenceEndsEmptyAttr, true)
+		}
+	}
+}
+
+func losesItsLastLine(code *ast.FencedCodeBlock, source []byte) bool {
+	_, closed := code.Attribute(fenceClosedAttr)
+	return !closed && blankTaker(code, source) != nil
 }
 
 func blankTaker(code ast.Node, source []byte) ast.Node {

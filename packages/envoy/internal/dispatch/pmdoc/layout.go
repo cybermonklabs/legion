@@ -37,7 +37,7 @@ func (d ValidDocument) RenderWithLayout() (string, []BlockOffset, *Layout, error
 }
 
 func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout, error) {
-	r, err := renderDocument(doc, maxSpanCells, validate, true)
+	r, err := renderDocument(doc, renderer{spanBudget: maxSpanCells}, validate, true)
 	if err != nil {
 		return "", nil, nil, err
 	}
@@ -94,7 +94,7 @@ func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCod
 
 func markerClass(block *Node) blockFlags {
 	switch {
-	case block.Type == "paragraph" && len(block.Children) == 0:
+	case isUnwritten(block):
 		return blockEmptyParagraph
 	case block.Type == "bullet_list":
 		return blockBulletList

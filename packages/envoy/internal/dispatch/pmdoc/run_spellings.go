@@ -603,7 +603,7 @@ func hasDelimiterMark(marks []Mark) bool {
 }
 
 func flankingNeutral(char rune) bool {
-	return util.IsPunctRune(char) || util.IsSpaceRune(char) || jsWhitespace(char)
+	return util.IsPunctRune(char) || jsWhitespace(char)
 }
 
 const byteOrderMark = '\ufeff'

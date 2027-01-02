@@ -122,7 +122,7 @@ func hardBreakRowTree(t *testing.T, before string, children ...*Node) *Node {
 	return tree
 }
 
-func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs(t *testing.T) {
+func TestInlineHTMLOnALineNoHardBreakOpensKeepsItsLines(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{
 		"x <span a=\"\nfoo \n\">\n", "- x <span a=\"\nfoo \n\">\n", "> x <span a=\"\nfoo \n\">\n",
@@ -143,7 +143,7 @@ func TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs(t *testing.T) {
 	code := &Node{Type: "text", Text: "a\nb", Marks: []Mark{{Type: "inlineCode"}}}
 	dashes := &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some("<span a=\"\n-- \n\">")}}}
 	writings := map[string][3]string{
-		"at the top level":      {"x <span a=\"\n  foo\n\">\n", "x\\\n<span a=\"\n  foo\n\">\n", "x\\\n`a\nb`<span a=\"\n-- \n\">\n"},
+		"at the top level":      {"x <span a=\"\n  foo\n\">\n", "x\\\n<span a=\"\n  foo\n\">\n", "x\\\n`a\nb`<span a=\"\n    -- \n\">\n"},
 		"in a bullet list item": {"- x <span a=\"\n  foo\n\">\n", "- x\\\n  <span a=\"\n  foo\n\">\n", "- x\\\n  `a\nb`<span a=\"\n-- \n\">\n"},
 		"in a quote":            {"> x <span a=\"\n  foo\n\">\n", "> x\\\n> <span a=\"\n  foo\n\">\n", "> x\\\n> `a\nb`<span a=\"\n-- \n\">\n"},
 	}
@@ -210,16 +210,16 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTMLInASetextHeadingAsInAParagraph
 	}
 }
 
-func TestInlineHTMLAfterAHardBreakInAnATXHeadingOrATableCellIsWrittenAsItIs(t *testing.T) {
+func TestInlineHTMLAfterAHardBreakInAnATXHeadingOrATableCellIsWrittenOnItsLine(t *testing.T) {
 	t.Parallel()
 	values := [2]string{"<div>", "<span a=\"\n- y\n\">"}
 	for _, row := range []struct {
 		name, markdown, block string
 		writes                [2]string
 	}{
-		{"a heading of level 3", "### h\n", "heading", [2]string{"### x <div>\n", "### x <span a=\"\n- y\n\">\n"}},
-		{"a heading of level 3 in a quote", "> ### h\n", "heading", [2]string{"> ### x <div>\n", "> ### x <span a=\"\n- y\n\">\n"}},
-		{"a table cell", "| a |\n| --- |\n| b |\n", "table_cell", [2]string{"| a |\n| --- |\n| x <div> |\n", "| a |\n| --- |\n| x <span a=\"\n- y\n\"> |\n"}},
+		{"a heading of level 3", "### h\n", "heading", [2]string{"### x <div>\n", "### x <span a=\" - y \">\n"}},
+		{"a heading of level 3 in a quote", "> ### h\n", "heading", [2]string{"> ### x <div>\n", "> ### x <span a=\" - y \">\n"}},
+		{"a table cell", "| a |\n| --- |\n| b |\n", "table_cell", [2]string{"| a |\n| --- |\n| x <div> |\n", "| a |\n| --- |\n| x <span a=\" - y \"> |\n"}},
 	} {
 		for index, value := range values {
 			tree, err := Parse(row.markdown)

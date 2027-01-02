@@ -25,7 +25,7 @@ func inlineParsers(rules delimiterRules) []util.PrioritizedValue {
 			parsers[index].Value = inlineRawHTMLParser{prioritized.Value.(parser.InlineParser)}
 		}
 	}
-	return append(parsers, util.Prioritized(tildeParser{rules: rules}, 500))
+	return append(parsers, util.Prioritized(tildeParser{rules: rules}, 500), util.Prioritized(backslashBeforeBreak{}, 500))
 }
 
 type delimiterRules uint8
@@ -88,8 +88,8 @@ func (p emphasisParser) Parse(_ ast.Node, block text.Reader, pc parser.Context) 
 }
 
 func flanks(before, after rune) (canOpen, canClose bool) {
-	canOpen = !util.IsSpaceRune(after) && (!util.IsPunctRune(after) || flankingNeutral(before))
-	canClose = !util.IsSpaceRune(before) && (!util.IsPunctRune(before) || flankingNeutral(after))
+	canOpen = !jsWhitespace(after) && (!util.IsPunctRune(after) || flankingNeutral(before))
+	canClose = !jsWhitespace(before) && (!util.IsPunctRune(before) || flankingNeutral(after))
 	return canOpen, canClose
 }
 
@@ -124,6 +124,11 @@ func (p tildeParser) Parse(parent ast.Node, block text.Reader, pc parser.Context
 		return nil
 	}
 	countScanWork(node.OriginalLength)
+	after := ' '
+	if node.OriginalLength < len(line) {
+		after = util.ToRune(line, node.OriginalLength)
+	}
+	node.CanOpen, node.CanClose = flanks(before, after)
 	if node.OriginalLength > 2 {
 		return nil
 	}

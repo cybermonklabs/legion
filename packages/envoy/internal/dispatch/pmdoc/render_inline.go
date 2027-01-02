@@ -21,14 +21,6 @@ type inlineContext struct {
 	paragraph  bool
 }
 
-func (r *renderer) setextInline(nodes []*Node, prefix string) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true})
-}
-
-func (r *renderer) paragraphInline(nodes []*Node, prefix string) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true, paragraph: true})
-}
-
 func (r *renderer) headingInline(nodes []*Node, prefix string) {
 	r.inlineWithEscapes(nodes, prefix, inlineContext{heading: true})
 }

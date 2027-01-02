@@ -1165,9 +1165,11 @@ func TestRenderKeepsTheBlocksOfATightListItem(t *testing.T) {
 		doc  *Node
 		want []string
 	}{
-		"two paragraphs":      {item(paragraph("a"), paragraph("b")), []string{"paragraph", "paragraph"}},
-		"three paragraphs":    {item(paragraph("a"), paragraph("b"), paragraph("c")), []string{"paragraph", "paragraph", "paragraph"}},
-		"a paragraph, a rule": {item(paragraph("a"), &Node{Type: "hr"}), []string{"paragraph", "hr"}},
+		"two paragraphs":                              {item(paragraph("a"), paragraph("b")), []string{"paragraph", "paragraph"}},
+		"three paragraphs":                            {item(paragraph("a"), paragraph("b"), paragraph("c")), []string{"paragraph", "paragraph", "paragraph"}},
+		"a paragraph, a rule":                         {item(paragraph("a"), &Node{Type: "hr"}), []string{"paragraph", "hr"}},
+		"a footnote, a paragraph":                     {item(paragraph("a"), footnoteDefinition("f", paragraph("x")), paragraph("b")), []string{"paragraph", "footnote_definition", "paragraph"}},
+		"a footnote that ends in a list, a paragraph": {item(paragraph("a"), footnoteDefinition("f", paragraph("x"), bulletList(false, listItem(false, paragraph("y")))), paragraph("b")), []string{"paragraph", "footnote_definition", "paragraph"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			markdown := mustRender(t, test.doc)

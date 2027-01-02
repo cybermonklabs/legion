@@ -246,18 +246,21 @@ func settledWithoutDefinitions(doc *Node, found bool) *Node {
 	if !found {
 		return doc
 	}
-	return SettleDerived(&Node{Type: "doc"}, doc, func(block *Node) BlockReadBack {
-		missingID := false
-		Walk(block, func(node *Node) bool {
-			missingID = IsTypedBlock(node.Type) && node.ID() == ""
-			return !missingID
-		})
-		if missingID {
-			block = cloneNode(block)
-			ensureBlockIDs(block, newBlockID)
-		}
-		return ReadBackBlock(block)
+	return SettleDerived(&Node{Type: "doc"}, doc, readBackIdentified)
+}
+
+func readBackIdentified(block *Node) BlockReadBack {
+	missingID := false
+	Walk(block, func(node *Node) bool {
+		missingID = IsTypedBlock(node.Type) && node.ID() == ""
+		return !missingID
 	})
+	if missingID {
+		identified := cloneNode(block)
+		ensureBlockIDs(identified, newBlockID)
+		block = identified
+	}
+	return readBackBlock(block, true)
 }
 
 func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget) (doc *Node, stands *StandIns, found bool, err error) {
@@ -625,7 +628,11 @@ type BlockReadBack struct {
 }
 
 func ReadBackBlock(block *Node) BlockReadBack {
-	doc, back, err := readBlockAlone(block)
+	return readBackBlock(block, false)
+}
+
+func readBackBlock(block *Node, keepsUnwrittenLines bool) BlockReadBack {
+	doc, back, err := readBlockAlone(block, keepsUnwrittenLines)
 	if err != nil {
 		return BlockReadBack{Read: err, Shape: err}
 	}
@@ -639,16 +646,19 @@ func ReadBackBlock(block *Node) BlockReadBack {
 	return read
 }
 
-func readBlockAlone(block *Node) (alone, back *Node, err error) {
+func readBlockAlone(block *Node, keepsUnwrittenLines bool) (alone, back *Node, err error) {
 	alone = readAlone(block)
-	markdown, err := renderSpanless(alone)
+	markdown, err := renderSpanless(alone, keepsUnwrittenLines)
 	if err != nil {
 		return alone, nil, err
 	}
 	countBlockWork(len(markdown))
 	countBlockWork(len(markdown))
-	if back, err = ParseRendering(markdown); err != nil {
+	if back, err = parseUnstamped(markdown, readBackBudget()); err != nil {
 		return alone, nil, renderedNesting(block, err)
+	}
+	if err = refuseSpacedHTML(block, alone, back); err != nil {
+		return alone, nil, err
 	}
 	return alone, back, nil
 }
@@ -1275,6 +1285,9 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			children = append(children, image)
 		case *extensionast.FootnoteLink:
 			definitionLabel, ok := footnotes[current.Index]
+			if other, set := current.AttributeString(string(otherBlockNoteAttr)); set {
+				definitionLabel, ok = other.(string), true
+			}
 			if !ok {
 				return nil, nil, fmt.Errorf("%w: footnote reference %d has no definition", ErrSchema, current.Index)
 			}

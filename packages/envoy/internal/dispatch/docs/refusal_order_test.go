@@ -29,9 +29,9 @@ func TestEditRefusalsKeepTheirWords(t *testing.T) {
 		{
 			name:     "a line break that reshapes the block it lands in",
 			document: "### Body.\n",
-			op:       model.EditOp{Op: "replace", Find: "Body.", With: "a `x\ny` b"},
+			op:       model.EditOp{Op: "replace", Find: "Body.", With: "a x\\\ny b"},
 			field:    "with",
-			reason:   "with \"a `x\\ny` b\" is text the document reads back as another block where it lands (the document's end reads back as a paragraph); write it inside a line of text",
+			reason:   "with \"a x\\\\\\ny b\" is text the document reads back as another block where it lands (the document's end reads back as a paragraph); write it inside a line of text",
 		},
 		{
 			name:     "code holding a pipe in a table cell",

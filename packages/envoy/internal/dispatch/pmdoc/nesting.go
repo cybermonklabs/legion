@@ -12,6 +12,7 @@ import (
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/parser"
 	gmtext "github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 )
 
 const maxNesting = 100
@@ -129,7 +130,11 @@ func (p imageNesting) Parse(parent ast.Node, block gmtext.Reader, pc parser.Cont
 	}
 	delimiters, _ := pc.Get(delimitersKey).(*delimiterList)
 	bottom, open := delimiters.closeLabel()
-	node := p.goldmarkLinkParser.Parse(parent, lineSeeker{Reader: block, lines: parent.Lines()}, pc)
+	context := pc
+	if bracketsNamingNothingFollow(block) {
+		context = contextWithoutReferences{pc}
+	}
+	node := p.goldmarkLinkParser.Parse(parent, lineSeeker{Reader: block, lines: parent.Lines()}, context)
 	switch node.(type) {
 	case nil:
 		mergeTrailingText(parent)
@@ -153,6 +158,25 @@ func (p imageNesting) Parse(parent ast.Node, block gmtext.Reader, pc parser.Cont
 	}
 	measured[image] = nesting
 	return node
+}
+
+type contextWithoutReferences struct{ parser.Context }
+
+func (contextWithoutReferences) Reference(string) (parser.Reference, bool) { return nil, false }
+
+func bracketsNamingNothingFollow(block gmtext.Reader) bool {
+	line, position := block.Position()
+	defer block.SetPosition(line, position)
+	block.Advance(1)
+	if block.Peek() != '[' {
+		return false
+	}
+	block.Advance(1)
+	label, closed := block.FindClosure('[', ']', gmtext.FindClosureOptions{Newline: true})
+	if !closed {
+		return true
+	}
+	return label.Len() > 0 && util.IsBlank([]byte(segmentsText(label, block.Source())))
 }
 
 func mergeTrailingText(parent ast.Node) {

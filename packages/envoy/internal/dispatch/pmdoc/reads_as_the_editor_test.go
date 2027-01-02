@@ -1,9 +1,30 @@
 package pmdoc
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
+
+func TestRefusesAListThatADefinitionWouldSplit(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, markdown string
+		refused        bool
+	}{
+		{"an item after the definition", "[b]\n\n- -\n\n  [b]: /u\n- c\n", true},
+		{"text of the outer item after the definition", "[b]\n\n- -\n\n  [b]: /u\n  c\n", true},
+		{"an item after two definitions in a quote", "[b] [c]\n\n> - a\n>   - x\n>   -\n>\n>   [b]: /u\n>   [c]: /v\n> - d\n", true},
+		{"nothing after the definition", "[b]\n\n- -\n\n  [b]: /u\n", false},
+		{"a paragraph after the list", "[b]\n\n- -\n\n  [b]: /u\n\nc\n", false},
+		{"an ordered item after the definition", "1. -\n\n   [b]: /u\n2. [b]\n", true},
+		{"a list of another kind", "[b]\n\n- -\n\n  [b]: /u\n\n1. c\n", false},
+	} {
+		if _, err := ParseForWrite(row.markdown, nil); errors.Is(err, errEndedOuterItem) != row.refused {
+			t.Errorf("%s: a write of %q gives the error %v, want refused %v", row.name, row.markdown, err, row.refused)
+		}
+	}
+}
 
 func TestReadsAsTheEditor(t *testing.T) {
 	t.Parallel()
@@ -37,8 +58,32 @@ func TestReadsAsTheEditor(t *testing.T) {
 		{"a used definition whose title runs over two lines", "[a]: /u (a\n b)\n\n[a]\n", "[a](/u \"a\nb\")\n"},
 		{"a definition that nothing uses", "[spec]: https://example.com\n", "\\[spec]: [https://example.com](https://example.com)\n"},
 		{"a second definition of a used label", "[a]\n\n[a]: /u\n[a]: /v\n", "[a](/u)\n\n\\[a]: /v\n"},
+		{"brackets holding a space after a label", "[a]: /w\n\n[a][ ] b\n", "\\[a]: /w\n\n\\[a]\\[ ] b\n"},
+		{"brackets holding a line break after a label", "[a]: /w\n\n[a][\n] b\n", "\\[a]: /w\n\n\\[a]\\[ ] b\n"},
+		{"empty brackets after a label", "[a]: /w\n\n[a][] b\n", "[a](/w) b\n"},
+		{"brackets in brackets after a label", "[a]: /w\n\n[a][b[c]] d\n", "\\[a]: /w\n\n\\[a]\\[b\\[c]] d\n"},
+		{"brackets holding a space after the label of a picture", "[a]: /w\n\n![a][ ] b\n", "\\[a]: /w\n\n!\\[a]\\[ ] b\n"},
+		{"an open bracket after a label", "[a]: /w\n\n[a][b\n", "\\[a]: /w\n\n\\[a]\\[b\n"},
+		{"brackets holding a space after a label and another", "[b]: /v\n\n[a][b][ ] c\n", "[a](/v)\\[ ] c\n"},
+		{"a picture described by the name of a footnote", "![^a](p.png) x[^a]\n\n[^a]: n\n", "![^a](p.png) x[^a]\n\n[^a]: n\n"},
+		{"a picture described by the name of a footnote, with its address in a definition", "![^a][r]\n\n[^a]: n\n\n[r]: /u\n", "![^a](/u)\n\n[^a]: n\n"},
+		{"a footnote after an exclamation mark, before brackets that name nothing", "![^a][r]\n\n[^a]: n\n", "\\![^a]\\[r]\n\n[^a]: n\n"},
+		{"a footnote after an exclamation mark, before an open bracket", "![^a](p.png\n\n[^a]: n\n", "\\![^a]\\(p.png\n\n[^a]: n\n"},
 		{"an unused definition over three lines", "[a]:\n/u\n'title'\n", "\\[a]: /u 'title'\n"},
 		{"two unused definitions in an item", "- [a]: /u\n  [b]: /v\n", "- \\[a]: /u\n\n  \\[b]: /v\n"},
+		{"a table headed by what would be a definition", "[x]: u\n| - |\n| [x] |\n", "| \\[x]: u |\n| --- |\n| \\[x] |\n"},
+		{"a table headed by what would be a definition in an item", "- [x]: u\n  | - |\n", "- | \\[x]: u |\n  | --- |\n"},
+		{"a definition right before a table headed by another", "[y]: /v\n[x]: u\n| - |\n\n[y]\n", "| \\[x]: u |\n| --- |\n\n[y](/v)\n"},
+		{"a table that a title over its rows would hold", "[x]: u 't\n| - |\n'\n\n[x]\n", "| \\[x]: u 't |\n| --- |\n| ' |\n\n\\[x]\n"},
+		{"an escape after a backslash and a hard break", "a\\  \n\\*b*\n", "a\\\\\\\n\\*b\\*\n"},
+		{"a bracket escaped after a backslash and a hard break", "[a\\  \n\\][x]\n\n[x]: /u\n", "\\[a\\\\\\\n\\][x](/u)\n"},
+		{"a hard break after an escaped backslash", "a\\\\\\\n*b*\n", "a\\\\  \n*b*\n"},
+		{"an escape after an escaped backslash, a backslash and a hard break", "a\\\\\\  \n\\*b*\n", "a\\\\\\\\  \n\\*b\\*\n"},
+		{"a used definition that a line without its indentation follows", "- [x]: /u\n[y]\n\n- b\n\n[x]\n", "- \\[y]\n\n- b\n\n[x](/u)\n"},
+		{"a used definition in nested items that a line without its indentation follows", "> - - [x]: /u\n>   a\n>\n> - z\n\n[x]\n", "> - - a\n> - z\n\n[x](/u)\n"},
+		{"a table headed by a line without its item's indentation", "- a\nI\n  | - |\n\n- b\n", "- a\n  | I |\n  | - |\n\n- b\n"},
+		{"an open fence before a definition and a list", "- ```\n  a\n\n[x]: /u\n\n* b [x]\n", "- ```\n  a\n  ```\n\n* b [x](/u)\n"},
+		{"an open fence before two empty items", "- ~~~\n\n-\n\n-\n", "- ```\n  \n  ```\n\n-\n\n-\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -148,4 +193,61 @@ func treeText(t *testing.T, tree *Node) string {
 		t.Fatal(err)
 	}
 	return string(text)
+}
+
+func TestDisplayDrawsAReferenceToAFootnoteOfAnotherDrawnBlock(t *testing.T) {
+	t.Parallel()
+	const undrawn = "> ```x&amp;\n> ```\n\n"
+	for _, row := range []struct{ name, markdown, as string }{
+		{"a footnote of a drawn block", "x[^a]\n\n[^a]: b\n", "x[^a]\n\n[^a]: b\n"},
+		{"a footnote whose label is written in other letters", "x[^A]\n\n[^a]: b\n", "x[^A]\n\n[^a]: b\n"},
+		{"a footnote that a footnote names", "[^a]: b[^c]\n\n[^c]: d\n", "[^a]: b[^c]\n\n[^c]: d\n"},
+		{"a footnote of a block shown as it was sent", "x[^a]\n\n[^a]: > ```x&amp;\n    > ```\n", ""},
+		{"a label that no footnote has", "x[^a]\n\n[^b]: c\n", "x\\[^a]\n\n[^b]: c\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			shown := &Node{Type: "doc", Children: ReadForDisplay(undrawn+row.markdown, DisplayLatest).Children[1:]}
+			if row.as == "" {
+				if got := TextContent(shown.Children[0]); got != "x[^a]" {
+					t.Errorf("the block before it is shown as %q, want its text", got)
+				}
+				return
+			}
+			if want := parseFixture(t, row.as); !shown.Equal(want) {
+				t.Errorf("%q is shown as %s, want %s", row.markdown, treeText(t, shown), treeText(t, want))
+			}
+		})
+	}
+}
+
+func TestDisplayKeepsALineThatStandsAmongDefinitions(t *testing.T) {
+	t.Parallel()
+	for markdown, want := range map[string]string{
+		"[c]: /c\n\"KEEP\" [b]: /v\n":                         "[c]: /c\n\"KEEP\" [b]: /v",
+		"- x [a]\n\n  [a]: /u\n\n[c]: /c\n\"KEEP\" [b]: /v\n": "x a\n[a]: /u\n[c]: /c\n\"KEEP\" [b]: /v",
+	} {
+		if got := displayedLines(ReadForDisplay(markdown, DisplayLatest)); got != want {
+			t.Errorf("%q is shown as %q, want %q", markdown, got, want)
+		}
+	}
+}
+
+func displayedLines(doc *Node) string {
+	var lines []string
+	Walk(doc, func(node *Node) bool {
+		if node.Type != "paragraph" {
+			return true
+		}
+		var line strings.Builder
+		for _, child := range node.Children {
+			if child.Type == "hardbreak" {
+				line.WriteByte('\n')
+			}
+			line.WriteString(child.Text)
+		}
+		lines = append(lines, line.String())
+		return true
+	})
+	return strings.Join(lines, "\n")
 }

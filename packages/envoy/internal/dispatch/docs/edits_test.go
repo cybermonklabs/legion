@@ -1321,17 +1321,25 @@ func TestApplyOperationReplaceRefusesAHardBreakInAHeadingOrTableCell(t *testing.
 		{document: "- Body.\n", refused: false},
 		{document: "> Body.\n", refused: false},
 	} {
-		for _, with := range []string{"x  \ny", "x\\\ny", "`x\ny`", "<span\nclass=\"x\">y</span>"} {
-			t.Run(test.document+with, func(t *testing.T) {
+		for _, with := range []struct {
+			markdown        string
+			breakIsNoChange bool
+		}{
+			{markdown: "x  \ny"},
+			{markdown: "x\\\ny"},
+			{markdown: "`x\ny`", breakIsNoChange: true},
+			{markdown: "<span\nclass=\"x\">y</span>", breakIsNoChange: true},
+		} {
+			t.Run(test.document+with.markdown, func(t *testing.T) {
 				tree, err := parseInput(test.document)
 				if err != nil {
 					t.Fatal(err)
 				}
-				_, err = applyAlone(tree, model.EditOp{Op: "replace", Find: "Body.", With: with})
+				_, err = applyAlone(tree, model.EditOp{Op: "replace", Find: "Body.", With: with.markdown})
 				var invalid *ErrInvalidOp
 				refused := errors.As(err, &invalid) && invalid.Field == "with"
-				if refused != test.refused || (!refused && err != nil) {
-					t.Fatalf("replace = %v, want refused %v", err, test.refused)
+				if want := test.refused && !with.breakIsNoChange; refused != want || (!refused && err != nil) {
+					t.Fatalf("replace = %v, want refused %v", err, want)
 				}
 			})
 		}

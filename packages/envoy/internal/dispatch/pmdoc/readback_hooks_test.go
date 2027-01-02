@@ -78,7 +78,7 @@ func TestTheThreeChecksParseTheSameMarkdownOnce(t *testing.T) {
 
 //nolint:paralleltest // it counts the read-backs of the whole process (CountReadBacksForTest), which a test beside it would add to.
 func TestATextThatIsRefusedIsParsedOnceToMeasureItAndOnceToJudgeIt(t *testing.T) {
-	doc := parsedDoc(t, "Intro.\n\nfoo <div>x</div> bar\n")
+	doc := parsedDoc(t, "Intro.\n\nfoo <div>\n")
 	doc.Children[1].Children = doc.Children[1].Children[1:]
 	stored := renderedMarkdown(t, doc)
 	want, err := RefuseMisreadStored(nil, "", doc, stored, nil)

@@ -120,6 +120,11 @@ func newLineMachine(root ast.Node, lines sourceLines) *lineMachine {
 	for line := range lines.held {
 		machine.flowHeld[line] = true
 	}
+	if starts, ok := root.Attribute(linesAfterTextAttr); ok {
+		for _, start := range starts.([]int) {
+			machine.lazy[lines.lineOf(start)] = true
+		}
+	}
 	depth := 0
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		switch node := node.(type) {
@@ -166,7 +171,7 @@ func newLineMachine(root ast.Node, lines sourceLines) *lineMachine {
 			} else {
 				depth--
 			}
-		case *ast.Paragraph, *ast.TextBlock, *ast.Heading, *extensionast.Table:
+		case *ast.Paragraph, *ast.TextBlock, *ast.Heading, *ast.LinkReferenceDefinition, *extensionast.Table:
 			if entering {
 				machine.markLazy(node)
 			}
@@ -203,14 +208,29 @@ func (m *lineMachine) lastLine(node ast.Node) int {
 }
 
 func (m *lineMachine) markLazy(node ast.Node) {
-	segments := node.Lines()
-	if segments.Len() == 0 {
-		return
+	first := m.lines.lineOf(startOf(node))
+	if !m.endsText(node.PreviousSibling(), first-1) {
+		first++
 	}
-	first := m.lines.lineOf(segments.At(0).Start)
-	for line := first + 1; line <= m.lastLine(node); line++ {
+	for line := first; line <= m.lastLine(node); line++ {
 		m.lazy[line] = true
 	}
+}
+
+func continuesText(block ast.Node) bool {
+	switch block.(type) {
+	case *ast.Paragraph, *ast.TextBlock, *ast.Heading, *ast.LinkReferenceDefinition, *extensionast.Table:
+		return true
+	}
+	return false
+}
+
+func (m *lineMachine) endsText(block ast.Node, line int) bool {
+	switch block.(type) {
+	case *ast.Paragraph, *ast.TextBlock, *ast.LinkReferenceDefinition:
+		return m.lastLine(block) == line
+	}
+	return false
 }
 
 func (m *lineMachine) markFlow(node ast.Node) {
@@ -323,6 +343,9 @@ func (m *lineMachine) readLine(line, fenceDepth int) int {
 	}
 	for _, entry := range opens {
 		m.openContainer(entry, &cursor, line)
+	}
+	if len(opens) > 0 {
+		fenceDepth = -1
 	}
 	blank := !m.fenced[line] && !m.flowHeld[line] && m.blankFrom(cursor)
 	switch {

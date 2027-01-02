@@ -158,7 +158,7 @@ func (r *renderer) blockAtItsPlace(node, written *Node, index int, otherMarker b
 	}
 	r.otherListMarker, r.breakLineHTML = otherMarker, htmlOnBreakLines(node, written)
 	start := r.b.Len()
-	r.block(written, "")
+	r.block(r.spacedAsItsLists(written), "")
 	r.countRendered(r.b.Len() - start)
 	return r.err == nil && r.carriesNothingPastABlock() && uint64(r.b.Len()) <= math.MaxUint32 && !r.wroteBlankEmptyCode && !r.spansCutShort
 }

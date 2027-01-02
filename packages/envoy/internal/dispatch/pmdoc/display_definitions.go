@@ -14,17 +14,19 @@ const maxDrawnRounds = 8
 type displayDefinitions struct {
 	document parser.Context
 	spelled  map[int]string
+	notes    footnoteDefinitions
 }
 
 func readDisplayDefinitions(root ast.Node, source []byte, context parser.Context) displayDefinitions {
+	read := displayDefinitions{notes: footnoteDefinitionsOf(context)}
 	if len(context.References()) == 0 || context.Get(longReferenceParagraphKey) != nil || context.Get(misplacedLineKey) != nil {
-		return displayDefinitions{}
+		return read
 	}
 	uses := definitionUsesIn(root, source)
 	if len(uses.definitions) == 0 {
-		return displayDefinitions{}
+		return read
 	}
-	read := displayDefinitions{document: context, spelled: map[int]string{}}
+	read.document, read.spelled = context, map[int]string{}
 	for definition := range uses.spelledInline() {
 		read.spelled[definition.Pos()] = util.ToLinkReference(definition.Label)
 	}
@@ -33,39 +35,50 @@ func readDisplayDefinitions(root ast.Node, source []byte, context parser.Context
 
 func (d displayDefinitions) usedWhereDrawn(body []byte, spans []textRange, mode DisplayMode) displayDefinitions {
 	for range maxDrawnRounds {
-		drawn := d.spelledByDrawn(body, spans, mode)
-		if len(drawn) == len(d.spelled) {
+		drawn := d.inDrawnBlocks(body, spans, mode)
+		if len(drawn.spelled) == len(d.spelled) && len(drawn.notes.byLabel) == len(d.notes.byLabel) {
 			return d
 		}
-		d.spelled = drawn
+		d = drawn
 	}
-	d.spelled = nil
+	d.spelled, d.notes = nil, footnoteDefinitions{}
 	return d
 }
 
-func (d displayDefinitions) spelledByDrawn(body []byte, spans []textRange, mode DisplayMode) map[int]string {
-	if len(d.spelled) == 0 {
-		return d.spelled
+func (d displayDefinitions) inDrawnBlocks(body []byte, spans []textRange, mode DisplayMode) displayDefinitions {
+	if len(d.spelled) == 0 && len(d.notes.byLabel) == 0 {
+		return d
 	}
-	budget, labels := NewWriteBudget(), map[string]bool{}
+	budget, used := NewWriteBudget(), &drawnLabels{labels: map[string]bool{}, notes: map[string]bool{}}
 	for _, span := range spans {
-		part := body[span.start:span.stop]
-		root, context, err := displayRoot(part, false, budget, d)
-		if err != nil {
-			continue
-		}
-		uses := definitionUsesIn(root, part)
-		if _, err := displayChildren(part, root, context, d, span.start, mode); err == nil {
-			maps.Copy(labels, uses.labels)
-		}
+		displaySpanNodes(body[span.start:span.stop], span.start, budget, d, mode, used)
 	}
 	spelled := map[int]string{}
 	for position, label := range d.spelled {
-		if labels[label] {
+		if used.labels[label] {
 			spelled[position] = label
 		}
 	}
-	return spelled
+	d.spelled, d.notes = spelled, d.notes.among(used.notes)
+	return d
+}
+
+type drawnLabels struct {
+	unvisitedDisplay
+	parsedLabels, labels, notes map[string]bool
+}
+
+func (l *drawnLabels) parsed(root ast.Node, source []byte, _ int) {
+	l.parsedLabels = definitionUsesIn(root, source).labels
+}
+
+func (l *drawnLabels) drawn(root ast.Node, _ []byte, _ int) {
+	maps.Copy(l.labels, l.parsedLabels)
+	for node := root; node != nil; node = nextInTree(root, node) {
+		if note, ok := node.(*extensionast.Footnote); ok {
+			l.notes[string(note.Ref)] = true
+		}
+	}
 }
 
 type documentReferences struct {
@@ -89,104 +102,9 @@ func (d displayDefinitions) settle(root ast.Node, source []byte, lines sourceLin
 		return used
 	}
 	settled := readSettledItems(root, lines, spelled)
-	settleDefinitions(definitionUsesIn(root, source).definitions, source, spelled)
+	settleDefinitions(root, definitionUsesIn(root, source).definitions, source, spelled)
 	settled.space(root, false, false)
 	count := countedElements(context)
 	count.weighAgain(root, source)
 	return count.refusal(source, 1)
-}
-
-type settledItems struct {
-	held, lost map[ast.Node]bool
-}
-
-func readSettledItems(root ast.Node, lines sourceLines, spelled func(*ast.LinkReferenceDefinition) bool) settledItems {
-	items := settledItems{held: map[ast.Node]bool{}, lost: map[ast.Node]bool{}}
-	for node := root; node != nil; node = nextInTree(root, node) {
-		switch node := node.(type) {
-		case *ast.LinkReferenceDefinition:
-			items.hold(node.Parent(), spelled(node))
-		case *ast.ListItem:
-			if next, ok := nextBlock(node).(*ast.LinkReferenceDefinition); ok && spelled(next) {
-				if outer := itemEndedByEmptyItem(node, lines); outer != nil {
-					items.hold(outer, true)
-				}
-			}
-		}
-	}
-	return items
-}
-
-func (s settledItems) hold(container ast.Node, spelled bool) {
-	if spelled {
-		s.lost[container] = true
-	}
-	for ; container != nil && !s.held[container]; container = container.Parent() {
-		s.held[container] = true
-	}
-}
-
-func (s settledItems) space(node ast.Node, inFootnote, followed bool) {
-	_, list := node.(*ast.List)
-	_, footnote := node.(*extensionast.Footnote)
-	for child := node.FirstChild(); child != nil; child = child.NextSibling() {
-		if child.Type() != ast.TypeBlock {
-			continue
-		}
-		next := child.NextSibling()
-		follows := spacesList(next)
-		if list {
-			follows = followed || next != nil
-		}
-		s.space(child, inFootnote || footnote, follows)
-	}
-	item, ok := node.(*ast.ListItem)
-	if !ok || !s.held[item] {
-		return
-	}
-	first := item.FirstChild()
-	switch {
-	case holdsBlocksApart(item):
-		item.SetAttribute(browserSpreadAttr, true)
-	case s.lost[item] && first == item.LastChild() && !spacedWithItsItem(first) && !(inFootnote && followed):
-		item.SetAttribute(browserSpreadAttr, false)
-	}
-}
-
-func spacesList(next ast.Node) bool {
-	switch next.(type) {
-	case *ast.Blockquote, *ast.List, *extensionast.Footnote:
-		return true
-	}
-	return false
-}
-
-func holdsBlocksApart(container ast.Node) bool {
-	for block := container.FirstChild(); block != nil; block = block.NextSibling() {
-		if standsApart(block) || spacedWithItsItem(block) && holdsBlocksApart(block) {
-			return true
-		}
-	}
-	return false
-}
-
-func standsApart(block ast.Node) bool {
-	if previous := block.PreviousSibling(); previous == nil || !shownAsParagraph(previous) {
-		return false
-	}
-	_, list := block.(*ast.List)
-	return shownAsParagraph(block) || list && !block.FirstChild().HasChildren()
-}
-
-func shownAsParagraph(block ast.Node) bool {
-	_, html := block.(*ast.HTMLBlock)
-	return html || isParagraph(block)
-}
-
-func spacedWithItsItem(block ast.Node) bool {
-	switch block.(type) {
-	case *typedDirective, *extensionast.Footnote:
-		return true
-	}
-	return false
 }

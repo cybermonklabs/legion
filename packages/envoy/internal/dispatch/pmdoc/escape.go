@@ -221,7 +221,7 @@ func inlineSignature(nodes []*Node) []string {
 			value := attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value()
 			src := attrsOf[ImageAttrs](node.Attrs.Core).Src.Value()
 			label := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value()
-			signature = append(signature, node.Type+"|"+value+"|"+src+"|"+label)
+			signature = append(signature, node.Type+"|"+withoutLineIndents(value)+"|"+src+"|"+label)
 			if link, linkTitle, linked := imageLink(node); linked {
 				signature = append(signature, link, linkTitle)
 			}
@@ -243,6 +243,17 @@ func inlineSignature(nodes []*Node) []string {
 		lastMarks = key
 	}
 	return signature
+}
+
+func withoutLineIndents(value string) string {
+	if !strings.Contains(value, "\n") {
+		return value
+	}
+	lines := strings.Split(value, "\n")
+	for index := 1; index < len(lines); index++ {
+		lines[index] = strings.TrimLeft(lines[index], " \t")
+	}
+	return strings.Join(lines, "\n")
 }
 
 type lineStartVerdict int
