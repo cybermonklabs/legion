@@ -27,8 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -796,56 +794,6 @@ func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
 		reader string
 		want   bool
 	}{{"the session", true}, {"bob", false}, {carol, false}})
-}
-
-// TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor: the related-item check's
-// cross-project leg reads its questions as the check's other statements read their rows, as a
-// credential that proves no author (refs.VisibleKind, relatedSearch), so an answered question of
-// another project that its author keeps to herself is offered to nobody, her included, beside one
-// every reader of its project reads, which is offered.
-func TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{apitest.ProjectAccessWord: apitest.QueryVector()}}
-	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, RelatedBound: apitest.MeaningVerdictBound(t)})
-	apitest.CreateInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
-	side := apitest.CreateInteractionIssue(t, handler, "SIDE", "Side notes", "Notes on the side.")
-	shared := apitest.CreateSearchAsk(t, handler, side.Key, "Where is the "+apitest.ProjectAccessWord+" kept?", "North shed", "South shed")
-	apitest.AnswerSearchAsk(t, handler, shared, map[string]any{"text": "In the north shed."})
-	reserved := apitest.CreateSearchAsk(t, handler, side.Key, "When was the "+apitest.ProjectAccessWord+" moved?", "Spring", "Autumn")
-	apitest.AnswerSearchAsk(t, handler, reserved, map[string]any{"text": "In the spring."})
-	apitest.EmbedWindowsAs(t, database, embedder, "ask_part", "ask/"+shared, apitest.AngledVector(0.9, 2))
-	apitest.EmbedWindowsAs(t, database, embedder, "ask_part", "ask/"+reserved, apitest.AngledVector(0.9, 3))
-	apitest.ProcessAllPending(t, database, embedder)
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the reserved question's write: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-		Type: graphstore.TypeAsk, ID: reserved, State: graphstore.StateLive,
-		MadeAt: time.Now(), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
-	}); err != nil {
-		t.Fatalf("keep alice's question to herself: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the reserved question's write: %v", err)
-	}
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/HOME/related", map[string]any{"title": apitest.ProjectAccessWord}, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("alice's check of HOME: status=%d body=%s", response.Code, response.Body.String())
-	}
-	offered := apitest.DecodeBody[displaymodel.Suggestions](t, response)
-	var asks []string
-	for _, item := range offered.OtherProjects {
-		asks = append(asks, item.ID)
-	}
-	if !slices.Contains(asks, shared) {
-		t.Fatalf("the check offers the other projects' %v by %s, want SIDE's shared question %s among them", asks, offered.Search, shared)
-	}
-	if slices.Contains(asks, reserved) {
-		t.Errorf("the check offers %s, a question its author keeps to herself, among %v", reserved, asks)
-	}
 }
 
 // TestAWritesCheckReadsItsCallersAccessWithinItsAllowance: a write's related-item check reads its

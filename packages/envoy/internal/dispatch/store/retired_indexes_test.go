@@ -90,7 +90,7 @@ func requireOnlyKeptJobsIndexes(t *testing.T, store *Store, before map[string]jo
 	}
 }
 
-var narrowIndexes = []string{"public.user_threads_unread", "public.user_threads_dismissed", "public.issues_rank_order"}
+var narrowIndexes = []string{"public.user_threads_unread", "public.user_threads_dismissed", "public.issues_rank_order", "public.comments_artifact_id", "public.user_threads_login_thread_project"}
 
 var repeatKeyIndexes = []string{"public.graph_tuples_once", "public.graph_tuples_value_once"}
 
@@ -126,7 +126,8 @@ func failUnderLockTimeout(t *testing.T, store *Store, hold string, statements ..
 }
 
 var listedRetiredIndexes = append(withReplacedIndexes(retiredJobsIndex, "public.issues_in_flight"),
-	"public.embeddings_pending", "public.embeddings_window_unembedded_since", "public.embeddings_window_embedded_since", "public.embeddings_dead_model")
+	"public.embeddings_pending", "public.embeddings_window_unembedded_since", "public.embeddings_window_embedded_since", "public.embeddings_dead_model",
+	"public.ci_merged_head_runs_pull_request")
 
 func TestIndexRetiredAnswersForTheListedNamesAlone(t *testing.T) {
 	t.Parallel()
@@ -134,6 +135,7 @@ func TestIndexRetiredAnswersForTheListedNamesAlone(t *testing.T) {
 		"public.delivery_run_jobs_failing", "public.delivery_run_jobs_named", "public.delivery_run_jobs_pkey",
 		"public.delivery_run_jobs_failed_ccnew", "public.delivery_run_jobs_failed_ccold", "delivery_run_jobs_failed", `"public"."delivery_run_jobs_failed"`, "",
 		"public.user_threads_unread_covering", "public.user_threads_dismissed_covering", "public.issues_rank_list_order", "public.graph_tuples_repeat_key",
+		"public.comments_artifact_created", "public.user_threads_login_thread_part",
 	} {
 		if IndexRetired(name) {
 			t.Errorf("IndexRetired(%q) = true; want false", name)

@@ -260,7 +260,7 @@ func (s *Server) inboxDismissMark(w http.ResponseWriter, r *http.Request, throug
 		core.WriteError(w, r, apicode.InvalidState, "dismiss_through is required")
 		return false
 	}
-	if _, err := parseAgentStateCutoff(s.Clock().Now(), "dismiss_through", through); err != nil {
+	if err := checkAgentStateCutoff(s.Clock().Now(), "dismiss_through", through); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
 	}

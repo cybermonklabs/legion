@@ -2,7 +2,7 @@ kind: Changed
 body: |-
   The fill of `meaning_vectors` runs by itself: it needs no recorded backup and no command, and it no longer stops before the comments and the documents.
   A database that has vectors and whose fill is not done goes on with it after the update, also where somebody paused it; to hold it off, pause it again after the update (`update meaning_vectors_fill set paused = true;`).
-  Until the fill is done, searches and the related-item check on such a database find items by their words alone, and say so.
+  A search goes on by the indexes of `embeddings` until the fill is done, as before.
   The fill takes disk: about 5 KB for each vector, its graphs included, and write-ahead log that grows with the copies.
   A database with 8.9 million vectors needed 46 GB, and its comments and documents took about 3.5 hours.
   So before the update, read `select done from meaning_vectors_fill;`, and where it says false, have that much free for the vectors that `select count(*) from embeddings where embedding is not null;` counts.

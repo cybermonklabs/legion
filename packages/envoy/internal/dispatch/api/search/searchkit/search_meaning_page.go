@@ -76,7 +76,7 @@ func searchMeaningRankedPage(keywordLegs, fused, exclude, texts, shown string, s
 			arms.WriteString(kind)
 		}
 	}
-	return searchKindsCTE(arms.String(), exclude, seen) + `ranked as (
+	return searchKindsCTE(arms.String(), exclude, shown, seen) + `ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
     from kinds
 ),
@@ -123,10 +123,7 @@ var searchOwnWindowComment = searchOwnWindowKind{kind: searchCommentKind, window
 	project: "coalesce((select ci.project_key from issues ci where ci.key = l.issue_key), l.owner_project)"}
 
 func (own searchOwnWindowKind) blocksSeen(window, owner, seen string) string {
-	return `not exists (
-           select from unnest(` + window + `.covers) covered(block_id)
-            where (` + refs.VisibleEnd(searchBlockKinds, "'"+own.blockKind+"'", own.blockOwner(owner)+" || '#' || covered.block_id", true, seen) + `) is not true
-         )`
+	return refs.VisibleBlocksGated(own.blockKind, window+".covers", own.blockOwner(owner), seen)
 }
 
 func searchOwnWindowLegs(kinds SearchKinds, seen, vectorParams int, lists SearchKeywordLists, extra ...string) string {
