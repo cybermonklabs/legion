@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -561,7 +562,7 @@ func refuseWithoutPower(w http.ResponseWriter, who Account, needs power, route s
 	if who.may(needs) {
 		return false
 	}
-	writeError(w, http.StatusForbidden, "ACCOUNT_LACKS_POWER", fmt.Sprintf("the caller %q may not call %s", who.Name, route))
+	writeError(w, http.StatusForbidden, oauthwire.AccountLacksPower, fmt.Sprintf("the caller %q may not call %s", who.Name, route))
 	return true
 }
 

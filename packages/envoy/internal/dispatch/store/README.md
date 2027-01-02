@@ -374,6 +374,10 @@ It takes the newest published release that is at least a day older than the test
 So a removal whose waiver names a younger release pins that release, and merges once production runs it.
 For a same-name view replacement, the waiver names a shipped release whose reads the view preserves.
 
+**A change after which an older release no longer works on the schema raises the rollback floor in the same pull request.**
+`ROLLBACK_FLOOR_COMMIT` in the same file names the oldest release that still works beside this one, and the two-build tests start that release.
+The deployment reads the line at each release's commit, and moves production to the release only while production runs a build that contains the floor.
+
 **A migration that adds or drops a table changes that table's line in `table_statements.txt`.**
 Each line says in one sentence what its table holds, and no two tables hold the same thing.
 Before you add a table, look in that file for one that already holds it.
