@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -1090,6 +1091,8 @@ func (c *Client) ConnectedConn() *nats.Conn {
 type connectionReport struct {
 	up         bool
 	maxPayload int64
+	renewals   uint64
+	renewalCut time.Time
 }
 
 func (c *Client) noteConnection(nc *nats.Conn, connected bool) {
@@ -1118,6 +1121,13 @@ func (c *Client) noteConnectionFlag(nc *nats.Conn, connected bool) {
 		c.connReports = make(map[*nats.Conn]connectionReport)
 	}
 	report := c.connReports[nc]
+	renewals := natscred.Renewals(nc).Began
+	switch {
+	case connected:
+		report.renewals, report.renewalCut = renewals, time.Time{}
+	case report.up && renewals != report.renewals:
+		report.renewalCut = c.ownClock().Now()
+	}
 	report.up = connected
 	c.connReports[nc] = report
 	if c.installedConn != nc {
@@ -2451,6 +2461,22 @@ func (c *Client) PublishSessionCopy(ctx context.Context, subject string, item co
 	}
 	ack, err := c.publishStoredEnvelope(ctx, subject, item, msgID, nil, nil, nil, native.OriginHeaderRoomBytes)
 	return ack.Duplicate, err
+}
+
+// PublishFirstCopy stores item's first copy on subject under msgID. It refuses what FirstCopyTooLarge would,
+// also under the limit of the connection that the copy goes out on.
+func (c *Client) PublishFirstCopy(ctx context.Context, subject string, item contracts.Envelope, msgID string) (StoredAck, error) {
+	if err := c.FirstCopyTooLarge(item, msgID, Keep{}); err != nil {
+		return StoredAck{}, err
+	}
+	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
+		return StoredAck{}, subjectNotDeployed(subject)
+	}
+	room := int64(0)
+	if needsOriginRoom(item) {
+		room = native.OriginHeaderRoomBytes
+	}
+	return c.publishStoredEnvelope(ctx, subject, item, msgID, nil, nil, nil, room)
 }
 
 func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (StoredAck, error) {

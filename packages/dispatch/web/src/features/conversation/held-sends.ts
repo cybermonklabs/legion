@@ -1,4 +1,4 @@
-import type { MessageWithTrees } from "@legion/contracts";
+import type { CommentWithTrees } from "@legion/contracts";
 import {
   hashKey,
   type MutationKey,
@@ -17,9 +17,9 @@ import {
   useState,
 } from "react";
 
-import { api, type WriteRequest } from "../../api/client";
+import { api, apiErrorMessage, NETWORK_ERROR_MESSAGE, type WriteRequest } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
-import { agentMessagesQuery, inboxKey } from "../../api/queries";
+import { agentCommentsQuery, inboxKey } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { holdReadThrough, pressThroughReads } from "../../api/read-bound";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
@@ -27,7 +27,7 @@ import { pastDeadlineKey } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
 import { readInboxAfterSend } from "../inbox/inbox-read-back";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
-import { commentQuery, messageQuery } from "../refs/reference-target";
+import { commentQuery } from "../refs/reference-target";
 import {
   endedWithoutVerdict,
   keyExpired,
@@ -36,16 +36,13 @@ import {
   SEND_DEADLINE_MS,
   type Unseen,
 } from "../writes/keyed-write";
-import {
-  defineWriteKind,
-  ofKind,
-  useWriteSelection,
-  type Write,
-  type Writes,
-  writesOf,
-} from "../writes/write-store";
+import { useWriteSelection, writesOf } from "../writes/useWrites";
+import { defineWriteKind, type IndicatorRow, ofKind } from "../writes/write-kind";
+import type { Write } from "../writes/write-rows";
+import type { Writes } from "../writes/write-store";
 import { SEND_KIND_WORDS } from "../writes/write-words";
 import { commentListKey, type ReplyTarget } from "./composer-model";
+import { KEPT_EDIT_WORDS } from "./composer-words";
 import {
   type KeptComposerSend,
   keptComposerSend,
@@ -61,6 +58,8 @@ import {
   editAttempt,
   heldSeeds,
   isSessionSend,
+  KeptEditNotHeldError,
+  KeptEditUncheckedError,
   requestFor,
   resentUnseen,
   SendMovedError,
@@ -139,17 +138,15 @@ function rereadAfter(
   const inInbox = inboxThreadSentBy(mutationKey) !== undefined;
   const keys: QueryKey[] = [];
   if (owner.kind === "session") {
-    const conversation = agentMessagesQuery(owner.sessionId).queryKey;
+    const conversation = agentCommentsQuery(owner.sessionId).queryKey;
     if (!inInbox) return invalidateWaitingForPaused(client, conversation);
     keys.push(conversation);
   } else {
     const comments = commentListKey(owner);
     if (request.edit === undefined) {
       keys.push(comments);
-      if (inInbox && request.replyTo?.parentKind === "comment") {
+      if (inInbox && request.replyTo !== null && request.replyTo.parentKind !== "ask") {
         keys.push(commentQuery(request.replyTo.id).queryKey);
-      } else if (inInbox && request.replyTo?.parentKind === "message" && owner.kind === "issue") {
-        keys.push(messageQuery(owner.issueKey, request.replyTo.id).queryKey);
       }
     } else {
       void readAfterOwnEdit(client, comments, request.edit.id);
@@ -157,11 +154,7 @@ function rereadAfter(
     if (!inInbox) keys.push(inboxKey);
     if (anchor !== undefined) keys.push(["artifact", anchor.artifact, "blocks"]);
     if (owner.kind === "issue") {
-      keys.push(
-        ["events", owner.issueKey],
-        ["issue", owner.issueKey],
-        ["issue-messages", owner.issueKey]
-      );
+      keys.push(["events", owner.issueKey], ["issue", owner.issueKey]);
     } else {
       keys.push(["artifact", owner.artifactId], ["project", owner.project, "artifacts"]);
     }
@@ -220,6 +213,26 @@ function savesHeldEdit({ request }: ComposerSend): boolean {
   return request.edit?.ifMatch !== undefined;
 }
 
+function rowOfCheckedEdit(write: Write<ComposerSend>): IndicatorRow | undefined {
+  const { draft, request } = write.detail;
+  if (request.edit?.olderBuild !== true) return undefined;
+  const row = (line: string, retryLabel?: string): IndicatorRow => ({
+    draft: draft.draft.body,
+    line,
+    retryLabel,
+  });
+  if (write.status === "late") return row(KEPT_EDIT_WORDS.checking);
+  if (write.status !== "refused") return row(KEPT_EDIT_WORDS.checkingNow);
+  const { refusal } = write;
+  if (refusal instanceof KeptEditNotHeldError) return row(KEPT_EDIT_WORDS.notHeldInPending);
+  return row(
+    refusal instanceof KeptEditUncheckedError
+      ? `${KEPT_EDIT_WORDS.readFailed} ${apiErrorMessage(refusal.cause, NETWORK_ERROR_MESSAGE)}`
+      : KEPT_EDIT_WORDS.stopped,
+    KEPT_EDIT_WORDS.checkAgain
+  );
+}
+
 export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
   checksOnTakeUp: ({ request }) => request.edit?.olderBuild === true,
   destination: ({ request }) =>
@@ -257,11 +270,14 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
       stoppedSend: stoppedSend === undefined ? undefined : restoredRequest(stoppedSend),
     };
   },
-  resume: ({ draft, request }, wire) => {
+  rowInIndicator: rowOfCheckedEdit,
+  resume: ({ draft, request }, wire, carried) => {
     const { edit } = request;
     if (edit?.olderBuild === true) return checkKeptEdit(edit.id, draft.draft.body);
-    return edit !== undefined || wire === null
-      ? sendAttempt(request)
+    return edit !== undefined ||
+      wire === null ||
+      (request.messageRoute === true && carried === null)
+      ? sendAttempt(request, carried)
       : (bounds) => api.send(wire, bounds);
   },
   started: (client, write, settled, late) => {
@@ -546,7 +562,11 @@ export class HeldSends {
         { ...held, unseen: this.#writes.picked({ id: held.id })[0]?.unseen },
         request
       );
-      if (sendKind(request) === "comment") {
+      if (
+        request.messageRoute === true
+          ? this.#writes.carried(request.sendKey) !== null
+          : sendKind(request) === "comment"
+      ) {
         wire = this.#writes.requestUnderKey(held.id, request.sendKey);
       }
     }
@@ -583,7 +603,7 @@ export class HeldSends {
         ...(save !== undefined
           ? { request: save.request, write: editAttempt(save.edit, save.request, request) }
           : wire === undefined
-            ? { method, write: sendAttempt(request) }
+            ? { method, write: sendAttempt(request, this.#writes.carried(request.sendKey)) }
             : { request: wire }),
       })
       .catch(() => {});
@@ -750,7 +770,7 @@ export function useHeldSendOutcomes(listener: (outcome: HeldSendOutcome) => void
 export function useSessionSendLandings(
   sessionId: string,
   listener:
-    | ((send: HeldSend, answer: MessageWithTrees | null, readBack?: Promise<void>) => void)
+    | ((send: HeldSend, answer: CommentWithTrees | null, readBack?: Promise<void>) => void)
     | undefined
 ): void {
   const store = useHeldSends();
@@ -768,7 +788,7 @@ export function useSessionSendLandings(
         ) {
           latest.current?.(
             send,
-            (outcome.answer ?? null) as MessageWithTrees | null,
+            (outcome.answer ?? null) as CommentWithTrees | null,
             outcome.readBack
           );
         }

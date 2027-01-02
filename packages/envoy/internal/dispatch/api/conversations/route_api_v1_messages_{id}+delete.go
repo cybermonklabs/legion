@@ -22,8 +22,8 @@ var RouteDeleteV1MessagesId = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).deleteMessage(arg0, arg1)
 	},
 	Successor:  core.SuccessorIs(http.MethodDelete, "/messages/{id}"),
-	WriteClass: routing.ScopeProject,
-	ID:         &routing.IDRoute{Kind: "message", NotFound: apicode.NotFound},
+	WriteClass: core.ScopeProjectForAPI,
+	ID:         &core.IdRoute{Kind: "comment", NotFound: apicode.NotFound},
 	HidesRow:   core.MissingRowV1,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: model.Message{}, Request: core.ActorInput{}, OptionalRequest: true,

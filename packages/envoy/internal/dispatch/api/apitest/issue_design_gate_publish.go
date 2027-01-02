@@ -4,14 +4,8 @@ package apitest
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"testing"
 )
-
-func PublishDesignGatesResponse(t *testing.T, handler http.Handler, issueKey string, body any) *httptest.ResponseRecorder {
-	t.Helper()
-	return AgentRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issueKey+"/design-gates", body, "agent-token")
-}
 
 func SetIssueStatus(t testing.TB, handler http.Handler, issueKey, status string) {
 	t.Helper()

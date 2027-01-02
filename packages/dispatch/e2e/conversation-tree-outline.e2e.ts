@@ -23,6 +23,7 @@ interface ReadNode {
   readonly id: string;
   readonly state: string;
   readonly parent?: { readonly kind: string; readonly id: string };
+  readonly responds_to?: string;
   readonly text?: string;
 }
 
@@ -634,7 +635,7 @@ test("tree-check-after-check: #check typed in a row opened under a check makes i
       [...document.querySelectorAll<HTMLElement>('[role="treeitem"]')].map((row) => [
         row.getAttribute("data-tree-kind") ?? "",
         row.getAttribute("aria-level") ?? "",
-        row.textContent ?? "",
+        row.querySelector("textarea")?.value ?? row.textContent ?? "",
       ])
     );
   const standing = await order();
@@ -1174,6 +1175,107 @@ test("tree-beside-still: a reply written beside a post stands at the post's leve
   await expect(rowOf(page, reply)).toBeVisible();
   expect(await drawnRows(page), "nothing moved on the reload").toEqual(replied);
   await expect(rowOf(page, reply)).toHaveAttribute("aria-level", level);
+});
+
+async function answeredBy(key: string, id: string): Promise<string | null> {
+  const node = (await readNodes(key)).find((each) => `${each.kind}/${each.id}` === id);
+  expect(node, `${id} is in the conversation read`).toBeDefined();
+  return node?.responds_to?.replace(`dispatch://${key}/`, "") ?? null;
+}
+
+// SLOW(>=2s): one page load, two replies typed and stored, and a reload.
+test("tree-beside-link: Enter on each of two adjacent posts stores the post the reply answers, at the post's own level, and the posts beside them answer nothing", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  const key = await newIssue("Two replies beside two posts");
+  const root = `dispatch://${key}`;
+  const above = `comment/${await comment(key, root, "An unrelated post above.")}`;
+  const first = `comment/${await comment(key, root, "The first post the reader answers.")}`;
+  const second = `comment/${await comment(key, root, "The second post the reader answers.")}`;
+  const after = `comment/${await comment(key, root, "An unrelated post after.")}`;
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  await expect(rowOf(page, after)).toBeVisible();
+  const level = (await rowOf(page, first).getAttribute("aria-level")) ?? "";
+  const before = await levelsAndWords(page, [above, first, second, after]);
+  const line = page.locator("[data-tree-line]");
+  const replyTo = async (row: string, words: string): Promise<string> => {
+    await rowOf(page, row).focus();
+    await page.keyboard.press("Enter");
+    await expect(line).toHaveAttribute("aria-level", level);
+    await page.keyboard.type(words);
+    await page.keyboard.press("Escape");
+    await expect(line).toHaveCount(0);
+    let reply = "";
+    await expect
+      .poll(async () => {
+        const node = (await readNodes(key)).find((each) => each.text === words);
+        reply = node === undefined ? "" : `${node.kind}/${node.id}`;
+        return reply;
+      })
+      .not.toBe("");
+    return reply;
+  };
+  const toFirst = await replyTo(first, "A reply to the first post.");
+  const toSecond = await replyTo(second, "A reply to the second post.");
+  const toReply = await replyTo(toFirst, "A reply to the first reply.");
+
+  await page.reload();
+  await expect(rowOf(page, toReply)).toBeVisible();
+  expect(await drawnRows(page)).toEqual([above, first, toFirst, toReply, second, toSecond, after]);
+  for (const reply of [toFirst, toSecond, toReply]) {
+    await expect(rowOf(page, reply)).toHaveAttribute("aria-level", level);
+  }
+  expect(await answeredBy(key, toFirst)).toBe(first);
+  expect(await answeredBy(key, toSecond)).toBe(second);
+  expect(await answeredBy(key, toReply)).toBe(toFirst);
+  for (const row of [above, first, second, after]) expect(await answeredBy(key, row)).toBeNull();
+  expect(
+    await levelsAndWords(page, [above, first, second, after]),
+    "the posts keep their levels and their words"
+  ).toEqual(before);
+});
+
+// SLOW(>=2s): one page load, a save that hangs, sixty letters typed at 50 ms a key, and a pause.
+test("tree-type-on: a new post opened again before its save is answered and typed on is edited once for all its letters, and the server holds the last words", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  const key = await newIssue("Typing on in a new post");
+  const beside = await comment(key, `dispatch://${key}`, "A post that stands first.");
+  const sent: string[] = [];
+  const opened = Promise.withResolvers<void>();
+  await page.route(/\/api\/v\d\/(issues\/[^/]+\/comments|comments\/[^/]+)$/u, async (route) => {
+    const method = route.request().method();
+    if (method !== "POST" && method !== "PATCH") return route.continue();
+    sent.push(method);
+    if (method === "POST") await opened.promise;
+    return route.continue();
+  });
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  await rowOf(page, `comment/${beside}`).focus();
+  await page.keyboard.press("Enter");
+  const field = page.getByRole("textbox", { name: "Row words" });
+  await expect(field).toBeFocused();
+  const begun = "The first words.";
+  await page.keyboard.type(begun);
+  await page.keyboard.press("Escape");
+  await expect(field).toHaveCount(0);
+  await expect.poll(() => sent).toEqual(["POST"]);
+  await expect(page.locator("[data-tree-row]").filter({ hasText: begun })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(field).toHaveValue(begun);
+  const rest = " Then sixty more letters, typed while each answer comes back.";
+  setTimeout(() => opened.resolve(), 500);
+  await page.keyboard.type(rest, { delay: 50 });
+  await expect(field).toHaveValue(begun + rest);
+  expect(sent, "no edit goes out while the person types").toEqual(["POST"]);
+  await page.keyboard.press("Escape");
+  await expect
+    .poll(async () => (await readNodes(key)).map((node) => node.text))
+    .toContain(begun + rest);
+  await page.waitForTimeout(1_000);
+  expect(sent, "one edit carries all the later words").toEqual(["POST", "PATCH"]);
 });
 
 const LONG_POST =

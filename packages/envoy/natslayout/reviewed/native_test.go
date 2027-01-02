@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -30,7 +31,8 @@ func TestTheFamiliesAtNativeFollowItsStoresAndPlaces(t *testing.T) {
 		kept++
 		var writers []string
 		for _, placement := range Placements(NativeStep) {
-			if slices.Contains(family.Writers, placement.Kind) ||
+			isStores := placement.Kind == natsgrant.KindOperator && placement.User != natscred.ServiceUser
+			if slices.Contains(family.Writers, placement.Kind) && !isStores ||
 				(slices.Contains(family.Writers, IdentityHeldOperator) && placement.Kind == natsgrant.KindOperator && placement.Account == account) {
 				writers = append(writers, placement.Account)
 			}
@@ -79,12 +81,14 @@ func TestEachFamilyHasItsRowAtNative(t *testing.T) {
 	}
 }
 
-func TestTheNumberedBarriersOfRoleMailHaveTheirRowAtNativeAlone(t *testing.T) {
+func TestTheNumberedBarriersOfRoleMailHaveTheirRowsAtNative(t *testing.T) {
 	t.Parallel()
-	const all, role, barrier = "notifications.envoy.mailbox.>", "notifications.envoy.mailbox.role.>", "notifications.envoy.mailbox.role.*.hold.barrier"
-	for _, pattern := range []string{all, role} {
-		if err := rowExcludesBarrier(FamiliesAt(NativeStep), pattern, barrier); err != nil {
-			t.Error(err)
+	const all, role = "notifications.envoy.mailbox.>", "notifications.envoy.mailbox.role.>"
+	for _, n := range []string{"0", "1", "2", "3"} {
+		for _, pattern := range []string{all, role} {
+			if err := rowExcludesBarrier(FamiliesAt(NativeStep), pattern, role[:len(role)-1]+n+".hold.barrier"); err != nil {
+				t.Error(err)
+			}
 		}
 	}
 	for _, step := range steps {

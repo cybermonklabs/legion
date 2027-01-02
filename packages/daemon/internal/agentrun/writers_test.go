@@ -6,12 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 )
 
@@ -159,6 +161,42 @@ func TestEachMessageKeepsItsWriterOverARestart(t *testing.T) {
 					r.dies()
 				}
 				wantLines(t, r.view("watch").messages(), want...)
+			})
+		})
+	}
+}
+
+func TestEachMessageHasItsWriterAfterARestartAlsoWhenTheEndOfItsTurnCouldNotSaveIt(t *testing.T) {
+	t.Parallel()
+	for name, unread := range map[string]bool{"the conversation cannot be read": true, "the writer cannot be written": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := limited(t, begins(func(turn *agentruntest.Turn) { turn.Use("Bash", "make", nil) }))
+				file := filepath.Join(r.dir, "writers.jsonl")
+				var fails atomic.Bool
+				fails.Store(true)
+				if unread {
+					r.wrap = func(program agentrun.Program) agentrun.Program { return unreadable{program, &fails} }
+				} else if err := os.Mkdir(file, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				r.launch()
+				r.turn("m1", "Do it.").within(time.Second)
+				turn := r.running()
+				pass(time.Hour + time.Minute)
+				r.viewAs(ana, "write").prompt("m2", "Then this.")
+				pass(time.Minute)
+				wantPrompts(t, r, "Do it.", wasCancelled, "Then this.")
+				r.wrap = nil
+				if !unread {
+					if err := os.Remove(file); err != nil {
+						t.Fatal(err)
+					}
+				}
+				r.dies()
+				wantWriter(t, r, "cancelled-call/"+turn, legionacp.ActorLegion)
+				wantWriter(t, r, "m2", ana)
 			})
 		})
 	}

@@ -11,16 +11,27 @@ import (
 
 const legionTokenAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 
-// The subjects of an operator's two calls to the catch-up service.
+// The subjects of an operator's three calls to the catch-up service.
 const (
 	CatchupOperatorReportSubject    = CatchupPrefix + "report.operator"
 	CatchupOperatorGiveAgainSubject = CatchupPrefix + "give_again.operator"
+	CatchupOperatorSetPlaceSubject  = CatchupPrefix + "set_place.operator"
 )
 
 func ValidSubjectToken(token string) bool {
 	return token != "" && utf8.ValidString(token) && !strings.ContainsFunc(token, func(r rune) bool {
 		return r == '.' || r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)
 	})
+}
+
+// RefusedSubjectPart returns the first part of subject between two dots that ValidSubjectToken refuses.
+func RefusedSubjectPart(subject string) (part string, refused bool) {
+	for part := range strings.SplitSeq(subject, ".") {
+		if !ValidSubjectToken(part) {
+			return part, true
+		}
+	}
+	return "", false
 }
 
 // ValidRole reports whether role is one subject token of at most RoleMaxBytes bytes, a role that
@@ -96,10 +107,6 @@ func underRole(prefix, project, role string) (string, error) {
 	}
 	return bounded(prefix + project + "." + role)
 }
-
-// RoleMailboxStream is the stream that holds the unread messages of every role, and MailboxStream
-// those of every session.
-const RoleMailboxStream = "ENVOY_ROLE_MAILBOXES"
 
 func RoleMailboxSubject(project, role string) (string, error) {
 	return underRole(RoleMailboxPrefix, project, role)

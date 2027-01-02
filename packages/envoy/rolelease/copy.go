@@ -10,7 +10,6 @@ import (
 	"io"
 	"regexp"
 	"slices"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -95,7 +94,7 @@ func NewCopy(m Message) (CopyRecord, error) {
 		c.NoticeTo = m.DaemonLane
 	case m.From.Session != "":
 		project := m.To.Project
-		if sees(project, nil, m.Public) == Yes {
+		if sees(project, m.Public) == Yes {
 			project = contracts.NoProject
 		}
 		c.NoticeTo = sessionNotices + project + "." + m.From.Session
@@ -135,10 +134,8 @@ type copyWire struct {
 var randomID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 func checkSubject(subject string) error {
-	for token := range strings.SplitSeq(subject, ".") {
-		if !native.ValidSubjectToken(token) || len(subject) > native.SubjectMaxBytes {
-			return fmt.Errorf("%q is no subject", subject)
-		}
+	if _, refused := native.RefusedSubjectPart(subject); refused || len(subject) > native.SubjectMaxBytes {
+		return fmt.Errorf("%q is no subject", subject)
 	}
 	return nil
 }

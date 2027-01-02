@@ -42,6 +42,19 @@ func TestARestrictedMemberChangesNoProjectSetting(t *testing.T) {
 		apitest.SeedExec(t, f.Database, "seed a controller that can be cleared", `insert into project_controllers
 			(project_key, session, written_at) values ($1, 'controller-session', now())`, project)
 	}
+	seedSource := func(t *testing.T, path, project string) {
+		t.Helper()
+		seedBy(put, branch)(t, path, project)
+		syncPath := apitest.SourceSyncPath(project, repo)
+		synced := f.Send(t, http.MethodPost, syncPath, nil, apitest.AccessOwner)
+		if synced.Code != http.StatusOK {
+			t.Fatalf("seed import %s: %d %s", syncPath, synced.Code, synced.Body.String())
+		}
+		source := apitest.DecodeStrict[testserver.ArchitectureSourceWrite](t, synced)
+		if source.LastSyncAt == nil {
+			t.Fatalf("seed import %s did not record a sync: %s", syncPath, source)
+		}
+	}
 	writes := []settingWrite{
 		{"gated-steps", "v1", put, "/gated-steps", map[string]any{"steps": []string{"criteria"}}, ok, nil},
 		{"patch-default-assignee", "v2", patch, "", map[string]any{"default_assignee": apitest.AccessFull}, ok, nil},
@@ -49,11 +62,11 @@ func TestARestrictedMemberChangesNoProjectSetting(t *testing.T) {
 		{"patch-gated-steps", "v2", patch, "", map[string]any{"gated_steps": []string{"criteria"}}, ok, nil},
 		{"patch-proven-sessions", "v2", patch, "", map[string]any{"proven_sessions": true}, ok, nil},
 		{"patch-proven-sessions-off", "v2", patch, "", map[string]any{"proven_sessions": false}, ok, seedBy(patch, map[string]any{"proven_sessions": true})},
-		{"add-architecture-source", "v2", put, "/architecture-sources/" + repo, branch, ok, nil},
-		{"remove-architecture-source", "v2", del, "/architecture-sources/" + repo, nil, gone, seedBy(put, branch)},
 	}
 	for _, version := range []string{"v1", "v2"} {
 		writes = append(writes,
+			settingWrite{"add-architecture-source", version, put, "/architecture-sources/" + repo, branch, ok, nil},
+			settingWrite{"remove-architecture-source", version, del, "/architecture-sources/" + repo, nil, gone, seedSource},
 			settingWrite{"add-spec-source", version, put, "/spec-sources/" + repo, branch, ok, nil},
 			settingWrite{"remove-spec-source", version, del, "/spec-sources/" + repo, nil, gone, seedBy(put, branch)},
 			settingWrite{"set-daemon", version, put, "/legion/daemon", daemon, ok, nil},

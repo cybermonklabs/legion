@@ -14,6 +14,7 @@ depends_on:
   dispatch-posts: build
   dispatch-projects: build
   dispatch-store: build
+  dispatch-text: build
   envoy: build
   envoy-listener: build
 paths:
@@ -34,8 +35,10 @@ paths:
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_agents.go
   - packages/envoy/internal/dispatch/api/apitest/module_agents.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_agents.go
+  - packages/envoy/internal/dispatch/api/apitest/routedrives/module_agents.go
   - packages/envoy/internal/dispatch/api/testdata/issue_key_census/agents.txt
-  - packages/envoy/internal/dispatch/api/tests/access/module_agents_test.go
+  - packages/envoy/internal/dispatch/api/tests/sight/module_agents_test.go
   - packages/envoy/internal/dispatch/api/tests/rest/module_agents_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_agents_test.go
+  - packages/envoy/internal/dispatch/apptest/callerfixture/module_agents.go
 ---

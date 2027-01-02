@@ -486,7 +486,7 @@
 #                                 archives were built from
 #   SKILL_SCENARIOS_PREBUILT_LISTENER, SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS,
 #   SKILL_SCENARIOS_PREBUILT_CONNECTIONS, SKILL_SCENARIOS_PREBUILT_DISPATCH,
-#   SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST
+#   SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST, SKILL_SCENARIOS_PREBUILT_CIPHERFAKE
 #                                 absolute executable paths for this checkout; historical
 #                                 Dispatch checkouts still build their own server
 #   SKILL_SCENARIOS_PREBUILT_PLUGINS  absolute directory of pi-envoy.tgz and pi-legion.tgz, packed
@@ -668,15 +668,20 @@ fail() {
   exit 1
 }
 
+# Cut the last component in the shell: a dirname for each level is a process start for each level,
+# and each rig.sh run walks up from its work directory (judge-omp also from the judge's directory),
+# which a Bazel sandbox nests a dozen or more levels deep.
 omp_ancestor() {
   local dir=$1
+  [[ $dir == /* ]] || dir=$(realpath -m -- "$dir")
   while :; do
     if [ -e "$dir/.omp" ] || [ -L "$dir/.omp" ]; then
       printf '%s\n' "${dir%/}/.omp"
       return 0
     fi
     [ "$dir" != / ] || return 1
-    dir=$(dirname -- "$dir")
+    dir=${dir%/*}
+    dir=${dir:-/}
   done
 }
 
@@ -1752,10 +1757,12 @@ start_dispatch() {
 }
 
 start_broker() {
-  local log=$evidence/logs/broker.log
+  local log=$evidence/logs/broker.log broker_binary
   : >"$log"
+  rig_program broker_binary SKILL_SCENARIOS_PREBUILT_CIPHERFAKE "$root" "$work/cipher-fake" ./cmd/cipher-fake locked "$log" ||
+    fail "the fake broker's build failed; see $log"
   FAKE_BROKER_PORT='' start_listening broker "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the fake broker to report its port" \
-    'fake broker listener on 127\.0\.0\.1:([0-9]+)' broker_port "$bun_bin" "$root/packages/dispatch/e2e/fake-broker.ts"
+    'fake broker listener on 127\.0\.0\.1:([0-9]+)' broker_port "$broker_binary"
 }
 
 start_forward_github() {

@@ -23,7 +23,7 @@ _LISTENER = "//packages/envoy/cmd/listener"
 _DISPATCH = "//packages/envoy/cmd/dispatch"
 _INFRA = "//packages/envoy/infra/cmd/envoy-infra"
 _RDS = "docker/rds-global-bundle.pem"
-_TELEMETRY = "//packages/envoy/internal/dispatch/telemetry/reader:redpanda-connect.yaml"
+_TELEMETRY = "//packages/envoy/eventstoreaccess:redpanda-connect.yaml"
 _STE = "//packages/envoy/internal/dispatch/specform/ste:LICENSE"
 _CHART = "//packages/envoy/infra/internal/natschart:LICENSE"
 _PLAIN_WORDS = "//packages/envoy/internal/dispatch/writingcheck/plainwords:skill/LICENSE"
@@ -88,6 +88,7 @@ def _listener_and_dispatch_proof_images():
         "//packages/envoy/cmd/envoy-admin": "envoy-admin",
         _DISPATCH: "envoy-dispatch",
         "//packages/envoy/cmd/event-jobs": "event-jobs",
+        "//packages/envoy/cmd/fanout": "envoy-fanout",
         "//packages/envoy/cmd/merge-bot-fault-proxy": "envoy-merge-bot-fault-proxy",
         "//packages/envoy/cmd/role-service": "envoy-role-service",
         _LISTENER: "envoy-listener",

@@ -41,7 +41,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, movedThreads } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, settle as settleTurns, tick } from "../../__tests__/fake-clock";
 import {
@@ -56,16 +56,16 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { type EventPages, useEventFeed } from "../../api/event-feed";
-import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
+import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { handoffsQuery } from "../../api/queries";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import * as readersPlace from "../../lib/readers-place";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
-import * as readersPlace from "../doc/readers-place";
 import { pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -83,6 +83,7 @@ import { IssueHistory } from "./IssueHistory";
 import { FOOT_BOX_ATTRIBUTE, FOOT_BOX_TEST_ID } from "./identity-block";
 import { presetPath } from "./issue-address";
 import { type MarginDrawer, MarginSlotProvider, useMarginDrawer } from "./margin-slot";
+import { NoTooltips } from "./NoTooltips";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
@@ -118,8 +119,11 @@ function handoffsRead(): Mock<typeof api.listHandoffs> {
 function HeldHistory(
   props: Omit<ComponentProps<typeof IssueHistory>, "addressed" | "fold" | "open">
 ): ReactNode {
+  const fold = useHandoffFold(props.issue.key);
   return (
-    <IssueHistory {...props} addressed={undefined} fold={useHandoffFold(props.issue.key)} open />
+    <NoTooltips>
+      <IssueHistory {...props} addressed={undefined} fold={fold} open />
+    </NoTooltips>
   );
 }
 
@@ -162,8 +166,7 @@ function stubHistoryReads(
   );
   const reads = [
     getIssueEvents,
-    spyOn(api, "listComments").mockResolvedValue([...comments]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([...messages]),
+    spyOn(api, "listComments").mockResolvedValue([...comments, ...movedThreads(messages)]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
   return {
@@ -356,7 +359,11 @@ test("a turn's Reply sets the writer to reply to that turn", async () => {
     await userEvent.click(reply);
 
     await waitFor(() =>
-      expect(writer?.reply).toMatchObject({ id: "m-turn", parentKind: "message" })
+      expect(writer?.reply).toMatchObject({
+        id: "m-turn",
+        parentKind: "comment",
+        to: `/issues/${KEY}/comments/m-turn`,
+      })
     );
     expect(writer?.editing).toBeUndefined();
   } finally {
@@ -417,7 +424,6 @@ test("a repaired block's words are a link to its question's address, and its id 
   const reads = [
     spyOn(api, "getIssueEvents").mockResolvedValue([repaired]),
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([question] as never),
   ];
   let unmount: (() => void) | undefined;
@@ -474,11 +480,11 @@ test("the line of a mention's delivery links its session only if the delivery fo
     [delivered(3, "nobody", null), delivered(2, "recorded", null), delivered(1, "found", "found")],
     { comments: [asked] }
   );
-  const known = stubKnownSessions(async (sessions) => ({
-    sessions: sessions
+  const known = stubKnownSessions(async (sessions) =>
+    sessions
       .filter((session) => session === "recorded")
-      .map((session) => ({ session_id: session, title: null })),
-  }));
+      .map((session) => ({ session_id: session, title: null }))
+  );
   let unmount: (() => void) | undefined;
 
   try {
@@ -661,8 +667,7 @@ test("the address of an agents' turn older than the log's first page marks that 
     spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
       options?.before === undefined ? [...firstPage] : [...olderPage]
     ),
-    spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([agentMessage("m-old", 1800)]),
+    spyOn(api, "listComments").mockResolvedValue(movedThreads([agentMessage("m-old", 1800)])),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
   let unmount: (() => void) | undefined;
@@ -726,7 +731,7 @@ test("a failed refresh of the log keeps every entry the history holds, says so a
 
     down = false;
     const before = reads;
-    await user.click(within(line).getByRole("button", { name: REFRESH_RETRY }));
+    await user.click(screen.getByRole("button", { name: REFRESH_RETRY }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(reads, "the failed refresh's Retry did not read the log again").toBeGreaterThan(before);
     expect(document.querySelectorAll("[data-event-seq]")).toHaveLength(3);
@@ -972,6 +977,42 @@ function drawOverPages(pages: readonly (readonly DispatchEvent[])[]): {
   };
 }
 
+test.each([
+  { offers: true, page: 503, refresh: 403 },
+  { offers: false, page: 403, refresh: 503 },
+])(
+  "an older page that fails with $page offers Retry by its own answer after a refresh fails with $refresh: $offers",
+  async ({ offers, page, refresh }) => {
+    const firstPage = pageOf(25, 400);
+    let first: (() => DispatchEvent[]) | undefined;
+    const failure = (status: number) => new ApiError(status, { code: "TEST", error: "no" });
+    const { restore: restoreReads } = stubHistoryReads(async (_key, options) => {
+      if (options?.before !== undefined) throw failure(page);
+      return first === undefined ? [...firstPage] : first();
+    });
+    let unmount: (() => void) | undefined;
+
+    try {
+      const drawn = drawHistory(undefined);
+      unmount = drawn.unmount;
+      await userEvent.click(await screen.findByRole("button", { name: SHOW_MORE }));
+      const words = await screen.findByText(ANSWER_LINES.history_unreadable);
+      first = () => {
+        throw failure(refresh);
+      };
+      await act(() => drawn.queryClient.refetchQueries({ queryKey: HISTORY_LOG }));
+      expect(
+        within(words.parentElement as HTMLElement).queryAllByRole("button", {
+          name: CONTROL_LABELS.retry,
+        })
+      ).toHaveLength(offers ? 1 : 0);
+    } finally {
+      unmount?.();
+      restoreReads();
+    }
+  }
+);
+
 test("the history reads older pages before it draws until it holds more than 20 entries, and draws the loading line meanwhile", async () => {
   const olderPage = Array.from({ length: 30 }, (_, index) => claimAgo(300 - index, 300 + index));
   const { atRead, olderReads, restore } = drawOverPages([pageOf(7, 600), olderPage]);
@@ -1172,7 +1213,6 @@ test("a press of Show more made before the threads' reads answer keeps the entri
   const reads = [
     getIssueEvents,
     spyOn(api, "listComments").mockImplementation(() => threads.promise),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
   let unmount: (() => void) | undefined;
@@ -1246,7 +1286,6 @@ test("the Retry of a failed next page hands the focus to the first entry it draw
       return [...olderPage];
     }),
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
   let unmount: (() => void) | undefined;
@@ -1281,6 +1320,43 @@ test("the Retry of a failed next page hands the focus to the first entry it draw
   }
 });
 
+test.each([
+  ["Dispatch refused", new ApiError(403, { code: "FORBIDDEN", error: "no" }), false],
+  ["failed", new ApiError(503, { error: "down" }), true],
+] as const)(
+  "after the next page %s, Show more draws the entries already read, reads no page, and hands the focus to the first it draws",
+  async (_ending, error, offersRetry) => {
+    const { olderReads, restore: restoreReads } = stubHistoryReads(async (_key, options) => {
+      if (options?.before !== undefined) throw error;
+      return pageOf(PAGE_SIZE + 2, 400);
+    });
+    let unmount: (() => void) | undefined;
+    try {
+      unmount = drawHistory(undefined).unmount;
+      const more = await screen.findByRole("button", { name: SHOW_MORE });
+      act(() => more.focus());
+      await userEvent.keyboard("{Enter}");
+      await screen.findByText(ANSWER_LINES.history_unreadable);
+      expect(drawnEntries(), "the failed page drew entries").toHaveLength(PAGE_SIZE);
+      const reads = olderReads();
+
+      act(() => screen.getByRole("button", { name: SHOW_MORE }).focus());
+      await userEvent.keyboard("{Enter}");
+      expect(drawnEntries()).toHaveLength(PAGE_SIZE + 2);
+      expect(drawnEntries()[PAGE_SIZE]?.contains(document.activeElement)).toBe(true);
+      expect(olderReads(), "Show more read the page again").toBe(reads);
+      expect(screen.queryByRole("button", { name: SHOW_MORE })).toBeNull();
+      expect(screen.getByText(ANSWER_LINES.history_unreadable)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: CONTROL_LABELS.retry }) !== null).toBe(
+        offersRetry
+      );
+    } finally {
+      unmount?.();
+      restoreReads();
+    }
+  }
+);
+
 test("a history Retry pressed by keyboard keeps the focus while it reads and when its read fails again", async () => {
   const firstPage = pageOf(PAGE_SIZE + 1, 400);
   let readLog = async (): Promise<DispatchEvent[]> => [...firstPage];
@@ -1292,7 +1368,6 @@ test("a history Retry pressed by keyboard keeps the focus while it reads and whe
       options?.before === undefined ? readLog() : readOlder()
     ),
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
   let unmount: (() => void) | undefined;
@@ -1363,7 +1438,6 @@ test("a first read of the log that failed keeps its line and its Retry, with the
   const reads = [
     spyOn(api, "getIssueEvents").mockImplementation(() => readLog()),
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
   let unmount: (() => void) | undefined;
@@ -1441,7 +1515,6 @@ test("Show more pressed by keyboard keeps the focus while its page is read, then
       options?.before === undefined ? [...firstPage] : older.promise
     ),
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
   let unmount: (() => void) | undefined;
@@ -1585,7 +1658,6 @@ test("Show more whose page lands after a live update took away the control the r
       options?.before === undefined ? [...firstPage] : older.promise
     ),
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
   const elsewhere = document.body.appendChild(document.createElement("button"));
@@ -1630,7 +1702,6 @@ test("two presses of the log's Retry before a render send one read, and the focu
   const reads = [
     getIssueEvents,
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
   let unmount: (() => void) | undefined;
@@ -1816,7 +1887,6 @@ test("the next page's Retry whose last page adds no entry hands the focus to the
       return [...lastPage];
     }),
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
   let unmount: (() => void) | undefined;
@@ -2246,6 +2316,10 @@ async function drawLandingHistory({
   }
 }
 
+function readMine(queryClient: QueryClient): void {
+  queryClient.setQueryData(["comments", KEY], movedThreads([daemonThread([MINE])]));
+}
+
 // If this test fails because it is brittle, delete it.
 test("a reply sent to a turn of the history takes the focus to the reader's new turn there once it is drawn, wholly in Details' view", async () => {
   const { box, field, queryClient, restore, writer } = await drawLandingHistory();
@@ -2264,7 +2338,7 @@ test("a reply sent to a turn of the history takes the focus to the reader's new 
     ).toBe(field);
 
     act(() => {
-      queryClient.setQueryData(["issue-messages", KEY], [daemonThread([MINE])]);
+      readMine(queryClient);
     });
     const turn = await waitFor(() => {
       const drawn = box.querySelector<HTMLElement>('[data-history-item="m-mine"]');
@@ -2325,7 +2399,7 @@ test("a reader who moves to another field before their new turn is drawn in the 
     await user.click(elsewhere);
     await user.keyboard("ab");
     act(() => {
-      queryClient.setQueryData(["issue-messages", KEY], [daemonThread([MINE])]);
+      readMine(queryClient);
     });
     await waitFor(() =>
       expect(
@@ -2429,7 +2503,7 @@ async function landPhoneReply({
     ).toBe(field);
 
     act(() => {
-      queryClient.setQueryData(["issue-messages", KEY], [daemonThread([MINE])]);
+      readMine(queryClient);
     });
     const turn = await waitFor(() => {
       const drawn = box.querySelector<HTMLElement>('[data-history-item="m-mine"]');
@@ -2570,7 +2644,7 @@ test("on a phone, a reply's landing ends as the reader shuts the Details it open
     );
     const focused = document.activeElement;
     act(() => {
-      queryClient.setQueryData(["issue-messages", KEY], [daemonThread([MINE])]);
+      readMine(queryClient);
     });
     await waitFor(() =>
       expect(
@@ -4325,10 +4399,12 @@ function DetailsAtAddress({ hold }: { hold: AddressHold }): ReactNode {
   return (
     <FollowingReaderActsProvider>
       <MarginSlotProvider drawer={drawer}>
-        <DetailsHistory
-          issue={{ artifacts: [], key: KEY, last_seq: 100000 } as unknown as IssueDetails}
-          state={{ [KEY]: { dismissed: [], last_read_seq: 99999, pinned: false, seq: 0 } }}
-        />
+        <NoTooltips>
+          <DetailsHistory
+            issue={{ artifacts: [], key: KEY, last_seq: 100000 } as unknown as IssueDetails}
+            state={{ [KEY]: { dismissed: [], last_read_seq: 99999, pinned: false, seq: 0 } }}
+          />
+        </NoTooltips>
       </MarginSlotProvider>
     </FollowingReaderActsProvider>
   );
@@ -4681,7 +4757,7 @@ describe("an address lands as its table says", () => {
 interface HistoryPart {
   readonly entry: string;
   readonly key: readonly unknown[];
-  readonly list: "listComments" | "listIssueAsks" | "listIssueMessages";
+  readonly list: "listComments" | "listIssueAsks";
   readonly notRefreshed: string;
   readonly own: () => unknown[];
   readonly unread: string;
@@ -4715,15 +4791,6 @@ const HISTORY_PARTS: HistoryPart[] = [
     ],
     unread: STATE_LINES.comments_unreadable,
     what: "comments",
-  },
-  {
-    entry: "thread:m-own",
-    key: ["issue-messages", KEY],
-    list: "listIssueMessages",
-    notRefreshed: STATE_LINES.messages_not_refreshed,
-    own: () => [agentMessage("m-own", 5)],
-    unread: STATE_LINES.messages_unreadable,
-    what: "messages",
   },
   {
     entry: "event:2",
@@ -5011,7 +5078,7 @@ test("after the connection is lost, the history draws no entry read before, keep
 
     gap.lost = true;
     pastTheRefetchInterval();
-    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    act(() => refreshQueries(drawn.queryClient, lostConnectionReads));
     await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
     expect(screen.getByText(ANSWER_LINES.loading_history)).toHaveAttribute("role", "status");
     expect(screen.getByText(ANSWER_LINES.loading_history)).toHaveClass(pageQuietText);
@@ -5044,7 +5111,7 @@ test("after the connection is lost, an entry that the read again does not bring 
     gap.first = pageOf(PAGE_SIZE, 600);
     gap.lost = true;
     pastTheRefetchInterval();
-    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    act(() => refreshQueries(drawn.queryClient, lostConnectionReads));
     await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
 
     await act(async () => answer());
@@ -5069,7 +5136,7 @@ test("after the connection is lost with the focus on Show more, the focus moves 
     expect(more).toHaveFocus();
     gap.lost = true;
     pastTheRefetchInterval();
-    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    act(() => refreshQueries(drawn.queryClient, lostConnectionReads));
     await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
     const heading = within(screen.getByTestId("issue-history")).getByRole("heading", {
       name: CONTROL_LABELS.history,
@@ -5103,7 +5170,7 @@ test("after the connection is lost with the focus on the Retry of a page that fa
     expect(retry).toHaveFocus();
     gap.lost = true;
     pastTheRefetchInterval();
-    act(() => refreshQueries(drawn.queryClient, accessSensitiveReads));
+    act(() => refreshQueries(drawn.queryClient, lostConnectionReads));
     await waitFor(() => expect(screen.getByText(ANSWER_LINES.loading_history)).toBeVisible());
     const heading = within(history).getByRole("heading", { name: CONTROL_LABELS.history });
     expect(document.activeElement, "the focus fell to the page with Retry").toBe(heading);

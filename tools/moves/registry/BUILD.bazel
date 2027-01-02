@@ -113,6 +113,8 @@ _FOLD_TESTS = [
     "TestDeclaredRegistryTidiesAFoldWithNoRequirementFromNoModules",
 ]
 
+_PROGRAM_TESTS = ["TestASplitterIsBuiltOnceForItsSource"]
+
 _FORMAT_TESTS = [
     "TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph",
     "TestRegistryHeadTreeHoldsEachHeadPackage",
@@ -126,12 +128,13 @@ go_test(
         "declared_maps_test.go",
         "declared_test.go",
         "formatreport_test.go",
+        "goprogram_test.go",
         "registry_test.go",
         "report_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(_FOLD_TESTS + _FORMAT_TESTS + FIXTURE_TESTS),
+        anchored(_FOLD_TESTS + _FORMAT_TESTS + _PROGRAM_TESTS + FIXTURE_TESTS),
     ],  # keep
     data = [
         ":registry_maps",
@@ -153,7 +156,9 @@ go_test(
         "LEGION_REGISTRY_PROJECTOR": "$(rlocationpath //tools/moves/internal/registryinputs)",
         "LEGION_REGISTRY_TYPESCRIPT": "$(rlocationpath @registry_inputs//:typescript)",
     },  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
+    tags = ["cpu:4"],  # keep
     tools = ["go_stdlib"],
     deps = [
         "//tools/moves/internal/check",
@@ -161,7 +166,9 @@ go_test(
         "//tools/moves/internal/manifest",
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/sealedbazel",
+        "//tools/moves/internal/splittest",
         "//tools/moves/internal/testrepo",
+        "//tools/moves/internal/transform",
         "//tools/moves/internal/tsbridge",
         "@org_golang_x_mod//modfile",
     ],
@@ -174,6 +181,18 @@ go_test_part(
     args = [
         "-test.run",
         anchored(FIXTURE_TESTS),
+    ],
+    deadline = 30,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "registry_programs_test",
+    of = "registry_test",
+    args = [
+        "-test.run",
+        anchored(_PROGRAM_TESTS),
     ],
     deadline = 30,
     shared = True,

@@ -8,7 +8,7 @@ import {
   landFirstInSight,
   type WritePress,
 } from "../../components/focus-place";
-import { takesText } from "../shell/keymap";
+import { takesText } from "../../hooks/keymap";
 import { answerFormOf } from "./answer-form-element";
 import { sendsFromFocus } from "./ask-card";
 import type { AskPress } from "./ask-writes";

@@ -16,49 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-type outboxLine struct {
-	at        time.Time
-	message   string
-	instance  string
-	reason    string
-	started   time.Time
-	stopped   time.Time
-	stoppedBy time.Time
-	text      string
-}
-
-func (p *dispatchProcess) outboxLines(t *testing.T) []outboxLine {
-	t.Helper()
-	var lines []outboxLine
-	for _, logged := range p.linesMatching(logLineStarting(outboxLogPrefix)) {
-		line := outboxLine{
-			at: lineTime(t, logged), message: strings.TrimPrefix(logged.Message, outboxLogPrefix), text: logged.Raw,
-		}
-		line.instance, _ = logged.Field("instance")
-		line.reason, _ = logged.Field("reason")
-		moment := func(key string, required bool) time.Time {
-			value, ok := logged.Field(key)
-			if !ok {
-				if required {
-					t.Fatalf("the line %q carries no %s, so the publishing period it bounds cannot be read", logged.Raw, key)
-				}
-				return time.Time{}
-			}
-			at, err := time.Parse(time.RFC3339Nano, value)
-			if err != nil {
-				t.Fatalf("read the %s of the line %q: %v", key, logged.Raw, err)
-			}
-			return at
-		}
-		ends := line.message == releasedHold || line.message == lostHold
-		line.started = moment("started", line.message == tookHold)
-		line.stopped = moment("stopped", ends)
-		line.stoppedBy = moment("stopped_by", ends)
-		lines = append(lines, line)
-	}
-	return lines
-}
-
 func (p *dispatchProcess) waitForOutboxLine(t *testing.T, message string, since time.Time) outboxLine {
 	t.Helper()
 	from := since.Truncate(time.Millisecond)
@@ -80,31 +37,6 @@ type noneAmongOutboxLines int
 
 func (n noneAmongOutboxLines) String() string {
 	return fmt.Sprintf("none among its %d outbox lines", int(n))
-}
-
-type publishingPeriod struct {
-	instance                    string
-	from, to                    time.Time
-	started, stopped, stoppedBy time.Time
-	open                        bool
-}
-
-func publishingPeriods(lines []outboxLine) []publishingPeriod {
-	var periods []publishingPeriod
-	for _, line := range lines {
-		switch line.message {
-		case tookHold:
-			periods = append(periods, publishingPeriod{
-				instance: line.instance, from: line.at, started: line.started, open: true,
-			})
-		case releasedHold, lostHold:
-			if last := len(periods) - 1; last >= 0 && periods[last].open {
-				periods[last].to, periods[last].open = line.at, false
-				periods[last].stopped, periods[last].stoppedBy = line.stopped, line.stoppedBy
-			}
-		}
-	}
-	return periods
 }
 
 func (p publishingPeriod) end(now time.Time) time.Time {

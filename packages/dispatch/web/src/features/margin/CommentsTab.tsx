@@ -1,9 +1,8 @@
+import type { Ask } from "@legion/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useMemo } from "react";
-
 import { issueAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Ask } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
@@ -170,13 +169,12 @@ export function MarginKeptDrafts({
           body={away.draft.body}
           drop={{ label: "Discard my draft", press: () => onDiscard(away) }}
           key={away.anchor === undefined ? "" : composerAnchorKey(away.anchor)}
-          lead={
-            away.anchor === undefined
-              ? "You wrote this draft on a saved version. It is kept here, and comes back in the next compose you open on this document:"
-              : `You wrote this draft${away.kind === undefined || away.kind === "comment" ? "" : ` as ${KIND_WORDS[away.kind]},`} for the words “${away.anchor.quote}”. It is kept here, and offered in the next compose you open on this document:`
-          }
           replacement={away.draft.replacement}
-        />
+        >
+          {away.anchor === undefined
+            ? "You wrote this draft on a saved version. It is kept here, and comes back in the next compose you open on this document:"
+            : `You wrote this draft${away.kind === undefined || away.kind === "comment" ? "" : ` as ${KIND_WORDS[away.kind]},`} for the words “${away.anchor.quote}”. It is kept here, and offered in the next compose you open on this document:`}
+        </DraftOffer>
       ))}
     </div>
   );

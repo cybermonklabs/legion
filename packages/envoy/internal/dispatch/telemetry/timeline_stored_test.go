@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,7 +47,7 @@ func holdRefreshes(t *testing.T, store *telemetrytest.Store, views ...string) {
 		if err := admin.Exec(t.Context(), "ALTER TABLE events."+view+" MODIFY REFRESH EVERY 50 YEAR APPEND"); err != nil {
 			t.Fatalf("hold events.%s's schedule: %v", view, err)
 		}
-		if err := admin.Exec(t.Context(), "SYSTEM WAIT VIEW events."+view); telemetry.IsCode(err, refreshFailed) {
+		if err := admin.Exec(t.Context(), "SYSTEM WAIT VIEW events."+view); eventstoreaccess.IsCode(err, refreshFailed) {
 			runRefreshable(t, store, view)
 		} else if err != nil {
 			t.Fatalf("wait for events.%s's refresh: %v", view, err)
@@ -345,7 +346,7 @@ func TestTheStoredTimelineFollowsEachChangeOnItsSchedule(t *testing.T) { runFoll
 type followsEachChange struct {
 	t       *testing.T
 	store   *telemetrytest.Store
-	admin   *telemetry.Client
+	admin   *eventstoreaccess.Client
 	f       *timelineFixture
 	started string
 	began   time.Time
@@ -826,6 +827,8 @@ func (c *followsEachChange) theReconcile() {
 func (c *followsEachChange) theSchedule() {
 	t, f, store := c.t, c.f, c.store
 	c.ran("the scheduled refresh")
+	store.StopReader(t)
+	store.StartShippedReader(t)
 	f.publish = nil
 	f.comment("TL-5", day("12", "21:30"), farm, "Stage started: reviewer tl-5-reviewer\nSession: ses_r5\nModel: model-c")
 	written := time.Now()

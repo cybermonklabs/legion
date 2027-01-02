@@ -1,11 +1,11 @@
 diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
 --- a/packages/envoy/internal/fanout/slice/loss.go
 +++ b/packages/envoy/internal/fanout/slice/loss.go
-@@ -229,6 +229,9 @@
+@@ -287,6 +287,9 @@
  			return next, err
  		}
  	}
-+	if missing {
++	if s.missing {
 +		next.Through = s.through
 +	}
  	at, err := l.beforePlaces(ctx, s, named)

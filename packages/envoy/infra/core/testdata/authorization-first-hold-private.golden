@@ -55,13 +55,17 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_session_consumers.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_consumer_repairs.>"}
       {"accounts": ["CLIENTS", "CATCHUP_STORE"], "service": "$KV.envoy_presence.>"}
+      {"accounts": ["CLIENTS", "FANOUT"], "service": "$KV.envoy_fanout.sign.*"}
       {"accounts": ["BROKER_WAKE"], "service": "notifications.envoy.brokerwake.*"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.session.>"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.fence.>"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.fanout.>"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.authority.>"}
       {"accounts": ["FANOUT"], "service": "notifications.envoy.retire.>"}
-      {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.*.*.*"}
+      {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.0.*.*.*"}
+      {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.1.*.*.*"}
+      {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.2.*.*.*"}
+      {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.3.*.*.*"}
       {"accounts": ["ROLE"], "service": "notifications.envoy.kept.daemon.>"}
       {"accounts": ["INTAKE"], "service": "envoy.intake.deliveries.github.>"}
       {"accounts": ["INTAKE"], "service": "envoy.intake.deliveries.slack.>"}
@@ -83,6 +87,10 @@ accounts {
       {"accounts": ["MOVETOOL"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers"}
       {"accounts": ["MOVETOOL"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_interests"}
       {"accounts": ["MOVETOOL"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions"}
+      {"accounts": ["MOVETOOL", "FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout"}
+      {"accounts": ["MOVETOOL", "FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}
+      {"accounts": ["MOVETOOL", "FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_records"}
+      {"accounts": ["MOVETOOL", "FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}
       {"accounts": ["CLICKHOUSE"], "service": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications"}
       {"accounts": ["CLICKHOUSE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications"}
       {"accounts": ["CLICKHOUSE"], "service": "$JS.ACK.ENVOY_NOTIFICATIONS.clickhouse-notifications.>"}
@@ -141,20 +149,15 @@ accounts {
       {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.behind.*.*"}
       {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.place.*"}
       {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.owner.*"}
-      {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.sign.*"}
       {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.loss.log"}
       {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.loss.mailboxes"}
       {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout_liveness.*"}
       {"accounts": ["FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"}
       {"accounts": ["FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES"}
-      {"accounts": ["FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout"}
-      {"accounts": ["FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}
       {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout_liveness"}
       {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout_liveness"}
       {"accounts": ["FANOUT", "ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_private_projects"}
       {"accounts": ["FANOUT", "ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"}
-      {"accounts": ["FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_records"}
-      {"accounts": ["FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}
       {"accounts": ["FANOUT", "ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_presence"}
       {"accounts": ["FANOUT", "ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_presence"}
       {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.INFO.KV_legion_agents"}
@@ -174,9 +177,18 @@ accounts {
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.KV_envoy_role_succession"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.KV_envoy_role_groups"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.KV_envoy_role_groups_copy"}
-      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES"}
-      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES"}
-      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_0"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_0"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_1"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_1"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_2"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_2"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_3"}
+      {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_3"}
       {"accounts": ["ROLE"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_role_leases.>"}
       {"accounts": ["ROLE"], "service": "$JS.API.CONSUMER.DELETE.KV_envoy_role_leases.>"}
       {"accounts": ["ROLE"], "service": "$JS.FC.KV_envoy_role_leases.>"}
@@ -194,8 +206,47 @@ accounts {
       {"accounts": ["CATCHUP_STORE"], "service": "$KV.envoy_session_records.>"}
       {"accounts": ["CATCHUP_STORE"], "service": "notifications.envoy.list.*"}
       {"accounts": ["CATCHUP_STORE"], "service": "notifications.envoy.deadletter.*.*"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-1"}
+      {"accounts": ["CATCHUP_STORE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-1"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-1"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-2"}
+      {"accounts": ["CATCHUP_STORE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-2"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-2"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-3"}
+      {"accounts": ["CATCHUP_STORE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-3"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-3"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-4"}
+      {"accounts": ["CATCHUP_STORE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-4"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-4"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-5"}
+      {"accounts": ["CATCHUP_STORE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-5"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-5"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-6"}
+      {"accounts": ["CATCHUP_STORE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-6"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-6"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-7"}
+      {"accounts": ["CATCHUP_STORE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-7"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-7"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-8"}
+      {"accounts": ["CATCHUP_STORE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-8"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-8"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-9"}
+      {"accounts": ["CATCHUP_STORE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-9"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-9"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-10"}
+      {"accounts": ["CATCHUP_STORE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-10"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-10"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-11"}
+      {"accounts": ["CATCHUP_STORE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-11"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-11"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-12"}
+      {"accounts": ["CATCHUP_STORE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-12"}
+      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-12"}
       {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES"}
       {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES"}
+      {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.CONSUMER.MSG_TERMINATED.ENVOY_NOTIFICATIONS.*"}
+      {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.ENVOY_NOTIFICATIONS.*"}
       {"accounts": ["CLIENTS"], "stream": "envoy.live.session.>"}
       {"accounts": ["CLIENTS"], "stream": "_INBOX.>"}
       {"accounts": ["CLIENTS"], "stream": "_INBOX_envoy.>"}
@@ -259,8 +310,11 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_consumer_repairs.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_presence.>"}}
       {"service": {"account": "SERVING", "subject": "envoy.catchup.v1.*.session.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_fanout.sign.*"}}
       {"stream": {"account": "JETSTREAM", "subject": "$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES"}}
       {"stream": {"account": "JETSTREAM", "subject": "$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES"}}
+      {"stream": {"account": "JETSTREAM", "subject": "$JS.EVENT.ADVISORY.CONSUMER.MSG_TERMINATED.ENVOY_NOTIFICATIONS.*"}}
+      {"stream": {"account": "JETSTREAM", "subject": "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.ENVOY_NOTIFICATIONS.*"}}
       {"stream": {"account": "JETSTREAM", "subject": "envoy.live.session.>"}}
       {"stream": {"account": "JETSTREAM", "subject": "_INBOX.>"}}
       {"stream": {"account": "JETSTREAM", "subject": "_INBOX_envoy.>"}}
@@ -282,7 +336,10 @@ accounts {
   ROLE {
     imports: [
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.INFO"}}
-      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.mailbox.role.*.*.*"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.mailbox.role.0.*.*.*"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.mailbox.role.1.*.*.*"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.mailbox.role.2.*.*.*"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.mailbox.role.3.*.*.*"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.daemon.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.expired.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_role_leases"}}
@@ -303,9 +360,18 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.PURGE.KV_envoy_role_succession"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.PURGE.KV_envoy_role_groups"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.PURGE.KV_envoy_role_groups_copy"}}
-      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES"}}
-      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES"}}
-      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_0"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_0"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_1"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_1"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_2"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_2"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_3"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_3"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_role_leases.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_role_leases.>"}}
@@ -436,6 +502,43 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_presence"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_presence"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-1"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-1"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-1"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-2"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-2"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-2"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-3"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-3"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-3"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-4"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-4"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-4"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-5"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-5"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-5"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-6"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-6"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-6"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-7"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-7"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-7"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-8"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-8"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-8"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-9"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-9"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-9"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-10"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-10"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-10"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-11"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-11"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-11"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-12"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-12"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-12"}}
     ]
   }
   # Catch-up's answering and census identities, which write no protected family: they stand apart from catch-up's storage and from CLIENTS, and serve catch-up's session calls from CLIENTS.
@@ -483,6 +586,10 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_interests"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_session_records"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}}
     ]
   }
 }

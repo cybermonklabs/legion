@@ -24,33 +24,52 @@ const migrationFiles = ":(glob)" + daemon + "/internal/store/migrations/*.up.sql
 
 func main() {
 	replay := flag.Bool("replay", false, "run previous daemon storage tests after applying the candidate migrations")
+	static := flag.Bool("static", false, "check without PostgreSQL, and leave to --replay each index check that only the replay can make")
 	apply := flag.String("apply-migrations", "", "apply candidate migrations to the isolated test template given by the replay")
 	records := flag.Bool("records", false, "check only that the candidate has the file of each accepted-migration record")
 	release := flag.Bool("release", false, "with --records: the candidate is a release of main, so a record whose file it lacks fails the check")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: migration-rollback-check [--replay] PREVIOUS_RELEASE CANDIDATE")
+		fmt.Fprintln(os.Stderr, "usage: migration-rollback-check [--replay | --static] PREVIOUS_RELEASE CANDIDATE")
 		fmt.Fprintln(os.Stderr, "       migration-rollback-check --records [--release] CANDIDATE")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if *apply != "" && flag.NArg() == 0 && !*replay && !*records && !*release {
+	if *apply != "" && flag.NArg() == 0 && !*replay && !*static && !*records && !*release {
 		exitOnError(applyReplayMigrations(context.Background(), os.Stdout, *apply))
 		return
 	}
 	if *records {
-		if flag.NArg() != 1 || *replay || *apply != "" {
+		if flag.NArg() != 1 || *replay || *static || *apply != "" {
 			flag.Usage()
 			os.Exit(2)
 		}
 		exitOnError(checkRecords(os.Stdout, flag.Arg(0), *release))
 		return
 	}
-	if flag.NArg() != 2 || *apply != "" || *release {
+	if flag.NArg() != 2 || *apply != "" || *release || *replay && *static {
 		flag.Usage()
 		os.Exit(2)
 	}
-	exitOnError(check(os.Stdout, flag.Arg(0), flag.Arg(1), *replay))
+	run := runStandalone
+	if *replay {
+		run = runWithReplay
+	} else if *static {
+		run = runStatic
+	}
+	exitOnError(check(os.Stdout, flag.Arg(0), flag.Arg(1), run))
 }
+
+// runKind says what a run does with a check that only the replay can make.
+type runKind int
+
+const (
+	// runStandalone refuses it: nothing else will make the check.
+	runStandalone runKind = iota
+	// runStatic lists it as left to the replay, which a separate run with the replay must pass.
+	runStatic
+	// runWithReplay makes it.
+	runWithReplay
+)
 
 func exitOnError(err error) {
 	if err != nil {
@@ -83,7 +102,7 @@ func commit(ref string) (string, error) {
 	return string(bytes.TrimSpace(output)), err
 }
 
-func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
+func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 	previous, err := commit(previousRef)
 	if err != nil {
 		return fmt.Errorf("resolve previous daemon release %q: %w", previousRef, err)
@@ -107,6 +126,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	var accepted strings.Builder
 	var lasting string
 	var checked map[column]string
+	var filenames, sqls []string
 	for _, filename := range migrationOrder(strings.Split(string(bytes.TrimSuffix(paths, []byte{0})), "\x00")) {
 		sql, err := git("show", candidate+":"+filename)
 		if err != nil {
@@ -131,6 +151,8 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 			problems = append(problems, part.refuseStatements(&accepted, err))
 		}
 		loaded = append(loaded, part)
+		filenames = append(filenames, filename)
+		sqls = append(sqls, string(sql))
 		added = append(added, addedColumns(string(sql))...)
 		targets = append(targets, part.changes...)
 		for _, index := range part.indexes {
@@ -138,24 +160,53 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 			indexes = append(indexes, index)
 		}
 	}
+	// A previous release's function can write a new column's name without a table name, after any
+	// migration, each of which PostgreSQL commits on its own. An error reading the previous release's
+	// functions joins the candidate's other problems.
+	scan := len(targets) > 0
+	named, err := functionNameChanges(previous, filenames, sqls)
+	if err != nil {
+		problems = append(problems, err)
+	}
+	for i, changes := range named {
+		loaded[i].changes = append(loaded[i].changes, changes...)
+		targets = append(targets, changes...)
+	}
 	fmt.Fprintf(out, "Daemon rollback check compared %s with %s: %d new migrations, %d schema changes to check\n", previous, candidate, len(loaded), len(targets))
 	fmt.Fprint(out, accepted.String())
 	if len(targets) > 0 {
-		problems = append(problems, checkReferences(out, previous, loaded, targets))
+		problems = append(problems, checkReferences(out, previous, loaded, targets, scan))
 	}
-	if replay {
+	if run == runWithReplay {
 		if err := errors.Join(problems...); err != nil || len(loaded) == 0 {
 			return err
 		}
 		release := strings.TrimPrefix(previousRef, "refs/tags/legion-")
 		return replayMigrations(out, previous, release, candidate, len(loaded), indexes, added)
 	}
+	return finishWithoutReplay(out, problems, indexes, run)
+}
+
+// finishWithoutReplay ends a run without the replay. Each new index needs the replay to read the
+// previous release's catalog. A standalone run refuses it; a static run lists it as left to the
+// replay and refuses only what it found itself.
+func finishWithoutReplay(out io.Writer, problems []error, indexes []indexCheck, run runKind) error {
+	var needReplay []error
 	for _, index := range indexes {
+		reason := "requires PostgreSQL replay to prove column bounds in the previous release"
 		if index.Method != "btree" {
-			problems = append(problems, index.refusal("requires PostgreSQL replay to check the previous schema"))
-			continue
+			reason = "requires PostgreSQL replay to check the previous schema"
 		}
-		problems = append(problems, index.refusal("requires PostgreSQL replay to prove column bounds in the previous release"))
+		needReplay = append(needReplay, index.refusal(reason))
+	}
+	if run != runStatic {
+		return errors.Join(append(problems, needReplay...)...)
+	}
+	if len(needReplay) > 0 {
+		fmt.Fprintf(out, "Left to the replay, which must pass: %d index checks\n", len(needReplay))
+		for _, need := range needReplay {
+			fmt.Fprintf(out, "needs the replay: %v\n", need)
+		}
 	}
 	return errors.Join(problems...)
 }
@@ -188,16 +239,24 @@ type migration struct {
 	checked map[column]string
 }
 
-func checkReferences(out io.Writer, previous string, loaded []migration, targets []columnChange) error {
-	sources, err := daemonSources(previous)
-	if err != nil {
-		return fmt.Errorf("read previous daemon source at %s: %w", previous, err)
-	}
-	reads, err := previousReads(sources, targets)
-	if err != nil {
-		return err
-	}
+// checkReferences refuses each change of the candidate's migrations whose risk is stated, or whose
+// column the previous daemon's Go source reads. scan says that a change needs that read: a function's
+// refusal states its risk, so it needs none, and an error reading the source refuses beside the
+// refusals that state their risk.
+func checkReferences(out io.Writer, previous string, loaded []migration, targets []columnChange, scan bool) error {
 	var problems []error
+	var reads map[column]string
+	if scan {
+		sources, err := daemonSources(previous)
+		if err != nil {
+			err = fmt.Errorf("read previous daemon source at %s: %w", previous, err)
+		} else {
+			reads, err = previousReads(sources, targets)
+		}
+		if err != nil {
+			problems = append(problems, err)
+		}
+	}
 	for _, m := range loaded {
 		for _, change := range m.changes {
 			problem := change.description()

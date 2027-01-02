@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Dispatch's live-delivery series: each server that sends the outbox reports the age of
+  the oldest unsent event, also while NATS is down.
+  An event from before a server's start that it delivers with no commit time counts as a replay on a
+  page that subscribed after the event was created.
+  Each delivery waits 60 seconds of its own for its commit time, and a stop counts the deliveries that
+  still wait as above every bucket.
+  A failed start of a server now sends its last commit times before the process exits.
+time: 2027-01-01T17:00:00Z
+custom:
+  Issue: INFRA-7159

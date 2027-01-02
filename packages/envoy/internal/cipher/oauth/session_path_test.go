@@ -3,10 +3,13 @@ package oauth_test
 import (
 	"context"
 	"crypto/ecdsa"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -19,6 +22,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -26,7 +32,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -369,6 +377,85 @@ func TestAPathQuestionWithNoAnswerHoldsNoRequestUp(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it captures the process's default logger.
+func TestTheLineOfEachFailedReadHasItsNumbers(t *testing.T) {
+	logs := capturedLog(t)
+	const waited, inThePodCluster = 3 * time.Second, 700 * time.Millisecond
+	arrived := time.Now().Add(-waited)
+	var f *exchangeFixture
+	fails := func(ctx context.Context) error { return sessionpath.Reading(ctx, clock.Real(), f.pool)(errPathUnread) }
+	var readsPaths bool
+	f = newExchangeFixture(t, func(c *oauth.Config) {
+		c.Paths = oauth.PathSettings{
+			Tell: func(ctx context.Context, _ sessionpath.TokenRequest) (sessionpath.Told, error) {
+				return sessionpath.Told{}, fails(ctx)
+			},
+			Stored: func(ctx context.Context, _ sessionpath.Login) (sessionpath.Standing, error) {
+				if readsPaths {
+					return sessionpath.Standing{Path: "native"}, nil
+				}
+				return sessionpath.Standing{}, fails(ctx)
+			},
+			ListDiffers: func(ctx context.Context, _ string, _ sessionlist.List) ([]string, error) { return nil, fails(ctx) },
+		}
+	})
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
+		answer.FromContext(r.Context()).NotePodClusterCall(inThePodCluster)
+		f.provider.Token(w, r, oauth.TokenHooks{})
+	})
+	var token string
+	mux.HandleFunc("POST /introspect", func(_ http.ResponseWriter, r *http.Request) {
+		if _, err := f.provider.IntrospectStoredPathAs(r.Context(), token, testReader); err != nil {
+			t.Errorf("IntrospectStoredPathAs: %v", err)
+		}
+	})
+	recorded := answer.MiddlewareOn(mux, nil, clocktest.New(arrived))
+	server := httptest.NewServer(recorded)
+	t.Cleanup(server.Close)
+	f.url = server.URL
+	f.registers(t, account, "pod-uid-1", "implementer-g1")
+	introspect := func() {
+		recorded.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/introspect", nil))
+	}
+	for _, row := range []struct {
+		message    string
+		readsPaths bool
+		ask        func()
+		podCluster any
+	}{
+		{"broker: a token request could not be told its session's mail path", false, func() {
+			token = f.exchanged(t, f.podPathForm(t, "pod-uid-1", "implementer-g1", url.Values{"envoy_paths": {"native"}}), newKey(t))
+		}, 700.0},
+		{"broker: an introspection could not read its session's mail path", false, introspect, nil},
+		{"broker: an introspection could not read the list of projects that its session holds", true, introspect, nil},
+	} {
+		readsPaths = row.readsPaths
+		row.ask()
+		lines := logs.lines(`"msg":"` + row.message + `"`)
+		if len(lines) != 1 {
+			t.Fatalf("the log has %d lines %q, want 1: %v", len(lines), row.message, lines)
+		}
+		var line map[string]any
+		if err := json.Unmarshal([]byte(lines[0]), &line); err != nil {
+			t.Fatalf("the line %s: %v", lines[0], err)
+		}
+		if line["session"] != "implementer-g1" || line["pod_cluster_ms"] != row.podCluster {
+			t.Errorf("the line names the session %v and pod_cluster_ms %v, want implementer-g1 and %v: %s", line["session"], line["pod_cluster_ms"], row.podCluster, lines[0])
+		}
+		for field, within := range map[string][2]time.Duration{"used_ms": {waited, time.Since(arrived)}, "left_ms": {time.Millisecond, time.Second}} {
+			if got, _ := line[field].(float64); got < float64(within[0].Milliseconds()) || got > float64(within[1].Milliseconds()) {
+				t.Errorf("the line's %s is %v, want between %s and %s: %s", field, line[field], within[0], within[1], lines[0])
+			}
+		}
+		for _, field := range []string{"pool_busy", "pool_open", "pool_opening", "pool_busy_at_end", "pool_open_at_end", "pool_opening_at_end"} {
+			if _, named := line[field].(float64); !named {
+				t.Errorf("the line has no %s: %s", field, lines[0])
+			}
+		}
+	}
+}
+
 // TestATokenWhosePathCannotBeWrittenIsNoOldProgramsToken holds that a program which knows the fields
 // gets no token that is silent of its path: the hub takes a silent token for one of a program that can
 // run legacy alone, and stores that path for a new session.
@@ -411,9 +498,9 @@ func TestATokenOfAnotherBuildIntrospects(t *testing.T) {
 	}{
 		{"a later broker's", `jsonb_set(jsonb_set(request, '{session,extra,example_later_claim}', '{"example": true}'), '{session,extra,envoy_path}', '"example-later-path"')`,
 			oauthwire.SessionPath{Path: "example-later-path", Programs: []string{"native"}},
-			oauthwire.TokenRecords{Request: request, Registration: `["pod","pod-uid-1","implementer-g1"]`}},
+			oauthwire.TokenRecords{Request: request, Pod: "pod-uid-1", Registration: `["pod","pod-uid-1","implementer-g1"]`}},
 		{"an earlier broker's", `request #- '{session,extra,envoy_path}' #- '{session,extra,envoy_paths}' #- '{session,extra,session_registration}'`,
-			oauthwire.SessionPath{}, oauthwire.TokenRecords{Request: request}},
+			oauthwire.SessionPath{}, oauthwire.TokenRecords{Request: request, Pod: "pod-uid-1"}},
 	} {
 		tag, err := f.pool.Exec(t.Context(), `update oauth_access_tokens set request = `+row.stored+` where signature = $1`, signature)
 		if err != nil || tag.RowsAffected() != 1 {
@@ -456,19 +543,19 @@ func TestEachSignInNamesTheRecordsBehindIt(t *testing.T) {
 			f := newNarrowingFixture(t, func(*oauth.Config) {})
 			f.registers(t, account, "Pod-UID-1", "implementer-g1")
 			token := exchanged(t, f, f.podPathForm(t, "Pod-UID-1", "implementer-g1", nil), newKey(t))
-			return f, token, oauthwire.TokenRecords{
+			return f, token, oauthwire.TokenRecords{Pod: "Pod-UID-1",
 				Registration: f.idOf(t, `select '["pod","' || pod_uid || '","' || session || '"]' from oauth_pod_sessions where session = 'implementer-g1'`)}
 		}},
 		{"a pod whose entry fixes its session", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
 			f := newNarrowingFixture(t, func(*oauth.Config) {})
 			form := exchangeForm(f.podTokenOf(t, daemonAccount, "pod-uid-daemon"), oauthwire.SubjectTokenTypeKubernetes, "")
-			return f, exchanged(t, f, form, newKey(t)), oauthwire.TokenRecords{}
+			return f, exchanged(t, f, form, newKey(t)), oauthwire.TokenRecords{Pod: "pod-uid-daemon"}
 		}},
 		{"a pane", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
 			f := newNarrowingFixture(t, func(*oauth.Config) {})
 			pane, machine := newKey(t), kubernetes.Principal(daemonAccount)
 			for _, generation := range []int64{3, 7} {
-				if _, err := f.provider.RegisterPaneSession(t.Context(), machine, "pane-1", thumbprint(t, pane), generation); err != nil {
+				if _, err := f.provider.RegisterPaneSession(t.Context(), machine, serviceends.Origin{}, "pane-1", thumbprint(t, pane), generation); err != nil {
 					t.Fatalf("register the pane at generation %d: %v", generation, err)
 				}
 			}
@@ -499,8 +586,19 @@ func TestEachSignInNamesTheRecordsBehindIt(t *testing.T) {
 		{"a machine by its Google identity", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
 			f := newNarrowingFixture(t, func(*oauth.Config) {})
 			key := newKey(t)
-			token := exchanged(t, f, machineForm(t, f, "fleet-1"), key)
-			return f, token, oauthwire.TokenRecords{Credential: credentialOf(t, f, key)}
+			form := machineForm(t, f, "fleet-1")
+			claims, err := base64.RawURLEncoding.DecodeString(strings.Split(form.Get("subject_token"), ".")[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var google struct {
+				Issued int64 `json:"iat"`
+			}
+			if err := json.Unmarshal(claims, &google); err != nil {
+				t.Fatal(err)
+			}
+			token := exchanged(t, f, form, key)
+			return f, token, oauthwire.TokenRecords{Credential: credentialOf(t, f, key), Account: signInMachine, Issued: google.Issued}
 		}},
 		{"a GitHub workflow", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
 			f := newNarrowingFixture(t, func(*oauth.Config) {})
@@ -597,7 +695,7 @@ func TestSessionsThatShareAPodOrAMachineNameTheirOwnRegistrations(t *testing.T) 
 		}},
 		{"two panes of one machine", [2]string{"pane-1", "pane-2"}, func(t *testing.T, f *signInFixture, session string) string {
 			pane := newKey(t)
-			if _, err := f.provider.RegisterPaneSession(t.Context(), machine, session, thumbprint(t, pane), 7); err != nil {
+			if _, err := f.provider.RegisterPaneSession(t.Context(), machine, serviceends.Origin{}, session, thumbprint(t, pane), 7); err != nil {
 				t.Fatalf("register the pane %s: %v", session, err)
 			}
 			return f.exchanged(t, exchangeForm(machine, oauthwire.SubjectTokenTypePaneSession, session), pane)

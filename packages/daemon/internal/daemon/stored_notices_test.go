@@ -725,7 +725,13 @@ func (r *storedNoticeRig) endedOnce(c storedNoticeCase) {
 	if copies := r.copiesOf(row); copies != 0 {
 		r.t.Errorf("%s queued %d copies, want none", c.name, copies)
 	}
-	if warnings := r.keyed("WARN", body.DedupeKey); len(warnings) != 1 || warnings[0]["reason"] != body.Reason ||
+	// The answer of the send that the role service ended writes its own warning (sendPublication),
+	// which names the same key; the stored notice's end is counted apart from it.
+	warnings := slices.DeleteFunc(r.keyed("WARN", body.DedupeKey), func(line map[string]any) bool {
+		msg, _ := line["msg"].(string)
+		return strings.HasPrefix(msg, "outbox message ended: ")
+	})
+	if len(warnings) != 1 || warnings[0]["reason"] != body.Reason ||
 		warnings[0]["msg"] != "outbox notice ended undelivered: Envoy reported it "+body.Reason ||
 		warnings[0]["issue"] != "INFRA-12" || warnings[0]["notice"] != c.id {
 		r.t.Errorf("%s wrote the warnings %v, want one of an ended notice, naming the issue INFRA-12, the reason %s and the notice %s", c.name, warnings, body.Reason, c.id)

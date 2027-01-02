@@ -43,6 +43,7 @@ go_test(
         "unanswered_live_test.go",
     ],
     embed = [":logread"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/fanout/route",
@@ -99,15 +100,15 @@ go_test_part(
 _CONTROLS = [
     ("another-messages-answer-taken", ":logread_natslive_test", "TestLiveAReadThatGetsAnotherReadsAnswerIsAskedAgain", "after a read that got the answer to a read of 5"),
     ("another-readers-consumer-taken", ":logread_natslive_test", "TestLiveAReaderTakesNoOtherConsumerForItsOwn", "Open got another reader's consumer and answers"),
-    ("another-readers-reset-taken", ":logread_durable_natslive_test", "TestLiveDurableTakesNoOtherAnswerForItsReset", "OpenDurable got the answer to another reader's reset and answers"),
+    ("another-readers-reset-taken", ":logread_durable_natslive_test", "TestLiveDurableTakesNoOtherAnswerForItsReset", "TestLiveDurableTakesNoOtherAnswerForItsReset/another_reader's_reset\tOpenDurable got the answer to another reader's reset and answers"),
     ("another-stream-taken-for-the-log", ":logread_natslive_test", "TestLiveAReaderTakesNoOtherStreamForItsLog", "Open got another stream's state and answers"),
     ("broken-header-ends-the-reading", ":logread_natslive_test", "TestLiveASkippedMessageWithABrokenHeaderIsTheOneThatADeliveryGives", "message 2, which the server skipped, ended the reading"),
-    ("deletion-waited-for", ":logread_natslive_test", "TestLiveNextGoesOnWhereNobodyAnswersARequest", "Next stands still 10s after a request that nobody answers"),
+    ("deletion-waited-for", ":logread_natslive_test", "TestLiveNextGoesOnWhereNobodyAnswersARequest", "TestLiveNextGoesOnWhereNobodyAnswersARequest/CONSUMER.DELETE\tNext stands still 10s after a request that nobody answers"),
     ("ended-lane-message-waited-for", ":logread_natslive_test", "TestLiveALaneMessageThatEndsBeforeItsHeaderIsReadIsAHole", "Next stands still 10s after a request that nobody answers"),
-    ("foreign-delivery-accepted", ":logread_durable_natslive_test", "TestLiveDurableEndsTheEarlierReading", "the earlier reading returned message"),
-    ("lane-header-of-another-message", ":logread_natslive_test", "TestLiveALaneMessageThatChangesBeforeItsHeaderIsReadIsReadAgain", "want a second read after a new start that is noted once"),
-    ("request-without-limit", ":logread_natslive_test", "TestLiveNextGoesOnWhereNobodyAnswersARequest", "Next stands still 10s after a request that nobody answers"),
-    ("reset-trusts-first-delivery", ":logread_durable_natslive_test", "TestLiveDurableJumpIsReadAtTheLeader", "a reading counts from its first delivery and not from its start:"),
+    ("foreign-delivery-accepted", ":logread_durable_natslive_test", "TestLiveDurableEndsTheEarlierReading/its_numbers_start_again", "the earlier reading returned message"),
+    ("lane-header-of-another-message", ":logread_natslive_test", "TestLiveALaneMessageThatChangesBeforeItsHeaderIsReadIsReadAgain/subject", "want a second read after a new start that is noted once"),
+    ("request-without-limit", ":logread_natslive_test", "TestLiveNextGoesOnWhereNobodyAnswersARequest", "TestLiveNextGoesOnWhereNobodyAnswersARequest/CONSUMER.CREATE\tNext stands still 10s after a request that nobody answers"),
+    ("reset-trusts-first-delivery", ":logread_durable_natslive_test", "TestLiveDurableJumpIsReadAtTheLeader/a_later_first_delivery", "a reading counts from its first delivery and not from its start:"),
     ("short-count-taken", ":logread_natslive_test", "TestLiveTheLogsStateIsTakenFromItsLeaderAlone", "a member that has just started says that the log goes from 0 to 0"),
     ("uncapped-pull", ":logread_natslive_test", "TestLiveEightReadersBoundOutstandingBytes", "shared reader pull exceeds its message/byte caps: batch=1000 max_bytes=0, want 1..1000 and 1..4194304"),
 ]

@@ -1,12 +1,12 @@
 diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
 --- a/tests/models/role-service/role_service.qnt
 +++ b/tests/models/role-service/role_service.qnt
-@@ -81,7 +81,7 @@
+@@ -100,7 +100,7 @@
  
  
    /// Without an epoch a lease only notes a gap, and counts as none.
 -  pure def counts(l: Lease): bool = l.kind != "none" and l.kind != "gap"
 +  pure def counts(l: Lease): bool = l.kind != "none"
-   /// Any standing mark of the key's session keeps the role, also a later one than the key names.
-   pure def markStands(w: World): bool = w.key.mark != 0 and w.suspended.get(w.key.session).mark != 0
-   /// The epoch under which a lease or a key gives the role to session s, or 0.
+ 
+   def newest: int = if (now.epochs.length() == 0) 0 else now.epochs[now.epochs.length() - 1]
+   /// The clock is above every epoch given so far, since each of them started at an earlier reading.

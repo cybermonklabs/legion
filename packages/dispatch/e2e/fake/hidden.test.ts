@@ -44,7 +44,13 @@ const AFTER_SHELL =
 
 function ask(method: string, target: string): Ask {
   const url = new URL(target, "http://fake.test");
-  return { body: null, method, path: url.pathname, query: url.searchParams };
+  return {
+    body: null,
+    headers: new Headers(),
+    method,
+    path: url.pathname,
+    query: url.searchParams,
+  };
 }
 
 function marked(path: string, mark: string): Endpoint {
@@ -130,7 +136,7 @@ test("an endpoint listed again later is judged where it first answers, and each 
 });
 
 test("the advice names replacing only for a group the scenario spreads", () => {
-  const ownStates = getEndpoint("/api/v1/agents/states", () => ({}) as never);
+  const ownStates = getEndpoint("/api/v2/agents/states", () => ({}) as never);
   const direct = hiddenEndpoints([agentStates, ownStates], "states");
   const spread = hiddenEndpoints([...threadEndpoints, ownStates], "states");
 

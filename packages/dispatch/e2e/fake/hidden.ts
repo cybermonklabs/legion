@@ -17,7 +17,7 @@ interface SharedName {
 
 function askAt(method: string, segments: readonly (string | undefined)[]): Ask {
   const path = segments.map((segment) => encodeURIComponent(segment ?? NO_LITERAL)).join("/");
-  return { body: null, method, path, query: new URLSearchParams() };
+  return { body: null, headers: new Headers(), method, path, query: new URLSearchParams() };
 }
 
 function literalOf(part: string | undefined): string | undefined {

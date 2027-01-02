@@ -1,12 +1,14 @@
 import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs"
+import { closeSync, fsyncSync, mkdirSync, openSync, writeSync } from "node:fs"
 import { lstat, readdir, rename, rm, stat } from "node:fs/promises"
 import { createConnection, type Socket } from "node:net"
 import { dirname, isAbsolute, join } from "node:path"
+import { cutText, tailStart } from "@legion/contracts/text-cut"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
-import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
+import { REPEAT_LINES } from "@legion/envoy-client/host/identity"
 import { z } from "zod"
+import { readProcEnvironment } from "../host-process-env"
 import { readKeptTextSync } from "../kept-file"
 import {
   codexPhaseNewsDirectory,
@@ -32,20 +34,9 @@ export interface CodexCommand {
 export function codexProcessEnv(
   pid: number,
   fallback: Readonly<Record<string, string | undefined>>,
-  read: (path: string) => string = (path) => readFileSync(path, "utf8"),
+  read?: (path: string) => string,
 ): Readonly<Record<string, string | undefined>> {
-  let raw: string
-  try {
-    raw = read(`/proc/${pid}/environ`)
-  } catch {
-    return fallback
-  }
-  const env: Record<string, string> = {}
-  for (const entry of raw.split("\0")) {
-    const equals = entry.indexOf("=")
-    if (equals > 0) env[entry.slice(0, equals)] = entry.slice(equals + 1)
-  }
-  return Object.keys(env).length === 0 ? fallback : env
+  return readProcEnvironment(pid, read) ?? fallback
 }
 
 export function childEnv(command: Pick<CodexCommand, "codexHome" | "env">): Record<string, string> {
@@ -124,7 +115,8 @@ export function runQueue(
         const refused =
           code === 1 && signal === null && stdout === "" && stderr === QUEUE_FULL_STDERR
         const Failure = refused ? CodexQueueRefusedError : Error
-        const said = `${stdout}${stderr}`.trim().slice(-500)
+        const combined = `${stdout}${stderr}`.trim()
+        const said = combined.slice(tailStart(combined, Math.max(0, combined.length - 500)))
         reject(new Failure(`${name} exited ${signal ?? code}: ${said}`))
       }
     })
@@ -537,7 +529,10 @@ export interface SpilledEndingAt {
   readonly file: string
 }
 
-const REPEAT_LINE = `\n${MAY_BE_A_REPEAT}`
+const REPEAT_ENDINGS = REPEAT_LINES.map((line) => `\n${line}`)
+
+const repeatEnding = (text: string, end: number = text.length): string =>
+  REPEAT_ENDINGS.find((ending) => text.endsWith(ending, end)) ?? ""
 
 export function readSpilledEnding(text: string): SpilledEndingAt | undefined {
   const lineBreak = text.lastIndexOf("\n")
@@ -554,15 +549,15 @@ export function readSpilledEnding(text: string): SpilledEndingAt | undefined {
   return {
     bytes: Number(text.slice(digits, digitsEnd)),
     file: text.slice(file, fileEnd),
-    start: text.endsWith(REPEAT_LINE, end) ? end - REPEAT_LINE.length : end,
+    start: end - repeatEnding(text, end).length,
   }
 }
 
 export function saysRepeat(text: string): boolean {
   const spilled = readSpilledEnding(text)
   return spilled === undefined
-    ? text.endsWith(REPEAT_LINE)
-    : text.startsWith(REPEAT_LINE, spilled.start)
+    ? repeatEnding(text) !== ""
+    : REPEAT_ENDINGS.some((ending) => text.startsWith(ending, spilled.start))
 }
 
 export function readSpilledText(
@@ -592,9 +587,8 @@ export function fitArgument(text: string, spillDirectory: string | undefined): s
   } finally {
     closeSync(fd)
   }
-  const repeat = text.endsWith(REPEAT_LINE) ? REPEAT_LINE : ""
   const ending = spilledEnding(Buffer.byteLength(text), file)
-  return `${text.slice(0, QUEUE_HEAD_CHARS)}${repeat}${ending}`
+  return `${cutText(text, QUEUE_HEAD_CHARS)}${repeatEnding(text)}${ending}`
 }
 
 const SIDE_QUESTION_TIMEOUT_MS = 5 * 60_000
@@ -673,7 +667,8 @@ function startAppServer(
     }
   })
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-    stderr = (stderr + chunk).slice(-2000)
+    const combined = stderr + chunk
+    stderr = combined.slice(tailStart(combined, Math.max(0, combined.length - 2000)))
   })
   child.stdin.on("error", () => undefined)
   child.on("error", (error) =>
@@ -732,9 +727,11 @@ export async function askSideQuestion(
       } else answered.resolve(answers.join("\n\n"))
     }
   }
-  const settings = managed
-    ? ["--strict-config", "--config", 'default_permissions="legion_side"']
-    : []
+  const settings = [
+    "--config",
+    "tools.experimental_request_user_input.enabled=false",
+    ...(managed ? ["--strict-config", "--config", 'default_permissions="legion_side"'] : []),
+  ]
   const server = startAppServer(command, "claude-envoy-btw", { settings, heard })
   const timer = setTimeout(
     () => answered.reject(new Error(`the side question had no answer after ${timeoutMs} ms`)),

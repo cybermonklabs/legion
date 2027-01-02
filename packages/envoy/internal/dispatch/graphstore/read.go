@@ -138,6 +138,32 @@ func readNode(ctx context.Context, q store.Queryer, kind, id string, pick shapeP
 	return node, true, nil
 }
 
+// StoredTypes is the type that the row of each node of kind at addresses holds, by address. A newer
+// build can have stored a type that this build does not declare, and a write of the node keeps it.
+// An address that no node stands at is absent.
+func StoredTypes(ctx context.Context, q store.Queryer, kind string, addresses []string) (map[string]NodeType, error) {
+	if len(addresses) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `select id, supertag from graph_nodes where kind = $1 and id = any($2::text[])`, kind, addresses)
+	if err != nil {
+		return nil, fmt.Errorf("read the types of nodes of kind %s: %w", kind, err)
+	}
+	defer rows.Close()
+	types := make(map[string]NodeType, len(addresses))
+	for rows.Next() {
+		var address, supertag string
+		if err := rows.Scan(&address, &supertag); err != nil {
+			return nil, fmt.Errorf("scan the type of a node of kind %s: %w", kind, err)
+		}
+		types[address] = storedType(kind, supertag)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the types of nodes of kind %s: %w", kind, err)
+	}
+	return types, nil
+}
+
 const nodeColumns = `kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key, parties`
 
 func NodeColumnsOf(alias string) string {
@@ -175,14 +201,14 @@ func withBeneath(ctx context.Context, q store.Queryer, roots []Node) ([]Node, er
 	var nodes []Node
 	taken := map[[2]string]bool{}
 	take := func(node Node) {
-		if key := [2]string{node.Kind, node.ID}; !taken[key] {
+		if key := [2]string{node.Type.Kind(), node.ID}; !taken[key] {
 			taken[key] = true
 			nodes = append(nodes, node)
 		}
 	}
 	for _, root := range roots {
 		take(root)
-		beneath, err := nodesBeneath(ctx, q, root.Kind, root.ID)
+		beneath, err := nodesBeneath(ctx, q, root.Type.Kind(), root.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -208,8 +234,8 @@ func StandsUnder(ctx context.Context, q store.Queryer, kind, id, aboveKind, abov
 
 // TreeParentSQL is the query of the one node the conversation tree shows the node kind/id right
 // under, as (kind, id): for a comment that answers or replies to a comment, that comment; for a
-// comment that replies to an ask, the ask; for a message that replies to a message, that message;
-// for any other node, the node its newest current part_of names. kind and id are SQL expressions.
+// comment that replies to an ask, the ask; for any other node, the node its newest current part_of
+// names (PostKindSQL). kind and id are SQL expressions.
 func TreeParentSQL(kind, id string) string {
 	return `select above.kind, above.id from (
 		select '` + KindComment + `'::text as kind, coalesce(c.answers, c.reply_to)::text as id, false as placed, null::bigint as seq
@@ -219,10 +245,7 @@ func TreeParentSQL(kind, id string) string {
 		from comments c where c.id = ` + treePost(kind, id, KindComment) + `
 			and c.answers is null and c.reply_to is null and c.ask_id is not null
 		union all
-		select '` + KindMessage + `', m.in_reply_to::text, false, null
-		from messages m where m.id = ` + treePost(kind, id, KindMessage) + ` and m.in_reply_to is not null
-		union all
-		select placed.to_kind, placed.to_id, true, placed.seq from (
+		select ` + PostKindSQL("placed.to_kind") + `, placed.to_id, true, placed.seq from (
 			` + CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
 		`t.from_kind = `+kind+` and t.from_id = `+id+` and t.kind = '`+TuplePartOf+`' and t.to_kind <> '`+KindValue+`'`) + `
 		) placed
@@ -291,22 +314,24 @@ func ScanAnyNode(row pgx.Row, more ...any) (Node, error) {
 
 func scanNode(row pgx.Row, pick shapePick, allowUnknown bool, more ...any) (Node, error) {
 	var node Node
+	var kind, supertag string
 	var attributes, madeBy []byte
 	var project *string
-	if err := row.Scan(append([]any{&node.Kind, &node.ID, &node.Supertag, &node.Visibility, &node.State,
+	if err := row.Scan(append([]any{&kind, &node.ID, &supertag, &node.Visibility, &node.State,
 		&attributes, &node.MadeAt, &madeBy, &node.SourceEvent, &project, &node.Parties}, more...)...); err != nil {
 		return Node{}, err
 	}
+	node.Type = storedType(kind, supertag)
 	if project != nil {
 		node.Project = *project
 	}
-	decoded, err := decodeNodeAttributes(pick, node.Supertag, attributes, allowUnknown)
+	decoded, err := decodeNodeAttributes(pick, node.Type.Supertag(), attributes, allowUnknown)
 	if err != nil {
-		return Node{}, fmt.Errorf("decode attributes of node %s/%s: %w", node.Kind, node.ID, err)
+		return Node{}, fmt.Errorf("decode attributes of node %s/%s: %w", node.Type.Kind(), node.ID, err)
 	}
 	node.Attributes = decoded
 	if err := json.Unmarshal(madeBy, &node.MadeBy); err != nil {
-		return Node{}, fmt.Errorf("decode writer of node %s/%s: %w", node.Kind, node.ID, err)
+		return Node{}, fmt.Errorf("decode writer of node %s/%s: %w", node.Type.Kind(), node.ID, err)
 	}
 	return node, nil
 }
@@ -323,10 +348,16 @@ func scanTuples(rows pgx.Rows) ([]Tuple, error) {
 	var tuples []Tuple
 	for rows.Next() {
 		var tuple Tuple
+		var name string
 		var who []byte
-		if err := rows.Scan(&tuple.Seq, &tuple.FromKind, &tuple.FromID, &tuple.Kind, &tuple.ToKind,
+		if err := rows.Scan(&tuple.Seq, &tuple.FromKind, &tuple.FromID, &name, &tuple.ToKind,
 			&tuple.ToID, &tuple.At, &who, &tuple.SourceEvent, &tuple.LegacySourceSeq, &tuple.Asserted); err != nil {
 			return nil, fmt.Errorf("read tuple: %w", err)
+		}
+		if tuple.ToKind == KindValue {
+			tuple.Attribute = name
+		} else {
+			tuple.Kind = WithdrawnLink(name)
 		}
 		if err := json.Unmarshal(who, &tuple.Who); err != nil {
 			return nil, fmt.Errorf("decode tuple writer: %w", err)

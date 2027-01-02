@@ -94,7 +94,7 @@ func TestAVerdictHoldsThePullRequestsThatItsLineNames(t *testing.T) {
 		{"a queued one whose rank was not read", evaluate(window(pull(1, unreadRank, queued))),
 			1, mergewindow.Queued, nil, "the Dispatch issue of #11517 not read; queued) is in the merge queue and lands."},
 		{"a conflict with a queued one whose rank was not read", evaluate(window(pull(1, issueAt("ACME", 35)), pull(2, unreadRank, queued)), conflict...),
-			1, mergewindow.Held, nil, "#2 (the Dispatch issue of #11517 not read; queued)"},
+			1, mergewindow.NotJudged, nil, "the window cannot tell whether #2 holds it. Not read: the Dispatch issue of #11517."},
 		{"a conflict that was not read", mergewindow.Evaluate(held, nil), 1, mergewindow.NotJudged, nil, "is not judged"},
 		{"another of the same rank at its head, which the line leaves out", evaluate(window(pull(1, issueAt("ACME", 20)), pull(2, issueAt("ACME", 20), atHead(headOf(1))))),
 			1, mergewindow.Free, []int{}, "no ready pull request of higher delivery rank conflicts with it."},

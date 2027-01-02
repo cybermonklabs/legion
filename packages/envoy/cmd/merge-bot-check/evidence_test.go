@@ -3,7 +3,6 @@ package main
 import (
 	"archive/zip"
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -192,8 +191,6 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 					_, _ = fmt.Fprint(w, `{"full_name":"acme/widgets","default_branch":"main"}`)
 				case strings.Contains(r.URL.Path, "/rulesets/"):
 					_, _ = fmt.Fprint(w, `{}`)
-				case strings.Contains(r.URL.Path, "/contents/"):
-					_, _ = fmt.Fprintf(w, `{"path":".github/workflows/ci.yaml","sha":"ba154fdda5941261502365df99bc12b9557332ab","encoding":"base64","content":%q}`, base64.StdEncoding.EncodeToString([]byte("on: pull_request\njobs: {}\n")))
 				case strings.HasSuffix(r.URL.Path, "/rules/branches/main"):
 					_, _ = fmt.Fprint(w, `[]`)
 				case strings.HasSuffix(r.URL.Path, "/branches/main/protection"):
@@ -589,7 +586,9 @@ func TestGoalRejectsOneJobEvidenceReplacedDuringRead(t *testing.T) {
 
 func TestStagingRetainsLegEvidenceWhenCIOKIsPresent(t *testing.T) {
 	r := readFixture[stagingRecord](t, "staging", "synthetic-pass")
-	r.Jobs = append(r.Jobs, job{ID: 333, Name: "ci", Status: "completed", Conclusion: "success"})
+	r.Jobs = append(r.Jobs, job{ID: 333, Name: "ci", Status: "completed", Conclusion: "success",
+		Steps: ranStagingSteps("Collect the verdicts")})
+	r.JobsTotal = new(len(r.Jobs))
 	for i := range r.Jobs {
 		if r.Jobs[i].Name == "ci-ok" {
 			r.Jobs[i].Conclusion = "failure"

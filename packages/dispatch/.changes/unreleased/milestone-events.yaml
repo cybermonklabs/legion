@@ -1,0 +1,4 @@
+kind: Added
+body: >-
+  Dispatch recognizes milestone changes on an open issue. A page still running an older build can offer Reload when it first receives a milestone change.
+time: 2027-01-01T03:52:25Z

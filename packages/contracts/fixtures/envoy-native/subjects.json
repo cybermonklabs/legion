@@ -116,6 +116,11 @@
     },
     {
       "fn": "retirementRequestSubject",
+      "args": [17],
+      "want": "notifications.envoy.retire.17"
+    },
+    {
+      "fn": "retirementRequestSubject",
       "args": [4294967296],
       "want": "notifications.envoy.retire.4294967296"
     },

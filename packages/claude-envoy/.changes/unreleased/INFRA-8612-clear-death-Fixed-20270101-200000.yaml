@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Where Claude Code's plugin server dies in the middle of a `/clear`, the new session now still gets
+  the role and the waiting cards of the session before it. Where the session takes its messages
+  straight from Envoy, it also gets the unread ones. Before, the role could stay with the old
+  session, and its messages did not arrive. On the relay the unread messages stay with the older
+  conversation.
+time: 2027-01-01T20:00:00Z
+custom:
+  Issue: INFRA-8612

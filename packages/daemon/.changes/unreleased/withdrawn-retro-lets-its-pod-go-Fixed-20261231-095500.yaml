@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A retro of a closed issue that is withdrawn, or whose team has closed its plan, no longer holds
+  the issue's pod. Where two retros of the issue waited for a new pod and one was withdrawn, the
+  daemon still counted that one in the old pod. If Kubernetes then made the pod again, the daemon
+  saw two pods and never replaced either, so the other retro started only after a restart of the
+  daemon. An idle retro whose team had closed its plan kept the pod until the cleanup of its tree.
+  A worker of a plan's task that has the name of a generated retro no longer starts in the retro's
+  place after the issue has closed.
+time: 2026-12-31T09:55:00Z
+custom:
+  Issue: INFRA-10020

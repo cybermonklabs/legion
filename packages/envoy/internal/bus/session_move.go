@@ -97,7 +97,7 @@ func (s *SessionConsumers) NoteStart(ctx context.Context, sessionID string, kept
 	if start == 0 {
 		return false, nil
 	}
-	if _, err := s.recordDeregisteredFloor(ctx, sessionID, start-1, s.handedOutOf(name), time.Time{}, s.isPendingPastEnd(name)); err != nil {
+	if _, err := s.recordDeregisteredFloor(ctx, sessionID, start-1, s.handedOutFor(sessionID, name), time.Time{}, s.isPendingPastEnd(name)); err != nil {
 		return false, err
 	}
 	s.forgetStart(name)
@@ -141,7 +141,7 @@ func (s *SessionConsumers) forgetStart(name string) {
 	s.pendingMu.Lock()
 	s.setPendingStartLocked(name, 0)
 	if sent, underWay := s.creating[name]; underWay {
-		sent.start.StartSeq = 0
+		sent.start.StartSeq, sent.start.Clamped = 0, false
 		s.creating[name] = sent
 	}
 	s.pendingMu.Unlock()

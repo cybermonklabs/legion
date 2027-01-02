@@ -11,7 +11,9 @@ import { z } from "zod";
 import type { ConsumerDeliverySnapshot } from "../consumer-delivery";
 import type { LedgerState } from "../delivery-ledger";
 import { rememberedTopics } from "../stream-topics";
+import { expandSubscriptionTopics } from "../transport";
 import type { FollowLists, FollowPayload, HostRecordPayloads, RecordView } from "./records";
+import { newsOf } from "./records-native";
 
 const UNBOUND_STREAM = "legacy-unbound";
 
@@ -25,6 +27,10 @@ export interface SavedFollows {
   readonly state: LedgerState | undefined;
   readonly asked: readonly string[];
   readonly position: ConsumerDeliverySnapshot | undefined;
+  readonly addedAt: ReadonlyMap<string, number>;
+  readonly lastAskAt: ReadonlyMap<string, number>;
+  readonly leftAt: ReadonlyMap<string, number | undefined>;
+  readonly leftSinceListed: ReadonlySet<string>;
 }
 
 function setsOf(
@@ -55,6 +61,15 @@ function changed(sets: FollowSets | undefined, change: FollowPayload): FollowSet
     if (!next.topics.has(topic)) next.asked.delete(normalizeSubscriptionTopic(topic));
   }
   return next;
+}
+
+function topicsNamedBy(name: string): readonly string[] {
+  try {
+    return expandSubscriptionTopics([name]).flatMap(formsOf);
+  } catch (error) {
+    if (error instanceof TypeError) return [];
+    throw error;
+  }
 }
 
 const namesAlone = (change: FollowPayload): boolean =>
@@ -89,10 +104,23 @@ export function withoutEmptyTopics<Saved extends object>(saved: Saved, leftOut: 
   return named;
 }
 
+function leaveTime(change: FollowPayload, topic: string, savedAt: number): number | undefined {
+  if (change.operation === "change" || change.takenFrom === undefined) return savedAt;
+  const forms = topicForms(normalizeSubscriptionTopic(topic));
+  if (!change.unfollowed?.some((left) => forms.includes(left))) return undefined;
+  return Math.min(askedFileTime(change.takenFrom) ?? savedAt, savedAt);
+}
+
 export function savedFollows({ records }: Pick<RecordView, "records">): SavedFollows {
   let sets: FollowSets | undefined;
   let isListed = false;
   let position: ConsumerDeliverySnapshot | undefined;
+  const timesAtEnd = new Map<string, number>();
+  const addedAt = new Map<string, number>();
+  const lastAskAt = new Map<string, number>();
+  const leftAt = new Map<string, number | undefined>();
+  const leftSinceListed = new Set<string>();
+  const newestAsk = new Map<string, string>();
   const takenFrom = new Set<string>();
   for (const { record } of records) {
     if (record?.kind === "follow-change") {
@@ -101,8 +129,35 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
         if (takenFrom.has(change.takenFrom)) continue;
         takenFrom.add(change.takenFrom);
       }
-      sets = changed(sets, change);
+      const before = sets;
+      sets = changed(before, change);
       isListed ||= !namesAlone(change);
+      if (change.operation === "change" && change.rowTaken !== true) {
+        for (const topic of (change.added.asked ?? []).flatMap(topicsNamedBy)) {
+          lastAskAt.set(topic, Math.max(lastAskAt.get(topic) ?? 0, record.recordedAt));
+        }
+      }
+      const { topics } = sets;
+      for (const topic of topics) {
+        if (before?.topics.has(topic) === true) continue;
+        addedAt.set(topic, record.recordedAt);
+        if (change.native?.list !== undefined)
+          for (const form of formsOf(topic)) leftSinceListed.delete(form);
+      }
+      for (const topic of before?.topics ?? []) {
+        if (!topics.has(topic)) leftAt.set(topic, leaveTime(change, topic, record.recordedAt));
+        const forms = formsOf(topic);
+        if (!forms.some((form) => topics.has(form))) {
+          for (const form of forms) {
+            lastAskAt.delete(form);
+            newestAsk.delete(form);
+            if (change.native === undefined) leftSinceListed.add(form);
+            else leftSinceListed.delete(form);
+          }
+        }
+        const since = timesAtEnd.get(topic) ?? position?.follows[topic];
+        if (since !== undefined && !topics.has(topic)) timesAtEnd.set(topic, since);
+      }
       if (change.operation === "replace" && change.since !== undefined) {
         position = {
           resume: position?.resume,
@@ -112,22 +167,71 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
         };
       }
     }
+    const news = record && newsOf(record);
+    if (news?.list !== undefined)
+      for (const [form, id] of newestAsk)
+        if (news.answered?.includes(id) === true) leftSinceListed.delete(form);
+    for (const { id, topic, kind } of news?.changes ?? []) {
+      const forms = formsOf(topic);
+      if (kind === "follow") for (const form of forms) newestAsk.set(form, id);
+      else if (!forms.some((form) => sets?.topics.has(form) === true))
+        for (const form of forms) leftSinceListed.add(form);
+    }
     if (record?.kind !== "relay-position") continue;
-    const { consumer, sequence, follows, ended, drain } = record.payload;
+    const {
+      consumer,
+      sequence,
+      follows,
+      ended,
+      gap_floor,
+      gap_pending,
+      waiting_gap,
+      gap_notice_id,
+      drain,
+    } = record.payload;
     const resume =
       consumer === UNBOUND_STREAM ? position?.resume : { stream_id: consumer, seq: sequence };
     if (follows === undefined) {
-      position = { ...position, follows: position?.follows ?? {}, resume };
+      const sameStream = resume?.stream_id === position?.resume?.stream_id;
+      if (sameStream) {
+        position = {
+          ...position,
+          follows: position?.follows ?? {},
+          resume,
+          ...(gap_floor === undefined ? {} : { gap_floor }),
+          ...(gap_pending === undefined ? {} : { gap_pending }),
+          ...(waiting_gap === undefined ? {} : { waiting_gap }),
+          ...(gap_notice_id === undefined ? {} : { gap_notice_id }),
+        };
+      } else {
+        position = {
+          follows: position?.follows ?? {},
+          ended: position?.ended,
+          drain: position?.drain,
+          resume,
+          ...(gap_floor === undefined ? {} : { gap_floor }),
+          ...(gap_pending === undefined ? {} : { gap_pending }),
+          ...(waiting_gap === undefined ? {} : { waiting_gap }),
+          ...(gap_notice_id === undefined ? {} : { gap_notice_id }),
+        };
+      }
       continue;
     }
     const times = { ...follows };
     for (const topic of sets?.topics ?? []) {
-      const since = position?.follows[topic];
-      if (since !== undefined) times[topic] ??= since;
+      const ended = timesAtEnd.get(topic);
+      const since = ended ?? position?.follows[topic];
+      if (since === undefined) continue;
+      if (ended !== undefined && (times[topic] ?? 0) > ended) timesAtEnd.delete(topic);
+      else times[topic] = since;
     }
     position = {
       resume,
       follows: times,
+      ...(gap_floor === undefined ? {} : { gap_floor }),
+      ...(gap_pending === undefined ? {} : { gap_pending }),
+      ...(waiting_gap === undefined ? {} : { waiting_gap }),
+      ...(gap_notice_id === undefined ? {} : { gap_notice_id }),
       ended: ended && { ...ended },
       drain: drain && { ...drain, owed: [...drain.owed] },
     };
@@ -136,8 +240,15 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
     state: sets !== undefined && isListed ? stateOf(sets) : undefined,
     asked: [...(sets?.asked ?? [])],
     position,
+    addedAt,
+    lastAskAt,
+    leftAt,
+    leftSinceListed,
   };
 }
+
+export const relayHadNoTopic = ({ asked, position }: SavedFollows): boolean =>
+  asked.length === 0 && position !== undefined && Object.keys(position.follows).length === 0;
 
 function stateOf({
   topics,
@@ -337,6 +448,11 @@ async function readAsked(file: string): Promise<AskedFile | undefined> {
   } finally {
     await handle.close();
   }
+}
+
+function askedFileTime(state: string): number | undefined {
+  const written = /@(\d+)$/.exec(state)?.[1];
+  return written === undefined ? undefined : Math.floor(Number(written) / 1e6);
 }
 
 async function markTaken(file: string, state: string, asked: object): Promise<void> {

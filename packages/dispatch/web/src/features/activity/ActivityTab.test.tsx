@@ -1,10 +1,10 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { DispatchEvent, UserIssueState, UserState } from "@legion/contracts";
 import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the press must reach the window before the refetch notification.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld, pressWithoutConnection } from "../../__tests__/held-press";
 import { statesOf } from "../../__tests__/registry-states";
@@ -19,10 +19,9 @@ import {
   readingAs,
   waitForStart,
 } from "../../api/read-purpose";
-import type { DispatchEvent, UserIssueState, UserState } from "../../api/types";
 import { runningAgent } from "../credentials/agent-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { ActivityTab } from "./ActivityTab";
 
 beforeAll(async () => {
@@ -433,7 +432,7 @@ test("an event arriving while the reader is in the history leaves their row wher
 
 async function withOlderRead(
   use: (tab: {
-    fail: () => Promise<void>;
+    fail: (error?: Error) => Promise<void>;
     land: (...rows: readonly DispatchEvent[]) => Promise<void>;
     pinOf: (seq: number) => HTMLElement | null;
     user: UserEvent;
@@ -481,7 +480,7 @@ async function withOlderRead(
       expect(loading).toHaveFocus();
     }
     await use({
-      fail: () => act(async () => older.reject(new Error("offline"))),
+      fail: (error = new Error("offline")) => act(async () => older.reject(error)),
       land: (...rows) => act(async () => older.resolve([...rows])),
       pinOf,
       user,
@@ -553,6 +552,15 @@ test("Load older retains its focus when the older read fails and the control bec
     await fail();
     expect(await screen.findByText("Could not load older activity.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+  });
+});
+
+test("a page of older events that Dispatch refuses offers no Retry, and Load older hands its focus to the last row", async () => {
+  await withOlderRead(async ({ fail, pinOf }) => {
+    await fail(new ApiError(403, { code: "FORBIDDEN", error: "no" }));
+    expect(await screen.findByText("Could not load older activity.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^(?:Load older|Retry)$/ })).toBeNull();
+    expect(pinOf(1)).toHaveFocus();
   });
 });
 

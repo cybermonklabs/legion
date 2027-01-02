@@ -87,5 +87,22 @@ func init() {
 				r.t.Errorf("the recorder took %v, want one take of the one key", takes)
 			}
 		}},
+		{"a shared try after a shared take of its key is skipped", func(r timerTest) {
+			recorded := recordTakes(r.t)
+			tx := r.tx()
+			r.take(tx, LockRepositoryHeadWrites([]string{"example/shared"}))
+			r.counts(&RepositoryDefaultBranch, 1, 0)
+			granted, err := sharedTry(&RepositoryDefaultBranch, "example/shared", "example/shared").Try(r.ctx, tx)
+			must(r.t, err)
+			if !granted {
+				r.t.Fatal("a shared try of a key its transaction holds shared did not grant")
+			}
+			r.counts(&RepositoryDefaultBranch, 1, 0)
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&RepositoryDefaultBranch, 1, 1)
+			if takes := recorded(); len(takes) != 1 || takes[0].Class != RepositoryDefaultBranch.Name {
+				r.t.Errorf("the recorder took %v, want the shared take of %s alone", takes, RepositoryDefaultBranch.Name)
+			}
+		}},
 	}
 }

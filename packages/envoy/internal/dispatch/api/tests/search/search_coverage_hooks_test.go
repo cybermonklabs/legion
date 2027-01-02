@@ -78,7 +78,7 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	})
 
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/search/coverage", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v2/search-coverage", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	go func() {
 		response := httptest.NewRecorder()
