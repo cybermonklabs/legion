@@ -628,7 +628,15 @@ func main() {
 			"clickhouse", cfg.NATS.ClickHouseIssuer != "", "legion_projects", cfg.NATS.Protected.Projects(),
 			"listener_machine_ids", cfg.NATS.Protected.ListenerMachineIDs())
 		deps := natscallout.Deps{
-			Introspect: introspect, ServiceToken: natsTokens.Verify,
+			Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
+				answer, err := introspect(ctx, token)
+				if err == nil && answer.Person != "" {
+					if member, unread := exchangeConfig.Member(ctx, answer.Person); unread != nil || member != "full" {
+						return answer, errors.New("the token's person is not a full member now")
+					}
+				}
+				return answer, err
+			}, ServiceToken: natsTokens.Verify,
 			DaemonProjects: identities.Registry.ProjectsForAccount,
 			Paths:          paths.atTheHub, NativeGrant: natsgrant.NativeSession, Lists: paths.holdList, Label: login.connectionLabel,
 			Log: slog.Default(), Metrics: natsMetrics,
