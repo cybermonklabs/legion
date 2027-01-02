@@ -26,10 +26,13 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
   The table scrolls sideways in its box when its minimum widths exceed that space.
   The node views supply slots for the shared search field, column filters, chips and pager.
   A table of more than 50 rows opens on its first page: the node view marks the frame and a style rule hides the later source rows, so that page needs no row model.
+  Measurements of cells on hidden pages are batched across animation frames so those cells contribute to the column minimums on every page.
   A writer can show all rows to edit them, and that choice lasts until Read by page or a page reload.
   A writer's caret, selection or edit that reaches a hidden row shows all rows the same way, and so does any reader's jump to a mark or block in one.
   Read by page moves a writer's selection out of the rows that the first page hides.
   The authenticated app keeps each table's view in memory across editor remounts.
+  A drag on the right edge of a header changes the displayed column widths and clamps the column to a minimum of 3 em.
+  The widths live in the page's table view state, so a rebuilt editor or a repainted post restores them.
   The first press on Sort or Search and filter loads its row model.
   With a sort, a search, a filter or a page the reader chose shown, the editor keeps the source rows in document order, refuses local changes to the table and draws the shown rows in a separate body.
   A cut or a writer's copy goes to the editor unless such a table is in the selection.
@@ -37,6 +40,7 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
 
 - Block Markdown in posts uses the same table frame and page controls as documents.
   The renderer pairs each frame with its source table node and restores the view by post and table ordinal after a repaint.
+  When a paged table with unchanged headers repaints on the same surface, the replacement keeps the last completed column minimums while the new rows are measured.
   The first 50 rows are drawn without a row model, which is loaded on a sort or a press on Search and filter.
   The inline preview paths draw no controls.
 

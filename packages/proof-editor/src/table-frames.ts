@@ -16,6 +16,7 @@ import { domObserverOf } from "./progressive-build";
 import { resizeObserverOf } from "./scroller-names";
 import { isADocumentLoad } from "./table-editing";
 import {
+  activateTableSortOnTouch,
   applyWidths,
   frameHeaderCell,
   frameParts,
@@ -24,7 +25,9 @@ import {
   TABLE_FRAME_MARKS,
   type TableFrameHeader,
   type TableFrameHost,
+  type TableFramePress,
   tableParts,
+  tableResizePress,
 } from "./table-frame-dom";
 import {
   type ChangedRanges,
@@ -36,11 +39,6 @@ import {
 } from "./table-frame-protection";
 import { FIRST_PAGE_ATTR, REVEAL_ROWS_EVENT, TABLE_PAGE_SIZE } from "./table-rows";
 import { type AnchoredBlock, portalSlot } from "./typed-block-views";
-
-export type TableFramePress =
-  | { readonly kind: "all-rows" }
-  | { readonly kind: "search" }
-  | { readonly kind: "sort"; readonly column: number };
 
 export interface TableFrameOptions {
   readonly allRows: (frame: TableFrameHost) => boolean;
@@ -463,6 +461,15 @@ class TableFrameView implements NodeView, TableFrameHost {
     this.dom.addEventListener(REVEAL_ROWS_EVENT, () => this.revealRows());
     this.dom.addEventListener("click", this.pressed);
     this.dom.addEventListener(
+      "touchend",
+      (event) => activateTableSortOnTouch(event, () => this.pressed(event)),
+      { passive: false }
+    );
+    this.dom.addEventListener("pointerdown", (event) => {
+      const press = tableResizePress(this, event);
+      if (press !== undefined) this.frames.options.onPress(this, press);
+    });
+    this.dom.addEventListener(
       "mousedown",
       (event) => {
         if (event.button !== 0 || event.shiftKey || this.projected.hidden) return;
@@ -557,7 +564,7 @@ class TableFrameView implements NodeView, TableFrameHost {
     }
   }
 
-  private pressed = (event: MouseEvent): void => {
+  private pressed = (event: Event): void => {
     if (event.target === this.search) {
       this.frames.options.onPress(this, { kind: "search" });
       return;

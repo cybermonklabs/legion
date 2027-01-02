@@ -265,8 +265,6 @@ registerText(
   THEME_COLORS["filter-active-ink"],
   THEME_COLORS["badge-info-raised"]
 );
-export const tableResizeActive = "bg-accent";
-export const tableResizeHover = "hover:bg-resize-hover";
 registerText("link on surface-muted", LINK, SURFACE_MUTED);
 registerText("link on surface-recessed", LINK, SURFACE_RECESSED);
 registerText("secondary text on surface-recessed", TEXT_SECONDARY, SURFACE_RECESSED);
