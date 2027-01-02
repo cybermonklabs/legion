@@ -899,6 +899,14 @@ _PARTS = {
     )
     for group in ["caller_writes_%d" % part for part in range(1, 19)] + ["document_refusals_%d" % part for part in range(1, 5)] + ["held_refusals_%d" % part for part in range(1, 5)] + ["sight_walk_%d" % part for part in range(1, 13)] + ["limited_walk_%d" % part for part in range(1, 13)]
 } | {
+    "measure_sight_9_%d_test" % n: _part(
+        ["sight_walk_9"],
+        check = _SKIPS_CHECK,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
+    )
+    for n in range(24)
+} | {
     # Each test keeps three servers and their databases until it ends, so two run at one time: four
     # fill the room that a small test's PostgreSQL has in /dev/shm.
     "keyed_writes_%d_test" % part: _part(
