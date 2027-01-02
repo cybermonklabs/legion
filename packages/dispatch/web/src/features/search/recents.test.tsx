@@ -10,7 +10,7 @@ import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
 import { artifact, issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
-import { readRecents, useRecordRecents } from "./recents";
+import { readRecents, recordRecent, useRecordRecents } from "./recents";
 
 const shell = { draws: 0 };
 
@@ -230,4 +230,17 @@ test("an issue's page, and a Threads address behind ?threads=1, record the issue
     issue: await recordedWhileHeld(`/issues/${key}`),
     threads: await recordedWhileHeld(`/issues/${key}/threads?threads=1`),
   }).toEqual({ issue: recorded, threads: recorded });
+});
+
+test("the bar keeps the five items read last, newest first", () => {
+  for (const at of [1, 2, 3, 4, 5, 6, 7]) {
+    recordRecent("alice", { label: `Item ${at}`, path: `/issues/CORE-${at}` });
+  }
+  expect(readRecents("alice").map((item) => item.label)).toEqual([
+    "Item 7",
+    "Item 6",
+    "Item 5",
+    "Item 4",
+    "Item 3",
+  ]);
 });

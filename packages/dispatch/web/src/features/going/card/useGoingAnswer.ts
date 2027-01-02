@@ -31,13 +31,13 @@ export interface GoingAnswer {
   readonly text: string;
   readonly items: readonly GoingItemEvent["data"][];
   readonly cut?: number | undefined;
-  readonly changed?: number | undefined;
   readonly none: boolean;
   readonly replaced: boolean;
   readonly end?: GoingEndEvent["data"] | undefined;
   readonly error?: string | undefined;
   readonly unreachable?: string | undefined;
   readonly stopFailed?: boolean;
+  readonly tookMs?: number | undefined;
   readonly waitingUntil?: string | undefined;
 }
 
@@ -69,13 +69,12 @@ export function withFrame(answer: GoingAnswer, frame: ShortGoingEvent): GoingAns
     case GOING_EVENT_CUT:
       return { ...answer, cut: frame.data.words };
     case GOING_EVENT_CHANGED:
-      return { ...answer, changed: frame.data.dropped };
+      return answer;
     case GOING_EVENT_NONE:
       return { ...answer, none: true, waitingUntil: undefined };
     case GOING_EVENT_REPLACE:
       return {
         ...answer,
-        changed: undefined,
         cut: undefined,
         items: [],
         none: false,
@@ -90,6 +89,16 @@ export function withFrame(answer: GoingAnswer, frame: ShortGoingEvent): GoingAns
     case GOING_EVENT_ERROR:
       return { ...answer, error: frame.data.code, state: "failed", waitingUntil: undefined };
   }
+}
+
+export function timedFrame(
+  answer: GoingAnswer,
+  frame: ShortGoingEvent,
+  since: number,
+  now: number
+): GoingAnswer {
+  const next = withFrame(answer, frame);
+  return frame.event === GOING_EVENT_END ? { ...next, tookMs: Math.max(0, now - since) } : next;
 }
 
 const GOING_FRAMES: ReadonlySet<string> = new Set<ShortGoingEvent["event"]>([

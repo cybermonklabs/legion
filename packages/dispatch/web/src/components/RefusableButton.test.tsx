@@ -13,7 +13,9 @@ test.each(Object.keys(PAGE_LOOKS) as (keyof typeof PAGE_LOOKS)[])(
   "a refused %s button is drawn as refused, on the page and in the app",
   (look) => {
     for (const tooltips of [true, false]) {
-      expect(refusableLook(look, tooltips)).toMatch(/(?:^| )refused:(?:bg|opacity|text)-/u);
+      expect(refusableLook(look, tooltips)).toMatch(
+        /(?:^| )(?:refused|aria-disabled):(?:not-data-palette:)?(?:bg|opacity|text)-/u
+      );
     }
   }
 );

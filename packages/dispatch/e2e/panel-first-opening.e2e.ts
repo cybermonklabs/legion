@@ -519,17 +519,17 @@ for (const { open, says, where } of [
         await page.getByRole("checkbox", { exact: true, name: `Select ${key}` }).check();
       }
     },
-    says: ["Acting on CORE-1, CORE-2 and CORE-3", "for the whole project"],
+    says: ["Acting on CORE-1, CORE-2 and CORE-3"],
     where: "a project with three rows selected",
   },
   {
     open: (page: Page) => openAt(page, "/issues/CORE-1"),
-    says: ["Acting on CORE-1", "for the whole project"],
+    says: ["Acting on CORE-1"],
     where: "an issue",
   },
   {
     open: openDocument,
-    says: ["Acting on harbour-notes.md", "for the whole project"],
+    says: ["Acting on harbour-notes.md"],
     where: "a document",
   },
   {
@@ -537,11 +537,7 @@ for (const { open, says, where } of [
       await openDocument(page);
       await placeCaretIn(documentEditor(page), "before", BLOCK);
     },
-    says: [
-      "Acting on harbour-notes.md",
-      "for the block you are writing in",
-      "for the whole project",
-    ],
+    says: ["Acting on harbour-notes.md"],
     where: "a document with the cursor in a block",
   },
 ]) {
@@ -560,7 +556,11 @@ for (const { open, says, where } of [
       await page.keyboard.press(`${await modKey(page)}+k`);
       await expect(barField(page)).toBeFocused();
       const line = bar(page).getByTestId("search-scope");
-      await expect(line).toBeHidden();
+      const saysItsScope = async () => {
+        await expect(line).toHaveCount(says.length === 0 ? 0 : 1);
+        for (const words of says) await expect(line).toContainText(words);
+      };
+      await saysItsScope();
       const places = async () => {
         await page.setViewportSize(narrow);
         const phone = await barField(page).boundingBox();
@@ -575,8 +575,7 @@ for (const { open, says, where } of [
       await expect(bar(page).getByText("Loading…")).toBeVisible();
       await scriptComes(page, dialogs.release, DIALOGS);
       await expect(bar(page).getByText("Loading…")).toHaveCount(0);
-      await expect(line).toHaveCount(says.length === 0 ? 0 : 1);
-      for (const words of says) await expect(line).toContainText(words);
+      await saysItsScope();
       expect(await places()).toEqual(before);
     } finally {
       await context.close();

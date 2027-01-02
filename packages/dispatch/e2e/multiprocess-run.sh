@@ -81,7 +81,7 @@ case "${1:-}" in
     printf 'startup phase %s declared asset retention verified\n' "$EPOCHREALTIME" >&2
     export DISPATCH_E2E_WEB_DIST_B="$previous/web"
     source e2e/tools/dispatch-release-chromium.sh
-    export DISPATCH_E2E_MODELS=fake
+    export DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake
     export DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_EMBEDDER=1 DISPATCH_E2E_SUPERVISED_STACK=web
     export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\""
     exec bun e2e/cross-build-driver.ts --config e2e/playwright.config.ts \

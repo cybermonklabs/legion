@@ -5,6 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
+import { whoAmIQuery } from "../api/queries";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
 import { armHeldControl, pressArmed, pressOfWrite, pressWriteOut } from "../components/focus-place";
@@ -36,9 +37,18 @@ import {
   READ_MARK_ANSWERS,
   treeNode,
 } from "../features/conversation-tree/tree-fixtures";
+import { BLOCK_ID_ATTRIBUTE } from "../features/doc/block-id";
+import {
+  askInPanel,
+  closePanel,
+  newConversation,
+  resetPanel,
+} from "../features/going/panel/panel-store";
+import { NO_PLACE } from "../features/going/plan-card/run-api";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { treeRowPath } from "../features/refs/page-routes";
+import { notePageSelection, readHeldSelection } from "../features/search/bar-scope";
 import { FIRST_BACKOFF_MS } from "../features/writes/keyed-write";
 import { userPreferenceStorageKey } from "../hooks/userPreference";
 
@@ -247,6 +257,56 @@ test("tablet uses the drawer and bottom-sheet controls instead of hidden desktop
   );
   expect(screen.queryByRole("navigation", { name: "Issues" })).not.toBeInTheDocument();
   expect(screen.queryByRole("complementary", { name: "Review margin" })).not.toBeInTheDocument();
+});
+
+test("the compact header holds the counts and no Search control of its own", async () => {
+  renderShellAt(390);
+
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Open navigation" })).not.toBeNull()
+  );
+  expect(screen.queryByRole("button", { name: "Search and actions" })).toBeNull();
+});
+
+test("the outline issue page on a phone holds no Search control in its header", async () => {
+  renderShellAt(390, 0, 0, [], "/issues/CORE-1?issue_page=new");
+  const outlineReads = stubOutlineReads();
+  try {
+    const row = (await screen.findByTestId("issue-header")).querySelector("[data-identity-block]");
+    expect(row?.querySelector('[aria-label="Open navigation"]')).not.toBeNull();
+    expect(row?.querySelector('[aria-label="Search and actions"]')).toBeNull();
+  } finally {
+    for (const read of outlineReads) read.mockRestore();
+  }
+});
+
+test("the issue page beside the rail starts its header row with the project, not a Search control", async () => {
+  renderShellAt(1440, 0, 0, [], "/issues/CORE-1?issue_page=new");
+  const outlineReads = stubOutlineReads();
+  try {
+    const row = (await screen.findByTestId("issue-header")).querySelector("[data-identity-block]");
+    expect(row?.querySelector('[aria-label="Search and actions"]')).toBeNull();
+    expect(row?.querySelector('[aria-label="Open navigation"]')).toBeNull();
+    expect(row?.firstElementChild?.textContent?.startsWith("CORE")).toBe(true);
+  } finally {
+    for (const read of outlineReads) read.mockRestore();
+  }
+});
+
+test("beside the new issue page the icon rail's Search opens the bar in one press, with no tooltip", async () => {
+  const user = userEvent.setup();
+  renderShellAt(1024, 0, 0, [], "/issues/CORE-1?issue_page=new");
+  const outlineReads = stubOutlineReads();
+  try {
+    const rail = await screen.findByTestId("icon-rail");
+    const search = within(rail).getByRole("button", { name: "Search and actions" });
+    expect(search.getAttribute("title")).toBeNull();
+    expect(search.getAttribute("aria-expanded")).toBe("false");
+    await user.click(search);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Search" })).not.toBeNull());
+  } finally {
+    for (const read of outlineReads) read.mockRestore();
+  }
 });
 
 test("desktop exposes the persistent sidebar navigation and review margin", async () => {
@@ -917,6 +977,31 @@ test("Open next agent to the side keeps the focus and says why when, on a wide w
   }
 });
 
+test("a panel docked at the side folds the margin to its rail beside the panel, the rail opens it, and the column comes back when the panel closes", async () => {
+  const user = userEvent.setup();
+  const marginKey = userPreferenceStorageKey("alice", "shell.margin");
+  renderShellAt(1440);
+  try {
+    await screen.findByRole("button", { name: "Hide margin" });
+    act(() => newConversation());
+    await screen.findByTestId("going-side-panel");
+    const rail = await screen.findByTestId("margin-rail");
+    expect(rail.style.right).toBe("420px");
+    expect(screen.queryByRole("button", { name: "Hide margin" })).toBeNull();
+    expect(window.localStorage.getItem(marginKey)).toBeNull();
+    await user.click(within(rail).getByRole("button", { name: "Show margin" }));
+    await screen.findByRole("button", { name: "Hide margin" });
+    expect(window.localStorage.getItem(marginKey)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Hide margin" }));
+    await screen.findByTestId("margin-rail");
+    act(() => closePanel());
+    await screen.findByRole("button", { name: "Hide margin" });
+    expect(screen.queryByTestId("margin-rail")).toBeNull();
+  } finally {
+    act(() => resetPanel());
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("the desktop collapse control paints a rail and reserves its own gutter", async () => {
   const user = userEvent.setup();
@@ -1075,3 +1160,82 @@ for (const { at, keys, page, stays } of GO_TO) {
     }
   });
 }
+
+async function pageUnderTheOpenPanel(width: number): Promise<HTMLElement> {
+  renderShellAt(width);
+  const main = await screen.findByTestId("main-content");
+  expect(main).not.toHaveAttribute("inert");
+  act(() => newConversation());
+  await screen.findByTestId("going-side-panel");
+  await act(() => nextFrame());
+  return main;
+}
+
+test("beside a docked panel the page stays in reach of the keyboard", async () => {
+  try {
+    expect(await pageUnderTheOpenPanel(1440)).not.toHaveAttribute("inert");
+  } finally {
+    act(() => resetPanel());
+  }
+});
+
+test("on a screen the panel covers, the page under it is out of reach of the keyboard until the panel closes", async () => {
+  try {
+    const main = await pageUnderTheOpenPanel(1024);
+    expect(main).toHaveAttribute("inert");
+    act(() => closePanel());
+    await waitFor(() => expect(main).not.toHaveAttribute("inert"));
+  } finally {
+    act(() => resetPanel());
+  }
+});
+
+test("a sign-out closes the panel and forgets its place and the held selection, and the next sign-in asks nothing again", async () => {
+  const queryClient = renderShellAt(1440);
+  const started: string[] = [];
+  const send = spyOn(api, "send").mockImplementation((request) => {
+    if (request.path === "/api/v2/going-runs") started.push(request.path);
+    return new Promise(() => undefined);
+  });
+  const block = document.createElement("p");
+  block.setAttribute(BLOCK_ID_ATTRIBUTE, "r1");
+  block.textContent = "The sextant sights the horizon.";
+  document.body.append(block);
+  const whoAmI = () => act(() => queryClient.refetchQueries({ queryKey: whoAmIQuery().queryKey }));
+  try {
+    await screen.findByRole("button", { name: "Hide margin" });
+    act(() =>
+      askInPanel({ line: "ask", mode: undefined, place: NO_PLACE, words: "what is open on CORE-1" })
+    );
+    await screen.findByTestId("going-side-panel");
+    await waitFor(() => expect(started).toEqual(["/api/v2/going-runs"]));
+    await act(async () => {
+      const range = document.createRange();
+      range.selectNodeContents(block);
+      window.getSelection()?.removeAllRanges();
+      window.getSelection()?.addRange(range);
+      notePageSelection("/issues/CORE-1/children");
+      await nextFrame();
+    });
+    expect(readHeldSelection()).not.toBeUndefined();
+    expect(window.sessionStorage.getItem("dispatch.going-panel")).not.toBeNull();
+    api.whoAmI = async () => {
+      throw new ApiError(401, { code: "AUTH_NO_IDENTITY", error: "sign in again" });
+    };
+    await whoAmI();
+    await waitFor(() => expect(screen.queryByTestId("going-side-panel")).toBeNull());
+    expect(window.sessionStorage.getItem("dispatch.going-panel")).toBeNull();
+    expect(readHeldSelection()).toBeUndefined();
+    api.whoAmI = async () => ({ event_head: "0", kind: "user", login: "alice" });
+    await whoAmI();
+    await screen.findByRole("button", { name: "Hide margin" });
+    await act(() => nextFrame());
+    expect(screen.queryByTestId("going-side-panel")).toBeNull();
+    expect(started).toEqual(["/api/v2/going-runs"]);
+  } finally {
+    send.mockRestore();
+    block.remove();
+    window.getSelection()?.removeAllRanges();
+    act(() => resetPanel());
+  }
+});

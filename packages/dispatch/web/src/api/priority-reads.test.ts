@@ -222,7 +222,7 @@ function serveHistory(
   let read = 0;
   answerRequests(
     http.get("/api/v2/priorities/:id/acts", ({ params, request }) => {
-      if (params["id"] !== "p1") {
+      if (params.id !== "p1") {
         return Response.json({ code: "PRIORITY_NOT_FOUND", error: "no priority" }, { status: 404 });
       }
       const query = new URL(request.url).searchParams;

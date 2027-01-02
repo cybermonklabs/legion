@@ -75,6 +75,13 @@ export const whoAmIQuery = () =>
     select: signedInUser,
   });
 
+// The approval mode the person saved, which a command-bar run takes when its start names none.
+export const approvalModeQuery = (login: string | undefined) =>
+  queryOptions({
+    queryKey: ["approval-mode", login],
+    queryFn: login === undefined ? skipToken : () => api.getApprovalMode(),
+  });
+
 export const goingCapabilityQuery = () =>
   queryOptions({
     queryKey: ["going-capability"],
