@@ -410,6 +410,7 @@
     "/items/*/ask/question",
     "/items/*/ask/question_tree"
   ],
+  "GET /api/v2/agents/{session_id}/artifacts": [],
   "GET /api/v2/artifacts/{id}": [
     "/approval/content_sha256",
     "/approval/content_sha256_source",
@@ -430,6 +431,7 @@
     "/items/*/payload/revision"
   ],
   "GET /api/v2/artifacts/{id}/versions": [],
+  "GET /api/v2/artifacts/{id}/versions/{number}": [],
   "GET /api/v2/events": [
     "/items/*/payload/answer/id",
     "/items/*/payload/body",
@@ -481,6 +483,20 @@
     "/items/*/blocks/*/table/rows/*/cells/*/id",
     "/items/*/blocks/*/table/rows/*/id",
     "/items/*/blocks/*/token"
+  ],
+  "GET /api/v2/issues/{key}/checks": [
+    "/items/*/ci",
+    "/items/*/ci_unread",
+    "/items/*/compared_nothing",
+    "/items/*/compared_with",
+    "/items/*/pass_stands",
+    "/items/*/repo",
+    "/items/*/results/*/check_words_moved",
+    "/items/*/results/*/commit_stands",
+    "/items/*/results/*/currency",
+    "/items/*/results/*/not_counted",
+    "/items/*/sha256",
+    "/items/*/version"
   ],
   "GET /api/v2/issues/{key}/events": [
     "/items/*/payload/answer/id",

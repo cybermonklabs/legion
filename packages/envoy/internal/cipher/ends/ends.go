@@ -93,14 +93,16 @@ func (s Store) Write(ctx context.Context, tx pgx.Tx, kind, record, cause string)
 	return s.write(ctx, tx, kind, record, cause, nil)
 }
 
-// WriteAll writes the row of each of ends in tx with one statement, however many there are.
+// WriteAll writes the row of each of ends in tx with one statement, however many there are. Each of them
+// was committed before this call, in the broker's own database, so its row counts as found from now on. It
+// never waits for Open to find it, and a backlog of them holds up no end that Write wrote.
 func (s Store) WriteAll(ctx context.Context, tx pgx.Tx, ends []End) error {
 	kinds, records, causes := make([]string, len(ends)), make([]string, len(ends)), make([]string, len(ends))
 	for i, end := range ends {
 		kinds[i], records[i], causes[i] = end.Kind, end.Record, end.Cause
 	}
-	if _, err := tx.Exec(ctx, `insert into `+s.table("nats_cuts")+` (kind, record, cause)
-		select kind, record, cause from unnest($1::text[], $2::text[], $3::text[]) as ended (kind, record, cause)`, kinds, records, causes); err != nil {
+	if _, err := tx.Exec(ctx, `insert into `+s.table("nats_cuts")+` (kind, record, cause, found_at)
+		select kind, record, cause, clock_timestamp() from unnest($1::text[], $2::text[], $3::text[]) as ended (kind, record, cause)`, kinds, records, causes); err != nil {
 		return fmt.Errorf("ends: write the rows of %d ends: %w", len(ends), err)
 	}
 	return nil

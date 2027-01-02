@@ -208,7 +208,7 @@ func searchQueryTooComplex(err error) bool {
 }
 
 func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters searchkit.SearchParameters) (displaymodel.SearchResponse, error) {
-	parameters.VectorArms = r.Header.Get(searchkit.MeaningVectorArmsHeader) == "on"
+	parameters.VectorArms = searchkit.MeaningVectorArmsAsked(r.Header)
 	parameters.RerankAsked = r.Header.Get(searchkit.RerankerHeader) == "on"
 	ctx := r.Context()
 	span := searchkit.Of(s.Server).SearchSpan(ctx)
@@ -231,6 +231,7 @@ func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 	}
 	response.Query.Operators = engine.Operators()
+	response.FileBytesSearched = searchkit.Of(s.Server).FileBytesSearched(parameters)
 	trace := searchkit.SearchTraceOf(ctx)
 	if trace != nil && trace.Shape == searchkit.SearchShapeIssueKey {
 		response.Query.Operators = []string{}

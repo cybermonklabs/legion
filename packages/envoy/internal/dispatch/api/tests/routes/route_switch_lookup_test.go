@@ -266,21 +266,20 @@ func TestALookUpSeesWhatItsCallerSeesAndALimitedTokenItsProjectAlone(t *testing.
 		name, token string
 		write       write
 		id          string
-		servedThere bool
 	}{
-		{"a token for results at a thing of another hidden project", results, note, otherNote, false},
-		{"a token for results at a thing of an open project", results, note, openNote, false},
-		{"a token for results at a thing of an open project, with a member of another case", results, ofAVote, openNote, false},
-		{"a token for results that lost its project, at a thing of an open project", token(losing, stranger), note, openNote, false},
-		{"a delegated token at a thing of another open project", delegated(lookedUpThird, third), comment, openNote, false},
-		{"a delegated token whose person does not see its project", delegated(repeatsHidden, stranger), comment, hiddenNote, false},
-		{"a full member's token that names a hidden project", named(repeatsHidden, stranger), note, hiddenNote, false},
-		{"a limited member's token that names a hidden project", named(repeatsHidden, limited), note, hiddenNote, false},
-		{"a limited member's token for an open project that the member does not see", named(repeatsOpen, limited), note, openNote, true},
+		{"a token for results at a thing of another hidden project", results, note, otherNote},
+		{"a token for results at a thing of an open project", results, note, openNote},
+		{"a token for results at a thing of an open project, with a member of another case", results, ofAVote, openNote},
+		{"a token for results that lost its project, at a thing of an open project", token(losing, stranger), note, openNote},
+		{"a delegated token at a thing of another open project", delegated(lookedUpThird, third), comment, openNote},
+		{"a delegated token whose person does not see its project", delegated(repeatsHidden, stranger), comment, hiddenNote},
+		{"a full member's token that names a hidden project", named(repeatsHidden, stranger), note, hiddenNote},
+		{"a limited member's token that names a hidden project", named(repeatsHidden, limited), note, hiddenNote},
+		{"a limited member's token for an open project that the member does not see", named(repeatsOpen, limited), note, openNote},
 	} {
 		old := send(plain, sent.token, "/api/v2/issues/"+issues[sent.id]+sent.write.old, sent.write.body)
 		hidden, missing := atTheSwitch(sent.token, sent.write, sent.id), atTheSwitch(sent.token, sent.write, "note-missing")
-		if missing.Code < http.StatusBadRequest || missing.Code == http.StatusUnauthorized || answerOf(hidden) != answerOf(missing) || (old.Code < http.StatusBadRequest) != sent.servedThere {
+		if missing.Code < http.StatusBadRequest || missing.Code == http.StatusUnauthorized || answerOf(hidden) != answerOf(missing) || old.Code < http.StatusBadRequest {
 			t.Errorf("%s: the switch answered %s\nfor a missing thing %s\nthe address of the case %d %s", sent.name, answerOf(hidden), answerOf(missing), old.Code, old.Body.String())
 		}
 	}

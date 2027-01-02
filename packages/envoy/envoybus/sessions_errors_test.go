@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,7 +28,7 @@ import (
 func TestTheDispatchSessionErrorsAreToldApart(t *testing.T) {
 	t.Parallel()
 	for _, operation := range []string{"Follows", "Resolve"} {
-		for _, cause := range []string{"nobody listening", "refilling", "too_large", "busy", "bad_request", "timeout", "lost connection", "undecodable", "another request_id", "refused replies"} {
+		for _, cause := range []string{"nobody listening", "refilling", "too_large", "busy", "bad_request", "timeout", "lost connection", "undecodable", "another request_id", "the outcome of a read", "refused replies"} {
 			t.Run(operation+"/"+cause, func(t *testing.T) {
 				t.Parallel()
 				seed, public := testnats.User(t)
@@ -46,7 +48,7 @@ func TestTheDispatchSessionErrorsAreToldApart(t *testing.T) {
 				}
 				subject, err := native.DispatchEndpointSubject(endpoint, dispatchIdentity)
 				require.NoError(t, err)
-				heard := make(chan struct{}, 1)
+				heard := make(chan struct{}, 2)
 				require.NoError(t, client.AwaitReplies(testwait.Context(t)))
 				ctx := testwait.Context(t)
 				if cause == "timeout" {
@@ -74,6 +76,8 @@ func TestTheDispatchSessionErrorsAreToldApart(t *testing.T) {
 							answer["error"] = "wrong request"
 						case "bad_request":
 							answer["outcome"], answer["error"] = "bad_request", "the endpoint refused these fields"
+						case "the outcome of a read":
+							answer["outcome"] = "not_found"
 						default:
 							answer["outcome"], answer["reason"], answer["error"], answer["retry_after_ms"] = "unavailable", cause, "the endpoint's words", 1234
 						}
@@ -86,12 +90,16 @@ func TestTheDispatchSessionErrorsAreToldApart(t *testing.T) {
 				if operation == "Follows" {
 					_, err = client.Follows(ctx, "notifications.example")
 				} else {
-					_, err = client.Resolve(ctx, listenerwire.SendsResolveRequest{SessionID: "ses_a"})
+					_, err = client.Resolve(ctx, listenerwire.SendsResolveRequest{SessionID: "ses_a"}, nil)
 				}
 				if cause == "nobody listening" || cause == "refused replies" {
 					require.Empty(t, heard)
 				} else {
 					testwait.Receive(t, "the endpoint to hear the request", heard)
+					if cause == "busy" {
+						testwait.Receive(t, "the busy endpoint to hear the request again", heard)
+					}
+					require.Empty(t, heard, "a request goes out again after the answer busy alone")
 				}
 				switch cause {
 				case "timeout":
@@ -110,7 +118,7 @@ func TestTheDispatchSessionErrorsAreToldApart(t *testing.T) {
 				case cause == "bad_request":
 					require.ErrorAs(t, err, &bad)
 					require.Equal(t, "the endpoint refused these fields", bad.Words)
-				case operation == "Resolve" && (cause == "timeout" || cause == "lost connection" || cause == "undecodable" || cause == "another request_id"):
+				case operation == "Resolve" && (cause == "timeout" || cause == "lost connection" || cause == "undecodable" || cause == "another request_id" || cause == "the outcome of a read"):
 					require.ErrorAs(t, err, &maybe)
 				default:
 					require.ErrorAs(t, err, &unavailable)
@@ -123,6 +131,48 @@ func TestTheDispatchSessionErrorsAreToldApart(t *testing.T) {
 			})
 		}
 	}
+	t.Run("busy once", func(t *testing.T) {
+		t.Parallel()
+		hub := testnats.StartGranted(t)
+		client, service := connectSessions(t, hub.AdminURL, ""), testnats.Connect(t, hub.AdminURL)
+		subject, err := native.DispatchEndpointSubject(native.DispatchEndpointInterestsList, dispatchIdentity)
+		require.NoError(t, err)
+		asked := 0
+		_, err = service.Subscribe(subject, func(request *nats.Msg) {
+			asked++
+			answer := map[string]any{"request_id": listenerwire.ReadDispatchRequestNames(request.Data).RequestID}
+			if asked == 1 {
+				answer["outcome"], answer["reason"], answer["error"], answer["retry_after_ms"] = "unavailable", "busy", "too many requests", 1
+			} else {
+				answer["outcome"], answer["interests"] = "interests", []any{}
+			}
+			body, _ := json.Marshal(answer)
+			_ = request.Respond(body)
+		})
+		require.NoError(t, err)
+		require.NoError(t, service.Flush())
+		_, err = client.Follows(testwait.Context(t), "notifications.example")
+		require.NoError(t, err)
+	})
+	t.Run("busy, and then past the limit", func(t *testing.T) {
+		t.Parallel()
+		hub := testnats.StartGranted(t)
+		client, service := connectSessions(t, hub.AdminURL, ""), testnats.Connect(t, hub.AdminURL)
+		subject, err := native.DispatchEndpointSubject(native.DispatchEndpointSendsResolve, dispatchIdentity)
+		require.NoError(t, err)
+		var asked atomic.Int32
+		_, err = service.Subscribe(subject, func(request *nats.Msg) {
+			asked.Add(1)
+			_ = request.Respond(fmt.Appendf(nil, `{"request_id":%q,"outcome":"unavailable","reason":"busy","error":"too many requests","retry_after_ms":1}`, listenerwire.ReadDispatchRequestNames(request.Data).RequestID))
+		})
+		require.NoError(t, err)
+		require.NoError(t, service.Flush())
+		_, err = client.Resolve(testwait.Context(t), listenerwire.SendsResolveRequest{SessionID: "ses_a"}, func() bool { return asked.Load() > 0 })
+		require.ErrorIs(t, err, envoybus.ErrLimitPassed)
+		var maybe *envoybus.ErrMayHaveActed
+		require.NotErrorAs(t, err, &maybe)
+		require.Equal(t, int32(1), asked.Load(), "no request goes out past the limit")
+	})
 	t.Run("no presence bucket", func(t *testing.T) {
 		t.Parallel()
 		hub := testnats.StartGranted(t)
