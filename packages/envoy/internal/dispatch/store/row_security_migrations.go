@@ -7,8 +7,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // OwnedBySession says whether a row of the table can belong to a session, which its owner then names as session:<id>: by
@@ -57,10 +55,6 @@ func (l RowSecurityList) keysOfRow(name string, copying bool) (string, error) {
 		return l.keysOfRowFrom(name, asStored{inPlace{}})
 	}
 	return l.keysOfRowFrom(name, unplaced{})
-}
-
-func (t RowSecurityTable) sourceRuled() bool {
-	return t.SourceRule && t.SourceRuleFor == "" && t.Class != RowSecurityServer
 }
 
 const unnamedHolderStep = `if new.kind = 'issue' and (was_unfilled or copy_replacing or copy_pending) and new.target_project_keys is not null
@@ -256,63 +250,8 @@ func RowSecurityErrorAuthorMarkSQL() (string, error) {
 ` + beforeDirectPosts(RowSecurityClasses).commentSideTableWatermarkSQL(commentSideTables, map[string][]string{"comment_deliveries": {"error_author"}}), nil
 }
 
-func issueRowSecurityMetadata(classes RowSecurityList) (RowSecurityMetadata, error) {
-	expected, err := RowSecurityExpectedKeys(classes, "issues")
-	if err != nil {
-		return RowSecurityMetadata{}, err
-	}
-	columns := RowSecurityColumns(classes, "issues")
-	if len(columns) != 1 || columns[0].Name != "project_key" || columns[0].Type != "text" {
-		return RowSecurityMetadata{}, fmt.Errorf("row security: issues require project_key as their only stored text key")
-	}
-	_, complete, ok := RowSecurityKeyCheck(classes, "issues")
-	if !ok || complete == "" {
-		return RowSecurityMetadata{}, fmt.Errorf("row security: issues has no stored-key completeness rule")
-	}
-	return RowSecurityMetadata{
-		Columns:      columns,
-		Complete:     complete,
-		ExpectedKeys: expected,
-		Placement:    classes.placementOfRow("issues"),
-		Policies: []RowSecurityPolicy{
-			{
-				Name:       "issue_viewer",
-				Command:    "ALL",
-				Permissive: true,
-				Roles:      []string{RequestRole},
-				Using:      requestRowViewer.AllPublic + " or project_key in (select unnest(" + requestRowViewer.Projects + "))",
-				WithCheck:  requestRowViewer.AllPublic + " or project_key in (select unnest(" + requestRowViewer.Projects + "))",
-			},
-			{
-				Name:       "issue_other_logins",
-				Command:    "ALL",
-				Permissive: true,
-				Roles:      []string{"public"},
-				Using:      notARequest,
-				WithCheck:  notARequest,
-			},
-			openRolePolicy,
-		}}, nil
-}
-
-func documentRevisionSourceComplete(name string) string {
-	document := "(exists (select from public.artifacts source where source.id = t.artifact_id and num_nonnulls(source.subject_project, source.owner) = 1) or (not exists (select from public.artifacts source where source.id = t.artifact_id) and " + documentRevisionRemovalSource() + "))"
-	if name == "question_owner_revisions" {
-		return "((t.issue_key is not null and exists (select from public.issues source where source.key = t.issue_key and source.project_key is not null)) or (t.issue_key is null and " + document + "))"
-	}
-	return document
-}
-
 func quotedColumns(columns []string) string {
 	return `"` + strings.Join(columns, `", "`) + `"`
-}
-
-func bareColumn(column string) string { return column }
-
-func sourceRuleKeyCheck(table RowSecurityTable) string {
-	target := pgx.Identifier{table.TargetColumn()}.Sanitize()
-	return target + " is not null and array_position(" + target + ", null) is null and not ('' = any(" + target + "))" +
-		" and target_owner_required is not null and target_parties is not null and source_rule_required is not null and words_unread is not null"
 }
 
 func sourceRuleFill(name string) string { return name + "_source_rule" }

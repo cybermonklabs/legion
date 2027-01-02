@@ -22,7 +22,7 @@ func (l RowSecurityList) replyPreviews() keyFill {
 	const guards = `select guard.parties from (values (p.project_key is null and p.owner is not null, p.parties),
 		(p.target_owner_required, p.target_parties)) guard(required, parties) where guard.required`
 	const kept = guards + ` union all select t.copied_parties where t.copied_owner_required`
-	return keyFill{table: "events", over: "messages", progress: replyPreviewsStep, statement: `
+	picks := `
 	with owed as materialized (
 		select t.ctid as row_place, t.id,
 			array(select distinct project from unnest(t.copied_project_keys || answered.projects) project order by project)
@@ -41,7 +41,8 @@ func (l RowSecurityList) replyPreviews() keyFill {
 			and (answered.finished is not true or not answered.projects <@ (t.copied_project_keys || t.subject_project)
 				or exists (select from (` + guards + `) required where not (t.copied_owner_required and t.copied_parties <@ required.parties)
 					and not coalesce(t.subject_project is null and t.parties <@ required.parties, false)))
-	), changed as (
+	)`
+	return keyFill{table: "events", over: "messages", progress: replyPreviewsStep, picks: picks, picked: "owed", statement: picks + `, changed as (
 		update public.events event set copied_project_keys = owed.projects, copied_owner_required = owed.owner_required, copied_parties = owed.parties
 		from owed
 		where event.ctid = owed.row_place and event.id = owed.id

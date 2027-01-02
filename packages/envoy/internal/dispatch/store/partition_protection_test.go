@@ -99,7 +99,7 @@ func TestRowSecurityStaysOffWhileAPartitionIsOpen(t *testing.T) {
 	named := func(missing []string) bool {
 		return slices.ContainsFunc(missing, func(line string) bool { return slices.Contains(open, line) })
 	}
-	if _, missing, err := database.TurnRowSecurityOn(ctx); err != nil || !named(missing) {
+	if _, missing, err := database.TurnRowSecurityOn(ctx, "asked"); err != nil || !named(missing) {
 		t.Errorf("the command is answered %q (%v), want the open partitions named", missing, err)
 	}
 
@@ -107,7 +107,7 @@ func TestRowSecurityStaysOffWhileAPartitionIsOpen(t *testing.T) {
 	requireUnprotected(t, database, "after the pass")
 	requireReads("after the pass", "refused")
 	contentWant(t, database, `select (select count(*) from meaning_vectors where project_key = 'MVMAIN') || ' ' || (select count(*) from text_trees where version = 611)`, "1 1")
-	if _, missing, err := database.TurnRowSecurityOn(ctx); err != nil || named(missing) {
+	if _, missing, err := database.TurnRowSecurityOn(ctx, "asked"); err != nil || named(missing) {
 		t.Errorf("after the pass the command is answered %q (%v), want no partition named", missing, err)
 	}
 

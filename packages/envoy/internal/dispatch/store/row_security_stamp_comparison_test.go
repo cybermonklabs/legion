@@ -160,13 +160,13 @@ func requireStampComparison(t *testing.T, database *Store, classes RowSecurityLi
 	if err != nil {
 		t.Fatal(err)
 	}
-	metadata := RowSecurityMetadata{Columns: RowSecurityColumns(classes, table), ExpectedKeys: expected}
+	keys := RowSecurityStoredKeys{Columns: RowSecurityColumns(classes, table), ExpectedKeys: expected}
 	_, complete, found := RowSecurityKeyCheck(classes, table)
 	if !found {
 		t.Fatalf("%s has no completeness rule", table)
 	}
 	var gotRows, wrong, pending int
-	statement := "select count(*), count(*) filter (where " + rowSecurityExpectedKeyDifferenceSQL(metadata) +
+	statement := "select count(*), count(*) filter (where " + keys.differenceSQL() +
 		"), count(*) filter (where (" + complete + ") is not true) from public." + table + " t where " + where
 	if err := database.Pool.QueryRow(t.Context(), statement).Scan(&gotRows, &wrong, &pending); err != nil {
 		t.Fatal(err)

@@ -151,11 +151,20 @@ func TestTheKeyFillGivesTheEventOfAnOlderReplyTheKeysOfTheAnsweredMessage(t *tes
 	hidden := readNames(t, database.Pool, `select id::text from events where seq = 1`)[0]
 	requireRecipientReads(t, request, outsider, "events", hidden, true)
 
+	conn := keyCountConn(t, database)
+	counted := func(when string, want int64) {
+		t.Helper()
+		if count, err := testKeyCounter().Count(t.Context(), conn, "events"); err != nil || count.Differs != want || count.Wrong() != (want != 0) {
+			t.Errorf("%s the count of the keys says %s (%v), want %d with other keys and nothing else", when, count.Found(), err, want)
+		}
+	}
 	changeRow(t, database, after)
+	counted("before the fill", 4)
 	stood := places()
 	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
+	counted("after the fill", 0)
 	requireRecipientReads(t, request, outsider, "events", hidden, false)
 	if held := places(); !slices.Equal(held, stood) {
 		t.Errorf("the fill moves the events that need nothing from %q to %q", stood, held)

@@ -14,7 +14,7 @@ import (
 const rowSecurityUsage = "row-security: turn the row policies on for requests with `envoy-dispatch row-security on`, " +
 	"off with `envoy-dispatch row-security off`, and read how they stand with `envoy-dispatch row-security status`"
 
-func rowSecurity(ctx context.Context, args []string, databaseURL string, stdout, stderr io.Writer) int {
+func rowSecurity(ctx context.Context, args []string, databaseURL, build string, stdout, stderr io.Writer) int {
 	if len(args) != 1 || !slices.Contains([]string{"on", "off", "status"}, args[0]) {
 		fmt.Fprintln(stderr, rowSecurityUsage)
 		return 2
@@ -29,7 +29,7 @@ func rowSecurity(ctx context.Context, args []string, databaseURL string, stdout,
 	var refused bool
 	switch args[0] {
 	case "on":
-		refused, err = turnRowSecurityOn(ctx, database, stdout, stderr)
+		refused, err = turnRowSecurityOn(ctx, database, build, stdout, stderr)
 	case "off":
 		refused, err = turnRowSecurityOff(ctx, database, stdout, stderr)
 	case "status":
@@ -44,8 +44,8 @@ func rowSecurity(ctx context.Context, args []string, databaseURL string, stdout,
 	return 0
 }
 
-func turnRowSecurityOn(ctx context.Context, database *store.Store, stdout, stderr io.Writer) (refused bool, err error) {
-	since, missing, err := database.TurnRowSecurityOn(ctx)
+func turnRowSecurityOn(ctx context.Context, database *store.Store, build string, stdout, stderr io.Writer) (refused bool, err error) {
+	since, missing, err := database.TurnRowSecurityOn(ctx, build)
 	if err != nil {
 		return false, err
 	}
@@ -73,6 +73,7 @@ func turnRowSecurityOff(ctx context.Context, database *store.Store, stdout, stde
 var (
 	byHandBeforeRowSecurity = []string{
 		"each release that protects rows is in production",
+		"`envoy-dispatch key-fill count` has ended with 0, and no server of an earlier release has run since",
 		"what \"Row security switch\" in packages/envoy/internal/dispatch/store/README.md asks of the releases that are live",
 		"each server that logged at its start that requests run as the tables' owner has started again since, and did not log it",
 	}

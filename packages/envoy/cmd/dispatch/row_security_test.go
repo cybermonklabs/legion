@@ -11,9 +11,9 @@ import (
 
 func TestRowSecurityCommandTurnsTheSwitchAndSaysWhatStandsInItsWay(t *testing.T) {
 	t.Parallel()
+	const build = "counted0commit"
 	ctx := context.Background()
 	database := storetest.Open(t)
-	env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()})
 	exec := func(statement string) {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
@@ -23,7 +23,7 @@ func TestRowSecurityCommandTurnsTheSwitchAndSaysWhatStandsInItsWay(t *testing.T)
 	run := func(when string, wantCode int, says []string, args ...string) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		code := runSubcommand(ctx, append([]string{"row-security"}, args...), env, &stdout, &stderr)
+		code := rowSecurity(ctx, args, database.Pool.Config().ConnString(), build, &stdout, &stderr)
 		out := stdout.String() + stderr.String()
 		if code != wantCode {
 			t.Errorf("%s: row-security %s exits %d, want %d:\n%s", when, strings.Join(args, " "), code, wantCode, out)
@@ -44,7 +44,8 @@ func TestRowSecurityCommandTurnsTheSwitchAndSaysWhatStandsInItsWay(t *testing.T)
 
 	exec(`update row_security_switch set turned_on_at = '2026-12-28T06:00:00Z'`)
 	run("half turned on", 0, []string{"row security is on since 2026-12-28T06:00:00Z", "run `envoy-dispatch row-security on` again"}, "status")
-	run("half turned on", 0, []string{"row security is on since 2026-12-28T06:00:00Z"}, "on")
+	registerServer(t, database, olderServer, "another0commit", true)
+	run("half turned on, beside a server of another build", 0, []string{"row security is on since 2026-12-28T06:00:00Z"}, "on")
 	run("once it is finished", 0, append([]string{"row security is on since 2026-12-28T06:00:00Z", "each release that protects rows is in production", "no name in the database holds the project's key"}, missing...), "status")
 
 	exec(`insert into people (email, member_kind) values ('dave@example.com', 'restricted')`)

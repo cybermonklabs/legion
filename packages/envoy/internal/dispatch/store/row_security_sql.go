@@ -185,45 +185,6 @@ func searchRecordPredicate(name, alias string, viewer RowSecurityViewer) string 
 		own + " end) end"
 }
 
-// RowSecurityKeyCheck describes the later-release completeness check without installing it.
-func RowSecurityKeyCheck(classes RowSecurityList, name string) (checkName, expression string, ok bool) {
-	table, found := classes[name]
-	if !found || !table.Keyed() || table.TargetOnly && !table.sourceRuled() || len(table.CustomKeyColumns) != 0 {
-		return "", "", false
-	}
-	if table.sourceRuled() {
-		return name + "_row_security_key_check", sourceRuleKeyCheck(table), true
-	}
-	key := pgx.Identifier{table.KeyColumn()}.Sanitize()
-	expression = key + " is not null and " + key + " <> ''"
-	if classes.HoldsOwner(name) {
-		owner, parties := pgx.Identifier{table.OwnerColumn()}.Sanitize(), pgx.Identifier{table.PartiesColumn()}.Sanitize()
-		expression = "num_nonnulls(" + key + ", " + owner + ") = 1 and (" + key + " is null or (" + key + " <> '' and " + parties + " is null)) and (" + owner + " is null or (" + owner + " <> '' and " + parties + " is not null))"
-	}
-	if table.HasTargets() {
-		target := pgx.Identifier{table.TargetColumn()}.Sanitize()
-		if markers := table.ownMarkers(); len(markers) != 0 && !classes.HoldsOwner(name) {
-			expression = "(" + expression + ") or " + table.holdsMarker(target, markers)
-		}
-		expression = "(" + expression + ") and " + target + " is not null and target_owner_required is not null and target_parties is not null"
-		if table.EachTarget {
-			expression += " and array_position(" + target + ", null) is null and not ('' = any(" + target + "))"
-		}
-	}
-	if table.SourceRuleFor != "" {
-		expression = "(" + expression + ") and not (" + classes.lacksSourceRule(name, bareColumn) + ")"
-	}
-	return name + "_row_security_key_check", expression, true
-}
-
-// RowSecurityExpectedKeys returns a SELECT of key_<column> values for the source row aliased t.
-func RowSecurityExpectedKeys(classes RowSecurityList, table string) (string, error) {
-	if entry, found := classes[table]; !found || !entry.Keyed() || len(entry.CustomKeyColumns) != 0 {
-		return "", fmt.Errorf("row security: %q has no generic stored keys", table)
-	}
-	return classes.keysOfRow(table, false)
-}
-
 type rowSecurityStatements struct {
 	Columns map[string]string
 	Stamps  string

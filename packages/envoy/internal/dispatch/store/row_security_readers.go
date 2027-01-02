@@ -96,14 +96,24 @@ func (p inPlace) copiedHomes(classes RowSecurityList, name string, edge RowSecur
 	return append([]rowHome{stored}, above...), nil
 }
 
+// writerHomes answers the placement that a row with keys stores, and places only a row without them by its writer. PostgreSQL
+// runs every part of the union, and the function that does so takes longer than all the others.
 func (p inPlace) writerHomes(classes RowSecurityList, name string) []rowHome {
+	unfilled := classes.unfilledRow(name, "t")
 	stored := classes.storedHome(name)
-	stored.rows = classes[name].placedByWriter("not (" + classes.unfilledRow(name, "t") + ")")
-	return []rowHome{stored, classes.writtenHome(name, p)}
+	stored.rows = classes[name].placedByWriter("not (" + unfilled + ")")
+	return []rowHome{stored, classes.writtenHome(name, "("+unfilled+") is not false", p)}
 }
 
 func (inPlace) unfilledCopies(rows func() (string, error)) (string, error) { return rows() }
 
 func (p inPlace) outlives(classes RowSecurityList, name string) string {
 	return classes.outlivesSource(name, p)
+}
+
+// unplaced reads as the server does, and places a row by its writer as the writer's session would today.
+type unplaced struct{ inPlace }
+
+func (u unplaced) writerHomes(classes RowSecurityList, name string) []rowHome {
+	return []rowHome{classes.writtenHome(name, "", u)}
 }

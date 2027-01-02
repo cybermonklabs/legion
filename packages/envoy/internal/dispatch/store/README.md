@@ -1049,8 +1049,12 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 
    - The database has no validated checks of the stored keys.
 
+   - A server runs another build than the command, or records no use of agent sessions (`store.RequireOneBuild`).
+     It asks this last, once all of the others hold, and names each such server with its instance and its commit: wait until the release has replaced them.
+     Every row of `server_processes` counts, also one of a server that hung.
+
    No migration makes those checks yet, so it refuses always.
-   If the command ends before it says since when row security is on, run it again: it finishes what the first run left.
+   If the command ends before it says since when row security is on, run it again: it finishes what the first run left, and asks for none of these conditions, because the policies hold since the first run.
 
 4. Before the first limited person, read the status until Dispatch finds nothing open.
    An older transaction that it names has to end first.
@@ -1375,21 +1379,15 @@ The fill and the triggers also need the indexes `events_act_session`, `events_us
 A release leaves an index on a large table to a background job.
 Until that job has built `events_act_session`, each request of a session that has no row yet can take up to a second longer, whether or not the fill is paused.
 
-Once a server has run that records no session's use, begin the steps below again, also where the fill was paused at that time or had ended:
+Once a server has run that records no session's use, have the fill walk these steps again with `envoy-dispatch key-fill begin-again`, also where the fill was paused at that time or had ended: `agent_sessions`, `agent_sessions_projects`, `agent_sessions_keys`, `session_titles_writer`, `comment_deliveries_error_author`, `comment_deliveries_error_receipts`, `message_deliveries_error_author`, `message_deliveries_error_receipts` and `definitions_answer_author`.
 
-```sql
-update key_fills set next_block = 0, stale = 0, done_at = null where table_name in (
-    'agent_sessions', 'agent_sessions_projects', 'agent_sessions_keys', 'session_titles_writer',
-    'comment_deliveries_error_author', 'comment_deliveries_error_receipts',
-    'message_deliveries_error_author', 'message_deliveries_error_receipts',
-    'definitions_answer_author');
-```
-
-Run it after the last such server has ended, with the fill paused and no batch running, and before `clear-stop` and `paused = false`.
-A worker that has just read `paused` still finishes its batch, and that could end a later step before the steps that it reads from, so a `rest_until` in the past does not show that it has stopped.
-No batch runs once the server that holds the lease `key-fill` has logged `dispatch: the key fill is paused`, or once nobody holds that lease.
+Run it after the last such server has ended, and before `clear-stop` and `paused = false`; a fill that had ended needs no pause first.
+In agent-infra the mode `keyFill: count` runs it. After a planned rollback of a fill that had not ended, set `keyFill: start` first, which lifts the pause, and `keyFill: count` once every step has ended.
+A pass of the fill that still goes on could end a later step before the steps that it reads from, also a worker that has just read `paused` and finishes its batch.
+So the command takes the lease `key-fill` for its own transaction, and exits with 4 while a server holds it: from the start of a pass to its end, with its last batch and its rests. A pause ends the pass after the batch that runs.
+While production's release does not know the command yet, run its statement by hand (`BeginKeyFillsAgain` in `key_fill_again.go`), with the fill paused and no batch running: once the server that holds the lease `key-fill` has logged `dispatch: the key fill is paused`, or once nobody holds that lease.
 The job looks for such steps every five minutes and sets `done_at` again as each one ends.
-The statement leaves `started_at`, because the triggers read from it that a table's fill has begun.
+The command leaves `started_at`, because the triggers read from it that a table's fill has begun.
 A row that such a server wrote behind the fill has whole keys, and every other step passes over it:
 
 - An entry of an agent whose session had no project belongs to that agent alone, and stays so.
@@ -1400,10 +1398,10 @@ A row that such a server wrote behind the fill has whole keys, and every other s
 
 A server that writes in a request's name needs no second run, also where it could not record the agent's session in time: the trigger takes the project from the request's own credential (`dispatch_viewer_project`), and a credential that is held to no single project gives the session none either.
 
-A server that records each use and writes without a viewer, as the owner of the tables, needs one more run.
-There `dispatch_viewer_project` gives nothing, so where the session's use could not be recorded in time, an agent's answer to a definition stays without its project, and no step looks at it again.
-Run the same statement after the last such server has ended, and before `envoy-dispatch row-security on`.
-That run finds the project only where something else names it: such an answer stores no event, so if the session never uses that credential again, its answer stays without the project.
+An agent's answer to a definition stores no actor, so the handler gives the trigger the project of the agent's credential (`TestAnAgentsAnswerHasItsProjectWithoutARecordOfTheSession`).
+An older server stored such an answer without its project where the session's use could not be recorded in time.
+`key-fill count` names that row once a later use has given the session its project, and the statement that it prints puts the row right.
+Until then nothing in the database names the project, because such an answer stores no event.
 
 While row security is off and nobody is limited, a request whose session's use is not recorded within 200 ms of waiting for a lock, or within a second in all, goes on without the record, and the session's next use makes it.
 Once row security is on or a person is limited, such a request is refused instead.

@@ -33,7 +33,7 @@ func (a afresh) copiedHomes(classes RowSecurityList, name string, edge RowSecuri
 }
 
 func (a afresh) writerHomes(classes RowSecurityList, name string) []rowHome {
-	return []rowHome{classes.writtenHome(name, a)}
+	return []rowHome{classes.writtenHome(name, "", a)}
 }
 
 func (afresh) unfilledCopies(rows func() (string, error)) (string, error) { return rows() }
@@ -44,10 +44,3 @@ func (afresh) outlives(RowSecurityList, string) string { return "" }
 type afreshWithCopies struct{ afresh }
 
 func (afreshWithCopies) unfilledCopies(func() (string, error)) (string, error) { return "", nil }
-
-// unplaced reads as the server does, and places a row by its writer as the writer's session would today.
-type unplaced struct{ inPlace }
-
-func (u unplaced) writerHomes(classes RowSecurityList, name string) []rowHome {
-	return []rowHome{classes.writtenHome(name, u)}
-}

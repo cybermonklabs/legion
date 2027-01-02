@@ -204,8 +204,9 @@ func (t RowSecurityTable) placedByWriter(condition string) string {
 	return "where " + strings.Join(conditions, " and ")
 }
 
-func (l RowSecurityList) writtenHome(name string, read stampReader) rowHome {
-	rows := strings.TrimRight("from "+read.writerKeys(l, name)+" writer "+l[name].placedByWriter(""), " ")
+// writtenHome asks the function that places a row by its writer, for the rows that also meet condition.
+func (l RowSecurityList) writtenHome(name, condition string, read stampReader) rowHome {
+	rows := strings.TrimRight("from "+read.writerKeys(l, name)+" writer "+l[name].placedByWriter(condition), " ")
 	return rowHome{"writer.project_key", "writer.owner", "writer.parties", rows, "true", "writer.writer_origin"}
 }
 

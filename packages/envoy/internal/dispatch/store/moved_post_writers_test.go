@@ -610,7 +610,8 @@ var namesDirectPost = []struct{ name, table, where string }{
 
 // TestTheFillRepairsTheDirectPostsFromBefore: the stamps of the release before give a direct post no keys, and its
 // broadcast looks finished without the project of the agent. The fill had ended by then, or it had not begun. The controls
-// leave out one step of the direct posts and name the rows that keep their gap: the last step waits for the other two.
+// leave out one step of the direct posts and name the rows that keep their gap: the last step waits for the other two. The
+// count of the keys finds each such table, but not an answer that holds what its broadcast holds while that has the gap too.
 func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 	t.Parallel()
 	before := versionBeforeDirectPosts(t)
@@ -618,15 +619,23 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 		name  string
 		ended bool
 		lacks map[string][]string
+		wrong map[string][]string
 	}{
 		{"after the fill had ended", true, map[string][]string{
 			directPostBroadcastsStep:  {"its event", "the event of its edit", "the event of its taking"},
 			directPostRequestKeysStep: {"the answer kept for the broadcast", "its event", "the event of its edit", "the event of its taking"},
 			directPostsStep:           {"its event", "the event of its edit", "the event of its taking"},
+		}, map[string][]string{
+			directPostBroadcastsStep:  {"events"},
+			directPostRequestKeysStep: {"events", "request_keys"},
+			directPostsStep:           {"events"},
 		}},
 		{"before the fill had begun", false, map[string][]string{
 			directPostBroadcastsStep:  {"its broadcast", "the answer kept for the broadcast"},
 			directPostRequestKeysStep: {"the answer kept for the broadcast"},
+		}, map[string][]string{
+			directPostBroadcastsStep:  {"broadcasts"},
+			directPostRequestKeysStep: {"request_keys"},
 		}},
 	} {
 		for _, without := range []string{"no step", directPostBroadcastsStep, directPostRequestKeysStep, directPostsStep} {
@@ -661,11 +670,26 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 						t.Errorf("%s has the private project %t, want %t", row.name, held, !lacks)
 					}
 				}
+				tables := []string{"broadcasts", "comment_deliveries", "comments", "delivery_intents", "events", "going_events", "going_request_posts", "going_requests", "post_body_history", "request_keys"}
+				var wrong []string
+				conn := keyCountConn(t, database)
+				for _, table := range tables {
+					count, err := testKeyCounter().Count(t.Context(), conn, table)
+					if err != nil {
+						t.Fatalf("count %s: %v", table, err)
+					}
+					if count.Wrong() {
+						wrong = append(wrong, table)
+					}
+				}
+				if want := state.wrong[without]; !slices.Equal(wrong, want) {
+					t.Errorf("the count of the keys finds wrong ones in %q, want %q", wrong, want)
+				}
 				if without != directPostsStep {
 					requireDirectPostsStep(t, database, "without "+without, without == "no step")
 				}
 				if without == "no step" {
-					requireRowSecurityExpectedKeys(t, database, []string{"broadcasts", "comment_deliveries", "comments", "delivery_intents", "events", "going_events", "going_request_posts", "going_requests", "post_body_history", "request_keys"})
+					requireRowSecurityExpectedKeys(t, database, tables)
 					if written := passAgain(t, database, rowSecurityKeyFills()); written != 0 {
 						t.Errorf("a second pass over every step writes %d rows, want none", written)
 					}

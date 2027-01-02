@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -54,6 +55,69 @@ func keepKeysOutOfTheDeliveryLog(t *testing.T, database *Store) {
 	t.Helper()
 	changeRow(t, database, `alter table delivery_runs disable trigger delivery_runs_changed`)
 	changeRow(t, database, `alter table delivery_run_jobs disable trigger delivery_run_jobs_changed`)
+}
+
+// TestARowWithKeysNeverAsksForItsWritersPlace: the comparison that the key fill and the count share places a row by its
+// writer only where the row has no keys, and answers for each row what it answers with every row placed so. The control
+// places the rows with keys instead, and then gives a row without keys another answer.
+func TestARowWithKeysNeverAsksForItsWritersPlace(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	messagesAlone(t, database)
+	var written []string
+	for name, table := range RowSecurityClasses {
+		if table.Writer && table.installed() && !table.View && table.PartitionOf == "" && len(table.CustomKeyColumns) == 0 {
+			written = append(written, name)
+		}
+	}
+	slices.Sort(written)
+	seedContentCatalog(t, database, stampedTables())
+	contentExec(t, database, `insert into messages (author, body, target) values ('{"kind":"session","id":"asker","project":"SEEDB"}', 'placed by its writer', 'person:dave')`)
+	for _, state := range []struct{ name, change string }{
+		{"with keys", ""},
+		{"with the keys of another project", "KEY = 'BETA'"},
+		{"with its writer's decision turned round", "writer_decides = writer_decides is not true"},
+		{"without keys", "KEY = null, OWNER = null, PARTIES = null"},
+	} {
+		for _, name := range written {
+			table := RowSecurityClasses[name]
+			if state.change != "" {
+				change := strings.NewReplacer("KEY", table.KeyColumn(), "OWNER", table.OwnerColumn(), "PARTIES", table.PartiesColumn()).Replace(state.change)
+				changeRow(t, database, `alter table public.`+name+` drop constraint if exists `+name+`_row_security_key_check`)
+				storeWithoutKeys(t, database, `update public.`+name+` set `+change)
+			}
+			keys, _, err := RowSecurityClasses.staleKeys(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			asks := "(" + RowSecurityClasses.unfilledRow(name, "t") + ") is not false"
+			if strings.Count(keys, asks) != 1 {
+				t.Fatalf("%s: the comparison asks %d times whether the row has no keys, want once", name, strings.Count(keys, asks))
+			}
+			differs := func(instead string) (rows, others int) {
+				other := strings.Replace(keys, asks, instead, 1)
+				if err := database.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where (select to_jsonb(k) from (`+keys+`) k) is distinct from (select to_jsonb(k) from (`+other+`) k)) from public.`+name+` t`).Scan(&rows, &others); err != nil {
+					t.Fatalf("%s %s: %v", name, state.name, err)
+				}
+				return rows, others
+			}
+			if rows, others := differs("true"); rows == 0 || others != 0 {
+				t.Errorf("%s %s: %d of %d rows get another answer once every row is placed by its writer, want none of at least one", name, state.name, others, rows)
+			}
+			if name != "messages" {
+				continue
+			}
+			unkeyed := state.name == "without keys"
+			if rows, others := differs("(" + asks + ") is false"); (others != 0) != unkeyed {
+				t.Errorf("control: %d of %d messages %s get another answer once only the rows with keys are placed by their writer", others, rows, state.name)
+			}
+			plan := strings.Join(readNames(t, database.Pool, `explain (analyze, costs off, timing off) select (select to_jsonb(k) from (`+keys+`) k) from public.messages t`), "\n")
+			if calls := regexp.MustCompile(`Function Scan on dispatch_writer_keys writer \((.*)\)`).FindStringSubmatch(plan); calls == nil || (calls[1] != "never executed") != unkeyed {
+				t.Errorf("messages %s: the function that places a row by its writer is %q, want it asked only without keys:\n%s", state.name, calls, plan)
+			}
+		}
+	}
 }
 
 func TestARepositorysNewOwnerReachesItsRows(t *testing.T) {

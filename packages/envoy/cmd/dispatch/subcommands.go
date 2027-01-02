@@ -84,7 +84,7 @@ var subcommands = []subcommand{
 		return giveProject(ctx, args, env, stdout, stderr)
 	}},
 	{name: "key-fill", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return keyFill(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+		return keyFill(ctx, args, env.get("DATABASE_URL"), buildCommit, stdout, stderr)
 	}},
 	{name: "recount-search-words", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return recountSearchWords(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
@@ -93,7 +93,7 @@ var subcommands = []subcommand{
 		return endSearchIndexStep(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "row-security", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return rowSecurity(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+		return rowSecurity(ctx, args, env.get("DATABASE_URL"), buildCommit, stdout, stderr)
 	}},
 	{name: "config", run: configCommand},
 	{name: "migrate", run: migrateCommand},
