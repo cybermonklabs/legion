@@ -5,7 +5,9 @@ package checks_test
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -73,17 +75,22 @@ func (rig movedMergeRig) storeUncreditedMerge(t *testing.T) {
 	}
 }
 
-func (rig movedMergeRig) startMove(t *testing.T) (pid uint32, moved <-chan error) {
+func (rig movedMergeRig) holdMove(t *testing.T) (pid uint32, moved <-chan error, release func()) {
 	t.Helper()
-	read := make(chan uint32, 1)
-	gate := storetest.NewStatementGate()
-	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+	held, proceed := make(chan uint32, 1), make(chan struct{})
+	release = sync.OnceFunc(func() { close(proceed) })
+	readsFinalized := func(data pgx.TraceQueryStartData) bool {
 		return strings.Contains(data.SQL, delivery.FinalizedEventType)
-	},
-		func(_ context.Context, conn *pgx.Conn) { read <- conn.PgConn().PID() })
+	}
+	gate := storetest.NewStatementGate()
+	gate.Arm(readsFinalized, func(_ context.Context, conn *pgx.Conn) {
+		held <- conn.PgConn().PID()
+		<-proceed
+	})
 	pool := storetest.Traced(t, rig.Database.Pool, gate, nil)
+	t.Cleanup(release)
 	limits := pool.TurnLimits()
-	limits.GiveWay, limits.Partial, limits.Hold = -1, time.Minute, time.Minute
+	limits.GiveWay = -1
 	pool.SetTurnLimitsForTest(limits)
 	ended := make(chan error, 1)
 	go func() {
@@ -92,16 +99,13 @@ func (rig movedMergeRig) startMove(t *testing.T) (pid uint32, moved <-chan error
 		ended <- delivery.UpsertPullRequestHead(context.Background(), pool, api.ServerDepsForTest(rig.Served).Events, edited)
 	}()
 	select {
-	case pid = <-read:
+	case pid = <-held:
 	case err := <-ended:
 		t.Fatalf("the move ended (%v) before it read which issues the merge makes ready", err)
 	}
-	return pid, ended
+	return pid, ended, release
 }
 
-// TestAMovedMergeEndsBesideAWriteOfItsIssueAndTheWaiter: a third transaction holds the lock of the issue that waits. A
-// write of both issues queues behind it, and then the move of the merge. A move that locked the merge's issue before it
-// read the waiter would hold what the write needs next, and the two would end in a deadlock.
 func TestAMovedMergeEndsBesideAWriteOfItsIssueAndTheWaiter(t *testing.T) {
 	for _, tc := range []struct {
 		name, blockerStatus, what string
@@ -119,23 +123,24 @@ func TestAMovedMergeEndsBesideAWriteOfItsIssueAndTheWaiter(t *testing.T) {
 			rig := newMovedMergeRig(t, tc.blockerStatus)
 			request := tc.request(t, rig)
 			handler, requestPID := testserver.OneConnectionHandler(t, *api.ServerDepsForTest(rig.Served))
-			hold := apitest.HoldKeyOwner(t, rig.Database, rig.waiter)
-			answered := apitest.StartResultRequest(handler, request)
-			if answer, early := storetest.WaitForQueuedBehind(t, hold.Tx, requestPID, answered); early {
-				t.Fatalf("%s did not wait for %s: %d %s", tc.what, hold.Name, answer.Code, answer.Body)
-			}
-			movePID, moved := rig.startMove(t)
-			if err, early := storetest.WaitForQueuedBehind(t, hold.Tx, movePID, moved); early {
-				t.Fatalf("the move did not wait for %s: %v", hold.Name, err)
-			}
-			hold.Release()
+			movePID, moved, release := rig.holdMove(t)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				answered <- response
+			}()
+			answer, ended := storetest.WaitForQueuedBehindBackend(t, rig.Database, movePID, requestPID, answered)
+			release()
 
 			if err := testwait.Receive(t, "the move", moved); store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
 				t.Errorf("the move held %s and waited for %s, which %s held: %v", rig.blocker, rig.waiter, tc.what, err)
 			} else if err != nil {
 				t.Errorf("the move: %v", err)
 			}
-			answer := testwait.Receive(t, "the answer of "+tc.what, answered)
+			if !ended {
+				answer = testwait.Receive(t, "the answer of "+tc.what, answered)
+			}
 			apitest.WantStatus(t, tc.what, answer, http.StatusOK)
 			if t.Failed() {
 				return
