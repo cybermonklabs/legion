@@ -31,7 +31,7 @@ import (
 )
 
 func unreadableStateOnTheRoutes(each writeMatrixCase) bool {
-	if strings.Contains(each.state, "missing") || each.targets["comment"] == matrixOwnerlessComment {
+	if strings.Contains(each.state, "missing") {
 		return false
 	}
 	return matrixRowsHiddenAtTheGate[each.tool] || each.tool == "dispatch_result" && each.targets["issue"] == ""
