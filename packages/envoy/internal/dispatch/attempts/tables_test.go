@@ -27,7 +27,10 @@ var (
 
 	// keyFill are the files of the key fill, which writes the access keys of an attempt without its lock.
 	// TestTheKeyFillWritesOnlyTheKeysOfAnAttempt holds it to keyFillColumns.
-	keyFill = []string{}
+	keyFill = []string{
+		"internal/dispatch/store/key_fill.go",
+		"internal/dispatch/store/row_keys.go",
+	}
 
 	// buildersOfOtherTables are the other files of Dispatch that write a table whose name a variable holds.
 	buildersOfOtherTables = []string{

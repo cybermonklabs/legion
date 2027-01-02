@@ -129,9 +129,6 @@ func (l RowSecurityList) keyStatementOf(name, rows, keys, stale, returning, answ
 	for index, column := range columns {
 		assignments[index] = column + ` = stale.key_` + column
 	}
-	if name == "comment_deliveries" {
-		assignments = append(assignments, "send_tries = held.send_tries + 1")
-	}
 	return `
 		with stale as materialized (
 			select t.row_place, k.*
