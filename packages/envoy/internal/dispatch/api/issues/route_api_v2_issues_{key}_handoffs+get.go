@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchops/handoffs"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -31,7 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "handoffs", Kind: routing.KindCollection, Key: "{id}",
 		Query:    issueHandoffsV2Query{},
 		List:     v2HandoffList,
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[handoffV2]{}},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[handoffs.HandoffV2]{}},
 		Refusals: core.ListRefusals(documentkit.IssueMissingRefusal, handoffInputRefusal),
 	}
 })

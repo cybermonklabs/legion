@@ -55,6 +55,7 @@ var pagedLists = map[string]func(t *testing.T) pagedList{
 		list.noHidden = "a reader sees every issue of one project or none"
 		return list
 	},
+	"/api/v2/handoffs": pagedHandoffs,
 }
 
 var listsWithoutAFixedOrder = map[string]string{
@@ -639,6 +640,43 @@ func pagedIssues(t *testing.T) pagedList {
 				}
 				apitest.SeedExec(t, database, "the close of "+key, `update issues set closed_at = $2 where key = $1`, key, closed)
 			},
+		},
+	}
+}
+
+func pagedHandoffs(t *testing.T) pagedList {
+	t.Helper()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "PAGE", "Paged handoffs", "spec").Key
+	start := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	put := func(number, minute int) {
+		t.Helper()
+		apitest.SeedExec(t, database, fmt.Sprintf("handoff %d", number), `
+			insert into handoffs (id, issue_key, phase, version, body, author, created_at)
+			values ($1::uuid, $2, 'implement', $3, '{}', '{"kind":"session","id":"ses_paged"}'::jsonb, $4)`,
+			fmt.Sprintf("00000000-0000-4000-8000-%012d", number), issue, number, start.Add(time.Duration(minute)*time.Minute))
+	}
+	const oldest, newest = 90, 91
+	return pagedList{
+		target: "/api/v2/handoffs?issue=" + issue, id: "id", noHidden: "a reader sees every handoff of one issue or none",
+		send: func(target string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		},
+		seed: func() {
+			apitest.SeedExec(t, database, "no handoffs", `delete from handoffs where issue_key = $1`, issue)
+			for number, minute := range []int{5, 2, 2, 2, 3, 4} {
+				put(number+1, minute)
+			}
+		},
+		join: func(atStart bool) {
+			if atStart {
+				put(newest, 9)
+			} else {
+				put(oldest, 0)
+			}
+		},
+		leave: func(id string) {
+			apitest.SeedExec(t, database, id+" leaves", `delete from handoffs where id = $1::uuid`, id)
 		},
 	}
 }
