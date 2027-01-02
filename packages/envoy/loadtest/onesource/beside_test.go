@@ -232,18 +232,20 @@ func TestAnHourCountsTheTimeThatAStatementWaitsForALock(t *testing.T) {
 	mustExec(t, owner, `begin`)
 	mustExec(t, owner, `lock table held in access exclusive mode`)
 	waited, marks := make(chan error, 1), 0
+	var began time.Time
 	var took time.Duration
 	b.Five = time.Second
 	b.Mark = func(context.Context) error {
 		switch marks++; marks {
 		case 1:
+			began = time.Now()
 			go func() {
-				began := time.Now()
 				_, err := waiter.Exec(ctx, "the count")
 				took = time.Since(began)
 				waited <- err
 			}()
 		case 4:
+			time.Sleep(time.Until(began.Add(4 * time.Second)))
 			_, err := owner.Exec(ctx, `commit`)
 			return errors.Join(err, <-waited)
 		}

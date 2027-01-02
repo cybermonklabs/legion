@@ -124,7 +124,7 @@ type cluster struct {
 func (c *cluster) write(t *testing.T, name, content string) {
 	t.Helper()
 	path := filepath.Join(c.dir, name)
-	if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte(content), 0o700)); err != nil {
+	if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path+".new", []byte(content), 0o700), os.Rename(path+".new", path)); err != nil {
 		t.Fatal(err)
 	}
 }

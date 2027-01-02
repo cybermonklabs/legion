@@ -985,7 +985,7 @@ func (t *There) quiet(ctx context.Context, names ...string) error {
 	return nil
 }
 
-func inSeconds(long time.Duration) string {
+func inOneUnit(long time.Duration) string {
 	if long == 0 || long%time.Second != 0 {
 		return strings.TrimSuffix(long.String(), "s")
 	}
@@ -1008,7 +1008,7 @@ func (t *There) Hour(ctx context.Context, build Build, name string) (Hour, error
 	if err := t.public(ctx, t.LoadWithin+t.Warm+t.Hourly); err != nil {
 		return Hour{}, err
 	}
-	of := []string{"{name}", name, "{warm}", inSeconds(t.Warm), "{hour}", inSeconds(longFor(name, t.Hourly))}
+	of := []string{"{name}", name, "{warm}", inOneUnit(t.Warm), "{hour}", inOneUnit(longFor(name, t.Hourly))}
 	in := func(text string) string { return t.filled([]string{text}, build, of...)[0] }
 	var loaded error
 	asks := time.Now()
