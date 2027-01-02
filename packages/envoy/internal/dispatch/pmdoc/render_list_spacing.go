@@ -6,11 +6,14 @@ func (r *renderer) blanksAfterList(list, next *Node) (blanks int, exact bool) {
 	if last := lastChild(list); r.definitionEndsItem(last) {
 		return r.blanksAfterDefinitionItem(last, next), true
 	}
-	marking := markingBelow(list, belowListOf(next), r.place(), r.scope().items > 0)
+	marking := markingBelow(list, belowListOf(next), r.place())
 	if marking.isNeeded() {
 		return marking.blanks, true
 	}
-	blankWouldSpread := marking != nil && !marking.isSpread() && marking.blanks == 1 || r.scope().items > 0 && endsInEmptyItem(list)
+	if r.scope().quotes > 0 && !r.inFootnote() && endsInClosedNote(lastChild(list)) && !quoteListOrDefinition(next) {
+		return 0, true
+	}
+	blankWouldSpread := marking != nil && !marking.isSpread() && marking.oneSpreads || r.place().inItem && endsInEmptyItem(list)
 	if blankWouldSpread && (opensBelowList(next) || !endsInParagraph(list)) {
 		return 0, true
 	}
@@ -18,11 +21,11 @@ func (r *renderer) blanksAfterList(list, next *Node) (blanks int, exact bool) {
 }
 
 func (r *renderer) blanksAfterNote(note, next *Node, otherwise int) int {
-	marking := markingBelow(note, belowListOf(next), r.place(), r.scope().items > 0)
+	marking := markingBelow(note, belowListOf(next), r.place())
 	switch {
 	case marking.isNeeded():
 		return marking.blanks
-	case marking == nil || marking.isSpread() || marking.blanks > 1:
+	case marking == nil || marking.isSpread() || !marking.oneSpreads:
 		return otherwise
 	case opensBelowList(next) || !blockEndsInParagraph(note):
 		return 0
@@ -36,13 +39,17 @@ func opensBelowList(next *Node) bool {
 }
 
 func (r *renderer) blanksAfterDefinitionItem(item, next *Node) int {
-	if listSpread(item).Value() && !holdsABlankLine(item, r.place()) {
+	spread, last := listSpread(item).Value(), lastChild(item)
+	switch {
+	case spread && !holdsABlankLine(item, r.place()):
 		return definitionSpreadBlanks(next)
-	}
-	if next != nil && quoteListOrDefinition(next) || next == nil || next.Type == "list_item" || endsInClosedList(lastChild(item)) {
+	case next == nil || next.Type == "list_item" || quoteListOrDefinition(next):
 		return 0
+	case endsInClosedList(last) || !spread && holdsOnlyAnEmptyParagraph(last):
+		return 0
+	default:
+		return 1
 	}
-	return 1
 }
 
 func (r *renderer) definitionEndsItem(item *Node) bool {
@@ -66,7 +73,7 @@ func quoteListOrDefinition(block *Node) bool {
 }
 
 func endsInClosedList(block *Node) bool {
-	switch last := block.Children[len(block.Children)-1]; {
+	switch last := lastChild(block); {
 	case isList(last):
 		return !endsInParagraph(last)
 	case last.Type == "blockquote":
@@ -76,9 +83,14 @@ func endsInClosedList(block *Node) bool {
 	}
 }
 
+func endsInClosedNote(item *Node) bool {
+	last := lastChild(item)
+	return last.Type == "footnote_definition" && !blockEndsInParagraph(last)
+}
+
 func (r *renderer) blanksEndingQuotedList(blocks []*Node, prefix string, atFence bool) {
 	place := r.place()
-	marking := markingBelow(blocks[len(blocks)-1], endBelow, place, r.scope().items > 0)
+	marking := markingBelow(blocks[len(blocks)-1], endBelow, place)
 	if !marking.isNeeded() {
 		return
 	}
@@ -178,6 +190,14 @@ func continuesTable(block *Node) bool {
 	return false
 }
 
+func runsIntoTable(previous, next *Node) bool {
+	last := previous
+	for isList(last) || last.Type == "list_item" || last.Type == "footnote_definition" || last.Type == "blockquote" {
+		last = lastChild(last)
+	}
+	return last.Type == "table" && continuesTable(next) && (last == previous || !isList(next))
+}
+
 func opensWithListThatCannotInterrupt(block *Node) bool {
 	for block.Type == "blockquote" && len(block.Children) > 0 {
 		block = block.Children[0]
@@ -189,7 +209,7 @@ func opensWithListThatCannotInterrupt(block *Node) bool {
 }
 
 func (r *renderer) blanksAfterItem(list, item *Node) int {
-	place, nested := r.place(), r.scope().items > 0
+	place := r.place()
 	marking := markingBelowItem(item, place)
 	switch {
 	case marking.isNeeded() && place.quoted && isList(lastChild(item)):
@@ -198,7 +218,7 @@ func (r *renderer) blanksAfterItem(list, item *Node) int {
 		return marking.blanks
 	case marking != nil:
 		return 0
-	case nested && holdsOnlyAnEmptyParagraph(item) && (place.quoted || spreadAtAnotherItem(list)):
+	case place.inItem && holdsOnlyAnEmptyParagraph(item) && (place.quoted || spreadAtAnotherItem(list)):
 		return 0
 	case listSpread(list).Value():
 		return 1

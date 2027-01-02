@@ -16,7 +16,7 @@ import (
 func TestParseForWriteRefusesADocumentItsRenderingReadsBackOtherwise(t *testing.T) {
 	t.Parallel()
 	for markdown, want := range map[string]error{
-		">- [^g]:\n>✅     ":                   ErrMisreadRendering,
+		"- > a\n  >\n  b\n":                   ErrMisreadRendering,
 		"2. [^N]:\n       12. *\n       --\n": ErrRenderingRefused,
 	} {
 		if _, err := Parse(markdown); err != nil {

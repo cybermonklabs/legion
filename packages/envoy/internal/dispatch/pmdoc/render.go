@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
-const RendererVersion = 17
+const RendererVersion = 18
 
 type renderer struct {
 	renderCounts
@@ -267,6 +267,9 @@ func (r *renderer) blocksNoTrailing(nodes []*Node, prefix string) {
 				blanks, _ = r.blanksAfterList(previous, n)
 			case previous.Type == "footnote_definition":
 				blanks = r.blanksAfterNote(previous, n, blanks)
+			}
+			if blanks == 0 && runsIntoTable(nodes[i-1], n) {
+				blanks = 1
 			}
 			r.writeSyntax("\n" + strings.Repeat(strings.TrimRight(prefix, " ")+"\n", blanks) + prefix)
 		}
@@ -578,7 +581,7 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 		if index > 0 {
 			blanks := 0
 			previous := blocks[index-1]
-			if spread || afterParagraph && child.Type == "paragraph" || previous.Type == "table" && continuesTable(child) ||
+			if spread || afterParagraph && child.Type == "paragraph" ||
 				!opensAfterBlock(previous, child) && blockEndsInParagraph(previous) || mergesIntoQuote(previous, child) {
 				blanks = 1
 			}
@@ -601,6 +604,9 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 				case spread || own == 0 && !opensAfterParagraphAlone(child) && !endsInClosedList(previous):
 					blanks = 1
 				}
+			}
+			if blanks == 0 && runsIntoTable(previous, child) {
+				blanks = 1
 			}
 			r.writeSyntax("\n" + strings.Repeat(strings.TrimRight(prefix, " ")+"\n", blanks) + indent)
 			if blanks == 0 && afterParagraph && opensWithListThatCannotInterrupt(child) {
