@@ -74,3 +74,42 @@ func git(o *mergewindowtest.Origin, dir string, args ...string) (string, error) 
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
+
+func TestAnOriginImportsEveryFixtureRef(t *testing.T) {
+	t.Parallel()
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			o := mergewindowtest.NewOriginFormat(t, format)
+			base := o.SHA("main")
+			commits := []mergewindowtest.ImportedCommit{
+				{Parent: base, Message: "first side", Files: map[string]string{"a.txt": "a\n"}},
+				{Parent: base, Message: "second side", Files: map[string]string{"b.txt": "b\n"}},
+				{Parent: "#0", Message: "first side continued", Files: map[string]string{"c.txt": "c\n"}},
+			}
+			heads := o.ImportOnOrigin(t, commits...)
+			if len(heads) != len(commits) {
+				t.Fatalf("imported %d commits, want %d", len(heads), len(commits))
+			}
+			work := o.Clone(t)
+			parents := []string{base, base, heads[0]}
+			for i, head := range heads {
+				ref := "refs/fixture/" + head
+				if got := o.Git(t, work, "rev-parse", "--verify", ref+"^{commit}"); got != head {
+					t.Fatalf("fetched fixture ref %s resolves to %s", ref, got)
+				}
+				if got := o.Git(t, work, "show", "-s", "--format=%P%n%s", head); got != parents[i]+"\n"+commits[i].Message {
+					t.Fatalf("commit %s: got %q, want parent %s and message %q", head, got, parents[i], commits[i].Message)
+				}
+				for path, contents := range commits[i].Files {
+					if got := o.Git(t, work, "show", head+":"+path); got != strings.TrimSpace(contents) {
+						t.Fatalf("commit %s file %s: got %q, want %q", head, path, got, contents)
+					}
+				}
+			}
+			if got := o.Git(t, o.Repository(), "for-each-ref", "--format=%(refname)", "refs/imported"); got != "" {
+				t.Fatalf("temporary import ref remains: %s", got)
+			}
+			t.Logf("verified %d imported commits and their fetched fixture refs (%s)", len(heads), format)
+		})
+	}
+}

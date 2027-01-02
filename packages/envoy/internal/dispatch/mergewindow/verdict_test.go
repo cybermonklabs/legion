@@ -138,23 +138,58 @@ func (r *verdictRig) namePullRequestByDaemon(t *testing.T, n int, issue, project
 	}
 }
 
-func (r *verdictRig) open(n int, issue string, approved bool, files ...string) string {
-	change := map[string]string{}
-	for _, f := range files {
-		change[f] = fmt.Sprintf("#%d\n", n)
+type verdictPull struct {
+	number   int
+	issue    string
+	approved bool
+	files    []string
+}
+
+func (p verdictPull) commit(base string) mergewindowtest.ImportedCommit {
+	change := make(map[string]string, len(p.files))
+	for _, name := range p.files {
+		change[name] = fmt.Sprintf("#%d\n", p.number)
 	}
-	head := r.h.Commit(r.base, fmt.Sprintf("#%d edits %s", n, strings.Join(files, " ")), change)
-	if issue == "" {
-		r.h.Open(n, issue, head, fmt.Sprintf("b%d", n), "main")
+	return mergewindowtest.ImportedCommit{
+		Parent:  base,
+		Message: fmt.Sprintf("#%d edits %s", p.number, strings.Join(p.files, " ")),
+		Files:   change,
+	}
+}
+
+func (r *verdictRig) open(n int, issue string, approved bool, files ...string) string {
+	pull := verdictPull{number: n, issue: issue, approved: approved, files: files}
+	commit := pull.commit(r.base)
+	head := r.h.Commit(commit.Parent, commit.Message, commit.Files)
+	r.openAtHead(pull, head)
+	return head
+}
+
+func (r *verdictRig) openPulls(t *testing.T, pulls ...verdictPull) []string {
+	t.Helper()
+	commits := make([]mergewindowtest.ImportedCommit, 0, len(pulls))
+	for _, pull := range pulls {
+		commits = append(commits, pull.commit(r.base))
+	}
+	heads := r.h.Origin.ImportOnOrigin(t, commits...)
+	for i, pull := range pulls {
+		r.openAtHead(pull, heads[i])
+	}
+	return heads
+}
+
+func (r *verdictRig) openAtHead(pull verdictPull, head string) {
+	n := pull.number
+	if pull.issue == "" {
+		r.h.Open(n, pull.issue, head, fmt.Sprintf("b%d", n), "main")
 	} else {
-		r.h.OpenLinked(n, issue, head, fmt.Sprintf("b%d", n), "main")
+		r.h.OpenLinked(n, pull.issue, head, fmt.Sprintf("b%d", n), "main")
 	}
 	r.h.Settle(n, head)
-	if approved {
+	if pull.approved {
 		r.h.Approve(n, head)
 	}
 	r.h.GitHub.Edit(n, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableYes })
-	return head
 }
 
 func (r *verdictRig) pass(read bool) {
@@ -447,8 +482,11 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 		r := newVerdictRig(t)
 		r.issue("ACME-1", "ACME", 1, "A")
 		r.issue("ACME-2", "ACME", 2, "M")
-		r.open(1, "ACME-1", true, "s.txt")
-		unapproved := r.open(2, "ACME-2", false, "s.txt")
+		openedHeads := r.openPulls(t,
+			verdictPull{number: 1, issue: "ACME-1", approved: true, files: []string{"s.txt"}},
+			verdictPull{number: 2, issue: "ACME-2", approved: false, files: []string{"s.txt"}},
+		)
+		unapproved := openedHeads[1]
 		r.pass(true)
 		r.requireHeld(t, "the pass", 2, 1)
 		if run, ok := r.h.GitHub.LatestCheckRun(unapproved); !ok || run.Conclusion != "failure" || run.Title != "Held by #1" {
@@ -462,9 +500,12 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 		r.issue("ACME-1", "ACME", 1, "A")
 		r.issue("ACME-2", "ACME", 1, "B")
 		r.issue("ACME-3", "ACME", 2, "M")
-		r.open(1, "ACME-1", true, "s.txt")
-		r.open(2, "ACME-2", true, "t.txt")
-		held := r.open(3, "ACME-3", false, "s.txt", "t.txt")
+		openedHeads := r.openPulls(t,
+			verdictPull{number: 1, issue: "ACME-1", approved: true, files: []string{"s.txt"}},
+			verdictPull{number: 2, issue: "ACME-2", approved: true, files: []string{"t.txt"}},
+			verdictPull{number: 3, issue: "ACME-3", approved: false, files: []string{"s.txt", "t.txt"}},
+		)
+		held := openedHeads[2]
 		r.pass(true)
 		r.requireHeld(t, "the pass", 3, 1, 2)
 		run, ok := r.h.GitHub.LatestCheckRun(held)
@@ -483,8 +524,11 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 		r := newVerdictRig(t)
 		r.issue("ACME-1", "ACME", 1, "A")
 		r.issue("ACME-2", "ACME", 2, "M")
-		left := r.open(1, "ACME-1", true, "s.txt")
-		r.open(2, "ACME-2", true, "s.txt")
+		openedHeads := r.openPulls(t,
+			verdictPull{number: 1, issue: "ACME-1", approved: true, files: []string{"s.txt"}},
+			verdictPull{number: 2, issue: "ACME-2", approved: true, files: []string{"s.txt"}},
+		)
+		left := openedHeads[0]
 		id := r.startStaging(t, mergebot.Member{Number: 1, Head: left})
 		r.endStaging(t, id, mergebot.StagingLeaves, mergebot.StagingLeft{Number: 1, Head: left, IssueKey: "ACME-1", Reason: mergebot.LeftOwnFailure, Test: "//pkg:test"})
 		r.pass(true)
@@ -511,8 +555,10 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 				r := newVerdictRig(t)
 				r.issue("ACME-1", "ACME", 1, "A")
 				r.issue("ACME-2", "ACME", 2, "M")
-				r.open(1, "ACME-1", true, "s.txt")
-				r.open(2, "ACME-2", true, "s.txt")
+				r.openPulls(t,
+					verdictPull{number: 1, issue: "ACME-1", approved: true, files: []string{"s.txt"}},
+					verdictPull{number: 2, issue: "ACME-2", approved: true, files: []string{"s.txt"}},
+				)
 				if row.legion {
 					r.namePullRequestByDaemon(t, 1, "ACME-1", "ACME")
 				}
@@ -533,8 +579,10 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 		r.issue("ACME-1", "ACME", 1, "Z")
 		r.issue("ACME-2", "ACME", 1, "A")
 		r.issue("ACME-3", "ACME", 1, "M")
-		r.open(1, "ACME-1", true, "s.txt")
-		r.open(2, "ACME-3", true, "s.txt")
+		r.openPulls(t,
+			verdictPull{number: 1, issue: "ACME-1", approved: true, files: []string{"s.txt"}},
+			verdictPull{number: 2, issue: "ACME-3", approved: true, files: []string{"s.txt"}},
+		)
 		r.h.Exec(`update issue_external_links set issue_key = 'ACME-2' where url = $1`,
 			"https://github.com/"+mergewindowtest.Repo+"/pull/1")
 		r.results.fail("ACME-1")
@@ -564,8 +612,10 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 				t.Parallel()
 				r := newVerdictRig(t)
 				r.issue("ACME-1", "ACME", 1, "A")
-				r.open(1, "", true, "s.txt")
-				r.open(2, "ACME-1", true, "s.txt")
+				r.openPulls(t,
+					verdictPull{number: 1, issue: "", approved: true, files: []string{"s.txt"}},
+					verdictPull{number: 2, issue: "ACME-1", approved: true, files: []string{"s.txt"}},
+				)
 				if tc.read {
 					r.h.Exec(`insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
 						select repo, number, head_sha, event_at, $2, true
@@ -600,8 +650,10 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 		r := newVerdictRig(t)
 		r.issue("ACME-1", "ACME", 1, "A")
 		r.issue("ACME-2", "ACME", 2, "M")
-		r.open(1, "ACME-1", true, "s.txt")
-		r.open(2, "ACME-2", true, "s.txt")
+		r.openPulls(t,
+			verdictPull{number: 1, issue: "ACME-1", approved: true, files: []string{"s.txt"}},
+			verdictPull{number: 2, issue: "ACME-2", approved: true, files: []string{"s.txt"}},
+		)
 		r.results.unreadable("ACME-1")
 		r.pass(true)
 		v, ok := r.verdict(t, 2)
@@ -615,8 +667,11 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 		r := newVerdictRig(t)
 		r.issue("ACME-1", "ACME", 2, "M")
 		r.issue("ACME-2", "ACME", 1, "A")
-		member := r.open(1, "ACME-1", true, "s.txt")
-		r.open(2, "ACME-2", true, "s.txt")
+		openedHeads := r.openPulls(t,
+			verdictPull{number: 1, issue: "ACME-1", approved: true, files: []string{"s.txt"}},
+			verdictPull{number: 2, issue: "ACME-2", approved: true, files: []string{"s.txt"}},
+		)
+		member := openedHeads[0]
 		r.startStaging(t, mergebot.Member{Number: 1, Head: member})
 		r.pass(true)
 		r.requireHeld(t, "the pass", 2, 1)
@@ -628,8 +683,10 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 		r := newVerdictRig(t)
 		r.issue("ACME-1", "ACME", 2, "M")
 		r.issue("ACME-2", "ACME", 1, "A")
-		r.open(1, "ACME-1", true, "s.txt")
-		r.open(2, "ACME-2", true, "s.txt")
+		r.openPulls(t,
+			verdictPull{number: 1, issue: "ACME-1", approved: true, files: []string{"s.txt"}},
+			verdictPull{number: 2, issue: "ACME-2", approved: true, files: []string{"s.txt"}},
+		)
 		r.pass(true)
 		r.requireFree(t, "the pass", 2)
 		r.requireHeld(t, "the pass", 1, 2)
@@ -638,8 +695,10 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 	t.Run("a pull request whose rank was not read is unread and the bot does not take it", func(t *testing.T) {
 		t.Parallel()
 		r := newVerdictRig(t)
-		r.open(1, "", true, "s.txt")
-		r.open(2, "", false, "t.txt")
+		r.openPulls(t,
+			verdictPull{number: 1, issue: "", approved: true, files: []string{"s.txt"}},
+			verdictPull{number: 2, issue: "", approved: false, files: []string{"t.txt"}},
+		)
 		r.h.Reconcile()
 		r.h.Exec(`update pull_request_heads set checked_at = null where repo = $1`, mergewindowtest.Repo)
 		r.pass(false)
@@ -666,8 +725,10 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 		r := newVerdictRig(t)
 		r.issue("ACME-1", "ACME", 1, "A")
 		r.issue("ACME-2", "ACME", 2, "M")
-		r.open(1, "ACME-1", true, "s.txt")
-		r.open(2, "ACME-2", true, "s.txt")
+		r.openPulls(t,
+			verdictPull{number: 1, issue: "ACME-1", approved: true, files: []string{"s.txt"}},
+			verdictPull{number: 2, issue: "ACME-2", approved: true, files: []string{"s.txt"}},
+		)
 		r.pass(true)
 		r.requireHeld(t, "before the move", 2, 1)
 		move := moveToTop(t, r, "ACME-2")
@@ -683,9 +744,12 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 		r.issue("ACME-1", "ACME", 1, "B")
 		r.issue("ACME-2", "ACME", 2, "M")
 		r.issue("ACME-3", "ACME", 1, "A")
-		member := r.open(1, "ACME-1", true, "s.txt")
-		r.open(2, "ACME-2", true, "s.txt", "t.txt")
-		r.open(3, "ACME-3", true, "t.txt")
+		openedHeads := r.openPulls(t,
+			verdictPull{number: 1, issue: "ACME-1", approved: true, files: []string{"s.txt"}},
+			verdictPull{number: 2, issue: "ACME-2", approved: true, files: []string{"s.txt", "t.txt"}},
+			verdictPull{number: 3, issue: "ACME-3", approved: true, files: []string{"t.txt"}},
+		)
+		member := openedHeads[0]
 		r.startStaging(t, mergebot.Member{Number: 1, Head: member})
 		r.pass(true)
 		r.requireHeld(t, "before the move", 2, 1, 3)
@@ -702,9 +766,11 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 		r.issue("ACME-2", "ACME", 2, "M")
 		r.issue("ACME-3", "ACME", 1, "A")
 		r.h.BlockedBy("ACME-2", "ACME-1")
-		r.open(1, "ACME-1", true, "s.txt")
-		r.open(2, "ACME-2", true, "s.txt", "t.txt")
-		r.open(3, "ACME-3", true, "t.txt")
+		r.openPulls(t,
+			verdictPull{number: 1, issue: "ACME-1", approved: true, files: []string{"s.txt"}},
+			verdictPull{number: 2, issue: "ACME-2", approved: true, files: []string{"s.txt", "t.txt"}},
+			verdictPull{number: 3, issue: "ACME-3", approved: true, files: []string{"t.txt"}},
+		)
 		r.pass(true)
 		r.requireHeld(t, "before the move", 2, 1, 3)
 		move := moveToTop(t, r, "ACME-2")
@@ -721,8 +787,11 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 		r.issue("ACME-1", "ACME", 1, "B")
 		r.issue("ACME-2", "ACME", 2, "M")
 		r.h.BlockedBy("ACME-2", "ACME-1")
-		member := r.open(1, "ACME-1", true, "s.txt")
-		r.open(2, "ACME-2", true, "s.txt")
+		openedHeads := r.openPulls(t,
+			verdictPull{number: 1, issue: "ACME-1", approved: true, files: []string{"s.txt"}},
+			verdictPull{number: 2, issue: "ACME-2", approved: true, files: []string{"s.txt"}},
+		)
+		member := openedHeads[0]
 		r.startStaging(t, mergebot.Member{Number: 1, Head: member})
 		r.pass(true)
 		r.requireHeld(t, "before the move", 2, 1)
