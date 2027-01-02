@@ -617,12 +617,19 @@ export async function listMyReplies(
 ) {
   const { items, total, ...rest } = await listMyThreads(page, options);
   const rows = [...(items ?? [])];
-  while (page.limit === undefined && rows.length < (total ?? 0)) {
-    const next = await listMyThreads({ ...page, offset: rows.length }, options);
-    if (next.total !== total || !next.items?.length) {
+  const counted = typeof total === "number";
+  let read = rows.length;
+  while (page.limit === undefined && (counted ? rows.length < total : read === rest.limit)) {
+    const last = rows.at(-1);
+    const from = counted
+      ? { offset: rows.length }
+      : { before: `${last?.dismissed_at},${last?.thread_id}` };
+    const next = await listMyThreads({ ...page, ...from }, options);
+    read = next.items?.length ?? 0;
+    if (next.total !== total || (counted && read === 0)) {
       throw new Error("the list of threads changed while it was read");
     }
-    rows.push(...next.items);
+    rows.push(...(next.items ?? []));
   }
   return { ...rest, rows, total: total ?? rows.length };
 }

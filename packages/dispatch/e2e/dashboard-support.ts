@@ -131,7 +131,7 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
     case `${issue}/asks`:
       return query === "state=open";
     case "/api/v2/me/threads":
-      return query === `issue=${seed.key}&state=unread&limit=200&offset=0`;
+      return query === `issue=${seed.key}&limit=200&offset=0&state=unread`;
     case `${issue}/comments`:
       return query === `artifact=${seed.decisionsDocumentId}`;
     case "/api/v1/reference-targets":
