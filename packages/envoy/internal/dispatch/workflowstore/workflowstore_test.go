@@ -817,7 +817,7 @@ func TestAttemptCountsWithinTaskStepAndKind(t *testing.T) {
 		t.Errorf("the read answers the records in the order %v, want generation then start: %v", order, wantOrder)
 	}
 
-	runs, err := IssuesStepReads(context.Background(), pool, []string{"LEG-1", "LEG-2", "LEG-3"})
+	runs, err := IssuesRuns(context.Background(), pool, []string{"LEG-1", "LEG-2", "LEG-3"}, nil)
 	if err != nil {
 		t.Fatalf("read the steps of three issues: %v", err)
 	}

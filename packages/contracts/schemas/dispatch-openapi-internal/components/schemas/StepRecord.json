@@ -42,8 +42,11 @@
       ]
     },
     "generation": {
-      "format": "int64",
-      "type": "integer"
+      "description": "null: the run has no plan",
+      "type": [
+        "null",
+        "integer"
+      ]
     },
     "id": {
       "type": "string"

@@ -49,31 +49,32 @@ func finishedTaskWindowArgs(ctx context.Context, viewer model.Viewer, project st
 		workflowstore.StepKindRetro, finishedTaskSearchSize, refs.VisibilityArg(reader)}
 }
 
-// FinishedTaskLaunchSQL reads the launch stood on by r, or the newest launch of attempt a when no report stood.
-const FinishedTaskLaunchSQL = `
-		select l.kind, l.launch, l.ended_at, l.session from workflow_run_launches l
-		where (l.issue_key, l.run_id, l.launch) = (a.issue_key, a.id, r.launch)
-		union all
-		(select newest.kind, newest.launch, newest.ended_at, newest.session
-			from workflow_run_launches newest
-			where r.launch is null and (newest.issue_key, newest.run_id) = (a.issue_key, a.id)
-			order by newest.launch desc limit 1)
-		limit 1`
-
-const finishedTaskNativeLaunch = `
+var finishedTaskNativeLaunch = `
 	left join lateral (
 		select r.id, r.launch from workflow_run_reports r
 		where (r.issue_key, r.run_id) = (a.issue_key, a.id) and r.state in ('accepted', 'applied')
 		limit 1
 	) r on true
-	join lateral (` + FinishedTaskLaunchSQL + `
+	join lateral (
+		select l.kind, l.launch, l.ended_at, l.session from workflow_run_launches l
+		where (l.issue_key, l.run_id, l.launch) = (a.issue_key, a.id, r.launch)
+		union all
+		(select newest.kind, newest.launch, newest.ended_at, newest.session
+			from workflow_run_launches newest
+			where r.launch is null and (newest.issue_key, newest.run_id) = (a.issue_key, a.id) and ` + workflowstore.LaunchStarted("newest") + `
+			order by newest.launch desc limit 1)
+		limit 1
 	) l on l.session <> '' and not (l.kind = $6 and a.task->>'role' is not distinct from $6)`
 
 const finishedTaskNativeVisible = `
 	a.started_at <= $2
 	and ($3 or a.team_project in ('', $1) or a.team_project = any($4::text[]))`
 
-const finishedTaskNativeSight = finishedTaskNativeVisible + `
+var finishedTaskNativeSight = finishedTaskNativeVisible + `
+	and ` + workflowstore.AttemptStarted("a.issue_key", "a.id") + `
+	and not (a.task->>'role' is not distinct from $6 and exists (
+		select from workflow_run_launches l where (l.issue_key, l.run_id) = (a.issue_key, a.id) and l.kind = $6
+	))
 	and not exists (select from workflow_nodes n where n.kind = 'step' and n.id = a.id::text)`
 
 const finishedTaskPositionalSight = `
@@ -99,7 +100,6 @@ var finishedTaskWindowSQL = `
 				from workflow_task_attempts a
 				join workflow_task_slots s on (s.issue_key, s.task_key) = (a.issue_key, a.task_key)
 					and not s.cancelled and split_part(s.issue_key, '-', 1) = $1
-				` + finishedTaskNativeLaunch + `
 				where a.issue_key = i.key and split_part(a.issue_key, '-', 1) = $1
 					and ` + finishedTaskNativeSight + `
 				union all

@@ -188,18 +188,19 @@ func (w *TaskWorkflow) recordTaskTake(ctx context.Context, tx pgx.Tx, project st
 	return err
 }
 
-// RestartTasksForRepository replaces unfinished attempts that use the issue's repository.
+// RestartTasksForRepository replaces unfinished attempts that use the issue's repository, and
+// answers the tasks whose run it ended.
 // The caller holds the issue owner lock and changes the repository in the same transaction.
-func RestartTasksForRepository(ctx context.Context, tx pgx.Tx, issue, corrected string) error {
+func RestartTasksForRepository(ctx context.Context, tx pgx.Tx, issue, corrected string) ([]string, error) {
 	hasAttempts, err := IssueHasTaskAttempts(ctx, tx, issue)
 	if err != nil || !hasAttempts {
-		return err
+		return nil, err
 	}
 	w, err := ReadTaskWorkflow(ctx, tx, issue)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var changed []string
+	var changed, ended []string
 	for i := range w.Tasks {
 		slot := &w.Tasks[i]
 		task := w.Plan.TaskByKey(slot.Key)
@@ -220,7 +221,10 @@ func RestartTasksForRepository(ctx context.Context, tx pgx.Tx, issue, corrected 
 		}
 		if launch != nil && !launch.Retired {
 			if err := RetireRunLaunch(ctx, tx, issue, a.ID, launch.Number, report.RepositoryCorrected); err != nil {
-				return err
+				return nil, err
+			}
+			if slices.ContainsFunc(a.Launches, func(launch AttemptLaunch) bool { return launch.Session != "" }) {
+				ended = append(ended, slot.ID)
 			}
 		}
 		unsettled := a.Report == nil || a.Decision == report.TaskWaiting
@@ -230,16 +234,16 @@ func RestartTasksForRepository(ctx context.Context, tx pgx.Tx, issue, corrected 
 		}
 		next, err := w.newTaskAttempt(ctx, tx, slot, *task, a.TeamRun, a.TeamProject, a.Inputs, fix)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if unsettled {
 			if err := w.replaceRoundMember(ctx, tx, a, next); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		changed = append(changed, slot.ID)
 	}
-	return TaskReadinessChanged(ctx, tx, w.Plan, changed)
+	return ended, TaskReadinessChanged(ctx, tx, w.Plan, changed)
 }
 
 func (w *TaskWorkflow) usesIssueRepository(task PlanTask) bool {
@@ -350,7 +354,7 @@ func (w *TaskWorkflow) RetryTask(ctx context.Context, tx pgx.Tx, key, project st
 	w.byAttempt[id] = taskAttemptState{round: round.ID}
 	w.addAttempt(TaskAttempt{ID: id, Task: task.ID, TaskKey: slot.Key, TeamRun: source.TeamRun, TeamProject: source.TeamProject,
 		TeamIssue: source.TeamIssue, Authority: source.Authority, Previous: source.ID, Current: true, FixCheck: fix})
-	if err := w.FinishFailureRounds(ctx, tx); err != nil {
+	if _, err := w.FinishFailureRounds(ctx, tx); err != nil {
 		return report.TaskGrant{}, err
 	}
 	return report.TaskGrant{Task: slot.Key, Attempt: id, TeamRun: take.TeamRun}, w.custodyChanged(ctx, tx, slot)

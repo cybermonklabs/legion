@@ -137,9 +137,10 @@ export function claimTasksOf(steps: IssueSteps | undefined): readonly ReadTask[]
 
 export function stepVariant(steps: IssueSteps): string | null {
   const records = (steps.tasks ?? []).flatMap((task) => task.steps ?? []);
-  const newest = Math.max(...records.map((record) => record.generation));
+  const newest = Math.max(...records.map((record) => record.generation ?? 0));
   const named = records.find(
-    (record) => record.generation === newest && record.experiment != null && record.variant != null
+    (record) =>
+      (record.generation ?? 0) === newest && record.experiment != null && record.variant != null
   );
   return named === undefined ? null : `Experiment ${named.experiment}: variant ${named.variant}`;
 }

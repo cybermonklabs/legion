@@ -151,6 +151,7 @@ go_test(
         "//packages/daemon/internal/workerevent",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/migrationid",
         "//packages/envoy/poolguard",

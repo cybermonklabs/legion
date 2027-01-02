@@ -325,7 +325,7 @@ func (w *TaskWorkflow) SettleHeldCI(ctx context.Context, tx pgx.Tx, ends ...repo
 		}
 	}
 	if finishReleased {
-		changed, err := w.finishFailureRounds(ctx, tx)
+		changed, _, err := w.finishFailureRounds(ctx, tx)
 		if err != nil {
 			return nil, err
 		}

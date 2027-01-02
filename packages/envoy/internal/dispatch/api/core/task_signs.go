@@ -425,16 +425,25 @@ var firstRunHistorySQL = finishedTaskWindowSQL + `, selected_attempts as materia
 		where not exists (select from selected_attempts work where (work.issue, work.id) = (w.issue, linked.attempt))
 	)
 		select c.issue, c.task, coalesce(p.kind, ''), coalesce(p.role, ''), coalesce(p.role_type, ''),
-			p.started, p.ended, true, p.id, array[]::text[], null::text
+			p.started, coalesce(p.ended, native.ended), true, p.id, array[]::text[], native.receipt
 		from selected c
 		cross join lateral (
 			select o.id, n.attributes->>'kind' as kind, n.attributes->>'role' as role, n.attributes->>'type' as role_type,
 				nullif(n.attributes->>'started_at', '')::timestamptz as started,
-				nullif(n.attributes->>'ended_at', '')::timestamptz as ended
+				nullif(n.attributes->>'ended_at', '')::timestamptz as ended,
+				coalesce(n.attributes->>'ended_at', '') = '' and coalesce(n.attributes->>'result', '') = '' as open
 			from workflow_step_order o ` + finishedTaskPositionalSight + `
 				and (o.issue, o.task) = (c.issue, c.task) and split_part(o.issue, '-', 1) = $1
 			offset 0
 		) p
+		left join lateral (
+			select l.ended_at as ended, r.id::text as receipt
+			from workflow_task_attempts a
+			` + finishedTaskNativeLaunch + `
+			where p.open and a.issue_key = c.issue and a.id = ` + store.CastableUUID("p.id") + `
+				and split_part(a.issue_key, '-', 1) = $1 and ` + finishedTaskNativeVisible + `
+			offset 0
+		) native on true
 		union all
 		select k.issue, c.task, c.kind, c.role, c.role_type, c.started, c.ended, k.finished, k.id::text,
 			array(select link.input_attempt::text from workflow_task_attempt_inputs link

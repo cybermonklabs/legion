@@ -409,33 +409,60 @@ func TestIssueTaskSignsSlowFirstRun(t *testing.T) {
 			t.Fatalf("slow sign = %v, want %g hours before the linked check", got[0].SlowFirstRunHours, want)
 		}
 	})
-	t.Run("positional copy keeps the native check linked", func(t *testing.T) {
-		ctx := t.Context()
-		tx, err := q.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback(ctx)
-		if _, err := tx.Exec(ctx, `with copied as (
+	for _, imported := range []struct{ name, without string }{
+		{"positional copy keeps the native check linked", ""},
+		{"positional copy without an end takes the end of its attempt", "ended_at,result"},
+	} {
+		t.Run(imported.name, func(t *testing.T) {
+			ctx := t.Context()
+			tx, err := q.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			if _, err := tx.Exec(ctx, `with copied as (
 			insert into workflow_nodes (kind, id, supertag, state, visibility, attributes, made_at, made_by, source_event)
 			select 'step', $1, 'step', 'live', 'project',
 				jsonb_build_object('issue', i.key, 'generation', 1, 'task', 'work', 'kind', 'step', 'step', 1,
 					'role', 'builder', 'type', 'implementation', 'result', 'passed',
-					'started_at', i.closed_at - interval '9 hours', 'ended_at', i.closed_at - interval '5 hours'),
+					'started_at', i.closed_at - interval '9 hours', 'ended_at', i.closed_at - interval '5 hours') - string_to_array($2, ','),
 				i.closed_at, '{"kind":"session","id":"legion-daemon:ENOUGH"}', 0
 			from issues i where i.key = 'ENOUGH-50' returning *
 		) insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		select kind, id, 'part_of', 'issue', 'ENOUGH-50', made_at, made_by, 0 from copied`, work); err != nil {
+		select kind, id, 'part_of', 'issue', 'ENOUGH-50', made_at, made_by, 0 from copied`, work, imported.without); err != nil {
+				t.Fatal(err)
+			}
+			got, err := readIssueTaskSigns(ctx, tx, *model.ServerViewer, "ENOUGH", "", asOf, []core.TaskForSigns{
+				{Runs: []core.TaskSignRun{run("implement", asOf.Add(-5*time.Hour), nil)}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got[0].SlowFirstRunHours == nil || *got[0].SlowFirstRunHours != 5 {
+				t.Fatalf("the positional copy lost the 50th comparison: %+v", got[0])
+			}
+		})
+	}
+	t.Run("a later start without a session keeps the run", func(t *testing.T) {
+		tx, err := q.Begin(t.Context())
+		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := readIssueTaskSigns(ctx, tx, *model.ServerViewer, "ENOUGH", "", asOf, []core.TaskForSigns{
+		defer tx.Rollback(t.Context())
+		if _, err := tx.Exec(t.Context(), `insert into workflow_run_launches
+			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+			select issue_key, run_id, 2, task, kind, place, 2, '', gen_random_uuid()
+			from workflow_run_launches where issue_key = 'ENOUGH-50' and run_id = $1::uuid`, check); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readIssueTaskSigns(t.Context(), tx, *model.ServerViewer, "ENOUGH", "", asOf, []core.TaskForSigns{
 			{Runs: []core.TaskSignRun{run("implement", asOf.Add(-5*time.Hour), nil)}},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got[0].SlowFirstRunHours == nil || *got[0].SlowFirstRunHours != 5 {
-			t.Fatalf("the positional copy lost the 50th comparison's linked check: %+v", got[0])
+			t.Fatalf("the review lost its first start: %+v", got[0])
 		}
 	})
 	t.Run("closed slot of an open issue does not supply the fiftieth sample", func(t *testing.T) {

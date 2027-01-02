@@ -133,12 +133,11 @@ func TestARetrysLinesNameLockTimeoutOnlyWhereALockWaitEndedTheAttempt(t *testing
 		{"gave up waiting for a lock", &pgconn.PgError{Code: pgerrcode.LockNotAvailable, Message: "canceling statement due to lock timeout"}, true},
 		{"was refused a lock", &pgconn.PgError{Code: pgerrcode.LockNotAvailable, Message: `could not obtain lock on relation "held"`}, false},
 		{"lost a deadlock", &pgconn.PgError{Code: pgerrcode.DeadlockDetected}, false},
-		{"could not serialize", &pgconn.PgError{Code: pgerrcode.SerializationFailure}, false},
 	} {
 		t.Run(row.lost, func(t *testing.T) {
 			records := &logtest.Recorder{}
 			logtest.SetDefault(t, records)
-			err := Locking{RetryBudget: 3 * time.Second, Clock: sleepsAtOnce{clocktest.New(time.Unix(0, 0).UTC())}}.RetryTableConflicts(t.Context(), "a fill", "held", func(context.Context) error { return row.ended })
+			err := Locking{RetryBudget: 3 * time.Second, Clock: sleepsAtOnce{clocktest.New(time.Unix(0, 0).UTC())}}.RetryTableLockTimeouts(t.Context(), "a fill", "held", func(context.Context) error { return row.ended })
 			if !errors.Is(err, row.ended) {
 				t.Fatalf("the retry returned %v, want the attempts' error %v", err, row.ended)
 			}

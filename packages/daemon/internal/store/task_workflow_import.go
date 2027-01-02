@@ -563,6 +563,15 @@ func (s LegacyTaskSource) deliveredWorkCandidates(generation int64, selected fun
 	return candidates
 }
 
+// StoredGeneration is the generation of a delivered step as the daemon's own records hold it: 0 for a
+// run without a plan, for which Dispatch answers null.
+func StoredGeneration(step report.StepRecord) uint64 {
+	if step.Generation == nil {
+		return 0
+	}
+	return uint64(*step.Generation)
+}
+
 // WithDeliveredWork recovers earlier results and finds counted failures that can only remove credit.
 func (s LegacyTaskSource) WithDeliveredWork(issue string, generation int64, selected func(task, block string) string,
 	readSteps func() ([]report.StepRecord, error), bindings []LegacyTaskBinding, confirmedRename func(from, to string) bool,
@@ -604,7 +613,7 @@ func (s LegacyTaskSource) WithDeliveredWork(issue string, generation int64, sele
 		run := &kept.Runs[i]
 		current := original.Generation == generation
 		write := legacyStepCompletion{Task: step.Task, Step: step.Step, Kind: step.Kind, Role: step.Role,
-			Agent: step.Agent, Generation: uint64(step.Generation), StartedAt: step.StartedAt, EndedAt: step.EndedAt,
+			Agent: step.Agent, Generation: StoredGeneration(step), StartedAt: step.StartedAt, EndedAt: step.EndedAt,
 			Result: &step.Result, EndCommit: step.EndCommit, ReturnedTo: step.ReturnedTo,
 			Session: &step.Session, Model: &step.Model, Report: step.Report}
 		hasNamedPull := step.Repo != nil && step.PullRequest != nil
