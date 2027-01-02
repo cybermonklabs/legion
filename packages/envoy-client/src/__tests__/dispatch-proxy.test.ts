@@ -2446,8 +2446,8 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   sendRoute: "comment",
   acceptMessageDelivery: "api",
   acceptCommentDelivery: "api",
-  reportWorkflowRun: "api",
-  reportUnsubscribeRequest: "api",
+  reportWorkflowRun: [],
+  reportUnsubscribeRequest: [],
   reportHeldMessages: "api",
   writePersonWait: "api",
   recordCheckInReminder: "api",
@@ -2456,7 +2456,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
 
 // If this test fails because it is brittle, delete it.
-test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, and sends nothing", async () => {
+test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, or no command for a write under /api/internal, and sends nothing", async () => {
   useRowGuard(20_000);
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const writes = await clientWrites();

@@ -482,7 +482,6 @@ export class TaskReportStore {
     let retryDelay = 1_000;
     let noticeInFlight: Promise<void> | undefined;
     let tries = 0;
-    let landed = false;
     const pause = async (): Promise<void> => {
       await (options.sleep?.(retryDelay, signal) ??
         wait(retryDelay, undefined, { signal, ref: agentWaits }));
@@ -501,7 +500,12 @@ export class TaskReportStore {
         }
         sentKey = this.#startSend(report, savedKey, caller === "replay", tries++ > 0);
         if (sentKey === undefined) return REPORT_REPLACED;
-        receipt = await dispatch.reportWorkflowRun(issue, run, submission, signal, sentKey);
+        const send = (key: string) =>
+          dispatch.reportWorkflowRun(issue, run, submission, signal, key);
+        receipt = await send(sentKey).catch((error: unknown) => {
+          if (error instanceof DispatchWriteLandedError) return send(randomUUID());
+          throw error;
+        });
       } catch (error) {
         const answer =
           error instanceof DispatchServiceError && error.fromDispatch ? error : undefined;
@@ -511,9 +515,7 @@ export class TaskReportStore {
           answer.code === "RUN_REPORT_CONFLICT" &&
           answer.message ===
             "RUN_REPORT_CONFLICT: this submission already holds different report facts";
-        const isCommitted = error instanceof DispatchWriteLandedError;
-        landed ||= isCommitted;
-        const renew = isCommitted || (answer?.status === 409 && !keyInFlight && !differentReport);
+        const renew = answer?.status === 409 && !keyInFlight && !differentReport;
         const request = sentKey === undefined ? undefined : { savedKey, sentKey };
         const renewalFailed = renew && request !== undefined && !this.#renewKey(request);
         signal?.throwIfAborted();
@@ -584,7 +586,7 @@ export class TaskReportStore {
           }
           throw error;
         }
-        goesOn ||= pullUnavailable || keyInFlight || isCommitted;
+        goesOn ||= pullUnavailable || keyInFlight;
         if (!goesOn) throw error;
         if (agentWaits && now() + retryDelay > answerBy) {
           agentWaits = false;
@@ -668,7 +670,7 @@ export class TaskReportStore {
         throw new Error("Dispatch did not return a receipt for this task report.");
       }
       if (settled === 0 || sentKey !== savedKey) this.#settle(report, { savedKey, sentKey });
-      if (caller === "replay" && sentKey !== savedKey && !landed && tellAgent !== undefined) {
+      if (caller === "replay" && sentKey !== savedKey && tellAgent !== undefined) {
         const verdict =
           submission.verdict === undefined ? "" : ` with verdict ${submission.verdict}`;
         try {

@@ -279,6 +279,61 @@ test("a replay of a report that Dispatch took without an answer settles it and t
   expect(session.told).toEqual([]);
 });
 
+test("a report that Dispatch took is never told as refused, also when its receipt comes after a restart", async () => {
+  const session = reporting("ses_key_committed_restart");
+  session.answers(() =>
+    session.sent.length === 1 ? heldKey("KEY_COMMITTED")() : otherUnavailable()
+  );
+  await expect(session.report()).rejects.toThrow("Dispatch did not confirm the task report");
+  session.answers(() =>
+    session.sent.length === 3 ? heldKey("KEY_COMMITTED")() : Response.json(session.receipt)
+  );
+
+  await session.replay();
+
+  expect(session.sent[2]).toEqual(session.sent[0]);
+  expect(new Set(session.sent.map(({ key }) => key)).size).toBe(3);
+  expect(session.rows("settled_reports")).toBe(1);
+  expect(session.told).toEqual([]);
+});
+
+test("a refused report that Dispatch took later without an answer is told to stand", async () => {
+  const session = reporting("ses_refused_then_committed");
+  session.answers(notRecorded);
+  await expect(session.report()).rejects.toThrow(MERGE_NOT_RECORDED);
+  session.answers(() =>
+    session.sent.length === 2 ? heldKey("KEY_COMMITTED")() : Response.json(session.receipt)
+  );
+
+  await session.replay();
+
+  expect(session.rows("settled_reports")).toBe(1);
+  expect(session.told).toEqual([expect.stringContaining("but now it stands")]);
+});
+
+test("a refused report that the agent sent again gets the receipt whose answer was lost", async () => {
+  const session = reporting("ses_resend_committed");
+  session.answers(otherUnavailable);
+  await expect(session.report()).rejects.toThrow("Dispatch did not confirm the task report");
+  session.answers(notRecorded);
+  await session.replay();
+  await until("the refusal to be kept", () => session.rows("refused_reports") === 1);
+  session.answers(() => {
+    throw new Error("the answer was lost");
+  });
+  await expect(session.report()).rejects.toThrow("Dispatch did not confirm the task report");
+  const sent = session.sent.length;
+  session.answers(() =>
+    session.sent.length === sent + 1 ? heldKey("KEY_COMMITTED")() : Response.json(session.receipt)
+  );
+
+  await session.replay();
+
+  expect(session.sent).toHaveLength(sent + 2);
+  expect(session.rows("settled_reports")).toBe(1);
+  expect(session.told.at(-1)).toContain("but now it stands");
+});
+
 for (const [name, notServed] of [
   [
     "a Dispatch that does not know the route yet",
