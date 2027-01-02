@@ -298,16 +298,18 @@ func (s *places) questions(all []flags.Ask) []any {
 
 // fits asks which names in a directory fit a pattern. The answer that the process got counts, but for the names that it had made there itself.
 func (s *places) fits(one fitted) {
-	at, _, _ := straight(one.at, s.links)
-	if s.own(at) || s.made[at] || s.below(at) || s.system("open", at, at) || s.leftOut(at) {
-		return
-	}
-	names := slices.DeleteFunc(slices.Clone(one.names), func(name string) bool { return s.made[filepath.Join(at, name)] })
-	q, says := own(kindFits, within(s.p.root, at)+"/"+one.pattern), saysFit(names)
-	// A process can ask it twice and get two answers.
-	if twice := (question{q.kind, q.of, q.name + "\x00" + says}); !s.seen[twice] {
-		s.seen[twice] = true
-		s.asked = append(s.asked, fact{q, says})
+	for _, is := range s.meanings(one.at) {
+		at := is.at
+		if s.own(at) || s.made[at] || s.system("open", at, at) || s.leftOut(at) {
+			continue
+		}
+		names := slices.DeleteFunc(slices.Clone(one.names), func(name string) bool { return s.made[filepath.Join(at, name)] })
+		q, says := own(kindFits, within(s.p.root, at)+"/"+one.pattern), saysFit(names)
+		// A process can ask it twice and get two answers.
+		if twice := (question{q.kind, q.of, q.name + "\x00" + says}); !s.seen[twice] {
+			s.seen[twice] = true
+			s.asked = append(s.asked, fact{q, says})
+		}
 	}
 }
 
@@ -371,21 +373,22 @@ func (s *places) leftOut(name string) bool {
 	return true
 }
 
-// place asks for all that a whole name of one can mean.
-func (s *places) place(one named, name string) {
-	verb := one.verb
-	// Each name that goes by a link which a process made means another one as well. Links that lead in a circle go on without end.
+// meant is a name without links in it, and by are the links on the way there.
+type meant struct {
+	at string
+	by []string
+}
+
+// meanings are the names that one can mean, without those below a directory that the process made itself: what lies there is its own doing. Each name
+// that goes by a link which a process made means another one as well, also where the link is its own. Links that lead in a circle go on without end.
+func (s *places) meanings(name string) (found []meant) {
 	all := []string{name}
 	for i := 0; i < len(all); i++ {
 		if len(all) > 1000 {
 			s.lost = fmt.Sprintf("it made links that lead from %q to more names than anybody looks at", name)
-			return
+			return nil
 		}
 		at, by, others := straight(all[i], s.links)
-		if s.below(at) {
-			// What lies there is the process's own doing.
-			continue
-		}
 		for link := at; link != "/"; link = filepath.Dir(link) {
 			for _, to := range s.links[link] {
 				others = append(others, to+strings.TrimPrefix(at, link))
@@ -396,7 +399,19 @@ func (s *places) place(one named, name string) {
 				all = append(all, other)
 			}
 		}
-		for _, one := range by {
+		if !s.below(at) {
+			found = append(found, meant{at, by})
+		}
+	}
+	return found
+}
+
+// place asks for all that a whole name of one can mean.
+func (s *places) place(one named, name string) {
+	verb := one.verb
+	for _, is := range s.meanings(name) {
+		at := is.at
+		for _, one := range is.by {
 			if s.own(one) || s.system("readlink", one, one) {
 				continue
 			}
