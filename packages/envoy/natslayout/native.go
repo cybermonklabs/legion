@@ -300,12 +300,10 @@ func (n *nativeBuilder) streamAs(from, to, subject, local string) {
 
 const infoOfTheRemovedPrivacyAnswer = jsAPI + "STREAM.INFO.KV_envoy_privacy_answer"
 
-const liveMailOfTheRoleServicesStoreLogin = native.SessionLivePrefix + "*.*"
-
-var subjectsWithoutAStore = append(natsgrant.CatchupOperatorCalls(), liveMailOfTheRoleServicesStoreLogin, natsgrant.LoginSubject, natsgrant.CatchupMoveEnds)
+var subjectsWithoutAStore = append(natsgrant.CatchupOperatorCalls(), natsgrant.LoginSubject, natsgrant.CatchupMoveEnds)
 
 func todaysSubjects(stores []nativeStore) []string {
-	subjects := []string{native.SessionListPrefix + ">", native.DeadLetterPrefix + ">", bus.PrivateLegionWakeSubjects(), native.RoleMailboxPrefix + "*.*.*"}
+	subjects := []string{native.SessionListPrefix + ">", native.DeadLetterPrefix + ">", bus.PrivateLegionWakeSubjects()}
 	captures := declaredCaptures(Inputs{})
 	for _, stream := range slices.Sorted(maps.Keys(captures)) {
 		if !slices.ContainsFunc(stores, func(st nativeStore) bool { return st.stream == stream }) {

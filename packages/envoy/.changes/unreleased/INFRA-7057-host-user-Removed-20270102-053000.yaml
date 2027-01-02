@@ -4,6 +4,7 @@ body: |-
   The listener no longer takes `ENVOY_LISTENER_ROLE`. Before the update, unset it and take `hostUser` out: a listener with any value there does not start, and its error says to give it a user of its own. A listener with its own user makes and raises its streams and buckets, gives its sessions consumers, and honours `ENVOY_CONSUMER_NAMES` and `ENVOY_SESSION_MAX_AGE`.
   A hub's user that names `machineId` and no other permission set is refused, and the renderer refuses the key. Beside another permission set the two hubs and `aws:Authorization` ignore `machineId`, as `host:Listener` ignores `hostUser`, so take both out of the program.
   The auth service offers login level 9, whose record exempts neither this grant nor those of `proof-frontier`, `ossv-find` and `ossv-find-consumers`. It denies the subjects that level 8 denies, and a hub needs no raise to take this release.
+  The host user and the three login kinds that this release removes change nothing in `dispatch-grant.json`.
 time: 2027-01-02T05:30:00Z
 custom:
   Issue: INFRA-7057

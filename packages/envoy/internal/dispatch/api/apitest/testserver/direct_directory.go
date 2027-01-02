@@ -2,20 +2,9 @@
 
 package testserver
 
-import (
-	"testing"
+import "github.com/sjawhar/envoy/internal/dispatch/envoy"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
-)
-
-// ServeThroughDirect makes served read sessions through an envoy.Direct that asks sessions, on top of the
-// client that served was built with.
-func ServeThroughDirect(t *testing.T, served *api.ServerForTest, sessions envoy.SessionsClient) {
-	t.Helper()
-	client, built := served.Deps.Envoy.(*envoy.Client)
-	if !built {
-		t.Fatalf("the server reads sessions through a %T, want the client it was built with", served.Deps.Envoy)
-	}
-	served.Deps.Envoy = envoy.NewDirect(client, sessions)
+// Direct is the EnvoyDirectory of a server at DISPATCH_SESSION_DELIVERY=envoy, over sessions and publisher.
+func Direct(sessions envoy.SessionsClient, publisher envoy.PublisherClient) func(*envoy.Client) envoy.Directory {
+	return func(client *envoy.Client) envoy.Directory { return envoy.NewDirect(client, sessions, publisher) }
 }

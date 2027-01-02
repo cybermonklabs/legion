@@ -72,7 +72,7 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.github_rate.>":                    {"notifications.envoy.github_rate.example.scope", "notifications.envoy.github_rate._broker._none.broker"},
 		"notifications.envoy.refused_message_end.>":            {"notifications.envoy.refused_message_end.ses_example"},
 		"notifications.envoy.mailbox.session.>":                {"notifications.envoy.mailbox.session.example.ses_a"},
-		"notifications.envoy.mailbox.role.>":                   {"notifications.envoy.mailbox.role.EXAMPLE.architect.c1", "notifications.envoy.mailbox.role.hold.barrier"},
+		"notifications.envoy.mailbox.role.>":                   {"notifications.envoy.mailbox.role.EXAMPLE.architect.c1", roleBarriers[0]},
 		"$KV.envoy_waiting_items.>":                            {"$KV.envoy_waiting_items.example"},
 		"$KV.envoy_session_records.>":                          {"$KV.envoy_session_records.ses_a"},
 		"$KV.envoy_fanout.>":                                   {"$KV.envoy_fanout.example", "$KV.envoy_fanout.readiness", "$KV.envoy_fanout.sign.example"},
@@ -97,7 +97,7 @@ func earlyFamilySubjects() map[string][]string {
 		"$KV.envoy_privacy_answer.>":                           {"$KV.envoy_privacy_answer.answer"},
 		"notifications.envoy.mailbox.role.*.*.*.>":             {"notifications.envoy.mailbox.role.0.EXAMPLE.architect.c1"},
 		"notifications.envoy.mailbox.role.hold.barrier":        {"notifications.envoy.mailbox.role.hold.barrier"},
-		"notifications.envoy.mailbox.role.*.hold.barrier":      {"notifications.envoy.mailbox.role.0.hold.barrier"},
+		"notifications.envoy.mailbox.role.*.hold.barrier":      roleBarriers,
 		"notifications.envoy.kept.cutoff.>":                    {"notifications.envoy.kept.cutoff.small-0"},
 		"notifications.envoy.mailbox.role.*.cutoff.>":          {"notifications.envoy.mailbox.role.2.cutoff.small-0"},
 		"$KV.envoy_roles.cutoff.>":                             {"$KV.envoy_roles.cutoff.small-0"},
@@ -339,11 +339,11 @@ func TestEarlyFamilyServer(t *testing.T) {
 	for name, written := range map[string][]string{
 		"Operator(held)": {
 			"notifications.envoy.agentinput.cut", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier",
-			"notifications.envoy.mailbox.role.hold.barrier", "$KV.envoy_role_leases.accounts.moved",
+			roleBarriers[0], "$KV.envoy_role_leases.accounts.moved",
 		},
 		"OperatorHeldIn": {"notifications.envoy.agentinput.cut", "notifications.envoy.hold.barrier"},
 		"kind:" + natsgrant.KindRoleStorage: {
-			"notifications.envoy.mailbox.role.EXAMPLE.architect.c1", "notifications.envoy.kept.daemon.a.b", notice,
+			"notifications.envoy.mailbox.role.0.EXAMPLE.architect.c1", "notifications.envoy.kept.daemon.a.b", notice,
 			"notifications.legion.INFRA.wake", "private.INFRA.notifications.legion.wake",
 			"$KV.envoy_role_leases.example", "$KV.envoy_role_succession.example", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_groups_copy.group.small", "$KV.envoy_role_outcomes.example",
 		},
