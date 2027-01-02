@@ -15,6 +15,8 @@ const SearchStatementLimit = 15 * time.Second
 
 const repoPattern = `^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`
 
+const mainFailureDocumentPattern = `^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`
+
 // StateURL is raw as the address of a project's Legion daemon, without spaces around it or a slash at
 // its end, or the reason why raw is no such address.
 func StateURL(raw string) (stateURL, refusal string) {
@@ -47,4 +49,14 @@ func ParseRepo(repo string) (string, error) {
 		return "", errors.New("must be a GitHub owner/name (owner up to 39 characters, name up to 100), with neither part starting with '.' or '-'")
 	}
 	return repo, nil
+}
+
+// MainFailureDocument is raw in lower case where raw is the nonzero UUID, in its hyphenated form, of the
+// merge bot's main failure document, or the reason why it is not.
+func MainFailureDocument(raw string) (string, error) {
+	document := strings.ToLower(raw)
+	if !regexp.MustCompile(mainFailureDocumentPattern).MatchString(raw) || document == "00000000-0000-0000-0000-000000000000" {
+		return "", errors.New("must be the nonzero UUID of the main failure document in its hyphenated form, such as 0f8fad5b-d9cb-469f-a165-70867728950e")
+	}
+	return document, nil
 }
