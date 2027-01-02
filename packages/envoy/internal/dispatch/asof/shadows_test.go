@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -36,6 +35,10 @@ var emptyAtEveryCut = map[string]bool{
 	"workflow_task_pull_requests": true, "workflow_run_reports": true, "workflow_run_launches": true,
 }
 
+var columnsNoStatementNames = map[string][]string{
+	"artifact_retirements": {"updates_through", "versions_through"},
+}
+
 var readAtACut = map[string]string{"graph_tuples": "from_kind = 'priority' or to_kind = 'priority'"}
 
 type column struct{ name, kind, collation string }
@@ -55,6 +58,13 @@ func TestEveryShadowAnswersEveryColumnOfItsTable(t *testing.T) {
 			want := catalogColumns(t, w.database.Pool, "public", table)
 			if len(want) == 0 {
 				t.Fatalf("information_schema holds no column of public.%s", table)
+			}
+			for _, name := range columnsNoStatementNames[table] {
+				index := slices.IndexFunc(want, func(held column) bool { return held.name == name })
+				if index < 0 {
+					t.Fatalf("%s holds no column %s: take it out of columnsNoStatementNames", table, name)
+				}
+				want = slices.Delete(want, index, index+1)
 			}
 			got := shadowColumns(t, w, cut, table)
 			for _, problem := range compareColumns(want, got) {
@@ -1320,44 +1330,30 @@ func TestADocumentRetiredAfterTheCutHoldsItsRoleAtTheCut(t *testing.T) {
 	}
 }
 
-func TestADecisionsDocumentUsesItsLatestRetirementAtTheCut(t *testing.T) {
+func TestADocumentRetiredAgainReadsItsLatestRetirementAtTheCut(t *testing.T) {
 	w := newWorld(t)
 	const key = "ASOF-2"
 	made := when(t, "2026-11-10T09:00:00Z")
 	first, second, latest := made.Add(time.Hour), made.Add(3*time.Hour), made.Add(5*time.Hour)
 	id, payload := w.seedDecisionsDocument(key, 2, made)
-	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at, versions_through) values ($1, $2, $3, 1)`, id, first, latest)
-	for _, retirement := range []struct {
-		at   time.Time
-		mark int64
-	}{{first, 0}, {second, 0}, {latest, 1}} {
-		payload.VersionsThrough = retirement.mark
-		w.event(issueOwned(key), model.DocumentRetiredEventType, alice, payload, retirement.at)
+	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at) values ($1, $2, $3)`, id, first, latest)
+	for _, at := range []time.Time{first, second, latest} {
+		w.event(issueOwned(key), model.DocumentRetiredEventType, alice, payload, at)
 	}
-	edited := second.Add(time.Hour)
-	w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, 1, 'A rollback edit.', $2)`, id, edited)
-	for _, row := range []struct {
-		cut, last time.Time
-		owed      bool
-	}{
-		{first.Add(time.Minute), first, false},
-		{second.Add(time.Minute), second, false},
-		{edited, second, true},
-		{latest, latest, false},
+	for _, row := range []struct{ cut, last time.Time }{
+		{first.Add(time.Minute), first},
+		{second.Add(time.Minute), second},
+		{latest, latest},
 	} {
 		cut := row.cut.Format(time.RFC3339)
 		t.Run(cut, func(t *testing.T) {
 			var gotFirst, gotLast time.Time
-			var owed bool
-			if err := w.database.Pool.QueryRow(atCut(t, cut), `
-				select retired_at, last_retired_at, (select a.id `+refs.DecisionsDocumentOf("$2", true)+`) is not null
-				from artifact_retirements where artifact_id = $1
-			`, id, key).Scan(&gotFirst, &gotLast, &owed); err != nil {
+			if err := w.database.Pool.QueryRow(atCut(t, cut), `select retired_at, last_retired_at from artifact_retirements where artifact_id = $1`, id).
+				Scan(&gotFirst, &gotLast); err != nil {
 				t.Fatalf("read the retirement at the cut: %v", err)
 			}
-			if !gotFirst.Equal(first) || !gotLast.Equal(row.last) || owed != row.owed {
-				t.Errorf("the cut reads first %v, last %v, owed %t; want %v, %v, %t",
-					gotFirst, gotLast, owed, first, row.last, row.owed)
+			if !gotFirst.Equal(first) || !gotLast.Equal(row.last) {
+				t.Errorf("the cut reads first %v, last %v; want %v, %v", gotFirst, gotLast, first, row.last)
 			}
 		})
 	}
@@ -1389,55 +1385,8 @@ func TestARetiredDecisionsDocumentKeepsItsNullRoleAtTheSameCut(t *testing.T) {
 		id, first.Add(time.Hour))
 	requireNullRole("after the rollback upload repaired the role")
 	second := first.Add(2 * time.Hour)
-	w.exec(`update artifact_retirements set last_retired_at = $2, versions_through = 1 where artifact_id = $1`, id, second)
+	w.exec(`update artifact_retirements set last_retired_at = $2 where artifact_id = $1`, id, second)
 	w.exec(`update artifacts set role = null where id = $1`, id)
-	retirement.VersionsThrough = 1
 	w.event(issueOwned(key), model.DocumentRetiredEventType, alice, retirement, second)
 	requireNullRole("after the second retirement")
-}
-
-func TestACutBetweenTwoRetirementsReadsTheFirstRetirementsVersionMark(t *testing.T) {
-	made := when(t, "2026-11-10T09:00:00Z")
-	retired := made.Add(time.Hour)
-	cut := retired.Add(time.Hour)
-	edited, second := cut.Add(time.Hour), cut.Add(2*time.Hour)
-	for _, c := range []struct {
-		name     string
-		versions []time.Time
-		owed     bool
-	}{
-		{"a version the first mark covers", []time.Time{retired.Add(time.Minute)}, false},
-		{"a version above the first mark", []time.Time{retired, retired.Add(time.Minute)}, true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			w := newWorld(t)
-			const key = "ASOF-2"
-			id, retirement := w.seedDecisionsDocument(key, 2, made)
-			for number, at := range c.versions {
-				w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, $2, 'A version.', $3)`, id, number+1, at)
-			}
-			w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at, versions_through) values ($1, $2, $2, 1)`, id, retired)
-			retirement.VersionsThrough = 1
-			w.event(issueOwned(key), model.DocumentRetiredEventType, alice, retirement, retired)
-			requireAtCut := func(stage string) {
-				t.Helper()
-				var owed bool
-				if err := w.database.Pool.QueryRow(atCut(t, cut.Format(time.RFC3339)),
-					`select (select a.id `+refs.DecisionsDocumentOf("$1", true)+`) is not null`, key).Scan(&owed); err != nil {
-					t.Fatalf("%s: read the decisions document at the cut: %v", stage, err)
-				}
-				if owed != c.owed {
-					t.Errorf("%s: the cut names the decisions document %t, want %t: the first retirement's mark is 1 and the document's newest version at the cut is %d",
-						stage, owed, c.owed, len(c.versions))
-				}
-			}
-			requireAtCut("before the second retirement")
-			newest := len(c.versions) + 1
-			w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, $2, 'A rollback edit.', $3)`, id, newest, edited)
-			w.exec(`update artifact_retirements set last_retired_at = $2, versions_through = $3 where artifact_id = $1`, id, second, newest)
-			retirement.VersionsThrough = int64(newest)
-			w.event(issueOwned(key), model.DocumentRetiredEventType, alice, retirement, second)
-			requireAtCut("after the second retirement")
-		})
-	}
 }

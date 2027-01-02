@@ -4,7 +4,6 @@ package closes_test
 
 import (
 	"net/http"
-	"slices"
 	"testing"
 	"time"
 
@@ -88,8 +87,8 @@ func TestACloseShowsHowTheQuestionsOfARebuiltDocumentEnded(t *testing.T) {
 			}
 			w := storedWriter{database: f.Database, documents: f.Documents, issue: issue.Key}
 			events := w.rows(t, `select type || ' ' || coalesce(payload->>'block_id', '') from events where issue_key = $1 and seq > $2 order by seq`, issue.Key, before)
-			if want := []string{"block.repaired " + rebuiltQuestion}; !c.closes && !slices.Equal(events, want) {
-				t.Errorf("the rebuilds and their settlements appended %q, want %q", events, want)
+			if !c.closes && len(events) != 0 {
+				t.Errorf("the rebuilds and their settlements appended %q, want nothing for a state alone", events)
 			}
 		})
 	}

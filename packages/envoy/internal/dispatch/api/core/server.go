@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -1967,7 +1968,7 @@ func (s *Server) NamedVersionDiff(ctx context.Context, tx pgx.Tx, ledger *docs.L
 	if err != nil {
 		return nil, fmt.Errorf("load current artifact version: %w", err)
 	}
-	diff := text.UnifiedDiff(previous, current)
+	diff := text.UnifiedDiff(pmdoc.WithoutAskState(previous), pmdoc.WithoutAskState(current))
 	return &diff, nil
 }
 

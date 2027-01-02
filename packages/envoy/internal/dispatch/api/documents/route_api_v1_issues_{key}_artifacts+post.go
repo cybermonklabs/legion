@@ -32,8 +32,7 @@ var RoutePostV1IssuesKeyArtifacts = core.DeclareRoute(core.RouteDecl{
 		"gives verification_artifact_id and plan_artifact_id for the documents that exist.\n\n"+
 		"The Verification tab uses verification_artifact_id and the Plan tab uses plan_artifact_id.\n\n"+
 		"An upload of the name of a decisions document an earlier release stored gives the document no role. "+
-		"The issue read's decisions_artifact_id names that document while it stands and is \"\" once it is "+
-		"retired, for one release. The refusal of a new decisions document stays: a route keeps a thing it "+
+		"The refusal of a new decisions document stays: a route keeps a thing it "+
 		"stops taking declared and refuses it by name.\n\n"+
 		"An older document with a reserved slug but no stored role is readable by its slug. The next upload "+
 		"for that artifact sets its role without creating a new artifact.\n\n"+

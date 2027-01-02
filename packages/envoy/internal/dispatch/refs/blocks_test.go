@@ -730,7 +730,7 @@ func TestAloneCandidatesKeepsTheBlocksOnlyTypedBlocksEnclose(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			every := make([]respellCandidate, len(test.blocks))
 			for index, block := range test.blocks {
-				every[index] = respellCandidate{block: block}
+				every[index] = respellCandidate{block: block, otherRenderer: true}
 			}
 			var kept []string
 			for _, candidate := range aloneCandidates(test.blocks, every) {
@@ -740,7 +740,7 @@ func TestAloneCandidatesKeepsTheBlocksOnlyTypedBlocksEnclose(t *testing.T) {
 				t.Errorf("aloneCandidates of every block of %+v keeps %v, want %v", test.blocks, kept, test.kept)
 			}
 			last := test.blocks[len(test.blocks)-1]
-			alone := aloneCandidates(test.blocks, []respellCandidate{{block: last}})
+			alone := aloneCandidates(test.blocks, []respellCandidate{{block: last, otherRenderer: true}})
 			if want := slices.Contains(test.kept, last.ID); (len(alone) == 1) != want {
 				t.Errorf("aloneCandidates of block %s alone of %+v keeps %d candidates, want it kept: %t", last.ID, test.blocks, len(alone), want)
 			}

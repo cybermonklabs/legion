@@ -520,11 +520,15 @@ func documentHit(body []byte, s deletedSubject) bool {
 }
 
 func decisionsListed(body []byte, s deletedSubject) bool {
+	type row struct {
+		Ref string `json:"ref"`
+	}
 	var answer struct {
-		Document *string `json:"document"`
+		Entries []row `json:"entries"`
+		Items   []row `json:"items"`
 	}
 	_ = json.Unmarshal(body, &answer)
-	return answer.Document != nil && *answer.Document == s.ref
+	return slices.ContainsFunc(append(answer.Entries, answer.Items...), func(held row) bool { return strings.HasPrefix(held.Ref, s.ref+"#b-") })
 }
 
 type deletedListing struct {
@@ -1032,23 +1036,7 @@ func decisionsRowsNaming(t *testing.T, handler http.Handler, issue string, docum
 			}
 		}
 	}
-	for _, decision := range view.Decisions {
-		if ofAddress(decision.Ref) {
-			rows = append(rows, "v1 decision "+decision.Ref)
-		}
-		for _, link := range decision.Links {
-			if into(link) {
-				rows = append(rows, "v1 decision link "+link.To.ID+" of "+decision.Ref)
-			}
-		}
-	}
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/decisions", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET /api/v2/issues/%s/decisions: status=%d body=%s", issue, response.Code, response.Body.String())
-	}
-	for _, item := range apitest.DecodeBody[struct {
-		Items []displaymodel.Decision `json:"items"`
-	}](t, response).Items {
+	for _, item := range testserver.ReadDecidedRows(t, handler, issue) {
 		if ofAddress(item.Ref) {
 			rows = append(rows, "v2 item "+item.Ref)
 		}
@@ -1091,7 +1079,7 @@ func TestTheDecisionsReadsLeaveOutADeletedDocumentsDecisions(t *testing.T) {
 	requireLeftOutWhileDeleted(t, handler, database, issue.Key, document, ref, func() {
 		apitest.RequireDeletedAnswer(t, "PUT "+keep+" for the deleted "+choices.Name,
 			apitest.DispatchRequest(t, handler, http.MethodPut, keep, map[string]any{"state": "kept", "text_sha256": walkDigest}, "alice"))
-	}, "v1 entry "+decision, "v1 reading "+reading+" of "+decision, "v1 decision "+address, "v2 item "+address)
+	}, "v1 entry "+decision, "v1 reading "+reading+" of "+decision, "v2 item "+address)
 }
 
 func TestTheDecisionsReadsLeaveOutAReadingOfADeletedDocument(t *testing.T) {
@@ -1129,7 +1117,7 @@ func TestTheDecisionsReadsLeaveOutAShapedLinkIntoADeletedDocument(t *testing.T) 
 		if view := testserver.ReadIssueDecisions(t, handler, issue.Key); !slices.ContainsFunc(view.Entries, func(entry nodes.DecisionEntryForTest) bool { return entry.Node.ID == decision }) {
 			t.Errorf("while target.md is deleted the Decisions read holds no entry of the decision %s, whose own document stands: %#v", decision, view.Entries)
 		}
-	}, "v1 shaped "+shaped+" of "+decision, "v1 decision link "+shaped+" of "+address, "v2 item link "+shaped+" of "+address)
+	}, "v1 shaped "+shaped+" of "+decision, "v2 item link "+shaped+" of "+address)
 }
 
 func TestTheV2KeepTakesALiveDecisionOverADeletedOneOfTheSameBlock(t *testing.T) {

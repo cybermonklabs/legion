@@ -93,6 +93,26 @@ func (f parentApprovalFixture) Child(t *testing.T, serves string) model.Issue {
 	})
 }
 
+func (f parentApprovalFixture) ChildWithAQuestion(t *testing.T, question string) (child model.Issue, askID string) {
+	t.Helper()
+	child = f.Child(t, f.ParentRequirementRef())
+	requirement := fmt.Sprintf(":::requirement{#read-title}\nRead the title of an archive entry. [Parent requirement](%s)\n:::\n", f.ParentRequirementRef())
+	apitest.UploadDocument(t, f.Rig.Handler, "/api/v1/issues/"+child.Key, "spec.md", requirement+"\n"+question)
+	AwaitSettled(t, f.Rig.Database, child.PrimaryArtifactID)
+	opened := apitest.DecodeBody[[]model.Ask](t, apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/issues/"+child.Key+"/asks", nil, "alice"))
+	if len(opened) != 1 {
+		t.Fatalf("the asks of %s are %+v, want the one that its spec holds", child.Key, opened)
+	}
+	return child, opened[0].ID
+}
+
+func (f parentApprovalFixture) ApproveSpec(t *testing.T, child string, version int) {
+	t.Helper()
+	apitest.RequireTaken(t, "parent approves the spec", f.Approve(t, child, apitest.ParentApprovalOwnerToken, map[string]any{
+		"spec_version": version, "divides": map[string]string{"read-title": f.ParentRequirementRef()},
+	}), http.StatusCreated)
+}
+
 func (f parentApprovalFixture) ChildWithParentApprovals(t *testing.T) (model.Issue, apitest.UploadedArtifact) {
 	t.Helper()
 	child := f.Child(t, f.ParentRequirementRef())

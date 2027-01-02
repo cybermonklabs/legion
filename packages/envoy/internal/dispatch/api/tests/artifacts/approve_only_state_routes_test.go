@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -18,16 +17,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func decisionAtBlock(t *testing.T, view nodes.IssueDecisionsForTest, block string) displaymodel.Decision {
+func decisionAtBlock(t *testing.T, rows []displaymodel.Decision, block string) displaymodel.Decision {
 	t.Helper()
-	blocks := make([]string, 0, len(view.Decisions))
-	for _, decision := range view.Decisions {
+	blocks := make([]string, 0, len(rows))
+	for _, decision := range rows {
 		if decision.BlockID == block {
 			return decision
 		}
 		blocks = append(blocks, decision.BlockID)
 	}
-	t.Fatalf("no decision at block %q; the view holds %v", block, blocks)
+	t.Fatalf("no decision at block %q; the read holds %v", block, blocks)
 	return displaymodel.Decision{}
 }
 
@@ -51,7 +50,7 @@ func TestAnApproveOnlyTokenKeepsADecisionOnBothVersions(t *testing.T) {
 		{testserver.ApproveV2, "keep-v2"},
 	} {
 		t.Run(version.Prefix, func(t *testing.T) {
-			decision := decisionAtBlock(t, testserver.ReadIssueDecisions(t, rig.Handler, issue.Key), version.block)
+			decision := decisionAtBlock(t, testserver.ReadDecidedRows(t, rig.Handler, issue.Key), version.block)
 			if decision.Kept != nil || !decision.WaitingReview {
 				t.Fatalf("the decision before the keep = %#v; want it waiting for review and kept by nobody", decision)
 			}
@@ -70,7 +69,7 @@ func TestAnApproveOnlyTokenKeepsADecisionOnBothVersions(t *testing.T) {
 			if keep := apitest.DecodeBody[model.DecisionKeep](t, response); keep.BlockID != decision.BlockID || keep.KeptBy != apitest.BrokerTestPerson {
 				t.Fatalf("the keep = %#v; want %s kept by %s", keep, decision.BlockID, apitest.BrokerTestPerson)
 			}
-			after := decisionAtBlock(t, testserver.ReadIssueDecisions(t, rig.Handler, issue.Key), version.block)
+			after := decisionAtBlock(t, testserver.ReadDecidedRows(t, rig.Handler, issue.Key), version.block)
 			if after.Kept == nil || after.WaitingReview {
 				t.Fatalf("the decision after the keep = %#v; want it kept and waiting for no review", after)
 			}

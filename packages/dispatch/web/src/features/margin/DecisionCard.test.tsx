@@ -377,8 +377,6 @@ test("Keep on one copy settles the other", async () => {
     key: "CORE-1",
   } as unknown as IssueDetails);
   client.setQueryData<IssueDecisions>(["decisions", "CORE-1"], {
-    decisions: [],
-    document: null,
     entries: [item({}).decision],
     open_questions: [],
   });
@@ -436,8 +434,6 @@ for (const action of [
       key: "CORE-1",
     } as unknown as IssueDetails);
     const initial: IssueDecisions = {
-      decisions: [],
-      document: null,
       entries: [item({}).decision],
       open_questions: [],
     };
@@ -559,8 +555,6 @@ function marginDecisions(reread: Promise<IssueDecisions>) {
     key: "CORE-1",
   } as unknown as IssueDetails);
   client.setQueryData<IssueDecisions>(["decisions", "CORE-1"], {
-    decisions: [],
-    document: null,
     entries: [item({}).decision],
     open_questions: [],
   });
@@ -605,8 +599,6 @@ function keptDecisions(): IssueDecisions {
     kept_by: "alice",
   };
   return {
-    decisions: [],
-    document: null,
     entries: [item({ kept, waiting_review: false }).decision],
     open_questions: [],
   };
@@ -674,8 +666,6 @@ test("offline, a Keep that lands with no answer stays held until the decisions r
     key: "CORE-1",
   } as unknown as IssueDetails);
   const initial: IssueDecisions = {
-    decisions: [],
-    document: null,
     entries: [item({}).decision],
     open_questions: [],
   };

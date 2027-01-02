@@ -196,8 +196,6 @@ beforeEach(() => {
       version: null,
     })),
     getIssueDecisions: spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
-      document: null,
       entries: [],
       open_questions: [],
     }),

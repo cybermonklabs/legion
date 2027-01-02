@@ -190,6 +190,20 @@ func (l *Ledger) PendingAsk(id string) (refs.PendingBlockAsk, bool) {
 	return l.Asks.PendingAsk(id)
 }
 
+func (l *Ledger) PendingCopies(artifactID string) map[string]string {
+	if l == nil {
+		return nil
+	}
+	return l.copies[artifactID]
+}
+
+func (l *Ledger) holdCopies(artifactID string, copiedFrom map[string]string) {
+	if l.copies == nil {
+		l.copies = make(map[string]map[string]string, 1)
+	}
+	l.copies[artifactID] = copiedFrom
+}
+
 func pendingArtifact(ctx context.Context, artifactID string) (refs.DocumentAddress, bool) {
 	ledger := ledgerFrom(ctx)
 	if ledger == nil {

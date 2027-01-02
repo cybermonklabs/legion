@@ -144,11 +144,21 @@ func (st *settlement) storeReading() {
 func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 	s, room, tx := st.service, st.room, st.tx
 	markdown, offsets := st.staged.rendered.markdown, st.staged.rendered.offsets
+	st.ledger.holdCopies(room, st.reconciliation.copiedFrom)
 	contentChanged, err := contentChangedSinceVersion(ctx, tx, room, st.latest.docUpdateVersion)
 	if err != nil {
 		return false, err
 	}
-	versioning := contentChanged && !st.latest.holds(markdown)
+	versioning := contentChanged
+	if contentChanged {
+		versioning = !st.latest.holds(markdown)
+	}
+	// kept for one release: stored-ask-state
+	if contentChanged && !versioning {
+		if versioning, err = st.latest.rendering().owesAskState(ctx, tx, room, markdown); err != nil {
+			return false, err
+		}
+	}
 	if versioning && st.owner.Retired {
 		s.log().Warn("dispatch: settlement stores the updates of a retired document and writes no version of it",
 			"room", room, "latest_version", st.latest.Number)
@@ -265,7 +275,10 @@ func (st *settlement) indexCitedQuestions(ctx context.Context, markdown string, 
 	if written != nil {
 		version = &written.version
 	} else {
-		if st.latest.Number == 0 || !st.latest.holds(markdown) {
+		if st.latest.Number == 0 {
+			return nil, false, nil
+		}
+		if !st.latest.holds(markdown) {
 			return nil, false, nil
 		}
 		if err := oweDocumentIndex(ctx, st.tx, st.room, s.markingRule); err != nil {

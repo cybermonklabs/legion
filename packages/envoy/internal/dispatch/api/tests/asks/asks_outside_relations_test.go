@@ -90,7 +90,7 @@ func TestEachWriteStatesItsRelationsInTheGraph(t *testing.T) {
 			t.Helper()
 			block(t, issue)
 			insert(t, issue, "day", "Which day?")
-			apitest.SetLiveBlockAttributes(t, rig.documents, issue.Spec, "way", map[string]any{"state": "answered", "answered_by": "mallory"})
+			apitest.SetLiveBlockAttributes(t, rig.documents, issue.Spec, "way", map[string]any{"invalid": "Mallory says so."})
 			rig.Settle(t, issue.Spec)
 			var repairedFirst bool
 			if err := rig.database.Pool.QueryRow(t.Context(), `

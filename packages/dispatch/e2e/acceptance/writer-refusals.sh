@@ -897,10 +897,8 @@ check_ask_closed() {
     row_fail_http "$row"
     return 1
   fi
-  local md
-  md="$(jq -r '.markdown // ""' "$work/body")"
-  if [[ "$md" != *'state="resolved"'* ]]; then
-    row_fail "$row" "$status" "ASSERT_TEXT" "document ask block lacks state=\"resolved\""
+  if ! jq -e '[.asks[]? | select(.state == "resolved")] | length > 0' "$work/body" >/dev/null; then
+    row_fail "$row" "$status" "ASSERT_TEXT" "the text answer names no resolved ask"
     return 1
   fi
   return 0

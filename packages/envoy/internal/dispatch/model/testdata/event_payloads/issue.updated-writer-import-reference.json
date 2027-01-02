@@ -78,7 +78,6 @@
     "primary_artifact_id": "44444444-4444-4444-8444-444444444444",
     "verification_artifact_id": "99999999-9999-4999-8999-999999999999",
     "plan_artifact_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-    "decisions_artifact_id": "",
     "last_seq": 14,
     "rank_revision": 7,
     "changed": ["opening_github_reference"],

@@ -11,7 +11,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -215,7 +214,7 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 		if err != nil {
 			return out, err
 		}
-		return out, refuseOptionMovedOutOfOpenAsk(tree.node, out, op.Block)
+		return out, tree.refuseOptionMovedOutOfOpenAsk(out, op.Block)
 	case "retype":
 		if op.Block == "" {
 			return nil, invalidOp("block")
@@ -257,14 +256,19 @@ func blockValuesOf(attributes model.EditAttributes) (pmdoc.BlockValues, error) {
 	return values, nil
 }
 
-func refuseOptionMovedOutOfOpenAsk(before, after *pmdoc.Node, id string) error {
-	ask := openAskHolding(before, id)
+func (t *batchTree) refuseOptionMovedOutOfOpenAsk(after *pmdoc.Node, id string) error {
+	ask := optionOwner(t.node, id)
 	if ask == nil {
 		return nil
 	}
 	askID := ask.ID()
 	if owner := optionOwner(after, id); owner != nil && owner.ID() == askID && owner.Type == ask.Type && keepsDirectOptions(ask, owner) {
 		return nil
+	}
+	if t.askIsOpen != nil {
+		if open, err := t.askIsOpen(ask); err != nil || !open {
+			return err
+		}
 	}
 	return &ErrInvalidOp{Field: "block", Reason: fmt.Sprintf(
 		"block %q is an option of the open ask %q, and moving it out of the ask would take it from the options a person answers from; move it within the ask's options, or edit the ask's options with dispatch edit-ask",
@@ -295,17 +299,6 @@ func directOptions(block *pmdoc.Node) []string {
 		}
 	}
 	return ids
-}
-
-func openAskHolding(tree *pmdoc.Node, id string) *pmdoc.Node {
-	owner := optionOwner(tree, id)
-	if owner == nil {
-		return nil
-	}
-	if state, _ := pmdoc.AskOf(owner).State(); state != "" && state != asks.StateOpen {
-		return nil
-	}
-	return owner
 }
 
 func optionOwner(tree *pmdoc.Node, id string) *pmdoc.Node {

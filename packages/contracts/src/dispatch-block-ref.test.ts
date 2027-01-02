@@ -2,7 +2,6 @@ import { expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
 import {
-  askOpenerAttributes,
   askOpenerBlockId,
   askOpenerLines,
   askOpeners,
@@ -312,73 +311,4 @@ test("askOpenerBlockId reads back each id as the renderer writes it, and no othe
   for (const line of [':::ask{id="a"}', ":::ask{#a.b}", ":::ask{#}", ':::ask{state="open" #a}']) {
     expect(askOpenerBlockId(line)).toBeUndefined();
   }
-});
-
-test.each([
-  { name: "a hexadecimal quote", written: "a&#x22;b", read: 'a"b' },
-  { name: "a hexadecimal line feed", written: "a&#xA;b", read: "a\nb" },
-  { name: "a hexadecimal carriage return", written: "a&#xD;b", read: "a\rb" },
-  { name: "an upper-case hexadecimal marker", written: "&#X41;&#x61;", read: "Aa" },
-  { name: "a decimal quote", written: "a&#34;b", read: 'a"b' },
-  { name: "a decimal letter", written: "&#65;&#66;", read: "AB" },
-  { name: "an astral character", written: "&#x1F4CA;&#128202;", read: "\u{1F4CA}\u{1F4CA}" },
-  { name: "an ampersand", written: "R&amp;D", read: "R&D" },
-  { name: "a greater-than sign", written: "a&gt;b", read: "a>b" },
-  { name: "a less-than sign", written: "a&lt;b", read: "a<b" },
-  { name: "a named quote", written: "a&quot;b", read: 'a"b' },
-  { name: "a named apostrophe", written: "it&apos;s", read: "it's" },
-  { name: "an ampersand that starts a numeric reference", written: "&amp;#x22;", read: "&#x22;" },
-  { name: "an ampersand that starts a named reference", written: "&amp;amp;", read: "&amp;" },
-  { name: "a named reference this reader does not know", written: "a&nbsp;b", read: "a&nbsp;b" },
-  {
-    name: "a name that is a property of every object",
-    written: "&constructor;",
-    read: "&constructor;",
-  },
-  { name: "a reference with no semicolon", written: "a&amp b &#x22 c", read: "a&amp b &#x22 c" },
-  { name: "a bare ampersand", written: "a & b", read: "a & b" },
-  { name: "zero", written: "a&#0;b&#x0;c", read: "a\uFFFDb\uFFFDc" },
-  { name: "a surrogate", written: "&#xD800;&#57343;", read: "\uFFFD\uFFFD" },
-  { name: "a code point past U+10FFFF", written: "&#x110000;&#99999999999;", read: "\uFFFD\uFFFD" },
-])("askOpenerAttributes reads $name in a value", ({ written, read }) => {
-  expect(askOpenerAttributes(`:::ask{#a answer="${written}"}`)?.answer).toBe(read);
-});
-
-test("askOpenerAttributes reads every quoted attribute of an opener, whatever its id's spelling", () => {
-  const ask = askOpenerAttributes(
-    ':::ask{#q state="answered" answered_by="bob" answered_at="2026-11-18T12:05:00Z" selected="[&#x22;REST&#x22;]" answer="Plain &#x22;HTTP&#x22;.&#xA;Next." copied_from="c-1" copied_from_document="CORE-1/spec"}'
-  );
-  expect(ask).toEqual({
-    block_id: "q",
-    state: "answered",
-    answered_by: "bob",
-    answered_at: "2026-11-18T12:05:00Z",
-    selected: ["REST"],
-    answer: 'Plain "HTTP".\nNext.',
-    copied_from: "c-1",
-    copied_from_document: "CORE-1/spec",
-  });
-  expect(askOpenerAttributes(':::ask{id="a&#xA;b" state="open"}')).toEqual({
-    block_id: "a\nb",
-    state: "open",
-  });
-});
-
-test("askOpenerAttributes reads a name written twice as its last value, and no attribute off a line with no braces", () => {
-  expect(askOpenerAttributes(':::ask{#a state="open" state="answered"}')?.state).toBe("answered");
-  expect(askOpenerAttributes(':::ask state="open"')).toBeUndefined();
-  expect(askOpenerAttributes("")).toBeUndefined();
-  expect(askOpenerAttributes(':::ask{#a __proto__="x" constructor="y"}')).toEqual({
-    block_id: "a",
-  });
-  expect(Object.hasOwn(askOpenerAttributes(':::ask{#a state="open"}') ?? {}, "constructor")).toBe(
-    false
-  );
-});
-
-test("askOpenerAttributes reads a state only where it is open, answered or resolved", () => {
-  for (const state of ["open", "answered", "resolved"] as const) {
-    expect(askOpenerAttributes(`:::ask{#a state="${state}"}`)).toEqual({ block_id: "a", state });
-  }
-  expect(askOpenerAttributes(':::ask{#a state="bogus"}')).toEqual({ block_id: "a" });
 });

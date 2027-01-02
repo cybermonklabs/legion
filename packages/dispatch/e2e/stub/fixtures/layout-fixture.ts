@@ -126,7 +126,6 @@ function openedIssue(given: LayoutInput, issueKey: string, world: World) {
     components: { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },
     created_at: world.at,
     created_by: author(world),
-    decisions_artifact_id: "",
     due_date: null,
     external_links: [],
     key: issueKey,

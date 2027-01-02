@@ -45,7 +45,6 @@ const ISSUE = {
   },
   created_at: "2026-11-16T08:00:00Z",
   created_by: { id: "alice", kind: "user" as const },
-  decisions_artifact_id: "",
   design_gates: [],
   due_date: null,
   external_links: [],

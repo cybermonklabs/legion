@@ -5,14 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -27,13 +25,9 @@ import (
 )
 
 type issueDecisions struct {
-	Entries []decisionEntry `json:"entries"`
-	// kept for one release: compat-objects
-	Document      *string                    `json:"document"`
+	Entries       []decisionEntry            `json:"entries"`
 	OpenQuestions []displaymodel.IssueAskRow `json:"open_questions"`
-	// kept for one release: compat-objects
-	Decisions []displaymodel.Decision `json:"decisions"`
-	IndexOwed *displaymodel.IndexOwed `json:"index_owed,omitempty"`
+	IndexOwed     *displaymodel.IndexOwed    `json:"index_owed,omitempty"`
 }
 
 // decisionsIndexOwedSQL answers the documents of an issue that can hold a question or a decision and whose newest
@@ -79,7 +73,7 @@ func (s *Server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if answer.Entries, answer.Decisions, err = s.DecisionEntries(r.Context(), who, key, reader); err != nil {
+	if answer.Entries, err = s.DecisionEntries(r.Context(), who, key, reader); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -94,11 +88,6 @@ func (s *Server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// kept for one release: compat-objects
-	if answer.Document, err = s.StandingDecisionsDocument(r.Context(), key); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	reader.Resolve()
 	routing.WriteJSON(w, http.StatusOK, answer)
 }
@@ -110,16 +99,16 @@ func (s *Server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, w
 		return
 	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	entries, _, err := s.SpecMarkDecisions(r.Context(), who, key, reader)
+	entries, err := s.SpecMarkDecisions(r.Context(), who, key, reader)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	reader.Resolve()
-	routing.WriteJSON(w, http.StatusOK, issueDecisions{Entries: entries, Decisions: []displaymodel.Decision{}, OpenQuestions: []displaymodel.IssueAskRow{}, IndexOwed: owed})
+	routing.WriteJSON(w, http.StatusOK, issueDecisions{Entries: entries, OpenQuestions: []displaymodel.IssueAskRow{}, IndexOwed: owed})
 }
 
-func (s *Server) SpecMarkDecisions(ctx context.Context, who model.Actor, key string, reader *texttrees.Reader) ([]decisionEntry, []displaymodel.Decision, error) {
+func (s *Server) SpecMarkDecisions(ctx context.Context, who model.Actor, key string, reader *texttrees.Reader) ([]decisionEntry, error) {
 	var refKey string
 	err := s.Deps.Store.Pool.QueryRow(ctx, `
 		select a.ref_key from artifacts a
@@ -127,36 +116,12 @@ func (s *Server) SpecMarkDecisions(ctx context.Context, who model.Actor, key str
 		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 	`, key).Scan(&refKey)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return []decisionEntry{}, []displaymodel.Decision{}, nil
+		return []decisionEntry{}, nil
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("read the address of the spec of %s: %w", key, err)
+		return nil, fmt.Errorf("read the address of the spec of %s: %w", key, err)
 	}
 	return s.decisionEntriesForSpec(ctx, who, key, reader, refKey)
-}
-
-// kept for one release: compat-objects
-func (s *Server) StandingDecisionsDocument(ctx context.Context, key string) (*string, error) {
-	var issueKey, session *string
-	var project, slug, kind string
-	var primary bool
-	var deletedAt *time.Time
-	_, atCut := asof.CutFrom(ctx)
-	err := s.Deps.Store.Pool.QueryRow(ctx, `
-		select a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary,
-		       (select d.deleted_at from artifact_deletions d where d.artifact_id = a.id)
-		`+refs.DecisionsDocumentOf("$1", atCut), key).Scan(&issueKey, &project, &session, &slug, &kind, &primary, &deletedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the decisions document of %s: %w", key, err)
-	}
-	if deletedAt != nil {
-		return nil, nil
-	}
-	reference := refs.ArtifactRef(issueKey, project, session, slug, kind, primary)
-	return &reference, nil
 }
 
 func (s *Server) IssueSpecDocument(ctx context.Context, key string) (model.Artifact, bool, error) {

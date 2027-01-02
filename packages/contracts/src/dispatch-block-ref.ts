@@ -1,4 +1,3 @@
-import type { TextAsk } from "./dispatch-api";
 import { directiveNameChar, readAskBlocks, runOf } from "./dispatch-block-reader";
 import { hasControlCharacter } from "./dispatch-href";
 import { referenceTargetFits, utf8Bytes } from "./dispatch-text-rules";
@@ -567,7 +566,9 @@ function directiveAttributes(
   return { attributes, gaps };
 }
 
-export function typedBlockOpeners(markdown: string): { type: string; opener: string }[] {
+export function typedBlockOpeners(
+  markdown: string
+): { type: string; opener: string; line: number }[] {
   const lines = markdown.split("\n").map((line) => line.replace(/\r$/, ""));
   const typedOpener = (text: string) => {
     const opening = typedBlockOpening(text);
@@ -578,7 +579,7 @@ export function typedBlockOpeners(markdown: string): { type: string; opener: str
     wholeText: true,
     bodies: false,
     typedOpener,
-  }).map(({ opener, frame }) => ({ type: frame.type, opener }));
+  }).map(({ line, opener, frame }) => ({ type: frame.type, opener, line }));
 }
 
 export function askOpenerLines(markdown: string): string[] {
@@ -634,51 +635,6 @@ export function askOpenerBlockId(line: string): string | undefined {
   const after = attributes.charAt(end);
   if (after !== " " && after !== "}") return undefined;
   return typedBlockIdAttribute(id) === attributes.slice(0, end) ? id : undefined;
-}
-
-// kept for one release: release-before-text
-export function askOpenerAttributes(line: string): TextAsk | undefined {
-  const end = line.lastIndexOf("}");
-  const start = line.indexOf("ask{");
-  if (end <= start) return undefined;
-  const attributes = line.slice(start + "ask{".length, end);
-  const values = new Map<string, string>();
-  for (const [, name = "", raw = ""] of attributes.matchAll(/([\w-]+)="([^"]*)"/g)) {
-    values.set(name, attributeValue(raw));
-  }
-  const id = askOpenerBlockId(line);
-  if (id === undefined) return undefined;
-  const written = values.get("state");
-  const state: TextAsk["state"] | undefined =
-    written === "open" || written === "answered" || written === "resolved" ? written : undefined;
-  return {
-    block_id: id,
-    ...optional("state", state),
-    ...optional("answered_by", values.get("answered_by")),
-    ...optional("answered_at", values.get("answered_at")),
-    ...optional("selected", selectionOf(values.get("selected"))),
-    ...optional("answer", values.get("answer")),
-    ...optional("copied_from", values.get("copied_from")),
-    ...optional("copied_from_document", values.get("copied_from_document")),
-  };
-}
-
-// kept for one release: release-before-text
-function optional<K extends string, V>(name: K, value: V | undefined): { [key in K]?: V } {
-  return value === undefined ? {} : ({ [name]: value } as { [key in K]?: V });
-}
-
-// kept for one release: release-before-text
-function selectionOf(value: string | undefined): string[] | undefined {
-  if (value === undefined) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(value);
-    return Array.isArray(parsed) && parsed.every((item) => typeof item === "string")
-      ? parsed
-      : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 export function askOpeners(openers: readonly string[], blockId: string): string[] {

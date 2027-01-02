@@ -442,15 +442,14 @@ const issueRowColumnsAfterPriority = `,
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
 		       `
 
-var issueRowColumnsAfterDecisions = `), ''), -- kept for one release: compat-objects
+var issueRowColumnsAfterPlan = `,
 		       i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, ` + IssueClaimColumns + `,
 		       `
 
 func IssueRowColumns(parent, priority string, atCut bool) string {
 	return issueRowColumnsBeforeParent + parent + issueRowColumnsAfterParent + priority + issueRowColumnsAfterPriority +
 		issueRowRoleDocument(model.ArtifactRoleVerification, atCut) + `,
-		       ` + issueRowRoleDocument(model.ArtifactRolePlan, atCut) + `,
-		       coalesce((select a.id::text ` + refs.DecisionsDocumentOf("i.key", atCut) + issueRowColumnsAfterDecisions
+		       ` + issueRowRoleDocument(model.ArtifactRolePlan, atCut) + issueRowColumnsAfterPlan
 }
 
 func issueRowRoleDocument(role string, atCut bool) string {
@@ -494,7 +493,7 @@ func ScanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	targets = append(targets, &issue.ResolvedPriority, &issue.PriorityFrom)
 	targets = append(targets,
 		&issue.Assignee, &issue.Route, &createdBy, &issue.CreatedAt, &issue.UpdatedAt, &issue.ClosedAt,
-		&issue.PrimaryArtifactID, &issue.VerificationArtifactID, &issue.PlanArtifactID, &issue.DecisionsArtifactID, &issue.LastSeq, &issue.RankRevision,
+		&issue.PrimaryArtifactID, &issue.VerificationArtifactID, &issue.PlanArtifactID, &issue.LastSeq, &issue.RankRevision,
 	)
 	targets = append(targets, claim.Targets()...)
 	targets = append(targets, progress.Targets()...)

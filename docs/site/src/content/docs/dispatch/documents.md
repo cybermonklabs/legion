@@ -324,11 +324,10 @@ An ask block is a question written into the document itself, at the end of the s
 about. It shows as a card with its urgency and the word **Decision**, and its options as rows you
 can pick. It is an ask like any other: it appears in your Inbox too, and an answer or **Ask back**
 made in either place shows in both. Your answer is kept on the ask, not in the document's text:
-no version of the document holds your words or the options you chose. Answering, resolving or
-declining the ask, or closing or reopening its issue, writes one version of the document. When the
-answer, resolve, decline, close or reopen is that version's whole change, the version changes only
-the ask block's `state` and, where the ask is answered, `answered_by` and `answered_at`. The block
-of an open ask holds no `state`.
+no version of the document holds your words or the options you chose. Whether the ask is open,
+answered or resolved is kept on the ask too, and the page reads it there. Dispatch can copy it to the
+opening line of the ask block, as `state`, `answered_by` and `answered_at`. Such a copy changes no
+word of the document, and Dispatch never reports it as a change of the document.
 
 [Rewrite](/legion/dispatch/inbox-and-asks/#rewrite) saves changes to an ask block in the document.
 If the block already matches the rewrite, Dispatch saves the pending edits it used.
@@ -389,8 +388,7 @@ An approval stands at the version it names. Dispatch carries it forward to a lat
 that version restores the approved text or when every change since that version is one of these:
 
 - An answer to an ask block that version holds, or the block's resolve or decline, whoever gave it.
-  Such a change writes one version, which changes only the block's `state`, who answered and when,
-  never the answer's words.
+  It changes no word of the document.
 - A reading an agent wrote, changed or removed inside a decision or an answered ask.
 - An attribute of an ask block that the server owns, which holds no answer.
 - A check block that gains the mark `subject`, the mark `program`, or both, only where its block at
@@ -401,8 +399,9 @@ that version restores the approved text or when every change since that version 
 - Prose outside the blocks, such as queue instructions, moved to another place with its words
   unchanged. Prose added, removed or reworded is no such change.
 
-A parent architect's approval carries forward only over the last two: a changed `run` or moved
-prose. Editing only execution instructions needs no new approval.
+A parent architect's approval carries forward only over the first, the third and the last two: an
+answer, an attribute that the server owns, a changed `run` or moved prose. Editing only execution
+instructions needs no new approval.
 
 Dispatch then records an approval in the approver's name at the new version, with a reason that
 begins `Carried forward from the approval of version`. The chip reads `Approved` at that version,

@@ -566,7 +566,7 @@ func TestEditNoticeSweepOfTwoServicesSendsEachNoticeOnce(t *testing.T) {
 
 func answerDecision(t *testing.T, service *Service, artifactID, askID string, person model.Actor) {
 	t.Helper()
-	answeredAt := time.Date(2026, 10, 25, 9, 0, 0, 0, time.UTC)
+	answeredAt := time.Now().UTC()
 	change := asks.Answered(model.AskAnswer{User: person.ID, Selected: []string{"REST"}, At: answeredAt})
 	change.Who, change.At = person, answeredAt
 	settleAskAs(t, service, artifactID, "decision", askID, person, change)

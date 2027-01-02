@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -14,7 +15,7 @@ type QuestionBlock struct {
 }
 
 func QuestionBlocks(markdown string) []QuestionBlock {
-	return scanBlocks(markdown, false).blocks
+	return scanBlocks(markdown, nil).blocks
 }
 
 // AnswerSpan is one byte range of a document's markdown, half-open [Start, End): the value of an
@@ -42,19 +43,44 @@ type AnswerSpan struct {
 // in one. An id the document declares twice writes a range for each of its openers, where
 // QuestionBlocks keeps the first alone: a mention in either opener is the answer's all the same.
 func AnswerAttributeSpans(markdown string) []AnswerSpan {
-	return scanBlocks(markdown, true).answers
+	var spans []AnswerSpan
+	for _, value := range scanBlocks(markdown, func(string) []string { return askAnswerAttributes[:] }).values {
+		if value.Start < value.End {
+			spans = append(spans, value.AnswerSpan)
+		}
+	}
+	return spans
 }
 
-// scanBlocks reads markdown's blocks line by line, as QuestionBlocks describes, and answers the
-// scan it leaves: the question blocks it found always, and the ranges of the answer attributes
-// of every ask opener where answers (AnswerAttributeSpans), which costs the scan the byte offset
-// of each line and a map per opener and is paid by that reader alone. The offsets count the byte
-// order mark the scan reads past.
-func scanBlocks(markdown string, answers bool) *blockScan {
+// WithoutAskState is markdown, a document as a build of Dispatch writes it, with the attributes that Dispatch itself
+// writes (ServerAttributesInMarkdown) left out of the opening line of each ask block. A line in a code block that only
+// looks like one stays as it is.
+func WithoutAskState(markdown string) string {
+	if !HoldsWaitingOpener(markdown) {
+		return markdown
+	}
+	var bare strings.Builder
+	kept := 0
+	for _, value := range scanBlocks(markdown, ServerAttributesInMarkdown).values {
+		opening := " " + value.name + `="`
+		if !strings.HasSuffix(markdown[kept:value.Start], opening) || !strings.HasPrefix(markdown[value.End:], `"`) {
+			continue
+		}
+		bare.WriteString(markdown[kept : value.Start-len(opening)])
+		kept = value.End + len(`"`)
+	}
+	if kept == 0 {
+		return markdown
+	}
+	bare.WriteString(markdown[kept:])
+	return bare.String()
+}
+
+func scanBlocks(markdown string, valuesOf func(typeName string) []string) *blockScan {
 	unmarked, mark := text.WithoutLeadingMark(markdown)
 	lines := strings.Split(unmarked, "\n")
 	var starts []int
-	if answers {
+	if valuesOf != nil {
 		starts = make([]int, len(lines))
 		at := mark
 		for index, line := range lines {
@@ -72,9 +98,9 @@ func scanBlocks(markdown string, answers bool) *blockScan {
 		blocks:              []QuestionBlock{},
 		seen:                map[string]struct{}{},
 		waitingTypes:        active.Load().waitingTypes,
-		readAnswers:         answers,
+		valuesOf:            valuesOf,
 	}
-	if answers {
+	if valuesOf != nil {
 		scan.starts = starts[start:]
 	}
 	document := &scanBlock{kind: scanDocument}
@@ -104,9 +130,6 @@ func frontMatterFence(line string) bool {
 }
 
 type blockScan struct {
-	// lines is the markdown's lines past its front matter, and index the one being read. starts
-	// is the byte offset of each of them in the markdown, which only a scan that records the
-	// answer attributes' ranges holds (scanBlocks).
 	lines                             []string
 	starts                            []int
 	index                             int
@@ -116,10 +139,13 @@ type blockScan struct {
 	blocks                            []QuestionBlock
 	seen                              map[string]struct{}
 	waitingTypes                      map[string]bool
-	// readAnswers is that this scan records the byte range of each answer attribute of an ask
-	// opener (AnswerAttributeSpans), and answers those ranges, in line order.
-	readAnswers bool
-	answers     []AnswerSpan
+	valuesOf                          func(typeName string) []string
+	values                            []attributeValue
+}
+
+type attributeValue struct {
+	name string
+	AnswerSpan
 }
 
 type scanKind uint8
@@ -487,7 +513,7 @@ func (scan *blockScan) openDirective(parent *scanBlock, line *scanLine, width in
 		return nil, false
 	}
 	var spans map[string][2]int
-	if scan.readAnswers {
+	if scan.valuesOf != nil {
 		spans = map[string][2]int{}
 	}
 	name, attrs, ok := text.ParseDirectiveOpen(written, spans)
@@ -499,7 +525,7 @@ func (scan *blockScan) openDirective(parent *scanBlock, line *scanLine, width in
 	}
 	if scan.waitingTypes[name] {
 		scan.record(attrs)
-		scan.recordAnswerSpans(line, len(line.text)-len(written), spans)
+		scan.recordValues(name, len(line.text)-len(written), spans)
 	}
 	line.takeAll()
 	typed := scan.block(scanTyped, parent)
@@ -532,29 +558,17 @@ func (scan *blockScan) record(attrs BlockValues) {
 // (AnswerAttributeSpans).
 var askAnswerAttributes = [...]string{"selected", "answer"}
 
-// recordAnswerSpans records the byte range in the markdown of each answer attribute of the ask
-// opener the scan just read: spans holds each value's range in the line as the parser passed it,
-// at is where that text starts in the line, and the line's own offset is the scan's
-// (blockScan.starts). An empty value writes nothing, no mention falling in a range of no bytes.
-// The ranges of one line go in byte order, so the whole list is in byte order, as a reader that
-// searches it beside a body's mentions needs.
-func (scan *blockScan) recordAnswerSpans(line *scanLine, at int, spans map[string][2]int) {
-	if !scan.readAnswers {
+func (scan *blockScan) recordValues(typeName string, at int, spans map[string][2]int) {
+	if scan.valuesOf == nil {
 		return
 	}
-	found := make([]AnswerSpan, 0, len(askAnswerAttributes))
-	start := scan.starts[scan.index] + at
-	for _, attribute := range askAnswerAttributes {
-		span, held := spans[attribute]
-		if !held || span[0] == span[1] {
-			continue
+	first, start := len(scan.values), scan.starts[scan.index]+at
+	for _, name := range scan.valuesOf(typeName) {
+		if span, held := spans[name]; held {
+			scan.values = append(scan.values, attributeValue{name: name, AnswerSpan: AnswerSpan{Start: start + span[0], End: start + span[1]}})
 		}
-		found = append(found, AnswerSpan{Start: start + span[0], End: start + span[1]})
 	}
-	if len(found) == 2 && found[0].Start > found[1].Start {
-		found[0], found[1] = found[1], found[0]
-	}
-	scan.answers = append(scan.answers, found...)
+	slices.SortFunc(scan.values[first:], func(a, b attributeValue) int { return a.Start - b.Start })
 }
 
 func (scan *blockScan) interruptsOpenBlock(parent *scanBlock) bool {

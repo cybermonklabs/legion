@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asks/askstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -121,7 +122,13 @@ func TestHeldVersionBlocksMatchesEveryBlockOfAVersionBehindOnlyInAskStates(t *te
 		if err := store.LockOwner(ctx, tx, store.IssueOwner("CORE-1")); err != nil {
 			return fmt.Errorf("lock the issue: %w", err)
 		}
-		return service.WriteIssueAskStates(ctx, "CORE-1", []asks.Ask{withdrawnAsk(region, closer)}, closer, &LateStates{}, CopiesNow)
+		withdrawn := withdrawnAsk(region, closer)
+		change := asks.Resolved(*withdrawn.Resolution)
+		change.Who, change.At = closer, withdrawn.Resolution.At
+		if _, err := askstest.SettleAtOnce(ctx, tx, region.ID, change); err != nil {
+			return err
+		}
+		return service.WriteIssueAskStates(ctx, "CORE-1", []asks.Ask{withdrawn}, closer, &LateStates{}, CopiesNow)
 	}); err != nil {
 		t.Fatalf("write the closed issue's ask states: %v", err)
 	}
@@ -135,24 +142,11 @@ func TestHeldVersionBlocksMatchesEveryBlockOfAVersionBehindOnlyInAskStates(t *te
 	}
 
 	markdown, blocks := heldBlocksOf(t, service, spec)
-	if len(blocks) == 0 || len(blocks) != len(liveBlocks) {
-		t.Fatalf("the version's blocks %#v, want one under each of the live document's %#v", blocks, liveBlocks)
+	sameBlock := func(block pmdoc.BlockOffset, live model.ArtifactBlock) bool {
+		return block.ID == live.ID && block.Type == live.Type && block.From == live.From && block.To == live.To
 	}
-	liveIDs := make(map[string]bool, len(liveBlocks))
-	for _, block := range liveBlocks {
-		liveIDs[block.ID] = true
-	}
-	var held string
-	for _, block := range blocks {
-		if !liveIDs[block.ID] {
-			t.Fatalf("the version's block %s is under no live block's id: %#v", block.ID, liveBlocks)
-		}
-		if block.ID == "region" {
-			held = markdown[block.From:block.To]
-		}
-	}
-	if !strings.Contains(held, "Which region?") || strings.Contains(held, `state="resolved"`) {
-		t.Fatalf("the ask block holds %q, want version 1's text of it, with no resolved state", held)
+	if markdown != live || !slices.EqualFunc(blocks, liveBlocks, sameBlock) {
+		t.Fatalf("the version's blocks %#v are cut from\n%s\nwant the live document's %#v of\n%s\nsince version 1 holds a text that differs from its own in the state alone", blocks, markdown, liveBlocks, live)
 	}
 }
 

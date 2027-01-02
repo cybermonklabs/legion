@@ -103,6 +103,7 @@ func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
 	}
 	issueRLSConfinement(t, builds.database, project, other, root, otherIssue)
 
+	removed := []string{"decisions_artifact_id"}
 	for _, path := range []string{
 		"/api/v1/issues?project=" + project,
 		"/api/v2/issues?project=" + project,
@@ -117,7 +118,7 @@ func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
 		"/api/v1/issues/" + root + "/summary",
 		"/api/v2/issues/" + root + "/tree",
 	} {
-		issueRLSSameAnswer(t, previous, current, http.MethodGet, path, "", asUser(dispatchTestLogin), nil)
+		issueRLSSameAnswer(t, previous, current, http.MethodGet, path, "", asUser(dispatchTestLogin), removed)
 	}
 
 	previous.call(t, http.MethodPatch, "/api/v1/issues/"+otherIssue, jsonBody(t, map[string]any{"blocked_by": []string{root}}), http.StatusOK)

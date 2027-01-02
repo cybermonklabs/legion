@@ -18,7 +18,7 @@ export function useChangeSend({
   quote,
   send,
 }: {
-  decision: Pick<DecisionEntry, "document" | "ref" | "text" | "text_tree">;
+  decision: Pick<DecisionEntry, "document" | "text" | "text_tree">;
   documentId: string;
   queryClient: QueryClient;
   quote: string | undefined;

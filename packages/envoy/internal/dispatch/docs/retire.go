@@ -94,22 +94,25 @@ func retireDocument(ctx context.Context, tx pgx.Tx, broker *events.Broker, artif
 	if err != nil {
 		return Retirement{}, err
 	}
-	var versionsThrough int64
-	if err := tx.QueryRow(ctx, insertArtifactRetirement, artifactID).Scan(&versionsThrough); err != nil {
+	if _, err := tx.Exec(ctx, `insert into artifact_retirements (artifact_id, retired_at, last_retired_at) values ($1, now(), now())`, artifactID); err != nil {
 		return Retirement{}, fmt.Errorf("retire the document: %w", err)
 	}
 	queueFor(ctx, tx).forgetHeldOwner(artifactID)
 	if _, err := tx.Exec(ctx, `update artifacts set role = null where id = $1`, artifactID); err != nil {
 		return Retirement{}, fmt.Errorf("clear the retired document's role: %w", err)
 	}
-	superseded, err := standingApproval(ctx, tx, artifactID)
+	latest, err := versions.NewestNumber(ctx, tx, artifactID)
+	if err != nil {
+		return Retirement{}, fmt.Errorf("read the latest version of the document to retire: %w", err)
+	}
+	superseded, err := standingApproval(ctx, tx, artifactID, latest)
 	if err != nil {
 		return Retirement{}, err
 	}
 	event, err := broker.Append(ctx, tx, documentOwnerEvent(model.DocumentRetired, owner, artifactID, actor,
 		model.DocumentRetiredEventPayload{
 			ArtifactID: artifactID, RefKey: refKey, Name: owner.Name, Role: role, Reason: reason,
-			SupersededApproval: superseded, VersionsThrough: versionsThrough,
+			SupersededApproval: superseded, VersionsThrough: int64(latest),
 		}))
 	if err != nil {
 		return Retirement{}, fmt.Errorf("append %s: %w", model.DocumentRetiredEventType, err)
@@ -135,19 +138,6 @@ func retiredPreventions(ctx context.Context, tx pgx.Tx, artifactID, refKey strin
 	}
 	return retracted, nil
 }
-
-func retirementUpdateHead(artifact string) string {
-	return `greatest(
-		coalesce((select max(version) from doc_updates where artifact_id = ` + artifact + `), 0),
-		coalesce((select ceiling from doc_checkpoints where artifact_id = ` + artifact + `), 0)
-	)`
-}
-
-var insertArtifactRetirement = `
-	insert into artifact_retirements (artifact_id, retired_at, last_retired_at, updates_through, versions_through)
-	values ($1, now(), now(), ` + retirementUpdateHead("$1") + `,
-		coalesce((select max(number) from artifact_versions where artifact_id = $1), 0))
-	returning versions_through`
 
 func documentRetired(ctx context.Context, q store.Queryer, room string) (bool, error) {
 	var retired bool
@@ -206,17 +196,10 @@ func writeRetiredNode(ctx context.Context, tx pgx.Tx, refKey, project string, se
 	return write, nil
 }
 
-func standingApproval(ctx context.Context, tx pgx.Tx, artifactID string) (*model.SupersededApproval, error) {
+func standingApproval(ctx context.Context, tx pgx.Tx, artifactID string, latest int) (*model.SupersededApproval, error) {
 	approval, err := newestApproval(ctx, tx, artifactID)
-	if err != nil || approval == nil {
+	if err != nil || approval == nil || approval.ApprovedVersion != latest {
 		return nil, err
-	}
-	latest, err := versions.NewestNumber(ctx, tx, artifactID)
-	if err != nil {
-		return nil, fmt.Errorf("read the latest version of the document to retire: %w", err)
-	}
-	if approval.ApprovedVersion != latest {
-		return nil, nil
 	}
 	return approval, nil
 }

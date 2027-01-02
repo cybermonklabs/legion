@@ -129,9 +129,6 @@
         }
       ]
     },
-    "decisions_artifact_id": {
-      "type": "string"
-    },
     "design_gates": {
       "items": {
         "$ref": "#/components/schemas/IssueDesignGate"
@@ -359,7 +356,6 @@
     "primary_artifact_id",
     "verification_artifact_id",
     "plan_artifact_id",
-    "decisions_artifact_id",
     "last_seq"
   ],
   "type": "object"

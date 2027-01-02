@@ -8,7 +8,6 @@ import type {
   CheckBlock,
   CheckResult,
   Comment,
-  Decision,
   DecisionEntry,
   DecisionLink,
   DisplayTree,
@@ -25,6 +24,7 @@ import type {
 import { render, renderHook, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { movedThreads } from "../../__tests__/comment-fixture";
+import type { MadeDecision } from "../decision-card/decision-fixture";
 import { storedReading } from "../decision-card/stored-reading";
 import { askResolutionBadge } from "../refs/actor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -112,7 +112,6 @@ function issueDetails(artifacts: readonly Artifact[]): IssueDetails {
     open_asks: [],
     parent: null,
     plan_artifact_id: "",
-    decisions_artifact_id: "",
     primary_artifact_id: artifacts.find((one) => one.primary)?.id ?? "",
     verification_artifact_id: "",
     priority: null,
@@ -254,7 +253,7 @@ function decision(
   text: string,
   shaped: readonly string[],
   reading?: DisplayTree
-): Decision & { readonly links: NonNullable<Decision["links"]> } {
+): MadeDecision & { readonly links: NonNullable<MadeDecision["links"]> } {
   return {
     asks: [],
     block_id: blockId,
@@ -293,7 +292,7 @@ function decision(
 }
 
 function entryOf(
-  decision: Decision,
+  decision: MadeDecision,
   document: Pick<Artifact, "id" | "ref_key"> = {
     id: "artifact-spec",
     ref_key: "artifact:artifact-spec",
@@ -341,10 +340,8 @@ function entryOf(
   };
 }
 
-function decisions(made: readonly Decision[]): IssueDecisions {
+function decisions(made: readonly MadeDecision[]): IssueDecisions {
   return {
-    decisions: [],
-    document: null,
     entries: made.map((one) => entryOf(one)),
     open_questions: [],
   };
@@ -572,7 +569,7 @@ test("a `from` and a `shaped` that disagree place by `from` and draw the gap", (
 
 test("a requirement linked by the decision its `from` names draws no gap; another decision does", () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
-  const treeOf = (shapers: readonly Decision[]): TreeNode =>
+  const treeOf = (shapers: readonly MadeDecision[]): TreeNode =>
     buildIssueTree({
       coverage: coverage([requirement("r1", "The requirement the first decision made.")]),
       decisions: decisions(shapers),
@@ -757,7 +754,7 @@ test("a chip of a block draws the first line of its reading, and a document's ch
     ref: second,
     ...(tree === undefined ? {} : { text_tree: tree }),
   });
-  const tied: Decision = {
+  const tied: MadeDecision = {
     ...decision("d1", "Keep the spec as one document.", []),
     links: [
       {
@@ -1737,7 +1734,6 @@ test("a document chip names a part only where the issue read names that document
     ],
     issue: {
       ...issueDetails([flagged, made, plan]),
-      decisions_artifact_id: made.id,
       plan_artifact_id: plan.id,
       primary_artifact_id: "",
     },
@@ -1818,7 +1814,7 @@ test("a person's decision is the answered ask's own node, which carries what it 
     block_id: "q1",
     state: "answered",
   });
-  const personal = (ask: Ask, shaped: readonly string[]): Decision => ({
+  const personal = (ask: Ask, shaped: readonly string[]): MadeDecision => ({
     ...decision(ask.block_id ?? "", ask.question, shaped),
     asks: [ask.id],
     heading: ask.question,
@@ -1829,7 +1825,7 @@ test("a person's decision is the answered ask's own node, which carries what it 
   const decided = [personal(own, ["r-shaped"]), personal(inSpec, ["r1"])];
   const settling = { ...decision("d1", "Read it once.", []), asks: [inSpec.id] };
   const entries: DecisionEntry[] = [own, inSpec].map((ask, index) => ({
-    ...entryOf(decided[index] as Decision),
+    ...entryOf(decided[index] as MadeDecision),
     answer: answer.text,
     answer_state: "answered",
     answered_at: answer.at,
@@ -1860,8 +1856,6 @@ test("a person's decision is the answered ask's own node, which carries what it 
       requirement("r1", "The requirement the question in the spec raised."),
     ]),
     decisions: {
-      decisions: [],
-      document: null,
       entries: [...entries, entryOf(settling)],
       open_questions: [],
     },
@@ -1939,7 +1933,7 @@ test("a reading sits under the ask or the decision it reads", () => {
     node: { id: `${spec.ref_key}#${blockId}`, kind: "block" },
     text: `The planner's reading ${blockId}.`,
   });
-  const personal: Decision = {
+  const personal: MadeDecision = {
     ...decision("q1", inSpec.question, []),
     asks: [inSpec.id],
     heading: inSpec.question,
@@ -1949,8 +1943,6 @@ test("a reading sits under the ask or the decision it reads", () => {
   };
   const decided = decision("d1", "Read it once.", []);
   const read: IssueDecisions = {
-    decisions: [],
-    document: null,
     entries: [
       {
         ...entryOf(personal),
@@ -2397,7 +2389,7 @@ test("an open question waits on the reader only where its turn is theirs", () =>
 
 test("every Change newer than a decision's words is drawn under it", () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
-  const reviewed: Decision = {
+  const reviewed: MadeDecision = {
     ...decision("d1", "## Keep it\n\nKeep the model pure.", ["r1"]),
     changed_at: "2026-11-05T00:00:00Z",
     waiting_review: true,
@@ -2437,7 +2429,7 @@ test("every Change newer than a decision's words is drawn under it", () => {
 
 test("a Change anchored in one decision is drawn under it, though another decision holds its words", () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
-  const waiting = (id: string, text: string): Decision => ({
+  const waiting = (id: string, text: string): MadeDecision => ({
     ...decision(id, text, ["r1"]),
     changed_at: "2026-11-05T00:00:00Z",
     waiting_review: true,

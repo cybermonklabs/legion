@@ -938,6 +938,7 @@ type queuedDocument struct {
 	id       string
 	markdown string
 	asks     []PendingBlockAsk
+	copies   map[string]string
 }
 
 func (q queuedDocument) PendingIssue(string) bool { return false }
@@ -956,6 +957,10 @@ func (q queuedDocument) PendingBlockAsks(artifactID string) []PendingBlockAsk {
 		return nil
 	}
 	return q.asks
+}
+
+func (q queuedDocument) PendingCopies(string) map[string]string {
+	return q.copies
 }
 
 func (q queuedDocument) PendingAsk(id string) (PendingBlockAsk, bool) {
@@ -1024,6 +1029,13 @@ func TestAQueuedVersionsQuestionMapSendsOnlyWhatItNeeds(t *testing.T) {
 			queued: queuedDocument{id: newDocument,
 				markdown: `:::ask{#decision copied_from="` + source + `"}` + "\nWhich?\n:::\n\n:::ask{#fresh}\nWhich?\n:::\n",
 				asks:     []PendingBlockAsk{{BlockID: "fresh", ID: fresh, IssueKey: &issueKey}}},
+			statements: 2,
+			want:       map[string]text.Ref{"decision": issueAsk(source)},
+		},
+		{
+			name: "a new document whose row is only queued and whose text does not name the source of a copied block",
+			queued: queuedDocument{id: newDocument, markdown: ":::ask{#decision}\nWhich?\n:::\n\n:::ask{#own}\nWhich?\n:::\n",
+				copies: map[string]string{"decision": source, "own": ""}},
 			statements: 2,
 			want:       map[string]text.Ref{"decision": issueAsk(source)},
 		},

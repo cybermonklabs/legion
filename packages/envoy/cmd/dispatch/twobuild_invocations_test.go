@@ -245,6 +245,31 @@ func mixedBuildRequireMessageCount(t *testing.T, builds *twoBuilds, issue, text 
 	}
 }
 
+func issueStateAnswerDifference(first, repeated httpAnswer) string {
+	base, baseErr := decodeVersionJSON(first.body)
+	other, otherErr := decodeVersionJSON(repeated.body)
+	if err := errors.Join(baseErr, otherErr); err != nil {
+		return err.Error()
+	}
+	baseIssues, otherIssues := issuesOfAStateAnswer(base), issuesOfAStateAnswer(other)
+	for index := range min(len(baseIssues), len(otherIssues)) {
+		dropRemovedMembers("GET /api/v2/issues/{key}", baseIssues[index], otherIssues[index])
+	}
+	difference, _ := versionJSONDifference(base, other, oneBuild)
+	return difference
+}
+
+func issuesOfAStateAnswer(answer any) []any {
+	object, _ := answer.(map[string]any)
+	changed, _ := object["changed"].([]any)
+	issues := []any{object["issue"]}
+	for _, each := range changed {
+		member, _ := each.(map[string]any)
+		issues = append(issues, member["issue"])
+	}
+	return issues
+}
+
 func mixedBuildRequireStateAcross(t *testing.T, builds *twoBuilds, older, current *dispatchProcess, project string) {
 	t.Helper()
 	issue, _ := older.createIssueIn(t, project, "A reason survives the roll", "The spec.")
@@ -258,8 +283,8 @@ func mixedBuildRequireStateAcross(t *testing.T, builds *twoBuilds, older, curren
 	}
 	for range 2 {
 		repeated := current.send(t, http.MethodPut, path, body, header)
-		if repeated.status != http.StatusOK || repeated.header.Get("Idempotency-Replayed") != "?1" || string(repeated.body) != string(first.body) {
-			t.Fatalf("the state PUT retry changed its answer: first=%s repeated=%s headers=%v", first, repeated, repeated.header)
+		if difference := issueStateAnswerDifference(first, repeated); repeated.status != http.StatusOK || repeated.header.Get("Idempotency-Replayed") != "?1" || difference != "" {
+			t.Fatalf("the state PUT retry changed its answer: %s: first=%s repeated=%s headers=%v", difference, first, repeated, repeated.header)
 		}
 	}
 	for _, reader := range []*dispatchProcess{older, current} {

@@ -81,8 +81,6 @@ export const issueFields = /* @__PURE__ */ lazySchema("issueFields", () => ({
   primary_artifact_id: z.string(),
   verification_artifact_id: z.string().optional(),
   plan_artifact_id: z.string().optional(),
-  // kept for one release: compat-objects
-  decisions_artifact_id: z.string().optional(),
   last_seq: z.number().int(),
   rank_revision: z.number().int().nonnegative().optional(),
 }));
@@ -159,6 +157,7 @@ export const WrittenIssueEventPayloadSchema = /* @__PURE__ */ lazySchema(
         ...issueFields,
         ...referenceChangesFields,
         ...issueEventChangesFields,
+        decisions_artifact_id: z.string().optional(),
         eligible: z.boolean().optional(),
         unmet_blockers: z.array(z.string()).optional(),
       })

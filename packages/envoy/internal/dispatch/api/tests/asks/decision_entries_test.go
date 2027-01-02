@@ -34,9 +34,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-func decisionMemberLink(t *testing.T, read nodes.IssueDecisionsForTest, ref, target string) displaymodel.DecisionLink {
+func decidedRowLink(t *testing.T, rows []displaymodel.Decision, ref, target string) displaymodel.DecisionLink {
 	t.Helper()
-	for _, decision := range read.Decisions {
+	for _, decision := range rows {
 		if decision.Ref != ref {
 			continue
 		}
@@ -45,9 +45,9 @@ func decisionMemberLink(t *testing.T, read nodes.IssueDecisionsForTest, ref, tar
 				return link
 			}
 		}
-		t.Fatalf("the decisions member's %s answers no link to %s; it answers %s", ref, target, apitest.AsJSON(t, decision.Links))
+		t.Fatalf("the row of %s answers no link to %s; it answers %s", ref, target, apitest.AsJSON(t, decision.Links))
 	}
-	t.Fatalf("the decisions member answers no decision %s; it answers %s", ref, apitest.AsJSON(t, read.Decisions))
+	t.Fatalf("the decided rows hold no decision %s; they hold %s", ref, apitest.AsJSON(t, rows))
 	return displaymodel.DecisionLink{}
 }
 
@@ -62,12 +62,29 @@ func requireV2ReadsTheSameDecisions(t *testing.T, handler http.Handler, key stri
 		return apitest.DecodeBody[map[string]any](t, response)
 	}
 	v1, v2 := "/api/v1/issues/"+key+"/decisions", "/api/v2/issues/"+key+"/decisions"
-	old := read(v1)
-	entries, decisions := old["entries"].([]any), old["decisions"].([]any)
+	entries := read(v1)["entries"].([]any)
 	marks := read(v1 + "?view=spec-marks")["entries"].([]any)
+	refs := func(held []any) []any {
+		named := make([]any, 0, len(held))
+		for _, row := range held {
+			named = append(named, row.(map[string]any)["ref"])
+		}
+		return named
+	}
+	decided := []any{}
+	for _, entry := range entries {
+		if held := entry.(map[string]any); held["kind"] == "agent" || held["answer_state"] == "answered" {
+			decided = append(decided, held["ref"])
+		}
+	}
+	decisions := read(v2 + "?limit=200")["items"].([]any)
+	if !reflect.DeepEqual(refs(decisions), decided) {
+		t.Fatalf("GET %s answers the items %s, want each decision and each answered ask of GET %s's entries in their order: %s",
+			v2, apitest.AsJSON(t, refs(decisions)), v1, apitest.AsJSON(t, decided))
+	}
 	marked := []any{}
 	for _, decision := range decisions {
-		if slices.ContainsFunc(marks, func(entry any) bool { return entry.(map[string]any)["ref"] == decision.(map[string]any)["ref"] }) {
+		if slices.Contains(refs(marks), decision.(map[string]any)["ref"]) {
 			marked = append(marked, decision)
 		}
 	}
@@ -90,9 +107,6 @@ func requireV2ReadsTheSameDecisions(t *testing.T, handler http.Handler, key stri
 		}
 		if answer["total"] != float64(row.total) || !reflect.DeepEqual(answer["items"], row.items) {
 			t.Errorf("GET %s%s answers %v items %s, want %d in all and %s", v2, row.query, answer["total"], apitest.AsJSON(t, answer["items"]), row.total, apitest.AsJSON(t, row.items))
-		}
-		if !reflect.DeepEqual(answer["document"], old["document"]) {
-			t.Errorf("GET %s%s answers the document %v, want %v", v2, row.query, answer["document"], old["document"])
 		}
 	}
 }
@@ -392,10 +406,11 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		t.Errorf("the link %s of %s reads %s after version %d reworded the decision, want stale and changed_since_tie true",
 			spec.Address("r1"), testserver.EntryKey(d1), apitest.AsJSON(t, link), ownWords.Number)
 	}
+	rows := testserver.ReadDecidedRows(t, handler, issue.Key)
 	for _, link := range d1.Shaped {
-		if old := decisionMemberLink(t, view, d1.Ref, link.To.ID); old.Stale != link.Stale || old.ChangedSinceTie != link.ChangedSinceTie {
-			t.Errorf("the link %s of %s reads stale %t and changed_since_tie %t in the decisions member and %t and %t in entries, want the same",
-				link.To.ID, d1.Ref, old.Stale, old.ChangedSinceTie, link.Stale, link.ChangedSinceTie)
+		if row := decidedRowLink(t, rows, d1.Ref, link.To.ID); row.Stale != link.Stale || row.ChangedSinceTie != link.ChangedSinceTie {
+			t.Errorf("the link %s of %s reads stale %t and changed_since_tie %t in the decided rows and %t and %t in entries, want the same",
+				link.To.ID, d1.Ref, row.Stale, row.ChangedSinceTie, link.Stale, link.ChangedSinceTie)
 		}
 	}
 	apitest.AgentUploadAs(t, handler, issue.Key, "choices.md", choicesText("REST for every public service this quarter.",
@@ -420,8 +435,8 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		}
 	}
 	apitest.AgentUploadAs(t, handler, issue.Key, "choices.md", choicesText(viewD1Words, ""), nil)
-	changedBack := testserver.ReadIssueDecisions(t, handler, issue.Key)
-	d1 = testserver.RequireEntry(t, changedBack.Entries, "the agent's decision", testserver.EntryKey(d1))
+	rows = testserver.ReadDecidedRows(t, handler, issue.Key)
+	d1 = testserver.RequireEntry(t, testserver.ReadEntries(t, handler, issue.Key), "the agent's decision", testserver.EntryKey(d1))
 	if !strings.Contains(d1.Text, viewD1Words) {
 		t.Fatalf("the decision reads %q after its words changed back, want %q", d1.Text, viewD1Words)
 	}
@@ -429,8 +444,8 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		if link.Stale {
 			t.Errorf("the link %s of %s reads %s after the words changed back to those it was tied at, want stale false", link.To.ID, testserver.EntryKey(d1), apitest.AsJSON(t, link))
 		}
-		if old := decisionMemberLink(t, changedBack, d1.Ref, link.To.ID); old.Stale {
-			t.Errorf("the link %s of %s reads stale in the decisions member after the words changed back, want false", link.To.ID, d1.Ref)
+		if decidedRowLink(t, rows, d1.Ref, link.To.ID).Stale {
+			t.Errorf("the link %s of %s reads stale in the decided rows after the words changed back, want false", link.To.ID, d1.Ref)
 		}
 	}
 	askBefore := testserver.RequireEntry(t, testserver.ReadEntries(t, handler, issue.Key), "the answered ask", graphstore.KindAsk+":"+answered)
@@ -477,9 +492,9 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	if blocks := apitest.DecodeBody[documentkit.ArtifactTextForTest](t, text).Blocks; blocks == nil || len(*blocks) != apitest.BlocksOverTheBound {
 		t.Fatalf("the heavy spec holds %v blocks, want %d, one over the bound", blocks, apitest.BlocksOverTheBound)
 	}
-	var rows int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from document_blocks where artifact_id = $1::uuid`, heavySpec.Id).Scan(&rows); err != nil || rows != 0 {
-		t.Fatalf("document_blocks holds %d rows of the heavy spec (%v), want none: its block index is owed", rows, err)
+	var stored int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from document_blocks where artifact_id = $1::uuid`, heavySpec.Id).Scan(&stored); err != nil || stored != 0 {
+		t.Fatalf("document_blocks holds %d rows of the heavy spec (%v), want none: its block index is owed", stored, err)
 	}
 	if indexed := apitest.BlockIndexVersion(t, database, heavySpec.Id); indexed != nil {
 		t.Fatalf("the heavy spec's blocks are indexed at version %d, want them owed", *indexed)
@@ -890,31 +905,36 @@ func TestAnAnsweredAsksVersionMovesWithItsOwnWordsAloneAndNotWithTheServersAttri
 	}
 	apitest.AnswerDecisionBlock(t, handler, askID, "bob", []string{"REST"}, "Plain HTTP until a client streams.", nil)
 	apitest.SettleIssue(t, documents, issue.Key)
-	inStep := apitest.RowChangedVersion(t, database, asks, "a1")
+	inStep := apitest.LatestVersion(t, database, asks.Id).Number
 	stored := versionMarkdownAt(t, database, asks.Id, inStep)
-	if inStep <= opened || !strings.Contains(stored, `state="answered"`) {
-		t.Fatalf("the answer left a1's row at version %d, holding\n%s\nwant a version past %d whose ask block holds the answer's state", inStep, stored, opened)
+	if row := apitest.RowChangedVersion(t, database, asks, "a1"); row != opened || inStep <= opened || !strings.Contains(stored, `state="answered"`) {
+		t.Fatalf("the answer left a1's row at version %d and the newest version, %d, holding\n%s\nwant the row at version %d and a version past it whose ask block holds the answer's state", row, inStep, stored, opened)
 	}
+	requireAtOpened("with the answer's state in its block,")
 	opener := apitest.AskDirective(t, stored, "a1")
 	withWords := strings.TrimSuffix(opener, "}") + ` selected="[&#x22;REST&#x22;]" answer="Plain HTTP until a client streams."}`
 	apitest.SeedExec(t, database, "version "+strconv.Itoa(inStep)+" holding the answer's words, as an earlier release stored it",
 		`update artifact_versions set markdown = $3 where artifact_id = $1::uuid and number = $2`, asks.Id, inStep, strings.Replace(stored, opener, withWords, 1))
 	var text string
 	if err := database.Pool.QueryRow(context.Background(), `
-		update document_block_texts set text = replace(text, $3, $4)
-		where artifact_id = $1::uuid and block_id = 'a1' and version = $2 returning text
-	`, asks.Id, inStep, opener, withWords).Scan(&text); err != nil || !strings.Contains(text, withWords) {
+		insert into document_block_texts (artifact_id, block_id, version, text)
+		select artifact_id, block_id, $2, replace(text, $3, $4) from document_block_texts
+		where artifact_id = $1::uuid and block_id = 'a1' and version = $5 returning text
+	`, asks.Id, inStep, ":::ask{#a1 urgency=\"med\" multiple=\"false\"}", withWords, opened).Scan(&text); err != nil || !strings.Contains(text, withWords) {
 		t.Fatalf("store a1's text at version %d with the answer's words: %v: %s", inStep, err, text)
 	}
-	apitest.SeedExec(t, database, "the sum of that text",
-		`update document_blocks set text_sha256 = $2 where artifact_id = $1::uuid and block_id = 'a1'`, asks.Id, refs.BlockTextSum(text))
+	apitest.SeedExec(t, database, "the row that the earlier release moved to that text",
+		`update document_blocks set text_sha256 = $2, changed_version = $3 where artifact_id = $1::uuid and block_id = 'a1'`, asks.Id, refs.BlockTextSum(text), inStep)
 	requireAtOpened("with the answer's words in its block,")
 	testserver.EditIssueDocumentAs(t, handler, issue.Key, "asks-md", "alice", []map[string]any{{"op": "replace", "find": "A note.", "with": "A note, edited."}})
 	apitest.SettleIssue(t, documents, issue.Key)
-	withoutWords := apitest.RowChangedVersion(t, database, asks, "a1")
+	withoutWords := apitest.LatestVersion(t, database, asks.Id).Number
 	if stored := versionMarkdownAt(t, database, asks.Id, withoutWords); withoutWords <= inStep || strings.Contains(stored, `selected="`) ||
 		strings.Contains(stored, ` answer="`) || !strings.Contains(stored, `state="answered" answered_by="bob" answered_at="`) {
-		t.Fatalf("the next write left a1's row at version %d, holding\n%s\nwant a version past %d whose ask block holds the answer's state, answerer and time and none of its words", withoutWords, stored, inStep)
+		t.Fatalf("the next write stored version %d, holding\n%s\nwant a version past %d whose ask block holds the answer's state, answerer and time and none of its words", withoutWords, stored, inStep)
+	}
+	if row := apitest.RowChangedVersion(t, database, asks, "a1"); row != inStep {
+		t.Fatalf("the write that took the answer's words out left a1's row at version %d, want %d, as no word of the question changed", row, inStep)
 	}
 	requireAtOpened("after the next write took them out,")
 	pointed := strings.Replace(versionMarkdownAt(t, database, asks.Id, withoutWords), `:::ask{#a1 `, `:::ask{#a1 shaped="dispatch://`+issue.Key+`/spec#b-r1" `, 1)
@@ -1199,10 +1219,10 @@ func TestSpecMarksReadSkipsDecisionsThatDoNotShapeSpec(t *testing.T) {
 		t.Fatalf("read the Spec marks: %d %s", narrow.Code, narrow.Body)
 	}
 	view := apitest.DecodeBody[nodes.IssueDecisionsForTest](t, narrow)
-	if len(view.Entries) != 1 || len(view.Decisions) != 0 || len(view.OpenQuestions) != 0 ||
+	if len(view.Entries) != 1 || len(view.OpenQuestions) != 0 ||
 		narrow.Body.Len() >= full.Body.Len() {
-		t.Fatalf("Spec needs only the decision that shaped it, not duplicate Decisions or questions; got %d entries, %d decisions, %d questions, %d bytes vs %d",
-			len(view.Entries), len(view.Decisions), len(view.OpenQuestions), narrow.Body.Len(), full.Body.Len())
+		t.Fatalf("Spec needs only the decision that shaped it, not questions; got %d entries, %d questions, %d bytes vs %d",
+			len(view.Entries), len(view.OpenQuestions), narrow.Body.Len(), full.Body.Len())
 	}
 	if link := testserver.ShapedLink(t, view.Entries[0], fixture.Spec.Address("r1")); !link.Stale {
 		t.Fatalf("Spec lost the stale indication: %+v", link)

@@ -3653,25 +3653,6 @@
   },
   "GET /api/v1/issues/{key}/decisions": {
     "body": {
-      "decisions": [
-        {
-          "asks": [],
-          "block_id": "tb-decision",
-          "changed_at": "<time 4>",
-          "changed_version": 1,
-          "heading": "The decision block says one thing.",
-          "kept": null,
-          "kind": "person",
-          "links": [],
-          "ref": "dispatch://FMT-1/artifact/notes-md#b-tb-decision",
-          "replaced": false,
-          "text": ":::decision{#tb-decision replaced=\"false\"}\nThe decision block says one thing.\n:::\n",
-          "text_sha256": "279c03c8c964ac18e34c712fb0efec9fd96c94f1c1636b3a4675538151663bd4",
-          "unsure": false,
-          "waiting_review": false
-        }
-      ],
-      "document": null,
       "entries": [
         {
           "answer": null,

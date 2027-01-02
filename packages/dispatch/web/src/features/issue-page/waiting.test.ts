@@ -4,7 +4,6 @@ import type {
   Artifact,
   ArtifactBlock,
   Comment,
-  Decision,
   DecisionEntry,
   DisplayTree,
   IssueCoverage,
@@ -13,6 +12,7 @@ import type {
 } from "@legion/contracts";
 import { waitingItems } from "../dashboard/useWaitingItems";
 import { anchorQuote, changeAnchor } from "../decision-card/change-anchor";
+import type { MadeDecision } from "../decision-card/decision-fixture";
 import { wordsOf } from "../refs/tree-fragment";
 import { changeDocumentIds, decisionChangeComments, decisionChanges } from "./decision-review";
 import { buildIssueTree, type DocumentBlocks, isStatement, type TreeNode } from "./issue-tree";
@@ -80,7 +80,6 @@ const issue: IssueDetails = {
   components: { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },
   created_at: "2026-11-05T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
-  decisions_artifact_id: "",
   design_gates: [],
   due_date: null,
   external_links: [],
@@ -139,7 +138,7 @@ function decisionText(blockId: string, own: string): string {
   return `:::decision{#${blockId}}\n${own}\n:::\n`;
 }
 
-function waitingDecision(blockId: string, shaped: readonly string[]): Decision {
+function waitingDecision(blockId: string, shaped: readonly string[]): MadeDecision {
   return {
     asks: [],
     block_id: blockId,
@@ -176,7 +175,7 @@ function waitingDecision(blockId: string, shaped: readonly string[]): Decision {
   };
 }
 
-function entryOf(decision: Decision): DecisionEntry {
+function entryOf(decision: MadeDecision): DecisionEntry {
   const node = `${spec.ref_key}#${decision.block_id}`;
   return {
     answer: null,
@@ -219,10 +218,8 @@ function entryOf(decision: Decision): DecisionEntry {
   };
 }
 
-function decisionsRead(rows: readonly Decision[]): IssueDecisions {
+function decisionsRead(rows: readonly MadeDecision[]): IssueDecisions {
   return {
-    decisions: [],
-    document: null,
     entries: rows.map(entryOf),
     open_questions: [],
   };
@@ -360,7 +357,7 @@ function readDecision(
   heading: string,
   markdown: string,
   body: readonly DisplayTree[]
-): Decision {
+): MadeDecision {
   return {
     ...waitingDecision(blockId, []),
     heading,
@@ -372,14 +369,14 @@ function readDecision(
   };
 }
 
-function ownBlocks(row: Decision): DisplayTree[] {
+function ownBlocks(row: MadeDecision): DisplayTree[] {
   const reading = row.text_tree?.content;
   const block: DisplayTree | undefined = Array.isArray(reading) ? reading[0] : undefined;
   const content = block?.content;
   return Array.isArray(content) ? content : [];
 }
 
-function blockOf(row: Decision): DisplayTree {
+function blockOf(row: MadeDecision): DisplayTree {
   return decisionNode(row.block_id, ownBlocks(row));
 }
 
@@ -390,14 +387,14 @@ function specReading(intro: string, nodes: readonly DisplayTree[]): DisplayTree 
   };
 }
 
-function firstBlockOf(row: Decision): DisplayTree {
+function firstBlockOf(row: MadeDecision): DisplayTree {
   const block = ownBlocks(row).find((node) => node.type !== "heading");
   if (block === undefined) throw new Error(`${row.block_id} holds no block but its headings`);
   return block;
 }
 
 function changePlaces(
-  rows: readonly Decision[],
+  rows: readonly MadeDecision[],
   document: DisplayTree
 ): { chosen: (number | undefined)[]; own: number[] } {
   const text = wordsOf(document);
@@ -480,10 +477,10 @@ test("a decision's document is the one the read names, before the issue read lis
   };
   const read: IssueDecisions = { ...decisions, entries: [asked, ...(decisions.entries ?? [])] };
 
-  expect(decisionChangeComments(read, [change], unlisted, undefined)).toEqual(
+  expect(decisionChangeComments(read, [change], undefined)).toEqual(
     new Map([[change.id, `dispatch://${KEY}/spec#b-changed`]])
   );
-  expect(changeDocumentIds(unlisted, read)).toEqual(new Set([spec.id]));
+  expect(changeDocumentIds(read)).toEqual(new Set([spec.id]));
   const counted = waitingOf("alice", unlisted, read, coverage, [change]).filter((one) =>
     one.startsWith("decision:")
   );
@@ -509,9 +506,9 @@ test("a person's comment on a decision block a person decided asks no change of 
   };
   const read: IssueDecisions = { ...decisions, entries: [decided] };
 
-  expect(decisionChangeComments(read, [change], issue, undefined)).toEqual(new Map());
-  expect(decisionChanges(read, [change], issue, undefined)).toEqual(new Map());
-  expect(changeDocumentIds(issue, read)).toEqual(new Set());
+  expect(decisionChangeComments(read, [change], undefined)).toEqual(new Map());
+  expect(decisionChanges(read, [change], undefined)).toEqual(new Map());
+  expect(changeDocumentIds(read)).toEqual(new Set());
   const root = buildIssueTree({
     comments: [change],
     coverage,
@@ -525,7 +522,7 @@ test("a person's comment on a decision block a person decided asks no change of 
 });
 
 test("a Change goes under the decision whose block holds its anchor, and the count, which reads no blocks, places it by its quote", () => {
-  const worded = (blockId: string, shaped: readonly string[], own: string): Decision => ({
+  const worded = (blockId: string, shaped: readonly string[], own: string): MadeDecision => ({
     ...waitingDecision(blockId, shaped),
     text: decisionText(blockId, own),
   });
@@ -579,22 +576,22 @@ test("a Change goes under the decision whose block holds its anchor, and the cou
 
   expect(waitingDecisions).toEqual([]);
   expect(parentsOf(root, moved.id)).toEqual(["spec#b-d2"]);
-  expect(decisionChangeComments(both, [moved], issue, documents)).toEqual(
+  expect(decisionChangeComments(both, [moved], documents)).toEqual(
     new Map([["c-change", second.ref]])
   );
 
   const onBlock: Comment = { ...moved, anchor: { ...anchor, block_id: "d2" } };
-  expect(decisionChangeComments(both, [onBlock], issue, documents)).toEqual(
+  expect(decisionChangeComments(both, [onBlock], documents)).toEqual(
     new Map([["c-change", second.ref]])
   );
 
   const unplaced: Comment = { ...moved, anchor: { ...anchor, block_id: null } };
-  expect(decisionChangeComments(both, [unplaced], issue, documents)).toEqual(
+  expect(decisionChangeComments(both, [unplaced], documents)).toEqual(
     new Map([["c-change", first.ref]])
   );
 
   const outside: Comment = { ...moved, anchor: { ...anchor, block_id: "intro" } };
-  expect(decisionChangeComments(both, [outside], issue, documents)).toEqual(new Map());
+  expect(decisionChangeComments(both, [outside], documents)).toEqual(new Map());
 
   const unread = buildIssueTree({
     comments: [moved],
@@ -613,7 +610,7 @@ test("a tie to a requirement the coverage read does not hold puts no decision on
     { artifactId: plan.id, blocks: [requirementBlock("p1")] },
   ];
   const tiedToPlan = waitingDecision("planned", ["p1"]);
-  const toPlan: Decision = {
+  const toPlan: MadeDecision = {
     ...tiedToPlan,
     links: (tiedToPlan.links ?? []).map((link) => ({
       ...link,
@@ -645,7 +642,12 @@ test("a tie to a requirement the coverage read does not hold puts no decision on
 });
 
 test("the count and the tree read a tie by one rule for a statement, whatever address it writes", () => {
-  const tiedTo = (blockId: string, block: string, documentId: string, ref: string): Decision => {
+  const tiedTo = (
+    blockId: string,
+    block: string,
+    documentId: string,
+    ref: string
+  ): MadeDecision => {
     const decision = waitingDecision(blockId, [block]);
     return {
       ...decision,
@@ -760,7 +762,7 @@ test("a Change counts the quote's matches in a replaced decision and in a # sect
     headingNode(3, "Why"),
     paragraph("One read draws it."),
   ]);
-  const firstDraft: Decision = {
+  const firstDraft: MadeDecision = {
     ...readDecision("d2", "Purity, first draft", "Keep the model pure.\n\nDraw it twice.", [
       paragraph("Keep the model pure."),
       paragraph("Draw it twice."),
@@ -928,7 +930,7 @@ const PURITY_DOCUMENT = specReading("Keep the model pure.", [
 ]);
 
 test("a Change of a decision read with no reading is read by its stored text's reading, so its quote is its words and names its occurrence where a read reading's would", () => {
-  const worded = (blockId: string, heading: string, own: string): Decision => ({
+  const worded = (blockId: string, heading: string, own: string): MadeDecision => ({
     ...waitingDecision(blockId, []),
     heading,
     text: decisionText(blockId, own),
@@ -967,7 +969,7 @@ test("a Change of a decision read with no reading is read by its stored text's r
 });
 
 test("a decision whose reading holds no blocks is read by its stored markdown", () => {
-  const worded = (blockId: string, heading: string, own: string): Decision => ({
+  const worded = (blockId: string, heading: string, own: string): MadeDecision => ({
     ...waitingDecision(blockId, []),
     heading,
     text: decisionText(blockId, own),
@@ -998,7 +1000,7 @@ test("a decision whose reading holds no blocks is read by its stored markdown", 
     },
     id: "c-quoted",
   };
-  expect(decisionChangeComments(decisionsRead(rows), [quoted], issue, undefined)).toEqual(
+  expect(decisionChangeComments(decisionsRead(rows), [quoted], undefined)).toEqual(
     new Map([["c-quoted", first.ref]])
   );
 });

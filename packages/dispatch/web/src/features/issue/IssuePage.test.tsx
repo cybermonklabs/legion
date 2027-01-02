@@ -138,7 +138,6 @@ const issue = {
   claim: null,
   components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
   plan_artifact_id: "",
-  decisions_artifact_id: "",
   primary_artifact_id: "artifact-1",
   project: "CORE",
   referenced_by_count: null,
@@ -1936,7 +1935,7 @@ test("IssuePage opens the Activity tab with the t v chord", async () => {
   }
 });
 
-const NO_DECISIONS = { decisions: [], document: null, entries: [], open_questions: [] };
+const NO_DECISIONS = { entries: [], open_questions: [] };
 
 const writtenIssue = {
   ...issue,

@@ -58,7 +58,6 @@
           "primary_artifact_id": "00000000-0000-4000-8000-000000000001",
           "verification_artifact_id": "",
           "plan_artifact_id": "",
-          "decisions_artifact_id": "",
           "last_seq": 4,
           "rank_revision": 2
         }

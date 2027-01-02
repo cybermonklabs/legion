@@ -215,7 +215,6 @@ export const WITH_THE_FILTER = {
       primary_artifact_id: "06166f31-c1f1-4c6a-a9a4-04a3c651d0c0",
       verification_artifact_id: "",
       plan_artifact_id: "",
-      decisions_artifact_id: "",
       last_seq: 5,
       rank_revision: 0,
       artifacts: [

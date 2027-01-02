@@ -91,7 +91,6 @@ const issue: IssueDetails = {
   components: { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },
   created_at: "2026-11-05T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
-  decisions_artifact_id: "",
   design_gates: [],
   due_date: null,
   external_links: [],
@@ -178,7 +177,7 @@ function stubTreeReads(
     }),
     spyOn(api, "getIssueDecisions").mockImplementation(async () => {
       await answered("decisions");
-      return { decisions: [], document: null, entries: [], open_questions: [] };
+      return { entries: [], open_questions: [] };
     }),
     spyOn(api, "getIssueResults").mockImplementation(async () => {
       await answered("results");
@@ -1244,7 +1243,6 @@ test("Only the spec and the plan and Verification documents have their blocks re
   const withDocuments: IssueDetails = {
     ...issue,
     artifacts: [...read, decisions, notes],
-    decisions_artifact_id: decisions.id,
     plan_artifact_id: plan.id,
     primary_artifact_id: "artifact-spec",
     verification_artifact_id: "artifact-verification",

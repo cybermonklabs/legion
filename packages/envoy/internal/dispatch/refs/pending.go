@@ -8,6 +8,7 @@ type Pending interface {
 	PendingMarkdown(artifactID string) (string, bool)
 	PendingBlockAsks(artifactID string) []PendingBlockAsk
 	PendingAsk(id string) (PendingBlockAsk, bool)
+	PendingCopies(artifactID string) map[string]string
 }
 
 type PendingBlockAsk struct {

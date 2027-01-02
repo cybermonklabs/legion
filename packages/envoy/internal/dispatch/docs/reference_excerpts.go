@@ -818,11 +818,11 @@ func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.Ex
 	if latest > document.Version {
 		return excerptSkipped, nil
 	}
-	stored, stamp, declared, digest, err := readVersionText(ctx, tx, document.FromID, document.Version, cut)
+	stored, read, err := readVersionText(ctx, tx, document.FromID, document.Version, cut)
 	if err != nil {
 		return excerptRecorded, err
 	}
-	if stored == nil || cut != nil && !holdsRenderingUnder(schema, *stored, stamp, declared, digest, *cut) {
+	if !read || cut != nil && !stored.holdsText(*cut, stored.sameUnder(schema)) {
 		return excerptReadMismatch, nil
 	}
 	if _, err := refs.RecordExcerpts(ctx, tx, document.FromID, document.Version, excerpts); err != nil {

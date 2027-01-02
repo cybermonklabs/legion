@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -510,10 +511,19 @@ type batchTree struct {
 	asRead           *pmdoc.Node
 	rendered         *pmdoc.RenderedDocument
 	distinctIDs      bool
+	askIsOpen        func(ask *pmdoc.Node) (bool, error)
 }
 
 func newBatchTree(node *pmdoc.Node) *batchTree {
 	return &batchTree{node: node}
+}
+
+func (s *Service) newBatchTree(ctx context.Context, artifactID string, node *pmdoc.Node) *batchTree {
+	return &batchTree{node: node, askIsOpen: s.askIsOpen(ctx, artifactID)}
+}
+
+func (t *batchTree) startingAt(node *pmdoc.Node) *batchTree {
+	return &batchTree{node: node, askIsOpen: t.askIsOpen}
 }
 
 func (t *batchTree) footnoteLabels(markdown string) []string {
@@ -606,7 +616,7 @@ func (t *batchTree) next(node *pmdoc.Node, ids []string) *batchTree {
 			wrote[id] = struct{}{}
 		}
 	}
-	return &batchTree{node: node, prior: t.valid, wrote: wrote, footnotes: t.footnotes}
+	return &batchTree{node: node, prior: t.valid, wrote: wrote, footnotes: t.footnotes, askIsOpen: t.askIsOpen}
 }
 
 func validatedBatchTree(valid pmdoc.ValidDocument) *batchTree {
@@ -670,7 +680,7 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 		} else {
 			retry[index].After = "block:" + id
 		}
-		again := newBatchTree(start.node)
+		again := start.startingAt(start.node)
 		again.rendered, again.distinctIDs = start.rendered, start.distinctIDs
 		batch, err := runBatch(again, retry, nil, blockReadBacks{}, working)
 		if err != nil {
@@ -732,13 +742,13 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 		for index := range ops {
 			predicted = appendFootnoteLabels(predicted, replacements[index])
 		}
-		_, _ = runBatchWithFootnotes(newBatchTree(start.node), ops, nil, nil, nil, predicted, replacements, working)
+		_, _ = runBatchWithFootnotes(start.startingAt(start.node), ops, nil, nil, nil, predicted, replacements, working)
 		for index := range ops {
 			labels = appendFootnoteLabels(labels, replacements[index])
 		}
 	}
 	if mayDefineFootnotesBesideLinks(ops) {
-		if first, err := runBatchWithFootnotes(newBatchTree(start.node), ops, nil, nil, nil, labels, nil, working); err == nil && first.linked {
+		if first, err := runBatchWithFootnotes(start.startingAt(start.node), ops, nil, nil, nil, labels, nil, working); err == nil && first.linked {
 			labels = appendFootnoteLabels(labels, pmdoc.FootnoteDefinitionLabels(first.tree))
 		}
 	}

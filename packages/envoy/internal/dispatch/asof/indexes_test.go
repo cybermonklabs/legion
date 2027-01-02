@@ -184,18 +184,17 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 		name := "the retirement at the cut of " + retired.name + " retired again after it"
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			statement := `select r.last_retired_at, coalesce(r.versions_through::text, 'null') from artifact_retirements r where r.artifact_id = md5($1)::uuid`
+			statement := `select r.last_retired_at from artifact_retirements r where r.artifact_id = md5($1)::uuid`
 			bound, err := asof.Bind(statement, cut)
 			if err != nil {
 				t.Fatalf("Bind(%q): %v", statement, err)
 			}
 			var last time.Time
-			var mark string
-			if err := w.database.Pool.QueryRow(ctx, bound, retired.document).Scan(&last, &mark); err != nil {
+			if err := w.database.Pool.QueryRow(ctx, bound, retired.document).Scan(&last); err != nil {
 				t.Fatalf("read %s at the cut: %v", name, err)
 			}
-			if !last.Equal(retired.first) || mark != "1" {
-				t.Errorf("%s answers last_retired_at %v and versions_through %s, want the first retirement's, %v and 1", name, last, mark, retired.first)
+			if !last.Equal(retired.first) {
+				t.Errorf("%s answers last_retired_at %v, want the first retirement's, %v", name, last, retired.first)
 			}
 			plan, text := explaintest.AnalyzedPlan(t, ctx, w.database.Pool, bound, retired.document)
 			keys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, name, explaintest.CondRequired)
@@ -610,8 +609,8 @@ func seedIndexedReads(t *testing.T, w world) {
 			cross join lateral (select a.id in (md5('notes-20')::uuid, md5('handbook-2')::uuid) as twice) t
 			where a.issue_key is null or split_part(a.issue_key, '-', 2)::int % 10 = 0),
 		retired as (
-			insert into artifact_retirements (artifact_id, retired_at, last_retired_at, versions_through)
-			select id, retired_at, last_retired_at, mark from planned)
+			insert into artifact_retirements (artifact_id, retired_at, last_retired_at)
+			select id, retired_at, last_retired_at from planned)
 		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at)
 		select p.issue_key, case when p.issue_key is null then p.id end,
 			case when p.issue_key is null then 0 else 33 end + retirement.n,

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -307,13 +308,16 @@ func (f *oneVersionReadFixture) newestVersion(t *testing.T, artifactID string) i
 
 func (f *oneVersionReadFixture) newestVersionHolding(t *testing.T, artifactID, markdown string) *int {
 	t.Helper()
-	var number *int
-	if err := f.database.Pool.QueryRow(context.Background(), `
-		select max(number) from artifact_versions where artifact_id = $1 and markdown = $2
-	`, artifactID, markdown).Scan(&number); err != nil {
-		t.Fatalf("read the versions holding the answered markdown: %v", err)
+	for number := f.newestVersion(t, artifactID); number > 0; number-- {
+		if sameWords(f.storedMarkdown(t, artifactID, number), markdown) {
+			return &number
+		}
 	}
-	return number
+	return nil
+}
+
+func sameWords(stored, read string) bool {
+	return pmdoc.WithoutAskState(stored) == pmdoc.WithoutAskState(read)
 }
 
 func (f *oneVersionReadFixture) currentToken(t *testing.T, artifactID string) string {
@@ -351,7 +355,7 @@ func (f *oneVersionReadFixture) requireTheVersionOfItsText(t *testing.T, read do
 			t.Fatalf("the unsettled answer names version %d, want the newest, %d", number, newest)
 		}
 	} else {
-		if answer.Markdown != stored {
+		if !sameWords(stored, answer.Markdown) {
 			t.Errorf("SPLIT: the answer labels markdown %q as version %d, whose stored markdown is %q", answer.Markdown, number, stored)
 		}
 		switch {
@@ -405,7 +409,7 @@ func (f *oneVersionReadFixture) requireTheReviewRecordsTheTextRead(t *testing.T,
 	switch {
 	case review.Code == http.StatusCreated:
 		recorded := apitest.DecodeBody[model.ArtifactReview](t, review).Version
-		if text := f.storedMarkdown(t, artifactID, recorded); text != answer.Markdown {
+		if text := f.storedMarkdown(t, artifactID, recorded); !sameWords(text, answer.Markdown) {
 			t.Fatalf("the approval records version %d, whose text is %q; the text this read gave the reviewer is %q", recorded, text, answer.Markdown)
 		}
 	case !want.taken && review.Code == http.StatusConflict && refusal.Code == "REVIEW_VERSION_MOVED":

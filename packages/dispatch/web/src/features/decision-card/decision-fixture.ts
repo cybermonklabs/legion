@@ -1,10 +1,29 @@
-import type { Decision, DecisionEntry } from "@legion/contracts";
+import type { DecisionEntry } from "@legion/contracts";
 
 export const KEY = "CORE-1";
 
 export const decisionRef = (block: string) => `dispatch://${KEY}/spec#b-${block}`;
 
-export type MadeDecision = Decision & { readonly decided_by?: DecisionEntry["decided_by"] };
+export type MadeDecision = Pick<
+  DecisionEntry,
+  | "changed_at"
+  | "changed_version"
+  | "kept"
+  | "kind"
+  | "ref"
+  | "replaced"
+  | "text"
+  | "text_sha256"
+  | "text_tree"
+  | "waiting_review"
+> & {
+  readonly asks: DecisionEntry["from_ask"];
+  readonly block_id: string;
+  readonly decided_by?: DecisionEntry["decided_by"];
+  readonly heading: string;
+  readonly links: DecisionEntry["shaped"];
+  readonly unsure: boolean;
+};
 
 export function decision(block: string, partial: Partial<MadeDecision> = {}): MadeDecision {
   return {

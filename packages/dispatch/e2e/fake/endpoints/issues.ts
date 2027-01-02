@@ -147,7 +147,6 @@ function sharedFields(world: World, issue: Issue, state: IssueState) {
 function patchAnswer(world: World, issue: Issue, state: IssueState) {
   return {
     ...sharedFields(world, issue, state),
-    decisions_artifact_id: "",
     external_links: [],
     number: Number(issue.key.slice(issue.key.lastIndexOf("-") + 1)),
     plan_artifact_id: "",

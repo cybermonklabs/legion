@@ -24,7 +24,7 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 	if err != nil {
 		return nil, err
 	}
-	start := newBatchTree(tree)
+	start := s.newBatchTree(ctx, artifactID, tree)
 	start.rendered = rendered
 	prevalidated, err := s.prevalidateOperations(ctx, artifactID, start, ops, *precondition, working)
 	if err != nil {
@@ -33,7 +33,7 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 		}, func() (*crdt.Doc, error) { return s.joinRead(ctx, artifactID) }, err)
 	}
 	if tree != read {
-		prevalidated.asRead = tableSnapshotsOf(read, ops, working)
+		prevalidated.asRead = tableSnapshotsOf(start.startingAt(read), ops, working)
 	}
 	return prevalidated, nil
 }
@@ -124,6 +124,7 @@ func (s *Service) applyOps(ctx context.Context, artifactID string, ops []model.E
 			}
 			tree := start.node
 			start.asRead, start.rendered = write.asRead, joinedLiveWrite(ctx, artifactID).rendered
+			start.askIsOpen = s.askIsOpen(ctx, artifactID)
 			read := cmp.Or(write.asRead, tree)
 			if err := checkEditPrecondition(read, *precondition); err != nil {
 				mutationErr = adviseRemovedPreconditionBlock(start, ops, err)
@@ -346,6 +347,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 			return err
 		}
 		tree := start.node
+		start.askIsOpen = s.askIsOpen(ctx, artifactID)
 		start.rendered = joinedLiveWrite(ctx, artifactID).rendered
 		stamped := stampAskBlockIDs(tree)
 		if write.batch, err = s.applyOperations(ctx, artifactID, start, ops, write.removal, working); err != nil {

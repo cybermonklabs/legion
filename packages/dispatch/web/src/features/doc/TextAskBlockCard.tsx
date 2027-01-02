@@ -10,7 +10,12 @@ import { AskOptionList } from "../ask-body/AskOptionList";
 import { blockFragment } from "../refs/block-reference";
 import { type DocumentOwner, parseNodeReference, referenceHref, shortForm } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
-import { type AskBlockFacts, type AskBlockHost, askBlockFacts } from "./typed-block-drawing";
+import {
+  type AskBlockFacts,
+  type AskBlockHost,
+  askBlockFacts,
+  recordedAnswer,
+} from "./typed-block-drawing";
 
 interface AskBlockFrameProps {
   ask?: Ask | undefined;
@@ -33,9 +38,14 @@ export function AskBlockFrame({
   instructionsRef,
   owner,
 }: AskBlockFrameProps): ReactNode {
+  const { header } = host;
+  const { state } = facts;
   useLayoutEffect(() => {
-    host.header.parentElement?.setAttribute("data-dispatch-ask-state", facts.state);
-  }, [host, facts.state]);
+    const frame = header.parentElement;
+    if (frame === null || state === undefined) return undefined;
+    frame.setAttribute("data-dispatch-ask-state", state);
+    return () => frame.removeAttribute("data-dispatch-ask-state");
+  }, [header, state]);
   const malformed = facts.malformedReason !== undefined;
   return (
     <>
@@ -43,11 +53,11 @@ export function AskBlockFrame({
         <>
           <BlockAskHeader
             ask={ask}
-            block={{ malformed, state: facts.state, urgency: facts.urgency }}
+            block={{ malformed, state, urgency: facts.urgency }}
             carded={carded}
             owner={owner}
           >
-            {!carded && facts.state === "answered" ? (
+            {!carded && state === "answered" ? (
               <span
                 className="@max-ask-block-line:order-2 @max-ask-block-line:basis-full"
                 data-dispatch-ask-answered=""
@@ -61,12 +71,11 @@ export function AskBlockFrame({
                 )}
               </span>
             ) : null}
-            {ask === undefined && !malformed && facts.copiedFrom !== undefined ? (
-              <CopiedFromLink
-                blockId={facts.blockId}
-                copied={facts.copiedFrom}
-                state={facts.state}
-              />
+            {ask === undefined &&
+            !malformed &&
+            facts.copiedFrom !== undefined &&
+            state !== undefined ? (
+              <CopiedFromLink blockId={facts.blockId} copied={facts.copiedFrom} state={state} />
             ) : null}
           </BlockAskHeader>
           {malformed ? (
@@ -74,7 +83,7 @@ export function AskBlockFrame({
           ) : null}
           <div data-dispatch-ask-instructions="" ref={instructionsRef} />
         </>,
-        host.header
+        header
       )}
       {createPortal(
         <>
@@ -96,7 +105,10 @@ export const TextAskBlockCard = memo(function TextAskBlockCard({
 }: {
   host: AskBlockHost;
 }): ReactNode {
-  const facts = useMemo(() => askBlockFacts(host.node), [host.node]);
+  const facts = useMemo(
+    () => askBlockFacts(host.node, { rendered: recordedAnswer(host.node.attrs) }),
+    [host.node]
+  );
   return (
     <AskBlockFrame carded={false} facts={facts} host={host} inBody>
       {facts.malformedReason === undefined ? <AskBlockRecord facts={facts} /> : null}

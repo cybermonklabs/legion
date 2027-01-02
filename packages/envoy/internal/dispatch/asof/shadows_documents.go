@@ -76,14 +76,11 @@ func documentRetiredOnOwner(where, order string) string {
 func artifactRetirementsShadow(cut string) string {
 	return `select r.artifact_id, r.retired_at,
 		case when r.last_retired_at <= ` + cut + ` then r.last_retired_at else coalesce(latest.created_at, r.retired_at) end as last_retired_at,
-		case when r.last_retired_at <= ` + cut + ` then r.updates_through end as updates_through,
-		case when r.last_retired_at <= ` + cut + ` then r.versions_through
-			else (latest.payload->>'versions_through')::bigint end as versions_through,
 		r.project_key, r.owner, r.parties
 	from public.artifact_retirements r
 	join public.artifacts a on a.id = r.artifact_id
 	left join lateral (
-		select e.created_at, e.payload
+		select e.created_at
 		from ` + documentRetiredOnOwner(` and r.last_retired_at > `+cut+` and created_at <= `+cut, "created_at desc") + `
 		order by e.created_at desc limit 1) latest on true
 	where r.retired_at <= ` + cut

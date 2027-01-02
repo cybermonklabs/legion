@@ -665,11 +665,15 @@ test.each([
   answerVerificationReads();
   act(() => (document.activeElement as HTMLElement | null)?.blur());
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const comments = Promise.withResolvers<Comment[]>();
+  spyOn(api, "listComments").mockReturnValue(comments.promise);
   const frames = framesByHand();
   const elsewhere = document.createElement("button");
   elsewhere.textContent = "Elsewhere";
   const view = drawStage("?comment=head-b", { client, issue: verifiedIssue(), preset });
   try {
+    await waitFor(() => expect(client.isFetching()).toBe(1));
+    await act(async () => comments.resolve([...TWO_THREADS]));
     const selector =
       preset === "spec"
         ? SPEC_COMMENT_ROW

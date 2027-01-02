@@ -303,6 +303,7 @@ func answerDifference(read versionRead, base, other versionAnswer, builds readin
 	}
 	if builds == acrossBuilds {
 		giveTheSharedCode(read.route, baseDoc, otherDoc)
+		dropRemovedMembers(read.route, baseDoc, otherDoc)
 	}
 	if builds == acrossBuilds && read.pastVersionTree() {
 		if difference := removeAddedBlockIDs(baseDoc, otherDoc); difference != "" {
@@ -615,6 +616,54 @@ func dropVersionMember(value any, path []string) {
 		return
 	}
 	dropVersionMember(object[path[0]], path[1:])
+}
+
+var removedMembers = map[string][]string{
+	"GET /api/v1/issues/{key}":           {"decisions_artifact_id"},
+	"GET /api/v2/issues/{key}":           {"decisions_artifact_id"},
+	"GET /api/v1/issues/{key}/decisions": {"decisions", "document"},
+	"GET /api/v2/issues/{key}/decisions": {"document"},
+}
+
+func dropRemovedMembers(route string, base, other any) {
+	answer, isObject := other.(map[string]any)
+	if !isObject {
+		return
+	}
+	for _, name := range removedMembers[route] {
+		if _, held := answer[name]; !held {
+			dropVersionMember(base, []string{name})
+		}
+	}
+}
+
+func TestPreviousComparisonPassesOverOnlyAMemberThatThisBuildRemoved(t *testing.T) {
+	t.Parallel()
+	const route = "GET /api/v2/issues/{key}"
+	const held = `{"key":"RBK-1","decisions_artifact_id":"","title":"One"}`
+	for _, row := range []struct {
+		name, route, current, want string
+		builds                     readingBuilds
+	}{
+		{name: "this build removed it", route: route, current: `{"key":"RBK-1","title":"One"}`, builds: acrossBuilds},
+		{name: "this build answers it otherwise", route: route, current: `{"key":"RBK-1","decisions_artifact_id":"a1","title":"One"}`, builds: acrossBuilds, want: "/decisions_artifact_id is"},
+		{name: "this build lacks another member", route: route, current: `{"key":"RBK-1"}`, builds: acrossBuilds, want: "/title is not in the answer"},
+		{name: "another route lacks it", route: "GET /api/v2/issues", current: `{"key":"RBK-1","title":"One"}`, builds: acrossBuilds, want: "/decisions_artifact_id is not in the answer"},
+		{name: "one build lacks it later", route: route, current: `{"key":"RBK-1","title":"One"}`, builds: oneBuild, want: "/decisions_artifact_id is not in the answer"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			read := versionRead{subject: "the issue", route: row.route, target: "/api/v2/issues/RBK-1"}
+			reading := func(body string) versionManifest {
+				return readEvery([]versionRead{read}, func(versionRead) versionAnswer {
+					return versionAnswer{status: http.StatusOK, header: http.Header{"Content-Type": {"application/json"}, "Vary": slices.Clone(callerVaryFields)}, body: []byte(body)}
+				})
+			}
+			line, _ := reading(held).difference(read, reading(row.current), row.builds)
+			if (line == "") != (row.want == "") || !strings.Contains(line, row.want) {
+				t.Errorf("the comparison fails with %q; want %q", line, row.want)
+			}
+		})
+	}
 }
 
 func versionJSONDifference(base, other any, builds readingBuilds) (string, []string) {

@@ -79,10 +79,7 @@ var movedProseCase = carryCase{
 	},
 }
 
-// executionCarryCases are the edits of how a document's work runs. A parent architect's approval,
-// which no other case carries, carries over them too: editing only execution instructions needs no
-// new approval.
-var executionCarryCases = []carryCase{checkRunCase, movedProseCase}
+var executionCarryCases = []carryCase{attributeRemovalCase, checkRunCase, movedProseCase}
 
 var carryCases = [...]carryCase{answerCase, readingCase, attributeRemovalCase, checkMarksCase, checkRunCase, movedProseCase}
 
@@ -407,11 +404,11 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 	if err != nil || !agrees || len(shown.nodes) == 0 {
 		return false, err
 	}
-	approved, approvedText, otherRenderer, readable, err := approvedVersion(ctx, logger, tx, artifactID, earlier)
+	approved, readable, err := approvedVersion(ctx, logger, tx, artifactID, earlier)
 	if err != nil || !readable {
 		return false, err
 	}
-	_, alone, err := carryVerdictOver(carryInput{approved: approved, approvedText: approvedText, approvedOtherRenderer: otherRenderer, version: tree}, turnCases)
+	_, alone, err := carryVerdictOver(carryInput{approved: approved.tree, approvedText: approved.text, approvedOtherRenderer: approved.otherRenderer, version: tree}, turnCases)
 	if err != nil {
 		return false, skipUnreadableVersion(logger, artifactID, number, err)
 	}

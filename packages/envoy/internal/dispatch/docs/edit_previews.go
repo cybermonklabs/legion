@@ -27,7 +27,7 @@ func (s *Service) previewEdit(ctx context.Context, artifactID string, ops []mode
 	if err != nil {
 		return "", "", "", err
 	}
-	batch, _, err := applyGuardedBatch(newBatchTree(tree), ops, base, nil, s.stillWorkingIn(ctx))
+	batch, _, err := applyGuardedBatch(s.newBatchTree(ctx, artifactID, tree), ops, base, nil, s.stillWorkingIn(ctx))
 	if err != nil {
 		return "", "", "", err
 	}

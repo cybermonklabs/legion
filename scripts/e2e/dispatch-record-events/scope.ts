@@ -149,7 +149,6 @@ function issueEvent(id: number, project: string, key: string, at: string): Recor
       components: { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },
       created_at: at,
       created_by: { id: "smoke", kind: "user", proven: true },
-      decisions_artifact_id: "",
       external_links: [],
       key,
       labels: [],
