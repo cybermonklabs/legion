@@ -1,4 +1,12 @@
-import { beforeAll, describe, expect, jest, setDefaultTimeout, test } from "bun:test";
+import {
+  beforeAll,
+  describe,
+  expect,
+  jest,
+  setDefaultTimeout,
+  setSystemTime,
+  test,
+} from "bun:test";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
@@ -29,6 +37,7 @@ import {
   type NatsCredential,
 } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
+import { startAuthHub } from "./fake-nats-server";
 
 setDefaultTimeout(HANG_GUARD_MS);
 
@@ -334,6 +343,35 @@ describe("the broker token's authenticator", () => {
     const late = credential.expiresAt().getTime() - (minted?.expiresAt ?? 0);
     expect(late).toBeGreaterThanOrEqual(0);
     expect(late).toBeLessThanOrEqual(answered - asked);
+  });
+
+  test("a token that lapses after ready and before the first nonce sends no CONNECT", async () => {
+    const broker = stubBroker(600);
+    const hub = startAuthHub();
+    const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_a");
+    try {
+      await credential.ready();
+      setSystemTime(new Date(credential.expiresAt().getTime() + 1));
+      const outcome = await connect(
+        natsConnectionOptions({
+          servers: [hub.url],
+          name: "lapsed",
+          credential: { kind: "broker", broker: credential },
+        })
+      ).then(
+        async (connection) => {
+          await connection.close();
+          return "connected";
+        },
+        (error: unknown) => (error instanceof Error ? error.message : String(error))
+      );
+      expect(outcome).toContain("NATS_AUTH is broker, and the session has no token to present yet");
+      expect(hub.connects()).toBe(0);
+      expect(hub.answered).toEqual([]);
+    } finally {
+      setSystemTime();
+      hub.stop();
+    }
   });
 });
 
