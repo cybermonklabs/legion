@@ -180,11 +180,12 @@ stopped, that process records no send, and so sends no merge call and posts no `
 until its next heartbeat registers it again under the same id.
 
 A change of the stop runs in one transaction. When Postgres ends that transaction because it met
-another write (a serialization failure or a deadlock), Dispatch runs the change again, up to three
-times in all, since nothing of it was saved. When it fails for any other cause, it saves nothing and
-the answer is an error, and the `dispatch` client sends the change again under the same
-`Idempotency-Key`. Dispatch marks that key in the transaction of the change, so a change whose reply
-was lost is not made again.
+another write (a serialization failure or a deadlock), nothing of it was saved, and Dispatch runs the
+change again, up to three times in all. On any other failure, Dispatch answers an error and does not
+run the change again: the change can still be saved, for example where Postgres committed it and its
+reply was lost. The `dispatch` client then sends the change again under the same `Idempotency-Key`.
+Dispatch marks that key in the transaction of the change, so a change that was saved is not made
+again.
 A repeat of the state that stands changes nothing. A resume also makes the repository's next staging
 step due, in the same transaction: the bot takes that step at once when the resume wakes it, and
 does not wait out the staging interval (two minutes) that its last step under the stop started. One
