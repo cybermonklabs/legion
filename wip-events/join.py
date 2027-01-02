@@ -41,7 +41,15 @@ def lists(s):
 			}
 			ids := fmt.Sprintf("%sids=%d,%d", address.join, answer.hidden, first)
 '''))(s)
+ITEM=subs(('	canonicalizeUUIDPath(entry, path, set)\n	prefix, _ := shortIDs(entry, path)\n','	CanonicalizeUUIDPath(entry, path, set)\n	prefix, _ := ShortIDs(entry, path)\n'),
+  ('	actor, human, ok := core.AdmittedCallerIn(ctx)\n','	actor, _, ok := core.AdmittedCallerIn(ctx)\n'),
+  ('	viewer := refs.Viewer{Human: human, Origins: s.Deps.Origins, Projects: seen, Documents: true}\n','	person, proven := refs.DirectPostReader(actor)\n	viewer := refs.Viewer{Human: person, Session: proven, Origins: s.Deps.Origins, Projects: seen, Documents: true}\n'),
+  ('	missing, err := s.resolveShortIDs(ctx, q, entry, nil, path, set, prefix, "", actor, viewer)\n','''	missing, err := ResolveShortIDs(ctx, q, entry, nil, path, set, prefix, "", viewer.Projects, func(kind string, scope refs.Scope, prefix string) (string, error) {
+		return core.WholeID(ctx, q, kind, scope, prefix, actor, viewer)
+	})
+'''))
 EDIT={
+ A+'core/requestkit/id_prefix.go':ITEM,
  A+'tests/sight/event_lists_test.go':lists,
  D+'asof/testdata/absent-fields.json':theirs,
  A+'tests/routes/route_callers_vary_test.go':callers,
