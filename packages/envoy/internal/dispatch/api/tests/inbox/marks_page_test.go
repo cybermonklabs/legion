@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"slices"
@@ -125,39 +126,55 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 var goneThroughForEachRow = regexp.MustCompile(`ANY \([^"]*?= \(SubPlan \d+\)`)
 
 // TestNoReadOfAgentMarksGoesThroughAListForEachAgent gives Postgres little memory to hash a list in, so that it plans 10,000 marks
-// as it plans ten times as many with its own setting.
+// as it plans ten times as many with its own setting. While a project is private, a person outside it and their agent are each
+// answered by a statement of their own.
 func TestNoReadOfAgentMarksGoesThroughAListForEachAgent(t *testing.T) {
 	t.Parallel()
 	recorder := &storetest.StatementArgsRecorder{}
 	served := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Tracer: recorder})
-	storetest.SeedWithoutTriggers(t, served.Database, `insert into user_agent_read (login, session_id, read_through)
+	rig := seenRig{handler: served.Handler, database: served.Database, deps: served.Deps, agentOf: served.AgentOf}
+	apitest.CreateTestProject(t, rig.handler, countsPublicProject, countsPrivateProject)
+	storetest.SeedWithoutTriggers(t, rig.database, `insert into user_agent_read (login, session_id, read_through)
 		select '`+seenReader+`', 'agent ' || n, now() from generate_series(1, 10000) n`)
-	apitest.VacuumUntilAllVisible(t, served.Database, "user_agent_read")
-	for path := range agentStateRoutes {
-		before := len(recorder.Matching("user_agent_reply_read"))
-		apitest.WantStatus(t, "GET "+path, apitest.DispatchRequest(t, served.Handler, http.MethodGet, path, nil, seenReader), http.StatusOK)
-		statements := recorder.Matching("user_agent_reply_read")[before:]
-		if len(statements) != 1 {
-			t.Fatalf("GET %s reads the marks of agents by %d statements, want 1", path, len(statements))
+	apitest.VacuumUntilAllVisible(t, rig.database, "user_agent_read")
+	planned := map[string]bool{}
+	require := func(who string, send func(method, path string, body any) *httptest.ResponseRecorder) {
+		t.Helper()
+		for path := range agentStateRoutes {
+			before := len(recorder.Matching("user_agent_reply_read"))
+			apitest.WantStatus(t, "GET "+path+" by "+who, send(http.MethodGet, path, nil), http.StatusOK)
+			statements := recorder.Matching("user_agent_reply_read")[before:]
+			if len(statements) != 1 {
+				t.Fatalf("GET %s by %s reads the marks of agents by %d statements, want 1", path, who, len(statements))
+			}
+			planned[statements[0].SQL] = true
+			tx, err := rig.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(t.Context(), `set local work_mem = '64kB'`); err != nil {
+				t.Fatal(err)
+			}
+			var plan []byte
+			err = tx.QueryRow(t.Context(), "explain (format json) "+statements[0].SQL, statements[0].Args...).Scan(&plan)
+			if err := errors.Join(err, tx.Rollback(t.Context())); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(plan, []byte("hashed SubPlan")) {
+				t.Errorf("GET %s by %s looks nothing up in a list: %s", path, who, plan)
+			}
+			if each := goneThroughForEachRow.FindAll(plan, -1); len(each) > 0 {
+				t.Errorf("GET %s by %s goes through a whole list for each agent, in %q", path, who, each)
+			}
 		}
-		tx, err := served.Database.Pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(t.Context(), `set local work_mem = '64kB'`); err != nil {
-			t.Fatal(err)
-		}
-		var plan []byte
-		err = tx.QueryRow(t.Context(), "explain (format json) "+statements[0].SQL, statements[0].Args...).Scan(&plan)
-		if err := errors.Join(err, tx.Rollback(t.Context())); err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Contains(plan, []byte("hashed SubPlan")) {
-			t.Errorf("GET %s looks nothing up in a list: %s", path, plan)
-		}
-		if each := goneThroughForEachRow.FindAll(plan, -1); len(each) > 0 {
-			t.Errorf("GET %s goes through a whole list for each agent, in %q", path, each)
-		}
+	}
+	person := func(method, path string, body any) *httptest.ResponseRecorder { return rig.send(t, method, path, body) }
+	require("a person where no project is private", person)
+	makeInboxFixtureProjectPrivate(t, rig.database, rig.deps)
+	require("a person outside the private project", person)
+	require("their agent for the public project", rig.agentOf(t, seenReader, countsPublicProject))
+	if len(planned) != 3 {
+		t.Errorf("three readers are answered by %d statements, want each by their own", len(planned))
 	}
 }
 
