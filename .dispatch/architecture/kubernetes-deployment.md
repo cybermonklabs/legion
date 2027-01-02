@@ -1,5 +1,5 @@
 ---
-title: Kubernetes runtime and worker image
+title: Kubernetes deployment and worker image
 parent: legion
 depends_on:
   daemon: runtime
