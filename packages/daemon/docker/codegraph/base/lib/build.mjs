@@ -42,6 +42,7 @@ import { removeTree } from "./podstore.mjs";
 import { errorReason } from "./reason.mjs";
 import { openBackend, PreconditionFailed, readJson, updateJson } from "./store.mjs";
 import { pausePoint } from "./testhooks.mjs";
+import { commitWithdrawn } from "./withdraw.mjs";
 
 class Refusal extends Error {}
 
@@ -618,6 +619,11 @@ export async function build(args, env = process.env) {
     for (const region of regions) {
       const bucket = opts.buckets[region];
       try {
+        // A commit that a person withdrew at the commit level (withdraw --commit, R20) is never built again.
+        if (await commitWithdrawn(backend, bucket, opts.repo, opts.repositoryId, tip.commit)) {
+          result.buckets[region] = { result: "commit-withdrawn" };
+          continue;
+        }
         const current = await readJson(backend, bucket, indexName);
         const gone = await goneEntries(backend, bucket, current?.value, tip.commit);
         const { decided } = await place(current?.value, tip, gone, retip);
