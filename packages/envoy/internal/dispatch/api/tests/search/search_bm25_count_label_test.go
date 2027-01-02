@@ -31,7 +31,13 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 	scope := searchkit.SearchParametersProjectScopeForTest(parameters)
 	page := presentPageStatement(parameters, meaning)
 	count := searchkit.SearchParametersBm25CountForTest(parameters)
-	labels := strings.Count(page, searchkit.SearchBM25LabelForTest(scope)+" and ")
+	label := searchkit.SearchBM25LabelForTest(scope) + " and "
+	// The total of a search by meaning adds the hits that the count leaves out, and names the count's rows to find them.
+	added := strings.Count(page, "where not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ("+label)
+	if meaning && added != 1 || !meaning && added != 0 {
+		t.Fatalf("the page statement adds the hits outside the count %d times by the project label, want once in a search by meaning alone:\n%s", added, page)
+	}
+	labels := strings.Count(page, label) - added
 	if count == "" {
 		if labels != 1 || !strings.Contains(countedCTE(t, page), searchkit.SearchBM25LabelForTest(scope)) {
 			t.Fatalf("the page statement that counts inside itself tests the project label %d times, want once, in its count:\n%s", labels, page)

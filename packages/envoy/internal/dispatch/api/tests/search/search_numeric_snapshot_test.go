@@ -136,17 +136,24 @@ func newNumericSnapshotWorld(t *testing.T, filled storetest.Filled, arm numericS
 		}
 	}
 	if arm.timeout {
-		const bound = 100 * time.Millisecond
 		if arm.historical {
 			splitSearchStatementsAtACut(t, served, time.Hour, apitest.PastTheRun)
-			served.MeaningStatementBound = bound
+			served.MeaningStatementBound = 100 * time.Millisecond
 		} else {
 			testserver.EndSearchStatementsAt(t, served, time.Hour)
 			(*api.ServerSearchFallbackBudgetForTest(served)) = apitest.PastTheRun
-			trace.BoundStart(world.meaning, bound)
+			trace.BoundStart(world.meaning, time.Millisecond)
 		}
 	}
 	return world
+}
+
+func (w *numericSnapshotWorld) holdAtACut(t *testing.T, arm numericSnapshotArm) (release func()) {
+	t.Helper()
+	if !arm.historical {
+		return func() {}
+	}
+	return apitest.HoldMeaningStatements(t, w.Database)
 }
 
 func (w *numericSnapshotWorld) Read(t *testing.T, arm numericSnapshotArm, route, login string, atGate func()) apitest.ProjectAccessAnswer {
@@ -175,7 +182,7 @@ func (w *numericSnapshotWorld) Read(t *testing.T, arm numericSnapshotArm, route,
 		answered := search()
 		testwait.Receive(t, "the gate viewer read to finish", gate.Reached())
 		atGate()
-		release = apitest.HoldMeaningStatements(t, w.Database)
+		release = w.holdAtACut(t, arm)
 		gate.Release()
 		response = testwait.Receive(t, "the search to answer", answered)
 	case atGate != nil:
@@ -184,7 +191,7 @@ func (w *numericSnapshotWorld) Read(t *testing.T, arm numericSnapshotArm, route,
 		w.hook.Armed.Store(true)
 		response = apitest.ServeSearch(w.Handler, apitest.SearchAs(target, login, ""))
 	case arm.timeout:
-		release = apitest.HoldMeaningStatements(t, w.Database)
+		release = w.holdAtACut(t, arm)
 		response = testwait.Receive(t, "the search to answer", search())
 	default:
 		response = apitest.ServeSearch(w.Handler, apitest.SearchAs(target, login, ""))

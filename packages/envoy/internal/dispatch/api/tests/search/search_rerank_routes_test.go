@@ -511,15 +511,13 @@ func rerankedSlowSearch(t *testing.T, options testserver.TestServerOptions, arm 
 	}
 	fused = apitest.SearchResponse(t, w.handler, "q=navigation&keywords_only=true")
 	(*api.ServerSearchFallbackBudgetForTest(w.served)) = fallback
-	w.served.MeaningStatementBound = 50 * time.Millisecond
+	w.served.MeaningStatementBound = time.Millisecond
 	api.ServerDepsForTest(w.served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: 10 * time.Second, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
 		calls++
 		return reverseRerank(ctx, q, inputs)
 	})}
 	arm()
-	release := apitest.HoldMeaningStatements(t, w.database)
 	response := apitest.SearchBeforeTheBinaryDeadline(t, w.handler, apitest.AliceSearch(t.Context(), "/api/v1/search", "q=navigation&limit=2"))
-	release()
 	if response.Code != http.StatusOK {
 		t.Fatalf("the search lost the page its fallback had found: it answered %d %s, want 200", response.Code, response.Body.String())
 	}
@@ -581,7 +579,7 @@ func TestAMeaningSearchPastItsWordsLastHitTimesOutWithTheReranker(t *testing.T) 
 				t.Fatalf("the words find %d hits on a page of %d; want all of them on one page, and fewer than 48", fused.Total, len(fused.Results))
 			}
 			(*api.ServerSearchFallbackBudgetForTest(w.served)) = 3 * time.Second
-			w.served.MeaningStatementBound = 50 * time.Millisecond
+			w.served.MeaningStatementBound = time.Millisecond
 			var calls atomic.Int32
 			if tc.reranker {
 				api.ServerDepsForTest(w.served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: 10 * time.Second, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
@@ -589,10 +587,8 @@ func TestAMeaningSearchPastItsWordsLastHitTimesOutWithTheReranker(t *testing.T) 
 					return reverseRerank(ctx, q, inputs)
 				})}
 			}
-			release := apitest.HoldMeaningStatements(t, w.database)
 			query := fmt.Sprintf("q=navigation&limit=2&offset=%d", fused.Total)
 			response := apitest.SearchBeforeTheBinaryDeadline(t, w.handler, apitest.AliceSearch(t.Context(), "/api/v1/search", query))
-			release()
 			if response.Code != http.StatusServiceUnavailable || apitest.GateRefusalOf(response).Code != apicode.SearchTimeout.V1Name() || calls.Load() != 0 {
 				t.Errorf("%s, past the %d hits of its words, answered %d %s after %d reranker calls; want 503 SEARCH_TIMEOUT and no call",
 					query, fused.Total, response.Code, response.Body.String(), calls.Load())

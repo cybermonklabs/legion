@@ -102,7 +102,7 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read every HNSW table from pg_catalog: %v", err)
 	}
-	for _, name := range []string{above, below, "public.embeddings"} {
+	for _, name := range []string{above, below} {
 		if _, ok := want[name]; !ok {
 			t.Fatalf("the fixture's catalog inventory omits %s: %+v", name, want)
 		}

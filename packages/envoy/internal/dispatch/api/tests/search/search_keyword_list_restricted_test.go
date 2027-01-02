@@ -119,7 +119,7 @@ func (w *settingWorld) search(t *testing.T, one, restricted bool, reader, query 
 	}
 	answer := settingAnswer{path: searchReadPath(t, w.database, w.served, what, response)}
 	for _, statement := range searchStatementsSince(w.recorder, mark) {
-		if searchRowsRead.MatchString(statement) {
+		if searchRowsRead.MatchString(statement) && !strings.HasPrefix(statement, searchMeaningItemMark) {
 			answer.sent = append(answer.sent, statement)
 		}
 	}
@@ -142,7 +142,7 @@ func (answer settingAnswer) same(other settingAnswer) bool {
 // four combinations of DISPATCH_SEARCH_KEYWORD_LIST and DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED, for a
 // restricted member and for another person, before and after a project becomes private to others. With
 // `one` and `kinds`, the restricted member's search that names no project sends the same statements,
-// byte for byte, reads the same way and gets the same answer as with neither setting. Every other
+// byte for byte and those that read vectors left out, reads the same way and gets the same answer as with neither setting. Every other
 // search is the one of a server with `one` for both. With the first setting at `kinds` the second one
 // changes nothing.
 //

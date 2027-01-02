@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -58,7 +59,7 @@ func TestAListForEachKindSendsTheStatementsItSentBeforeTheOneList(t *testing.T) 
 		{"reading of the search's words", hex.EncodeToString(engine[:]), "62f66402972ea1d70bc61ded485a316036fb3d95f292dc5b4b39b984a73dc096"},
 		{"keyword reads and counts", hex.EncodeToString(reads.Sum(nil)), "08f5230ff9f33cb18487e9e7143b7bc7e8af8d72e3449d3baab74ac0f3820ffe"},
 		{"keyword pages", hex.EncodeToString(keywordPages.Sum(nil)), "a55663604fb13c16884a1e8af0961c0931da4fd3224ef56f0752d6b698ffdb50"},
-		{"meaning pages", hex.EncodeToString(meaningPages.Sum(nil)), "e36153a8978e146ef43cd131d6fb7a7ab1dad1740a37811557a9165d7e3617af"},
+		{"meaning pages", hex.EncodeToString(meaningPages.Sum(nil)), "5a7bab2d6371c972ec5b54351390e135760bf958bc87d20b62d3cf9f06c5d816"},
 	} {
 		if group.got != group.want {
 			t.Errorf("the %s hash to %s, want %s", group.name, group.got, group.want)
@@ -71,9 +72,13 @@ func TestAListForEachKindSendsTheStatementsItSentBeforeTheOneList(t *testing.T) 
 
 var searchRowsRead = regexp.MustCompile(`websearch_to_tsquery|from search_items s\b`)
 
+// searchMeaningItemMark starts each statement that reads vectors. No setting of the keyword lists changes
+// one, and a search sends several at a time, in no fixed order.
+const searchMeaningItemMark = "/* meaning "
+
 // TestTheRouteSendsNoStatementOfTheOneListWithAListForEachKind records what the search route sends
-// with DISPATCH_SEARCH_KEYWORD_LIST=kinds. Each statement that reads the search's words or its rows
-// is a text of the lists for each kind, whose hashes the test above holds.
+// with DISPATCH_SEARCH_KEYWORD_LIST=kinds. Each statement that reads the search's words or its rows,
+// but for those that read vectors, is a text of the lists for each kind, whose hashes the test above holds.
 //
 // Control: with DISPATCH_SEARCH_KEYWORD_LIST=one each of the same searches sends a text that is none of
 // them, but for the page of an issue's key, which is the same with both settings.
@@ -109,7 +114,7 @@ func TestTheRouteSendsNoStatementOfTheOneListWithAListForEachKind(t *testing.T) 
 					switch {
 					case known[statement]:
 						read++
-					case !searchRowsRead.MatchString(statement):
+					case !searchRowsRead.MatchString(statement), strings.HasPrefix(statement, searchMeaningItemMark):
 					default:
 						others = append(others, statement[:min(len(statement), 300)])
 					}

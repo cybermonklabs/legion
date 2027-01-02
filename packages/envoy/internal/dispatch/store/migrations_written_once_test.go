@@ -120,6 +120,7 @@ var writtenAgain = map[string]string{
 
 // writtenAgainBy names a file that writes many of them again, with the one reason for all.
 var writtenAgainBy = map[string]string{
+	"20270102061500_embeddings_without_the_vector.up.sql":   "the first forms read or write the column that this file drops, and the servers of the release before need it until then",
 	"20270102040500_embeddings_hash_says_vector.up.sql":     "the first forms ask the vector itself whether a row has one, and the later ones ask embedded_hash, which each server writes and clears with it",
 	"20261229191607_event_delivery_insert_schedule.up.sql":  "both keep the same rows of an event's delivery, and the later one only skips the reads that an insert does not need",
 	"20270101084000_search_records_policies.up.sql":         "the first form hides from an agent a search that it made for its person, and no row keeps what a policy answered",

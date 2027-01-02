@@ -100,6 +100,7 @@ func TestARelatedCheckOpensItsMeaningSnapshotsWithBeginMeaningScan(t *testing.T)
 	})
 	testserver.EndSearchStatementsAt(t, served, time.Hour)
 	apitest.CreateSuggestionProject(t, handler, "RBEGIN")
+	apitest.CreateSuggestionProject(t, handler, "ROTHER")
 	apitest.CreateSearchIssue(t, handler, "RBEGIN", "Harbour crane rota drifts", "The crane rota slips by one shift each month.")
 	waitForReads := (*api.ServerReadWorkersForTest(served)).Wait
 	testwait.Returns(t, "the read workers of the issue's writes", waitForReads)
@@ -200,14 +201,19 @@ func (s *searchBeginTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data 
 
 func (s *searchBeginTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	batch := &searchBeginBatch{}
-	mode := ""
-	if data.Batch.Len() == 1 {
-		mode = conn.PgConn().ParameterStatus("standard_conforming_strings")
+	// Postgres reports a changed setting only at the end of a batch.
+	mode := conn.PgConn().ParameterStatus("standard_conforming_strings")
+	if data.Batch.Len() > 1 && slices.ContainsFunc(data.Batch.QueuedQueries, namesTheStringMode) {
+		mode = ""
 	}
 	for _, queued := range data.Batch.QueuedQueries {
 		batch.queued = append(batch.queued, s.record(ctx, conn, queued.SQL, queued.Arguments, true, mode))
 	}
 	return context.WithValue(ctx, searchBeginBatchKey{}, batch)
+}
+
+func namesTheStringMode(queued *pgx.QueuedQuery) bool {
+	return strings.Contains(strings.ToLower(queued.SQL+fmt.Sprint(queued.Arguments)), "standard_conforming_strings")
 }
 
 func (s *searchBeginTrace) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {

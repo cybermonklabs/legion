@@ -1701,8 +1701,7 @@ func TestASearchFallsBackToItsKeywordsAfterItsBound(t *testing.T) {
 			testserver.EndSearchStatementsAt(t, w.Served, time.Hour)
 			(*api.ServerSearchFallbackBudgetForTest(w.Served)) = apitest.PastTheRun
 			if row.ended == meaning {
-				w.Trace.BoundStart(meaning, bound)
-				apitest.HoldMeaningStatements(t, w.Database)
+				w.Trace.BoundStart(meaning, time.Millisecond)
 			} else {
 				w.Served.Hooks.MeaningArmsInline = true
 				w.Served.Hooks.BeforeMeaningItem = func(context.Context, core.MeaningItemSeen) []string {
