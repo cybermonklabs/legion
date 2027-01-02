@@ -23,8 +23,12 @@ import {
 import {
   applyRetention,
   emptyIndex,
+  generationsPrefix,
+  indexName,
+  ORPHAN_GRACE_MS,
   objectNames,
   ROLE_NAME,
+  retiredExpired,
   runReceiptName,
   SOURCES_NAME,
   usableEntries,
@@ -724,7 +728,6 @@ export async function publish({
     withdrawn: false,
   };
   let decided = null;
-  let expired = [];
   await updateJson(backend, bucket, names.index, async (current) => {
     const index = current ?? emptyIndex(null);
     const gone = await goneEntries(backend, bucket, index, entry.commit);
@@ -750,24 +753,13 @@ export async function publish({
         leftAt: new Date(at).toISOString(),
       })),
     ];
-    const retained = applyRetention(next, at);
-    expired = retained.expired;
-    return retained.index;
+    return applyRetention(next, at).index;
   });
   if (decided) {
     // Publish nothing: the objects of an entry that no index lists go.
     await backend.remove(bucket, names.manifest, { generation: manifestPut.generation });
     await backend.remove(bucket, names.database, { generation: databasePut.generation });
     return decided;
-  }
-  for (const gone of expired) {
-    const old = objectNames(opts.repo, opts.repositoryId, hash, gone.generation);
-    for (const name of [old.manifest, old.database]) {
-      try {
-        const live = await backend.stat(bucket, name);
-        if (live) await backend.remove(bucket, name, { generation: live.generation });
-      } catch {}
-    }
   }
   try {
     const sources = await readJson(backend, bucket, SOURCES_NAME);
@@ -781,7 +773,74 @@ export async function publish({
   } catch (error) {
     if (!(error instanceof PreconditionFailed)) throw error;
   }
+  // The retention step of this index (c-r7-retention). The base is published whatever the step meets.
+  try {
+    await retain({
+      backend,
+      bucket,
+      repo: opts.repo,
+      repositoryId: opts.repositoryId,
+      hash,
+      now,
+    });
+  } catch (error) {
+    process.stderr.write(
+      `codegraph-base build: the retention step in ${bucket} failed: ${error.message}\n`
+    );
+  }
   return { result: "published", entry: generation };
+}
+
+// The retention step of one chain's index in one bucket, run at each publish (c-r7-retention). It keeps the newest
+// KEEP_ENTRIES entries and moves the others to retired with the time they left. It deletes the objects of each
+// retirement once it left RETIRED_GRACE_MS ago, and then the retirement's record. It deletes each object version under
+// the chain's generations/ that no entry names by object name and object generation and no retirement names by its
+// generation, once it is more than ORPHAN_GRACE_MS old: the objects of a stopped pod, or a second version of a listed
+// name. The bucket's lifecycle deletes only runs/, so a repository with no push keeps its newest base. now is the clock
+// (ms). Returns counts: { retired, deleted, dropped }.
+export async function retain({ backend, bucket, repo, repositoryId, hash, now = Date.now }) {
+  const at = now();
+  const name = indexName(repo, repositoryId, hash);
+  let retired = 0;
+  const { value: index } = await updateJson(backend, bucket, name, (current) => {
+    if (!current) return undefined;
+    const kept = applyRetention(current, at);
+    retired = kept.retired.length;
+    return retired > 0 ? kept.index : undefined;
+  });
+  const named = new Set(
+    (index?.entries ?? []).flatMap((entry) =>
+      [entry.manifest, entry.database]
+        .filter((part) => part?.object)
+        .map((part) => `${part.object}#${part.objectGeneration}`)
+    )
+  );
+  // Each retirement's generation, and whether its objects go now.
+  const retirements = new Map(
+    (index?.retired ?? []).map((record) => [record.generation, retiredExpired(record, at)])
+  );
+  const prefix = generationsPrefix(repo, repositoryId, hash);
+  let deleted = 0;
+  for (const object of await backend.list(bucket, prefix, { versions: true })) {
+    if (named.has(`${object.name}#${object.generation}`)) continue;
+    const generation = object.name.slice(prefix.length).split("/")[0];
+    const due = retirements.has(generation)
+      ? retirements.get(generation)
+      : at - object.timeCreated > ORPHAN_GRACE_MS;
+    if (!due) continue;
+    await backend.remove(bucket, object.name, { generation: object.generation });
+    deleted++;
+  }
+  // The records of the retirements whose objects are gone.
+  const gone = [...retirements].filter(([, expired]) => expired).map(([generation]) => generation);
+  if (gone.length > 0)
+    await updateJson(backend, bucket, name, (current) => {
+      const kept = (current?.retired ?? []).filter((record) => !gone.includes(record.generation));
+      return current && kept.length < (current.retired ?? []).length
+        ? { ...current, retired: kept }
+        : undefined;
+    });
+  return { retired, deleted, dropped: gone.length };
 }
 
 // The pod's receipt (s2's RunResult), counts and times only, in each bucket that takes it.
