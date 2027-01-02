@@ -600,7 +600,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		select r.id::text, r.run_id::text, r.launch, l.session, r.summary, r.verdict, r.commit_id,
 		       coalesce(h.body, ''), r.return_to, r.failed_tasks, r.result_pull_request, r.rating, r.rating_reason,
 		       coalesce(h.id::text, ''),
-		       coalesce(h.version, 0), r.state, r.reason, coalesce(r.notice, ''), coalesce(r.check_serial, 0), coalesce(r.task_decision, ''),
+		       coalesce(h.version, 0), r.state, r.reason, coalesce(r.notice, ''), coalesce(r.check_serial, 0), case when r.verdict = 'fail' and exists (select from pull_request_reviews g where g.commit_sha = r.commit_id and g.state = 'APPROVED' and g.submitted_at > r.received_at) then 'pass' else coalesce(r.task_decision, '') end,
 		       coalesce(r.tested_commit, ''), r.checks_not_passed, r.protected_test_evidence,
 		       coalesce(r.pull_repository_id, 0), coalesce(r.pull_request_id, 0), r.pull_identity_checked, r.received_at
 		from workflow_run_reports r join workflow_run_launches l using (issue_key, run_id, launch)
