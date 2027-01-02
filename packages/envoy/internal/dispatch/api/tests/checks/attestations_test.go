@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -97,12 +98,28 @@ func TestTheDaemonWritesAnAttestationAndAReaderListsIt(t *testing.T) {
 func TestAnAttestationOfAHiddenProjectNamesDispatchAsItsWriter(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	issue := rig.Issue(t, apitest.BrokerTestProject, "Work that two projects attest", nil)
-	for attester, project := range map[string]string{"b": apitest.BrokerTestProject, "c": apitest.PrivateTestProject} {
-		token := "attesting-daemon-" + project
-		rig.Broker.Says(token, testserver.LiveDaemonTokenOf(rig.Caller.Jkt, project))
-		apitest.RequireTaken(t, "attest as the daemon of "+project, rig.Send(t, token, http.MethodPut, "/api/v1/issues/"+issue+"/attestations/1/a/"+attester+"/1",
-			apitest.AttestationBody(apitest.DaemonSessionOf(project), uuid.NewString(), "pass")), http.StatusOK)
+	issue := rig.Issue(t, apitest.BrokerTestProject, "Work with an earlier foreign attestation", nil)
+	const token = "source-attestation-daemon"
+	rig.Broker.Says(token, testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.BrokerTestProject))
+	apitest.RequireTaken(t, "the source daemon records its attestation", rig.Send(t, token, http.MethodPut, "/api/v1/issues/"+issue+"/attestations/1/a/b/1",
+		apitest.AttestationBody(apitest.DaemonSessionOf(apitest.BrokerTestProject), uuid.NewString(), "pass")), http.StatusOK)
+
+	foreignProject := apitest.PrivateTestProject
+	ctx := t.Context()
+	tx, err := rig.Database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	foreignWriter := model.Actor{Kind: "session", ID: "legion-daemon:" + foreignProject, Project: &foreignProject, Proven: true}
+	if _, err := workflowstore.PutAttestation(ctx, tx, workflowstore.AttestationWrite{
+		Issue: issue, Project: apitest.BrokerTestProject, Generation: 1, Task: "a", Attester: "c", Place: 1,
+		Step: uuid.NewString(), Entry: 1, Attempt: 1, SourceHead: apitest.HexOf("a"), ReadHead: apitest.HexOf("c"), Verdict: "pass",
+	}, foreignWriter, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
 	}
 	rig.MakePrivate(t)
 	own, foreign := "legion-daemon:"+apitest.BrokerTestProject, "legion-daemon:"+apitest.PrivateTestProject
