@@ -73,8 +73,8 @@ BROKER_DECLARATION_PACKAGES = {
     '', 'bazel/bun', 'bazel/go', 'bazel/nats', 'bazel/patches', 'bazel/postgres', 'bazel/sh', 'bazel/tools',
     'packages/contracts', 'packages/daemon/internal/daemon', 'packages/daemon/internal/fixturegit',
     'packages/daemon/internal/runtime/sandbox', 'packages/dispatch-client', 'packages/envoy/cmd/dispatch',
-    'packages/envoy/internal/cipher/api', 'packages/envoy/scripts', 'packages/envoy/testcheckout',
-    'plugins/pi-dispatch', 'scripts', 'scripts/e2e/lib',
+    'packages/envoy/internal/cipher/api', 'packages/envoy/internal/testnats/cmd/fixturebuckets', 'packages/envoy/scripts',
+    'packages/envoy/testcheckout', 'plugins/pi-dispatch', 'scripts', 'scripts/e2e/lib',
 }
 
 GAZELLE_INPUTS = (
