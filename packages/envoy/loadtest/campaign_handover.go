@@ -126,6 +126,7 @@ func (c *campaign) readProductionFlags(ctx context.Context) (productionFlags, er
 
 // handOver ends a process given -hand-over where only the cluster is waited for: the seed's parts are
 // in their copy's pod, no recall check runs, no paused run waits for one, and each ended Job is read.
+// A decided campaign whose last Jobs are deletes goes on here, since its end lists the instances at Google.
 func (c *campaign) handOver(ctx context.Context) error {
 	if !c.handsOver {
 		return nil
@@ -146,6 +147,11 @@ func (c *campaign) handOver(ctx context.Context) error {
 	if slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool {
 		running := j.State == jobRunning && (j.Role == campaignRoleRecall || (j.PausedAt != nil && !j.Resumed))
 		return running || c.settles(j) || (!j.Fetched && (j.State == jobSucceeded || j.State == jobFailed))
+	}) {
+		return nil
+	}
+	if c.st.Outcome != nil && !slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool {
+		return j.Role != campaignRoleDelete && (j.State == jobCreating || j.State == jobRunning)
 	}) {
 		return nil
 	}
