@@ -5,6 +5,13 @@ export function withId(node: ProseMirrorNode, id: string | null): ProseMirrorNod
   return node.type.create({ ...node.attrs, [BLOCK_ID_ATTR]: id }, node.content, node.marks);
 }
 
+export function sameAttributes(one: ProseMirrorNode, other: ProseMirrorNode): boolean {
+  return Object.keys(one.attrs).every(
+    (name) =>
+      name === BLOCK_ID_ATTR || JSON.stringify(one.attrs[name]) === JSON.stringify(other.attrs[name])
+  );
+}
+
 export function withChildren(
   doc: ProseMirrorNode,
   pos: number | undefined,

@@ -31,17 +31,20 @@ var (
 
 var operationPrefix = regexp.MustCompile(`^operation (\d+): `)
 
-// refusedOf is the refusal that the editor's code gives for a recorded one, or nil where the server
-// alone gives it.
-func refusedOf(name, recorded string) (*refusedJSON, error) {
+// refusedOf is the refusal that the editor's code gives for a recorded one of asked, or nil where the
+// server alone gives it.
+func refusedOf(asked edit, recorded string) (*refusedJSON, error) {
 	var parts []docs.RefusalPartForTest
-	if recorded == "" || slices.Contains(serverRefuses, name) {
+	if recorded == "" || slices.Contains(serverRefuses, asked.Name) {
 		return nil, nil
 	}
 	if err := json.Unmarshal([]byte(recorded), &parts); err != nil {
 		return nil, err
 	}
 	stamped := operationPrefix.FindStringSubmatch(parts[0].Message)
+	if stamped == nil && asked.Decision != nil {
+		stamped = []string{"", "0"}
+	}
 	field, _ := parts[0].Fields["Field"].(string)
 	if stamped == nil || serverSays.MatchString(parts[0].Message) || storedOther.MatchString(parts[0].Message) && field != "markdown" && field != "with" {
 		return nil, nil
@@ -186,7 +189,7 @@ func misfitJSON(fields map[string]any) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		refused, err := refusedOf("", string(encoded))
+		refused, err := refusedOf(edit{}, string(encoded))
 		if err != nil {
 			return nil, err
 		}

@@ -25,7 +25,9 @@ export interface RecordedEdit {
   readonly name: string;
   readonly document: DocumentJSON;
   readonly times?: number;
-  readonly ops: readonly RecordedOp[];
+  readonly ops?: readonly RecordedOp[];
+  readonly decision?: { readonly op: string };
+  readonly asked?: EditRequest["changes"];
   readonly many?: { readonly text: string; readonly times: number };
   readonly answer: { readonly blocks?: readonly DocumentJSON[]; readonly refusal?: string };
   readonly refused?: Refused;
@@ -53,7 +55,12 @@ function documentOf({ document, times = 1 }: RecordedEdit): DocumentJSON {
   return { ...document, content };
 }
 
-function changesOf({ ops, many }: RecordedEdit): EditRequest["changes"] {
+export function operationsOf({ ops = [], decision }: RecordedEdit): readonly string[] {
+  return decision === undefined ? ops.map(({ op }) => op) : [decision.op];
+}
+
+function changesOf({ ops = [], many, asked }: RecordedEdit): EditRequest["changes"] {
+  if (asked !== undefined) return asked;
   const full = (words: string | undefined) =>
     many && words?.replaceAll("@MANY@", many.text.repeat(many.times));
   return ops.map(({ index, ...op }) => ({

@@ -2,6 +2,7 @@ import type { Node as ProseMirrorNode, Schema } from "@milkdown/prose/model";
 import { blockIdOf } from "../editor/schema/block-ids.js";
 import type { ServerText } from "../server-text.js";
 import { givenDocument } from "./given.js";
+import type { Range } from "./matches.js";
 import type {
   BlockPath,
   Cause,
@@ -9,6 +10,7 @@ import type {
   EditRequest,
   Guard,
   Need,
+  Place,
   Put,
   Refusal,
   Span,
@@ -186,6 +188,28 @@ export class Run {
     }
     const block = path as unknown as BlockPath;
     return { from: { block, offset: from - start }, to: { block, offset: to - start } };
+  }
+
+  rangesOf(spans: readonly Span[]): readonly Range[] {
+    const given = new Set(this.#startSeats.at);
+    const lacking = new Set<number>();
+    for (const { from, to } of spans) {
+      for (let [seat] = from.block; seat <= to.block[0]; seat++) {
+        if (!given.has(seat) || !this.givenWhole(seat)) lacking.add(seat);
+      }
+    }
+    if (lacking.size > 0) {
+      throw new Lacking({ is: "blocks", at: [...lacking].sort((one, other) => one - other) });
+    }
+    return spans.map(({ from, to }) => ({ from: this.#positionOf(from), to: this.#positionOf(to) }));
+  }
+
+  #positionOf({ block: [seat, ...path], offset }: Place): number {
+    let $at = this.#doc.resolve(0);
+    for (const index of [this.#seats.at.indexOf(seat), ...path]) {
+      $at = this.#doc.resolve($at.posAtIndex(index) + 1);
+    }
+    return $at.pos + offset;
   }
 
   givenThrough(from: number, to: number): boolean {

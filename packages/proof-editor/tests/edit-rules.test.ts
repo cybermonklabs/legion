@@ -4,7 +4,7 @@ import { createEditRules } from "../src/edit-rules/index.js";
 import type { EditRequest } from "../src/edit-rules/messages.js";
 import { createServerText, type ServerText } from "../src/server-text.js";
 import { serverBlockSchema } from "./block-schema-fixture";
-import { compareEdit, type RecordedEdit, recordedEdit } from "./recorded-edits.js";
+import { compareEdit, operationsOf, type RecordedEdit, recordedEdit } from "./recorded-edits.js";
 
 const COMPARED = "../../envoy/internal/dispatch/docs/editcompare/testdata/";
 
@@ -12,7 +12,17 @@ function dataOf(name: string): string {
   return readFileSync(new URL(`${COMPARED}${name}`, import.meta.url), "utf8");
 }
 
-const OPERATIONS = ["replace", "insert", "delete", "move", "retype", "delete_row", "delete_column"];
+const OPERATIONS = [
+  "replace",
+  "insert",
+  "delete",
+  "move",
+  "retype",
+  "delete_row",
+  "delete_column",
+  "accept",
+  "reject",
+];
 
 const ruled: readonly string[] = JSON.parse(dataOf("ruled.json"));
 
@@ -20,8 +30,10 @@ const recorded: readonly (readonly [string, RecordedEdit])[] = dataOf("answers.j
   .trimEnd()
   .split("\n")
   .map(recordedEdit)
-  .filter(({ ops }) => ops.every(({ op }) => ruled.includes(op) || !OPERATIONS.includes(op)))
-  .map((edit) => [`${edit.ops.map(({ op }) => op).join(" ")}: ${edit.name}`, edit]);
+  .filter((edit) =>
+    operationsOf(edit).every((op) => ruled.includes(op) || !OPERATIONS.includes(op))
+  )
+  .map((edit) => [`${operationsOf(edit).join(" ")}: ${edit.name}`, edit]);
 
 let text: ServerText;
 

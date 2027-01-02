@@ -11,11 +11,14 @@ var errJoinsTwoTables = errors.New("the insert runs from one table into the next
 
 func rejectedInsert(tree *pmdoc.Node, id string) (*pmdoc.Node, error) {
 	budget := pmdoc.NewWriteBudget()
-	spans := pmdoc.MarkSpans(tree, string(MarkSuggestion), id)
 	nothing := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{Type: "paragraph"}}}
 	next := tree
-	for index := len(spans) - 1; index >= 0; index-- {
-		span := spans[index]
+	for {
+		spans := pmdoc.MarkSpans(next, string(MarkSuggestion), id)
+		if len(spans) == 0 {
+			break
+		}
+		span := spans[len(spans)-1]
 		first, _ := pmdoc.ContainingTextblock(next, span.From)
 		last, _ := pmdoc.ContainingTextblock(next, span.To)
 		if joinsTwo(first, last, "table") {

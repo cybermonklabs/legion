@@ -1,8 +1,9 @@
 import type { TextCounts } from "@legion/contracts/dispatch-editor-text";
 import { Mark, type Node as ProseMirrorNode } from "@milkdown/prose/model";
-import { BLOCK_ID_ATTR, blockIdOf, withBlockIds } from "../editor/schema/block-ids.js";
+import { blockIdOf, withBlockIds } from "../editor/schema/block-ids.js";
 import { aligned, writtenChildren } from "../read-back.js";
 import type { Writing } from "../server-text.js";
+import { sameAttributes } from "./copies.js";
 import type { Written } from "./messages.js";
 import { Lacking, putOf, type Run } from "./run.js";
 import type { PlacedNodes } from "./seats.js";
@@ -54,11 +55,7 @@ function sameButIds(one: ProseMirrorNode, other: ProseMirrorNode): boolean {
     one.text === other.text &&
     Mark.sameSet(one.marks, other.marks) &&
     one.childCount === other.childCount &&
-    Object.keys(one.attrs).every(
-      (name) =>
-        name === BLOCK_ID_ATTR ||
-        JSON.stringify(one.attrs[name]) === JSON.stringify(other.attrs[name])
-    ) &&
+    sameAttributes(one, other) &&
     one.children.every((child, index) => sameButIds(child, other.child(index)))
   );
 }

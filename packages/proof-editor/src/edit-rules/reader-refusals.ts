@@ -121,16 +121,24 @@ function paddingOf(run: Run, piece: Sent): readonly Padding[] {
   });
 }
 
+export function paddingRefusal(
+  most: number,
+  spent: { cells: number; tables: number },
+  { written, implied }: Padding
+): Cause | undefined {
+  spent.tables++;
+  spent.cells += implied - written;
+  if (spent.cells <= most) return undefined;
+  return outsideSchema(
+    `table padding: table ${spent.tables} writes ${written} cells, which padding its rows to the table's width would make ${implied}, adding ${implied - written}; tables in this write would add ${spent.cells} cells (limit ${most})`
+  );
+}
+
 export function tooMuchPadding(run: Run, piece: Sent): Cause {
-  const { cells: most } = run.request.limits;
-  let { cells, tables } = run.spent;
-  for (const { written, implied } of paddingOf(run, piece)) {
-    tables++;
-    cells += implied - written;
-    if (cells <= most) continue;
-    return outsideSchema(
-      `table padding: table ${tables} writes ${written} cells, which padding its rows to the table's width would make ${implied}, adding ${implied - written}; tables in this write would add ${cells} cells (limit ${most})`
-    );
+  const spent = { ...run.spent };
+  for (const padding of paddingOf(run, piece)) {
+    const refusal = paddingRefusal(run.request.limits.cells, spent, padding);
+    if (refusal !== undefined) return refusal;
   }
   throw new Error("the reader refuses the padding of tables that the count allows");
 }

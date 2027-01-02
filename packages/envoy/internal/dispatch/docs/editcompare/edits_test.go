@@ -242,7 +242,7 @@ func record(t *testing.T, edits []edit) {
 		if asked.Asked, err = asked.asksFor(t.Context()); err != nil {
 			t.Fatalf("what the server asks for %q: %v", asked.Name, err)
 		}
-		if asked.Refused, err = refusedOf(asked.Name, answer.Refusal); err != nil {
+		if asked.Refused, err = refusedOf(asked, answer.Refusal); err != nil {
 			t.Fatalf("the refusal of %q: %v", asked.Name, err)
 		}
 		out.WriteString(asked.line())

@@ -36,9 +36,9 @@ export interface AgentChange {
 
 export interface AcceptChange {
   readonly op: "accept";
-  readonly at: Span;
-  readonly mark: string;
-  readonly with: string;
+  readonly at: readonly [Span];
+  readonly mark?: string;
+  readonly with?: string;
 }
 
 export interface RejectChange {

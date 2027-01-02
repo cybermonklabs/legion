@@ -20,6 +20,7 @@ import { retypeBlock } from "./retype.js";
 import { EditRefused, invalidOp, Lacking, NoRuleYet, type Rule, Run } from "./run.js";
 import { readSentTexts } from "./sent-texts.js";
 import { settle } from "./settle.js";
+import { rejectInsertion } from "./suggestion.js";
 import { deleteColumn, deleteRow } from "./tables.js";
 
 const RULES: Readonly<Record<string, Rule<AgentChange>>> = {
@@ -55,7 +56,10 @@ function refuseInto({ op, after, before, into }: AgentChange): void {
 }
 
 function applied(run: Run, change: Change): Step {
-  if (change.op === "accept" || change.op === "reject") throw new NoRuleYet(change.op);
+  if ("at" in change) {
+    if (change.op === "reject") return rejectInsertion(run, change);
+    throw new NoRuleYet(change.op);
+  }
   refuseInto(change);
   if (Object.hasOwn(RULES, change.op)) return RULES[change.op](run, change);
   throw invalidOp("op");
