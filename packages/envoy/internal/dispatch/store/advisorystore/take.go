@@ -466,6 +466,9 @@ func TryCILosses(receipts []string) Take {
 	return answeringGrants(&CILoss, CILoss.Statements[2], receipts)
 }
 
+// LockCIGapRows takes the lock that orders intake and purge writes of the CI gap rows.
+func LockCIGapRows() Take { return take(&CIGapRows, Exclusive, Transaction, "") }
+
 // LockGitHubSendAllowances takes the locks of the GitHub send shares keys in one statement, each
 // key once and in the order of the keys' hashes, the same in every process.
 func LockGitHubSendAllowances(keys []string) Take {

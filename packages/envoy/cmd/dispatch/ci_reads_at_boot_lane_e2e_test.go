@@ -342,7 +342,7 @@ func bootReadsSample(text, name string) (float64, bool) {
 func bootReadsAwaitBound(t *testing.T, js nats.JetStreamContext, pool *store.Pool) *nats.ConsumerInfo {
 	t.Helper()
 	var bound *nats.ConsumerInfo
-	testwait.Until(t, "the CI intake to make dispatch-ci and store its position", func() (string, bool) {
+	testwait.Until(t, "the CI intake to bind dispatch-ci and store its position", func() (string, bool) {
 		info, err := js.ConsumerInfo(cievidence.CopiesStream, envoybustest.DispatchCIDurable)
 		if err != nil {
 			return "dispatch-ci: " + err.Error(), false

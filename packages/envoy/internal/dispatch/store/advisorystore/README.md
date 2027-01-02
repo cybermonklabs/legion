@@ -143,6 +143,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `session-moves`
 - `ci-lane-controls`
 - `ci-loss`
+- `ci-gap-rows`
 - `github-send-allowances`
 - `merge-window-base`
 - `merge-window-readiness-check`

@@ -165,6 +165,7 @@ type PullRequest struct {
 	RequiredCheckStart                time.Time  `json:",omitzero"`
 	RunningHolderEnded                bool       `json:",omitempty"`
 	StackUnreadEnded                  bool       `json:",omitempty"`
+	LostStatusContexts                []string   `json:",omitempty"`
 }
 
 type CommitStatus struct {
@@ -193,6 +194,7 @@ type Readiness struct {
 	Ready, Copied                      bool
 	Basis, Unread, Fact, Cause, Reason string
 	Failed                             string
+	UnreadRequiredStatus               string
 	Since                              time.Time
 }
 

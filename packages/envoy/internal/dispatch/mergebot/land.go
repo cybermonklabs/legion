@@ -47,7 +47,7 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 	if pr.Head != member.Head {
 		return nil, []int{}, unreadyf("member #%d head changed", member.Number)
 	}
-	r, checks, err := b.readStagedMember(ctx, s, &seen, pr, member, base)
+	r, checks, err := b.readStagedMember(ctx, s, &seen, pr, member, base, nil)
 	switch {
 	case err == errPeerReadPending:
 		return nil, nil, err

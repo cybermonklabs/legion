@@ -7,14 +7,15 @@ import "time"
 // of its build included. The store also refuses the end while the push's build journal holds a
 // start of a Job (an admission, a worker copy of the Job or a pod), whenever that start was written.
 type StagingProgress struct {
-	SHA         string
-	Push        int
-	Run         int64
-	SentAt      time.Time
-	CompletedAt time.Time
-	BuildReadAt time.Time
-	Lost        int
-	TimedOut    bool
+	SHA            string
+	Push           int
+	Run            int64
+	SentAt         time.Time
+	CompletedAt    time.Time
+	BuildReadAt    time.Time
+	Lost           int
+	TimedOut       bool
+	ResultRecorded bool
 }
 
 func (s *Staging) Progress() StagingProgress {
@@ -24,6 +25,7 @@ func (s *Staging) Progress() StagingProgress {
 		progress.Push, progress.Run = push.N, push.Run
 		progress.SentAt, progress.CompletedAt, progress.BuildReadAt = push.SentAt, push.CompletedAt, push.BuildReadAt
 		progress.Lost, progress.TimedOut = len(push.Cancelled), len(push.TimedOut) > 0
+		progress.ResultRecorded = push.Result != nil
 	}
 	return progress
 }

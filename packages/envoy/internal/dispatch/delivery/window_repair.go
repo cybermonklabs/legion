@@ -29,9 +29,16 @@ const (
 )
 
 const (
-	windowColdReadPeriods = int(time.Hour / WindowReconcileInterval)
 	windowColdReadAge     = time.Hour
+	windowColdReadPeriods = int(windowColdReadAge / WindowReconcileInterval)
 )
+
+func (r *WindowReconcile) coldReadPeriods() int {
+	if r.interval <= 0 {
+		return windowColdReadPeriods
+	}
+	return max(1, int(windowColdReadAge/r.interval))
+}
 
 // WindowStream is the notification stream's identity, last sequence and retention age.
 type WindowStream struct {
@@ -244,7 +251,7 @@ func (r *WindowReconcile) windowColdStartOwed(ctx context.Context, full string) 
 				or coalesce(w.complete_read_at <= clock_timestamp() - $3::interval, false)
 				or w.read_at <= clock_timestamp() - $4::interval
 			from merge_window_repositories w where w.repo = $1), true)`,
-		full, windowColdReadPeriods, windowColdReadAge, windowCompleteReadByAge).Scan(&cold)
+		full, r.coldReadPeriods(), windowColdReadAge, windowCompleteReadByAge).Scan(&cold)
 	return cold, err
 }
 

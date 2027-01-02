@@ -563,6 +563,13 @@ where pg_try_advisory_xact_lock(hashtextextended('ci-loss:' || receipt, 0)) \g /
 select 'ci-loss', 'tried', 'transaction', 'receipt=' || :'receipt', * from fixture_advisory_locks;
 rollback;
 
+-- 8d117115 internal/dispatch/cievents/repair_receipts.go:259,263, the lock of the CI gap rows
+begin;
+select pg_advisory_xact_lock(hashtextextended('ci_event_gaps', 0)) \g /dev/null
+\echo '# captured at 8d117115 (internal/dispatch/cievents/repair_receipts.go:259,263)'
+select 'ci-gap-rows', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
 -- d53d2670 internal/dispatch/delivery/window_facts.go:551, the lock of a repository's merge-window base
 begin;
 select pg_advisory_xact_lock(hashtextextended('merge_window_base:' || :'repo', 0)) \g /dev/null

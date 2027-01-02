@@ -222,6 +222,7 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	pr.Labels = f.Labels
 	pr.RequiredCheckStart = f.RequiredCheckStart
 	pr.GitHubReadiness, pr.ReadinessBeforePush = f.GitHubReadiness, f.ReadinessBeforePush
+	pr.LostStatusContexts = f.lostStatusContexts
 	if f.Draft != nil {
 		pr.Draft = *f.Draft
 	}

@@ -14,18 +14,18 @@ func stagingProgressMatches(ctx context.Context, tx pgx.Tx, repo string, id uuid
 	var sha string
 	var sent, completed, read *time.Time
 	var lost int
-	var timedOut, started bool
-	err := tx.QueryRow(ctx, `select coalesce(s.sha,''),p.sent_at,p.completed_at,p.timed_out is not null,
+	var timedOut, started, resultRecorded bool
+	err := tx.QueryRow(ctx, `select coalesce(s.sha,''),p.sent_at,p.completed_at,p.timed_out is not null,p.terminal_result is not null,
  (select count(*) from merge_bot_staging_cancels c where c.repo=s.repo and c.staging=s.id and c.n=$3),
  p.build_read_at,
  exists(select from merge_bot_build_journal j where j.repo=s.repo and j.staging=s.id and j.push=$3 and j.kind=any($4))
  from merge_bot_stagings s left join merge_bot_staging_pushes p on p.repo=s.repo and p.staging=s.id and p.n=$3 where s.repo=$1 and s.id=$2`,
-		repo, id, expected.Push, mergebot.BuildStartKinds).Scan(&sha, &sent, &completed, &timedOut, &lost, &read, &started)
+		repo, id, expected.Push, mergebot.BuildStartKinds).Scan(&sha, &sent, &completed, &timedOut, &resultRecorded, &lost, &read, &started)
 	if err != nil {
 		return false, err
 	}
 	return !started && sha == expected.SHA && sameTime(sent, expected.SentAt) && sameTime(completed, expected.CompletedAt) &&
-		sameTime(read, expected.BuildReadAt) && lost == expected.Lost && timedOut == expected.TimedOut, nil
+		sameTime(read, expected.BuildReadAt) && lost == expected.Lost && timedOut == expected.TimedOut && resultRecorded == expected.ResultRecorded, nil
 }
 
 const rowLockKeyShare = "key share"

@@ -76,6 +76,7 @@ type WindowFacts struct {
 	Labels               []string
 	GitHubReadiness      *mergewindow.GitHubReadiness
 	ReadinessBeforePush  bool
+	lostStatusContexts   []string
 }
 
 func (f *WindowFacts) addCause(fact, cause string) {
@@ -749,6 +750,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &p.readOwedAt,
 			&checksHead, &settlement, &checksUnread, &f.EventCIEvidence, &requiredCheckStart, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
+			&f.lostStatusContexts,
 			&f.Labels, &f.GitHubReadiness, &f.ReadinessBeforePush); err != nil {
 			return p, err
 		}
@@ -820,6 +822,8 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			select h.number from pull_request_heads h
 				join issues i on i.key = h.issue_key ` + refs.IssueRepoJoin + `
 			where lower(h.repo) = lower($1) and h.state = 'open' and ` + hiddenCredit("h.repo", windowHeldID) + `
+		), confirmed_loss as materialized (
+			select max(gap_to) as ended_at from ci_event_gaps where reason = '` + ciGapRetentionPrefix + `' or operator_purge
 		)
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
 			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number)
@@ -836,6 +840,17 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			(select d.owed_at from merge_window_repairs d where d.repo = $1 and d.number = h.number and (d.read_owed or d.reason <> 'mergeable')),
 			c.head_sha, c.settlement, coalesce(c.unread, true), mode.serving, first.required_check_started_at,
 			` + linkedFrom + `, ` + claim + `,
+			case when mode.serving and loss.ended_at is not null
+				and coalesce((f.github_readiness->>'read_at')::timestamptz < loss.ended_at, true) then array(
+				select s.context from ci_commit_statuses s
+				where lower(s.repo) = lower(h.repo) and s.head_sha = h.head_sha
+					and (coalesce(ci_status_proved_at(s.newer_at, s.status_read_at, true) < loss.ended_at, true)
+						or not exists (
+							select from jsonb_array_elements(coalesce(nullif(f.github_readiness#>'{head_checks,contexts}', 'null'::jsonb), '[]'::jsonb)) g
+							where g->>'name' = s.context and not g ? 'run' and lower(g->>'state') = s.state
+						))
+				order by s.context
+			) end,
 			f.labels,
 			case when f.github_readiness->>'head' = h.head_sha and f.github_readiness->>'base_ref' = h.base_ref
 				then f.github_readiness end,
@@ -851,6 +866,7 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 		) f on true
 		left join merge_window_repositories w on w.repo = f.repo
 		cross join ci_lane_serving mode
+		cross join confirmed_loss loss
 		left join lateral (
 			with candidate as materialized (
 				select head_sha, settlement, unread from pull_request_window_checks

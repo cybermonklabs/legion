@@ -43,6 +43,7 @@ const bootReadsBaseSHA = "0123456789abcdef0123456789abcdef01234567"
 var bootReadsH1 = strings.Repeat("a1", 20)
 var bootReadsH2 = strings.Repeat("b2", 20)
 var bootReadsH3 = strings.Repeat("c3", 20)
+var bootReadsPreBindHead = strings.Repeat("f6", 20)
 
 const bootReadsMarked = "ci/marked"
 const bootReadsGapped = "ci/gapped"
@@ -118,14 +119,15 @@ func (a bootReadsAnswer) write(w http.ResponseWriter) {
 }
 
 type bootReadsGitHub struct {
-	t             *testing.T
-	counter       *githubtest.Counter
-	held          map[bootReadsContext]chan bootReadsAnswer
-	mu            sync.Mutex
-	answers       map[string]bootReadsAnswer
-	statusQueries []bootReadsStatusQuery
-	created       map[int64]map[string]any
-	nextRun       int64
+	t                                 *testing.T
+	counter                           *githubtest.Counter
+	held                              map[bootReadsContext]chan bootReadsAnswer
+	mu                                sync.Mutex
+	answers                           map[string]bootReadsAnswer
+	statusQueries                     []bootReadsStatusQuery
+	created                           map[int64]map[string]any
+	nextRun                           int64
+	carriedFixture, pinnedBranchCheck bool
 }
 
 func newBootReadsGitHub(t *testing.T) *bootReadsGitHub {
@@ -293,8 +295,12 @@ func (g *bootReadsGitHub) repository(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && strings.HasPrefix(rest, "/rules/branches/"):
 		rules := []any{map[string]any{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": 1}}}
 		if repo == bootReadsRepo {
+			check := map[string]any{"context": bootReadsRequired}
+			if g.pinnedBranchCheck {
+				check["integration_id"] = bootReadsAppID
+			}
 			rules = append(rules, map[string]any{"type": "required_status_checks", "parameters": map[string]any{
-				"required_status_checks": []any{map[string]any{"context": bootReadsRequired}}}})
+				"required_status_checks": []any{check}}})
 		}
 		bootReadsWrite(w, http.StatusOK, rules)
 	case r.Method == http.MethodGet && strings.HasPrefix(rest, "/actions/workflows") && strings.HasSuffix(rest, "/runs"):
@@ -425,7 +431,7 @@ func (g *bootReadsGitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 		nodes := []any{}
 		for _, pull := range pulls {
-			nodes = append(nodes, bootReadsPullNode(pull))
+			nodes = append(nodes, g.pullNode(pull, body.Query))
 		}
 		data["repository"] = map[string]any{"nameWithOwner": repo, "pullRequests": map[string]any{"pageInfo": page, "totalCount": len(nodes), "nodes": nodes}}
 	default:
@@ -439,13 +445,48 @@ func (g *bootReadsGitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 			repository[alias] = nil
 			for _, pull := range pulls {
 				if float64(pull.number) == n {
-					repository[alias] = bootReadsPullNode(pull)
+					repository[alias] = g.pullNode(pull, body.Query)
 				}
 			}
 		}
 		data["repository"] = repository
 	}
 	bootReadsWrite(w, http.StatusOK, map[string]any{"data": data})
+}
+
+func (g *bootReadsGitHub) pullNode(pull bootReadsPull, query string) map[string]any {
+	node := bootReadsPullNode(pull)
+	if !g.carriedFixture {
+		return node
+	}
+	if pull.head == bootReadsH3 {
+		node["reviewDecision"] = "APPROVED"
+	}
+	if !strings.Contains(query, "readinessHead:statusCheckRollup") {
+		return node
+	}
+	merge := strings.Repeat("a", 40)
+	page := map[string]any{"hasNextPage": false, "endCursor": ""}
+	rollup := func(sha string, checks []any) map[string]any {
+		return map[string]any{"commit": map[string]any{"oid": sha}, "contexts": map[string]any{
+			"totalCount": len(checks), "pageInfo": page, "nodes": checks}}
+	}
+	checks := []any{}
+	if pull.head == bootReadsH3 {
+		if g.pinnedBranchCheck {
+			checks = append(checks, map[string]any{"__typename": "CheckRun", "id": "CR_boot_required",
+				"name": bootReadsRequired, "databaseId": 12347, "status": "COMPLETED", "conclusion": "SUCCESS",
+				"checkSuite": map[string]any{"app": map[string]any{"databaseId": bootReadsAppID}}})
+		} else {
+			checks = append(checks, map[string]any{"__typename": "StatusContext", "id": "SC_boot_required",
+				"context": bootReadsRequired, "state": "SUCCESS", "createdAt": bootReadsGitHubTime(time.Now())})
+		}
+	}
+	node["readinessHead"] = rollup(pull.head, checks)
+	node["potentialMergeCommit"] = map[string]any{"oid": merge,
+		"parents":        map[string]any{"nodes": []any{map[string]any{"oid": bootReadsBaseSHA}, map[string]any{"oid": pull.head}}},
+		"readinessMerge": rollup(merge, []any{})}
+	return node
 }
 
 func bootReadsPullNode(pull bootReadsPull) map[string]any {

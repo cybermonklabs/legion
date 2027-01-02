@@ -129,14 +129,16 @@ func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer, po
 	default:
 		return pr.unreadAs(UnreadReviews, fmt.Sprintf("GitHub's review decision for #%d", pr.Number))
 	}
-	if r := admissionChecks(pr, o, producer, policy); !r.Ready {
-		return r
+	r := admissionChecks(pr, o, producer, policy)
+	if r.Ready {
+		r.Basis = basis
 	}
-	return Readiness{Ready: true, Basis: basis}
+	return r
 }
 
 func admissionChecks(pr PullRequest, o *GitHubReadiness, producer AdmissionProducer, policy AdmissionPolicy) Readiness {
 	rules := o.Rules
+	var lostStatus string
 	for _, name := range rules.Required {
 		pins := rules.Checks.CheckApps[name]
 		verification := name == checknames.DispatchVerificationCheck
@@ -166,11 +168,17 @@ func admissionChecks(pr PullRequest, o *GitHubReadiness, producer AdmissionProdu
 			checks = o.MergeChecks.Contexts
 		}
 		app := producer.ownApp(name)
+		if lostStatus == "" && app == 0 && !verification && !IsMergeOutputCheck(name) && name != checknames.MergeBotCheck &&
+			len(pins) == 0 && slices.Contains(pr.LostStatusContexts, name) &&
+			slices.ContainsFunc(checks, func(c GitHubCheckEvidence) bool { return c.Run == 0 && c.Name == name }) &&
+			!slices.ContainsFunc(o.MergeChecks.Contexts, func(c GitHubCheckEvidence) bool { return c.Name == name }) {
+			lostStatus = name
+		}
 		if why := requiredGitHubCheck(name, pins, app, checks); why != "" {
 			return Readiness{Failed: name, Reason: "the required check " + name + " " + why, Copied: true}
 		}
 	}
-	return Readiness{Ready: true}
+	return Readiness{Ready: true, UnreadRequiredStatus: lostStatus}
 }
 
 func requiredGitHubCheck(name string, pins []int64, ownApp int64, checks []GitHubCheckEvidence) string {

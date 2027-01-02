@@ -42,3 +42,10 @@ func TestTheCheckRunLockWaitsPastTheRolesDefault(t *testing.T) {
 		{Name: "a receipt object's claim (lockReceiptObject)", Hold: receiptObject, Wait: receiptObject},
 	})
 }
+
+func TestTheCIGapLockWaitsPastTheRolesDefault(t *testing.T) {
+	database := storetest.Open(t)
+	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
+		{Name: "the CI gap rows (LockCIGapRows)", Hold: LockCIGapRows, Wait: LockCIGapRows},
+	})
+}

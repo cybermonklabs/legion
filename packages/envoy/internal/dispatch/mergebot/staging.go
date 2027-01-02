@@ -86,7 +86,7 @@ func (b *Bot) membersChangeWorkflows(ctx context.Context, repo string, members [
 	return false, nil
 }
 
-func (b *Bot) stageStep(ctx context.Context, repo string) {
+func (b *Bot) stageStep(ctx context.Context, repo string, ownCI stagingOwnCI) {
 	if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) {
 		return
 	}
@@ -108,7 +108,7 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 	if mode := b.Modes.Of(repo); mode == ModeDrain || mode == ModeLand {
 		b.sweepUnmergedChecks(ctx, repo)
 	}
-	cache := causeCache{}
+	cache := causeCache{ownCI: ownCI}
 	budget := outcomeState{budget: outcomeReadBudget{left: OutcomeReadsPerStep}}
 	for range StagingTransitionsPerStep {
 		s, dbNow, ok, err := b.Stagings.InFlightStaging(ctx, repo)
@@ -486,6 +486,27 @@ func (b *Bot) stepTester(ctx context.Context, s Staging, push StagingPush, dbNow
 }
 
 func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
+	if result := push.Result; result != nil {
+		r := b.stagingReadinessAtConclusion(ctx, s, push.Run, cache.ownCI)
+		switch {
+		case r.coveragePending:
+			return false, nil
+		case r.pending:
+			return false, errPeerReadPending
+		case !r.judged:
+			return false, nil
+		case !r.ready:
+			return b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, r.left, nil)
+		case result.Deferred || result.State == RunGreen && len(push.TimedOut) != 0:
+			state := result.State
+			if len(push.TimedOut) != 0 {
+				state = RunRed
+			}
+			return b.finishGitHubStaging(ctx, s, push, dbNow, cache, state, result.Jobs, nil, true)
+		default:
+			return b.applyStagingRunResult(ctx, s, push, dbNow, *result)
+		}
+	}
 	var runs []StagingRun
 	var completionErr error
 	switch listed := cache.pushRuns; {
@@ -561,6 +582,12 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		}
 		return stagingCAS(b.Stagings.RecordStagingTimeout(ctx, s.Repo, s.ID, push.N, push.Run, timedOut))
 	}
+	state := githubStagingState(s.SHA, pushRun, jobs, storedTimeout)
+	if !noResult && pushRun.Completed && !push.CompletedAt.IsZero() && state != RunIncomplete &&
+		stagingCoveragePending(s, b.latest[s.Repo]) {
+		return stagingCAS(b.Stagings.RecordStagingResult(ctx, s.Repo, s.ID, push.N, push.Run,
+			StagingRunResult{State: state, Deferred: true, Jobs: jobs}))
+	}
 	evidenceRun := GroupRun{ID: push.Run, Attempt: 1, HeadSHA: s.SHA, BaseSHA: s.BaseSHA}
 	var failedJobs []FailedJob
 	if slices.ContainsFunc(jobs, func(job RunJob) bool {
@@ -584,7 +611,25 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	if noResult {
 		return lost(jobs)
 	}
-	state := judgeRun(jobs, s.SHA)
+	if push.CompletedAt.IsZero() || state == RunIncomplete {
+		return false, nil
+	}
+	r := b.stagingReadinessAtConclusion(ctx, s, push.Run, cache.ownCI)
+	switch {
+	case r.coveragePending:
+		return false, nil
+	case r.pending:
+		return false, errPeerReadPending
+	case !r.judged:
+		return false, nil
+	case !r.ready:
+		return b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, r.left, nil)
+	}
+	return b.finishGitHubStaging(ctx, s, push, dbNow, cache, state, jobs, failedJobs, false)
+}
+
+func githubStagingState(sha string, pushRun StagingRun, jobs []RunJob, timedOut bool) RunState {
+	state := judgeRun(jobs, sha)
 	switch cievidence.Conclusion(pushRun.Conclusion).Class() {
 	case cievidence.ClassFail:
 		if pushRun.Completed {
@@ -596,27 +641,31 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			state = RunIncomplete
 		}
 	}
-	if storedTimeout || slices.ContainsFunc(jobs, func(job RunJob) bool {
+	if timedOut || slices.ContainsFunc(jobs, func(job RunJob) bool {
 		conclusion := cievidence.Conclusion(job.Conclusion)
 		return conclusion.IsExactTimeout() || conclusion.IsExactFailure() && job.FailedInGroupsStep
 	}) {
 		state = RunRed
 	}
-	if !push.CompletedAt.IsZero() && state != RunIncomplete {
-		notReady, ready, judged, pending := b.notReadyAtConclusion(ctx, s, push.Run)
-		if pending {
-			return false, errPeerReadPending
+	return state
+}
+
+func (b *Bot) finishGitHubStaging(ctx context.Context, s Staging, push StagingPush, dbNow time.Time, cache *causeCache, state RunState, jobs []RunJob, failedJobs []FailedJob, deferred bool) (bool, error) {
+	evidenceRun := GroupRun{ID: push.Run, Attempt: 1, HeadSHA: s.SHA, BaseSHA: s.BaseSHA}
+	storedTimeout := len(push.TimedOut) > 0
+	if deferred {
+		if slices.ContainsFunc(jobs, func(job RunJob) bool { return job.FailedInSetupStep }) {
+			failures, err := readRunFailures(ctx, b.StagingGitHub, s.Repo, evidenceRun, cache)
+			if err != nil {
+				return false, err
+			}
+			failedJobs = failures.Jobs
 		}
-		if !judged {
-			return false, nil
-		}
-		if !ready {
-			return b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, notReady, nil)
+		if recovery := recoveryOf(jobs, failedJobs); recovery.Restart && !storedTimeout {
+			return b.cancelStaging(ctx, s, push, recovery.Works, nil, PushOutsideCancel)
 		}
 	}
-	if push.CompletedAt.IsZero() || state == RunIncomplete {
-		return false, nil
-	}
+	var err error
 	cause := Cause{Complete: true}
 	if state == RunRed {
 		members := make([]QueueEntry, len(s.Members))
@@ -638,9 +687,25 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			cause.Unknown, cause.UnknownNamesOnlyMembers = fmt.Sprintf("job %q exceeded its execution time limit", timedOut), false
 		}
 	}
-	if state == RunGreen {
+	var retryWorks []string
+	for _, job := range jobs {
+		if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled {
+			retryWorks = append(retryWorks, job.Name)
+		}
+	}
+	for _, failure := range failedJobs {
+		if failure.SetupOnly {
+			retryWorks = append(retryWorks, failure.Name)
+		}
+	}
+	return b.applyStagingRunResult(ctx, s, push, dbNow, StagingRunResult{State: state, Cause: cause, RetryWorks: retryWorks})
+}
+
+func (b *Bot) applyStagingRunResult(ctx context.Context, s Staging, push StagingPush, dbNow time.Time, result StagingRunResult) (bool, error) {
+	if result.State == RunGreen {
 		return b.endStaging(ctx, s, push.N, push.Run, StagingPassed, nil, nil)
 	}
+	cause := result.Cause
 	record, verdict := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: 1, GroupSHA: s.SHA, At: dbNow}, cause)
 	named := record.Named
 	if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
@@ -650,17 +715,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	case CauseLands:
 		return b.endStaging(ctx, s, push.N, push.Run, StagingLands, nil, nil)
 	case CauseRunsAgain:
-		works := slices.Clone(cause.NoResult)
-		for _, job := range jobs {
-			if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled {
-				works = append(works, job.Name)
-			}
-		}
-		for _, failure := range failedJobs {
-			if failure.SetupOnly {
-				works = append(works, failure.Name)
-			}
-		}
+		works := slices.Concat(cause.NoResult, result.RetryWorks)
 		if len(works) == 0 {
 			works = []string{CancelledInFailedTargetsWork}
 		}

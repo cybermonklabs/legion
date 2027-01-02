@@ -3,6 +3,7 @@
 package workflow_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,7 +11,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -22,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	dispatchdelivery "github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -992,6 +997,7 @@ type approvalCommitRig struct {
 	h                                   *mergewindowtest.Harness
 	worktree, base, reported            string
 	forward, tip, release               string
+	branchReads                         atomic.Int64
 	gate                                *delivery.GateReader
 	deps                                core.Deps
 	settler, publisher                  *delivery.CheckStatesSettlerForTest
@@ -1045,7 +1051,9 @@ func newApprovalCommitRigOf(t *testing.T, manualResults bool, branch string, che
 			return r.release, true
 		case branch != "main":
 			return "", false
-		case r.tip != "":
+		}
+		r.branchReads.Add(1)
+		if r.tip != "" {
 			return r.tip, true
 		}
 		return r.base, true
@@ -1127,8 +1135,11 @@ type approvalBranchTransport struct {
 
 func (b approvalBranchTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	_, branch, found := strings.Cut(request.URL.Path, "/repos/"+mergewindowtest.Repo+"/git/ref/heads/")
+	if request.Method != http.MethodGet || !found {
+		return b.next.RoundTrip(request)
+	}
 	tip, served := b.tip(branch)
-	if request.Method != http.MethodGet || !found || !served {
+	if !served {
 		return b.next.RoundTrip(request)
 	}
 	answer := httptest.NewRecorder()
@@ -1261,6 +1272,85 @@ func (r *approvalCommitRig) Decision(t *testing.T) string {
 	t.Helper()
 	_, decision := r.reportRow(t, r.receipt)
 	return decision
+}
+
+func TestCompletingACIPurgeMakesNoSecondTaskGateBranchRead(t *testing.T) {
+	for _, firstSettled := range []bool{false, true} {
+		name := "both marks pending at settlement"
+		if firstSettled {
+			name = "pre-purge mark settles before confirmation"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newApprovalCommitRig(t)
+			repo := mergewindowtest.Repo
+			r.base = r.h.Origin.Commit(t, r.worktree, r.base, "main moves", map[string]string{"main_moved.txt": "moved\n"})
+			r.h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, r.base, repo)
+			tree := r.git(t, "merge-tree", "--write-tree", r.base, r.reported)
+			head := r.git(t, "commit-tree", tree, "-p", r.reported, "-p", r.base, "-m", "Merge main")
+			r.h.Origin.Push(t, r.worktree, head)
+			r.readHead(t, head, "main")
+			r.Publish(t)
+			r.branchReads.Store(0)
+			r.h.Exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, reason)
+				values (1234, 1, 2, now()-interval '1 minute', now(), now(), $1)`, dispatchdelivery.CIGapPurged)
+			listener, err := r.f.Database.Pool.Acquire(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				_, _ = listener.Exec(t.Context(), `unlisten dispatch_check_states_owed`)
+				listener.Release()
+			}()
+			if _, err := listener.Exec(t.Context(), `listen dispatch_check_states_owed`); err != nil {
+				t.Fatal(err)
+			}
+			awaitWake := func(step string) {
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				if _, err := listener.Conn().WaitForNotification(ctx); err != nil {
+					t.Fatalf("%s did not wake check-state settlement: %v", step, err)
+				}
+			}
+
+			if err := cievents.MarkOpenHeadsOwed(t.Context(), r.f.Database.Pool); err != nil {
+				t.Fatal(err)
+			}
+			awaitWake("the pre-purge mark")
+			if firstSettled {
+				r.Settle(t)
+				if sent := r.branchReads.Load(); sent != 1 {
+					t.Fatalf("pre-purge mark sent %d branch requests, want one", sent)
+				}
+				r.Settle(t)
+				if sent := r.branchReads.Load(); sent != 1 {
+					t.Fatalf("settlement without a mark brought the branch requests to %d, want one", sent)
+				}
+			}
+
+			if err := dispatchdelivery.MarkCIPurged(t.Context(), r.f.Database.Pool, 1234, 3, time.Now().UTC()); err != nil {
+				t.Fatal(err)
+			}
+			awaitWake("purge finalization")
+			wantMarks := int64(2)
+			if firstSettled {
+				wantMarks = 1
+			}
+			const marks = `select count(*) from check_states_owed where issue_key = $1`
+			if got := apitest.CountRows(t, r.f.Database, marks, r.f.Issue.Key); got != wantMarks {
+				t.Fatalf("after purge confirmation the issue has %d marks, want %d", got, wantMarks)
+			}
+			r.Settle(t)
+			if got := apitest.CountRows(t, r.f.Database, marks, r.f.Issue.Key); got != 0 {
+				t.Fatalf("after settlement the issue has %d marks, want zero", got)
+			}
+			if sent := r.branchReads.Load(); sent != 1 {
+				t.Fatalf("pre-purge mark and purge finalization sent %d branch requests, want one", sent)
+			}
+			if decision := r.Decision(t); decision != "pass" {
+				t.Fatalf("forward merge changed the standing delivery to %q, want pass", decision)
+			}
+		})
+	}
 }
 
 func approvalReady(w workflowstore.TaskWorkflow) []string {

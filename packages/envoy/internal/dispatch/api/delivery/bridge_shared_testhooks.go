@@ -7,9 +7,8 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -88,7 +87,10 @@ var CheckStatesSettlerSettleRoundForTest = func(c *checkStatesSettler, ctx conte
 
 type DeploysResponseForTest = deploysResponse
 
-var DueMarksOfForTest = dueMarksOf
+func DueMarksOfForTest(ctx context.Context, pool *store.Pool, issue string) ([]int64, int64, error) {
+	marks, failures, _, err := dueMarksOf(ctx, pool, issue)
+	return marks, failures, err
+}
 
 var GateReaderRecordTaskCarryForTest = (*GateReader).recordTaskCarry
 

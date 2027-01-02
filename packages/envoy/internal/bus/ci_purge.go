@@ -144,9 +144,9 @@ func hasCICopyFilter(config *nats.ConsumerConfig) bool {
 }
 
 type ciPurgeStream struct {
-	Epoch   int64
-	LastSeq uint64
-	Now     time.Time
+	Epoch             int64
+	FirstSeq, LastSeq uint64
+	Now               time.Time
 }
 
 func (o *CIPurgeOperator) streamInfo(ctx context.Context) (ciPurgeStream, error) {
@@ -163,7 +163,8 @@ func (o *CIPurgeOperator) streamInfo(ctx context.Context) (ciPurgeStream, error)
 			Name string `json:"name"`
 		} `json:"config"`
 		State struct {
-			LastSeq uint64 `json:"last_seq"`
+			FirstSeq uint64 `json:"first_seq"`
+			LastSeq  uint64 `json:"last_seq"`
 		} `json:"state"`
 		Error *jetstream.APIError `json:"error"`
 	}
@@ -180,7 +181,24 @@ func (o *CIPurgeOperator) streamInfo(ctx context.Context) (ciPurgeStream, error)
 	if response.Now.IsZero() {
 		return ciPurgeStream{}, errors.New("read stream: the server's answer carries no time")
 	}
-	return ciPurgeStream{Epoch: StreamEpoch(response.Created), LastSeq: response.State.LastSeq, Now: response.Now.UTC()}, nil
+	return ciPurgeStream{Epoch: StreamEpoch(response.Created), FirstSeq: response.State.FirstSeq, LastSeq: response.State.LastSeq, Now: response.Now.UTC()}, nil
+}
+
+// RecheckCIPurgeGap reads the CI copy stream again before the command writes the plan's gap, and
+// refuses where the gap no longer starts at a stored copy: the stream was replaced, or copies of
+// the gap left it after inspection, which the CI intake records as its own finding.
+func (o *CIPurgeOperator) RecheckCIPurgeGap(ctx context.Context, plan CIPurgePlan) error {
+	stream, err := o.streamInfo(ctx)
+	if err != nil {
+		return err
+	}
+	if stream.Epoch != plan.Epoch {
+		return errors.New("CI copy stream was replaced after inspection")
+	}
+	if plan.Gap != nil && stream.FirstSeq > plan.Gap.First {
+		return fmt.Errorf("copies %d..%d left the stream after inspection", plan.Gap.First, min(stream.FirstSeq-1, plan.Gap.Last))
+	}
+	return nil
 }
 
 type ciPurgeMessage struct {

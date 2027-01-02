@@ -531,6 +531,13 @@ var (
 		KeyCapturedAt: "27881922",
 		Statements:    []Statement{{Exclusive, Transaction, ciLossSQL}, {Exclusive, Transaction, ciLossesSQL}, {Tried, Transaction, ciLossesTry}},
 	}
+	CIGapRows = Row{
+		Name: "ci-gap-rows", Key: single(extendedHashName("ci_event_gaps")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:        "The CI gap rows written by intake and the purge command.",
+		Why:           "A purge and intake can record the same lost prefix before intake stores a position, so one key orders their reads and writes.",
+		KeyCapturedAt: "8d117115",
+		Statements:    []Statement{{Exclusive, Transaction, ciGapRowsSQL}},
+	}
 	GitHubSendAllowances = Row{
 		Name: "github-send-allowances", Key: pair(hashName("github_send_allowances"), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards:        "The minute counts of one share of the requests Dispatch sends GitHub (github_send_allowances): a take, count or give-back of the share's uses reads and writes its counts under it, and a transaction that writes more than once takes every share's lock first, in one statement (githubsend.Lock).",

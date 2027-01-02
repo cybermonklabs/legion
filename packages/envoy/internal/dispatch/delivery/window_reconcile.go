@@ -57,6 +57,7 @@ type WindowReconcile struct {
 	rules               *BranchRulesReader
 	events              WindowEventFeed
 	verdictAppID        string
+	interval            time.Duration
 	refreshBranches     bool
 	branchRefreshScope  string
 }
@@ -129,6 +130,24 @@ func (r *WindowReconcile) branchRules() *BranchRulesReader {
 	return r.rules
 }
 
+// TickEvery makes Run repair every interval rather than every WindowReconcileInterval or Run's
+// interval, for an end-to-end test whose window is seconds rather than minutes
+// (DISPATCH_TEST_WINDOW_RECONCILE_INTERVAL, under the test hooks). A failed read of the merge queue
+// is retried an interval later, and a repository is read whole after as many repair passes as fit
+// in windowColdReadAge, so a complete read stays an hourly one. A non-positive interval leaves the
+// default in place. A deployment never sets it.
+func (r *WindowReconcile) TickEvery(interval time.Duration) *WindowReconcile {
+	r.interval = interval
+	return r
+}
+
+func (r *WindowReconcile) tickInterval() time.Duration {
+	if r.interval > 0 {
+		return r.interval
+	}
+	return WindowReconcileInterval
+}
+
 type windowRepo struct{ full, owner, name string }
 
 func (repo windowRepo) gitHubName() string { return repo.owner + "/" + repo.name }
@@ -164,8 +183,9 @@ const (
 // woken loop (duty.RunWoken) and one lease. A nonzero interval, which only a test sets (the
 // server's DISPATCH_TEST_LEASE_INTERVAL), sets both the repair-pass period and the minimum attempt
 // gap on that loop, but no bound of a pass. Zero uses WindowReconcileInterval for the period and
-// windowWakeGap for the gap: attempts on that loop start at least the gap apart. The schedule and
-// retries use the reconcile's clock. The lease is duty.ExclusiveFenced's, and each write of a pass
+// windowWakeGap for the gap: attempts on that loop start at least the gap apart. TickEvery's
+// interval, where set, is the period in place of either. The schedule and retries use the
+// reconcile's clock. The lease is duty.ExclusiveFenced's, and each write of a pass
 // or a refresh is fenced by its generation (duty.BeginFenced), so a holder that lost the lease
 // writes nothing once a later holder has taken it.
 //
@@ -212,6 +232,9 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 	gap := interval
 	if interval == 0 {
 		interval, gap = WindowReconcileInterval, windowWakeGap
+	}
+	if r.interval > 0 {
+		interval = r.interval
 	}
 	if len(r.readiness) != 0 {
 		var cancel context.CancelFunc
@@ -490,7 +513,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	}
 	forced := 0
 	if slices.Contains(left, windowLeftBound) || slices.Contains(left, windowLeftEvents) {
-		forced = windowColdReadPeriods - 1
+		forced = r.coldReadPeriods() - 1
 	}
 	if _, err := duty.ExecFenced(ctx, r.pool, `
 		delete from pull_request_event_window_checks c

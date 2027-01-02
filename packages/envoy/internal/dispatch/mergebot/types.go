@@ -443,6 +443,16 @@ type StagingPush struct {
 	// CancelWorks is each lost work stored for the push, ordered by work, with the run it was lost
 	// from and when the bot stored it. Only the reads of a day's stagings fill it.
 	CancelWorks []StagingCancelWork
+	Result      *StagingRunResult `json:",omitempty"`
+}
+
+// StagingRunResult keeps the terminal outcome of the selected push while readiness is unread.
+type StagingRunResult struct {
+	Deferred   bool     `json:",omitempty"`
+	Jobs       []RunJob `json:",omitempty"`
+	State      RunState
+	Cause      Cause    `json:",omitzero"`
+	RetryWorks []string `json:",omitempty"`
 }
 
 // StagingCancelWork is one row of merge_bot_staging_cancels: a work the bot stored as lost from

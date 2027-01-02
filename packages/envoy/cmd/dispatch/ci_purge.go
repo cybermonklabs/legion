@@ -7,10 +7,12 @@ import (
 	"io"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -78,36 +80,74 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 		return 1
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	var wrote []delivery.CIGapRange
 	if gap := plan.Gap; gap != nil {
-		_, err = tx.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge)
-			values ($1, $2, $3, $4, $5, $5, true)`,
-			plan.Epoch, int64(gap.First), int64(gap.Last), gap.From, plan.At)
-		if err != nil {
+		if err = cievents.LockCIGapRows(ctx, tx); err != nil {
+			fmt.Fprintf(errOut, "ci-purge: lock the CI gap rows: %v\n", err)
+			return 1
+		}
+		if err = operator.RecheckCIPurgeGap(ctx, plan); err != nil {
+			fmt.Fprintf(errOut, "ci-purge: %v; it wrote no gap and purged nothing, so run it again\n", err)
+			return 1
+		}
+		// The inspected copy survived a legacy run that marked its rows before purging.
+		// Reuse those rows and let the post-purge mark confirm the actual loss.
+		if _, err = tx.Exec(ctx, `update ci_event_gaps set operator_purge = false, reason = $4
+			where stream_epoch = $1 and first_seq <= $3 and last_seq >= $2
+				and operator_purge and reason is null`, plan.Epoch, int64(gap.First), int64(gap.Last), delivery.CIGapPurged); err != nil {
+			fmt.Fprintf(errOut, "ci-purge: prepare prior gap: %v\n", err)
+			return 1
+		}
+		var parts []delivery.CIGapRange
+		if parts, err = delivery.UncoveredCIPurgeParts(ctx, tx, plan.Epoch, gap.First, gap.Last); err != nil {
 			fmt.Fprintf(errOut, "ci-purge: write gap: %v\n", err)
 			return 1
 		}
-		if err = cievents.MarkOpenHeadsOwed(ctx, tx); err != nil {
-			fmt.Fprintf(errOut, "ci-purge: mark the open heads owed: %v\n", err)
-			return 1
+		for _, part := range parts {
+			if _, err = tx.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, reason)
+				values ($1, $2, $3, $4, $5, $5, $6)`, plan.Epoch, int64(part.First), int64(part.Last), gap.From, plan.At, delivery.CIGapPurged); err != nil {
+				fmt.Fprintf(errOut, "ci-purge: write gap: %v\n", err)
+				return 1
+			}
+			wrote = append(wrote, part)
+		}
+		if len(wrote) > 0 {
+			if err = cievents.MarkOpenHeadsOwed(ctx, tx); err != nil {
+				fmt.Fprintf(errOut, "ci-purge: mark the open heads owed: %v\n", err)
+				return 1
+			}
 		}
 	}
 	if err = tx.Commit(ctx); err != nil {
 		fmt.Fprintf(errOut, "ci-purge: commit gaps: %v\n", err)
 		return 1
 	}
-	if plan.Gap == nil {
+	switch {
+	case plan.Gap == nil:
 		fmt.Fprintln(out, "ci-purge: no pending CI messages found in the inspected range")
-	} else {
-		fmt.Fprintf(out, "ci-purge: committed the gap %d..%d; messages in it may already be acknowledged out of order\n", plan.Gap.First, plan.Gap.Last)
+	case len(wrote) == 0:
+		fmt.Fprintf(out, "ci-purge: gap rows already hold %d..%d, so it wrote none\n", plan.Gap.First, plan.Gap.Last)
+	}
+	for _, part := range wrote {
+		fmt.Fprintf(out, "ci-purge: committed the gap %d..%d; messages in it may already be acknowledged out of order\n", part.First, part.Last)
 	}
 	if err = operator.CheckCIPurgePlan(ctx, plan); err != nil {
-		fmt.Fprintf(errOut, "ci-purge: gap rows retained; %v\n", err)
+		fmt.Fprintf(errOut, "ci-purge: gap rows retained, not marked as purged; %v\n", err)
 		return 1
 	}
 	if err = operator.PurgeCIThrough(ctx, plan.Cutoff); err != nil {
-		fmt.Fprintf(errOut, "ci-purge: gap rows retained; purge failed: %v\n", err)
+		fmt.Fprintf(errOut, "ci-purge: gap rows retained, not marked as purged; purge failed: %v\n", err)
 		return 1
 	}
 	fmt.Fprintf(out, "ci-purge: purged stream messages before sequence %d\n", plan.Cutoff)
+	// The purge removed every copy below the cutoff, so it marks the part below the cutoff of every
+	// ci_purge row of the epoch: its own, and those of an earlier run whose purge or mark failed,
+	// splitting off the rest of a row that reaches past it. Each marked part ends now, when its
+	// copies left the stream, and the open heads are marked owed.
+	if err = delivery.MarkCIPurged(ctx, db.Pool, plan.Epoch, plan.Cutoff, time.Now().UTC()); err != nil {
+		fmt.Fprintf(errOut, "ci-purge: the purge succeeded, but its gap rows are not marked as purged: %v; "+
+			"the CI intake marks them once it finds their copies gone, or run the command again\n", err)
+		return 1
+	}
 	return 0
 }

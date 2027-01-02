@@ -38,6 +38,7 @@ type deliveryBootConfig struct {
 	MergeBotNewStagingTester       string
 	MergeBotBuildTester            *mergebotbuild.Loaded
 	DeliveryReconcileInterval      time.Duration
+	WindowReconcileInterval        time.Duration
 	ParentPullRequestReadEvery     time.Duration
 }
 

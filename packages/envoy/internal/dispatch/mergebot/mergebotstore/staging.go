@@ -39,7 +39,7 @@ const stagingSelectSuffix = `) order by p.n)
  (select work,count(*) as n from merge_bot_staging_cancels where repo=s.repo and staging=s.id group by work)c),'{}'::jsonb)
  from merge_bot_stagings s `
 
-const stagingSelect = stagingSelectPrefix + stagingSelectSuffix
+const stagingSelect = stagingSelectPrefix + `,'Result',p.terminal_result` + stagingSelectSuffix
 
 // stagingHistorySelect also reads each push's retry pairs, its run's base runs, its stored cancel
 // reason as stored, and its lost work row by row, ordered by work: the work, the run it was lost

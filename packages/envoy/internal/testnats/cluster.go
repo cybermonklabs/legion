@@ -106,6 +106,13 @@ func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 	return cluster
 }
 
+// Start starts one JetStream server whose file store limit is l.
+func (l FileStoreLimit) Start(t testing.TB) (*Server, string) {
+	t.Helper()
+	l.require(t)
+	return StartConfig(t, hostOnlyConfig+l.jetStreamConfig()+"\n", []string{"-js"}, true)
+}
+
 // StartNamedCluster boots a hub whose cluster has a name of the test's own, by which a program tells one
 // set of servers from another.
 func (l FileStoreLimit) StartNamedCluster(t testing.TB, name string, n int, config, seed string) *Cluster {

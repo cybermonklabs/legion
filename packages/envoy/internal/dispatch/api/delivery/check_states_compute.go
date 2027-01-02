@@ -54,6 +54,7 @@ type checkStatesComputed struct {
 	legacySerialMoved bool
 	heads             []headStates
 	standalone        *standaloneCheckInputs
+	ciOnly            bool
 	retry             bool
 	recheckJoined     bool
 	ciReadErr         error

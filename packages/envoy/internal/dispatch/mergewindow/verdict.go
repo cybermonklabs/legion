@@ -107,6 +107,9 @@ type PullRequestVerdict struct {
 	// judgement rather than the published verdict (decisionsOf).
 	judgedNotJudged bool
 	judgedUnread    []string
+
+	// UnreadRequiredStatus is a required status of this pull request covered by a confirmed CI gap.
+	UnreadRequiredStatus string `json:"-"`
 }
 
 func (v PullRequestVerdict) hasConfirmedHold() bool {

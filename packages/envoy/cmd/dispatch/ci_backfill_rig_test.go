@@ -465,6 +465,13 @@ func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
 
 func (r *backfillRig) startIntake() {
 	r.t.Helper()
+	r.startIntakeUntilStopped()
+}
+
+// startIntakeUntilStopped starts the dedicated CI intake and returns the function that stops it and
+// waits for it to release its holds, so a test can start it again.
+func (r *backfillRig) startIntakeUntilStopped() func() {
+	r.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	connect := func(name string) (*envoybustest.Client, error) {
 		return envoybustest.Connect([]string{r.natsURL}, envoybustest.WithName(name), envoybustest.WithLogger(r.natsLog))
@@ -474,16 +481,18 @@ func (r *backfillRig) startIntake() {
 		cancel()
 		r.t.Fatalf("start the CI intake: %v", err)
 	}
-	r.t.Cleanup(func() {
+	stopped := sync.OnceFunc(func() {
 		cancel()
 		stop()
 	})
+	r.t.Cleanup(stopped)
 	testwait.Until(r.t, "the copy, receipt and repair intake checkpoints", func() (string, bool) {
 		var count int
 		err := r.db.Pool.QueryRow(ctx, `select count(*) from ci_event_positions where worker = 0 and durable = any($1)`,
 			[]string{envoybustest.DispatchCICopiesPosition, cievidence.ReceiptsDurable, cievidence.NotificationsDurable}).Scan(&count)
 		return fmt.Sprintf("positions=%d, error=%v", count, err), err == nil && count == 3
 	})
+	return stopped
 }
 
 func (r *backfillRig) activateLongAgo() {
@@ -694,6 +703,18 @@ func (r *backfillRig) failParked(delivery string) {
 
 func (r *backfillRig) deliverStatus(sha, name, state string, id int64, created time.Time, login string, senderID int64) {
 	r.t.Helper()
+	delivery, seq := r.publishStatus(sha, name, state, id, created, login, senderID)
+	r.awaitCIAck(cievidence.CopiesStream, envoybustest.DispatchCIDurable, seq)
+	testwait.Until(r.t, "the intake to apply "+delivery, func() (bool, bool) {
+		r.failParked(delivery)
+		var applied bool
+		err := r.db.Pool.QueryRow(context.Background(), `select exists (select 1 from applied_deliveries where delivery_id = $1)`, delivery).Scan(&applied)
+		return applied, err == nil && applied
+	})
+}
+
+func (r *backfillRig) publishStatus(sha, name, state string, id int64, created time.Time, login string, senderID int64) (string, uint64) {
+	r.t.Helper()
 	raw, err := json.Marshal(map[string]any{
 		"id": id, "sha": sha, "name": backfillRepo, "context": name, "state": state, "description": "", "target_url": "",
 		"created_at": githubTime(created), "updated_at": githubTime(created), "branches": []any{},
@@ -721,13 +742,7 @@ func (r *backfillRig) deliverStatus(sha, name, state string, id int64, created t
 	if err != nil || ack.Stream != cievidence.CopiesStream {
 		r.t.Fatalf("publish the status %d on %s: ack=%+v, err=%v", id, cievidence.CopiesStream, ack, err)
 	}
-	r.awaitCIAck(cievidence.CopiesStream, envoybustest.DispatchCIDurable, ack.Sequence)
-	testwait.Until(r.t, "the intake to apply "+delivery, func() (bool, bool) {
-		r.failParked(delivery)
-		var applied bool
-		err := r.db.Pool.QueryRow(context.Background(), `select exists (select 1 from applied_deliveries where delivery_id = $1)`, delivery).Scan(&applied)
-		return applied, err == nil && applied
-	})
+	return delivery, ack.Sequence
 }
 
 func (r *backfillRig) awaitCIAck(stream, durable string, seq uint64) {

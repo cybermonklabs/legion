@@ -49,6 +49,7 @@ var testSettingConfigCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL":        {"invalid-secret", nil},
 	"DISPATCH_TEST_CI_OVERDUE_AFTER":                   {"invalid-secret", nil},
 	"DISPATCH_TEST_CI_REPAIR_PASS_LIMIT":               {"invalid-secret", nil},
+	"DISPATCH_TEST_WINDOW_RECONCILE_INTERVAL":          {"invalid-secret", nil},
 	"DISPATCH_TEST_LEASE_INTERVAL":                     {"invalid-secret", nil},
 	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY":     {"invalid-secret", nil},
 	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL":         {"invalid-secret", nil},

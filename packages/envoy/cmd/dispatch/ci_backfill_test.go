@@ -343,6 +343,65 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	}
 }
 
+func TestTheBackfillReadsAHeldStatusOnceAfterANewLoss(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		sends int
+		lists []string
+	}{
+		{name: "statuses only", flags: []string{"--statuses-only"}, sends: 3, lists: []string{"GET statuses"}},
+		{name: "full", sends: 6, lists: []string{"GET check-runs", "GET check-suites", "GET runs", "GET statuses"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newBackfillRig(t, backfillStart)
+			rig.startIntake()
+			rig.github.installation("acme", 7, 15000)
+			head := backfillSHA(1)
+			rig.openPR(1, head)
+			rig.storeStatus(head, "ci/x", "success")
+			rig.cover(head)
+			rig.github.head(head, &fakeHead{statuses: []map[string]any{
+				fakeStatus(13, "ci/x", "success", 10, "legion-bot[bot]", 77),
+			}})
+
+			run := func(when string, sends, reads int) []backfillRequest {
+				t.Helper()
+				before := len(rig.github.seen())
+				code, out := rig.run(tc.flags...)
+				if code != 0 {
+					t.Fatalf("%s: the backfill exited %d:\n%s", when, code, out)
+				}
+				requests := rig.github.seen()[before:]
+				line := lastLine(t, out)
+				if len(requests) != sends || line.calls != sends || line.read != reads {
+					t.Fatalf("%s: fake took %d requests, backfill counted %d and read %d heads; want %d requests and %d heads:\n%s",
+						when, len(requests), line.calls, line.read, sends, reads, out)
+				}
+				if slices.ContainsFunc(requests, func(request backfillRequest) bool { return request.path == "/rate_limit" }) {
+					t.Fatalf("%s: the backfill queried /rate_limit: %v", when, requests)
+				}
+				t.Logf("%s: %d requests, %d heads read", when, line.calls, line.read)
+				return requests
+			}
+			run("before the loss", 0, 0)
+			rig.recordGap()
+			if rig.whole(head) {
+				t.Fatal("a status from before the loss still reads whole")
+			}
+			var lists []string
+			for _, request := range headRequests(run("after the loss", tc.sends, 1), head) {
+				lists = append(lists, request.method+" "+request.path[strings.LastIndexByte(request.path, '/')+1:])
+			}
+			slices.Sort(lists)
+			if whole := rig.whole(head); !slices.Equal(lists, tc.lists) || !whole {
+				t.Fatalf("the repair read %v and left whole=%t, want %v and whole coverage", lists, whole, tc.lists)
+			}
+			run("immediate rerun without another loss", 0, 0)
+		})
+	}
+}
+
 // The backfill publishes each context's newest status alone, the first status of it the list
 // names. A held context seen on page 1 of a 2-page list stops the read there; a list read to its
 // end, whose ci/a has three statuses (900 the newest, then 899, then 100 on page 2), still

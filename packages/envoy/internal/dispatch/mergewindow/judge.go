@@ -447,6 +447,7 @@ func (w *window) render(h headJudgement) HeadVerdict {
 		}
 		p := &verdict.PullRequests[k]
 		*p = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, confirmed: j.confirmed, Unread: j.unread.names, Causes: j.unread.causes(), pulls: j.unread.pulls(), Asked: listedAsked(j.asked, j.unread), Wait: j.wait, LowerLayer: j.lowerLayer}
+		p.UnreadRequiredStatus = w.readiness[i].UnreadRequiredStatus
 		if published {
 			p.judgedNotJudged = true
 			p.judgedUnread = h.judged[k].unread.names

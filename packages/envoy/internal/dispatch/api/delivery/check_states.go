@@ -248,7 +248,7 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string, give
 }
 
 func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.Context, issue string, giveWay time.Duration) (more bool, err error) {
-	marks, failures, err := dueMarksOf(ctx, c.pool, issue)
+	marks, failures, taskGateOwed, err := dueMarksOf(ctx, c.pool, issue)
 	if err != nil {
 		return false, err
 	}
@@ -292,7 +292,7 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 		if err != nil {
 			return false, err
 		}
-		if c.taskGate != nil && len(marks) != 0 {
+		if c.taskGate != nil && taskGateOwed {
 			err := c.taskGate.settleJoinedTaskMerges(outsideSchema, issue)
 			switch {
 			case errors.Is(err, core.ErrReportStale):
@@ -302,7 +302,7 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 				computed.retry = true
 			}
 		}
-		if c.taskGate != nil && len(marks) != 0 {
+		if c.taskGate != nil && taskGateOwed {
 			held, err := c.taskGate.returnUncarriedTaskHeads(outsideSchema, issue)
 			if err != nil {
 				slog.Warn("dispatch: return a task delivery whose head moved", "issue", issue, "error", err)
@@ -316,13 +316,14 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 		}
 		computed.basisOwed = basisOwed
 		computed.parentBasisOwed = parentBasisOwed
+		computed.ciOnly = len(marks) != 0 && !taskGateOwed
 		computed.pullScopeOwed = pullScopeOwed
 		computed.legacySerialMoved = legacySerialMoved
 		c.hooks.RunAfterCompute(issue)
 		if err := c.recordCIExpiry(ctx, &computed); err != nil {
 			return false, err
 		}
-		if err := c.askWholeReads(ctx, computed.wholeReads); err != nil {
+		if err := c.askWholeReads(ctx, computed.wholeReads, !computed.ciOnly); err != nil {
 			return false, err
 		}
 		settled, err = c.publish(ctx, issue, giveWay, marks, failures, computed)
@@ -368,15 +369,16 @@ func (c *checkStatesSettler) dueMarkLeft(ctx context.Context, issue string) (boo
 	return more, nil
 }
 
-func dueMarksOf(ctx context.Context, pool *store.Pool, issue string) ([]int64, int64, error) {
+func dueMarksOf(ctx context.Context, pool *store.Pool, issue string) ([]int64, int64, bool, error) {
 	var marks []int64
 	var failures int64
+	var taskGateOwed bool
 	if err := pool.QueryRow(ctx, `
-		select coalesce(array_agg(id), '{}'), coalesce(max(failures), 0)
-		from check_states_owed where issue_key = $1 and due_at <= now()`, issue).Scan(&marks, &failures); err != nil {
-		return nil, 0, fmt.Errorf("read the due marks of %s: %w", issue, err)
+		select coalesce(array_agg(id), '{}'), coalesce(max(failures), 0), coalesce(bool_or(not ci_only), false)
+		from check_states_owed where issue_key = $1 and due_at <= now()`, issue).Scan(&marks, &failures, &taskGateOwed); err != nil {
+		return nil, 0, false, fmt.Errorf("read the due marks of %s: %w", issue, err)
 	}
-	return marks, failures, nil
+	return marks, failures, taskGateOwed, nil
 }
 
 func holdsCheckStatesToPublish(ctx context.Context, q core.Queryer, issue string) (bool, error) {
@@ -425,11 +427,13 @@ func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *check
 	return nil
 }
 
-func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []checkStateWholeReads) error {
+func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []checkStateWholeReads, requestMissing bool) error {
 	var asks []delivery.CIWholeRead
-	for _, subject := range wholeReads {
-		for _, row := range subject.reads.ask {
-			asks = append(asks, delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head})
+	if requestMissing {
+		for _, subject := range wholeReads {
+			for _, row := range subject.reads.ask {
+				asks = append(asks, delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head})
+			}
 		}
 	}
 	if len(asks) > 0 {

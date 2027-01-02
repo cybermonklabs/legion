@@ -169,6 +169,7 @@ var Order = []string{
 	SessionMoves.Name,
 	CILaneControls.Name,
 	CILoss.Name,
+	CIGapRows.Name,
 	GitHubSendAllowances.Name,
 	MergeWindowBase.Name,
 	MergeWindowReadinessCheck.Name,
