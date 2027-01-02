@@ -129,7 +129,7 @@ func (m *followedWakeMemo) project(interval time.Time, sessionID string, read fu
 	return pending
 }
 
-// readAgain drops a failed read that a wake waits on, so that the next message reads the entry again.
+// readAgain drops a failed read that a wake waits on, so that a later message reads the entry again.
 func (m *followedWakeMemo) readAgain(sessionID string, failed *followedProjectRead) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -205,7 +205,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	storeWake := func(key followedWakeKey) error {
 		wakes := cfg.wakeStore()
 		read := cfg.followedWakes.project(interval, key.session, func() wakeProject {
-			return agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, key.session, legionEntryRead{})
+			return wakes.agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, key.session, legionEntryRead{})
 		})
 		if wakes.waitsForEntry(read.project) {
 			cfg.followedWakes.readAgain(key.session, read)

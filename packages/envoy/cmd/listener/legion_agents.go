@@ -32,6 +32,7 @@ type legionAgentRegistry struct {
 	firstWait, maxWait time.Duration
 	stop               context.CancelFunc
 	retried            chan struct{}
+	unreadUntil        atomic.Pointer[time.Time]
 }
 
 type legionAgentState struct {

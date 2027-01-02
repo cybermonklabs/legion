@@ -91,6 +91,7 @@ func TestAWakeThatNamesAPrivateProjectStaysOffTheSharedSubject(t *testing.T) {
 		{name: "a host's listener too", store: wakeStore{sharedOnly: true, private: listed}, project: wakeProject{token: "vault"}, want: []string{vault}},
 		{name: "a role of a private project that is no Legion role", store: wakeStore{private: listed}, project: noRole, role: "VAULT.lead", want: []string{vault}},
 		{name: "a role of a private project under another project's Legion role name", store: wakeStore{private: listed}, project: public, role: vaultsRole, want: []string{vault}},
+		{name: "a role of a private project under another private project's Legion role name", store: wakeStore{private: privateList(harness, "ACME", "VAULT")}, project: public, role: vaultsRole, want: []string{vault}},
 		{name: "a role of no project", store: wakeStore{private: unread}, project: noRole, role: "lead", want: shared},
 		{name: "the session's project is public", store: wakeStore{private: listed}, project: public, want: both},
 		{name: "the session's project is unknown", store: wakeStore{private: listed}, project: wakeProject{cause: wakeCauseUnread}, want: shared},
@@ -181,13 +182,105 @@ func newUnreadEntryRig(t *testing.T) *unreadEntryRig {
 	return &unreadEntryRig{noProjectRig: rig, readable: rig.deps.handoff.agents, unreadable: unreadable}
 }
 
+func (rig *unreadEntryRig) handleAt(at time.Time) {
+	rig.deps.delivery.known, rig.deps.delivery.now = rig.known, func() time.Time { return at }
+	rig.deps.delivery.messagesNAKed = rig.met.NewCounter("unread_entry_given_back", "Messages given back")
+	rig.deps.delivery.ledger = dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin)
+}
+
+func (rig *unreadEntryRig) followedBy(t *testing.T, session string) (issue string) {
+	t.Helper()
+	issue = fmt.Sprintf("notifications.dispatch.issue.VAULT.VAULT-%d.", rig.issues.Add(1))
+	registerScoped(t, rig.known, "person:ada@example.com", []string{"VAULT"}, session)
+	putWakeFollower(t, rig.harness, session, issue+">", true)
+	return issue
+}
+
+func storedDelivery(t *testing.T, item contracts.Envelope, sequence, delivered uint64, at time.Time) deliveryMessage {
+	t.Helper()
+	return deliveryMessage{
+		frame: checkedStoredFrame(t, item.Topic, marshalListenerEnvelope(t, item)), subject: item.Topic,
+		metadata: &natsgo.MsgMetadata{NumDelivered: delivered, Timestamp: at, Sequence: natsgo.SequencePair{Stream: sequence}},
+	}
+}
+
+// TestAFailedRegistryReadStandsForEveryWakeForAWhile: the registry fails the read for one session's wake
+// and answers from then on. Until the failed read no longer stands, the messages of two other sessions
+// are given back with no read of the registry.
+func TestAFailedRegistryReadStandsForEveryWakeForAWhile(t *testing.T) {
+	t.Parallel()
+	rig := newUnreadEntryRig(t)
+	client, at, registry := rig.harness.client, time.Now(), rig.unreadable
+	rig.handleAt(at)
+	clk := clocktest.New(at)
+	rig.deps.delivery.clock, rig.deps.handoff.agents = clk, registry
+	failed, waiting, messaged := "ses_registry_failed_"+id.New(), "ses_registry_waiting_"+id.New(), "ses_registry_messaged_"+id.New()
+	for _, session := range []string{failed, waiting, messaged} {
+		rig.agentOf(t, session, "vault")
+	}
+	first := listenerTestEnvelope(rig.followedBy(t, failed)+"issue.updated", "first-"+failed)
+	second := listenerTestEnvelope(rig.followedBy(t, waiting)+"issue.updated", "second-"+waiting)
+	direct := listenerTestEnvelope(contracts.LegacyAgentSubject(messaged), "direct-"+messaged)
+	followed := func(item contracts.Envelope, sequence, delivered uint64) (givenBack bool) {
+		givenBack, _ = reportFollowedWakes(rig.cfg(), storedDelivery(t, item, sequence, delivered, at), item, nil)
+		return givenBack
+	}
+	stopped := func(delivered uint64) (givenBack bool) {
+		before := counterValue(t, registryBody(t, rig.met), "unread_entry_given_back")
+		decideStoppedAgentMessage(rig.cfg(), storedDelivery(t, direct, 3, delivered, at), direct, messaged, dedupe.Attempt{})
+		return counterValue(t, registryBody(t, rig.met), "unread_entry_given_back") > before
+	}
+
+	if !followed(first, 1, 1) {
+		t.Fatal("the message whose session's entry was not read was not given back")
+	}
+	registry.state.Store(rig.readable.state.Load())
+	if givenBack, copies := followed(second, 2, 1), storedWakeCopies(t, client, wakeKindFollowed, waiting); !givenBack || len(copies) != 0 {
+		t.Errorf("while the failed read stands another session's followed message was given back: %t, and stored %v; want it given back with no read of the registry", givenBack, copies)
+	}
+	if !stopped(1) {
+		t.Error("while the failed read stands a message to another stopped agent was not given back, so the registry was read for it")
+	}
+
+	clk.Advance(unreadEntryStands)
+	if givenBack, copies := followed(second, 2, 2), storedWakeCopies(t, client, wakeKindFollowed, waiting); givenBack || len(copies) != 1 || len(copies[wakeRowVaultSubject]) != 1 {
+		t.Errorf("once the failed read no longer stands the followed message was given back: %t, and the stream holds %v; want its wake on %s alone", givenBack, copies, wakeRowVaultSubject)
+	}
+	if stopped(2) {
+		t.Error("once the failed read no longer stands the message to the stopped agent was given back")
+	}
+}
+
+func TestAFailedStoreOfAWakeNamesNoProjectThatMayBePrivate(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	ended, end := context.WithCancel(t.Context())
+	end()
+	for _, row := range []struct {
+		name, token string
+		private     *privateProjects
+	}{
+		{"a private project", "vault", privateList(harness, "VAULT")},
+		{"a project while no list is read", wakeRowProject, unreadPrivateList(harness)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			err := wakeStore{private: row.private}.storeKeyedWake(ended, clock.Real(), harness.client, logging.New("test"),
+				wakeReport{Kind: wakeKindAgent, Session: "ses_unstored", At: contracts.NowMillis()}, freshWakeID(), wakeProject{token: row.token})
+			if err == nil || errors.Is(err, errPrivateProjectsUnknown) {
+				t.Fatalf("UNKNOWN: the store in an ended context answered %v, want the publish's failure", err)
+			}
+			if strings.Contains(strings.ToLower(err.Error()), row.token) {
+				t.Errorf("the failure, which goes to the log, names the project %s: %v", row.token, err)
+			}
+		})
+	}
+}
+
 func TestAStoredMessagesWakeWaitsForItsSessionsUnreadEntryUntilTheLastTry(t *testing.T) {
 	t.Parallel()
 	rig := newUnreadEntryRig(t)
 	client, at := rig.harness.client, time.Now()
-	rig.deps.delivery.known, rig.deps.delivery.now = rig.known, func() time.Time { return at }
-	rig.deps.delivery.messagesNAKed = rig.met.NewCounter("unread_entry_given_back", "Messages given back")
-	rig.deps.delivery.ledger = dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin)
+	rig.handleAt(at)
 	sequences := make(map[string]uint64)
 	for _, row := range []struct {
 		kind   string
@@ -208,9 +301,7 @@ func TestAStoredMessagesWakeWaitsForItsSessionsUnreadEntryUntilTheLastTry(t *tes
 		{
 			wakeKindFollowed,
 			func(t *testing.T, session string) (string, string) {
-				issue := fmt.Sprintf("notifications.dispatch.issue.VAULT.VAULT-%d.", rig.issues.Add(1))
-				registerScoped(t, rig.known, "person:ada@example.com", []string{"VAULT"}, session)
-				putWakeFollower(t, rig.harness, session, issue+">", true)
+				issue := rig.followedBy(t, session)
 				return issue + "issue.updated", issue + "comment.created"
 			},
 			func(_ *testing.T, cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, _ string) bool {
@@ -233,10 +324,7 @@ func TestAStoredMessagesWakeWaitsForItsSessionsUnreadEntryUntilTheLastTry(t *tes
 				if sequences[item.EventID] == 0 {
 					sequences[item.EventID] = uint64(len(sequences) + 1)
 				}
-				givenBack = row.raise(t, rig.cfg(), deliveryMessage{
-					frame: checkedStoredFrame(t, item.Topic, marshalListenerEnvelope(t, item)), subject: item.Topic,
-					metadata: &natsgo.MsgMetadata{NumDelivered: delivered, Timestamp: at, Sequence: natsgo.SequencePair{Stream: sequences[item.EventID]}},
-				}, item, session)
+				givenBack = row.raise(t, rig.cfg(), storedDelivery(t, item, sequences[item.EventID], delivered, at), item, session)
 				return givenBack, storedWakeCopies(t, client, row.kind, session)
 			}
 
@@ -286,6 +374,18 @@ func TestAKeptWakeWaitsForItsSessionsUnreadEntryForAWhile(t *testing.T) {
 	t.Parallel()
 	rig := newUnreadEntryRig(t)
 	client := rig.harness.client
+	untilItGivesUp := func(t *testing.T, keptClock *clocktest.Fake, requireNothingStored, beforeTheLastTry func()) {
+		t.Helper()
+		until := keptClock.Now().Add(wakeEntryWait)
+		for wait := reportRetry; keptClock.Now().Before(until); wait = min(2*wait, reportRetryCap) {
+			keptClock.AwaitArmedAt(t, "the kept wake's next try", keptClock.Now().Add(wait))
+			requireNothingStored()
+			if !keptClock.Now().Add(wait).Before(until) {
+				beforeTheLastTry()
+			}
+			keptClock.Advance(wait)
+		}
+	}
 	for _, row := range []struct {
 		name string
 		then func(t *testing.T, keeper *reportKeeper, keptClock *clocktest.Fake, requireNothingStored func())
@@ -296,13 +396,11 @@ func TestAKeptWakeWaitsForItsSessionsUnreadEntryForAWhile(t *testing.T) {
 			keptClock.Advance(reportRetry)
 		}, wakeRowVaultSubject},
 		{"no try reads the entry", func(t *testing.T, _ *reportKeeper, keptClock *clocktest.Fake, requireNothingStored func()) {
-			until := keptClock.Now().Add(wakeEntryWait)
-			for wait := reportRetry; keptClock.Now().Before(until); wait = min(2*wait, reportRetryCap) {
-				keptClock.AwaitArmedAt(t, "the kept wake's next try", keptClock.Now().Add(wait))
-				requireNothingStored()
-				keptClock.Advance(wait)
-			}
+			untilItGivesUp(t, keptClock, requireNothingStored, func() {})
 		}, bus.LegionWakeTopic},
+		{"the try that gives up reads the entry", func(t *testing.T, _ *reportKeeper, keptClock *clocktest.Fake, requireNothingStored func()) {
+			untilItGivesUp(t, keptClock, requireNothingStored, func() { rig.deps.handoff.agents = rig.readable })
+		}, wakeRowVaultSubject},
 		{"the listener stops", func(t *testing.T, keeper *reportKeeper, _ *clocktest.Fake, _ func()) {
 			keeper.stop(testwait.Context(t))
 		}, bus.LegionWakeTopic},

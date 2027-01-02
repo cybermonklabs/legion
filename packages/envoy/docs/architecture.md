@@ -5903,7 +5903,8 @@ A wake of a session whose registry entry the listener could not read waits too, 
 The listener stores nothing of it, and reads the entry again at each later try.
 A kept report waits 30 s for the entry (`wakeEntryWait`) and goes at its next try after that, or when the listener stops.
 The wake of a stored message waits until the last try of that message.
-After that the wake goes on the shared subject alone with the session's id, so the session's own daemon still gets it.
+The try of a kept wake that gives up reads the entry once more.
+After that the wake goes on the shared subject alone, with the session's id and no topic of a private project, so the session's own daemon still gets it.
 An entry that does not decode or names no project token tells no project at a later read either, and a registry that is not open can stay so for good, so such a wake goes there at once.
 
 A listener that connects as a static NATS user reads no project as private, so it stores every wake as one of a public project.
@@ -5924,10 +5925,13 @@ The line `legion wake report published`, or `legion wake report was already stor
 A role wake's project is the token after `legion-` in the role's name, up to its next hyphen, in either form of the name (`contracts.CanonicalRole`), as the daemon reads it (`roleWakeProject`): an issue's role token and the controller's `legion-<project token>-controller` alike.
 An agent or followed-topic wake's project is the `legion_project` of the session's entry in the Legion agent registry (`legionagents.Agent.LegionProject`).
 An agent wake reuses the entry the send route's hand-off or the durable's offer read (`legionHandoffTarget.read`).
-Where neither read the entry, or that read failed, the wake makes one read within `legionRegistryReadBound` (2 s), through `agentWakeProject`.
-The send route makes that read off its answer, so the read delays no answer.
+Where the send route's hand-off read no entry, or its read failed, the wake makes one read within `legionRegistryReadBound` (2 s), through `agentWakeProject`, off the route's answer, so the read delays no answer.
+The durable's agent wake takes the offer's read also where it failed, and makes that one read only where the offer made none.
 Each listener reads a followed-topic wake's session entry at most once in each five-minute interval (`followedWakeMemo.project`), within the same 2 s bound.
-It does not keep a failed read on which a wake waits, so the next message reads the entry again.
+It does not keep a failed read on which a wake waits, so a later message reads the entry again.
+While a project can be private, one failed read answers for the entry of every wake's session for 5 s (`unreadEntryStands`).
+In that time no wake reads the registry, and the durable sends a message to a stopped agent back before it offers the message to a daemon, save at the message's last try.
+So a registry that does not answer holds the durable's handler, and the pass over the kept reports, for one read in that time and not for one read of each wake.
 
 A wake of no project the listener knows goes on `notifications.legion.wake` alone, except one whose role names a private project, and the listener counts it on `envoy_listener_wakes_without_project_total{kind,cause}`.
 The cause is `not_a_legion_role` for a role wake whose role names no Legion project, `no_entry` for an agent or followed-topic wake of a session the registry holds no entry for, and `unread` for one whose entry the listener could not read: a read that failed or ran past its bound, a registry that is not open, or an entry that does not decode or names no project token.
