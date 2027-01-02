@@ -64,6 +64,11 @@ Read `check_run_details` before you choose the words or counts of a notice.
    | Only `current` entries, all `passed` | All passed. |
    | Any other readable list | The counts, with failed and cancelled runs first. A `skipped` or `neutral` run is no pass. |
 
+   The short card that a pull request follow shows reads the same entries, but says `result: passed` when no entry is unresolved, no current run failed, was cancelled, is running or is queued, and at least one current run passed.
+   It counts valid `check_run_details` entries, using `run_counts` or the older count fields when the details are missing or invalid.
+   When the body is cut, the short card can also derive a result from the run counts, the older group counts, or the publisher's check-run summary.
+   Follow the `.checks` topic by its own name to get the entries and apply this table.
+
 4. **Keep a held run until the settlement accounts for it.** The listener's record of a commit expires a week after its last write, and a new one can leave out earlier runs.
    A run you hold for the commit is accounted for if `check_run_details` lists its ID or `superseded_run_ids` names it.
    Report any other held run beside the settlement's runs as unresolved.

@@ -1,16 +1,33 @@
 import { dlopen, FFIType, toArrayBuffer } from "bun:ffi"
 import { createHash } from "node:crypto"
 import { closeSync, constants as fsConstants, openSync, realpathSync } from "node:fs"
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { createServer as createNetServer, type Server as NetServer } from "node:net"
 import { platform } from "node:os"
-import { UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
+import { dirname, join } from "node:path"
+import {
+  normalizeSubscriptionTopic,
+  topicForms,
+  UNKNOWN_TRANSCRIPT_SOURCES,
+} from "@legion/contracts"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
+import { z } from "zod"
 import type { RequestCredential } from "../../envoy-client/src/bearer"
 import { brokerCredential, brokerRouteConfigured } from "../../envoy-client/src/broker-credential"
+import { activeDispatchSettings } from "../../envoy-client/src/dispatch-config"
+import { DispatchClient } from "../../envoy-client/src/dispatch-http"
+import { sessionStateRoot } from "../../envoy-client/src/dispatch-session-directory"
+import { messageFor } from "../../envoy-client/src/errors"
+import { mayBeRemoved, type RemovalRequest } from "../../envoy-client/src/host/removals"
 import { inboundUnavailable } from "../../envoy-client/src/inbound-outage"
 import { connectListenerRelay, type ListenerRelay } from "../../envoy-client/src/listener-relay"
+import { pullRequestFollowBase, pullRequestFollows } from "../../envoy-client/src/pull-request-view"
+import { rfc3339MillisIfSet } from "../../envoy-client/src/rfc3339"
+import { sessionConfigFile, sessionDispatchSettings } from "../../envoy-client/src/session-settings"
+import { isInboxOrRoleTopic } from "../../envoy-client/src/stream-topics"
+import { EnvoyApiError, withPullRequestFollowBases } from "../../envoy-client/src/transport"
 import {
   createEnvoyClient,
   createFallbackServer,
@@ -177,6 +194,7 @@ if (envoyUrl && sessionId) {
 }
 
 const registrationAbort = new AbortController()
+let stopping = false
 const envoyClient =
   envoyUrl && sessionId
     ? createEnvoyClient({
@@ -197,11 +215,284 @@ const identity: FallbackIdentity | undefined = sessionId
   ? { id: sessionId, directory: process.cwd() }
   : undefined
 
-const topicTracker = createTopicTracker()
+const PendingRemoval = z.object({
+  id: z.string(),
+  topics: z.array(z.string()),
+  resolvedTopics: z.array(z.string()).optional(),
+  closedPullRequest: z.string().optional(),
+  close: z.object({ key: z.string(), at: z.number() }).optional(),
+  askedAt: z.number().optional(),
+  dispatch: z.boolean().optional(),
+})
+type PendingRemoval = z.infer<typeof PendingRemoval>
+const SavedFollows = z.object({
+  pending: z.array(PendingRemoval),
+  asked: z.array(z.tuple([z.string(), z.number()])),
+  reopened: z
+    .array(z.object({ key: z.string(), at: z.number(), events: z.array(z.string()) }))
+    .default([]),
+  cancelledCloses: z.array(z.string()).default([]),
+  blockedPullRequestBases: z.array(z.string()).default([]),
+})
+const sessionHash =
+  identity === undefined ? undefined : createHash("sha256").update(identity.id).digest("hex")
+const savedPath =
+  sessionHash === undefined
+    ? undefined
+    : join(sessionStateRoot(process.env), "fallback-follows", `${sessionHash}.json`)
+const legacyPath =
+  sessionHash === undefined
+    ? undefined
+    : `${resolvedSocketPath}.envoy-${sessionHash.slice(0, 16)}.json`
+const readSaved = async (file: string | undefined) =>
+  file === undefined
+    ? undefined
+    : await readFile(file, "utf8").then(
+        (data) => SavedFollows.parse(JSON.parse(data)),
+        (error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT") throw error
+          return undefined
+        },
+      )
+const kept = await readSaved(savedPath)
+const saved = kept ?? (await readSaved(legacyPath))
+const pending = new Map(saved?.pending.map((removal) => [removal.id, removal]))
+const reopened = new Map(saved?.reopened.map((event) => [event.key, event]))
+const cancelledCloses = new Set(saved?.cancelledCloses)
+let interestsKnown = false
+const followsReady = Promise.withResolvers<void>()
+const topicTracker = createTopicTracker(() => saveFollows())
+const { followed } = topicTracker
+for (const base of saved?.blockedPullRequestBases ?? []) followed.blockedPullRequestBases.add(base)
+const saveFollows = async (): Promise<void> => {
+  if (savedPath === undefined) return
+  await mkdir(dirname(savedPath), { recursive: true, mode: 0o700 })
+  const temporary = `${savedPath}.${crypto.randomUUID()}`
+  try {
+    await writeFile(
+      temporary,
+      JSON.stringify({
+        pending: [...pending.values()],
+        reopened: [...reopened.values()],
+        cancelledCloses: [...cancelledCloses].slice(-4_096),
+        asked: interestsKnown ? followed.askedTimes() : (saved?.asked ?? []),
+        blockedPullRequestBases: [...followed.blockedPullRequestBases],
+      }),
+      { mode: 0o600, flag: "wx" },
+    )
+    await rename(temporary, savedPath)
+  } finally {
+    await rm(temporary, { force: true })
+  }
+}
+if (saved !== undefined && kept === undefined) await saveFollows()
+
+const dispatchFile = sessionConfigFile("claude", process.env)
+const dispatch = async (): Promise<DispatchClient | undefined> => {
+  if (identity === undefined) return undefined
+  const { dispatch: config } = await sessionDispatchSettings(dispatchFile, process.env, {
+    cwd: identity.directory,
+    session: identity.id,
+    namesPath: true,
+  })
+  const active = activeDispatchSettings(config)
+  return active === null
+    ? undefined
+    : new DispatchClient(active.url, active.credential, fetch, {
+        deadlineMs: 5_000,
+      })
+}
+const dispatchRemoval = ({ eventId, topics, askedAt }: RemovalRequest): PendingRemoval => ({
+  id: eventId,
+  topics: [...topics.filter(mayBeRemoved)],
+  askedAt,
+  dispatch: true,
+})
+
+const namesToRemove = (removal: PendingRemoval): readonly string[] => {
+  if (removal.resolvedTopics !== undefined) return removal.resolvedTopics
+  if (removal.closedPullRequest !== undefined)
+    return pullRequestFollows(removal.closedPullRequest, [...followed])
+  if (removal.dispatch === true) return followed.endedBy(removal.topics, true).flatMap(topicForms)
+  return removal.topics
+}
+let removalTimer: ReturnType<typeof setTimeout> | undefined
+const drainRemovals = async (): Promise<void> => {
+  if (stopping || !interestsKnown || envoyClient === undefined || identity === undefined) return
+  for (const removal of [...pending.values()]) {
+    const topics = [...new Set(namesToRemove(removal))].filter(
+      (topic) => !followed.askedAfter(topic, removal.askedAt),
+    )
+    try {
+      if (removal.resolvedTopics === undefined)
+        pending.set(removal.id, { ...removal, resolvedTopics: topics })
+      if (removal.dispatch === true) {
+        followed.blockRemovedPullRequestBases(removal.topics, topics)
+        for (const topic of topics) followed.delete(topic)
+      }
+      if (topics.length > 0)
+        await envoyClient.unsubscribe({ sessionID: identity.id, topics, exactTopics: true })
+      if (removal.dispatch !== true) for (const topic of topics) followed.delete(topic)
+      if (removal.dispatch === true) {
+        const client = await dispatch()
+        if (client === undefined) continue
+        await client.reportUnsubscribeRequest(identity.id, removal.id)
+      }
+      pending.delete(removal.id)
+      try {
+        await saveFollows()
+      } catch (error) {
+        pending.set(removal.id, { ...removal, resolvedTopics: topics })
+        throw error
+      }
+    } catch (error) {
+      if (!stopping) warn(`could not finish removing follows: ${messageFor(error)}`)
+    }
+  }
+  if (!stopping && pending.size > 0 && removalTimer === undefined) {
+    removalTimer = setTimeout(() => {
+      removalTimer = undefined
+      void topicTracker.inOrder(drainRemovals)
+    }, 1_000)
+  }
+}
+const rememberRemoval = async (removal: PendingRemoval): Promise<void> => {
+  if (pending.has(removal.id) || cancelledCloses.has(removal.id)) return
+  if (
+    removal.close !== undefined &&
+    (reopened.get(removal.close.key)?.at ?? -Infinity) >= removal.close.at
+  )
+    return
+  if (removal.topics.length === 0 && removal.closedPullRequest === undefined) return
+  pending.set(removal.id, removal)
+  try {
+    await saveFollows()
+  } catch (error) {
+    pending.delete(removal.id)
+    throw error
+  }
+}
+
+const rememberReopen: NonNullable<
+  NonNullable<FallbackServerOptions["follows"]>["reopened"]
+> = async (mark) => {
+  const { key, at, eventId } = mark
+  const previous = reopened.get(key)
+  if (
+    previous !== undefined &&
+    (previous.at > at || (eventId !== undefined && previous.events.includes(eventId)))
+  )
+    return
+  const events = previous?.at === at ? [...previous.events] : []
+  if (eventId !== undefined) events.push(eventId)
+  const cancelled = [...pending.values()].filter(
+    (item) => item.close?.key === key && item.close.at <= at,
+  )
+  reopened.set(key, { key, at, events })
+  for (const item of cancelled) {
+    cancelledCloses.add(item.id)
+    pending.delete(item.id)
+  }
+  try {
+    await saveFollows()
+  } catch (error) {
+    if (previous === undefined) reopened.delete(key)
+    else reopened.set(key, previous)
+    for (const item of cancelled) {
+      cancelledCloses.delete(item.id)
+      pending.set(item.id, item)
+    }
+    throw error
+  }
+}
+
+let dispatchRetry: ReturnType<typeof setTimeout> | undefined
+const readRemovalRequests = async (): Promise<void> => {
+  if (stopping || identity === undefined) return
+  try {
+    const client = await dispatch()
+    if (client !== undefined) {
+      const limit = 200
+      for (let offset = 0; ; offset += limit) {
+        const page = await client.unsubscribeRequests(identity.id, { limit, offset })
+        for (const row of page)
+          await rememberRemoval(
+            dispatchRemoval({
+              eventId: row.event_id,
+              topics: row.topics,
+              askedAt: rfc3339MillisIfSet(row.requested_at),
+            }),
+          )
+        if (page.length < limit) break
+      }
+    }
+  } catch (error) {
+    if (stopping) return
+    warn(`could not read Dispatch follow removals: ${messageFor(error)}`)
+    dispatchRetry = setTimeout(() => {
+      dispatchRetry = undefined
+      void topicTracker.inOrder(readRemovalRequests)
+    }, 1_000)
+  }
+  await drainRemovals()
+}
+
+const restoreFollows = async (): Promise<void> => {
+  if (interestsKnown || envoyClient === undefined || identity === undefined) return
+  const row = await envoyClient.getInterest(identity.id).catch((error: unknown) => {
+    if (error instanceof EnvoyApiError && error.details.status === 404) return undefined
+    throw error
+  })
+  const listed = (row?.topics ?? [])
+    .map(normalizeSubscriptionTopic)
+    .filter((topic) => !isInboxOrRoleTopic(topic))
+  for (const topic of withPullRequestFollowBases(listed, followed.blockedPullRequestBases))
+    followed.add(topic)
+  if (saved === undefined) {
+    const inferredBases = new Set(listed.map(pullRequestFollowBase))
+    followed.ask(listed.filter((topic) => !inferredBases.has(topic)))
+  } else {
+    for (const [topic, at] of saved.asked) followed.ask([topic], at)
+  }
+  interestsKnown = true
+  followsReady.resolve()
+  await readRemovalRequests()
+}
 
 const serverOptions: FallbackServerOptions =
   relay && sessionId
-    ? { socketPath, warn, relay: { connection: relay, sessionId } }
+    ? {
+        socketPath,
+        warn,
+        relay: { connection: relay, sessionId, followsReady: followsReady.promise },
+        ...(envoyClient === undefined || identity === undefined
+          ? {}
+          : {
+              follows: {
+                topics: () => (interestsKnown ? [...followed] : undefined),
+                asked: () => followed.asked(),
+                end: (topics, askedAt, id, closedPullRequest, lifecycle) =>
+                  topicTracker.inOrder(async () => {
+                    const close =
+                      lifecycle === undefined ? undefined : { key: lifecycle.key, at: lifecycle.at }
+                    await rememberRemoval({
+                      id,
+                      topics: [...topics],
+                      askedAt,
+                      closedPullRequest,
+                      close,
+                    })
+                    void topicTracker.inOrder(drainRemovals)
+                  }),
+                reopened: (event) => topicTracker.inOrder(() => rememberReopen(event)),
+                removeRequested: (request) =>
+                  topicTracker.inOrder(async () => {
+                    await rememberRemoval(dispatchRemoval(request))
+                    await drainRemovals()
+                  }),
+              },
+            }),
+      }
     : { socketPath, warn }
 const server = createFallbackServer(serverOptions)
 
@@ -237,19 +528,22 @@ mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
 })
 
-let stopping = false
 let cancelRetry: (() => void) | undefined
 let retryTimer: ReturnType<typeof setTimeout> | undefined
 
 const stop = (): void => {
+  if (stopping) return
   stopping = true
   registrationAbort.abort()
   clearTimeout(retryTimer)
+  clearTimeout(removalTimer)
+  clearTimeout(dispatchRetry)
+  followsReady.resolve()
   cancelRetry?.()
   server.shutdown()
   relay?.close().catch(() => {})
   void mcpServer.close()
-  releaseGuard()
+  void topicTracker.inOrder(async () => releaseGuard())
 }
 
 process.once("SIGTERM", stop)
@@ -273,17 +567,21 @@ try {
     for (let attempt = 0; attempt <= REGISTRATION_RETRIES; attempt++) {
       if (stopping) break
       try {
-        await envoyClient.subscribe({
-          sessionID: identity.id,
-          topics: [],
-          directory: identity.directory,
-          port: 0,
-          title: "envoy-fallback",
-          driving: false,
-          delivery: { consumer: true, epoch: topicTracker.epoch },
-          plugin: { name: "envoy-fallback", version: "1.0.0" },
-          transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
-        })
+        await topicTracker.inOrder(restoreFollows)
+        await topicTracker.inOrder(() =>
+          envoyClient.subscribe({
+            sessionID: identity.id,
+            topics: [...followed],
+            exactTopics: true,
+            directory: identity.directory,
+            port: 0,
+            title: "envoy-fallback",
+            driving: false,
+            delivery: { consumer: true, epoch: topicTracker.epoch },
+            plugin: { name: "envoy-fallback", version: "1.0.0" },
+            transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
+          }),
+        )
         registered = true
         break
       } catch (error: unknown) {

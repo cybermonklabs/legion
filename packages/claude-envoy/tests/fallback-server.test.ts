@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test"
+import { createHash } from "node:crypto"
 import { once } from "node:events"
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { createServer, type Server, type Socket } from "node:net"
@@ -2141,6 +2142,7 @@ function mockRelay(session: string) {
     eventId: string,
     source: string,
     message: string,
+    additions: { readonly topic?: string; readonly payload?: string; readonly issued_at?: number },
     reply?: string,
   ): InboundMessage {
     seqCounter += 1
@@ -2152,9 +2154,10 @@ function mockRelay(session: string) {
       payload_summary: message,
       message,
       issued_at: Date.now(),
+      ...additions,
     })
     const headerMap = new Map<string, string>([
-      [RelayHeader.subject, deliverSubject(session)],
+      [RelayHeader.subject, additions.topic ?? deliverSubject(session)],
       [RelayHeader.streamSeq, String(seq)],
       [RelayHeader.streamID, "stream-1"],
       [RelayHeader.delivered, "1"],
@@ -2172,8 +2175,13 @@ function mockRelay(session: string) {
     connection,
     published,
     subs,
-    deliver(eventId: string, source: string, message: string) {
-      const msg = relayMessage(eventId, source, message)
+    deliver(
+      eventId: string,
+      source: string,
+      message: string,
+      additions: Parameters<typeof relayMessage>[3] = {},
+    ) {
+      const msg = relayMessage(eventId, source, message, additions)
       for (const sub of subs) {
         if (sub.subject === deliverSubject(session)) {
           sub.push(msg)
@@ -2187,7 +2195,11 @@ function mockRelay(session: string) {
   }
 }
 
-function relayEnvoy(options?: { requireAuth?: boolean }) {
+function relayEnvoy(options?: {
+  requireAuth?: boolean
+  beforeInterest?: () => Promise<void>
+  refusesRemovalList?: () => boolean
+}) {
   const requireAuth = options?.requireAuth ?? false
   const registrations: Array<Record<string, unknown>> = []
   let registrationResolve: ((body: Record<string, unknown>) => void) | undefined
@@ -2195,6 +2207,12 @@ function relayEnvoy(options?: { requireAuth?: boolean }) {
   const unsubscribes: Array<Record<string, unknown>> = []
   const unauthorized: string[] = []
   const serviceTopics = new Set<string>()
+  const unsubscribeRequests: Array<{ event_id: string; topics: string[]; requested_at: string }> =
+    []
+  const unsubscribeReports: string[] = []
+  let interestReads = 0
+  let interestFailures = 0
+  let refusedReleases = false
   const sessionInfo = {
     session_id: "test-session-1",
     machine_id: "test-machine",
@@ -2254,6 +2272,7 @@ function relayEnvoy(options?: { requireAuth?: boolean }) {
       if (request.method === "POST" && path === "/v1/interests/unsubscribe") {
         const body = (await request.json()) as Record<string, unknown>
         unsubscribes.push(body)
+        if (refusedReleases) return Response.json({ error: "unavailable" }, { status: 503 })
         const topics = body["topics"] as string[] | undefined
         if (topics) {
           for (const t of topics) serviceTopics.delete(t)
@@ -2261,7 +2280,26 @@ function relayEnvoy(options?: { requireAuth?: boolean }) {
         return new Response(null, { status: 204 })
       }
       if (request.method === "GET" && path.startsWith("/v1/interests/")) {
-        return Response.json(sessionInfo)
+        interestReads++
+        await options?.beforeInterest?.()
+        if (interestFailures > 0) {
+          interestFailures--
+          return Response.json({ error: "unavailable" }, { status: 503 })
+        }
+        return Response.json({ ...sessionInfo, topics: [...serviceTopics] })
+      }
+      const requestRoute =
+        /^\/api\/v2\/agents\/[^/]+\/unsubscribe-requests(?:\/([^/]+)\/report)?$/.exec(path)
+      if (requestRoute !== null && request.method === "GET")
+        return options?.refusesRemovalList?.() === true
+          ? Response.json({ error: "unavailable" }, { status: 400 })
+          : Response.json({ items: unsubscribeRequests })
+      if (requestRoute?.[1] !== undefined && request.method === "PUT") {
+        unsubscribeReports.push(requestRoute[1])
+        return new Response(null, {
+          status: 204,
+          headers: { "Idempotency-Key": request.headers.get("Idempotency-Key") ?? "" },
+        })
       }
       if (request.method === "GET" && path === "/v1/sessions") {
         return Response.json([])
@@ -2277,6 +2315,15 @@ function relayEnvoy(options?: { requireAuth?: boolean }) {
     unsubscribes,
     unauthorized,
     serviceTopics,
+    unsubscribeRequests,
+    unsubscribeReports,
+    interestReads: () => interestReads,
+    failNextInterest: () => {
+      interestFailures++
+    },
+    refuseReleases: (refuse: boolean) => {
+      refusedReleases = refuse
+    },
     nextRegistration(): Promise<Record<string, unknown>> {
       if (registrations.length > 0)
         return Promise.resolve(registrations[registrations.length - 1] as Record<string, unknown>)
@@ -2323,6 +2370,137 @@ function deliverFrame(
 }
 
 describe("relay delivery", () => {
+  test.each(["refused", "confirmed"] as const)(
+    "%s close card ends only the shown PR's follows",
+    async (outcome) => {
+      const launcher = await syntheticLauncher(setup())
+      launchers.push(launcher)
+      const relay = mockRelay("test-session")
+      cleanups.push(() => relay.close())
+      const topic = "notifications.github.acme.widgets.pr.7"
+      const own = `${topic}.>`
+      const other = "notifications.github.acme.widgets.pr.70.>"
+      const followed = new Set([topic, own, other])
+      const ended: Array<number | undefined> = []
+      const server = createFallbackServer({
+        socketPath: launcher.socketPath,
+        warn: () => {},
+        relay: { connection: relay.connection, sessionId: "test-session" },
+        follows: {
+          topics: () => [...followed],
+          async end(topics: readonly string[], closedAt?: number) {
+            for (const name of topics) followed.delete(name)
+            ended.push(closedAt)
+          },
+        },
+      })
+      cleanups.push(() => server.shutdown())
+      await launcher.nextRequest("conversation")
+      launcher.sendConversationUpdate({ state: "open", conversation: "conv-1", cwd: "/work" })
+      await waitUntil("the fallback subscribes to the relay", () => relay.subs.length > 0)
+      const issuedAt = Date.now()
+      relay.deliver("msg-pr-closed", "github", "pr closed: acme/widgets#7", {
+        topic,
+        payload: JSON.stringify({ kind: "pr", action: "closed" }),
+        issued_at: issuedAt,
+      })
+      const turn = await launcher.nextRequest("turn")
+      expect([...followed]).toEqual([topic, own, other])
+      launcher.answer(
+        turn.id,
+        outcome === "confirmed"
+          ? { state: "started", turn: "turn-closed", proof: "turn" }
+          : { state: "refused", code: "stopped" },
+      )
+      await waitUntil("the relay settles the close", () =>
+        relay.published.some(({ body }) => body === (outcome === "confirmed" ? "done" : "nak")),
+      )
+      expect([...followed]).toEqual(outcome === "confirmed" ? [other] : [topic, own, other])
+      expect(ended).toEqual(outcome === "confirmed" ? [issuedAt] : [])
+    },
+  )
+
+  test("a confirmed close waits for its removal to be saved before saying done", async () => {
+    const launcher = await syntheticLauncher(setup())
+    launchers.push(launcher)
+    const relay = mockRelay("test-session")
+    cleanups.push(() => relay.close())
+    const topic = "notifications.github.acme.widgets.pr.7"
+    const saving = Promise.withResolvers<void>()
+    const called = Promise.withResolvers<void>()
+    const server = createFallbackServer({
+      socketPath: launcher.socketPath,
+      warn: () => {},
+      relay: { connection: relay.connection, sessionId: "test-session" },
+      follows: {
+        topics: () => [topic],
+        async end() {
+          called.resolve()
+          await saving.promise
+        },
+      },
+    })
+    cleanups.push(() => server.shutdown())
+    await launcher.nextRequest("conversation")
+    launcher.sendConversationUpdate({ state: "open", conversation: "conv-1", cwd: "/work" })
+    await server.whenReady()
+    relay.deliver("save-close", "github", "pr closed: acme/widgets#7", {
+      topic,
+      payload: JSON.stringify({ kind: "pr", action: "closed" }),
+    })
+    const turn = await launcher.nextRequest("turn")
+    launcher.answer(turn.id, { state: "started", turn: "turn-closed", proof: "turn" })
+    await called.promise
+    expect(relay.published.map(({ body }) => body)).not.toContain("done")
+    saving.resolve()
+    await waitUntil("the relay acknowledges the saved removal", () =>
+      relay.published.some(({ body }) => body === "done"),
+    )
+  })
+
+  test("a close whose removal could not be saved is redelivered without writing a second card", async () => {
+    const launcher = await syntheticLauncher(setup())
+    launchers.push(launcher)
+    const relay = mockRelay("test-session")
+    cleanups.push(() => relay.close())
+    const topic = "notifications.github.acme.widgets.pr.7"
+    let attempts = 0
+    const server = createFallbackServer({
+      socketPath: launcher.socketPath,
+      warn: () => {},
+      relay: { connection: relay.connection, sessionId: "test-session" },
+      follows: {
+        topics: () => [topic],
+        async end(topics) {
+          expect(topics).toEqual([topic])
+          if (++attempts === 1) throw new Error("the journal was unavailable")
+        },
+      },
+    })
+    cleanups.push(() => server.shutdown())
+    await launcher.nextRequest("conversation")
+    launcher.sendConversationUpdate({ state: "open", conversation: "conv-1", cwd: "/work" })
+    await server.whenReady()
+    const deliver = () =>
+      relay.deliver("save-close-retry", "github", "pr closed: acme/widgets#7", {
+        topic,
+        payload: JSON.stringify({ kind: "pr", action: "closed" }),
+      })
+    deliver()
+    const turn = await launcher.nextRequest("turn")
+    launcher.answer(turn.id, { state: "started", turn: "turn-closed", proof: "turn" })
+    await waitUntil("the unsaved removal to be returned", () =>
+      relay.published.some(({ body }) => body === "nak"),
+    )
+    expect(relay.published.some(({ body }) => body === "done")).toBe(false)
+    deliver()
+    await waitUntil("the saved removal to be acknowledged", () =>
+      relay.published.some(({ body }) => body === "done"),
+    )
+    expect(attempts).toBe(2)
+    expect(launcher.requests.filter(({ kind }) => kind === "turn")).toHaveLength(1)
+  })
+
   test("a relay message is delivered through the launcher after busy, then confirmed", async () => {
     const dir = setup()
     const launcher = await syntheticLauncher(dir)
@@ -3710,7 +3888,7 @@ async function endBinary(client: Client, transport: StdioClientTransport): Promi
 describe("binary with Envoy integration", () => {
   afterEach(forgetBrokerClients)
 
-  test("real tool invocation through the binary: envoy_whoami", async () => {
+  test("real tool invocation through the binary keeps the listener's saved follows at startup", async () => {
     const dir = setup()
     const launcher = await syntheticLauncher(dir)
     launchers.push(launcher)
@@ -3718,6 +3896,8 @@ describe("binary with Envoy integration", () => {
     cleanups.push(() => envoy.standIn.stop())
 
     const sessionId = "fallback-test-session"
+    const pullRequest = "notifications.github.acme.widgets.pr.77"
+    envoy.serviceTopics.add(`${pullRequest}.checks`)
 
     const transport = new StdioClientTransport({
       command: process.execPath,
@@ -3748,6 +3928,7 @@ describe("binary with Envoy integration", () => {
     await connecting
 
     try {
+      expect(envoy.registrations[0]?.["topics"]).toEqual([`${pullRequest}.checks`, pullRequest])
       const { tools } = await client.listTools()
       const toolNames = tools.map(({ name }: { name: string }) => name)
       expect(toolNames).toContain("envoy_whoami")
@@ -3764,6 +3945,288 @@ describe("binary with Envoy integration", () => {
       await endBinary(client, transport)
     }
   })
+
+  test("shows a queued short settlement while Dispatch removal listing is unavailable", async () => {
+    const dir = setup()
+    const launcher = await syntheticLauncher(dir)
+    launchers.push(launcher)
+    const listing = Promise.withResolvers<void>()
+    let refuse = true
+    const envoy = relayEnvoy({
+      beforeInterest: () => listing.promise,
+      refusesRemovalList: () => refuse,
+    })
+    cleanups.push(() => envoy.standIn.stop())
+    const sessionId = "fallback-queued-checks"
+    const topic = "notifications.github.acme.widgets.pr.83"
+    envoy.serviceTopics.add(`${topic}.>`)
+    envoy.unsubscribeRequests.push({
+      event_id: "retire-checks",
+      topics: [`${topic}.>`],
+      requested_at: new Date().toISOString(),
+    })
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [join(import.meta.dir, "../bin/fallback-server.ts")],
+      env: {
+        ...process.env,
+        ...brokerEnv(envoy.standIn, dir),
+        [LAUNCHER_SOCKET_VARIABLE]: launcher.socketPath,
+        [PRIMARY_PLUGIN_VARIABLE]: "",
+        ENVOY_URL: envoy.standIn.url,
+        ENVOY_SESSION_ID: sessionId,
+        DISPATCH_URL: envoy.standIn.url,
+        DISPATCH_TOKEN: fixtureSecret("dispatch"),
+        DISPATCH_STATE_DIR: dir,
+        REGISTRATION_RETRIES: "0",
+      },
+      stderr: "pipe",
+    })
+    const client = new Client({ name: "fallback-checks-client", version: "0" })
+    const watching = launcher.nextRequest("conversation")
+    const connecting = client.connect(transport)
+    void connecting.catch(() => undefined)
+    try {
+      await watching
+      launcher.sendConversationUpdate({ state: "open", conversation: "conv-checks", cwd: "/work" })
+      await waitUntil("the listener interest read", () => envoy.interestReads() > 0)
+      const frame = deliverFrame(sessionId, "queued-checks", "", 1)
+      envoy.standIn.deliver(sessionId, {
+        ...frame,
+        headers: { ...frame.headers, "Envoy-Subject": [`${topic}.checks`] },
+        data: JSON.stringify({
+          ...JSON.parse(frame.data),
+          source: "github",
+          topic: `${topic}.checks`,
+          payload: JSON.stringify({
+            kind: "checks",
+            sha: "abc",
+            check_run_details: [{ name: "test", id: 1, group: "passed", disposition: "current" }],
+          }),
+        }),
+      })
+      listing.resolve()
+      await connecting
+      const card = await launcher.nextRequest("turn")
+      launcher.answer(card.id, { state: "started", turn: "turn-checks", proof: "turn" })
+      expect(JSON.stringify(card.blocks)).toContain("result: passed")
+      expect(JSON.stringify(card.blocks)).not.toContain("check_run_details")
+      refuse = false
+      await waitUntil("Dispatch to get the retried removal report", () =>
+        envoy.unsubscribeReports.includes("retire-checks"),
+      )
+    } finally {
+      listing.resolve()
+      await endBinary(client, transport)
+    }
+  })
+
+  test("retries reading interest and removes startup and live Dispatch requests before following again", async () => {
+    const dir = setup()
+    const launcher = await syntheticLauncher(dir)
+    launchers.push(launcher)
+    const envoy = relayEnvoy()
+    cleanups.push(() => envoy.standIn.stop())
+    const sessionId = "fallback-removals-session"
+    const startup = "notifications.github.acme.widgets.pr.77"
+    const live = "notifications.github.acme.widgets.pr.88"
+    const foreign = "notifications.github.acme.widgets.pr.99"
+    for (const topic of [startup, live, foreign]) envoy.serviceTopics.add(`${topic}.checks`)
+    envoy.failNextInterest()
+    const requestedAt = new Date().toISOString()
+    envoy.unsubscribeRequests.push({
+      event_id: "startup",
+      topics: [`${startup}.checks`],
+      requested_at: requestedAt,
+    })
+
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [join(import.meta.dir, "../bin/fallback-server.ts")],
+      env: {
+        ...process.env,
+        ...brokerEnv(envoy.standIn, dir),
+        [LAUNCHER_SOCKET_VARIABLE]: launcher.socketPath,
+        [PRIMARY_PLUGIN_VARIABLE]: "",
+        ENVOY_URL: envoy.standIn.url,
+        ENVOY_SESSION_ID: sessionId,
+        DISPATCH_URL: envoy.standIn.url,
+        DISPATCH_TOKEN: fixtureSecret("dispatch"),
+        REGISTRATION_BASE_DELAY_MS: "5",
+      },
+      stderr: "pipe",
+    })
+    const client = new Client({ name: "fallback-removal-client", version: "0" })
+    const conversationReady = launcher.nextRequest("conversation")
+    const connecting = client.connect(transport)
+    await conversationReady
+    launcher.sendConversationUpdate({ state: "open", conversation: "conv-removals", cwd: "/work" })
+    await connecting
+    try {
+      expect(envoy.interestReads()).toBeGreaterThanOrEqual(2)
+      expect(envoy.unsubscribeReports).toContain("startup")
+      expect(envoy.registrations[0]?.["topics"]).toEqual([
+        `${live}.checks`,
+        `${foreign}.checks`,
+        live,
+        foreign,
+      ])
+
+      const remove = (id: string, topic: string, recipient: string, seq: number) => {
+        const frame = deliverFrame(sessionId, id, "", seq)
+        const by = { kind: "user", id: "alice" }
+        return envoy.standIn.deliver(sessionId, {
+          ...frame,
+          data: JSON.stringify({
+            ...JSON.parse(frame.data),
+            source: "dispatch",
+            payload: JSON.stringify({
+              issue_key: "CORE-1",
+              type: "subscription.remove_requested",
+              created_at: requestedAt,
+              actor: by,
+              notify: true,
+              payload: { session_id: recipient, by, topics: [`${topic}.checks`] },
+            }),
+          }),
+        })
+      }
+      remove("foreign", foreign, "another-session", 1)
+      remove("live", live, sessionId, 2)
+      await waitUntil("the live request was reported", () =>
+        envoy.unsubscribeReports.includes("live"),
+      )
+      await client.callTool({
+        name: "envoy_subscribe",
+        arguments: { topics: ["notifications.team.alpha"] },
+      })
+      expect(envoy.registrations.at(-1)?.["topics"]).toEqual([
+        `${foreign}.checks`,
+        foreign,
+        "notifications.team.alpha",
+      ])
+      expect(envoy.unsubscribeReports).toEqual(["startup", "live"])
+    } finally {
+      await endBinary(client, transport)
+    }
+  })
+
+  test.each([
+    { reopened: false, legacy: false },
+    { reopened: true, legacy: false },
+    { reopened: false, legacy: true },
+  ])(
+    "a saved fallback close survives a new launcher socket unless reopened ($reopened), legacy journal ($legacy)",
+    async ({ reopened, legacy }) => {
+      const dir = setup()
+      const launcher = await syntheticLauncher(dir)
+      launchers.push(launcher)
+      const envoy = relayEnvoy()
+      cleanups.push(() => envoy.standIn.stop())
+      const sessionId = "fallback-close-retry"
+      const topic = "notifications.github.acme.widgets.pr.77"
+      envoy.serviceTopics.add(`${topic}.checks`)
+      if (legacy) {
+        const hash = createHash("sha256").update(sessionId).digest("hex").slice(0, 16)
+        writeFileSync(
+          `${launcher.socketPath}.envoy-${hash}.json`,
+          JSON.stringify({
+            asked: [],
+            pending: [{ id: "old-close", topics: [topic, `${topic}.checks`] }],
+          }),
+        )
+      }
+      const open = async (launcher: SyntheticLauncher) => {
+        const transport = new StdioClientTransport({
+          command: process.execPath,
+          args: [join(import.meta.dir, "../bin/fallback-server.ts")],
+          env: {
+            ...process.env,
+            ...brokerEnv(envoy.standIn, dir),
+            [LAUNCHER_SOCKET_VARIABLE]: launcher.socketPath,
+            [PRIMARY_PLUGIN_VARIABLE]: "",
+            ENVOY_URL: envoy.standIn.url,
+            ENVOY_SESSION_ID: sessionId,
+            DISPATCH_STATE_DIR: dir,
+          },
+          stderr: "pipe",
+        })
+        const client = new Client({ name: "fallback-close-client", version: "0" })
+        const watching = launcher.nextRequest("conversation")
+        const connecting = client.connect(transport)
+        await watching
+        launcher.sendConversationUpdate({ state: "open", conversation: "conv-close", cwd: "/work" })
+        await connecting
+        return { client, transport }
+      }
+      envoy.refuseReleases(true)
+      const first = await open(launcher)
+      try {
+        if (legacy) expect(envoy.unsubscribes.length).toBeGreaterThan(0)
+        const frame = deliverFrame(sessionId, "closed", "", 1)
+        envoy.standIn.deliver(sessionId, {
+          ...frame,
+          headers: { ...frame.headers, "Envoy-Subject": [topic] },
+          data: JSON.stringify({
+            ...JSON.parse(frame.data),
+            source: "github",
+            topic,
+            payload: JSON.stringify({ kind: "pr", action: "closed" }),
+          }),
+        })
+        const card = await launcher.nextRequest("turn")
+        launcher.answer(card.id, { state: "started", turn: "turn-closed", proof: "turn" })
+        await waitUntil("the close is acknowledged", () =>
+          envoy.standIn.receipts.some(({ body }) => body === "done"),
+        )
+        await waitUntil("the listener refuses the removal", () => envoy.unsubscribes.length > 0)
+        expect(envoy.serviceTopics.has(`${topic}.checks`)).toBe(true)
+        if (reopened) {
+          launcher.sendConversationUpdate({
+            state: "open",
+            conversation: "conv-close",
+            cwd: "/work",
+            ended: { turn: "turn-closed", reason: "completed" },
+          })
+          const frame = deliverFrame(sessionId, "reopened", "", 2)
+          envoy.standIn.deliver(sessionId, {
+            ...frame,
+            headers: { ...frame.headers, "Envoy-Subject": [topic] },
+            data: JSON.stringify({
+              ...JSON.parse(frame.data),
+              source: "github",
+              topic,
+              payload: JSON.stringify({ kind: "pr", action: "reopened" }),
+            }),
+          })
+          const card = await launcher.nextRequest("turn")
+          launcher.answer(card.id, { state: "started", turn: "turn-reopened", proof: "turn" })
+          await waitUntil(
+            "the reopen is acknowledged",
+            () => envoy.standIn.receipts.filter(({ body }) => body === "done").length === 2,
+          )
+        }
+      } finally {
+        await endBinary(first.client, first.transport)
+      }
+      envoy.refuseReleases(false)
+      const replacement = await syntheticLauncher(setup())
+      launchers.push(replacement)
+      const restarted = await open(replacement)
+      try {
+        expect(envoy.registrations.at(-1)?.["topics"]).toEqual(
+          reopened ? [`${topic}.checks`, topic] : [],
+        )
+        expect(envoy.serviceTopics.has(`${topic}.checks`)).toBe(reopened)
+        expect(launcher.requests.filter(({ kind }) => kind === "turn")).toHaveLength(
+          reopened ? 2 : 1,
+        )
+        expect(replacement.requests.filter(({ kind }) => kind === "turn")).toHaveLength(0)
+      } finally {
+        await endBinary(restarted.client, restarted.transport)
+      }
+    },
+  )
 
   test("envoy_send through the binary reaches the relay stand-in", async () => {
     const dir = setup()

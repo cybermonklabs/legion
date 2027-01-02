@@ -2,7 +2,14 @@ import { normalizeSubscriptionTopic } from "@legion/contracts";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import { hadByName } from "../project-record";
-import type { Debt, DurableEffect, HostRecord, OwedPayload, RecordView } from "./records";
+import type {
+  Debt,
+  DurableEffect,
+  HostRecord,
+  OwedPayload,
+  PullRequestClose,
+  RecordView,
+} from "./records";
 
 export type TopicChange = {
   readonly id: string;
@@ -68,7 +75,15 @@ export type NativeSessionPayload = {
   readonly projectRecord?: string | undefined;
   readonly notices?: readonly Notice[] | undefined;
   readonly gaps?: readonly string[] | undefined;
+  readonly pullRequestCloseDone?: string | undefined;
+  readonly importedPullRequestClose?: PullRequestClose | undefined;
+  readonly pullRequestReopened?: PullRequestReopen | undefined;
 };
+export interface PullRequestReopen {
+  readonly key: string;
+  readonly at: number;
+  readonly eventId?: string | undefined;
+}
 export type NativeSession = MissingMailFacts & {
   readonly changes: ReadonlyMap<string, TopicChange>;
   readonly list?: NativeList | undefined;
@@ -177,6 +192,16 @@ export const NativeSessionPayloadSchema = /* @__PURE__ */ lazySchema(
           )
           .optional(),
         gaps: z.array(text).optional(),
+        pullRequestCloseDone: text.optional(),
+        importedPullRequestClose: z
+          .object({
+            key: text,
+            at: time,
+            topics: z.array(text).min(1),
+            issuedAt: time.optional(),
+          })
+          .optional(),
+        pullRequestReopened: z.object({ key: text, at: time, eventId: text.optional() }).optional(),
       })
       .passthrough()
 );

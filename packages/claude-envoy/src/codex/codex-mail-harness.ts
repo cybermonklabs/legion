@@ -7,11 +7,12 @@ import {
 } from "@legion/envoy-client/host/identity"
 import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
 import type { DurableEffect } from "@legion/envoy-client/host/records"
-import type {
-  PersonEnd,
-  Placed,
-  SessionMailHarness,
-  TakenBack,
+import {
+  NeverShownError,
+  type PersonEnd,
+  type Placed,
+  type SessionMailHarness,
+  type TakenBack,
 } from "@legion/envoy-client/host/session-mail-host"
 import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn"
 import { CODEX_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
@@ -83,10 +84,13 @@ function createCodexMailHarness(
     identity: HandledIdentity,
     text: () => Promise<string>,
     give: (content: string) => Promise<void>,
+    shouldShow?: () => boolean,
   ): Placed<DurableEffect> =>
     placeItem<DurableEffect>(identity, async (work) => {
       const content = await runtime.card(identity, await text())
       if (work.isTaken()) return
+      if (shouldShow?.() === false)
+        throw new NeverShownError("the check settlement changed before display")
       const handed = give(content)
       work.hand()
       await handed
@@ -114,18 +118,25 @@ function createCodexMailHarness(
       const eventId = envelope?.event_id
       const messageId =
         isTargetedPost(target) && payloadShownAsText === undefined ? target.id : undefined
-      return show(identity, text, (content) =>
-        delivery.deliver({
-          content,
-          cardIdentity: identity,
-          ...(eventId === undefined ? {} : { eventId }),
-          ...(messageId === undefined ? {} : { cardDispatchMessageId: messageId }),
-        }),
+      return show(
+        identity,
+        text,
+        (content) =>
+          delivery.deliver({
+            content,
+            cardIdentity: identity,
+            ...(eventId === undefined ? {} : { eventId }),
+            ...(messageId === undefined ? {} : { cardDispatchMessageId: messageId }),
+          }),
+        rendered.shouldShowPullRequestCard,
       )
     },
-    line: (identity, text) =>
-      show(identity, text, (content) =>
-        delivery.showLine({ content, cardIdentity: identity, status: true }),
+    line: (identity, text, message) =>
+      show(
+        identity,
+        text,
+        (content) => delivery.showLine({ content, cardIdentity: identity, status: true }),
+        message?.rendered.shouldShowPullRequestCard,
       ),
     carryOut(message, begin) {
       const run = async (work: PlacedWork<PersonEnd>): Promise<void> => {

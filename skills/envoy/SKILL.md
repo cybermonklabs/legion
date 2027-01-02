@@ -84,16 +84,24 @@ A lookup, publish or delivery failure does not release a role claim. The role-cl
 
 ## Wait for CI or a merge
 
-1. **Subscribe for CI before reading the pull request.** Use `notifications.github.<owner>.<repo>.pr.<n>.checks` for continuous integration (CI).
+1. **Follow the pull request before you read it.** Subscribe to `notifications.github.<owner>.<repo>.pr.<n>.>`.
+   You are shown its comments, reviews and mentions, a conflict with its base, `closed`, `reopened`, `dequeued`, and a short checks card for its newest head each time the result changes.
    If you need to learn which checks are required, read GitHub once.
-2. **Wait for the head's result.** If checks are pending, end your turn and wait for a `checks` event with the head's `sha`.
+2. **Wait for the head's result.** If checks are pending, end your turn and wait for a checks card with the head's `sha`.
+   Read its `result` and `failing_checks`.
+   `incomplete`: a run is unresolved, or no current run failed or was cancelled and a run is running or queued.
+   `failed`: no run is unresolved, and a current run failed or was cancelled.
+   `passed`: at least one current run passed, and each other current run passed or was skipped.
+   `unknown`: the settlement has no readable list of runs, or no run passed, failed or is pending (for example, all were skipped).
    Use the event rather than polling GitHub or running `gh event listen` for CI (GitHub can return HTTP 422).
    Envoy waits for recorded checks to finish. It also requires `ENVOY_CI_DEBOUNCE` (normally 5 seconds) without a check event. You do not need `ci.workflow_job` events.
-   Retries can settle the same SHA again. If no CI starts, no settlement may arrive.
+   If no CI starts, no settlement may arrive.
+3. **Name `….pr.<n>.checks` only to read each run.** A follow of that exact topic shows every settlement of every head in full, with each run.
 
 | Event | What it tells you |
 | --- | --- |
-| `pr.<n>` with `closed` and `merged: true` | The pull request merged. Read `merge_commit_sha`. |
+| `pr.<n>` with `closed` and `merged: true` | The pull request merged. Read `merge_commit_sha`. The session then no longer follows the pull request; subscribe again to follow it. |
+| `pr.<n>` with `closed` and `merged: false` | The pull request closed without a merge. The session no longer follows it. |
 | `merge_state` | The pull request head conflicts with its base. Each session subscribed to `pr.<n>.>` gets one event per conflicting head in its own inbox. |
 
 Read `skill://envoy/references/check-settlement.md` before you write or review code that orders settlements of one commit.

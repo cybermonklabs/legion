@@ -153,12 +153,19 @@ export type ImportedOutcome = {
   readonly shown: "unknown";
   readonly evidence: LegacyEvidence;
 };
+export type PullRequestClose = {
+  readonly key: string;
+  readonly at: number;
+  readonly topics: readonly string[];
+  readonly issuedAt?: number | undefined;
+};
 export type CompletionPayload = {
   readonly identity: HandledIdentity;
   readonly messageId?: string | undefined;
   readonly logStoredAt?: number | undefined;
   readonly oldestOpenStoredAt?: number | undefined;
   readonly listConfirmedAt?: number | undefined;
+  readonly pullRequestClose?: PullRequestClose | undefined;
 } & (
   | { readonly confirmation: "confirmed"; readonly outcome: ConfirmedOutcome | ImportedOutcome }
   | { readonly confirmation: "unconfirmed-host"; readonly outcome: UnconfirmedOutcome }
@@ -196,6 +203,7 @@ export interface FollowLists {
   readonly asked?: readonly string[] | undefined;
   readonly unfollowed?: readonly string[] | undefined;
   readonly unreleasedShortKeys?: readonly string[] | undefined;
+  readonly blockedPullRequestBases?: readonly string[] | undefined;
 }
 export type FollowPayload = { readonly native?: NativeSessionPayload | undefined } & (
   | (FollowLists & {
@@ -646,6 +654,9 @@ const deliveryFacts = /* @__PURE__ */ lazySchema("deliveryFacts", () => ({
   logStoredAt: time.optional(),
   oldestOpenStoredAt: time.optional(),
   listConfirmedAt: time.optional(),
+  pullRequestClose: z
+    .object({ key: text, at: time, topics: z.array(text).min(1), issuedAt: time.optional() })
+    .optional(),
 }));
 export const CompletionPayloadSchema = /* @__PURE__ */ lazySchema("CompletionPayloadSchema", () =>
   z.discriminatedUnion("confirmation", [
@@ -727,6 +738,7 @@ const FollowListsSchema = /* @__PURE__ */ lazySchema("FollowListsSchema", () =>
       asked: z.array(text).optional(),
       unfollowed: z.array(text).optional(),
       unreleasedShortKeys: z.array(text).optional(),
+      blockedPullRequestBases: z.array(text).optional(),
     })
     .passthrough()
 );

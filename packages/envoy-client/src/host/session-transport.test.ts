@@ -1226,6 +1226,135 @@ describe("a side question that runs as the session goes back to the relay", () =
 });
 
 describe("a saved card that another session handled", () => {
+  test("ends a pull request follow only after its saved close card shows on the relay", async () => {
+    const topic = "notifications.github.acme.widgets.pr.73";
+    const follow = `${topic}.>`;
+    const world = new World(follows(follow));
+    world.follows = [follow];
+    world.hasQueue = true;
+    world.isBusy = true;
+    const native = new Desk(world);
+    await native.start();
+    for (let index = 10; index < 15; index++) {
+      const id = `m-${index}`;
+      const item = message(id, `words ${id}`, { mail: { handled_elsewhere: "yes" } });
+      if (index === 14) {
+        const { source_session: _, ...rest } = item.envelope;
+        const envelope = {
+          ...rest,
+          topic,
+          source: "github" as const,
+          payload: JSON.stringify({ kind: "pr", action: "closed", repo: "acme/widgets" }),
+        };
+        void native.library.options.host.give({
+          ...item,
+          envelope,
+          mail: { ...item.mail, origin_subject: topic, body: JSON.stringify(envelope) },
+          answer: () => undefined,
+        } as SessionGiven);
+      } else {
+        void native.library.options.host.give({ ...item, answer: () => undefined } as SessionGiven);
+      }
+    }
+    await world.settle();
+    expect((await world.view()).owed).toHaveLength(1);
+    await native.transport.close();
+    const relay = new Desk(world);
+    relay.path = "legacy";
+    await relay.start();
+    expect(world.ended).toEqual([]);
+    await world.becomeFree();
+    expect(world.read).toHaveLength(1);
+    expect(world.ended).toEqual([[follow]]);
+    await relay.transport.close();
+  });
+
+  test("ends a pull request follow when the saved close already has a conversation row", async () => {
+    const topic = "notifications.github.acme.widgets.pr.79";
+    const follow = `${topic}.>`;
+    const world = new World(follows(follow));
+    world.follows = [follow];
+    const item = message("m-79");
+    const { source_session: _, ...rest } = item.envelope;
+    const identity = {
+      sessionId: SESSION,
+      eventId: rest.event_id,
+      source: "github",
+      publicationDigest: item.mail.publication_digest,
+    };
+    const envelope = {
+      ...rest,
+      source: "github",
+      topic,
+      payload: JSON.stringify({ kind: "pr", action: "closed", repo: "acme/widgets" }),
+    };
+    world.seed({
+      kind: "owed",
+      payload: {
+        identity,
+        debt: {
+          kind: "card",
+          subject: topic,
+          raw: JSON.stringify(envelope),
+          handledElsewhere: {
+            messageId: item.mail.message_id,
+            project: item.mail.origin_project,
+            storedAt: item.mail.first_at,
+          },
+        },
+      },
+    });
+    world.store.show(identity, true, world.timeline.now());
+    const relay = new Desk(world);
+    relay.path = "legacy";
+    await relay.start();
+    await world.settle();
+    expect(world.read).toEqual([]);
+    expect(world.ended).toEqual([[follow]]);
+    await relay.transport.close();
+  });
+
+  test("settles a saved card a newer renderer skips without showing an empty card", async () => {
+    const topic = "notifications.github.acme.widgets.pr.76";
+    const item = message("m-76");
+    const { source_session: _, ...rest } = item.envelope;
+    const identity = {
+      sessionId: SESSION,
+      eventId: rest.event_id,
+      source: "github",
+      publicationDigest: item.mail.publication_digest,
+    };
+    const world = new World(follows(`${topic}.>`));
+    world.seed({
+      kind: "owed",
+      payload: {
+        identity,
+        debt: {
+          kind: "card",
+          subject: topic,
+          raw: JSON.stringify({
+            ...rest,
+            source: "github",
+            topic,
+            payload: JSON.stringify({ kind: "pr", action: "synchronize" }),
+          }),
+          handledElsewhere: {
+            messageId: item.mail.message_id,
+            storedAt: item.mail.first_at,
+            project: item.mail.origin_project,
+          },
+        },
+      },
+    });
+    const relay = new Desk(world);
+    relay.path = "legacy";
+    await relay.start();
+    await world.settle();
+    expect(world.shown).toEqual([]);
+    expect((await world.view()).owed).toEqual([]);
+    await relay.transport.close();
+  });
+
   test.each([
     { how: "after a move to the relay", isStoppedAtMove: false, movesBack: false },
     { how: "after a stop and a start on the relay", isStoppedAtMove: true, movesBack: false },

@@ -10,14 +10,21 @@ import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import type { ConsumerDeliverySnapshot } from "../consumer-delivery";
 import type { LedgerState } from "../delivery-ledger";
+import { pullRequestFollowBase, pullRequestLifecycleBase } from "../pull-request-view";
 import { rememberedTopics } from "../stream-topics";
-import { expandSubscriptionTopics } from "../transport";
+import { expandSubscriptionTopics, withPullRequestFollowBases } from "../transport";
 import type { FollowLists, FollowPayload, HostRecordPayloads, RecordView } from "./records";
 import { newsOf } from "./records-native";
 
 const UNBOUND_STREAM = "legacy-unbound";
 
-const LISTS = ["topics", "asked", "unfollowed", "unreleasedShortKeys"] as const;
+const LISTS = [
+  "topics",
+  "asked",
+  "unfollowed",
+  "unreleasedShortKeys",
+  "blockedPullRequestBases",
+] as const;
 
 type FollowSets = Readonly<Record<(typeof LISTS)[number], Set<string>>> & {
   readonly rowTaken: boolean;
@@ -42,17 +49,28 @@ function setsOf(
     asked: new Set(lists?.asked),
     unfollowed: new Set(lists?.unfollowed),
     unreleasedShortKeys: new Set(lists?.unreleasedShortKeys),
+    blockedPullRequestBases: new Set(lists?.blockedPullRequestBases),
   };
 }
 
 function changed(sets: FollowSets | undefined, change: FollowPayload): FollowSets {
-  if (change.operation === "replace") return setsOf(change);
+  if (change.operation === "replace")
+    return setsOf({
+      ...change,
+      blockedPullRequestBases: change.blockedPullRequestBases ?? [
+        ...(sets?.blockedPullRequestBases ?? []),
+      ],
+    });
   const isRowTaken = sets?.rowTaken === true || change.rowTaken === true;
   const next = setsOf(isRowTaken ? { rowTaken: true } : undefined);
   for (const list of LISTS) {
     for (const topic of sets?.[list] ?? []) next[list].add(topic);
     for (const topic of change.removed[list] ?? []) next[list].delete(topic);
     for (const topic of change.added[list] ?? []) next[list].add(topic);
+  }
+  for (const topic of change.added.asked ?? []) {
+    const base = pullRequestLifecycleBase(topic);
+    if (base !== undefined) next.blockedPullRequestBases.delete(base);
   }
   for (const topic of change.added.topics ?? []) {
     for (const form of topicForms(normalizeSubscriptionTopic(topic))) next.unfollowed.delete(form);
@@ -78,11 +96,21 @@ const namesAlone = (change: FollowPayload): boolean =>
     LISTS.every((list) => list === "asked" || lists[list] === undefined)
   );
 
-export function unfollowChange(topics: readonly string[]): FollowPayload {
+export function unfollowChange(
+  topics: readonly string[],
+  named: readonly string[] = []
+): FollowPayload {
   const unfollowed = new Set(rememberedTopics(topics).map(normalizeSubscriptionTopic));
+  const blockedPullRequestBases = named.flatMap((topic) => {
+    const base = pullRequestLifecycleBase(topic);
+    return base !== undefined && unfollowed.has(base) ? [base] : [];
+  });
   return {
     operation: "change",
-    added: { unfollowed: [...unfollowed] },
+    added: {
+      unfollowed: [...unfollowed],
+      ...(blockedPullRequestBases.length === 0 ? {} : { blockedPullRequestBases }),
+    },
     removed: { topics: [...topics] },
   };
 }
@@ -236,8 +264,15 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
       drain: drain && { ...drain, owed: [...drain.owed] },
     };
   }
+  const state = sets !== undefined && isListed ? stateOf(sets) : undefined;
   return {
-    state: sets !== undefined && isListed ? stateOf(sets) : undefined,
+    state:
+      state === undefined
+        ? undefined
+        : {
+            ...state,
+            topics: [...withPullRequestFollowBases(state.topics, sets?.blockedPullRequestBases)],
+          },
     asked: [...(sets?.asked ?? [])],
     position,
     addedAt,
@@ -252,6 +287,7 @@ function stateOf({
   asked,
   unfollowed,
   unreleasedShortKeys,
+  blockedPullRequestBases,
   rowTaken,
 }: FollowSets): LedgerState {
   return {
@@ -259,6 +295,9 @@ function stateOf({
     ...(asked.size === 0 ? {} : { asked: [...asked] }),
     ...(unfollowed.size === 0 ? {} : { unfollowed: [...unfollowed] }),
     ...(unreleasedShortKeys.size === 0 ? {} : { unreleasedShortKeys: [...unreleasedShortKeys] }),
+    ...(blockedPullRequestBases.size === 0
+      ? {}
+      : { blockedPullRequestBases: [...blockedPullRequestBases] }),
     ...(rowTaken ? { rowTaken } : {}),
   };
 }
@@ -267,7 +306,13 @@ export function followChange(
   saved: LedgerState | undefined,
   next: LedgerState
 ): FollowPayload | undefined {
-  const [before, after] = [setsOf(saved), setsOf(next)];
+  const [before, after] = [
+    setsOf(saved),
+    setsOf({
+      ...next,
+      blockedPullRequestBases: next.blockedPullRequestBases ?? saved?.blockedPullRequestBases,
+    }),
+  ];
   const missingFrom = (from: FollowSets, sets: FollowSets): FollowLists =>
     Object.fromEntries(
       LISTS.flatMap((list) => {
@@ -419,7 +464,9 @@ const isRole = (topic: string): boolean => topic.startsWith(ROLE_TOPIC_PREFIX);
 /** `envoy-agent` and the listener take a name with a last `.>` for the topic before it as well. */
 function withBase(topic: string): readonly string[] {
   const base = topic.endsWith(".>") ? topic.slice(0, -2) : "";
-  return base.includes(".") && !/[*>]/.test(base) ? [base, topic] : [topic];
+  const pullRequest = pullRequestFollowBase(topic);
+  const bases = base.includes(".") && !/[*>]/.test(base) ? [base] : [];
+  return [...new Set([...(pullRequest === undefined ? [] : [pullRequest]), ...bases, topic])];
 }
 
 type AskedFile = { readonly state: string } & (

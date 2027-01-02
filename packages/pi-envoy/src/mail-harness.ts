@@ -58,6 +58,9 @@ export interface MailHarnessHost {
     "adopt" | "sendCard" | "awaitTurn" | "forgetTurn" | "takeBackTagged"
   >;
   readonly showsEveryEvent: () => boolean;
+  readonly follows: () => readonly string[];
+  readonly askedFollows: () => readonly string[];
+  readonly endFollows: NonNullable<SessionMailHarness["endFollows"]>;
   readonly requireHere: () => void;
   readonly isUnread: (row: RowReference) => boolean;
   readonly handOn: NonNullable<SessionMailHarness["handOn"]>;
@@ -119,7 +122,8 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
     deliverAs: CardDelivery,
     prepare: () => PreparedContent | Promise<PreparedContent>,
     delivery?: DispatchDelivery,
-    begin?: () => Promise<void>
+    begin?: () => Promise<void>,
+    shouldShow?: () => boolean
   ): Placed<DurableEffect> => {
     let tag: string = randomUUID();
     return place(
@@ -136,6 +140,8 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         if (work.isTaken()) return;
         await begin?.();
         if (work.isTaken()) return;
+        if (shouldShow?.() === false)
+          throw new NeverShownError("the check settlement changed before display");
         const sent = unwritten.sendCard(
           sessionId,
           content,
@@ -174,7 +180,8 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         return { content: withLines(content, lines), pictures };
       },
       rendered.delivery,
-      begin
+      begin,
+      rendered.shouldShowPullRequestCard
     );
   };
 
@@ -290,6 +297,9 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
   return {
     stopWords: { "not-run": STOP_WITHDREW, "not-known": OMP_STOP_NOT_KNOWN },
     showsEveryEvent: host.showsEveryEvent,
+    follows: host.follows,
+    askedFollows: host.askedFollows,
+    endFollows: host.endFollows,
     handOn: host.handOn,
     show,
     note: ({ identity, text }) => card(identity, "notice", () => ({ content: text, pictures: [] })),

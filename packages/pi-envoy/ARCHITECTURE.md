@@ -179,6 +179,11 @@ claude-envoy is the same design for Claude Code.
   The first registration at least 20 seconds after the unanswered try or the start does so (`returned` there), and only for the session that the call was for.
   That happens once for each such call, since a second open process of the session can follow the topic.
 
+- Each render of a card for the agent names the follows that `pullRequestView` reads (`packages/envoy-client/ARCHITECTURE.md`): the session's followed topics, or a task subagent's own.
+  A `closed` card of a pull request ends the follows of it that it names (`endsFollows`) through the agent's own unsubscribe, `envoy_unsubscribe`, so they are saved, owed and taken out of the listener's row, or Envoy's list, as that tool's are.
+  They end once the card is in the conversation: on the relay at the records' outcome `conversation`, on the native path when the mail host calls `endFollows`, and in a task subagent once its save is confirmed.
+  A failure there goes to the log and holds up no message, and a session that was left by then keeps those follows.
+
 - A resume trusts the follows that the session has saved once their list has the mark `rowTaken` (`packages/envoy-client/ARCHITECTURE.md`).
   It follows those, and in one unsubscribe it takes every other topic out of the listener's row, together with the unfollows that are still owed.
   Private addresses and role lanes stay, since no saved follow names them.

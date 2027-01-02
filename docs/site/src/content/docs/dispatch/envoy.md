@@ -90,6 +90,16 @@ Of the `readiness` messages it applies a ruleset's alone: it acknowledges those 
 While its NATS grant refuses those filters, Dispatch's intake uses the one filter `notifications.github.>`;
 it then receives the `body` copies and `pr_workflow` topics too and acknowledges each without decoding it, so neither changes a merge window.
 
+What an agent session is shown of a pull request depends on how it follows it.
+The plugins and `envoy-agent` show a session that follows `….pr.<n>.>`, or a wider pattern, the pull request's comments, reviews, mentions and conflicts.
+They show a `….pr.<n>` event only when its action is `closed`, `reopened` or `dequeued`.
+They show a `….pr.<n>.checks` settlement as a short card (the result, the counts and the failing checks).
+They show no card for a head that a newer head replaced, nor one whose result and failing checks equal those last shown for its commit.
+A session that follows `….pr.<n>.checks` by that exact name is shown each settlement whole.
+A follow of a literal part of a pull request, such as `….pr.<n>.checks`, also follows `….pr.<n>`, so the session learns of the close.
+After a session is shown a `closed` event, its program ends the session's follows of that pull request, unless the pull request was reopened later.
+Publication is the same for every reader: the Legion daemon and Dispatch's intake read every event.
+
 With `ENVOY_GITHUB_BODIES=on`, pull request, review and push envelopes carry `github_event` and
 `github_body`. On the delivery's own envelopes (its `pr`, `review`, `mention` and `push` topics)
 the body keeps only the fields their readers take: those Dispatch's merge window decodes, the

@@ -14927,7 +14927,10 @@ describe("envoy OMP extension", () => {
 
     expect(await followedTopics(fixture.tools, context)).toContain(topic);
     expect(answer.isError).toBeFalsy();
-    expect(answer.details).toMatchObject({ added: [topic], already: [] });
+    expect(answer.details).toMatchObject({
+      added: ["notifications.github.acme.widgets.pr.7", topic],
+      already: [],
+    });
     expect(waited).toBe(true);
   });
 

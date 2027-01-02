@@ -60,12 +60,13 @@ var ErrSessionEnded = errors.New("the agent's session has ended")
 // starts a turn: it goes into the one that runs, or else into the next one. Role is the role that it was sent to, and
 // is empty for a message to the session or to a topic.
 type Message struct {
-	ID     string
-	Role   string
-	Key    string
-	Writer string
-	Blocks []acp.ContentBlock
-	Quiet  bool
+	ID       string
+	Role     string
+	Key      string
+	Writer   string
+	Blocks   []acp.ContentBlock
+	Quiet    bool
+	canWrite func() bool
 }
 
 // Conversation puts messages into the agent's conversation, in the order of the calls of Put.
@@ -379,11 +380,27 @@ func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *
 	if !conn.Agent().AgentCapabilities.PromptCapabilities.Image {
 		blocks = slices.DeleteFunc(slices.Clone(blocks), func(b acp.ContentBlock) bool { return b.Image != nil })
 	}
+	if !c.canWrite(e) {
+		return
+	}
 	err := session.Steer(ctx, blocks, meta)
 	if errors.Is(err, acpclient.ErrIdle) && c.starts(e, at) {
+		if !c.canWrite(e) {
+			return
+		}
 		err = c.prompt(ctx, session, e, blocks, meta, at)
 	}
 	c.answered(ctx, e, err, at)
+}
+
+const checksSuperseded = "checks_superseded"
+
+func (c *Conversation) canWrite(e *entry) bool {
+	if e.canWrite == nil || e.canWrite() {
+		return true
+	}
+	c.settle(e.ID, checksSuperseded)
+	return false
 }
 
 func (c *Conversation) starts(e *entry, at moment) bool {

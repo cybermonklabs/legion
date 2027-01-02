@@ -6,7 +6,7 @@ import {
   ROLE_TOPIC_PREFIX,
   uncapturedTopicWarning,
 } from "@legion/contracts";
-import type { Interest } from "./transport";
+import { type Interest, withPullRequestFollowBases } from "./transport";
 
 export const EXCEPTION_TOPIC_PREFIX = "notifications.envoy.exceptions.";
 
@@ -128,13 +128,17 @@ export function reachesPrivateStreamSubject(
 export function registrationTopics(
   ownAgentSubject: string,
   followed: Iterable<string>,
-  roles: readonly string[] = []
+  roles: readonly string[] = [],
+  blockedPullRequestBases?: ReadonlySet<string>
 ): string[] {
   return [
     ...new Set([
       ownAgentSubject,
-      ...[...followed].filter(
-        (topic) => !reachesPrivateStreamSubject(ownAgentSubject, topic, roles)
+      ...withPullRequestFollowBases(
+        [...followed].filter(
+          (topic) => !reachesPrivateStreamSubject(ownAgentSubject, topic, roles)
+        ),
+        blockedPullRequestBases
       ),
     ]),
   ];

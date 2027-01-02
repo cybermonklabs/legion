@@ -651,6 +651,36 @@ func TestTargetOfMarksEachCallThatReadsAgainUntilSomethingEnds(t *testing.T) {
 	}
 }
 
+func TestRunWatchRefusalDirectsRunWaitersToNamedTopics(t *testing.T) {
+	t.Parallel()
+	hint := WatchRefusal([]string{"run", "watch"}).Error()
+	for _, want := range []string{
+		"notifications.github.<owner>.<repo>.pr_workflow.<n>.<file>.<action>` by name",
+		"`completed`",
+		"notifications.github.<owner>.<repo>.workflow.<file>.completed",
+		"notifications.github.<owner>.<repo>.ci.workflow_run.completed",
+		"`run_id` and `run_attempt`",
+	} {
+		if !strings.Contains(hint, want) {
+			t.Errorf("run watch refusal = %q, want guidance containing %q", hint, want)
+		}
+	}
+}
+
+func TestChecksWatchRefusalExplainsNamedAndWildcardTopics(t *testing.T) {
+	t.Parallel()
+	hint := WatchRefusal([]string{"pr", "checks"}).Error()
+	for _, want := range []string{
+		"notifications.github.<owner>.<repo>.pr.<n>.checks` by name for every settlement",
+		"notifications.github.<owner>.<repo>.pr.<n>.>` card shows a head's result once per change",
+		"Match the event's head SHA",
+	} {
+		if !strings.Contains(hint, want) {
+			t.Errorf("pr checks watch refusal = %q, want guidance containing %q", hint, want)
+		}
+	}
+}
+
 func TestAHelpCallNamesItsLeafAndNoOtherPrintOnlyCallNamesOne(t *testing.T) {
 	t.Parallel()
 	unread := func() ([]Remote, error) {

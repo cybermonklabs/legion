@@ -85,6 +85,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The server then stops when its input closes, as after the pane's own SIGTERM, since Claude Code held the other end.
 
 - As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, what a Stop told a person is read only through pi-shared's `src/stop-told.ts`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
+  Each render of an inbound card, on the relay, on the native path and in the fallback server, gets the session's followed topics as `follows`, the set that `envoy_subscribe` saves.
+  After a card whose render has `endsFollows` is shown, the closed card of a pull request, the server ends those follows through the same code as `envoy_unsubscribe` (`later.unfollow` in `startChannelSession`): the saved follows, then the listener or the native list.
+  That end never holds or fails the delivery, and a failure goes to the session's stderr log.
   Claude Code holds a message that waits for the running turn in memory alone, so it has no effect yet: its frame stays open until a request has carried the message and its row is on disk, a Stop withdraws it, or no one can say whether it showed.
   A repeat of that open frame takes its words from Dispatch's copy of the attempt (`readAttempt` in pi-shared's `src/stop-told.ts`), since Dispatch accepts an attempt once.
   A session without host records keeps them in `turns/<session>.json` (`waiting`) instead.

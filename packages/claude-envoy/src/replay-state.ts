@@ -10,12 +10,23 @@ import {
   type LedgerState,
 } from "@legion/envoy-client/delivery-ledger"
 import type { FollowWriter } from "@legion/envoy-client/host/removals"
-import type { z } from "zod"
+import { z } from "zod"
 import { readKeptFile } from "./kept-file"
 import { writeAtomicStateFile } from "./session-state"
 
+const savedClose = z.object({
+  id: z.string(),
+  key: z.string(),
+  at: z.number(),
+  topics: z.array(z.string()).min(1),
+  issuedAt: z.number().optional(),
+})
+
+export type ReplayPullRequestClose = z.infer<typeof savedClose>
+
 export const ReplayStateFileSchema = LedgerSnapshotSchema.extend({
   consumer: ConsumerDeliverySnapshotSchema.optional(),
+  pullRequestCloses: z.array(savedClose).optional(),
 })
 
 export type ReplayStateFile = z.infer<typeof ReplayStateFileSchema>
@@ -39,6 +50,9 @@ export async function writeReplayState(file: string, state: ReplayStateFile): Pr
 export interface ReplayStateWriter {
   ledger(snapshot: LedgerSnapshot): Promise<LedgerState | undefined>
   readonly takeChanges?: FollowWriter["takeChanges"]
+  readonly changePullRequestCloses?: (
+    change: (pending: readonly ReplayPullRequestClose[]) => readonly ReplayPullRequestClose[],
+  ) => Promise<void>
   readonly knownTopics?: () => readonly string[]
   consumer(snapshot: ConsumerDeliverySnapshot): Promise<void>
   idle(): Promise<void>
@@ -62,10 +76,19 @@ export function replayStateWriter(file: string, restored: ReplayStateFile): Repl
   }
   return {
     async ledger(snapshot) {
-      await write(
-        current.consumer === undefined ? snapshot : { ...snapshot, consumer: current.consumer },
-      )
+      await write({
+        ...snapshot,
+        consumer: current.consumer,
+        pullRequestCloses: current.pullRequestCloses,
+      })
       return undefined
+    },
+    changePullRequestCloses: (change) => {
+      const before = current.pullRequestCloses ?? []
+      const next = change(before)
+      return next === before && isDeepStrictEqual(saved.pullRequestCloses ?? [], next)
+        ? writing
+        : write({ ...current, pullRequestCloses: [...next] })
     },
     consumer: (snapshot) => write({ ...current, consumer: snapshot }),
     async idle() {

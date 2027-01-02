@@ -5,12 +5,13 @@ import {
 } from "@legion/envoy-client/host/identity"
 import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
 import type { DurableEffect } from "@legion/envoy-client/host/records"
-import type {
-  HostMessage,
-  PersonEnd,
-  Placed,
-  SessionMailHarness,
-  TakenBack,
+import {
+  type HostMessage,
+  NeverShownError,
+  type PersonEnd,
+  type Placed,
+  type SessionMailHarness,
+  type TakenBack,
 } from "@legion/envoy-client/host/session-mail-host"
 import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn"
 import { attemptShown, CLAUDE_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
@@ -145,7 +146,13 @@ function createClaudeMailHarness(
           async () => {
             if (message !== undefined) await beginCard(message)
           },
-          () => write(given.text, mayWrite),
+          () => {
+            if (message?.rendered.shouldShowPullRequestCard?.() === false) {
+              forgetCard(given.identity)
+              throw new NeverShownError("the check settlement changed before display")
+            }
+            return write(given.text, mayWrite)
+          },
           owe,
         ).catch((error: unknown) => {
           if (error instanceof ModRequestUnansweredError) {

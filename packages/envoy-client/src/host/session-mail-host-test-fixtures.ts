@@ -411,6 +411,11 @@ export class World {
   writes = 0;
   kill: { readonly at: number; readonly when: "before" | "after" } | undefined;
   losesAnswerAt: number | undefined;
+  follows: readonly string[] = [];
+  readonly ended: (readonly string[])[] = [];
+  endFollows: (topics: readonly string[]) => Promise<void> = async (topics) => {
+    this.ended.push(topics);
+  };
   #waiting: (() => void)[] = [];
   #process: Process | undefined;
   #ids = 0;
@@ -732,7 +737,8 @@ export class Process {
     identity: HandledIdentity,
     text: string,
     givenUp?: Promise<StopEnd>,
-    begin?: () => Promise<void>
+    begin?: () => Promise<void>,
+    shouldShow?: () => boolean
   ): Placed<DurableEffect> {
     const world = this.#world;
     const admitted = Promise.withResolvers<void>();
@@ -749,7 +755,7 @@ export class Process {
     queueMicrotask(world.onPlace);
     const show = (): void => {
       if (!this.#isAlive || state !== "queued") return;
-      if (world.isNeverShown) {
+      if (world.isNeverShown || shouldShow?.() === false) {
         admitted.resolve();
         effect.reject(new NeverShownError("the harness cannot show it"));
         return;
@@ -794,6 +800,8 @@ export class Process {
       [...lines, words].join("\n");
     return {
       stopWords: STOP_WORDS,
+      follows: () => world.follows,
+      endFollows: (topics) => world.endFollows(topics),
       show: (message, begin, owe) => {
         const { identity, rendered, lines, startsTurn } = message;
         world.shown.push(message);
@@ -801,7 +809,13 @@ export class Process {
           rendered.delivery?.body ?? rendered.envelope?.payload_summary ?? rendered.content;
         if (owe !== undefined) world.owes.set(words, owe);
         const text = wordsOf(lines, startsTurn ? words : `(card) ${words}`);
-        return this.#place(identity, text, undefined, world.savesHandOver ? begin : undefined);
+        return this.#place(
+          identity,
+          text,
+          undefined,
+          world.savesHandOver ? begin : undefined,
+          rendered.shouldShowPullRequestCard
+        );
       },
       note: ({ identity, text }) => this.#place(identity, text),
       isCommand: (text) => text.startsWith("!"),

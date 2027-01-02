@@ -45,6 +45,7 @@ import {
 import { MessageStopped } from "@legion/envoy-client/host/placed"
 import {
   type CommandStarters,
+  type CompletionFacts,
   createDeliveryCoordinator,
   createStoreHold,
   retryPauseMs,
@@ -76,8 +77,15 @@ import {
   type Unavailable,
 } from "@legion/envoy-client/host/records"
 import { movedDebt } from "@legion/envoy-client/host/records-native"
+import {
+  type EndPullRequestFollows,
+  pullRequestCloseShown,
+  pullRequestReopenSeen,
+  retryPullRequestCloses,
+} from "@legion/envoy-client/host/saved-card"
 import { createSessionInbox } from "@legion/envoy-client/host/session-inbox"
 import { readInboundCard } from "@legion/envoy-client/inbound-card"
+import { systemClock } from "@legion/envoy-client/native/clock"
 import { settledWithin } from "@legion/envoy-client/registration-lane"
 import { isCommandBody } from "@legion/envoy-client/shell-host"
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
@@ -179,6 +187,7 @@ export interface ClaudeRecordRuntimeOptions extends Omit<StoreHoldOptions, "awai
   readonly knowsTakes?: boolean
   readonly starters?: CommandStarters
   readonly held?: HeldMessages
+  readonly endPullRequestFollows?: EndPullRequestFollows
 }
 
 export interface ClaudeRecordRuntime {
@@ -188,6 +197,7 @@ export interface ClaudeRecordRuntime {
   readonly hold: StoreHold
   readonly held: HeldMessages | undefined
   read(forMessage?: HandledIdentity): Promise<RecordView>
+  retryClosedFollows(): Promise<void>
   append(records: readonly HostRecord[]): Promise<DurableReceipt>
   appendIf(records: readonly HostRecord[], may: MayWrite): Promise<boolean>
   record<Kind extends HostRecordKind>(
@@ -241,6 +251,7 @@ export interface ClaudeRecordRuntime {
     readonly command?: PreparedRecordedTurn["command"]
     readonly recoverCommand?: (command: CommandPayload) => DeliveryWork<ConfirmedOutcome>
     readonly tellHidden?: () => Promise<unknown>
+    readonly facts?: (outcome: ConfirmedOutcome) => CompletionFacts
   }): DeliveryWork<RecordedOutcome>
   stillHandling(identity: HandledIdentity): Promise<ConfirmedOutcome> | undefined
   answer(
@@ -589,6 +600,16 @@ export function createClaudeRecordRuntime(
     if (beforeRecord) await runtime.row(identity, () => undefined)
   }
 
+  const retryCloses = retryPullRequestCloses(
+    options.endPullRequestFollows,
+    systemClock,
+    signal,
+    async (id) => {
+      await append([record("native-session", { pullRequestCloseDone: id })])
+    },
+    read,
+    options.log ?? (() => undefined),
+  )
   const runtime: ClaudeRecordRuntime = {
     binding,
     records,
@@ -596,6 +617,9 @@ export function createClaudeRecordRuntime(
     hold,
     held: options.held,
     read,
+    async retryClosedFollows() {
+      retryCloses(await read())
+    },
     append,
     appendIf,
     record,
@@ -802,7 +826,7 @@ export function createClaudeRecordRuntime(
         )
       }
     },
-    deliver({ identity, effect, command, recoverCommand, tellHidden }) {
+    deliver({ identity, effect, command, recoverCommand, tellHidden, facts }) {
       const wait = new AbortController()
       inWork.set(identity, wait)
       const work = coordinator.deliver({
@@ -814,6 +838,7 @@ export function createClaudeRecordRuntime(
         ...(command === undefined ? {} : { command }),
         ...(recoverCommand === undefined ? {} : { recoverCommand }),
         ...(tellHidden === undefined ? {} : { tellHidden }),
+        ...(facts === undefined ? {} : { facts }),
       })
       recording.set(identity, work.effect)
       if (command !== undefined || identity.person?.mode === "btw") {
@@ -986,6 +1011,8 @@ export interface ClaudeRecordDeliveryOptions {
   readonly markStarted?: (attemptKey: string) => Promise<void>
   readonly runningTurns?: Set<ActiveDelivery>
   readonly endsOnNative?: (identity: HandledIdentity) => Promise<void> | undefined
+  readonly follows?: () => readonly string[]
+  readonly askedFollows?: () => readonly string[]
 }
 
 type DeliveryMessage = Parameters<ChannelDeliveryPath["enqueue"]>[0]
@@ -1071,8 +1098,13 @@ export function createClaudeRecordDelivery(
         return Promise.reject(new Error("this session's delivery records are not open"))
       }
       const recipient = runtime.binding.sessionId
+      const follows = input.follows?.()
       const render = (body?: WholeBody): RenderInboundResult =>
-        renderInbound(raw, recipient, subject, body, { late: late === true })
+        renderInbound(raw, recipient, subject, body, {
+          late: late === true,
+          follows,
+          askedFollows: input.askedFollows?.(),
+        })
       const rendered = render()
       const identity = owed ?? frameIdentity(recipient, rendered, frame)
       const saved = Promise.withResolvers<true>()
@@ -1421,9 +1453,14 @@ export function createClaudeRecordDelivery(
             : {}),
           ...(by === undefined ? {} : { cameBy: by }),
         }
+        let passedOver = false
         const written = await guard(async () => {
           start()
           if (isHeld) return undefined
+          if (rendered.shouldShowPullRequestCard?.() === false) {
+            passedOver = true
+            return undefined
+          }
           if (entry !== undefined) entry.isHandedCard = !isBridged
           input.deliveryWritten?.(deliveryKey)
           if (input.notifier.card === undefined) {
@@ -1434,6 +1471,12 @@ export function createClaudeRecordDelivery(
           return await queued
         })
         admit()
+        if (passedOver)
+          return {
+            kind: "passed-over",
+            shown: false,
+            reason: "the check settlement changed before display",
+          }
         if (written === "withdrawn" || (typeof written === "object" && "outcome" in written)) {
           if (candidate === undefined) {
             throw new Error(
@@ -1633,6 +1676,11 @@ export function createClaudeRecordDelivery(
 
       const admitted = Promise.withResolvers<void>()
       const run = admitting.then(async (): Promise<RecordedOutcome> => {
+        const reopened = pullRequestReopenSeen(rendered)
+        if (reopened !== undefined)
+          await runtime.append([
+            runtime.record("native-session", { pullRequestReopened: reopened }),
+          ])
         if ((await lifetime.isWanted?.()) === false) {
           check()
           return { kind: "passed-over", shown: false, reason: "this session does not follow it" }
@@ -1657,12 +1705,19 @@ export function createClaudeRecordDelivery(
             entry.state = "handed"
           }
           check()
+          let savedClose = false
           const command = prepared?.kind === "turn" ? prepared.turn.command : undefined
           const late = prepared?.kind === "turn" ? prepared.turn.late : undefined
           const taking = prepared
           const work = runtime.deliver({
             identity,
             effect: () => handOver(taking),
+            facts: (outcome) => {
+              const close =
+                outcome.kind === "conversation" ? pullRequestCloseShown(rendered) : undefined
+              savedClose = close !== undefined
+              return { pullRequestClose: close }
+            },
             ...(command === undefined
               ? {}
               : {
@@ -1721,7 +1776,15 @@ export function createClaudeRecordDelivery(
             prepared = await prepare()
             continue
           }
-          if (outcome.kind === "conversation") list(rendered, identity, runtime.now())
+          if (outcome.kind === "conversation") {
+            list(rendered, identity, runtime.now())
+            if (savedClose)
+              void runtime.retryClosedFollows().catch((error: unknown) => {
+                input.stderr(
+                  `envoy-channel: could not read saved pull request close: ${messageFor(error)}\n`,
+                )
+              })
+          }
           if (outcome.kind === "withdrawn" && notKnown !== undefined) return await saveNotKnown()
           return outcome
         }
@@ -1729,10 +1792,8 @@ export function createClaudeRecordDelivery(
       admitting = Promise.race([admitted.promise, run.catch(() => undefined)])
       if (counting !== undefined) void admitting.then(counting.leaves)
 
-      const settled = run.then(
-        () => undefined,
-        () => undefined,
-      )
+      const discard = () => rendered.discardPullRequestCard?.()
+      const settled = run.then(discard, discard)
       const self: ActiveDelivery = { identity, settled }
       active.add(self)
       input.waits?.(settled)

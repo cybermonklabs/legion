@@ -71,6 +71,7 @@ import {
   type ImportedOutcome,
   InvalidRecordError,
   type OwedPayload,
+  type PullRequestClose,
   projectRecords,
   type RecordView,
   type Unavailable,
@@ -83,7 +84,15 @@ import {
   newsOf,
 } from "./records-native";
 import { type Removals, removalRequest } from "./removals";
-import { inConversation, refusedFor, savedCardOf } from "./saved-card";
+import {
+  type EndPullRequestFollows,
+  inConversation,
+  pullRequestCloseShown,
+  pullRequestReopenSeen,
+  refusedFor,
+  retryPullRequestCloses,
+  savedCardOf,
+} from "./saved-card";
 import { savedFollows } from "./saved-follows";
 import type { SessionGiven, SessionMailHost, SessionMailOptions } from "./session-mail";
 import {
@@ -180,6 +189,9 @@ export type PersonEnd =
 export interface SessionMailHarness {
   readonly stopWords: Readonly<Record<StopEnd, string>>;
   showsEveryEvent?(): boolean;
+  follows?(): readonly string[];
+  askedFollows?(): readonly string[];
+  readonly endFollows?: EndPullRequestFollows;
   handOn?(
     message: HostMessage & {
       readonly body: string;
@@ -600,6 +612,15 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     );
     await ask(savesOnce(records, binding, saved));
   };
+
+  const retryCloses = retryPullRequestCloses(
+    harness.endFollows,
+    clock,
+    closing.signal,
+    (id) => append({ kind: "native-session", payload: { pullRequestCloseDone: id } }),
+    view,
+    log
+  );
 
   const untilGone = ({ signal }: OpenMail, count: () => () => void): (() => void) => {
     if (signal.aborted) return () => undefined;
@@ -1253,6 +1274,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       payAgain(adopted, delivery);
       return "handled";
     }
+    let close: PullRequestClose | undefined;
     const run = async (): Promise<ConfirmedOutcome | ImportedOutcome | undefined> => {
       const work = coordinator.deliver({
         binding,
@@ -1279,9 +1301,10 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         ...(person !== undefined && entry.mail.elsewhere === "yes" && isCommand(entry)
           ? { tellFound: () => saveAndSend(entry, person, NOT_RUN_NOW) }
           : {}),
-        facts: () => {
+        facts: (outcome) => {
           entry.isSaved = true;
-          return factsOf(entry);
+          if (outcome.kind === "conversation") close = pullRequestCloseShown(rendered);
+          return { ...factsOf(entry), pullRequestClose: close };
         },
       });
       follow(entry, work, admit);
@@ -1293,6 +1316,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       }
     };
     const outcome = await run();
+    if (close !== undefined && !signal.aborted) retryCloses(await counted(entry, view()));
     if (outcome === undefined ? isRejected : isRefusal(outcome)) return "never";
     return entry.isSaved ? "handled" : known(entry);
   };
@@ -1522,6 +1546,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       renderInbound(body, reader, subject, undefined, {
         skipNothing: harness.showsEveryEvent?.() === true,
         namesRoleProject: true,
+        follows: harness.follows?.(),
+        askedFollows: harness.askedFollows?.(),
       });
     const rendered = render(recipient);
     const author = rendered.dispatchActor;
@@ -1608,6 +1634,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         if (entry.signal.aborted) return;
         failed("a saved card was not shown", error);
       } finally {
+        entry.rendered.discardPullRequestCard?.();
         open.delete(entry);
       }
       await pause(AGAIN_MS, closing.signal);
@@ -1639,6 +1666,12 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     carried.takeBack = () => leave(entry);
     const handle = async (): Promise<HostWord> => {
       try {
+        const reopened = pullRequestReopenSeen(entry.rendered);
+        if (reopened !== undefined)
+          await counted(
+            entry,
+            append({ kind: "native-session", payload: { pullRequestReopened: reopened } })
+          );
         const opens = untilOpen(carried, entry.signal);
         if (opens !== undefined) {
           await opens;
@@ -1657,6 +1690,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         failed(`message ${mail.id} fits no record`, error);
         return "never";
       } finally {
+        entry.rendered.discardPullRequestCard?.();
         unqueued?.();
         open.delete(entry);
       }
@@ -2258,6 +2292,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const { native, owed } = opened;
   slept = listGivenBack(opened);
   setup.opening.removeEventListener("abort", giveUp);
+  retryCloses(opened);
   const { connectedAt, list, pathChangeSaved, recordLostAt } = native;
   const firstAt = recordLostAt ?? (typeof connectedAt === "number" ? connectedAt : openedAt);
   replacedSessions = native.replaced.map(({ session }) => session);

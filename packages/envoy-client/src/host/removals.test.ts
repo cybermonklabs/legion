@@ -783,6 +783,48 @@ describe("an unsubscribe request", () => {
     }
   );
 
+  test.each(["as a message", "in Dispatch's list"] as const)(
+    "that comes %s ends the follows of a pull request's topics too",
+    async (how) => {
+      const f = removalHost();
+      const base = "notifications.github.acme.widgets.pr.7";
+      const pullRequest = [
+        base,
+        `${base}.>`,
+        "notifications.github.acme.widgets.pr.8.checks",
+        "notifications.github.acme.widgets.pr_workflow.7.ci_yaml.completed",
+        "notifications.github.acme.widgets.stream.7.>",
+      ];
+      const others = ["notifications.github.acme.widgets.>"];
+      const requests = [{ eventId: "dispatch-8", topics: [TEAM, ...pullRequest, ...others] }];
+      for (const topic of [TEAM, ...pullRequest, ...others]) f.followed.add(topic);
+      const removals = createRemovals(f.host);
+      if (how === "as a message") for (const request of requests) await removals.carryOut(request);
+      else {
+        f.answers.open = async () => requests.map(({ eventId, topics }) => row(eventId, topics));
+        removals.start();
+      }
+      await settled();
+      expect(f.followed).toEqual(new Set([TEAM, ...others]));
+      expect(f.steps.filter((step) => step.startsWith("unfollow"))).toEqual([
+        `unfollow ${[...pullRequest.slice(0, 2), "notifications.github.acme.widgets.pr.8", ...pullRequest.slice(2, 4), "notifications.github.acme.widgets.stream.7", pullRequest[4]].join(" ")}`,
+      ]);
+      expect(reports(f.steps)).toEqual(["report dispatch-8"]);
+    }
+  );
+
+  test("that names one topic of a pull request leaves the pull request while another of its topics stays", async () => {
+    const f = removalHost();
+    const base = "notifications.github.acme.widgets.pr.7";
+    for (const topic of [base, `${base}.checks`, `${base}.comment`]) f.follow(topic);
+    await createRemovals(f.host).carryOut({ eventId: "dispatch-9", topics: [`${base}.checks`] });
+    await settled();
+    expect(f.followed).toEqual(new Set([base, `${base}.comment`]));
+    expect(f.steps.filter((step) => step.startsWith("unfollow"))).toEqual([
+      `unfollow ${base}.checks`,
+    ]);
+  });
+
   test("goes on after a kill that came before the listener answered", async () => {
     const f = removalHost(new Map([[REQUEST.eventId, { ...REQUEST, state: "taken-out" }]]));
     createRemovals(f.host, f.store).start();

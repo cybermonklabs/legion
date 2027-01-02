@@ -3512,7 +3512,8 @@ describe("renderInbound non-dispatch envelopes", () => {
     );
   });
 
-  test("preserves contradictory same-named check runs through generic TOON rendering", () => {
+  test("preserves contradictory same-named check runs for a session that names the checks topic", () => {
+    const checks = "notifications.github.example-org.example-repo.pr.43.checks";
     const rendered = renderInbound(
       JSON.stringify(
         envelope({
@@ -3573,7 +3574,10 @@ describe("renderInbound non-dispatch envelopes", () => {
           }),
         })
       ),
-      reader
+      reader,
+      checks,
+      undefined,
+      { follows: [checks] }
     );
 
     const card = decode(rendered.content) as { envoy: { message: Record<string, unknown> } };
