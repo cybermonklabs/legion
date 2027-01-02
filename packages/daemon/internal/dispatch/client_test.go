@@ -626,7 +626,7 @@ func TestIssueRowReadsTheRowWithOneRequest(t *testing.T) {
 		{name: "an issue that does not exist", answer: issueNotFound, fails: refused(http.StatusNotFound, IssueNotFound), missing: true},
 		{name: "an issue that does not exist, answered as an RFC 9457 problem", answer: issueNotFoundProblem,
 			fails: refused(http.StatusNotFound, IssueNotFound), missing: true},
-		{name: "a router with no such route", answer: noRouteV2Problem, fails: refused(http.StatusNotFound, "NO_ROUTE"), missing: true},
+		{name: "a router with no such route", answer: noRouteV2Problem, fails: refused(http.StatusNotFound, "NO_ROUTE")},
 		{name: "a codeless 404 from a proxy",
 			answer: issueRowAnswer{status: http.StatusNotFound, contentType: "text/plain; charset=utf-8", body: "404 page not found\n"},
 			fails:  refused(http.StatusNotFound, ""), missing: true},
@@ -2268,11 +2268,11 @@ func clientWrites() []clientWrite {
 			answer: `{"session":null,"written_at":null,"revision":8}`,
 		},
 		{
-			method: "PutDesignGates", route: "PUT /api/v1/issues/OTHER-7/design-gates",
+			method: "PutDesignGates", route: "PATCH /api/v2/issues/OTHER-7",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				return client.PutDesignGates(ctx, "OTHER-7", []DesignGateDocument{{Step: "spec", ArtifactID: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"}}, new(true))
 			},
-			body: `{"gates":[{"step":"spec","artifact_id":"6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b","holds":null}],"open":true,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+			body: `{"design_gates":[{"step":"spec","artifact_id":"6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b","holds":null}],"design_gates_open":true,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
 			method: "PutRoleHolders", route: "PUT /api/v2/issues/OTHER-7/role-holder-session-set",
