@@ -31,3 +31,13 @@ Compared run f495 (ours, c5aef53665) with ff71 (plain main be922da588) by part a
 ## New head on GitHub since 07:44Z: d25a01fdebef530c27c7fb7cc3e1ff30ba396e5d
 Ours against c5aef53665: search_term_queue_off_migration_test.go alone. main: be922da588..a81f3478b3, nothing in internal/dispatch/store.
 To do after the pod change: read the kept run f43f in the bucket; store.sh at d25a01fdeb; independent reader for the carry; ci; fresh reader; record; handoff. Implementer's run at c5aef53665: 20270102T064551Z-c5aef536659d-1193.
+
+## 08:20Z: runs at d25a01fdeb
+- kept run f43f at c5aef53665 passed beside v102.0.0 (366 of each) and v102.3.0 (359 of each), slowest write 802 ms; both controls failed with 409 RANK_CONTENDED and 503 FENCE_NOT_CHECKED.
+- Production is v102.6.0 since this morning (/healthz of DISPATCH_URL gives the commit). So: all of c-values-kept at d25a01fdeb beside v102.6.0 and v102.7.1 (log all-d25a01fd..log), store_test there (store-d25a01fd.log), carry for v102.0.0 and v102.3.0 with the reader CarryReader.
+- ci at d25a01fdeb is green. Implementer runs their five red targets again there.
+
+## 08:33Z
+- CarryReader (independent reader): CARRY the runs beside v102.0.0 and v102.3.0 from c5aef53665 to d25a01fdeb, if the runs beside v102.6.0 and v102.7.1 pass there. Nothing that differs reaches what was measured: no migration, no non-test Go file under store, docs, processes, refs, upkeep, embedqueue, legion, access or api. Strongest counter-argument: the outbox looks up task holders for more event types.
+- implementerProof: verified in the logs. 20270102T081039Z-d25a01fdebef-cc5c: 8 of 8 pass at d25a01fdeb. 20270102T064551Z-c5aef536659d-1193: 221 of 226 at c5aef53665, the five red ones are those eight's targets.
+- Left: store_test and all sets at d25a01fdeb (run ids: see `gcloud storage ls gs://theorem-build-io/out/legion/ | grep d25a01fdebef`), fresh reader, record, handoff.
