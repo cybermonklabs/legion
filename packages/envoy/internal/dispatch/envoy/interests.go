@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -68,6 +69,18 @@ func (c *Client) CheckKnownSession(ctx context.Context, sessionID string) error 
 // returns the topics the listener actually removed. The asker goes nowhere: the listener's route
 // has no field for it.
 func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []string, _ Asker) ([]string, error) {
+	removed := []string{}
+	for group := range slices.Chunk(topics, listenerwire.UnfollowTopicsMax) {
+		ended, err := c.unsubscribe(ctx, sessionID, group)
+		if err != nil {
+			return nil, err
+		}
+		removed = append(removed, ended...)
+	}
+	return removed, nil
+}
+
+func (c *Client) unsubscribe(ctx context.Context, sessionID string, topics []string) ([]string, error) {
 	call := c.newCall(http.MethodPost, "/v1/interests/unsubscribe")
 	removed, err := call.listener().Unsubscribe(ctx, listenerwire.UnsubscribeRequest{SessionID: sessionID, Topics: topics})
 	refusal, err := call.outcome(err)
@@ -77,8 +90,6 @@ func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []str
 	case refusal != nil:
 		return nil, unavailableStatus(refusal.Status,
 			fmt.Errorf("%w: %s returned %d", ErrUnavailable, refusal.Route, refusal.Status))
-	case removed == nil:
-		return []string{}, nil
 	}
 	return removed, nil
 }

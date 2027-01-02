@@ -451,12 +451,29 @@ func (s *Server) authorizeGitHubUnsubscribe(w http.ResponseWriter, r *http.Reque
 	if err == nil && !sight.Seen[target.sessionID] {
 		err = errNotSubscribed()
 	}
-	if err == nil {
-		err = s.checkKnownSubscriber(ctx, target.sessionID)
-	}
 	r = r.WithContext(ctx)
 	if err != nil {
 		s.WriteEnvoyError(w, r, err)
+		return r, target, false
+	}
+	caller, err := s.CallerProject(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return r, target, false
+	}
+	target.caller, target.visibility = caller, sight
+	lookupErr := s.checkKnownSubscriber(ctx, target.sessionID)
+	ctx, err = s.CallerAfterWait(ctx)
+	if err == nil {
+		err = s.checkGitHubUnsubscribeSight(ctx, s.Database(), target)
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return r, target, false
+	}
+	r = r.WithContext(ctx)
+	if lookupErr != nil {
+		s.WriteEnvoyError(w, r, lookupErr)
 		return r, target, false
 	}
 	actor, ok := s.ActingPerson(w, r)
@@ -467,16 +484,14 @@ func (s *Server) authorizeGitHubUnsubscribe(w http.ResponseWriter, r *http.Reque
 		s.WriteHandlerError(w, r, err)
 		return r, target, false
 	}
-	caller, err := s.CallerProject(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return r, target, false
-	}
-	target.actor, target.caller, target.visibility = actor, caller, sight
+	target.actor = actor
 	return r, target, true
 }
 
 func (s *Server) checkKnownSubscriber(ctx context.Context, sessionID string) error {
+	if strings.HasPrefix(sessionID, contracts.TaskSubagentPrefix) {
+		return errNotSubscribed()
+	}
 	if s.Deps.Envoy == nil {
 		return errEnvoyUnconfigured()
 	}
@@ -492,6 +507,13 @@ func (s *Server) recheckGitHubUnsubscribe(ctx context.Context, q core.Queryer, t
 	if err != nil {
 		return err
 	}
+	if err := s.checkGitHubUnsubscribeSight(ctx, q, target); err != nil {
+		return err
+	}
+	return core.PathSessionPersonRefusal(ctx, q, target.actor, target.sessionID)
+}
+
+func (s *Server) checkGitHubUnsubscribeSight(ctx context.Context, q core.Queryer, target gitHubUnsubscribeTarget) error {
 	issues, err := core.IssuesVisibleTo(ctx, q, target.caller, []string{target.issueKey})
 	if err != nil {
 		return err
@@ -506,7 +528,7 @@ func (s *Server) recheckGitHubUnsubscribe(ctx context.Context, q core.Queryer, t
 	if !visible.Seen[target.sessionID] {
 		return errNotSubscribed()
 	}
-	return core.PathSessionPersonRefusal(ctx, q, target.actor, target.sessionID)
+	return nil
 }
 
 func (s *Server) recordGitHubUnsubscribeRequest(
