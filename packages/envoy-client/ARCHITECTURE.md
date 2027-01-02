@@ -51,6 +51,8 @@ This package has no `AGENTS.md`.
   The relay's copy of such a message waits for that end (`untilEnded` of the session's transport) and then reads the record, and no other message waits.
   A Stop on the relay therefore asks that host too (`stopUnfinished`), and the waiting copy counts as withdrawn only where the record says so.
   It also ends each saved card of a person that has not shown yet (`openSavedCards`).
+  Where such a card is a command, its sender gets one answer: that it did not run, or the word of the Stop, whichever comes first.
+  A saved card that waits in the program from the native path is taken back where the relay's token no longer holds its project.
   The next native path and the end of the session close that host first, and then the record decides as after a restart.
   A harness takes up an attempt that this session accepted before only where the host says so: the records hold no end, no Stop and no line of it, and no other copy of it is open.
   Losses of one mailbox, or of one role, of which the agent has not read yet are one line: the host takes the line of the first back, and saves all of them in one write once the joined line stands.
@@ -92,6 +94,8 @@ This package has no `AGENTS.md`.
   The second line is left out where the first one covers its time (`tellsLoss`) and the agent surely has not read that one (`isUnread` of the harness).
   Where the page's line still waits for the agent, the list's line is saved as owed all the same, and the record of the page's line ends both (`linesToCome`): a program that stops before that tells the loss at its next start.
   If Envoy names a last handled message that the record does not know, the record counts as lost, from its first time on, unless a completion in it is of the session's own mailbox (`logStoredAt`): then the conversation was put back.
+  Without a name, a gap `lost` of the session's own mailbox shows the same where Envoy knew a list of the session before the start that found no record (`isRecordNew`): the host keeps that word (`knewList`), so a kill between the word and the gap hides nothing.
+  A program that already ran the relay counts as one with a record, since the relay writes the same one.
   Each message of that mailbox waits for this check, also where a Stop takes it back, so a start that stopped before the check leaves no such completion.
   A saved list, `repeats`, and completions of the relay or of a role can stand without the check, so they do not count.
   After a role that this session held is lost without a name, nobody may hold it, and the library claims nothing by itself.
