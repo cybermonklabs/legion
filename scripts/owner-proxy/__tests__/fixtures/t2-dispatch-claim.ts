@@ -10,6 +10,7 @@ import {
 import type { DispatchRead } from "../../../../skills/owner-proxy/scripts/kinds/dispatch/transport.ts";
 import type { WorkItem } from "../../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import { loadConfig } from "../../../../skills/owner-proxy/scripts/lib/config.ts";
+import { dispatchReadBody } from "../../../../skills/owner-proxy/scripts/lib/dispatch-ask.ts";
 import {
   newEntry,
   type ProxyEntry,
@@ -90,9 +91,9 @@ const artifact = "843b4aec-2804-42a5-9459-c60603000003";
 const item = "dispatch://EXAMPLE-1/ask/77792ab5-31e7-4756-b431-083bd4530020";
 const inboxPath = `/api/v2/asks?state=open&waiting_on=me&kind=${isApproval ? "approval" : "question"}&limit=200`;
 const askPath = `/api/v2/asks/${id}`;
-const issuePath = "/api/v1/issues/EXAMPLE-1";
-const artifactPath = `/api/v1/artifacts/${artifact}/versions/6`;
-const commentsPath = `${issuePath}/comments`;
+const issuePath = "/api/v2/issues/EXAMPLE-1";
+const artifactPath = `/api/v2/artifacts/${artifact}/versions/6`;
+const commentsPath = "/api/v2/comments?issue=EXAMPLE-1";
 const document = { artifact_id: artifact, name: "queue.md", version: 6, requested_version: 6 };
 const revision = isApproval
   ? { documents: [{ artifact_id: artifact, version: 6 }] }
@@ -110,6 +111,7 @@ const nativeKind = isApproval ? "approval" : "question";
 const ask = {
   id,
   issue_key: "EXAMPLE-1",
+  artifact_id: null,
   project: "EXAMPLE",
   kind: nativeKind,
   created_at: arrived,
@@ -123,6 +125,7 @@ const handBack = {
   type: "ask.handed_back",
   project: ask.project,
   issue_key: ask.issue_key,
+  artifact_id: null,
   created_at: revisionArrived,
   actor: { kind: "session", id: actor },
   payload: waitingAsk,
@@ -194,7 +197,16 @@ const askCuts: (string | null)[] = [];
 const failedReads: string[] = [];
 const read: DispatchRead = async (_config, path, cut) => {
   const { pathname, searchParams } = new URL(path, "http://fixture.invalid");
-  assert.equal(searchParams.get("as_of"), cut ?? null);
+  assert.deepEqual(searchParams.getAll("as_of"), cut === undefined ? [] : [cut]);
+  const answer = (body: unknown) =>
+    cut === undefined
+      ? body
+      : dispatchReadBody(path, {
+          code: 0,
+          stdout: JSON.stringify(body),
+          stderr: `Left out at ${cut}: nothing`,
+          timedOut: false,
+        });
   switch (pathname) {
     case "/api/v2/asks":
       assert.equal(path, inboxPath);
@@ -210,7 +222,7 @@ const read: DispatchRead = async (_config, path, cut) => {
           "ask.opened,ask.handed_back,ask.edited,ask.asked_of"
         );
         assert(cut === undefined || cut === revisionArrived);
-        return { items: [handBack, opened], next: null };
+        return answer({ items: [handBack, opened], next: null });
       }
       assert(
         path === "/api/v2/events?after=41&limit=1000" ||
@@ -227,7 +239,7 @@ const read: DispatchRead = async (_config, path, cut) => {
     case askPath: {
       askCuts.push(cut ?? null);
       assert(cut === undefined || cut === revisionArrived);
-      return {
+      return answer({
         ...ask,
         state: "open",
         ...(cut === undefined
@@ -235,20 +247,25 @@ const read: DispatchRead = async (_config, path, cut) => {
           : unreadable
             ? {}
             : { question: wording }),
-      };
+      });
     }
     case issuePath:
-      if (transient && cut === arrived) {
+      assert.equal(cut, arrived);
+      if (transient) {
         failedReads.push(path);
         if (scenario === "deadline") throw new Error("Dispatch owner read timed out");
         throw new Error("Dispatch owner read failed (exit 1): 502 Bad Gateway");
       }
-      return { key: ask.issue_key, title: "Queue issue" };
+      return answer({ key: ask.issue_key, title: "Queue issue" });
     case artifactPath:
       assert(isApproval);
-      return { number: 6, markdown: "The exact document version." };
-    case commentsPath:
-      return [];
+      assert.equal(cut, revisionArrived);
+      return answer({ number: 6, markdown: "The exact document version." });
+    case "/api/v2/comments":
+      assert(cut === undefined || cut === arrived);
+      searchParams.delete("as_of");
+      assert.equal(`${pathname}?${searchParams}`, commentsPath);
+      return answer({ items: [], total: 0, next: null });
     default:
       throw new Error(`Unexpected fixture read ${path}`);
   }

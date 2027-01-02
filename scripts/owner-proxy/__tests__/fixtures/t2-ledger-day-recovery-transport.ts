@@ -148,6 +148,8 @@ async function dispatchReply(
   if (body !== undefined) headers.set("Content-Type", "application/json");
   const response = await fetch(env.DISPATCH_URL + path, { method, headers, body, signal });
   const text = await response.text();
+  if (command === "artifact" && response.ok && !text.trim())
+    return answer(1, "", "Fixture artifact response ended before a receipt\n");
   if (response.ok) return answer(0, `${text}\n`);
   const json = JSON.parse(text);
   return answer(

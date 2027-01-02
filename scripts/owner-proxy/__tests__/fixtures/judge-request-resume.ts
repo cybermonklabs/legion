@@ -6,6 +6,7 @@ import {
 } from "../../../../skills/owner-proxy/scripts/kinds/dispatch/transport.ts";
 import type { WorkItem } from "../../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import { loadConfig } from "../../../../skills/owner-proxy/scripts/lib/config.ts";
+import { dispatchReadBody } from "../../../../skills/owner-proxy/scripts/lib/dispatch-ask.ts";
 import {
   hashVerdict,
   newEntry,
@@ -23,6 +24,9 @@ const askId = "01222222-1111-4222-8333-444444444444";
 const otherAskId = "01222222-1111-4222-8333-999999999999";
 const askPath = `/api/v2/asks/${askId}`;
 const issue = "LAB-42";
+const issuePath = `/api/v2/issues/${issue}`;
+const commentsPath = `/api/v2/comments?issue=${issue}`;
+const approvalEventsPath = `/api/v2/events?issue=${issue}&sort=-id&types=ask.opened%2Cask.handed_back%2Cask.edited%2Cask.asked_of`;
 const document = {
   artifact_id: "01222222-1111-4222-8333-555555555555",
   name: "Plan",
@@ -55,9 +59,7 @@ export async function runResumeProbe(
   const approval = kind === "approvals";
   const packetFault = scenario.startsWith("packet:") ? scenario.slice("packet:".length) : undefined;
   const boundedFault = packetFault === "missing-cutoff" || packetFault === "missing-fact";
-  const faultPath = boundedFault
-    ? `/api/v1/issues/${issue}?as_of=${encodeURIComponent(cutoff)}`
-    : askPath;
+  const faultPath = boundedFault ? `${issuePath}?as_of=${encodeURIComponent(cutoff)}` : askPath;
   const retry = ["401", "503", "missing-grant"].includes(packetFault ?? "");
   const session = crypto.randomUUID();
   const directory = judgeDirectory(session);
@@ -101,6 +103,7 @@ export async function runResumeProbe(
   const row = {
     id: askId,
     issue_key: issue,
+    artifact_id: null,
     kind: approval ? "approval" : "question",
     state: "open",
     created_at: created,
@@ -153,48 +156,79 @@ ${output}
     const url = new URL(path, "http://fixture.invalid");
     if (
       readConfig.owner.email !== owner ||
+      url.searchParams.getAll("as_of").length !== (cut === undefined ? 0 : 1) ||
       (cut !== undefined && url.searchParams.get("as_of") !== cut)
     )
       throw new Error(`Request lost its owner or evidence cutoff: ${path}`);
     if (refreshing && packetFault && path === faultPath)
       return readAsDispatchOwner(readConfig, path, cut);
-    const initial = { id: 41, type: "ask.opened", seq: 41, created_at: created, payload: row };
-    switch (url.pathname) {
+    const answer = (body: unknown, expectedCut: string | undefined) => {
+      if (cut !== expectedCut) throw new Error(`Unexpected Dispatch evidence cutoff: ${path}`);
+      return cut === undefined
+        ? body
+        : dispatchReadBody(path, {
+            code: 0,
+            stdout: JSON.stringify(body),
+            stderr: `Left out at ${cut}: nothing`,
+            timedOut: false,
+          });
+    };
+    const requestedAt = !approval && newRequest ? renewed : created;
+    const evidenceAt = requestedAt === renewed ? "2026-01-02T00:00:00.000000Z" : cutoff;
+    url.searchParams.delete("as_of");
+    switch (`${url.pathname}${url.search}`) {
       case askPath:
         if (readFails) throw new Error("Dispatch answered 503 for the ask");
         if (refreshing && packetFault === "missing-fact" && cut === undefined) {
           if (openedForMissingFact) throw new Error("The closing ask read returned no response");
           openedForMissingFact = true;
         }
-        return { ...row, asked_of_at: !approval && newRequest ? renewed : null };
+        return answer(
+          { ...row, asked_of_at: requestedAt === renewed ? renewed : null },
+          cut === undefined ? undefined : requestedAt
+        );
       case `/api/v2/asks/${otherAskId}`:
-        return { ...row, id: otherAskId };
-      case "/api/v2/events":
-        if (
-          !approval ||
-          url.searchParams.get("issue") !== issue ||
-          url.searchParams.get("sort") !== "-id" ||
-          url.searchParams.get("types") !== "ask.opened,ask.handed_back,ask.edited,ask.asked_of"
-        )
-          throw new Error(`Unexpected approval event scope: ${path}`);
-        return {
-          items: newRequest
-            ? [{ ...initial, id: 42, type: "ask.handed_back", seq: 42 }, initial]
-            : [initial],
-          next: null,
+        return answer({ ...row, id: otherAskId }, cut === undefined ? undefined : created);
+      case approvalEventsPath: {
+        if (!approval) throw new Error(`Unexpected approval event scope: ${path}`);
+        const opened = {
+          id: 1001,
+          type: "ask.opened",
+          seq: 41,
+          issue_key: issue,
+          project: work.project,
+          artifact_id: null,
+          created_at: created,
+          payload: row,
         };
-      case `/api/v1/issues/${issue}`:
-        return { key: issue, title: "An existing plan", resolved_repo: null };
-      case `/api/v1/issues/${issue}/comments`:
-        return [];
-      case `/api/v1/artifacts/${document.artifact_id}/versions/2`:
-        return { number: 2, markdown: "The unchanged plan." };
+        return answer(
+          {
+            items: newRequest
+              ? [{ ...opened, id: 1002, type: "ask.handed_back", seq: 42 }, opened]
+              : [opened],
+            next: null,
+          },
+          cut === undefined ? undefined : created
+        );
+      }
+      case issuePath:
+        return answer({ key: issue, title: "An existing plan", resolved_repo: null }, evidenceAt);
+      case commentsPath:
+        return answer(
+          { items: [], total: 0, next: null },
+          cut === undefined ? undefined : evidenceAt
+        );
+      case `/api/v2/artifacts/${document.artifact_id}/versions/2`:
+        if (!approval) throw new Error(`Unexpected approval document read: ${path}`);
+        return answer({ number: 2, markdown: "The unchanged plan." }, created);
       default:
         throw new Error(`Unexpected Dispatch fixture route ${path}`);
     }
   };
   const oldPacketDir = await prepareDispatchPackets({ ...work, ...oldRequest }, config, transport);
   const oldPacket = await Bun.file(join(oldPacketDir, "facts.json")).json();
+  if (oldPacket.facts.cannotRead !== undefined)
+    throw new Error(`Cannot seed the sealed first read: ${oldPacket.facts.cannotRead}`);
   const initialReads = JSON.stringify({
     name: "owner_proxy_facts",
     value: { ...oldPacket.facts, as_of: oldPacket.item.evidence_at, ...oldRequest },

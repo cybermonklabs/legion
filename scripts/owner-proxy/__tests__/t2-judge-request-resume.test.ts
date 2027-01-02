@@ -100,7 +100,7 @@ for (const { kind, renewal, binding, revision } of cases) {
 }
 
 const askPath = "/api/v2/asks/01222222-1111-4222-8333-444444444444";
-const issuePath = "/api/v1/issues/LAB-42";
+const issuePath = "/api/v2/issues/LAB-42";
 
 test.each([
   ["404", `Dispatch answered 404 for ${askPath}`],
@@ -143,8 +143,8 @@ test.each([
 });
 
 test.each([
-  ["401", "401"],
-  ["503", "503"],
+  ["401", `Dispatch answered 401 for ${askPath}`],
+  ["503", `Dispatch answered 503 for ${askPath}`],
   ["missing-grant", "The fixture read credential has no live grant"],
 ] as const)(
   "packet read outcome %s leaves the resumed request retryable",

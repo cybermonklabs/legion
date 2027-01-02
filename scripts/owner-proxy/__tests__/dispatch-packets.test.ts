@@ -5,8 +5,19 @@ import { join } from "node:path";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import type { WorkItem } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { dispatchReadBody } from "../../../skills/owner-proxy/scripts/lib/dispatch-ask.ts";
 import { writeDispatchPackets } from "../../../skills/owner-proxy/scripts/lib/dispatch-packets.ts";
 import { prepareDispatchPackets } from "../../../skills/owner-proxy/scripts/lib/prepare-dispatch-packets.ts";
+
+function eventPageAt(path: string, page: unknown, cut?: string) {
+  if (cut === undefined) return page;
+  return dispatchReadBody(path, {
+    code: 0,
+    stdout: JSON.stringify(page),
+    stderr: `Left out at ${cut}: nothing`,
+    timedOut: false,
+  });
+}
 
 async function expectUnreadablePacket(
   preparing: Promise<string>,
@@ -139,8 +150,10 @@ function projectDocumentFixture({ missingReceipt = false, editDuringRead = false
   const at = "2026-04-01T01:00:00Z";
   const cutoff = "2026-04-01T00:59:59.999999Z";
   const owner = "ada@example.com";
-  const documentPath = `/api/v1/artifacts/${artifact}`;
-  const commentsPath = `${documentPath}/comments`;
+  const asker = { kind: "user", id: "writer" };
+  const documentPath = `/api/v2/artifacts/${artifact}`;
+  const commentsPath = `/api/v2/comments?artifact=${artifact}`;
+  const commentScope = { artifact_id: artifact, issue_key: null, ask_id: null, reply_to: null };
   const paths: string[] = [];
   const verifiedCuts: string[] = [];
   let moved = false;
@@ -159,13 +172,15 @@ function projectDocumentFixture({ missingReceipt = false, editDuringRead = false
   const read = async (_config: ProxyConfig, path: string, asOf?: string) => {
     paths.push(path);
     const { pathname, searchParams } = new URL(path, "http://fixture");
-    if (searchParams.has("as_of") && asOf === cutoff) {
-      verifiedCuts.push(pathname);
+    expect(searchParams.get("as_of")).toBe(asOf ?? null);
+    searchParams.delete("as_of");
+    const route = searchParams.size ? `${pathname}?${searchParams}` : pathname;
+    if (asOf === cutoff) {
+      verifiedCuts.push(route);
       if (missingReceipt) return undefined;
     }
-    switch (pathname) {
+    switch (route) {
       case `/api/v2/asks/${ask}`:
-        expect(searchParams.get("as_of")).toBe(asOf ?? null);
         if (asOf !== undefined) expect(asOf).toBe(at);
         return {
           id: ask,
@@ -181,7 +196,7 @@ function projectDocumentFixture({ missingReceipt = false, editDuringRead = false
               description: asOf === at ? "Use the preserved original." : "Current description.",
             },
           ],
-          author: { id: "writer" },
+          author: asker,
         };
       case documentPath:
         return {
@@ -189,27 +204,47 @@ function projectDocumentFixture({ missingReceipt = false, editDuringRead = false
           project: "EXAMPLE",
           issue_key: null,
           name: "notes.md",
-          versions: [{ number: 2 }],
+          slug: "notes",
+          session_id: null,
+          latest_version: 2,
         };
       case `${documentPath}/versions/2`:
-        expect(searchParams.get("as_of")).toBe(cutoff);
+        expect(asOf).toBe(cutoff);
         return { number: 2, markdown: "A fixture markdown fact." };
-      case commentsPath:
-        if (searchParams.has("as_of")) {
-          expect(searchParams.get("as_of")).toBe(cutoff);
+      case commentsPath: {
+        if (asOf !== undefined) {
+          expect(asOf).toBe(cutoff);
           if (editDuringRead) moved = true;
-          return [{ id: "early", author: { id: owner }, body: "An earlier owner fact." }];
         }
-        return [
-          { id: "late", author: { id: owner }, body: "A later owner comment." },
-          {
-            id: "late-asker",
-            ask_id: ask,
-            created_at: "2026-04-01T01:10:00Z",
-            author: { id: "writer" },
-            body: "A later asker argument.",
-          },
-        ];
+        const items = asOf
+          ? [
+              {
+                ...commentScope,
+                id: "early",
+                created_at: cutoff,
+                author: { kind: "user", id: owner },
+                body: "An earlier owner fact.",
+              },
+            ]
+          : [
+              {
+                ...commentScope,
+                id: "late",
+                created_at: "2026-04-01T01:10:00Z",
+                author: { kind: "user", id: owner },
+                body: "A later owner comment.",
+              },
+              {
+                ...commentScope,
+                id: "late-asker",
+                ask_id: ask,
+                created_at: "2026-04-01T01:10:00Z",
+                author: asker,
+                body: "A later asker argument.",
+              },
+            ];
+        return { items, total: items.length, next: null };
+      }
       default:
         throw new Error(`unexpected ${path}`);
     }
@@ -238,7 +273,7 @@ test("prepares a project-document question from the scoped row and its document 
   expect(paths).toContain(commentsPath);
   expect(paths).toContain(`/api/v2/asks/${ask}?as_of=${encodeURIComponent(at)}`);
   expect(paths).toContain(`${documentPath}?as_of=${encodeURIComponent(cutoff)}`);
-  expect(paths).toContain(`${commentsPath}?as_of=${encodeURIComponent(cutoff)}`);
+  expect(paths).toContain(`${commentsPath}&as_of=${encodeURIComponent(cutoff)}`);
   expect(verifiedCuts).toEqual([documentPath, `${documentPath}/versions/2`, commentsPath]);
   expect(JSON.parse(facts).item.evidence_at).toBe(cutoff);
   expect(facts).toContain("A fixture markdown fact.");
@@ -390,6 +425,7 @@ test.each([
     const row = {
       id,
       issue_key: issue,
+      artifact_id: null,
       kind,
       state: "open",
       created_at: opened,
@@ -402,10 +438,21 @@ test.each([
       expect(request).toBe(
         cut === undefined ? events : `${events}&as_of=${encodeURIComponent(cut)}`
       );
-      return {
-        items: [{ id: 42, type: "ask.handed_back", seq: 42, created_at: arrival, payload: row }],
+      const page = {
+        items: [
+          {
+            id: 1042,
+            type: "ask.handed_back",
+            seq: 42,
+            issue_key: issue,
+            artifact_id: null,
+            created_at: arrival,
+            payload: row,
+          },
+        ],
         next: null,
       };
+      return eventPageAt(request, page, cut);
     }
     expect(pathname).toBe(path);
     return row;
@@ -488,6 +535,7 @@ function renewedApprovalFixture(
   const row = {
     id,
     issue_key: issue,
+    artifact_id: null,
     kind: "approval",
     state: "open",
     created_at: opened,
@@ -519,24 +567,31 @@ function renewedApprovalFixture(
           : mode === "move" && liveReads > 1
             ? 43
             : 42;
-        return {
+        const page = {
           items: [
             {
-              id: sequence,
+              id: 1000 + sequence,
+              seq: mode === "partial" ? 0 : sequence,
               type: "ask.handed_back",
+              issue_key: issue,
+              artifact_id: null,
               created_at: renewed,
               payload: row,
-              ...(mode === "partial" ? {} : { seq: sequence }),
             },
           ],
           next: null,
         };
+        return eventPageAt(path, page, cut);
       }
-      case `/api/v1/issues/${issue}`:
+      case `/api/v2/issues/${issue}`:
+        expect(cut).toBe(opened);
         return { key: issue, title: "The notes" };
-      case `/api/v1/issues/${issue}/comments`:
-        return [];
-      case `/api/v1/artifacts/${artifact}/versions/2`:
+      case "/api/v2/comments":
+        expect(searchParams.get("issue")).toBe(issue);
+        if (cut !== undefined) expect(cut).toBe(opened);
+        return { items: [], total: 0, next: null };
+      case `/api/v2/artifacts/${artifact}/versions/2`:
+        expect(cut).toBe(renewed);
         return { number: 2, markdown: "The bound document version." };
       default:
         throw new Error(`Unexpected read ${path}`);
