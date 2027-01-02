@@ -1,5 +1,5 @@
 Fault: The daemon delays a task notice that is due again by 10 minutes after an unread notice that Envoy took
-Expect: the daemon published \[
+Expect: the daemon published \[\{Target:
 diff --git a/packages/daemon/internal/daemon/taskway_notice.go b/packages/daemon/internal/daemon/taskway_notice.go
 index 95947c281847..006a6cfc1a92 100644
 --- a/packages/daemon/internal/daemon/taskway_notice.go
