@@ -3,6 +3,7 @@ package actors
 import (
 	"context"
 	"encoding/pem"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,18 +15,25 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/serializer"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/kubernetes/scheme"
 	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -50,7 +58,7 @@ func testWorkloads() *config.ActorWorkloads {
 	}
 }
 
-func workloadRig(t *testing.T) (*rig, *fake.Clientset) {
+func workloadRig(t *testing.T, setups ...func(*fake.Clientset, *Options)) (*rig, *fake.Clientset) {
 	t.Helper()
 	kube := fake.NewClientset()
 	var mu sync.Mutex
@@ -71,6 +79,9 @@ func workloadRig(t *testing.T) (*rig, *fake.Clientset) {
 	g := newRig(t, func(o *Options) {
 		o.Actors.Workloads = testWorkloads()
 		o.Workloads = kube
+		for _, setup := range setups {
+			setup(kube, o)
+		}
 	})
 	ctx, cancel := context.WithCancel(g.ctx)
 	done := make(chan struct{})
@@ -140,11 +151,113 @@ func TestAnIssueActorsStartWritesOneRoleBindingOfTheRoleToTheActorAlone(t *testi
 	start := testwait.Until(t, "the launcher start of "+string(spec.Claim), func() (shimwire.LauncherStart, bool) {
 		return g.launcherStart(spec.Claim, spec.Generation)
 	})
-	for _, pair := range workloadEnv(testWorkloads()) {
-		name, value, _ := strings.Cut(pair, "=")
-		if got := shimwire.EnvValue(start.Env, name); got != value {
-			t.Errorf("the role's %s = %q, want %q", name, got, value)
+	for name, want := range map[string]string{
+		"LEGION_WORKLOAD_SERVER":         "https://gke-0123456789abcdef.us-central1.gke.goog",
+		"LEGION_WORKLOAD_CA_FILE":        "/etc/legion/egress-ca.pem",
+		"LEGION_WORKLOAD_NAMESPACE":      "builds",
+		"LEGION_WORKLOAD_SERVICE_DOMAIN": "builds.svc.cluster.local",
+	} {
+		if got := shimwire.EnvValue(start.Env, name); got != want {
+			t.Errorf("the role's %s = %q, want %q", name, got, want)
 		}
+	}
+}
+
+func TestTheDaemonLeavesASameNameRoleBindingThatItDidNotWrite(t *testing.T) {
+	t.Parallel()
+	g, kube := workloadRig(t)
+	bindings := kube.RbacV1().RoleBindings(workloadNamespace)
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	g.rolesConnected(owner.UID)
+	if err := bindings.Delete(g.ctx, owner.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	manual := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: owner.Name, Namespace: workloadNamespace, Labels: map[string]string{"team": "linux"}},
+		RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: "submit"},
+		Subjects:   []rbacv1.Subject{{Kind: "User", APIGroup: "rbac.authorization.k8s.io", Name: actorUserPrefix + "legion-209-manualxx"}},
+	}
+	if _, err := bindings.Create(g.ctx, manual, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	survives := func(when string) {
+		t.Helper()
+		held, err := bindings.Get(g.ctx, manual.Name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("%s: the hand-made RoleBinding %s: %v, want it kept", when, manual.Name, err)
+		}
+		if !reflect.DeepEqual(held.Subjects, manual.Subjects) || !reflect.DeepEqual(held.Labels, manual.Labels) {
+			t.Fatalf("%s: the hand-made RoleBinding is %+v %+v, want it unchanged: %+v %+v", when, held.Labels, held.Subjects, manual.Labels, manual.Subjects)
+		}
+	}
+	err := g.r.bindActor(g.ctx, owner)
+	if err == nil || !strings.Contains(err.Error(), "is not the daemon's") || !strings.Contains(err.Error(), owner.Name) {
+		t.Errorf("the write of the actor's RoleBinding over a hand-made one = %v, want a refusal that names %s", err, owner.Name)
+	}
+	survives("after the write of the actor's RoleBinding")
+	g.r.sweepBindings(g.ctx)
+	survives("after the sweep")
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := g.owners.Live(g.ctx, OwnerIssue, testIssue); err != nil || ok {
+		t.Fatalf("the record of the deleted actor is live = %t (%v), want it closed", ok, err)
+	}
+	survives("after the actor's delete")
+}
+
+func TestARestartedDaemonDeletesTheGrantOfAnActorItDeletedAndRestoresALiveActorsGrant(t *testing.T) {
+	t.Parallel()
+	var refuse atomic.Bool
+	g, kube := workloadRig(t, func(kube *fake.Clientset, _ *Options) {
+		kube.PrependReactor("delete", "rolebindings", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+			if refuse.Load() {
+				return true, nil, errors.New("the rig refuses this delete, as for a daemon that stops before it")
+			}
+			return false, nil, nil
+		})
+	})
+	bindings := kube.RbacV1().RoleBindings(workloadNamespace)
+	for _, issue := range []string{testIssue, otherIssue} {
+		if _, err := g.r.Spawn(g.ctx, g.spec(issue, claim.RoleTester, 1)); err != nil {
+			t.Fatal(err)
+		}
+		g.rolesConnected(g.owner(issue).UID)
+	}
+	deleted, live := g.owner(testIssue), g.owner(otherIssue)
+	refuse.Store(true)
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err == nil {
+		t.Fatal("the delete of an actor whose RoleBinding delete fails succeeded, want it to fail")
+	}
+	refuse.Store(false)
+	if held, ok, err := g.owners.Live(g.ctx, OwnerIssue, testIssue); err != nil || !ok || !held.Deleting() {
+		t.Fatalf("the record of the actor whose delete stopped: %+v live %t (%v), want it live and being deleted", held, ok, err)
+	}
+	if _, err := bindings.Get(g.ctx, deleted.Name, metav1.GetOptions{}); err != nil {
+		t.Fatalf("the RoleBinding of the actor whose delete stopped: %v, want it still there before the restart", err)
+	}
+	if err := bindings.Delete(g.ctx, live.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	restarted, err := New(g.options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted.sweepBindings(g.ctx)
+	if _, err := bindings.Get(g.ctx, deleted.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Errorf("the RoleBinding of actor %s, which Agent Substrate deleted: %v, want the restarted daemon's sweep to delete it", deleted.Name, err)
+	}
+	held, err := bindings.Get(g.ctx, live.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("the RoleBinding of the live actor %s: %v, want the restarted daemon's sweep to write it again", live.Name, err)
+	}
+	want := g.r.workloads.binding(live.Atespace, live.Name)
+	if !reflect.DeepEqual(held.Labels, want.Labels) || !reflect.DeepEqual(held.RoleRef, want.RoleRef) || !reflect.DeepEqual(held.Subjects, want.Subjects) {
+		t.Errorf("the written RoleBinding is %+v %+v %+v, want %+v %+v %+v", held.Labels, held.RoleRef, held.Subjects, want.Labels, want.RoleRef, want.Subjects)
 	}
 }
 
@@ -197,10 +310,11 @@ func issueJob(name, uid string) *batchv1.Job {
 	return &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: workloadNamespace, UID: types.UID(uid)}}
 }
 
-func issueService(name, jobUID string, ports ...corev1.ServicePort) *corev1.Service {
+func issueService(name, jobUID, jobName string, ports ...corev1.ServicePort) *corev1.Service {
 	return &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: workloadNamespace},
-		Spec:       corev1.ServiceSpec{Selector: map[string]string{"batch.kubernetes.io/controller-uid": jobUID}, Ports: ports},
+		Spec: corev1.ServiceSpec{Selector: map[string]string{"batch.kubernetes.io/controller-uid": jobUID, "batch.kubernetes.io/job-name": jobName},
+			Ports: ports},
 	}
 }
 
@@ -236,13 +350,17 @@ func TestTheOwnerWritesOneTCPRuleForEachServiceOfTheIssuesJobs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	outside := issueService("legion-208-out-bbbbb", "uid-208-db", corev1.ServicePort{Port: 443})
+	outside := issueService("legion-208-out-bbbbb", "uid-208-db", "legion-208-db-x7k2p", corev1.ServicePort{Port: 443})
 	outside.Spec.Type, outside.Spec.ExternalName = corev1.ServiceTypeExternalName, "example.com"
+	unnamed := issueService("legion-208-unnamed-ccccc", "uid-208-db", "", corev1.ServicePort{Port: 8000})
+	delete(unnamed.Spec.Selector, "batch.kubernetes.io/job-name")
 	for _, service := range []*corev1.Service{
-		issueService("legion-208-cache-q9w8e", "uid-209-db", corev1.ServicePort{Port: 6379}),
-		issueService("legion-208-ghost-aaaaa", "uid-of-no-job", corev1.ServicePort{Port: 7000}),
+		issueService("legion-208-cache-q9w8e", "uid-209-db", "legion-209-db-abcde", corev1.ServicePort{Port: 6379}),
+		issueService("legion-208-ghost-aaaaa", "uid-of-no-job", "legion-208-ghost-aaaaa", corev1.ServicePort{Port: 7000}),
+		issueService("legion-208-misnamed-ddddd", "uid-208-db", "legion-209-db-abcde", corev1.ServicePort{Port: 8001}),
+		unnamed,
 		outside,
-		issueService("legion-208-db-x7k2p", "uid-208-db",
+		issueService("legion-208-db-x7k2p", "uid-208-db", "legion-208-db-x7k2p",
 			corev1.ServicePort{Name: "metrics", Port: 9187, Protocol: corev1.ProtocolTCP}, corev1.ServicePort{Name: "db", Port: 5432},
 			corev1.ServicePort{Name: "dns", Port: 53, Protocol: corev1.ProtocolUDP}),
 	} {
@@ -259,11 +377,11 @@ func TestTheOwnerWritesOneTCPRuleForEachServiceOfTheIssuesJobs(t *testing.T) {
 		return rules, hasDB(rules)
 	})
 	if want := []substrate.Rule{db}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the tcp rules are %+v, want only %+v: no rule for a Service that selects another issue's Job or no Job, or that names an outside host", got, want)
+		t.Fatalf("the tcp rules are %+v, want only %+v: no rule for a Service that selects another issue's Job or no Job, that names no Job name or another Job's, or that names an outside host", got, want)
 	}
 
 	broker := substrate.Rule{Kind: substrate.RuleTCP, Hostnames: []string{"legion-208-broker-zzzzz.builds.svc.cluster.local"}, Ports: []int32{4222}}
-	if _, err := services.Create(g.ctx, issueService("legion-208-broker-zzzzz", "uid-208-db", corev1.ServicePort{Port: 4222}), metav1.CreateOptions{}); err != nil {
+	if _, err := services.Create(g.ctx, issueService("legion-208-broker-zzzzz", "uid-208-db", "legion-208-db-x7k2p", corev1.ServicePort{Port: 4222}), metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Until(t, "the tcp rules of both Services, in order", func() ([]substrate.Rule, bool) {
@@ -285,7 +403,7 @@ func TestAnActorsStartWritesItsTCPRuleToAgentSubstrateWithThePreviewHeader(t *te
 	if _, err := kube.BatchV1().Jobs(workloadNamespace).Create(g.ctx, issueJob("legion-208-db-x7k2p", "uid-208-db"), metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := kube.CoreV1().Services(workloadNamespace).Create(g.ctx, issueService("legion-208-db-x7k2p", "uid-208-db", corev1.ServicePort{Port: 5432}), metav1.CreateOptions{}); err != nil {
+	if _, err := kube.CoreV1().Services(workloadNamespace).Create(g.ctx, issueService("legion-208-db-x7k2p", "uid-208-db", "legion-208-db-x7k2p", corev1.ServicePort{Port: 5432}), metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Eventually(t, "the workloads cache holds the Service", func() bool {
@@ -301,22 +419,314 @@ func TestAnActorsStartWritesItsTCPRuleToAgentSubstrateWithThePreviewHeader(t *te
 	}
 }
 
-func TestTheRoleDocsKubeconfigSendsThePlaceholderTokenToTheClusterItNames(t *testing.T) {
+func TestAServiceOfSeventeenPortsGetsRulesOfAtMostSixteenPortsAndBlocksNoOtherRule(t *testing.T) {
 	t.Parallel()
+	g, kube := workloadRig(t)
+	jobs, services := kube.BatchV1().Jobs(workloadNamespace), kube.CoreV1().Services(workloadNamespace)
+	var wide []corev1.ServicePort
+	var widePorts []int32
+	for port := int32(5000); port < 5017; port++ {
+		wide = append(wide, corev1.ServicePort{Name: "p" + strconv.Itoa(int(port)), Port: port})
+		widePorts = append(widePorts, port)
+	}
+	for _, job := range []*batchv1.Job{issueJob("legion-208-wide-aaaaa", "uid-208-wide"), issueJob("legion-208-db-x7k2p", "uid-208-db")} {
+		if _, err := jobs.Create(g.ctx, job, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, service := range []*corev1.Service{
+		issueService("legion-208-wide-aaaaa", "uid-208-wide", "legion-208-wide-aaaaa", wide...),
+		issueService("legion-208-db-x7k2p", "uid-208-db", "legion-208-db-x7k2p", corev1.ServicePort{Port: 5432}),
+	} {
+		if _, err := services.Create(g.ctx, service, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testwait.Eventually(t, "the workloads cache holds both Services", func() bool {
+		rules, _, err := g.r.workloads.tcpRules(testIssue, maxRules)
+		return err == nil && len(rules) >= 2
+	})
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatalf("the start of an actor whose issue has a Service of 17 TCP ports: %v", err)
+	}
+	owner := g.owner(testIssue)
+	db := substrate.Rule{Kind: substrate.RuleTCP, Hostnames: []string{"legion-208-db-x7k2p.builds.svc.cluster.local"}, Ports: []int32{5432}}
+	wideHost := []string{"legion-208-wide-aaaaa.builds.svc.cluster.local"}
+	wideRules := []substrate.Rule{
+		{Kind: substrate.RuleTCP, Hostnames: wideHost, Ports: widePorts[:16]},
+		{Kind: substrate.RuleTCP, Hostnames: wideHost, Ports: widePorts[16:]},
+	}
+	if got, want := tcpRulesOf(t, g, owner), append([]substrate.Rule{db}, wideRules...); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the tcp rules at the start are %+v, want %+v", got, want)
+	}
+	if err := services.Delete(g.ctx, "legion-208-db-x7k2p", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the revoke of the one-port Service's rule", func() ([]substrate.Rule, bool) {
+		rules := tcpRulesOf(t, g, owner)
+		return rules, reflect.DeepEqual(rules, wideRules)
+	})
+}
+
+func TestAJobReplacedUnderItsNameInOneUpdateRevokesTheRuleOfItsService(t *testing.T) {
+	t.Parallel()
+	g, kube := workloadRig(t)
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	jobs := kube.BatchV1().Jobs(workloadNamespace)
+	if _, err := jobs.Create(g.ctx, issueJob("legion-208-db-x7k2p", "uid-208-db"), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kube.CoreV1().Services(workloadNamespace).Create(g.ctx,
+		issueService("legion-208-db-x7k2p", "uid-208-db", "legion-208-db-x7k2p", corev1.ServicePort{Port: 5432}), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the tcp rule of the Service", func() ([]substrate.Rule, bool) {
+		rules := tcpRulesOf(t, g, owner)
+		return rules, len(rules) == 1
+	})
+	if _, err := jobs.Update(g.ctx, issueJob("legion-208-db-x7k2p", "uid-208-db-again"), metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the revoke of the rule of a Service whose Job was replaced", func() ([]substrate.Rule, bool) {
+		rules := tcpRulesOf(t, g, owner)
+		return rules, len(rules) == 0
+	}, testwait.Span(30*time.Second))
+}
+
+type stallClient struct {
+	substrate.Client
+	mu       sync.Mutex
+	stall    string
+	inFlight bool
+	ended    error
+	overlap  map[string]bool
+}
+
+func (c *stallClient) PutEgressPolicy(ctx context.Context, ref substrate.Ref, rules []substrate.Rule) error {
+	c.mu.Lock()
+	stalled, armed := ref.Name == c.stall, c.stall != ""
+	if stalled {
+		c.inFlight = true
+	}
+	c.mu.Unlock()
+	if !stalled {
+		for waited := time.Duration(0); armed && waited < time.Second; waited += testwait.Poll {
+			c.mu.Lock()
+			seen := c.inFlight
+			c.overlap[ref.Name] = c.overlap[ref.Name] || seen
+			c.mu.Unlock()
+			if seen {
+				break
+			}
+			time.Sleep(testwait.Poll)
+		}
+		return c.Client.PutEgressPolicy(ctx, ref, rules)
+	}
+	<-ctx.Done()
+	c.mu.Lock()
+	c.inFlight, c.ended = false, ctx.Err()
+	c.mu.Unlock()
+	return ctx.Err()
+}
+
+func TestAStalledPolicyWriteOfOneActorDelaysNoOtherAndEndsAtItsBound(t *testing.T) {
+	t.Parallel()
+	stall := &stallClient{overlap: map[string]bool{}}
+	g, kube := workloadRig(t, func(_ *fake.Clientset, o *Options) {
+		stall.Client = o.Substrate
+		o.Substrate = stall
+		o.WorkloadBound = 3 * time.Second
+	})
+	for _, issue := range []string{testIssue, otherIssue} {
+		if _, err := g.r.Spawn(g.ctx, g.spec(issue, claim.RoleTester, 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, second := g.owner(testIssue), g.owner(otherIssue)
+	stall.mu.Lock()
+	stall.stall = first.Name
+	stall.mu.Unlock()
+	jobs, services := kube.BatchV1().Jobs(workloadNamespace), kube.CoreV1().Services(workloadNamespace)
+	for _, name := range []string{"legion-208-db-x7k2p", "legion-209-db-abcde"} {
+		if _, err := jobs.Create(g.ctx, issueJob(name, "uid-"+name), metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := services.Create(g.ctx, issueService(name, "uid-"+name, name, corev1.ServicePort{Port: 5432}), metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testwait.Until(t, "the tcp rule of the second actor", func() ([]substrate.Rule, bool) {
+		rules := tcpRulesOf(t, g, second)
+		return rules, len(rules) == 1
+	})
+	testwait.Eventually(t, "the end of the stalled policy write at its bound", func() bool {
+		stall.mu.Lock()
+		defer stall.mu.Unlock()
+		return errors.Is(stall.ended, context.DeadlineExceeded)
+	}, testwait.Span(30*time.Second))
+	stall.mu.Lock()
+	overlapped := stall.overlap[second.Name]
+	stall.stall = ""
+	stall.mu.Unlock()
+	if !overlapped {
+		t.Error("the second actor's policy write waited for the end of the first actor's stalled write, want it sent while that write stalled")
+	}
+	if _, err := jobs.Create(g.ctx, issueJob("legion-208-cache-q9w8e", "uid-208-cache"), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the tcp rule of the first actor once its writes go through", func() ([]substrate.Rule, bool) {
+		rules := tcpRulesOf(t, g, first)
+		return rules, len(rules) == 1
+	})
+}
+
+func roleDocBlocks(t *testing.T) []string {
+	t.Helper()
 	doc, err := os.ReadFile(roleDoc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, rest, found := strings.Cut(string(doc), "```sh\n")
-	block, _, closed := strings.Cut(rest, "```\n")
-	if !found || !closed {
-		t.Fatalf("%s holds no fenced sh block", roleDoc)
+	var blocks []string
+	for rest := string(doc); ; {
+		var found, closed bool
+		var block string
+		if _, rest, found = strings.Cut(rest, "```sh\n"); !found {
+			break
+		}
+		if block, rest, closed = strings.Cut(rest, "```\n"); !closed {
+			t.Fatalf("%s holds a fenced sh block with no end", roleDoc)
+		}
+		blocks = append(blocks, block)
 	}
-	for _, named := range []string{"batch.kubernetes.io/controller-uid: $uid", "generateName: <issue key in lower case>-", "$LEGION_WORKLOAD_SERVICE_DOMAIN", "kubectl delete job"} {
-		if !strings.Contains(string(doc), named) {
-			t.Errorf("%s does not name %q", roleDoc, named)
+	if len(blocks) < 2 {
+		t.Fatalf("%s holds %d fenced sh blocks, want the kubeconfig block and the workload block", roleDoc, len(blocks))
+	}
+	return blocks
+}
+
+const fakeKubectl = `#!/usr/bin/env bash
+set -eu
+count=$(( $(cat "$KUBECTL_RECORD/count" 2>/dev/null || echo 0) + 1 ))
+printf '%s' "$count" > "$KUBECTL_RECORD/count"
+printf '%s\n' "$*" > "$KUBECTL_RECORD/call-$count"
+case "$1" in
+create)
+  cat > "$KUBECTL_RECORD/manifest-$count"
+  case "$*" in *jsonpath*) printf '%s %s' "$KUBECTL_NAME" "$KUBECTL_UID" ;; esac ;;
+wait) ;;
+*) exit 64 ;;
+esac
+`
+
+func TestTheRoleDocsWorkloadBlockStartsAJobAndAServiceThatGetATCPRule(t *testing.T) {
+	t.Parallel()
+	const name, uid = "legion-208-postgres-x7k2p", "6f3c1d2e-8a4b-4c5d-9e6f-7a8b9c0d1e2f"
+	dir := t.TempDir()
+	bin, record := filepath.Join(dir, "bin"), filepath.Join(dir, "record")
+	for _, d := range []string{bin, record} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
 		}
 	}
+	if err := os.WriteFile(filepath.Join(bin, "kubectl"), []byte(fakeKubectl), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", "-eu", "-c", roleDocBlocks(t)[1])
+	cmd.Env = append(workloadEnv(testWorkloads()), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"KUBECTL_RECORD="+record, "KUBECTL_NAME="+name, "KUBECTL_UID="+uid)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the doc's workload block: %v\n%s", err, out)
+	}
+	read := func(file string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(record, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	if calls := read("count"); calls != "3" {
+		t.Fatalf("the doc's workload block ran kubectl %s times, want 3: create the Job, create the Service, wait for its pod", calls)
+	}
+	if call := read("call-3"); !strings.HasPrefix(call, "wait ") || !strings.Contains(call, "-l batch.kubernetes.io/controller-uid="+uid+" ") {
+		t.Errorf("the doc's third kubectl call is %q, want a wait for the pods of Job %s", call, uid)
+	}
+	decode := serializer.NewCodecFactory(scheme.Scheme, serializer.EnableStrict).UniversalDeserializer()
+	object, _, err := decode.Decode([]byte(read("manifest-1")), nil, nil)
+	if err != nil {
+		t.Fatalf("the doc's Job: %v", err)
+	}
+	job, ok := object.(*batchv1.Job)
+	if !ok {
+		t.Fatalf("the doc's first manifest is a %T, want a Job", object)
+	}
+	if job.GenerateName != "<issue key in lower case>-postgres-" || job.Name != "" {
+		t.Errorf("the doc's Job has name %q and generateName %q, want generateName only, from the issue key", job.Name, job.GenerateName)
+	}
+	if got := job.Spec.Template.Labels["builds.theorem.dev/reachable"]; got != "true" {
+		t.Errorf("the doc's pod template has builds.theorem.dev/reachable %q, want \"true\": the egress gateway reaches only such pods", got)
+	}
+	requestsACPU := slices.ContainsFunc(job.Spec.Template.Spec.Containers, func(c corev1.Container) bool {
+		cpu, set := c.Resources.Requests[corev1.ResourceCPU]
+		return set && cpu.Cmp(resource.MustParse("1")) >= 0
+	})
+	if !requestsACPU {
+		t.Error("no container of the doc's Job requests at least one CPU, which the Job admission of builds requires")
+	}
+	password := ""
+	for _, container := range job.Spec.Template.Spec.Containers {
+		for _, env := range container.Env {
+			if env.Name == "POSTGRES_PASSWORD" {
+				password = env.Value
+			}
+		}
+	}
+	if len(password) != 32 || strings.Trim(password, "0123456789abcdef") != "" {
+		t.Errorf("the doc's Job has POSTGRES_PASSWORD %q, want 32 hexadecimal digits", password)
+	}
+	object, _, err = decode.Decode([]byte(read("manifest-2")), nil, nil)
+	if err != nil {
+		t.Fatalf("the doc's Service: %v", err)
+	}
+	service, ok := object.(*corev1.Service)
+	if !ok {
+		t.Fatalf("the doc's second manifest is a %T, want a Service", object)
+	}
+	wantOwners := []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: name, UID: uid}}
+	wantSelector := map[string]string{"batch.kubernetes.io/controller-uid": uid, "batch.kubernetes.io/job-name": name}
+	if service.Name != name || !reflect.DeepEqual(service.OwnerReferences, wantOwners) || !reflect.DeepEqual(service.Spec.Selector, wantSelector) {
+		t.Errorf("the doc's Service is %q owned by %+v selecting %v, want %q owned by %+v selecting %v",
+			service.Name, service.OwnerReferences, service.Spec.Selector, name, wantOwners, wantSelector)
+	}
+
+	job.Name, job.Namespace, job.UID = name, workloadNamespace, uid
+	service.Namespace = workloadNamespace
+	w, err := newWorkloads(testWorkloads(), fake.NewClientset(job, service), testProject, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	w.factory.Start(ctx.Done())
+	defer w.factory.Shutdown()
+	if !cache.WaitForCacheSync(ctx.Done(), w.synced...) {
+		t.Fatal("the Jobs and Services were not read")
+	}
+	rules, _, err := w.tcpRules(testIssue, maxRules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []substrate.Rule{{Kind: substrate.RuleTCP, Hostnames: []string{name + ".builds.svc.cluster.local"}, Ports: []int32{5432}}}; !reflect.DeepEqual(rules, want) {
+		t.Errorf("the daemon's tcp rules for the doc's Job and Service are %+v, want %+v", rules, want)
+	}
+}
+
+func TestTheRoleDocsKubeconfigSendsThePlaceholderTokenToTheClusterItNames(t *testing.T) {
+	t.Parallel()
+	block := roleDocBlocks(t)[0]
 
 	var mu sync.Mutex
 	var sent []string

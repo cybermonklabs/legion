@@ -31,8 +31,11 @@ const (
 	bindingLabel      = "legion.dev/actor-binding"
 	bindingSpaceLabel = "legion.dev/atespace"
 	jobUIDKey         = "batch.kubernetes.io/controller-uid"
+	jobNameKey        = "batch.kubernetes.io/job-name"
 	rbacGroup         = "rbac.authorization.k8s.io"
 	workloadPeriod    = 5 * time.Minute
+	workloadBound     = time.Minute
+	maxRulePorts      = 16
 )
 
 type workloads struct {
@@ -43,19 +46,23 @@ type workloads struct {
 	jobs     batchlisters.JobLister
 	services corelisters.ServiceLister
 	changed  chan struct{}
+	bound    time.Duration
 
 	mu      sync.Mutex
 	written map[string][]substrate.Rule
 }
 
-func newWorkloads(cfg *config.ActorWorkloads, client kubernetes.Interface, project string) (*workloads, error) {
+func newWorkloads(cfg *config.ActorWorkloads, client kubernetes.Interface, project string, bound time.Duration) (*workloads, error) {
 	factory := informers.NewSharedInformerFactoryWithOptions(client, 0, informers.WithNamespace(cfg.Namespace))
 	jobs, services := factory.Batch().V1().Jobs(), factory.Core().V1().Services()
 	w := &workloads{
 		cfg: cfg, client: client, factory: factory,
 		synced: []cache.InformerSynced{jobs.Informer().HasSynced, services.Informer().HasSynced},
 		jobs:   jobs.Lister(), services: services.Lister(),
-		changed: make(chan struct{}, 1), written: map[string][]substrate.Rule{},
+		changed: make(chan struct{}, 1), bound: bound, written: map[string][]substrate.Rule{},
+	}
+	if w.bound <= 0 {
+		w.bound = workloadBound
 	}
 	prefix := strings.ToLower(project) + "-"
 	touch := func(obj any) {
@@ -69,7 +76,14 @@ func newWorkloads(cfg *config.ActorWorkloads, client kubernetes.Interface, proje
 			}
 		}
 	}
-	if _, err := jobs.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{AddFunc: touch, DeleteFunc: touch}); err != nil {
+	replaced := func(old, updated any) {
+		before, err := meta.Accessor(old)
+		after, err2 := meta.Accessor(updated)
+		if err != nil || err2 != nil || before.GetUID() != after.GetUID() {
+			touch(updated)
+		}
+	}
+	if _, err := jobs.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{AddFunc: touch, DeleteFunc: touch, UpdateFunc: replaced}); err != nil {
 		return nil, fmt.Errorf("actor runtime: watch the Jobs of %s: %w", cfg.Namespace, err)
 	}
 	if _, err := services.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
@@ -88,35 +102,50 @@ func (w *workloads) binding(atespace, name string) *rbacv1.RoleBinding {
 	}
 }
 
+func (w *workloads) labelled(held *rbacv1.RoleBinding, atespace string) bool {
+	return held.Labels[bindingLabel] == "true" && held.Labels[bindingSpaceLabel] == atespace
+}
+
+func (w *workloads) owns(held *rbacv1.RoleBinding, atespace string) bool {
+	return w.labelled(held, atespace) && reflect.DeepEqual(held.Subjects, w.binding(atespace, held.Name).Subjects)
+}
+
 func (w *workloads) tcpRules(issue string, room int) (rules []substrate.Rule, left []string, err error) {
 	prefix := strings.ToLower(issue) + "-"
 	jobs, err := w.jobs.List(labels.Everything())
 	if err != nil {
 		return nil, nil, err
 	}
-	issueJobs := map[types.UID]bool{}
+	issueJobs := map[types.UID]string{}
 	for _, job := range jobs {
 		if strings.HasPrefix(job.Name, prefix) && job.UID != "" {
-			issueJobs[job.UID] = true
+			issueJobs[job.UID] = job.Name
 		}
 	}
 	services, err := w.services.List(labels.Everything())
 	if err != nil {
 		return nil, nil, err
 	}
+	var granted [][]substrate.Rule
 	for _, service := range services {
 		ports := tcpPorts(service)
-		if !strings.HasPrefix(service.Name, prefix) || !issueJobs[types.UID(service.Spec.Selector[jobUIDKey])] || len(ports) == 0 || !resolvesInCluster(service) {
+		job, ok := issueJobs[types.UID(service.Spec.Selector[jobUIDKey])]
+		if !ok || !strings.HasPrefix(service.Name, prefix) || service.Spec.Selector[jobNameKey] != job || len(ports) == 0 || !resolvesInCluster(service) {
 			continue
 		}
-		rules = append(rules, substrate.Rule{Kind: substrate.RuleTCP, Hostnames: []string{w.cfg.ServiceHost(service.Name)}, Ports: ports})
-	}
-	slices.SortFunc(rules, func(a, b substrate.Rule) int { return strings.Compare(a.Hostnames[0], b.Hostnames[0]) })
-	if room = max(room, 0); len(rules) > room {
-		for _, rule := range rules[room:] {
-			left = append(left, rule.Hostnames[0])
+		var group []substrate.Rule
+		for chunk := range slices.Chunk(ports, maxRulePorts) {
+			group = append(group, substrate.Rule{Kind: substrate.RuleTCP, Hostnames: []string{w.cfg.ServiceHost(service.Name)}, Ports: chunk})
 		}
-		rules = rules[:room]
+		granted = append(granted, group)
+	}
+	slices.SortFunc(granted, func(a, b []substrate.Rule) int { return strings.Compare(a[0].Hostnames[0], b[0].Hostnames[0]) })
+	for _, group := range granted {
+		if len(rules)+len(group) > room {
+			left = append(left, group[0].Hostnames[0])
+			continue
+		}
+		rules = append(rules, group...)
 	}
 	return rules, left, nil
 }
@@ -170,7 +199,7 @@ func (r *Runtime) rulesOf(owner Owner) ([]substrate.Rule, error) {
 
 func (r *Runtime) writePolicy(ctx context.Context, owner Owner, onlyChanged bool) error {
 	defer r.lock("policy " + owner.Name)()
-	if r.workloads != nil && !cache.WaitForCacheSync(ctx.Done(), r.workloads.synced...) {
+	if owner.Kind == OwnerIssue && r.workloads != nil && !cache.WaitForCacheSync(ctx.Done(), r.workloads.synced...) {
 		return fmt.Errorf("the Jobs and Services of %s are not read yet: %w", r.workloads.cfg.Namespace, context.Cause(ctx))
 	}
 	rules, err := r.rulesOf(owner)
@@ -210,7 +239,11 @@ func (r *Runtime) bindActor(ctx context.Context, owner Owner) error {
 	if err != nil {
 		return err
 	}
-	if reflect.DeepEqual(held.RoleRef, want.RoleRef) && reflect.DeepEqual(held.Subjects, want.Subjects) {
+	if !r.workloads.labelled(held, owner.Atespace) {
+		return fmt.Errorf("the RoleBinding %s/%s is not the daemon's: it lacks the labels %s=true and %s=%s, so the daemon leaves it and writes none for the actor",
+			held.Namespace, held.Name, bindingLabel, bindingSpaceLabel, owner.Atespace)
+	}
+	if r.workloads.owns(held, owner.Atespace) && reflect.DeepEqual(held.RoleRef, want.RoleRef) {
 		return nil
 	}
 	r.log.Warn("actor runtime: an actor's RoleBinding grants another Role or subject; the daemon writes it again",
@@ -230,7 +263,20 @@ func (r *Runtime) unbindActor(ctx context.Context, owner Owner) error {
 	r.workloads.mu.Lock()
 	delete(r.workloads.written, owner.Name)
 	r.workloads.mu.Unlock()
-	err := r.workloads.client.RbacV1().RoleBindings(r.workloads.cfg.Namespace).Delete(ctx, owner.Name, metav1.DeleteOptions{})
+	bindings := r.workloads.client.RbacV1().RoleBindings(r.workloads.cfg.Namespace)
+	held, err := bindings.Get(ctx, owner.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read the RoleBinding of actor %s: %w", owner.Name, err)
+	}
+	if !r.workloads.owns(held, owner.Atespace) {
+		r.log.Warn("actor runtime: the RoleBinding named for a deleted actor is not the daemon's grant to it, so the daemon leaves it",
+			"actor", owner.Name, "labels", held.Labels, "role", held.RoleRef.Name, "subjects", held.Subjects)
+		return nil
+	}
+	err = bindings.Delete(ctx, owner.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &held.UID}})
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete the RoleBinding of actor %s: %w", owner.Name, err)
 	}
@@ -239,10 +285,11 @@ func (r *Runtime) unbindActor(ctx context.Context, owner Owner) error {
 
 // RunWorkloads watches the Jobs and Services of runtime.actors.workloads.namespace until ctx ends.
 // When a Job or Service of an issue changes, it writes the egress policy of each live issue actor
-// whose tcp rules changed: one rule for each Service of the issue whose selector names the UID of
-// a Job of the issue. At its start and every five minutes it also writes each changed policy, and
-// deletes each of the daemon's RoleBindings whose actor has no live owner record. It returns at
-// once when the block is not set.
+// whose tcp rules changed, each write on its own and bounded: for each Service of the issue whose
+// selector names the UID and the name of a Job of the issue, tcp rules of at most 16 ports each. At
+// its start and every five minutes it also writes each changed policy, deletes each of the daemon's
+// RoleBindings whose actor has no live owner record or is being deleted, and writes the RoleBinding
+// of each live issue actor that has none. It returns at once when the block is not set.
 func (r *Runtime) RunWorkloads(ctx context.Context) error {
 	w := r.workloads
 	if w == nil {
@@ -258,7 +305,9 @@ func (r *Runtime) RunWorkloads(ctx context.Context) error {
 	sweep := true
 	for {
 		if sweep {
-			r.sweepBindings(ctx)
+			bounded, cancel := context.WithTimeout(ctx, w.bound)
+			r.sweepBindings(bounded)
+			cancel()
 		}
 		r.refreshPolicies(ctx)
 		select {
@@ -278,16 +327,22 @@ func (r *Runtime) refreshPolicies(ctx context.Context) {
 		r.log.Warn("actor runtime: read the owner records for the tcp rules of their workloads", "error", err)
 		return
 	}
+	var writes sync.WaitGroup
 	for _, owner := range owners {
 		if owner.Kind != OwnerIssue || owner.UID == "" || owner.Deleting() {
 			continue
 		}
-		err := r.writePolicy(ctx, owner, true)
-		if err != nil && !errors.Is(err, substrate.ErrGone) && !errors.Is(err, substrate.ErrChanged) && ctx.Err() == nil {
-			r.log.Warn("actor runtime: write the egress policy of an issue actor after its workloads changed",
-				"issue", owner.Key, "actor", owner.Name, "error", err)
-		}
+		writes.Go(func() {
+			bounded, cancel := context.WithTimeout(ctx, r.workloads.bound)
+			defer cancel()
+			err := r.writePolicy(bounded, owner, true)
+			if err != nil && !errors.Is(err, substrate.ErrGone) && !errors.Is(err, substrate.ErrChanged) && ctx.Err() == nil {
+				r.log.Warn("actor runtime: write the egress policy of an issue actor after its workloads changed",
+					"issue", owner.Key, "actor", owner.Name, "error", err)
+			}
+		})
 	}
+	writes.Wait()
 }
 
 func (r *Runtime) sweepBindings(ctx context.Context) {
@@ -304,15 +359,16 @@ func (r *Runtime) sweepBindings(ctx context.Context) {
 		r.log.Warn("actor runtime: read the owner records for the sweep of actor RoleBindings", "error", err)
 		return
 	}
-	live := map[string]bool{}
+	live := map[string]Owner{}
 	for _, owner := range owners {
-		if owner.Kind == OwnerIssue {
-			live[owner.Name] = true
+		if owner.Kind == OwnerIssue && !owner.Deleting() {
+			live[owner.Name] = owner
 		}
 	}
+	listed := map[string]bool{}
 	for _, held := range list.Items {
-		own := len(held.Subjects) == 1 && held.Subjects[0].Kind == rbacv1.UserKind && held.Subjects[0].Name == w.cfg.ActorUser(r.atespace, held.Name)
-		if live[held.Name] || !own {
+		listed[held.Name] = true
+		if _, ok := live[held.Name]; ok || !w.owns(&held, r.atespace) {
 			continue
 		}
 		err := bindings.Delete(ctx, held.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &held.UID}})
@@ -322,4 +378,28 @@ func (r *Runtime) sweepBindings(ctx context.Context) {
 		}
 		r.log.Info("actor runtime: deleted the RoleBinding of an actor with no live owner record", "binding", held.Name)
 	}
+	for name, owner := range live {
+		if owner.UID != "" && !listed[name] {
+			r.restoreBinding(ctx, owner)
+		}
+	}
+}
+
+func (r *Runtime) restoreBinding(ctx context.Context, owner Owner) {
+	unlock, ok := r.tryLock(owner.Key)
+	if !ok {
+		return
+	}
+	defer unlock()
+	current, ok, err := r.owners.Live(ctx, owner.Kind, owner.Key)
+	if err != nil || !ok || current.Name != owner.Name || current.Deleting() {
+		return
+	}
+	bounded, cancel := context.WithTimeout(ctx, r.workloads.bound)
+	defer cancel()
+	if err := r.bindActor(bounded, current); err != nil {
+		r.log.Warn("actor runtime: write the missing RoleBinding of a live issue actor", "issue", owner.Key, "actor", owner.Name, "error", err)
+		return
+	}
+	r.log.Info("actor runtime: wrote the missing RoleBinding of a live issue actor", "issue", owner.Key, "actor", owner.Name)
 }
