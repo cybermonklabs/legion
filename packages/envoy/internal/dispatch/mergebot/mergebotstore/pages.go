@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 )
 
@@ -16,10 +15,7 @@ import (
 // with the address of the next page and the number of all the day's stagings. The page's order reads the
 // time that puts a staging on the day as day.at.
 func (s Reader) StagingPage(ctx context.Context, repo string, day time.Time, byEnd bool, page resource.PlacePage) (stagings []mergebot.Staging, next *string, total int, err error) {
-	at, column := func(staging mergebot.Staging) time.Time { return staging.StartedAt }, stagingDayColumn(byEnd)
-	if byEnd {
-		at = func(staging mergebot.Staging) time.Time { return staging.EndedAt }
-	}
+	column := stagingDayColumn(byEnd)
 	start, end := dayBounds(day)
 	return resource.Read(ctx, s.q, page, resource.Rows[mergebot.Staging]{
 		Select:    stagingHistoryColumns,
@@ -28,9 +24,6 @@ func (s Reader) StagingPage(ctx context.Context, repo string, day time.Time, byE
 		Scan: func(row pgx.CollectableRow) (mergebot.Staging, error) {
 			read, err := scanStaging(row)
 			return read.staging, err
-		},
-		Place: func(staging mergebot.Staging) keyset.Place {
-			return keyset.Place{keyset.IntegerValue(at(staging).UnixMicro()), keyset.UUIDValue(staging.ID)}
 		},
 	})
 }
@@ -58,9 +51,6 @@ func (s Reader) GroupPage(ctx context.Context, repo string, day time.Time, page 
 		From:      `from merge_bot_groups where repo = $1 and pass_at >= $2 and pass_at < $3`,
 		Arguments: []any{repo, start, end},
 		Scan:      scanGroup,
-		Place: func(group mergebot.Group) keyset.Place {
-			return keyset.Place{keyset.IntegerValue(group.Judgement), keyset.IntegerValue(group.PassAt.UnixMicro()), keyset.UUIDValue(group.ID)}
-		},
 	})
 }
 
@@ -90,9 +80,6 @@ func (s Reader) JournalPage(ctx context.Context, repo string, day time.Time, pag
 		From:      `from merge_bot_merges where ` + journalDay,
 		Arguments: []any{repo, start, end},
 		Scan:      scanMerge,
-		Place: func(merge mergebot.MergeAction) keyset.Place {
-			return keyset.Place{keyset.IntegerValue(merge.IntendedAt.UnixMicro()), keyset.IntegerValue(merge.ID)}
-		},
 	})
 }
 

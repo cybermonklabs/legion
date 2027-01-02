@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -35,7 +34,6 @@ func IssueChangeOperations(server func() *core.Server) []routing.Binding {
 type visibleDay[T any] struct {
 	selected, from, order string
 	scan                  pgx.RowToFunc[T]
-	place                 func(T) keyset.Place
 }
 
 func listVisibleDay[T any](ctx context.Context, s *core.Server, in *issuechanges.DayInput, paging resource.Paging, changes visibleDay[T]) (list dispatchwire.List[T], err error) {
@@ -53,7 +51,7 @@ func listVisibleDay[T any](ctx context.Context, s *core.Server, in *issuechanges
 	}
 	err = s.InCallerSnapshot(ctx, caller, func(ctx context.Context, tx pgx.Tx, viewer model.Viewer) (err error) {
 		list.Items, list.Next, list.Total, err = resource.Read(ctx, tx, page, resource.Rows[T]{
-			Select: changes.selected, From: changes.from, Arguments: visibleDayArguments(day, viewer), Scan: changes.scan, Place: changes.place,
+			Select: changes.selected, From: changes.from, Arguments: visibleDayArguments(day, viewer), Scan: changes.scan,
 		})
 		return err
 	})

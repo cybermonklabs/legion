@@ -128,13 +128,22 @@ func (list *things) serve(order keyset.Order) {
 }
 
 func (list *things) read(ctx context.Context, page resource.PlacePage, reader string) (answer dispatchwire.List[thing], err error) {
-	const ofCaller = `(reader in ('', $1) or $2)`
+	const ofCaller = `from things where (reader in ('', $1) or $2)`
+	if list.fault == "" {
+		err = list.database.Pool.InSnapshot(ctx, func(tx pgx.Tx) (err error) {
+			answer.Items, answer.Next, answer.Total, err = resource.Read(ctx, tx, page, resource.Rows[thing]{
+				Select: `select name, made, seen`, From: ofCaller, Arguments: []any{reader, false}, Scan: pgx.RowToStructByPos[thing],
+			})
+			return err
+		})
+		return answer, err
+	}
 	behind, place := page.Behind(4)
-	statement := `select name, made, seen, reader from things where ` + ofCaller + ` and ` + behind + ` order by ` + page.Order.Terms() + ` limit $3`
+	statement := `select name, made, seen, reader ` + ofCaller + ` and ` + behind + ` order by ` + page.Order.Terms() + ` limit $3`
 	inGo := list.fault == leavesOutBeforeCut || list.fault == leavesOutAfterCut
 	var rows []thing
 	err = list.database.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `select count(*) from things where `+ofCaller, reader, list.fault == countsAll).Scan(&answer.Total); err != nil {
+		if err := tx.QueryRow(ctx, `select count(*) `+ofCaller, reader, list.fault == countsAll).Scan(&answer.Total); err != nil {
 			return err
 		}
 		found, err := tx.Query(ctx, statement, slices.Concat([]any{reader, inGo, page.Fetch()}, place)...)

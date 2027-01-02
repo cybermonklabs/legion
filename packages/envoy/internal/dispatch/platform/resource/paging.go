@@ -1,6 +1,7 @@
 // Package resource holds what the operations of Dispatch's lists share: how a list names its next page. An
-// input embeds a TokenPage, the handler opens it with the list's Paging, and the answer embeds a
-// dispatchwire.List. The operation is registered with Huma as any other.
+// input embeds a TokenPage, the handler opens it with the list's Paging and reads it with Read, and the answer
+// embeds a dispatchwire.List. A list whose rows Go sorts is cut with keyset.Sort instead. The operation is
+// registered with Huma as any other.
 package resource
 
 import (
@@ -54,9 +55,9 @@ type TokenPage struct {
 	PageToken string `query:"page_token" doc:"The place of this page. The next of the page before it holds it: send that address as it stands."`
 }
 
-// PlacePage is one page of a list, and the order that the list is read in. The list's query reads the Fetch
-// rows Behind the page's place, and keyset.Cut gives those that the page answers and the address of the next
-// one. The query leaves out each row that is not in the caller's list, here and for total, so each page but the
+// PlacePage is one page of a list, and the order that the list is read in. The list's query, as Read writes it,
+// reads the Fetch rows Behind the page's place, and keyset.Cut gives those that the page answers and the address
+// of the next one. The query leaves out each row that is not in the caller's list, here and for total, so each page but the
 // last holds as many rows as its limit. Where SQL cannot say which rows those are, Go leaves them out of the
 // whole list, and keyset.Sort cuts it.
 type PlacePage struct {

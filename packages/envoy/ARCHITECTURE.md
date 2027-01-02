@@ -1683,7 +1683,7 @@ The six share one module, which pins their dependency versions, and one image; t
   `POST /api/internal/rum/forward` alone is no row: `internal/dispatch/routes/mounted_paths.go` mounts it, as it mounts its public address, since no caller rule of a row answers an agent's token with the forward's `401 NO_IDENTITY`.
   `internal/dispatch/api/internal_mounts.go` states its programs, its callers and its refusals, from which the document describes it.
   The same handler stands at each address of a row, so the caller rule, the sight class, the project, the Legion fence, the request key, the types and the refusals are one.
-  An operation can answer at `/api/internal` what a row answers under `/api/v2`, as those of `dispatchops/mergebot` do for the merge bot's stagings and its shadow report: it states its own rule, types and refusals, and both handlers call the same functions for what the answer holds.
+  An operation can answer at `/api/internal` what a row answers under `/api/v2`, as those of `dispatchops/mergebot` do for the merge bot's stagings, groups, journal, target reports and shadow report and for the merge window's decisions: it states its own rule, types and refusals, and both handlers call the same functions for what the answer holds.
   A call that takes or refuses more than the public one is a row of its own: the read of one report also takes the receipt `latest`, and answers it with `RUN_HAS_NO_REPORT` where the run has no report.
   The internal address can have another method and other words than the row, and a rule that finds a route by its method or its path asks `ApiRoute.RowAddress`, which is the same at each address.
   One rule compares the public address instead: whoever removed a document gets its kept answer again at `DELETE /api/v2/artifacts/{id}` alone (`ownRemovalFirst`), so that row takes no internal address while the rule stands so.
@@ -2582,7 +2582,7 @@ The six share one module, which pins their dependency versions, and one image; t
   An address with cases states none: each case is paged in the orders of its own entry.
   The server opens the page that the query names in such an order before the handler runs, whether its decoder or Huma read the query, and refuses a `page_token` of another list or other filters (`OpenPage` in `internal/dispatch/api/core`).
   A list of an operation takes that page in its handler (`internal/dispatch/platform/resource`).
-  The list's statement takes its `ORDER BY` and the condition of the rows behind a place from the same order (`internal/dispatch/platform/keyset`), so that the two cannot differ.
+  The list's statement takes its `ORDER BY`, the condition of the rows behind a place and the place of each row from the same order (`internal/dispatch/platform/keyset`), so that the three cannot differ.
   `OwnPage` on the row names the queries whose page the list reads itself: an issue list's `changed_after`, and the token of a continued list.
 
 - A strategic priority belongs to no project, so every full member reads each one, and a limited member, who reads only what their projects hold, reads none.
