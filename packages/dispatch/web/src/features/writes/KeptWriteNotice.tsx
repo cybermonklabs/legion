@@ -3,7 +3,6 @@ import type { ComponentProps, ComponentPropsWithoutRef, ReactNode } from "react"
 
 import { armHeldClick } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
 import { PagePalette } from "../../components/tooltips";
 import { DISCARD_LABEL } from "./write-words";
 
@@ -26,38 +25,35 @@ export function KeptWriteNotice({
   readonly refusal?: string | null;
   readonly retrying?: boolean;
 }): ReactNode {
-  const row = `${className === undefined ? "" : `${className} `}flex flex-wrap items-center gap-3`;
-  const note = { alert, message, onRetry, refusal, retrying };
-  if (compact) {
-    return (
-      <div className={`${row} min-w-0`} {...line}>
-        <QueryError compact {...note}>
-          <RefusableButton
-            className="text-sm underline"
-            look="chip-remove"
-            onPress={onDiscard}
-            refusal={null}
-          >
-            {DISCARD_LABEL}
-          </RefusableButton>
-        </QueryError>
-      </div>
-    );
-  }
+  const discard = (
+    <PagePalette>
+      <Button
+        onClick={(event) => {
+          armHeldClick(event);
+          onDiscard();
+        }}
+        variant={compact ? "link" : "secondary-compact"}
+      >
+        {DISCARD_LABEL}
+      </Button>
+    </PagePalette>
+  );
   return (
-    <div className={row} {...line}>
-      <QueryError {...note} />
-      <PagePalette>
-        <Button
-          onClick={(event) => {
-            armHeldClick(event);
-            onDiscard();
-          }}
-          variant="secondary-compact"
-        >
-          {DISCARD_LABEL}
-        </Button>
-      </PagePalette>
+    <div
+      className={`${className === undefined ? "" : `${className} `}flex flex-wrap items-center gap-3 ${compact ? "min-w-0" : ""}`}
+      {...line}
+    >
+      <QueryError
+        alert={alert}
+        compact={compact}
+        message={message}
+        onRetry={onRetry}
+        refused={refusal ?? undefined}
+        retrying={retrying}
+      >
+        {compact ? discard : null}
+      </QueryError>
+      {compact ? null : discard}
     </div>
   );
 }

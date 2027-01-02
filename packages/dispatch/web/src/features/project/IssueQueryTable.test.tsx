@@ -3,7 +3,7 @@ import type { DispatchEvent } from "@legion/contracts";
 import { createProofEditor, type ProofEditorHandle } from "@legion/proof-editor";
 import { TextSelection, Y } from "@legion/proof-editor/testing";
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
@@ -15,7 +15,7 @@ import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
-import { api, NetworkError } from "../../api/client";
+import { ApiError, api, NetworkError } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { documentIssueQuery } from "../../api/issue-query";
 import { liveSocketFor } from "../../api/live-socket";
@@ -146,6 +146,54 @@ function appendLine(editor: ProofEditorHandle, source: string): void {
   const { doc, schema, tr } = view.state;
   view.dispatch(tr.insert(doc.content.size, schema.node("paragraph", null, schema.text(source))));
 }
+
+test.each([
+  { offers: false, status: 403 },
+  { offers: true, status: 503 },
+])(
+  "issues of a query that Dispatch answers with $status offer Retry: $offers",
+  async ({ offers, status }) => {
+    const get = answerIssues(() => {
+      throw new ApiError(status, { code: "TEST", error: "no" });
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const mounted = mountDocument(client, () => drawTable("status=todo"));
+    try {
+      expect(await screen.findByRole("alert")).toHaveTextContent("Could not load issues.");
+      expect(screen.queryAllByRole("button", { name: "Retry loading issues" })).toHaveLength(
+        offers ? 1 : 0
+      );
+    } finally {
+      mounted.stop();
+      get.mockRestore();
+    }
+  }
+);
+
+test("issues refused in the background while the focus stands on their Retry leave the focus in the table", async () => {
+  let status = 503;
+  const get = answerIssues(() => {
+    throw new ApiError(status, { code: "TEST", error: "no" });
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const mounted = mountDocument(client, () => drawTable("status=todo"));
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    const retry = await screen.findByRole("button", { name: "Retry loading issues" });
+    act(() => retry.focus());
+    status = 403;
+    await act(() => client.refetchQueries({ type: "active" }));
+    expect(retry).not.toBeInTheDocument();
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+    expect(screen.getByRole("region", { name: "Issues" })).toContainElement(
+      document.activeElement as HTMLElement
+    );
+  } finally {
+    stopFocusFixup();
+    mounted.stop();
+    get.mockRestore();
+  }
+});
 
 for (const owner of ["editor", "Markdown reader"] as const) {
   test(`a document query waits for typing to settle and keeps the untouched table in the ${owner}`, async () => {

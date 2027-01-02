@@ -13,6 +13,7 @@ import { AGENT_LIST_REFILLING, ApiError, NetworkError, notOfferedYetError } from
 import { readFailed } from "../api/page-error";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { DetailsErrorLine } from "../features/issue-page/details-error";
+import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { FRAME_WAIT_MS } from "./after-components";
 import { ACTION_BOUND_MS, pressArmed } from "./focus-place";
 import { QueryError } from "./QueryError";
@@ -595,4 +596,53 @@ test("Retry hands the focus on when the read it sent is refused", async () => {
     stopFocusFixup();
     client.clear();
   }
+});
+
+test.each([
+  ["the app", "app", "text-danger", "line"],
+  ["the new issue page", "page", "text-page-failed", "words"],
+] as const)(
+  "on %s the line has one alert, its own colour and the shared text button",
+  (_, surface, colour, speaks) => {
+    const line = <QueryError message="Not read." onRetry={() => undefined} />;
+    const view = render(surface === "page" ? <NoTooltips>{line}</NoTooltips> : line);
+    const retry = screen.getByRole("button", { name: "Retry" });
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveClass(colour);
+    expect(alert.contains(retry)).toBe(speaks === "line");
+    expect(screen.getByText("Not read.").closest("[role=alert]")).toBe(alert);
+    expect(retry).toHaveAttribute("data-design-focus");
+    expect(retry.getAttribute("data-palette")).toBe(surface === "page" ? "page" : null);
+    expect(retry.className).not.toMatch(/\bborder\b/);
+    view.unmount();
+  }
+);
+
+test("on the new issue page a failure of its own number is said again, and Retry stays the same button", () => {
+  const line = (failure: number) => (
+    <NoTooltips>
+      <QueryError failure={failure} message="Not read." onRetry={() => undefined} />
+    </NoTooltips>
+  );
+  const view = render(line(1));
+  const [words, retry] = [screen.getByRole("alert"), screen.getByRole("button")];
+  view.rerender(line(1));
+  expect(screen.getByRole("alert")).toBe(words);
+  view.rerender(line(2));
+  expect(screen.getByRole("alert")).not.toBe(words);
+  expect(screen.getByRole("button")).toBe(retry);
+  view.unmount();
+});
+
+test("a Retry that a caller holds back says why and sends nothing", async () => {
+  let sent = 0;
+  const view = render(
+    <QueryError message="Not saved." onRetry={() => (sent += 1)} refused="Another save is out." />
+  );
+  const retry = screen.getByRole("button", { name: "Retry" });
+  expect(retry).toHaveAttribute("aria-disabled", "true");
+  expect(retry).toHaveAccessibleDescription("Another save is out.");
+  await userEvent.setup().click(retry);
+  expect(sent).toBe(0);
+  view.unmount();
 });

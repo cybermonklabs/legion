@@ -844,6 +844,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             besideTree={documentsDrawn.treeShown}
             commentId={commentId}
             highlightTerm={highlightTerm}
+            ItemMatches={ItemMatchList}
             isClosed={isClosed}
             issueKey={issueKey}
             onToolbarChange={handleSpecToolbarChange}
@@ -966,6 +967,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             firstTextTiming={PANEL_CONTENT}
             onFirstText={setRouteDocumentHasWords}
             highlightTerm={highlightTerm}
+            ItemMatches={ItemMatchList}
             isClosed={isClosed}
             onToolbarChange={handleArtifactToolbarChange}
             owner={{ key: issueKey, kind: "issue" }}

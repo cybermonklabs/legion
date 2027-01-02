@@ -191,7 +191,7 @@ test.each([
   ["a list that had loaded", 2],
   ["a list whose first read got no answer", 1],
 ] as const)(
-  "Retry earlier results of %s says that it loads them, held, while the one read it sends is out, and says Retry again once that read gets no answer",
+  "Retry earlier results of %s says that it is busy, held, while the one read it sends is out, and says Retry again once that read gets no answer",
   async (_list, rows) => {
     const newest = result();
     const older = result({ created_at: "2026-10-19T10:00:00Z", id: "older-result" });
@@ -222,7 +222,7 @@ test.each([
     getIssueResults.mockReturnValue(answer.promise);
     const sent = getIssueResults.mock.calls.length;
     await pressHeld(user, control, {
-      busy: { words: "Loading earlier results…" },
+      busy: { name: "Retrying… earlier results", words: "Retrying…" },
       name: "Retry earlier results",
       sent: () => getIssueResults.mock.calls.length - sent,
     });
@@ -230,10 +230,42 @@ test.each([
 
     await act(async () => answer.reject(unread()));
     expect(control).not.toHaveAttribute("aria-disabled");
-    expectWords(control, { words: "Retry earlier results" });
+    expectWords(control, { name: "Retry earlier results", words: "Retry" });
   }
 );
 
+test.each([
+  { offers: false, status: 403 },
+  { offers: true, status: 503 },
+])(
+  "earlier results that Dispatch answers with $status offer Retry: $offers",
+  async ({ offers, status }) => {
+    const newest = result({ observed: "Newest evidence" });
+    const older = result({ id: "older-result", observed: "Older evidence" });
+    const { getIssueResults, view } = renderTab(
+      verification,
+      [{ ...check("c1", [newest]), result_count: 2 }],
+      [check("c1", [newest, older])]
+    );
+    restore = () => {
+      getIssueResults.mockRestore();
+      view.unmount();
+    };
+    const user = userEvent.setup();
+    const disclosure = await screen.findByRole("button", { name: "Show 1 earlier result" });
+    getIssueResults.mockRejectedValueOnce(new ApiError(status, { code: "TEST", error: "no" }));
+    await user.click(disclosure);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not load the earlier results."
+    );
+    const retry = screen.queryByRole("button", { name: "Retry earlier results" });
+    expect(retry === null).toBe(!offers);
+    if (retry === null) return;
+    await user.click(retry);
+    expect(await screen.findByText("Older evidence")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  }
+);
 test("an opened list of earlier results shows that CI can be read again, without an event", () =>
   inABrowser(() =>
     onFakeClock(async () => {

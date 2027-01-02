@@ -4,11 +4,10 @@ import { useQuery } from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { RETRYING } from "../../components/QueryError";
+import { QueryError, type QueryErrorProps } from "../../components/QueryError";
 import { HandingShowMore, ListMoreControl, type ListMoreValue } from "../../components/ShowMore";
-import { type ButtonRead, useReadButton } from "../../hooks/read-button";
+import { type ButtonRead, ownRead } from "../../hooks/read-button";
 import { pageRowAct } from "../../theme/classes";
 import {
   borderDefault,
@@ -325,19 +324,25 @@ type ListFooter =
     }
   | {
       readonly kind: "retry";
+      readonly error: unknown;
       readonly held: boolean;
       readonly onRetry: () => void;
       readonly retryRef: Ref<HTMLButtonElement>;
     };
 
-function Unavailable({ children, page }: { children: ReactNode; page: boolean }): ReactNode {
+function Unavailable({
+  page,
+  ...retry
+}: Pick<QueryErrorProps, "error" | "onRetry" | "reads" | "retryRef"> & {
+  page: boolean;
+}): ReactNode {
   return (
-    <p
-      className={`flex flex-wrap items-center gap-2 text-sm ${LIST_TOKENS[page ? "page" : "app"].line}`}
-    >
-      <span>Referenced by unavailable.</span>
-      {children}
-    </p>
+    <QueryError
+      {...retry}
+      alert={false}
+      message="Referenced by unavailable."
+      tone={LIST_TOKENS[page ? "page" : "app"].line}
+    />
   );
 }
 
@@ -353,23 +358,13 @@ function ListFooterControl({ footer, page }: { footer: ListFooter; page: boolean
     );
   }
   return (
-    <Unavailable page={page}>
-      <Button
-        data-acts-at-once={undefined}
-        onClick={(event) => {
-          armHeldClick(event);
-          footer.onRetry();
-        }}
-        pending={footer.held}
-        presentation="retry"
-        ref={footer.retryRef}
-        surface={page ? "page" : "app"}
-        type="button"
-        variant="inline"
-      >
-        {footer.held ? RETRYING : "Retry"}
-      </Button>
-    </Unavailable>
+    <Unavailable
+      error={footer.error}
+      onRetry={footer.onRetry}
+      page={page}
+      reads={[ownRead(footer.held, footer.error)]}
+      retryRef={footer.retryRef}
+    />
   );
 }
 
@@ -429,12 +424,6 @@ export function ListDrawing({
       if (retried !== undefined && !answered) retried.current = false;
     });
   };
-  const again = useReadButton({
-    reads: unavailable === undefined ? [] : [unavailable],
-    ref: retryRef,
-    start: pressRetry,
-    words: { busy: RETRYING, idle: "Retry" },
-  });
   const focus = useReadAgainFocus({
     attribute: "data-reference-row",
     holder: list,
@@ -457,17 +446,13 @@ export function ListDrawing({
       ) : null}
       {loading ? <p className={`text-sm ${tokens.line}`}>Loading references…</p> : null}
       {unavailable === undefined ? null : (
-        <Unavailable page={page}>
-          <Button
-            {...again.props}
-            pending={again.out}
-            presentation="retry"
-            surface={page ? "page" : "app"}
-            variant="inline"
-          >
-            {again.label}
-          </Button>
-        </Unavailable>
+        <Unavailable
+          error={unavailable.error}
+          onRetry={pressRetry}
+          page={page}
+          reads={[unavailable]}
+          retryRef={retryRef}
+        />
       )}
       {empty ? <p className={`text-sm ${tokens.line}`}>Nothing references this yet.</p> : null}
       {groups.length === 0 ? null : (

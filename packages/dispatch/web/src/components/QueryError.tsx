@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import {
   type ReactNode,
   type Ref,
@@ -22,24 +23,30 @@ import {
   useReadButton,
 } from "../hooks/read-button";
 import { useLastError } from "../hooks/useLastError";
-import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
+import { pageFailedText } from "../theme/classes";
+import { dangerText, pageQuietText, textSecondaryOnSurface } from "../theme/shell-classes";
 import { errorGoes } from "./focus-place";
-import { useRefusal } from "./RefusableButton";
+import { PagePalette, usePageWords } from "./tooltips";
 
 export interface QueryErrorProps {
   alert?: boolean;
+  callerMovesFocus?: boolean;
   children?: ReactNode;
   compact?: boolean;
   error?: unknown;
-  errorControl?: RefCallback<HTMLElement>;
+  errorControl?: RefCallback<HTMLElement> | undefined;
+  failure?: number | undefined;
+  keepsRetry?: boolean;
+  landing?: Parameters<typeof useReadButton>[0]["landing"];
   message: string;
-  onRetry?: () => void;
-  reads?: readonly ButtonRead[];
+  onRetry?: (() => unknown) | undefined;
+  reads?: readonly ButtonRead[] | undefined;
+  refused?: string | undefined;
   retryLabel?: string;
-  retryWhat?: string;
+  retryName?: string | undefined;
+  retryRef?: Ref<HTMLButtonElement> | undefined;
+  retryWhat?: string | undefined;
   retrying?: boolean;
-  refusal?: string | null;
-  retryRef?: Ref<HTMLButtonElement>;
   tone?: string;
 }
 
@@ -55,85 +62,102 @@ export const RETRYING = "Retrying…";
 
 export function QueryError({
   alert = true,
+  callerMovesFocus = false,
   children,
   compact = false,
   error,
   errorControl,
+  failure,
+  keepsRetry = false,
+  landing,
   message,
   onRetry,
   reads,
-  refusal = null,
+  refused,
   retryLabel = "Retry",
+  retryName,
   retryRef,
   retryWhat,
   retrying = false,
-  tone = dangerText,
+  tone,
 }: QueryErrorProps): ReactNode {
   const refilling = isAgentListRefilling(useLastError(error));
-  const { props: reason, words } = useRefusal(refusal);
   const sent = reads ?? [ownRead(retrying)];
   const own = sent.some((read) => read.error === error) ? undefined : error;
   const errors = [own, ...sent.map(lastErrorOf)].filter((each) => each != null);
   const helps = canReadAgain(errorWorthRetry(errors));
   const [helped, setHelped] = useState(helps);
   if (helped !== helps && !sent.some(readOut)) setHelped(helps);
-  const offersRetry = onRetry !== undefined && helped;
+  const offersRetry = onRetry !== undefined && (helped || keepsRetry);
   const line = useRef<HTMLDivElement>(null);
   const withheld = useRef(false);
   withheld.current = !helped;
   const retry = useReadButton({
-    held: refusal !== null,
+    held: refused !== undefined,
+    landing,
     reads: sent,
     ref: (control) => {
       if (control === null) return undefined;
       const detachRetry = attach(retryRef, control);
       const detachError = attach(errorControl, control);
       return () => {
-        if (withheld.current) errorGoes(control, line.current);
-        else if (reads !== undefined) errorGoes(control);
+        if (!callerMovesFocus) {
+          if (withheld.current) errorGoes(control, line.current);
+          else if (reads !== undefined) errorGoes(control);
+        }
         detachRetry();
         detachError();
       };
     },
-    start: () => onRetry?.(),
+    start: () => void onRetry?.(),
     words: { busy: RETRYING, idle: retryLabel, onlyPressed: reads === undefined },
   });
   useLayoutEffect(
     () => (offersRetry || line.current === null ? undefined : attach(errorControl, line.current)),
     [errorControl, offersRetry]
   );
+  const words = usePageWords();
+  const onPage = words !== null;
+  const role = refilling || !alert ? undefined : "alert";
+  const quiet = onPage ? pageQuietText : textSecondaryOnSurface;
+  const ink = refilling ? quiet : (tone ?? (onPage ? pageFailedText : dangerText));
+  const busy = retry.label === RETRYING;
+  const name = retryWhat === undefined ? retryName : `Retry loading ${retryWhat}`;
   return (
     <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${compact ? "min-w-0" : ""} ${refilling ? textSecondaryOnSurface : tone}`}
+      className={`flex flex-wrap items-center gap-3 text-sm ${compact ? "min-w-0" : ""} ${onPage ? "" : ink}`}
       ref={line}
-      role={refilling || !alert ? undefined : "alert"}
+      role={onPage ? undefined : role}
     >
-      {}
       {refilling ? (
-        <AgentListRefilling />
+        <AgentListRefilling className={onPage ? ink : undefined} />
       ) : (
-        <p className={`wrap-anywhere whitespace-pre-line ${compact ? "min-w-0" : ""}`}>{message}</p>
+        <p
+          className={`wrap-anywhere whitespace-pre-line ${compact ? "min-w-0" : ""} ${onPage ? ink : ""}`}
+          key={failure}
+          role={onPage ? role : undefined}
+        >
+          {message}
+        </p>
       )}
       {!offersRetry && children == null ? null : (
-        <span className="flex shrink-0 items-center gap-3">
-          {!offersRetry ? null : (
-            // biome-ignore lint/plugin/native-control: main's Retry, moved into a row with the caller's Discard; the shared Button is a 44 px link or a bordered control, which would change every write note
-            <button
-              aria-busy={retry.out || undefined}
-              aria-label={
-                retryWhat === undefined ? undefined : `${retry.label} loading ${retryWhat}`
-              }
-              className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
-              {...retry.props}
-              {...reason}
-              data-acts-at-once={reads === undefined ? "" : undefined}
-              type="button"
-            >
-              {retry.label}
-            </button>
-          )}
+        <span className="flex shrink-0 items-center gap-3 any-pointer-coarse:min-h-11">
+          {offersRetry ? (
+            <PagePalette>
+              <Button
+                {...words?.pageChrome}
+                {...retry.props}
+                aria-label={busy ? name?.replace(/^Retry\b/u, RETRYING) : name}
+                data-acts-at-once={reads === undefined ? "" : undefined}
+                pending={retry.out}
+                refused={refused}
+                variant="link"
+              >
+                {retry.label}
+              </Button>
+            </PagePalette>
+          ) : null}
           {children}
-          {words}
         </span>
       )}
     </div>

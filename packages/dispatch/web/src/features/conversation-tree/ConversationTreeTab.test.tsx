@@ -1512,7 +1512,9 @@ test("an open question whose answer box could not be read says so where the box 
       return found;
     });
     expect(question.querySelector("[data-tree-answering]")).toBeNull();
-    const retry = within(line).getByRole("button", { name: "Retry" });
+    const retry = within(line.parentElement as HTMLElement).getByRole("button", {
+      name: "Retry",
+    });
     const answer = Promise.withResolvers<void>();
     const stopFixup = emulateChromiumFocusFixup();
     try {
@@ -1558,7 +1560,9 @@ test("an open question that came after the questions were read says so where its
       return found;
     });
     given.refuseAsks = false;
-    await user.click(within(line).getByRole("button", { name: "Retry" }));
+    await user.click(
+      within(line.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
     await waitFor(() => expect(question.querySelector("[data-tree-answering]")).not.toBeNull());
     expect(within(question).queryByText(TREE_WORDS.answerFailed)).toBeNull();
   });

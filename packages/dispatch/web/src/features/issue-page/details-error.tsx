@@ -1,36 +1,34 @@
 import { hashKey, type QueryKey } from "@tanstack/react-query";
 import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
 
-import { AGENT_LIST_REFILLING, isAgentListRefilling, type WriteMethod } from "../../api/client";
+import type { WriteMethod } from "../../api/client";
 import { type ReadState, useStateNow } from "../../api/page-error";
-import { RETRYING } from "../../components/QueryError";
-import { type ButtonRead, ownRead, useReadButton } from "../../hooks/read-button";
+import { QueryError, type QueryErrorProps, RETRYING } from "../../components/QueryError";
+import { type ButtonRead, ownRead } from "../../hooks/read-button";
 import {
   type RetryHandOff,
   type useFocusHandOff,
   useRetryHandOff,
 } from "../../hooks/useFocusHandOff";
-import { useLastError } from "../../hooks/useLastError";
-import { pageFailedText } from "../../theme/classes";
-import { pageQuietText, pressClearanceAround } from "../../theme/shell-classes";
-import { PageButton } from "./PageButton";
 import { CONTROL_LABELS } from "./page-words";
 
 export interface DetailsErrorLineProps {
   readonly error?: unknown;
-  readonly failure?: number;
-  readonly landing?: Parameters<typeof useReadButton>[0]["landing"];
+  readonly errorControl?: QueryErrorProps["errorControl"];
+  readonly failure?: number | undefined;
+  readonly landing?: QueryErrorProps["landing"];
   readonly message: string;
-  readonly onRetry?: () => void;
+  readonly onRetry?: (() => void) | undefined;
   readonly refused?: string | undefined;
-  readonly retryRef?: Ref<HTMLButtonElement>;
-  readonly retried?: RefObject<boolean>;
-  readonly retrying?: boolean;
+  readonly retryRef?: Ref<HTMLButtonElement> | undefined;
+  readonly retried?: RefObject<boolean> | undefined;
+  readonly retrying?: boolean | undefined;
   readonly stateNow?: ButtonRead["stateNow"];
 }
 
 export function DetailsErrorLine({
   error,
+  errorControl,
   failure,
   landing,
   message,
@@ -43,46 +41,32 @@ export function DetailsErrorLine({
 }: DetailsErrorLineProps): ReactNode {
   const saving = refused !== undefined;
   const [pressed, setPressed] = useState(false);
-  const retry = useReadButton({
-    held: saving,
-    landing,
-    ref: retryRef,
-    reads: retrying === undefined ? [] : [ownRead(retrying, error, stateNow)],
-    start: () => {
-      setPressed(true);
-      if (retried !== undefined) retried.current = true;
-      onRetry?.();
-    },
-    words: { busy: RETRYING, idle: CONTROL_LABELS.retry },
-  });
-  const refilling = isAgentListRefilling(useLastError(error));
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new failure is the answer to the press, so it ends the press's claim.
   useEffect(() => {
     if (retried !== undefined) retried.current = saving;
     if (!saving) setPressed(false);
   }, [failure, retried, saving]);
   return (
-    <div className={`flex flex-wrap items-center gap-3 text-sm ${pressClearanceAround}`}>
-      {refilling ? (
-        <p className={pageQuietText} data-testid="agent-list-refilling" role="status">
-          {AGENT_LIST_REFILLING}
-        </p>
-      ) : (
-        <p className={pageFailedText} key={failure} role="alert">
-          {message}
-        </p>
-      )}
-      {onRetry === undefined ? null : (
-        <PageButton
-          {...retry.props}
-          data-acts-at-once={retrying === undefined ? "" : undefined}
-          pending={retry.out}
-          {...(refused === undefined ? {} : { refused })}
-        >
-          {saving && pressed ? RETRYING : retry.label}
-        </PageButton>
-      )}
-    </div>
+    <QueryError
+      callerMovesFocus
+      error={error}
+      errorControl={errorControl}
+      failure={failure}
+      landing={landing}
+      message={message}
+      onRetry={
+        onRetry &&
+        (() => {
+          setPressed(true);
+          if (retried !== undefined) retried.current = true;
+          onRetry();
+        })
+      }
+      reads={retrying === undefined ? undefined : [ownRead(retrying, error, stateNow)]}
+      refused={refused}
+      retryLabel={saving && pressed ? RETRYING : CONTROL_LABELS.retry}
+      retryRef={retryRef}
+    />
   );
 }
 
