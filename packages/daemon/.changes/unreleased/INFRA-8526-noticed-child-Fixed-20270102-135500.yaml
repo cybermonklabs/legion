@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Parking an issue now also ends the work beneath a child of it whose own notice of that park the daemon read first. Before, an issue in that child's tree was marked as stopped and lost its admission slot, but its session went on working.
+time: 2027-01-02T13:55:00Z
+custom:
+  Issue: INFRA-8526
