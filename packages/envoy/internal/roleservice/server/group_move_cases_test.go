@@ -70,7 +70,6 @@ type agent struct {
 	role  string
 	epoch uint64
 	heard *nats.Subscription
-	stops []span
 
 	mu    sync.Mutex
 	kept  []relayed
@@ -96,18 +95,6 @@ type span struct{ from, until time.Time }
 
 func (s span) meets(from, until time.Time) bool {
 	return !until.Before(s.from) && (s.until.IsZero() || !from.After(s.until))
-}
-
-func (a *agent) stopsServing(from time.Time) {
-	if n := len(a.stops); n == 0 || !a.stops[n-1].until.IsZero() {
-		a.stops = append(a.stops, span{from: from})
-	}
-}
-
-func (a *agent) servesAgain() {
-	if n := len(a.stops); n > 0 && a.stops[n-1].until.IsZero() {
-		a.stops[n-1].until = time.Now()
-	}
 }
 
 func (a *agent) listens(t *testing.T) {
@@ -557,9 +544,8 @@ func (a *agent) reads(t *testing.T, want map[string]bool, openings []opening, se
 				}
 			}
 			cutOff := slices.ContainsFunc(serversAway, func(s span) bool { return s.meets(stored, overtaken) })
-			stopped := slices.ContainsFunc(a.stops, func(s span) bool { return s.meets(time.UnixMilli(frame.item.IssuedAt), stored) })
 			late := fmt.Sprintf("%q on %d after %d, stored at %s", words, sequence, newest[sender], stored.Format("05.000"))
-			if inOrder && cutOff && !stopped {
+			if inOrder && cutOff {
 				read.CutOff = append(read.CutOff, late)
 			} else {
 				read.Late = append(read.Late, late)
@@ -576,7 +562,7 @@ func (a *agent) reads(t *testing.T, want map[string]bool, openings []opening, se
 	return read
 }
 
-func TestALateMessageFailsWhereAMoveCanHaveAPartInIt(t *testing.T) {
+func TestALateMessageFailsUnlessAServerWasAwayOnItsWay(t *testing.T) {
 	t.Parallel()
 	at := func(seconds int) time.Time { return time.Date(2027, time.January, 1, 0, 0, seconds, 0, time.UTC) }
 	away := []span{{from: at(6), until: at(8)}}
@@ -584,7 +570,6 @@ func TestALateMessageFailsWhereAMoveCanHaveAPartInIt(t *testing.T) {
 		lateOn      uint64
 		overtakenAt int
 		serversAway []span
-		stops       []span
 		late        bool
 	}{
 		"a server stopped before it was overtaken": {lateOn: 11, overtakenAt: 7, serversAway: away},
@@ -592,17 +577,14 @@ func TestALateMessageFailsWhereAMoveCanHaveAPartInIt(t *testing.T) {
 		"a server stopped once it was overtaken":   {lateOn: 11, overtakenAt: 5, serversAway: away, late: true},
 		"a server was back before it was stored":   {lateOn: 11, overtakenAt: 7, serversAway: []span{{from: at(1), until: at(3)}}, late: true},
 		"the log has it behind what overtook it":   {lateOn: 13, overtakenAt: 7, serversAway: away, late: true},
-		"its role was stopped as it was sent":      {lateOn: 11, overtakenAt: 7, serversAway: away, stops: []span{{from: at(2), until: at(4)}}, late: true},
-		"its role is stopped still":                {lateOn: 11, overtakenAt: 7, serversAway: away, stops: []span{{from: at(2)}}, late: true},
-		"its role served again before it was sent": {lateOn: 11, overtakenAt: 7, serversAway: away, stops: []span{{from: at(1), until: at(2)}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			a := &agent{role: "ACME.reviewer", stops: c.stops}
+			a := &agent{role: "ACME.reviewer"}
 			gets := func(n int, sequence uint64, stored, came int) {
 				a.kept = append(a.kept, relayed{
 					sequence: strconv.FormatUint(sequence, 10), storedAt: at(stored).Format(time.RFC3339Nano), cameAt: at(came),
-					item: contracts.Envelope{Topic: contracts.RoleTopicPrefix + a.role, PayloadSummary: fmt.Sprintf("line 0: %d", n), IssuedAt: at(stored - 1).UnixMilli()},
+					item: contracts.Envelope{Topic: contracts.RoleTopicPrefix + a.role, PayloadSummary: fmt.Sprintf("line 0: %d", n)},
 				})
 			}
 			gets(0, 10, 3, 3)
