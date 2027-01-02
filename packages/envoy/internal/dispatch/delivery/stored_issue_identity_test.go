@@ -577,6 +577,92 @@ func TestAnotherPullRequestOfTheSameNameAndNumberKeepsNoIssue(t *testing.T) {
 	}
 }
 
+func TestUnavailableReadOffersIdentifiedPullWithUnsettledMergeFacts(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, route string
+		unordered   bool
+		merge       string
+		wantOffer   bool
+	}{
+		{name: "unordered_base", unordered: true, merge: "7272727272727272727272727272727272727272", wantOffer: true},
+		{name: "missing_merge_commit", wantOffer: true},
+		{name: "window_unordered_base", route: "window", unordered: true, merge: "7272727272727272727272727272727272727272", wantOffer: true},
+		{name: "parent_missing_merge_commit", route: "parent", wantOffer: true},
+		{name: "completed_merge", merge: "7272727272727272727272727272727272727272"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newCreditedPullRig(t, "merged", &creditedIssue, creditedIssue+": the work", false)
+			r.recordProjectID(creditedRepository)
+			r.ownEvent("merged", creditedIssue+": the work")
+			r.exec(`update pull_request_heads set base_sha_unordered = $2, merge_commit_sha = $3, checked_at = null
+				where number = $1`, creditedPull, tc.unordered, tc.merge)
+			fake := newFakeGitHub(t)
+			fake.handle("GET /repos/acme/widgets/pulls/772", func(w http.ResponseWriter, req *http.Request) {
+				http.NotFound(w, req)
+			})
+			now := time.Now().UTC().Truncate(time.Second)
+			client := fake.newTestClient()
+			switch tc.route {
+			case "window":
+				r.attributor.WithMergeWindow([]string{r.repo})
+				if err := r.attributor.RefreshPullRequestHead(r.ctx, r.pool, client, r.broker, nil, r.repo, creditedPull, now); err != nil {
+					t.Fatal(err)
+				}
+			case "parent":
+				r.exec(`update pull_request_heads set read_via = 'acme/fork' where number = $1`, creditedPull)
+				if _, err := r.attributor.freshPullRequestHead(r.ctx, r.attributor.waits, r.pool, client, r.broker,
+					nil, r.repo, creditedPull, now, headReadMode{}); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if _, err := r.attributor.refreshPullRequestHead(r.ctx, r.attributor.waits, r.pool, client, r.broker,
+					r.repo, creditedPull, now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var repositoryID, pullID int64
+			var stamp time.Time
+			var unordered bool
+			var merge string
+			if err := r.pool.QueryRow(r.ctx, `select pull_repository_id, pull_request_id, checked_at, base_sha_unordered, merge_commit_sha
+				from pull_request_heads where repo = $1 and number = $2`, r.repo, creditedPull).
+				Scan(&repositoryID, &pullID, &stamp, &unordered, &merge); err != nil {
+				t.Fatal(err)
+			}
+			if repositoryID != creditedRepository || pullID != 772772 || !stamp.Equal(now) || unordered != tc.unordered || merge != tc.merge {
+				t.Fatalf("unavailable read left identity (%d, %d), stamp %s, unordered %t, merge %q; want the same identified facts stamped at %s",
+					repositoryID, pullID, stamp, unordered, merge, now)
+			}
+			offers := func(at time.Time) []PullRequestHead {
+				t.Helper()
+				if tc.route == "parent" {
+					rows, err := listDueParentPullRequests(r.ctx, r.pool, at, ReconcileInterval, PullRequestHeadBatch)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return rows
+				}
+				rows, err := StalePullRequestHeads(r.ctx, r.pool, PullRequestHeadBatch, at, at.Add(-ReconcileInterval/2))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return rows
+			}
+			if rows := offers(now); len(rows) != 0 {
+				t.Fatalf("the failed read has no backoff: %v", rows)
+			}
+			rows := offers(now.Add(ReconcileInterval))
+			if tc.wantOffer && (len(rows) != 1 || rows[0].Number != creditedPull || rows[0].taskBaseDue) {
+				t.Errorf("next ordinary repair offers = %v, want the identified pull #%d", rows, creditedPull)
+			}
+			if !tc.wantOffer && len(rows) != 0 {
+				t.Errorf("next ordinary repair offers = %v, want none for a complete merge", rows)
+			}
+		})
+	}
+}
+
 func TestAMergedPullRequestWithoutAnIssueIsOfferedWhileAnotherWaitsForAnID(t *testing.T) {
 	t.Parallel()
 	r := newCreditedPullRig(t, "merged", &creditedIssue, creditedIssue+": the work", false)

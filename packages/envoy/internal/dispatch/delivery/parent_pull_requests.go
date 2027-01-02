@@ -158,7 +158,8 @@ var dueParentPullRequestsQuery = `
 		from pull_request_heads where read_via is not null
 		   and ((state = 'open' and (checked_at is null or checked_at <= $1))
 		     or (state = 'merged' and (checked_at is null
-		         or (checked_at <= $1 and attribution_rule < $3 and not ` + headAwaitsRepositoryID + `))))
+		         or (checked_at <= $1 and (` + unansweredIdentifiedPull + `
+		              or (attribution_rule < $3 and not ` + headAwaitsRepositoryID + `))))))
 		union all
 		select repo, number, head_sha, state, checked_at, true, coalesce(task_base_refresh_after, checked_at)
 		from pull_request_heads where read_via is not null and attribution_rule >= $3

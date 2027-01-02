@@ -12,12 +12,15 @@ begin
     select slot.issue_key, slot.task_key, slot.merges and not slot.cancelled as merging,
            slot.merges is null and not slot.cancelled and slot.task_id <> slot.task_key as unstamped,
            report.id as receipt, report.run_id, report.task_decision, report.commit_id, report.result_pull_request,
-           report.pull_repository_id, report.pull_request_id,
+           report.pull_repository_id, report.pull_request_id, report.pull_identity_checked,
+           (launch.placement->>'repository_id')::bigint as launch_repository_id,
+           (launch.placement->>'pull_id')::bigint as launch_pull_id,
            lower(coalesce(report.result_pull_request->>'repository', launch.placement->>'repository')) as reported_repo,
            coalesce((report.result_pull_request->>'number')::int, nullif((launch.placement->>'pull_request')::int, 0)) as reported_number
       from workflow_task_slots slot
       left join lateral (
-        select run.id, run.run_id, run.task_decision, run.commit_id, run.result_pull_request, run.pull_repository_id, run.pull_request_id
+        select run.id, run.run_id, run.launch, run.task_decision, run.commit_id, run.result_pull_request,
+               run.pull_repository_id, run.pull_request_id, run.pull_identity_checked
           from workflow_run_reports run
          where run.issue_key = slot.issue_key and run.run_id = coalesce(slot.attempt, slot.result_attempt)
            and run.state in ('accepted', 'applied')
@@ -25,8 +28,7 @@ begin
       ) report on true
       left join lateral (
         select placed.placement from workflow_run_launches placed
-         where placed.issue_key = slot.issue_key and placed.run_id = report.run_id
-         order by placed.launch desc limit 1
+         where placed.issue_key = slot.issue_key and placed.run_id = report.run_id and placed.launch = report.launch
       ) launch on true
      where slot.issue_key = any(blockers)
   ), judged as materialized (
@@ -87,13 +89,36 @@ begin
            ) as merging,
            slot.merging and (exists (
              select from (
-               select lower(binding.repo) as repo, binding.number from workflow_task_pull_requests binding
+               select lower(binding.repo) as repo, binding.number, true as task_binding,
+                      binding.original_repository_id, binding.original_pull_request_id
+                 from workflow_task_pull_requests binding
                 where binding.issue_key = slot.issue_key and binding.task_key = slot.task_key
                union all
-               select slot.reported_repo, slot.reported_number
+               select slot.reported_repo, slot.reported_number, false, null, null
              ) bound
              join pull_request_heads h on lower(h.repo) = bound.repo and h.number = bound.number
              where h.state = 'merged' and h.merge_commit_sha <> '' and not h.base_sha_unordered
+               and h.issue_key = slot.issue_key and h.attribution_complete
+               and case when slot.receipt is null then bound.task_binding
+                      and (bound.original_repository_id is null or h.pull_repository_id = bound.original_repository_id)
+                      and (bound.original_pull_request_id is null or h.pull_request_id = bound.original_pull_request_id)
+                 else h.pull_repository_id > 0 and h.pull_request_id > 0 and slot.commit_id <> ''
+                   and ((h.pull_repository_id, h.pull_request_id) = (slot.pull_repository_id, slot.pull_request_id)
+                     or (not slot.pull_identity_checked and slot.pull_repository_id is null and slot.pull_request_id is null
+                         and (h.pull_repository_id, h.pull_request_id) = (slot.launch_repository_id, slot.launch_pull_id)))
+                   and (h.head_sha = slot.commit_id
+                     or exists (select from workflow_merge_inclusions proof
+                          where proof.repo = slot.reported_repo and proof.reported_sha = slot.commit_id
+                            and proof.head_sha = h.head_sha and proof.merge_sha = h.merge_commit_sha
+                            and proof.accepted_attempt = slot.run_id and proof.accepted_report = slot.receipt
+                            and proof.repository_id = h.pull_repository_id and proof.pull_number = h.number
+                            and proof.pull_request_id = h.pull_request_id and proof.included)
+                     or exists (select from workflow_task_carried_heads carried
+                          where carried.issue_key = slot.issue_key and carried.receipt_id = slot.receipt
+                            and carried.repository = lower(h.repo) and carried.pull_request = h.number
+                            and carried.base_ref = h.base_ref and carried.head_sha = h.head_sha
+                            and (not carried.joined_withdrawn or carried.landed_sha = h.merge_commit_sha)))
+                 end
                and not exists (
                  select 1 from pull_request_heads other
                  where lower(other.repo) = lower(h.repo)

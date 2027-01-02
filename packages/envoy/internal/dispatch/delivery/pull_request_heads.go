@@ -556,7 +556,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		return headWritten{}, err
 	}
 	head.Repo = cmp.Or(repo, head.Repo)
-	left, stored, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
+	left, stored, baseWasUnordered, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
 	if err != nil {
 		return headWritten{}, err
 	}
@@ -600,7 +600,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 				head.CheckedAt, credited, left, before.source, uncredited, head.EventAt != nil); err != nil {
 				return headWritten{}, err
 			}
-			if left, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
+			if left, _, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
 				return headWritten{}, err
 			}
 		}
@@ -680,7 +680,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			head.readInputs = nil
 		}
 		recordMove := records && !sameText(left, head.IssueKey)
-		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, true, recordMove, nil); err != nil {
+		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, true, recordMove, baseWasUnordered, nil); err != nil {
 			return headWritten{}, err
 		}
 	}
@@ -767,10 +767,9 @@ func oweChangedHeadReads(ctx context.Context, tx pgx.Tx, head PullRequestHead, o
 	return nil
 }
 
-// A different provider identity can replace the observation at this name, even
-// within the same repository or provider second. It does not need to prove the
-// merge commit, but it cannot reopen a merged row in that same second. An
-// unidentified legacy merge still needs newer evidence.
+// Updates of different merged pulls can share a provider second. The merge
+// time breaks that tie; a later update cannot make an older merge current.
+// An unidentified legacy merge still needs newer evidence.
 func replacesPullHead(ctx context.Context, db store.Queryer, head PullRequestHead) (bool, error) {
 	if !head.FromEvent || head.EventAt == nil || head.PullRepositoryID <= 0 || head.PullRequestID <= 0 {
 		return false, nil
@@ -782,8 +781,10 @@ func replacesPullHead(ctx context.Context, db store.Queryer, head PullRequestHea
 				(pull_repository_id > 0 and pull_request_id > 0
 					and (pull_repository_id, pull_request_id) <> ($3, $4)
 					and $5::timestamptz >= greatest(event_at, merged_at, reopen_event_at)
-					and (state <> 'merged' or $7::text = 'merged'
-						or $5::timestamptz > greatest(event_at, merged_at, reopen_event_at)))
+					and (state <> 'merged' or $5::timestamptz > greatest(event_at, merged_at, reopen_event_at)
+						or ($7::text = 'merged' and $9::timestamptz > merged_at))
+					and (state <> 'merged' or $7::text <> 'merged'
+						or $9::timestamptz is null or merged_at is null or $9::timestamptz >= merged_at))
 				or (state = 'merged' and (pull_repository_id is null or pull_request_id is null)
 					and coalesce(pull_repository_id, 0) <> $3
 					and coalesce(pull_request_id, 0) <> $4
@@ -925,7 +926,7 @@ func attributionMoveEvents(repo string, number int, url string, from, to *string
 }
 
 func writeHeadAttributionAndLinkRead(
-	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, upsert, recordMove bool, locked []string,
+	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, upsert, recordMove, baseWasUnordered bool, locked []string,
 ) ([]model.Event, error) {
 	var changes []model.Event
 	var joined []string
@@ -937,7 +938,14 @@ func writeHeadAttributionAndLinkRead(
 		if err != nil {
 			return nil, err
 		}
-		finalized, joined, err = finalizedWithEligibilityNotices(ctx, tx, finalized)
+		var newlyOrdered []string
+		if baseWasUnordered && head.State == "merged" {
+			newlyOrdered, err = joinedBaseOrderBlockers(ctx, tx, head.Repo, head.Number)
+			if err != nil {
+				return nil, err
+			}
+		}
+		finalized, joined, err = finalizedWithEligibilityNotices(ctx, tx, finalized, newlyOrdered)
 		if err != nil {
 			return nil, err
 		}
@@ -990,14 +998,14 @@ var followHeadIssue = `
 	where pr.repo = followed.repo and pr.number = followed.number and followed.head_repo = $1
 		and pr.issue_key is distinct from $3::text`
 
-func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (issue *string, stored bool, err error) {
+func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (issue *string, stored, unordered bool, err error) {
 	if err := store.ReadLockedRows(ctx, tx, func(row pgx.CollectableRow) error {
 		stored = true
-		return row.Scan(&issue)
-	}, `select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update`, repoFull, number); err != nil {
-		return nil, false, fmt.Errorf("read the issue of %s#%d: %w", repoFull, number, err)
+		return row.Scan(&issue, &unordered)
+	}, `select issue_key, base_sha_unordered from pull_request_heads where repo = $1 and number = $2 for no key update`, repoFull, number); err != nil {
+		return nil, false, false, fmt.Errorf("read the issue of %s#%d: %w", repoFull, number, err)
 	}
-	return issue, stored, nil
+	return issue, stored, unordered, nil
 }
 
 type creditBefore struct {
@@ -2250,15 +2258,15 @@ const PullRequestHeadBatch = 200
 // For lateCopyLimit after the row's own event such an answer can be a late copy of the pull request,
 // so the row stays due. After that the answer is of another pull request, one of a repository that
 // has taken the name, and each later answer would be refused too. The pass then settles the row
-// under the current rule, as after a 404 (settleRefusedAnswer).
+// under the current rule (settleRefusedAnswer). An unavailable answer is not a contradiction:
+// when merge evidence is still missing, the row is offered again after the read interval.
 //
 // Neither select offers a row with a read_via, a pull request of a fork's parent: the parent pull
 // requests step reads it, with the fork's installation token (readPullRequestHead mints
 // read_via's, whoever reads the row) and under its own caller kind (Reconcile.ReadParentPullRequests):
-// an open one once its last read is ParentPullRequestReadEvery old, and a merged one if no read
-// has stamped it. A merged one whose last read is that old is read too while it stands at an older
-// attribution rule and does not wait for a repository id. An offer here would read the row a second
-// time, counted under delivery_reconcile.
+// an open one once its last read is ParentPullRequestReadEvery old, and a merged one if no read has
+// stamped it. A merged one that waited that long is due again if it owes an attribution recheck or
+// if an unanswered read left merge evidence missing. Offering it here would read it a second time.
 func StalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int, now, retryBefore time.Time) ([]PullRequestHead, error) {
 	return listStaleHeads(ctx, pool, stalePullRequestOffersQuery, AttributionRuleVersion, limit, now, RejudgedHeadsPerPass, retryBefore)
 }
@@ -2267,6 +2275,12 @@ const unansweredPullWithoutIdentity = `(state in ('open', 'merged') and issue_ke
 	and attribution_rule = $1 and event_at is not null and facts_at is not null
 	and read_inputs_digest = '' and base_sha_head is not null
 	and (coalesce(pull_repository_id, 0) <= 0 or coalesce(pull_request_id, 0) <= 0))`
+
+const unansweredIdentifiedPull = `(read_inputs_digest = '' and event_at is not null
+	and pull_repository_id > 0 and pull_request_id > 0 and state in ('open', 'merged')
+	and ((base_ref <> '' and base_sha_unordered) or (state = 'merged' and merge_commit_sha = '')))`
+
+const unansweredPull = `(` + unansweredPullWithoutIdentity + ` or ` + unansweredIdentifiedPull + `)`
 
 var stalePullRequestOffersQuery = `with recursive ` + issuesAwaitingRepositoryID + `,
 	unread as materialized (
@@ -2279,7 +2293,7 @@ var stalePullRequestOffersQuery = `with recursive ` + issuesAwaitingRepositoryID
 	), proof_due as (
 		select h.repo, h.number, false as task_base_due, true as merged,
 		       coalesce(h.task_repository_refresh_after, h.checked_at) as due_at,
-		       false as retry_identity,
+		       false as retry_unanswered,
 		       h.pull_repository_id as proof_repository_id, h.pull_request_id as proof_pull_id
 		` + legacyTaskPullsNeedingRepositoryProof + ` and h.attribution_rule >= $1
 		  and not (h.state = 'open' and ((h.attribution_rule = $1 and h.read_inputs_digest is null)
@@ -2294,14 +2308,14 @@ var stalePullRequestOffersQuery = `with recursive ` + issuesAwaitingRepositoryID
 			2 * (select count(*) from reserved))) as capacity
 	), ordinary_due as not materialized (
 		select repo, number, false as task_base_due, state <> 'open' as merged, checked_at as due_at,
-		       (` + unansweredPullWithoutIdentity + `) is true as retry_identity,
+		       (` + unansweredPull + `) is true as retry_unanswered,
 		       0::bigint as proof_repository_id, 0::bigint as proof_pull_id
 		from pull_request_heads where read_via is null and checked_at is not null
 		  and ((state in ('open', 'merged') and attribution_rule < $1 and not ` + headAwaitsRepositoryID + `)
 		    or (state = 'open' and attribution_complete and
 		        ((attribution_rule = $1 and read_inputs_digest is null)
 		         or (issue_key is not null and base_sha_head is null)))
-		    or (` + unansweredPullWithoutIdentity + ` and checked_at <= $5))
+		    or (` + unansweredPull + ` and checked_at <= $5))
 		union all
 		select repo, number, true, true, coalesce(task_base_refresh_after, checked_at), false, 0::bigint, 0::bigint
 		from pull_request_heads where read_via is null and attribution_rule >= $1
@@ -2309,7 +2323,7 @@ var stalePullRequestOffersQuery = `with recursive ` + issuesAwaitingRepositoryID
 		  and ` + taskPullBaseOwed + `
 	), checked_companion as (
 		select repo, number from ordinary_due
-		order by retry_identity, task_base_due, merged, due_at, repo, number
+		order by retry_unanswered, task_base_due, merged, due_at, repo, number
 		limit (select count(*) from reserved)
 	), due as (
 		select * from ordinary_due
@@ -2319,20 +2333,20 @@ var stalePullRequestOffersQuery = `with recursive ` + issuesAwaitingRepositoryID
 	), rejudged as (
 		(select * from due
 		 order by ((repo, number) in (select repo, number from checked_companion)) desc,
-		          retry_identity, proof_repository_id > 0, task_base_due, merged, due_at, repo, number
+		          retry_unanswered, proof_repository_id > 0, task_base_due, merged, due_at, repo, number
 		 limit (select capacity - (select count(*) from reserved) from budget))
 		union all
 		select * from reserved
 	), offers as (
 		(select repo, number, false as rejudged, false as task_base_due, false as merged,
-		        null::timestamptz as due_at, false as retry_identity, 0::bigint as proof_repository_id, 0::bigint as proof_pull_id
+		        null::timestamptz as due_at, false as retry_unanswered, 0::bigint as proof_repository_id, 0::bigint as proof_pull_id
 		 from unread order by repo, number limit ($2 - (select count(*) from rejudged)))
 		union all
-		select repo, number, true, task_base_due, merged, due_at, retry_identity, proof_repository_id, proof_pull_id
+		select repo, number, true, task_base_due, merged, due_at, retry_unanswered, proof_repository_id, proof_pull_id
 		from rejudged
 	)
 	select repo, number, task_base_due, proof_repository_id, proof_pull_id from offers
-	order by rejudged, retry_identity, proof_repository_id > 0, task_base_due, merged, due_at, repo, number`
+	order by rejudged, retry_unanswered, proof_repository_id > 0, task_base_due, merged, due_at, repo, number`
 
 // RejudgedHeadsPerPass bounds reads for older attribution, missing inputs, missing or ambiguous bases, and missing repository proof.
 // The rest of the batch is available for unread rows.
@@ -2360,8 +2374,8 @@ func listStaleHeads(ctx context.Context, pool *store.Pool, query string, args ..
 
 var stampPullRequestHeadChecked = stampPullRequestHeadCheckedAs("")
 
-// refusedAnswerDigest marks a row that refused GitHub's answer, apart from one GitHub did not answer
-// for, whose digest is empty: only the second is read again for its provider IDs.
+// A contradiction is not an unavailable read. Retrying it would read the pull that
+// took the name, not the one that still lacks evidence.
 const refusedAnswerDigest = "refused-answer"
 
 func stampPullRequestHeadCheckedAs(digest string) string {

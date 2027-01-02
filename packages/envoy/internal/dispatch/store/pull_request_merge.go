@@ -144,21 +144,34 @@ var PullRequestMergeTargetJoin = pullRequestMergeTargetJoin(
 // AttributedPullRequestMergeTargetJoin joins an attributed source pull h to the terminal pull
 // landed, following only observations of the same GitHub repository: each joiner carries h's
 // repository id and a pull request id of its own, so the walk never takes a row without an id.
-var AttributedPullRequestMergeTargetJoin = `join lateral ` + mergeTargetsStartFrom("h.repo", "h.pull_repository_id", "false") +
-	mergeTargetsStartOrder + `,
-			h.pull_request_id, h.attribution_complete` + mergeTargetsStep + mergeTargetsStepOrder + `,
-				other.pull_request_id, other.attribution_complete
+var AttributedPullRequestMergeTargetJoin = attributedPullRequestMergeTargetJoin("", "", "")
+
+// AttributedPullRequestMergeTargetJoinThrough requires the selected path to contain the named observation.
+func AttributedPullRequestMergeTargetJoinThrough(repo, number string) string {
+	key := `(` + repo + `, ` + number + `)`
+	return attributedPullRequestMergeTargetJoin(
+		`, (h.repo, h.number) = `+key+` as includes_pull`,
+		`, (h.includes_pull or (other.repo, other.number) = `+key+`)`, `, h.includes_pull`,
+	) + ` and landed.includes_pull`
+}
+
+func attributedPullRequestMergeTargetJoin(seed, step, result string) string {
+	return `join lateral ` + mergeTargetsStartFrom("h.repo", "h.pull_repository_id", "false") +
+		mergeTargetsStartOrder + `,
+			h.pull_request_id, h.attribution_complete` + seed + mergeTargetsStep + mergeTargetsStepOrder + `,
+				other.pull_request_id, other.attribution_complete` + step + `
 			` + walkedMergeTargets + `
 				and other.pull_repository_id = h.pull_repository_id and other.pull_request_id > 0
 				and other.pull_request_id <> h.pull_request_id` + mergeTargetsBound + `
 	select h.repo, h.number, h.issue_key, h.head_sha, h.base_ref, h.pull_repository_id, h.pull_request_id, h.attribution_complete,
 		case when ` + orderedTerminalMerge + `
-			then h.merge_commit_sha else '' end as merge_commit_sha
+			then h.merge_commit_sha else '' end as merge_commit_sha` + result + `
 	from merge_targets h
 	where h.depth > 0
 	order by h.depth desc limit 1
 ) landed on h.state = 'merged' and h.attribution_complete and h.pull_repository_id > 0 and h.pull_request_id > 0
 	and landed.merge_commit_sha <> '' and landed.attribution_complete and landed.issue_key is not null`
+}
 
 const PullRequestDefaultBranchJoins = `left join merge_window_repositories r on r.repo = lower(h.repo)
 	left join repository_default_branches b on b.repo = lower(h.repo)`

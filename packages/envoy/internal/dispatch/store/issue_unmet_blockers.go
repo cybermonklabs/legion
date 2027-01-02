@@ -30,13 +30,12 @@ func IssueBlockerFact(target, delivery, dependent string) string {
 // A planned merge is a slot of the issue's selected plan that separately merges and is not
 // cancelled: workflowstore.SyncTaskPlan stamps each slot with workflowstore.Plan.SeparatelyMerges
 // of the plan it selects, so the merge obligation is the current plan's, never the task an attempt
-// was taken under, and a slot the plan no longer holds is cancelled. A planned merge is delivered
-// when a pull request bound to its slot merged and the newest pull_request.finalized outcome
-// Dispatch recorded for that merge judges it protected, at the head, merge commit and base the
-// pull request holds — the identity the dependency reader checks (workflowstore's
-// protectedTaskFinalization). The newest outcome is the issue's latest of the pull request's
-// repository, number and merged state, the key delivery's finalized writer compares each new
-// judgment with: a later correction that judges the merge unprotected (delivery's
+// was taken under, and a slot the plan no longer holds is cancelled. A reported merge must hold
+// the accepted revision on its identified pull request, whether directly or through another merge.
+// Without an accepted report, a task binding can still identify a planned merge. The newest
+// pull_request.finalized outcome must judge the landing protected at its head, merge commit and base.
+// Outcomes are keyed by issue, repository, number and merged state.
+// A newer correction that judges the merge unprotected (delivery's
 // finalizedCorrections, after the repository's default branch moves) takes the delivery back
 // until a newer protected outcome restores it. integrations counts the planned merges, qualified
 // the delivered ones.
@@ -58,8 +57,8 @@ func IssueBlockerFact(target, delivery, dependent string) string {
 // A pull request is bound to a slot by its task's binding (workflow_task_pull_requests) or by
 // being the pull request the slot's selected result reports, as the task reads take it
 // (workflowstore.TaskWorkflow.ReportedPull of TaskResultAttempt): the newest accepted or applied
-// report of the slot's attempt, or of its released result attempt, gives its result pull request,
-// else the pull request its newest launch was placed on. One bound to a slot
+// report of the slot's attempt, or of its released result attempt, names its result pull request,
+// else the pull request on the launch that filed the report. One bound to a slot
 // that does not merge, or bound to another issue, is proved not to be this issue's planned work,
 // and neither fills nor holds the wait. One attributed to the issue and bound nowhere has unresolved
 // ownership (R51): merged, it fills no planned merge; open, it holds the wait.
