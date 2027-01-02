@@ -97,7 +97,7 @@ func (s *Server) seenSubscribers(ctx context.Context, w http.ResponseWriter, sub
 	for index, row := range subscribers {
 		ids[index] = row.SessionID
 	}
-	_, visibility, err := s.AgentRosterVisibility(ctx, w, ids, nil)
+	_, visibility, err := s.AgentRosterVisibility(ctx, w, ids, false)
 	if err != nil {
 		return nil, err
 	}

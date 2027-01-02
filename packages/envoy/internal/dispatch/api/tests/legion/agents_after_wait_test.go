@@ -40,6 +40,31 @@ const (
 const fileOfSession = `insert into artifacts (session_id, slug, name, kind, created_by)
 	values ($1, 'photo-png', 'photo.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))`
 
+// eventfulPodReader runs atBindings and atSeries once, each inside its read.
+type eventfulPodReader struct {
+	apitest.FakePodReader
+	atBindings, atSeries func()
+	bindingReads         int
+}
+
+func (reader *eventfulPodReader) Bindings(ctx context.Context) (map[string]podview.Binding, error) {
+	reader.bindingReads++
+	runOnce(&reader.atBindings)
+	return reader.FakePodReader.Bindings(ctx)
+}
+
+func (reader *eventfulPodReader) Read(ctx context.Context, sessions []podview.Session) ([]podview.Reading, error) {
+	runOnce(&reader.atSeries)
+	return reader.FakePodReader.Read(ctx, sessions)
+}
+
+func runOnce(event *func()) {
+	if run := *event; run != nil {
+		*event = nil
+		run()
+	}
+}
+
 // newAgainRig lists a session of SEEN, one of OTHER, one of SEEN that also worked in HIDDEN, and one that no project is
 // recorded for, which makes each read of them ask for the pod bindings. turn makes SEEN private.
 func newAgainRig(t *testing.T, reader *eventfulPodReader, database *store.Store) (f *testserver.SightFixture, read func(target string) string, turn func()) {
@@ -398,14 +423,24 @@ func TestAStoredOwnerSaysWhetherAPodCanAddASession(t *testing.T) {
 
 func TestAFailedReadOfThePodsIsNoRefusalOnceTheirSessionLeaves(t *testing.T) {
 	t.Parallel()
-	reader := &eventfulPodReader{FakePodReader: apitest.FakePodReader{Err: errors.New("Monitoring failed"), BindingsInMemory: true}}
-	f, read, turn := newAgainRig(t, reader, nil)
-	target := "/api/v2/agents/pods?id=" + againLeaves
-	if before := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, apitest.SightOutsider); before.Code != http.StatusServiceUnavailable {
-		t.Fatalf("UNKNOWN: before the session leaves, GET %s answers %d %s, want 503", target, before.Code, before.Body)
-	}
-	reader.atSeries = turn
-	if after := apitest.DecodeAnswer[statesAnswer](t, []byte(read(target))); len(after.Items) != 0 || after.Total != 0 {
-		t.Errorf("GET %s answers %+v after the session left during the read, want no pod", target, after)
+	for name, asked := range map[string][]string{"alone": {againLeaves}, "beside a session in no pod": {againLeaves, againStays}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			reader := &eventfulPodReader{FakePodReader: apitest.FakePodReader{Err: errors.New("Monitoring failed"), BindingsInMemory: true}}
+			f, read, turn := newAgainRig(t, reader, nil)
+			delete(reader.BindingsField, againStays)
+			target := "/api/v2/agents/pods?id=" + strings.Join(asked, "&id=")
+			if before := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, apitest.SightOutsider); before.Code != http.StatusServiceUnavailable {
+				t.Fatalf("UNKNOWN: before the session leaves, GET %s answers %d %s, want 503", target, before.Code, before.Body)
+			}
+			reader.atSeries = turn
+			after := read(target)
+			if answer := apitest.DecodeAnswer[statesAnswer](t, []byte(after)); len(answer.Items) != 0 || answer.Total != 0 {
+				t.Errorf("GET %s answers %+v after the session left during the read, want no pod", target, answer)
+			}
+			if next := read(target); after != next {
+				t.Errorf("GET %s answers %s after the session left during the read, want what the next read answers: %s", target, after, next)
+			}
+		})
 	}
 }
