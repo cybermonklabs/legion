@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -288,8 +287,6 @@ func readPathBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	return false
 }
 
-const newLinkMessage = "login: a session's path got a new link"
-
 func (s *server) changeSessionPath(w http.ResponseWriter, r *http.Request, who pathCaller) {
 	session, ok := pathSession(w, r)
 	if !ok {
@@ -307,9 +304,6 @@ func (s *server) changeSessionPath(w http.ResponseWriter, r *http.Request, who p
 	case refused != nil:
 		writeChangeRefused(w, *refused)
 	default:
-		if changed.Link != "" {
-			slog.Info(newLinkMessage, "session", session, "by", who.account)
-		}
 		answer := pathAnswer{Path: changed.Path, Link: changed.Link}
 		answer.Change, answer.FromPathEnds, answer.FromPathEnded = pathChangeOf(changed)
 		writeJSON(w, http.StatusOK, answer)
