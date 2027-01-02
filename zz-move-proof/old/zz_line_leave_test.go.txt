@@ -1,0 +1,272 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+type lineFacts struct {
+	upgradeFacts
+	Stands string
+	Runs   []lineRun
+}
+
+type lineRun struct{ ID, Kind, Role, Run, Forgotten string }
+
+const lineLookWaits = 4 * time.Minute
+
+func TestLineLeave(t *testing.T) {
+	owner := []string{"implementer", "tester", "reviewer"}
+	for _, row := range []struct {
+		name, stands, forget string
+		plan                 []string
+	}{
+		{name: "mergeowner", stands: "merge", plan: owner},
+		{name: "mergedefault", stands: "merge"},
+		{name: "verifyowner", stands: "verify", plan: owner},
+		{name: "verifydefault", stands: "verify"},
+		{name: "atstep", stands: "step", plan: owner},
+		{name: "returned", stands: "returned", plan: owner},
+		{name: "stopped", stands: "stopped", plan: owner},
+		{name: "norecord", stands: "merge", forget: "tester", plan: owner},
+		{name: "held", stands: "held", plan: owner},
+		{name: "paused", stands: "paused", plan: owner},
+		{name: "mergerwaits", stands: "mergerwaits", plan: owner},
+		{name: "twotasks", stands: "twotasks"},
+	} {
+		t.Run(row.name, func(t *testing.T) { leaveTheLine(t, row.name, row.stands, row.forget, row.plan) })
+	}
+}
+
+func lineNATS(t *testing.T) string {
+	t.Helper()
+	url := testnats.InProcessURL(t)
+	js, err := jetstream.New(testnats.Connect(t, url))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
+	return url
+}
+
+func leaveTheLine(t *testing.T, name, stands, forget string, steps []string) {
+	ctx := context.Background()
+	proof := newLiveProofOn(t, lineNATS(t))
+	proof.cfg.Models = []string{planProberModel}
+	project := config.Project{}
+	if stands == "verify" {
+		project.ProductionCheck = claim.RoleTester
+	}
+	board := startScratchDispatchOn(t, scratchDispatchOptions{binary: os.Getenv("UPGRADE_DISPATCH")})
+	var two *tasksRig
+	var r *ownerStepsRig
+	if stands == "twotasks" {
+		two = newTasksPodRig(t, &proof, false)
+		two.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, project, nil)
+		two.boot()
+		two.registerArchitects()
+		architect := two.worker(claim.RoleArchitect)
+		architect.walksSteps.Store(true)
+		architect.turnsAtArrival.Store(true)
+		two.keepSessionFile(two.key, architect.session)
+		r = two.ownerStepsRig
+	} else {
+		r = newOwnerStepsRig(t, proof, board, 1, project)
+	}
+	artifact := ""
+	if two != nil {
+		steps = []string{"implementer", "reviewer"}
+		two.giveTasksPlan(tasksPlan{order: []string{"a", "b"}, needs: map[string][]string{"a": nil, "b": {"a"}}, steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer"}})
+	} else if steps == nil {
+		steps = ownerStepsDefault
+	} else {
+		artifact = r.givePlan(steps...)
+	}
+	r.openGate(stepPhase(t, steps[0]))
+	idle := func(role claim.Role) *stepClaimant {
+		c := r.worker(role)
+		c.take()
+		c.endTurn()
+		return c
+	}
+	var last *stepClaimant
+	switch stands {
+	case "twotasks":
+		starts := two.takeStarts("a")
+		step, _ := taskStepOf(starts["a"].prompt)
+		two.workStep(starts["a"].agent, step)
+		for last == nil {
+			c, next := two.nextStep("the next step of the plan of two tasks")
+			if next.task == "b" {
+				c.endTurn()
+				last = c
+				break
+			}
+			two.workStep(c, next)
+		}
+	case "step", "stopped", "held":
+		r.runStep("implementer", answerPass, phase.Testing)
+		last = idle(claim.RoleTester)
+		if stands == "held" {
+			status, body := r.d.request(http.MethodPost, "/legion/v1/phase/backward", api.PhaseBackwardRequest{GrantID: last.grant(), Issue: r.key, To: phase.Held, Reason: "it waits for an answer"}, false)
+			if status != http.StatusOK {
+				t.Fatalf("the hold = %d %s", status, body)
+			}
+			time.Sleep(3 * time.Second)
+			last = r.worker(claim.RoleArchitect)
+		}
+		if stands == "stopped" {
+			status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop", map[string]any{
+				"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "task": "a"}, false)
+			if status != http.StatusOK {
+				t.Fatalf("stop_task = %d %s", status, body)
+			}
+			time.Sleep(3 * time.Second)
+			last = r.worker(claim.RoleArchitect)
+		}
+	case "returned":
+		r.runStep("implementer", answerPass, phase.Testing)
+		r.runStep("tester", answerFail, phase.Implementing)
+		last = idle(claim.RoleImplementer)
+	default:
+		for i, step := range steps {
+			next := r.lastStepInto()
+			if i+1 < len(steps) {
+				next = stepPhase(t, steps[i+1])
+			}
+			if stands == "mergerwaits" && i+1 == len(steps) {
+				r.holdSpawns()
+			}
+			r.runStep(step, answerPass, next)
+		}
+		r.retro()
+		if stands == "mergerwaits" {
+			last = r.worker(claim.RoleImplementer)
+		} else {
+			last = idle(claim.RoleMerger)
+		}
+	}
+	if stands == "paused" {
+		if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/pause", api.OperatorPauseRequest{Reason: "the project moves to another release"}, true); status != http.StatusOK && status != http.StatusAccepted {
+			t.Fatalf("the pause = %d %s", status, body)
+		}
+		time.Sleep(6 * time.Second)
+	}
+	if stands == "verify" {
+		r.merge()
+		tester := r.worker(claim.RoleTester)
+		opened, look := r.lookOpens(tester)
+		wake := time.Now().Add(lineLookWaits)
+		if status, body := r.complete(tester, api.HandoffCompleteRequest{Summary: "production does not carry the merge yet", Verdict: "pending",
+			CheckOpenedAt: &opened, LookID: look, WakeAt: &wake}); status != http.StatusOK {
+			t.Fatalf("the first look's report = %d %s", status, body)
+		}
+		tester.endTurn()
+		last = tester
+	}
+	texts := func(query string, args ...any) []string {
+		rows, err := r.st.Pool().Query(ctx, query, args...)
+		if err != nil {
+			t.Fatalf("run %q: %v", query, err)
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read %q: %v", query, err)
+		}
+		return lines
+	}
+	if merge := map[string]string{"merge": "open", "verify": "ended", "paused": "open", "mergerwaits": "open"}[stands]; merge != "" {
+		testwait.WithinPolling(t, 45*time.Second, 100*time.Millisecond, "the first retro to end and the merge to be "+merge, func() bool {
+			return len(texts(`select kind from step_starts where issue = $1 and kind = 'retro' and run = 'ended'`, r.key)) == 1 &&
+				len(texts(`select kind from step_starts where issue = $1 and kind = 'merge' and run = $2`, r.key, merge)) == 1
+		})
+	}
+	time.Sleep(2 * time.Second)
+	if two != nil {
+		r.claims = two.claims
+	}
+	facts := lineFacts{Stands: stands, upgradeFacts: upgradeFacts{Project: r.cfg.Project, Issue: r.key, Title: r.title(), Role: string(last.role), Token: string(last.token),
+		Session: last.session, Number: r.number, Artifact: artifact}}
+	for _, token := range slices.Sorted(maps.Keys(r.claims)) {
+		worker, held := r.claims[token], r.d.claim(token)
+		fmt.Printf("OLD %s %s is %s at generation %d with a process %t, its stand-in ended %t\n", name, token, held.State, held.Generation, held.Locator != nil, worker.exited.Load())
+		if held.Locator == nil || worker.exited.Load() {
+			continue
+		}
+		worker.mu.Lock()
+		facts.Live = append(facts.Live, liveWorker{Token: string(worker.token), Role: string(worker.role), Tree: worker.tree, Session: worker.session,
+			Secret: worker.secret, BootToken: worker.bootToken, Model: worker.model, SetModel: worker.setModel, Open: slices.Clone(worker.open), Counts: maps.Clone(worker.counts),
+			Read: worker.read, OutsideForm: worker.outsideForm, Overflowed: worker.overflowed})
+		worker.mu.Unlock()
+	}
+	r.d.stop()
+	for _, text := range texts(`select json_build_object('ID', record->>'id', 'Kind', kind, 'Role', role, 'Run', run)::text from step_starts where issue = $1 order by started_at`, r.key) {
+		var run lineRun
+		if err := json.Unmarshal([]byte(text), &run); err != nil {
+			t.Fatal(err)
+		}
+		if forget != "" && run.Role == forget && run.Kind == "step" {
+			tag, err := r.st.Pool().Exec(ctx, `delete from phases where issue = $1 and role = $2`, r.key, forget)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("forget the finished phase of the %s: %d rows, %v", forget, tag.RowsAffected(), err)
+			}
+			r.deleteNode(run.ID)
+			run.Forgotten = "the phase row and Dispatch's step record"
+			fmt.Printf("OLD %s BY HAND the %s's finished run %s lost %s\n", name, forget, run.ID, run.Forgotten)
+		}
+		facts.Runs = append(facts.Runs, run)
+	}
+	for _, query := range []string{
+		`select 'issue ' || (jsonb_strip_nulls(to_jsonb(i)))::text from issues i`,
+		`select 'task ' || (jsonb_strip_nulls(to_jsonb(p)))::text from plan_tasks p`,
+		`select 'start ' || (jsonb_strip_nulls(to_jsonb(s) - 'entry_task' - 'given_task'))::text from step_starts s order by started_at`,
+		`select 'phase ' || (jsonb_strip_nulls(to_jsonb(p) - 'entry_task' - 'handoff_report'))::text from phases p order by step_place`,
+		`select 'check ' || (jsonb_strip_nulls(to_jsonb(c)))::text from production_checks c`,
+		`select 'outbox ' || id || ' ' || kind || ' ' || payload::text from outbox order by id`,
+	} {
+		for _, line := range texts(query) {
+			fmt.Printf("OLD %s ROW %.1400s\n", name, line)
+		}
+	}
+	if read, err := r.readStepsOf(r.key); err != nil {
+		fmt.Printf("OLD %s DISPATCH's step records are unread: %v\n", name, err)
+	} else {
+		for _, task := range read.Tasks {
+			for _, step := range task.Steps {
+				text, _ := json.Marshal(step)
+				fmt.Printf("OLD %s DISPATCH step record of task %s: %.700s\n", name, task.Task, text)
+			}
+		}
+	}
+	facts.Tokens = texts(`select token from claims order by token`)
+	r.dispatch.stop()
+	r.st.Close()
+	keepDatabase(t, r.cfg.PostgresDSN, "upg_"+name+"_daemon")
+	keepDatabase(t, r.dispatch.database, "upg_"+name+"_dispatch")
+	text, err := json.Marshal(facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("UPGRADE_OUT"), name+".json"), text, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("OLD %s LEFT %d runs, %d live agents\n", name, len(facts.Runs), len(facts.Live))
+}
