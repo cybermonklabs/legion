@@ -734,11 +734,11 @@ async function workOf(issue: string): Promise<Workflow> {
   return JSON.parse(await dispatch("api", "--path", `/api/v2/issues/${issue}/workflow`));
 }
 
-function agentsIn(work: Workflow, role: string): string[] {
+function agentsIn(work: Workflow, role: string, places: string[] = []): string[] {
   const keys = work.attempts
     .filter((attempt) => attempt.definition.role === role)
     .flatMap((attempt) => attempt.launches.map((launch) => launch.agent_key ?? ""));
-  const found = [...new Set([role, ...keys])].filter((key) => key !== "");
+  const found = [...new Set([role, ...keys, ...places])].filter((key) => key !== "");
   if (found.some((key) => !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(key)))
     throw new Error("an agent has a key that is no name");
   return found;
@@ -839,7 +839,9 @@ async function copySaved(issue: string, who: string, role: string) {
   if (who !== "agent") throw new Error(`nobody is called ${who}`);
   const keys = agentsIn(await workOf(issue), role);
   const processes = processesIn(await inPod(pod, "bun", "-e", listing));
-  const running = programsIn(processes).find((each) => keys.includes(each.agent));
+  const running = programsIn(processes).find(
+    (each) => each.role === role || keys.includes(each.agent)
+  );
   if (!running) throw new Error(`no agent of the ${role} runs`);
   return inPod(pod, "bun", "-e", copy(`${brokerKeys}/${running.agent}/key.pem`));
 }
@@ -1047,10 +1049,13 @@ async function agentsOf(issue: string): Promise<{ claims: Claim[]; pods: Pod[] }
   };
 }
 
-function claimedBy(claims: Claim[], issue: string, role: string): string[] {
-  return claims
-    .filter((claim) => claim.role === role || slotOf(claim, issue) === role)
-    .flatMap(({ session }) => session || []);
+function claimsFor(claims: Claim[], issue: string, role: string): Claim[] {
+  return claims.filter((claim) => claim.role === role || slotOf(claim, issue) === role);
+}
+
+function conversationOf(work: Workflow, claims: Claim[], issue: string, agent: string) {
+  const claim = claims.find((each) => slotOf(each, issue) === agent);
+  return sessionOf(work, agent) ?? (claim?.session || null);
 }
 
 function startsIn(pod: string, issue: string, claims: Claim[], programs: Program[]) {
@@ -1801,7 +1806,11 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       });
     }
     case "agents": {
-      const [pod, work] = await Promise.all([podOf(issue), workOf(issue)]);
+      const [pod, work, claims] = await Promise.all([
+        podOf(issue),
+        workOf(issue),
+        claimsOf("--issue", issue).catch(() => []),
+      ]);
       if (!pod) return [];
       const processes = processesIn(await inPod(pod, "bun", "-e", listing));
       const hidden = processes.find((each) => each.hidden);
@@ -1809,24 +1818,25 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
         throw new Error(`nobody can read whose process ${hidden.pid} (${hidden.name}) is`);
       return programsIn(processes).map((each) => ({
         ...each,
-        conversation: sessionOf(work, each.agent),
+        conversation: conversationOf(work, claims, issue, each.agent),
       }));
     }
     case "conversation": {
       const [pod, work] = await Promise.all([needPod(issue), workOf(issue)]);
-      const agents = agentsIn(work, role);
-      const paths = agents.map((key) => `-path './${key}/claude/projects/*.jsonl'`);
+      const { all, runs } = sessionsOf(work, agentsIn(work, role));
+      const claims = await claimsOf("--issue", issue).then(
+        (found) => claimsFor(found, issue, role),
+        (error) => {
+          if (!runs && all.length === 0) throw error;
+          return [];
+        }
+      );
+      const places = claims.flatMap((claim) => slotOf(claim, issue) || []);
+      const paths = agentsIn(work, role, places).map(
+        (agent) => `-path './${agent}/claude/projects/*.jsonl'`
+      );
       const files = await filesOf(pod, `find . \\( ${paths.join(" -o ")} \\) -type f`);
-      const { all, runs } = sessionsOf(work, agents);
-      const claimed = runs
-        ? []
-        : await claimsOf("--issue", issue).then(
-            (claims) => claimedBy(claims, issue, role),
-            (error) => {
-              if (all.length === 0) throw error;
-              return [];
-            }
-          );
+      const claimed = runs ? [] : claims.flatMap(({ session }) => session || []);
       const missing = [...new Set([...all, ...claimed])].filter(
         (session) => !files.some(([path]) => path.endsWith(`/${session}.jsonl`))
       );
@@ -1901,7 +1911,7 @@ async function kill(issue: string, who: string, role: string): Promise<unknown> 
   if (who === "agent") {
     const keys = agentsIn(await workOf(issue), role);
     pids = programsIn(processes)
-      .filter((each) => keys.includes(each.agent))
+      .filter((each) => each.role === role || keys.includes(each.agent))
       .flatMap((each) => each.pids);
   } else if (who === "envoy-agent") {
     pids = processes.filter(({ name }) => name === "envoy-agent").map(({ pid }) => pid);
@@ -3025,18 +3035,25 @@ async function selfTest() {
   same("no agent of a task runs", sessionsOf(ended, ["a"]), { all: ["s1"], runs: false });
   const claimOf = (slot: string, role: string, session?: string) =>
     ({ token: `legion-p-x-1-${slot}`, role, session }) as Claim;
+  const claimsHeld = [
+    claimOf("architect", "architect", "s4"),
+    claimOf("task-1f", "implementer", "s5"),
+    claimOf("place-2", "implementer"),
+  ];
+  const claimed = (role: string) =>
+    claimsFor(claimsHeld, "X-1", role).map((claim) => [slotOf(claim, "X-1"), claim.session ?? null]);
+  same("the claims of an agent", claimed("task-1f"), [["task-1f", "s5"]]);
+  same("the claims of a role", claimed("implementer"), [
+    ["task-1f", "s5"],
+    ["place-2", null],
+  ]);
+  const inPlace = [claimOf("place-2", "implementer", "s6"), claimOf("a", "implementer", "s7")];
   same(
-    "the sessions of the claims",
-    claimedBy(
-      [
-        claimOf("architect", "architect", "s4"),
-        claimOf("task-1f", "implementer", "s5"),
-        claimOf("task-2f", "implementer"),
-      ],
-      "X-1",
-      "task-1f"
+    "the conversation of an agent that the work does not name, one it names, and one nobody names",
+    ["place-2", "a", "b"].map((agent) =>
+      conversationOf(launched({ agent_key: "a", session: "s1" }), inPlace, "X-1", agent)
     ),
-    ["s5"]
+    ["s6", "s1", null]
   );
 
   same("a conversation", conversationIn(files), [
@@ -3066,9 +3083,10 @@ async function selfTest() {
           { definition: { role: "tester" }, launches: [{ agent_key: "task-2f" }] },
         ],
       },
-      "implementer"
+      "implementer",
+      ["place-2", "task-1f"]
     ),
-    ["implementer", "task-1f"]
+    ["implementer", "task-1f", "place-2"]
   );
   const deployment = (replicas: number, updatedReplicas: number, observedGeneration: number) =>
     serves({
