@@ -103,7 +103,7 @@ func TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse(t *testing.T) {
 		guardProcess{pid: inventoryTesterWorkspaceRead, ppid: inventoryTesterShim, exe: "/usr/local/bin/jj", args: []string{"jj", "log", "-R", "/workspace", "-r", "@", "--no-graph", "-T", "commit_id"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterWarmUpNode, ppid: inventoryTesterShim, exe: node, args: []string{node, "--liftoff-only", "/opt/codegraph/lib/dist/bin/codegraph.js", "index"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterWarmUpScript, ppid: inventoryTesterShim, exe: "/usr/bin/dash", args: []string{"/bin/sh", "/opt/codegraph/bin/codegraph", "init", "-i"}, ns: testerNamespace},
-		guardProcess{pid: inventoryTesterCopyBuild, ppid: inventoryTesterInit, exe: exe, args: []string{exe, shimArgument, "host", "warm-codegraph-pod-run", "/workspace.d"}, ns: testerNamespace},
+		guardProcess{pid: inventoryTesterCopyBuild, ppid: inventoryTesterInit, exe: exe, args: []string{exe, paneHostArgument, "warm-codegraph-pod-run", "/workspace.d"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterBroker, ppid: inventoryTesterAgent, exe: agent, args: []string{link, "__omp_worker_daemon_broker"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterHelper, ppid: inventoryTesterBroker, exe: agent, args: []string{link, "__omp_worker_lsp_mux"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterEval, ppid: inventoryTesterAgent, exe: agent, args: []string{link, ompEvalKernel}, ns: testerNamespace},
