@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "mergewindowtest",
     srcs = [
+        "github_facts.go",
         "harness.go",
         "origin.go",
         "stalling.go",
@@ -14,6 +15,7 @@ go_library(
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
         "//packages/envoy/internal/contracts",

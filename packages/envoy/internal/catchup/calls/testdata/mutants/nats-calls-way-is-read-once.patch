@@ -1,0 +1,16 @@
+# nats-calls-way-is-read-once: handovers that never stood together make a way, since none of them is read again.
+# package: ./internal/catchup/calls/
+# must fail: TestAWayCountsOnlyIfItsHandoversStoodTogether
+# must fail: TestAWayThatChangesBetweenItsReadingsIsReadAnew
+--- a/packages/envoy/internal/catchup/calls/replaced.go
++++ b/packages/envoy/internal/catchup/calls/replaced.go
+@@ -105,9 +105,6 @@
+ 		for _, each := range found {
+ 			links[each.Session] = each
+ 		}
+-	}
+-	if err := c.settings.Keeper.StoodTogether(ctx, store, links); err != nil {
+-		return nil, err
+ 	}
+ 	for i := range out {
+ 		if err := out[i].leads(own, links); err != nil {

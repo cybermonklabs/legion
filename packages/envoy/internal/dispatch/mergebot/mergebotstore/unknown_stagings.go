@@ -73,22 +73,28 @@ func (s *Store) StagingUnitHold(ctx context.Context, repo string, members []merg
 	return (holdReader{s.pool}).StagingUnitHold(ctx, repo, members)
 }
 
-// EndUnknownStaging ends a unit for a reason that names no culprit. namesOnlyMembers is
-// mergebot.Cause.UnknownNamesOnlyMembers of that reason. Where it is false, as in a row stored
-// without it, UntoldLeft says that the pull requests the unit's notices name are not known.
-func (s *Store) EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, reason string, namesOnlyMembers bool, mode string) (bool, error) {
-	return s.endUnclassifiedStaging(ctx, repo, id, n, run, mergebot.StagingUnknown, reason, &namesOnlyMembers, mode, nil)
+// EndUnknownStaging records the unit's outcome and notice context, never blame. namesOnlyMembers is
+// mergebot.Cause.UnknownNamesOnlyMembers of reason. Where it is false, as in a row stored without
+// it, UntoldLeft says that the pull requests the unit's notices name are not known. issues holds the
+// recipient of each member whose notice tells another issue than its staged claim; an empty
+// recipient tells none. The reason comes from push n's run, so a push with stored lost work does
+// not end.
+func (s *Store) EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, reason string, namesOnlyMembers bool, mode string, issues map[int]string) (bool, error) {
+	return s.endUnclassifiedStaging(ctx, repo, id, n, run, mergebot.StagingUnknown, reason, &namesOnlyMembers, mode, nil, issues)
 }
 
-func (s *Store) EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expected mergebot.StagingProgress, reason, mode string) (bool, error) {
-	return s.endUnclassifiedStaging(ctx, repo, id, expected.Push, expected.Run, mergebot.StagingStalled, reason, nil, mode, &expected)
+func (s *Store) EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expected mergebot.StagingProgress, reason, mode string, issues map[int]string) (bool, error) {
+	return s.endUnclassifiedStaging(ctx, repo, id, expected.Push, expected.Run, mergebot.StagingStalled, reason, nil, mode, &expected, issues)
 }
 
-func (s *Store) endUnclassifiedStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, verdict mergebot.StagingVerdict, reason string, namesOnlyMembers *bool, mode string, expected *mergebot.StagingProgress) (bool, error) {
+func (s *Store) endUnclassifiedStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, verdict mergebot.StagingVerdict, reason string, namesOnlyMembers *bool, mode string, expected *mergebot.StagingProgress, issues map[int]string) (bool, error) {
 	if reason == "" {
 		return false, errors.New("unclassified staging needs a reason")
 	}
 	return s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
+		if lost, err := runVerdictAfterLostWork(ctx, tx, repo, id, n, verdict); err != nil || lost {
+			return false, err
+		}
 		if expected != nil {
 			matches, err := stagingProgressMatches(ctx, tx, repo, id, *expected)
 			if err != nil || !matches {
@@ -105,7 +111,10 @@ func (s *Store) endUnclassifiedStaging(ctx context.Context, repo string, id uuid
 		if err != nil {
 			return false, err
 		}
-		tag, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,unknown_reason=$4,hold_count=$5,cooldown_count=$6,ended_at=now(),ended_mode=$7,unknown_names_only_members=$8 where repo=$1 and id=$2 and verdict is null`, repo, id, verdict, reason, holdCount, cooldownCount, mode, namesOnlyMembers)
+		tag, err := tx.Exec(ctx, `update merge_bot_stagings
+			set verdict=$3,unknown_reason=$4,hold_count=$5,cooldown_count=$6,ended_at=now(),ended_mode=$7,
+			    unknown_names_only_members=$8,departure_issues=coalesce($9::jsonb,'{}'::jsonb)
+			where repo=$1 and id=$2 and verdict is null`, repo, id, verdict, reason, holdCount, cooldownCount, mode, namesOnlyMembers, issues)
 		return tag.RowsAffected() == 1, err
 	})
 }

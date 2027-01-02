@@ -1,3 +1,4 @@
+import { shortDay, Time } from "@legion/design/forms";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -6,16 +7,16 @@ import { api } from "../../../api/client";
 import { referenceTargetsQuery } from "../../../api/queries";
 import type { GraphReferences, ReferenceTarget } from "../../../api/types";
 import { ListMoreControl } from "../../../components/ShowMore";
-import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
+import { pageInkText, pageQuietText, pressClearanceAbove } from "../../../theme/shell-classes";
 import { markdownClassName } from "../../refs/markdown-engine";
-import { EVENT_FRESH, referencesQuery, standsFailed } from "../../refs/reference-target";
+import { EVENT_FRESH, referencesQuery } from "../../refs/reference-queries";
+import { standsFailed } from "../../refs/reference-target";
 import { drawsEdge } from "../../refs/referenced-by-kinds";
 import { parseNodeReference, referenceHref } from "../../refs/routes";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "../details-error";
 import { useListPages } from "../details-leaves";
 import type { FocusedNode } from "../focused-node";
 import { useMarginDrawer } from "../margin-slot";
-import { shortDay } from "../node-time";
 import { useIssueNames } from "../one-line";
 import { PageButton } from "../PageButton";
 import { authorText, pageChrome } from "../page-structure";
@@ -111,7 +112,7 @@ export function NodeReferences({
   return (
     <section
       aria-label={NODE_REFERENCES_WORDS.what_references}
-      className="mt-2"
+      className={`mt-2 ${pressClearanceAbove}`}
       data-node-references={node.id}
     >
       <PageButton
@@ -123,7 +124,7 @@ export function NodeReferences({
         {NODE_REFERENCES_WORDS.what_references}
       </PageButton>
       {open ? (
-        <div id={panelId}>
+        <div className={pressClearanceAbove} id={panelId}>
           {reading && query.isPending && !failed ? (
             <p className={`mt-1 text-xs ${pageQuietText}`} {...pageChrome}>
               {ANSWER_LINES.references_loading}
@@ -163,7 +164,7 @@ function ReferenceList({
   const pages = useListPages<HTMLUListElement>();
   return (
     <>
-      <ul className="mt-1 flex min-w-0 flex-col gap-0.5" ref={pages.list}>
+      <ul className="mt-1 flex min-w-0 flex-col gap-1" ref={pages.list}>
         {rows.slice(0, pages.drawn).map((row) => {
           const route = row.ref === undefined ? undefined : parseNodeReference(row.ref);
           const href = route === undefined ? undefined : referenceHref(route);
@@ -213,9 +214,11 @@ function ReferenceList({
                     <span {...pageChrome}> · </span>
                   </>
                 ) : null}
-                <span data-reference-time="" {...authorText}>
-                  {shortDay(row.at)}
-                </span>
+                <Time
+                  {...authorText}
+                  data-reference-time=""
+                  value={{ dateTime: row.at, relative: shortDay(row.at) }}
+                />
               </span>
             </li>
           );

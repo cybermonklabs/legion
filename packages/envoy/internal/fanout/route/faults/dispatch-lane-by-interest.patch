@@ -1,0 +1,22 @@
+diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/internal/fanout/route/apply.go
+--- a/packages/envoy/internal/fanout/route/apply.go
++++ b/packages/envoy/internal/fanout/route/apply.go
+@@ -24,7 +24,7 @@
+ 		verdict.Forged = reason
+ 		return verdict, nil
+ 	}
+-	closed := mailrules.ClosedLane(contracts.PublicForm(m.Subject))
++	closed := mailrules.ClosedLane(contracts.PublicForm(m.Subject)) && !strings.HasPrefix(m.Subject, native.DispatchAgentPrefix)
+ 	if closed && strings.HasPrefix(m.Subject, contracts.PrivatePrefix) {
+ 		return verdict, nil
+ 	}
+@@ -134,6 +134,9 @@
+ 		return true
+ 	}
+ 	if contracts.UnderPerSessionFormPrefix(m.Subject) {
++		if form, ok := contracts.PerSessionFormOf(m.Subject); ok && form.Kind == contracts.PerSessionFormDispatch {
++			return false
++		}
+ 		if form, ok := contracts.PerSessionFormOf(m.Subject); ok {
+ 			s.addChain(form.Session, m, verdict, false)
+ 		}

@@ -12,10 +12,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -46,7 +48,7 @@ func TestTheRelatedChecksKeywordLegMatchesSearchItemsAndNotTheItemsOwnColumn(t *
 		 where kind = 'issue' and id = $1`, stale, "Harbour lantern rota")
 
 	suggestions := awaitRelatedCheck(t, testserver.DirectServer(deps),
-		*core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: "SITEMS", Text: word, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+		*searchkit.NewRelatedInputForTest(searchkit.RelatedInputFieldsForTest{Project: "SITEMS", Text: word, Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 	if got := apitest.RelatedOwnerKeys(suggestions.Related); !slices.Equal(got, []string{indexed}) {
 		t.Fatalf("the check of %q offers %v (%+v), want %s alone: its row of search_items holds the word, and %s's own column alone holds it",
 			word, got, suggestions, indexed, stale)
@@ -74,12 +76,12 @@ func TestTheRelatedChecksKeywordMatchReadsAStatusCommentAsItsReaderReadsIt(t *te
 	rig.MakePrivate(t)
 	apitest.DrainSearchItems(t, t.Context(), rig.Database)
 	viewer := model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.BrokerTestProject}}
-	terms := func(word string) core.RelatedTermsForTest {
-		return core.RelatedTermsForTest{TSQuery: "'" + word + "'", Terms: []core.RelatedTermForTest{{Lexeme: word, IDF: 1}}}
+	terms := func(word string) searchkit.RelatedTermsForTest {
+		return searchkit.RelatedTermsForTest{TSQuery: "'" + word + "'", Terms: []searchkit.RelatedTermForTest{{Lexeme: word, IDF: 1}}}
 	}
-	offered := func(matches core.RelatedMatchesForTest) bool {
-		ids := *core.RelatedMatchesIdsForTest(&matches)
-		kinds := *core.RelatedMatchesKindsForTest(&matches)
+	offered := func(matches searchkit.RelatedMatchesForTest) bool {
+		ids := *searchkit.RelatedMatchesIdsForTest(&matches)
+		kinds := *searchkit.RelatedMatchesKindsForTest(&matches)
 		for index, id := range ids {
 			if kinds[index] == "comment" && id == comment {
 				return true
@@ -87,9 +89,9 @@ func TestTheRelatedChecksKeywordMatchReadsAStatusCommentAsItsReaderReadsIt(t *te
 		}
 		return false
 	}
-	match := func(word string) core.RelatedMatchesForTest {
+	match := func(word string) searchkit.RelatedMatchesForTest {
 		t.Helper()
-		matches, err := core.RelatedMatchKeywordsForTest(t.Context(), rig.Database.Pool, apitest.BrokerTestProject, viewer, terms(word))
+		matches, err := searchkit.RelatedMatchKeywordsForTest(t.Context(), rig.Database.Pool, apitest.BrokerTestProject, viewer, terms(word))
 		if err != nil {
 			t.Fatalf("match %q: %v", word, err)
 		}
@@ -102,18 +104,18 @@ func TestTheRelatedChecksKeywordMatchReadsAStatusCommentAsItsReaderReadsIt(t *te
 		t.Errorf("the match of %q offers the status comment %s by a word of the line that names %s, which the reader may not read", privateWord, comment, hidden)
 	}
 
-	unexcluded := strings.Replace(core.RelatedKeywordMatchesQueryForTest, core.RelatedRawStatusCommentExclusionForTest, "", 1)
-	if unexcluded == core.RelatedKeywordMatchesQueryForTest {
+	unexcluded := strings.Replace(searchkit.RelatedKeywordMatchesQueryForTest, searchkit.RelatedRawStatusCommentExclusionForTest, "", 1)
+	if unexcluded == searchkit.RelatedKeywordMatchesQueryForTest {
 		t.Fatal("the match holds no exclusion of a status comment's stored words to remove")
 	}
-	rows, err := rig.Database.Pool.Query(t.Context(), unexcluded, core.RelatedMatchArgumentsForTest(apitest.BrokerTestProject, viewer, terms(privateWord))...)
+	rows, err := rig.Database.Pool.Query(t.Context(), unexcluded, searchkit.RelatedMatchArgumentsForTest(apitest.BrokerTestProject, viewer, terms(privateWord))...)
 	if err != nil {
 		t.Fatalf("match %q with the exclusion removed: %v", privateWord, err)
 	}
 	defer rows.Close()
-	var control core.RelatedMatchesForTest
-	controlKinds := core.RelatedMatchesKindsForTest(&control)
-	controlIDs := core.RelatedMatchesIdsForTest(&control)
+	var control searchkit.RelatedMatchesForTest
+	controlKinds := searchkit.RelatedMatchesKindsForTest(&control)
+	controlIDs := searchkit.RelatedMatchesIdsForTest(&control)
 	for rows.Next() {
 		var (
 			kind, id string
@@ -221,8 +223,8 @@ func TestARelatedCheckOffersNothingDeletedAfterItsMatch(t *testing.T) {
 				t.Helper()
 				made := apitest.DecodeBody[displaymodel.Suggestions](t, apitest.WantStatus(t, what, apitest.DispatchRequest(t, handler, http.MethodPost,
 					"/api/v1/projects/HOME/related", map[string]any{"title": "Quillowbrook ledger"}, "alice"), http.StatusOK))
-				if made.Search != core.RelatedMeaningAndKeywordsForTest {
-					t.Fatalf("%s searched by %q, want %q: the meaning stage reads after the match", what, made.Search, core.RelatedMeaningAndKeywordsForTest)
+				if made.Search != searchkit.RelatedMeaningAndKeywordsForTest {
+					t.Fatalf("%s searched by %q, want %q: the meaning stage reads after the match", what, made.Search, searchkit.RelatedMeaningAndKeywordsForTest)
 				}
 				return slices.ContainsFunc(made.Related, func(offer displaymodel.WriteSuggestion) bool { return offer.ID == id })
 			}
@@ -268,8 +270,8 @@ func TestARelatedCheckOffersNoStatusCommentByALineHiddenAfterItsMatch(t *testing
 		response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, "/api/v2/projects/"+apitest.BrokerTestProject+"/related-searches",
 			map[string]any{"title": privateWord}, "", ""), apitest.SnapshotReader))
 		made := apitest.DecodeBody[displaymodel.Suggestions](t, apitest.WantStatus(t, what, response, http.StatusOK))
-		if made.Search != core.RelatedMeaningAndKeywordsForTest {
-			t.Fatalf("%s searched by %q, want %q: the meaning stage reads after the match", what, made.Search, core.RelatedMeaningAndKeywordsForTest)
+		if made.Search != searchkit.RelatedMeaningAndKeywordsForTest {
+			t.Fatalf("%s searched by %q, want %q: the meaning stage reads after the match", what, made.Search, searchkit.RelatedMeaningAndKeywordsForTest)
 		}
 		return slices.ContainsFunc(made.Related, func(offer displaymodel.WriteSuggestion) bool { return offer.ID == comment })
 	}

@@ -289,6 +289,54 @@ func TestTheHoldTable(t *testing.T) {
 			must(r.t, tx.Commit(r.ctx))
 			r.counts(&BacklinkCountsAsk, 1, 1)
 		}},
+		{"a try of several issue ranks refused a key holds each key it took below that key", func(r timerTest) {
+			recorded := recordTakes(r.t)
+			holder, tx := r.tx(), r.tx()
+			rows, err := r.pool.Query(r.ctx, `select p from unnest($1::text[]) p order by hashtext('issue-rank:' || p)::bigint`, []string{"ACME", "BETA"})
+			must(r.t, err)
+			ordered, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			must(r.t, err)
+			lower, higher := ordered[0], ordered[1]
+			r.sql(holder, `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, higher)
+			rows, err = TryIssueRanks([]string{higher, lower}).Query(r.ctx, tx)
+			must(r.t, err)
+			refused, err := pgx.CollectOneRow(rows, pgx.RowToAddrOfStructByPos[struct {
+				Project string
+				Key     int64
+			}])
+			must(r.t, err)
+			if refused.Project != higher {
+				r.t.Fatalf("the try was refused %s's key; want %s's, which another transaction holds", refused.Project, higher)
+			}
+			r.counts(&IssueRank, 1, 0)
+			must(r.t, holder.Commit(r.ctx))
+			r.take(tx, LockIssueRank(lower))
+			r.counts(&IssueRank, 1, 0)
+			r.take(tx, LockIssueRank(higher))
+			r.counts(&IssueRank, 2, 0)
+			must(r.t, tx.Rollback(r.ctx))
+			r.counts(&IssueRank, 2, 2)
+			if takes := recorded(); len(takes) != 2 || takes[0].Class != IssueRank.Name || takes[1].Class != IssueRank.Name {
+				r.t.Errorf("the recorder took %v, want the try of %s and the take of its refused key", takes, IssueRank.Name)
+			}
+		}},
+		{"two spellings of one repository take one link-read key, timed once", func(r timerTest) {
+			recorded := recordTakes(r.t)
+			tx := r.tx()
+			for _, lock := range []Take{
+				LockPullRequestLinkRead("Example/Wait", 7),
+				LockPullRequestLinkRead("example/wait", 7),
+				LockPullRequestLinkReadPairs([]string{"EXAMPLE/WAIT", "example/Wait"}, []int{7, 7}),
+			} {
+				_, err := lock.Exec(r.ctx, tx)
+				must(r.t, err)
+			}
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&PullRequestLinkRead, 1, 1)
+			if takes := recorded(); len(takes) != 1 {
+				r.t.Errorf("the recorder took %v, want one take of the one key", takes)
+			}
+		}},
 		{"session hold ends at unlock", func(r timerTest) {
 			conn := r.conn()
 			lock := LockDocumentRoom("the-room", Exclusive, Session)
@@ -444,10 +492,11 @@ func TestTheHoldTable(t *testing.T) {
 	}
 }
 
-// A batched take on a traced connection with no write clock - its pool's config set, after
-// TracePool, an AfterNetConnect of its own that wraps the connection, as a diagnostic wrapper does
-// - has no S: its part logs one error that names the missing clock and the take's lock, and the
-// take observes no wait and no hold, while the connection still keeps its hold to the commit.
+// A batched take and a statement over keys on a traced connection with no write clock - its pool's
+// config set, after TracePool, an AfterNetConnect of its own that wraps the connection, as a
+// diagnostic wrapper does - have no S: their part logs one error that names the take's lock and the
+// statement's, and neither observes a wait or a hold, while the connection still keeps both holds
+// to the commit.
 //
 //nolint:paralleltest // it installs the process's lock timers and default logger.
 func TestABatchedTakeWithNoWriteClockLogsAndTimesNothing(t *testing.T) {
@@ -467,16 +516,18 @@ func TestABatchedTakeWithNoWriteClockLogsAndTimesNothing(t *testing.T) {
 	var batch pgx.Batch
 	var locks Batch
 	locks.Queue(&batch, LockIssueRank("UNCLOCKED"))
+	locks.QueueKeys(&batch, WaitKeys(LockSpecTerms("UNCLOCKED").Keys(), []Mode{Exclusive}))
 	must(t, locks.Send(r.ctx, tx, &batch).Close())
 	held := 0
 	if s, _ := tx.Conn().PgConn().CustomData()[stateKey].(*connection); s != nil {
 		held = len(s.tx)
 	}
-	if held != 1 {
-		t.Errorf("the connection keeps %d transaction holds after the take, want its one", held)
+	if held != 2 {
+		t.Errorf("the connection keeps %d transaction holds after the take and the statement, want their two", held)
 	}
 	must(t, tx.Commit(r.ctx))
 	r.counts(&IssueRank, 0, 0)
+	r.counts(&SpecTerms, 0, 0)
 	failures := slices.DeleteFunc(logged.Records(), func(record slog.Record) bool { return record.Level != slog.LevelError })
 	var named []string
 	if len(failures) == 1 {
@@ -487,8 +538,8 @@ func TestABatchedTakeWithNoWriteClockLogsAndTimesNothing(t *testing.T) {
 			return true
 		})
 	}
-	if len(failures) != 1 || !strings.Contains(failures[0].Message, "no write clock") || !slices.Contains(named, IssueRank.Name) {
-		t.Errorf("the take logged %d errors (%v), want one that names the missing write clock and the lock %s", len(failures), failures, IssueRank.Name)
+	if len(failures) != 1 || !slices.Equal(named, []string{IssueRank.Name, SpecTerms.Name}) {
+		t.Errorf("the part logged %d errors (%v), want one that names the locks %s and %s", len(failures), failures, IssueRank.Name, SpecTerms.Name)
 	}
 }
 

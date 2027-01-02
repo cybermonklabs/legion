@@ -317,7 +317,7 @@ func startReads(t *testing.T, store *telemetrytest.Store, statements ...string) 
 
 // TestTheStoredTimelineFollowsEachChange's steps (followsEachChangeSteps) run in parts
 // (followsEachChangeParts), in the steps' order, on one store: each part goes on from the store the
-// part before it left (followsEachChangeAt), so each step and its checks run once, as in one case.
+// part before it left (runCasePart), so each step and its checks run once, as in one case.
 func TestTheStoredTimelineFollowsEachChangeOfACredit(t *testing.T) { runFollowsEachChange(t) }
 
 func TestTheStoredTimelineFollowsEachChangeOfLateDeliveries(t *testing.T) { runFollowsEachChange(t) }
@@ -473,50 +473,77 @@ func followsEachChangeTiling(parts map[string]struct{ first, end int }, steps in
 	return ""
 }
 
-// followsEachChangeLeft is the part of TestTheStoredTimelineFollowsEachChange that ran last in this
-// test binary and passed, the step it ended before, and how many stores the binary had started
-// then: the next part goes on from its store, unless another test has started a store since,
-// which resets the same servers and takes that store away.
-var followsEachChangeLeft struct {
-	c      *followsEachChange
-	end    int
+type casePart[S any] struct {
+	name string
+	run  func(S)
+}
+
+type partsLeft[S any] struct {
+	state  S
+	next   int
 	stores uint64
 }
 
-// runFollowsEachChange runs the part of followsEachChangeParts the test names, and leaves its store
-// to the next part if it passed.
-func runFollowsEachChange(t *testing.T) {
+func runCasePart[S any](t *testing.T, left *partsLeft[S], parts []casePart[S], start func(*testing.T) S, resume func(*testing.T, S)) {
 	t.Helper()
-	part, ok := followsEachChangeParts[t.Name()]
-	if !ok {
-		t.Fatalf("followsEachChangeParts holds no part %s", t.Name())
+	at := slices.IndexFunc(parts, func(part casePart[S]) bool { return part.name == t.Name() })
+	if at < 0 {
+		t.Fatalf("the case's parts hold no part %s", t.Name())
 	}
-	c := followsEachChangeAt(t, part.first)
-	for _, step := range followsEachChangeSteps[part.first:part.end] {
-		step(c)
+	was := *left
+	*left = partsLeft[S]{}
+	var state S
+	if at > 0 && was.next == at && was.stores == telemetrytest.StoresStarted() {
+		state = was.state
+		resume(t, state)
+	} else {
+		state = start(t)
+		if at > 0 {
+			t.Logf("it has no store to go on from (the part before it did not run to its end in this test binary, or a test started a store since), so it runs parts 0 to %d first", at-1)
+		}
+		for _, part := range parts[:at] {
+			part.run(state)
+		}
 	}
-	if !t.Failed() {
-		followsEachChangeLeft.c, followsEachChangeLeft.end = c, part.end
-		followsEachChangeLeft.stores = telemetrytest.StoresStarted()
-	}
+	parts[at].run(state)
+	*left = partsLeft[S]{state: state, next: at + 1, stores: telemetrytest.StoresStarted()}
 }
 
-// followsEachChangeAt gives the part whose first step is first. Where the part before it passed in
-// this test binary and no test has started a store since, the part goes on from the store that
-// part left. Otherwise, as when a part runs alone or another case took the servers, it starts from
-// the fixture store and first runs the steps before its own, with their checks.
-func followsEachChangeAt(t *testing.T, first int) *followsEachChange {
+var followsEachChangeLeft partsLeft[*followsEachChange]
+
+func runFollowsEachChange(t *testing.T) {
 	t.Helper()
-	began := time.Now()
-	left := followsEachChangeLeft
-	followsEachChangeLeft.c = nil
-	if left.c != nil && left.end == first && left.stores == telemetrytest.StoresStarted() {
-		c := left.c
+	runCasePart(t, &followsEachChangeLeft, followsEachChangeInOrder, startFollowsEachChange, func(t *testing.T, c *followsEachChange) {
+		t.Helper()
+		began := time.Now()
 		c.t, c.f.t, c.began = t, t, began
 		c.store.Continue(t)
-		t.Logf("went on from the store the part before it left, before step %d, in %s", first, time.Since(began))
-		return c
+		t.Logf("went on from the store the part before it left, before step %d, in %s", followsEachChangeParts[t.Name()].first, time.Since(began))
+	})
+}
+
+var followsEachChangeInOrder = func() []casePart[*followsEachChange] {
+	names := slices.SortedFunc(maps.Keys(followsEachChangeParts), func(a, b string) int {
+		return followsEachChangeParts[a].first - followsEachChangeParts[b].first
+	})
+	parts := make([]casePart[*followsEachChange], 0, len(names))
+	for _, name := range names {
+		part := followsEachChangeParts[name]
+		parts = append(parts, casePart[*followsEachChange]{name: name, run: func(c *followsEachChange) {
+			if part.first < 0 || part.first > part.end || part.end > len(followsEachChangeSteps) {
+				c.t.Fatalf("%s runs steps %d to %d, outside the %d steps of followsEachChangeSteps", name, part.first, part.end, len(followsEachChangeSteps))
+			}
+			for _, step := range followsEachChangeSteps[part.first:part.end] {
+				step(c)
+			}
+		}})
 	}
+	return parts
+}()
+
+func startFollowsEachChange(t *testing.T) *followsEachChange {
+	t.Helper()
+	began := time.Now()
 	store := migratedStoreWith(t, telemetrytest.EnvOptions())
 	// The parts after this one go on with this reader, which saves each of them its start.
 	store.KeepReader(t)
@@ -532,14 +559,7 @@ func followsEachChangeAt(t *testing.T, first int) *followsEachChange {
 	f.send(store)
 	refreshTimeline(t, store)
 	t.Logf("starting from the fixture store took %s", time.Since(began))
-	c := &followsEachChange{t: t, store: store, admin: store.Client(telemetrytest.Admin), f: f, began: began}
-	if first > 0 {
-		t.Logf("no part before it passed in this test binary, so it runs steps 0 to %d first", first-1)
-	}
-	for _, step := range followsEachChangeSteps[:first] {
-		step(c)
-	}
-	return c
+	return &followsEachChange{t: t, store: store, admin: store.Client(telemetrytest.Admin), f: f, began: began}
 }
 
 // day is a fixture time of December 2026.
@@ -956,7 +976,7 @@ FROM numbers(%d, %d) WHERE number != 7007`, first, count))
 SETTINGS log_comment = '%s'
 SELECT '%s', '%s', '', 'acme/history-%d', 'pr', 'synchronize', %d, now64(3, 'UTC'), '{"state":"open"}', '', '', now64(3)`,
 			comment, comment, comment, number%50, number))
-		exec("SYSTEM FLUSH LOGS")
+		store.FlushLogs(t)
 		rows := count(t, store, "SELECT sum(read_rows) FROM system.query_log WHERE type = 'QueryFinish' AND log_comment = '"+comment+"'")
 		if rows <= 0 {
 			t.Fatalf("the delivery of pull request %d recorded no positive read count for its insert", number)
@@ -1428,7 +1448,7 @@ const timelineVersion = 20261222030000
 
 func TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot(t *testing.T) {
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
-	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), timelineVersion); err != nil {
+	if _, err := telemetrytest.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), timelineVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", timelineVersion, err)
 	}
 	admin := store.Client(telemetrytest.Admin)
@@ -1436,7 +1456,7 @@ func TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot(t *testing.T) 
 		"('VP', 'private', 10, 1, []), ('PB', 'public', 20, 1, [])"); err != nil {
 		t.Fatalf("store the earlier release's snapshot rows: %v", err)
 	}
-	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), treeFactsVersion); err != nil {
+	if _, err := telemetrytest.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), treeFactsVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", treeFactsVersion, err)
 	}
 	store.GrantReaders(t)

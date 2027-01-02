@@ -1,0 +1,25 @@
+# nats-stores-place-held-in-the-pause: a question for the state of a stream holds the one place of the stream while it pauses.
+# package: ./internal/catchup/stores/
+# must fail: TestAQuestionLeavesItsStreamsPlaceFreeWhileItPauses
+--- a/packages/envoy/internal/catchup/stores/snapshots.go
++++ b/packages/envoy/internal/catchup/stores/snapshots.go
+@@ -229,13 +229,13 @@
+ 	state := s.places.snapshotsFor(stream)
+ 	s.places.snapshotMu.Unlock()
+ 	requests := state.kinds[s.kind].requests
++	select {
++	case requests <- struct{}{}:
++		defer func() { <-requests }()
++	case <-ctx.Done():
++		return nil, ctx.Err()
++	}
+ 	reply, err := state.asks.Request(ctx, "STREAM.INFO", func(ctx context.Context) (*nats.Msg, error) {
+-		select {
+-		case requests <- struct{}{}:
+-			defer func() { <-requests }()
+-		case <-ctx.Done():
+-			return nil, ctx.Err()
+-		}
+ 		return bus.RequestConfirmedOnConn(ctx, conn, subject, body)
+ 	})
+ 	if err == nil {

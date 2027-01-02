@@ -1,10 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"strconv"
@@ -15,6 +19,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
@@ -29,10 +34,12 @@ type operatorCall struct {
 	port                *int
 	stdout, stderr      io.Writer
 	wait                *time.Duration
+	waitUnset           *time.Duration
 	waited              time.Duration
 	until               time.Time
 	clock               callClock
 	configuredTokenFile string
+	stateRead           string
 }
 
 type callClock interface {
@@ -46,8 +53,8 @@ func init() {
 	programbound.Register(&defaultWait)
 }
 
-func (c *operatorCall) withWait(usage string) {
-	c.wait = c.flags.Duration("wait", defaultWait, usage)
+func (c *operatorCall) withWait(unset *time.Duration, usage string) {
+	c.waitUnset, c.wait = unset, c.flags.Duration("wait", *unset, usage)
 }
 
 func (c *operatorCall) bound(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -86,7 +93,7 @@ func (c *operatorCall) check(required ...string) (code int, ok bool) {
 	if c.wait != nil && *c.wait > 0 {
 		c.waited = *c.wait
 		if !c.flags.Changed("wait") {
-			c.waited = programbound.Of(&defaultWait)
+			c.waited = programbound.Of(c.waitUnset)
 		}
 		c.until = c.clock.Now().Add(c.waited)
 	}
@@ -119,14 +126,29 @@ func (c *operatorCall) send(ctx context.Context, op clicmd.Operator, method, pat
 	if !ok {
 		return 1
 	}
-	return c.printAnswer(op, path, answer, print)
+	code := c.printAnswer(op, path, answer, print)
+	if code != 0 {
+		c.mayBeDone(method, path)
+	}
+	return code
+}
+
+// mayBeDone is said of an order whose answer did not arrive, or could not be read.
+func (c *operatorCall) mayBeDone(method, path string) {
+	if method != http.MethodGet && path != grantsRoute {
+		fmt.Fprintf(c.stderr, "%s: the daemon may have done it all the same. Read %s before you send it again\n", c.name(), c.readState())
+	}
+}
+
+func (c *operatorCall) readState() string {
+	return cmp.Or(c.stateRead, "`read_state` (`legion claims list`)")
 }
 
 func (c *operatorCall) request(ctx context.Context, op clicmd.Operator, method, path string, body any) (int, []byte, bool) {
 	status, answer, cut, ok := c.requestCut(ctx, op, method, path, body)
 	if cut {
-		fmt.Fprintf(c.stderr, "%s: %s %s was not answered within the --wait bound of %s; the daemon goes on with it under its own deadlines. Read `legion claims list` to see where the claim stood, and ask again\n",
-			c.name(), method, redact.URL(op.Base+path), c.waited)
+		fmt.Fprintf(c.stderr, "%s: %s %s was not answered within the --wait bound of %s; the daemon goes on with it under its own deadlines. Read %s to see where the claim stands, and ask again\n",
+			c.name(), method, redact.URL(op.Base+path), c.waited, c.readState())
 	}
 	return status, answer, ok
 }
@@ -140,11 +162,18 @@ func (c *operatorCall) requestCut(ctx context.Context, op clicmd.Operator, metho
 			return 0, nil, true, false
 		}
 		fmt.Fprintf(c.stderr, "%s: %v\n", c.name(), err)
+		if dial := (*net.OpError)(nil); !errors.As(err, &dial) || dial.Op != "dial" {
+			c.mayBeDone(method, path)
+		}
 		return 0, nil, false, false
 	}
 	if status/100 != 2 {
 		_, _ = fmt.Fprintf(c.stderr, "%s: %s\n", c.name(), clicmd.Refusal(status, answer))
-		return 0, nil, false, false
+		// The daemon's own refusal has a code. An answer without one is of something before the daemon.
+		if refused := (api.Failure{}); status >= 500 && (json.Unmarshal(answer, &refused) != nil || refused.Code == "") {
+			c.mayBeDone(method, path)
+		}
+		return status, answer, false, false
 	}
 	return status, answer, false, true
 }

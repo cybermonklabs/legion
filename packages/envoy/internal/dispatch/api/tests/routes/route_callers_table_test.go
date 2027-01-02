@@ -4,13 +4,18 @@ package routes_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,11 +28,35 @@ import (
 )
 
 const (
-	callerAnswersBaseCommit = "66864c278c0cd2c45f7ea766f56c32b17fc9751b"
-	callerAnswersCommand    = "DISPATCH_TEST_DATABASE_URL=<a database of your own> go test -tags testhooks -count=1 -json " +
-		"-run '^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit$' ./internal/dispatch/api/tests/routes/ -args -capture-caller-answers"
-	callerAnswersPath = "../../testdata/caller_answers_base.json"
+	callerCaptureTest = "DISPATCH_TEST_DATABASE_URL=<a database of your own> go test -tags testhooks -count=1 -json " +
+		"-run '^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit$' "
+	callerCapturePackage = "./internal/dispatch/api/tests/routes/"
+	callerCaptureFlag    = " -args -capture-caller-answers"
+	callerModuleFlag     = " -capture-caller-module="
+	callerMountsFlag     = " -capture-caller-mounts="
+	callerAnswersPath    = "../../testdata/caller_answers"
 )
+
+var callerCaptureRun = regexp.MustCompile(`^` + regexp.QuoteMeta(callerCaptureTest) + `\./internal/dispatch/api/(?:\w+/)*` +
+	regexp.QuoteMeta(callerCaptureFlag) + `(?:` + regexp.QuoteMeta(callerModuleFlag) + `(\S+)|` + regexp.QuoteMeta(callerMountsFlag) + `'[^']+')?$`)
+
+var callerCaptureCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+func callerCaptureCommand(module string) string {
+	command := callerCaptureTest + callerCapturePackage + callerCaptureFlag
+	if module != "" {
+		command += callerModuleFlag + module
+	}
+	return command
+}
+
+func callerMountsCommand(names []string) string {
+	return callerCaptureCommand("") + callerMountsFlag + "'" + strings.Join(names, ",") + "'"
+}
+
+func callerRowsCommand(names []string) string {
+	return "; commit the product code, and then record the rows with this command in packages/envoy:\n\t" + callerMountsCommand(names)
+}
 
 type callerReply struct {
 	status                                    int
@@ -205,14 +234,163 @@ type callerMountAnswers struct {
 	Answers          map[string]string `json:"answers"`
 }
 
-func (table callerAnswers) Rows(t *testing.T) []callerAnswer {
+func (mount callerMountAnswers) mounted() callerMounted {
+	return callerAnswer{
+		Method: mount.Method, Pattern: mount.Pattern, Hooks: mount.Hooks, IssueCreateScope: mount.IssueCreateScope, Projects: mount.Projects,
+	}.mounted()
+}
+
+type callerFragment struct {
+	path string
+	callerAnswers
+}
+
+func (fragment callerFragment) module() string {
+	return strings.TrimSuffix(filepath.Base(fragment.path), ".json")
+}
+
+func (fragment callerFragment) provenance() error {
+	if !callerCaptureCommit.MatchString(fragment.BaseCommit) || strings.Trim(fragment.BaseCommit, "0") == "" {
+		return fmt.Errorf("%s names the base commit %q, want a commit's whole hash", fragment.path, fragment.BaseCommit)
+	}
+	if ran := callerCaptureRun.FindStringSubmatch(fragment.Command); ran == nil || ran[1] != "" && ran[1] != fragment.module() {
+		return fmt.Errorf("%s names the command %q, want that of a capture of every file or of %s", fragment.path, fragment.Command, fragment.module())
+	}
+	described := map[string]callerEntry{}
+	for _, entry := range fragment.Callers {
+		if _, twice := described[entry.ID]; twice {
+			return fmt.Errorf("%s describes the caller %s twice", fragment.path, entry.ID)
+		}
+		described[entry.ID] = entry
+	}
+	answered := map[string]bool{}
+	for _, mount := range fragment.Mounts {
+		for caller := range mount.Answers {
+			answered[caller] = true
+		}
+	}
+	sent := callerEntries()
+	for _, caller := range slices.Sorted(maps.Keys(answered)) {
+		if entry := described[caller]; !slices.Contains(sent, entry) {
+			return fmt.Errorf("%s answers the caller %s and describes it as %q, want the description of a caller the test sends", fragment.path, caller, entry.What)
+		}
+	}
+	return nil
+}
+
+type callerRecording []callerFragment
+
+func callerFragments(folder string) (callerRecording, error) {
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		return nil, fmt.Errorf("list the caller answers: %w", err)
+	}
+	fragments := make(callerRecording, len(entries))
+	holder := map[callerMounted]string{}
+	for at, entry := range entries {
+		fragment := &fragments[at]
+		fragment.path = filepath.Join(folder, entry.Name())
+		raw, err := os.ReadFile(fragment.path)
+		if err != nil {
+			return nil, fmt.Errorf("read the caller answers: %w", err)
+		}
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&fragment.callerAnswers); err != nil {
+			return nil, fmt.Errorf("decode %s: %w", fragment.path, err)
+		}
+		for _, mount := range fragment.Mounts {
+			mounted := mount.mounted()
+			if held, twice := holder[mounted]; twice {
+				return nil, fmt.Errorf("%s and %s both hold %s, want one", held, fragment.path, mounted)
+			}
+			holder[mounted] = fragment.path
+		}
+	}
+	return fragments, nil
+}
+
+func (table callerAnswers) divided(recording callerRecording, module string) (callerRecording, error) {
+	const unwritten = -1
+	var divided callerRecording
+	holder := map[callerMounted]int{}
+	for _, fragment := range recording {
+		at := unwritten
+		if module == "" || fragment.module() == module {
+			at = len(divided)
+			divided = append(divided, callerFragment{fragment.path, callerAnswers{BaseCommit: table.BaseCommit, Command: table.Command, Callers: table.Callers}})
+		}
+		for _, mount := range fragment.Mounts {
+			holder[mount.mounted()] = at
+		}
+	}
+	var unheld []string
+	for _, mount := range table.Mounts {
+		at, held := holder[mount.mounted()]
+		if held {
+			if at != unwritten {
+				divided[at].Mounts = append(divided[at].Mounts, mount)
+			}
+			continue
+		}
+		mount.Answers = map[string]string{}
+		line, err := json.Marshal(mount)
+		if err != nil {
+			return nil, fmt.Errorf("encode %s: %w", mount.mounted(), err)
+		}
+		unheld = append(unheld, string(line))
+	}
+	if len(unheld) > 0 {
+		return nil, fmt.Errorf("no file of %s holds these mounts. Add each to the \"mounts\" of its module's file, <module>.json, "+
+			"which {\"mounts\": []} starts for a new module, and run the capture again:\n\t%s",
+			callerAnswersPath, strings.Join(unheld, "\n\t"))
+	}
+	if module != "" && len(divided) == 0 {
+		return nil, fmt.Errorf("%s has no %s.json, the file of the module to capture", callerAnswersPath, module)
+	}
+	return divided, nil
+}
+
+func (table callerAnswers) recorded(recording callerRecording, owed callerAnswers) callerRecording {
+	captured, mounted := map[callerMounted]callerMountAnswers{}, map[string]bool{}
+	for _, mount := range table.Mounts {
+		captured[mount.mounted()] = mount
+	}
+	for _, mount := range owed.Mounts {
+		mounted[mount.mounted().mount] = true
+	}
+	var changed callerRecording
+	for _, fragment := range recording {
+		held := fragment.Mounts
+		fragment.Mounts = nil
+		for _, mount := range held {
+			if answers, ok := captured[mount.mounted()]; ok {
+				mount = answers
+			}
+			if mounted[mount.mounted().mount] {
+				fragment.Mounts = append(fragment.Mounts, mount)
+			}
+		}
+		if reflect.DeepEqual(fragment.Mounts, held) {
+			continue
+		}
+		fragment.Callers = table.Callers
+		if fragment.BaseCommit == "" {
+			fragment.BaseCommit, fragment.Command = table.BaseCommit, table.Command
+		}
+		changed = append(changed, fragment)
+	}
+	return changed
+}
+
+func (fragment callerFragment) Rows(t *testing.T) []callerAnswer {
 	t.Helper()
 	var rows []callerAnswer
-	for _, mount := range table.Mounts {
+	for _, mount := range fragment.Mounts {
 		for _, caller := range slices.Sorted(maps.Keys(mount.Answers)) {
 			reply, err := parseCallerReply(mount.Answers[caller])
 			if err != nil {
-				t.Fatalf("%s holds %s %s's answer to %s as %v", callerAnswersPath, mount.Method, mount.Pattern, caller, err)
+				t.Fatalf("%s holds %s %s's answer to %s as %v", fragment.path, mount.Method, mount.Pattern, caller, err)
 			}
 			rows = append(rows, callerAnswer{
 				Method: mount.Method, Pattern: mount.Pattern, Hooks: mount.Hooks, IssueCreateScope: mount.IssueCreateScope, Projects: mount.Projects,
@@ -229,25 +407,64 @@ type callerEntry struct {
 	What string `json:"what"`
 }
 
-func (table callerAnswers) byRow(t *testing.T) map[callerRow]callerAnswer {
+func (recording callerRecording) byRow(t *testing.T) map[callerRow]callerAnswer {
 	t.Helper()
 	want := map[callerRow]callerAnswer{}
-	for _, row := range table.Rows(t) {
-		if _, twice := want[row.row()]; twice {
-			t.Fatalf("%s holds two rows for %+v", callerAnswersPath, row.row())
+	for _, fragment := range recording {
+		for _, row := range fragment.Rows(t) {
+			if _, twice := want[row.row()]; twice {
+				t.Fatalf("%s holds two rows for %+v", callerAnswersPath, row.row())
+			}
+			want[row.row()] = row
 		}
-		want[row.row()] = row
 	}
 	return want
 }
 
-func (table callerAnswers) Write(t *testing.T) {
-	t.Helper()
-	head, err := exec.CommandContext(t.Context(), "git", "rev-parse", "--verify", "HEAD^{commit}").CombinedOutput()
-	if err != nil {
-		t.Fatalf("resolve the capture checkout's HEAD: %v: %s", err, head)
+func callerSourceCommit(ctx context.Context, dir string) (string, error) {
+	git := func(args ...string) (string, error) {
+		command := exec.CommandContext(ctx, "git", args...)
+		command.Dir = dir
+		command.Env = slices.DeleteFunc(command.Environ(), func(variable string) bool { return strings.HasPrefix(variable, "GIT_") })
+		var stderr strings.Builder
+		command.Stderr = &stderr
+		out, err := command.Output()
+		if err != nil {
+			return "", fmt.Errorf("git %s in %s: %w: %s", strings.Join(args, " "), dir, err, strings.TrimSpace(stderr.String()))
+		}
+		return strings.TrimSpace(string(out)), nil
 	}
-	table.BaseCommit = strings.TrimSpace(string(head))
+	changed, err := git("status", "--porcelain", "--untracked-files=normal", "--",
+		":(top)", ":(top,exclude,glob)**/*_test.go", ":(exclude)"+filepath.Dir(callerAnswersPath))
+	if err != nil {
+		return "", err
+	}
+	if changed != "" {
+		return "", fmt.Errorf("commit the product code the answers come from:\n%s", changed)
+	}
+	return git("rev-parse", "--verify", "HEAD^{commit}")
+}
+
+func (table callerAnswers) Write(t *testing.T, recording callerRecording, module string) {
+	t.Helper()
+	divided, err := table.divided(recording, module)
+	if err != nil {
+		t.Fatalf("the table is not written: %v", err)
+	}
+	divided.Write(t)
+}
+
+func (recording callerRecording) Write(t *testing.T) {
+	t.Helper()
+	for _, fragment := range recording {
+		if err := os.WriteFile(fragment.path, fragment.encoded(t), 0o644); err != nil {
+			t.Fatalf("write %s: %v", fragment.path, err)
+		}
+	}
+}
+
+func (table callerAnswers) encoded(t *testing.T) []byte {
+	t.Helper()
 	line := func(value any) []byte {
 		var encoded bytes.Buffer
 		encoder := json.NewEncoder(&encoded)
@@ -273,9 +490,7 @@ func (table callerAnswers) Write(t *testing.T) {
 		fmt.Fprintf(&file, "%s%s\n", line(mount), comma(at, len(table.Mounts)))
 	}
 	file.WriteString("  ]\n}\n")
-	if err := os.WriteFile(callerAnswersPath, file.Bytes(), 0o644); err != nil {
-		t.Fatalf("write %s: %v", callerAnswersPath, err)
-	}
+	return file.Bytes()
 }
 
 func callerTableOf(rows []callerAnswer) callerAnswers {
@@ -287,7 +502,7 @@ func callerTableOf(rows []callerAnswer) callerAnswers {
 		}
 		byMount[name][row.Caller] = row.Reply().String()
 	}
-	table := callerAnswers{Command: callerAnswersCommand, Callers: callerEntries()}
+	table := callerAnswers{Callers: callerEntries()}
 	for _, name := range slices.SortedFunc(maps.Keys(byMount), func(a, b [5]string) int { return slices.Compare(a[:], b[:]) }) {
 		table.Mounts = append(table.Mounts, callerMountAnswers{
 			Pattern: name[0], Method: name[1], Hooks: name[2], IssueCreateScope: name[3], Projects: name[4], Answers: byMount[name],
@@ -297,29 +512,30 @@ func callerTableOf(rows []callerAnswer) callerAnswers {
 }
 
 func callerEntries() []callerEntry {
-	entries := make([]callerEntry, len(capturedCallers))
-	for at, kind := range capturedCallers {
+	entries := make([]callerEntry, len(capturedCallers()))
+	for at, kind := range capturedCallers() {
 		entries[at] = callerEntry{ID: kind.id, What: kind.what}
 	}
 	return entries
 }
 
-func readCallerAnswers(t *testing.T) callerAnswers {
-	t.Helper()
-	var table callerAnswers
-	readCallerAnswerJSON(t, callerAnswersPath, &table)
-	return table
+func callerRecordingOf(folder string) (callerRecording, error) {
+	recording, err := callerFragments(folder)
+	if err != nil {
+		return nil, err
+	}
+	var refused []error
+	for _, fragment := range recording {
+		refused = append(refused, fragment.provenance())
+	}
+	return recording, errors.Join(refused...)
 }
 
-func readCallerAnswerJSON(t *testing.T, path string, target any) {
+func readCallerAnswers(t *testing.T) callerRecording {
 	t.Helper()
-	raw, err := os.ReadFile(path)
+	recording, err := callerRecordingOf(callerAnswersPath)
 	if err != nil {
-		t.Fatalf("read caller answers from %s: %v", path, err)
+		t.Fatal(err)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		t.Fatalf("decode %s: %v", path, err)
-	}
+	return recording
 }

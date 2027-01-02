@@ -143,7 +143,7 @@ var idleIssueStatement = `with recursive ` + priorityTerms(`issues i where i.key
 	) root on true where i.key = $1`
 
 func (c *Closer) storeEligible(ctx context.Context, row *candidate, now time.Time) (bool, error) {
-	tx, err := c.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := c.pool.Snapshot(ctx)
 	if err != nil {
 		return false, err
 	}

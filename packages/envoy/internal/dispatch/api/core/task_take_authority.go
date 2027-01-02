@@ -1,9 +1,12 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -11,7 +14,6 @@ import (
 
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -19,13 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
-
-func TaskDependencyContext(ctx context.Context, callerProject string) context.Context {
-	seen := ReferenceSeen(ctx)
-	return workflowstore.WithDependencyVisibility(ctx, func(project string, private bool) bool {
-		return seen(project) && (!private || callerProject == "" || callerProject == project)
-	})
-}
 
 func TaskRunAuthority(ctx context.Context, q store.Queryer, issue, run string) (project, teamIssue string, err error) {
 	err = q.QueryRow(ctx, `select team_project, coalesce(task->>'team_issue', '')
@@ -41,7 +36,7 @@ func TaskSourceScope(ctx context.Context, q Queryer, writer IssueWriter, issue s
 	if err != nil {
 		return err
 	}
-	if private && writer.CallerProject != "" && writer.CallerProject != project {
+	if private && !writer.CallerProject.Allows(project) {
 		return OutsideProjectScopeError(writer.CallerProject)
 	}
 	return nil
@@ -122,7 +117,7 @@ func ReadTaskSpecCitations(ctx context.Context, q store.Queryer, document workfl
 	if err != nil {
 		return nil, err
 	}
-	_, blocks, err := docs.VersionBlocks(stored)
+	_, blocks, err := docs.VersionBlocks(document.ArtifactID, stored)
 	if err != nil {
 		return nil, err
 	}
@@ -135,66 +130,23 @@ func ReadTaskSpecCitations(ctx context.Context, q store.Queryer, document workfl
 			if attribute.Name != "serves" {
 				continue
 			}
-			pointers, err := pmdoc.ParseBlockPointerValue(attribute.Value)
+			pointers, err := pmdoc.ParseTypedBlockPointerValue(block.Type, attribute.Name, attribute.Value)
 			if err != nil {
 				return nil, err
 			}
 			for _, pointer := range pointers {
+				if _, node := pmdoc.RequirementNodeID(pointer); node {
+					continue
+				}
 				ref, ok := text.CanonicalBlockRef(pointer)
 				if !ok {
-					return nil, Errorf(apicode.RunReportConflict, "the selected task has an unreadable requirements reference")
+					return nil, fmt.Errorf("task %s of the selected plan names a requirement that is no block reference", block.ID)
 				}
 				cited[block.ID] = append(cited[block.ID], ref)
 			}
 		}
 	}
 	return cited, nil
-}
-
-func PublishedTaskApprovalDocuments(gates []IssueDesignGate) map[string]string {
-	documents := make(map[string]string, len(gates))
-	for _, gate := range gates {
-		if gate.Holds == nil || *gate.Holds {
-			documents[gate.Step] = gate.ArtifactID
-		}
-	}
-	return documents
-}
-
-func taskApprovalGateScopeChanged(ctx context.Context, q store.Queryer, issue string, before, after []IssueDesignGate) (bool, error) {
-	previous, current := PublishedTaskApprovalDocuments(before), PublishedTaskApprovalDocuments(after)
-	if maps.Equal(previous, current) {
-		return false, nil
-	}
-	configured, err := ConfiguredTaskApprovalDocuments(ctx, q, issue)
-	if err != nil {
-		return false, err
-	}
-	effectiveBefore := maps.Clone(configured)
-	maps.Copy(effectiveBefore, previous)
-	maps.Copy(configured, current)
-	return !maps.Equal(effectiveBefore, configured), nil
-}
-
-func ConfiguredTaskApprovalDocuments(ctx context.Context, q store.Queryer, issue string) (map[string]string, error) {
-	rows, err := q.Query(ctx, inboxsql.GateArtifactsTerms+`
-		select required.step, coalesce((select d.id::text from gate_artifacts d where d.key = i.key
-			and case when required.step = $2 then d.is_primary else d.is_verification end
-			order by d.id limit 1), '')
-		from gate_issues i, unnest(i.steps) required(step)`, []string{issue}, model.GatedStepSpec)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	gates := make(map[string]string)
-	for rows.Next() {
-		var step, artifact string
-		if err := rows.Scan(&step, &artifact); err != nil {
-			return nil, err
-		}
-		gates[step] = artifact
-	}
-	return gates, rows.Err()
 }
 
 type TaskApprovalBasis struct {
@@ -274,7 +226,7 @@ func AdvanceTaskApprovalBasis(ctx context.Context, tx pgx.Tx, artifact string, c
 	if err != nil || !plan.TaskForm() {
 		return err
 	}
-	configured, err := ConfiguredTaskApprovalDocuments(ctx, tx, issue)
+	configured, err := workflowstore.ConfiguredTaskApprovalDocuments(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
@@ -379,23 +331,6 @@ func TaskPlanHasCustody(ctx context.Context, q store.Queryer, issue string) (boo
 	return held.Recorded, err
 }
 
-// RunsTaskWorkflow reports whether issue runs by tasks with attempts: its plan task holds custody,
-// or its newest plan defines such tasks.
-func RunsTaskWorkflow(ctx context.Context, q store.Queryer, issue string) (bool, error) {
-	if held, err := TaskPlanHasCustody(ctx, q, issue); err != nil || held {
-		return held, err
-	}
-	selected, err := workflowstore.NewestPlan(ctx, q, issue)
-	if err != nil {
-		return false, err
-	}
-	return selected.TaskForm(), nil
-}
-
-func requireTaskPlanWrite(ctx context.Context, q Queryer, writer IssueWriter, issue, project, planAttempt string) error {
-	return RequireTaskPlanSelection(ctx, q, writer, issue, project, planAttempt, "")
-}
-
 func RequireTaskPlanSelection(ctx context.Context, q Queryer, writer IssueWriter, issue, project, planAttempt, architectSession string) error {
 	if err := TaskSourceScope(ctx, q, writer, issue); err != nil {
 		return err
@@ -435,8 +370,38 @@ func RequireTaskPlanSelection(ctx context.Context, q Queryer, writer IssueWriter
 		return nil
 	}
 	if writer.Caller.ID == architect && writer.Caller.Proven && CredentialProvesSession(writer.Caller) &&
-		writer.Credential != nil && writer.Credential.Session == architect && writer.CallerProject == held.TeamProject {
+		writer.Credential != nil && writer.Credential.Session == architect && writer.CallerProject.Is(held.TeamProject) {
 		return nil
 	}
-	return Errorf(apicode.RunReportForbidden, "only the plan holder's current architect can write the plan")
+	return errNotPlanArchitect
+}
+
+var errNotPlanArchitect = Errorf(apicode.RunReportForbidden, "only the plan holder's current architect can write the plan")
+
+// RequireTaskPlanVersion is RequireTaskPlanSelection for the version tasks. Where the caller is not
+// the plan holder's current architect, its refusal also names each task of the selected plan that the
+// version changes or removes, if the caller can read the issue. Nil tasks, a write that is no plan of
+// tasks, names none.
+func RequireTaskPlanVersion(ctx context.Context, q Queryer, writer IssueWriter, issue, project, planAttempt, architectSession string, tasks []workflowstore.PlanTask) error {
+	refusal := RequireTaskPlanSelection(ctx, q, writer, issue, project, planAttempt, architectSession)
+	if refusal != errNotPlanArchitect || tasks == nil {
+		return refusal
+	}
+	held, err := workflowstore.NewestPlan(ctx, q, issue)
+	if err != nil {
+		return err
+	}
+	changed := held.TasksChangedBy(tasks)
+	if len(changed) == 0 {
+		return refusal
+	}
+	visible, err := IssuesVisibleTo(ctx, q, writer.CallerProject, []string{issue})
+	if err != nil || !visible[issue] {
+		return cmp.Or(err, refusal)
+	}
+	named := "task " + changed[0]
+	if len(changed) > 1 {
+		named = "tasks " + strings.Join(changed, ", ")
+	}
+	return Errorf(apicode.RunReportForbidden, "%s, so this version cannot change or remove %s of %s", errNotPlanArchitect.Message, named, issue)
 }

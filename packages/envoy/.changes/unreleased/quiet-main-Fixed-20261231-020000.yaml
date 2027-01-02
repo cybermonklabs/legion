@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A release rolls out onto `legion-envoy-v59.3.0` without closing an open document, so whoever types there keeps the cursor.
+  `envoy-dispatch migrate` runs the six migrations since then that change block types without announcing it to the servers that still run: such a server closes an open document where the block types that it serves change.
+  A plan task's `role`, `agent`, `model`, `fixes_defect` and `attests` are read and not yet created: `legion-envoy-v59.3.0` creates none of them, and its open pages would turn read-only beside a server that does.
+  A later release creates them.
+time: 2026-12-31T02:00:00Z
+custom:
+  Issue: INFRA-7437

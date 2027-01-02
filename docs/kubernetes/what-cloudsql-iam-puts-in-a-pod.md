@@ -7,14 +7,14 @@ What the pod's `legion launcher` is told instead is where the database is
 When `impersonate_service_account` is set, a fourth flag follows the three: `--session-impersonate-service-account <email>` (`sessionProxyAccountFlag`, `manifest.go`).
 A launcher told the fourth without all of the three refuses the database as named in part before it connects, and names each missing flag (`validateSessionDatabase`, `internal/launcher/launcher.go`).
 When `writer_audience` is set, a fifth flag follows the fourth: `--session-writer-audience <audience>` (`sessionWriterAudienceFlag`, `manifest.go`).
-A launcher refuses the fifth before it connects, and says why: without the fourth, in another form than `ompsessions.ValidWriterAudience` takes, and in the single-role form, whose agent runs in the container's own namespaces, where the token would be in its view (`validateSessionDatabase`).
-There is no address among them: the launcher binds each generation's socket in that generation's own directory, under the role's own private directory, which it already knows from `--roles-dir` (`--private-dir` in the controller's pod).
+A launcher refuses the fifth before it connects, and says why: without the fourth, in another form than `ompsessions.ValidWriterAudience` takes, and without `--roles-dir`, where the agent runs beside the launcher and could read the token (`validateSessionDatabase`).
+There is no address among them: the launcher binds each generation's socket in that generation's own directory, under the role's own private directory, which it already knows from `--roles-dir`.
 
 With `writer_audience`, the pod also carries the session writer token (`sessionWriterVolumes`, `manifest.go`).
 It is one projected ServiceAccount token volume, `session-writer-token`, of the member's audience, for 3600 seconds, with mode 0440, where the token is the file `token`.
 The kubelet writes a fresh token before the old one expires, and the proxy reads the file again at each exchange.
 Only the launcher's container mounts it, read-only, at `/var/run/legion/roles/session-writer` (`SessionWriterDir`, `names.go`, and `podTokenMounts`, `manifest.go`).
-That container is the `roles` container of an issue pod, or the controller's container, which then runs the roles-dir form ([Daemon-launched controller](daemon-launched-controller.md#daemon-launched-controller)).
+That container is the `roles` container of an issue pod, or the controller's container ([Daemon-launched controller](daemon-launched-controller.md#daemon-launched-controller)).
 No init container mounts it, and the image probe's pod carries none.
 No role reads the token, because the directory is under `/var/run/legion/roles`, which role-init covers with an empty filesystem in each role's namespaces (`prepareRoleNamespace`, `internal/launcher/roleinit_linux.go`).
 The launcher gives the path, `<roles-dir>/session-writer/token`, to its proxy alone, and writes it into no generation's environment and no file (`startSession`).
@@ -41,7 +41,7 @@ making the generation's directory or writing one of its files (a credential, the
 the proxy's start names the generation and the instance; the resume lookup names the recorded session file.
 No child is started; the proxy, if it had started, is closed and the generation's directory removed, so nothing is left bound and nothing is left on disk (`endSession`).
 An agent never runs against a proxy that cannot reach the database, because the proof dial happens before the proxy's start returns.
-That dial is bounded at half the launcher's `--stop-grace` (5 s at the default `worker_stop_timeout_seconds` of 10), so an instance that never answers
+That dial is bounded at half the launcher's `--stop-grace` (10 s at the default `worker_stop_timeout_seconds` of 20), so an instance that never answers
 — an unreachable private address, a handshake that stalls
 — is refused, as `no answer within <bound>`, while the daemon still waits for the start's answer:
 the daemon waits on a start until the launcher's connection deadline plus that same grace, so at least the whole grace remains however late the launcher connected (`proofTimeout`, `launcher.go`).
@@ -52,7 +52,7 @@ The proxy keeps serving through the child's stop grace however the stop arrives
 — the daemon's stop or the container's own SIGTERM
 — so the session writes the agent makes while it shuts down are served:
 the context the launcher starts the proxy with bounds only its start, and once started the proxy ends only when it is closed (`sessionproxy.Start`).
-It is closed once the child, and in the pod the generation's leftover processes (`cleanExitedGeneration`), have exited, and before the generation's directory goes, so the launcher exits with nothing bound, nothing is left listening over a socket that has been removed, and between generations nothing is bound and no connection file exists (`manager.wait`).
+It is closed once the child, and in the pod the generation's leftover processes, have exited, and before the generation's directory goes, so the launcher exits with nothing bound, nothing is left listening over a socket that has been removed, and between generations nothing is bound and no connection file exists (`manager.wait`).
 The next generation binds a socket and writes a file of its own.
 
 How long the proxy outlives the moment the generation is told to end depends on two things: the deadline by which every process of the generation has been signalled, and the cleanup that follows, which the proxy waits for.
@@ -64,8 +64,7 @@ The signals' deadline:
   In a microVM pod the SIGTERM goes to each descendant of role-init, and the SIGKILL at the grace is the launcher's sweep of every process of role-init's user namespace and of those nested under it, then its SIGKILL of role-init (`endGeneration`, `process.go`).
 
 - **A child that exits on its own** and leaves processes behind:
-  in the controller's pod, where the launcher is not namespaced, the leftovers get up to `--stop-grace` more, SIGTERM then SIGKILL (`cleanExitedGeneration`, `internal/launcher/process.go`), with the proxy still serving them, so at most one grace after the child's exit.
-  In an issue pod the role's own role-init is what signals them: SIGTERM to every process of the role, then `roleNamespaceDrain`, two seconds, for them to go before the SIGKILL that ends them, `kill(-1)` as a gVisor role's PID 1 and a SIGKILL to each descendant in a microVM, and role-init reaps until no process of the role is left (`endRoleProcesses`, `internal/launcher/roleinit_linux.go`), so at most two seconds after the child's exit.
+  the role's own role-init is what signals them: SIGTERM to every process of the role, then `roleNamespaceDrain`, two seconds, for them to go before the SIGKILL that ends them, `kill(-1)` as a gVisor role's PID 1 and a SIGKILL to each descendant in a microVM, and role-init reaps until no process of the role is left (`endRoleProcesses`, `internal/launcher/roleinit_linux.go`), so at most two seconds after the child's exit.
   The role's output then says how that wait ended, with its span by role-init's own clock: `role-init: the role's namespace emptied <span> after its SIGTERM` when the processes left, or `role-init: the role's processes still ran <span> after its SIGTERM, the drain's bound of 2s: killing them` when the bound came first, which is where a git or a jj the role left can leave its lock in the issue's clone.
 
 - **A setup that fails** once the role's namespace is built, while role-init readies the role's workspace (a reviewer's own clone among it) or starts the shim:
@@ -74,7 +73,7 @@ The signals' deadline:
   A failure while role-init sets up the role's mounts, before the workspace, has started no process, and gets no teardown.
 
 The proxy closes only once the cleanup has completed, which can come after that deadline (`manager.wait`, `launcher.go`).
-In a gVisor issue pod it completes as role-init exits, since the role's PID namespace ends with its init, and in the controller's pod once `cleanExitedGeneration` finds no process of the generation left.
+In a gVisor pod it completes as role-init exits, since the role's PID namespace ends with its init.
 In a microVM pod no namespace ends with role-init, and a process of the role may still run when role-init exits, whatever ended it: the launcher then waits up to `roleNamespaceDrain`, two seconds, for the generation's output, which such a process can still hold (`newRoleProcess`, `roleinit.go`), sweeps every process of role-init's user namespace and of those nested under it until none is left, and only then closes the proxy.
 
 When the proxy is closed, it lets connections still open finish for up to one second (`sessionDrain`, `launcher.go`;
@@ -143,7 +142,6 @@ No other process of the role passes the check:
 
 - A command that Oh My Pi runs is a descendant of Oh My Pi, so it is never a direct child of the shim.
   A shim under role-init never makes itself a subreaper, so an orphan goes to role-init: the init of the role's PID namespace in a gVisor pod, and the child subreaper of the role's processes in a microVM pod.
-  Only the controller pod's single-role shim reaps orphans itself (`--reap-orphans`, [Daemon-launched controller](daemon-launched-controller.md#daemon-launched-controller)), and that form runs no session peer check.
 
 - An orphan that runs `legion worker-shim` is younger than the real shim, and the check takes the oldest.
 
@@ -156,8 +154,9 @@ The argv after `--` cannot say it, because a deployment's `setup` wraps the agen
 While that wrapper runs, the shim's child runs `/bin/sh`, so nothing is pinned until the wrapper's `exec`.
 Under the member, the launcher refuses an Oh My Pi start whose `agentExecutable` is empty or not an absolute path (`newSessionPeer`).
 The launcher resolves the path's links before it checks the process.
-For the marked Oh My Pi installation wrapper, it checks the sibling `omp.real` that the wrapper runs.
-It refuses the start if it cannot read the entry or if the marked wrapper's sibling is unsafe or missing.
+For the marked Oh My Pi installation wrapper, it takes the sibling `omp.real` that the wrapper runs where that file is a compiled executable, or, for a launcher that is not root on Linux, where the launcher may execute that file but not read it.
+Where the launcher reads that sibling and it is not compiled, it checks the `omp.real` beside the entry, as in an image whose `omp.real` beside the wrapper is a second wrapper script, and that file must be readable.
+It refuses the start if it cannot read the entry, if the marked wrapper's sibling is missing, if it cannot read that sibling and may not take it as execute-only (as root, or where an ACL or a security module refuses the read), if it cannot read the `omp.real` beside the entry where it checks that file, if a file it checks is unsafe, if a file it checks is replaced while it checks it in each of three checks in a row (after a replacement, as in an upgrade, it checks again), or if neither file is a compiled executable.
 
 The check admits Oh My Pi and none of its descendants.
 That holds only while no descendant can act as Oh My Pi: take its admitted connection (`pidfd_getfd`), read or write its memory (`/proc/<pid>/mem`, `process_vm_writev`), or trace it.

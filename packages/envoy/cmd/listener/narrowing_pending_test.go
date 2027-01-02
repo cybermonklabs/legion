@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -213,9 +215,9 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 		ctxEnds       bool
 		infoRequests  int
 	}{
-		{name: "a restart whose delete answer is lost after the server applied it", session: "ses_narrowing_lost_answer", infoRequests: 2},
-		{name: "a restart whose delete answer is lost and whose read back fails", session: "ses_narrowing_lost_unread", readBackFails: true, infoRequests: 1},
-		{name: "a restart whose ctx ends as its delete answer is lost", session: "ses_narrowing_lost_ended", ctxEnds: true, infoRequests: 1},
+		{name: "a restart whose delete answer is lost after the server applied it", session: "ses_narrowing_lost_answer", infoRequests: 3},
+		{name: "a restart whose delete answer is lost and whose read back fails", session: "ses_narrowing_lost_unread", readBackFails: true, infoRequests: 2},
+		{name: "a restart whose ctx ends as its delete answer is lost", session: "ses_narrowing_lost_ended", ctxEnds: true, infoRequests: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kept := "notifications.team.narrowing-kept-" + tc.session
@@ -366,20 +368,4 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 			t.Errorf("a widening logged %v, want no narrowing line: it passes nothing over", lines)
 		}
 	})
-}
-
-func readDeployedCaptureAfterReconnect(t *testing.T, client *bus.Client, captures bool, topics ...string) {
-	t.Helper()
-	before := client.HookedConnectionEvents()
-	if err := client.Connection().ForceReconnect(); err != nil {
-		t.Fatalf("reconnect the listener to read the deployed subjects: %v", err)
-	}
-	testwait.Eventually(t, "the listener's reconnect hooks to read the deployed subjects", func() bool {
-		return client.HookedConnectionEvents() > before
-	})
-	for _, topic := range topics {
-		if got := client.DeployedStreamCaptures(topic); got != captures {
-			t.Fatalf("the listener read deployed capture of %s as %t, want %t", topic, got, captures)
-		}
-	}
 }

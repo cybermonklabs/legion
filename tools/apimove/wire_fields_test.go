@@ -35,7 +35,7 @@ func TestMovePreservesPrivateWireFields(t *testing.T) {
 		if dest[d] != "core" {
 			continue
 		}
-		part, err := rw.fragment(d)
+		part, err := rw.fragment(d, dest[d])
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -16,11 +16,11 @@ func TestStagingCandidatesRequireOwnerAcceptance(t *testing.T) {
 			reason  mergebot.LeftOutReason
 			fact    string
 		}{
-			{"not_applicable", mergebot.IssueResults{Read: true}, "", ""},
+			{"claim_without_acceptance_evidence", mergebot.IssueResults{Read: true}, mergebot.LeftOutIssueAcceptanceNotPassed, ""},
 			{"required_without_pass", mergebot.IssueResults{Read: true, AcceptanceRequired: true}, mergebot.LeftOutIssueAcceptanceNotPassed, ""},
 			{"required_passed", mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true}, "", ""},
 			{"unread", mergebot.IssueResults{AcceptanceRequired: true, AcceptancePassed: true}, mergebot.LeftOutFactNotRead, mergebot.LeftOutFactIssueResults},
-			{"before_merge_failed", mergebot.IssueResults{Read: true, Failing: []string{"check"}}, mergebot.LeftOutIssueResultsNotPassed, ""},
+			{"before_merge_failed", acceptedIssueResults("check"), mergebot.LeftOutIssueResultsNotPassed, ""},
 		} {
 			t.Run(mode+"/"+row.name, func(t *testing.T) {
 				pr := readyPull(1, 1)

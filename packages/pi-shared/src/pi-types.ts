@@ -56,18 +56,19 @@ export interface SessionContext {
     readonly getHeader?: () => {
       readonly title?: string;
       readonly titleSource?: "auto" | "user";
+      readonly timestamp?: string;
       readonly parentSession?: string;
       readonly journalId?: string;
     } | null;
     readonly getSessionFile: () => string | undefined;
     readonly ensureOnDisk: () => Promise<void>;
     readonly getBranch?: () => readonly unknown[];
+    readonly getBranchView?: () => readonly unknown[];
     readonly getLeafId?: () => string | null;
     readonly getEntry?: (id: string) => unknown;
     readonly getEntries: () => readonly unknown[];
+    readonly getEntriesView?: () => readonly unknown[];
     readonly loadedMalformedRecords?: number;
-    readonly loadHistory?: () => Promise<void>;
-    readonly isHistoryLoaded?: () => boolean;
     readonly flushSyncThenConfirm?: () => Promise<void> | undefined;
     readonly getJournalBinding?: () => JournalBinding;
     readonly getEntryReference?: (binding: JournalBinding, entryId: string) => EntryReference;
@@ -87,7 +88,11 @@ export interface SessionContext {
   readonly withdrawQueued?: (
     tags: readonly string[],
     options?: { readonly forInterrupt?: boolean }
-  ) => { readonly withdrawn: readonly { readonly tag: string }[] };
+  ) => {
+    readonly withdrawn: readonly { readonly tag: string }[];
+    readonly taken: readonly string[];
+  };
+  readonly withdrawsQueuedCards?: true;
   readonly models?: {
     readonly list: () => readonly HostModel[];
     readonly current: () => HostModel | undefined;
@@ -496,6 +501,7 @@ export interface PiApi {
           readonly content: string | readonly ContentBlock[];
           readonly display: boolean;
           readonly details?: Readonly<Record<string, unknown>>;
+          readonly tag?: string;
         }
       | { readonly type: string },
     options?: {

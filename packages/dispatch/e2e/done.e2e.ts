@@ -520,6 +520,10 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       [],
       `${at}: the browser answer: the route holds no mark once it is off`
     );
+    await expect(
+      agreeOf(row(page, seed.browser)),
+      `${at}: the browser answer: Agree takes a press again`
+    ).not.toHaveAttribute("aria-disabled");
     await takeInHand(page, seed.browser);
     await page.keyboard.press("a");
     await expect(
@@ -689,6 +693,73 @@ async function pointerChange(
   await leaveReadingView(page);
   await expectPlaceKept(page, askId, before, acted, what);
 }
+
+// SLOW(>=2s): a whole Done seed, then one answered card opened at 1440 px.
+test("the answered card's act line and record stand at the card body's inset", async ({
+  browser,
+}) => {
+  const items = await seedDoneItems();
+  const { context, page } = await aliceAt(browser, WIDE);
+  try {
+    await page.goto("/?show=done");
+    await selectRow(page, items.browser);
+    const card = answerCard(page, items.browser);
+    await expect(card.locator("[data-ask-body]").first()).toBeVisible();
+    await expect(agreeOf(card)).toBeVisible();
+    await expect(card.locator("[data-done-record] h3")).toBeVisible();
+    const insets = await card.evaluate((node) => {
+      const boxOf = (selector: string) => node.querySelector(selector)?.getBoundingClientRect();
+      const body = boxOf("[data-ask-body]");
+      const act = node.querySelector("[data-done-act-line]")?.firstElementChild;
+      const record = boxOf("[data-done-record]");
+      const heading = boxOf("[data-done-record] h3");
+      if (body === undefined || act == null || record === undefined || heading === undefined)
+        throw new Error("the answered card draws no body, act line or record");
+      return {
+        act: act.getBoundingClientRect().left - body.left,
+        heading: heading.left - body.left,
+        recordLeft: record.left - body.left,
+        recordRight: record.right - body.right,
+      };
+    });
+    expect(insets, "the act line and the record keep the card body's inset").toEqual({
+      act: 0,
+      heading: 0,
+      recordLeft: 0,
+      recordRight: 0,
+    });
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a whole Done seed, then one answered card opened at 1440 px.
+test("the answered card draws no replies rule while it holds no reply", async ({ browser }) => {
+  const items = await seedDoneItems();
+  const { context, page } = await aliceAt(browser, WIDE);
+  try {
+    await page.goto("/?show=done");
+    await selectRow(page, items.browser);
+    const card = answerCard(page, items.browser);
+    await expect(agreeOf(card)).toBeVisible();
+    const replies = await card.evaluate((node) => {
+      const section = node.querySelector("[data-ask-thread]");
+      if (section == null) throw new Error("the answered card draws no replies section");
+      return {
+        borderTop: getComputedStyle(section).borderTopWidth,
+        height: Math.round(section.getBoundingClientRect().height),
+        reply: node.querySelector("[data-held-foot] textarea") !== null,
+      };
+    });
+    expect(replies, "an empty replies section draws no rule and takes no room").toEqual({
+      borderTop: "0px",
+      height: 0,
+      reply: true,
+    });
+  } finally {
+    await context.close();
+  }
+});
 
 // SLOW(>=2s): c-done-items at one width; `doneItems` says what it costs.
 // If this test fails because it is brittle, delete it.

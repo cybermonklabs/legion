@@ -31,7 +31,7 @@ func TestAPassCutAtItsDeadlineJudgesItsFirstSubjectsAsAWholePassDoes(t *testing.
 	for n := 1; n <= ready+notReady; n++ {
 		place := ready + notReady + 1 - n
 		if n <= notReady {
-			prs = append(prs, pull(n, issueAt("ACME", place), changesRequested))
+			prs = append(prs, pull(n, issueAt("ACME", place), failedChecks))
 			continue
 		}
 		prs = append(prs, pull(n, issueAt("ACME", place)))
@@ -166,7 +166,7 @@ func TestAnAliasHoldSuppliesNoVerdictForASubjectWhoseComparisonIsUnanswered(t *t
 func TestEachUncertainMemberOfAHeadIsAllocatedOnItsOwn(t *testing.T) {
 	t.Parallel()
 	s := capped(2, inQueue(1), append(queuedPulls(1),
-		pull(30, issueAt("ACME", 10), layerOf(7, "main"), changesRequested),
+		pull(30, issueAt("ACME", 10), layerOf(7, "main"), failedChecks),
 		pull(31, issueAt("ACME", 10), layerOf(7, "b30")),
 		pull(33, issueAt("ACME", 10), atHead(headOf(31))),
 		pull(40, issueAt("ACME", 40)))...)
@@ -314,7 +314,7 @@ func TestAPassMissingAnswersNeverChangesAVerdictOverRandomWindows(t *testing.T) 
 				change = append(change, queued)
 				queuedNumbers = append(queuedNumbers, i)
 			case r < 3:
-				change = append(change, changesRequested)
+				change = append(change, failedChecks)
 			}
 			switch r := rng.IntN(10); {
 			case r < 2 && i > 1:
@@ -458,6 +458,7 @@ func runAskCase(t *testing.T, c askCase) {
 		if pass == 1 || c.moveEvery > 0 && (pass-1)%c.moveEvery == 0 {
 			base++
 			s.BaseSHA = fmt.Sprintf("base %d", base)
+			s.PullRequests = windowAt(s.BaseSHA, c.s.PullRequests...).PullRequests
 			prepared = mergewindow.PrepareAsk(s)
 			clear(memo)
 			clear(cutAnswers)
@@ -611,7 +612,7 @@ func TestTheAskOrderServesEverySubject(t *testing.T) {
 	if a, b := len(mergewindow.QuestionsOf(lowCapacity, 131)), len(mergewindow.QuestionsOf(lowCapacity, 132)); a != 64 || b != 63 {
 		t.Fatalf("the capacity-63 seed's subjects ask %d and %d questions, want 64 and 63", a, b)
 	}
-	twoOf64 := window(append(queuedPulls(numbers1To(64)...), pull(141, issueAt("ACME", 1), changesRequested), pull(142, issueAt("ACME", 2), changesRequested))...)
+	twoOf64 := window(append(queuedPulls(numbers1To(64)...), pull(141, issueAt("ACME", 1), failedChecks), pull(142, issueAt("ACME", 2), failedChecks))...)
 	if a, b := len(mergewindow.QuestionsOf(twoOf64, 141)), len(mergewindow.QuestionsOf(twoOf64, 142)); a != 64 || b != 64 {
 		t.Fatalf("the two-of-64 seed's subjects ask %d and %d questions, want 64 and 64", a, b)
 	}
@@ -621,7 +622,7 @@ func TestTheAskOrderServesEverySubject(t *testing.T) {
 			if n <= 16 {
 				prs = append(prs, pull(n, issueAt("ACME", n)))
 			} else {
-				prs = append(prs, pull(n, issueAt("ACME", n), changesRequested))
+				prs = append(prs, pull(n, issueAt("ACME", n), failedChecks))
 			}
 		}
 		return prs
@@ -630,7 +631,7 @@ func TestTheAskOrderServesEverySubject(t *testing.T) {
 		t.Fatalf("the 16/184 probe asks %d questions a pass, want 3,064", n)
 	}
 	cliff := window(append(queuedPulls(numbers1To(32)...),
-		pull(50, issueAt("ACME", 60), layerOf(5, "main"), changesRequested),
+		pull(50, issueAt("ACME", 60), layerOf(5, "main"), failedChecks),
 		pull(51, issueAt("ACME", 1), layerOf(5, "b50")),
 		pull(52, issueAt("ACME", 2)))...)
 	if a, b := len(mergewindow.QuestionsOf(cliff, 51)), len(mergewindow.QuestionsOf(cliff, 52)); a != 64 || b != 33 || !slices.Equal(mergewindow.FirstTier(cliff), []int{51, 52}) {
@@ -717,7 +718,7 @@ func runRandomAskWindows(t *testing.T, part int) {
 		for i := 100; i < 100+n; i++ {
 			var change []func(*mergewindow.PullRequest)
 			if rng.IntN(5) == 0 {
-				change = append(change, changesRequested)
+				change = append(change, failedChecks)
 			}
 			switch x := rng.IntN(10); {
 			case x < 2 && i > 100:
@@ -817,11 +818,7 @@ func TestTheQueueCapJudgesHeadsManySubjectsWaitOn(t *testing.T) {
 //     answer and no deadline error: the budget stays 128, and #53's 96 still go first.
 func TestAnOutOfOrderPassSetsThePaceByItsAnswers(t *testing.T) {
 	t.Parallel()
-	s := window(append(queuedPulls(numbers1To(32)...),
-		pull(51, issueAt("ACME", 60), layerOf(5, "main"), changesRequested),
-		pull(52, issueAt("ACME", 61), layerOf(5, "b51"), changesRequested),
-		pull(53, issueAt("ACME", 1), layerOf(5, "b52")),
-		pull(60, issueAt("ACME", 2)))...)
+	s := budgetWindow()
 	if a, b := len(mergewindow.QuestionsOf(s, 53)), len(mergewindow.QuestionsOf(s, 60)); a != 96 || b != 33 {
 		t.Fatalf("#53 and #60 ask %d and %d questions, want 96 and 33", a, b)
 	}
@@ -831,8 +828,7 @@ func TestAnOutOfOrderPassSetsThePaceByItsAnswers(t *testing.T) {
 		})
 	}
 	pass := func(e *mergewindow.Evaluator, base string, reply func(k int, sent []conflicts.Question) string) []conflicts.Question {
-		at := s
-		at.BaseSHA = base
+		at := windowAt(base, s.PullRequests...)
 		whole := answer(at)
 		order := mergewindow.AskSequence(e, at.Repo, at, mergewindow.Answers{})
 		held := mergewindow.Answers{}
@@ -888,8 +884,7 @@ func TestAnOutOfOrderPassSetsThePaceByItsAnswers(t *testing.T) {
 					return "late"
 				})
 			}
-			at := s
-			at.BaseSHA = "cut"
+			at := windowAt("cut", s.PullRequests...)
 			sets := ready(mergewindow.AskSequence(e, at.Repo, at, mergewindow.Answers{}))
 			if len(sets) != 129 || !slices.Equal(sets[:96], mergewindow.QuestionsOf(s, 53)) {
 				t.Fatalf("at a budget of 128 the pass sends #53's and #60's %d questions, #53's first: %v, want 129, #53's 96 first", len(sets), sets[:min(3, len(sets))])

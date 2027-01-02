@@ -1,0 +1,7 @@
+DELETE_COUNT_NOT_READ delete count above the document's
+DOCUMENT_DELETED_SINCE_READ document deleted since its read
+INVALID_ASK_BLOCK ask block refused
+INVALID_CHECK_BRANCHES check branches invalid
+INVALID_CI_CHECK ci check rule broken
+INVALID_MARKDOWN markdown refused
+NOT_DOCUMENT artifact not a document

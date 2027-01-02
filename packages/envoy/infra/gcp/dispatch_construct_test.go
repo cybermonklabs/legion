@@ -10,6 +10,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/gcp"
@@ -486,6 +487,30 @@ func TestConstructRefusesInvalidAdoptedNetworkPaths(t *testing.T) {
 	}
 }
 
+func TestConstructRefusesAdoptedNetworkWithOtherNetworkInputs(t *testing.T) {
+	t.Parallel()
+	for input, value := range map[string]property.Value{
+		"existingNetwork": property.New(exampleExistingNetworkPath),
+		"existingCluster": property.New(property.NewMap(map[string]property.Value{
+			"name": property.New("example-existing"), "location": property.New("us-central1"),
+		})),
+		"existingDatabaseInstance": property.New(replicaConnectionName),
+		"regionalNetwork":          property.New(true),
+	} {
+		t.Run(input, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["adoptedNetwork"] = property.New(property.NewMap(map[string]property.Value{
+				"network":    property.New(exampleExistingNetworkPath),
+				"subnetwork": property.New("projects/example-project/regions/us-central1/subnetworks/example-shared-subnet"),
+			}))
+			inputs[input] = value
+			m, _, err := constructDispatch(t, inputs, false)
+			require.ErrorContains(t, err, "adoptedNetwork")
+			require.Empty(t, m.Types())
+		})
+	}
+}
+
 func dispatchConstructBaseInputs() map[string]property.Value {
 	inputs := dispatchConstructInputs()
 	inputs["tailnetAuthKey"] = property.New("tskey-auth-example-0123456789").WithSecret(true)
@@ -586,6 +611,65 @@ func TestConstructRendersTheHedgeAndTheKeepWarmOnlyWhenSet(t *testing.T) {
 	})
 }
 
+func TestConstructTakesRerankerInputsFromAnotherResource(t *testing.T) {
+	t.Parallel()
+	inputs := dispatchConstructBaseInputs()
+	plain, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+	plainEnv := appEnv(t, plain)
+	for _, key := range []string{"DISPATCH_RERANKER", "DISPATCH_AZURE_RERANK_ENDPOINT", "DISPATCH_AZURE_RERANK_DEPLOYMENT", "DISPATCH_RERANK_TIMEOUT", "DISPATCH_RERANK_EVERY_SEARCH"} {
+		require.NotContains(t, plainEnv, key)
+	}
+	require.NotContains(t, appEnv(t, plain), "DISPATCH_AZURE_FEDERATED_TOKEN_FILE")
+
+	for key, value := range map[string]string{
+		"azureRerankEndpoint": "https://rerank.example.com", "azureRerankDeployment": "example-rerank",
+		"azureTenantId": azureTenantID, "azureClientId": azureClientID,
+	} {
+		inputs[key] = property.New(value).WithDependencies([]resource.URN{upstream})
+	}
+	inputs["rerankTimeout"] = property.New("500ms")
+	m, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+	env := appEnv(t, m)
+	require.Equal(t, "azure", env["DISPATCH_RERANKER"])
+	require.Equal(t, "https://rerank.example.com", env["DISPATCH_AZURE_RERANK_ENDPOINT"])
+	require.Equal(t, "example-rerank", env["DISPATCH_AZURE_RERANK_DEPLOYMENT"])
+	require.Equal(t, "500ms", env["DISPATCH_RERANK_TIMEOUT"])
+	require.NotContains(t, env, "DISPATCH_RERANK_EVERY_SEARCH")
+	require.Equal(t, "/var/run/secrets/azure-federation/token", env["DISPATCH_AZURE_FEDERATED_TOKEN_FILE"])
+	require.NotContains(t, env, "DISPATCH_AZURE_EMBED_KEY_FILE")
+	require.NotContains(t, env, "DISPATCH_EMBEDDER")
+
+	preview := newMocks()
+	preview.Preview = true
+	for _, key := range []string{"azureRerankEndpoint", "azureRerankDeployment"} {
+		inputs[key] = property.New(property.Computed).WithDependencies([]resource.URN{upstream})
+	}
+	_, err = constructDispatchOnMocks(t, preview, inputs)
+	require.NoError(t, err)
+	previewEnv := appEnv(t, preview)
+	require.Equal(t, "<unknown>", previewEnv["DISPATCH_AZURE_RERANK_ENDPOINT"])
+	require.Equal(t, "<unknown>", previewEnv["DISPATCH_AZURE_RERANK_DEPLOYMENT"])
+}
+
+func TestRerankEverySearchRendersOnOrOff(t *testing.T) {
+	t.Parallel()
+	for value, want := range map[bool]string{true: "on", false: "off"} {
+		args := dispatchArgs()
+		setAzureSignIn(args)
+		args.AzureRerankEndpoint = pulumi.String("https://rerank.example.com")
+		args.AzureRerankDeployment = pulumi.String("example-rerank")
+		args.RerankTimeout = pulumi.StringRef("1s")
+		args.RerankEverySearch = pulumi.BoolRef(value)
+		m, err := runDispatch(t, args, true)
+		require.NoError(t, err)
+		env := appEnv(t, m)
+		require.Equal(t, want, env["DISPATCH_RERANK_EVERY_SEARCH"], "rerankEverySearch %t", value)
+		require.Equal(t, "azure", env["DISPATCH_RERANKER"])
+	}
+}
+
 func TestConstructAcceptsUnknownAzureInputsUnderPreview(t *testing.T) {
 	t.Parallel()
 	for _, form := range azureConstructForms {
@@ -635,6 +719,8 @@ func TestConstructRefusesASeedInAnAzureInput(t *testing.T) {
 		{"a seed inside the Azure key secret id", "key", "azureEmbedKeySecret", "projects/example-project/secrets/" + seed},
 		{"a seed as the Azure tenant", "federation", "azureTenantId", seed},
 		{"a seed as the Azure client", "federation", "azureClientId", lower},
+		{"a seed inside the rerank endpoint", "federation", "azureRerankEndpoint", "https://" + lower + ".services.ai.azure.com"},
+		{"a seed as the rerank deployment", "federation", "azureRerankDeployment", seed},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			inputs := dispatchConstructBaseInputs()
@@ -646,6 +732,11 @@ func TestConstructRefusesASeedInAnAzureInput(t *testing.T) {
 					}
 				}
 			}
+			if row.form == "federation" {
+				inputs["azureRerankEndpoint"] = property.New("https://rerank.example.com")
+				inputs["azureRerankDeployment"] = property.New("example-rerank")
+				inputs["rerankTimeout"] = property.New("500ms")
+			}
 			inputs[row.input] = property.New(row.value).WithDependencies([]resource.URN{upstream})
 			m, _, err := constructDispatch(t, inputs, false)
 			require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: "+row.input+" holds an nkey seed (not echoed)")
@@ -654,31 +745,6 @@ func TestConstructRefusesASeedInAnAzureInput(t *testing.T) {
 				for _, s := range allStrings(resource.NewProperty(r.Inputs)) {
 					require.NotContains(t, strings.ToUpper(s), seed, "%s %s holds the seed", r.Type, r.Name)
 				}
-			}
-		})
-	}
-}
-
-const dispatchAPIV1End = "2027-01-01T00:00:00Z"
-
-func TestConstructRendersTheAPIV1End(t *testing.T) {
-	t.Parallel()
-	unset, _, err := constructDispatch(t, dispatchConstructBaseInputs(), false)
-	require.NoError(t, err)
-	require.NotContains(t, appEnv(t, unset), "DISPATCH_API_V1_END")
-	for _, end := range []string{dispatchAPIV1End, "2027-06-30T23:59:59.5+02:00"} {
-		t.Run(end, func(t *testing.T) {
-			inputs := dispatchConstructBaseInputs()
-			inputs["apiV1End"] = property.New(end)
-			m, _, err := constructDispatch(t, inputs, false)
-			require.NoError(t, err)
-			require.Equal(t, end, appEnv(t, m)["DISPATCH_API_V1_END"])
-			want := deploymentPodTemplate(t, unset, "example-dispatch")
-			app := podContainer(t, want, "envoy-dispatch")
-			app["env"] = append(app["env"].([]any), map[string]any{"name": "DISPATCH_API_V1_END", "value": end})
-			require.Equal(t, want, deploymentPodTemplate(t, m, "example-dispatch"))
-			for _, workload := range []string{"example-dispatch-listener", "example-dispatch-tailnet"} {
-				require.Equal(t, deploymentPodTemplate(t, unset, workload), deploymentPodTemplate(t, m, workload), workload)
 			}
 		})
 	}

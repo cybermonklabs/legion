@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 const (
@@ -58,24 +60,56 @@ func TestASignInsCredentialIsNoMachineLogin(t *testing.T) {
 
 func TestRevokingASignInEndsTheCredentialItHolds(t *testing.T) {
 	t.Parallel()
-	ts := newTestServer(t)
-	ts.signIn(t, signInAda, adaBoxOne, signInFleetOne)
-	credentialID := ts.signInCredential(t, signInAda, adaBoxOne, signInFleetOne)
-	rows := ts.personSignIns(t, signInAda)
-	if len(rows) != 1 {
-		t.Fatalf("the sign-ins of %s = %+v, want the one just written", signInAda, rows)
-	}
+	for _, by := range []struct {
+		name, actor, reason string
+		token               func(t *testing.T, ts *testServer) string
+	}{
+		{"Dispatch", "human:" + signInAda, "the person revoked this machine's sign-in",
+			func(_ *testing.T, ts *testServer) string { return ts.uiToken }},
+		{"the operator", "operator:" + holdOperatorAccount, "the operator revoked this machine's sign-in",
+			func(t *testing.T, ts *testServer) string { return ts.operatorToken(t, "") }},
+	} {
+		t.Run(by.name, func(t *testing.T) {
+			t.Parallel()
+			ts := newTestServerWith(t, withOperator(t, ""))
+			ts.signIn(t, signInAda, adaBoxOne, signInFleetOne)
+			credentialID := ts.signInCredential(t, signInAda, adaBoxOne, signInFleetOne)
+			enrollment, _ := ts.newSessionEnrollment(t, "signin-box", signInAda)
+			if _, err := ts.Store.Pool.Exec(t.Context(), `update enrollments set launcher_credential_id = $2 where id = $1`, enrollment, credentialID); err != nil {
+				t.Fatal(err)
+			}
+			bearer := map[string]string{"Authorization": "Bearer " + by.token(t, ts)}
+			status, body := ts.req(t, http.MethodGet, "/v1/person-signins?person="+signInAda, bearer, nil)
+			rows := decode[struct {
+				SignIns []wirePersonSignIn `json:"signins"`
+			}](t, body).SignIns
+			if status != http.StatusOK || len(rows) != 1 {
+				t.Fatalf("the sign-ins of %s = %d %s, want the one just written", signInAda, status, body)
+			}
 
-	status, body := ts.ui(t, http.MethodPost, "/v1/person-signins/"+rows[0].SignInID+"/revoke",
-		map[string]any{"person": signInAda})
-	if status != http.StatusOK {
-		t.Fatalf("revoking the sign-in = %d %s, want 200", status, body)
-	}
-	if !ts.credentialRevoked(t, credentialID) {
-		t.Fatalf("the credential %s the sign-in held is still live after the sign-in was revoked: the sign-ins route is what ends a sign-in whole", credentialID)
-	}
-	if rows := ts.personSignIns(t, signInAda); len(rows) != 0 {
-		t.Fatalf("the sign-ins of %s after the revoke = %+v, want none", signInAda, rows)
+			status, body = ts.req(t, http.MethodPost, "/v1/person-signins/"+rows[0].SignInID+"/revoke", bearer, map[string]any{"person": signInAda})
+			if status != http.StatusOK {
+				t.Fatalf("revoking the sign-in = %d %s, want 200", status, body)
+			}
+			if !ts.credentialRevoked(t, credentialID) {
+				t.Fatalf("the credential %s the sign-in held is still live after the sign-in was revoked: the sign-ins route is what ends a sign-in whole", credentialID)
+			}
+			if rows := ts.personSignIns(t, signInAda); len(rows) != 0 {
+				t.Fatalf("the sign-ins of %s after the revoke = %+v, want none", signInAda, rows)
+			}
+			if left, want := storetest.EndedRights(t, ts.Store.Pool), []string{"credential " + credentialID + " credential_revoked"}; !slices.Equal(left, want) {
+				t.Errorf("the ended rights are %q, want %q", left, want)
+			}
+			var actors []string
+			var reason string
+			if err := ts.Store.Pool.QueryRow(t.Context(), `select array_agg(actor order by kind), max(detail->>'reason') from audit
+				where kind in ('enrollment.revoked', 'launcher_credential.revoked')`).Scan(&actors, &reason); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(actors, []string{by.actor, by.actor}) || reason != by.reason {
+				t.Errorf("the ends of the session and of the login are recorded as by %q because %q, want both by %s because %q", actors, reason, by.actor, by.reason)
+			}
+		})
 	}
 }
 

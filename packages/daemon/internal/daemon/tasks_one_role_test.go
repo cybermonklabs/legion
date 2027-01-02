@@ -7,13 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const inputCheckRole = ":::plan_role{#input-check type=\"testing\"}\nCheck the input revisions and report pass or fail.\n:::\n\n"
-
-func (r *tasksRig) giveTasksPlanWithInputCheck(p tasksPlan) {
-	r.t.Helper()
-	r.registeredRunning(r.document("plan.md", inputCheckRole+r.planText(p)), 1)
-}
-
 var threeOfOneRole = tasksPlan{order: []string{"a", "b", "c", "d"},
 	needs: map[string][]string{"a": nil, "b": nil, "c": nil, "d": {"a", "b", "c"}},
 	steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer", "c": "implementer reviewer", "d": "implementer input-check"},

@@ -7,18 +7,14 @@ import type {
   AgentStreamSubagentsFrame,
 } from "@legion/contracts";
 import { Status, type StatusValue } from "@legion/design/forms";
+import { TextButton } from "@legion/design/ui";
 import { type ReactNode, useContext, useEffect, useId, useState } from "react";
 
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { TruncatedText } from "../../components/TruncatedText";
 import { occurrenceKeys } from "../../lib/occurrence-keys";
 import { inlineWarningText, surfaceMutedHoverBg, textMutedOnCanvas } from "../../theme/classes";
-import {
-  dangerText,
-  focusVisibleRing,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+import { dangerText, textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { openEntriesFirst, ranWords, splitSubagents } from "./activity";
 import { SubagentOpener, sendsTranscripts } from "./subagent-opener";
 
@@ -181,7 +177,7 @@ function SubagentRow({
   const body = (
     <>
       <StateMark mark={look.mark} />
-      <div className="flex min-w-0 flex-1 flex-col">
+      <span className="flex min-w-0 flex-1 flex-col">
         <TruncatedText className={`text-sm ${textPrimaryOnCanvas}`} title={title}>
           {title}
         </TruncatedText>
@@ -197,7 +193,7 @@ function SubagentRow({
         {open !== null && transcriptCursor === undefined ? (
           <span className={`text-xs ${textMutedOnCanvas}`}>No transcript is recorded</span>
         ) : null}
-      </div>
+      </span>
     </>
   );
   return (
@@ -205,14 +201,18 @@ function SubagentRow({
       {open === null || transcriptCursor === undefined ? (
         body
       ) : (
-        // biome-ignore lint/plugin/native-control: the design's buttons take only a string child, so none can draw this subagent's mark and two lines as one control
-        <button
-          className={`-m-1 flex min-w-0 flex-1 items-start gap-2 rounded-md p-1 text-left focus-visible:outline-none focus-visible:ring-2 ${focusVisibleRing} ${surfaceMutedHoverBg}`}
-          onClick={(event) => open(subagent, event.currentTarget)}
-          type="button"
-        >
-          {body}
-        </button>
+        <div className="-m-1 flex min-w-0 flex-1">
+          <TextButton
+            corner="lg"
+            onClick={(event) => open(subagent, event.currentTarget)}
+            tone="inherit"
+            wrap
+          >
+            <span className={`flex items-start gap-2 rounded-lg p-1 ${surfaceMutedHoverBg}`}>
+              {body}
+            </span>
+          </TextButton>
+        </div>
       )}
     </li>
   );

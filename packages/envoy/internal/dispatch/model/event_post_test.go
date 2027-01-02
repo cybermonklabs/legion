@@ -80,3 +80,18 @@ func TestThePostOfAnEventInAPayloadFormNotReadHereIsRefused(t *testing.T) {
 		}
 	}
 }
+
+func eventPostOfMembers(kind string, members map[string]any) EventPost {
+	member := func(name string) string { value, _ := members[name].(string); return value }
+	post := EventPost{ID: member("id"), AskID: member("ask_id"), ReplyTo: member("reply_to")}
+	if kind == "ask.answered" {
+		answer, _ := members["answer"].(map[string]any)
+		post.AnsweredBy, _ = answer["user"].(string)
+	}
+	if family, delivery := strings.CutSuffix(kind, ".delivery"); delivery {
+		post.DeliveredID, post.Target = member(family+"_id"), member("target")
+		attempt, _ := members["attempt"].(float64)
+		post.Attempt = int(attempt)
+	}
+	return post
+}

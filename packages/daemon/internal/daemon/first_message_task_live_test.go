@@ -50,12 +50,12 @@ func firstMessageTaskClient(t *testing.T, r *rig, origin string) *dispatch.HTTPC
 	if err != nil {
 		t.Fatalf("authorize the test daemon for task writes: %v", err)
 	}
-	return daemonDispatchClient(clientCfg, transport, "", quietLogger())
+	return daemonDispatchClient(clientCfg, transport, "")
 }
 
 func seedFirstMessageTasks(t *testing.T, r *rig, client *dispatch.HTTPClient, issue string, repo firstMessageRepository, assignedReview bool) {
 	t.Helper()
-	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]string{"repo": repo.name}, nil)
+	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]string{"default_repository": repo.name}, nil)
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 	roles := stepplan.BuiltinRoles()
 	tasks := make([]dispatch.WorkflowTask, 0, 3)

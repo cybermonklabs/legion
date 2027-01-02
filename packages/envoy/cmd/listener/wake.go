@@ -18,10 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
-	wakeKindRole     = "role_message"
+	wakeKindRole     = listenerwire.WakeKindRole
 	wakeKindAgent    = "agent_message"
 	wakeKindFollowed = "followed_topic"
 	wakeKindReady    = "listener_ready"
@@ -65,14 +66,7 @@ func publishAckWaitOptions() []bus.ConnectOption {
 	return []bus.ConnectOption{bus.WithPublishAcknowledgementClock(publishAckWaitClock{wait: wait})}
 }
 
-type wakeReport struct {
-	Kind    string `json:"kind"`
-	Role    string `json:"role,omitempty"`
-	Session string `json:"session,omitempty"`
-	Topic   string `json:"topic,omitempty"`
-	At      int64  `json:"at"`
-	Kept    bool   `json:"kept,omitempty"`
-}
+type wakeReport = listenerwire.LegionWakeReport
 
 const roleWakeInterval = 5 * time.Minute
 
@@ -413,16 +407,24 @@ func reportAgentWake(d *listenerDeps, logger *logging.Logger, sessionID string, 
 
 var errListenerStopping = errors.New("the listener is stopping")
 
-func admitReports(w http.ResponseWriter, d *listenerDeps, record *requestRecord) (ended func(), admitted bool) {
+func beginReports(d *listenerDeps) (ended func(), err error) {
 	if d.delivery == nil || d.delivery.reports == nil {
-		return func() {}, true
+		return func() {}, nil
 	}
 	raising := &d.delivery.reports.raising
 	if !raising.TryAdd() {
-		record.refuseBusUnavailable(w, errListenerStopping)
+		return nil, errListenerStopping
+	}
+	return raising.Done, nil
+}
+
+func admitReports(w http.ResponseWriter, d *listenerDeps, record *requestRecord) (ended func(), admitted bool) {
+	ended, err := beginReports(d)
+	if err != nil {
+		record.refuseBusUnavailable(w, err)
 		return nil, false
 	}
-	return raising.Done, true
+	return ended, true
 }
 
 func startListenerReadyReports(ctx context.Context, wakes *wakeReporter, logger *logging.Logger, interval time.Duration) {

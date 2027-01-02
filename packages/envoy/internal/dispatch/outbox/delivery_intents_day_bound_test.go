@@ -47,12 +47,12 @@ func TestAnUntriedIntentPastItsBoundGivesUpAndTheLaterOnesGoOn(t *testing.T) {
 	first := eventOfPost(t, rig.database, "message.created", messages[0])
 	second := eventOfPost(t, rig.database, "message.created", messages[1])
 	if _, err := rig.database.Pool.Exec(ctx, `
-		update events set next_attempt_at = now() + interval '1 hour' where id = $1
+		update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1
 	`, first); err != nil {
 		t.Fatalf("hold the first message's event %d unpublished: %v", first, err)
 	}
 	if _, err := rig.database.Pool.Exec(ctx, `
-		update events set published_at = now() where id = $1
+		update event_delivery_state set published_at = now() where id = $1
 	`, second); err != nil {
 		t.Fatalf("record the second message's event %d published: %v", second, err)
 	}
@@ -61,7 +61,7 @@ func TestAnUntriedIntentPastItsBoundGivesUpAndTheLaterOnesGoOn(t *testing.T) {
 	var arms atomic.Int64
 	outbox := New(rig.deps(t))
 	outbox.clock = timers
-	outbox.afterIntentPassArmed = func(time.Duration) { arms.Add(1) }
+	setAfterIntentPassArmed(t, outbox, func(time.Duration) { arms.Add(1) })
 	t.Cleanup(runOn(t, outbox))
 
 	awaitFailedTry(t, rig.database, tickIntent.ID, 1)

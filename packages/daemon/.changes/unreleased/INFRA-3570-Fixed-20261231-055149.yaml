@@ -1,0 +1,15 @@
+kind: Fixed
+body: >-
+  A CI failure at a pull request's head reaches the task whose work that head is. When a tester or reviewer
+  moved the head past the commit an implementer reported, as a checker that merges its input does, the checker
+  hears of the failure, not the implementer whose finished input it holds. Unmerged work that only checking tasks
+  merge, directly or through producers that carry it, has no implementer of its own, so a checker that merges it
+  hears of a failure at its head, not another checker of the same work; a merging acceptance hears through its
+  launch. A joiner that reported the head hears of a failure there as its implementer, before an input it
+  carries. A fix that Dispatch started for the failed check on this pull request hears first, while its
+  round is open and the launch's own session holds it live. Tasks whose work is on another pull request,
+  or that the plan binds to one, no longer take the notice, and a merger holds back notices only for the pull
+  request it merges, while its launch has a session and is not retired.
+time: 2026-12-31T05:51:49Z
+custom:
+    Issue: INFRA-3570

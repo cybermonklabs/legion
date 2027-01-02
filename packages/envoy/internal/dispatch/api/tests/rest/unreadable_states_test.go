@@ -16,20 +16,21 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
-func unreadableStateOnTheRoutes(each capabilityMatrixCase) bool {
+func unreadableStateOnTheRoutes(each writeMatrixCase) bool {
 	if strings.Contains(each.state, "missing") || each.targets["comment"] == matrixOwnerlessComment {
 		return false
 	}
@@ -37,7 +38,7 @@ func unreadableStateOnTheRoutes(each capabilityMatrixCase) bool {
 }
 
 type unreadableStateCase struct {
-	each capabilityMatrixCase
+	each writeMatrixCase
 }
 
 func (state *unreadableStateCase) Name() string {
@@ -48,7 +49,7 @@ func unreadableStateCases(t *testing.T) map[string][]*unreadableStateCase {
 	t.Helper()
 	byFamily := map[string][]*unreadableStateCase{}
 	reached := map[string]bool{}
-	for name, family := range capabilityMatrixFamilies {
+	for name, family := range writeMatrixFamilies {
 		for _, each := range family.cases {
 			if unreadableStateOnTheRoutes(each) {
 				byFamily[name] = append(byFamily[name], &unreadableStateCase{each: each})
@@ -62,7 +63,7 @@ func unreadableStateCases(t *testing.T) map[string][]*unreadableStateCase {
 		}
 	}
 	for name := range byFamily {
-		if len(capabilityMatrixFamilies[name].unreadableTests) == 0 {
+		if len(writeMatrixFamilies[name].unreadableTests) == 0 {
 			t.Errorf("the %s family holds cases on a route that answers a hidden row as a missing one, and names no test of them", name)
 		}
 	}
@@ -75,6 +76,30 @@ type unreadableStateCall struct {
 	keyed        bool
 	approveOnly  bool
 	row, missing testserver.GoingCall
+}
+
+var unreadableStateV1Rows = map[string]core.GoingRoute{
+	"dispatch_edit_ask":        {Method: http.MethodPatch, Pattern: "/api/v1/asks/{id}", Path: map[string]string{"id": "ask"}},
+	"dispatch_resolve_ask":     {Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/resolve", Path: map[string]string{"id": "ask"}},
+	"dispatch_edit_comment":    {Method: http.MethodPatch, Pattern: "/api/v1/comments/{id}", Path: map[string]string{"id": "comment"}},
+	"dispatch_delete_comment":  {Method: http.MethodDelete, Pattern: "/api/v1/comments/{id}", Path: map[string]string{"id": "comment"}},
+	"dispatch_resolve_comment": {Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/resolve", Path: map[string]string{"id": "comment"}},
+	"dispatch_edit_message":    {Method: http.MethodPatch, Pattern: "/api/v1/messages/{id}", Path: map[string]string{"id": "message"}},
+	"dispatch_delete_message":  {Method: http.MethodDelete, Pattern: "/api/v1/messages/{id}", Path: map[string]string{"id": "message"}},
+	"dispatch_result":          {Method: http.MethodPost, Pattern: "/api/v1/results/{id}/retract", Path: map[string]string{"id": "retract"}},
+}
+
+func unreadableStateV1Catalogue() core.GoingCatalogue {
+	catalogue := core.GoingCatalogue{ByAction: map[string]int{}}
+	for _, tool := range toolspec.DispatchTools {
+		if row, held := unreadableStateV1Rows[tool.Name]; held {
+			catalogue.ByAction[tool.Name] = len(catalogue.ActionsForAPI)
+			catalogue.ActionsForAPI = append(catalogue.ActionsForAPI, core.GoingAction{
+				Action: tool.Name, Routes: []core.GoingRoute{row}, Request: tool.Arguments,
+			})
+		}
+	}
+	return catalogue
 }
 
 func unreadableStateCallAt(catalogue core.GoingCatalogue, routes map[string]core.ApiRouteForTest, tool string, arguments map[string]any,
@@ -100,7 +125,7 @@ func unreadableStateCallAt(catalogue core.GoingCatalogue, routes map[string]core
 	}
 	absent := maps.Clone(arguments)
 	absent[argument] = missing
-	call := unreadableStateCall{route: route, argument: argument, keyed: core.KeyedMethodForTest(route), row: sent}
+	call := unreadableStateCall{route: route, argument: argument, keyed: usecases.KeyedMethodForTest(route), row: sent}
 	if call.missing, err = testserver.GoingCallOf(catalogue, tool, absent, ""); err != nil {
 		return unreadableStateCall{}, "", err
 	}
@@ -130,10 +155,8 @@ func buildUnreadableState(t *testing.T, rig *testserver.BrokerTokenRig, routes m
 		}
 		targets[name] = id
 	}
-	arguments := callArguments(targets, state.each.policy)
-	delete(arguments, "actor")
-	maps.Copy(arguments, state.each.withheld)
-	for _, catalogue := range []core.GoingCatalogue{api.ServerGoingV2ForTest(rig.Served), api.ServerGoingForTest(rig.Served)} {
+	arguments := callArguments(targets, state.each.arguments)
+	for _, catalogue := range []core.GoingCatalogue{api.ServerGoingV2ForTest(rig.Served), unreadableStateV1Catalogue()} {
 		call, row, err := unreadableStateCallAt(catalogue, routes, state.each.tool, arguments, built.missing)
 		if err != nil {
 			return built, err
@@ -144,10 +167,10 @@ func buildUnreadableState(t *testing.T, rig *testserver.BrokerTokenRig, routes m
 		built.row = row
 		built.calls = append(built.calls, call)
 	}
-	testserver.CapabilityRig{Check: rig, Call: rig}.RequireRowsHeld(t, state.Name(), built.row)
+	testserver.WriteRig{BrokerTokenRig: rig}.RequireRowsHeld(t, state.Name(), built.row)
 	route := built.calls[0].route
 	if targets[built.calls[0].argument] != built.row {
-		return built, fmt.Errorf("its row %s is no target its check names", built.row)
+		return built, fmt.Errorf("its row %s is no target its call names", built.row)
 	}
 	resolve, addressed := api.ServerResolverOfForTest(rig.Served, route.ProjectOf)
 	if !addressed {
@@ -180,14 +203,12 @@ type unreadableStateCaller struct {
 	approveOnly               bool
 	delegated                 bool
 	gate                      string
-	answersUnreadable         bool
-	answersAsItsCall          bool
 	readsOnlyItsConversations bool
 	readsProject              string
 	request                   func(t *testing.T, method, path string, body any) *http.Request
 }
 
-var unreadableStateActing = map[string]any{"kind": "session", "id": apitest.CapabilityActingSession}
+var unreadableStateActing = map[string]any{"kind": "session", "id": apitest.WriteActingSession}
 
 func unreadableStateCallers(t *testing.T, rig *testserver.BrokerTokenRig) []unreadableStateCaller {
 	t.Helper()
@@ -198,8 +219,8 @@ func unreadableStateCallers(t *testing.T, rig *testserver.BrokerTokenRig) []unre
 	approve.Person = apitest.UnlistedPerson
 	rig.Broker.Says(approveToken, approve)
 	return []unreadableStateCaller{
-		{name: "the unlisted person at a browser", answersUnreadable: true, request: apitest.UnreadableStateAtABrowser(apitest.UnlistedPerson)},
-		{name: "the unlisted person's personal token, which lists no project", actor: unreadableStateActing, answersUnreadable: true, request: apitest.UnreadableStateBearer(personal)},
+		{name: "the unlisted person at a browser", request: apitest.UnreadableStateAtABrowser(apitest.UnlistedPerson)},
+		{name: "the unlisted person's personal token, which lists no project", actor: unreadableStateActing, request: apitest.UnreadableStateBearer(personal)},
 		{name: "the shared agent token, naming a session in actor", actor: unreadableStateActing, request: apitest.UnreadableStateBearer("agent-token")},
 		{name: approveToken, session: apitest.BrokerTestSession, approveOnly: true, request: testserver.UnreadableStatePresenting(caller, approveToken)},
 	}
@@ -223,16 +244,16 @@ func unreadableStateOtherCallers(t *testing.T, rig *testserver.BrokerTokenRig, i
 	}
 	restricted := apitest.MintListingToken(t, rig.Handler, apitest.UnreadableRowRestricted, "the restricted member's token", []string{listed, unreadableStateNoOpProject})
 	return []unreadableStateCaller{
-		{name: ownerBroker, session: apitest.BrokerTestSession, answersUnreadable: true, request: testserver.UnreadableStatePresenting(caller, ownerBroker)},
-		{name: "the owner's personal token, which lists other projects", actor: unreadableStateActing, answersUnreadable: true, request: apitest.UnreadableStateBearer(testserver.WritingPersonalToken)},
-		{name: ownerNaming, session: apitest.BrokerTestSession, answersAsItsCall: true, readsProject: apitest.BrokerTestProject, request: testserver.UnreadableStatePresenting(caller, ownerNaming)},
+		{name: ownerBroker, session: apitest.BrokerTestSession, request: testserver.UnreadableStatePresenting(caller, ownerBroker)},
+		{name: "the owner's personal token, which lists other projects", actor: unreadableStateActing, request: apitest.UnreadableStateBearer(testserver.WritingPersonalToken)},
+		{name: ownerNaming, session: apitest.BrokerTestSession, readsProject: apitest.BrokerTestProject, request: testserver.UnreadableStatePresenting(caller, ownerNaming)},
 		{name: ownerPod, session: apitest.BrokerTestSession, request: testserver.UnreadableStatePresenting(caller, ownerPod)},
 		{name: ownerBox, session: apitest.BrokerTestSession, request: testserver.UnreadableStatePresenting(caller, ownerBox)},
 		{name: "a service-account token of the bare issuer, naming a session in actor", actor: unreadableStateActing,
 			request: apitest.UnreadableStateBearer(issuer.MintMethod(t, apitest.ServiceTokenAudience))},
-		{name: "the restricted member at a browser", answersUnreadable: true, readsOnlyItsConversations: true,
+		{name: "the restricted member at a browser", readsOnlyItsConversations: true,
 			request: apitest.UnreadableStateAtABrowser(apitest.UnreadableRowRestricted)},
-		{name: "the restricted member's personal token", actor: unreadableStateActing, answersUnreadable: true, readsOnlyItsConversations: true,
+		{name: "the restricted member's personal token", actor: unreadableStateActing, readsOnlyItsConversations: true,
 			request: apitest.UnreadableStateBearer(restricted)},
 	}
 }
@@ -242,14 +263,14 @@ func unreadableStateNamingCallers(rig *testserver.BrokerTokenRig, caller *testse
 	scoped.Person, scoped.Projects = apitest.UnlistedPerson, []string{project}
 	delegated := apitest.PersonScopedTokenAnswer(caller.Jkt)
 	delegated.Person, delegated.Subject, delegated.Scope = apitest.UnlistedPerson, apitest.BrokerTestSession, ""
-	delegated.ProjectScope, delegated.Projects = ciphertoken.ProjectScopeDelegated, []string{project}
-	delegated.Act = &oauthwire.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + project}
+	delegated.ProjectScope, delegated.Projects = cipheroauth.ProjectScopeDelegated, []string{project}
+	delegated.Act = &cipheroauth.Actor{Subject: cipheroauth.LegionDaemonSessionPrefix + project}
 	scopedToken, delegatedToken := "the unlisted person's token naming "+project, "the unlisted person's delegated token of "+project
 	rig.Broker.Says(scopedToken, scoped)
 	rig.Broker.Says(delegatedToken, delegated)
 	return []unreadableStateCaller{
-		{name: scopedToken, session: apitest.BrokerTestSession, answersAsItsCall: true, request: testserver.UnreadableStatePresenting(caller, scopedToken)},
-		{name: delegatedToken, session: apitest.BrokerTestSession, delegated: true, answersAsItsCall: true,
+		{name: scopedToken, session: apitest.BrokerTestSession, request: testserver.UnreadableStatePresenting(caller, scopedToken)},
+		{name: delegatedToken, session: apitest.BrokerTestSession, delegated: true,
 			request: testserver.UnreadableStatePresenting(caller, delegatedToken)},
 	}
 }
@@ -339,54 +360,6 @@ func unreadableStatePairs(t *testing.T, rig *testserver.BrokerTokenRig, state un
 	}
 }
 
-func unreadableStateChecks(t *testing.T, rig *testserver.BrokerTokenRig, state unreadableStateBuilt, callers []unreadableStateCaller) {
-	t.Helper()
-	asking := testserver.CapabilityRig{Check: rig}
-	call := state.calls[0]
-	absentTargets := maps.Clone(state.targets)
-	absentTargets[call.argument] = state.missing
-	askKind := ""
-	resolvesAnAsk := call.route.Method+" "+call.route.Pattern == "PUT /api/v2/asks/{id}/state" && call.row.Body["state"] == "resolved"
-	if resolvesAnAsk {
-		if err := rig.Database.Pool.QueryRow(t.Context(), `select kind from asks where id = $1::uuid`, state.row).Scan(&askKind); err != nil {
-			t.Fatalf("%s: read the kind of the ask %s: %v", state.Name(), state.row, err)
-		}
-	}
-	for _, caller := range callers {
-		class := apitest.CredentialClass{Name: caller.name, Acting: caller.actor != nil, Request: caller.request}
-		hidden := asking.Send(t, class, apitest.CapabilityRequest(class, state.each.tool, state.targets, state.each.policy), nil)
-		absent := asking.Send(t, class, apitest.CapabilityRequest(class, state.each.tool, absentTargets, state.each.policy), nil)
-		what := fmt.Sprintf("%s by %s, the capability check of %s %s", state.Name(), caller.name, call.route.Method, call.route.Pattern)
-		if hidden.Response.Code != http.StatusOK || absent.Response.Code != http.StatusOK {
-			t.Errorf("%s: the check of the row %s answered %d %s, and of an id no row holds %d %s, want 200 each", what, state.row,
-				hidden.Response.Code, strings.TrimSpace(hidden.Response.Body.String()), absent.Response.Code, strings.TrimSpace(absent.Response.Body.String()))
-			continue
-		}
-		if want := strings.ReplaceAll(absent.Response.Body.String(), state.missing, state.row); hidden.Response.Body.String() != want {
-			t.Errorf("%s: the row %s answers %s, and an id no row holds %s, want one answer", what, state.row,
-				strings.TrimSpace(hidden.Response.Body.String()), strings.TrimSpace(absent.Response.Body.String()))
-		}
-		switch {
-		case caller.answersUnreadable:
-			for _, answered := range []apitest.Checked{hidden, absent} {
-				apitest.RequireUnreadableStep(t, what, answered.Answer, call.route.Method, call.route.Pattern)
-			}
-		case caller.answersAsItsCall:
-			refused := caller.Send(t, rig, call.missing, state.each.added, "")
-			for _, answered := range []apitest.Checked{hidden, absent} {
-				apitest.RequireDeniedAsItsCall(t, what, answered.Answer, call.route.Method, call.route.Pattern, refused)
-			}
-		case caller.approveOnly && resolvesAnAsk && askKind != "approval":
-			for _, answered := range []apitest.Checked{hidden, absent} {
-				if steps := answered.Answer.Steps; len(steps) != 1 || steps[0].Verdict != "denied" || steps[0].Code != "APPROVE_ONLY_TOKEN" {
-					t.Errorf("%s: the check answered %+v, want one step denied APPROVE_ONLY_TOKEN, the state gate's refusal of an ask that is no approval request",
-						what, answered.Answer)
-				}
-			}
-		}
-	}
-}
-
 const unreadableStateNoOpProject = "MXNOOP"
 
 type unreadableStateNoOp struct {
@@ -411,7 +384,7 @@ var unreadableStateNoOps = []unreadableStateNoOp{
 		seed: func(t *testing.T, rig *testserver.BrokerTokenRig, issue string, setter unreadableStateCaller) (map[string]string, map[string]any) {
 			recorder := setter.session
 			if recorder == "" {
-				recorder = apitest.CapabilityActingSession
+				recorder = apitest.WriteActingSession
 			}
 			recorded := apitest.RecordResultAsSession(t, rig.Handler, issue, recorder, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
 			return map[string]string{"retract": recorded.ID}, map[string]any{"reason": "Retracted twice by " + setter.name + "."}
@@ -447,12 +420,12 @@ type unreadableStateSetter struct {
 	caller unreadableStateCaller
 }
 
-func unreadableStateSetNoOps(t *testing.T, rig *testserver.BrokerTokenRig, routes map[string]core.ApiRouteForTest, family capabilityMatrixFamily, callers []unreadableStateCaller,
+func unreadableStateSetNoOps(t *testing.T, contract *testserver.TourContract, rig *testserver.BrokerTokenRig, routes map[string]core.ApiRouteForTest, family writeMatrixFamily, callers []unreadableStateCaller,
 	naming *testserver.BrokerCaller) []unreadableStateSetter {
 	t.Helper()
 	var held []unreadableStateNoOp
 	for _, noOp := range unreadableStateNoOps {
-		if slices.ContainsFunc(family.cases, func(each capabilityMatrixCase) bool { return each.tool == noOp.tool }) {
+		if slices.ContainsFunc(family.cases, func(each writeMatrixCase) bool { return each.tool == noOp.tool }) {
 			held = append(held, noOp)
 		}
 	}
@@ -467,7 +440,7 @@ func unreadableStateSetNoOps(t *testing.T, rig *testserver.BrokerTokenRig, route
 	const restrictedToken = "the restricted member's token naming " + unreadableStateNoOpProject
 	rig.Broker.Says(restrictedToken, restricted)
 	callers = slices.Concat(callers, unreadableStateNamingCallers(rig, naming, unreadableStateNoOpProject), []unreadableStateCaller{
-		{name: restrictedToken, session: apitest.BrokerTestSession, answersAsItsCall: true, request: testserver.UnreadableStatePresenting(naming, restrictedToken)},
+		{name: restrictedToken, session: apitest.BrokerTestSession, request: testserver.UnreadableStatePresenting(naming, restrictedToken)},
 	})
 	taken := func(response *httptest.ResponseRecorder) bool {
 		return response.Code >= http.StatusOK && response.Code < http.StatusMultipleChoices
@@ -476,8 +449,8 @@ func unreadableStateSetNoOps(t *testing.T, rig *testserver.BrokerTokenRig, route
 	for _, noOp := range held {
 		for _, caller := range callers {
 			targets, policy := noOp.seed(t, rig, issue, caller)
-			var each capabilityMatrixCase
-			each.tool, each.state, each.targets, each.policy = noOp.tool, "a body equal to its present state, from the caller who set it", targets, policy
+			var each writeMatrixCase
+			each.tool, each.state, each.targets, each.arguments = noOp.tool, "a body equal to its present state, from the caller who set it", targets, policy
 			state, err := buildUnreadableState(t, rig, routes, &unreadableStateCase{each: each})
 			if err != nil {
 				t.Errorf("the no-op of %s by %s: %v, so the test cannot build it", noOp.route, caller.name, err)
@@ -490,7 +463,8 @@ func unreadableStateSetNoOps(t *testing.T, rig *testserver.BrokerTokenRig, route
 			}
 			set := caller.Send(t, rig, call.row, nil, "")
 			if excuse := unreadableStateNoOpExcuse(caller, call); excuse != (unreadableStateExcuse{}) {
-				if code, _ := apitest.UnreadableRowRefusal(set); set.Code != http.StatusForbidden || code != excuse.code {
+				contract.HoldStatusOrDefault(t, call.route, set)
+				if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, set); set.Code != http.StatusForbidden || refusal.Code != excuse.code {
 					t.Errorf("the no-op of %s by %s: the test holds that it cannot set the state (%s), and setting it answered %d %s, want 403 %s",
 						noOp.route, caller.name, excuse.reason, set.Code, strings.TrimSpace(set.Body.String()), excuse.code)
 				}
@@ -513,7 +487,7 @@ func unreadableStateSetNoOps(t *testing.T, rig *testserver.BrokerTokenRig, route
 	return setters
 }
 
-func newUnreadableStateRig(t *testing.T, fill storetest.Filled, family capabilityMatrixFamily, issuer *apitest.ServiceTokenIssuer) *testserver.BrokerTokenRig {
+func newUnreadableStateRig(t *testing.T, fill storetest.Filled, family writeMatrixFamily, issuer *apitest.ServiceTokenIssuer) *testserver.BrokerTokenRig {
 	t.Helper()
 	var options testserver.TestServerOptions
 	if family.options != nil {
@@ -530,23 +504,18 @@ func newUnreadableStateRig(t *testing.T, fill storetest.Filled, family capabilit
 func unreadableStateHide(t *testing.T, rig *testserver.BrokerTokenRig, projects []string) {
 	t.Helper()
 	ctx := t.Context()
-	tx, err := rig.Database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the visibility write: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
-	for _, project := range projects {
-		if _, _, err := access.SetOwner(ctx, tx, rig.Deps.Events, project, apitest.BrokerTestPerson, by); err != nil {
-			t.Fatalf("give %s to %s: %v", project, apitest.BrokerTestPerson, err)
+	apitest.AccessWrite(t, rig.Database, "make the rows' projects private", func(tx pgx.Tx) error {
+		by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
+		for _, project := range projects {
+			if _, _, err := access.SetOwner(ctx, tx, rig.Deps.Events, project, apitest.BrokerTestPerson, by); err != nil {
+				return err
+			}
+			if _, _, err := access.SetVisibility(ctx, tx, rig.Deps.Events, project, model.ProjectPrivate, by); err != nil {
+				return err
+			}
 		}
-		if _, _, err := access.SetVisibility(ctx, tx, rig.Deps.Events, project, model.ProjectPrivate, by); err != nil {
-			t.Fatalf("make %s private: %v", project, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the visibility write: %v", err)
-	}
+		return nil
+	})
 }
 
 type unreadableStateKept struct {
@@ -597,49 +566,49 @@ func unreadableStateKeep(t *testing.T, rig *testserver.BrokerTokenRig, built []u
 }
 
 func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfAsks1(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "asks")
+	fillWriteMatrixAlone(t, "asks")
 	t.Parallel()
 	requireUnreadableStatesAnswerAsMissing(t, "asks")
 }
 
 func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfAsks2(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "asks")
+	fillWriteMatrixAlone(t, "asks")
 	t.Parallel()
 	requireUnreadableStatesAnswerAsMissing(t, "asks")
 }
 
 func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfAsks3(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "asks")
+	fillWriteMatrixAlone(t, "asks")
 	t.Parallel()
 	requireUnreadableStatesAnswerAsMissing(t, "asks")
 }
 
 func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfComments1(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "comments")
+	fillWriteMatrixAlone(t, "comments")
 	t.Parallel()
 	requireUnreadableStatesAnswerAsMissing(t, "comments")
 }
 
 func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfComments2(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "comments")
+	fillWriteMatrixAlone(t, "comments")
 	t.Parallel()
 	requireUnreadableStatesAnswerAsMissing(t, "comments")
 }
 
 func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfComments3(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "comments")
+	fillWriteMatrixAlone(t, "comments")
 	t.Parallel()
 	requireUnreadableStatesAnswerAsMissing(t, "comments")
 }
 
 func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfMessages(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "messages")
+	fillWriteMatrixAlone(t, "messages")
 	t.Parallel()
 	requireUnreadableStatesAnswerAsMissing(t, "messages")
 }
 
 func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfRecords(t *testing.T) {
-	fillCapabilityMatrixAlone(t, "records")
+	fillWriteMatrixAlone(t, "records")
 	t.Parallel()
 	requireUnreadableStatesAnswerAsMissing(t, "records")
 }
@@ -648,11 +617,12 @@ func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfRecord
 // changed the row, a comment that is deleted by then among them. The no-op states follow the last row.
 func requireUnreadableStatesAnswerAsMissing(t *testing.T, family string) {
 	t.Helper()
-	matrix := registeredCapabilityMatrixFamily(t, family)
+	matrix := registeredWriteMatrixFamily(t, family)
 	lane := laneOf(t, matrix.unreadableTests)
-	fill := capabilityMatrixFixture(t, family)
+	fill := writeMatrixFixture(t, family)
 	issuer := apitest.NewServiceTokenIssuer(t)
 	rig := newUnreadableStateRig(t, fill, matrix, issuer)
+	contract := testserver.NewTourContract(t)
 	routes := map[string]core.ApiRouteForTest{}
 	for _, route := range api.ServerRoutesForTest(rig.Served) {
 		routes[route.Method+" "+route.Pattern] = route
@@ -683,7 +653,7 @@ func requireUnreadableStatesAnswerAsMissing(t *testing.T, family string) {
 	naming := testserver.NewBrokerCaller(t)
 	var setters []unreadableStateSetter
 	if len(rows)%len(matrix.unreadableTests) == lane {
-		setters = unreadableStateSetNoOps(t, rig, routes, matrix, slices.Concat(callers, others, unreadableStateGatedCallers(t, rig, issuer)), naming)
+		setters = unreadableStateSetNoOps(t, contract, rig, routes, matrix, slices.Concat(callers, others, unreadableStateGatedCallers(t, rig, issuer)), naming)
 	}
 	hidden := slices.Clone(public)
 	for _, setter := range setters {
@@ -718,7 +688,6 @@ func requireUnreadableStatesAnswerAsMissing(t *testing.T, family string) {
 				every = append(every, byProject[state.projects[0]]...)
 			}
 			unreadableStatePairs(t, rig, state, every)
-			unreadableStateChecks(t, rig, state, every)
 			for _, request := range kept[index] {
 				unreadableStateHolds(t, state.Describe(request.caller, request.call, true)+", repeated under the key it was kept under while the caller read the project, against an id no row holds repeated under its own kept key",
 					state.row, state.missing,
@@ -730,7 +699,6 @@ func requireUnreadableStatesAnswerAsMissing(t *testing.T, family string) {
 	for _, setter := range setters {
 		t.Run(setter.state.Name()+" by "+setter.caller.name, func(t *testing.T) {
 			unreadableStatePairs(t, rig, setter.state, []unreadableStateCaller{setter.caller})
-			unreadableStateChecks(t, rig, setter.state, []unreadableStateCaller{setter.caller})
 		})
 	}
 }

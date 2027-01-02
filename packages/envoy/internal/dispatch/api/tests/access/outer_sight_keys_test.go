@@ -84,6 +84,10 @@ func TestAnOuterSightRefusalLooksUpClaimsAndKeepsNoRequestKey(t *testing.T) {
 	agents := []apitest.UnreadableRowCaller{sharedAgent, {Name: "a service-account token of the bare issuer, naming another session", NamesSession: true, Scopeless: true,
 		Request: bearer(issuer.MintMethod(t, apitest.ServiceTokenAudience))}}
 	readers := []apitest.UnreadableRowCaller{browser, personalToken}
+	agentNames := map[string]bool{}
+	for _, agent := range agents {
+		agentNames[agent.Name] = true
+	}
 	var callerNames []string
 	for _, caller := range slices.Concat(persons, agents) {
 		callerNames = append(callerNames, caller.Name)
@@ -162,6 +166,10 @@ func TestAnOuterSightRefusalLooksUpClaimsAndKeepsNoRequestKey(t *testing.T) {
 			for _, caller := range pair.callers {
 				if pair.missing {
 					status, code, message = pair.write.MissingAnswer(caller)
+					if route := mounted[pair.write.Method+" "+pair.write.Path]; route.Caller.Kind == core.CallerPersonForTest && agentNames[caller.Name] {
+						status, code = answerOn(route, apicode.OAuthScopeRequired)
+						message = ""
+					}
 				}
 				const what = "a request under a fresh Idempotency-Key"
 				missingKey, rowKey := uuid.NewString(), uuid.NewString()

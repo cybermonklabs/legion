@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -55,7 +57,7 @@ func TestParentProtectionUpdateAndChildInsertFinishWithCurrentProtection(t *test
 				return tx
 			}
 			first, second := begin(), begin()
-			firstPID, secondPID := first.Conn().PgConn().PID(), second.Conn().PgConn().PID()
+			firstPID, secondPID := BackendPID(first), BackendPID(second)
 			const parentSQL = `insert into artifact_versions (artifact_id, number, authors) values ($1, 1, '[{"kind":"user","id":"carol"}]')`
 			const insertSQL = `insert into artifact_retirements (artifact_id) values ($1)`
 			firstName, firstSQL := "parent update", parentSQL

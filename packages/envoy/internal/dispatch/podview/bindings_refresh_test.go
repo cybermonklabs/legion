@@ -9,6 +9,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const fixtureHealthyExporter = `[{"metric":{"project_id":"example-project","cluster":"example-cluster","namespace":"pod-owner-metrics","job":"pod-owner-metrics","podview_exporter_health":"1"},"value":[1797959700,"1"]}]`
@@ -17,7 +19,7 @@ func TestConcurrentBindingsShareOneRefresh(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		started := make(chan struct{}, 2)
 		finish := make(chan struct{})
-		client := &http.Client{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+		client := &http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 			started <- struct{}{}
 			select {
 			case <-req.Context().Done():
@@ -57,7 +59,7 @@ func TestBindingsDistinguishDarkExporterFromEmptyRoster(t *testing.T) {
 		{"healthy empty", fixtureHealthyExporter, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client := &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+			client := &http.Client{Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) {
 				body := `{"status":"success","data":{"resultType":"vector","result":` + tc.samples + `}}`
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})}

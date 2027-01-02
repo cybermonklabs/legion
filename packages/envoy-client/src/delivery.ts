@@ -33,10 +33,12 @@ import {
   type MessageReplyInput,
   InboundNodeChangedEventPayloadSchema as NodeChangedPayloadSchema,
   PRIVATE_PREFIX,
+  parseRoleClaimKey,
   perSessionForm,
   publicForm,
   ROLE_TOPIC_PREFIX,
   readDispatchPayload,
+  roleSubject,
   type SessionAnswerRelation,
   SubscriptionRemovedEventPayloadSchema as SubscriptionRemovedPayloadSchema,
   ThreadFollowerEventPayloadSchema as ThreadFollowerPayloadSchema,
@@ -65,6 +67,10 @@ import { nodeChangeLines } from "./node-change";
 import { sessionAnswerRelationPhrase } from "./session-answer-relations";
 
 const KNOWN_SOURCES: ReadonlySet<string> = new Set(ENVELOPE_SOURCES);
+const PUBLISHER_NAME = new RegExp(
+  `^[\\s\\u0085]*(?:${ENVELOPE_SOURCES.join("|")})[\\s\\u0085]*$`,
+  "iu"
+);
 const FOREIGN_SESSION_ID = /\b01a0[0-9a-f]{4}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}\b/g;
 const AskAuthorPayloadSchema = /* @__PURE__ */ lazySchema("AskAuthorPayloadSchema", () =>
   z.object({
@@ -237,12 +243,14 @@ export async function* readArrivals<Message>(
   }
 }
 
-export const DedupeIdentitySchema = z.object({
-  event_id: z.string().min(1).optional(),
-  dedupe_key: z.string().min(1).optional(),
-  source: z.string().optional(),
-  source_event_id: z.string().optional(),
-});
+export const DedupeIdentitySchema = /* @__PURE__ */ lazySchema("DedupeIdentitySchema", () =>
+  z.object({
+    event_id: z.string().min(1).optional(),
+    dedupe_key: z.string().min(1).optional(),
+    source: z.string().optional(),
+    source_event_id: z.string().optional(),
+  })
+);
 
 export type DedupeIdentity = z.infer<typeof DedupeIdentitySchema>;
 
@@ -353,6 +361,31 @@ export type RenderInboundResult = {
   readonly cutItem?: CarriedItem;
   readonly payloadShownAsText?: string;
 };
+
+export function isUserTurnCandidate(
+  rendered: RenderInboundResult
+): rendered is RenderInboundResult & { readonly delivery: DispatchDelivery } {
+  const { delivery } = rendered;
+  if (delivery === undefined) return false;
+  const { target } = delivery.replyFields;
+  return (
+    rendered.envelope?.source === "dispatch" &&
+    (delivery.resource === "message" ||
+      (delivery.direct === true && target?.startsWith("session:") === true)) &&
+    delivery.issueKey === null &&
+    delivery.broadcastId === undefined &&
+    rendered.dispatchActor?.kind === "user" &&
+    (delivery.mode === "aside" || delivery.mode === "steer")
+  );
+}
+
+export function isPersonsTurn(
+  rendered: RenderInboundResult
+): rendered is RenderInboundResult & { readonly delivery: DispatchDelivery } {
+  const isSideQuestion =
+    rendered.envelope?.source === "dispatch" && rendered.delivery?.mode === "btw";
+  return isSideQuestion || isUserTurnCandidate(rendered);
+}
 
 export function eventPictures(event: DispatchEvent): string[] {
   let text: string | null | undefined;
@@ -489,8 +522,24 @@ export async function renderWithWholeBody(
   return whole === undefined ? rendered : render(whole);
 }
 
+export function senderSession(
+  envelope: Pick<DeliveryEnvelope, "source_session" | "sender">
+): string | undefined {
+  const stamped = envelope.sender?.session_id;
+  return (
+    envelope.source_session ??
+    (stamped !== undefined && isLegionDaemonSession(stamped) ? stamped : undefined)
+  );
+}
+
+export function senderName(
+  envelope: Pick<DeliveryEnvelope, "source" | "source_session" | "sender">
+): string {
+  return senderSession(envelope) ?? (envelope.source || "agent");
+}
+
 export function senderLabel(envelope: DeliveryEnvelope): string {
-  const sender = envelope.source_session ?? envelope.source ?? "unknown";
+  const sender = senderName(envelope);
   return envelope.sender?.title === undefined ? sender : `${sender} (${envelope.sender.title})`;
 }
 
@@ -1177,6 +1226,7 @@ export function inboundTimestamp(milliseconds: number | undefined): string {
 export interface RenderInboundOptions {
   readonly skipNothing?: boolean;
   readonly late?: boolean;
+  readonly namesRoleProject?: boolean;
 }
 
 export type InboundEnvelopeReading =
@@ -1186,6 +1236,12 @@ export type InboundEnvelopeReading =
       readonly parseIssues: readonly string[];
     }
   | { readonly kind: "unrecognised"; readonly content: string };
+
+function withoutPublisherAsSession(envelope: Partial<InboundEnvelope>): InboundEnvelope {
+  return PUBLISHER_NAME.test(envelope.source_session ?? "")
+    ? { ...envelope, source: envelope.source ?? "", source_session: undefined }
+    : { ...envelope, source: envelope.source ?? "unknown" };
+}
 
 export function readInboundEnvelope(
   raw: string,
@@ -1208,7 +1264,9 @@ export function readInboundEnvelope(
     };
   }
   const parsed = InboundEnvelopeSchema.safeParse(value);
-  if (parsed.success) return { kind: "envelope", envelope: parsed.data, parseIssues: [] };
+  if (parsed.success) {
+    return { kind: "envelope", envelope: withoutPublisherAsSession(parsed.data), parseIssues: [] };
+  }
   const parseIssues = parsed.error.issues.map((issue) => issue.path.join(".") || "envelope");
   const tolerant = TolerantInboundEnvelopeSchema.safeParse(value);
   if (!tolerant.success) {
@@ -1222,8 +1280,11 @@ export function readInboundEnvelope(
       }),
     };
   }
-  const data = tolerant.data as Partial<InboundEnvelope>;
-  return { kind: "envelope", envelope: { ...data, source: data.source ?? "unknown" }, parseIssues };
+  return {
+    kind: "envelope",
+    envelope: withoutPublisherAsSession(tolerant.data as Partial<InboundEnvelope>),
+    parseIssues,
+  };
 }
 
 export function topicNamesReader(topic: string | undefined, sessionID: string): boolean {
@@ -1250,11 +1311,16 @@ export type DispatchNotice =
   | { readonly kind: "skip" }
   | { readonly kind: "notice"; readonly content: string };
 
+function checkInChanged(type: string): boolean {
+  return type === "check_in.changed";
+}
+
 export function dispatchNotice(
   event: DispatchEvent,
   sessionID: string,
   topic: string | undefined
 ): DispatchNotice | undefined {
+  if (checkInChanged(event.type)) return { kind: "skip" };
   if (event.type === "subscription.removed") {
     const removed = SubscriptionRemovedPayloadSchema.safeParse(event.payload);
     if (!removed.success || removed.data.session_id !== sessionID) return { kind: "skip" };
@@ -1480,13 +1546,14 @@ export type DispatchCardContext = {
   readonly toReader: boolean;
   readonly skipNothing: boolean;
   readonly late: boolean;
+  readonly namesRoleProject: boolean;
 };
 
 export function dispatchCardContext(
   envelope: Pick<InboundEnvelope, "topic" | "in_reply_to" | "issued_at">,
   sessionID: string,
   subject: string | undefined,
-  { skipNothing = false, late = false }: RenderInboundOptions = {}
+  { skipNothing = false, late = false, namesRoleProject = false }: RenderInboundOptions = {}
 ): DispatchCardContext {
   const topic = subject ?? envelope.topic;
   return {
@@ -1496,6 +1563,7 @@ export function dispatchCardContext(
     toReader: topicNamesReader(envelope.topic, sessionID),
     skipNothing,
     late,
+    namesRoleProject,
   };
 }
 
@@ -1583,6 +1651,7 @@ export function renderDispatchPayload(
   const frame = parseDispatchFrame(payload, wholeBody);
   if (!("event" in frame)) return { kind: "unrecognised", ...frame };
   const { sessionID, topic, skipNothing } = context;
+  if (checkInChanged(frame.event.type)) return { kind: "skip" };
   if (!skipNothing && dispatchFrameDropped(frame, sessionID, topic)) return { kind: "skip" };
   const notice = dispatchNotice(frame.event, sessionID, topic);
   if (notice?.kind === "notice" || (notice?.kind === "skip" && !skipNothing)) return notice;
@@ -1675,6 +1744,12 @@ export type InboundCardRecord = {
   readonly unrecognised?: string;
 };
 
+function roleAddress(claim: string, { namesRoleProject }: DispatchCardContext): string {
+  if (!namesRoleProject) return `${ROLE_TOPIC_PREFIX}${claim}`;
+  const { project, role } = parseRoleClaimKey(claim);
+  return roleSubject(project, role);
+}
+
 export function inboundCardRecord(
   envelope: InboundEnvelope,
   context: DispatchCardContext,
@@ -1726,7 +1801,7 @@ export function inboundCardRecord(
       : {
           reply_role: {
             tool: "envoy_publish",
-            args: { topic: `notifications.role.${role}`, message: "..." },
+            args: { topic: roleAddress(role, context), message: "..." },
           },
         }),
     ...(dispatch === undefined
@@ -1744,7 +1819,7 @@ export function inboundCardRecord(
     ...(foreignSession === undefined
       ? {}
       : {
-          note: `body names session ${foreignSession}; the sender is ${envelope.source_session ?? "unknown"}`,
+          note: `body names session ${foreignSession}; the sender is ${senderName(envelope)}`,
         }),
     ...(unrecognised === undefined ? {} : { unrecognised }),
   };
@@ -1794,13 +1869,13 @@ export function renderInbound(
   sessionID: string,
   subject?: string,
   wholeBody?: WholeBody,
-  { skipNothing = false, late = false }: RenderInboundOptions = {}
+  options: RenderInboundOptions = {}
 ): RenderInboundResult {
-  const reading = readInboundEnvelope(raw, subject, { skipNothing });
+  const reading = readInboundEnvelope(raw, subject, options);
   if (reading.kind === "unrecognised") return { skip: false, content: reading.content };
   const { envelope, parseIssues } = reading;
   if (privateRecordRefused(envelope, subject)) return { skip: true, content: "", envelope };
-  const context = dispatchCardContext(envelope, sessionID, subject, { skipNothing, late });
+  const context = dispatchCardContext(envelope, sessionID, subject, options);
   const dispatch =
     envelope.source === "dispatch" && envelope.payload !== undefined
       ? renderDispatchPayload(envelope.payload, context, wholeBody)

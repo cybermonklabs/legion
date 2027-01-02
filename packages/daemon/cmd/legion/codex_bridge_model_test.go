@@ -210,7 +210,7 @@ func fixtureDelegation(ctx context.Context, w http.ResponseWriter, latest string
 			return refuse("native parent did not receive its child answer")
 		}
 		if spawn := body.output(fixtureSpawnCall); spawn != "" {
-			item := body.delegationCall(fixtureWaitCall, "wait_agent", map[string]int{"timeout_ms": 10000})
+			item := body.delegationCall(fixtureWaitCall, "wait_agent", map[string]int{"timeout_ms": 90000})
 			if item == nil {
 				return refuse("native wait_agent was not offered among: " + body.toolNames())
 			}

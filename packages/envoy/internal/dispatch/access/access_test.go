@@ -49,6 +49,7 @@ func seedAccess(t *testing.T) *store.Store {
 	`); err != nil {
 		t.Fatalf("seed access: %v", err)
 	}
+	storetest.TurnRowSecurityOn(t, database)
 	return database
 }
 
@@ -85,11 +86,11 @@ func personalToken(login string, projects ...string) model.Actor {
 
 func seededCallers() []seededCaller {
 	return []seededCaller{
-		{"alice", cookie(alice), model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
-		{"bob", cookie(bob), model.Viewer{Person: bob, Restricted: true, Sees: []string{"OTHER", "PRIV"}, AnyPrivate: true}},
-		{"carol", cookie(carol), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}},
-		{"carol's command bar run at her sign-in", commandBarRun(func(a *model.Actor) { a.ID = carol }), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}},
-		{"dave", cookie(dave), model.Viewer{Person: dave, Open: true, Sees: []string{"OTHER", "PUB"}, AnyPrivate: true}},
+		{"alice", cookie(alice), model.Viewer{Person: alice, AtOwnSignIn: true, Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
+		{"bob", cookie(bob), model.Viewer{Person: bob, AtOwnSignIn: true, Restricted: true, Sees: []string{"OTHER", "PRIV"}, AnyPrivate: true}},
+		{"carol", cookie(carol), model.Viewer{Person: carol, AtOwnSignIn: true, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}},
+		{"carol's command bar run at her sign-in", commandBarRun(func(a *model.Actor) { a.ID = carol }), model.Viewer{Person: carol, AtOwnSignIn: true, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}},
+		{"dave", cookie(dave), model.Viewer{Person: dave, AtOwnSignIn: true, Open: true, Sees: []string{"OTHER", "PUB"}, AnyPrivate: true}},
 		{"carol's token naming PRIV", personalToken(carol, "PRIV"), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
 		{"alice's token naming PRIV", personalToken(alice, "PRIV"), model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
 		{"bob's token naming PRIV", personalToken(bob, "PRIV"), model.Viewer{Person: bob, Restricted: true, Sees: []string{"PRIV"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
@@ -99,6 +100,10 @@ func seededCallers() []seededCaller {
 			model.Viewer{Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
 		{"a broker token of a person with no people row", model.Actor{Kind: "session", ID: "ses_newbie", Owner: new(newbie), Credential: &model.Credential{Scopes: model.Scopes, Session: "ses_newbie"}},
 			model.Viewer{Person: newbie, Session: "ses_newbie", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
+		{"alice's broker token that lost PRIV and kept PUB", model.Actor{Kind: "session", ID: "ses_alice", Owner: new(alice), Credential: &model.Credential{Session: "ses_alice", Projects: []string{"PUB"}, LostProjects: []string{"PRIV"}}},
+			model.Viewer{Person: alice, Session: "ses_alice", Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Lists: []string{"PUB"}, Issued: []string{"PUB", "PRIV"}}},
+		{"alice's broker token that lost its only project PRIV", model.Actor{Kind: "session", ID: "ses_alice", Owner: new(alice), Credential: &model.Credential{Session: "ses_alice", LostProjects: []string{"PRIV"}}},
+			model.Viewer{Person: alice, Session: "ses_alice", Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Issued: []string{"PRIV"}}},
 	}
 }
 
@@ -244,19 +249,29 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"ProjectClause":              ProjectClause("p.key", "$1"),
 		"EveryProjectClause":         EveryProjectClause("$1"),
 		"OpenClause":                 OpenClause("$1"),
+		"SeesEveryRowClause":         SeesEveryRowClause("$1"),
+		"WorkflowWriterClause":       WorkflowWriterClause("e.actor", "$1"),
 		"IssueProjectClause":         IssueProjectClause("i.key", "$1"),
 		"ItemOwnerClause":            ItemOwnerClause("c.issue_key", "c.artifact_id", "$1"),
 		"OwnedRowClause":             OwnedRowClause("p.key", "a.session_id", "$1"),
 		"ConversationFilePostClause": ConversationFilePostClause("p.key", "a.session_id", "$1"),
 		"ItemClause":                 ItemClause("c", "$1"),
 		"MessageClause":              MessageClause("m", "$1"),
+		"ConversationClause":         ConversationClause("m", "$1"),
+		"AttemptClause":              AttemptClause("m", "$1"),
+		"DirectEventClause":          DirectEventClause("e.type", "e.payload->>'id'", "$1"),
 		"PersonClause":               PersonClause("u.email", "$1"),
 		"SessionClause":              SessionClause("s.id", "$1"),
 		"SessionContentClause":       SessionContentClause("s.id", "$1"),
 		"RoleClause":                 RoleClause("r.id", "$1"),
 		"RoleProjectClause":          RoleProjectClause("p.key", "$1"),
 		"HiddenPrivateProjectClause": HiddenPrivateProjectClause("p.key", "$1"),
+		"HiddenSessionClause":        HiddenSessionClause("s.id", "$1"),
+		"UnfoundSessionClause":       UnfoundSessionClause("s.id", "$1"),
 		"PartyClause":                PartyClause("n.parties", "$1"),
+		"DeliveryClause":             DeliveryClause("d.target", "d.session_id", "$1"),
+		"HiddenProjectsCTE":          HiddenProjectsCTE,
+		"ProtectedProjectsSQL":       ProtectedProjectsSQL("e.subject_project", "e.owner", "e.target_project_keys", "e.copied_project_keys"),
 	} {
 		if !strings.HasPrefix(fragment, Marker+name+" */") {
 			t.Errorf("%s = %q, want it to start with %q", name, fragment[:min(len(fragment), 60)], Marker+name+" */")
@@ -303,6 +318,7 @@ func TestEveryProjectClauseReadsPresentProjects(t *testing.T) {
 	if len(keys) < 2 {
 		t.Fatalf("seed has %d projects, want at least two", len(keys))
 	}
+	requests := storetest.Request(t, database)
 	for _, tc := range []struct {
 		name   string
 		viewer model.Viewer
@@ -314,13 +330,21 @@ func TestEveryProjectClauseReadsPresentProjects(t *testing.T) {
 		{"server", *model.ServerViewer, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var got bool
 			sql := `with projects as (select 'not-a-present-project'::text as key) select ` + EveryProjectClause("$1")
-			if err := database.Pool.QueryRow(ctx, sql, viewerArg(t, tc.viewer)).Scan(&got); err != nil {
-				t.Fatalf("query: %v", err)
-			}
-			if got != tc.want {
-				t.Errorf("EveryProjectClause = %v, want %v", got, tc.want)
+			for name, asked := range map[string]struct {
+				ctx  context.Context
+				pool *store.Pool
+			}{
+				"the tables' owner":            {ctx, database.Pool},
+				"a request under the policies": {store.WithViewer(ctx, store.Viewer{Person: "alice@example.com", Open: true, Sees: tc.viewer.Sees}), requests.Pool},
+			} {
+				var got bool
+				if err := asked.pool.QueryRow(asked.ctx, sql, viewerArg(t, tc.viewer)).Scan(&got); err != nil {
+					t.Fatalf("%s: query: %v", name, err)
+				}
+				if got != tc.want {
+					t.Errorf("%s: EveryProjectClause = %v, want %v", name, got, tc.want)
+				}
 			}
 		})
 	}
@@ -412,24 +436,26 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 		{"SessionClause ses_pub", SessionClause("$2", "$1"), "ses_pub", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"SessionClause ses_both", SessionClause("$2", "$1"), "ses_both", passes(byBob, byBobPriv, byCarol, byCarolPriv), openAnd(byBob, byBobPriv)},
 		{"SessionClause ses_priv_other", SessionClause("$2", "$1"), "ses_priv_other", passes(byBob), openAnd(byBob, byBobPriv)},
-		{"SessionClause ses_new_priv", SessionClause("$2", "$1"), "ses_new_priv", passes(byBob, byBobPriv, byCarol, byCarolPriv), openAnd()},
-		{"SessionClause ses_new_pub", SessionClause("$2", "$1"), "ses_new_pub", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
-		{"SessionClause ses_new_mixed", SessionClause("$2", "$1"), "ses_new_mixed", passes(byCarol, byCarolPriv), openAnd()},
-		{"SessionClause ses_new_empty", SessionClause("$2", "$1"), "ses_new_empty", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
+		{"SessionClause ses_new_priv", SessionClause("$2", "$1"), "ses_new_priv", passes(byBob, byBobPriv), openAnd()},
+		{"SessionClause ses_new_pub", SessionClause("$2", "$1"), "ses_new_pub", passes(), openAnd()},
+		{"SessionClause ses_new_mixed", SessionClause("$2", "$1"), "ses_new_mixed", passes(), openAnd()},
+		{"SessionClause ses_new_empty", SessionClause("$2", "$1"), "ses_new_empty", passes(), openAnd()},
 		{"SessionClause ses_new_none", SessionClause("$2", "$1"), "ses_new_none", passes(), openAnd()},
 		{"SessionClause ses_neither", SessionClause("$2", "$1"), "ses_neither", passes(), openAnd()},
 		{"RoleClause priv-architect", RoleClause("$2", "$1"), "priv-architect", passes(byBob, byBobPriv, byCarol, byCarolPriv), openAnd(byBob, byBobPriv)},
 		{"RoleClause pub-architect", RoleClause("$2", "$1"), "pub-architect", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"RoleClause legion-priv-architect", RoleClause("$2", "$1"), "legion-priv-architect", passes(byCarol, byCarolPriv), openAnd()},
 		{"RoleClause legion-priv-planner", RoleClause("$2", "$1"), "legion-priv-planner", passes(byCarol, byCarolPriv), openAnd()},
+		{"RoleClause legion-pub-priv-7-planner", RoleClause("$2", "$1"), "legion-pub-priv-7-planner", passes(byCarol, byCarolPriv), openAnd()},
+		{"RoleClause PRIV.planner", RoleClause("$2", "$1"), "PRIV.planner", passes(byCarol, byCarolPriv), openAnd()},
 		{"RoleClause legion-pub-architect", RoleClause("$2", "$1"), "legion-pub-architect", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"RoleClause mixed-architect", RoleClause("$2", "$1"), "mixed-architect", everyone, openAnd(byBob, byBobPriv)},
 		{"PartyClause bob and ses_pub", PartyClause("$2", "$1"), []string{"person:" + bob, "session:ses_pub"}, passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"PartyClause bob and ses_priv", PartyClause("$2", "$1"), []string{"person:" + bob, "session:ses_priv"}, passes(byBob, byBobPriv, byCarol, byCarolPriv), openAnd(byBob, byBobPriv)},
 		{"PartyClause carol and ses_priv", PartyClause("$2", "$1"), []string{"person:" + carol, "session:ses_priv"}, passes(byCarol, byCarolPriv), openAnd()},
 		{"SessionClause ses_pub_carol", SessionClause("$2", "$1"), "ses_pub_carol", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
-		{"PartyClause carol and ses_pub_carol", PartyClause("$2", "$1"), []string{"person:" + carol, "session:ses_pub_carol"}, passes(byCarol, byCarolPriv), openAnd()},
-		{"PartyClause alice and ses_pub_carol", PartyClause("$2", "$1"), []string{"person:" + alice, "session:ses_pub_carol"}, passes(byCarol, byCarolPriv), openAnd()},
+		{"PartyClause carol and ses_pub_carol", PartyClause("$2", "$1"), []string{"person:" + carol, "session:ses_pub_carol"}, passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
+		{"PartyClause alice and ses_pub_carol", PartyClause("$2", "$1"), []string{"person:" + alice, "session:ses_pub_carol"}, passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"PartyClause of no stated parties", PartyClause("$2::text[]", "$1"), []string(nil), passes(), openAnd()},
 		{"PartyClause of an empty list of parties", PartyClause("$2::text[]", "$1"), []string{}, passes(), openAnd()},
 		{"PartyClause of a direct message whose node Dispatch does not hold", PartyClause(MessagePartiesSQL("$2::text"), "$1"),
@@ -484,29 +510,29 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 	}
 }
 
-func TestRoleProjectSQLReadsAsRoleProject(t *testing.T) {
+func TestRoleProjectsSQLReadsALegionNameAsRoleProject(t *testing.T) {
 	database := storetest.Open(t)
 	for _, role := range []string{
 		"legion-priv-architect", "legion-priv-planner-2", "legion-pub-x", "legion-infra-infra-12-architect",
 		"legion-ab-x", "legion-a-x", "legion-abcdefghij-x", "legion-abcdefghijk-x", "legion-a1-x", "legion-1a-x",
 		"legion-Priv-x", "legion-PRIV-x", "legion-ßk-x", "legion-priv-", "legion-priv", "legion--x", "legion-_-x",
-		"priv-architect", "lead-reviewer", "Legion-priv-x", "xlegion-priv-x", "legion-priv-\nx", "",
+		"priv-architect", "lead-reviewer", "Legion-priv-x", "xlegion-priv-x", "legion-priv-\nx", "legion-priv-\n", "",
 	} {
 		want := contracts.RoleProject(role)
 		var got *string
-		if err := database.Pool.QueryRow(context.Background(), `select `+roleProjectSQL("$1::text"), role).Scan(&got); err != nil {
-			t.Fatalf("roleProjectSQL(%q): %v", role, err)
+		if err := database.Pool.QueryRow(context.Background(), `select `+roleProjectsSQL("$1::text")+`[2]`, role).Scan(&got); err != nil {
+			t.Fatalf("roleProjectsSQL(%q)[2]: %v", role, err)
 		}
 		switch {
 		case want == contracts.NoProject && got != nil:
-			t.Errorf("roleProjectSQL(%q) = %q, want null: RoleProject reads it as no project", role, *got)
+			t.Errorf("roleProjectsSQL(%q)[2] = %q, want null: RoleProject reads it as no project", role, *got)
 		case want != contracts.NoProject && (got == nil || *got != want):
-			t.Errorf("roleProjectSQL(%q) = %v, want %q as RoleProject reads it", role, got, want)
+			t.Errorf("roleProjectsSQL(%q)[2] = %v, want %q as RoleProject reads it", role, got, want)
 		}
 	}
 }
 
 func viewersEqual(a, b model.Viewer) bool {
-	return a.Person == b.Person && a.Session == b.Session && a.Restricted == b.Restricted &&
-		a.Open == b.Open && a.All == b.All && a.AnyPrivate == b.AnyPrivate && slices.Equal(a.Sees, b.Sees) && slices.Equal(a.Lists, b.Lists)
+	return a.Person == b.Person && a.Session == b.Session && a.AtOwnSignIn == b.AtOwnSignIn && a.Restricted == b.Restricted &&
+		a.Open == b.Open && a.All == b.All && a.AnyPrivate == b.AnyPrivate && slices.Equal(a.Sees, b.Sees) && slices.Equal(a.Lists, b.Lists) && slices.Equal(a.Issued, b.Issued)
 }

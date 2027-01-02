@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  A controller's move to todo resumes a child stopped by its root even when Legion reads a later
+  status before the todo event arrives.
+time: 2026-12-31T18:41:51Z
+custom:
+    Issue: INFRA-3570

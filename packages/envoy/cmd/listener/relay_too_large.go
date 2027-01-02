@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
@@ -46,7 +47,7 @@ type relayTooLargePayload struct {
 	Cut            []string `json:"cut,omitempty"`
 }
 
-func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, streamID, judgedBy string, refusal *bus.MessageTooLargeError) error {
+func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, streamID, judgedBy string, refusal *bus.MessageTooLargeError, bound bus.ConsumerBound) error {
 	frameSize := refusal.Size
 	if judgedBy != "" {
 		unnamed := bus.MessageBytes(frame)
@@ -63,7 +64,7 @@ func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID str
 		return errors.Join(refusal, err)
 	}
 	frame.Data = notice
-	if err := m.delivery.consumers.Publish(ctx, frame); err != nil {
+	if err := m.delivery.publishRelayFrame(ctx, frame, bound); err != nil {
 		return errors.Join(refusal, fmt.Errorf("publish its notice: %w", err))
 	}
 	m.logger.Warn("session relay sent a notice in place of a message too large to relay; the session's answer to the notice settles the message",
@@ -110,8 +111,7 @@ type tooLargeMessage struct {
 }
 
 func newTooLargeMessage(msg bus.SessionMessage, streamID string, frameSize, maxPayload, issuedAt int64) tooLargeMessage {
-	var original contracts.Envelope
-	_ = json.Unmarshal(msg.Data, &original)
+	original, _ := roleframe.DecodeEnvelope(msg.Data)
 	seq := strconv.FormatUint(msg.StreamSeq, 10)
 	return tooLargeMessage{msg: msg, held: heldNoticeTexts(original, msg.Subject, msg.Data), seq: seq,
 		noticeID:  id.Keyed(relayTooLargeReason + "\x00" + streamID + "\x00" + seq),
@@ -203,7 +203,7 @@ func heldNoticeTexts(original contracts.Envelope, subject string, data []byte) n
 		role:           original.Role,
 		traceID:        original.TraceID,
 	}
-	owner, name, named, err := eventRepository(subject, data)
+	owner, name, named, err := copyrules.EventRepository(subject, data)
 	switch {
 	case err != nil:
 		held.repoUnread = true

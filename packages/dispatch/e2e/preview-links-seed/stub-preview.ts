@@ -72,6 +72,10 @@ function start(): void {
           Array.from({ length: blocks }, (_, index) => ({ id: `b${index + 1}` }))
         );
       }
+      const read = /^\/api\/v1\/artifacts\/([^/]+)\/text$/.exec(url.pathname)?.[1];
+      if (request.method === "GET" && read !== undefined) {
+        return Response.json({ markdown: "", token: `sha256:${read}` });
+      }
       if (request.method === "POST" && url.pathname === "/api/v1/issues") {
         return Response.json(
           {

@@ -44,7 +44,7 @@ func TestSearchFindsAnUploadedTextFile(t *testing.T) {
 		[]byte("select key from issues -- whose project label differs from its owner\n"))
 	notes, _ := testserver.UploadFileVersion(t, handler, issue, "notes.jsonl", "application/octet-stream",
 		[]byte(`{"note":"the quokkaline ledger balances"}`+"\n"))
-	uploaded := apitest.MultipartRequest(t, handler, "/api/v1/projects/FILES/artifacts", map[string]string{"name": "report.txt"},
+	uploaded := apitest.MultipartRequest(t, handler, "/api/v2/projects/FILES/artifacts", map[string]string{"name": "report.txt"},
 		"report.txt", "text/plain", []byte("The marmoset audit closed with no findings.\n"), "alice")
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload the project's report.txt: status %d: %s", uploaded.Code, uploaded.Body.String())
@@ -74,7 +74,7 @@ func TestSearchFindsAnUploadedTextFile(t *testing.T) {
 		t.Fatalf("the words come to %d bytes, want 900 KB, within the text search reads of a file", len(body))
 	}
 	asFile, _ := testserver.UploadFileVersion(t, handler, issue, "words.txt", "text/plain", []byte(body))
-	asDocument := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{
+	asDocument := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]string{
 		"name": "words.md", "content": body,
 	}, "alice")
 	if asDocument.Code != http.StatusCreated {
@@ -89,5 +89,17 @@ func TestSearchFindsAnUploadedTextFile(t *testing.T) {
 		if fileFound != documentFound {
 			t.Errorf("a search for %s finds the file: %v, and the document of the same text: %v; want the same", word, fileFound, documentFound)
 		}
+	}
+}
+
+// TestSearchFindsAnUploadedTextFileByItsName: a word of an uploaded text file's name that its text
+// does not hold finds the file, as a word of a document's name finds the document.
+func TestSearchFindsAnUploadedTextFileByItsName(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
+	issue := testserver.FileIssue(t, handler)
+	file, _ := testserver.UploadFileVersion(t, handler, issue, "zephyrine-ledger.txt", "text/plain", []byte("The audit closed with no findings.\n"))
+	if _, ok := searchFileHit(t, handler, "zephyrine", file); !ok {
+		t.Error("a search for zephyrine, a word of the file's name and not of its text, finds no hit for the file zephyrine-ledger.txt")
 	}
 }

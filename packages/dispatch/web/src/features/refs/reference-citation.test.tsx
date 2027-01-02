@@ -22,7 +22,8 @@ import { targetNaming } from "../issue-page/target-naming";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferenceNamesProvider } from "./reference-names";
-import { askQuery, blockQuery } from "./reference-target";
+import { blockQuery } from "./reference-queries";
+import { askQuery } from "./reference-target";
 import { WHOLE_TEXT } from "./task-comments";
 import type { TextSource } from "./text-references";
 
@@ -355,6 +356,7 @@ test("a #id reads as its question's own words, and an address of the same ask as
     })
   );
   const source: TextSource = {
+    authorKind: PLANNER.kind,
     document: "artifact-spec",
     id: MESSAGE_ID,
     issue: "CORE-1",

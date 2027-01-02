@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -32,8 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
-
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
 func answered(err error) <-chan error {
@@ -42,13 +40,13 @@ func answered(err error) <-chan error {
 	return answer
 }
 
-type publishOnly struct{ bustest.NoBatches }
+type publishOnly struct{ envoybustest.NoBatches }
 
 func (publishOnly) Request(subject string, _ contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return answered(fmt.Errorf("test publisher serves no Request (to %q)", subject))
 }
 
-func (publishOnly) PublishStoredAsync(subject string, _ contracts.Envelope, _ string) <-chan error {
+func (publishOnly) PublishStoredAsync(subject string, _ contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
 	return answered(fmt.Errorf("test publisher serves no stored publish (to %q)", subject))
 }
 
@@ -63,11 +61,11 @@ type deadlineWindow struct {
 	deadline func() time.Time
 }
 
-func (w deadlineWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
+func (w deadlineWindow) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
 	if w.passed() {
-		answer := make(chan bus.BatchOutcome, 1)
-		answer <- bus.BatchOutcome{Err: fmt.Errorf("test window: %w", envoybustest.ErrWindowDeadline)}
-		return bustest.FanOutBatch(len(items), answer)
+		answer := make(chan envoybustest.BatchOutcome, 1)
+		answer <- envoybustest.BatchOutcome{Err: fmt.Errorf("test window: %w", envoybustest.ErrWindowDeadline)}
+		return envoybustest.FanOutBatch(len(items), answer)
 	}
 	return w.Sender.PublishBatchAsync(ctx, items)
 }
@@ -92,21 +90,30 @@ func (w deadlineWindow) Request(subject string, item contracts.Envelope, opts en
 	return w.Sender.Request(subject, item, opts)
 }
 
-func (w deadlineWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+func (w deadlineWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *envoybustest.KeptCopyIdentity) <-chan error {
 	if w.passed() {
 		return answered(fmt.Errorf("test window: %w", envoybustest.ErrWindowDeadline))
 	}
-	return w.Sender.PublishStoredAsync(subject, item, msgID)
+	return w.Sender.PublishStoredAsync(subject, item, msgID, identity)
 }
 
-func relayBatch(sends bus.BatchSends, act func(bus.BatchOutcome)) bus.BatchSends {
-	outcome := make(chan bus.BatchOutcome, 1)
+func storedEnvelopes(items []envoybustest.BatchItem) []contracts.Envelope {
+	stored := make([]contracts.Envelope, len(items))
+	for i, item := range items {
+		stored[i] = item.Item
+		stored[i].Topic = item.Subject
+	}
+	return stored
+}
+
+func relayBatch(sends envoybustest.BatchSends, act func(envoybustest.BatchOutcome)) envoybustest.BatchSends {
+	outcome := make(chan envoybustest.BatchOutcome, 1)
 	go func() {
 		answered := <-sends.Outcome
 		act(answered)
 		outcome <- answered
 	}()
-	return bus.BatchSends{Answers: sends.Answers, Outcome: outcome}
+	return envoybustest.BatchSends{Answers: sends.Answers, Outcome: outcome}
 }
 
 var fixtureTime = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
@@ -144,7 +151,7 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 	}
 	want := newWanted()
 	_, _ = eventDestinations(single, want)
-	found, err := loadLookups(ctx, deps.Store.Pool, want)
+	found, err := loadLookups(ctx, deps.Store.Pool, deps.relaying, want)
 	if err != nil {
 		return err
 	}
@@ -206,7 +213,7 @@ func routeTopics(t *testing.T, database *store.Store, event model.Event, add fun
 	t.Helper()
 	want := newWanted()
 	_ = add(event, routing{}, want, &destinations{seen: map[string]struct{}{}})
-	found, err := loadLookups(context.Background(), database.Pool, want)
+	found, err := loadLookups(context.Background(), database.Pool, nil, want)
 	if err != nil {
 		t.Fatalf("read the lookups: %v", err)
 	}
@@ -550,6 +557,97 @@ func TestAddAuthorRoutesNotifiesTheAddedOrRemovedFollowerDirectly(t *testing.T) 
 				t.Fatalf("%s routes = %#v, want the named session's own topic only", eventType, got)
 			}
 		})
+	}
+}
+
+func TestACheckInChangeReachesTheNamedAndThePreviousSessionAlone(t *testing.T) {
+	t.Parallel()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	named := model.Actor{Kind: "session", ID: "s-new"}
+	change := func(actor model.Actor, kind, previous string) model.Event {
+		return model.Event{IssueKey: new("T-1"), Type: model.CheckInChanged, Actor: actor, Payload: model.CheckInChangedPayload{
+			CheckInID: "6b1f0c7e-2a4d-4c55-9a1e-0f3b8d2c7a10", ThreadID: "2d7c4f1a-8b3e-4e6d-a0c9-5f1e7b3d9c22",
+			SessionID: named.ID, PreviousSessionID: previous, State: "active", Change: kind,
+		}}
+	}
+	moved := func(previous string) model.Event {
+		event := change(alice, model.CheckInChangeMoved, previous)
+		payload := event.Payload.(model.CheckInChangedPayload)
+		payload.PreviousThreadID = "9e4a1b2c-3d5f-4a6b-8c7d-0e1f2a3b4c5d"
+		event.Payload = payload
+		return event
+	}
+	for _, tc := range []struct {
+		name    string
+		route   *string
+		arrange func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck
+	}{
+		{
+			name: "a person's move reaches the named session, and the former session too where the move changed it",
+			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
+				same := appendEvent(t, database, broker, moved(""))
+				other := appendEvent(t, database, broker, moved("s-old"))
+				return []recipientCheck{{event: same, want: []string{"s-new"}}, {event: other, want: []string{"s-new", "s-old"}}}
+			},
+		},
+		{
+			name: "a claim takeover that the new session wrote reaches it and the session that lost the check-in",
+			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
+				takeover := appendEvent(t, database, broker, change(named, "claim_takeover", "s-old"))
+				return []recipientCheck{{event: takeover, want: []string{"s-new", "s-old"}}}
+			},
+		},
+		{
+			name:  "a person's change on a routed issue reaches the named session and not the issue's route",
+			route: new("session:s-route"),
+			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
+				paused := appendEvent(t, database, broker, change(alice, "paused", ""))
+				control := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "thread.follower_added", Actor: alice,
+					Payload: model.ThreadFollowerEventPayload{CommentID: "2d7c4f1a-8b3e-4e6d-a0c9-5f1e7b3d9c22", SessionID: named.ID, By: alice}})
+				return []recipientCheck{{event: paused, want: []string{"s-new"}}, {event: control, want: []string{"s-route", "s-new"}}}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			broker := events.NewBroker()
+			seedIssue(t, database, "T-1", tc.route)
+			checks := tc.arrange(t, database, broker)
+			checkSessionRecipients(t, database, checks)
+			for _, check := range checks {
+				topics := readEventRow(t, database, check.event.ID).destinations
+				others := slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return strings.HasPrefix(topic, contracts.AgentTopicPrefix) })
+				switch {
+				case check.event.Type == model.CheckInChanged && len(others) != 0:
+					t.Fatalf("the check-in change was published to %v beside its sessions' topics, want its sessions' topics alone", others)
+				case check.event.Type != model.CheckInChanged && len(others) == 0:
+					t.Fatalf("the %s event was published to %v, want its issue's topics too", check.event.Type, topics)
+				}
+			}
+		})
+	}
+}
+
+func TestACheckInReminderReachesNoSessionOrPerson(t *testing.T) {
+	t.Parallel()
+	person := model.Actor{Kind: "user", ID: "p@example.com"}
+	follower := model.Actor{Kind: "session", ID: "s-b"}
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	root := seedThreadComment(t, database, "T-1", "", person, nil)
+	chooseThread(t, database, root, follower.ID, true)
+	reminder := appendEvent(t, database, broker, model.Event{Type: model.CheckInReminded,
+		Actor: model.Actor{Kind: "session", ID: "s-a"}, Payload: model.CheckInRemindedPayload{
+			Issue: "T-1", CheckInID: "6b1f0c7e-2a4d-4c55-9a1e-0f3b8d2c7a10", ThreadID: root, SessionID: "s-a",
+			DueAt: fixtureTime, RecordedAt: fixtureTime.Add(time.Minute), Text: "Ask s-b and p@example.com what merged.",
+		}})
+	reply := seedThreadComment(t, database, "T-1", "", person, &root)
+	control := appendCommentEvent(t, database, broker, "comment.created", person, model.Comment{ID: reply, ReplyTo: &root})
+	checkSessionRecipients(t, database, []recipientCheck{{event: reminder}, {event: control, want: []string{follower.ID}}})
+	if topics := readEventRow(t, database, reminder.ID).destinations; len(topics) != 0 {
+		t.Fatalf("the reminder was published to %v, want no topic at all", topics)
 	}
 }
 
@@ -1041,7 +1139,6 @@ func TestRunRoutesHumanAnsweredReplyToRouteAndMessageAuthor(t *testing.T) {
 	if quiet.Notify {
 		t.Fatalf("a targeted answer must not notify")
 	}
-	broker.Publish(quiet)
 	waitFor(t, "targeted answer publication", func() bool {
 		return len(publisher.all()) == 6 && publishedAt(t, database, quiet.ID) != nil
 	})
@@ -1843,7 +1940,7 @@ func TestAFullBatchOfFailingEventsHoldsBackOnlyItsOwnIssue(t *testing.T) {
 	var first time.Time
 	var attempts int
 	if err := database.Pool.QueryRow(context.Background(),
-		`select next_attempt_at, attempt_count from events where id = $1`, poison[0].ID).Scan(&first, &attempts); err != nil {
+		`select next_attempt_at, attempt_count from event_delivery where id = $1`, poison[0].ID).Scan(&first, &attempts); err != nil {
 		t.Fatalf("read the first failing event: %v", err)
 	}
 	if attempts != 1 {
@@ -1855,7 +1952,7 @@ func TestAFullBatchOfFailingEventsHoldsBackOnlyItsOwnIssue(t *testing.T) {
 	var held, heldAttempts int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) filter (where next_attempt_at = $2), count(*) filter (where attempt_count <> 0)
-		from events where id = any($1)
+		from event_delivery where id = any($1)
 	`, idsOf(poison[1:]), first).Scan(&held, &heldAttempts); err != nil {
 		t.Fatalf("read the held events: %v", err)
 	}
@@ -1891,7 +1988,7 @@ func TestScanPublishesTheEventBehindAnUnreadableRow(t *testing.T) {
 		Payload:  model.MessageEventPayload{Message: model.Message{ID: "behind", IssueKey: new("T-1"), Body: "deliver"}},
 	})
 	if _, err := database.Pool.Exec(context.Background(), `
-		update events set published_destinations = array[null]::text[] where id = $1
+		update event_delivery_state set published_destinations = array[null]::text[] where id = $1
 	`, unreadable.ID); err != nil {
 		t.Fatalf("make the row unreadable: %v", err)
 	}
@@ -1911,7 +2008,7 @@ func TestScanPublishesTheEventBehindAnUnreadableRow(t *testing.T) {
 	var attempts int
 	var failure *string
 	if err := database.Pool.QueryRow(context.Background(),
-		`select next_attempt_at, attempt_count, publish_error from events where id = $1`, unreadable.ID).Scan(&nextAttempt, &attempts, &failure); err != nil {
+		`select next_attempt_at, attempt_count, publish_error from event_delivery where id = $1`, unreadable.ID).Scan(&nextAttempt, &attempts, &failure); err != nil {
 		t.Fatalf("read the unreadable row's retry state: %v", err)
 	}
 	if nextAttempt == nil || attempts != 1 || failure == nil || !strings.Contains(*failure, "read event") {
@@ -2051,7 +2148,7 @@ func runDeps(t *testing.T, deps Deps) func() {
 	return runOn(t, New(deps))
 }
 
-func runOn(t *testing.T, outbox *Outbox) func() {
+func runOn(t testing.TB, outbox *Outbox) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -2109,6 +2206,9 @@ func appendEvents(t *testing.T, database *store.Store, broker *events.Broker, wr
 	}
 	if err := tx.Commit(context.Background()); err != nil {
 		t.Fatalf("commit event: %v", err)
+	}
+	for _, event := range appended {
+		broker.Publish(event)
 	}
 	return appended
 }
@@ -2216,7 +2316,7 @@ func seedMessage(t *testing.T, database *store.Store, issueKey string, author mo
 func publishedAt(t *testing.T, database *store.Store, eventID int64) *time.Time {
 	t.Helper()
 	var value *time.Time
-	if err := database.Pool.QueryRow(context.Background(), `select published_at from events where id = $1`, eventID).Scan(&value); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select published_at from event_delivery where id = $1`, eventID).Scan(&value); err != nil {
 		t.Fatalf("read publication timestamp: %v", err)
 	}
 	return value
@@ -2228,10 +2328,10 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(outboxTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(storetest.Main(m))
+	os.Exit(storetest.Run(func() int { return cmdtest.Main(m) }))
 }
 
-func waitFor(t *testing.T, what string, condition func() bool) {
+func waitFor(t testing.TB, what string, condition func() bool) {
 	t.Helper()
 	testwait.Until(t, what, func() (struct{}, bool) { return struct{}{}, condition() })
 }

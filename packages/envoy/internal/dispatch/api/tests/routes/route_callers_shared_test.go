@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -19,22 +19,12 @@ import (
 )
 
 var callerDaemonMounts = []string{
-	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
-	"PUT /api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
-	"PUT /api/v1/issues/{key}/role-holders",
 	"PUT /api/v1/issues/{key}/steps/{id}/experiment",
 	"PUT /api/v1/issues/{key}/steps/{id}/rating",
-	"PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
-	"PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
-	"PUT /api/v2/issues/{key}/role-holder-session-set",
-	"PUT /api/v2/issues/{key}/role-holder-set",
-	"PUT /api/v2/issues/{key}/steps/{id}/experiment",
-	"PUT /api/v2/issues/{key}/steps/{id}/rating",
 }
 
 var callerIssuePlanMounts = []string{
 	"PUT /api/v1/issues/{key}/plans/{id}",
-	"PUT /api/v2/issues/{key}/plans/{id}",
 }
 
 type callerMount struct {
@@ -42,6 +32,7 @@ type callerMount struct {
 	route           core.ApiRouteForTest
 	socket          bool
 	hook            bool
+	whole           bool
 }
 
 func (mount callerMount) Name() string { return mount.method + " " + mount.pattern }
@@ -52,8 +43,8 @@ func (callerDocumentService) ServeHTTP(http.ResponseWriter, *http.Request) {}
 func (callerDocumentService) RefuseHiddenDocument(http.ResponseWriter)     {}
 
 var (
-	_ api.DocumentSocketForTest = (*docs.Service)(nil)
-	_ api.DocumentSocketForTest = callerDocumentService{}
+	_ documents.DocumentSocketForTest = (*docs.Service)(nil)
+	_ documents.DocumentSocketForTest = callerDocumentService{}
 )
 
 func callerMounts(t *testing.T) []callerMount {
@@ -72,7 +63,12 @@ func callerMounts(t *testing.T) []callerMount {
 		mount := callerMount{method: route.Method, pattern: route.Pattern, route: route}
 		mount.hook = !deployed[mount.Name()]
 		listed[mount.Name()] = true
-		mounts = append(mounts, mount)
+		if entries := len(route.Entries); entries > 1 {
+			t.Errorf("%s has %d cases and dry runs, and the table of the callers has one row for a route and a caller: it would hold the rule of one alone", mount.Name(), entries)
+		}
+		if !route.AtSecondAddress() {
+			mounts = append(mounts, mount)
+		}
 	}
 	var beside []string
 	for _, mounted := range mux.Mounts {

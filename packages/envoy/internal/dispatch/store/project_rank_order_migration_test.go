@@ -16,7 +16,7 @@ import (
 // The three migrations of a project's delivery-rank setting: the table project_rank_orders
 // (rankOrderVersion), the carry into it of what a database that ran that version's first text
 // holds in projects.rank_order (rankOrderCarryVersion), and the widening of its check to take the
-// value of the delivery-rank cutover (oneBoardOrderVersion).
+// value one_board_order (oneBoardOrderVersion).
 const (
 	rankOrderVersion      = 20261201141645
 	rankOrderCarryVersion = 20261206233626
@@ -471,7 +471,7 @@ func TestTheOneBoardOrderDownMigrationRestoresTheReleaseBefore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, string(down)); err != nil {
+	if err := runScript(ctx, database, string(down)); err != nil {
 		t.Fatalf("run the down migration: %v", err)
 	}
 	if after := projectRowsAsStored(t, database); after != projects {

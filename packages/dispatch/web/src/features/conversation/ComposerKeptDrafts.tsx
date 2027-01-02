@@ -67,12 +67,14 @@ export function ComposerKeptOffers({
 export function ComposerGoneStatementOffers({
   goneStatements,
   goneTakes,
+  left,
   onDrop,
   onTake,
   words,
 }: {
   readonly goneStatements: readonly AwayDraft[];
   readonly goneTakes: KeptDraftOfferProps["goneTakes"];
+  readonly left: KeptDraftOfferProps["left"];
   readonly onDrop: (away: AwayDraft) => void;
   readonly onTake: (away: AwayDraft) => void;
   readonly words: Omit<StatementOfferWords, "drawn"> | undefined;
@@ -84,6 +86,7 @@ export function ComposerGoneStatementOffers({
       drop={{ label: words.drop, press: () => onDrop(away) }}
       key={awayKey(away)}
       lead={goneTakes === "once empty" ? words.goneWaits : words.gone}
+      left={left}
       replacement={away.draft.replacement}
       take={goneTakes === "here" ? { label: words.take, press: () => onTake(away) } : undefined}
     />

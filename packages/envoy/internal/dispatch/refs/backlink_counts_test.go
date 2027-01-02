@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -27,7 +28,6 @@ type backlinkFixture struct {
 	manyArms     string
 	heldOnce     string
 	heldTwice    string
-	removedBlock string
 	askPart      string
 	commentBlock string
 }
@@ -35,6 +35,7 @@ type backlinkFixture struct {
 func newBacklinkFixture(t *testing.T) backlinkFixture {
 	t.Helper()
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -50,7 +51,6 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		{key: "CORE-1"},
 		{key: "CORE-2", parent: new("CORE-1")},
 		{key: "CORE-3"},
-		{key: "CORE-4"},
 	} {
 		execFixture(t, tx, "create "+issue.key, `
 			insert into issues (key, project_key, number, title, parent_key, created_by, rank)
@@ -201,14 +201,13 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		{block: "b1", issue: "CORE-2"},
 		{block: "b1", issue: "CORE-3"},
 		{block: "b2", issue: "CORE-3"},
-		{block: "b3", issue: "CORE-4"},
 	} {
 		execFixture(t, tx, "cite "+reference.issue+" from comment block "+reference.block, `
 			insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
 			values ($1::uuid, $2, 'comment/' || $1 || '#' || $2, 'issue', $3, 'mentions')
 		`, blockComment, reference.block, reference.issue)
 	}
-	for _, issue := range []string{"CORE-2", "CORE-3", "CORE-4"} {
+	for _, issue := range []string{"CORE-2", "CORE-3"} {
 		insertReference(t, tx, "comment", blockComment, "issue", issue)
 	}
 
@@ -225,12 +224,10 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 			        now(), now(), case when $3::int is null then now() end)
 		`, rootMessage, block.id, block.position)
 	}
-	for _, block := range []string{"b1", "b2"} {
-		execFixture(t, tx, "cite the notes document from message block "+block, `
-			insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
-			values ($1::uuid, $2, 'message/' || $1 || '#' || $2, 'artifact', $3, 'mentions')
-		`, rootMessage, block, notesRef)
-	}
+	execFixture(t, tx, "cite the notes document from the current message block", `
+		insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
+		values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 'artifact', $2, 'mentions')
+	`, rootMessage, notesRef)
 
 	commentBlock := "comment/" + blockComment + "#b1"
 	removedCommentBlock := "comment/" + blockComment + "#b3"
@@ -263,12 +260,10 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 			        now(), 1, now(), case when $3::int is null then now() end)
 		`, partedAsk, part.id, part.position)
 	}
-	for _, part := range []string{"b1", "b3"} {
-		execFixture(t, tx, "cite CORE-1 from ask part "+part, `
-			insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
-			values ($1::uuid, $2, 'ask/' || $1 || '#' || $2, 'issue', 'CORE-1', 'mentions')
-		`, partedAsk, part)
-	}
+	execFixture(t, tx, "cite CORE-1 from a current ask part", `
+		insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
+		values ($1::uuid, 'b1', 'ask/' || $1 || '#b1', 'issue', 'CORE-1', 'mentions')
+	`, partedAsk)
 	insertReference(t, tx, "ask", partedAsk, "issue", "CORE-1")
 	for _, part := range []string{askPart, removedAskPart} {
 		execFixture(t, tx, "reply to ask part "+part, `
@@ -277,7 +272,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		`, partedAsk, part)
 	}
 
-	for _, block := range []string{"b2", "b3"} {
+	for block, state := range map[string]string{"b2": graphstore.StateLive, "b3": graphstore.StateLive, "b4": graphstore.StateGone} {
 		node := specRef + "#" + block
 		execFixture(t, tx, "index spec block "+block, `
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
@@ -285,8 +280,8 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		`, specID, block, node)
 		execFixture(t, tx, "store spec block "+block+"'s node", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('block', $1, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
-		`, node)
+			values ('block', $1, 'paragraph', 'project', $2, now(), '{"kind":"user","id":"alice"}', 0)
+		`, node, state)
 	}
 	for _, link := range []struct {
 		block, toKind, toID string
@@ -309,9 +304,9 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 			values ($1::uuid, $2, $3, $4, $5, 'mentions', 1, 'block', $3)
 		`, specID, link.block, node, link.toKind, link.toID)
 	}
-	execFixture(t, tx, "name spec block b2's node on its row", `
+	execFixture(t, tx, "name the nodes of spec blocks b2 and b4 on their rows", `
 		update document_blocks set node_kind = 'block', node_address = node_id
-		where artifact_id = $1::uuid and block_id = 'b2'
+		where artifact_id = $1::uuid and block_id in ('b2', 'b4')
 	`, specID)
 	for _, asserted := range []bool{true, true} {
 		execFixture(t, tx, "state spec block b2's membership of the spec", `
@@ -412,7 +407,6 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		manyArms:     "CORE-1",
 		heldOnce:     "CORE-2",
 		heldTwice:    "CORE-3",
-		removedBlock: "CORE-4",
 		askPart:      askPart,
 		commentBlock: commentBlock,
 	}
@@ -494,8 +488,6 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 			t.Parallel()
 			ids := viewBacklinkTargets(t, pool, toKind)
 			switch toKind {
-			case "issue":
-				ids = append(ids, fixture.removedBlock)
 			case "comment_block":
 				ids = append(ids, fixture.askPart)
 			case "ask_block":
@@ -510,21 +502,38 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 				if !maps.Equal(counts, want) {
 					t.Errorf("%s backlink counts excluding %v = %v; the view says %v", toKind, exclusions, counts, want)
 				}
-				if _, ok := counts[fixture.removedBlock]; ok {
-					t.Errorf("%s backlink counts excluding %v count %s, whose only citation is held by a removed block: %v",
-						toKind, exclusions, fixture.removedBlock, counts)
-				}
 			}
 		})
 	}
 
-	counts, err := BacklinkCounts(ctx, pool, model.Actor{}, "issue", []string{fixture.heldOnce, fixture.heldTwice, fixture.removedBlock}, nil)
+	counts, err := BacklinkCounts(ctx, pool, model.Actor{}, "issue", []string{fixture.heldOnce, fixture.heldTwice}, nil)
 	if err != nil {
 		t.Fatalf("count the block-held issues' backlinks: %v", err)
 	}
 	want := map[string]int{fixture.heldOnce: 1, fixture.heldTwice: 2}
 	if !maps.Equal(counts, want) {
-		t.Errorf("block-held issue backlink counts = %v; want %v: each link counted once where a current block holds it, and none for the removed block", counts, want)
+		t.Errorf("block-held issue backlink counts = %v; want %v: each link counted once where a block holds it", counts, want)
+	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the count without memberships: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	documents := viewBacklinkTargets(t, tx, "artifact")
+	stated, err := BacklinkCounts(ctx, tx, model.Actor{}, "artifact", documents, nil)
+	if err != nil {
+		t.Fatalf("count the documents' backlinks: %v", err)
+	}
+	if tag, err := tx.Exec(ctx, `delete from graph_tuples where kind = $1`, TupleInDocument); err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("take the in_document tuples away: %d rows, %v", tag.RowsAffected(), err)
+	}
+	unstated, err := BacklinkCounts(ctx, tx, model.Actor{}, "artifact", documents, nil)
+	if err != nil {
+		t.Fatalf("count the documents' backlinks without the in_document tuples: %v", err)
+	}
+	if !maps.Equal(stated, unstated) {
+		t.Errorf("document backlink counts = %v without the in_document tuples; want %v, as with them", unstated, stated)
 	}
 }
 
@@ -698,6 +707,7 @@ var graphViewArms = []graphViewArm{
 	{table: "graph_tuples"},
 	{table: "graph_tuples", fromKind: "lens_block"},
 	{table: "document_blocks", fromKind: "block", kind: "part_of", toKind: "artifact"},
+	{table: "document_blocks", fromKind: "block", kind: "part_of", toKind: "artifact"},
 	{table: "comment_blocks", fromKind: "comment_block", kind: "part_of", toKind: "comment"},
 	{table: "message_blocks", fromKind: "message_block", kind: "part_of", toKind: "message"},
 	{table: "ask_blocks", fromKind: "ask_block", kind: "part_of", toKind: "ask"},
@@ -734,6 +744,9 @@ func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 				continue
 			}
 			declared = append(declared, kind+"/"+arm.kind)
+			if arm.named != "" {
+				declared = append(declared, kind+"/"+arm.kind)
+			}
 		}
 	}
 	mentionTables := map[string]bool{}

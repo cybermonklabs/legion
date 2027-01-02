@@ -91,7 +91,21 @@ The daemon routes a `provider-errors on <KEY>` alert outside the controller, as 
 The daemon serves compaction, fresh session, stop, retry and the cancel of a turn to the project's controller alone.
 The routes refuse every other grant, including an architect's, with `403 CONTROLLER_REQUIRED` before reading the claim (`agentDoor`, `packages/daemon/internal/api/agentdoor.go`).
 For each of these actions, pass the agent token from `read_state` as `claim`.
-The daemon reads the issue and role from that claim.
+In a shell of its own session the controller gives four of its orders with commands:
+
+```sh
+legion controller cancel-turn --claim <token> --turn <turn>
+legion controller compact --claim <token>
+legion controller new-conversation --claim <token>
+legion controller replace-pod --issue <KEY>
+```
+
+Each command logs in with the secret that the controller was started with (`POST /legion/v1/grants` with `secret` alone), which it reads from the file that `LEGION_CONTROLLER_SECRET_FILE` names, or `LEGION_BOOT_TOKEN_FILE` in the session of a controller that the daemon launched.
+A later start of the controller replaces that secret, and the daemon then answers `403 INVALID_CONTROLLER_CAPABILITY`.
+`cancel-turn` without `--turn` changes nothing, and the refusal names the turn that runs.
+`compact` waits for its answer until the daemon stops waiting for the compaction (10 minutes); the other three wait 1 minute.
+`--wait` changes it.
+For a claim that an order names, the daemon reads the issue and role from that claim.
 It returns `404 NO_CLAIM` for an unknown claim, a claim outside the project, or the controller's own claim.
 For the step's worker, compaction and fresh session check under the claim's lock that the claim still works the step.
 The compaction of an agent that the pod's launcher runs has no such check: it changes the conversation alone, and `dispatch start-task` asks the daemon which task the agent may work.

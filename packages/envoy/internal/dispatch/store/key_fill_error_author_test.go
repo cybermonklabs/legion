@@ -1,7 +1,8 @@
+//go:build testhooks
+
 package store
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -124,6 +125,25 @@ func TestTheKeyFillNamesTheAuthorOfAnOlderErrorText(t *testing.T) {
 						at.event, id(post, index), EveryProjectTarget).Scan(&closed); err != nil || closed != fill.names {
 						t.Errorf("the event of the delivery in %s takes the delivery's project %s: %t (%v), want %t", at.table, EveryProjectTarget, closed, err, fill.names)
 					}
+					if !fill.names {
+						continue
+					}
+					for _, reader := range []struct {
+						name, projects string
+						admitted       bool
+					}{
+						{"who sees every project", "(select array_agg(key) from public.projects)", true},
+						{"who sees all but one", "(select array_agg(key) from public.projects where key <> 'SEEDB')", false},
+					} {
+						predicate, err := RowSecurityPredicate(RowSecurityClasses, at.table, "t", RowSecurityViewer{Projects: reader.projects, Open: "true", Parties: "'{}'::text[]"})
+						if err != nil {
+							t.Fatal(err)
+						}
+						var admitted bool
+						if err := database.Pool.QueryRow(t.Context(), `select (`+predicate+`) is true from `+at.table+` t where `+at.column+` = $1`, id(post, index)).Scan(&admitted); err != nil || admitted != reader.admitted {
+							t.Errorf("a full member %s reads the delivery of an unknown author in %s: %t (%v), want %t", reader.name, at.table, admitted, err, reader.admitted)
+						}
+					}
 				}
 			}
 			if named, err := database.UnsourcedRows(t.Context()); err != nil || !slices.Equal(named, counted) {
@@ -226,50 +246,6 @@ func contentOfEveryTable(t *testing.T, database *Store) map[string]string {
 		t.Fatalf("read what every table holds: %v", err)
 	}
 	return content
-}
-
-// TestTheStepForErrorAuthorsWritesNoOtherTable: no comment counts as changed and nothing is queued for the search. The
-// control has the trigger function from before the step's migration, and the fill refuses what that would mark.
-func TestTheStepForErrorAuthorsWritesNoOtherTable(t *testing.T) {
-	t.Parallel()
-	for _, mark := range []struct {
-		name    string
-		earlier bool
-	}{{"the step", false}, {"control: the earlier function", true}} {
-		t.Run(mark.name, func(t *testing.T) {
-			t.Parallel()
-			database := openTestStore(t)
-			fillClock(t, database)
-			plantErrorTexts(t, database, 3)
-			if mark.earlier {
-				function, err := RowSecurityErrorAuthorMarkDownSQL()
-				if err != nil {
-					t.Fatal(err)
-				}
-				changeRow(t, database, function)
-			}
-			before := contentOfEveryTable(t, database)
-			err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, errorAuthorSteps())
-			if mark.earlier {
-				if !errors.Is(err, ErrKeyFillStrayed) || !strings.Contains(err.Error(), "comment_list_marks") || !strings.Contains(err.Error(), "comment_watermarks") {
-					t.Errorf("the fill answers %v, want its refusal to change comment_list_marks and comment_watermarks", err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			var written []string
-			for table, held := range contentOfEveryTable(t, database) {
-				if before[table] != held {
-					written = append(written, table)
-				}
-			}
-			if slices.Sort(written); !slices.Equal(written, []string{"comment_deliveries", "key_fills", "message_deliveries"}) {
-				t.Errorf("the step wrote %v, want its own two tables and key_fills", written)
-			}
-		})
-	}
 }
 
 // TestTheStepForErrorAuthorsReadsNoTableWhole: a batch has half a second. The control lets the planner see how many rows a

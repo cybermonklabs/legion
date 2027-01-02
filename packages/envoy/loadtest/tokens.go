@@ -18,13 +18,13 @@ func mintTokens(ctx context.Context, a *api) (personTokens, error) {
 	tokens := personTokens{}
 	for n := range routePeople {
 		login := routePerson(n)
-		res := a.callRetry(ctx, "POST", "/api/v1/me/agent-tokens", who{person: login},
+		res := a.callRetry(ctx, "POST", "/api/v2/me/agent-tokens", who{person: login},
 			map[string]any{"name": "loadtest " + login})
 		if res.err != nil {
-			return nil, fmt.Errorf("mint %s's agent token: POST /api/v1/me/agent-tokens: %w", login, res.err)
+			return nil, fmt.Errorf("mint %s's agent token: POST /api/v2/me/agent-tokens: %w", login, res.err)
 		}
 		if res.status != http.StatusCreated {
-			return nil, fmt.Errorf("mint %s's agent token: POST /api/v1/me/agent-tokens answered %d %s", login, res.status, trunc(res.body))
+			return nil, fmt.Errorf("mint %s's agent token: POST /api/v2/me/agent-tokens answered %d %s", login, res.status, trunc(res.body))
 		}
 		var answer struct {
 			Token string `json:"token"`

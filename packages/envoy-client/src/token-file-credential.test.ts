@@ -74,9 +74,9 @@ test("HTTP selects the token-file route without a broker URL and rereads on the 
     const credential = brokerCredential(env, "session-one");
     const url = "https://service.example/";
     await replace("first-token");
-    expect((await credential.headers("GET", url)).Authorization).toBe("DPoP first-token");
+    expect((await credential.headers("GET", url))["Authorization"]).toBe("DPoP first-token");
     await replace("new-token");
-    expect((await credential.headers("GET", url)).Authorization).toBe("DPoP new-token");
+    expect((await credential.headers("GET", url))["Authorization"]).toBe("DPoP new-token");
     await expect(brokerCredential(env, "session-one", {}).headers("GET", url)).rejects.toThrow(
       "read.json"
     );
@@ -95,14 +95,16 @@ test("token-file mode selects the runtime token over HTTP bearer settings", () =
     await replace("file-token");
     const dispatch = await unhostedDispatch(settings, "whoami");
     if ("problem" in dispatch) throw new Error(dispatch.problem);
-    expect((await dispatch.config.credential.headers("GET", url)).Authorization).toBe(
+    expect((await dispatch.config.credential.headers("GET", url))["Authorization"]).toBe(
       "DPoP file-token"
     );
-    const dir = env.AGENT_SECRETS_KEY_DIR ?? "";
+    const dir = env["AGENT_SECRETS_KEY_DIR"] ?? "";
     const config = await readEnvoyConfig(join(dir, "envoy.json"), settings, { cwd: dir });
     const envoy = await envoySettings(settings, config, { nats: false, session: "session-one" });
     if (!envoy.enabled) throw new Error(envoy.error ?? envoy.notice);
-    expect((await envoy.credential?.headers("GET", url))?.Authorization).toBe("DPoP file-token");
+    expect((await envoy.credential?.headers("GET", url))?.["Authorization"]).toBe(
+      "DPoP file-token"
+    );
   }));
 
 test("the Dispatch command refuses a separately configured broker file pair in token-file mode", () =>
@@ -129,7 +131,7 @@ test("the Dispatch command resolves token-file credentials and refuses a missing
     const dispatch = await unhostedDispatch(settings, "read");
     if ("problem" in dispatch) throw new Error(dispatch.problem);
     expect(
-      (await dispatch.config.credential.headers("GET", dispatch.config.url)).Authorization
+      (await dispatch.config.credential.headers("GET", dispatch.config.url))["Authorization"]
     ).toBe("DPoP file-token");
     const read = await unhostedDispatch(
       { ...settings, DISPATCH_TOKEN_BROKER_READ: "1", DISPATCH_TOKEN: "unrelated-bearer" },
@@ -164,14 +166,14 @@ test("listener transport sends nothing on a token-file failure but keeps legacy 
     });
     try {
       const options = { baseUrl: server.url.origin, retry: false, fetch } as const;
-      const path = join(env.AGENT_SECRETS_KEY_DIR ?? "", "subject");
+      const path = join(env["AGENT_SECRETS_KEY_DIR"] ?? "", "subject");
       await writeFile(path, "fixture-subject-token");
       const legacy = brokerCredential(
         {
           AGENT_SECRETS_URL: server.url.origin,
           AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
           AGENT_SECRETS_MACHINE_TOKEN_FILE: path,
-          HOME: env.AGENT_SECRETS_KEY_DIR,
+          HOME: env["AGENT_SECRETS_KEY_DIR"],
         },
         "session-one"
       );
@@ -195,7 +197,7 @@ test("token-file NATS readiness waits for a replacement while its lifetime remai
     const credential = sessionNatsCredential(env, "session-one");
     await replace("initial-token");
     await credential.ready();
-    await unlink(env.CIPHER_TOKEN_FILE ?? "");
+    await unlink(env["CIPHER_TOKEN_FILE"] ?? "");
     const life = AbortSignal.timeout(3000);
     const waiting = credential.ready({ life }).then(
       () => "ready",
@@ -384,7 +386,7 @@ test(
     expect(hub.connects()).toBe(2);
     expect(hub.answered.map((answer) => answer.token)).toEqual([1, 2]);
     expect(warnings).toEqual([expect.stringContaining("CIPHER_TOKEN_FILE")]);
-    expect(warnings[0]).not.toContain(env.CIPHER_TOKEN_FILE ?? "");
+    expect(warnings[0]).not.toContain(env["CIPHER_TOKEN_FILE"] ?? "");
   }, FILE_REDIAL_GUARD_MS),
   FILE_REDIAL_GUARD_MS
 );

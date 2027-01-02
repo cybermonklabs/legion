@@ -7,6 +7,7 @@ import "github.com/sjawhar/envoy/internal/bus"
 type storeTestHooks struct {
 	casHook         func(key string)
 	queueHook       func(key string)
+	gapHook         func(key string)
 	summaryObserver SummaryObserver
 }
 
@@ -40,6 +41,12 @@ func (h *storeTestHooks) queueChanged(key string) {
 	}
 }
 
+func (h *storeTestHooks) waitsForGap(key string) {
+	if h.gapHook != nil {
+		h.gapHook(key)
+	}
+}
+
 func (h *storeTestHooks) summaryScheduled(key string, revision uint64, reason scheduleReason) {
 	if h.summaryObserver != nil {
 		h.summaryObserver.SummaryScheduled(key, revision, reason.String())
@@ -55,6 +62,7 @@ func (h *storeTestHooks) summaryPassEnded() {
 type revisionsTestHooks struct {
 	attaching func()
 	watching  func(from uint64)
+	ended     func(err error)
 }
 
 func (h *revisionsTestHooks) beforeAttach() {
@@ -66,6 +74,12 @@ func (h *revisionsTestHooks) beforeAttach() {
 func (h *revisionsTestHooks) beforeWatch(from uint64) {
 	if h.watching != nil {
 		h.watching(from)
+	}
+}
+
+func (h *revisionsTestHooks) afterWatch(err error) {
+	if h.ended != nil {
+		h.ended(err)
 	}
 }
 

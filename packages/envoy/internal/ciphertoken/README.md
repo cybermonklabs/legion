@@ -20,6 +20,9 @@ The opted-in answer contains `issued_projects` from the verified token and an ef
 The effective list may contain only issued projects, and a missing or null effective list beside an issued list is refused.
 An answer without `issued_projects` is read as the legacy form.
 
+Dispatch never opts in: Cipher asks Dispatch for the effective list before it answers, so a token check in Dispatch would wait for Dispatch.
+It reads the projects that a token lost at its trade (`Caller.RefusedProjects`) from an answer that has `issued_projects` without being asked, and none from any other.
+
 A live Dispatch answer decides access.
 A stored or remembered refusal removes a project only when it is surely later than the token (`packages/envoy/ARCHITECTURE.md`, "Delegated credentials"); an earlier refusal keeps the project without a usable check time.
 Other saved verdicts keep their original question time.

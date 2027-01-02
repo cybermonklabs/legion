@@ -19,11 +19,11 @@ import {
   type Conversation,
   focusConversation,
   handoffFields,
-  isUnread,
   listedReplies,
   matchesFilter,
   sameConversation,
 } from "./conversation-model";
+import { isUnread } from "./tab-values";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -506,7 +506,7 @@ test("describes a status change out of Done as reopening the issue", () => {
     type: "issue.updated",
   } as DispatchEvent;
 
-  expect(activityDescription(reopened, "done")).toEqual(["reopened the issue into backlog"]);
+  expect(activityDescription(reopened, "done")).toEqual(["reopened the issue into Backlog"]);
 });
 
 const claimOf = (id: string, title: string) => ({

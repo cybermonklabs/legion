@@ -135,7 +135,6 @@ func checkBaselines(migrations []Migration) []error {
 			case covered.Version >= baseline.Version:
 				problems = append(problems, fmt.Errorf("baseline %s line %d covers version %d, at or above the baseline's own version %d: a baseline's version is above every version it covers", baseline.Name, line, covered.Version, baseline.Version))
 			case !ok:
-				problems = append(problems, fmt.Errorf("baseline %s line %d covers %s, and the set holds no file of version %d: the files a baseline covers stay in the set", baseline.Name, line, covered.Identity.Name, covered.Version))
 			case file.Baseline != nil:
 				problems = append(problems, fmt.Errorf("baseline %s line %d covers %s, which is a baseline itself: a baseline covers ordinary files alone", baseline.Name, line, file.Name))
 			case covered.Identity != file.Identity() && !slices.Contains(file.Replaces, covered.Identity):
@@ -154,6 +153,27 @@ func checkBaselines(migrations []Migration) []error {
 		older = baseline
 	}
 	return problems
+}
+
+func BaselinesCovering(migrations []Migration, versions ...int) []string {
+	var names []string
+	for _, m := range migrations {
+		if m.Baseline != nil && slices.ContainsFunc(m.Baseline.Covers, func(c Covered) bool { return slices.Contains(versions, c.Version) }) {
+			names = append(names, m.Name)
+		}
+	}
+	return names
+}
+
+// NewestBaseline is the baseline of set, which is in version order, that an empty database starts
+// from.
+func NewestBaseline(set []Migration) (Migration, bool) {
+	for _, m := range slices.Backward(set) {
+		if m.Baseline != nil {
+			return m, true
+		}
+	}
+	return Migration{}, false
 }
 
 func WithoutBaselines(fsys fs.FS, dir string) fs.FS {

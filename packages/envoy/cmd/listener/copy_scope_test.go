@@ -8,9 +8,38 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+func copyScopeOf(reader, subject, origin string, data []byte) copyScope {
+	frame, refusal := copyrules.ReadStoredFrame(subject, data)
+	if refusal != "" {
+		return copyScope{reader: reader, subject: subject, origin: origin, refusal: refusal}
+	}
+	return checkedCopyScope(reader, origin, frame)
+}
+
+func messageScope(reader string, msg bus.SessionMessage) copyScope {
+	return copyScopeOf(reader, msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin, msg.Data)
+}
+
+func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
+	frame, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+	if refusal != "" {
+		return frameDrops(refusal)
+	}
+	return m.privateCheckedWithholds(sessionID, bus.KeepOf(msg.Subject, msg.Header).Origin, frame)
+}
+
+func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
+	frame, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+	if refusal != "" {
+		return frameDrops(refusal)
+	}
+	return m.edgeCheckedWithholds(sessionID, msg, frame)
+}
 
 func storedScope(reader, subject string, data []byte) copyScope {
 	return copyScopeOf(reader, subject, subject, data)
@@ -136,7 +165,7 @@ func TestEveryJudgeReadsTheScopeTheFunctionDerives(t *testing.T) {
 				edge := edgeFrameVerdict(repositories, projects[reader], messageScope(reader, msg))
 				requireRecordedVerdict(t, "the private rule", relays, reader, msg, privately)
 				delivery := &sessionDelivery{}
-				delivery.admissions.admit(reader, projects[reader])
+				delivery.admissions.admitUnstored(reader, projects[reader])()
 				requireRecordedVerdict(t, "the edge rule", &sessionRelays{delivery: delivery, repositories: repositories}, reader, msg, edge)
 				wantPass := reader == with || row.withoutPasses
 				if (privately.action == framePass) != (wantPass || row.privatePasses) || (edge.action == framePass) != wantPass {

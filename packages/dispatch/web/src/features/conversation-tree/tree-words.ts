@@ -2,17 +2,16 @@ import { isProposalKind, type RowKind } from "./assemble";
 import type { NodeState } from "./conversation-wire";
 
 export const TREE_WORDS = {
+  blankLine: "Write a new line",
   acts: { accept: "Accept", edit: "Edit", reject: "Reject" },
+  answerFailed: "Couldn't load the answer box.",
   closed: { declined: "Declined", resolved: "Closed", retracted: "Withdrawn" },
   contents: "Contents",
-  decided: "decided",
   editLabel: "Row words",
   fieldLabel: "Row words",
-  kindMenu: "Kind of this row",
-  empty: "No questions or posts yet.",
-  emptyLabel: "Tree empty state",
   failed: "The tree could not be read.",
-  fields: { by: "By", failsWhen: "Fails when", status: "Status" },
+  refreshFailed: "Couldn't refresh the tree.",
+  fields: { failsWhen: "Fails when" },
   kinds: {
     answer: "answer",
     check: "check",
@@ -27,8 +26,12 @@ export const TREE_WORDS = {
     nowhere: "This row cannot be saved here.",
     refused: "Dispatch refused this.",
     replyStays: "A reply stays with what it answers.",
+    savedElsewhere:
+      "Your first words are saved as another row; what stands here and under it is not.",
     textChanged: "Someone changed these words meanwhile; yours stay here, not saved.",
     undoChanged: "Changed since; not undone.",
+    textUnsaved: (why: string) => `${why.replace(/[\s.]+$/u, "")}; yours stay here, not saved.`,
+    noAnswer: "Dispatch did not answer",
     unknown: "Dispatch did not answer; the tree is read again.",
     keptDeleted: "This row cannot be written again as it was, so it stays deleted.",
     unsaved: "Not saved yet; trying again.",
@@ -61,7 +64,6 @@ export const TREE_WORDS = {
     topLevel: "It is already at the top.",
     writeMoveHeld: "This row moves with the one it belongs to.",
   },
-  here: "you are here",
   requirements: (count: number) => `${count} ${count === 1 ? "requirement" : "requirements"}`,
   rejected: "rejected",
   states: {
@@ -77,7 +79,6 @@ export const TREE_WORDS = {
   takenBack: "Taken back by its writer.",
   by: "by",
   treeLabel: "Conversation tree",
-  unanswered: "unanswered",
   askedBack: "asked back",
   waits: "waits for you",
   writeLabel: {
@@ -85,7 +86,6 @@ export const TREE_WORDS = {
     move: "Move the row",
     reject: "Reject the proposal",
     reopen: "Reopen the proposal",
-    text: "Save the words",
     undo: "Undo",
   },
 } as const;

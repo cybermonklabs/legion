@@ -481,4 +481,4 @@ And every project's issue pods run as the account that project's configuration n
 The other half is reach: the ingress rule admits the namespace Legion's pods run in rather than an identity, naming no pod and no port, so every pod there
 — every project's agents, with a Kubernetes credential or without one
 — reaches a labelled workload at its Service name, and the password in the Job, which every holder of the identity can read, is the only lock on it.
-Narrowing the identity to a per-project one is dispatch://INFRA-153's work, not something to design around here.
+Do not design around the shared identity here.

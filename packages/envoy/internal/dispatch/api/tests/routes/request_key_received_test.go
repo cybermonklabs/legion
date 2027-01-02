@@ -15,10 +15,12 @@ import (
 	"testing/iotest"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -146,9 +148,9 @@ func TestAKeyedUploadSaysHowMuchOfItsBodyHasArrivedWhileItArrives(t *testing.T) 
 		handler.ServeHTTP(response, request)
 		answered <- response
 	}()
-	asked := func(version, login string) (*httptest.ResponseRecorder, api.RequestKeyReceivedForTest) {
+	asked := func(version, login string) (*httptest.ResponseRecorder, platform.RequestKeyReceivedForTest) {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/request-keys/arriving-upload/received", nil, login)
-		var answer api.RequestKeyReceivedForTest
+		var answer platform.RequestKeyReceivedForTest
 		if response.Code == http.StatusOK {
 			if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 				t.Fatalf("the answer %s: %v", response.Body.String(), err)
@@ -160,7 +162,7 @@ func TestAKeyedUploadSaysHowMuchOfItsBodyHasArrivedWhileItArrives(t *testing.T) 
 	if _, err := writer.Write(whole[:half]); err != nil {
 		t.Fatal(err)
 	}
-	answer := testwait.Until(t, "the route to answer the half of the body the pipe took", func() (api.RequestKeyReceivedForTest, bool) {
+	answer := testwait.Until(t, "the route to answer the half of the body the pipe took", func() (platform.RequestKeyReceivedForTest, bool) {
 		response, answer := asked("v1", "alice")
 		return answer, response.Code == http.StatusOK && answer.Received == int64(half)
 	})
@@ -210,7 +212,7 @@ func TestAKeyedUploadSaysHowMuchOfItsBodyHasArrivedWhileItArrives(t *testing.T) 
 }
 
 // An upload the keyed layer answers before reading it whole has the rest of its body read and
-// discarded outside the count (drainBeforeAnswer), so its count ends with that answer rather than
+// discarded outside the count (DrainBeforeAnswer), so its count ends with that answer rather than
 // stand at what the layer had read while the rest still arrives. Here the layer cannot spool the
 // body past the megabyte it holds in memory, and the ask made while the rest arrives is answered
 // 404.
@@ -238,7 +240,7 @@ func TestAKeyedUploadAnsweredBeforeItsBodyIsReadWholeIsNoLongerCounted(t *testin
 		handler.ServeHTTP(response, request)
 		answered <- response
 	}()
-	part := api.KeyedBodyInMemoryForTest + 512<<10
+	part := requestkit.KeyedBodyInMemoryForTest + 512<<10
 	if _, err := writer.Write(whole[:part]); err != nil {
 		t.Fatal(err)
 	}

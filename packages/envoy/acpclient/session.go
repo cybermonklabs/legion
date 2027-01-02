@@ -11,26 +11,27 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 )
 
-// ReopenRequest is what Resume and Load need beside the session's ID.
+// ReopenRequest is what Load needs beside the session's ID.
+// An agent does not keep the system prompt of session/new, so a caller that wants it gives it again.
 type ReopenRequest struct {
 	// Cwd is the session's working directory. An agent that holds the session open keeps the
-	// directory it was opened with: Codex answers a resume with another Cwd without an error and
-	// changes nothing, and takes the new one only after Close (codex-acp 2.18.0, measured by
+	// directory it was opened with: Codex takes another Cwd without an error and changes nothing,
+	// and uses the new one only after Close (codex-acp 2.18.0, measured with session/resume by
 	// INFRA-8609's Codex lead on 2026-12-27).
 	Cwd string
-	// McpServers are the servers to connect for the session, and nil is none. The SDK writes an
-	// empty list where session/load states one and nothing where session/resume does not, so this
-	// package passes the caller's list on unchanged.
-	McpServers []acp.McpServer
+	// McpServers are the servers to connect for the session, and nil is none.
+	McpServers   []acp.McpServer
+	SystemPrompt *acp.SystemPrompt
 	// Meta goes in the request's _meta.
 	Meta map[string]any
 }
 
 // Session is one conversation with the agent.
 type Session struct {
-	c    *Conn
-	id   acp.SessionId
-	meta map[string]any
+	c       *Conn
+	id      acp.SessionId
+	meta    map[string]any
+	options []acp.SessionConfigOption
 }
 
 // ID is the session's ID, as the agent gave it.
@@ -40,47 +41,29 @@ func (s *Session) ID() acp.SessionId { return s.id }
 // digit, as a json.Number.
 func (s *Session) Meta() map[string]any { return s.meta }
 
+// Session is the session id that this connection has joined with Attach.
+func (c *Conn) Session(id acp.SessionId) *Session { return &Session{c: c, id: id} }
+
+// ConfigOptions are the settings in the answer that opened the session, with the value of each at that
+// time. A later change comes only as an update.
+func (s *Session) ConfigOptions() []acp.SessionConfigOption { return s.options }
+
 // New opens a new session. Nothing else in this package does.
 func (c *Conn) New(ctx context.Context, r acp.NewSessionRequest) (*Session, error) {
 	resp, err := request(ctx, c, func(ctx context.Context) (acp.NewSessionResponse, error) { return c.csc.NewSession(ctx, r) })
 	if err != nil {
 		return nil, err
 	}
-	return &Session{c: c, id: resp.SessionId, meta: metaMap(resp.Meta)}, nil
+	return &Session{c: c, id: resp.SessionId, meta: metaMap(resp.Meta), options: resp.ConfigOptions}, nil
 }
 
-// Resume sends session/resume and nothing else. It fails with ErrNotOffered where the agent does
-// not offer it, and with ErrNoSession where the agent does not hold id. A failure is an error: it
-// never becomes Load and never becomes a new session.
+// Load sends session/load and nothing else, and the agent sends the stored updates again. It fails
+// with ErrNotOffered where the agent does not offer it, and with ErrNoSession where the agent does
+// not hold id. A failure is an error: it never becomes a new session.
 //
 // Where the agent opened the session and only the wait for its updates ended, the session comes
 // back beside that error. The agent holds it open either way, so a caller that threw it away
 // would have to ask again, and an agent that holds one session at a time refuses that.
-func (c *Conn) Resume(ctx context.Context, id acp.SessionId, r ReopenRequest) (*Session, error) {
-	if c.agent.AgentCapabilities.SessionCapabilities.Resume == nil {
-		return nil, ErrNotOffered
-	}
-	meta, err := metaOf(r.Meta)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := request(ctx, c, func(ctx context.Context) (acp.ResumeSessionResponse, error) {
-		return c.csc.ResumeSession(ctx, acp.ResumeSessionRequest{
-			SessionId:  id,
-			Cwd:        r.Cwd,
-			McpServers: r.McpServers,
-			Meta:       meta,
-		})
-	})
-	if err != nil {
-		return nil, reopenError(err)
-	}
-	return &Session{c: c, id: id, meta: metaMap(resp.Meta)}, c.settle(ctx)
-}
-
-// Load sends session/load and nothing else, also where the agent offers session/resume. A caller
-// that needs the stored updates again uses it. It fails as Resume does, and keeps the session the
-// same way.
 func (c *Conn) Load(ctx context.Context, id acp.SessionId, r ReopenRequest) (*Session, error) {
 	if !c.agent.AgentCapabilities.LoadSession {
 		return nil, ErrNotOffered
@@ -91,16 +74,17 @@ func (c *Conn) Load(ctx context.Context, id acp.SessionId, r ReopenRequest) (*Se
 	}
 	resp, err := request(ctx, c, func(ctx context.Context) (acp.LoadSessionResponse, error) {
 		return c.csc.LoadSession(ctx, acp.LoadSessionRequest{
-			SessionId:  id,
-			Cwd:        r.Cwd,
-			McpServers: r.McpServers,
-			Meta:       meta,
+			SessionId:    id,
+			Cwd:          r.Cwd,
+			McpServers:   r.McpServers,
+			SystemPrompt: r.SystemPrompt,
+			Meta:         meta,
 		})
 	})
 	if err != nil {
 		return nil, reopenError(err)
 	}
-	return &Session{c: c, id: id, meta: metaMap(resp.Meta)}, c.settle(ctx)
+	return &Session{c: c, id: id, meta: metaMap(resp.Meta), options: resp.ConfigOptions}, c.settle(ctx)
 }
 
 // Prompt starts a turn and returns when that turn ends, well or with an error, after the handler
@@ -133,15 +117,22 @@ func (s *Session) Prompt(ctx context.Context, r acp.PromptRequest) (acp.PromptRe
 		return acp.PromptResponse{}, stopped(ctx, nil)
 	}
 	err := s.c.answer(context.WithoutCancel(ctx), a.err)
-	if hasReason(err, reasonBusy) {
+	switch {
+	case hasReason(err, reasonBusy):
 		err = named(ErrBusy, err)
+	case neverTaken(err):
+		err = named(ErrNeverTaken, err)
 	}
 	// A failed turn sent updates too, so the wait comes before either answer.
 	return a.value, errors.Join(err, s.c.settle(ctx))
 }
 
+func neverTaken(err error) bool {
+	return hasReason(err, reasonTakenBack) || hasReason(err, legionacp.ReasonPlanMode) || hasReason(err, legionacp.ReasonProgramDied)
+}
+
 // Close sends session/close: the agent frees what it holds for the session, and the stored
-// conversation stays, so Resume can open it again, also with another Cwd. It fails with
+// conversation stays, so Load can open it again, also with another Cwd. It fails with
 // ErrNotOffered where the agent does not offer it.
 func (s *Session) Close(ctx context.Context) error {
 	if s.c.agent.AgentCapabilities.SessionCapabilities.Close == nil {
@@ -157,13 +148,16 @@ func (s *Session) Close(ctx context.Context) error {
 }
 
 // Steer puts a message into the running turn through _session/steering. It fails with ErrIdle
-// where no turn runs, and with ErrNoSteering where the agent does not offer it. A Steer that
-// answers ErrIdle put nothing into the conversation, so the caller can send the same blocks with
-// Prompt: this package always asks for that behaviour, and meta cannot change it.
+// where no turn runs, with ErrHeld where the message may not start one either, and with ErrNoSteering
+// where the agent does not offer it. A Steer that answers ErrIdle put nothing into the conversation, so
+// the caller can send the same blocks with Prompt: this package always asks for that behaviour, and meta
+// cannot change it. The handler had each update that came before that answer, before ErrHeld or before a
+// success, so the caller knows what they say of the message.
 //
 // Only an answer that says the agent took the message is a success. An answer this package does
 // not know is an error too, because a caller that read it as a success would lose the message.
 // Where the caller's ctx or the connection ended first, the agent may have taken the message.
+// A ctx that ends takes nothing back: no $/cancel_request follows it, as for Prompt.
 func (s *Session) Steer(ctx context.Context, blocks []acp.ContentBlock, meta map[string]any) error {
 	if !s.c.steering {
 		return ErrNoSteering
@@ -179,14 +173,29 @@ func (s *Session) Steer(ctx context.Context, blocks []acp.ContentBlock, meta map
 		return err
 	}
 
-	raw, err := s.c.Call(ctx, legionacp.MethodSteering, legionacp.SteeringParams{
-		SessionID: string(s.id),
-		Prompt:    blocks,
-		Meta:      m,
-	})
+	if ctx.Err() != nil {
+		return stopped(ctx, ErrNotSent)
+	}
+	replied := make(chan reply[json.RawMessage], 1)
+	go func() {
+		raw, err := s.c.Call(context.WithoutCancel(ctx), legionacp.MethodSteering, legionacp.SteeringParams{
+			SessionID: string(s.id),
+			Prompt:    blocks,
+			Meta:      m,
+		})
+		replied <- reply[json.RawMessage]{raw, err}
+	}()
+	a, ok := first(ctx, replied)
+	if !ok {
+		return stopped(ctx, nil)
+	}
+	raw, err := a.value, a.err
 	if err != nil {
 		if isMethodNotFound(err) {
 			return named(ErrNoSteering, err)
+		}
+		if neverTaken(err) {
+			return named(ErrNeverTaken, err)
 		}
 		return err
 	}
@@ -197,13 +206,17 @@ func (s *Session) Steer(ctx context.Context, blocks []acp.ContentBlock, meta map
 	}
 	switch result.Outcome {
 	case legionacp.OutcomeInjected:
+		_ = s.c.settle(ctx)
 		return nil
 	case outcomeFailed:
 		return ErrSteerRefused
 	case legionacp.OutcomeStartedNewTurn:
 		return ErrSteerStartedTurn
 	case legionacp.OutcomePromptRequired:
-		return ErrIdle
+		if result.Reason != "" && result.Reason != legionacp.ReasonNoRunningTurn {
+			return errors.Join(ErrHeld, s.c.settle(ctx))
+		}
+		return errors.Join(ErrIdle, s.c.settle(ctx))
 	default:
 		return fmt.Errorf("%w: %q", ErrSteerUnknown, result.Outcome)
 	}
@@ -230,9 +243,9 @@ func (s *Session) SetOption(ctx context.Context, id acp.SessionConfigId, value s
 	return err
 }
 
-// reopenError names what a failed session/resume, session/load or session/close means, where the
-// agent said so: a method it does not serve, and a session it does not hold, mean the same for
-// all three. Anything else stays as the agent answered it.
+// reopenError names what a failed session/load or session/close means, where the agent said so: a
+// method it does not serve, and a session it does not hold, mean the same for both. Anything else
+// stays as the agent answered it.
 func reopenError(err error) error {
 	switch {
 	case isMethodNotFound(err):

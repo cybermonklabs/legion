@@ -23,10 +23,12 @@ func newsOnlyRefusal(machine *supervise.Machine, found bool, role claim.Role, en
 	if !found {
 		return "no claim holds the role"
 	}
-	if machine.TakesTasksByCommand() {
-		return "this role takes its tasks by command"
-	}
 	held := machine.Claim()
+	// A start lifts a stop that is older than it, and a person's stop is not for news to lift. By command the news waits
+	// as a message instead.
+	if held.StopHolds() && !machine.TakesTasksByCommand() {
+		return "the claim's stop holds, and the write that lifts it queues the next look at the news"
+	}
 	given := held.GivenEntryOf(role)
 	if record.NewsClaimTakes(given, entry, held.State) {
 		return ""

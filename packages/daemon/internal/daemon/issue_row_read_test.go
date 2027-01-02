@@ -53,10 +53,8 @@ func oneIssueRead(r *http.Request) (string, bool) {
 	if r.Method != http.MethodGet {
 		return "", false
 	}
-	for _, route := range []string{"/api/v2/issues/", "/api/v1/issues/"} {
-		if key, ok := strings.CutPrefix(r.URL.Path, route); ok && key != "" && !strings.Contains(key, "/") {
-			return key, route == "/api/v2/issues/" && r.URL.RawQuery == "exclude=artifacts"
-		}
+	if key, ok := strings.CutPrefix(r.URL.Path, "/api/v2/issues/"); ok && !strings.Contains(key, "/") {
+		return key, r.URL.RawQuery == "exclude=artifacts"
 	}
 	return "", false
 }

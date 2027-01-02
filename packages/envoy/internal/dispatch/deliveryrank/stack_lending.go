@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 )
 
 type PullRequestRef struct {
@@ -27,7 +29,7 @@ type StackLending struct {
 	PassAt            time.Time      `json:"pass_at" nullable:"false"`
 }
 
-func readStackLending(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, closureLimit int) ([]StackLending, *Unread, error) {
+func readStackLending(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, closureLimit int) ([]StackLending, *issues.RankUnread, error) {
 	rows, err := tx.Query(ctx, `
 		with `+readableProjects+`
 		select s.lower_issue, s.lender_issue, s.repo, s.lower_pr, s.lender_pr, s.stack_number, s.stack_trunk, s.pass_at

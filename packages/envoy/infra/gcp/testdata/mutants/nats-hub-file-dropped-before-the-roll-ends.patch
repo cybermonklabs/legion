@@ -1,0 +1,14 @@
+# nats-hub-file-dropped-before-the-roll-ends: the setting passes while a server that restarts can get the pod template from before.
+# package: ./infra/gcp/
+# must fail: TestHubFileStaysInTheSharedConfigMapUntilEveryServerHasTheNewOne/a_server_that_restarts_can_get_the_template_from_before/preview-true
+--- a/packages/envoy/infra/gcp/clusteredhub_file.go
++++ b/packages/envoy/infra/gcp/clusteredhub_file.go
+@@ -182,8 +182,6 @@
+ 		return errors.New("the controller of the StatefulSet has not observed its last change, so nothing says which servers have its pod template")
+ 	case without > 0:
+ 		return fmt.Errorf("%d of %d servers do not have the StatefulSet's pod template of now, and may still read the text there", without, servers)
+-	case hub.Status.CurrentRevision != hub.Status.UpdateRevision:
+-		return errors.New("the roll of the StatefulSet has not ended, so a server that restarts can get the pod template from before")
+ 	}
+ 	return nil
+ }

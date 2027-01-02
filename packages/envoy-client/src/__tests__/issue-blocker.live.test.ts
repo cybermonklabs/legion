@@ -79,14 +79,14 @@ describe.skipIf(!dispatchStackEnabled)(
     const read = (issue: string) => asPerson<Linked>("GET", `/api/v1/issues/${issue}`);
 
     async function rowIssues(project: string, held: readonly Linkable[]): Promise<RowIssues> {
-      await asPerson("POST", "/api/v1/projects", { key: project, name: `${project} project` });
+      await asPerson("POST", "/api/v2/projects", { key: project, name: `${project} project` });
       const issue = (await createIssue(project, "The issue whose links change")).key;
       const a = (await createIssue(project, "Blocker A")).key;
       const b = (await createIssue(project, "Blocker B")).key;
       const c = (await createIssue(project, "Blocker C")).key;
       const issues = { issue, a, b, c };
       const links = held.map((name) => issues[name]);
-      await asPerson("PATCH", `/api/v1/issues/${issue}`, { blocked_by: links });
+      await asPerson("PATCH", `/api/v2/issues/${issue}`, { blocked_by: links });
       expect(linksOf(`${issue} as set up`, await read(issue))).toEqual([...links].sort());
       return issues;
     }

@@ -18,6 +18,7 @@ import {
   forwardedRoleEnvelope,
   onPassClock,
   type PassClock,
+  routePlainIntervals,
   rowLogSink,
   rowProbe,
   rowSessionShutdown,
@@ -71,6 +72,10 @@ describe("envoy OMP extension", () => {
         });
         const notifications: string[] = [];
         const intervals: { callback: () => void; intervalMs: number }[] = [];
+        routePlainIntervals({
+          setInterval: (callback, intervalMs) => intervals.push({ callback, intervalMs }),
+          clearTimer: () => undefined,
+        });
         const context: SessionContext = {
           ...sessionContext("ses_broker_away"),
           setInterval: (callback, intervalMs) => intervals.push({ callback, intervalMs }),
@@ -127,6 +132,7 @@ describe("envoy OMP extension", () => {
 
   function brokerPod(answer: (trade: number) => "503" | "grant"): {
     minted: Map<string, string>;
+    asked: readonly URLSearchParams[];
     trades: () => number;
   } {
     stillOn(rowCheck(), "standing in the broker pod");
@@ -137,12 +143,15 @@ describe("envoy OMP extension", () => {
     process.env.AGENT_SECRETS_MACHINE_IDENTITY = "kubernetes";
     process.env.AGENT_SECRETS_MACHINE_TOKEN_FILE = tokenFile;
     const minted = new Map<string, string>();
+    const asked: URLSearchParams[] = [];
     let trades = 0;
     globalThis.fetch = standInFetch(async (input, init) => {
       const request = requestOf(input, init);
       if (new URL(request.url).host !== "broker.test")
         return responseWithRegistration(input, init, []);
-      const session = new URLSearchParams(await request.text()).get("session") ?? "";
+      const wanted = new URLSearchParams(await request.text());
+      asked.push(wanted);
+      const session = wanted.get("session") ?? "";
       trades += 1;
       if (answer(trades) === "503") return new Response("the broker is away", { status: 503 });
       const token = fixtureSecret("nats");
@@ -152,10 +161,29 @@ describe("envoy OMP extension", () => {
         issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
         token_type: "DPoP",
         expires_in: 900,
+        envoy_path: "native",
       });
     });
-    return { minted, trades: () => trades };
+    return { minted, asked, trades: () => trades };
   }
+
+  test(
+    "a session names no path in its trades, and stays on the relay whatever the broker says",
+    inRow(async () => {
+      const { asked } = brokerPod(() => "grant");
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?broker-no-paths");
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const { context } = noticeContext("ses_no_paths");
+      const stop = rowSessionShutdown(fixture, context);
+      await fixture.handlers.get("session_start")?.({}, context);
+      await settle();
+      expect(asked.length).toBeGreaterThan(0);
+      expect(asked.filter((body) => body.has("envoy_paths"))).toEqual([]);
+      expect(natsState.controls.has("notifications.agent.ses_no_paths")).toBe(true);
+      await stop();
+    })
+  );
 
   function noticeContext(sessionID: string) {
     const notifications: string[] = [];
@@ -436,9 +464,14 @@ describe("envoy OMP extension", () => {
         const fixture = createPi();
         await envoyExtension(fixture.pi);
         const stop = rowSessionShutdown(fixture, context);
-        await onPassClock((clock) =>
-          clock.waitOn("the start", fixture.handlers.get("session_start")?.({}, context))
-        );
+        await onPassClock(async (clock) => {
+          await clock.waitOn("the start", fixture.handlers.get("session_start")?.({}, context));
+          await clock.wait(
+            "the start's pass to dial with the next trade's token",
+            () =>
+              natsState.failConnects === 0 && minted.size === 2 && natsState.presented.length === 3
+          );
+        });
         expect(natsState.failConnects, notifications.join(" | ")).toBe(0);
         const [refused, next] = [...minted.keys()];
         expect([...minted.values()]).toEqual(["ses_first_dial_refused", "ses_first_dial_refused"]);

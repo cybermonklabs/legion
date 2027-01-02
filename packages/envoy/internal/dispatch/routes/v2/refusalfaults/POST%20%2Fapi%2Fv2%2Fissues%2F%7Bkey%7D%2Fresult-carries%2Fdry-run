@@ -1,0 +1,4 @@
+CHECK_AMBIGUOUS check reference ambiguous
+NEGATIVE_CONTROL_REQUIRED pass with no negative control
+RESULT_INPUT result input invalid
+UNKNOWN_CHECK check missing

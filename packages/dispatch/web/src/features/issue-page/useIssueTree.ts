@@ -14,8 +14,10 @@ import {
 } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
+import { addAskedReference } from "../refs/asked-references";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
-import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
+import { standsFailed } from "../refs/reference-target";
 import {
   buildIssueTree,
   type DocumentBlocks,
@@ -24,7 +26,7 @@ import {
   type TreeAsk,
   type TreeNode,
 } from "./issue-tree";
-import { addAskedReference, citedReferences } from "./row-references";
+import { citedReferences } from "./row-references";
 import { NO_TARGET_NAMING, targetNaming } from "./target-naming";
 import { askState } from "./tree-drafts";
 import {

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -55,8 +56,13 @@ func (e *contextEnder) TraceBatchEnd(_ context.Context, conn *pgx.Conn, _ pgx.Tr
 	}
 }
 
+var (
+	roomTxLock = queuedStatement(advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Transaction))
+	roomTxTry  = queuedStatement(advisorystore.LockDocumentRoom("", advisorystore.Tried, advisorystore.Transaction))
+)
+
 func opensTheRoomTx(sql string) bool {
-	return sql == `select pg_advisory_xact_lock(hashtext($1))` || sql == tryLockRoomTxStatement
+	return sql == roomTxLock || sql == roomTxTry
 }
 
 // A room writer's transaction holds the document's lock until it ends, so its end - the rollback
@@ -66,6 +72,8 @@ func opensTheRoomTx(sql string) bool {
 // its connection with the lock, and the pool would then close that connection rather than keep it.
 // Here the writer's context ends at a point of its transaction, and the writer still ends that
 // transaction: its connection stays in its pool, idle, holding no advisory lock.
+// The busy document counts as open, so the compaction does not give it up afterwards: the pool
+// would close the connection that the writer borrowed raw before it sends that statement.
 func TestARoomWritersTransactionEndsAndKeepsItsConnectionOnceItsCallersContextHasEnded(t *testing.T) {
 	t.Parallel()
 
@@ -122,6 +130,7 @@ func TestARoomWritersTransactionEndsAndKeepsItsConnectionOnceItsCallersContextHa
 	t.Run("a compaction that does not wait leaves a busy lock", func(t *testing.T) {
 		t.Parallel()
 		versioned, database, artifactID, ctx, ender := setup(t, opensTheRoomTx)
+		versioned.openHere = func(string) bool { return true }
 		history := newProofHistory(t, 501)
 		appendUpdates(t, NewPgVersioned(database), artifactID, history.write("One.\n"), history.write("One.\n\nTwo.\n"))
 		holder, err := database.Pool.Begin(context.Background())

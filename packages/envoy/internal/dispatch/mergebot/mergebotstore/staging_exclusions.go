@@ -17,6 +17,10 @@ const excludedHeadsQuery = `with wanted as (select * from unnest($2::int[],$3::t
  union
  select l.number,l.head from wanted
  join merge_bot_staging_left l on l.repo=$1 and l.number=wanted.number and l.head=wanted.head
+ where l.reason='check_not_proven'
+ union
+ select l.number,l.head from wanted
+ join merge_bot_staging_left l on l.repo=$1 and l.number=wanted.number and l.head=wanted.head
  where l.reason='failed_alone' and not exists (select 1 from merge_bot_staging_left o
   where o.repo=l.repo and o.staging=l.staging and o.reason='failed_alone'
   and not exists (select 1 from wanted w where w.number=o.number and w.head=o.head)) order by 1,2`

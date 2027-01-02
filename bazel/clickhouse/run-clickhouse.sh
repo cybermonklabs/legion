@@ -33,7 +33,16 @@ if [[ -n ${CLICKHOUSE_STATE:-} ]]; then
     trap 'stop_read 130' INT
     trap 'stop_read 143' TERM
     timeout -k 1s 8s bash -c '
-      trap "wait; exit 1" TERM
+      stop_readers() {
+        trap "" TERM
+        local reader
+        for reader in $(jobs -p); do
+          kill -KILL "$reader" 2>/dev/null || :
+        done
+        wait 2>/dev/null
+        exit 1
+      }
+      trap stop_readers TERM
       bytes=$(stat -Lc %s -- "$1") || exit 1
       blocks=$(((bytes + 1048575) / 1048576))
       span=$(((blocks + 15) / 16))

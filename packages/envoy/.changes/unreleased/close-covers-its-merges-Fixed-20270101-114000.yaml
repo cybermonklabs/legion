@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A verified close no longer passes a check that failed at a later build, when a new plan makes a task
+  merge on its own in the moment between the close's read of the checks and its verdict. The close
+  then reads the checks again.
+time: 2027-01-01T11:40:00Z
+custom:
+  Issue: close-covers-its-merges

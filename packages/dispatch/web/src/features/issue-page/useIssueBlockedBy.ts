@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ApiError, issuePatchRequest } from "../../api/client";
 import { landIssueWrite } from "../../api/issue-cache";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import type { BlockedByRefusalWords } from "./page-words";
 
@@ -52,8 +52,13 @@ export function useIssueBlockedBy(issueKey: string, onSaved: () => void): Blocke
       onSaved();
     },
   });
-  const stopped = write.error instanceof SendStoppedError;
-  const ended = write.isError && !stopped ? write.error : null;
+  const doubted = doubtedNote(
+    write.error,
+    `what ${issueKey} waits on`,
+    "saved",
+    "Saving again sends what the box holds now as a new write."
+  );
+  const ended = doubted === undefined ? write.error : null;
   return {
     error:
       ended instanceof ApiError
@@ -66,12 +71,10 @@ export function useIssueBlockedBy(issueKey: string, onSaved: () => void): Blocke
     save: (keys) => {
       guard.guard(() => write.mutate(keys));
     },
-    unansweredLine: stopped
-      ? stoppedWriteNote(`what ${issueKey} waits on`, "saved", {
-          anew: "Saving again sends what the box holds now as a new write.",
-        })
-      : ended !== null && !(ended instanceof ApiError)
+    unansweredLine:
+      doubted ??
+      (ended !== null && !(ended instanceof ApiError)
         ? `Could not save what ${issueKey} waits on.`
-        : undefined,
+        : undefined),
   };
 }

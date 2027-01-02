@@ -53,19 +53,17 @@ var wantFaults = map[string]string{
 	"restore-without-raise":         "epochNeverRepeatsOrFalls",
 }
 
-func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt(t *testing.T) {
+func TestTheOneHolderModelHolds(t *testing.T) {
+	t.Parallel()
+	entry := readModelEntry(t, repositoryRoot(t))
+	t.Logf("Quint model %s: seeds=%v, traces=samples=%d, steps=%d", entry.Main, modelSeeds, modelTraces, modelSteps)
+	checkTheModel(t, modelreplay.Quint(t), entry.Main)
+}
+
+func TestEachPlantedFaultBreaksTheOneHolderModel(t *testing.T) {
 	t.Parallel()
 	root := repositoryRoot(t)
 	entry := readModelEntry(t, root)
-	quint := modelreplay.Quint(t)
-	t.Logf("Quint model %s: seeds=%v, traces=samples=%d, steps=%d", entry.Main, modelSeeds, modelTraces, modelSteps)
-
-	if !t.Run("the model as it stands", func(t *testing.T) {
-		checkTheModel(t, quint, entry.Main)
-	}) {
-		return
-	}
-
 	for _, fault := range entry.Faults {
 		t.Run(fault.Name, func(t *testing.T) {
 			t.Parallel()
@@ -75,7 +73,7 @@ func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt(t *testing.T) {
 			if out, err := apply.CombinedOutput(); err != nil {
 				t.Fatalf("git apply -p1 %s: %v\n%s", fault.Patch, err, out)
 			}
-			breaks(t, quint.WithModelRoot(copied), entry.Main, fault.Violates)
+			breaks(t, modelreplay.QuintForModelRoot(t, copied), entry.Main, fault.Violates)
 		})
 	}
 }

@@ -18,7 +18,7 @@ export interface UnsentChange {
 }
 
 export interface SignInListener {
-  readonly changed: () => void;
+  readonly changed: (login: string | null) => void;
   readonly signingOut: (login: string) => void;
   readonly signedOut: (login: string) => void;
   readonly stillSignedIn: (login: string) => void;
@@ -212,7 +212,7 @@ export class SignInChannel {
   #heard(data: unknown): void {
     const listener = this.#listener;
     if (typeof data === "string" || data === null) {
-      listener?.changed();
+      listener?.changed(data);
       return;
     }
     if (typeof data !== "object") return;
@@ -250,7 +250,7 @@ export class SignInChannel {
         this.#holds.delete(holder);
       }
       listener?.signedOut(signedOut);
-      listener?.changed();
+      listener?.changed(null);
     }
     const stillSignedIn = stringField(data, "stillSignedIn");
     if (stillSignedIn !== undefined && this.#holds.get(from)?.login === stillSignedIn) {

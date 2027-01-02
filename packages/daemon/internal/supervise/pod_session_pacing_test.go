@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -521,10 +521,6 @@ func (r observedStopRegistrar) KeepPodSession(ctx context.Context, s PodSession)
 	}, err
 }
 
-type seamTransport func(*http.Request) (*http.Response, error)
-
-func (f seamTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
-
 type heldRevokeEnroller struct {
 	Enroller
 	release <-chan struct{}
@@ -555,11 +551,7 @@ func TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled(t *testing.T) {
 			_ = r.h.ctx.Done()
 			synctest.Test(t, func(t *testing.T) {
 				defer r.h.shutdown()
-				r.client.HTTP = &http.Client{Transport: seamTransport(func(req *http.Request) (*http.Response, error) {
-					rec := httptest.NewRecorder()
-					r.broker.ServeHTTP(rec, req)
-					return rec.Result(), nil
-				})}
+				r.client.HTTP = &http.Client{Transport: roundtrip.Handler(r.broker)}
 				entered := make(chan struct{})
 				var allow chan struct{}
 				if tc.stopAfterWrite {

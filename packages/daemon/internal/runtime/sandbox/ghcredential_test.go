@@ -265,7 +265,7 @@ func TestARefreshPassDeliversTheChangedSecretToItsRunningSlot(t *testing.T) {
 	}))
 	loc := g.spawn(rootSpec(t))
 	before := len(g.sent(rootToken))
-	if state, connected := g.r.launchers.state(rootToken, loc.Sandbox.PodUID); !connected || state.Child == nil {
+	if state, connected := g.r.launchers.State(rootToken, loc.Sandbox.PodUID); !connected || state.Child == nil {
 		t.Fatal("the role is not running before credential refresh")
 	}
 	lease.Store(new("second"))
@@ -1452,9 +1452,7 @@ func staleGhKeys(g *rig, pod, dflt string, dirs ...string) {
 }
 
 func ownerRoutedItems(dirs ...string) []corev1.KeyToPath {
-	return slices.DeleteFunc(ghItemsFor(dirs...), func(item corev1.KeyToPath) bool {
-		return item.Key == GitHubPairsKey || item.Key == PrepushRepositoriesKey
-	})
+	return slices.DeleteFunc(ghItemsFor(dirs...), func(item corev1.KeyToPath) bool { return item.Key == GitHubPairsKey })
 }
 
 func hostsTokens(t *testing.T, secret *corev1.Secret, dirs ...string) map[string]string {
@@ -1844,60 +1842,44 @@ func TestACredentialRefreshGoesOnAfterTheServedNamesMovedTheRoutedDefault(t *tes
 	}
 }
 
-func TestACredentialRefreshRewritesThePrepushList(t *testing.T) {
+func TestACredentialRefreshKeepsTheKeyOfEarlierPodsHeldAndEmpty(t *testing.T) {
 	t.Parallel()
-	launched := []string{"https://github.com/cybermonklabs/legion.git"}
-	restarted := []string{"https://github.com/cybermonklabs/legion.git", "git@git.example.test:acme/widgets.git"}
-	g := newRig(t, nil, withOptions(func(o *Options) { o.PrepushRepositories = launched }))
+	g := newRig(t, nil)
 	pod := g.spawn(rootSpec(t)).Sandbox.Name
 	roles := podKindFor(claim.RoleArchitect).roles(g.r.issueRoles)
 	secrets := make([]string, 0, len(roles))
 	for _, role := range roles {
 		secrets = append(secrets, roleSecretName(pod, role))
 	}
-	holds := func(t *testing.T, when, want string) {
+	holds := func(t *testing.T, when string) {
 		t.Helper()
 		for _, name := range secrets {
-			if got := string(g.secret(name).Data[PrepushRepositoriesKey]); got != want {
-				t.Errorf("%s: %s holds the trusted list %q, want %q", when, name, got, want)
+			if kept, held := g.secret(name).Data[earlierPodsPrepushRepositoriesKey]; !held || len(kept) != 0 {
+				t.Errorf("%s: %s holds %s %q (held: %t), want it held and empty: a pod made before the trusted list was retired projects the key",
+					when, name, earlierPodsPrepushRepositoriesKey, kept, held)
 			}
 		}
 	}
 	roleUpdates := func() []string {
 		return slices.DeleteFunc(secretUpdates(g.writes()), func(name string) bool { return !slices.Contains(secrets, name) })
 	}
-	holds(t, "the launch", "https://github.com/cybermonklabs/legion.git\n")
+	holds(t, "the launch")
 
 	g.clearActions()
 	g.r.refreshGitHubCredentials(g.ctx)
 	if updated := roleUpdates(); len(updated) != 0 {
 		t.Errorf("a tick with nothing changed updated %v, want no role Secret written", updated)
 	}
+	holds(t, "after a tick with nothing changed")
 
 	stale := roleSecretName(pod, claim.RoleArchitect)
 	editSecret(g, stale, func(s *corev1.Secret) {
-		s.Data[PrepushRepositoriesKey] = []byte("https://github.com/acme/planted.git\n")
+		s.Data[earlierPodsPrepushRepositoriesKey] = []byte("https://github.com/cybermonklabs/legion.git\n")
 	})
 	g.clearActions()
 	g.r.refreshGitHubCredentials(g.ctx)
 	if updated := roleUpdates(); !slices.Equal(updated, []string{stale}) {
-		t.Errorf("a tick over a Secret whose list alone is stale updated %v, want %s alone", updated, stale)
+		t.Errorf("a tick over a Secret holding a list an earlier daemon wrote updated %v, want %s alone", updated, stale)
 	}
-	holds(t, "after the tick over the stale list", "https://github.com/cybermonklabs/legion.git\n")
-
-	held := map[string]map[string][]byte{}
-	for _, name := range secrets {
-		held[name] = maps.Clone(g.secret(name).Data)
-	}
-	r2 := secondRuntime(t, g, func(o *Options) { o.PrepushRepositories = restarted })()
-	r2.refreshGitHubCredentials(g.ctx)
-	holds(t, "the restarted daemon's first tick", "https://github.com/cybermonklabs/legion.git\ngit@git.example.test:acme/widgets.git\n")
-	for _, name := range secrets {
-		after := maps.Clone(g.secret(name).Data)
-		delete(after, PrepushRepositoriesKey)
-		delete(held[name], PrepushRepositoriesKey)
-		if !maps.EqualFunc(after, held[name], func(a, b []byte) bool { return string(a) == string(b) }) {
-			t.Errorf("the restarted daemon's tick changed %s beside its trusted list", name)
-		}
-	}
+	holds(t, "after the tick over the list an earlier daemon wrote")
 }

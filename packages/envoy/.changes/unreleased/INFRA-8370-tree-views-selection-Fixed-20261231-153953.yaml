@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In the views of an issue's conversation tree (Spec, Verification and Decisions), words that a reader selected stay selected when a session moves a requirement above them.
+time: 2026-12-31T15:39:53Z
+custom:
+  Issue: INFRA-8370

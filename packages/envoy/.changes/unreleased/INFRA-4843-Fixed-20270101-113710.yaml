@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The merge gate of a joined pull request now waits for a planned acceptance that needs a test or
+  review of an input the join reaches by `attests` alone, as it already did where the join needs
+  that input. Before, the gate counted that input's test and review but not such an acceptance, so
+  a merge by hand delivered the joined work without it.
+time: 2027-01-01T11:37:10Z
+custom:
+  Issue: INFRA-4843

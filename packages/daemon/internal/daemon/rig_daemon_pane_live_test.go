@@ -172,7 +172,8 @@ func buildRigCaseHead(t *testing.T, git fixturegit.Runner, source, issue string,
 		git.Run(origin, "git", "update-ref", ref, kase.HeadCommit)
 	}
 	git.Run(origin, "git", "merge-base", kase.HeadCommit, kase.BaseCommit)
-	git.Run(work, "jj", "git", "clone", "--colocate", origin, workspace)
+	git.Run(work, "git", "clone", "--shared", "--template=", origin, workspace)
+	git.Run(workspace, "jj", "git", "init", "--colocate")
 	git.Run(workspace, "jj", "new", branch+"@origin")
 	if track {
 		git.Run(workspace, "jj", "bookmark", "track", branch+"@origin")

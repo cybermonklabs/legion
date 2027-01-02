@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -24,10 +25,12 @@ type JSZ struct {
 }
 
 // Store is one stream and the subjects that it takes. An empty Account stands for each account that
-// has a stream of this name, or for every account where none has one.
+// has a stream of this name, or for every account where none has one. OnlyWhereHeld says that the
+// deploy does not make the store, so it counts in no account that has no stream of this name.
 type Store struct {
 	Account, Name string
 	Subjects      []string
+	OnlyWhereHeld bool
 }
 
 // StoredReader is a consumer that delivers to a subject that a store of its own account takes, so
@@ -74,13 +77,24 @@ var ErrNoStore = errors.New("natscensus: no store is declared, so a reader that 
 // more JetStream servers than servers names, or an answer without a part that JSZ asks for.
 // ErrServerSilent stands beside it where missing servers are the only problem.
 func FindStoredReaders(servers []string, answers []JSZ, declared []Store) (StoredReaders, error) {
+	return findStoredReaders(servers, answers, declared, len(servers))
+}
+
+// FindStoredReadersOnRunning is FindStoredReaders for a caller that has seen that no other server than
+// servers runs. JetStream counts a server that has gone until somebody removes it from its group, so here a
+// cluster with more JetStream servers than servers names is no refusal.
+func FindStoredReadersOnRunning(servers []string, answers []JSZ, declared []Store) (StoredReaders, error) {
+	return findStoredReaders(servers, answers, declared, math.MaxInt)
+}
+
+func findStoredReaders(servers []string, answers []JSZ, declared []Store, members int) (StoredReaders, error) {
 	switch {
 	case len(servers) == 0:
 		return StoredReaders{}, ErrNoServer
 	case len(declared) == 0:
 		return StoredReaders{}, ErrNoStore
 	}
-	read, err := readJetStreams(servers, answers)
+	read, err := readJetStreams(servers, answers, members)
 	if err != nil {
 		return StoredReaders{}, err
 	}
@@ -168,6 +182,9 @@ func storesOf(read []jetStream, declared []Store) map[string]map[string]storeSub
 		}
 		for account, names := range stores {
 			subjects, holds := names[store.Name]
+			if store.OnlyWhereHeld && !holds {
+				continue
+			}
 			if account == store.Account || store.Account == "" && (holds || !held) {
 				subjects.after = append(subjects.after, store.Subjects...)
 				names[store.Name] = subjects
@@ -215,7 +232,7 @@ type streamConsumer struct {
 	} `json:"config"`
 }
 
-func readJetStreams(servers []string, answers []JSZ) ([]jetStream, error) {
+func readJetStreams(servers []string, answers []JSZ, members int) ([]jetStream, error) {
 	read := make([]jetStream, 0, len(servers))
 	for _, a := range answers {
 		if !slices.Contains(servers, a.Server) {
@@ -236,7 +253,7 @@ func readJetStreams(servers []string, answers []JSZ) ([]jetStream, error) {
 				return nil, fmt.Errorf("%w: %q and %q are one server, %s", ErrPartial, other.server, js.server, js.ID)
 			}
 		}
-		if js.Meta.Size > len(servers) {
+		if js.Meta.Size > members {
 			return nil, fmt.Errorf("%w: %q is in a cluster of %d JetStream servers, and %d are declared: %s",
 				ErrPartial, js.server, js.Meta.Size, len(servers), quoted(servers))
 		}

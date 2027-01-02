@@ -21,7 +21,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/roundtrip"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -173,7 +175,7 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 		if strings.Contains(response.Body.String(), mintedToken) {
 			t.Fatalf("response leaked minted token: %s", response.Body.String())
 		}
-		got := apitest.DecodeStrict[api.ForwardMergesResponseForTest](t, response)
+		got := apitest.DecodeStrict[delivery.ForwardMergesResponseForTest](t, response)
 		if !got.Read || got.Base != baseSHA || got.From != approvedFrom || got.To != newTo ||
 			!got.ForwardMergeOnly || got.ConflictMerges == nil || len(got.ConflictMerges) != 0 || got.Reason != "" {
 			t.Errorf("answer = %+v, want read=true base=%s clean empty inventory", got, baseSHA)
@@ -231,7 +233,7 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 				if response.Code != http.StatusOK {
 					t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 				}
-				got := apitest.DecodeStrict[api.ForwardMergesResponseForTest](t, response)
+				got := apitest.DecodeStrict[delivery.ForwardMergesResponseForTest](t, response)
 				if !got.Read || got.Base != baseSHA || got.From != approvedFrom || got.To != newTo ||
 					got.ForwardMergeOnly != tc.only || got.ConflictMerges == nil || !slices.Equal(got.ConflictMerges, tc.conflicts) || got.Reason != "" {
 					t.Fatalf("answer = %+v, want read=true only=%t conflicts=%v", got, tc.only, tc.conflicts)
@@ -250,7 +252,7 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 			mintedToken: mintedToken,
 		})
 		var workerCalls atomic.Int32
-		transport := apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		transport := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			attempt := workerCalls.Add(1)
 			var req conflicts.ForwardMergeRequest
 			if r.Body != nil {
@@ -289,7 +291,7 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 		if strings.Contains(response.Body.String(), mintedToken) {
 			t.Fatalf("timeout response leaked minted token: %s", response.Body.String())
 		}
-		got := apitest.DecodeStrict[api.ForwardMergesResponseForTest](t, response)
+		got := apitest.DecodeStrict[delivery.ForwardMergesResponseForTest](t, response)
 		if got.Read || got.ForwardMergeOnly || got.ConflictMerges != nil || got.Reason == "" || got.Base != baseSHA {
 			t.Fatalf("timeout answer = %+v, want read=false with reason and base=%s", got, baseSHA)
 		}
@@ -327,7 +329,7 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 				if strings.Contains(response.Body.String(), mintedToken) {
 					t.Fatalf("access error leaked minted token: %s", response.Body.String())
 				}
-				got := apitest.DecodeStrict[api.ForwardMergesResponseForTest](t, response)
+				got := apitest.DecodeStrict[delivery.ForwardMergesResponseForTest](t, response)
 				if got.Read || got.ForwardMergeOnly || got.ConflictMerges != nil || got.Reason == "" {
 					t.Fatalf("access error answer = %+v, want read=false with reason", got)
 				}
@@ -380,7 +382,7 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 				if strings.Contains(response.Body.String(), mintedToken) {
 					t.Fatalf("worker error leaked minted token: %s", response.Body.String())
 				}
-				got := apitest.DecodeStrict[api.ForwardMergesResponseForTest](t, response)
+				got := apitest.DecodeStrict[delivery.ForwardMergesResponseForTest](t, response)
 				if strings.Contains(got.Reason, mintedToken[:len(mintedToken)/2]) {
 					t.Fatal("structured worker Error exposed a credential fragment at the reason bound")
 				}
@@ -553,7 +555,7 @@ func TestAForwardMergeWorkerHTTPErrorDoesNotExposeRepeatedCredentialsAtTheReadBo
 			if response.Code != http.StatusOK {
 				t.Fatalf("status=%d body=%s, want a not-read response", response.Code, response.Body.String())
 			}
-			got := apitest.DecodeStrict[api.ForwardMergesResponseForTest](t, response)
+			got := apitest.DecodeStrict[delivery.ForwardMergesResponseForTest](t, response)
 			if got.Read || got.ForwardMergeOnly || got.ConflictMerges != nil || got.Base != base || got.From != from || got.To != to {
 				t.Fatalf("worker HTTP error answer = %+v, want read=false with the requested pair and resolved base", got)
 			}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -16,17 +17,18 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/roles"
-	envoystore "github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type stoppedPass struct {
 	sender            *laneStateSender
 	relays            map[string]chan error
+	roleAnswers       chan rolesend.Answer
 	failsBeforeTurn   map[string]error
 	beforeTurn        map[string]model.IntentOutcome
 	retriesUnsent     map[string]bool
@@ -40,7 +42,7 @@ type stoppedPass struct {
 }
 
 func (p *stoppedPass) now() time.Time {
-	if p.reads.Add(1) > 1 {
+	if p.reads.Add(1) > 2 {
 		if p.parks.Add(1) == 1 {
 			p.parkedAfterAnswer.Store(p.sender.requestTaken(0))
 		}
@@ -119,47 +121,57 @@ func laneStateKeep(owner string) *chain {
 	})
 }
 
+func (p *stoppedPass) servedForward(owner string) *chain {
+	p.roleAnswers = make(chan rolesend.Answer, 1)
+	return laneStateChainOf(owner, destination{
+		subject: "notifications.role.reviewer", label: "role", id: "reviewer", role: "reviewer",
+		forward: &roleForward{resolvedAt: time.Now(), service: &serviceSend{role: "reviewer"}},
+	})
+}
+
+func (p *stoppedPass) Send(context.Context, rolesend.Request) rolesend.Answer { return <-p.roleAnswers }
+
 type handoverReads struct {
 	heldRoles
 	claimed func(ctx context.Context) error
 	kept    contracts.Envelope
 }
 
-func (r handoverReads) RoleClaim(ctx context.Context, role string) (envoystore.RoleClaim, error) {
+func (r handoverReads) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
 	if err := r.claimed(ctx); err != nil {
-		return envoystore.RoleClaim{}, err
+		return roleresolution.RoleClaim{}, err
 	}
 	return r.heldRoles.RoleClaim(ctx, role)
 }
 
-func (handoverReads) NextStoredMessage(context.Context, string, uint64) (bus.StoredMessage, error) {
-	return bus.StoredMessage{}, nats.ErrMsgNotFound
+func (handoverReads) NextStoredMessage(context.Context, string, uint64) (envoybustest.StoredMessage, error) {
+	return envoybustest.StoredMessage{}, nats.ErrMsgNotFound
 }
 
-func (handoverReads) StoredMessageAt(context.Context, string, uint64) (bus.StoredMessage, error) {
-	return bus.StoredMessage{}, nats.ErrMsgNotFound
+func (handoverReads) StoredMessageAt(context.Context, string, uint64) (envoybustest.StoredMessage, error) {
+	return envoybustest.StoredMessage{}, nats.ErrMsgNotFound
 }
 
-func (r handoverReads) NextKeptMessage(_ context.Context, _ string, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
+func (r handoverReads) NextKeptMessage(_ context.Context, _ string, after uint64, searched envoybustest.KeptSearch) (envoybustest.StoredMessage, envoybustest.KeptSearch, error) {
 	data, err := json.Marshal(r.kept)
-	return bus.StoredMessage{Sequence: after + 1, Data: data}, searched, err
+	return envoybustest.StoredMessage{Sequence: after + 1, Data: data}, searched, err
 }
 
-func (handoverReads) ReadKeptRoleCursor(context.Context, string) (bus.StoredKeptRoleCursor, error) {
-	return bus.StoredKeptRoleCursor{}, nil
+func (handoverReads) ReadKeptRoleCursor(context.Context, string) (envoybustest.StoredKeptRoleCursor, error) {
+	return envoybustest.StoredKeptRoleCursor{}, nil
 }
 
-func (handoverReads) StreamID(context.Context) (string, error) { return "", bus.ErrNoStreamID }
+func (handoverReads) StreamID(context.Context) (string, error) { return "", envoybustest.ErrNoStreamID }
 
 func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
-	batchStopped := &bus.BatchStopError{Cause: errors.New("the stream denied the batch's second message")}
-	timedOut := fmt.Errorf("%w: the acknowledgement timed out", bus.ErrNotAcknowledged)
-	pastDeadline := fmt.Errorf("%w: the hold's deadline passed before the batch's first message", bus.ErrWindowDeadline)
-	refused := fmt.Errorf("%w: past the max payload", bus.ErrRefused)
-	pinFailed := fmt.Errorf("%w: the window's pin found no connection", bus.ErrUnavailable)
-	connectionLost := fmt.Errorf("%w: the connection closed under the batch", bus.ErrUnavailable)
-	notConnected := fmt.Errorf("%w: nats: connection closed", bus.ErrUnavailable)
-	unsentFor := func(cause error) error { return fmt.Errorf("%w: %w", bus.ErrUnsent, cause) }
+	batchStopped := &envoybustest.BatchStopError{Cause: errors.New("the stream denied the batch's second message")}
+	timedOut := fmt.Errorf("%w: the acknowledgement timed out", envoybustest.ErrNotAcknowledged)
+	pastDeadline := fmt.Errorf("%w: the hold's deadline passed before the batch's first message", envoybustest.ErrWindowDeadline)
+	refused := fmt.Errorf("%w: past the max payload", envoybustest.ErrRefused)
+	pinFailed := fmt.Errorf("%w: the window's pin found no connection", envoybustest.ErrUnavailable)
+	connectionLost := fmt.Errorf("%w: the connection closed under the batch", envoybustest.ErrUnavailable)
+	notConnected := fmt.Errorf("%w: nats: connection closed", envoybustest.ErrUnavailable)
+	unsentFor := func(cause error) error { return fmt.Errorf("%w: %w", envoybustest.ErrUnsent, cause) }
 	failedRead := fmt.Errorf("%w: load the attempt: the database refused the read", model.ErrRelayUnsent)
 	untilTheStop := func(ctx context.Context) error {
 		<-ctx.Done()
@@ -175,7 +187,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			p.sender.give(p.sender.request(t, 0), unsentFor(cause))
 		}
 	}
-	end := func(index int, outcome bus.BatchOutcome) func(*testing.T, *stoppedPass) {
+	end := func(index int, outcome envoybustest.BatchOutcome) func(*testing.T, *stoppedPass) {
 		return func(t *testing.T, p *stoppedPass) { p.batch(t, index).answer <- outcome }
 	}
 	terminalReached := func(t *testing.T, _ *stoppedPass, chains []*chain) {
@@ -225,7 +237,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 		{
 			name:    "a run's covered sends answered before the stop (B5)",
 			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1"), laneStateSingle("T-2")} },
-			before:  end(0, bus.BatchOutcome{Sent: 3, Stored: 3}),
+			before:  end(0, envoybustest.BatchOutcome{Sent: 3, Stored: 3}),
 			want:    [][]sendState{{reached, reached, reached}, {lost}},
 			singles: 1,
 		},
@@ -233,7 +245,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			name:   "a run's covered sends answered after the stop",
 			chains: func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1")} },
 			holds:  true,
-			after:  end(0, bus.BatchOutcome{Sent: 3, Stored: 3}),
+			after:  end(0, envoybustest.BatchOutcome{Sent: 3, Stored: 3}),
 			want:   [][]sendState{{lost, lost, lost}},
 			sent:   []int64{1, 2, 3},
 		},
@@ -241,7 +253,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			name:   "a run the stop ended before it handed off any send",
 			chains: func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1")} },
 			holds:  true,
-			after:  end(0, bus.BatchOutcome{Sent: 0}),
+			after:  end(0, envoybustest.BatchOutcome{Sent: 0}),
 			want:   [][]sendState{{unsent, unsent, unsent}},
 			sent:   []int64{},
 		},
@@ -249,7 +261,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			name:   "a run the stop ended once it handed off its first send",
 			chains: func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1")} },
 			holds:  true,
-			after:  end(0, bus.BatchOutcome{Sent: 1}),
+			after:  end(0, envoybustest.BatchOutcome{Sent: 1}),
 			want:   [][]sendState{{lost, unsent, unsent}},
 			sent:   []int64{1},
 		},
@@ -257,7 +269,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			name:   "a run the stop ended once it handed off every send",
 			chains: func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1")} },
 			holds:  true,
-			after:  end(0, bus.BatchOutcome{Sent: 3}),
+			after:  end(0, envoybustest.BatchOutcome{Sent: 3}),
 			want:   [][]sendState{{lost, lost, lost}},
 			sent:   []int64{1, 2, 3},
 		},
@@ -267,7 +279,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 				return []*chain{laneStateChain("T-1"), numberedFrom(11, laneStateChainOf("T-2", destination{subject: laneStateTopic("T-2")}, destination{subject: laneStateTopic("T-2")}))}
 			},
 			before: func(t *testing.T, p *stoppedPass) {
-				p.batch(t, 0).answer <- bus.BatchOutcome{Sent: 0, Err: bus.ErrReplyPathShut}
+				p.batch(t, 0).answer <- envoybustest.BatchOutcome{Sent: 0, Err: envoybustest.ErrReplyPathShut}
 				synctest.Wait()
 				p.sender.give(p.sender.single(t, 0), nil)
 			},
@@ -286,7 +298,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 				return []*chain{laneStateChain("T-1"), numberedFrom(11, laneStateChainOf("T-2", destination{subject: laneStateTopic("T-2")}, destination{subject: laneStateTopic("T-2")}))}
 			},
 			before: func(t *testing.T, p *stoppedPass) {
-				p.batch(t, 0).answer <- bus.BatchOutcome{Sent: 0, Err: pastDeadline}
+				p.batch(t, 0).answer <- envoybustest.BatchOutcome{Sent: 0, Err: pastDeadline}
 				synctest.Wait()
 				p.sender.give(p.sender.single(t, 0), nil)
 			},
@@ -305,7 +317,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 				return []*chain{laneStateSingle("T-1"), numberedFrom(11, laneStateChainOf("T-2", destination{subject: laneStateTopic("T-2")}, destination{subject: laneStateTopic("T-2")}))}
 			},
 			before: func(t *testing.T, p *stoppedPass) {
-				p.sender.give(p.sender.single(t, 0), unsentFor(bus.ErrReplyPathShut))
+				p.sender.give(p.sender.single(t, 0), unsentFor(envoybustest.ErrReplyPathShut))
 				synctest.Wait()
 				p.sender.give(p.sender.single(t, 1), nil)
 			},
@@ -363,7 +375,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 		{
 			name:    "a run whose commit the bus never handed off, the connection closing under it",
 			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1")} },
-			before:  end(0, bus.BatchOutcome{Sent: 2, Err: connectionLost}),
+			before:  end(0, envoybustest.BatchOutcome{Sent: 2, Err: connectionLost}),
 			want:    [][]sendState{{lost, lost, unsent}},
 			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`},
 			sent:    []int64{1, 2},
@@ -371,7 +383,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 		{
 			name:    "a run the connection was lost under before its first write",
 			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1")} },
-			before:  end(0, bus.BatchOutcome{Sent: 0, Err: connectionLost}),
+			before:  end(0, envoybustest.BatchOutcome{Sent: 0, Err: connectionLost}),
 			want:    [][]sendState{{unsent, unsent, unsent}},
 			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`},
 			sent:    []int64{},
@@ -386,13 +398,13 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			chains: func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1")} },
 			before: func(t *testing.T, p *stoppedPass) { p.sender.cover(p.batch(t, 0), 2) },
 			holds:  true,
-			after:  end(0, bus.BatchOutcome{Sent: 3, Stored: 3}),
+			after:  end(0, envoybustest.BatchOutcome{Sent: 3, Stored: 3}),
 			want:   [][]sendState{{reached, reached, lost}},
 		},
 		{
 			name:    "a run's uncovered send answered before the stop goes alone (B7)",
 			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1")} },
-			before:  end(0, bus.BatchOutcome{Sent: 3, Stored: 1, Err: batchStopped}),
+			before:  end(0, envoybustest.BatchOutcome{Sent: 3, Stored: 1, Err: batchStopped}),
 			after:   func(t *testing.T, p *stoppedPass) { p.sender.give(p.sender.single(t, 0), nil) },
 			want:    [][]sendState{{reached, lost, lost}},
 			singles: 1,
@@ -406,7 +418,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 		{
 			name:    "a run's uncovered send goes alone before the stop, and the batch never handed off the send after it",
 			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1")} },
-			before:  end(0, bus.BatchOutcome{Sent: 2, Stored: 1, Err: batchStopped}),
+			before:  end(0, envoybustest.BatchOutcome{Sent: 2, Stored: 1, Err: batchStopped}),
 			want:    [][]sendState{{reached, lost, unsent}},
 			singles: 1,
 			sent:    []int64{1, 2},
@@ -419,7 +431,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			before: func(t *testing.T, p *stoppedPass) {
 				p.sender.give(p.sender.single(t, 0), connectionLost)
 				synctest.Wait()
-				p.batch(t, 0).answer <- bus.BatchOutcome{Sent: 3, Stored: 1, Err: batchStopped}
+				p.batch(t, 0).answer <- envoybustest.BatchOutcome{Sent: 3, Stored: 1, Err: batchStopped}
 			},
 			want:    [][]sendState{{lost}, {reached, lost, lost}},
 			singles: 1,
@@ -434,7 +446,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			before: func(t *testing.T, p *stoppedPass) {
 				p.sender.give(p.sender.single(t, 0), connectionLost)
 				synctest.Wait()
-				p.batch(t, 0).answer <- bus.BatchOutcome{Sent: 1, Stored: 1, Err: batchStopped}
+				p.batch(t, 0).answer <- envoybustest.BatchOutcome{Sent: 1, Stored: 1, Err: batchStopped}
 			},
 			want:    [][]sendState{{lost}, {reached, unsent, unsent}},
 			singles: 1,
@@ -446,13 +458,13 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			chains: func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1")} },
 			before: func(t *testing.T, p *stoppedPass) { p.sender.cover(p.batch(t, 0), 1) },
 			holds:  true,
-			after:  end(0, bus.BatchOutcome{Sent: 3, Stored: 1, Err: batchStopped}),
+			after:  end(0, envoybustest.BatchOutcome{Sent: 3, Stored: 1, Err: batchStopped}),
 			want:   [][]sendState{{reached, lost, lost}},
 		},
 		{
 			name:    "a run's send held behind a send of its batch that failed, the batch having handed it off",
 			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1")} },
-			before:  end(0, bus.BatchOutcome{Sent: 3, Stored: 1, Err: timedOut}),
+			before:  end(0, envoybustest.BatchOutcome{Sent: 3, Stored: 1, Err: timedOut}),
 			want:    [][]sendState{{reached, failed, held}},
 			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`},
 			sent:    []int64{1, 2, 3},
@@ -460,7 +472,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 		{
 			name:    "a run's send held behind a send of its batch that failed, the batch never having handed it off",
 			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1")} },
-			before:  end(0, bus.BatchOutcome{Sent: 2, Stored: 1, Err: timedOut}),
+			before:  end(0, envoybustest.BatchOutcome{Sent: 2, Stored: 1, Err: timedOut}),
 			want:    [][]sendState{{reached, failed, held}},
 			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`},
 			sent:    []int64{1, 2},
@@ -468,7 +480,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 		{
 			name:    "a run's sends behind a send that met a lost connection before the stop",
 			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1"), laneStateSingle("T-2")} },
-			before:  end(0, bus.BatchOutcome{Sent: 3, Err: connectionLost}),
+			before:  end(0, envoybustest.BatchOutcome{Sent: 3, Err: connectionLost}),
 			want:    [][]sendState{{lost, lost, lost}, {lost}},
 			singles: 1,
 			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`},
@@ -487,7 +499,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			after: func(t *testing.T, p *stoppedPass) {
 				p.sender.give(p.sender.single(t, 0), timedOut)
 				synctest.Wait()
-				p.batch(t, 0).answer <- bus.BatchOutcome{Sent: 3, Stored: 3}
+				p.batch(t, 0).answer <- envoybustest.BatchOutcome{Sent: 3, Stored: 3}
 			},
 			want:    [][]sendState{{lost, lost, lost}, {lost}},
 			singles: 1,
@@ -521,9 +533,33 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			after: func(t *testing.T, p *stoppedPass) {
 				p.sender.give(p.sender.request(t, 0), nil)
 				synctest.Wait()
-				p.batch(t, 0).answer <- bus.BatchOutcome{Sent: 3, Stored: 3}
+				p.batch(t, 0).answer <- envoybustest.BatchOutcome{Sent: 3, Stored: 3}
 			},
 			want: [][]sendState{{lost, lost, lost}, {lost}},
+		},
+		{
+			name:   "a copy the role service may have stored, its answer lost after the stop",
+			chains: func(p *stoppedPass) []*chain { return []*chain{p.servedForward("T-1")} },
+			holds:  true,
+			after: func(_ *testing.T, p *stoppedPass) {
+				p.roleAnswers <- rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}
+			},
+			want: [][]sendState{{lost}},
+			sent: []int64{1},
+			check: func(t *testing.T, _ *stoppedPass, chains []*chain) {
+				if settled := (Deps{}).settleEvent(chains[0].sends[0].event, false); settled.state != released || settled.attempts != 1 {
+					t.Errorf("the copy's event settled %s with %d attempts counted, want it released with one, which says that the copy may have arrived",
+						settled.state, settled.attempts)
+				}
+			},
+		},
+		{
+			name:   "a copy the role service stored, its answer in after the stop",
+			chains: func(p *stoppedPass) []*chain { return []*chain{p.servedForward("T-1")} },
+			holds:  true,
+			after:  func(_ *testing.T, p *stoppedPass) { p.roleAnswers <- rolesend.Answer{Outcome: rolesend.Stored} },
+			want:   [][]sendState{{reached}},
+			sent:   []int64{1},
 		},
 		{
 			name:    "a keep the stream acknowledged whose handover the stop cut at the role's claim",
@@ -563,14 +599,14 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			name:    "a keep the stream acknowledged whose handover the hold's deadline refused",
 			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateKeep("T-1")} },
 			claimed: atOnce,
-			before:  handoverRefused(bus.ErrWindowDeadline),
+			before:  handoverRefused(envoybustest.ErrWindowDeadline),
 			want:    [][]sendState{{lost}},
 		},
 		{
 			name:    "a keep the stream acknowledged whose handover the reply path's fence refused",
 			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateKeep("T-1")} },
 			claimed: atOnce,
-			before:  handoverRefused(bus.ErrReplyPathShut),
+			before:  handoverRefused(envoybustest.ErrReplyPathShut),
 			want:    [][]sendState{{lost}},
 		},
 		{
@@ -730,6 +766,19 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			sent:   []int64{1, 2},
 		},
 		{
+			name: "a relay launched ahead that sent, held behind one that failed its settle",
+			chains: func(p *stoppedPass) []*chain {
+				return []*chain{p.relayChain("T-1", "first", "second")}
+			},
+			before: func(_ *testing.T, p *stoppedPass) {
+				p.relays["first"] <- errors.New("settle the intent: the database refused the write")
+				close(p.relays["second"])
+			},
+			want:    [][]sendState{{failed, held}},
+			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`},
+			sent:    []int64{1, 2},
+		},
+		{
 			name: "a relay that failed its first read before its turn, with no loss before it",
 			chains: func(p *stoppedPass) []*chain {
 				p.failsBeforeTurn = map[string]error{"first": failedRead}
@@ -750,7 +799,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			check: leftToLaterPending,
 		},
 		{
-			name: "a relay left to a later release after its send, with no loss before it",
+			name: "a relay whose rows could not be read after its send and whose next try finds a later release's attempt, with no loss before it",
 			chains: func(p *stoppedPass) []*chain {
 				p.afterTurn = map[string]model.IntentOutcome{"first": {LeftToLaterRelease: true}}
 				return []*chain{p.relayChain("T-1", "first")}
@@ -799,7 +848,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 		{
 			name:    "a window refusal at the run's preflight, the reply path's fence shut",
 			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1")} },
-			refusal: unsentFor(bus.ErrReplyPathShut),
+			refusal: unsentFor(envoybustest.ErrReplyPathShut),
 			want:    [][]sendState{{unsent, unsent, unsent}},
 			sent:    []int64{},
 			check: func(t *testing.T, p *stoppedPass, chains []*chain) {
@@ -848,7 +897,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			after: func(t *testing.T, p *stoppedPass) {
 				p.sender.give(p.sender.single(t, 0), refused)
 				synctest.Wait()
-				p.batch(t, 0).answer <- bus.BatchOutcome{Sent: 3, Stored: 3}
+				p.batch(t, 0).answer <- envoybustest.BatchOutcome{Sent: 3, Stored: 3}
 			},
 			want:    [][]sendState{{lost, lost, lost}, {lost}},
 			singles: 1,
@@ -859,9 +908,10 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				p := &stoppedPass{
-					sender: &laneStateSender{batches: make(chan laneStateBatch, 2), itemRefusals: row.itemRefusals, refusal: row.refusal},
+					sender: newLaneStateSender(t, 2),
 					relays: map[string]chan error{},
 				}
+				p.sender.itemRefusals, p.sender.refusal = row.itemRefusals, row.refusal
 				deps, registry := countingRefusals(Deps{LaneWindow: 200, Intents: p.relay})
 				if row.pausesForward {
 					p.handOn = make(chan struct{})
@@ -871,15 +921,19 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 				if row.pausesProbe {
 					p.sender.probing = make(chan struct{})
 				}
-				settled := func(string) {}
+				settled := func([]string) {}
 				if row.pausesSettle {
 					p.handOn = make(chan struct{})
-					settled = func(string) { <-p.handOn }
+					settled = func([]string) { <-p.handOn }
 					defer p.handForwardOn()
 				}
 				chains := row.chains(p)
+				if p.roleAnswers != nil {
+					deps.RoleSender = p
+					defer close(p.roleAnswers)
+				}
 				if row.claimed != nil {
-					reads := handoverReads{heldRoles: heldRoles{Windows: roles.Windows{Now: roleRigNow}}, claimed: row.claimed}
+					reads := handoverReads{heldRoles: heldRoles{Windows: roleresolution.Windows{Now: roleRigNow}}, claimed: row.claimed}
 					for _, c := range chains {
 						if send := c.sends[0]; send.dest.forward != nil {
 							reads.kept = routedEnvelope(send)
@@ -970,8 +1024,8 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestASendThatThePassesOwnStopEndedIsReleasedWithNoFailure(t *testing.T) {
-	recorder := &logtest.Recorder{}
-	logtest.SetDefault(t, recorder)
+	logs := &logtest.Buffer{}
+	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	deps, registry := countingRefusals(Deps{})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -980,8 +1034,8 @@ func TestASendThatThePassesOwnStopEndedIsReleasedWithNoFailure(t *testing.T) {
 	if verdict := judgeSend(ctx, deps, cut, "expired copy"); verdict != (sendVerdict{outcome: sendReleased}) {
 		t.Errorf("a send the pass's own stop ended is judged %+v, want it released at once", verdict)
 	}
-	if lines := recorder.Records(); len(lines) != 0 {
-		t.Errorf("a send the pass's own stop ended logged %v, want nothing", lines)
+	if lines := logs.Lines(cut.Error()); lines != "" {
+		t.Errorf("a send the pass's own stop ended logged %q, want no line with its error", lines)
 	}
 	if reasons := failureReasons(t, registry); strings.Contains(reasons, "envoy_dispatch_outbox_publish_failures_total{") {
 		t.Errorf("a send the pass's own stop ended counted a publish failure:\n%s", reasons)

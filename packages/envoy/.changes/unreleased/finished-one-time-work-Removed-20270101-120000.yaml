@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  Dispatch no longer does the one-time work that earlier releases did on rows stored before them. `legion-envoy-v79.6.0` does it, as does each later release before this one. Before this release first runs on a database that a release before `legion-envoy-v79.6.0` created, run `legion-envoy-v79.6.0` on it until that work is done. On a database that no release from `legion-envoy-v59.0.0` on has migrated, first check that the ten older one-time fills are finished, and if not, run `legion-envoy-v51.1.1` until they are: `legion-envoy-v79.6.0` drops their tables and cannot finish them. "Migrations" in the guide "Running Dispatch" has the steps and both queries. Stop the auto-deployer until the work is done, because it installs the newest image without asking. `/readyz` and `envoy-dispatch migrate wait` no longer name `pass issue-last-event-fill`, `pass version-counts-fill` or `pass person-answers-fill`.
+  The command `envoy-dispatch keyword-versions-restore` is gone.
+time: 2027-01-01T12:00:00Z
+custom:
+  Issue: finished-one-time-work

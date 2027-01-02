@@ -14,6 +14,7 @@ go_library(
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
         "//packages/envoy/clock",
+        "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/record",
@@ -27,16 +28,20 @@ go_test(
     size = "small",
     srcs = [
         "dispatch_test.go",
+        "export_test.go",
         "judge_bound_test.go",
         "judge_per_key_test.go",
         "judge_test.go",
         "judge_write_test.go",
         "model_token_test.go",
         "private_project_test.go",
+        "recorded_dispatch_test.go",
+        "recorded_verdicts_test.go",
         "reviewed_scope_test.go",
         "spec_test.go",
         "standin_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":judge"],
     services = ["postgres"],
     deps = [
@@ -44,9 +49,12 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/ciphertest",
+        "//packages/envoy/internal/cipher/ciphertest/brokercontract",
+        "//packages/envoy/internal/cipher/dispatchread/dispatchreadtest",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/requests",
@@ -55,5 +63,15 @@ go_test(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/roundtrip",
     ],
+)
+
+# keep
+exports_files(
+    [
+        "testdata/dispatch-answers.json",
+        "testdata/spec-and-ask-answers.json",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/api/tests/rest:__pkg__"],
 )

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -18,8 +19,9 @@ import (
 const relaySettleNoticeChannel = "dispatch_delivery_settled"
 
 type NoticeHub struct {
-	Hub      *pglisten.Hub
-	database *store.Store
+	Hub       *pglisten.Hub
+	database  *store.Store
+	stopWaker func()
 
 	mu        sync.Mutex
 	pid       uint32
@@ -36,7 +38,6 @@ func NewNoticeHub(database *store.Store) *NoticeHub {
 	}
 	notices.Hub = &pglisten.Hub{Owner: "dispatch-test-notices", Dial: notices.Dial}
 	notices.Hub.Wake(relaySettleNoticeChannel)
-	notices.Hub.OnConnected(func() { SignalOnce(notices.connected) })
 	notices.Hub.OnDisconnected(func() { SignalOnce(notices.lost) })
 	return notices
 }
@@ -75,20 +76,40 @@ func (n *NoticeHub) Run(t *testing.T) {
 	n.RunUntil(t, func(f func()) { testcleanup.Add(t, f) })
 }
 
+// RunUntil runs the hub, and beside it the events.LogWaker that wakes the hub's readers of the event
+// log as in a server, until atEnd's functions run. The hub also listens on events.EventsChannel where
+// it has a reader of it, so a test can wake that reader by a notification.
 func (n *NoticeHub) RunUntil(t *testing.T, atEnd func(func())) {
 	t.Helper()
+	n.Hub.OnConnected(func() { SignalOnce(n.connected) })
+	pool, err := n.database.Pool.EventWakes()
+	if err != nil {
+		t.Fatalf("open the pool of the notice hub's log waker: %v", err)
+	}
+	waker := events.NewLogWaker(pool)
+	waker.Readers = func() { n.Hub.Signal(events.EventsChannel) }
+	atEnd(runLoop(n.Hub.Run))
+	n.stopWaker = runLoop(waker.Run)
+	atEnd(n.stopWaker)
+	testwait.Receive(t, "the notice hub's first connection", n.connected)
+}
+
+func runLoop(loop func(context.Context)) (stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		n.Hub.Run(ctx)
+		loop(ctx)
 	}()
-	atEnd(func() {
+	return func() {
 		cancel()
 		<-stopped
-	})
-	testwait.Receive(t, "the notice hub's first connection", n.connected)
+	}
 }
+
+// StopWaker stops the log waker of Run, so that after it only a notification, or a new connection of
+// the hub, makes a reader of the event log look.
+func (n *NoticeHub) StopWaker() { n.stopWaker() }
 
 func (n *NoticeHub) Drop(t *testing.T) func() {
 	t.Helper()

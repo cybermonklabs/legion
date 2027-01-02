@@ -3,6 +3,7 @@
 package graph_test
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"reflect"
@@ -12,9 +13,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -28,8 +31,9 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	ctx := context.Background()
 	versionBefore := storeSchemaVersion(t, ctx, database)
 
-	read, _ := testserver.ReadBlockSchemaRoute(t, handler)
-	for _, kind := range read.LensKinds {
+	schemaBefore := testserver.ReadBlockSchemaRoute(t, handler)
+	read := testserver.ReadLensKindsRoute(t, handler)
+	for _, kind := range read {
 		if len(kind.Sources) != 1 {
 			t.Errorf("the lens kind %s carries %d constrained_by tuples to a constraint node, want one: its source is missing", kind.ID, len(kind.Sources))
 		}
@@ -52,14 +56,14 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 		t.Fatalf("commit the add: %v", err)
 	}
 
-	again, _ := testserver.ReadBlockSchemaRoute(t, handler)
+	again := testserver.ReadLensKindsRoute(t, handler)
 	found := false
-	for _, kind := range again.LensKinds {
+	for _, kind := range again {
 		if kind.ID != added.ID {
 			continue
 		}
 		found = true
-		want := api.LensKindSourceReadForTest{ID: source, Ref: "dispatch://constraint/" + source, Standard: added.Source, Reference: added.Reference}
+		want := graphkit.LensKindSourceReadForTest{ID: source, Ref: "dispatch://constraint/" + source, Standard: added.Source, Reference: added.Reference}
 		if kind.Words != added.Words || len(kind.Sources) != 1 || !reflect.DeepEqual(kind.Sources[0], want) {
 			t.Errorf("the added kind reads %+v, want its words %q and its one source %+v", kind, added.Words, want)
 		}
@@ -67,8 +71,8 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	if !found {
 		t.Fatalf("the catalogue read after the add answers no %s: the read holds a copy of the catalogue", added.ID)
 	}
-	if len(again.LensKinds) != len(read.LensKinds)+1 {
-		t.Errorf("the catalogue holds %d kinds after one add, want %d", len(again.LensKinds), len(read.LensKinds)+1)
+	if len(again) != len(read)+1 {
+		t.Errorf("the catalogue holds %d kinds after one add, want %d", len(again), len(read)+1)
 	}
 
 	lens := uuid.NewString()
@@ -133,15 +137,15 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	}
 	if refused.Code != http.StatusBadRequest {
 		t.Errorf("a lens of the kind %s answers status=%d body=%s, want 400 INVALID_POINTER", unknown, refused.Code, refused.Body.String())
-	} else if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refusal.Code != api.CodeInvalidPointerForTest || !strings.Contains(refusal.Error, unknown) {
-		t.Errorf("a lens of the kind %s is refused %+v, want %s naming the kind", unknown, refusal, api.CodeInvalidPointerForTest)
+	} else if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refusal.Code != apicode.InvalidPointer.V1Name() || !strings.Contains(refusal.Error, unknown) {
+		t.Errorf("a lens of the kind %s is refused %+v, want %s naming the kind", unknown, refusal, apicode.InvalidPointer.V1Name())
 	}
 
 	if versionAfter := storeSchemaVersion(t, ctx, database); versionAfter != versionBefore {
 		t.Errorf("the store's block schema version is %d after the add, want %d as before it", versionAfter, versionBefore)
 	}
-	if again.Version != read.Version {
-		t.Errorf("the route answers block schema version %d after the add, want %d as before it", again.Version, read.Version)
+	if schemaAfter := testserver.ReadBlockSchemaRoute(t, handler); !bytes.Equal(schemaAfter, schemaBefore) {
+		t.Errorf("the block schema route answers another schema after the add:\n%s\nwant it as before the add:\n%s", schemaAfter, schemaBefore)
 	}
 }
 

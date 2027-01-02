@@ -1,0 +1,15 @@
+# nats-duties-unread-presence-is-absence: a session whose presence cannot be read counts as one that has left.
+# package: ./internal/catchup/duties/
+# must fail: TestALeftSessionsListIsWrittenOnceMore
+# must fail: TestASessionStartsAgainWithTheTopicsThatItFollowed
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -127,7 +127,7 @@
+ func (k *Keeper) listIsDue(ctx context.Context, session string, seen Seen) judge {
+ 	here, err := seen(ctx, session)
+ 	if err != nil {
+-		here = Attendance{Present: true}
++		here = Attendance{}
+ 	}
+ 	facts := mailrules.RenewalFacts{Now: k.settings.Clock.Now().UnixMilli(), Present: here.Present}
+ 	if !here.Last.IsZero() {

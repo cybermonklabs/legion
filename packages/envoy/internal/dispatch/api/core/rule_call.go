@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -32,7 +33,7 @@ type RuleCaller struct {
 	Human      bool              `json:"-" dispatch:"private"`
 	Credential *model.Credential `json:"-" dispatch:"private"`
 	Broker     bool              `json:"-" dispatch:"private"`
-	Project    string            `json:"-" dispatch:"private"`
+	Project    ProjectTie        `json:"-" dispatch:"private"`
 	Session    string            `json:"-" dispatch:"private"`
 	Viewer     model.Viewer      `json:"-" dispatch:"private"`
 }
@@ -58,6 +59,18 @@ func (caller RuleCaller) WithViewer(ctx context.Context, q Queryer) (RuleCaller,
 	return caller, nil
 }
 
+// Reader is the caller as the reader of rows, with the sight that the context holds for it, or its
+// own where the context holds none.
+func (caller RuleCaller) Reader(ctx context.Context) model.Actor {
+	viewer := caller.Viewer
+	if held, carried := ViewerFrom(ctx); carried {
+		viewer = held
+	}
+	reader := caller.Actor.Reader()
+	reader.Viewer = &viewer
+	return reader
+}
+
 func (caller RuleCaller) ReadsProjects(context.Context) (model.Viewer, error) {
 	return caller.Viewer, nil
 }
@@ -77,7 +90,7 @@ type RuleStep struct {
 
 func (step *RuleStep) Send(standIn, value string) {
 	filled := StepPath{}
-	for _, name := range PatternWildcards(step.Route.Pattern) {
+	for _, name := range routing.PatternWildcards(step.Route.Pattern) {
 		filled[name] = strings.ReplaceAll(step.Path.PathValue(name), standIn, value)
 	}
 	step.Path, step.SentPath = filled, strings.ReplaceAll(step.SentPath, standIn, value)

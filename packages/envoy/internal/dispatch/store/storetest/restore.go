@@ -95,16 +95,11 @@ func RequireClients(t testing.TB, database *store.Store) Clients {
 	return Clients{}
 }
 
-// Dump writes a dump of database, without the rows of the tables excludedData names, to a file of t's
-// and returns its path.
-func (c Clients) Dump(t testing.TB, database *store.Store, excludedData ...string) string {
+// Dump writes a dump of database to a file of t's and returns its path.
+func (c Clients) Dump(t testing.TB, database *store.Store) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "database.dump")
-	arguments := []string{"--format=custom", "--file=" + path}
-	for _, table := range excludedData {
-		arguments = append(arguments, "--exclude-table-data=public."+table)
-	}
-	runClient(t, c.dump, database.Pool.Config().ConnString(), arguments...)
+	runClient(t, c.dump, database.Pool.Config().ConnString(), "--format=custom", "--file="+path)
 	return path
 }
 

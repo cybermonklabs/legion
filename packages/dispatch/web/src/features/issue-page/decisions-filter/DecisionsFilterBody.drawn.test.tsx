@@ -534,6 +534,12 @@ test("the four parts are drawn under their headings, in order, and no sentence e
   expect(foot.getAttribute("aria-expanded")).toBe("false");
   expect(foot.hasAttribute("tabindex")).toBe(false);
   expect(tree.hasAttribute("aria-owns")).toBe(false);
+  const enter = (init: KeyboardEventInit) =>
+    foot.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", ...init })
+    );
+  expect(enter({}), "the first Enter on the foot's control").toBe(true);
+  expect(enter({ repeat: true }), "an Enter that repeats while the key is down").toBe(false);
   await user.click(foot);
   expect(rowsOfPart(view, "agents")).toEqual([D("minor"), D("replaced")]);
   expect(foot.getAttribute("aria-expanded")).toBe("true");
@@ -886,7 +892,7 @@ test("a decision reads how it stands in the three states the page names", async 
     word: `${NODE_STATE_WORDS.decision.kept} alice`,
   });
   expect(
-    rowOf(view, D("kept")).querySelector("[data-kept-by][data-author-text]")?.textContent
+    rowOf(view, D("kept")).querySelector("[data-node-state-by][data-author-text]")?.textContent
   ).toBe("alice");
   expect(state(D("replaced"))).toEqual({
     colour: "quiet",

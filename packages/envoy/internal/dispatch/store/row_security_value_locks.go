@@ -1,16 +1,11 @@
+//go:build testhooks
+
 package store
 
-import (
-	"fmt"
-	"strings"
-	"time"
-)
+import "fmt"
 
 // ValueLockNamespace is the first key of the advisory locks on the values by which rows find a parent.
 const ValueLockNamespace = 1397052244
-
-// SaveLockWait is how long one statement of a person's save waits for the locks on the values that it stores.
-const SaveLockWait = 2 * time.Second
 
 // ValueLockKey renders the second key of the lock on value, by which rows find a row of parent.
 func ValueLockKey(parent, value string) string {
@@ -19,37 +14,4 @@ func ValueLockKey(parent, value string) string {
 
 func sharedValueLocks(keys string) string {
 	return fmt.Sprintf("perform pg_advisory_xact_lock_shared(%d, named.key) from (%s) named;", ValueLockNamespace, keys)
-}
-
-// SharedValueLocksSQL renders the PL/pgSQL statement that takes a shared lock on each of values, a text array by which
-// a row finds rows of parent. The statement after it sees what an insert of parent left.
-func SharedValueLocksSQL(parent, values string) string {
-	return sharedValueLocks("select distinct " + ValueLockKey(parent, "value") + " as key from unnest(" + values + ") value order by key")
-}
-
-// ValueLockTriggerSQL renders the trigger by which a new row of parent takes the lock on value, SQL over new, alone, so
-// that it waits for each row that looked for it, and passes its keys on to them. A row that parent holds under key takes
-// no lock. All locks of one statement wait for no longer than wait together, and without a limit where it is 0.
-func ValueLockTriggerSQL(parent, value string, wait time.Duration, key ...string) string {
-	same := make([]string, len(key))
-	for index, name := range key {
-		same[index] = "held." + name + " = new." + name
-	}
-	function := parent + "_value_lock"
-	setting, bound := "", ""
-	if wait > 0 {
-		setting = fmt.Sprintf(" set lock_timeout = '%dms'", wait.Milliseconds())
-		bound = fmt.Sprintf("perform set_config('lock_timeout', greatest(1, %d - 1000 * extract(epoch from clock_timestamp() - statement_timestamp()))::integer::text, true);\n        ", wait.Milliseconds())
-	}
-	return fmt.Sprintf(`create or replace function public.%[1]s() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%[6]s as $$
-begin
-    if not exists (select from public.%[2]s held where %[3]s) then
-        %[7]sperform pg_advisory_xact_lock(%[4]d, %[5]s);
-    end if;
-    return new;
-end $$;
-revoke all on function public.%[1]s() from public, dispatch_app, dispatch_row_limited;
-create trigger %[1]s before insert on public.%[2]s for each row execute function public.%[1]s();
-`, function, parent, strings.Join(same, " and "), ValueLockNamespace, ValueLockKey(parent, value), setting, bound)
 }

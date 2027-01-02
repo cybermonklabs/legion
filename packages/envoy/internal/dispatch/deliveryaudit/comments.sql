@@ -21,7 +21,7 @@ created_events as (
     select distinct on (e.payload ->> 'id')
            e.payload ->> 'id' as comment_id, e.id, e.seq, e.issue_key, e.artifact_id, e.project_key,
            e.created_at, e.published_at, e.published_destinations
-    from events e
+    from event_delivery e
     where e.type = 'comment.created'
       and e.payload ->> 'id' in (select id::text from window_comments)
     order by e.payload ->> 'id', e.id

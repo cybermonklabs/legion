@@ -1,8 +1,9 @@
+//go:build testhooks
+
 package store
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 )
@@ -31,15 +32,17 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	}
 	var body strings.Builder
 	planCache := ""
-	if table.GenericPlanStamp {
-		planCache = " set plan_cache_mode = force_generic_plan"
+	switch {
+	case table.onePlan:
+		planCache = onePlanSettings
+	case table.GenericPlanStamp:
+		planCache = " " + planOnceSetting
 	}
-	unfilled := l.unfilledRow(name, "old")
 	replaced, err := l.replacedColumns(name)
 	if err != nil {
 		return "", err
 	}
-	wasUnfilled := unfilled
+	wasUnfilled := l.unfilledRow(name, "old")
 	if table.Owner == deploymentOwned && slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool { return parent.Copy }) {
 		wasUnfilled += " or old." + table.OwnerColumn() + " is not distinct from " + deploymentOwned
 	}
@@ -152,13 +155,24 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 			fmt.Fprintf(&retained, "t.%s := old.%[1]s;\n", field)
 		}
 	}
-	if kept := "select * into k from (" + keys + ") expected;\n"; fresh == kept && retained.Len() == 0 {
+	kept := "select * into k from (" + keys + ") expected;\n"
+	plainKeys := fresh == kept && retained.Len() == 0
+	assignment := ""
+	if table.primaryKeyRead && plainKeys {
+		assignment = cache.projectAssignment(guardParent)
+	}
+	switch {
+	case assignment != "":
+		body.WriteString(assignment)
+	case plainKeys:
 		body.WriteString(fresh)
-	} else {
+	default:
 		fmt.Fprintf(&body, "if tg_op = 'INSERT' or was_unfilled or replacing then\n%selse\n%s%send if;\n", fresh, retained.String(), kept)
 	}
-	for _, column := range l.KeyColumns(name) {
-		fmt.Fprintf(&body, "new.%s := k.key_%s;\n", column, column)
+	if assignment == "" {
+		for _, column := range l.KeyColumns(name) {
+			fmt.Fprintf(&body, "new.%s := k.key_%s;\n", column, column)
+		}
 	}
 	if table.Writer && !table.TargetOnly {
 		body.WriteString("new.writer_decides := k.key_writer_decides;\nnew.writer_origin := k.key_writer_origin;\n" + l.awaitedSessionStep(name, owner))
@@ -226,7 +240,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		}
 	}
 	fmt.Fprintf(&body, "create or replace trigger zz_row_security_stamp before insert or update of %s on public.%s for each row execute function public.%s_row_security_stamp();\n", quotedColumns(columns), name, name)
-	fmt.Fprintf(&body, "create or replace trigger zz_row_security_stamp_unfilled before update on public.%s for each row when ((%s) and (%s)) execute function public.%s_row_security_stamp();\n", name, unfilled, l.unfilledRow(name, "new"), name)
+	body.WriteString(l.unfilledTriggerSQL(name))
 	if name == "agent_sessions" {
 		fmt.Fprintf(&body, `create or replace function public.agent_sessions_first_use() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -242,17 +256,6 @@ create or replace trigger agent_sessions_first_use before insert on public.agent
 `, SessionLockNamespace)
 	}
 	return body.String(), nil
-}
-
-func (l RowSecurityList) unfilledRow(name, row string) string {
-	unfilled := l.unfilledKeys(name, row)
-	switch table := l[name]; {
-	case table.SourceRuleFor != "":
-		unfilled = "(" + unfilled + ") or " + l.lacksSourceRule(name, func(column string) string { return row + "." + column })
-	case table.SourceRule:
-		unfilled = "(" + unfilled + ") or " + row + ".source_rule_required is null or " + row + ".words_unread is null"
-	}
-	return unfilled
 }
 
 func (l RowSecurityList) storedKeysSQL(name string) (string, error) {
@@ -276,21 +279,6 @@ func (l RowSecurityList) storedKeysSQL(name string) (string, error) {
 		" for key share;\n  if found then\n    select " + strings.Join(from, ", ") + " into " + strings.Join(into, ", ") + " from " + row +
 		" and not (" + l.unfilledRow(name, "held") + ")\n      and array_position(held." + table.TargetColumn() +
 		", null) is null and array_position(held.copied_project_keys, null) is null;\n    if found then return new; end if;\n  end if;\nend if;\n", nil
-}
-
-func (l RowSecurityList) unfilledKeys(name, row string) string {
-	table := l[name]
-	if table.TargetOnly {
-		return row + "." + table.TargetColumn() + " is null"
-	}
-	unfilled := row + "." + table.KeyColumn() + " is null"
-	if l.HoldsOwner(name) {
-		unfilled += " and " + row + "." + table.OwnerColumn() + " is null"
-	}
-	if table.HasTargets() {
-		unfilled = "(" + unfilled + ") or " + row + "." + table.TargetColumn() + " is null"
-	}
-	return unfilled
 }
 
 type stampSource struct {
@@ -330,24 +318,6 @@ func (l RowSecurityList) stampSources(name string) []stampSource {
 func recopiesEveryStamp(name string) bool {
 	return name == "broadcasts" || name == "going_requests"
 }
-
-var namedParentID = regexp.MustCompile(`\bp\.id = (\(t\.[a-z_]+ ->> '(?:[^']|'')+'\)|t\.[a-z_]+)(?:$|[[:space:]]+and\b|[[:space:]]+or\b)`)
-
-func namedSession(edge RowSecurityParent) (named, session string, err error) {
-	match := namedParentID.FindStringSubmatchIndex(edge.On)
-	if match == nil {
-		return "", "", fmt.Errorf("row security: the edge to %s on %q does not say which session it names", edge.Table, edge.On)
-	}
-	session = edge.On[match[2]:match[3]]
-	named = edge.On[:match[0]] + session + " is not null" + edge.On[match[3]:]
-	named = strings.ReplaceAll(named, "p.kind = ", "'session' = ")
-	if left, err := columnsRead(named, "p"); err != nil || len(left) != 0 {
-		return "", "", fmt.Errorf("row security: the edge to %s on %q names a session through %v (%v)", edge.Table, edge.On, left, err)
-	}
-	return named, session, nil
-}
-
-var markerVariables = map[string]string{NobodyTarget: "marked_nobody", EveryProjectTarget: "marked_every_project"}
 
 func (l RowSecurityList) markerSteps(name string) string {
 	table := l[name]
