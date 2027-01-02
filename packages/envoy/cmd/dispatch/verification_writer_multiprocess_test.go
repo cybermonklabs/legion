@@ -322,7 +322,7 @@ func (r *writerProcessRig) exec(what, query string, args ...any) {
 func (r *writerProcessRig) count(query string, args ...any) int {
 	r.t.Helper()
 	var n int
-	if err := r.database.Pool.QueryRow(testwait.Context(r.t), query, args...).Scan(&n); err != nil {
+	if err := r.database.Pool.QueryRow(testwait.ReadingContext(r.t), query, args...).Scan(&n); err != nil {
 		r.t.Fatalf("read %s: %v", query, err)
 	}
 	return n
@@ -377,34 +377,27 @@ type writerProcessVerdict struct {
 	confirmed  bool
 }
 
-func (r *writerProcessRig) verdict() (v writerProcessVerdict, found, ended bool) {
+func (r *writerProcessRig) verdict() (writerProcessVerdict, bool) {
 	r.t.Helper()
-	ctx := testwait.Context(r.t)
-	err := r.database.Pool.QueryRow(ctx, `
+	var v writerProcessVerdict
+	err := r.database.Pool.QueryRow(testwait.ReadingContext(r.t), `
 		select check_run_id, conclusion, decision_revision, confirmed from check_run_verdicts
 		where repo = $1 and head_sha = $2 and check_name = $3`,
 		mergewindowtest.Repo, writerProcessHead, checknames.DispatchVerificationCheck).Scan(&v.runID, &v.conclusion, &v.revision, &v.confirmed)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return v, false, false
-	case err != nil && ctx.Err() != nil:
-		return v, false, true
-	case err != nil:
+	if errors.Is(err, pgx.ErrNoRows) {
+		return v, false
+	}
+	if err != nil {
 		r.t.Fatalf("read the journal of the head's run: %v", err)
 	}
-	return v, true, false
+	return v, true
 }
 
 func (r *writerProcessRig) awaitVerdict(what string, holds func(writerProcessVerdict) bool) writerProcessVerdict {
 	r.t.Helper()
-	var last writerProcessVerdict
 	return testwait.Until(r.t, what, func() (writerProcessVerdict, bool) {
-		v, found, ended := r.verdict()
-		if ended {
-			return last, false
-		}
-		last = v
-		return v, found && holds(v)
+		v, found := r.verdict()
+		return v, found && v.confirmed && holds(v)
 	})
 }
 
@@ -509,7 +502,7 @@ func (r *writerProcessRig) holdDecisions() pgx.Tx {
 func (r *writerProcessRig) holdsWriterLease(tag, lease string) bool {
 	r.t.Helper()
 	var held bool
-	if err := r.database.Pool.QueryRow(testwait.Context(r.t), `select exists (
+	if err := r.database.Pool.QueryRow(testwait.ReadingContext(r.t), `select exists (
 		select from pg_locks l join pg_stat_activity a using (pid)
 		where a.application_name = $1 || '/dispatch-leases' and a.datname = current_database()
 		  and l.locktype = 'advisory' and l.granted and l.objsubid = 2
@@ -523,7 +516,7 @@ func (r *writerProcessRig) holdsWriterLease(tag, lease string) bool {
 func (r *writerProcessRig) decisionWaits(tag string) bool {
 	r.t.Helper()
 	var waits bool
-	if err := r.database.Pool.QueryRow(testwait.Context(r.t), `select exists (
+	if err := r.database.Pool.QueryRow(testwait.ReadingContext(r.t), `select exists (
 		select from pg_stat_activity
 		where application_name = $1 || '/dispatch-leases' and datname = current_database()
 		  and `+lockwaittest.Waiting+` and query like '%insert into verification_decisions%'
