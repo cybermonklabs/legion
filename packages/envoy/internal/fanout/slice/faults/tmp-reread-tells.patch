@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/slice/starting.go
++++ b/packages/envoy/internal/fanout/slice/starting.go
+@@ -62,7 +62,7 @@
+ 
+ func (c *core) oweSubagentGap(s *session, list StoredList, m route.Message, work *logWork) {
+ 	if s.row.FromListLogSeq == list.Entry.Seq {
+-		s.row.SubagentBeforeList = nil
++		_ = s.row.SubagentBeforeList
+ 	}
+ 	note := s.row.SubagentBeforeList
+ 	if s.movesBy(list) || note == nil || list.Entry.Kind != route.EntryList && list.Entry.Kind != route.EntryOwnEnd {

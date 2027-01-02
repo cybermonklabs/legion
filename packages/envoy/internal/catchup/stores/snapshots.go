@@ -2,6 +2,7 @@ package stores
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -14,12 +15,18 @@ const (
 	infoWait      = 2 * time.Second
 	infoAgainWait = 4 * time.Second
 
+	formerLeads = 30 * time.Second
+
 	indexQuestions = 8
 )
 
 type storeSnapshots struct {
 	last  bus.StreamInfo
 	known bool
+
+	highest    bus.StreamInfo
+	lowerSince time.Time
+
 	asks  bus.LeaderAsks
 	kinds [kindCount]kindSnapshots
 }
@@ -40,6 +47,21 @@ type snapshotFlight struct {
 	err        error
 	unanswered bool
 	waiters    int
+}
+
+func (s *storeSnapshots) raise(info bus.StreamInfo) {
+	switch {
+	case !errors.Is(sameStore(s.highest, info), bus.ErrStreamWentBack), !s.lowerSince.IsZero() && time.Since(s.lowerSince) >= formerLeads:
+		s.highest, s.lowerSince = info, time.Time{}
+	case s.lowerSince.IsZero():
+		s.lowerSince = time.Now()
+	}
+}
+
+func (s *Store) highestInfo(stream string) bus.StreamInfo {
+	s.places.snapshotMu.Lock()
+	defer s.places.snapshotMu.Unlock()
+	return s.places.snapshotsFor(stream).highest
 }
 
 func (f *snapshotFlight) sharesConnectionWith(s *Store) bool { return f.store.conns == s.conns }
@@ -155,6 +177,7 @@ func (p *Places) runSnapshots(stream string, state *storeSnapshots, of *kindSnap
 		flight.info, flight.err, flight.unanswered = info, err, unanswered
 		if err == nil {
 			state.last, state.known = info, true
+			state.raise(info)
 		}
 		close(flight.done)
 		of.current = nil

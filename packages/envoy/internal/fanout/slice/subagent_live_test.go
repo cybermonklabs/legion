@@ -116,12 +116,13 @@ func TestSubagentMailBeforeTheParentsListIsToldAndHidesNoDirectMail(t *testing.T
 
 func TestAMoveTellsNoGapForItsSubagentsMail(t *testing.T) {
 	for _, row := range []struct {
-		name          string
-		before, stops bool
+		name                 string
+		before, stops, again bool
 	}{
 		{name: "mail on both sides of the move's number", before: true},
 		{name: "mail after the move's number alone"},
 		{name: "a new owner before the row tells of the move", before: true, stops: true},
+		{name: "a new owner that reads the move again", before: true, again: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newRig(t)
@@ -156,6 +157,9 @@ func TestAMoveTellsNoGapForItsSubagentsMail(t *testing.T) {
 			})
 			rig.passed(rig.moved(parent, 2, from, topic))
 			run.stop()
+			if row.again {
+				rig.put(rig.placeKey(), rig.placeAt(from.Seq))
+			}
 			rig.served(rig.take("last"), nil).begin()
 			live := rig.publish(childOf(parent), "a reply after the move")
 			rig.untilEntries(parent, jsonNumber(reply), jsonNumber(live))
