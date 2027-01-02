@@ -2457,10 +2457,11 @@ func goSubtestNames(t *testing.T, raw ...string) []string {
 // every subtest below a left-out one, also one that t.Run names <table>.<column>/<more>, so the replay
 // leaves a column's subtest in the run when an untouched subtest ran below one of that name, and says
 // that the subtests below a left-out one are left out too. It also leaves a column's subtest in the run
-// when an untouched line that go tool test2json splits, one longer than 4096 bytes with its newline,
-// holds its name as a whole element after a /, since a subtest whose name makes such a line has no
-// result of its own; a line of 4096 bytes keeps no name, and neither does an element that a name only
-// begins or a name's empty part before a #. It still refuses a failure on a column both schemas have, a
+// when a framing line or a line of plain output that go tool test2json splits, one longer than 4096
+// bytes with its newline, reaches the replay with 4096 bytes or more and holds its name as a whole
+// element after a /, since a subtest whose name makes such a line has no result of its own; a line of
+// 4096 bytes keeps no name, and neither does an element that a name only begins or a name's empty part
+// before a #. It still refuses a failure on a column both schemas have, a
 // subtest with no untouched result that names no column the candidate adds or only resembles one, a
 // failure on a column that the candidate adds but the untouched schema already has, and a column whose
 // subtest go test names as a subtest that ran on the untouched schema, or as that name followed by #.
@@ -2696,8 +2697,11 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 // white-space rune with _ and each other rune that strconv.IsPrint refuses with its Go escape; U+180E
 // and U+200B are not white space. A column stays in the run when an untouched subtest has its name, or
 // the part of its name before one of its # characters, when its name holds /, when an untouched subtest
-// ran below one of its name, or of the part of its name before one of its # characters, and when an
-// untouched line that go tool test2json splits holds its name or that part as a whole element after a /.
+// ran below one of its name, or of the part of its name before one of its # characters, and when a
+// framing line or a line of plain output that go tool test2json splits, which reaches the replay with
+// 4096 bytes or more, holds its name or that part as a whole element after a /. test2json removes the
+// marks around t.Error output and the escape that t.Log and t.Error write before a mark character, so
+// a split line of such output can reach the replay shorter and keep no name.
 func TestNewColumnSubtestsGivesEachColumnTheSubtestNameGoTestGives(t *testing.T) {
 	t.Parallel()
 	leftOut := func(baseline replaySuite, added []string) []string {
