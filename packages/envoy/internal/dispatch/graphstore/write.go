@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"strconv"
@@ -395,7 +396,7 @@ func queueNodeRows(b *store.WriteBatch, nodes []Node, mark int64, stated int, tu
 		if keepsCause {
 			provenance = args[6:9:9]
 		}
-		return append(args, mark, placedBlocks(nodes, stated, tuple), blockDocuments(nodes)), nil
+		return append(args, mark, placedBlocks(nodes, stated, tuple), BlockDocuments(blockIDs(nodes))), nil
 	})
 	if slices.ContainsFunc(nodes, func(node Node) bool { return node.Project != "" }) {
 		b.QueueBuilt("write graph nodes", `
@@ -514,12 +515,25 @@ func placedBlocks(nodes []Node, stated int, tuple func(index int) Tuple) []bool 
 	return placed
 }
 
-func blockDocuments(nodes []Node) []string {
+func blockIDs(nodes []Node) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for index := range nodes {
+			if nodes[index].Type.Kind() == blockKind && !yield(nodes[index].ID) {
+				return
+			}
+		}
+	}
+}
+
+// BlockDocuments is the ref_key of the document that each block node id of ids names, each once: the
+// part of the id before its first '#', since a ref_key holds none. An id without a '#' is no block's
+// address and names none.
+func BlockDocuments(ids iter.Seq[string]) []string {
 	documents := []string{}
 	named := map[string]struct{}{}
-	for index := range nodes {
-		document, _, ok := strings.Cut(nodes[index].ID, "#")
-		if nodes[index].Type.Kind() != blockKind || !ok {
+	for id := range ids {
+		document, _, isBlock := strings.Cut(id, "#")
+		if !isBlock {
 			continue
 		}
 		if _, held := named[document]; !held {
@@ -594,8 +608,7 @@ var nodeMove, keptCauseNodeMove = func() (string, string) {
 			) as attribute(bit, ordinal, kind, value, kept)
 			where moved.keeps_cause and attribute.value is distinct from attribute.kept and attribute.value is not null
 			  and moved.skip & attribute.bit = 0`, projectInRow) + `
-		order by position, ordinal
-		on conflict do nothing
+		order by position, ordinal` + repeatKey + `
 	`
 }()
 
