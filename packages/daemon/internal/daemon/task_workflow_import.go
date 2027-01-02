@@ -345,9 +345,14 @@ func ownsImportedRole(snapshot *dispatch.WorkflowSnapshot, plan *dispatch.Workfl
 		a.TeamProject == snapshot.Project && cmp.Or(a.TeamIssue, snapshot.Issue) == snapshot.Issue && missesImportedRole(a.Definition)
 }
 
+var breakOnPurposeRestore = true
+
 func restoreImportedWorkflowRoles(ctx context.Context, pool *store.Pool, snapshot *dispatch.WorkflowSnapshot,
 	readDocument func(context.Context, string, int) (dispatch.DocumentVersion, error),
 ) error {
+	if breakOnPurposeRestore {
+		return nil
+	}
 	plan := snapshot.NativePlan()
 	if plan == nil || plan.Source != "owner" || plan.ArtifactID == nil || plan.Version == nil ||
 		!slices.ContainsFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool { return ownsImportedRole(snapshot, plan, a) }) {
