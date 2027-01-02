@@ -194,9 +194,9 @@ describe("a command that names a deleted document", () => {
     expect(stdout).toContain(DESIGN_GONE);
     expect(requests).toEqual([
       "GET /api/v2/issues/DSP-1?include=open_asks",
-      `GET /api/v2/issues/DSP-1/artifacts?slug=${reference}&include_deleted=true`,
+      `GET /api/v2/artifacts?issue=DSP-1&slug=${reference}&include_deleted=true`,
       ...(reference === "design-2"
-        ? ["GET /api/v2/issues/DSP-1/artifacts?include_deleted=true&limit=200&offset=0"]
+        ? ["GET /api/v2/artifacts?issue=DSP-1&include_deleted=true&limit=200"]
         : []),
       "GET /api/v2/artifacts/design-2",
     ]);
@@ -211,9 +211,9 @@ describe("a command that names a deleted document", () => {
     expect(code).not.toBe(0);
     expect(stdout).toContain("ARTIFACT_DELETED: artifact runbook-md (runbook.md) was deleted by");
     expect(requests).toEqual([
-      "GET /api/v2/projects/DSP/artifacts?issue=none&slug=runbook-3&include_deleted=true",
-      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook-3&limit=200&offset=0",
-      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook-3&include_deleted=true&limit=200&offset=0",
+      "GET /api/v2/artifacts?project=DSP&issue=none&slug=runbook-3&include_deleted=true",
+      "GET /api/v2/artifacts?project=DSP&issue=none&reference=runbook-3&limit=200",
+      "GET /api/v2/artifacts?project=DSP&issue=none&reference=runbook-3&include_deleted=true&limit=200",
       "GET /api/v2/artifacts/runbook-3",
     ]);
   });
@@ -230,10 +230,10 @@ describe("a command that names a deleted document", () => {
     expect(code, stdout).toBe(0);
     expect(stdout).toContain("was already deleted by session ses-other");
     expect(requests).toEqual([
-      "GET /api/v2/projects/DSP/artifacts?issue=none&slug=runbook.md&include_deleted=true",
+      "GET /api/v2/artifacts?project=DSP&issue=none&slug=runbook.md&include_deleted=true",
       "GET /api/v2/artifacts/runbook-3",
-      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook.md&limit=200&offset=0",
-      "GET /api/v2/projects/DSP/artifacts?issue=none&reference=runbook.md&include_deleted=true&limit=200&offset=0",
+      "GET /api/v2/artifacts?project=DSP&issue=none&reference=runbook.md&limit=200",
+      "GET /api/v2/artifacts?project=DSP&issue=none&reference=runbook.md&include_deleted=true&limit=200",
       "DELETE /api/v2/artifacts/runbook-3",
     ]);
   });
@@ -260,7 +260,7 @@ describe("a command that names a deleted document", () => {
     expect(code).not.toBe(0);
     expect(stdout).toContain('"shared.md" names 201 documents on this project');
     expect(requests).toEqual([
-      "GET /api/v2/projects/DSP/artifacts?issue=none&slug=shared.md&include_deleted=true",
+      "GET /api/v2/artifacts?project=DSP&issue=none&slug=shared.md&include_deleted=true",
     ]);
   });
 
@@ -338,7 +338,7 @@ describe("dispatch artifact-delete", () => {
     );
     expect(requests).toEqual([
       "GET /api/v2/issues/DSP-1",
-      "GET /api/v2/issues/DSP-1/artifacts?include_deleted=true&limit=200&offset=0",
+      "GET /api/v2/artifacts?issue=DSP-1&include_deleted=true&limit=200",
       "DELETE /api/v2/artifacts/design-2",
     ]);
   });
