@@ -1,0 +1,4 @@
+agent-own-turns.sh --program omp --case job --spec-file agent-own-turns-texts/job.md
+agent-own-turns.sh --program omp --case subagent --spec-file agent-own-turns-texts/subagent.md
+agent-own-turns.sh --program claude-code --case job --spec-file agent-own-turns-texts/job.md
+agent-own-turns.sh --program claude-code --case subagent --spec-file agent-own-turns-texts/subagent.md
