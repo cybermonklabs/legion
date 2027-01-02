@@ -381,7 +381,7 @@ html[data-issue-page-drawn] {
 
 @media (width < 80rem) and (any-pointer: coarse) {
   .ds-control:is(button, select, textarea, label, [role]),
-  :is([data-head-assign], [data-head-dismiss]) button,
+  :is([data-head-assign], [data-head-dismiss], [data-head-mute]) button,
   button[data-ask-more],
   a.ds-control:not(.prose a):not(.dispatch-inline-link),
   input.ds-control:not([type="checkbox"]):not([type="radio"]),
