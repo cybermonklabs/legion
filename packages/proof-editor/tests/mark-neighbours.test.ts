@@ -290,6 +290,24 @@ test.each(["\u007f", "\u0085", "\u0092", "\u000b", "\ufdd0", "\u{1fffe}"])(
   }
 );
 
+test("U+0085 beside a symbol of two units in a mark counts as the space that the server reads", async () => {
+  const sides = product(["a", "a ", "a·"], ["z", " z", "·z"]);
+  const texts = product(product(DELIMITERS, sides), ["🎉", "🎉b🎉"]).map(
+    ([[mark, [before, after]], inside]) => before + mark + inside + mark + after
+  );
+  const wrong = texts.filter(
+    (text) =>
+      read(text.replaceAll("·", "\u0085")).replaceAll("\u0085", " ") !==
+      read(text.replaceAll("·", " "))
+  );
+  expect(wrong).toEqual([]);
+  await onThePage((written) => {
+    for (const text of ["a\u0085**🎉**\u0085z", "a\u0085**🎉** z", "a **🎉**\u0085z"]) {
+      expect(written(parsed(text)).trim()).toBe(text);
+    }
+  });
+});
+
 test("a paragraph that reads back in neither spelling keeps its escapes", async () => {
   await onThePage((written) => {
     const text = "a \\[^b] **c** [^b] `x y`\n\n[^b]: k";

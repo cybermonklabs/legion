@@ -13,7 +13,9 @@ import type {
 import type { Processor } from "unified";
 import { held, settled } from "./coded-neighbours.js";
 
+const NEXT_LINE = 0x85;
 const LETTER = undefined;
+const SPACE = 1;
 const SYMBOL = 2;
 
 type Kind = ReturnType<typeof classifyCharacter>;
@@ -28,6 +30,7 @@ function isHalf(code: Code): code is NonNullable<Code> {
 }
 
 function kindOf(context: TokenizeContext, code: Code, unitsBack: 0 | 2): Kind {
+  if (code === NEXT_LINE) return SPACE;
   if (!isHalf(code)) return classifyCharacter(code);
   const now = context.now();
   const first = Math.max(now._bufferIndex, 0) - unitsBack;

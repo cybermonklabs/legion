@@ -45,6 +45,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   The root handler notes those footnotes first and holds the characters beside marks (`holdCodedNeighbours`), so a root handler of another's own goes in through `preparedRoot`, and without it the writer throws.
 
 - The characters beside the delimiters of bold, italic and struck words are classified whole, in the reader and in the writer (`src/whole-characters.ts`), as the server does: micromark looks at one UTF-16 unit and takes half an emoji for a letter.
+  Beside such a character U+0085 is a space, as in Go, though no space to JavaScript.
   The reader and the writer change together, because the writer codes the letter that would keep a mark from opening or closing.
   A character that the writer codes is coded whole, never one of its two units, and only where the reference reads as that character (`src/coded-neighbours.ts`): a control character beside a mark can cost the mark, and never the character.
 
