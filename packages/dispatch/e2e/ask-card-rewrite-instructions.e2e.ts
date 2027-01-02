@@ -7,6 +7,7 @@ import {
   askNow,
   asTester,
   badgeOf,
+  badgeTipOf,
   type Hand,
   instructed,
   keptRewrite,
@@ -290,7 +291,7 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
   });
   const badge = badgeOf(hand.frame);
   await expect(badge).toHaveText("Rewrite failed", { timeout: 20_000 });
-  await expect(badge).toHaveAttribute(
+  await expect(badgeTipOf(hand.frame)).toHaveAttribute(
     "title",
     new RegExp(`^${literal(LABEL_RULE)} .* Change the instructions \\(Shift\\+R\\)$`)
   );
@@ -558,8 +559,10 @@ test("a run whose reply kept a label its instructions asked to change reads Rewr
       { instructions: KEEP_LABELS },
       REWRITTEN
     );
-    const badge = badgeOf(hand.frame);
-    await expect(badge).toHaveAttribute("title", `${LABEL_RULE} Show the original wording (w)`);
+    await expect(badgeTipOf(hand.frame)).toHaveAttribute(
+      "title",
+      `${LABEL_RULE} Show the original wording (w)`
+    );
     await expectRuleLine(page, hand, "reading pane", LABEL_RULE);
     expect((await askNow(seeded.askId)).rewrite).toMatchObject({
       reason: LABEL_RULE,

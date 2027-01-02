@@ -143,9 +143,7 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 	var expired error
 	var untold int
 	if box.Due {
-		var ended int
-		ended, untold, expired = e.mail.Expire(ctx, box.Name, e.ender(role))
-		e.signals.ended.Add(int64(ended), endedByAge)
+		untold, expired = e.mail.Expire(ctx, box.Name, e.ender(role))
 		var err error
 		if box, err = e.mailboxOf(ctx, role); err != nil {
 			return mailSight{unreadable: untold}, errors.Join(expired, err)

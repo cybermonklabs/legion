@@ -181,6 +181,7 @@ func (c *core) markStart(s *session, st *starting, from uint64, counts *native.F
 	if _, err := mark.Encode(); err != nil {
 		slog.ErrorContext(c.ctx, "fanout: a session's start cannot be marked and holds its slice's place",
 			"slice", c.cfg.Slice, "session", s.name, "log_seq", from, "error", err)
+		c.r.count.formsRefused.Add(1)
 		return
 	}
 	for i := range s.lists {
@@ -270,6 +271,7 @@ func (c *core) endStart(s *session) {
 		}
 	}
 	c.takeStart(s)
+	c.endServed(s)
 	c.send(s)
 }
 

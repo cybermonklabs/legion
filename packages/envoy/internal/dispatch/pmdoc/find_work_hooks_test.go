@@ -19,7 +19,7 @@ func TestAnAmbiguousQuoteReadsTheTextOnceForAllItsPlaces(t *testing.T) {
 		t.Fatalf("Parse: %v", err)
 	}
 	before := findWork.Load()
-	_, err = NewQuoteFinder(doc).Find("a", nil, nil)
+	_, err = NewQuoteFinder(doc).Find("a", nil)
 	var ambiguous *ErrTargetAmbiguous
 	if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != runes {
 		t.Fatalf("a letter that the text holds %d times answers %v, want each place", runes, err)
@@ -56,13 +56,32 @@ func TestAMarkedQuoteInARepeatedTextIsNotCheckedRuneByRune(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it counts the nodes that the whole process visits (CountTreeWorkForTest).
+func TestAnEditQuoteThatTheFrontMatterRepeatsReadsTheFrontMatterOnce(t *testing.T) {
+	read := func(words int) (nodes int) {
+		doc := parseFixture(t, "---\nsays: "+strings.Repeat("x ", words)+"end\n---\n\nx y\n")
+		if first := doc.Children[0].Type; first != "frontmatter" {
+			t.Fatalf("the document opens with a %s, want its front matter", first)
+		}
+		valid := validOf(t, doc)
+		defer CountTreeWorkForTest(func(count int) { nodes += count })()
+		if got, err := valid.EditQuoteFinder().Find("x ", nil); err != nil || got.From != Size(doc.Children[0])+1 {
+			t.Fatalf("the quote stands at %v, %v; want the start of the paragraph", got, err)
+		}
+		return nodes
+	}
+	if few, many := read(20), read(2_000); few != many {
+		t.Errorf("the search visits %d nodes where the front matter holds the quote 20 times, and %d where it holds it 2,000 times", few, many)
+	}
+}
+
 //nolint:paralleltest // it reads what the whole process allocates, which a parallel test would add to.
 func TestAQuoteWithALongSpaceIsReadOnceForAllItsPlaces(t *testing.T) {
 	const paragraphs, spaces = 1_024, 16_384
 	finder := validOf(t, parseFixture(t, strings.Repeat("x y\n\n", paragraphs))).EditQuoteFinder()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	_, err := finder.Find("x"+strings.Repeat(" ", spaces)+"y", nil, nil)
+	_, err := finder.Find("x"+strings.Repeat(" ", spaces)+"y", nil)
 	runtime.ReadMemStats(&after)
 	var ambiguous *ErrTargetAmbiguous
 	if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != paragraphs {
@@ -70,6 +89,30 @@ func TestAQuoteWithALongSpaceIsReadOnceForAllItsPlaces(t *testing.T) {
 	}
 	if allocated, most := after.TotalAlloc-before.TotalAlloc, uint64(paragraphs*spaces); allocated > most {
 		t.Errorf("the search allocated %d bytes, want at most %d: a byte for each space of the quote at each place", allocated, most)
+	}
+}
+
+//nolint:paralleltest // it reads what the whole process allocates, which a parallel test would add to.
+func TestAnEditFindsItsQuoteWithNoCopyOfTheText(t *testing.T) {
+	const paragraphs, most = 4_096, 128 << 10
+	var markdown strings.Builder
+	for index := range paragraphs {
+		fmt.Fprintf(&markdown, "Paragraph %d says **what** it says, and it says it in `some` more words than it would have needed.\n\n", index)
+	}
+	edited := validOf(t, parseFixture(t, markdown.String())).ForEdits()
+	for _, quote := range []string{"Paragraph 4000 says", "Paragraph 4000 says what", "Paragraph  4000 says **what** it says"} {
+		finder := edited.EditQuoteFinder()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		r, err := finder.Find(quote, nil)
+		runtime.ReadMemStats(&after)
+		if err != nil || finder.SpansBlocks(r) {
+			t.Fatalf("the place of %q = %v, %v, want it in one paragraph", quote, r, err)
+		}
+		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > most {
+			t.Errorf("the search for %q allocated %d bytes beside a text of %d, want at most %d", quote, allocated, markdown.Len(), most)
+		}
+		edited.parts.texts = [2]searched[blockText]{}
 	}
 }
 

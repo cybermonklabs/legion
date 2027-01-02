@@ -22,7 +22,8 @@ func TestTheStateOfALauncherTellsTheIdentityAndTheTurnsOfItsAgent(t *testing.T) 
 	reconnected := with(login, func(s *AgentState) { s.Connection = 4 })
 	next := AgentState{Connection: 5, Generation: 8, Thumbprint: "thumb-2", PodToken: "token-3"}
 	hello := helloOf(7, "thumb", "token-1")
-	started := supervise.StreamTurnStart{Claim: agentToken, Generation: 7}
+	started, idle := supervise.StreamTurnStart{Claim: agentToken, Generation: 7}, supervise.StreamTurnStart{Claim: agentToken, Generation: 7, NoWork: true}
+	unasked := with(turn(login, "turn-1"), func(s *AgentState) { s.Unasked = true })
 	ended := supervise.StreamTurnEnd{Claim: agentToken, Generation: 7}
 	open := with(login, func(s *AgentState) { s.Session, s.Conversation = "session-1", "conversation-1" })
 	registered := supervise.RequestRegister{Claim: agentToken, Generation: 7, Session: "session-1", Launcher: true}
@@ -47,6 +48,11 @@ func TestTheStateOfALauncherTellsTheIdentityAndTheTurnsOfItsAgent(t *testing.T) 
 			want: [][]supervise.Event{{hello}, {started}, nil, {ended}}},
 		{name: "a turn already open in the first state starts after the hello", states: []AgentState{turn(login, "turn-1")},
 			want: [][]supervise.Event{{hello, started}}},
+		{name: "a turn starts without work, and its first request to the model starts it no second time",
+			states: []AgentState{login, unasked, turn(login, "turn-1"), login}, want: [][]supervise.Event{{hello}, {idle}, nil, {ended}}},
+		{name: "a turn without work is open in the first state", states: []AgentState{unasked}, want: [][]supervise.Event{{hello, idle}}},
+		{name: "a compaction is no work", states: []AgentState{login, with(turn(login, "turn-1"), func(s *AgentState) { s.Compacting = true })},
+			want: [][]supervise.Event{{hello}, {idle}}},
 		{name: "a turn open across a connection is not started twice",
 			states: []AgentState{turn(login, "turn-1"), turn(reconnected, "turn-1")},
 			want:   [][]supervise.Event{{hello, started}, {hello}}},
@@ -90,27 +96,6 @@ func TestAClaimThatLeftTheNewWayTellsItsAgentsStateAgain(t *testing.T) {
 	if told := agents.Took(agentToken, state); len(told) != 1 {
 		t.Fatalf("after the claim was forgotten the same state told %+v, want the login again", told)
 	}
-}
-
-func TestTheLastStateSaysWhetherAnAgentWaitsForATask(t *testing.T) {
-	t.Parallel()
-	agents := NewAgents()
-	want := func(when string, waits bool) {
-		t.Helper()
-		if got := agents.WantsTask(agentToken); got != waits {
-			t.Errorf("%s: the agent waits for a task: %t, want %t", when, got, waits)
-		}
-	}
-	want("before the first state", false)
-	agents.Took(agentToken, AgentState{Connection: 3, Generation: 7, WantsTask: true})
-	want("after a question without a may-start", true)
-	agents.Took(agentToken, AgentState{Connection: 2, Generation: 7})
-	want("after a late state of an earlier connection", true)
-	agents.Took(agentToken, AgentState{Connection: 3, Generation: 7})
-	want("after a may-start", false)
-	agents.Took(agentToken, AgentState{Connection: 3, Generation: 7, WantsTask: true})
-	agents.Forget(agentToken)
-	want("after the end of the agent", false)
 }
 
 func TestATurnWhoseEndTheLauncherHoldsBackIsOwedUntilTheEndComes(t *testing.T) {

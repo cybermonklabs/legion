@@ -4,7 +4,8 @@
     "composite": true,
     "emitDeclarationOnly": true,
     "rootDir": "..",
-    "outDir": "../.tsbuild/e2e"
+    "outDir": "../.tsbuild/e2e",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"]
   },
   "include": ["**/*.ts", "**/*.tsx", "../web/src/**/*.review.ts"],
   "references": [

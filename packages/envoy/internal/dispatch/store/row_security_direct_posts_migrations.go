@@ -42,13 +42,11 @@ func beforeDirectPosts(classes RowSecurityList) RowSecurityList {
 		table.Surface, table.Activated, table.Unkeyed, table.TargetOnly, table.onePlan, table.primaryKeyRead = now.Surface, now.Activated, now.Unkeyed, now.TargetOnly, now.onePlan, now.primaryKeyRead
 		earlier[name] = table
 	}
-	return earlier
+	return beforeEventTypes(earlier, milestoneRecordType)
 }
 
 func contentBeforeDirectPosts() RowSecurityList {
-	classes := contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeDirectPosts(RowSecurityClasses))))
-	maps.Copy(classes, droppedTables)
-	return classes
+	return beforeAgreements(contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeDirectPosts(RowSecurityClasses)))))
 }
 
 // stampsByWriterSQL renders two stamps for a table of which only some rows are placed by their writer: PostgreSQL then
@@ -204,12 +202,18 @@ revoke all on function public.%[1]s_row_security_stamp() from public;
 	return sql.String(), nil
 }
 
+// standingContentTables leaves out the tables that an earlier file drops.
+func standingContentTables() []string {
+	return slices.DeleteFunc(contentSQLTables(), func(name string) bool {
+		_, dropped := droppedTables[name]
+		return dropped
+	})
+}
+
 // changedStatements are the functions and the triggers of the content tables that later renders in another form than earlier.
 func changedStatements(earlier, later RowSecurityList) (string, error) {
 	parts := func(classes RowSecurityList) (functions, triggers []string, err error) {
-		classes = maps.Clone(classes)
-		maps.Copy(classes, droppedTables)
-		rendered, err := rowSecuritySQL(classes, contentMigrationTables())
+		rendered, err := rowSecuritySQL(classes, standingContentTables())
 		if err != nil {
 			return nil, nil, err
 		}
@@ -295,6 +299,8 @@ func RowSecurityDirectPostLookupsSQL() (string, error) {
 	return sql.String(), nil
 }
 
+var functionStart = regexp.MustCompile(`(?m)^(?:create|alter) (?:or replace )?function `)
+
 // functionsOf splits rendered SQL into its functions, each with the statements about its rights that follow it.
 func functionsOf(sql string) []string {
 	starts := functionStart.FindAllStringIndex(sql, -1)
@@ -334,7 +340,7 @@ var defaultsOfAWholeRow = map[string]string{
 func RowSecurityDirectPostMigrations() ([]RowSecurityMigration, error) {
 	earlier, later := contentBeforeDirectPosts(), contentBeforeClosedRows()
 	columns, policies := map[string]string{}, map[string]string{}
-	for _, name := range contentSQLTables() {
+	for _, name := range standingContentTables() {
 		relation := pgx.Identifier{"public", name}.Sanitize()
 		held := rowSecurityStoredColumns(earlier, name)
 		var added, readable []string
@@ -353,7 +359,7 @@ func RowSecurityDirectPostMigrations() ([]RowSecurityMigration, error) {
 			columns[name] = "alter table " + relation + " " + strings.Join(added, ", ") + ";\n" +
 				readerColumnGrantsSQL("    grant select ("+strings.Join(readable, ", ")+") on "+relation+" to dispatch_reader;\n")
 		}
-		if later[name].ClosedLater != "" {
+		if later[name].ClosedLater != "" || later[name].Class == RowSecurityOpen {
 			continue
 		}
 		before, err := rowSecurityPolicies(earlier, name)

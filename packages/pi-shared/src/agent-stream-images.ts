@@ -13,6 +13,8 @@ const SIZE_DIGEST = "size:";
 const PIECE_SLACK_BYTES = 1024;
 const IMAGE_PIECE_CHARS =
   Math.floor((AGENT_STREAM_LIMITS.historyBytes - PIECE_SLACK_BYTES) / 4) * 4;
+const OMITTED_IMAGE = { omitted: true, type: "image" } as const;
+const NO_IMAGE = { type: "image" } as const;
 
 export interface ImagePlace {
   readonly tie: string;
@@ -85,13 +87,22 @@ function isImagePart(raw: unknown): raw is { readonly type: "image"; readonly da
   );
 }
 
+function writesTheSameBytes(data: string, padded: string): boolean {
+  let end = padded.length;
+  while (padded[end - 1] === "=") end -= 1;
+  let at = 0;
+  for (let index = 0; index < data.length; index += 1) {
+    const char = data.charAt(index);
+    if (char === (at < end ? padded[at] : "=")) at += 1;
+    else if (char.trim() !== "") return false;
+  }
+  return at >= end;
+}
+
 function paddedBase64(data: string): string | undefined {
   const padded = Buffer.from(data, "base64").toString("base64");
   if (padded === data) return data;
-  return padded !== "" &&
-    padded.replace(/=+$/u, "") === data.replace(/\s/gu, "").replace(/=+$/u, "")
-    ? padded
-    : undefined;
+  return padded !== "" && writesTheSameBytes(data, padded) ? padded : undefined;
 }
 
 function checkedData(raw: { readonly data: string }): CheckedData | undefined {
@@ -106,6 +117,10 @@ function checkedData(raw: { readonly data: string }): CheckedData | undefined {
 function digestOf(checked: CheckedData): string {
   checked.digest ??= imageDigest(checked.data);
   return checked.digest;
+}
+
+function byteCount(checked: CheckedData): number {
+  return Buffer.byteLength(checked.data, "base64");
 }
 
 function inlineImage(
@@ -125,11 +140,26 @@ function inlineImage(
   return checked === undefined ? null : { checked, mimeType };
 }
 
+export type SizedImage =
+  | { readonly type: "image"; readonly mimeType: string; readonly bytes: number }
+  | typeof OMITTED_IMAGE
+  | typeof NO_IMAGE;
+
+export function sizedImage(raw: unknown): SizedImage {
+  const inline = inlineImage(raw);
+  const sized =
+    inline === null
+      ? recordedPicture(raw)
+      : { bytes: byteCount(inline.checked), mimeType: inline.mimeType };
+  if (sized === undefined) return pictureOf(raw, 0) === null ? OMITTED_IMAGE : NO_IMAGE;
+  return { bytes: sized.bytes, mimeType: structuredClone(sized.mimeType), type: "image" };
+}
+
 function dataOf(raw: unknown, digest: string): string | undefined {
   const checked = inlineImage(raw)?.checked;
   if (checked === undefined) return undefined;
   const found = digest.startsWith(SIZE_DIGEST)
-    ? `${SIZE_DIGEST}${Buffer.byteLength(checked.data, "base64")}`
+    ? `${SIZE_DIGEST}${byteCount(checked)}`
     : digestOf(checked);
   return found === digest ? checked.data : undefined;
 }
@@ -158,16 +188,21 @@ function recordedPicture(raw: unknown): Picture | undefined {
     : undefined;
 }
 
+function isOmittedImage(raw: unknown): boolean {
+  const { omitted, type } = (raw ?? {}) as { readonly omitted?: unknown; readonly type?: unknown };
+  return type === "image" && omitted === true;
+}
+
 function pictureOf(raw: unknown, listed: number): Picture | null | undefined {
   const recorded = recordedPicture(raw);
-  if (recorded === undefined && !isImagePart(raw)) return undefined;
+  if (recorded === undefined && !isImagePart(raw) && !isOmittedImage(raw)) return undefined;
   if (listed === AGENT_STREAM_LIMITS.images) return null;
   if (recorded !== undefined) return recorded;
   const inline = inlineImage(raw);
   return inline === null
     ? null
     : {
-        bytes: Buffer.byteLength(inline.checked.data, "base64"),
+        bytes: byteCount(inline.checked),
         digest: digestOf(inline.checked),
         mimeType: inline.mimeType,
       };

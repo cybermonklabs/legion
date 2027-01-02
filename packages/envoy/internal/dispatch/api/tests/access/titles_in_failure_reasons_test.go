@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -140,6 +141,8 @@ func newReasonWorld(t *testing.T, tracer pgx.QueryTracer, whilePublic func(*reas
 		w.SightFixture = f
 		apitest.SeedExec(t, rig.Database, "place the agents", `insert into session_projects (session_id, project_key) values ($1, $4), ($2, $5), ($3, $5)`,
 			reasonOpenAgent, reasonOtherAgent, own, apitest.SightSeen, apitest.SightHidden)
+		apitest.SeedExec(t, rig.Database, "the open agent is the limited member's own", `insert into agent_sessions (id, person) values ($1, $2)
+			on conflict (id) do update set person = excluded.person`, reasonOpenAgent, apitest.SightRestricted)
 		apitest.SeedExec(t, rig.Database, "tie the open agent to a person", `insert into session_owners (session_id, login) values ($1, $2)`, reasonOpenAgent, apitest.SightOutsider)
 		for _, person := range []string{apitest.SightControl, apitest.SightOutsider} {
 			testserver.SeedMember(t, rig.Database, rig.Deps, person, "full", "")
@@ -416,9 +419,9 @@ func (r *reasonRows) retry(route, post, session string, reasons reasonsOf, reade
 
 func (r *reasonRows) check(t *testing.T, version2 bool) {
 	t.Helper()
-	for _, route := range api.ServerRoutesForTest(r.Rig.Served) {
+	for _, route := range core.RoutesAndEntries(apptest.Table(api.ServerDepsForTest(r.Rig.Served).TestHooks.Enabled)) {
 		name := route.Method + " " + route.Pattern
-		if strings.HasPrefix(route.Pattern, "/api/v2/") == version2 && api.AnswersDeliveriesForTest(route) &&
+		if !route.AtSecondAddress() && strings.HasPrefix(route.Pattern, "/api/v2/") == version2 && api.AnswersDeliveriesForTest(route) &&
 			!slices.ContainsFunc(r.rows, func(row reasonRow) bool { return row.route == name }) {
 			t.Errorf("no row reads the deliveries that %s answers", name)
 		}
@@ -473,16 +476,10 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 	r.read(at+"/issues/{key}/decisions", everyone, at+"/issues/"+w.Seen.Issue+"/decisions", func(bool) []string { return nil })
 	r.read(at+"/issues/{key}/messages", everyone, at+"/issues/"+w.Seen.Issue+"/messages", reasonsOnRoleMessage)
 	r.read(at+"/messages/{id}", everyone, at+"/messages/"+w.Seen.Message, reasonsOnRoleMessage)
-	r.write("GET "+at+"/broadcasts/{id}", people, func(t *testing.T, reader reasonReader) string {
-		id := w.posted(t, reader, at+"/broadcasts", reasonBroadcast, "")
-		w.plantOnBroadcast(t, id)
-		return id
-	}, nil, reasonsOnMessage)
 
 	r.create("POST "+at+"/agents/{session_id}/messages", people, to("/agents/"+reasonOpenAgent+"/messages"),
 		map[string]any{"body": "And after that?", "delivery": "btw"}, w.plantOnMessage, reasonsOnMessage)
 	r.create("POST "+at+"/artifacts/{id}/comments", everyone, to("/artifacts/"+w.Seen.Document+"/comments"), note, w.plantOnComment, reasonsOnComment)
-	r.create("POST "+at+"/broadcasts", people, to("/broadcasts"), reasonBroadcast, w.plantOnBroadcast, reasonsOnMessage)
 	r.create("POST "+at+"/issues/{key}/comments", everyone, to("/issues/"+w.SeenWaiting+"/comments"), note, w.plantOnComment, reasonsOnComment)
 	r.create("POST "+at+"/issues/{key}/messages", everyone, to("/issues/"+w.SeenWaiting+"/messages"), note, w.plantOnRoleMessage, reasonsOnRoleMessage)
 
@@ -615,6 +612,12 @@ func TestAV2AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.
 		r.read("/api/v2/issues/{key}/message-threads", everyone, issue+"/message-threads", reasonsOnRoleMessage)
 		r.read("/api/v2/issues/{key}/asks", everyone, issue+"/asks?include=thread", reasonsOnComment)
 		r.read("/api/v2/issues/{key}/tree", everyone, issue+"/tree?view=conversation", reasonsOnFailedMentions)
+		r.write("GET /api/v2/broadcasts/{id}", people, func(t *testing.T, reader reasonReader) string {
+			id := r.posted(t, reader, "/api/v2/broadcasts", reasonBroadcast, "")
+			r.plantOnBroadcast(t, id)
+			return id
+		}, nil, reasonsOnMessage)
+		r.create("POST /api/v2/broadcasts", people, func(*testing.T) string { return "/api/v2/broadcasts" }, reasonBroadcast, r.plantOnBroadcast, reasonsOnMessage)
 		r.read("/api/v2/me/inbox", people, "/api/v2/me/inbox", reasonsOnComment)
 		r.read("/api/v2/reference-reads", everyone,
 			"/api/v2/reference-reads?"+url.Values{"read": {"/api/v1/comments/" + r.Seen.Comment}}.Encode(), reasonsOnComment)

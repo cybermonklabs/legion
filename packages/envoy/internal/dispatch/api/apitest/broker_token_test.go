@@ -18,7 +18,7 @@ func TestAStubBrokerCallAfterTheGiveUpKeepsItsOwnBound(t *testing.T) {
 			t.Skip("-timeout 0 gives the test no give-up")
 		}
 		const bound = 5 * time.Second
-		arm := stubBrokerArm(t)
+		arm := StubBrokerArm(t)
 		requireEnd := func(when string, want time.Time) {
 			t.Helper()
 			ctx, cancel := arm(context.Background(), bound)

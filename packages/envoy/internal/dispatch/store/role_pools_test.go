@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -88,6 +90,7 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 	}
 }
 
+// TestTheDeclaredCallersOfEachRoleSetAreTheStoresCount holds the lease count to the jobs that take a lease.
 func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
