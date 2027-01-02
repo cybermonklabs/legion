@@ -1208,12 +1208,26 @@ describe("a start after envoy-agent, which saves its whole new list while anothe
       rowIsRead,
     )
     let askedAt = 0
+    let datedAt = 0
     return {
       ...world,
       third,
       dateFile() {
-        const at = first.process.now() / 1_000
-        utimesSync(askedFile, at, at)
+        datedAt = first.process.now()
+        utimesSync(askedFile, datedAt / 1_000, datedAt / 1_000)
+      },
+      readAsOlderPlugin() {
+        const { state, position } = saved(SESSION)
+        return () => {
+          const line = world.records(SESSION).findLast(({ kind }) => kind === "follow-change")
+          if (line?.kind !== "follow-change") throw new Error("no follow is saved")
+          const list = { ...state, topics: state?.topics ?? [], since: position?.follows }
+          const payload = { operation: "replace", takenFrom: `older@${datedAt}000000`, ...list }
+          const recordedAt = third.process.now()
+          world.records(SESSION).push({ ...line, id: "older-list", recordedAt, payload } as typeof line)
+          writeFileSync(askedFile, JSON.stringify({ session: SESSION, taken_over: true }))
+          return list
+        }
       },
       ask() {
         askedAt = first.process.now()
@@ -1260,14 +1274,15 @@ describe("a start after envoy-agent, which saves its whole new list while anothe
   })
 
   test.each([
-    ["after the start read the saved list", false],
-    ["before that, and the listener's row does not hold it yet", true],
+    ["after the start read the saved list", false, []],
+    ["before that, and the listener's row does not hold it yet", true, []],
+    ["before that, and after the agent left it through envoy-agent", true, [TEAM]],
   ])(
     "keeps the topic for this start and the next one where the other process was asked for it %s, and ends at once",
-    async (_when, isLate) => {
-      const world = await startAfterEnvoyAgent()
+    async (_when, isLate, leaving) => {
+      const world = await startAfterEnvoyAgent(leaving)
       const { scheduler, listener, first, third, ask, dateFile, reachRow } = world
-      const { start, open, kill, pass, saved, isOnRow } = world
+      const { start, open, kill, pass, records, isOnRow } = world
       dateFile()
       await scheduler.advance(5_000)
       const registers = isLate
@@ -1281,7 +1296,11 @@ describe("a start after envoy-agent, which saves its whole new list while anothe
       const answerRow = await reachRow()
       if (!isLate) await (await ask())()
       const three = await answerRow()
-      const savedAtStart = saved(SESSION).state?.topics
+      const made = records(SESSION).find(
+        ({ kind, payload }) =>
+          kind === "follow-change" && "takenFrom" in payload && payload.takenFrom !== undefined,
+      )
+      expect(made?.payload).toMatchObject({ topics: [OTHER_TEAM, TEAM], unfollowed: [] })
       registers?.release()
       await early?.()
       kill(first)
@@ -1289,8 +1308,7 @@ describe("a start after envoy-agent, which saves its whole new list while anothe
       const held = { row: isOnRow(TEAM), followed: three.topics().includes(TEAM) }
       kill(third)
       const four = await open(start("p4", { offset: 4_000 }), new FakeNotifier())
-      expect({ savedAtStart, held, next: four.topics().includes(TEAM) }).toEqual({
-        savedAtStart: [OTHER_TEAM, TEAM],
+      expect({ held, next: four.topics().includes(TEAM) }).toEqual({
         held: { row: true, followed: true },
         next: true,
       })
@@ -1381,9 +1399,9 @@ describe("a start after envoy-agent, which saves its whole new list while anothe
     }).toEqual({ row: true, followed: true, shown: 1 })
   })
 
-  test("leaves the topic in the running process, with its messages, where that one was asked for it again after the start read the list, and the new list copies its older unsubscribe, which the listener refused", async () => {
+  test("leaves the topic in the running process, with its messages, where that one was asked for it again after an older plugin read the list, and the new list that the older one then saves copies its older unsubscribe, which the listener refused", async () => {
     const world = await startAfterEnvoyAgent()
-    const { scheduler, listener, first, one, third, ask, dateFile, reachRow, pass, records } = world
+    const { scheduler, listener, first, one, third, ask, dateFile, readAsOlderPlugin, reachRow, pass } = world
     await (await ask())()
     await scheduler.advance(5_000)
     const refused = listener.holdNext(
@@ -1397,14 +1415,10 @@ describe("a start after envoy-agent, which saves its whole new list while anothe
     await scheduler.advance(5_000)
     dateFile()
     await scheduler.advance(5_000)
-    const answerRow = await reachRow()
+    const saveList = readAsOlderPlugin()
     await acted(scheduler, first, "follow-again", () => one.follow([TEAM]))
-    await answerRow()
-    const made = records(SESSION).find(
-      ({ kind, payload }) =>
-        kind === "follow-change" && "takenFrom" in payload && payload.takenFrom !== undefined,
-    )
-    expect(made?.payload).toMatchObject({ topics: [OTHER_TEAM], unfollowed: [TEAM] })
+    expect(saveList()).toMatchObject({ topics: [OTHER_TEAM], unfollowed: [TEAM] })
+    await (await reachRow())()
     const storedAt = first.process.now()
     await pass(HEARTBEAT_MS, third, first)
     await world.bring(first, storedAt)

@@ -1,0 +1,3 @@
+# fmt.sh <wip commit>: Biome's own fixes of the changed files, as a diff, from the cluster
+F="packages/envoy-client/src/host/session-mail-host.test.ts packages/envoy-client/src/host/session-mail-host.ts packages/envoy-client/src/host/session-mail-news.ts packages/envoy-client/src/host/saved-follows.ts packages/envoy-client/src/host/saved-follows.test.ts packages/claude-envoy/tests/harness-two-processes.test.ts packages/claude-envoy/src/envoy-channel-server.ts packages/pi-envoy/extensions/envoy.ts"
+"$LEGION_REMOTE_TEST" --ref "$1" --sh "/work/bin/rt-npm-cache bun install --frozen-lockfile >/dev/null && git add -A && bunx biome check --write $F; echo biome-exit \$?; echo BEGIN-DIFF; git diff; echo END-DIFF"
