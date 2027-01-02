@@ -87,7 +87,12 @@ func TieOf(actor model.Actor) ProjectTie {
 
 // ProjectOfCaller is CallerProject for the caller of a request that carries no admitted one.
 func ProjectOfCaller(r *http.Request, actor model.Actor) ProjectTie {
-	if _, presented := ciphertoken.Presented(r); !presented {
+	return ProjectOfHeaders(r.Header, actor)
+}
+
+// ProjectOfHeaders is ProjectOfCaller for the request whose headers these are.
+func ProjectOfHeaders(headers http.Header, actor model.Actor) ProjectTie {
+	if _, presented := ciphertoken.PresentedIn(headers); !presented {
 		return ProjectTie{}
 	}
 	return TieOf(actor)
