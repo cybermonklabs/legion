@@ -619,11 +619,24 @@ func TestEveryMigrationFileIsEmbedded(t *testing.T) {
 }
 
 // The runner's textual reading of which tables a migration touches is held to the real set: every
-// name it finds is a table the set itself creates.
+// name it finds is a table or a view the set itself creates.
 func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
 	t.Parallel()
 	if err := pgmigratetest.CheckTouchedTablesAreKnown(migrationFiles, "migrations"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTheTouchedTablesCheckRefusesAViewNoEarlierMigrationCreates(t *testing.T) {
+	t.Parallel()
+	create := &fstest.MapFile{Data: []byte("create table things (id integer); create or replace view public.things_seen as select id from things;")}
+	lock := &fstest.MapFile{Data: []byte("lock table public.things_seen in access exclusive mode nowait;")}
+	if err := pgmigratetest.CheckTouchedTablesAreKnown(fstest.MapFS{"migrations/0001_create.up.sql": create, "migrations/0002_lock.up.sql": lock}, "migrations"); err != nil {
+		t.Errorf("a migration that locks a view of an earlier one: %v", err)
+	}
+	err := pgmigratetest.CheckTouchedTablesAreKnown(fstest.MapFS{"migrations/0001_lock.up.sql": lock, "migrations/0002_create.up.sql": create}, "migrations")
+	if err == nil || !strings.Contains(err.Error(), `0001_lock.up.sql touches "things_seen"`) {
+		t.Errorf("a migration that locks a view before one creates it: %v, want a refusal that names both", err)
 	}
 }
 
@@ -728,6 +741,28 @@ func TestTheFirstLockCheckRunsNoBaseline(t *testing.T) {
 	conn := connectForTest(t, ctx, openEmptyTestStore(t))
 	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, failingBaselineSet(t), "migrations"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A new baseline covers files that the set still holds, and the first-lock check reads those too: it starts from the
+// baseline that covers the missing files alone.
+func TestTheFirstLockCheckReadsAFileThatANewerBaselineCovers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connectForTest(t, ctx, openEmptyTestStore(t))
+	const first, things, others = "migrations/0001_first.up.sql", "create table things (id integer);\n", "create table others (id integer);\n"
+	set := fstest.MapFS{first: {Data: []byte(things)}, "migrations/0002_second.up.sql": {Data: []byte(others + "reindex table things;\n")}}
+	files, err := pgmigrate.LoadBuilt(set, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	covers := []pgmigrate.Covered{pgmigrate.CoveredRecord(files[0]), pgmigrate.CoveredRecord(files[1])}
+	delete(set, first)
+	set["migrations/0003_baseline.up.sql"] = &fstest.MapFile{Data: []byte(baselineText(covers[:1], things))}
+	set["migrations/0004_baseline.up.sql"] = &fstest.MapFile{Data: []byte(baselineText(covers, things+others))}
+	err = pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, set, "migrations")
+	if want := "migration 0002_second.up.sql locks things in "; err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("CheckFirstLocksAgainstLocks = %v, want an error that starts with %q", err, want)
 	}
 }
 
@@ -1365,6 +1400,17 @@ func shippedMigrations(t testing.TB) []pgmigrate.Migration {
 	return shipped.migrations
 }
 
+func shippedMigration(t *testing.T, version int) pgmigrate.Migration {
+	t.Helper()
+	for _, m := range shippedMigrations(t) {
+		if m.Version == version {
+			return m
+		}
+	}
+	t.Fatalf("migration %d is missing", version)
+	return pgmigrate.Migration{}
+}
+
 func newestBaseline(t testing.TB, migrations []pgmigrate.Migration) pgmigrate.Migration {
 	t.Helper()
 	newest, ok := pgmigrate.NewestBaseline(migrations)
@@ -1474,7 +1520,11 @@ func migrateHeadTemplate(databaseURL string) error {
 }
 
 func migrateHeadOn(ctx context.Context, database *Store) error {
-	if err := database.Migrate(ctx); err != nil {
+	return migrateHeadSetOn(ctx, database, database.migrationSet)
+}
+
+func migrateHeadSetOn(ctx context.Context, database *Store, load func() ([]pgmigrate.Migration, error)) error {
+	if _, err := database.MigrateLoaded(ctx, load, pgmigrate.Through(latestVersion)); err != nil {
 		return fmt.Errorf("migrate the head template using the production baseline: %w", err)
 	}
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {

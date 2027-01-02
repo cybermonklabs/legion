@@ -514,7 +514,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		if before := readRoomState(t, database, art.ID); before.exists {
 			t.Fatalf("row before parked append = %+v, want none", before)
 		}
-		v, err := rig.versioned.AppendParkedUpdate(ctx, art.ID, parked)
+		v, err := rig.versioned.AppendParkedUpdate(ctx, art.ID, docs.BrowserUpdate{Update: parked})
 		if err != nil {
 			t.Fatalf("AppendParkedUpdate: %v", err)
 		}
@@ -933,7 +933,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 			countBefore := apitest.StoredUpdateCount(t, database, art.ID)
 
 			arm(t, database, art.ID)
-			if _, err := rig.versioned.AppendParkedUpdate(ctx, art.ID, makeDocUpdate(t, 81, "Parked.\n")); err == nil {
+			if _, err := rig.versioned.AppendParkedUpdate(ctx, art.ID, docs.BrowserUpdate{Update: makeDocUpdate(t, 81, "Parked.\n")}); err == nil {
 				t.Fatalf("AppendParkedUpdate succeeded with the deferred abort armed, want error")
 			}
 			assertUnchangedAfterRollback(t, "parked append", database, listener, art.ID, rowBefore, headBefore, countBefore)

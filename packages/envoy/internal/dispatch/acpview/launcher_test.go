@@ -245,6 +245,13 @@ func (l *launcher) load(updates ...string) {
 	}
 }
 
+func (l *launcher) loadTimed(updates ...string) {
+	l.t.Helper()
+	for _, update := range updates {
+		l.loadAt(l.start-1_000_000+int64(len(l.lines)), update)
+	}
+}
+
 func (l *launcher) loadAt(at int64, update string) {
 	l.t.Helper()
 	l.mu.Lock()
