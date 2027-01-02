@@ -771,6 +771,83 @@ func TestAReadinessReadAtStartTriesAgainWhenACoveredRepositoryIsDue(t *testing.T
 	clock.AwaitArmedAt(t, "the tenth try when "+covered+" is due", due)
 }
 
+// TestAReadinessReadAtStartTriesAgainWhenARepositoryThatRenewedItsCoverageIsDue: at start GitHub
+// fails each list of acme/widgets, which holds no coverage. GitHub answers the list of acme/other
+// but leaves #7 out of each batch, so each read of acme/other renews its coverage and ends with #7
+// unread, which is an error of the read. At the second try GitHub holds the read of acme/widgets
+// until 1.5 seconds before acme/other is due again, and then fails it. The wait that failure earns,
+// 2 seconds, would end after acme/other is due: the read at start tries again when acme/other is
+// due.
+//
+// Fails where only a read with no error brings the next try forward, so a repository whose read
+// renewed its coverage and left a pull request unread waits the whole doubled wait.
+func TestAReadinessReadAtStartTriesAgainWhenARepositoryThatRenewedItsCoverageIsDue(t *testing.T) {
+	t.Parallel()
+	const failing, renewing = "acme/widgets", "acme/other"
+	r, fake := newWindowTestReconcileWithClock(t, &windowTestCI{}, clocktest.New(windowTestStart), failing, renewing)
+	onInstallationTwo(t, r, fake)
+	r.WithGitHubReadiness([]string{failing, renewing})
+	fake.readinessRepos = map[string]bool{failing: true, renewing: true}
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	clearReadinessCoverage(t, r)
+	var logs lockedBuffer
+	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	var holdNext atomic.Bool
+	held, release := make(chan struct{}, 1), make(chan struct{})
+	answer := sync.OnceFunc(func() { close(release) })
+	defer answer()
+	fake.mu.Lock()
+	fake.failListOf = failing
+	fake.omitDirect = map[int]bool{7: true}
+	fake.beforeQueueOf = func(ctx context.Context, repo string) {
+		if repo != failing || !holdNext.CompareAndSwap(true, false) {
+			return
+		}
+		held <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	fake.mu.Unlock()
+	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
+		go r.readGitHubReadinessAtStart(ctx, leases)
+	})
+	renewedReads := func(n int) func() (int, bool) {
+		return func() (int, bool) {
+			got := len(slices.DeleteFunc(loggedRecords(&logs), func(record map[string]any) bool {
+				return record["msg"] != "dispatch: merge window readiness census" || record["repo"] != renewing ||
+					record["renewed"] != true || record["complete"] != false
+			}))
+			return got, got == n
+		}
+	}
+	testwait.Until(t, "control: the first read of "+renewing+" renewing its coverage with #7 unread", renewedReads(1))
+	at := windowTestStart.Add(windowReadinessStartRetry)
+	clock.AwaitArmedAt(t, "the second try after the first failed", at)
+	holdNext.Store(true)
+	clock.Set(at)
+	testwait.Receive(t, "GitHub holding the read of "+failing+" at the second try", held)
+	testwait.Until(t, "the second read of "+renewing+" renewing its coverage with #7 unread", renewedReads(2))
+	due := at.Add(windowReadinessSweepInterval)
+	failed := due.Add(-1500 * time.Millisecond)
+	clock.Set(failed)
+	answer()
+	tries := testwait.Until(t, "the second failed try and its wait", func() ([]map[string]any, bool) {
+		tries := slices.DeleteFunc(loggedRecords(&logs), func(record map[string]any) bool {
+			return record["msg"] != "dispatch: merge window readiness read at start"
+		})
+		return tries, len(tries) >= 2
+	})
+	if got, want := tries[1]["retry_in"], float64(due.Sub(failed)); got != want {
+		t.Fatalf("the second failed try waits %v ns; want %v ns, until %s is due at %v", got, want, renewing, due)
+	}
+	clock.AwaitArmedAt(t, "the third try when "+renewing+" is due", due)
+}
+
 func holdWindowLeaseElsewhere(t *testing.T, r *WindowReconcile, lease string) (release func()) {
 	t.Helper()
 	sibling, err := pgx.ConnectConfig(t.Context(), r.pool.Config().ConnConfig)
