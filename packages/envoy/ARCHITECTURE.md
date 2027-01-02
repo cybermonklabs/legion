@@ -5361,9 +5361,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A database that ran a withdrawn one keeps what it made and starts on a build without the file, and only the `versions` command reports a version that no file of the build has.
   The version stays taken: that database refuses another file under it, so what comes back takes a new number, and the gap in the numbers stops no start.
 
-- With no layout step, the hub's render and Cipher's placement are the single-account ones: the render declares no account and carries no step tag, and every client but the hold census's user and the `connection-cut` login sits in the account `BROKER_NATS_ACCOUNT` names.
+- With no layout step, the hub's render and Cipher's placement are the single-account ones: the render declares no account and carries no step tag, and every client but the hold census's user, the `connection-cut` login and the user `role-move-census` sits in the account `BROKER_NATS_ACCOUNT` names.
 
-- Only two users sit in `$SYS`: the hold census's, `hold-census`, admitted only while the writer hold is held, and `connection-cut`, by which the auth service lists and ends connections.
+- Only three users sit in `$SYS`: the hold census's, `hold-census`, admitted only while the writer hold is held, `connection-cut`, by which the auth service lists and ends connections, and `role-move-census`.
+  By `role-move-census` the tool that moves role groups asks all of today's servers who is connected, so that no move starts while an older listener runs.
+  It may send that one request and no other: it can end no connection and ask no single server.
   At `native` only `connection-cut` has a place there.
   The auth service refuses `connection-cut` while the hold is held, and lets it in while the hold cannot be read: it can only end connections, and an ended session must not stay because a record is damaged.
   Outside `$SYS`, only the grants of the role service's two sign-ins, of the read service's `catchup-answer` and of fan-out name a `$SYS` subject, and only `$SYS.REQ.USER.INFO`, with which a connection asks when its own login ends (`natsgrant.LoginSubject`).

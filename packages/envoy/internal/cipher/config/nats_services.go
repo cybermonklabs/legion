@@ -47,6 +47,7 @@ const (
 	NATSCaptureRead       NATSServiceKind = natsgrant.KindCaptureRead
 	NATSRoleService       NATSServiceKind = natsgrant.KindRoleService
 	NATSRoleStorage       NATSServiceKind = natsgrant.KindRoleStorage
+	NATSRoleMove          NATSServiceKind = natsgrant.KindRoleMove
 	NATSAuditRead         NATSServiceKind = natsgrant.KindAuditRead
 	NATSAuditDrill        NATSServiceKind = natsgrant.KindAuditDrill
 	NATSAuditDrillControl NATSServiceKind = natsgrant.KindAuditDrillControl
@@ -64,7 +65,7 @@ var natsServiceMachines = map[NATSServiceKind]bool{
 	NATSProofFrontier: false, NATSStepDown: false, NATSOSSVFind: false, NATSOSSVFindConsumers: false,
 	NATSOperator: false, NATSProbe: false, NATSTopology: false, NATSConsumerAge: false,
 	NATSConsumerDrill: false, NATSWakeAdvisories: false, NATSCaptureRead: false, NATSSessionMove: false, NATSRoleService: false,
-	NATSRoleStorage: false, NATSConnectionCut: false,
+	NATSRoleStorage: false, NATSRoleMove: false, NATSConnectionCut: false,
 	NATSAuditRead: false, NATSAuditDrill: false, NATSAuditDrillControl: false,
 	NATSBrokerWake: false, NATSSessionWatch: false,
 }
@@ -124,6 +125,8 @@ func (s NATSService) User() string {
 		return natscred.RoleServiceUser
 	case NATSRoleStorage:
 		return natscred.RoleStorageUser
+	case NATSRoleMove:
+		return natscred.RoleMoveUser
 	default:
 		return natscred.ServiceUser
 	}
@@ -135,6 +138,8 @@ func (s NATSService) Users() []string {
 		return append([]string{natscred.ServiceUser, natscred.HoldCensusUser}, natslayout.OperatorUsers()...)
 	case NATSJSRead:
 		return append([]string{natscred.ServiceUser}, natslayout.JSReadUsers()...)
+	case NATSRoleMove:
+		return []string{natscred.RoleMoveUser, natscred.RoleMoveCensusUser}
 	}
 	return []string{s.User()}
 }
@@ -143,7 +148,7 @@ func (s NATSService) HasUser(user string) bool {
 	switch s.Kind {
 	case NATSOperator:
 		return user == natscred.ServiceUser || user == natscred.HoldCensusUser || natslayout.IsOperatorUser(user)
-	case NATSJSRead:
+	case NATSJSRead, NATSRoleMove:
 		return slices.Contains(s.Users(), user)
 	}
 	return user == s.User()
@@ -295,6 +300,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q scopes capture reads to exchange projects; the notification stream serves all projects, so write *", NATSServicesVariable, text)
 		case NATSRoleStorage:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the role service's storage to its exchange projects, which its grant cannot be held to: its stores keep the roles of every project, so write *", NATSServicesVariable, text)
+		case NATSRoleMove:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the tool that moves role groups to its exchange projects, which its grant cannot be held to: a group holds the roles of every project, so write *", NATSServicesVariable, text)
 		case NATSAuditRead:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the audit reader to its exchange projects, which its grant cannot be held to: it reads the audit event of every project's JetStream API answers, so write *", NATSServicesVariable, text)
 		case NATSAuditDrill, NATSAuditDrillControl:

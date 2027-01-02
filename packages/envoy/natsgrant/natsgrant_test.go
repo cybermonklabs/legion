@@ -683,6 +683,8 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"session-watch", natsgrant.SessionWatch(), natsgrant.SessionWatchInbox, nil},
 		{"wake-advisories", wakes, "", []string{natslayout.WakeAdvisoriesInbox() + ".>"}},
 		{"role-storage", natsgrant.RoleStorage(), natsgrant.RoleStorageInbox, nil},
+		{"role-move", natsgrant.RoleMove(), natsgrant.RoleMoveInbox, nil},
+		{"role-move-census", natsgrant.RoleMoveCensus(), natsgrant.RoleMoveCensusInbox, nil},
 		{"session-move", natsgrant.SessionMove(), natsgrant.SessionMoveInbox, nil},
 		{"audit-drill", natsgrant.AuditDrill(), natsgrant.AuditDrillInbox, nil},
 		{"audit-drill-control", natsgrant.AuditDrillControl(), natsgrant.AuditDrillControlInbox, nil},
@@ -1098,12 +1100,13 @@ func TestNamesSystemSubject(t *testing.T) {
 	for name, grant := range grants {
 		require.NotEmpty(t, slices.Concat(grant.Publish, grant.Subscribe), name)
 		want := map[string][]string{
-			"HoldCensus()":    {"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.PING.JSZ", "$SYS.REQ.SERVER.*.KICK"},
-			"ConnectionCut()": {"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.*.KICK"},
-			"RoleService()":   {"$SYS.REQ.USER.INFO"},
-			"RoleStorage()":   {"$SYS.REQ.USER.INFO"},
-			"CatchupAnswer()": {"$SYS.REQ.USER.INFO"},
-			"Fanout()":        {"$SYS.REQ.USER.INFO"},
+			"HoldCensus()":     {"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.PING.JSZ", "$SYS.REQ.SERVER.*.KICK"},
+			"ConnectionCut()":  {"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.*.KICK"},
+			"RoleMoveCensus()": {"$SYS.REQ.SERVER.PING.CONNZ"},
+			"RoleService()":    {"$SYS.REQ.USER.INFO"},
+			"RoleStorage()":    {"$SYS.REQ.USER.INFO"},
+			"CatchupAnswer()":  {"$SYS.REQ.USER.INFO"},
+			"Fanout()":         {"$SYS.REQ.USER.INFO"},
 		}[name]
 		var system []string
 		for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
@@ -1113,7 +1116,7 @@ func TestNamesSystemSubject(t *testing.T) {
 		}
 		require.Equal(t, want, system, name)
 		_, found := natsgrant.NamesSystemSubject(grant)
-		require.Equal(t, name == "HoldCensus()" || name == "ConnectionCut()", found, name)
+		require.Equal(t, name == "HoldCensus()" || name == "ConnectionCut()" || name == "RoleMoveCensus()", found, name)
 	}
 	require.Equal(t, []string{natsgrant.HoldCensusInbox + ".>"}, grants["HoldCensus()"].Subscribe)
 	for name, widened := range map[string]natsgrant.Permissions{"RoleStorage()": natsgrant.RoleStorage(), "CatchupAnswer()": natsgrant.CatchupAnswer(), "Fanout()": natsgrant.Fanout()} {
