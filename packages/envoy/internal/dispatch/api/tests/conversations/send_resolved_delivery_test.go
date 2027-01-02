@@ -443,8 +443,8 @@ func TestADeliveryTheListenerRefusesForItsSizeReachesItsSessionWithoutItsPayload
 			outcome := api.ServerSendResolvedDeliveryForTest(s, context.Background(), d)
 			return conversations.SendOutcomeFailureForTest(&outcome)
 		}},
-		{name: "a question to the writer of an ask", path: "/v1/messages/send", wantKey: "definition:q1", send: func(s *api.ServerForTest) string {
-			err := graphkit.ServerSendSystemFrameForTest(s.Server, context.Background(), graphkit.SideQuestionFrameForTest("q1", "s1", strings.Repeat("a", 2*model.StandInFieldBytes)))
+		{name: "a question to the writer of an ask", path: "/v1/messages/send/routine-v1", wantKey: "definition:q1", send: func(s *api.ServerForTest) string {
+			_, err := graphkit.ServerSendSystemFrameForTest(s.Server, context.Background(), graphkit.SideQuestionFrameForTest("q1", "s1", strings.Repeat("a", 2*model.StandInFieldBytes)))
 			if err != nil {
 				return err.Error()
 			}

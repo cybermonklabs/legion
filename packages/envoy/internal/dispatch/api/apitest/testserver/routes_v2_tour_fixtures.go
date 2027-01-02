@@ -447,7 +447,10 @@ func TourDeliveryListener(t *testing.T, upstream string, moveRegistrations *sync
 			core.WriteJSON(w, http.StatusOK, registration)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			apitest.WriteSessionRecord(t, w, recipients, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+		case r.Method == http.MethodPost && (r.URL.Path == "/v1/messages/send" || r.URL.Path == "/v1/messages/send/routine-v1"):
+			if r.URL.Path == "/v1/messages/send/routine-v1" {
+				w.Header().Set("Envoy-Routine-Delivery", "1")
+			}
 			var sent struct {
 				TargetSession string `json:"target_session"`
 			}

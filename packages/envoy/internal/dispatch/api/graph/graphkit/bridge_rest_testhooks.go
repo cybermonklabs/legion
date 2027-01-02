@@ -32,7 +32,7 @@ type ReasoningEndForTest = ReasoningEnd
 
 const DefinitionClaimWaitForTest = definitionClaimWait
 
-const SettleSentSideQuestionSQLForTest = settleSentSideQuestionSQL
+var SettleSentSideQuestionSQLForTest = settleSentSideQuestionSQL
 
 const SettleUnsentSideQuestionSetForTest = SettleUnsentSideQuestionSet
 

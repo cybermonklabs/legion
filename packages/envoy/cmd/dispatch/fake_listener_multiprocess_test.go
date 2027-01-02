@@ -219,7 +219,11 @@ func (f *fakeListener) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	sending := r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send"
+	routine := r.URL.Path == "/v1/messages/send/routine-v1"
+	if routine {
+		w.Header().Set("Envoy-Routine-Delivery", "1")
+	}
+	sending := r.Method == http.MethodPost && (r.URL.Path == "/v1/messages/send" || routine)
 	var send struct {
 		TargetSession  string `json:"target_session"`
 		IdempotencyKey string `json:"idempotency_key"`

@@ -48,7 +48,7 @@ func (s *Server) definitionQuestionOf(ctx context.Context, id string) (*definiti
 	var asked definitionQuestion
 	err := s.Deps.Store.Pool.QueryRow(ctx, `
 		select coalesce(writer, ''), coalesce(agent_question, ''), coalesce(agent_answer, ''),
-			created_at + $2::interval > now()
+			coalesce(side_question_sent_at, created_at) + $2::interval > now()
 		from definitions where id = $1::uuid`, id, conversationkit.IntervalOf(core.SideQuestionWait)).Scan(&asked.writer, &asked.question, &asked.answer, &asked.open)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

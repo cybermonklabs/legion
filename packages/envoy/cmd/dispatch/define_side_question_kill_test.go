@@ -44,7 +44,8 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/"+writer:
 			_, _ = fmt.Fprintf(w, `{"session_id":%q,"state":"live","machine_id":"m1","host":"m1","capabilities":["btw","steer"],"roles":[]}`, writer)
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send/routine-v1":
+			w.Header().Set("Envoy-Routine-Delivery", "1")
 			if !answer.Load() {
 				select {
 				case held <- struct{}{}:
@@ -144,14 +145,14 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	type definitionRow struct {
 		id, writer, question string
 		createdAt            time.Time
-		claimedAt            *time.Time
+		claimedAt, sentAt    *time.Time
 	}
 	ctx := testwait.Context(t)
 	readRow := func() (definitionRow, error) {
 		var row definitionRow
 		err := database.Pool.QueryRow(ctx, `
-			select id::text, coalesce(writer, ''), coalesce(agent_question, ''), created_at, side_question_claimed_at
-			from definitions where ask_id = $1::uuid`, ask.ID).Scan(&row.id, &row.writer, &row.question, &row.createdAt, &row.claimedAt)
+			select id::text, coalesce(writer, ''), coalesce(agent_question, ''), created_at, side_question_claimed_at, side_question_sent_at
+			from definitions where ask_id = $1::uuid`, ask.ID).Scan(&row.id, &row.writer, &row.question, &row.createdAt, &row.claimedAt, &row.sentAt)
 		return row, err
 	}
 	type beforeKill struct {
@@ -259,6 +260,9 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	decodeErr := json.Unmarshal(read.body, &defined)
 	row, rowErr := readRow()
 	until := committed.createdAt.Add(sideQuestionWait)
+	if row.sentAt != nil {
+		until = row.sentAt.Add(sideQuestionWait)
+	}
 	wantState := "waiting"
 	if !qualifying.Before(until) {
 		wantState = "unanswered"
@@ -269,14 +273,8 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 		received[0].session == writer && received[0].id == committed.id && received[0].mode == "btw" && received[0].body == committed.question &&
 		defined.Agent.State == wantState && defined.Agent.Session == writer && defined.Agent.Question == committed.question &&
 		row.writer == writer && row.question == committed.question
-	cleared := readable && !qualifying.Before(until) && len(received) == 0 && row.writer == "" && row.question == "" &&
-		defined.Agent.State == "none" && defined.Agent.Session == "" && defined.Agent.Question == ""
-	branch := "sent"
-	if cleared {
-		branch = "cleared"
-	}
-	if !sent && !cleared {
-		t.Fatalf("the successor neither sent the side question once nor cleared it after its wait: frames=%+v; GET=%s decoded=%+v request_error=%v decode_error=%v; row=%+v row_error=%v; created_at=%s successor_healthy=%s qualifying_due=%s wait_until=%s",
+	if !sent {
+		t.Fatalf("the successor did not send the side question once, with the wait read from its late send: frames=%+v; GET=%s decoded=%+v request_error=%v decode_error=%v; row=%+v row_error=%v; created_at=%s successor_healthy=%s qualifying_due=%s wait_until=%s",
 			received, read, defined, readErr, decodeErr, row, rowErr,
 			committed.createdAt.Format(time.RFC3339Nano), healthyAt.Format(time.RFC3339Nano), qualifying.Format(time.RFC3339Nano), until.Format(time.RFC3339Nano))
 	}
@@ -299,6 +297,6 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	if n := len(stand.Requests()); n != 1 {
 		t.Fatalf("the successor made %d model calls, want one", n)
 	}
-	t.Logf("the successor's side question was %s: created_at=%s successor_healthy=%s qualifying_due=%s wait_until=%s",
-		branch, committed.createdAt.Format(time.RFC3339Nano), healthyAt.Format(time.RFC3339Nano), qualifying.Format(time.RFC3339Nano), until.Format(time.RFC3339Nano))
+	t.Logf("the successor sent the side question: created_at=%s successor_healthy=%s qualifying_due=%s wait_until=%s",
+		committed.createdAt.Format(time.RFC3339Nano), healthyAt.Format(time.RFC3339Nano), qualifying.Format(time.RFC3339Nano), until.Format(time.RFC3339Nano))
 }

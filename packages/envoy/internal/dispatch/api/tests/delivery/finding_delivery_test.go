@@ -48,7 +48,10 @@ func TestAFindingGoesOutOnlyWhileItsFixIsHeldAndItsBoundHasNotPassed(t *testing.
 			var sent []string
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
-				case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+				case r.Method == http.MethodPost && (r.URL.Path == "/v1/messages/send" || r.URL.Path == "/v1/messages/send/routine-v1"):
+					if r.URL.Path == "/v1/messages/send/routine-v1" {
+						w.Header().Set("Envoy-Routine-Delivery", "1")
+					}
 					var send listenerwire.SendRequest
 					if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
 						t.Errorf("decode a send: %v", err)

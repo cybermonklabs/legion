@@ -52,7 +52,10 @@ func NewQueueingListener(t *testing.T, sessions map[string]FakeSession) *queuein
 			listener.writeSessions(w)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			listener.writeRegistry(w, r)
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+		case r.Method == http.MethodPost && (r.URL.Path == "/v1/messages/send" || r.URL.Path == "/v1/messages/send/routine-v1"):
+			if r.URL.Path == "/v1/messages/send/routine-v1" {
+				w.Header().Set("Envoy-Routine-Delivery", "1")
+			}
 			listener.writeSend(t, w, r)
 		default:
 			w.WriteHeader(http.StatusNotFound)

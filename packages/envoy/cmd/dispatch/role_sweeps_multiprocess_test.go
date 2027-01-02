@@ -48,7 +48,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	firstArrival := make(map[string]time.Time)
 	frames := make(map[string]int)
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
+		if r.Method == http.MethodPost && (r.URL.Path == "/v1/messages/send" || r.URL.Path == "/v1/messages/send/routine-v1") {
 			at := time.Now()
 			body, err := io.ReadAll(r.Body)
 			if err != nil {

@@ -53,6 +53,9 @@ func (s *Server) SettleOwedDeliveries(ctx context.Context) error {
 	}
 	defer s.Detached.Done()
 	questions := &graph.Server{Server: s.Server}
+	if err := core.RunSweep(ctx, "side questions owed again", func() error { return questions.OweSideQuestionsAgain(ctx) }); err != nil {
+		return err
+	}
 	if err := core.RunSweep(ctx, "lapsed side questions", func() error { return questions.SettleLapsedSideQuestions(ctx) }); err != nil {
 		return err
 	}

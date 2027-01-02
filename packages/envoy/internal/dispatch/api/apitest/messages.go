@@ -58,7 +58,10 @@ func SessionListenerHandler(t *testing.T, live *bool, sent *[]map[string]any) ht
 				return
 			}
 			_, _ = w.Write([]byte(`[{"session_id":"s1","title":"planner","dir":"/w/legion","machine_id":"m1","roles":[],"capabilities":["aside","btw","steer"],"last_seen":42}]`))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+		case r.Method == http.MethodPost && (r.URL.Path == "/v1/messages/send" || r.URL.Path == "/v1/messages/send/routine-v1"):
+			if r.URL.Path == "/v1/messages/send/routine-v1" {
+				w.Header().Set("Envoy-Routine-Delivery", "1")
+			}
 			var request map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 				t.Errorf("decode listener send: %v", err)

@@ -339,7 +339,10 @@ func TestDefinitionSideQuestionRetriesAfterControllerDeliveryActivates(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			var refused, delivered atomic.Int32
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
+				if r.URL.Path == routineSendRoute {
+					w.Header().Set(routineDeliveryHeader, "1")
+				}
+				if r.Method != http.MethodPost || r.URL.Path != routineSendRoute {
 					http.NotFound(w, r)
 					return
 				}

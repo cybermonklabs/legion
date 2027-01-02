@@ -246,10 +246,10 @@ func (c *Client) roundTrip(request *http.Request) (*http.Response, error) {
 	parent := request.Context()
 	ctx, cancel := c.callDeadline.WithTimeout(c.clock, parent, c.window)
 	client := c.httpClient
-	if strings.HasSuffix(request.URL.Path, searchSendRoute) {
-		searchClient := *client
-		searchClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		client = &searchClient
+	if strings.HasSuffix(request.URL.Path, searchSendRoute) || routineDeliveryRoute(request.URL.Path) {
+		unredirected := *client
+		unredirected.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &unredirected
 	}
 	response, err := client.Do(request.WithContext(ctx))
 	if err != nil {

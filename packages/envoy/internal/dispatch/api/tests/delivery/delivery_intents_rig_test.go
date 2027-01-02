@@ -67,7 +67,7 @@ type listenerRequest struct {
 }
 
 func isListenerSendPath(path string) bool {
-	return path == "/v1/messages/send" || path == "/v1/messages/send/search-v1"
+	return path == "/v1/messages/send" || path == "/v1/messages/send/search-v1" || path == "/v1/messages/send/routine-v1"
 }
 
 func (r listenerRequest) String() string {

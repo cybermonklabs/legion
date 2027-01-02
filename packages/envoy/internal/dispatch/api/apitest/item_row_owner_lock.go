@@ -145,7 +145,10 @@ func RecordingSessionListener(t *testing.T, capabilities ...string) (listener *h
 			WriteSessionRecord(t, w, sessions, "s1")
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+		case r.Method == http.MethodPost && (r.URL.Path == "/v1/messages/send" || r.URL.Path == "/v1/messages/send/routine-v1"):
+			if r.URL.Path == "/v1/messages/send/routine-v1" {
+				w.Header().Set("Envoy-Routine-Delivery", "1")
+			}
 			var send struct {
 				Message string `json:"message"`
 				Payload string `json:"payload"`

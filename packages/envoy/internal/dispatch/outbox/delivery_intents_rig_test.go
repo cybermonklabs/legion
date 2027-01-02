@@ -784,7 +784,13 @@ func newStandInListenerWithRefusal(
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send/search-v1":
 			w.Header().Set("Envoy-Search-Send", "1")
 			l.writeSend(t, w, r)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send/routine-v1":
+			w.Header().Set("Envoy-Routine-Delivery", "1")
+			l.writeSend(t, w, r)
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish":
+			l.writePublish(t, w, r)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish/routine-v1":
+			w.Header().Set("Envoy-Routine-Delivery", "1")
 			l.writePublish(t, w, r)
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -926,6 +932,11 @@ func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http
 	if r.URL.Path == "/v1/messages/send/search-v1" &&
 		(!send.SearchIntake || send.ControllerDelivery != contracts.ControllerDeliverySearch) {
 		t.Errorf("the versioned Search route received a send with a different class")
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if r.URL.Path == "/v1/messages/send/routine-v1" && send.ControllerDelivery != contracts.ControllerDeliveryRoutine {
+		t.Errorf("the routine route received a send with class %q", send.ControllerDelivery)
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}

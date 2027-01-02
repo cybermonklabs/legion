@@ -104,7 +104,7 @@ func newHoldingListener(t *testing.T) *holdingListener {
 	release, releaseOnce := apitest.HeldUntilReleased(t)
 	listener := &holdingListener{started: make(chan string, 16), release: releaseOnce, held: map[string]int{}}
 	server, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions, func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
+		if r.Method != http.MethodPost || (r.URL.Path != "/v1/messages/send" && r.URL.Path != "/v1/messages/send/routine-v1") {
 			return false
 		}
 		data, err := io.ReadAll(r.Body)
@@ -1423,7 +1423,7 @@ func stallingSweepListener(t *testing.T) (*httptest.Server, *apitest.BroadcastLi
 	release, letGo := apitest.HeldUntilReleased(t)
 	started := make(chan struct{}, graph.DeliverySweepWorkersForTest)
 	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions, func(_ http.ResponseWriter, r *http.Request) bool {
-		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
+		if r.Method == http.MethodPost && (r.URL.Path == "/v1/messages/send" || r.URL.Path == "/v1/messages/send/routine-v1") {
 			select {
 			case started <- struct{}{}:
 			default:

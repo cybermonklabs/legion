@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -40,14 +41,22 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the definition's id, with no message row and no event; its answer comes within 60 s to POST " +
 			"/api/v2/messages/{id}/replies and GET /definitions/{id} reads it in agent {state: none, waiting, answered or " +
 			"unanswered, session?, question?, answer?, answered_at?, until?}. The definition's transaction records " +
-			"the side question as owed in question_owed (migration 20261208152428_definition_question_owed). " +
-			"If a process stops before sending, the delivery sweep sends the owed question once under the " +
-			"definition's key, while the answer's wait lasts and once the question is older than the listener call's " +
+			"the side question as owed in question_owed (migration 20261208152428_definition_question_owed) and keeps a " +
+			"copy of its writer and question until a send settles it. " +
+			"If a process stops before a send returns, the delivery sweep sends the owed question under the " +
+			"definition's key once the question is older than the listener call's " +
 			fmt.Sprintf("%d-second window. ", core.WholeDurationUnits(dispatchenvoy.CallWindow, time.Second)) +
-			"A successful send's settlement, by Define or the sweep, clears the owed mark and keeps the writer " +
-			"and question. A sent question reads unanswered once that wait has passed with no answer. The first delivery " +
-			"sweep pass after the wait clears a side question still owed with no answer, so the definition " +
-			"then reads agent.state none. The definition changes nothing in the record, " +
+			"Such a question, and one the writer's listener could not take (no routine route, a gateway's answer without " +
+			"the routine header, or no answer to the connection), stays owed, and the sweep sends it until " +
+			fmt.Sprintf("%d hours after the definition's creation, ", core.WholeDurationUnits(model.IntentMaxRetryAge, time.Hour)) +
+			"the intent day; once its wait has passed, its answer's wait runs from the send that reached the listener, and " +
+			"until reads the intent day's end while it is owed. A question that a release before this one settled unsent " +
+			"within that day is sent again, to the writer and with the question the copy kept. A successful send's " +
+			"settlement, by Define or the sweep, clears the owed mark and the copy and keeps the writer and question; any " +
+			"other failed send settles it unsent at once. A sent question reads unanswered once that wait has passed with " +
+			"no answer. The first delivery sweep pass after the wait, or after the intent day for a question no send has " +
+			"settled, clears a side question still owed with no answer, so the definition then reads agent.state none. The " +
+			"definition changes nothing in the record, " +
 			"appends no event, is kept for the caller alone, and is recorded as the caller's question about those words (GET " +
 			"/words). It needs the person scope; with no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*) " +
 			"it is 503 DEFINE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED: a deployment serves no " +

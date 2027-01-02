@@ -17,6 +17,10 @@ During a swap from Dispatch 59.3.0, preserve pending sends under their original 
 The released worker stops scheduling retries when its next delay would cross 24 hours from the intent's creation, so compare the remaining cutover time to the age of the oldest affected intent.
 New Search writers send to `/v1/messages/send/search-v1` with `search_intake: true`.
 A listener that lacks this route leaves the Search intent pending. The writer will not resend it to `/v1/messages/send`.
+New writers send routine copies to `/v1/messages/send/routine-v1` and routine role publishes to `/v1/messages/publish/routine-v1`.
+Replace the listeners with ones that serve these routes before the writer.
+The writer will not resend a routine copy to `/v1/messages/send` or `/v1/messages/publish`.
+While no listener serves these routes, routine copies fail as controller delivery unavailable and are retried, and side questions stay owed.
 
 New deliberate publications place `dispatch_deliberate: true` on the broker envelope and leave `controller_delivery` absent.
 Readers that ignore the new field see the same unguarded wire shape they saw before.

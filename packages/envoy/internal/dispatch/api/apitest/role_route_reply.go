@@ -118,7 +118,10 @@ func (l *RoleRouteListener) Serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(rows)
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/interests/":
 		_, _ = w.Write([]byte(`[]`))
-	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+	case r.Method == http.MethodPost && (r.URL.Path == "/v1/messages/send" || r.URL.Path == "/v1/messages/send/routine-v1"):
+		if r.URL.Path == "/v1/messages/send/routine-v1" {
+			w.Header().Set("Envoy-Routine-Delivery", "1")
+		}
 		var input struct {
 			TargetSession  string `json:"target_session"`
 			IdempotencyKey string `json:"idempotency_key"`

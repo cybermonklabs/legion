@@ -220,7 +220,8 @@ var ErrStoreUnconfirmed = errors.New("envoy listener could not confirm the send 
 // ErrSearchIntakeController means the broker guard refused a Search intake send before storage.
 var ErrSearchIntakeController = errors.New("the recipient holds or is taking a controller role")
 
-// ErrControllerDeliveryUnavailable reports that the listener refused an automatic send before publication.
+// ErrControllerDeliveryUnavailable reports that the listener refused an automatic send before publication,
+// or that no listener serving the routine route answered a routine send or publish (Send, PublishToRole).
 var ErrControllerDeliveryUnavailable = errors.New("controller delivery authority is unavailable")
 
 type controllerDeliveryUnavailableError struct{ error }

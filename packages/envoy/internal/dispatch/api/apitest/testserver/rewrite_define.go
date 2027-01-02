@@ -67,7 +67,8 @@ func NewRewriteListener(t *testing.T, capabilities ...string) (string, *apitest.
 				"session_id": apitest.AskWriter, "state": state, "machine_id": "m1", "host": "m1",
 				"capabilities": listener.Capabilities, "roles": []string{},
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+		case r.Method == http.MethodPost && (r.URL.Path == "/v1/messages/send" || r.URL.Path == "/v1/messages/send/routine-v1"):
+			w.Header().Set("Envoy-Routine-Delivery", "1")
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			listener.Mu.Lock()

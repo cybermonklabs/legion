@@ -23,7 +23,10 @@ func PartyListener(t *testing.T) (*httptest.Server, func() []map[string]any) {
 			_, _ = w.Write([]byte("[" + session + "]"))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/reviewer":
 			_, _ = w.Write([]byte(`{"role":"reviewer","holder":"s1","title":"planner","capabilities":["aside","btw","steer"]}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+		case r.Method == http.MethodPost && (r.URL.Path == "/v1/messages/send" || r.URL.Path == "/v1/messages/send/routine-v1"):
+			if r.URL.Path == "/v1/messages/send/routine-v1" {
+				w.Header().Set("Envoy-Routine-Delivery", "1")
+			}
 			var input map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 				t.Errorf("decode send: %v", err)

@@ -129,9 +129,9 @@ func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request, recove
 	var created time.Time
 	if err := tx.QueryRow(ctx, `
 		insert into definitions (id, person, ask_id, artifact_id, version, project, words, inputs,
-			writer, agent_question, question_owed, started_at, heartbeat_at, attempts)
+			writer, agent_question, question_owed, side_question_writer, side_question_text, started_at, heartbeat_at, attempts)
 		values ($1, $2, $3, $4, $5, nullif($6, ''), $7, $8,
-			nullif($9, ''), nullif($10, ''), $9 <> '', $11, now(), 1)
+			nullif($9, ''), nullif($10, ''), $9 <> '', nullif($9, ''), nullif($10, ''), $11, now(), 1)
 		returning created_at`,
 		id, person.ID, where.AskID, where.ArtifactID, where.Version, where.Project, words, inputs,
 		writer, question, started).Scan(&created); err != nil {

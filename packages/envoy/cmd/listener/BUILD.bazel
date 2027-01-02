@@ -1814,6 +1814,7 @@ go_test(
         "roles_from_claims_test.go",
         "roll_window_topic_hooks_test.go",
         "roll_window_topic_test.go",
+        "routine_route_test.go",
         "row_reads_test.go",
         "self_health_rebuild_read_shutdown_test.go",
         "self_health_replaced_test.go",

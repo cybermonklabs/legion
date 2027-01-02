@@ -71,9 +71,21 @@ type DefinitionRead struct {
 	CreatedAt   time.Time                      `json:"created_at"`
 }
 
-const DefinitionColumns = `id::text, person, ask_id::text, artifact_id::text, version, words, inputs, definitions,
+var sideQuestionIntentDay = "interval '" + conversationkit.IntervalOf(model.IntentMaxRetryAge) + "'"
+
+var sideQuestionWaitEnd = `case when side_question_sent_at is not null then side_question_sent_at + $2::interval
+		when (question_owed or side_question_claimed_at is not null) and (side_question_unavailable_at is not null or
+			(side_question_writer is not null and created_at + $2::interval <= now()))
+			then created_at + ` + sideQuestionIntentDay + `
+		else created_at + $2::interval end`
+
+// DefinitionColumns are the columns ScanDefinition reads, given SideQuestionWait as $2. The side question's wait
+// ends SideQuestionWait after its creation, or after its send where that send came after the wait or after a send
+// failed for want of the routine route; while a question that no send has settled is still owed past its wait,
+// it ends when its intent day does.
+var DefinitionColumns = `id::text, person, ask_id::text, artifact_id::text, version, words, inputs, definitions,
 	coalesce(failure, ''), calls, coalesce(writer, ''), coalesce(agent_question, ''), coalesce(agent_answer, ''),
-	agent_answered_at, created_at, created_at + $2::interval, created_at + $2::interval > now(),
+	agent_answered_at, created_at, ` + sideQuestionWaitEnd + `, (` + sideQuestionWaitEnd + `) > now(),
 	(attempts is not null and finished_at is null)`
 
 func ScanDefinition(row pgx.Row, after ...any) (DefinitionRead, error) {
@@ -227,6 +239,29 @@ const SideQuestionClaimBound = 2 * dispatchenvoy.CallWindow
 const SideQuestionClaimable = `(question_owed or
 	(side_question_claimed_at is not null and side_question_claimed_at + $3::interval <= now()))`
 
+// SideQuestionSendable holds while a side question may still be sent: until wait, SideQuestionWait as an SQL
+// interval, after the definition's creation, or, while the definition keeps the copy of its writer and question
+// that no send has settled, until the intent day (model.IntentMaxRetryAge) after it ends.
+func SideQuestionSendable(wait string) string {
+	return `created_at + case when side_question_writer is null then ` + wait + ` else ` + sideQuestionIntentDay + ` end > now()`
+}
+
+// SideQuestionUnavailableEnded holds for a side question whose definition keeps no copy of its writer and
+// question, because a send settled it or an older release wrote it, or whose intent day has ended.
+var SideQuestionUnavailableEnded = `(side_question_writer is null or created_at + ` + sideQuestionIntentDay + ` <= now())`
+
+const sideQuestionSettledByAnOlderRelease = `(side_question_writer is not null and side_question_sent_at is null
+	and not question_owed and side_question_claimed_at is null and writer is null and agent_question is null)`
+
+// OweSideQuestionsAgainSQL owes again each side question that an older release's sweep settled unsent within its
+// intent day before any send of it returned a result that settles it, with the writer and question that release
+// cleared, and returns their ids.
+var OweSideQuestionsAgainSQL = `update definitions set question_owed = true,
+		writer = side_question_writer, agent_question = side_question_text
+	where agent_answer is null and ` + sideQuestionSettledByAnOlderRelease + `
+	  and created_at + ` + sideQuestionIntentDay + ` > now()
+	returning id::text`
+
 type SideQuestionClaim struct {
 	id, writer, question string
 	at                   time.Time
@@ -237,9 +272,10 @@ func (s *Server) ClaimSideQuestion(ctx context.Context, id string) (SideQuestion
 	claim := SideQuestionClaim{id: id}
 	err := s.Deps.Store.Pool.QueryRow(ctx, `
 		with `+access.HiddenProjectsCTE+`, `+access.LimitedPeopleCTE+`
-		update definitions set question_owed = false, side_question_claimed_at = clock_timestamp()
-		where id = $1::uuid and agent_answer is null and created_at + $2::interval > now()
-		  and `+SideQuestionClaimable+`
+		update definitions set question_owed = false, side_question_claimed_at = clock_timestamp(),
+			writer = coalesce(writer, side_question_writer), agent_question = coalesce(agent_question, side_question_text)
+		where id = $1::uuid and agent_answer is null and `+SideQuestionSendable("$2::interval")+`
+		  and (`+SideQuestionClaimable+` or `+sideQuestionSettledByAnOlderRelease+`)
 		returning coalesce(writer, ''), coalesce(agent_question, ''), side_question_claimed_at,
 		  `+access.ProtectedProjectsSQL("definitions.subject_project", "definitions.owner", "definitions.target_project_keys", "definitions.copied_project_keys")+`,
 		  `+access.LoginProjectsSQL("array[public.user_threads_login(definitions.person)]", "definitions.subject_project"),
@@ -256,9 +292,13 @@ func (s *Server) ClaimSideQuestion(ctx context.Context, id string) (SideQuestion
 
 const SettleUnsentSideQuestionSet = `question_owed = false, side_question_claimed_at = null,
 			writer = case when agent_answer is null then null else writer end,
-			agent_question = case when agent_answer is null then null else agent_question end`
+			agent_question = case when agent_answer is null then null else agent_question end,
+			side_question_unavailable_at = null, side_question_writer = null, side_question_text = null`
 
-const settleSentSideQuestionSQL = `update definitions set side_question_claimed_at = null
+var settleSentSideQuestionSQL = `update definitions set side_question_claimed_at = null,
+		side_question_sent_at = case when side_question_unavailable_at is not null or
+			(side_question_writer is not null and created_at + interval '` + conversationkit.IntervalOf(core.SideQuestionWait) + `' <= now()) then now() end,
+		side_question_writer = null, side_question_text = null
 	where id = $1::uuid and side_question_claimed_at = $2`
 
 func (s *Server) SettleSideQuestion(claim SideQuestionClaim, sent bool) error {
@@ -277,7 +317,9 @@ func (s *Server) leaveSideQuestionOwed(claim SideQuestionClaim) error {
 	ctx, cancel := context.WithTimeout(conversationkit.Of(s.Server).PostContext(), dispatchenvoy.CallWindow)
 	defer cancel()
 	_, err := s.Deps.Store.Pool.Exec(ctx, `
-		update definitions set question_owed = true, side_question_claimed_at = null
+		update definitions set question_owed = true, side_question_claimed_at = null,
+			side_question_unavailable_at = coalesce(side_question_unavailable_at, now()),
+			side_question_writer = writer, side_question_text = agent_question
 		where id = $1::uuid and side_question_claimed_at = $2`, claim.id, claim.at)
 	return err
 }
@@ -297,9 +339,15 @@ func (s *Server) ResumeSideQuestion(ctx, sending context.Context, id string) err
 	}
 	frame := sideQuestionFrame(id, claim.writer, claim.question)
 	frame.protected = claim.protected
-	err = s.sendSystemFrame(send, frame)
+	sent, err := s.sendSystemFrame(send, frame)
 	if err != nil {
 		slog.Warn("dispatch: send a definition's side question", append([]any{"definition", id, "session", claim.writer}, apirefusal.LogFields(err)...)...)
+	} else {
+		answer := "delivered"
+		if sent.Kept {
+			answer = "kept"
+		}
+		slog.Info("dispatch: sent a definition's side question", "definition", id, "session", cmp.Or(sent.Recipient, claim.writer), "answer", answer)
 	}
 	if errors.Is(err, dispatchenvoy.ErrControllerDeliveryUnavailable) {
 		if err := s.leaveSideQuestionOwed(claim); err != nil {
@@ -319,9 +367,9 @@ type systemFrame struct {
 	protected                   access.ProtectedProjects
 }
 
-func (s *Server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
+func (s *Server) sendSystemFrame(ctx context.Context, frame systemFrame) (dispatchenvoy.SendResult, error) {
 	if s.Deps.Envoy == nil || frame.writer == "" {
-		return errors.New("no listener reaches the writer session")
+		return dispatchenvoy.SendResult{}, errors.New("no listener reaches the writer session")
 	}
 	target := "session:" + frame.writer
 	message := model.Message{
@@ -334,18 +382,17 @@ func (s *Server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		Delivery: model.FrameDelivery{Attempt: 1, Mode: frame.mode},
 	})
 	if err != nil {
-		return fmt.Errorf("encode the frame: %w", err)
+		return dispatchenvoy.SendResult{}, fmt.Errorf("encode the frame: %w", err)
 	}
 	if encoded, err = core.WithProtectedProjects(encoded, frame.protected); err != nil {
-		return err
+		return dispatchenvoy.SendResult{}, err
 	}
 	carried, _ := model.EventBody(frame.body)
-	_, err = s.Deps.Envoy.Send(ctx, dispatchenvoy.SendInput{
+	return s.Deps.Envoy.Send(ctx, dispatchenvoy.SendInput{
 		TargetSession: frame.writer, Message: carried, Payload: encoded, IdempotencyKey: frame.key,
 		ExpectsReply: frame.expects, ControllerDelivery: contracts.ControllerDeliveryRoutine,
 		GuardAutomaticDelivery: s.Deps.ControllerDeliveryGate,
 	})
-	return err
 }
 
 func lineFeedDefinitions(definitions []reviewer.Definition) {

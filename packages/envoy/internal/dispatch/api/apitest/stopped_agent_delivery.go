@@ -83,7 +83,10 @@ func NewStoppedAgentListener(t *testing.T) *stoppedAgentListener {
 			listener.says(refusal, "answering")
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(refusal)
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+		case r.Method == http.MethodPost && (r.URL.Path == "/v1/messages/send" || r.URL.Path == "/v1/messages/send/routine-v1"):
+			if r.URL.Path == "/v1/messages/send/routine-v1" {
+				w.Header().Set("Envoy-Routine-Delivery", "1")
+			}
 			var input struct {
 				TargetSession string `json:"target_session"`
 			}
@@ -112,7 +115,10 @@ func NewStoppedAgentListener(t *testing.T) *stoppedAgentListener {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"event_id": "handed-off-" + strconv.Itoa(count), "recipient": input.TargetSession,
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish":
+		case r.Method == http.MethodPost && (r.URL.Path == "/v1/messages/publish" || r.URL.Path == "/v1/messages/publish/routine-v1"):
+			if r.URL.Path == "/v1/messages/publish/routine-v1" {
+				w.Header().Set("Envoy-Routine-Delivery", "1")
+			}
 			var input map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 				t.Errorf("decode listener publish: %v", err)

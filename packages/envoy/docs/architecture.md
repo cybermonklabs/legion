@@ -761,7 +761,7 @@ and otherwise names the bus's answer as a `/v1` route names it (`webhook.failure
 | `role_pass_unavailable` | 503 | A role send that the role service handed over to a listener that takes none now, because the NATS connection that it took this one on has ended or because the NATS server asks its clients for no credential; nothing was sent |
 | `relay_sockets_full` | 503 | A relay socket past the replica's cap |
 | `body_budget_full` | 503 | A webhook delivery whose body found no room in the webhook body budget within the route's wait for room |
-| `controller_delivery_class_required` | 503 | A send or role publish of Dispatch's that names no controller delivery class, with `Retry-After: 1`; nothing was published, and a Dispatch that reads no code retries it as an outage |
+| `controller_delivery_class_required` | 503 | A send or role publish of Dispatch's, on the old or the routine route, that names no controller delivery class, with `Retry-After: 1` and `controller_delivery` in `expected`; nothing was published, Dispatch's outbox sends the copy again, and a Dispatch that reads no code retries it as an outage |
 | `check_wait_unavailable` | 503 | `GET /v1/github/checks/wait` could not set its write deadline, check the caller's authorization, establish the current CI attempt, or make, read or keep its check subscription, and returned no settlement |
 | `holder_condition_failed` | 409 | `POST /v1/roles/set-if-holder` found the role held by another session the caller may see |
 | `role_not_kept` | 404 | A role send with no `source_session` found no live holder, and nothing was kept |

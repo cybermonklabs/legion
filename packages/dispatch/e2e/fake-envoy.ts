@@ -386,8 +386,19 @@ const server = Bun.serve({
       return Response.json(answered);
     }
     const searchSend = url.pathname === "/v1/messages/send/search-v1";
-    if (searchSend || (request.method === "POST" && url.pathname === "/v1/messages/send")) {
-      const headers = new Headers(searchSend ? { "Envoy-Search-Send": "1" } : undefined);
+    const routineSend = url.pathname === "/v1/messages/send/routine-v1";
+    if (
+      searchSend ||
+      routineSend ||
+      (request.method === "POST" && url.pathname === "/v1/messages/send")
+    ) {
+      const headers = new Headers(
+        searchSend
+          ? { "Envoy-Search-Send": "1" }
+          : routineSend
+            ? { "Envoy-Routine-Delivery": "1" }
+            : undefined
+      );
       const answer = (body: unknown, status = 200) => Response.json(body, { headers, status });
       if (request.method !== "POST") return answer({ error: "method not allowed" }, 405);
 
@@ -404,6 +415,18 @@ const server = Bun.serve({
           {
             error:
               "the Search send route requires source dispatch, controller_delivery search, and search_intake true",
+          },
+          400
+        );
+      }
+      if (
+        routineSend &&
+        (message.source !== "dispatch" || message.controller_delivery !== "routine")
+      ) {
+        return answer(
+          {
+            error:
+              "the routine send route requires source dispatch and controller_delivery routine",
           },
           400
         );
@@ -459,40 +482,49 @@ const server = Bun.serve({
           : {}),
       });
     }
-    if (request.method === "POST" && url.pathname === "/v1/messages/publish") {
+    const routinePublish = url.pathname === "/v1/messages/publish/routine-v1";
+    if (request.method === "POST" && (routinePublish || url.pathname === "/v1/messages/publish")) {
+      const reply = (response: Response) => {
+        if (routinePublish) response.headers.set("Envoy-Routine-Delivery", "1");
+        return response;
+      };
       const published = (await request.json()) as PublishedMessage;
       state.publishes.push(published);
       const postRefusal = dispatchPostRefusal(published);
-      if (postRefusal !== undefined) return postRefusal;
+      if (postRefusal !== undefined) return reply(postRefusal);
       if (!published.topic.startsWith(ROLE_TOPIC_PREFIX)) {
-        return Response.json(
-          { error: `this fake listener publishes to role topics alone, not ${published.topic}` },
-          { status: 400 }
+        return reply(
+          Response.json(
+            { error: `this fake listener publishes to role topics alone, not ${published.topic}` },
+            { status: 400 }
+          )
         );
       }
       const role = roleOfTopic(published.topic);
       if (role instanceof Error) {
-        return Response.json({ error: role.message, expected: ["topic"] }, { status: 400 });
+        return reply(Response.json({ error: role.message, expected: ["topic"] }, { status: 400 }));
       }
       const eventID = `publish-${state.publishes.length}`;
       const holder = liveHolder(role);
       const holderState = holder === undefined ? undefined : stateOf(holder.session_id);
       if (holder !== undefined && holderState === "live") {
-        return Response.json({
-          event_id: eventID,
-          holder: holder.session_id,
-          holder_state: holderState,
-          topic: published.topic,
-        });
+        return reply(
+          Response.json({
+            event_id: eventID,
+            holder: holder.session_id,
+            holder_state: holderState,
+            topic: published.topic,
+          })
+        );
       }
       const answered = holder === undefined ? undefined : asAnswered(holder, Date.now());
       if (published.keep === false) {
-        return roleHolderRefusal(role, answered);
+        return reply(roleHolderRefusal(role, answered));
       }
       if (!published.source_session && published.dispatch_post === undefined) {
-        return noSourceSessionRefusal(role, answered);
+        return reply(noSourceSessionRefusal(role, answered));
       }
-      return keptAnswer(published, eventID, answered);
+      return reply(keptAnswer(published, eventID, answered));
     }
     if (request.method === "PUT" && url.pathname === "/__fixture/reset") {
       state = emptyState();

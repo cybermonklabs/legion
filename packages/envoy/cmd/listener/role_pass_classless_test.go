@@ -34,8 +34,8 @@ func observeCustodyAsks(t *testing.T, client *bus.Client) *atomic.Int64 {
 // rule cannot class is kept on the controller's lane, where the drain gives it to Dispatch's custody.
 // A copy for a role that is no controller goes to its live holder as a deliberate copy, as Envoy
 // delivered it before the class. None is answered 503, which the role service would retry until its
-// message ends. A live send of Dispatch's with no class is still answered 503, so that Dispatch's
-// outbox sends it again with a class.
+// message ends. A live send of Dispatch's with no class is still answered 503, with the code
+// listenerwire.CodeControllerDeliveryClassRequired, so that Dispatch's outbox sends it again with a class.
 func TestAClasslessEnvelopeOfDispatchsThatTheRoleServiceHandsOverTakesTheHistoricalRule(t *testing.T) {
 	t.Parallel()
 	t.Run("an event that the legacy rule classes is kept as routine", func(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptrace"
+	"strings"
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -98,10 +99,13 @@ func deliveryBody(source, text string, payload *string, key, urgency string, exp
 }
 
 const (
-	sendRoute                  = "/v1/messages/send"
-	searchSendRoute            = "/v1/messages/send/search-v1"
-	publishRoute               = "/v1/messages/publish"
-	searchSendCapabilityHeader = "Envoy-Search-Send"
+	sendRoute                       = "/v1/messages/send"
+	searchSendRoute                 = "/v1/messages/send/search-v1"
+	routineSendRoute                = "/v1/messages/send/routine-v1"
+	publishRoute                    = "/v1/messages/publish"
+	routinePublishRoute             = "/v1/messages/publish/routine-v1"
+	searchSendCapabilityHeader      = "Envoy-Search-Send"
+	routineDeliveryCapabilityHeader = "Envoy-Routine-Delivery"
 )
 
 const sendSource = "dispatch"
@@ -151,6 +155,13 @@ func (input SendInput) EnvelopeMessage() contracts.Message {
 // source dispatch from every other credential, and a send for a role made unmarked would not reach
 // the session that takes the role from the target.
 //
+// A routine send (contracts.ControllerDeliveryRoutine) goes to the listener's routine route
+// (routineSendRoute) alone, never to the send route, which a listener of an earlier release serves
+// without the delivery guard. It is ErrControllerDeliveryUnavailable, and ErrUnreachable, when
+// no listener that serves that route answered it: an answer without the route's capability header
+// that says the route is missing or that a gateway stood in for the listener
+// (unsupportedRoutineDelivery), or a transport failure (sendTransportError).
+//
 // A send that the listener refuses for its size (ErrTooLarge) goes out once more with the frame's
 // stand-in as its payload (model.StandInFrame), under the same key.
 func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) {
@@ -180,14 +191,18 @@ func (c *Client) send(ctx context.Context, input SendInput) (SendResult, error) 
 			input.TargetSession, input.IdempotencyKey, input.ControllerDelivery)
 	}
 	search := input.ControllerDelivery == contracts.ControllerDeliverySearch
-	automatic := search || input.ControllerDelivery == contracts.ControllerDeliveryRoutine
+	routine := input.ControllerDelivery == contracts.ControllerDeliveryRoutine
+	automatic := search || routine
 	if automatic {
 		body.Handoff = new(false)
 	}
 	guarded := automatic && input.GuardAutomaticDelivery
 	route := sendRoute
-	if search {
+	switch {
+	case search:
 		route = searchSendRoute
+	case routine:
+		route = routineSendRoute
 	}
 	var answered json.RawMessage
 	status, refusal, err := c.post(ctx, route, input.LimitPassed, listenerwire.SendRequest{
@@ -207,6 +222,9 @@ func (c *Client) send(ctx context.Context, input SendInput) (SendResult, error) 
 	if search && unsupportedSearchSend(refusal) {
 		return SendResult{}, controllerDeliveryUnavailableError{unreachable(fmt.Errorf(
 			"%w: POST %s returned %d without serving the guarded Search send", ErrUnavailable, route, refusal.Status))}
+	}
+	if routine && unsupportedRoutineDelivery(refusal) {
+		return SendResult{}, unservedRoutineDelivery(route, refusal)
 	}
 	if refusal != nil {
 		err := listenerResponseError(refusal)
@@ -242,6 +260,27 @@ func unsupportedSearchSend(refusal *listenerclient.Refusal) bool {
 	default:
 		return refusal.Status >= 300 && refusal.Status < 400
 	}
+}
+
+func unsupportedRoutineDelivery(refusal *listenerclient.Refusal) bool {
+	if refusal == nil {
+		return false
+	}
+	switch refusal.Status {
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return refusal.Header.Get(routineDeliveryCapabilityHeader) != "1"
+	default:
+		return refusal.Status >= 300 && refusal.Status < 400
+	}
+}
+
+func unservedRoutineDelivery(route string, refusal *listenerclient.Refusal) error {
+	return controllerDeliveryUnavailableError{unreachable(fmt.Errorf(
+		"%w: POST %s returned %d without serving the routine route", ErrUnavailable, route, refusal.Status))}
+}
+
+func routineDeliveryRoute(path string) bool {
+	return strings.HasSuffix(path, routineSendRoute) || strings.HasSuffix(path, routinePublishRoute)
 }
 
 // RolePublishInput is a targeted Dispatch delivery published to a role's topic through the
@@ -311,6 +350,10 @@ type RolePublishResult struct {
 // call (ErrNoListenerIdentity, logged at Error). A listener of an earlier release ignores the post
 // and answers the publish its 404, which keeps nothing: the attempt fails with the listener's text.
 //
+// A routine publish (contracts.ControllerDeliveryRoutine) goes to the routine publish route
+// (routinePublishRoute) alone, and fails as a routine send does (Send) when no listener that
+// serves that route answered it, before any 404 is read as ErrNoRoleHolder.
+//
 // A publish that the listener refuses for its size goes out once more with the frame's stand-in, as
 // Send's does.
 func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (RolePublishResult, error) {
@@ -347,13 +390,18 @@ func (c *Client) publishToRole(ctx context.Context, input RolePublishInput) (Rol
 	if !contracts.IsDispatchDeliveryClass(input.ControllerDelivery) {
 		return RolePublishResult{}, fmt.Errorf("Dispatch %s has invalid controller_delivery %q", input.described(), input.ControllerDelivery)
 	}
-	if input.ControllerDelivery == contracts.ControllerDeliveryRoutine {
+	routine := input.ControllerDelivery == contracts.ControllerDeliveryRoutine
+	if routine {
 		body.Handoff = new(false)
+	}
+	route := publishRoute
+	if routine {
+		route = routinePublishRoute
 	}
 	keep := true
 	post := input.Post
 	var answer listenerwire.PublishResponse
-	status, refusal, err := c.post(ctx, publishRoute, input.LimitPassed, listenerwire.PublishRequest{
+	status, refusal, err := c.post(ctx, route, input.LimitPassed, listenerwire.PublishRequest{
 		MessageBody:        body,
 		Topic:              subjectnames.RoleTopic(input.Role),
 		Keep:               &keep,
@@ -363,12 +411,15 @@ func (c *Client) publishToRole(ctx context.Context, input RolePublishInput) (Rol
 	if err != nil {
 		return RolePublishResult{}, err
 	}
+	if routine && unsupportedRoutineDelivery(refusal) {
+		return RolePublishResult{}, unservedRoutineDelivery(route, refusal)
+	}
 	if refusal != nil {
 		err := listenerResponseError(refusal)
 		switch {
 		case refusal.Status == http.StatusUnauthorized:
 			return RolePublishResult{}, fmt.Errorf("%w: POST %s (%s): the listener refused Dispatch's identity token (ENVOY_ACCOUNT_TOKEN_FILE or ENVOY_ACCOUNT_GOOGLE_AUDIENCE) on two tries, and a role publish is made on that identity alone; the listener verifies it with its ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE or ENVOY_OIDC_GOOGLE_AUDIENCE/ENVOY_OIDC_GOOGLE_ACCOUNTS and takes the source dispatch and the post it delivers from ENVOY_DISPATCH_PRINCIPAL alone: %w",
-				ErrUnavailable, publishRoute, input.described(), err)
+				ErrUnavailable, route, input.described(), err)
 		case refusal.Status == http.StatusNotFound && !errors.Is(err, ErrUnavailable):
 			return RolePublishResult{}, roleRefusalError{kind: ErrNoRoleHolder, reason: err.Error()}
 		}
@@ -395,7 +446,13 @@ func (c *Client) post(ctx context.Context, path string, limitPassed func() bool,
 		written.Store(false)
 		request.Header.Set(listenerwire.ReadsHeader, listenerwire.ReadsKeyTaken)
 	}
-	call.transport = func(err error) error { return sendTransportError(path, err, written.Load()) }
+	call.transport = func(err error) error {
+		failure := sendTransportError(path, err, written.Load())
+		if routineDeliveryRoute(path) {
+			return controllerDeliveryUnavailableError{failure}
+		}
+		return failure
+	}
 	status, refusal, err := call.ask(ctx, "", body, answer)
 	if err == nil && refusal == nil && status != http.StatusOK && status != http.StatusAccepted {
 		err = fmt.Errorf("%w: listener returned %d", ErrUnavailable, status)

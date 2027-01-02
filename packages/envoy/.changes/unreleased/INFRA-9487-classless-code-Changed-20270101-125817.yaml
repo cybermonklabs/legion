@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The routine forms `/v1/messages/send/routine-v1` and `/v1/messages/publish/routine-v1` answer a live send or publish of Dispatch's that names no controller delivery class as `/v1/messages/send` and `/v1/messages/publish` do: `503`, `Retry-After: 1`, `expected: ["controller_delivery"]` and the code `controller_delivery_class_required` (`listenerwire.CodeControllerDeliveryClassRequired`), as every listener 503 names its cause.
+time: 2027-01-01T12:58:17Z
+custom:
+  Issue: INFRA-9487

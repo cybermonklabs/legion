@@ -485,9 +485,12 @@ func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *req
 }
 
 const (
-	controllerDeliveryField    = "controller_delivery"
-	searchSendRoute            = "/v1/messages/send/search-v1"
-	searchSendCapabilityHeader = "Envoy-Search-Send"
+	controllerDeliveryField         = "controller_delivery"
+	searchSendRoute                 = "/v1/messages/send/search-v1"
+	searchSendCapabilityHeader      = "Envoy-Search-Send"
+	routineSendRoute                = "/v1/messages/send/routine-v1"
+	routinePublishRoute             = "/v1/messages/publish/routine-v1"
+	routineDeliveryCapabilityHeader = "Envoy-Routine-Delivery"
 )
 
 type sendClassAsk struct {
@@ -579,6 +582,25 @@ func refuseClasslessDispatch(w http.ResponseWriter, record *requestRecord, item 
 	return true
 }
 
+func refuseOffRoutineSend(w http.ResponseWriter, record *requestRecord, request listenerwire.SendRequest) bool {
+	if request.Source == "dispatch" && (request.ControllerDelivery == "" || request.ControllerDelivery == contracts.ControllerDeliveryRoutine) {
+		return false
+	}
+	record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "the routine send route requires source dispatch and controller_delivery routine",
+		"source", controllerDeliveryField)
+	return true
+}
+
+func refuseOffRoutinePublish(w http.ResponseWriter, record *requestRecord, request listenerwire.PublishRequest) bool {
+	classless := request.Source == "dispatch" && request.ControllerDelivery == ""
+	if (classless || request.ControllerDelivery == contracts.ControllerDeliveryRoutine) && strings.HasPrefix(request.Topic, contracts.RoleTopicPrefix) {
+		return false
+	}
+	record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "the routine publish route requires controller_delivery routine on a role topic",
+		controllerDeliveryField, "topic")
+	return true
+}
+
 func (d *listenerDeps) deliberateSessionSend(r *http.Request, record *requestRecord, item contracts.Envelope) bool {
 	if item.Source != "agent" && item.Source != "human" {
 		return false
@@ -600,6 +622,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if searchRoute {
 			w.Header().Set(searchSendCapabilityHeader, "1")
 		}
+		routineRoute := r.URL.Path == routineSendRoute
+		if routineRoute {
+			w.Header().Set(routineDeliveryCapabilityHeader, "1")
+		}
 		record.finishedBodyRefused = d.finishedBodyRefused
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
@@ -619,6 +645,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if searchRoute && (body.Source != "dispatch" || request.ControllerDelivery != contracts.ControllerDeliverySearch || !request.SearchIntake) {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "the Search send route requires source dispatch, controller_delivery search, and search_intake true",
 				"source", controllerDeliveryField, "search_intake")
+			return
+		}
+		if routineRoute && refuseOffRoutineSend(w, record, request) {
 			return
 		}
 		targetSession = strings.TrimSpace(request.TargetSession)
@@ -1228,6 +1257,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		r = authorizeMailRequest(r, d)
 		arrived := d.clk().Now()
 		record, w := beginMessageRoute(w, r, logger, publishRoute)
+		routineRoute := r.URL.Path == routinePublishRoute
+		if routineRoute {
+			w.Header().Set(routineDeliveryCapabilityHeader, "1")
+		}
 		record.finishedBodyRefused = d.finishedBodyRefused
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
@@ -1236,6 +1269,9 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		var request listenerwire.PublishRequest
 		if status, message := readAPIBody(w, r, &request); status != 0 {
 			record.refuseBody(w, status, message)
+			return
+		}
+		if routineRoute && refuseOffRoutinePublish(w, record, request) {
 			return
 		}
 		if lane, isRole := strings.CutPrefix(request.Topic, contracts.RoleTopicPrefix); isRole {
@@ -4479,7 +4515,9 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))
 	v1.HandleFunc(searchSendRoute, sendHandler(d, logger))
+	v1.HandleFunc(routineSendRoute, sendHandler(d, logger))
 	v1.HandleFunc(publishRoute, publishHandler(d, logger))
+	v1.HandleFunc(routinePublishRoute, publishHandler(d, logger))
 	v1.HandleFunc("GET "+listenerwire.CheckWaitPath, checkWaitHandler(d, logger, currentCheckWait(d.client)))
 	v1.HandleFunc("/v1", func(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not found")

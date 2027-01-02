@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A definition's side question that no send has settled stays owed until 24 hours after the definition's creation, the intent day, instead of lapsing unsent after 60 seconds: one whose process stopped after the Define committed it and before a send returned, and one that the writer's listener could not take (controller delivery unavailable). When such a question is sent after its 60 seconds, the 60-second wait for the writer's answer starts at that send. Any other failed send still settles it unsent at once, and a question sent within its 60 seconds keeps its wait from its creation. A question that an older release's sweep settled unsent within that day is owed and sent again, to the writer and with the text that the Define's transaction copied. Each sent side question logs `dispatch: sent a definition's side question` with its definition id, the recipient session and `answer=delivered` or `answer=kept`. The sweep logs the questions it settles unsent apart from those an answer reached, each with its definition ids. Migration `20270101095517` adds four nullable columns to `definitions`, granted to `dispatch_reader`.
+time: 2027-01-01T10:03:38Z
+custom:
+  Issue: INFRA-9487

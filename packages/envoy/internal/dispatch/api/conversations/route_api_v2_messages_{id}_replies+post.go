@@ -35,7 +35,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"{id} may also be the id of a definition whose side question went to the session. Nothing is posted then, and " +
 			"the answer is 202 with the definition's id, a state and a body. The first body sent within " +
 			fmt.Sprintf("%d seconds ", core.WholeDurationUnits(core.SideQuestionWait, time.Second)) +
-			"of the definition's creation is kept with the definition, and it and every call after it answer state " +
+			"of the definition's creation, or of the side question's send where Dispatch sent it only after that time or " +
+			"after the writer's listener could not take an earlier send of it, is kept with the definition, and it and every call after it answer state " +
 			"answered and that kept body. An error in that time, with no body kept, keeps nothing and answers state waiting " +
 			"and an empty body. Once that time has passed with no body kept, a body or an error is 409 " +
 			"DEFINITION_ANSWER_LATE. 404 MESSAGE_NOT_FOUND " +

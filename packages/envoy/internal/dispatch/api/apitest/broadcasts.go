@@ -36,6 +36,9 @@ func NewBroadcastListenerOn(
 	t.Helper()
 	state := &BroadcastListener{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/messages/send/routine-v1" {
+			w.Header().Set("Envoy-Routine-Delivery", "1")
+		}
 		for _, intercept := range intercepts {
 			if intercept(w, r) {
 				return
@@ -46,7 +49,7 @@ func NewBroadcastListenerOn(
 			WriteSessionRecordAt(t, w, sessionsJSON, strings.TrimPrefix(r.URL.Path, "/v1/registry/"), now())
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 			_, _ = w.Write([]byte(sessionsJSON))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+		case r.Method == http.MethodPost && (r.URL.Path == "/v1/messages/send" || r.URL.Path == "/v1/messages/send/routine-v1"):
 			var request struct {
 				TargetSession  string `json:"target_session"`
 				IdempotencyKey string `json:"idempotency_key"`

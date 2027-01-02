@@ -526,7 +526,11 @@ func newEventLinesListener(t *testing.T) *eventLinesListener {
 				return
 			}
 			_, _ = fmt.Fprintf(w, `{"holder":%q,"holder_state":"live","title":"agent","dir":"","host":"","capabilities":["steer"],"claim_revision":1}`, holder)
-		case r.Method == http.MethodPost && (r.URL.Path == "/v1/messages/send" || r.URL.Path == "/v1/messages/publish"):
+		case r.Method == http.MethodPost && (r.URL.Path == "/v1/messages/send" || r.URL.Path == "/v1/messages/publish" ||
+			r.URL.Path == "/v1/messages/send/routine-v1" || r.URL.Path == "/v1/messages/publish/routine-v1"):
+			if strings.HasSuffix(r.URL.Path, "/routine-v1") {
+				w.Header().Set("Envoy-Routine-Delivery", "1")
+			}
 			var request struct {
 				TargetSession string `json:"target_session"`
 				Topic         string `json:"topic"`
