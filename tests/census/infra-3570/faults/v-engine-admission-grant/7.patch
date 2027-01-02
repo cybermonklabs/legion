@@ -1,0 +1,15 @@
+Fault: after an authorized outside take starts, the daemon also queues a status write for the backlogged source issue, so the take admits its source
+Expect: the outside take admitted its backlogged source: [0-9]+ slots, [0-9]+ reservations, [1-9][0-9]* status writes
+diff --git a/packages/daemon/internal/daemon/task_outside.go b/packages/daemon/internal/daemon/task_outside.go
+index 2a2734791b7..a656760591f 100644
+--- a/packages/daemon/internal/daemon/task_outside.go
++++ b/packages/daemon/internal/daemon/task_outside.go
+@@ -462,3 +462,7 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
+ 			}
+-			return w.runSelectedTask(ctx, client, source, slot, attempt)
++			if err := w.runSelectedTask(ctx, client, source, slot, attempt); err != nil {
++				return err
++			}
++			_, err = w.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('dispatch_status', $1, '{"status":"in_progress"}', 0, now(), '')`, source.Issue)
++			return err
+ 		}
