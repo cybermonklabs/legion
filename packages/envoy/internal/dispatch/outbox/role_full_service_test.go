@@ -16,12 +16,11 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/envoybus/roleservicetest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
-	"github.com/sjawhar/envoy/internal/dispatch/roleservicetest"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
@@ -54,7 +53,7 @@ func newFullRig(t *testing.T) *fullRig {
 	t.Helper()
 	full := &fullRig{sends: &realRoles{}}
 	full.servedRig = newRigSending(t, func(rig *servedRig) rolesend.Sender {
-		full.service = roleservicetest.Start(t, roleservicetest.At(rig.url), roles.GroupService)
+		full.service = roleservicetest.Start(t, roleservicetest.At(rig.url), roleservicetest.ByService)
 		caller, client := connectToRoleService(t, rig.url)
 		quiet := slog.New(slog.DiscardHandler)
 		rig.held.service = client

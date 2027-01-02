@@ -543,6 +543,7 @@ go_test(
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus",
         "//packages/envoy/envoybus/envoybustest",
+        "//packages/envoy/envoybus/roleservicetest",
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
@@ -574,7 +575,6 @@ go_test(
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/rolefence",
         "//packages/envoy/internal/dispatch/rolesend",
-        "//packages/envoy/internal/dispatch/roleservicetest",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
@@ -592,7 +592,6 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc/oidctest",
-        "//packages/envoy/internal/roles",  # keep
         "//packages/envoy/internal/roleservice/server",
         "//packages/envoy/internal/rolestore/rolestoretest",
         "//packages/envoy/internal/testcleanup",

@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/envoybus/roleservicetest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
-	"github.com/sjawhar/envoy/internal/dispatch/roleservicetest"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/sessiontiming"
 )

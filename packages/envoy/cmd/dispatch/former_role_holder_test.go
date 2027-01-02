@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/envoybus/roleservicetest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -102,13 +102,13 @@ func (p *rolePrograms) recordsALateAnswer(t *testing.T, take takeRole) {
 func TestAFormerHoldersEffectIsRefused(t *testing.T) {
 	t.Parallel()
 	sides := []struct {
-		side roles.GroupSide
+		side roleservicetest.Side
 		take func(p *rolePrograms) takeRole
 	}{
-		{side: roles.GroupService, take: func(p *rolePrograms) takeRole {
+		{side: roleservicetest.ByService, take: func(p *rolePrograms) takeRole {
 			return func(t *testing.T, session, role string) { p.take(t, session, "process-1", role) }
 		}},
-		{side: roles.GroupListener, take: func(p *rolePrograms) takeRole { return p.hold }},
+		{side: roleservicetest.ByListener, take: func(p *rolePrograms) takeRole { return p.hold }},
 	}
 	dispatchSlots.reserve(t, len(sides))
 	for _, served := range sides {
@@ -121,7 +121,7 @@ func TestAFormerHoldersEffectIsRefused(t *testing.T) {
 				t.Run("a "+kind+" that a former holder answers", func(t *testing.T) {
 					p.refusesAFormerHoldersAnswer(t, kind, take)
 				})
-				if served.side == roles.GroupService {
+				if served.side == roleservicetest.ByService {
 					p.takesAnswersFromBefore(t, kind)
 				}
 			}

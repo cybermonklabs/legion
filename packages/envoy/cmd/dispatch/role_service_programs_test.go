@@ -21,24 +21,20 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/envoybus/roleservicetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/roleservicetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/listenertest"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/presence"
+	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
 	"github.com/sjawhar/envoy/testnatscallout"
 )
 
@@ -56,8 +52,7 @@ type rolePrograms struct {
 	admin    *natsgo.Conn
 	connect  roleservicetest.Connect
 	answers  *testnats.Proxy
-	sessions *session.SessionRegistry
-	claims   *envoystore.Registry
+	claims   *roleresolutiontest.Registry
 	database *store.Store
 	dispatch *dispatchProcess
 	issues   int
@@ -66,7 +61,7 @@ type rolePrograms struct {
 	asked []string
 }
 
-func startRolePrograms(t *testing.T, side roles.GroupSide, sessionDelivery string) *rolePrograms {
+func startRolePrograms(t *testing.T, side roleservicetest.Side, sessionDelivery string) *rolePrograms {
 	t.Helper()
 	accounts, issued := map[string]string{}, time.Now().Truncate(time.Second)
 	tokenOf := func(account string) string {
@@ -89,7 +84,7 @@ func startRolePrograms(t *testing.T, side roles.GroupSide, sessionDelivery strin
 	p := &rolePrograms{admin: hub.Admin(t), connect: hub.Admin, answers: testnats.StartProxy(t, hub.URL()), database: storetest.Open(t)}
 	provisionHub(t, p.admin)
 	roleservicetest.Provision(t, p.connect, side)
-	p.sessions, p.claims = listenertest.OpenSessionRegistry(t, p.admin), listenertest.OpenRoleRegistry(t, p.admin)
+	p.claims = roleresolutiontest.OpenRoleRegistry(t, p.admin)
 
 	host, ports, err := testport.LoopbackPorts(1)
 	if err != nil {
@@ -218,20 +213,7 @@ func (p *rolePrograms) hold(t *testing.T, session, role string) {
 
 func (p *rolePrograms) list(t *testing.T, ids ...string) {
 	t.Helper()
-	modes := []string{"steer"}
-	for _, id := range ids {
-		if err := p.sessions.Put(id, session.SessionEntry{
-			MachineID: servingMachine, Title: id, UpdatedAt: time.Now().UnixMilli(), SelfSubscribed: true, Capabilities: modes,
-		}); err != nil {
-			t.Fatalf("register %s with the listener: %v", id, err)
-		}
-		if _, err := presence.Write(testnats.Context(t), p.admin, id, native.Presence{
-			SessionID: id, ClientInstanceID: "process-1", Plugin: "test", PluginVersion: "1", MachineID: servingMachine, Host: "host", Dir: "/", Title: id,
-			Capabilities: modes,
-		}); err != nil {
-			t.Fatalf("write the presence of %s: %v", id, err)
-		}
-	}
+	roleservicetest.Register(t, p.admin, servingMachine, "process-1", ids...)
 }
 
 type rolePost struct {

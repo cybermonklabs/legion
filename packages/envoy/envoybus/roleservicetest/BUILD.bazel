@@ -2,12 +2,14 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "roleservicetest",
+    testonly = True,
     srcs = ["roleservicetest.go"],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/roleservicetest",
-    visibility = ["//packages/envoy:__subpackages__"],
+    importpath = "github.com/sjawhar/envoy/envoybus/roleservicetest",
+    visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/roles",
@@ -15,6 +17,7 @@ go_library(
         "//packages/envoy/internal/roleservice/server",
         "//packages/envoy/internal/rolestore",
         "//packages/envoy/internal/rolestore/rolestoretest",
+        "//packages/envoy/internal/session",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",

@@ -18,10 +18,9 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/envoybus/roleservicetest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/dispatch/roleservicetest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -52,7 +51,7 @@ func TestTheRoleServiceTellsAReaderWhoHoldsARole(t *testing.T) {
 	t.Parallel()
 	const role, session = "INFRA.reviewer", "ses_a"
 	_, url := testnats.Start(t)
-	roleservicetest.Start(t, roleservicetest.At(url), roles.GroupService)
+	roleservicetest.Start(t, roleservicetest.At(url), roleservicetest.ByService)
 	caller, err := envoy.NewRoleCaller(roleMachine)
 	require.NoError(t, err)
 	client, err := envoybus.ConnectRoleService(t.Name(), []string{url}, func(string) (string, bool) { return "", false }, caller.ReplyPrefix, caller.Subject)
@@ -82,7 +81,7 @@ func TestTheRoleServiceTellsAReaderWhoHoldsARole(t *testing.T) {
 	require.False(t, all, "the listener serves every role")
 	require.Empty(t, logged.Records())
 
-	roleservicetest.Give(t, roleservicetest.At(url)(t), roles.GroupListener)
+	roleservicetest.Give(t, roleservicetest.At(url)(t), roleservicetest.ByListener)
 	testwait.Until(t, "the role service to say that the listener serves every role", func() (error, bool) {
 		all, err := reader.ListenerServesAll(t.Context())
 		return err, all
