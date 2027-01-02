@@ -579,6 +579,14 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueExternalLink},
 		Calls: ownerCalls(`select * from public.dispatch_external_link_keys(array['https://example.test/catalogue'])`),
 	},
+	"dispatch_issue_activity_seq": {
+		Rows:  []string{catalogueEvents},
+		Calls: ownerCalls(`select public.dispatch_issue_activity_seq('CAT-1', '2002-01-01 00:00:00+00')`),
+	},
+	"dispatch_issue_activity_time": {
+		Rows:  []string{catalogueEvents},
+		Calls: ownerCalls(`select public.dispatch_issue_activity_time('CAT-1', '2002-01-01 00:00:00+00')`),
+	},
 	"dispatch_issue_blocker_event_keys": {
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_issue_blocker_event_keys('CAT-1', '2002-01-01 00:00:00+00')`),

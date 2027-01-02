@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A read of an issue at a past time (`as_of`) gives each reader of the issue the same `updated_at` and
+  `last_seq`, also where its newest event up to then names something that the reader does not see, such as
+  a child in a private project. While a member was limited or row security was on, a read on the server's
+  request pool, such as `GET /api/v1/issues`, gave such a reader the values of an older event, and a filter
+  by `updated_since` could leave the issue out.
+time: 2027-01-02T14:00:00Z
+custom:
+    Issue: INFRA-10018

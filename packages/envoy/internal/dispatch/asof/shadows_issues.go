@@ -47,9 +47,10 @@ func issueClaimAt(issue, state, cut string) string {
 		) x order by x.seq desc limit 1)`
 }
 
-func issueActivityAt(aggregate, cut string) string {
-	return `(select ` + aggregate + ` from public.events e
-				where e.issue_key = i.key and e.type not in ` + issueStateList + ` and e.created_at <= ` + cut + `)`
+func issueActivityAt(aggregate, asOwner, cut string) string {
+	return `case when (select public.dispatch_request_role()) then public.` + asOwner + `(i.key, ` + cut + `)
+				else (select ` + aggregate + ` from public.events e
+				where e.issue_key = i.key and e.type not in ` + issueStateList + ` and e.created_at <= ` + cut + `) end`
 }
 
 func issuesShadow(cut string) string {
@@ -65,12 +66,12 @@ func issuesShadow(cut string) string {
 		i.created_by as created_by,
 		i.created_at as created_at,
 		greatest(
-			` + issueActivityAt("max(e.created_at)", cut) + `,
+			` + issueActivityAt("max(e.created_at)", "dispatch_issue_activity_time", cut) + `,
 			(select max(e.created_at) from public.events e
 				where e.issue_key = i.key and e.type in ` + issueStateList + ` and e.created_at <= ` + cut + `),
 			(s.payload->>'updated_at')::timestamptz) as updated_at,
 		(s.payload->>'closed_at')::timestamptz as closed_at,
-		greatest(s.seq, ` + issueActivityAt("max(e.seq)", cut) + `) as last_seq,
+		greatest(s.seq, ` + issueActivityAt("max(e.seq)", "dispatch_issue_activity_seq", cut) + `) as last_seq,
 		public.issue_search_vector(i.key, ` + title + `, (
 			select ` + issuesShadowVersionText + ` from public.artifacts a join public.artifact_versions v on v.artifact_id = a.id
 			where a.issue_key = i.key and a.is_primary and v.created_at <= ` + cut + `

@@ -44,6 +44,8 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 		{"public.dispatch_privacy_active()", true},
 		{"public.dispatch_viewer_projects()", true},
 		{"public.dispatch_event_actor(bigint)", true},
+		{"public.dispatch_issue_activity_time(text,timestamptz)", true},
+		{"public.dispatch_issue_activity_seq(text,timestamptz)", true},
 		{"public.dispatch_block_live_placement(text)", true},
 		{"public.dispatch_meaning_owners_queued(text)", true},
 		{"public.dispatch_conversation_first(text,uuid)", true},
