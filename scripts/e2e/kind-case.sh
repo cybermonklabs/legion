@@ -248,7 +248,7 @@ cat >"$work/dispatch.env" <<EOF
 DISPATCH_PROOF_ORIGINS=http://127.0.0.1:8766,http://$pass_through:8766
 DISPATCH_AGENT_SECRETS_URL=$kind_broker_url
 DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$kind_broker_dispatch_token_file
-DISPATCH_ISSUE_CREATE_SCOPE=on
+DISPATCH_ISSUE_CREATE_SCOPE=off
 SSL_CERT_DIR=$kind_broker_ca_dir
 EOF
 : >"$work/listener.env"
