@@ -63,6 +63,7 @@ Build the copy with the patch, and the run must fail with the text.
 | --- | --- | --- |
 | `no-readiness-probe.patch` | `sandbox` | `the pod has no readiness probe`, and `Kubernetes did not mark the container as not ready` |
 | `pod-ready-condition.patch` | `silent-node` | `the pod was replaced` |
+| `no-whole-probe.patch` | `silent-node-restart` | `the pod was replaced` |
 | `told-at-each-failure.patch` | `create-refused` | `the controller was told N times` |
 | `told-nobody.patch` | `create-refused` | `the controller was not told` |
 | `told-at-each-refused-write.patch` | the case `save-failure` | `the architect was told N times of the refusals of 3 minutes, want once` |
