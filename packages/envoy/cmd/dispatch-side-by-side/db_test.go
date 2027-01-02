@@ -171,6 +171,37 @@ func TestARowThatNamesAnEventWithoutAForeignKeyIsHeldToThatEvent(t *testing.T) {
 	namedOnly(t, onePlainRequest().Rows(shapes, wrote(41, 0), wrote(57, 0)))
 }
 
+// A row can hold the number of the transaction that wrote it in a bigint column, and a second row that
+// number below zero. Both are the sides' own, and a row without its partner is still a difference.
+func TestABigintThatHoldsATransactionsNumberIsPaired(t *testing.T) {
+	t.Parallel()
+	pool, err := pgxpool.New(t.Context(), testpg.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, pool.Close)
+	if _, err := pool.Exec(t.Context(), `create table order_wakes (writer bigint not null default txid_current(), project_key text not null, primary key (writer, project_key))`); err != nil {
+		t.Fatal(err)
+	}
+	shapes, err := tableShapes(t.Context(), pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrote := func(writers ...int) []comparison.Change {
+		var rows []comparison.Change
+		for _, writer := range writers {
+			rows = append(rows, comparison.Change{Table: "order_wakes", Op: "INSERT", New: row("writer", writer, "project_key", "ACME")})
+		}
+		return rows
+	}
+	if got := onePlainRequest().Rows(shapes, wrote(41, -41), wrote(57, -57)); len(got) != 0 {
+		t.Errorf("rows of one transaction on each side differ: %+v", got)
+	}
+	if got := onePlainRequest().Rows(shapes, wrote(41, -41), wrote(57)); len(got) == 0 {
+		t.Error("a row that one side alone wrote is no difference")
+	}
+}
+
 // A trigger on a partitioned table runs as each partition's own. A row logged under the partition's name
 // has no key the run knows, and the report says that no request changed the table.
 func TestARowOfAPartitionIsLoggedUnderItsTable(t *testing.T) {
