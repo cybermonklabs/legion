@@ -561,7 +561,7 @@ func printUpload(ctx context.Context, x dispatchcli.Exec, args uploadArgs, owner
 	} else {
 		head = fmt.Sprintf("Uploaded %s as version %d, %s (kind %s; artifact slug %s; %s)%s", artifact.Name, answer.Version.Number, storedKindWords[artifact.Kind], artifact.Kind, artifact.Slug, ref, notSubscribed(ctx, x, owner, artifact))
 	}
-	written(x, head)
+	x.Written(head)
 	var writeAdvice *advice.Advice
 	if len(answer.Advice) > 0 && string(answer.Advice) != "null" {
 		writeAdvice = new(advice.Advice)
@@ -593,5 +593,3 @@ func printUpload(ctx context.Context, x dispatchcli.Exec, args uploadArgs, owner
 func notSubscribed(context.Context, dispatchcli.Exec, uploadOwner, documents.ArtifactRow) string {
 	return ""
 }
-
-func written(dispatchcli.Exec, string) {}

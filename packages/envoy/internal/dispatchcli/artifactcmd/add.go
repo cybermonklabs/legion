@@ -16,7 +16,6 @@ func Add(r dispatchcli.Registrar) {
 	addDelete(r, group)
 	addRestore(r, group)
 	addUpdate(r, group)
-	addEdit(r, group)
 }
 
 func stringFlag(cmd *cobra.Command, name string) (string, bool) {

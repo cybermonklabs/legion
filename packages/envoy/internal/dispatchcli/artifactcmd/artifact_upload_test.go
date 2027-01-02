@@ -93,6 +93,9 @@ func TestUploadSendsTextThatDiffersOnlyInFinalLineFeedAsWritten(t *testing.T) {
 	if text := printedText(t, x); text != want {
 		t.Fatalf("text = %q, want %q", text, want)
 	}
+	if !reflect.DeepEqual(x.WrittenLines, []string{want}) {
+		t.Fatalf("write lines = %q, want the Uploaded line once", x.WrittenLines)
+	}
 }
 
 func TestUploadSendsStoredTextWhenOnlyAttributeOrderDiffers(t *testing.T) {
@@ -269,12 +272,12 @@ func TestUploadDryRunPrintsItsInput(t *testing.T) {
 func TestUploadAppendsRecipients(t *testing.T) {
 	x := &cmdtest.Exec{Replies: map[string][]cmdtest.Reply{
 		"round-trip-markdown": {roundTripReply("# N\n")}, "list-issue-artifact": {reply(emptyPage)},
-		"upload-issue-artifact": {reply(`{"artifact":{"id":"a1","slug":"notes-md","name":"notes.md","kind":"doc","issue_key":"DSP-1","project":"DSP"},"version":{"number":1},"write_recipients":{"known":true,"recipients":[{"kind":"person","id":"u1","state":"delivered"}]}}`)},
+		"upload-issue-artifact": {reply(`{"artifact":{"id":"a1","slug":"notes-md","name":"notes.md","kind":"doc","issue_key":"DSP-1","project":"DSP"},"version":{"number":1},"write_recipients":{"known":true,"items":[],"event_ids":[]}}`)},
 	}}
 	if err := runLeaf(t, x, "artifact", "upload", "--issue", "DSP-1", "--name", "notes.md", "--content", "# N\n"); err != nil {
 		t.Fatal(err)
 	}
-	if text := printedText(t, x); !strings.Contains(text, "\nRecipients") {
+	if text := printedText(t, x); !strings.HasSuffix(text, ")\nRecipients: nobody.") {
 		t.Fatalf("text = %q, want the Recipients line below the result", text)
 	}
 }

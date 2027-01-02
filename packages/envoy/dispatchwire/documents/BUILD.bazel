@@ -4,6 +4,7 @@ go_library(
     name = "documents",
     srcs = [
         "artifact_lookup.go",
+        "artifact_writes.go",
         "documents.go",
         "read.go",
         "resolve.go",
