@@ -47,7 +47,7 @@ func TestSeedWritesTheAskedAnswersAndIdentity(t *testing.T) {
 	var paused bool
 	if err := database.Pool.QueryRow(t.Context(), `
 		select count(*), count(*) filter (where kind = 'issue'),
-		       count(*) filter (where embedding is null or embedded_hash is distinct from content_hash),
+		       count(*) filter (where embedded_hash is distinct from content_hash),
 		       count(*) filter (where model is distinct from $1),
 		       (select count(*) from meaning_vectors where model = $1),
 		       (select paused from meaning_vectors_fill where singleton)

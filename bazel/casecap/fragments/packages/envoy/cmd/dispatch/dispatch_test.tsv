@@ -2,7 +2,7 @@
 ["TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes"]	120
 ["TestABootOnASmallSearchTableBuildsTheSearchIndexesBeforeItServes"]	120
 ["TestABootOverTheTextTreesARevertLeftPlainRefusesToStart"]	120
-["TestABootRetiresTheGraphOnceItServesAndServesWhileMaintenanceHoldsTheTable"]	120
+["TestABootRetiresAnIndexOnceItServesAndServesWhileMaintenanceHoldsTheTable"]	120
 ["TestABootWithNoSignInRefusesACookieIssuedWhileSignInWasOn"]	120
 ["TestABootWithNoSignInServesAgentsAndRefusesBrowserSignIn"]	120
 ["TestABootedProcessHasMadeThePartitionOfItsVersion"]	120

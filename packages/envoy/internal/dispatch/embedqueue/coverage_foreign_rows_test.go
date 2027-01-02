@@ -8,14 +8,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 const foreignRowsOracle = `
 	select exists (
-		select 1 from embeddings where kind = any($1) and embedding is not null and model is distinct from $2
+		select 1 from embeddings where kind = any($1) and embedded_hash is not null and model is distinct from $2
 	) or exists (
 		select 1 from embedding_queue where kind = any($1) and dead and dead_model is distinct from $2
 	)`
@@ -45,8 +45,6 @@ func requireForeignRowsIdentitiesSort(t *testing.T, q querier) {
 	}
 }
 
-var zeroVector = embed.Literal(make([]float32, embed.Dimension))
-
 type foreignRowsRow struct {
 	kind, id  string
 	vector    bool
@@ -62,10 +60,10 @@ func stageForeignRowsRow(t *testing.T, q querier, row foreignRowsRow) {
 			     lateral (select t.text, ` + contentHash("t.text") + ` as hash) s`
 	if row.vector {
 		mustExec(t, q, `
-			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
+			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at)
 			select $1, $2, s.text, s.hash, case when $4 then 'the hash of an older text' else s.hash end,
-			       $3::text, $5::vector, now()`+text,
-			row.kind, row.id, row.model, row.dead, zeroVector)
+			       $3::text, now()`+text,
+			row.kind, row.id, row.model, row.dead)
 	}
 	if row.dead || !row.vector {
 		mustExec(t, q, `
@@ -132,8 +130,7 @@ func TestForeignRowsAnswersWhatMainsStatementAnswers(t *testing.T) {
 			with(foreignRowsRow{kind: "document_block", id: "document_block-before", vector: true, model: new(identityBeforeConfigured)}), anyRow(true)},
 		{"a vector of a model sorting after the identity",
 			with(foreignRowsRow{kind: "comment_block", id: "comment_block-after", vector: true, model: new(foreignIdentity)}), anyRow(true)},
-		{"a vector with a null model",
-			with(foreignRowsRow{kind: "message_block", id: "message_block-no-model", vector: true}), anyRow(true)},
+
 		{"a row dead under an identity sorting before the identity",
 			with(foreignRowsRow{kind: "ask_part", id: "ask_part-dead-before", dead: true, deadModel: new(identityBeforeConfigured)}), anyRow(true)},
 		{"a row dead under an identity sorting after the identity",
@@ -182,7 +179,7 @@ func TestForeignRowsReadsEmbeddingsThroughTheModelIndexes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	mustExec(t, database.Pool, `alter table embeddings alter column embedding set storage extended`)
+
 	items := `
 		from unnest($1::text[]) k(kind), generate_series(1, $3::int) g,
 		     lateral (select 'A text of the plan fixture ' || k.kind || ' ' || g as text) t,
@@ -190,10 +187,10 @@ func TestForeignRowsReadsEmbeddingsThroughTheModelIndexes(t *testing.T) {
 	withTablesTriggersOff(t, database, []string{"embeddings", "embedding_queue"}, func(q querier) {
 		if err := storetest.WithoutStatementTimeout(ctx, q.(pgx.Tx), func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `
-			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
-			select k.kind, k.kind || '-' || g, s.text, s.hash, s.hash, $2::text, $4::vector, now()`+items+`
+			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at)
+			select k.kind, k.kind || '-' || g, s.text, s.hash, s.hash, $2::text, now()`+items+`
 			where g % 100 >= 2`,
-				coverageKinds, configuredIdentity, foreignRowsPlanRowsPerKind, zeroVector); err != nil {
+				coverageKinds, configuredIdentity, foreignRowsPlanRowsPerKind); err != nil {
 				return err
 			}
 			_, err := tx.Exec(ctx, `
@@ -229,13 +226,13 @@ func TestForeignRowsReadsEmbeddingsThroughTheModelIndexes(t *testing.T) {
 		t.Fatalf("begin the transaction the oracle is explained in: %v", err)
 	}
 	defer func() { _ = withoutIndexes.Rollback(ctx) }()
-	mustExec(t, withoutIndexes, `drop index embeddings_vector_model, `+vectorModelIndex+`, `+deadModelIndex)
+	mustExec(t, withoutIndexes, `drop index `+vectorModelIndex+`, `+deadModelIndex)
 	oracleValued := explaintest.AnalyzedPlanUnder(t, ctx, withoutIndexes, foreignRowsOracle, nil, coverageKinds, configuredIdentity)
 	oracleParameters, oracleLiterals := benchtime.PreparedArguments(t, oracle, coverageKinds, configuredIdentity)
 	oracleGeneric := explaintest.AnalyzedGenericPlan(t, ctx, withoutIndexes, "foreign_rows_oracle", foreignRowsOracle,
 		oracleParameters, oracleLiterals)
 	if err := withoutIndexes.Rollback(ctx); err != nil {
-		t.Fatalf("roll back the drop of embeddings_vector_model, %s and %s: %v", vectorModelIndex, deadModelIndex, err)
+		t.Fatalf("roll back the drop of %s and %s: %v", vectorModelIndex, deadModelIndex, err)
 	}
 
 	explaintest.LogPlan(t, "foreignRows with its value", newValued)

@@ -30,6 +30,7 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	fixture := testserver.SeedDocumentSearchFixture(t, "# Survey\n"+strings.Repeat("survey notes ", 600))
 	database := fixture.Database
 	cut := cutReadsCutNow(t, database)
+	fillMainsEmbeddings(t, t.Context(), database)
 	statements := &apitest.StatementCounter{}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store: database, Tracer: statements, Embedder: fixture.Embedder,
@@ -381,7 +382,7 @@ text_posts as materialized (
                    limit 1) end as kept
             from (
               select x.id, x.covers, x.embedding <=> $9::vector as distance
-                from embeddings x
+                from mains.embeddings x
                where x.kind = 'document_block' and x.embedding is not null and x.model = $11 and x.embedded_at <= '{cut}'::timestamptz{walk}
                order by x.embedding <=> $9::vector
               offset 0
@@ -494,7 +495,7 @@ meaning_document as (
                    limit 1) end as kept
             from (
               select x.id, x.covers, x.embedding <=> $9::vector as distance
-                from embeddings x
+                from mains.embeddings x
                where x.kind = 'comment_block' and x.embedding is not null and x.model = $11 and x.embedded_at <= '{cut}'::timestamptz{walk}
                order by x.embedding <=> $9::vector
               offset 0

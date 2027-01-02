@@ -35,7 +35,7 @@ func TestMeaningVectorEachOwnerProjectTrigger(t *testing.T) {
 			exec(`insert into comments(id,issue_key,author,body) values($1::uuid,'LABL-1','{"kind":"user","id":"alice"}','comment')`, comment)
 			exec(`insert into messages(id,issue_key,author,body) values($1::uuid,'LABL-1','{"kind":"user","id":"alice"}','message')`, message)
 			exec(`insert into asks(id,issue_key,author,question) values($1::uuid,'LABL-1','{"kind":"user","id":"alice"}','question')`, ask)
-			exec(`insert into embeddings(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
+			exec(`insert into embeddings_given (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
 				values($1,$2,'test','h','h',('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'model',now())`, tc.kind, tc.id)
 			exec(`update ` + tc.table + ` set ` + tc.move + ` where ` + tc.where)
 			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {

@@ -17,24 +17,26 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-func bootRetiredGraph(t *testing.T, database *store.Store) (stands, readable bool) {
+const bootRetiredIndex = "issues_in_flight"
+
+func readBootRetiredIndex(t *testing.T, database *store.Store) (stands, readable bool) {
 	t.Helper()
 	err := database.Pool.QueryRow(context.Background(), `select true, i.indisvalid and i.indisready and i.indislive
-		from pg_index i where i.indexrelid = to_regclass('public.embeddings_cosine')`).Scan(&stands, &readable)
+		from pg_index i where i.indexrelid = to_regclass($1)`, "public."+bootRetiredIndex).Scan(&stands, &readable)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("read embeddings_cosine: %v", err)
+		t.Fatalf("read %s: %v", bootRetiredIndex, err)
 	}
 	return stands, readable
 }
 
-func bootHNSWIndexes(t *testing.T, database *store.Store) []string {
+func keptIndexesOfIssues(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	var names []string
 	if err := database.Pool.QueryRow(context.Background(), `select coalesce(array_agg(c.relname::text order by c.relname), '{}')
-		from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am am on am.oid = c.relam
-		where i.indrelid = 'public.embeddings'::regclass and am.amname = 'hnsw'
-		  and i.indisvalid and i.indisready and i.indislive`).Scan(&names); err != nil {
-		t.Fatalf("read the HNSW indexes of embeddings: %v", err)
+		from pg_index i join pg_class c on c.oid = i.indexrelid
+		where i.indrelid = 'public.issues'::regclass and i.indisvalid and i.indisready and i.indislive
+		  and 'public.' || c.relname <> all($1)`, store.RetiredIndexes()).Scan(&names); err != nil {
+		t.Fatalf("read the indexes of issues: %v", err)
 	}
 	return names
 }
@@ -42,18 +44,19 @@ func bootHNSWIndexes(t *testing.T, database *store.Store) []string {
 const bootServesWithin = 2 * time.Minute
 
 // If this test fails because it is brittle, delete it.
-func TestABootRetiresTheGraphOnceItServesAndServesWhileMaintenanceHoldsTheTable(t *testing.T) {
+func TestABootRetiresAnIndexOnceItServesAndServesWhileMaintenanceHoldsTheTable(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	activateUpkeep(t, database)
 	ctx := context.Background()
+	kept := keptIndexesOfIssues(t, database)
 	for _, statement := range store.RetiredIndexRebuildsForTest() {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("rebuild %q: %v", statement, err)
 		}
 	}
-	if stands, readable := bootRetiredGraph(t, database); !stands || !readable {
-		t.Fatalf("after the rebuild embeddings_cosine stands: %t, valid: %t; want both", stands, readable)
+	if stands, readable := readBootRetiredIndex(t, database); !stands || !readable {
+		t.Fatalf("after the rebuild %s stands: %t, valid: %t; want both", bootRetiredIndex, stands, readable)
 	}
 	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
 	if err != nil {
@@ -64,51 +67,41 @@ func TestABootRetiresTheGraphOnceItServesAndServesWhileMaintenanceHoldsTheTable(
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := maintenance.Exec(ctx, "lock table embeddings in share update exclusive mode"); err != nil {
-		t.Fatalf("hold SHARE UPDATE EXCLUSIVE on embeddings: %v", err)
+	if _, err := maintenance.Exec(ctx, "lock table issues in share update exclusive mode"); err != nil {
+		t.Fatalf("hold SHARE UPDATE EXCLUSIVE on issues: %v", err)
 	}
 	started := time.Now()
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{})
 	process.waitHealthy(t)
 	if took := time.Since(started); took > bootServesWithin {
-		t.Fatalf("the process became healthy %v after its start while maintenance held embeddings; want within %v, before any wait for the drop's lock bound could end", took, bootServesWithin)
+		t.Fatalf("the process became healthy %v after its start while maintenance held issues; want within %v, before any wait for the drop's lock bound could end", took, bootServesWithin)
 	}
 	testwait.Until(t, "the retirement's drop to wait behind the maintenance", func() (int32, bool) {
 		var pid int32
 		err := database.Pool.QueryRow(ctx, `select pid from pg_stat_activity
-			where datname = current_database() and query like 'drop index concurrently%embeddings_cosine%' and `+lockwaittest.Waiting).Scan(&pid)
+			where datname = current_database() and query like 'drop index concurrently%' || $1 || '%' and `+lockwaittest.Waiting, bootRetiredIndex).Scan(&pid)
 		return pid, err == nil
 	})
-	const written = "select (select count(*) from embeddings) + (select count(*) from embedding_queue)"
-	var before int
-	if err := database.Pool.QueryRow(ctx, written).Scan(&before); err != nil {
-		t.Fatal(err)
-	}
 	project := uniqueProjectKey(t, "RET")
 	process.createProject(t, project, "Retirement")
-	process.createIssueIn(t, project, "An issue written while the drop waits", "Its windows go to the embedding queue.")
-	testwait.Until(t, "the issue's windows written while the drop waits", func() (int, bool) {
-		var after int
-		err := database.Pool.QueryRow(ctx, written).Scan(&after)
-		return after, err == nil && after > before
-	})
+	process.createIssueIn(t, project, "An issue written while the drop waits", "Its row goes to the table of the waiting drop.")
 	process.waitHealthy(t)
-	if stands, readable := bootRetiredGraph(t, database); !stands || !readable {
-		t.Fatalf("while the drop waits embeddings_cosine stands: %t, valid: %t; want both, since the drop waits for its first lock", stands, readable)
+	if stands, readable := readBootRetiredIndex(t, database); !stands || !readable {
+		t.Fatalf("while the drop waits %s stands: %t, valid: %t; want both, since the drop waits for its first lock", bootRetiredIndex, stands, readable)
 	}
 	if err := maintenance.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
 	process.waitForLoggedLine(t, time.Minute, logLine("dispatch: retired the indexes this release no longer reads"))
-	if stands, _ := bootRetiredGraph(t, database); stands {
-		t.Fatal("after the removal's line embeddings_cosine stands; want it dropped")
+	if stands, _ := readBootRetiredIndex(t, database); stands {
+		t.Fatalf("after the removal's line %s stands; want it dropped", bootRetiredIndex)
 	}
-	if got, want := bootHNSWIndexes(t, database), []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}; !slices.Equal(got, want) {
-		t.Fatalf("after the retirement the HNSW indexes of embeddings are %q; want %q", got, want)
+	if got := keptIndexesOfIssues(t, database); !slices.Equal(got, kept) {
+		t.Fatalf("after the retirement the kept indexes of issues are %q; want %q", got, kept)
 	}
 	process.waitForLoggedLine(t, time.Minute, logLine("dispatch: retired the older search upkeep"))
 	if standing, err := store.RetiredUpkeepStanding(ctx, database.Pool); err != nil || len(standing) != 0 {
 		t.Fatalf("after the removal's line %q of the older search upkeep stand (%v); want none", standing, err)
 	}
-	process.createIssueIn(t, project, "An issue written after the retirement", "Its windows go to the embedding queue too.")
+	process.createIssueIn(t, project, "An issue written after the retirement", "Its row goes to the same table.")
 }

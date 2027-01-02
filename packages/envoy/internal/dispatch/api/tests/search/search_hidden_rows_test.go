@@ -527,16 +527,29 @@ func (w *hiddenTwinWorld) requireAddedVectors(t *testing.T, changed bool) {
 	for _, item := range append([]string{a.issue, a.issueSpec, a.document, a.comment, a.ask, a.openAsk, a.message}, a.tidewaterOnly...) {
 		kind, id, _ := strings.Cut(item, " ")
 		window, marker := windows[kind], cmp.Or(markers[item], hiddenRowsMarker)
-		var held, copied int
-		var marked bool
+		var ids, texts []string
 		if err := w.database.Pool.QueryRow(t.Context(), `
-			select count(*),
-			       count(*) filter (where e.embedded_hash = e.content_hash and v.model = e.model and v.embedding = e.embedding::halfvec(1536)),
-			       coalesce(bool_or(strpos(lower(e.text_snapshot), $3) > 0), false)
-			  from embeddings e
-			  left join meaning_vectors v on v.project_key = 'PRIV' and v.kind = e.kind and v.id = e.id
-			 where e.kind = $1 and split_part(e.id, '#', 1) = $2 and e.text_snapshot ~ '[^[:space:]]'`,
-			window.kind, window.owner+id, marker).Scan(&held, &copied, &marked); err != nil {
+			select coalesce(array_agg(id order by id), '{}'), coalesce(array_agg(text_snapshot order by id), '{}') from embeddings
+			 where kind = $1 and split_part(id, '#', 1) = $2 and text_snapshot ~ '[^[:space:]]'`,
+			window.kind, window.owner+id).Scan(&ids, &texts); err != nil {
+			t.Fatalf("%s: read the windows of %s: %v", w.side, w.label(item), err)
+		}
+		vectors, err := hiddenRowsEmbedder{}.Embed(t.Context(), texts, embed.InputDocument)
+		if err != nil {
+			t.Fatal(err)
+		}
+		literals := make([]string, len(vectors))
+		for at, vector := range vectors {
+			literals[at] = embed.Literal(vector)
+		}
+		held, marked := len(ids), slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(strings.ToLower(text), marker) })
+		var copied int
+		if err := w.database.Pool.QueryRow(t.Context(), `
+			select count(*) from unnest($2::text[], $3::text[]) as of_text(id, vector)
+			  join embeddings e on e.kind = $1 and e.id = of_text.id
+			  join meaning_vectors v on v.project_key = 'PRIV' and v.kind = e.kind and v.id = e.id
+			 where e.embedded_hash = e.content_hash and v.model = e.model and v.embedding = of_text.vector::vector::halfvec(1536)`,
+			window.kind, ids, literals).Scan(&copied); err != nil {
 			t.Fatalf("%s: read the vectors of %s: %v", w.side, w.label(item), err)
 		}
 		if held == 0 || copied != held || !marked {

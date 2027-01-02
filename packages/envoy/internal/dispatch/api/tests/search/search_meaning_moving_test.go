@@ -201,10 +201,10 @@ func TestAWalkAfterItsPartitionIsDetachedIsNotCurrent(t *testing.T) {
 	db := vectorPartsDatabase(t)
 	near := embed.Literal(apitest.AngledVector(0.99, 2))
 	apitest.SeedExec(t, db, "a window of VLKA and one of VLKB", `insert into public.embeddings
-		(kind, id, text_snapshot, content_hash, embedded_hash, model, embedding)
-		select 'issue', id, id, 'same', 'same', 'test', '`+near+`'::vector from unnest(array['VLKA-1', 'VLKB-1']) id`)
+		(kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at)
+		select 'issue', id, id, 'same', 'same', 'test', now() from unnest(array['VLKA-1', 'VLKB-1']) id`)
 	apitest.SeedExec(t, db, "their copies", `insert into public.meaning_vectors (project_key, kind, id, owner_id, model, embedding)
-		select split_part(id, '-', 1), kind, id, id, model, embedding::halfvec(1536) from public.embeddings where id in ('VLKA-1', 'VLKB-1')`)
+		select split_part(id, '-', 1), kind, id, id, model, $1::vector::halfvec(1536) from public.embeddings where id in ('VLKA-1', 'VLKB-1')`, near)
 	arm := vectorPartsProbeArm("detached")
 	search := vectorPartsTx(t, db, "set local enable_sort = off", "select 1 from pg_class limit 1")
 	walk := func(tx pgx.Tx, project string) (bool, []string) {

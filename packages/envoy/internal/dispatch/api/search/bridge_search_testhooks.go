@@ -104,8 +104,6 @@ var RunMeaningVectorIndexBuildOnForTest = runMeaningVectorIndexBuildOn
 
 var RunMeaningVectorIndexPassForTest = runMeaningVectorIndexPass
 
-var RunMeaningVectorsFillOnForTest = runMeaningVectorsFillOn
-
 var RunSearchIndexBuildOnForTest = runSearchIndexBuildOn
 
 const SearchIndexBuildDeferredLineForTest = searchIndexBuildDeferredLine

@@ -27,8 +27,7 @@ import (
 //
 // The server's bound here is 1,000 copies, the most that a search of one project takes from the
 // message arm, so BIG still holds more than one search takes. The product's bound of 11,669 would
-// need ten times the rows. The test copies the windows in one statement, since the trigger that
-// copies each as it is written is slow. It also gathers the statistics of embeddings, as a server
+// need ten times the rows. The test gathers the statistics of embeddings, as a server
 // has them: without them each search reads all the windows again for each of its candidates.
 func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) {
 	t.Parallel()
@@ -42,17 +41,13 @@ func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) 
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "A long message."}, "alice")
 	apitest.ProcessAllPending(t, database, embedder)
 	graph := searchkit.ServerMeaningGraphKindOfForTest(served.Server, searchkit.MeaningVectorMessageArmForTest)
-	apitest.SeedExec(t, database, "drop the graph of embeddings that no arm over meaning_vectors reads", `drop index public.embeddings_cosine_message_block`)
-	setTableTriggers(t, t.Context(), database, "embeddings", "disable", "meaning_vectors_insert")
-	apitest.SeedExec(t, database, "the long message's windows", `insert into embeddings
+	giveEmbeddings(t, database)
+	apitest.SeedExec(t, database, "the long message's windows", `insert into embeddings_given
 		  (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 		select 'message_block', 'message/' || $1 || '#w' || n, 'A long message, window ' || n,
 		       md5('w' || n), md5('w' || n), $2, $3::vector, now(),
 		       (select covers from embeddings where kind = 'message_block' and id like 'message/' || $1 || '#%' limit 1)
 		  from generate_series(1, $4) n`, message.ID, embedder.Identity(), embed.Literal(apitest.AngledVector(0.9, 3)), graph.ExactBound+100)
-	setTableTriggers(t, t.Context(), database, "embeddings", "enable", "meaning_vectors_insert")
-	apitest.SeedExec(t, database, "the copies of the long message's windows", `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
-		select 'BIG', kind, id, $1, 'user', model, embedding::halfvec(1536) from embeddings where kind = 'message_block' and id like 'message/' || $1 || '#w%'`, message.ID)
 	if err := database.EnsureMeaningVectorPartitions(t.Context()); err != nil {
 		t.Fatalf("make the projects' meaning_vectors partitions: %v", err)
 	}

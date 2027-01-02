@@ -61,10 +61,11 @@ func TestARemovalLeavesNoMeaningVectorCopyOfTheDocumentsWindows(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
+			storetest.GiveEmbeddings(t, database)
 			issue := apitest.CreateInteractionIssue(t, handler, "MEAN", "Windows of a removed document", "# Spec\n")
 			document := apitest.EmptyDocument(t, handler, issue.Key, "Windowed notes")
 			apitest.SeedExec(t, database, "two embedded windows of the document", `
-				insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+				insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 				select 'document_block', $1 || '#b' || g, 'text ' || g, 'h' || g, 'h' || g,
 				       ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now()
 				  from generate_series(1, 2) g
@@ -110,13 +111,14 @@ func TestARemovalThatMeetsTheFirstMarkingOfRepeatsSucceeds(t *testing.T) {
 	const windows = 10
 	ctx := testwait.Context(t)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
+	storetest.GiveEmbeddings(t, database)
 	issue := apitest.CreateInteractionIssue(t, handler, "MEAN", "Windows of a removed document", "# Spec\n")
 	removed, kept := apitest.EmptyDocument(t, handler, issue.Key, "Removed notes"), apitest.EmptyDocument(t, handler, issue.Key, "Kept notes")
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
 	apitest.SeedExec(t, database, "windows of one text in each document", `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 		select 'document_block', d.id || '#b' || g, 'text', 'text', 'text',
 		       ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now()
 		  from unnest($1::text[]) d(id) cross join generate_series(1, $2::int) g`, []string{removed.ID, kept.ID}, windows)

@@ -42,9 +42,9 @@ func logField(record slog.Record, key string) any {
 func TestTheIndexRetirementTriesAgainUntilTheKeyIsFree(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
-	wantDropped := []string{"public.embeddings_cosine", "public.user_threads_unread", "public.user_threads_dismissed"}
+	wantDropped := []string{"public.issues_in_flight", "public.user_threads_unread", "public.user_threads_dismissed"}
 	for _, statement := range []string{
-		`create index embeddings_cosine on public.embeddings using hnsw (embedding vector_cosine_ops) where embedding is not null`,
+		`create index issues_in_flight on public.issues (key) where closed_at is null and status in ('in_progress', 'testing', 'needs_review', 'retro')`,
 		`create index user_threads_unread on public.user_threads (login, replied_at desc, thread_id desc) where unread`,
 		`create index user_threads_dismissed on public.user_threads (login, dismissed_at desc, thread_id desc) where dismissed_at is not null`,
 	} {

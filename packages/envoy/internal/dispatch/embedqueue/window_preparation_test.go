@@ -73,7 +73,7 @@ func TestPreparedRefsWindowEmbedsCurrentTextAfterAModelChange(t *testing.T) {
 			write("old", "The intervening paragraph.")
 			var staleMetadata bool
 			if err := database.Pool.QueryRow(ctx, `select text_snapshot = $2 and content_hash <> embedded_hash
-				and embedded_hash = $3 and model = $4 and embedding is not null
+				and embedded_hash = $3 and model = $4
 				from embeddings where kind = 'document_block' and id = $1`, windowID, staleText, wantHash, foreignIdentity).
 				Scan(&staleMetadata); err != nil || !staleMetadata {
 				t.Fatalf("the intervening refs write did not leave stale metadata over the current vector: %v", err)
@@ -91,16 +91,15 @@ func TestPreparedRefsWindowEmbedsCurrentTextAfterAModelChange(t *testing.T) {
 				t.Helper()
 				var text, hash, embeddedHash, model, project string
 				var covers []string
-				var vector bool
 				if err := database.Pool.QueryRow(ctx, `select text_snapshot, content_hash, embedded_hash, covers,
-					model, project_key, embedding is not null from embeddings where kind = 'document_block' and id = $1`, windowID).
-					Scan(&text, &hash, &embeddedHash, &covers, &model, &project, &vector); err != nil {
+					model, project_key from embeddings where kind = 'document_block' and id = $1`, windowID).
+					Scan(&text, &hash, &embeddedHash, &covers, &model, &project); err != nil {
 					t.Fatalf("read the current document window under %s: %v", identity, err)
 				}
 				if text != currentText || hash != wantHash || embeddedHash != wantHash ||
-					!slices.Equal(covers, []string{"first", "incoming"}) || model != identity || project != "MODW" || !vector {
-					t.Fatalf("the document window has text %q hash %q embedded hash %q covers %v model %q project %q vector %t; want current text/hash, incoming covers and model %s",
-						text, hash, embeddedHash, covers, model, project, vector, identity)
+					!slices.Equal(covers, []string{"first", "incoming"}) || model != identity || project != "MODW" {
+					t.Fatalf("the document window has text %q hash %q embedded hash %q covers %v model %q project %q; want current text/hash, incoming covers and model %s",
+						text, hash, embeddedHash, covers, model, project, identity)
 				}
 			}
 			requireCurrent(foreignIdentity)
@@ -250,7 +249,7 @@ func TestPreparedWaitingWindowKeepsIncomingCoversThroughActivation(t *testing.T)
 	var since time.Time
 	var current, queued bool
 	if err := database.Pool.QueryRow(ctx, `select covers, pending_since,
-		text_snapshot = $2 and content_hash = $3 and embedded_hash = $3 and model = $4 and embedding is not null,
+		text_snapshot = $2 and content_hash = $3 and embedded_hash = $3 and model = $4,
 		exists (select from embedding_queue where kind = 'document_block' and id = $1)
 		from embeddings where kind = 'document_block' and id = $1`, windowID, currentText, wantHash, configuredIdentity).
 		Scan(&covers, &since, &current, &queued); err != nil {

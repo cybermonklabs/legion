@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -59,7 +58,7 @@ func topUpMarks(t *testing.T, database *store.Store, total int) {
 func seedRowsCorpus(t *testing.T, database *store.Store, project string, from, to int) {
 	t.Helper()
 	q := database.Pool
-	vector, foreign := embed.Literal(oneVector()), foreignIdentity
+
 	if from == 1 {
 		seedComponentsArchitecture(t, q, project, 900)
 		mustExec(t, q, `insert into artifacts (project_key, slug, name, kind, created_by, ref_key)
@@ -70,10 +69,10 @@ func seedRowsCorpus(t *testing.T, database *store.Store, project string, from, t
 		select $1 || '-' || g, $1, g, 'An issue of the rows corpus ' || g, '{"kind":"user","id":"alice"}', 'A'
 		from generate_series($2::int, $3::int) g`, project, from, to)
 	issues := `kind = 'issue' and id in (select $1 || '-' || g from generate_series($2::int, $3::int) g where g % 4 = `
-	mustExec(t, q, `update embeddings set embedding = $4::vector, model = $5, embedded_hash = content_hash, embedded_at = now()
-		where `+issues+`1)`, project, from, to, vector, configuredIdentity)
-	mustExec(t, q, `update embeddings set embedding = $4::vector, model = $5, embedded_hash = content_hash, embedded_at = now()
-		where `+issues+`2)`, project, from, to, vector, foreign)
+	mustExec(t, q, `update embeddings set model = $4, embedded_hash = content_hash, embedded_at = now()
+		where `+issues+`1)`, project, from, to, configuredIdentity)
+	mustExec(t, q, `update embeddings set model = $4, embedded_hash = content_hash, embedded_at = now()
+		where `+issues+`2)`, project, from, to, foreignIdentity)
 	mustExec(t, q, `update embeddings set dead = true, confirmed_failures = 10, dead_model = $4
 		where `+issues+`3)`, project, from, to, configuredIdentity)
 	for _, kind := range windowCoverageKinds {
@@ -82,10 +81,10 @@ func seedRowsCorpus(t *testing.T, database *store.Store, project string, from, t
 			                                 case when g % 5 = 4 then ' ' else 'A window of the rows corpus ' || g end, array['b1'])
 			from generate_series($3::int, $4::int) g`, kind, project, from, to)
 		windows := `kind = $1 and id in (select $2 || '/' || $1 || '#' || g from generate_series($3::int, $4::int) g where g % 5 = `
-		mustExec(t, q, `update embeddings set embedding = $5::vector, model = $6, embedded_hash = content_hash, embedded_at = now()
-			where `+windows+`1)`, kind, project, from, to, vector, configuredIdentity)
-		mustExec(t, q, `update embeddings set embedding = $5::vector, model = $6, embedded_hash = content_hash, embedded_at = now()
-			where `+windows+`2)`, kind, project, from, to, vector, foreign)
+		mustExec(t, q, `update embeddings set model = $5, embedded_hash = content_hash, embedded_at = now()
+			where `+windows+`1)`, kind, project, from, to, configuredIdentity)
+		mustExec(t, q, `update embeddings set model = $5, embedded_hash = content_hash, embedded_at = now()
+			where `+windows+`2)`, kind, project, from, to, foreignIdentity)
 		mustExec(t, q, `update embeddings set dead = true, confirmed_failures = 10, dead_model = $5
 			where `+windows+`3)`, kind, project, from, to, configuredIdentity)
 	}
@@ -136,9 +135,9 @@ func seedRouteState(t *testing.T, state coverageRouteState, size int) *store.Sto
 		mustExec(t, database.Pool, kepttriggers.DropSQL)
 		headWindowVector(t, database.Pool, "rows-foreign#alone", foreignIdentity, "still stored", "2025-01-02")
 		mustExec(t, database.Pool, `insert into embeddings
-			(kind,id,text_snapshot,content_hash,embedded_hash,model,embedding,pending_since)
-			select 'document_block','rows-shadowed#'||g,'old','old','old',$2,$3::vector,'2025-01-01'
-			from generate_series(1,$1::int) g`, size, foreignIdentity, embed.Literal(oneVector()))
+			(kind,id,text_snapshot,content_hash,embedded_hash,model,embedded_at,pending_since)
+			select 'document_block','rows-shadowed#'||g,'old','old','old',$2,now(),'2025-01-01'
+			from generate_series(1,$1::int) g`, size, foreignIdentity)
 		mustExec(t, database.Pool, `insert into embedding_queue (kind,id,text_snapshot,content_hash,pending_since)
 			select 'document_block','rows-shadowed#'||g,'new','new','2025-01-03'
 			from generate_series(1,$1::int) g`, size)
