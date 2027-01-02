@@ -21,17 +21,16 @@
 - `dispatch_broker_live_test.go` gets only the helper `pathPastVersion`, which `issue_create_production_kind_live_test.go` calls.
 - The other changes of that range to 16 files come with the second pull request, because INFRA-10463's own pull request changes those files too.
 
-**Proven by:** every Bazel target that runs a changed test, and the live proofs of `scripts/e2e` that can run on a build machine. At the head of this pull request, 182 of 183 targets pass. The live proofs ran with the code of both pull requests, as the table below shows. One target and five live proofs fail for a cause that is not this change, and the list below names them. One live proof, `left-session-claims.sh`, is still open.
+**Proven by:** every Bazel target that runs a changed test, and the live proofs of `scripts/e2e` that can run on a build machine. At the head of this pull request, 182 of 183 targets pass. The live proofs ran with the code of both pull requests, as the table below shows. One target and six live proofs fail for a cause that is not this change, and the list below names them.
 
 **Not proven:** these live proofs did not run, because each needs a kind cluster, Docker, a model or a script that the repository does not have: `first-message-pod-kind`, `issue-create-production-kind`, `issue-create-scope`, `project-release-kind`, `broker-boot-recovery`, `approved-version-news`, `goal-check-live` with a model, and `TestV34LegacyHandoffWorksAgainstNewDispatchLive`. I compared their calls with the `/api/v2` document and with the calls of the tests that ran.
-
-**Still open:** `left-session-claims.sh` fails with both pull requests in three cases: the daemon does not start the planning of an issue within 5 minutes (`left_session_claims_live_test.go:137`, `:159` and `:178`). Its run on `main` has not ended. The result will stand here.
 
 These fail for a cause that is not this change:
 
 - The target `daemon_step_models_chain_test` fails on `main` `454c76d704` too, also when it runs alone. A planner's step still counts as running after 30 seconds, or the test's own 55 seconds run out. With this change on the older `main` `d61a40279a` it passed. It fails since #22009, and INFRA-10468 has the report.
 - `first-message-receipt.sh` and `first-message-phase.sh` fail on `main` too, at the same line: a restarted daemon does not find the file of its Dispatch token (`rig_live_test.go:484`).
 - `first-message-scope.sh` fails on `main` too, at the same line: the worker's transcript does not get its first message within 3 minutes (`first_message_scope_live_test.go:112`).
+- `left-session-claims.sh` fails on `main` `454c76d704` too, in the same three cases at the same lines: the daemon does not start the planning of an issue within 5 minutes (`left_session_claims_live_test.go:137`, `:159` and `:178`).
 - `check-states.sh` fails on `main` too, in one row, `named`: Dispatch names the checks `k6` and `k1` for a pull request, and the test expects `k6`. The run on `main` and the run with the change pass and fail in the same 39 rows.
 - `plan-task-size.sh` starts from the database of a build of 11 December. Today's Dispatch refuses to upgrade that database in one step since #20938, so the proof stops when that Dispatch starts. I did not run it on `main` without the change. Its steps on that build pass. The whole proof passes when the build of schema 18 takes the place of that build.
 
@@ -48,6 +47,6 @@ Each command ran on the remote test runner at a pushed commit.
 | `plan-task-size.sh`, with the build of schema 18 as its oldest | the same | passes |
 | `check-states.sh` | the same, and `main` `454c76d704` | the same 39 rows on both, `named` is red |
 | `first-message-receipt.sh`, `first-message-phase.sh`, `first-message-scope.sh` | the same, and `main` `454c76d704` | fail on both, at the same lines |
-| `left-session-claims.sh` | `38d2c414aa`, merged into `main` `a779e9f5e1` | fails in three cases; the run on `main` is open |
+| `left-session-claims.sh` | `2aaf30800f`, both pull requests, and `main` `454c76d704` | fails on both, in the same three cases at the same lines |
 
 An earlier run on `main` `d61a40279a` failed in `//scripts:composed_workflows_test`, because Dispatch's migration `20270101135900` refused an older database. The same target fails there without this change. #22244 repaired it.

@@ -46,10 +46,7 @@ Outside the Go files, `packages/daemon` names `/api/v1` only in text that calls 
 
 **Proven by:** every Bazel target that runs a changed test, and the live proofs that can run on a build machine. 182 of 183 targets pass. The table below names each run and its commit. The commits after that run change one live test, one script and one guide, and the later rows cover them.
 
-**Still open:** two runs have not ended. I will write each result here.
-
-- `TestQualifiedReferencesAcrossTwoDispatchBuilds`, with the older build `c53f728e1e` beside today's. It covers the read of the map at its new address.
-- `left-session-claims.sh` on `main`. It tests code of the first pull request, and it fails in three cases with both pull requests. #22551 has the details.
+**Still open:** one run has not ended, and I will write its result here: `TestQualifiedReferencesAcrossTwoDispatchBuilds`, with the older build `c53f728e1e` beside today's. It covers the read of the map at its new address.
 
 **Not proven:** `project-release-kind` and `goal-check-live` with a model did not run. The first needs a kind cluster, and the second a model. I compared their calls with the `/api/v2` document and with the calls of the tests that ran.
 
