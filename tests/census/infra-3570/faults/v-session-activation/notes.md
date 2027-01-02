@@ -14,7 +14,17 @@
 
 - Where each part of the check is shown, as lines of .github/scripts/legion-proven-sessions_test.sh at 74b7be72:
   1. Exact fleet read, parked and active daemons, and a missing daemon with no Dispatch call: :190-198 and :200-245.
-  2. The real CLI against a scripted loopback authority, with the actor session, malformed identities and 4xx refusals: :436-526. A real Dispatch against an unproven session is not yet covered at this commit.
+  2. The real CLI against a scripted loopback authority, with the actor session, malformed identities and 4xx refusals: :436-526. A real Dispatch against an unproven session: the group at :343-494 of the same file at agent-infra 6f3460f7517a80386b15fcb3118cfa824439641c (branch infra-3570/session-activation-unproven-caller), with its refusal assertions at :476-481 and the settings-scoped session at :483-492.
   3. Wrong Dispatch, positive or unreadable shared-token counts, failed setup, a lost reply and a retry, each with no write: :528-633.
   4. The recorder without its tool and the report step: :635-718 and :758-768.
-  5. Controls: rows 1-4 of v-session-activation.tsv and 1.patch-4.patch.
+  5. Controls: rows 1-5 of v-session-activation.tsv and 1.patch-5.patch.
+
+- Since 2027-01-02T11:27:43Z row 5 records hosted runs at agent-infra 6f3460f7517a80386b15fcb3118cfa824439641c, one commit on 74b7be72 that adds the group against a real Dispatch (run id vsa-unproven-20270102T1042Z). The Jobs ran the test as a non-root user with `--dispatch-tarball`, `--dispatch-server` and `--postgres`. Their inputs were:
+  - gs://theorem-build-io/in/infra/vsa-unproven-20270102T1042Z/input.tar.gz#1798888996794041, sha256 c90433bd1ba02539a6e75b643924bec6bec915276361cfe77c975f07c8ecd875: the tree, the test tools and the fault patch.
+  - envoy-dispatch from sjawhar/legion a81f3478b34d4d3633df8fcad93d7294aec41c52, built with go1.27.5 in Job infra-vsa-dispatch-build-mzzkr: gs://theorem-build-io/out/infra/vsa-unproven-20270102T1042Z/build/infra-vsa-dispatch-build-mzzkr-h6bgw/envoy-dispatch#1798886713674540, sha256 2a9b539ab38ea9f54702d892a87cbb54e68c7b13f5fb70e81dacbd33628f1e2e.
+  - PostgreSQL 18.7 with pgvector and pg_textsearch: gs://theorem-build-io/in/infra/vsa-unproven-20270102T1042Z/postgresql-18.7-vector-textsearch.tar.gz#1798888546618037, sha256 9a5df5b29e44d9cb3d15ca6e502d2064548dc3da2fa9ba95f6273f113d824b52.
+  - Fault 5: gs://theorem-build-io/results/INFRA-3570/v2f/v-session-activation-fault5-6f3460f7.patch#1798889254367747, sha256 c19af294bf005612d7484c332a47076e477d40f9c129b8c8412bd8a022c3cdc5. It applies with `git apply` at that head.
+
+- Clean, Job infra-vsa-live-clean-m7qhm: exit 0, 16 PASS. gs://theorem-build-io/out/infra/vsa-unproven-20270102T1042Z/clean/infra-vsa-live-clean-m7qhm-6gxmh/test.log#1798889068426817, sha256 de2d69271abeb8ad894563f40a2c1436a8d1e5d9c7c9ed9cca7849d3e641ecaa (observed/6f3460f7/clean.txt).
+
+- Fault 5, Job infra-vsa-live-f5-df2lg: exit 1 at line 478 of the new group, 4 PASS. Dispatch still answered 403 and kept the setting off, and the faulted switch read it back. gs://theorem-build-io/out/infra/vsa-unproven-20270102T1042Z/f5/infra-vsa-live-f5-df2lg-494bs/test.log#1798889048961746, sha256 cdb710999de19863a6d7b468d908859afca0879c519ab3f035b2afa2c3a82fd9 (observed/6f3460f7/5.txt).

@@ -4,3 +4,4 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 01bca4f37a56c903b1ba1f6d3349c22ecf66eb7e36c4e4a53ed092d51769b0f4	none	agent-infra Job script step: legion-proven-sessions	legion-proven-sessions	fault-2	control	2	tests/census/infra-3570/faults/v-session-activation/2.patch
 01bca4f37a56c903b1ba1f6d3349c22ecf66eb7e36c4e4a53ed092d51769b0f4	none	agent-infra Job script step: legion-proven-sessions	legion-proven-sessions	fault-3	control	3	tests/census/infra-3570/faults/v-session-activation/3.patch
 01bca4f37a56c903b1ba1f6d3349c22ecf66eb7e36c4e4a53ed092d51769b0f4	none	agent-infra Job script step: legion-proven-sessions	legion-proven-sessions	fault-4	control	4	tests/census/infra-3570/faults/v-session-activation/4.patch
+01bca4f37a56c903b1ba1f6d3349c22ecf66eb7e36c4e4a53ed092d51769b0f4	none	agent-infra Job script step: legion-proven-sessions	legion-proven-sessions	fault-5	control	5	tests/census/infra-3570/faults/v-session-activation/5.patch
