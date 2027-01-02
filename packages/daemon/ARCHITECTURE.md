@@ -179,6 +179,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   After a turn that was stopped, failed or died it can also go into a turn that runs.
   The journal counts the turns that had the message and that the program or the launcher did not survive.
   After the second one the message goes in only as a prompt, so that the third one can come only in a turn of its own, and after the third one it is refused, and stays so.
+  A turn that the launcher cancelled for a call that did not end counts only when it was the message's own, and after two other ones the message goes in only as a prompt too.
   A turn into which the program did not take the message says nothing of it.
 
 - Only a request to the model is work: the journal saves with the first request of a turn that the model was asked, and a turn that asked nothing, such as a command that Claude Code answers itself, lifts no stop, settles no debt and counts as no try.
@@ -201,6 +202,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The journal keeps that mark until the next run, because the message is only in the memory of the program.
   For a program that keeps messages, the journal therefore also has the words of each message that went into a turn, until the conversation shows it: when the program ends first, the next run gives the model each such message with its words, the oldest one first, also when its sender does not repeat it.
   The launcher sends it into the turn that goes on with the interrupted work, once that turn has asked the model (`goesAgain` in `internal/agentrun/messages.go`), and it gets a turn of its own when no turn runs or the program does not take it.
+  A program that forgets an unread message gets it again in the same way after a turn that failed or that the launcher cancelled for a call that did not end.
   Only one of these messages goes in at a time, and the next one follows when the conversation shows it: a message that ends the program each time would otherwise count against the others.
   A message that only its sender still has goes in when the sender repeats it, and waits for no other one.
   After a person's stop the message gets a turn of its own, and only after the next prompt's, and a stop of that turn itself drops the message when the conversation does not show it.

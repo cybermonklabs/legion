@@ -1859,6 +1859,26 @@ func TestATurnCancelledForAnOverdueCallLeavesAMessageAndNoDebt(t *testing.T) {
 	}
 }
 
+func TestACancelForAnOverdueCallCountsAsADeathOnlyInTheTurnOfTheMessage(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	for _, want := range []Message{{}, {Alone: true}, {Alone: true, Lost: 1}} {
+		own := ""
+		if want.Lost > 0 {
+			own = "message-1"
+		}
+		turn := r.begin(own)
+		if own == "" {
+			r.steer("message-1", "")
+		}
+		r.must(r.Cancel(turn, overdue))
+		r.end(turn, launcherwire.EndReasonInterrupted)
+		r.reopen()
+		want.State, want.Turn = MessageOwed, turn
+		r.wantMessage("after the cancel", "message-1", want)
+	}
+}
+
 func TestAMessageAboutACancelledCallWaitsUntilTheConversationShowsIt(t *testing.T) {
 	t.Parallel()
 	ends := map[string]Ending{

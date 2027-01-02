@@ -67,6 +67,7 @@ type entry struct {
 	Pointed      string             `json:"pointed,omitempty"`
 	Alone        bool               `json:"alone,omitempty"`
 	Lost         int                `json:"lost,omitempty"`
+	Overdue      bool               `json:"overdue,omitempty"`
 	Since        time.Time          `json:"since,omitzero"`
 	Went         time.Time          `json:"went,omitzero"`
 	TakenBack    bool               `json:"taken_back,omitempty"`
@@ -115,10 +116,12 @@ func (s *state) ended(open Turn, reason launcherwire.EndReason, now time.Time) {
 		switch {
 		case own && well:
 			m.Proof, m.ProofTurn, m.At, m.Words = launcherwire.ProofTurn, open.ID, now, nil
-		case died:
+		case died && (own || open.Overdue == nil):
 			m.Lost++
-		case well:
+		case well, died && m.Overdue:
 			m.Alone = true
+		case died:
+			m.Overdue = true
 		}
 		s.Messages[id] = m
 	}

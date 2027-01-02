@@ -374,9 +374,10 @@ const (
 // than the end.
 //
 // Unread says of a started message that it went into a turn that ran, and that the model answered no request yet
-// that had it. The other fields are only of messages of clients. Alone says that a turn ended well without
-// a proof of the message that went into it, so it goes in again only as a prompt. Lost is how many turns that had the
-// message the program or the launcher did not survive. TakenBack is a started message that TakeBack got.
+// that had it. The other fields are only of messages of clients. Alone says that the message goes in again
+// only as a prompt: a turn that it went into ended well without a proof of it, or the launcher cancelled two of them for
+// a call that did not end. Lost is how many turns the program or the launcher did not survive, of those that the message
+// went into and that were not cancelled so, and of its own ones. TakenBack is a started message that TakeBack got.
 type Message struct {
 	State        MessageState
 	Turn         string
@@ -671,7 +672,7 @@ func (j *Journal) BeginTurn(kind Kind, message, actor string, blocks int, client
 		}
 		if message != "" {
 			m := s.Messages[message]
-			next := entry{Turn: begun.ID, Sent: append(m.Sent, begun.ID), Conversation: begun.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: cmp.Or(blocks, m.Blocks), Client: client || m.Client, Deferred: m.Deferred, Own: m.Own, Words: m.Words, Alone: m.Alone, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
+			next := entry{Turn: begun.ID, Sent: append(m.Sent, begun.ID), Conversation: begun.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: cmp.Or(blocks, m.Blocks), Client: client || m.Client, Deferred: m.Deferred, Own: m.Own, Words: m.Words, Alone: m.Alone, Lost: m.Lost, Overdue: m.Overdue, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
 			if m.Cancelled != nil {
 				next.Cancelled, next.Inside, next.Pointed = m.Cancelled, true, begun.ID
 			}
@@ -719,7 +720,7 @@ func (j *Journal) Steer(message, actor string, blocks int, words json.RawMessage
 		case s.Open == nil:
 			return ErrNotOpen
 		}
-		s.Messages[message] = entry{Turn: s.Open.ID, Sent: append(m.Sent, sent), Conversation: s.Open.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: blocks, Client: true, Dropped: m.Dropped, Inside: true, Words: words, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
+		s.Messages[message] = entry{Turn: s.Open.ID, Sent: append(m.Sent, sent), Conversation: s.Open.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: blocks, Client: true, Dropped: m.Dropped, Inside: true, Words: words, Lost: m.Lost, Overdue: m.Overdue, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
 		return nil
 	})
 	return sent, err
