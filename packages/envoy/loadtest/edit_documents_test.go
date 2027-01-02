@@ -47,6 +47,15 @@ func classedCopy(t *testing.T) targetCopy {
 				editTestOK(t, handler, http.MethodPost, path, "", map[string]any{"name": name, "content": text, "actor": writer})
 			}
 		}
+		remarks := func(query string, args ...any) error {
+			return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, query, args...)
+				return err
+			})
+		}
 		for i, texts := range classedSpecTexts {
 			key := fmt.Sprintf("ED-%d", i+4)
 			editTestOK(t, handler, http.MethodPost, "/api/v1/issues", "alice", map[string]any{"project": "ED", "title": classedTitles[i], "spec": "# Spec\n\nThe lane reads the queue.\n"})
@@ -55,7 +64,7 @@ func classedCopy(t *testing.T) targetCopy {
 				return err
 			}
 			editTestOK(t, handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/edits", "alice", map[string]any{"ops": []map[string]any{{"op": "replace", "find": "reads", "with": "drains"}}})
-			if _, err := database.Pool.Exec(ctx, `insert into comments (issue_key, author, body, created_at)
+			if err := remarks(`insert into comments (issue_key, author, body, created_at)
 				select $1, '{"kind": "session", "id": "ses-writer"}', 'A remark.', now() - interval '1 hour' from generate_series(1, $2::int)`, key, texts); err != nil {
 				return err
 			}
@@ -63,7 +72,7 @@ func classedCopy(t *testing.T) targetCopy {
 		for i, texts := range classedNotesTexts {
 			name := fmt.Sprintf("notes-%d.md", i)
 			twice("/api/v1/issues/ED-2/artifacts", name)
-			if _, err := database.Pool.Exec(ctx, `insert into comments (artifact_id, author, body, created_at)
+			if err := remarks(`insert into comments (artifact_id, author, body, created_at)
 				select a.id, '{"kind": "session", "id": "ses-writer"}', 'A remark.', now() - interval '1 hour' from artifacts a, generate_series(1, $2::int) where a.name = $1`, name, texts); err != nil {
 				return err
 			}
