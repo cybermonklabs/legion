@@ -1412,6 +1412,10 @@ What each part is for:
   The log line `provider capacity hold ended` gives the cause:
   `deadline`, or `daemon stopped` when the daemon stops during the hold.
   Each daemon start with pacing on logs that it holds nothing from an earlier process.
+  During a hold, `legion state` prints
+  `provider capacity hold until <deadline>: <n> wakes and <m> admissions held`,
+  then one line for each report behind the hold: its claim, its HTTP status and its time.
+  `legion state --json` gives the same facts in `capacityHold`.
   Each paced wake waits in one of two queues. The first holds the wake of a role
   that has an Envoy message waiting, which Envoy keeps for one hour, the relaunch of a role whose
   own process died, and the merger's start after an architect signs off an issue; the second holds

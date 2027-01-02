@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,6 +21,7 @@ import (
 
 func TestProviderCapacityHoldStartsFromWorkerShimTurnOutcomesWithoutACPRoles(t *testing.T) {
 	const interval = 7500 * time.Millisecond
+	legion := buildLegion(t)
 	r := newPacingLive(t, time.Now().Add(-5*time.Minute).Truncate(time.Minute))
 	r.cfg.AdmissionCap, r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = 4, 8, 1
 	if len(r.cfg.ACPRoles) != 0 {
@@ -86,15 +89,7 @@ func TestProviderCapacityHoldStartsFromWorkerShimTurnOutcomesWithoutACPRoles(t *
 		{Claim: string(second.token), Status: 529, At: at},
 		{Claim: string(second.token), Status: 429, At: at},
 	}
-	byClaimAndStatus := func(a, b capacityLiveRefusal) int {
-		return cmp.Or(cmp.Compare(a.Claim, b.Claim), cmp.Compare(a.Status, b.Status))
-	}
-	got := slices.Clone(hold.Cause)
-	slices.SortFunc(got, byClaimAndStatus)
-	slices.SortFunc(want, byClaimAndStatus)
-	if !slices.EqualFunc(got, want, func(a, b capacityLiveRefusal) bool {
-		return a.Claim == b.Claim && a.Status == b.Status && a.At.Equal(b.At)
-	}) {
+	if !sameCapacityLiveCause(hold.Cause, want) {
 		t.Fatalf("hold cause = %+v, want %+v", hold.Cause, want)
 	}
 	testwait.Eventually(t, "one logged beginning of the hold", func() bool {
@@ -105,6 +100,7 @@ func TestProviderCapacityHoldStartsFromWorkerShimTurnOutcomesWithoutACPRoles(t *
 		hold := readCapacityLiveHold(t, r)
 		return hold != nil && hold.HeldAdmissions == 1
 	})
+	checkCapacityLiveStateCommand(t, r, legion, until, 1, 1, want)
 	r.clock.advanceTo(r.origin.Add(2 * interval))
 	if starts := len(r.rt.launches()); starts != 2 {
 		t.Fatalf("at the third start's paced time during the hold, %d starts; want two", starts)
@@ -124,11 +120,66 @@ func TestProviderCapacityHoldStartsFromWorkerShimTurnOutcomesWithoutACPRoles(t *
 		t.Fatalf("two daemon starts logged %d lines %q, want one for each start", len(starts), capacityHoldNoneAtStartLine)
 	}
 	noHold("the daemon restarted during the hold")
+	if out := capacityLiveStateCommand(t, r, legion, "--json"); strings.Contains(out, `"capacityHold"`) {
+		t.Fatalf("after the restart, legion state --json printed %q, want no capacityHold", out)
+	}
+	if out := capacityLiveStateCommand(t, r, legion); strings.Contains(out, "provider capacity hold") {
+		t.Fatalf("after the restart, legion state printed %q, want no provider capacity hold line", out)
+	}
 	third := r.token(keys[2], claim.RoleArchitect)
 	testwait.Eventually(t, "the start of "+string(third)+" that the hold kept back, once the restart ended the hold", func() bool {
 		return slices.ContainsFunc(r.rt.launches(), func(l waveLaunch) bool { return l.claim == third && !l.resumed })
 	})
 	noHold("the restart released the held start")
+}
+
+func sameCapacityLiveCause(got, want []capacityLiveRefusal) bool {
+	byClaimAndStatus := func(a, b capacityLiveRefusal) int {
+		return cmp.Or(cmp.Compare(a.Claim, b.Claim), cmp.Compare(a.Status, b.Status), a.At.Compare(b.At))
+	}
+	got, want = slices.Clone(got), slices.Clone(want)
+	slices.SortFunc(got, byClaimAndStatus)
+	slices.SortFunc(want, byClaimAndStatus)
+	return slices.EqualFunc(got, want, func(a, b capacityLiveRefusal) bool {
+		return a.Claim == b.Claim && a.Status == b.Status && a.At.Equal(b.At)
+	})
+}
+
+func capacityLiveStateCommand(t *testing.T, r *pacingLive, legion string, flags ...string) string {
+	t.Helper()
+	args := slices.Concat([]string{"state", "--operator-token-file", r.cfg.OperatorTokenFile, "--port", strconv.Itoa(r.cfg.Port)}, flags)
+	ran := legionRun(legion, args...)
+	if ran.err != nil || ran.code != 0 {
+		t.Fatalf("legion %s exited %d (%v), printing %q and %q", strings.Join(args, " "), ran.code, ran.err, ran.stdout, ran.stderr)
+	}
+	return ran.stdout
+}
+
+func checkCapacityLiveStateCommand(t *testing.T, r *pacingLive, legion string, until time.Time, wakes, admissions int, cause []capacityLiveRefusal) {
+	t.Helper()
+	out := capacityLiveStateCommand(t, r, legion, "--json")
+	var state struct {
+		Hold *capacityLiveHold `json:"capacityHold"`
+	}
+	if err := json.Unmarshal([]byte(out), &state); err != nil {
+		t.Fatalf("legion state --json printed %q: %v", out, err)
+	}
+	if hold := state.Hold; hold == nil || !hold.Until.Equal(until) || hold.HeldWakes != wakes || hold.HeldAdmissions != admissions ||
+		!sameCapacityLiveCause(hold.Cause, cause) {
+		t.Fatalf("legion state --json shows the hold %+v; want the deadline %s, %d held wakes, %d held admissions and the cause %+v",
+			state.Hold, until, wakes, admissions, cause)
+	}
+	plain := capacityLiveStateCommand(t, r, legion)
+	want := []string{fmt.Sprintf("provider capacity hold until %s: %d wakes and %d admissions held", until.UTC().Format(time.RFC3339), wakes, admissions)}
+	for _, refusal := range cause {
+		want = append(want, fmt.Sprintf("  %s received HTTP %d at %s", refusal.Claim, refusal.Status, refusal.At.UTC().Format(time.RFC3339)))
+	}
+	lines := strings.Split(plain, "\n")
+	for _, line := range want {
+		if !slices.Contains(lines, line) {
+			t.Fatalf("legion state printed %q, want the line %q", plain, line)
+		}
+	}
 }
 
 type capacityShim struct {
