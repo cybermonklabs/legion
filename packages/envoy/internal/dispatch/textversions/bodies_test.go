@@ -14,11 +14,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -28,69 +27,56 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
+// A change that kept no history leaves one body fewer than the comment has changes, so no kept body can be told apart by
+// its place. The words of the first edition still can.
 func TestACutCommentBodyIsRebuiltFromItsFirstRevision(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	database := storetest.Open(t)
-	textversionstest.SeedIssue(t, database)
-	broker := events.NewBroker()
+	first := strings.Replace(longCommentBody(), "\n\n", "\n\n\n", 1)
+	cut, truncated := model.EventBody(first)
+	if !truncated {
+		t.Fatalf("the event carries the comment's %d bytes whole, so the test shows nothing", len(first))
+	}
+	for _, indexed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("indexed with its insert %v", indexed), func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			textversionstest.SeedIssue(t, database)
+			broker := events.NewBroker()
+			comment := writeComment(t, database, broker, first, indexed)
+			if !indexed {
+				indexComment(t, database, comment.id, first)
+			}
+			kept := reviseComment(t, database, broker, comment.id, "The plan moved to the issue's spec.")
+			present := "A new opening paragraph, written once the rotation was planned.\n\n" + first
+			unkept := editComment(t, database, broker, comment.id, present)
+			refstest.EmptyOldPartTables(t, database.Pool)
 
-	first := longCommentBody()
-	if units := text.Units16(first); units <= contracts.DispatchEventBodyMax {
-		t.Fatalf("the comment's body is %d UTF-16 units, which an event carries whole; it must be over %d",
-			units, contracts.DispatchEventBodyMax)
-	}
-	comment := writeComment(t, database, broker, first, true)
-	edited := "A new opening paragraph, written before the others once the rotation was planned.\n\n" + first
-	edit := editComment(t, database, broker, comment.id, edited)
+			var logs logtest.Buffer
+			got := decideAndWrite(t, database, &logs, readLoggedEvents(t, database, comment.event, kept, unkept))
+			if created := startedBy(t, got, comment.event); !created.BodyTruncated || created.BodyFrom != bodyFromBlocks || created.Body != first {
+				t.Fatalf("the comment.created version holds %d bytes from %q (body_truncated %v), starting %q; want the %d bytes the comment was written with, from %q, and not its event's %d",
+					len(created.Body), created.BodyFrom, created.BodyTruncated, abridged(created.Body, 80), len(first), bodyFromBlocks, len(cut))
+			}
+			if after := startedBy(t, got, unkept); after.BodyFrom != bodyFromRow || after.Body != present {
+				t.Fatalf("the last version holds %d bytes from %q, want the edited body's %d from %q", len(after.Body), after.BodyFrom, len(present), bodyFromRow)
+			}
+			if got.Cut != 0 || logs.Len() != 0 {
+				t.Fatalf("the batch kept %d cut bodies and logged %q, want none", got.Cut, logs.String())
+			}
 
-	var logs logtest.Buffer
-	got := decideAndWrite(t, database, &logs, readLoggedEvents(t, database, comment.event, edit))
-
-	created := startedBy(t, got, comment.event)
-	_, truncated := model.EventBody(first)
-	if !truncated || !created.BodyTruncated {
-		t.Fatalf("the comment.created event does not carry the cut body it should test (truncated %v, the version's body_truncated %v)",
-			truncated, created.BodyTruncated)
-	}
-	blocks := itemblocks.Split(first)
-	texts := make([]string, 0, len(blocks))
-	for _, block := range blocks {
-		texts = append(texts, block.Text)
-	}
-	if len(texts) != 4 {
-		t.Fatalf("the comment's body splits into %d blocks, want its three paragraphs and its list", len(texts))
-	}
-	want := strings.Join(texts, "\n\n")
-	if created.BodyFrom != bodyFromBlocks {
-		t.Fatalf("the comment.created version's body_from is %q, want %q", created.BodyFrom, bodyFromBlocks)
-	}
-	if created.Body != want {
-		t.Fatalf("the comment.created version's body is %d bytes starting %q, want revision 1's %d blocks in their order, %d bytes starting %q",
-			len(created.Body), abridged(created.Body, 80), len(texts), len(want), abridged(want, 80))
-	}
-	if after := startedBy(t, got, edit); after.BodyFrom != bodyFromRow || after.Body != edited {
-		t.Fatalf("the comment.edited version holds %d bytes from %q, want the edited body's %d from %q",
-			len(after.Body), after.BodyFrom, len(edited), bodyFromRow)
-	}
-	if got.Cut != 0 || logs.Len() != 0 {
-		t.Fatalf("the batch kept %d cut bodies and logged %q, want none", got.Cut, logs.String())
-	}
-
-	var body, bodyFrom string
-	var equal bool
-	if err := database.Pool.QueryRow(ctx, `
-		select body, body_from, search = search_vector('', search_text($3))
-		  from search_text_versions where kind = 'comment' and id = $1 and event_id = $2
-	`, comment.id, comment.event, first).Scan(&body, &bodyFrom, &equal); err != nil {
-		t.Fatalf("read the comment.created row: %v", err)
-	}
-	if body != want || bodyFrom != bodyFromBlocks {
-		t.Fatalf("the comment.created row holds %d bytes from %q, want revision 1's %d bytes from %q",
-			len(body), bodyFrom, len(want), bodyFromBlocks)
-	}
-	if !equal {
-		t.Fatal("the comment.created row's vector is not search_vector('', search_text(<the body the comment was written with>))")
+			var body, bodyFrom string
+			var equal bool
+			if err := database.Pool.QueryRow(t.Context(), `
+				select body, body_from, search = search_vector('', search_text($3))
+				  from search_text_versions where kind = 'comment' and id = $1 and event_id = $2
+			`, comment.id, comment.event, first).Scan(&body, &bodyFrom, &equal); err != nil {
+				t.Fatalf("read the comment.created row: %v", err)
+			}
+			if body != first || bodyFrom != bodyFromBlocks || !equal {
+				t.Fatalf("the comment.created row holds %d bytes from %q, its vector of the comment's words %v; want %d bytes from %q and their vector",
+					len(body), bodyFrom, equal, len(first), bodyFromBlocks)
+			}
+		})
 	}
 }
 
@@ -101,13 +87,25 @@ func TestACutBodyNoSourceHoldsKeepsItsEventsText(t *testing.T) {
 	broker := events.NewBroker()
 	long := longCommentBody()
 
-	t.Run("revision 1's blocks were made in another transaction than the comment", func(t *testing.T) {
+	t.Run("the comment was edited before its first index", func(t *testing.T) {
 		comment := writeComment(t, database, broker, long, false)
-		indexComment(t, database, comment.id, long)
-		edit := editComment(t, database, broker, comment.id, "The plan moved to the issue's spec.\n\n"+long)
+		const second = "The plan moved to the issue's spec."
+		kept := correctPost(t, database, broker, kindComment, comment.id, second, false)
+		indexComment(t, database, comment.id, second)
+		unkept := editComment(t, database, broker, comment.id, "The plan is in the spec now.")
 
 		var logs logtest.Buffer
-		got := decideAndWrite(t, database, &logs, readLoggedEvents(t, database, comment.event, edit))
+		got := decideAndWrite(t, database, &logs, readLoggedEvents(t, database, comment.event, kept, unkept))
+		requireKeptEventText(t, database, got, &logs, comment.id, comment.event, long)
+	})
+
+	t.Run("the comment was deleted", func(t *testing.T) {
+		comment := writeComment(t, database, broker, long, true)
+		unkept := editComment(t, database, broker, comment.id, "The plan moved to the issue's spec.")
+		deleted := correctPost(t, database, broker, kindComment, comment.id, "", true)
+
+		var logs logtest.Buffer
+		got := decideAndWrite(t, database, &logs, readLoggedEvents(t, database, comment.event, unkept, deleted))
 		requireKeptEventText(t, database, got, &logs, comment.id, comment.event, long)
 	})
 
@@ -599,14 +597,31 @@ func indexComment(t *testing.T, database *store.Store, id, body string) {
 	t.Helper()
 	ctx := t.Context()
 	textversionstest.Commit(t, database, func(tx pgx.Tx) {
-		var createdAt time.Time
-		if err := tx.QueryRow(ctx, `select created_at from comments where id = $1::uuid`, id).Scan(&createdAt); err != nil {
+		var writtenAt time.Time
+		if err := tx.QueryRow(ctx, `select coalesce(edited_at, created_at) from comments where id = $1::uuid`, id).Scan(&writtenAt); err != nil {
 			t.Fatalf("read the comment: %v", err)
 		}
-		if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, id, body, noOrigins, createdAt, nil, nil); err != nil {
+		if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, id, body, noOrigins, writtenAt, nil, nil); err != nil {
 			t.Fatalf("index the comment's blocks: %v", err)
 		}
 	})
+}
+
+// reviseComment is the edit of a build that keeps the body it replaces, and editComment that of an older build, which keeps
+// none.
+func reviseComment(t *testing.T, database *store.Store, broker *events.Broker, id, body string) int64 {
+	t.Helper()
+	var event int64
+	textversionstest.Commit(t, database, func(tx pgx.Tx) {
+		if _, err := tx.Exec(t.Context(), `
+			insert into post_body_history (comment_id, body, edited_by)
+			select id, body, '{"kind":"user","id":"alice"}' from comments where id = $1::uuid
+		`, id); err != nil {
+			t.Fatalf("keep the body the comment had: %v", err)
+		}
+		event = writeEdit(t, tx, broker, id, body)
+	})
+	return event
 }
 
 func editComment(t *testing.T, database *store.Store, broker *events.Broker, id, body string) int64 {
