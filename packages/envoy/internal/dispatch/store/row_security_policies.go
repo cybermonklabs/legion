@@ -94,6 +94,7 @@ var contentPolicies = tableStage{
 // RowSecurityPolicyMigrations renders. A released file never changes, so a table that a later one closes is named here.
 var closedAfterContentPolicies = []string{
 	"agreements",
+	"person_node_hours", "person_node_notes", "person_nodes",
 	"podview_metric_cache", "push_deliveries", "push_subscriptions", "request_key_steps", "request_keys",
 	"route_roster_session_projects", "search_term_stats", "search_term_totals", "search_upkeep_counts",
 	"search_upkeep_issues", "session_moves", "session_projects", "session_reached_projects",
@@ -136,8 +137,11 @@ func rowSecurityPolicySQL(classes RowSecurityList, name string) (string, error) 
 	for _, policy := range policies {
 		sql.WriteString(policy.createSQL(relation))
 	}
-	if policies[0].Using == "false" {
+	switch {
+	case policies[0].Using == "false":
 		fmt.Fprintf(&sql, "revoke select, insert, update, delete on %s from dispatch_app;\n", relation)
+	case table.Class == RowSecurityEverything:
+		fmt.Fprintf(&sql, "revoke insert, update, delete on %s from dispatch_app;\n", relation)
 	}
 	if table.Retirable {
 		if table.PartitionOf == "" {

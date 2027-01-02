@@ -3,6 +3,7 @@
 package store
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -94,6 +95,9 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 	}
 	if table.Class == RowSecurityServer {
 		return "false", nil
+	}
+	if table.Class == RowSecurityEverything {
+		return cmp.Or(viewer.AllPublic, "false"), nil
 	}
 	if table.Class == RowSecurityOpen {
 		return "", fmt.Errorf("row security: nobody has judged whose rows %s holds", name)

@@ -21,6 +21,9 @@ const (
 	// RowSecurityServer is a relation the server keeps for its own work, whose rows name or quote rows
 	// of any project. The read-only login reads none of it.
 	RowSecurityServer RowSecurityClass = "server"
+	// RowSecurityEverything is a relation whose rows do not say what a reader has to see to read them. Only a full member
+	// reads them, while no project is private, and no request writes them.
+	RowSecurityEverything RowSecurityClass = "everything"
 	// RowSecurityNone is a relation none of whose rows names or quotes a project's row.
 	RowSecurityNone RowSecurityClass = "none"
 	// RowSecurityOpen is a relation that nobody has judged yet. It gets no policy.

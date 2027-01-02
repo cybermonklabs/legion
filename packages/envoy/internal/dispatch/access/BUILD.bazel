@@ -75,6 +75,7 @@ go_test(
         "not_signed_in_test.go",
         "owner_writes_test.go",
         "person_error_test.go",
+        "person_nodes_request_test.go",
         "privacy_test.go",
         "project_lock_test.go",
         "protected_projects_test.go",

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A request reads `person_nodes` and `person_node_hours`, which say who wrote or received an item, only
+  for a full member while no project is private. No request writes them, and none reads or writes
+  `person_node_notes`. The list of a person's items answers as before.
+time: 2027-01-02T07:35:00Z
+custom:
+  Issue: INFRA-10022

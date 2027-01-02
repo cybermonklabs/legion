@@ -169,10 +169,12 @@ func TestTheReadRoleReadsEveryIssueAndEveryViewBesideThePolicy(t *testing.T) {
 	policyIssueKeys(t, ctx, tx, []string{"PRIV-1", "PUB-1"})
 }
 
-// heldByColumn names each table of which a request reads some columns alone, with exactly those, and its rights on all of the
-// table. It has every right on each other table that is not closed to it.
+// heldByColumn names each table on which a request has some rights alone: the columns that it reads, and its rights on all of
+// the table. It has every right on each other table that is not closed to it.
 const heldByColumn = `(values
 	('people', array['email', 'member_kind', 'name'], array[]::text[]),
+	('person_nodes', array[]::text[], array['SELECT']),
+	('person_node_hours', array[]::text[], array['SELECT']),
 	('github_connections', array['issuer', 'subject', 'state', 'github_user_id', 'github_login', 'access_expires_at', 'refresh_expires_at',
 		'connection_generation', 'token_generation', 'refresh_claimant', 'refresh_claim_until', 'updated_at'], array['INSERT', 'UPDATE', 'DELETE'])
 ) held(name, columns, rights)`
@@ -227,11 +229,15 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 		grant select on session_tuple_marks to dispatch_app;
 		grant select (sub), update (name), delete on people to dispatch_app;
 		revoke select (email) on people from dispatch_app;
-		grant select (access_token) on github_connections to dispatch_app`); err != nil {
+		grant select (access_token) on github_connections to dispatch_app;
+		grant delete on person_node_hours to dispatch_app;
+		grant update (wrote) on person_nodes to dispatch_app;
+		grant select on person_node_notes to dispatch_app`); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := mismatches(), []string{"document_scope_questions/SELECT", "github_connections.access_token/SELECT", "key_fill_control/SELECT", "later_probe/INSERT",
-		"people.email/SELECT", "people.name/UPDATE", "people.sub/SELECT", "people/DELETE", "question_document_removals/INSERT", "session_history_complete/SELECT", "session_tuple_marks/SELECT"}; !slices.Equal(got, want) {
+		"people.email/SELECT", "people.name/UPDATE", "people.sub/SELECT", "people/DELETE", "person_node_hours/DELETE", "person_node_notes/SELECT", "person_nodes.wrote/UPDATE",
+		"question_document_removals/INSERT", "session_history_complete/SELECT", "session_tuple_marks/SELECT"}; !slices.Equal(got, want) {
 		t.Errorf("missing and excessive privilege controls = %q, want %q", got, want)
 	}
 	var creates bool

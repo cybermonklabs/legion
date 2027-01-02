@@ -2509,6 +2509,7 @@ The six share one module, which pins their dependency versions, and one image; t
   They are the source of nothing: each value is computed from `graph_tuples`, `comments`, `issues` and `artifacts`, and can be made again.
   They answer only a reader from whom nothing is hidden (`access.SeesEveryRow`): a full member, while no project is private and none is being prepared to be private (`dispatch_privacy_active()`).
   As soon as one is, that holds for no person, a member of the project included, and every page comes from `graph_tuples`, as the item after the next one says.
+  The policies of both tables say the same for a request, so one that reads them without asking gets no row.
   A kept row cannot answer such a reader, because it says that the person received a node and not through which session, and whether a reader sees a session follows from every project that the session touched.
 
   | Table | What it holds | The nearest table | Why that one cannot do it |
