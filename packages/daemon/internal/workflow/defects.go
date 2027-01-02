@@ -151,7 +151,8 @@ func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.De
 }
 
 func (e *Engine) withdrawDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, defect record.Defect, why string) (intake.Result, error) {
-	ended, err := e.store.WithdrawDefect(ctx, tx, issue.Key, defect.ID, strings.TrimSpace(why), e.now())
+	reason := strings.TrimSpace(why)
+	ended, err := e.store.WithdrawDefect(ctx, tx, issue.Key, defect.ID, reason, e.now())
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -159,13 +160,13 @@ func (e *Engine) withdrawDefect(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return intake.Result{}, fmt.Errorf("withdraw defect %d of %s: the record read it open and ended none", defect.ID, issue.Key)
 	}
 	e.logOnCommit(ctx, "workflow: a reported defect was withdrawn", "issue", issue.Key, "defect", defect.ID, "kind", defect.Kind, "phase", issue.Phase)
-	if err := e.askCloseWithNoReasonLeft(ctx, tx, issue, defect); err != nil {
+	if err := e.askCloseWithNoReasonLeft(ctx, tx, issue, defect, reason); err != nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{Defect: &intake.DefectAnswer{Defect: defect.ID, State: intake.DefectWithdrawn}}, nil
 }
 
-func (e *Engine) askCloseWithNoReasonLeft(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn record.Defect) error {
+func (e *Engine) askCloseWithNoReasonLeft(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn record.Defect, reason string) error {
 	if !RunsNextChange(issue) || issue.StoppedBy != "" || issue.DispatchStatus == record.DoneStatus || !record.CarriedNow(withdrawn, issue) {
 		return nil
 	}
@@ -183,7 +184,9 @@ func (e *Engine) askCloseWithNoReasonLeft(ctx context.Context, tx pgx.Tx, issue 
 	if slices.ContainsFunc(set, func(pr record.PullRequest) bool { return !e.followedMerge(issue, &pr) }) {
 		return nil
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.CloseRequest(issue.DispatchStatus, "", issue.Generation)); err != nil {
+	closing := fmt.Sprintf("The owner withdrew %s %d, the last reason of change %d of %s, so the change ends with no pull request: %s",
+		withdrawn.Kind, withdrawn.ID, issue.Generation, issue.Key, reason)
+	if err := e.enqueue(ctx, tx, issue.Key, record.CloseRequest(issue.DispatchStatus, closing, issue.Generation)); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: the withdrawal of a next change's last reason asks Dispatch for the verified close of its generation", "issue", issue.Key,

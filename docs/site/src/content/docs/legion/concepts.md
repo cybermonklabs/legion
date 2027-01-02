@@ -801,6 +801,7 @@ An old pull request approval certifies no changed external evidence.
 A next change that opens no pull request can end when the owner withdraws the last reason it carries.
 Legion has no verification-results read of its own, so no read is needed before that end.
 Where the daemon records no pull request of the change and the change is neither parked nor stopped, the withdrawal asks Dispatch for the verified close of that generation; a later generation of the issue drops that request.
+The request carries the withdrawal's reason, as the architect's `close_root` carries its message, so it is the architect's close and not an automatic one: the daemon does not hold it for the architect of a reopened root, and it posts that reason on the issue when Dispatch closes it.
 The change stays open until Dispatch closes the issue. Then it ends like any other close: its running agents are released, and the issue is done at the same generation.
 Dispatch's close conditions decide. An open pull request of the issue, a planned task with no delivery, or a check with no standing pass keeps the issue open, and the issue architect is told what Dispatch named.
 A parked change stays parked: a withdrawal neither restarts it nor requests a close or new work.

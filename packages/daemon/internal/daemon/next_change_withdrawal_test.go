@@ -129,6 +129,7 @@ func startChangeEndRig(t *testing.T) *changeEndRig {
 		t.Fatal(err)
 	}
 	queue.lifecycleHandlers = admit.Handlers(r.records, "LEGION", r.engine, r.admission)
+	work.taskIssues = queue
 	r.queue = queue
 	return r
 }
@@ -378,7 +379,7 @@ func (r *changeEndRig) closeRequest(t *testing.T, key, when string) record.Outbo
 
 func (r *changeEndRig) closeRunner() *outbox {
 	return &outbox{dispatchProject: "LEGION", pool: r.pool, records: r.records, dispatch: r.client, handlers: []intake.Handler{r.engine},
-		requestClose: r.client.RequestClose, closeState: r.client.ReadCloseState,
+		requestClose: r.client.RequestClose, closeState: r.client.ReadCloseState, checkAutomaticClose: r.queue.work.readAutomaticCloseWait,
 		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
@@ -494,8 +495,14 @@ func (r *changeEndRig) statusWrites(t *testing.T, key string) []record.StatusWri
 
 func (r *changeEndRig) closesAtItsVerifiedClose(t *testing.T, s changeEndStarted) {
 	t.Helper()
-	if err := r.closeRunner().execute(t.Context(), r.closeRequest(t, s.key, "at the close request")); err != nil {
-		t.Fatalf("the outbox asked Dispatch for the verified close of %s: %v", s.key, err)
+	err := r.closeRunner().execute(t.Context(), r.closeRequest(t, s.key, "at the close request"))
+	var finished *finishedWith
+	if !errors.As(err, &finished) || finished.closeHeld || finished.recheckClose {
+		t.Fatalf("the outbox with the daemon's check of an automatic close asked Dispatch for the verified close of %s: %v; want the close taken with its reason to post",
+			s.key, err)
+	}
+	if !strings.Contains(string(finished.successor.Payload), changeEndWithdrawal) {
+		t.Fatalf("the close of %s posts %s; want the reason of the withdrawal", s.key, finished.successor.Payload)
 	}
 	if shown := scratchIssueOf(t, r.board.base, s.key); shown.Status != record.DoneStatus {
 		t.Fatalf("after the close request of %s, Dispatch shows it %s and the daemon holds %+v; want the verified close of its change",
