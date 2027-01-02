@@ -1311,8 +1311,12 @@ Each platform must name a `platform` target: Bazel refuses a config setting such
 Each Bazel command of a plan or part Job starts Bazel's server with a 4 GiB heap, the heap main's CI gives the full CI graph: with the 1 GiB heap of the workspace's `.bazelrc`, the plan's query runs out of memory.
 The plan reads each target's label from `str(target)` in its compatibility query, because cquery's `target.label` names the target an alias names: an alias runs on a part by its own label, and a part runs only targets that the plan's queries listed.
 For each build-service push, `GET /api/v2/merge-bot/staging` returns the journaled Jobs, their accepted evidence and the verdict's `recorded_at` time.
+A Job's `end` is `running` until the journal shows its end: `complete` with its accepted evidence,
+`lost` with `lost_reason`, or `deleted` where the tester deleted the Job and journaled no loss, as at
+the end of a staging.
 While a run holds parts back, its `build.held` gives the last `parts_held` event's `at`, `running`,
-`max_running_parts` and `waiting`; a later part Job or the run's result removes it.
+`max_running_parts` and `waiting`; a later part Job, the run's result or the end of its staging
+removes it.
 
 `merge_bot_merges` is the merge journal, with a row for each unit the bot lands, a pull request or
 a GitHub stack's unit. The bot writes the row before it posts `merge-bot` success on the unit's
