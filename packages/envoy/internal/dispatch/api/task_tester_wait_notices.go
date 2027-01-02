@@ -53,7 +53,7 @@ const testerWaitsOwed = `
 	join workflow_task_slots s on s.issue_key = r.issue_key and s.attempt = r.run_id
 	join workflow_task_attempts a on a.issue_key = r.issue_key and a.id = r.run_id
 	join workflow_run_launches l on l.issue_key = r.issue_key and l.run_id = r.run_id and l.launch = r.launch
-	where r.task_decision = 'waiting' and r.state in ('accepted', 'applied') and r.received_at <= $1
+	where r.state in ('accepted', 'applied') and r.received_at <= $1
 		and i.closed_at is null
 		and s.closed_at is null and not s.cancelled
 		and a.task->'revoked_by_fold' is distinct from 'true'::jsonb
