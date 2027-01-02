@@ -228,6 +228,27 @@ test("suffix preserves incarnation but same-size mutation and replacement invali
   expect(found(await rows.read()).journal.incarnation).not.toBe(mutated.journal.incarnation)
 })
 
+test.each([
+  { times: 1, answer: "found" },
+  { times: Infinity, answer: "unavailable" },
+])("a transcript whose time changes during $times reads is $answer", async ({ times, answer }) => {
+  const path = join(await temp(), "transcript.jsonl")
+  await writeFile(path, line(user("first")))
+  let changes = 0
+  const rows = createClaudeRecordRows({
+    binding,
+    path: async () => path,
+    journal: async () => {
+      if (changes < times) {
+        changes += 1
+        await utimes(path, 0, changes)
+      }
+      return { kind: "found", value: { journalId: binding.journalId, incarnation: "one" } }
+    },
+  })
+  expect((await rows.read()).kind).toBe(answer)
+})
+
 test("new absence differs from disappearance of an indexed transcript", async () => {
   const path = join(temp(), "transcript.jsonl")
   const rows = createClaudeRecordRows({ binding, path: async () => path })
