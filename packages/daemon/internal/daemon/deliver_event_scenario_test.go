@@ -128,6 +128,19 @@ func startDeliverListener(t *testing.T, natsURL string, lapse time.Duration) *id
 }
 
 func (d *deliverRig) selectPlan(side bool) {
+	d.t.Helper()
+	extra := ""
+	if side {
+		extra = `
+:::plan_task{#side role="implementer" merges="false" workspace="worktree"}
+Write the notes that go beside the change.
+:::
+`
+	}
+	d.selectPlanWith(extra)
+}
+
+func (d *deliverRig) selectPlanWith(extra string) {
 	t := d.t
 	t.Helper()
 	d.branch, d.base = claim.IssueBranch(d.key), d.repo.Head(t, "main")
@@ -141,14 +154,7 @@ Implement the change.
 Review the change.
 :::
 `, "dispatch://"+d.key+"/artifact/plan-md#b-work", fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, d.pull))
-	if side {
-		form += `
-:::plan_task{#side role="implementer" merges="false" workspace="worktree"}
-Write the notes that go beside the change.
-:::
-`
-	}
-	artifact := d.document("plan.md", form)
+	artifact := d.document("plan.md", form+extra)
 	if status, body := d.registerPlan(artifact, 1); status != http.StatusOK {
 		t.Fatalf("register the plan = %d %s", status, body)
 	}
@@ -782,6 +788,12 @@ func TestAKeptMessageWaitsForItsTaskAndReachesTheSessionThatTaskStartsOnce(t *te
 		t.Fatalf("the started review has %d attempts, want one", len(attempts))
 	}
 	agent.endBusyTurn()
+	taskWait := 20 * time.Second
+	if !testwait.Holds(taskWait, testwait.Poll, func() bool { return len(agent.prompts) > 0 }) {
+		held := d.d.claim(reviewer)
+		t.Fatalf("the reviewer's turn of the kept message ended and its review task was not sent within %s; the claim is %s in turn %t with pending %+v after %d busy answers, want the task that waited behind that turn",
+			taskWait, held.State, held.InTurn, held.Pending, agent.busyRefusals())
+	}
 	review := takeAttestationTask(d.tasksRig, d.client, "review", claim.RoleReviewer, d.head, d.pull)
 	if review.worker != agent || review.saved.Session != agent.session {
 		t.Fatalf("the review task went to %s session %s, want the session %s the message reached", review.worker.token, review.saved.Session, agent.session)
@@ -1069,9 +1081,20 @@ func TestAMessageThatStartsTheRootArchitectAgainReachesItOnceAfterAFailedStart(t
 	envoy.open()
 	first := envoy.await(text, 1)[0]
 	taskWait := 20 * time.Second
+	if sibling := d.d.claim(work.worker.token); !sibling.InTurn {
+		t.Fatalf("the implementer's claim %s is %s in no turn when the architect's message asks for a start, want it in its work task's turn", work.worker.token, sibling.State)
+	}
 	if !testwait.Holds(taskWait, testwait.Poll, func() bool { return len(givenTasks()) > 0 }) {
+		c := d.d.claim(token)
+		if c.Pending != nil && d.d.claim(work.worker.token).InTurn {
+			t.Fatalf("the returned architect's task %s stayed unsent for %s while the implementer's claim of the same issue was in its turn; want it sent without waiting on the other role",
+				c.Pending.ID, taskWait)
+		}
 		t.Fatalf("the returned architect was given no task of the start its message asked for within %s; its claim is %s with pending %+v and %d start rows queued",
-			taskWait, d.d.claim(token).State, d.d.claim(token).Pending, d.startRowsOf(claim.RoleArchitect))
+			taskWait, c.State, c.Pending, d.startRowsOf(claim.RoleArchitect))
+	}
+	if sibling := d.d.claim(work.worker.token); !sibling.InTurn {
+		t.Fatalf("the implementer's claim %s left its turn (%s) before the architect's task went, want the task sent while the other role works", work.worker.token, sibling.State)
 	}
 	task := givenTasks()[0]
 	d.runQueuedRow(end, "the end of the architect's session queued before the message's start")
@@ -1105,5 +1128,109 @@ func TestAMessageThatStartsTheRootArchitectAgainReachesItOnceAfterAFailedStart(t
 	if c := d.d.claim(token); c.Locator == nil || c.Session != agent.session || d.stopsOf(token) != stops {
 		t.Fatalf("after its first turn the returned architect is %s on session %s with process %v after %d stops, want its process up on %s",
 			c.State, c.Session, c.Locator, d.stopsOf(token)-stops, agent.session)
+	}
+}
+
+func (d *deliverRig) diagClaim(token claim.Token, when string) {
+	c := d.d.claim(token)
+	attempts := d.attemptsOf("check")
+	var launches []string
+	for _, a := range attempts {
+		for _, l := range a.Launches {
+			launches = append(launches, fmt.Sprintf("%s/%d session %s retired %t", a.Run, l.Number, l.Session, l.Retired))
+		}
+	}
+	t := d.t
+	t.Logf("DIAG %s: state %s gen %d session %s locator %v inTurn %t gone %t pending %+v death %q start failure %q; runtime launches %d, processes %d; attempts %d %v",
+		when, c.State, c.Generation, c.Session, c.Locator, c.InTurn, c.ProcessGone, c.Pending, c.LastDeathCause, c.LastStartFailure,
+		len(d.launchesOf(token)), len(d.children.of(token)), len(attempts), launches)
+}
+
+func TestDiagDirectMessageToAnInactiveTester(t *testing.T) {
+	for _, how := range []string{"death", "exit"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			d := newLapsingDeliverRig(t, nil, deliverLapse)
+			d.selectPlanWith(fmt.Sprintf(`
+:::plan_task{#check role="tester" needs=%[1]q attests=%[1]q}
+Check the change.
+:::
+`, "dispatch://"+d.key+"/artifact/plan-md#b-work"))
+			work := takeAttestationTask(d.tasksRig, d.client, "work", claim.RoleImplementer, d.base, 0)
+			work.submit(t, d.client, report.Facts{Summary: "Implemented the change.", Commit: d.head, Body: "{}",
+				PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: d.pull}})
+			work.worker.endTurn()
+			check := takeAttestationTask(d.tasksRig, d.client, "check", claim.RoleTester, d.head, 0, d.pull)
+			token := check.worker.token
+			envoy := d.envoySession(check.worker.session, token)
+			envoy.open()
+			d.diagClaim(token, "taken")
+			switch how {
+			case "death":
+				d.ended[token] = true
+				if err := d.rt.Stop(t.Context(), *check.saved.ProcessLocator); err != nil {
+					t.Logf("DIAG stop: %v", err)
+				}
+				check.worker.closeConn()
+				for _, child := range d.children.of(token) {
+					child.stop()
+				}
+				d.rt.Emit(runtime.Observation{Kind: runtime.Gone, Locator: *check.saved.ProcessLocator, At: time.Now()})
+			case "exit":
+				held := d.d.claim(token)
+				exit := claim.ExitRequest{ClaimToken: token, SessionID: check.worker.session, Secret: check.worker.secret,
+					Generation: held.Generation, Reason: "the agent ended its session"}
+				status, answer := d.d.request(http.MethodPost, "/legion/v1/claims/exit", exit, false)
+				t.Logf("DIAG exit answered %d %s", status, answer)
+				check.worker.closeConn()
+				d.ended[token] = true
+			}
+			envoy.close()
+			before := len(d.launchesOf(token))
+			for i := range 3 {
+				time.Sleep(time.Second)
+				d.diagClaim(token, fmt.Sprintf("%s +%ds", how, i+1))
+			}
+			t.Logf("DIAG lapse: %s", d.awaitLapsedHandOver(check.worker.session))
+			d.diagClaim(token, "after the lapse")
+			text := "A question for the tester about the check."
+			status, answer := d.listener.send(map[string]any{"target_session": check.worker.session, "message": text, "source": "agent",
+				"source_session": work.worker.session, "idempotency_key": "diag-direct-" + how})
+			t.Logf("DIAG send answered %d %s", status, answer)
+			for i := range 12 {
+				time.Sleep(time.Second)
+				d.diagClaim(token, fmt.Sprintf("after the send +%ds", i+1))
+				if len(d.launchesOf(token)) > before {
+					break
+				}
+			}
+			for line := range strings.SplitSeq(d.listener.log(), "\n") {
+				if strings.Contains(line, "wake") && strings.Contains(line, check.worker.session) {
+					t.Logf("DIAG listener: %s", line)
+				}
+			}
+			specs := d.launchesOf(token)
+			if len(specs) <= before {
+				t.Logf("DIAG no launch after the send")
+				return
+			}
+			spec := specs[len(specs)-1]
+			agent := d.newTaskAgent(spec)
+			secret, registered := agent.registerSession(spec.BootToken, agent.session, true)
+			joined := registered && d.joinTaskAgent(spec, agent, &secret)
+			t.Logf("DIAG relaunch %s gen %d session %s resumed %q registered %t joined %t", spec.Claim, spec.Generation, agent.session, resumedSession(spec), registered, joined)
+			back := d.envoySession(agent.session, token)
+			back.open()
+			for i := range 8 {
+				time.Sleep(time.Second)
+				select {
+				case p := <-agent.prompts:
+					t.Logf("DIAG prompt %d: %.200q", i, p.Message)
+				default:
+				}
+				t.Logf("DIAG frames %+v", back.seen())
+			}
+			d.diagClaim(token, "end")
+		})
 	}
 }
