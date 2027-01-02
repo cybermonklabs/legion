@@ -96,14 +96,18 @@ func newReachServers(t *testing.T, login cmdtest.Command, onNewServers bool) *re
 	return s
 }
 
-// letsIn starts the auth service.
-func (s *reachStand) letsIn(t *testing.T, settings ...string) {
+// letsIn starts the auth service, one process for each path that it gives a new session.
+func (s *reachStand) letsIn(t *testing.T, newSessions ...string) {
 	t.Helper()
-	settings = append(settings, offersNative)
-	if s.native != nil {
-		settings = append(settings, "BROKER_NATIVE_NATS_URLS="+strings.Join(s.sessions, ","), todayLetsInLegacy)
+	var processes [][]string
+	for _, starts := range newSessions {
+		settings := []string{offersNative, starts}
+		if s.native != nil {
+			settings = append(settings, "BROKER_NATIVE_NATS_URLS="+strings.Join(s.sessions, ","), todayLetsInLegacy)
+		}
+		processes = append(processes, settings)
 	}
-	s.start(t, settings)
+	s.start(t, processes...)
 }
 
 // tokenOf is a file with the platform token of the programs of one kind.

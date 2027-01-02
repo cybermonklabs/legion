@@ -267,7 +267,7 @@ _SESSION_REACH_LIVE_TESTS = ["TestASessionReachesItsOwnMailAlone"]
 
 _SERVICE_WORK_LIVE_TESTS = [
     "TestEachServiceDoesItsWorkUnderItsOwnLogin",
-    "TestTheMoveToolTakesASessionOverAndBack",
+    "TestTheMoveToolTakesSessionsOverAndBack",
 ]
 
 _FROZEN_SERVER_LIVE_TESTS = [
@@ -1388,6 +1388,7 @@ _MAIL_PROGRAMS = {
         args = [
             "-test.run",
             anchored([case]),
+            "-test.parallel=8",
         ],
         check = "//packages/envoy/scripts:database_skips_check",
         data = [

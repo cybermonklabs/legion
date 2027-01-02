@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/listenertest"
@@ -13,10 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheMoveToolTakesASessionOverAndBack runs the built move tool under its own login, beside the built programs of
-// the listener, fan-out and the read service. Each message reaches the session once, on the path that serves it. Only a
-// move in the first minute of fan-out's store can bring one again that the session had before it (stores.Identity.NameAt).
-func TestTheMoveToolTakesASessionOverAndBack(t *testing.T) {
+// TestTheMoveToolTakesSessionsOverAndBack runs the built move tool under its own login, beside the built programs of
+// the listener, fan-out and the read service. It takes one session to the new path while it takes another back. Each
+// path brings what it finds unread and what came during the move. It can also bring messages again that are younger than
+// a minute.
+func TestTheMoveToolTakesSessionsOverAndBack(t *testing.T) {
 	t.Parallel()
 	for name, onNewServers := range map[string]bool{"today's servers": false, "the new servers": true} {
 		t.Run(name, func(t *testing.T) {
@@ -24,49 +26,71 @@ func TestTheMoveToolTakesASessionOverAndBack(t *testing.T) {
 			s := newReachServers(t, pathBuild("7s"), onNewServers)
 			old := s.startOldSide(t, s.makerSeed, listenertest.Options{Env: []string{bus.ReplicasEnvVar + "=3"}})
 			s.makesReachStores(t)
-			s.letsIn(t)
+			s.letsIn(t, startsOnLegacy, startsOnNative)
 			s.startsMailPrograms(t)
-			m := s.movesSessions(t, old).mover(t, "goes over and back")
-			back := []string{"--to", "legacy"}
-			if onNewServers {
-				back = append(back, "--native-servers", strings.Join(s.sessions, ","))
-			}
-
-			m.requireDone(t, m.run(t), "native")
-			onNative := s.joinsAs(t, m.login, s.sessions[0], true)
-			for _, want := range []string{"unread", "on native"} {
-				if want != "unread" {
-					m.mail(t, want)
-				}
-				got := testwait.Receive(t, "the session to get "+want, onNative.mail)
-				if want == "unread" && got.Envelope.PayloadSummary == "first" {
-					got = testwait.Receive(t, "the session to get "+want, onNative.mail)
-				}
-				if got.Envelope.PayloadSummary != want {
-					t.Fatalf("the session gets %q on native, want %q", got.Envelope.PayloadSummary, want)
-				}
-			}
-			onNative.library.Close()
-
-			run := m.run(t, back...)
-			testwait.Until(t, "the listener to serve the session again", func() (string, bool) {
-				answer := m.registers(t)
-				return answer.body, answer.status == http.StatusOK
+			moves := s.movesSessions(t, old)
+			t.Run("over", func(t *testing.T) {
+				t.Parallel()
+				s.requireGoesOver(t, moves.mover(t, "goes over"))
 			})
-			m.requireDone(t, run, "legacy")
-			m.mail(t, "after the way back")
-			for heard := ""; !strings.Contains(heard, "after the way back"); {
-				if heard = string(m.client.Next(t).Msg.Data); strings.Contains(heard, "on native") {
-					t.Error("the old path gives the session a message again that it had on native")
-				}
-			}
+			t.Run("back", func(t *testing.T) {
+				t.Parallel()
+				s.requireComesBack(t, moves.newMover(t, "comes back", s.brokers[1], "native"))
+			})
 		})
 	}
 }
 
-func (m *realMover) requireDone(t *testing.T, run *realRun, path string) {
+const registersEvery = 250 * time.Millisecond
+
+func (s *reachStand) requireGoesOver(t *testing.T, m *realMover) {
 	t.Helper()
-	if result, code := run.end(t); code != sessionmove.ExitDone || !strings.HasPrefix(result, "handed over: "+path+" serves "+m.id+" ") {
-		t.Fatalf("the move ended with %d and\n%s\nwant %s to serve the session", code, result, path)
+	run := m.run(t)
+	m.mail(t, "during the move")
+	testwait.UntilPolling(t, registersEvery, "the listener to delete the session's consumer", func() (string, bool) {
+		return m.registers(t).body, m.consumer(t) == nil
+	})
+	m.requireDone(t, run, "handed over: native serves")
+	onNative := s.joinsAs(t, m.login, s.sessions[0], true)
+	onNative.hears(t, "unread")
+	onNative.hears(t, "during the move")
+}
+
+func (s *reachStand) requireComesBack(t *testing.T, m *realMover) {
+	t.Helper()
+	onNative := s.joinsAs(t, m.login, s.sessions[0], true)
+	onNative.follows(t, m.follows)
+	m.mail(t, "on native")
+	onNative.hears(t, "on native")
+	onNative.library.Close()
+
+	back := []string{"--to", "legacy"}
+	if s.native != nil {
+		back = append(back, "--native-servers", strings.Join(s.sessions, ","))
+	}
+	run := m.run(t, back...)
+	testwait.Until(t, "the move to have a record", func() (bool, bool) { return false, m.hasARecord(t) })
+	m.mail(t, "during the move")
+	testwait.UntilPolling(t, registersEvery, "the listener to serve the session again", func() (string, bool) {
+		answer := m.registers(t)
+		return answer.body, answer.status == http.StatusOK
+	})
+	m.requireDone(t, run, "handed back: legacy serves")
+	m.mail(t, "after the move")
+	m.hears(t, "during the move")
+	m.hears(t, "after the move")
+}
+
+// hears reads the session's mail up to the message with the text.
+func (p *reachSession) hears(t *testing.T, text string) {
+	t.Helper()
+	for testwait.Receive(t, p.name+" to get "+text, p.mail).Envelope.PayloadSummary != text {
+	}
+}
+
+func (m *realMover) requireDone(t *testing.T, run *realRun, said string) {
+	t.Helper()
+	if result, code := run.end(t); code != sessionmove.ExitDone || !strings.HasPrefix(result, said+" "+m.id+" ") {
+		t.Fatalf("the move ended with %d and\n%s\nwant %q of %s", code, result, said, m.id)
 	}
 }

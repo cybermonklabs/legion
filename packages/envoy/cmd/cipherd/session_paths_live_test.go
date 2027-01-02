@@ -43,6 +43,7 @@ const (
 	pathInstall     = "example-host 1.2.3"
 	offersNative    = "BROKER_NATS_SESSION_PROFILES=legacy,native"
 	startsOnNative  = "BROKER_NATS_NEW_SESSION_PATH=native"
+	startsOnLegacy  = "BROKER_NATS_NEW_SESSION_PATH=legacy"
 	restores        = "BROKER_NATS_SESSION_PROFILES=restore"
 )
 

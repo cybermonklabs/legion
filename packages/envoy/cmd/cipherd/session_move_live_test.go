@@ -179,7 +179,9 @@ type realMover struct {
 	running   chan *exec.Cmd
 }
 
-func (s *moveStand) mover(t *testing.T, name string) *realMover {
+// newMover is a session whose first token comes from broker and names path. Its program on the old path is connected
+// and has not registered.
+func (s *moveStand) newMover(t *testing.T, name string, broker *brokerProcess, path string) *realMover {
 	t.Helper()
 	id := "ses_" + strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
@@ -189,11 +191,11 @@ func (s *moveStand) mover(t *testing.T, name string) *realMover {
 	}, name)
 	m := &realMover{moveStand: s, id: id, follows: "notifications.team." + id, servers: s.hub, running: make(chan *exec.Cmd, 1)}
 	m.login = s.session(t, id)
-	token, told, problem := m.login.token(t, s.brokers[0])
-	if told != "legacy" || problem != "" {
-		t.Fatalf("the token of %s names %q and %q, want legacy", id, told, problem)
+	token, told, problem := m.login.token(t, broker)
+	if told != path || problem != "" {
+		t.Fatalf("the token of %s names %q and %q, want %s", id, told, problem, path)
 	}
-	m.oldToken, m.oldLogin = token, m.login.admitted(t, token, "legacy")
+	m.oldToken = token
 	s.mu.Lock()
 	s.movers[id] = m
 	s.mu.Unlock()
@@ -204,11 +206,18 @@ func (s *moveStand) mover(t *testing.T, name string) *realMover {
 		}
 		return []string{bus.RelayReplyReceived, bus.RelayReplyDone}
 	})
+	return m
+}
+
+func (s *moveStand) mover(t *testing.T, name string) *realMover {
+	t.Helper()
+	m := s.newMover(t, name, s.brokers[0], "legacy")
+	m.oldLogin = m.login.admitted(t, m.oldToken, "legacy")
 	if answer := m.registers(t); answer.status != http.StatusOK {
-		t.Fatalf("the registration of %s answered %d %s", id, answer.status, answer.body)
+		t.Fatalf("the registration of %s answered %d %s", m.id, answer.status, answer.body)
 	}
 	m.confirmed = m.mail(t, "first")
-	testwait.Until(t, id+" to have confirmed its first message", func() (string, bool) {
+	testwait.Until(t, m.id+" to have confirmed its first message", func() (string, bool) {
 		info := m.consumer(t)
 		if info == nil {
 			return "it has no consumer", false
