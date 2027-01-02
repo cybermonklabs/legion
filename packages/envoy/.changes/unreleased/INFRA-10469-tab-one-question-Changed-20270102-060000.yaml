@@ -1,0 +1,9 @@
+kind: Changed
+body: >-
+  The Conversation tab of an issue in the Dispatch web app now reads the newest 20 questions first
+  and the older ones after them, each with its replies. When a question gets a reply, an answer or
+  new words, the tab reads that one question again and moves it to its new place, where it read the
+  questions of the whole issue before. After a break in the live connection it still reads them all.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-10469

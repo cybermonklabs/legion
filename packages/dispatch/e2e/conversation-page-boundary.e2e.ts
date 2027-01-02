@@ -1,8 +1,12 @@
 /** @stack real a live refresh moves the reader's open thread from the first page of comments to
- *  the second, while the reader types in its reply */
-import { createComment, createIssue, createProject } from "./api";
+ *  the second, while the reader types in its reply, and moves questions between the pages of
+ *  the real server's own order */
+import { type Result, routeUrl } from "../web/src/api/paths";
+import { answerAsk, createAsk, createComment, createIssue, createProject } from "./api";
+import { readAs } from "./issue-page-threads";
 import { tenAtATime } from "./scale-seed";
 import { expect, test } from "./test";
+import { watchTraffic } from "./traffic";
 import { asUser } from "./users";
 
 // SLOW(>=2s): fills more than one page, then delivers a live event during a held first-page read.
@@ -125,6 +129,64 @@ test("an open thread keeps its reply's field and focus while a new root pushes i
     await expect(field).toHaveValue("Do not move this reply while I type and keep typing");
   } finally {
     release.resolve();
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): writes two pages of questions, then waits for two live events.
+test("a question that gets a reply or an answer moves to where the server's list has it, and the tab reads that question alone", async ({
+  browser,
+}) => {
+  await createProject({ key: "ORDER", name: "Order of the questions" });
+  const issue = await createIssue({ project: "ORDER", title: "Questions move as they change" });
+  await tenAtATime(25, (index) => createAsk(issue.key, { question: `Question ${index}?` }));
+  const listPath = `/api/v2/issues/${issue.key}/ask-threads`;
+  const serverOrder = async () => {
+    const { items } = await readAs<Result<"/api/v2/issues/{key}/ask-threads", "get">>(
+      routeUrl("/api/v2/issues/{key}/ask-threads", { key: issue.key }, { limit: 100 })
+    );
+    return (items ?? []).map(({ id }) => `ask:${id}`);
+  };
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1_440 } });
+  try {
+    const page = await context.newPage();
+    const traffic = watchTraffic(page);
+    const reads = () =>
+      traffic.gets
+        .map((path) => new URL(path, page.url()).pathname)
+        .filter((path) => /\/ask(s|-threads)\b/.test(path));
+    const drawn = () =>
+      page
+        .getByRole("list", { name: "Conversation turns" })
+        .locator('[data-turn^="ask:"]')
+        .evaluateAll((turns) => turns.map((turn) => turn.getAttribute("data-turn")));
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await expect.poll(drawn).toEqual(await serverOrder());
+    const opened = await serverOrder();
+    expect(opened).toHaveLength(25);
+
+    for (const [turn, change] of [
+      [
+        opened[22],
+        (id: string) =>
+          createComment(issue.key, { ask_id: id, body: "One more fact." }, { login: "bob" }),
+      ],
+      [
+        opened[12],
+        (id: string) =>
+          answerAsk(id, { expected_edited_at: null, selected: [], text: "Yes." }, { login: "bob" }),
+      ],
+    ] as const) {
+      const id = String(turn).slice("ask:".length);
+      traffic.reset();
+      await change(id);
+      const order = await serverOrder();
+      expect(order[0]).toBe(turn);
+      await expect.poll(drawn).toEqual(order);
+      expect(reads().filter((path) => path === listPath)).toEqual([]);
+      expect(reads()).toContain(`/api/v2/asks/${id}`);
+    }
+  } finally {
     await context.close();
   }
 });

@@ -962,9 +962,9 @@ async function openMarginAskReads(
         ),
         expectNothingLater(page, traffic, retry),
       ]);
-      expect(new URL(response.url()).search).toBe("?state=all");
+      expect(new URL(response.url()).search).toBe("?limit=200&offset=0&state=all");
       expect(response.status()).toBe(200);
-      const asks: unknown = await response.json();
+      const { items: asks }: { items: unknown } = await response.json();
       expect(asks).toHaveLength(questions.length);
       expect(asks).toEqual(
         expect.arrayContaining(questions.map((question) => expect.objectContaining({ question })))

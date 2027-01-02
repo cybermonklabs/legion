@@ -710,7 +710,7 @@ test("a later-started document read keeps the pending question that an earlier r
     readWhole.resolve();
     const whole = await wholeResponse;
     expect(whole.status()).toBe(200);
-    expect(await whole.json()).toEqual(
+    expect((await whole.json()).items).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ id: answer.id, state: "answered" }),
         driverRow,
@@ -869,7 +869,7 @@ async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "
           tookWhole = true;
           const response = await route.fetch();
           expect(response.status()).toBe(200);
-          wholeSnapshot.resolve(await response.json());
+          wholeSnapshot.resolve((await response.json()).items);
           await releaseWhole.promise;
           await route.fulfill({ response });
           return;
@@ -927,7 +927,7 @@ async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "
     releaseWhole.resolve();
     const stale = await staleResponse;
     expect(await stale.finished()).toBeNull();
-    expect(await stale.json()).toEqual(staleRows);
+    expect((await stale.json()).items).toEqual(staleRows);
     await expectQueriesSettled(page, traffic, () =>
       expect(pinned).toHaveAttribute("aria-selected", "true")
     );

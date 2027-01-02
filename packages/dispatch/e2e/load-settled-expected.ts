@@ -3,9 +3,9 @@ import type { RouteCount } from "./traffic";
 /** The seeded issue's Spec view reads under `/api/`, in `byRoute`'s order. The sidebar
  *  reads its Inbox number with one `shape=counts` request to `/api/v2/me/inbox`. */
 const PAGE_LOAD: readonly RouteCount[] = [
-  { count: 2, route: "/api/v1/issues/:id/asks" },
   { count: 1, route: "/api/v1/credential-requests" },
   { count: 1, route: "/api/v1/issues/:id" },
+  { count: 1, route: "/api/v1/issues/:id/asks" },
   { count: 1, route: "/api/v1/issues/:id/comments" },
   { count: 1, route: "/api/v1/issues/:id/coverage" },
   { count: 1, route: "/api/v1/issues/:id/decisions" },
@@ -17,6 +17,7 @@ const PAGE_LOAD: readonly RouteCount[] = [
   { count: 1, route: "/api/v1/projects/:id/architecture-sources" },
   { count: 1, route: "/api/v1/reference-targets" },
   { count: 1, route: "/api/v2/artifacts/:id" },
+  { count: 1, route: "/api/v2/issues/:id/asks" },
   { count: 1, route: "/api/v2/issues/:id/subscribers" },
   { count: 1, route: "/api/v2/me/inbox" },
 ];
