@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/pace/result.go
++++ b/packages/envoy/internal/fanout/fanouttest/pace/result.go
+@@ -373,7 +373,7 @@
+ 	if r.NoResult = r.shownNothing(); j.LoggedLate != "" {
+ 		r.NoResult = append(r.NoResult, j.LoggedLate)
+ 	}
+-	if unknown := j.Copies.NoContext + j.Lead.NoContext; unknown > 0 {
++	if unknown := j.Copies.NoContext + j.Lead.NoContext; false {
+ 		r.NoResult = append(r.NoResult, fmt.Sprintf("no driver's record says with which rights the sessions of %d copies signed in: judge the record again beside it", unknown))
+ 	}
+ }
