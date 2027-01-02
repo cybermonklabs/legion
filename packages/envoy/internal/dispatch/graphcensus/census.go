@@ -151,14 +151,16 @@ func (k KindReport) Empty() bool { return k.Rows == 0 && k.Nodes == 0 && k.Unmar
 type DeclaredKind struct {
 	Kind                    string
 	EmptyAgrees, MayBeEmpty bool
+	held                    projection
 }
 
 // DeclaredKinds returns the kinds the census reads, one for each of its projections, in their
-// order: what a census report can be held to without a second census.
+// order: what a census report can be held to without a second census. StoreCensus reads each of
+// them, in this order.
 func DeclaredKinds() []DeclaredKind {
 	kinds := make([]DeclaredKind, 0, len(projections))
 	for _, held := range projections {
-		kinds = append(kinds, DeclaredKind{Kind: held.name, EmptyAgrees: held.emptyAgrees, MayBeEmpty: held.mayBeEmpty})
+		kinds = append(kinds, DeclaredKind{Kind: held.name, EmptyAgrees: held.emptyAgrees, MayBeEmpty: held.mayBeEmpty, held: held})
 	}
 	return kinds
 }
@@ -520,7 +522,8 @@ func censusOfKinds(ctx context.Context, tx pgx.Tx) ([]KindReport, error) {
 	// read before the first kind whose names read them and kept for every kind after it.
 	read := map[string][]string{}
 	var authors *storedWriters
-	for _, held := range projections {
+	for _, declared := range DeclaredKinds() {
+		held := declared.held
 		var args []any
 		if held.names != "" {
 			names, done := read[held.names]

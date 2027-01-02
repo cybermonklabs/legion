@@ -88,8 +88,8 @@ type Lines struct {
 // scrapes counts the first line dropped, failed or abandoned.
 func NewLineCounter(registry *metrics.Registry, name, lines string) *metrics.Counter {
 	outcomes := registry.NewCounter(name, lines+" offered to the writer, by outcome: written, dropped (the queue was full or closed), failed (the output's write failed) and abandoned (still queued, or in a write that had not returned, when the shutdown's bound ran out)")
-	for _, labels := range outcomeLabels {
-		outcomes.Declare(labels...)
+	for _, outcome := range Outcomes() {
+		outcomes.Declare(outcomeLabels[outcome]...)
 	}
 	return outcomes
 }
