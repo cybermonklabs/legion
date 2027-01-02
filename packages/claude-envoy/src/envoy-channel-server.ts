@@ -79,6 +79,11 @@ import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { heldMessagesOfSessions } from "@legion/envoy-client/host/held-messages"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { type NativeBuild, nativeWayServers } from "@legion/envoy-client/host/native-build"
+import {
+  type OwnSendsAs,
+  publishFromSession,
+  sendFromSession,
+} from "@legion/envoy-client/host/own-sends"
 import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
 import type { Binding, HostRead, RecordView } from "@legion/envoy-client/host/records"
 import { wasNative } from "@legion/envoy-client/host/records-native"
@@ -416,6 +421,7 @@ const CHANNEL_INSTRUCTIONS =
 const encoder = new TextEncoder()
 const HANDOFF_POLL_MS = 250
 const STOP_ANSWERS_WAIT_MS = 3_000
+const STOP_SENDS_WAIT_MS = 2_000
 const HANDOFF_FLUSH_TIMEOUT_MS = 10_000
 const CLEARED_CARDS_MS = 5_000
 const BRIDGE_OFFER_MS = 2_000
@@ -1177,6 +1183,7 @@ interface ChannelSessionOf<Event> {
   role(): "held" | "none" | "not known"
   stopping(): boolean
   registry?(): SessionRegistry
+  ownSends?(): OwnSendsAs | undefined
   onRoleRegained(hook: RoleRegainHook): void
   capabilitiesChanged(): void
   observe(event: Event): void
@@ -6124,6 +6131,11 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       return vars.shuttingDown
     },
     registry: registryOrNone,
+    ownSends() {
+      const sends = vars.native?.sends()
+      if (sends?.isAllowed !== true) return undefined
+      return { sends, roles: vars.heldRole === undefined ? [] : [vars.heldRole] }
+    },
     async shutdown(retainRegistration) {
       if (shutdownStarted) return
       shutdownStarted = true
@@ -6136,6 +6148,11 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       const savedBy = Date.now() + (options.savesAtStopMs ?? shutdownSettleMs)
       const closing = Array.from(closingRelays.values(), ({ closed }) => closed)
       const { native } = vars
+      const sendsEnded = native
+        ?.finishSends(Math.min(STOP_SENDS_WAIT_MS, options.savesAtStopMs ?? STOP_SENDS_WAIT_MS))
+        .then((lines) => {
+          for (const line of lines) process.stderr.write(`envoy-channel: ${line}\n`)
+        })
       const waysClosed =
         native === undefined ? undefined : settledWithin(native.close(), shutdownSettleMs)
       const saveFollows = () =>
@@ -6180,6 +6197,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         )
       }
       await recordsEnded
+      await sendsEnded
       await settledWithin(
         Promise.all(Array.from(routers, (router) => router.answersPosted?.())),
         Math.max(0, answersBy - Date.now()),
@@ -6215,6 +6233,9 @@ export async function executeEnvoyTool(
   switch (spec.operation) {
     case EnvoyToolOperation.send: {
       const args = parseArguments(spec, input)
+      const own = runtime.session.ownSends?.()
+      const sent = own === undefined ? undefined : await sendFromSession(own, runtime.client, args)
+      if (sent !== undefined) return { message: sent.text, ...sent.details }
       const result = await runtime.client.send({
         source: "agent",
         sourceSessionID: identity.id,
@@ -6238,6 +6259,11 @@ export async function executeEnvoyTool(
     }
     case EnvoyToolOperation.publish: {
       const args = parseArguments(spec, input)
+      const own = runtime.session.ownSends?.()
+      if (own !== undefined) {
+        const sent = await publishFromSession(own, args)
+        return { message: sent.text, ...sent.details }
+      }
       const result = await runtime.client.publish({
         source: "agent",
         sourceSessionID: identity.id,

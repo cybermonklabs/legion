@@ -4036,6 +4036,13 @@ function nativeOf({ way, nativeMail }: EnvoyExtensionState): NativeMail | undefi
     : undefined;
 }
 
+function ownSendsOf(vars: EnvoyExtensionState, role: string | undefined): OwnSendsAs | undefined {
+  const sends = nativeOf(vars)?.session.sends;
+  return sends?.isAllowed === true
+    ? { sends, roles: role === undefined ? [] : [role] }
+    : undefined;
+}
+
 function withoutPath({ way }: EnvoyExtensionState): LoggableError {
   return noPathYet(way?.transport.status());
 }
@@ -9941,8 +9948,11 @@ function installSessionWays(
       }),
     ]).then(() => undefined);
   };
-  const closeTransport = (transport: SessionTransport): void =>
+  const sending = new SendingSessions();
+  const closeTransport = (transport: SessionTransport): void => {
+    sending.left(transport);
     endInTurn("the way of a session that was left was not closed", () => transport.close());
+  };
 
   const forgetWay = (host: string): void => {
     const { way, nativeMail } = vars;
@@ -9973,6 +9983,7 @@ function installSessionWays(
         });
       });
       way.records.close();
+      sending.left(way.transport);
       await way.transport.close();
     });
   };
@@ -10012,6 +10023,7 @@ function installSessionWays(
       handle.check();
       await openRecords(context, host, handle, (opened) => {
         vars.way = openWay(context, host, opened, nativePath, brokerServers);
+        sending.add(vars.way.transport);
         return startOf(vars.way);
       });
     } else await startOf(way);
@@ -10037,7 +10049,14 @@ function installSessionWays(
     await ending;
   };
 
-  return { openRecords, wayFor, forgetWay, leaveWay, closeWays };
+  return {
+    openRecords,
+    wayFor,
+    forgetWay,
+    leaveWay,
+    closeWays,
+    finishSends: (withinMs: number) => sending.finish(withinMs),
+  };
 }
 
 type SessionWaysPart = ReturnType<typeof installSessionWays>;
@@ -11685,6 +11704,10 @@ function installSubagentRelays(
 
   const makeSubagentTopicRelay = (parentID: string): SubagentTopicRelay => ({
     subagentEvent: (channel, data) => later.agentStreamWork.heard(channel, data),
+    ownSends: () =>
+      vars.shuttingDown || !sessionOpen(vars.sessionID)
+        ? undefined
+        : ownSendsOf(vars, registrationState.heldRole()),
     directAddress: async (target, childID, saves = new FollowSaves()) => {
       const parentID = vars.sessionID;
       const parentOpen = () => !vars.shuttingDown && parentID !== "" && sessionOpen(parentID);
@@ -12511,6 +12534,10 @@ function installSessionLifecycle(
     closeRelay();
     scope.admission.open();
     vars.stopInboundKeeper();
+    const unsent = finishSends(SHUTDOWN_DEADLINE_MS).then((lines) => {
+      for (const line of lines) scrubbedHostLogger.warn(`envoy: ${line}`);
+      showAtExit(lines);
+    });
     const deadline = Promise.withResolvers<void>();
     const endsAt = Date.now() + SHUTDOWN_DEADLINE_MS;
     const timer = setTimeout(deadline.resolve, SHUTDOWN_DEADLINE_MS);
@@ -12542,6 +12569,7 @@ function installSessionLifecycle(
         deregistered,
         Promise.race([Promise.all([replies, closed, heldEnded]), deadline.promise]),
         saved,
+        unsent,
       ]);
     } finally {
       clearTimeout(timer);
@@ -13628,8 +13656,24 @@ function installEnvoyToolExecute(
         case EnvoyToolOperation.send: {
           const targetSessionID = stringFor(parameters, "session_id");
           const idempotencyKey = parameters.idempotency_key;
+          const sourceSessionID = await replyAddress(context, "", undefined, signal);
+          const own = ownSends();
+          const sent =
+            own === undefined
+              ? undefined
+              : await sendFromSession(
+                  { ...own, subagent: vars.sessionID === "" ? sourceSessionID : undefined },
+                  client,
+                  {
+                    session_id: targetSessionID,
+                    message: stringFor(parameters, "message"),
+                    ...(typeof idempotencyKey === "string" ? { idempotency_key: idempotencyKey } : {}),
+                    ...(parameters as MessageMetadataArguments),
+                  }
+                );
+          if (sent !== undefined) return toolSuccess(sent.text, sent.details);
           const result = await client.send({
-            sourceSessionID: await replyAddress(context, "", undefined, signal),
+            sourceSessionID,
             targetSessionID,
             message: stringFor(parameters, "message"),
             ...(typeof idempotencyKey === "string" ? { idempotencyKey } : {}),

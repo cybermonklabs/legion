@@ -12,6 +12,7 @@ import type { NatsServers } from "../nats-connection";
 import type { NatsTokenFunctions } from "../nats-credential";
 import type { HandledIdentity } from "./identity";
 import type { NativeRemovalHost } from "./native-removals";
+import { lostSendText, type OwnSends } from "./own-sends";
 import type { RecordView } from "./records";
 import {
   type NativeSessionPayload,
@@ -22,9 +23,11 @@ import {
 import { openSavedCards, type SavedCards } from "./saved-cards";
 import type {
   Ended,
+  GivenUpSend,
   OpenSessionMail,
   SessionMail,
   SessionMailOpening,
+  SessionSends,
   TakeOrder,
 } from "./session-mail";
 import {
@@ -123,6 +126,8 @@ export interface NativeSession {
   claimUnderWay(role: RoleName): string | undefined;
   unsettled(): number;
   hasRights(): boolean;
+  /** Tells the agent in a line of its own about a message that was kept here and then not sent. */
+  readonly sends: OwnSends;
   releaseRole(role: RoleName, mode: RoleReleaseMode): ReturnType<RoleMail["release"]>;
 }
 
@@ -141,6 +146,8 @@ export interface SessionTransport
   passOn(): SessionTransport;
   chain(): Promise<readonly ReplacedSession[]>;
   end(): Promise<HandledBefore>;
+  /** Takes no more messages of the session, and answers in that time with those that were not stored. */
+  finishSends(withinMs?: number): Promise<readonly GivenUpSend[]>;
 }
 
 const epochOf = (holder: RoleHolder): bigint | undefined =>
@@ -255,6 +262,22 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     };
   };
 
+  const openSends = new Set<SessionSends>();
+  const sendsOver = (sends: SessionSends): OwnSends => ({
+    get isAllowed() {
+      return sends.isAllowed;
+    },
+    async send(request) {
+      const answer = await sends.send(request);
+      if (answer.outcome === "kept")
+        void answer.later.then((end) => {
+          const text = lostSendText(end, request.to, request.subagent);
+          return text === undefined ? undefined : note(text, { id: `own-send-${end.id}` });
+        });
+      return answer;
+    },
+  });
+
   const nativeOver = (
     mail: MailHost,
     session: SessionMail,
@@ -263,6 +286,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
   ): NativeSession => ({
     ready,
     hasRights,
+    sends: sendsOver(session.sends),
     change: (wanted) => mail.change(wanted, (changes) => session.change(changes)),
     saveAsked: (asked) => mail.saveAsked(asked),
     stop: () => mail.stop(),
@@ -393,6 +417,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     const native = nativeOver(mail, session, ready, () => hasRights);
     const opened = { session, mail, native };
     open = opened;
+    openSends.add(session.sends);
     for (const role of unclaimed) opened.native.wantRole(role, claimsFrom);
     markOpen();
     setup.opened(opened.native);
@@ -404,6 +429,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
         try {
           await (ending ?? opened.session.close());
         } finally {
+          void opened.session.sends.close().then(() => openSends.delete(opened.session.sends));
           if (isClosed) await mail.close();
           else unfinished = await mail.handBack();
         }
@@ -535,6 +561,10 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       const ended = await ending;
       await close();
       return ended?.handled ?? "not-known";
+    },
+    async finishSends(withinMs) {
+      const left = await Promise.all([...openSends].map((sends) => sends.close(withinMs)));
+      return left.flat();
     },
     close,
   };

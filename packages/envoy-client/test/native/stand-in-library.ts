@@ -1,5 +1,11 @@
 import type { RoleReleaseMode } from "@legion/contracts/envoy-native";
 import type {
+  GivenUpSend,
+  SendAnswer,
+  SendRequest,
+  SessionSends,
+} from "../../src/host/session-mail";
+import type {
   HostWord,
   RoleName,
   SessionMail,
@@ -18,9 +24,29 @@ export type GivenItem = Partial<
 };
 export type RoleAnswer = Parameters<Host["tell"]>[1];
 
+/** The messages that a test's session stores itself. The test says how each one goes. */
+export class StandInSends implements SessionSends {
+  isAllowed = false;
+  readonly asked: SendRequest[] = [];
+  readonly closedWithin: (number | undefined)[] = [];
+  left: readonly GivenUpSend[] = [];
+  answer: (request: SendRequest) => SendAnswer = () => ({ id: "send-1", outcome: "stored" });
+
+  async send(request: SendRequest): Promise<SendAnswer> {
+    this.asked.push(request);
+    return this.answer(request);
+  }
+
+  async close(withinMs?: number): Promise<readonly GivenUpSend[]> {
+    this.closedWithin.push(withinMs);
+    return this.left;
+  }
+}
+
 const NOTHING_NEW: SessionNews = { answered: [], refused: [], takenOff: [], takenOn: [] };
 
 export class StandInLibrary implements SessionMail {
+  readonly sends = new StandInSends();
   readonly changes: TopicChange[] = [];
   readonly frames: string[] = [];
   readonly wanted: { readonly role: string; readonly previous: string | undefined }[] = [];

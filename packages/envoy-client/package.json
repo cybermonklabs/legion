@@ -254,6 +254,11 @@
       "bun": "./src/host/native-registry.ts",
       "default": "./dist/host/native-registry.js"
     },
+    "./host/own-sends": {
+      "types": "./src/host/own-sends.ts",
+      "bun": "./src/host/own-sends.ts",
+      "default": "./dist/host/own-sends.js"
+    },
     "./host/session-transport": {
       "types": "./src/host/session-transport.ts",
       "bun": "./src/host/session-transport.ts",

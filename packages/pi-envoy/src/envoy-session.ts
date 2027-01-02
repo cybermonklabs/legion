@@ -3,6 +3,7 @@ import { isMainThread } from "node:worker_threads";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { RenderInboundResult } from "@legion/envoy-client/delivery";
 import { type HandledIdentity, HandledIdentitySchema } from "@legion/envoy-client/host/identity";
+import type { OwnSendsAs } from "@legion/envoy-client/host/own-sends";
 import type { RegistrationAnswer } from "@legion/envoy-client/host/session-registry";
 import {
   type ChildRefusal,
@@ -56,6 +57,7 @@ export interface SubagentTopicRelay {
   ): Promise<string | undefined>;
   attachDirect(target: SubagentTopicTarget, childID: string): void;
   detachDirect(target: SubagentTopicTarget, childID: string): Promise<void>;
+  ownSends?(): OwnSendsAs | undefined;
   unsubscribe(
     target: SubagentTopicTarget,
     named: readonly string[],
