@@ -181,7 +181,7 @@ func TestAVerificationCheckBelowStandsUnderEachStatementItServes(t *testing.T) {
 
 // A reader who may not see an issue below reads nothing of its checks: the tree and coverage reads
 // answer the bytes they answered before the check was written. An issue with no check below that
-// serves its spec reads as it did before such a check of another issue was written.
+// serves its spec reads as it did before its child wrote a check of the child's own statement.
 // If this test fails because it is brittle, delete it.
 func TestAVerificationCheckBelowTheReaderMayNotSeeLeavesTheReadsAsTheyWere(t *testing.T) {
 	t.Parallel()
@@ -197,8 +197,8 @@ func TestAVerificationCheckBelowTheReaderMayNotSeeLeavesTheReadsAsTheyWere(t *te
 	apitest.SeedExec(t, database, "make the child's project alice's own",
 		`update projects set owner = 'alice', visibility = 'private' where key = 'BPRV'`)
 	alone := apitest.CreateInteractionIssue(t, handler, "BALN", "Quarterly budget reconciliation", apitest.TwoRequirements)
-	aloneChild := rig.child("BHID", "A child that proves another tree's statement", alone.Key)
-	other := apitest.CreateInteractionIssue(t, handler, "BOTR", "Another tree", apitest.TwoRequirements)
+	own := apitest.CreateInteractionIssue(t, handler, "BOWN", "A child with a spec of its own", apitest.TwoRequirements)
+	apitest.ChangeIssue(t, handler, own.Key, map[string]any{"parent": alone.Key}, "alice")
 
 	targets := []string{"/api/v2/issues/" + root.Key + "/tree", "/api/v1/issues/" + root.Key + "/coverage"}
 	lone := []string{"/api/v2/issues/" + alone.Key + "/tree", "/api/v1/issues/" + alone.Key + "/coverage"}
@@ -209,8 +209,8 @@ func TestAVerificationCheckBelowTheReaderMayNotSeeLeavesTheReadsAsTheyWere(t *te
 	}
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+private.Key, "verification.md",
 		servedCheck("k9", "The **private** check.", first))
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+aloneChild, "verification.md",
-		servedCheck("k3", "A check of another tree's statement.", "dispatch://"+other.Key+"/spec#b-r1"))
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+own.Key, "verification.md",
+		servedCheck("k3", "A check of the child's own statement.", "dispatch://"+own.Key+"/spec#b-r1"))
 
 	for _, target := range targets {
 		body := rig.read(target, "bob", false).Body.String()
