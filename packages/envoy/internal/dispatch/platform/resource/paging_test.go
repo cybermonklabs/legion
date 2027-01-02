@@ -521,7 +521,7 @@ func TestAWrongOrderStopsTheStart(t *testing.T) {
 	}
 	moving := byName
 	moving.Fixed = false
-	for what, order := range map[string]keyset.Order{"no order": {}, "an order that is not fixed": moving} {
+	for what, order := range map[string]keyset.Order{"no order": {Fixed: true}, "an order that is not fixed": moving} {
 		if stops(order) == nil {
 			t.Errorf("a list with %s is declared", what)
 		}
