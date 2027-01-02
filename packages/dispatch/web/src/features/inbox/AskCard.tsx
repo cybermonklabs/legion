@@ -183,6 +183,8 @@ export const AskCard = memo(function AskCard({
   const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
   const blockSlots = decisionDocument?.slots;
   const awaitsBlock = decisionDocument !== undefined && blockSlots === undefined;
+  const [bodyDrawn, setBodyDrawn] = useState(false);
+  if (!awaitsBlock && !bodyDrawn) setBodyDrawn(true);
   const form = useAskAnswerForm({
     ask,
     findingsSend: approvalFoot === undefined ? undefined : ASK_APPROVAL_WORDS.send_changes,
@@ -339,6 +341,7 @@ export const AskCard = memo(function AskCard({
       ask={ask}
       approvalAwaits={approvalAwaits}
       approvalState={approvalState}
+      awaitsBlock={awaitsBlock}
       blockEnd={
         blockSlots === undefined ? undefined : (
           <>
@@ -429,40 +432,33 @@ export const AskCard = memo(function AskCard({
     );
   }
 
-  const content =
-    decisionDocument !== undefined ? (
-      <>
-        <div data-ask-documents="">{decisionDocument.drawn}</div>
-        {blockSlots === undefined ? null : (
-          <BlockQuestionSlot.Provider value={blockSlots.question ?? null}>
-            {questionReads}
-            {body}
-            {threadInBody ? null : threadNode}
-            {children}
-          </BlockQuestionSlot.Provider>
-        )}
-      </>
-    ) : (
-      <>
-        {documentFailure === undefined ? null : (
-          <div className="mb-3 max-md:mb-5">
-            <QueryError
-              error={documentFailure.error}
-              message={documentFailure.reason}
-              onRetry={documentFailure.retry}
-              retrying={documentFailure.retrying}
-            />
-          </div>
-        )}
-        {questionReads}
-        {body}
-        {readNotice}
-        {editHistory}
-        {threadInBody ? null : threadNode}
-        {referencedByNode}
-        {children}
-      </>
-    );
+  const inDocument = decisionDocument !== undefined;
+  const content = (
+    <>
+      {documentFailure === undefined ? null : (
+        <div className="mb-3 max-md:mb-5">
+          <QueryError
+            error={documentFailure.error}
+            message={documentFailure.reason}
+            onRetry={documentFailure.retry}
+            retrying={documentFailure.retrying}
+          />
+        </div>
+      )}
+      {inDocument ? <div data-ask-documents="">{decisionDocument.drawn}</div> : null}
+      <BlockQuestionSlot.Provider
+        value={blockSlots === undefined ? blockQuestionSlot : (blockSlots.question ?? null)}
+      >
+        {awaitsBlock ? null : questionReads}
+        {awaitsBlock && !bodyDrawn ? null : body}
+        {inDocument ? null : readNotice}
+        {inDocument ? null : editHistory}
+        {awaitsBlock || threadInBody ? null : threadNode}
+        {inDocument ? null : referencedByNode}
+        {awaitsBlock ? null : children}
+      </BlockQuestionSlot.Provider>
+    </>
+  );
 
   return (
     <>

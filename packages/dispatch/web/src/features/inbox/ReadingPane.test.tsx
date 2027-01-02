@@ -4175,7 +4175,7 @@ test("a decision whose document cannot be read says so in its card with Retry, w
     expect(card).toContainElement(failure);
     expect(failure).toHaveTextContent("Could not open the document.");
     expect(within(card).getAllByRole("radio")).toHaveLength(3);
-    const box = within(heldFoot()).getByRole("textbox");
+    const box = within(heldFoot()).getByRole<HTMLTextAreaElement>("textbox");
     await user.type(box, "Only after");
 
     const read = Promise.withResolvers<ArtifactV2>();
@@ -4189,13 +4189,18 @@ test("a decision whose document cannot be read says so in its card with Retry, w
     );
     expect(box).toHaveValue("Only after");
     expect(box.isConnected).toBe(true);
+    await user.click(box);
+    box.setSelectionRange(4, 4);
 
     await act(async () => read.resolve(documentRow(document())));
     await drawnAt(runtime, "ship_it");
     expect(screen.getByTestId("ask-ask-a")).toBe(card);
     expect(card.querySelector('[data-block-id="ship_it"]')).not.toBeNull();
     expect(screen.queryByText("Could not open the document.")).toBeNull();
-    expect(within(heldFoot()).getByRole("textbox")).toHaveValue("Only after");
+    expect(box).toHaveValue("Only after");
+    expect(box.isConnected).toBe(true);
+    expect(box).toHaveFocus();
+    expect([box.selectionStart, box.selectionEnd]).toEqual([4, 4]);
   } finally {
     view.unmount();
   }
