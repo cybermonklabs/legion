@@ -10,7 +10,7 @@ index 5d30695e9f122..39d71ff2c480d 100644
 +	if pods, ok := r.supervisor.deps.Runtime.(runtime.IssuePodReader); ok {
 +		pod, _ = pods.IssuePod(row.Issue)
 +	}
-+	confirmed, err := store.ReadOnly(ctx, r.pool, "control close-guard: read the close's confirmation", func(ctx context.Context, tx pgx.Tx) (bool, error) {
++	confirmed, readErr := store.ReadOnly(ctx, r.pool, "control close-guard: read the close's confirmation", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 +		var tableExists, confirmed bool
 +		if err := tx.QueryRow(ctx, `select to_regclass('workspace_release_confirmations') is not null`).Scan(&tableExists); err != nil || !tableExists {
 +			return false, err
@@ -19,8 +19,8 @@ index 5d30695e9f122..39d71ff2c480d 100644
 +			r.project, row.Issue, pod).Scan(&confirmed)
 +		return confirmed, err
 +	})
-+	if err != nil {
-+		return err
++	if readErr != nil {
++		return readErr
 +	}
 +	if !confirmed {
 +		r.log.Info("control close-guard is waiting for a confirmation", "issue", row.Issue, "pod", pod)
