@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "terminationlog",
+    srcs = ["terminationlog.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/executor/terminationlog",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["@com_github_google_uuid//:uuid"],
+)
+
+go_test(
+    name = "terminationlog_test",
+    size = "small",
+    srcs = ["terminationlog_test.go"],
+    embed = [":terminationlog"],
+    deps = ["@com_github_google_uuid//:uuid"],
+)
