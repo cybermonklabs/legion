@@ -172,7 +172,7 @@ func TestAFanOutThatStoppedResumesAfterItsCursor(t *testing.T) {
 	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1)); err != nil {
 		t.Fatal(err)
 	}
-	appended, worked, err := fanOutBatch(ctx, pool, events.NewBroker())
+	appended, worked, err := fanOutBatch(ctx, pool, events.NewBroker(), newFanOutPass())
 	if err != nil || !worked || appended != DeployFanOutBatch {
 		t.Fatalf("the first batch appended %d events (worked %v), %v: want %d", appended, worked, err, DeployFanOutBatch)
 	}
@@ -258,10 +258,15 @@ func checkText(attributes string) string {
 
 func seedVerification(t *testing.T, ctx context.Context, pool *store.Pool, issue string, texts ...string) {
 	t.Helper()
+	seedVerificationAt(t, ctx, pool, issue, "verification-md", texts...)
+}
+
+func seedVerificationAt(t *testing.T, ctx context.Context, pool *store.Pool, issue, slug string, texts ...string) {
+	t.Helper()
 	var artifact string
 	if err := pool.QueryRow(ctx, `insert into artifacts (issue_key, project_key, slug, name, kind, role, created_by)
-		select key, project_key, 'verification-md', 'verification.md', 'doc', 'verification', '{"kind":"system","id":"test"}'
-		from issues where key = $1 returning id`, issue).Scan(&artifact); err != nil {
+		select key, project_key, $2, 'verification.md', 'doc', 'verification', '{"kind":"system","id":"test"}'
+		from issues where key = $1 returning id`, issue, slug).Scan(&artifact); err != nil {
 		t.Fatalf("seed the Verification document of %s: %v", issue, err)
 	}
 	for index, text := range texts {
@@ -297,14 +302,25 @@ func seedWaitingIssue(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 	return issue
 }
 
+func owesDeploys(t *testing.T, ctx context.Context, q store.Queryer) bool {
+	t.Helper()
+	var owed bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from deploys where fanned_out_at is null)`).Scan(&owed); err != nil {
+		t.Fatal(err)
+	}
+	return owed
+}
+
 func fanOutOf(t *testing.T, ctx context.Context, pool *store.Pool, program string, commit int) map[string]int {
 	t.Helper()
 	before := deployEventsOf(t, ctx, pool)
 	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy(program, commit)); err != nil {
 		t.Fatalf("record the deploy of %s at commit %d: %v", program, commit, err)
 	}
-	if _, err := FanOutDeploys(ctx, pool, events.NewBroker()); err != nil {
-		t.Fatalf("fan out the deploy of %s at commit %d: %v", program, commit, err)
+	for owesDeploys(t, ctx, pool) {
+		if _, err := FanOutDeploys(ctx, pool, events.NewBroker()); err != nil {
+			t.Fatalf("fan out the deploy of %s at commit %d: %v", program, commit, err)
+		}
 	}
 	heard := map[string]int{}
 	for issue, count := range deployEventsOf(t, ctx, pool) {
@@ -349,6 +365,25 @@ func TestADeployReachesAnOpenIssueThatWaitsForItsFirstLiveResult(t *testing.T) {
 	if _, err := pool.Exec(ctx, `update pull_request_heads set base_ref = 'stack' where issue_key = $1`, stacked); err != nil {
 		t.Fatal(err)
 	}
+
+	parent := seed("a merge of a parent repository that its fork was read through alone", 18, 0, checkText(waitsForRenderer))
+	if _, err := pool.Exec(ctx, `update pull_request_heads set read_via = 'acme/widgets-fork' where issue_key = $1`, parent); err != nil {
+		t.Fatal(err)
+	}
+	withoutRole := seed("a document that holds no role at the role's slug", 19, 1, checkText(waitsForRenderer))
+	if _, err := pool.Exec(ctx, `update artifacts set role = null where issue_key = $1`, withoutRole); err != nil {
+		t.Fatal(err)
+	}
+	retired := seed("a retired document that holds no role at the role's slug", 20, 0, checkText(waitsForRenderer))
+	if _, err := pool.Exec(ctx, `with plain as (update artifacts set role = null where issue_key = $1 returning id)
+		insert into artifact_retirements (artifact_id) select id from plain`, retired); err != nil {
+		t.Fatal(err)
+	}
+	beside := seed("a document that holds no role beside the one that holds it", 21, 1, checkText(waitsForRenderer))
+	if _, err := pool.Exec(ctx, `update artifacts set role = null where issue_key = $1`, beside); err != nil {
+		t.Fatal(err)
+	}
+	seedVerificationAt(t, ctx, pool, beside, "checks-md", checkText(waitsForRenderer))
 
 	dropped := seedHeadIssue(t, ctx, pool, 11)
 	seedVerification(t, ctx, pool, dropped, checkText(waitsForRenderer), checkText(`when="after_merge" subject="production" program="worker"`))
@@ -466,5 +501,140 @@ func TestTheFanOutPassesABatchWhereNoIssueWaitsForTheProgram(t *testing.T) {
 	var owed int
 	if err := pool.QueryRow(ctx, `select count(*) from deploys where fanned_out_at is null or fan_out_cursor is not null`).Scan(&owed); err != nil || owed != 0 {
 		t.Fatalf("%d deploys still owe events or hold a cursor, %v", owed, err)
+	}
+}
+
+func TestAnOlderDeployThatAnIssueHeardDoesNotHideTheFirstThatHoldsItsNewestMerge(t *testing.T) {
+	t.Parallel()
+	t.Run("the issue heard a deploy before Dispatch credited its newest merge to it", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		issue := seedWaitingIssue(t, ctx, pool, 1, 1, checkText(waitsForRenderer))
+		seedMerge(t, ctx, pool, "acme/widgets", 2, mergedAt(2), nil)
+		if got := fanOutOf(t, ctx, pool, "renderer", 1)[issue]; got != 1 {
+			t.Fatalf("%s heard the deploy of its first merge %d times, want 1", issue, got)
+		}
+		if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = $1 where number = 2`, issue); err != nil {
+			t.Fatal(err)
+		}
+		if got := fanOutOf(t, ctx, pool, "renderer", 2)[issue]; got != 1 {
+			t.Errorf("%s heard the first deploy that holds its second merge %d times, want 1", issue, got)
+		}
+	})
+	t.Run("the issue heard a deploy by a result that was retracted", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		issue := seedLiveCheck(t, ctx, pool, 1, "renderer")
+		seedVerification(t, ctx, pool, issue, checkText(waitsForRenderer))
+		seedMerge(t, ctx, pool, "acme/widgets", 1, mergedAt(1), nil)
+		seedMerge(t, ctx, pool, "acme/widgets", 2, mergedAt(2), &issue)
+		if got := fanOutOf(t, ctx, pool, "renderer", 1)[issue]; got != 1 {
+			t.Fatalf("with its result, %s heard the deploy from before its merge %d times, want 1", issue, got)
+		}
+		if _, err := pool.Exec(ctx, `insert into check_result_retractions (result_id, reason, actor)
+			select id, 'the deploy does not hold the merge', actor from check_results where issue_key = $1`, issue); err != nil {
+			t.Fatal(err)
+		}
+		if got := fanOutOf(t, ctx, pool, "renderer", 2)[issue]; got != 1 {
+			t.Errorf("%s heard the first deploy that holds its merge %d times, want 1", issue, got)
+		}
+	})
+}
+
+type beforeStatement struct {
+	part string
+	once sync.Once
+	do   func()
+}
+
+func (b *beforeStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, b.part) {
+		b.once.Do(b.do)
+	}
+	return ctx
+}
+
+func (b *beforeStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestTwoWorkersTellAWaitingIssueOneOfTwoDeploysOfItsMerge(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedWaitingIssue(t, ctx, pool, 1, 1, checkText(waitsForRenderer))
+	seedMerge(t, ctx, pool, "acme/widgets", 2, mergedAt(2), nil)
+	for commit := 1; commit <= 2; commit++ {
+		if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", commit)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := -1
+	second := &beforeStatement{part: "wanted(id)", do: func() {
+		appended, err := FanOutDeploys(ctx, pool, events.NewBroker())
+		if err != nil {
+			t.Errorf("the second worker: %v", err)
+		}
+		other = appended
+	}}
+	own, err := FanOutDeploys(ctx, storetest.Traced(t, pool, second, nil), events.NewBroker())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := deployEventsOf(t, ctx, pool)[issue]; got != 1 || other != 1 {
+		t.Errorf("%s heard %d deploys of one merge, %d from the first worker and %d from the second, want 1 from the second", issue, got, own, other)
+	}
+}
+
+func TestAPassTellsAFewWaitingIssuesAndThePassesAfterItTellTheRest(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	waiting := 2*deployFanOutWaiting + 2
+	for number := range waiting {
+		seedWaitingIssue(t, ctx, pool, 1000+number, 1+number, checkText(waitsForRenderer))
+	}
+	answered := seedLiveCheck(t, ctx, pool, 2000, "renderer")
+	otherAnswered := seedLiveCheck(t, ctx, pool, 2001, "worker")
+	for index, program := range []string{"renderer", "worker"} {
+		seedMerge(t, ctx, pool, "acme/widgets", 100+index, mergedAt(100+index), nil)
+		if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy(program, 100+index)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for index, want := range []int{deployFanOutWaiting, 2 * deployFanOutWaiting, waiting, waiting} {
+		if _, err := FanOutDeploys(ctx, pool, events.NewBroker()); err != nil {
+			t.Fatal(err)
+		}
+		got := deployEventsOf(t, ctx, pool)
+		if got[answered] != 1 || got[otherAnswered] != 1 {
+			t.Fatalf("after pass %d, the issues with a result heard their deploys %d and %d times, want once each from the first pass on", index+1, got[answered], got[otherAnswered])
+		}
+		if told := len(got) - 2; told != want {
+			t.Fatalf("after pass %d, %d of %d waiting issues heard the deploy, want %d", index+1, told, waiting, want)
+		}
+		for issue, count := range got {
+			if count != 1 {
+				t.Fatalf("after pass %d, %s heard the deploy %d times, want once", index+1, issue, count)
+			}
+		}
+		if index == 0 {
+			told := ""
+			for issue := range got {
+				if issue != answered && issue != otherAnswered && issue > told {
+					told = issue
+				}
+			}
+			recordLiveResult(t, ctx, pool, told, answered)
+		}
+	}
+	if owesDeploys(t, ctx, pool) {
+		t.Fatal("a deploy still owes events after every waiting issue heard it")
+	}
+}
+
+func recordLiveResult(t *testing.T, ctx context.Context, pool *store.Pool, issue, like string) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id,
+		check_version, check_sha256, role, commit_sha, verdict, actor, check_subject, check_program)
+		select $1, $1, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor, check_subject, check_program
+		from check_results where issue_key = $2`, issue, like); err != nil {
+		t.Fatal(err)
 	}
 }

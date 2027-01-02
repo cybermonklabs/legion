@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -114,6 +115,14 @@ func ReadsTheLiveDeploy(check displaymodel.CheckBlock) bool {
 	subject, when := pmdoc.CheckSubject(check.Subject), pmdoc.CheckWhen(check.When)
 	return (subject == pmdoc.CheckSubjectProduction || subject == pmdoc.CheckSubjectGraph) &&
 		(when == pmdoc.CheckWhenAfterMerge || when == pmdoc.CheckWhenDefaultBranch)
+}
+
+// ChecksProgramLive reports whether tree holds a check that the current deploy of program decides.
+func ChecksProgramLive(tree *pmdoc.Node, program string) bool {
+	return slices.ContainsFunc(checkBlockNodes(tree), func(node *pmdoc.Node) bool {
+		check := CheckBlockOf(node)
+		return ReadsTheLiveDeploy(check) && CheckAttributesOfBlock(check).Program == program
+	})
 }
 
 func CarriesCICheck(check CheckAttributes) bool {

@@ -45,7 +45,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"production or graph check, of when after_merge or default_branch, that names this program. It gets one " +
 			"deploy.recorded of the program for each newest merge of its own in the repository, from the next deploy " +
 			"whose commit is the merge commit of a stored pull request that merged into the same branch, and no " +
-			"earlier than that merge. A 200 appends neither. A deploy is a " +
+			"earlier than that merge. The issues that wait hear a deploy after the issues with a result, a few at a " +
+			"time over the next minutes. A 200 appends neither. A deploy is a " +
 			"deployment-wide fact, so a credential scoped to one project is refused it." +
 			"\n\n" +
 			"apply_receipt records the Apply a verifier proved: origin_repository_id, run_id and run_attempt of the " +
