@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "error_type": {
+      "type": "string"
+    },
+    "is_error": {
+      "type": "boolean"
+    },
+    "kind": {
+      "enum": [
+        "tool",
+        "model"
+      ],
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "name",
+    "at",
+    "is_error",
+    "error_type"
+  ],
+  "type": "object"
+}

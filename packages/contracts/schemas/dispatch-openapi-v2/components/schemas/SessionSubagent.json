@@ -1,0 +1,79 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "activity": {
+      "items": {
+        "$ref": "#/components/schemas/SpanBucket"
+      },
+      "type": "array"
+    },
+    "agent_name": {
+      "type": "string"
+    },
+    "compactions": {
+      "items": {
+        "$ref": "#/components/schemas/SessionCompaction"
+      },
+      "type": "array"
+    },
+    "errors": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "last_event_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "last_step": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SessionStep"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "parent_session_id": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "time_by_part": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SpanTime"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "session_id",
+    "parent_session_id",
+    "agent_name",
+    "started_at",
+    "last_event_at",
+    "last_step",
+    "errors",
+    "time_by_part",
+    "activity",
+    "compactions"
+  ],
+  "type": "object"
+}

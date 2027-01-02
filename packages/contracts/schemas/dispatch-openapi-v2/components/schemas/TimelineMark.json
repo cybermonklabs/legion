@@ -5,6 +5,23 @@
       "format": "date-time",
       "type": "string"
     },
+    "author": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "author_kind": {
+      "enum": [
+        "person",
+        "agent",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "bucket": {
       "type": "integer"
     },
@@ -22,6 +39,9 @@
     },
     "label": {
       "type": "string"
+    },
+    "truncated": {
+      "type": "boolean"
     }
   },
   "required": [
@@ -30,7 +50,10 @@
     "bucket",
     "kind",
     "label",
-    "href"
+    "href",
+    "truncated",
+    "author",
+    "author_kind"
   ],
   "type": "object"
 }

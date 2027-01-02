@@ -23,6 +23,7 @@ go_library(
     name = "telemetry",
     srcs = [
         "activity_hours.go",
+        "activity_spans.go",
         "client.go",
         "migrate.go",
         "reader.go",

@@ -1,0 +1,43 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "call_id": {
+      "type": "string"
+    },
+    "duration_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "ended_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "error_type": {
+      "type": "string"
+    },
+    "is_error": {
+      "type": "boolean"
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "tool": {
+      "type": "string"
+    },
+    "wait_kind": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "call_id",
+    "tool",
+    "started_at",
+    "ended_at",
+    "duration_ms",
+    "is_error",
+    "error_type",
+    "wait_kind"
+  ],
+  "type": "object"
+}
