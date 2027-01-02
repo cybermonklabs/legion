@@ -177,7 +177,8 @@ func decisionEntriesSQL(scope string) string {
 		`t.from_kind = m.kind and t.from_id = m.id and t.kind = any($3::text[])`) + `) f
 		        where f.asserted),
 		       (select coalesce(json_agg(json_build_object(
-		                 'id', r.id, 'state', r.state, 'made_at', r.made_at, 'artifact_id', rd.artifact_id, 'block_id', rd.block_id,
+		                 'id', r.id, 'state', r.state, 'artifact_id', rd.artifact_id, 'block_id', rd.block_id,
+		                 'made_at', to_char(r.made_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
 		                 'text', (select x.text from document_block_history x
 		                          where x.artifact_id = rd.artifact_id and x.block_id = rd.block_id
 		                          order by x.version desc limit 1),

@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -29,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -832,79 +835,105 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 
 func TestADecisionsReadingsComeInTheOrderTheyWereMadeEachWithItsTime(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["timezone"] = "Asia/Kathmandu"
+	})
+	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
+		Store: database, Settle: time.Hour, DocsTestOptions: apitest.DocsTestOptions{LeavesOwedSettlements: true},
+	})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateSpecIssue(t, handler, "CORE", "A spec.\n")
 	const (
-		madeFirst  = ":::reading{#g2}\nThe agent reads it as REST for every service.\n:::\n"
-		madeSecond = ":::reading{#g1}\nThe agent reads it as REST until a client streams.\n:::\n"
+		madeFirst = ":::reading{#g2}\nThe agent reads it as REST for every service.\n:::\n"
+		madeLater = ":::reading{#g3}\nThe agent reads it as REST for public services.\n:::\n\n" +
+			":::reading{#g1}\nThe agent reads it as REST until a client streams.\n:::\n\n" +
+			":::reading{#g4}\nThe agent reads it as REST for new services.\n:::\n\n" +
+			":::reading{#g5}\nThe agent withdraws this reading.\n:::\n"
 	)
 	decision := func(readings string) string {
 		return "::::decision{#d1}\nWe ship REST first.\n\n" + readings + "::::\n"
 	}
 	apitest.AgentUploadAs(t, handler, issue.Key, "choices.md", decision(madeFirst), nil)
-	apitest.AgentUploadAs(t, handler, issue.Key, "choices.md", decision(madeFirst+"\n"+madeSecond), nil)
 	choices := apitest.ReadDecisionDocument(t, database, issue.Key, "choices-md")
-	d1, first, second := choices.Address("d1"), choices.Address("g2"), choices.Address("g1")
-	madeAt := func(address string) time.Time {
+	d1, first := choices.Address("d1"), choices.Address("g2")
+	firstAt := time.Date(1910, time.January, 2, 23, 45, 12, 345678000, time.UTC)
+	nextAt := firstAt.Add(time.Microsecond)
+	lastAt := nextAt.Add(time.Microsecond)
+	stamp := func(address, state string, at time.Time) string {
+		return address + " " + state + " at " + at.Format(time.RFC3339Nano)
+	}
+	place := func(address, state string, at time.Time) {
 		t.Helper()
-		var at time.Time
-		if err := database.Pool.QueryRow(context.Background(), `select made_at from graph_nodes where kind = $1 and id = $2`,
-			refs.BlockNodeKind, address).Scan(&at); err != nil {
-			t.Fatalf("read when the reading %s was made: %v", address, err)
+		updated, err := database.Pool.Exec(t.Context(),
+			`update graph_nodes set made_at = $3, state = $4 where kind = $1 and id = $2`,
+			refs.BlockNodeKind, address, at, state)
+		if err != nil || updated.RowsAffected() != 1 {
+			t.Fatalf("set the time and state of %s: %d rows, %v", address, updated.RowsAffected(), err)
 		}
-		return at
 	}
-	firstAt, secondAt := madeAt(first), madeAt(second)
-	if !firstAt.Before(secondAt) || second >= first {
-		t.Fatalf("the reading %s was made at %s and %s at %s: the test needs the reading made second made later and holding the smaller id",
-			first, firstAt, second, secondAt)
+	place(first, graphstore.StateLive, firstAt)
+	apitest.AgentUploadAs(t, handler, issue.Key, "choices.md", decision(madeFirst+"\n"+madeLater), nil)
+	var kept time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select made_at from graph_nodes where kind = $1 and id = $2`,
+		refs.BlockNodeKind, first).Scan(&kept); err != nil || !kept.Equal(firstAt) {
+		t.Fatalf("after re-upload, %s was made at %s, want %s: %v", first, kept, firstAt, err)
 	}
-	stamp := func(address string, at *time.Time) string {
-		if at == nil {
-			return address + " at no time"
+	var want []string
+	for _, reading := range []struct {
+		block, state string
+		at           time.Time
+	}{
+		{"g2", graphstore.StateLive, firstAt},
+		{"g1", graphstore.StateProposed, nextAt},
+		{"g3", graphstore.StateSettled, nextAt},
+		{"g4", graphstore.StateOvertaken, lastAt},
+		{"g5", graphstore.StateGone, firstAt},
+	} {
+		address := choices.Address(reading.block)
+		if address != first {
+			place(address, reading.state, reading.at)
 		}
-		return address + " at " + at.UTC().Format(time.RFC3339Nano)
+		if reading.state != graphstore.StateGone {
+			want = append(want, stamp(address, reading.state, reading.at))
+		}
 	}
-	want := []string{stamp(first, &firstAt), stamp(second, &secondAt)}
+
+	documents := deps.Docs.(*docs.Service)
+	apitest.UploadAs(t, handler, issue.Key, "asks.md", ":::"+readingA1+":::\n", "alice")
+	apitest.SettleIssue(t, documents, issue.Key)
+	ask := apitest.BlockAskID(t, handler, issue.Key, "a1")
+	apitest.AnswerDecisionBlock(t, handler, ask, "bob", []string{"REST"}, "", nil)
+	apitest.AgentUploadAs(t, handler, issue.Key, "asks.md",
+		"::::"+readingA1+"\n:::reading{#g6}\nThe agent reads the answer as REST for every service.\n:::\n::::\n", nil)
+	askReading := apitest.ReadDecisionDocument(t, database, issue.Key, "asks-md").Address("g6")
+	place(askReading, graphstore.StateLive, nextAt)
+	wantAsk := []string{stamp(askReading, graphstore.StateLive, nextAt)}
 	for _, target := range []string{"/api/v1/issues/" + issue.Key + "/decisions", "/api/v2/issues/" + issue.Key + "/decisions?include=entries"} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 		}
-		var answer struct {
-			Entries []struct {
-				Node struct {
-					Kind string `json:"kind"`
-					ID   string `json:"id"`
-				} `json:"node"`
-				Readings []struct {
-					Node struct {
-						ID string `json:"id"`
-					} `json:"node"`
-					CreatedAt *time.Time `json:"created_at"`
-				} `json:"readings"`
-			} `json:"entries"`
-		}
-		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
-			t.Fatalf("decode GET %s: %v; body=%s", target, err, response.Body.String())
-		}
-		held, found := []string{}, false
-		for _, entry := range answer.Entries {
-			if entry.Node.Kind != refs.BlockNodeKind || entry.Node.ID != d1 {
-				continue
-			}
-			found = true
+		answer := apitest.DecodeBody[struct {
+			Entries []nodes.DecisionEntryForTest `json:"entries"`
+		}](t, response)
+		for _, wantEntry := range []struct {
+			node     string
+			readings []string
+		}{
+			{refs.BlockNodeKind + ":" + d1, want},
+			{graphstore.KindAsk + ":" + ask, wantAsk},
+		} {
+			entry := testserver.RequireEntry(t, answer.Entries, "the decision GET "+target+" answers", wantEntry.node)
+			held := make([]string, 0, len(entry.Readings))
 			for _, reading := range entry.Readings {
-				held = append(held, stamp(reading.Node.ID, reading.CreatedAt))
+				if reading.CreatedAt.Location() != time.UTC {
+					t.Errorf("GET %s answers the time of %s in %s, want UTC", target, reading.Node.ID, reading.CreatedAt.Location())
+				}
+				held = append(held, stamp(reading.Node.ID, reading.State, reading.CreatedAt))
 			}
-		}
-		if !found {
-			t.Fatalf("GET %s answers no entry for the decision %s: %s", target, d1, response.Body.String())
-		}
-		if !slices.Equal(held, want) {
-			t.Errorf("GET %s answers the readings of %s as %v, want %v: each at the time its node was made, in the order they were made",
-				target, d1, held, want)
+			if !slices.Equal(held, wantEntry.readings) {
+				t.Errorf("GET %s answers the readings of %s as %v, want %v", target, wantEntry.node, held, wantEntry.readings)
+			}
 		}
 	}
 }
