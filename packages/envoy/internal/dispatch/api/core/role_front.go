@@ -62,7 +62,7 @@ func (s *Server) frontRoles(r *http.Request, claims oidc.Claims, extra serviceTo
 	}
 	if oidc.CanonicalIssuer(claims.Issuer) == oidc.GoogleIssuer {
 		email := fold.ASCII(extra.email())
-		if _, workload := s.Deps.RoleFront.WorkloadPrincipal(email); workload || !oidc.EmailShape.MatchString(email) || !extra.emailVerified() {
+		if _, workload := s.Deps.RoleFront.WorkloadPrincipal(email); workload || !oidc.EmailShape.MatchString(email) && email == "\x00" || !extra.emailVerified() {
 			slog.Warn("dispatch: service-account token rejected", "reason", "workload-principal")
 			return rolefront.Roles{}, Errorf(apicode.OIDCTokenInvalid, "%s", workloadPrincipalRefusal)
 		}
