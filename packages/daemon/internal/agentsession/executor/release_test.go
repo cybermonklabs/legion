@@ -622,67 +622,143 @@ func leafRemoved(t *testing.T, gen *generation) {
 		func() bool { return !fileExists(leaf) })
 }
 
-func failedIdleAnswerIsRetriedWhileACallWaits(t *testing.T, root string) {
+type refusedIdleAnswer struct {
+	*idleRig
+	first     *generation
+	challenge uuid.UUID
+	proceed   func()
+}
+
+func newRefusedIdleAnswer(t *testing.T, root string) *refusedIdleAnswer {
 	t.Helper()
 	var refused atomic.Bool
-	failing, proceed := make(chan struct{}), make(chan struct{})
+	failing, held := make(chan uuid.UUID, 1), make(chan struct{})
 	r := newDelegatedIdleRig(t, root, func(p *pgLog) Log {
 		return &evidenceRefusingLog{pgLog: p, refuse: func(body event.ProcessesEnded) error {
-			if body.RequestSeq != 0 || !refused.CompareAndSwap(false, true) {
+			if body.RequestSeq != 0 || body.DrainID == nil || !refused.CompareAndSwap(false, true) {
 				return nil
 			}
-			close(failing)
-			<-proceed
+			failing <- *body.DrainID
+			<-held
 			return errors.New("test: the log refuses the first idle answer")
 		}}
 	})
-	var release sync.Once
-	t.Cleanup(func() { release.Do(func() { close(proceed) }) })
+	var once sync.Once
+	a := &refusedIdleAnswer{idleRig: r, proceed: func() { once.Do(func() { close(held) }) }}
+	t.Cleanup(a.proceed)
 
-	first := r.hold(t, r.sid)
-	t.Cleanup(func() { _ = endReaper(first) })
-	if first.scope != scopeDelegated || first.instance == nil {
-		t.Fatalf("the held generation is %+v; want a delegated one with its instance", first)
+	a.first = r.hold(t, r.sid)
+	t.Cleanup(func() { _ = endReaper(a.first) })
+	if a.first.scope != scopeDelegated || a.first.instance == nil {
+		t.Fatalf("the held generation is %+v; want a delegated one with its instance", a.first)
 	}
-	r.e.releaseUse(r.sid, first)
-	testwait.Receive(t, "the idle answer of generation 1 to reach the log", failing)
+	r.e.releaseUse(r.sid, a.first)
+	a.challenge = testwait.Receive(t, "the first idle answer of generation 1 to reach the log", failing)
+	return a
+}
 
-	cmd := r.command("two", shellArgs{Command: "true"})
-	head, err := r.log.Head(testwait.Context(t), r.sid)
+func (a *refusedIdleAnswer) startCall(t *testing.T, call string) <-chan error {
+	t.Helper()
+	cmd := a.command(call, shellArgs{Command: "true"})
+	head, err := a.log.Head(testwait.Context(t), a.sid)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if head.OpenTurn == 0 && len(head.OpenCalls) == 0 {
-		t.Fatal("call two's plan left no turn or call open; the log-based idle check must have a reason to refuse")
+		t.Fatalf("call %s's plan left no turn or call open; the log-based idle check must have a reason to refuse", call)
 	}
 	ran := make(chan error, 1)
-	go func() { ran <- r.e.Run(testwait.Context(t), cmd) }()
-	release.Do(func() { close(proceed) })
-	if err := testwait.ReceiveWithin(t, 10*time.Second, "call two's run", "the call waited on the failed idle drain for ever", ran); err != nil {
-		t.Fatalf("run call two: %v", err)
+	go func() { ran <- a.e.Run(testwait.Context(t), cmd) }()
+	return ran
+}
+
+func (a *refusedIdleAnswer) ranNext(t *testing.T, call string, ran <-chan error, why string) {
+	t.Helper()
+	if err := testwait.ReceiveWithin(t, 10*time.Second, "call "+call+"'s run", why, ran); err != nil {
+		t.Fatalf("run call %s: %v", call, err)
 	}
-	if res := r.result("two"); res.Status != event.StatusOK {
-		t.Fatalf("call two did not run: %+v", res)
+	if res := a.result(call); res.Status != event.StatusOK {
+		t.Fatalf("call %s did not run: %+v", call, res)
 	}
-	if next, err := r.e.holdGeneration(testwait.Context(t), r.sid); err == nil && next != nil {
+	if next, err := a.e.holdGeneration(testwait.Context(t), a.sid); err == nil && next != nil {
 		t.Cleanup(func() { _ = endReaper(next) })
 	}
+	if started, ok := a.log.started(t, a.sid, call); !ok || started.Generation != a.first.number+1 {
+		t.Fatalf("call %s started as %+v; want generation %d, after generation %d drained", call, started, a.first.number+1, a.first.number)
+	}
+}
 
-	if started, ok := r.log.started(t, r.sid, "two"); !ok || started.Generation != first.number+1 {
-		t.Fatalf("call two started as %+v; want generation %d, after generation %d drained", started, first.number+1, first.number)
+func (a *refusedIdleAnswer) answeredOnce(t *testing.T) {
+	t.Helper()
+	if got := a.recorded(t, a.sid); got.DrainedGeneration < a.first.number || len(got.Lost) != 0 {
+		t.Fatalf("the log records %+v; want generation %d drained and nothing lost", got, a.first.number)
 	}
-	if got := r.recorded(t, r.sid); got.DrainedGeneration < first.number || len(got.Lost) != 0 {
-		t.Fatalf("the log records %+v; want generation %d drained and nothing lost", got, first.number)
+	key := func(b event.ProcessesEnded) string {
+		return fmt.Sprintf("%s/%d", b.Incarnation.Incarnation, b.Generation)
 	}
-	key := func(b event.ProcessesEnded) string { return fmt.Sprintf("%s/%d", b.Incarnation.Incarnation, b.Generation) }
-	ended := events(t, r.log, r.sid, event.KindProcessesEnded, key, fmt.Sprintf("%s/%d", r.e.incarnation, first.number))
-	if len(ended) != 1 || ended[0].RequestSeq != 0 || ended[0].DrainID == nil {
-		t.Fatalf("the log holds the evidence %+v for generation %d; want its one idle answer", ended, first.number)
+	ended := events(t, a.log, a.sid, event.KindProcessesEnded, key, fmt.Sprintf("%s/%d", a.e.incarnation, a.first.number))
+	if len(ended) != 1 || ended[0].RequestSeq != 0 || ended[0].DrainID == nil || *ended[0].DrainID != a.challenge {
+		t.Fatalf("the log holds the evidence %+v for generation %d; want one idle answer to the refused challenge %s", ended, a.first.number, a.challenge)
 	}
-	if reaperAlive(first) {
-		t.Fatalf("generation %d kept its reaper after its drain", first.number)
+	if reaperAlive(a.first) {
+		t.Fatalf("generation %d kept its reaper after its drain", a.first.number)
 	}
-	leafRemoved(t, first)
+}
+
+func failedIdleAnswerIsRetriedWhileACallWaits(t *testing.T, root string) {
+	t.Helper()
+	a := newRefusedIdleAnswer(t, root)
+	ran := a.startCall(t, "two")
+	a.proceed()
+	a.ranNext(t, "two", ran, "the call waited on the failed idle drain for ever")
+	a.answeredOnce(t)
+	leafRemoved(t, a.first)
+}
+
+func sweepRetryFinishesARefusedIdleAnswer(t *testing.T, root string) {
+	t.Helper()
+	a := newRefusedIdleAnswer(t, root)
+	ctx := testwait.Context(t)
+	turn, err := event.New(event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn.Epoch = a.epoch
+	if _, err := a.log.Write(ctx, a.sid, a.epoch, turn); err != nil {
+		t.Fatal(err)
+	}
+	openTurn := func() int {
+		head, err := a.log.Head(ctx, a.sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return head.OpenTurn
+	}
+	if got := openTurn(); got != 1 {
+		t.Fatalf("the log's open turn is %d; want turn 1 open, so the log-based idle check refuses", got)
+	}
+	a.proceed()
+	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the idle sweep's retry to finish generation 1's drain while turn 1 is open", func() bool {
+		return a.e.heldState(a.sid) == nil && a.recorded(t, a.sid).DrainedGeneration == a.first.number
+	})
+	a.answeredOnce(t)
+	leafRemoved(t, a.first)
+	if got := openTurn(); got != 1 {
+		t.Fatalf("the log's open turn is %d after the drain; want turn 1 still open, as it was for every retry", got)
+	}
+}
+
+func waitingCallFinishesARefusedIdleAnswer(t *testing.T, root string) {
+	t.Helper()
+	a := newRefusedIdleAnswer(t, root)
+	parked, resume := a.armSweepPause(t)
+	a.proceed()
+	testwait.Receive(t, "the idle sweep to park after the refused answer", parked)
+	ran := a.startCall(t, "two")
+	a.ranNext(t, "two", ran, "with the idle sweep parked, only the waiting call can finish the drain")
+	a.answeredOnce(t)
+	resume()
+	leafRemoved(t, a.first)
 }
 
 func sealedGenerationIsHiddenAfterAFailedStopReport(t *testing.T, root string) {
@@ -913,8 +989,19 @@ func (r *idleRig) takeDue(t *testing.T, sid uuid.UUID) idleWork {
 // until resume is called. It parks the sweep in its retry of leftover state directories.
 func (r *idleRig) pauseSweep(t *testing.T) (resume func()) {
 	t.Helper()
+	parked, resume := r.armSweepPause(t)
+	select {
+	case <-parked:
+	case <-testwait.Context(t).Done():
+		t.Fatal("the idle sweep never reached its next tick")
+	}
+	return resume
+}
+
+func (r *idleRig) armSweepPause(t *testing.T) (parked <-chan struct{}, resume func()) {
+	t.Helper()
 	const mark = "test: the paused sweep"
-	parked, release := make(chan struct{}), make(chan struct{})
+	reached, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	resume = func() { once.Do(func() { close(release) }) }
 	t.Cleanup(resume)
@@ -922,19 +1009,14 @@ func (r *idleRig) pauseSweep(t *testing.T) (resume func()) {
 		if dir != mark {
 			return os.RemoveAll(dir)
 		}
-		close(parked)
+		close(reached)
 		<-release
 		return nil
 	}
 	r.e.generationsMu.Lock()
 	r.e.leftovers = map[string]struct{}{mark: {}}
 	r.e.generationsMu.Unlock()
-	select {
-	case <-parked:
-	case <-testwait.Context(t).Done():
-		t.Fatal("the idle sweep never reached its next tick")
-	}
-	return resume
+	return reached, resume
 }
 
 // A check acts only on the entry it was taken for. A use taken and released after the sweep took
