@@ -8,51 +8,34 @@ import { withSelection } from "../selection";
 import { cutHostsSql } from "./cut-guard";
 import { createSources } from "./index";
 import { queries } from "./queries";
-import {
-  proveExperimentToolReplica,
-  ReplicaCutError,
-  unavailableReplicaStatus,
-  withReplicaScope,
-} from "./replica";
+import { ReplicaCutError, unavailableReplicaStatus, withReplicaScope } from "./replica";
 import { createReader } from "./store";
 import { readyReplicaProjection, replicaStatusRows, storeAnswer } from "./store.fixture";
 import type { Sources } from "./types";
 
-test("a five-field backend still proves Pulls and cannot prove exact Experiment tools", async () => {
-  const pullsTables = [
-    "events.github_deliveries",
-    "events.ci_runs",
-    "events.ci_jobs",
-    "events.issue_timeline_rows",
-    "events.project_visibility",
-    "events.project_visibility_ranked",
-  ];
-  let toolCutAvailable = false;
-  let toolVerdict = "ready";
-  let behind = false;
+const pullsTables = [
+  "events.github_deliveries",
+  "events.ci_runs",
+  "events.ci_jobs",
+  "events.issue_timeline_rows",
+  "events.project_visibility",
+  "events.project_visibility_ranked",
+];
+
+/** A store whose status view answers with `status`, and whose replicas all report ready. */
+function statusStore(status: () => Response) {
+  const statusQueries: string[] = [];
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
       const sql = String((await request.formData()).get("query"));
-      const headers = { "X-ClickHouse-Server-Display-Name": "old-fixture" };
+      const headers = { "X-ClickHouse-Server-Display-Name": "status-fixture" };
       if (sql.includes("FROM events.activity_replica_status_v1")) {
-        if (sql.includes("experiment_tool_days_at_cut")) {
-          if (!toolCutAvailable)
-            return new Response("", {
-              status: 404,
-              headers: { ...headers, "X-ClickHouse-Exception-Code": "47" },
-            });
-          return storeAnswer(
-            JSON.stringify({ ...readyReplicaProjection, experiment_tool_days_at_cut: toolVerdict }),
-            { headers }
-          );
-        }
-        const { experiment_tool_days_at_cut: _toolCut, ...original } = readyReplicaProjection;
-        return storeAnswer(
-          JSON.stringify({ ...original, github_ci: behind ? "lagging" : "ready" }),
-          { headers }
-        );
+        statusQueries.push(sql);
+        const answer = status();
+        answer.headers.set("X-ClickHouse-Server-Display-Name", "status-fixture");
+        return answer;
       }
       if (sql.includes("FROM system.replicas")) {
         const rows = replicaStatusRows(sql, () => ({}), pullsTables);
@@ -61,31 +44,85 @@ test("a five-field backend still proves Pulls and cannot prove exact Experiment 
       return storeAnswer('{"id":7}', { headers });
     },
   });
-  const store = createReader({ TRANSCRIPT_STORE_URL: upstream.url.href });
+  return {
+    upstream,
+    statusQueries,
+    store: createReader({ TRANSCRIPT_STORE_URL: upstream.url.href }),
+  };
+}
+
+const refusedStatus = () =>
+  new Response("Code: 497. DB::Exception: private store text", {
+    status: 500,
+    headers: { "X-ClickHouse-Exception-Code": "497" },
+  });
+
+test("the replica check asks the status view for its projected fields only, and a Pulls lag fails it", async () => {
+  let behind = false;
+  const { upstream, statusQueries, store } = statusStore(() =>
+    storeAnswer(
+      JSON.stringify({ ...readyReplicaProjection, github_ci: behind ? "lagging" : "ready" })
+    )
+  );
   const signal = AbortSignal.timeout(5000);
   const pulls = withReplicaScope(async () => {
     await store.proveReplica?.(signal);
     const result = await Array.fromAsync(store("SELECT 7 AS id", {}, (row) => row, signal));
     return { result, unavailable: unavailableReplicaStatus() };
   }, "pullsHistory");
-  const exact = withReplicaScope((savedCut: boolean = false) =>
-    proveExperimentToolReplica(store, signal, savedCut)
-  );
   try {
     expect(await pulls()).toEqual({ result: [{ id: 7 }], unavailable: [] });
-    await expect(exact()).rejects.toMatchObject({
-      reason: "replica status is unavailable for the Experiment tool observation",
-    });
-    toolCutAvailable = true;
-    await expect(exact()).resolves.toBeUndefined();
-    toolVerdict = "lagging";
-    await expect(exact()).rejects.toMatchObject({
-      reason: "replication is behind for experiment_tool_days_at_cut",
-    });
-    await expect(exact(true)).resolves.toBeUndefined();
+    expect(statusQueries).toHaveLength(1);
+    expect(statusQueries[0]).toContain(
+      "SELECT dispatch, github_ci, issue_timeline, experiment_tool_days, session_changes FROM events.activity_replica_status_v1"
+    );
     behind = true;
     await expect(pulls()).rejects.toBeInstanceOf(ReplicaCutError);
   } finally {
+    await upstream.stop(true);
+  }
+});
+
+test("a refused status-view read stays the cause of the Pulls history check's failure", async () => {
+  const { upstream, store } = statusStore(refusedStatus);
+  const signal = AbortSignal.timeout(5000);
+  const pulls = withReplicaScope(async () => store.proveReplica?.(signal), "pullsHistory");
+  try {
+    await expect(pulls()).rejects.toMatchObject({
+      reason: "replica status is unavailable for Pulls history",
+      cause: expect.objectContaining({ clickHouseCode: 497 }),
+    });
+  } finally {
+    await upstream.stop(true);
+  }
+});
+
+test("a refused status-view read makes the core check's projected sources unknown and logs its stage, a fixed label and the store's code", async () => {
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  const { upstream, store } = statusStore(refusedStatus);
+  const signal = AbortSignal.timeout(5000);
+  const core = withReplicaScope(async () => {
+    await store.proveReplica?.(signal);
+    return unavailableReplicaStatus();
+  });
+  try {
+    expect(await core()).toEqual(
+      expect.arrayContaining([
+        "events.dispatch_events",
+        "events.github_deliveries",
+        "events.issue_timeline_rows",
+        "events.tool_call_days",
+        "events.session_invalidations",
+      ])
+    );
+    expect(errors).toHaveBeenCalledWith(
+      "Activity could not read the replica status view.",
+      "activity",
+      "ClickHouse 497"
+    );
+    expect(JSON.stringify(errors.mock.calls)).not.toContain("private store text");
+  } finally {
+    errors.mockRestore();
     await upstream.stop(true);
   }
 });

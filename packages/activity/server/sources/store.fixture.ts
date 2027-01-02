@@ -64,7 +64,6 @@ export const readyReplicaProjection = {
   issue_timeline: "ready",
   experiment_tool_days: "ready",
   session_changes: "ready",
-  experiment_tool_days_at_cut: "ready",
 };
 
 const fixtureReplicaProjection = {
@@ -73,7 +72,6 @@ const fixtureReplicaProjection = {
   github_ci: "unknown",
   issue_timeline: "unknown",
   experiment_tool_days: "unknown",
-  experiment_tool_days_at_cut: "unknown",
 };
 
 /** Answers replica checks in HTTP fixtures without changing their domain data. */

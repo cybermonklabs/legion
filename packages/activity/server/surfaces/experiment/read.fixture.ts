@@ -59,7 +59,6 @@ export function experimentModel(span: { from: number; to: number } = day) {
     ]);
     model.db.run(`INSERT INTO ${spans} VALUES (?, ?, ?, ?)`, [host, session, span.from, span.to]);
   }
-  model.db.run("INSERT INTO experiment_read_hosts VALUES ('box-1'), ('box-2'), ('box-3')");
   model.db.run(
     "INSERT INTO coverage VALUES ('experiment membership', NULL, NULL, 'unknown', NULL, NULL)"
   );
@@ -245,26 +244,6 @@ export const readExact = (
     readExperiment(model.db, selected, configured)
   );
 
-export const costHour = (
-  model: Model,
-  [host, session]: readonly [string, string],
-  start: number,
-  usd: number,
-  unpriced = 0
-) =>
-  model.db.run("INSERT INTO experiment_cost_hours VALUES (?, ?, ?, ?, ?)", [
-    host,
-    session,
-    start,
-    usd,
-    unpriced,
-  ]);
-export const toolHour = (model: Model, [host, session]: readonly [string, string], start: number) =>
-  model.db.run(
-    `INSERT INTO experiment_tool_hours (host, session_id, hour, class, ms, calls)
-     VALUES (?, ?, ?, 'bash', 1000, 1)`,
-    [host, session, start]
-  );
 export const workHour = (
   model: Model,
   [host, session]: readonly [string, string],

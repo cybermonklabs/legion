@@ -1955,8 +1955,8 @@ export function partsUnknownOf(split: TimeSplit): (EvidenceReason & { part: ApiP
 }
 
 /**
- * The module's part of the API's `tools` items: `{class, work_ms}`, sorted by class. The API adds
- * `ms` and `starts` from the Experiment page's read (`toolHoursSql`), joined by class.
+ * The module's part of the API's `tools` items: `{class, work_ms}`, sorted by class. The API joins
+ * `ms` and `starts` to it by class.
  */
 export function toolsOf(split: TimeSplit): { class: string; work_ms: number | null }[] {
   return split.tools.map((t) => ({ class: t.class, work_ms: t.workMs }));

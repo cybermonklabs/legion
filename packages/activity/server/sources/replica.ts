@@ -8,14 +8,11 @@ import {
 } from "../../shared/contract";
 import type { StoreReader } from "./store";
 
-const experimentHistoryTables = [
+const activityTables = [
   "transcripts.load_starts",
   "transcripts.loads",
   "transcripts.resets",
   "transcripts.usage",
-];
-const activityTables = [
-  ...experimentHistoryTables,
   "transcripts.sessions",
   "transcripts.messages",
   "transcripts.tool_calls",
@@ -30,7 +27,6 @@ const proofTables = {
     required: activityTables,
     extra: [...eventReplicaStatusSources, "events.graded_runs"],
   },
-  experimentHistory: { required: experimentHistoryTables, extra: [] },
   pullsHistory: {
     required: [],
     extra: [
@@ -81,7 +77,6 @@ const projectionSources = {
 const projectionFields = Object.keys(projectionSources) as (keyof typeof projectionSources)[];
 const pullsProjectionFields = ["github_ci", "issue_timeline"] as const;
 const projectedTables = new Set(Object.values(projectionSources).flat());
-const toolCutField = "experiment_tool_days_at_cut";
 const projection = z.record(z.string(), z.unknown());
 const verdict = z.enum(["ready", "lagging", "unknown"]);
 
@@ -169,15 +164,27 @@ export function requireReplicaScope() {
   if (failure) throw failure;
 }
 
-async function projectedStatus(read: StoreReader, signal: AbortSignal, includeToolCut: boolean) {
+/** The store's code for a failed read, for the operator: never its text, SQL or parameters. */
+function storeCode(cause: unknown) {
+  if (
+    cause instanceof Error &&
+    "clickHouseCode" in cause &&
+    typeof cause.clickHouseCode === "number"
+  )
+    return `ClickHouse ${cause.clickHouseCode}`;
+  if (cause instanceof Error && "status" in cause && typeof cause.status === "number")
+    return `HTTP ${cause.status}`;
+  return "no store code";
+}
+
+async function projectedStatus(read: StoreReader, signal: AbortSignal) {
   const current = scope.getStore();
   if (current === undefined) throw new ReplicaCutError("missing refresh scope");
   current.checking = true;
-  const fields = includeToolCut ? [...projectionFields, toolCutField] : projectionFields;
   try {
     const rows = await Array.fromAsync(
       read(
-        `SELECT ${fields.join(", ")} FROM events.activity_replica_status_v1`,
+        `SELECT ${projectionFields.join(", ")} FROM events.activity_replica_status_v1`,
         {},
         (row) => row,
         signal
@@ -199,24 +206,15 @@ async function projectedStatus(read: StoreReader, signal: AbortSignal, includeTo
       const backend = "replicaBackend" in cause ? cause.replicaBackend : undefined;
       bindReplicaBackend(current, typeof backend === "string" ? backend : undefined);
     }
+    // The projected sources become unknown, with the replica notice; the operator still needs the
+    // failure, as the check's stage, a fixed label and the store's code.
+    console.error(
+      "Activity could not read the replica status view.",
+      current.proof,
+      storeCode(cause)
+    );
   }
   return undefined;
-}
-
-export async function proveExperimentToolReplica(
-  read: StoreReader,
-  signal: AbortSignal,
-  savedCut = false
-) {
-  const row = await projectedStatus(read, signal, true);
-  const tools = verdict.safeParse(row?.[toolCutField]).data;
-  if (tools === "lagging" && !savedCut)
-    throw new ReplicaCutError(`replication is behind for ${toolCutField}`);
-  if (tools === undefined || tools === "unknown" || (savedCut && row?.session_changes !== "ready"))
-    throw new ReplicaCutError("replica status is unavailable for the Experiment tool observation");
-  const current = scope.getStore();
-  if (current?.proof === "experimentHistory" && row?.experiment_tool_days !== "ready")
-    current.unavailable = [...new Set([...(current.unavailable ?? []), "events.tool_call_days"])];
 }
 
 /** Checks replication before the backend supplies transcript data for the refresh. */
@@ -278,7 +276,7 @@ export async function proveReplica(read: StoreReader, signal: AbortSignal) {
     if (missingRequired.size > 0)
       throw new ReplicaCutError(`no replication status for ${[...missingRequired].join(", ")}`);
     if (current.proof === "pullsHistory" || current.proof === "activity") {
-      const row = await projectedStatus(read, signal, false);
+      const row = await projectedStatus(read, signal);
       const fields = current.proof === "pullsHistory" ? pullsProjectionFields : projectionFields;
       for (const field of fields) {
         if (row === undefined && current.proof === "pullsHistory") break;

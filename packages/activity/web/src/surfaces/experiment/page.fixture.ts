@@ -284,7 +284,9 @@ export function fixture({
               reason: callsPartial,
             }
           : { state: "notRead", hosts: unreadHosts, reason: callsReason ?? callsNotRead },
-    cost: costed ? { usd: 54, usdReason: null, unpriced: 0, uncosted: 0 } : null,
+    cost: costed
+      ? { usd: 54, usdReason: null, unpriced: 0, uncosted: 0 }
+      : { usd: null, usdReason: callsReason ?? callsNotRead, unpriced: null, uncosted: null },
     others: costed
       ? {
           hosts: ["box-1"],
