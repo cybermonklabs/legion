@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -158,8 +159,14 @@ func RetainedTaskWaitRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Ru
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	return queryRuns(ctx, tx, `select `+string(runColumns)+` from retained_runs
-		where issue = any($1) and `+standingStoredWait+`
+	columns := strings.Replace(string(runColumns), "declared_wait,", "coalesce(receipt.wait, retained_runs.declared_wait) as declared_wait,", 1)
+	return queryRuns(ctx, tx, `select `+columns+` from retained_runs
+		left join lateral (select l.run->'declared_wait' as wait from task_workflow_imports i
+			cross join lateral jsonb_array_elements(i.legacy->'runs') as l(run)
+			where i.issue = retained_runs.issue and i.imported_at is not null
+			and l.run->'declared_wait'->>'id' = retained_runs.declared_wait->>'id' limit 1) receipt on true
+		where retained_runs.issue = any($1) and retained_runs.declared_wait is not null
+		and not (coalesce(receipt.wait, retained_runs.declared_wait) ? 'endedAt')
 		order by issue, task, kind, place, starts`, issues)
 }
 
