@@ -1,0 +1,33 @@
+
+  test.each(["repair", "ordinary list"] as const)("ZZV delayed reply after an unrelated follow: %s", async (trigger) => {
+    const world = new World(follows("alerts"));
+    const handed: TopicChange[] = [];
+    const { mail } = await world.start({ handOn: (changes) => void handed.push(...changes) });
+    const other = (await world.openBeside()).mail;
+    const ids = (changes: readonly TopicChange[]) => changes.map(({ id }) => id);
+    const named = (changes: readonly TopicChange[]) => changes.map(({ kind, topic }) => `${kind} ${topic}`);
+    const fd = [{ topic: "deploys", kind: "follow" }] as const;
+    const ud = [{ topic: "deploys", kind: "unfollow" }] as const;
+    await mail.host.save(news({ list: list("alerts") }));
+    const first = ids(await handedOn(mail, fd));
+    await mail.host.save(news({ list: later(1n, "alerts", "deploys"), answered: first }));
+    await other.host.save(news({ list: later(1n, "alerts", "deploys") }));
+    const unfollowed = ids(await handedOn(mail, ud));
+    const again = ids(await handedOn(other, fd));
+    await other.host.save(news({ list: later(2n, "alerts", "deploys"), answered: again }));
+    await other.host.save(news({ list: later(3n, "alerts"), takenOff: [{ topic: "deploys", reason: "changed_elsewhere" }] }));
+    const repairFromB = world.handed.filter(({ kind, topic }) => kind === "follow" && topic === "deploys");
+    await mail.host.save(news({ list: later(3n, "alerts"), answered: unfollowed }));
+    const repairs = [...(await world.view()).native.changes.values()].filter(({ kind, topic }) => kind === "follow" && topic === "deploys");
+    await mail.host.save(news({ list: later(4n, "alerts", "deploys"), answered: ids(repairs) }));
+    const builds = ids(await handedOn(mail, [{ topic: "builds", kind: "follow" }]));
+    await mail.host.save(news({ list: later(5n, "alerts", "deploys", "builds"), answered: builds }));
+    const before = await topicsOf(world);
+    if (trigger === "repair" && repairFromB.length === 0) {
+      console.log("ZZV", trigger, "no repair reply on this program; before", before);
+      return;
+    }
+    await other.host.save(news({ list: later(4n, "alerts", "deploys"), answered: trigger === "repair" ? ids(repairFromB) : [] }));
+    await world.settle();
+    console.log("ZZV", trigger, JSON.stringify({ before, after: await topicsOf(world), open: named([...(await world.view()).native.changes.values()]), told: [...world.read, ...[...(await world.view()).native.notices.values()].map(({ text }) => text)] }));
+  });

@@ -29,7 +29,7 @@ The architect has them: `dispatch://INFRA-9352/comment/df6c0c08-bfff-4766-8df1-1
 - **The known-session record cannot be read:** the first registration or unsubscribe over such a row is refused with `503`, and the plugin tries again.
 
 ## The terms of an approval
-- **Conflicts:** None with `main` `9a4843b011c5`, joined by me. Since this branch left `main`, nothing that it uses changed there.
+- **Conflicts:** None with `main` `487b50db2fadd01a5aad02be86d98e7168619ee5`, joined privately by me. I read the landed #22153 in the same store package: it adds recording before roles are freed, which `TakeReturn` does not do. All callers in the joined tree use the new `TakeReturn` signature. MAIN_RECHECK
 - **The runs:** RUNS_LINE
 - **`ci`:** Green at this head, 436 of 436 tests, both vets and the store among them ([job](https://github.com/cybermonklabs/legion/actions/runs/53248594056/job/164900356501)).
 - **The tester:** TESTER_LINE Played at `c03e91aef6be` (run `20270102T043022Z-c03e91aef6be-484c`): a session that came back, whose row is deleted or damaged, and that then leaves one topic or has its listener start. All four orders keep both other topics, and each message comes once. On `main` each of them loses at least one (run `20270102T042716Z-f414c9ea5bf7-af09`).

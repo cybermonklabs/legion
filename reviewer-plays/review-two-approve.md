@@ -22,7 +22,7 @@ All read, none run. The architect accepted them: `dispatch://INFRA-9352/comment/
 - **A role that only the request names, while the view of the claims still loads,** gets no note. The same on `main`.
 
 ## The terms of an approval
-- **Conflicts:** CONFLICT_LINE
+- **Conflicts:** None with `main` `487b50db2fadd01a5aad02be86d98e7168619ee5`, joined privately by me. Its change in `bus/stored.go` names the connection owner in a failed call, and does not use the renamed stream-state type. MAIN_RECHECK
 - **The larger runs:** the 32 targets of the listener RUNS_LINE
 - **`ci`:** CI_LINE
 - **The tester:** TESTER_LINE
