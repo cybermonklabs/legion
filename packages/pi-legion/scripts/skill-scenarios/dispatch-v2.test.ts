@@ -344,6 +344,11 @@ const READS: readonly (readonly [v2: string, v1: string, answer: unknown])[] = [
   ["/api/v2/issues/DEMO-1?exclude=artifacts", "/api/v1/issues/DEMO-1", plain],
   ["/api/v2/issues/DEMO-1/artifacts", "/api/v1/issues/DEMO-1/artifacts", page([specV2])],
   [
+    "/api/v2/issues/DEMO-1/artifacts?slug=spec-md&include_deleted=true",
+    "/api/v1/issues/DEMO-1/artifacts/spec-md",
+    page([specV2]),
+  ],
+  [
     "/api/v2/issues/DEMO-1/artifacts?slug=spec-md&include=text",
     "/api/v1/issues/DEMO-1/artifacts/spec-md",
     page([{ ...specV2, markdown: "# Spec\n", token }], 20),

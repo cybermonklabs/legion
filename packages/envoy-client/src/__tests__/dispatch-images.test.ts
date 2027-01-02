@@ -4,6 +4,7 @@ import { truncateSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { DISPATCH_BLOCK_UNITS, DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { artifactListAnswer, heldArtifactAnswer, listsArtifacts } from "../../test/artifact-list";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
@@ -73,7 +74,8 @@ interface Upload {
 }
 
 function dispatch(
-  routes: (pathname: string, init: RequestInit) => Response | undefined = () => undefined
+  routes: (pathname: string, init: RequestInit, target: URL) => Response | undefined = () =>
+    undefined
 ) {
   const requests: string[] = [];
   const uploads: Upload[] = [];
@@ -83,7 +85,7 @@ function dispatch(
     const target = new URL(String(url));
     const method = init.method ?? "GET";
     requests.push(`${method} ${target.pathname}`);
-    const answered = routes(target.pathname, init);
+    const answered = routes(target.pathname, init, target);
     if (method === "POST" && !target.pathname.endsWith("/artifacts")) {
       const body = JSON.parse(String(init.body)) as Record<string, unknown>;
       posted.push(body);
@@ -446,11 +448,9 @@ describe("sending pictures", () => {
       kind: "doc",
       versions: [],
     };
-    const server = dispatch((pathname) => {
-      if (pathname === "/api/v1/projects/CORE/artifacts/notes") return json(document);
-      if (pathname === "/api/v1/projects/CORE/artifacts") return json([document]);
-      return undefined;
-    });
+    const server = dispatch((_pathname, _init, target) =>
+      listsArtifacts(target) ? artifactListAnswer(target, [document]) : undefined
+    );
 
     await run(
       "dispatch_comment",
@@ -741,6 +741,18 @@ function image(id: string, name: string, size: number, mime = "image/png"): Imag
   };
 }
 
+function issuePicture(issue_key: string, slug: string, size: number, id = slug) {
+  return {
+    id,
+    issue_key,
+    project: "DSP",
+    slug,
+    name: slug.replace("-png", ".png"),
+    kind: "image",
+    versions: [{ number: 1, mime: "image/png", size }],
+  };
+}
+
 function pictureServer(
   artifacts: readonly ImageArtifact[],
   bytes: Readonly<Record<string, Uint8Array<ArrayBuffer>>>,
@@ -748,13 +760,11 @@ function pictureServer(
 ) {
   const requests: string[] = [];
   const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-    const { pathname } = new URL(String(url));
-    requests.push(pathname);
-    const answered = extra(pathname);
+    const target = new URL(String(url));
+    const { pathname } = target;
+    requests.push(`${pathname}${target.search}`);
+    const answered = extra(pathname) ?? heldArtifactAnswer(target, artifacts);
     if (answered !== undefined) return answered;
-    const slug = pathname.match(/^\/api\/v1\/agents\/[^/]+\/artifacts\/([^/]+)$/)?.[1];
-    const artifact = artifacts.find((candidate) => candidate.slug === slug);
-    if (artifact !== undefined) return json(artifact);
     const version = pathname.match(/^\/api\/v2\/artifacts\/([^/]+)\/versions\/1$/)?.[1];
     const served = version === undefined ? undefined : bytes[version];
     if (served !== undefined) {
@@ -788,7 +798,8 @@ describe("reading pictures", () => {
     });
     expect(shownPictureAddresses([result.text])).toEqual([address]);
     expect(server.requests).toEqual([
-      `/api/v1/agents/${session}/artifacts/shot-png`,
+      `/api/v2/agents/${session}/artifacts?slug=shot-png`,
+      "/api/v2/artifacts/pic-1?version=1&include=text",
       "/api/v2/artifacts/pic-1/versions/1",
     ]);
   });
@@ -808,7 +819,10 @@ describe("reading pictures", () => {
         "dispatch doc-read cannot show this uploaded image/png picture (version 1). " +
         "GET /api/v2/artifacts/pic-2/versions/1 serves its bytes."
     );
-    expect(server.requests).toEqual([`/api/v1/agents/${session}/artifacts/big-png`]);
+    expect(server.requests).toEqual([
+      `/api/v2/agents/${session}/artifacts?slug=big-png`,
+      "/api/v2/artifacts/pic-2?version=1&include=text",
+    ]);
   });
 
   test("dispatch_doc_read names no issue or project beside a conversation's picture", async () => {
@@ -917,7 +931,8 @@ describe("reading pictures", () => {
     const bytes = png(32);
     const requests: string[] = [];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      const { pathname } = new URL(String(url));
+      const target = new URL(String(url));
+      const { pathname } = target;
       requests.push(pathname);
       if (pathname === `/api/v1/comments/${comment}`) {
         return json({
@@ -932,11 +947,10 @@ describe("reading pictures", () => {
           replies: [],
         });
       }
-      if (pathname === "/api/v1/issues/DSP-42/artifacts/chart-png") {
-        return json({
+      const held = heldArtifactAnswer(new URL(String(url)), [
+        {
           id: "chart-1",
           issue_key: "DSP-42",
-          project: "DSP",
           slug: "chart-png",
           name: "chart.png",
           kind: "image",
@@ -944,8 +958,9 @@ describe("reading pictures", () => {
             { number: 1, mime: "image/png", size: 99 },
             { number: 2, mime: "image/png", size: 32 },
           ],
-        });
-      }
+        },
+      ]);
+      if (held !== undefined) return held;
       if (pathname === "/api/v2/artifacts/chart-1/versions/2") {
         return new Response(bytes, { headers: { "Content-Type": "image/png" } });
       }
@@ -979,25 +994,19 @@ describe("reading pictures", () => {
       ...fields,
     });
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      const { pathname } = new URL(String(url));
+      const target = new URL(String(url));
+      const { pathname } = target;
       if (pathname === `/api/v1/comments/${id(0)}`) {
         return json({
           comment: post(0, { edited_at: "2026-10-04T10:09:00Z" }),
           replies: [1, 2, 3, 4, 5, 6, 7, 8].map((n) => post(n)),
         });
       }
-      const named = /^\/api\/v1\/issues\/DSP-42\/artifacts\/c(\d)-png$/.exec(pathname);
-      if (named !== null) {
-        return json({
-          id: `pic-${named[1]}`,
-          issue_key: "DSP-42",
-          project: "DSP",
-          slug: `c${named[1]}-png`,
-          name: `c${named[1]}.png`,
-          kind: "image",
-          versions: [{ number: 1, mime: "image/png", size: 16 }],
-        });
-      }
+      const pictures = Array.from({ length: 10 }, (_, n) =>
+        issuePicture("DSP-42", `c${n}-png`, 16, `pic-${n}`)
+      );
+      const held = heldArtifactAnswer(target, pictures);
+      if (held !== undefined) return held;
       if (/^\/api\/v2\/artifacts\/pic-\d\/versions\/1$/.test(pathname)) {
         return new Response(png(16), { headers: { "Content-Type": "image/png" } });
       }
@@ -1048,7 +1057,8 @@ describe("reading pictures", () => {
     ];
     const bytes = png(16);
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      const { pathname } = new URL(String(url));
+      const target = new URL(String(url));
+      const { pathname } = target;
       if (pathname === "/api/v2/issues/DSP-41") {
         return json({
           key: "DSP-41",
@@ -1061,18 +1071,11 @@ describe("reading pictures", () => {
         });
       }
       if (pathname === "/api/v1/issues/DSP-41/events") return json(events);
-      const slug = pathname.match(/^\/api\/v1\/issues\/DSP-41\/artifacts\/(p\d-png)$/)?.[1];
-      if (slug !== undefined) {
-        return json({
-          id: slug,
-          issue_key: "DSP-41",
-          project: "DSP",
-          slug,
-          name: slug.replace("-png", ".png"),
-          kind: "image",
-          versions: [{ number: 1, mime: "image/png", size: bytes.length }],
-        });
-      }
+      const pictures = Array.from({ length: 10 }, (_, n) =>
+        issuePicture("DSP-41", `p${n}-png`, bytes.length)
+      );
+      const held = heldArtifactAnswer(target, pictures);
+      if (held !== undefined) return held;
       if (/^\/api\/v2\/artifacts\/p\d-png\/versions\/1$/.test(pathname)) {
         return new Response(bytes, { headers: { "Content-Type": "image/png" } });
       }
@@ -1131,7 +1134,8 @@ describe("reading pictures", () => {
     const bytes = png(16);
     const requests: string[] = [];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      const { pathname } = new URL(String(url));
+      const target = new URL(String(url));
+      const { pathname } = target;
       requests.push(pathname);
       if (pathname === "/api/v2/issues/DSP-41") {
         return json({
@@ -1151,18 +1155,11 @@ describe("reading pictures", () => {
       if (pathname === `/api/v1/issues/DSP-41/messages/${id(4)}`) {
         return json({ message: deleted(4), replies: [] });
       }
-      const slug = pathname.match(/^\/api\/v1\/issues\/DSP-41\/artifacts\/([a-z-]+-png)$/)?.[1];
-      if (slug !== undefined) {
-        return json({
-          id: slug,
-          issue_key: "DSP-41",
-          project: "DSP",
-          slug,
-          name: slug.replace("-png", ".png"),
-          kind: "image",
-          versions: [{ number: 1, mime: "image/png", size: bytes.length }],
-        });
-      }
+      const pictures = ["kept-comment-png", "kept-message-png"].map((slug) =>
+        issuePicture("DSP-41", slug, bytes.length)
+      );
+      const held = heldArtifactAnswer(target, pictures);
+      if (held !== undefined) return held;
       if (/^\/api\/v2\/artifacts\/[a-z-]+-png\/versions\/1$/.test(pathname)) {
         return new Response(bytes, { headers: { "Content-Type": "image/png" } });
       }
@@ -1187,10 +1184,12 @@ describe("reading pictures", () => {
     expect(requests).toContain(`/api/v1/comments/${id(3)}`);
     expect(requests).toContain(`/api/v1/issues/DSP-41/messages/${id(4)}`);
     expect(requests.filter((pathname) => pathname.includes("/artifacts")).sort()).toEqual([
-      "/api/v1/issues/DSP-41/artifacts/kept-comment-png",
-      "/api/v1/issues/DSP-41/artifacts/kept-message-png",
+      "/api/v2/artifacts/kept-comment-png",
       "/api/v2/artifacts/kept-comment-png/versions/1",
+      "/api/v2/artifacts/kept-message-png",
       "/api/v2/artifacts/kept-message-png/versions/1",
+      "/api/v2/issues/DSP-41/artifacts",
+      "/api/v2/issues/DSP-41/artifacts",
     ]);
   });
 
@@ -1238,7 +1237,8 @@ describe("reading pictures", () => {
       const bytes = png(size);
       const fetched: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-        const { pathname } = new URL(String(url));
+        const target = new URL(String(url));
+        const { pathname } = target;
         if (pathname === "/api/v2/issues/DSP-41") {
           return json({
             key: "DSP-41",
@@ -1270,18 +1270,11 @@ describe("reading pictures", () => {
         if (pathname === "/api/v2/references") {
           return json({ code: "NOT_FOUND", error: "missing" }, 404);
         }
-        const slug = pathname.match(/^\/api\/v1\/issues\/DSP-41\/artifacts\/(p\d-png)$/)?.[1];
-        if (slug !== undefined) {
-          return json({
-            id: slug,
-            issue_key: "DSP-41",
-            project: "DSP",
-            slug,
-            name: slug.replace("-png", ".png"),
-            kind: "image",
-            versions: [{ number: 1, mime: "image/png", size }],
-          });
-        }
+        const pictures = Array.from({ length: 10 }, (_, n) =>
+          issuePicture("DSP-41", `p${n}-png`, size)
+        );
+        const held = heldArtifactAnswer(target, pictures);
+        if (held !== undefined) return held;
         if (/^\/api\/v2\/artifacts\/p\d-png\/versions\/1$/.test(pathname)) {
           fetched.push(pathname);
           return new Response(bytes, { headers: { "Content-Type": "image/png" } });

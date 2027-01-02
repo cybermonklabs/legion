@@ -190,7 +190,7 @@ export async function bringTo(
   id: string
 ) {
   const picture =
-    place === "queued by Oh My Pi" ? undefined : holdRequest(host.dispatch, "/artifacts/");
+    place === "queued by Oh My Pi" ? undefined : holdRequest(host.dispatch, "/artifacts");
   const inbox = host.relay(sequence, raw);
   await until(
     `the message to be ${place}`,

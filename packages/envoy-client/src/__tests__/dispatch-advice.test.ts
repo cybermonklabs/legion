@@ -13,6 +13,7 @@ import type {
 import { SESSION_WRITES_SINCE_HUMAN_MAX } from "@legion/contracts";
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
 import { until } from "@legion/test-fixtures/wait";
+import { artifactListAnswer, listsArtifacts } from "../../test/artifact-list";
 import { textReadOf } from "../../test/document-reads";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
@@ -157,8 +158,21 @@ async function executeWrite(
     if (target.pathname === "/api/v2/projects/DSP/architecture-sources" && method === "GET") {
       return response({ items: [], total: 0, limit: 200, offset: 0 });
     }
-    if (target.pathname === "/api/v1/issues/DSP-42/artifacts" && method === "GET") {
-      return response([]);
+    if (listsArtifacts(target)) {
+      const spec = {
+        id: "artifact-42",
+        issue_key: null,
+        project: "DSP",
+        ref_key: "DSP/spec",
+        slug: "spec",
+        name: "spec.md",
+        kind: "doc",
+        primary: true,
+        created_by: { kind: "session", id: "session-1" },
+        created_at: "2026-09-20T00:00:00Z",
+        versions: [],
+      };
+      return artifactListAnswer(target, target.searchParams.has("slug") ? [spec] : []);
     }
     if (target.pathname === "/api/v2/markdown-round-trips" && method === "POST") {
       return response({ markdown: body.markdown });
@@ -217,23 +231,6 @@ async function executeWrite(
           advice
         )
       );
-    }
-    if (target.pathname === "/api/v2/projects/DSP/artifacts" && method === "GET")
-      return response({ items: [], limit: 200, offset: 0, total: 0 });
-    if (target.pathname === "/api/v1/projects/DSP/artifacts/spec" && method === "GET") {
-      return response({
-        id: "artifact-42",
-        issue_key: null,
-        project: "DSP",
-        ref_key: "DSP/spec",
-        slug: "spec",
-        name: "spec.md",
-        kind: "doc",
-        primary: true,
-        created_by: { kind: "session", id: "session-1" },
-        created_at: "2026-09-20T00:00:00Z",
-        versions: [],
-      });
     }
     if (target.pathname === "/api/v2/artifacts/artifact-42/comments" && method === "POST") {
       return response(
@@ -1563,9 +1560,7 @@ describe("a document write that superseded a person's approval", () => {
             ],
           });
         }
-        if (target.pathname === "/api/v1/issues/DSP-42/artifacts" && method === "GET") {
-          return response([plan]);
-        }
+        if (listsArtifacts(target)) return artifactListAnswer(target, [plan]);
         if (target.pathname === "/api/v2/markdown-round-trips" && method === "POST") {
           return response({ markdown: body.markdown });
         }
@@ -1683,37 +1678,8 @@ describe("a document write that superseded a person's approval", () => {
             ],
           });
         }
-        if (target.pathname === "/api/v1/issues/DSP-42/artifacts" && method === "GET") {
-          return response([roleLessPlan]);
-        }
-        if (target.pathname === "/api/v2/projects/DSP/artifacts" && method === "GET") {
-          return response({
-            items: [
-              {
-                ...projectPlan,
-                session_id: null,
-                ref_key: "DSP/plan-md",
-                kind: "doc",
-                created_by: { kind: "user", id: "alice" },
-                created_at: "2026-09-27T00:00:00Z",
-                latest_version: 1,
-                latest_version_at: "2026-09-27T00:00:00Z",
-                latest_version_size: 12,
-                version_count: 1,
-                unsettled: null,
-              },
-            ],
-            limit: 200,
-            offset: 0,
-            total: 1,
-          });
-        }
-        if (
-          (target.pathname === "/api/v1/projects/DSP/artifacts/plan-md" ||
-            target.pathname === "/api/v1/projects/DSP/artifacts/plan.md") &&
-          method === "GET"
-        ) {
-          return response(projectPlan);
+        if (listsArtifacts(target)) {
+          return artifactListAnswer(target, [roleLessPlan, projectPlan]);
         }
         if (target.pathname === "/api/v2/markdown-round-trips" && method === "POST") {
           return response({ markdown: body.markdown });
