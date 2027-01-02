@@ -676,6 +676,8 @@ Wildcard interests stay accepted, one for the records of every project such as `
 The relay judges each outgoing frame against `envoy_private_projects` and the session's replicated registration entry, including the envelope on its own agent subject.
 For mail alone, a session registered with a broker token has a known scope only while its project check counts, and `packages/envoy/ARCHITECTURE.md`, "Invariants", says how long that is.
 Without such a check its private messages wait unacknowledged, while messages known to be public continue.
+After a project turns private, its messages also wait for each session whose last check allowed it the project, until a check made at least 10 seconds after the switch (`privateSwitchSettles`).
+A later registration of the session brings that check: where its token still names the project, the messages that waited arrive once, and where it does not, they are dropped.
 A session registered without a broker token has a known empty scope, so its private messages are dropped; one whose scope nothing recorded, such as a session registered without a token while the listener could not read its known-session record, has an unknown one, and they wait.
 Cipher supplies the oldest original Dispatch asking time among all of the token's issued projects, refused ones included; cached answers, heartbeats and role renewals do not advance it.
 The entry keeps the projects the token names and, in `refused_projects`, those among them that Dispatch refused at that check: their messages are dropped while the check counts, and later ones wait for the next check.
@@ -1438,7 +1440,7 @@ a second read to see past. `store.Registry` bounds that claim read by the caller
 
 A send and a publish enrich the envelope's `sender` from the sender's interest record and session entry (`senderStamp`, `cmd/listener/sender_stamp.go`), with metadata filtered before storage by the destination's allowed private projects.
 A project topic or role allows its project.
-A direct agent destination allows the projects that `mailScope` returns for the target's entry at send time.
+A direct agent destination allows the projects whose messages the target receives at send time (`directReaders`), so none that turned private since the target's last check counts.
 With no current mail scope, the direct message still arrives but allows no private sender metadata.
 A stopped Legion agent's handoff is stored on its project's subject and uses that subject's scope.
 Public and team topics and public roles allow no private project.

@@ -3873,7 +3873,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So an agent stays hidden with its project when its person loses that project.
   What a session receives goes by those projects without the refused ones.
   The projects, the refused ones and the time of the check are written as one value (`session.TokenProjects`), and the two questions have a type each in `cmd/listener` (`sessionScope`, `mailAccess`).
-  `mailAccess` holds two lists, which `visible.Reader` takes as `Projects` and `TokenProjects`: `receives` says of which private projects the session gets messages, and `named`, every project its token names, only whether a result or a notice of a public project is shown to it.
+  `mailAccess` holds three lists, which `visible.Reader` takes as `Projects`, `TokenProjects` and `AwaitingCheck`.
+  `receives` says of which private projects the session gets messages.
+  `named`, every project its token names, says only whether a result or a notice of a public project is shown to it.
+  `awaiting` says of which projects the messages wait, because the last check came too soon after they turned private.
   A caller is judged by the projects Dispatch still allows its token, except about its own session: a token that names the session sees it where one of the projects it was issued for is one of the session's.
 
 - Mail uses the oldest original Dispatch project check that Cipher supplied with that registration or landed role claim, and that check counts for nine minutes.
@@ -3881,6 +3884,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The one exception is a message on a role that the session still holds, whose own project is private and not one the session receives: it is given back, not dropped, until the session's next registration releases the role and the takeover copies it to the role's kept lane (`sessionRelays.judgeCheckedFrame`).
   Such a message can still be lost: where the role is released and the session stops cleanly before the message comes again, up to 30 seconds later, nothing copies it.
   One reading of the session's entry and of the list of private projects decides both that the message is withheld and that it is given back, since an entry that changes between two readings would drop it (`privateCheckedWithholds`).
+  For a project that turned private, a check counts only where it was made at least 10 seconds after the switch (`privateSwitchSettles`), because until then a token from before the switch can still name the project.
+  Before such a check, the frames of that project wait for a session whose last check allowed it the project, and so do the frames that cannot be judged without it; those of its other projects go on.
+  A session whose check allows it no such project is judged as at any other time, so its frames of that project are dropped.
+  A listener reads the time of the switch from the project's entry in `envoy_private_projects` (`bus.SwitchedToPrivateAt`), so every listener goes by the same time, also one that starts later.
+  An entry that names no switch counts from the time at which NATS stored it.
+  A listener that can no longer read the list still goes by the switches it has read.
   An entry recorded without a broker token names no project and needs no check, so its private frames are dropped.
   A cache hit, heartbeat, preliminary role refresh or renewal starts no new project-check age, and a refusal keeps its own time.
   Wildcard interests remain accepted, and each frame is judged at delivery, so public mail continues while private mail waits.
@@ -4250,7 +4259,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The events view of the live socket takes the same out of each frame, by one question for the events that it sends together, and judges a queued frame again when its reader's access changes.
 
 - The listener's frame also leaves out a `references_changed` entry that names a hidden project in any of its fields or no project at all, and the text of a reply whose source the listener does not know.
-  Inside the network, a reply with a quote of an unknown source waits while the session's project check is missing or too old; an edge listener cuts such a quote and passes the reply at once.
+  Inside the network, a reply with a quote of an unknown source waits while the session's project check is missing or too old, or came too soon after a project turned private; an edge listener cuts such a quote and passes the reply at once.
   A frame that the listener cannot cut without the list of private projects waits while it cannot read that list.
   A `result.recorded` and a `result.retracted` are of the check's project and of the project of the issue that recorded the result, and a session gets one only if it may see both.
   While a project is private, a `role.undelivered` reaches only a session whose token names each project of its `event_projects` but the event's own, and an edge listener asks for that one too.

@@ -11,4 +11,4 @@
 +	if m.private == nil && !facts.PrivateRecord {
  		return framePasses()
  	}
- 	return privateAnswerVerdict(visible.JudgeRecorded(privateReader(sessionID, m.privateScope(sessionID)), m.private.visibilityList(), facts.Recorded()))
+ 	held, private := m.private.against(m.privateScope(sessionID))

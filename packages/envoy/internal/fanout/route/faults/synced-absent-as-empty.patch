@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/visible/visible.go b/packages/envoy/internal/visible/visible.go
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -144,7 +144,7 @@
+@@ -151,7 +151,7 @@
  	if p.State == ListWhole {
  		return p.Projects, true
  	}
@@ -10,8 +10,8 @@ diff --git a/packages/envoy/internal/visible/visible.go b/packages/envoy/interna
  }
  
  func (p PrivateList) sightOf(origin OriginFamily) sight {
-@@ -539,8 +539,6 @@
- 	switch {
+@@ -553,8 +553,6 @@
+ 		return unread
  	case !named && public == hidden:
  		return hidden
 -	case private.State == ListPartial:

@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  After a project turns private, a listener no longer gives its later messages to an agent on the
+  strength of a project check from before the switch.
+  The project's messages wait for each agent whose last check allowed it the project, until the agent
+  registers with a check made at least 10 seconds after the switch.
+  Where the agent's token then still names the project, the messages arrive, once each.
+  Where it does not, as with the token of a machine's login, they are dropped.
+  Before, such an agent still received the project's messages until its next registration.
+  Messages of other projects do not wait, unless they quote or mention the project.
+  A listener reads the time of the switch from the value of the project's key in the NATS bucket
+  `envoy_private_projects`, so one that starts later goes by the same time.
+time: 2027-01-02T06:20:00Z
+custom:
+  Issue: INFRA-9504

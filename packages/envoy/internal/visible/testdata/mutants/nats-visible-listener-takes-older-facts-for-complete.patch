@@ -3,12 +3,13 @@
 # must fail: TestFactsWithoutTheMessagesAsksWaitOnlyWhileAnAnswerIsMissing
 --- a/packages/envoy/cmd/listener/expiry_access.go
 +++ b/packages/envoy/cmd/listener/expiry_access.go
-@@ -119,5 +119,8 @@
+@@ -127,6 +127,9 @@
  	if m.private == nil && !facts.PrivateRecord && facts.Login == "" {
  		return framePasses()
  	}
 +	if facts.Asks == nil {
 +		facts.Asks = &session.ExpiryAsks{}
 +	}
- 	return privateAnswerVerdict(visible.JudgeRecorded(privateReader(sessionID, m.privateScope(sessionID)), m.private.visibilityList(), facts.Recorded()))
+ 	held, private := m.private.against(m.privateScope(sessionID))
+ 	return privateAnswerVerdict(visible.JudgeRecorded(privateReader(sessionID, held), private, facts.Recorded()))
  }
