@@ -2,8 +2,10 @@
 # zz-move-proof/run.sh, extended to every row: the old release writes its stores (TestUpgradeLeave
 # and TestRetroLeave), then this checkout's daemon and Dispatch take each over, one TestUpgradeTake
 # row at a time, then the TestRetroTake rows together. Arguments: the rows to run (default: every
-# row the take files name). Prints one ROW line per row and the summary at the end.
+# row the take files name), and NAME=value words, exported before the halves run (such as
+# UPGRADE_PROVES_ABSENCE=1). Prints one ROW line per row and the summary at the end.
 PROOF=$(cd "$(dirname "$0")" && pwd); cd "$PROOF/.." || exit 9
+rows=(); for a in "$@"; do case $a in *=*) export "$a"; echo "=== ENV $a";; *) rows+=("$a");; esac; done; set -- "${rows[@]}"
 set -u; TIP=$(git rev-parse HEAD); W=${ZZ_ROOT:-/work/tmp}; OUT=$W/mainwatch; echo "=== TIP $TIP"; mkdir -p $W $OUT $W/upg
 OLD=ac7fa22f5f91a093b3e3db3c2ef527756c24d5a1
 git cat-file -e $OLD 2>/dev/null || git fetch -q --depth 1 https://github.com/cybermonklabs/legion $OLD || git fetch -q --depth 1 origin $OLD || { echo "=== NO OLD COMMIT"; exit 3; }
