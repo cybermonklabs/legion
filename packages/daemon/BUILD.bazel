@@ -170,6 +170,34 @@ harness_test(
     tags = ["block-network"],
 )
 
+# keep
+# One target per codegraph-query test file, each within the small size's 60 s. The tests compare the service's answers
+# with the stock CodeGraph CLI that the worker image pins (its linux-x64 bundle, hence x86_64).
+[
+    tool_harness_test(
+        name = "codegraph_query_%s_test" % test.removeprefix("docker/codegraph/query/test/").removesuffix(".test.mjs").replace("-", "_"),
+        size = "small",
+        timeout = "short",
+        src = "docker/codegraph/query/test/run.sh",
+        args = [test.removeprefix("docker/codegraph/query/test/")],
+        data = glob(["docker/codegraph/query/**"]) + [
+            "@codegraph_cli_checkout//:members.txt",
+            "@codegraph_cli_checkout//:store",
+        ],
+        env = {"CODEGRAPH_CLI_MEMBERS": "$(rlocationpath @codegraph_cli_checkout//:members.txt)"},
+        tags = [
+            "block-network",
+            "x86_64",
+        ],
+        tools = [
+            "git",
+            "node",
+            "zstd",
+        ],
+    )
+    for test in glob(["docker/codegraph/query/test/*.test.mjs"])
+]
+
 harness_test(
     name = "worker_notice_sources_test",
     size = "small",
