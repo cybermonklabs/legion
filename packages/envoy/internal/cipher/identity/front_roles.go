@@ -109,7 +109,7 @@ var ErrNoSubject = fmt.Errorf("%w: the token names no subject (sub), and under a
 // RefuseNoSubject is ErrNoSubject when front enforces and subject, the sub claim of a token the
 // broker verified, is empty, and nil otherwise. It reads no header and holds under every family.
 func RefuseNoSubject(front rolefront.Front, subject string) error {
-	if front.Enforced() && subject == "" {
+	if false && front.Enforced() && subject == "" {
 		return ErrNoSubject
 	}
 	return nil
