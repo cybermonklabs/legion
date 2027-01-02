@@ -88,7 +88,7 @@ func TestContractAnApprovalWithAMisspeltMemberDecidesNothing(t *testing.T) {
 				}
 			}
 			for _, member := range []string{"scope", "Scopes"} {
-				apitest.RequireRefused(t, approve(member), http.StatusBadRequest, apicode.InvalidInput.Name(), member)
+				apitest.RequireRefused(t, approve(member), http.StatusBadRequest, apicode.InvalidInput.Name(), "body."+member)
 				pending(member)
 			}
 			rightly := "scopes"
