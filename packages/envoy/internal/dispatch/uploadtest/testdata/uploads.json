@@ -322,6 +322,20 @@
     "needs": "nothing"
   },
   {
+    "name": "footnote: words come that only look like a mark",
+    "stored": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\n[^n]: Note.\n",
+    "uploaded": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nMiddle\\[^n].\n\nThird after.\n\nSecond after.\n\n[^n]: Note.\n",
+    "document": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nMiddle\\[^n].\n\nThird after.\n\nSecond after.\n\n[^n]: Note.\n",
+    "needs": "footnotes"
+  },
+  {
+    "name": "footnote: its definition goes, and words that only look like a mark stay",
+    "stored": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nMiddle\\[^n].\n\nThird after.\n\nSecond after.\n\n[^n]: Note.\n\nFirst after.\n",
+    "uploaded": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nMiddle\\[^n].\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "Named[^n].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nMiddle[^n].\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "needs": "more"
+  },
+  {
     "name": "link: a definition names stored words in brackets",
     "stored": "See [x].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nFirst after.\n",
     "uploaded": "See [x].\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n[x]: https://example.com/x\n\nFirst after.\n",
@@ -441,6 +455,13 @@
     "needs": "more"
   },
   {
+    "name": "id: two new typed blocks have one id",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n:::\n\nSecond before.\n\nThird before.\n\nThird after.\n\nSecond after.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nSecond.\n:::\n\nFirst after.\n",
+    "refusal": "outside Proof schema: block id \"c1\" would name two blocks; give one of them another id, or omit {#c1} to have one minted",
+    "needs": "more"
+  },
+  {
     "name": "id: a typed block has an id of its own",
     "stored": ":::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n:::\n\nFirst before.\n\nSecond before.\n\nThird before.\n\nThird after.\n\nFirst after.\n",
     "uploaded": ":::callout{#c1 kind=\"note\" title=\"T\"}\nInside.\n:::\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c2 kind=\"note\" title=\"T\"}\nSecond.\n:::\n\nThird after.\n\nFirst after.\n",
@@ -502,6 +523,41 @@
     "uploaded": "---\n\nFirst before.\n\nSecond before.\n\n---\n\nThird after.\n\nSecond after.\n",
     "document": "---\n\nFirst before.\n\nSecond before.\n\n---\n\nThird after.\n\nSecond after.\n",
     "needs": "more"
+  },
+  {
+    "name": "front matter: a --- becomes the first block of a text with a list",
+    "stored": "First before.\n\n---\n\nSecond before.\n\nThird before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "uploaded": "\n---\n\nSecond before.\n\nThird before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "document": "***\n\nSecond before.\n\nThird before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "front matter: the only list goes from a text that opens with ***",
+    "stored": "***\n\nFirst before.\n\nSecond before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "uploaded": "***\n\nFirst before.\n\nSecond before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n",
+    "document": "---\n\nFirst before.\n\nSecond before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n",
+    "needs": "more"
+  },
+  {
+    "name": "front matter: one of two lists goes from a text that opens with ***",
+    "stored": "***\n\nFirst before.\n\nSecond before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n\n- More.\n",
+    "uploaded": "***\n\nFirst before.\n\nSecond before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\n- More.\n",
+    "document": "***\n\nFirst before.\n\nSecond before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\n- More.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "front matter: a block comes before the *** that opens a text",
+    "stored": "***\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "uploaded": "Words.\n\n***\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "document": "Words.\n\n---\n\nFirst before.\n\nSecond before.\n\nThird before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "front matter: a --- stays the second block",
+    "stored": "First before.\n\n---\n\nSecond before.\n\nThird before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "uploaded": "Words.\n\n---\n\nSecond before.\n\nThird before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "document": "Words.\n\n---\n\nSecond before.\n\nThird before.\n\n- Middle.\n\nThird after.\n\nSecond after.\n",
+    "needs": "nothing"
   },
   {
     "name": "front matter: a list comes after a --- in the middle",
