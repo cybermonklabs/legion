@@ -30,7 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"design-gate steps the Legion deployment that serves the project gates, a list of decisions, criteria and " +
 			"spec in the order it gates them or [] for none. The project's Legion daemon writes it at every boot, on its " +
 			"own broker token that names the project and holds legion-status; a body naming a list from any other caller is " +
-			"refused with 403, STEP_WRITER where no other rule refuses it first, and nothing of it is written; a repeat under its Idempotency-Key is judged by the same rule. default_repository sets " + projectDefaultRepositoryText + ": \"owner/name\" sets it, read " +
+			"refused, with 403 STEP_WRITER where no other rule refuses it first, and nothing of it is written; a repeat under its Idempotency-Key is judged by the same rule. default_repository sets " + projectDefaultRepositoryText + ": \"owner/name\" sets it, read " +
 			"lowercase with one trailing .git trimmed, and null clears it. " +
 			"proven_sessions turns the project's " +
 			"proven-sessions setting on (true) or off (false): with it on, a role-holder publication passes only on " +

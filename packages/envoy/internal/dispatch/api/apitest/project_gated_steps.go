@@ -24,6 +24,9 @@ func SetGatedSteps(t *testing.T, database *store.Store, project string, steps []
 		if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
 			return err
 		}
+		if _, err := (&core.Server{}).LoadProject(ctx, tx, project); err != nil {
+			return err
+		}
 		written, err := tx.Exec(ctx, `update projects set gated_steps = $2 where key = $1 and gated_steps is distinct from $2`, project, steps)
 		if err != nil || written.RowsAffected() == 0 {
 			return err
