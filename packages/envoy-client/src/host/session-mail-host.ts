@@ -284,7 +284,7 @@ export interface OpenSessionMail {
   releaseRole(role: RoleName): void;
   tellGrant(role: RoleName, text?: string): void;
   claimUnderWay(role: RoleName): string | undefined;
-  unsettled(): number;
+  unsettled(except?: (identity: HandledIdentity) => boolean): number;
   leave(): Promise<void>;
   stop(): Promise<readonly StoppedMessage[]>;
   handBack(): Promise<Unfinished | undefined>;
@@ -345,6 +345,7 @@ interface OpenMail {
   ended: Promise<unknown>;
   owed?: OwedAnswer | undefined;
   running?: Promise<ConfirmedOutcome> | undefined;
+  isHandingOn?: boolean;
 }
 
 type SettledWork = DeliveryWork<ConfirmedOutcome | ImportedOutcome>;
@@ -408,6 +409,7 @@ interface Carried {
   held: "never" | "now" | "before";
   isHanded: boolean;
   takeBack: () => Promise<boolean>;
+  passes?: (except: (identity: HandledIdentity) => boolean) => boolean;
 }
 
 const LATE = { kind: "late" } as const;
@@ -1172,6 +1174,11 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       entry.placed = placed;
       return placed;
     }
+    entry.isHandingOn = true;
+    const handedOnEnded = (): void => {
+      entry.isHandingOn = false;
+    };
+    taken.then(handedOnEnded, handedOnEnded);
     const here = await placeHere(entry, begin);
     if (here === undefined) return undefined;
     return { ...here, effect: Promise.all([here.effect, taken]).then(([outcome]) => outcome) };
@@ -1660,6 +1667,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       admit();
     };
     carried.takeBack = () => leave(entry);
+    carried.passes = (except) => entry.isHandingOn !== true && except(entry.identity);
     const handle = async (): Promise<HostWord> => {
       try {
         const opens = untilOpen(carried, entry.signal);
@@ -2498,7 +2506,10 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     releaseRole: roles.release,
     tellGrant: roles.tellGrant,
     claimUnderWay: roles.claimUnderWay,
-    unsettled: () => [...inHand].filter(({ held }) => held !== "now").length,
+    unsettled: (except) =>
+      [...inHand].filter(
+        ({ held, passes }) => held !== "now" && (except === undefined || passes?.(except) !== true)
+      ).length,
     async leave() {
       hasLeft = true;
       leaving.abort(new DOMException(CLOSED, "AbortError"));
