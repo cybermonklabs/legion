@@ -96,6 +96,7 @@ The link opens the route's answer for that stored decision; Dispatch's web app h
 Where `DISPATCH_SERVER_URL` is unset, the line names the command alone, since GitHub would read a link with no address as one of its own pages.
 For a pull request whose issue is in a private project, neither the run nor the link names the issue or its items; the route names the items only to a reader who can see that project.
 An input that can change a decision marks its issue owed in `verification_owed`, in the input's own transaction; a change of which pull requests decide at a head (one opens, closes, moves or changes issue, or its head repository fact changes) marks every open pull request at that head, and a move marks those at the head it left as well as those at the head it reached.
+A mark of an issue also marks, in the same transaction, each issue whose decision reads that issue, and each issue that depends on those in turn: the issues it blocks, the issues whose newest plan names it as a child issue or a need, and the owners of the merged pull requests that landed through one of its pull requests.
 `verification_owed` holds one row for each owed issue, however often its inputs change and whether or not a writer runs.
 A mark of an issue that is already owed moves its row to the next generation (`gen`), due at once, with no failure counted.
 The writer reads the id and the generation of each due row, holds no lock on the row while it decides and posts, and then changes the row only where both are still the ones it read.

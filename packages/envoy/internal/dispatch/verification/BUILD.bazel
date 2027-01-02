@@ -43,6 +43,7 @@ go_test(
         "owed_test.go",
         "published_test.go",
         "repos_test.go",
+        "writer_deps_test.go",
         "writer_guard_test.go",
         "writer_link_test.go",
         "writer_log_test.go",

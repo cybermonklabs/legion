@@ -131,3 +131,4 @@
 20270102060013_verification_owe_workflow_run_launches.up.sql
 20270102060014_verification_owe_workflow_task_slots.up.sql
 20270102060015_verification_owe_workflow_task_pull_requests.up.sql
+20270102130002_verification_owe_dependents.up.sql
