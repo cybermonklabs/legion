@@ -4,6 +4,8 @@ package conversations
 
 import (
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchops/broadcasts"
 )
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
@@ -26,7 +28,7 @@ type AttemptClaimFieldsForTest struct {
 
 type BroadcastCreatedForTest = broadcastCreated
 
-type BroadcastReadForTest = BroadcastRead
+type BroadcastReadForTest = broadcasts.BroadcastRead
 
 type BroadcastTargetFieldsForTest struct {
 	SessionID string

@@ -80,7 +80,6 @@ var listsPagedByOffsetAlone = []string{
 	"/api/v2/artifacts/{id}/versions",
 	"/api/v2/asks",
 	"/api/v2/block-links",
-	"/api/v2/broadcasts",
 	"/api/v2/ci-reconcile-passes",
 	"/api/v2/comments/{id}/corrections",
 	"/api/v2/covered-repositories",

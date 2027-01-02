@@ -17,5 +17,5 @@ depends_on:
   dispatch-store: build
   dispatch-web: build
   test-fixtures: build
-paths: [packages/envoy/internal/dispatch/api/conversations/broadcasts.go, packages/dispatch/web/src/features/agents, packages/envoy/internal/dispatch/api/core/server_broadcast_state.go]
+paths: [packages/envoy/dispatchops/broadcasts, packages/envoy/internal/dispatch/api/conversations/broadcasts.go, packages/envoy/internal/dispatch/api/conversations/broadcast_operations.go, packages/dispatch/web/src/features/agents, packages/envoy/internal/dispatch/api/core/server_broadcast_state.go]
 ---

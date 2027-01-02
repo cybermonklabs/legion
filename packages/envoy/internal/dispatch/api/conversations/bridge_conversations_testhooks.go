@@ -123,7 +123,7 @@ func ResolvedMentionRedirectForTest(v *ResolvedMention) *handoffRedirect[Resolve
 
 var SeenBroadcastCountQueryForTest = seenBroadcastCountQuery
 
-var SeenBroadcastSummariesQueryForTest = seenBroadcastSummariesQuery
+var SeenBroadcastSummariesQueryForTest = seenBroadcastSummariesQuery("true", "$2")
 
 func SendOutcomeKeptForTest(v *SendOutcome) bool { return v.kept }
 
