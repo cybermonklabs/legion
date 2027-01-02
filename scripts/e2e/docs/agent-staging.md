@@ -54,10 +54,18 @@ Those connections close at `off`, so that the launcher connects again.
 `same` is how often one idempotency key came, and `most` is how often `--body` was found in one request.
 A fault with 0 `requests` shows nothing about the agents, so the result of such a run is unknown and not passed.
 
+## An agent in a place
+
+An agent that starts while the pod of its issue runs takes a free place of that pod, `place-N`, and its directory has that name.
+An agent with the name `implementer` has a directory of its own, so a plan puts its implementer into a place only under another name, such as `agent="one"`.
+The session says which agent of the plan is in a place.
+`kill`, `kill-after` and `read ISSUE agents` ask the daemon for that session.
+While the daemon is down, they take it from the journal that the launcher of each place has on the disk, and they fail when a place stays without the name of an agent.
+`read ISSUE turns` always takes it from the journals.
+
 ## The orders
 
 - `do ISSUE kill agent|envoy-agent|launcher [ROLE]` kills a process of the issue's pod, and prints its ID.
-  While the daemon is down, an agent in a place of the pod is found by the task that it started itself, and not before it started one.
   `agent` is the agent program of the role, `implementer` when none is named, without the processes that it started.
   The launcher is the first process of its container and gets no SIGKILL from inside, so it gets SIGABRT, which ends it without an orderly end.
 
@@ -146,7 +154,8 @@ Times are in Unix seconds.
 
 - `agents`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, or the names of its processes), `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
   `conversation` is its session in Envoy as Dispatch has it, or null.
-  The reading fails when the owner of one process is hidden from it.
+  The reading fails when the owner of one process is hidden from it, and when nobody can say which agent is in a place.
+  A command of a killed agent can run on with the settings of the agent, and then `program` has the name of that command.
 
 - `conversation`: the saved conversation of the role, as `at`, `id`, `kind`, `name` and `text`.
   `kind` is `message`, `call`, `result` or `answer`.
@@ -203,6 +212,7 @@ Times are in Unix seconds.
   A report of the older way is a row in the plugin's own store, which has no text of the answer, so its answer is `settled` or `refused`.
 
 - `turns [ROLE]`: for each agent of the role, `agent`, the turn that is `open` now, or null, and the `ends` that its launcher saved.
+  It reads the journals of the launchers on the disk of the pod, so it needs no daemon and no agent that still runs, and it fails when none of them is of the role.
   An end has `turn`, its `number` in the conversation, `at`, `reason`, and `confirmed`, which says whether the launcher has the daemon's answer.
   `silent` says that the agent left its task open without a report or a wait, and `last_try` that the turn used up the new tries after a model error.
 
