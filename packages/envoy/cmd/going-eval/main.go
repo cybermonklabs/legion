@@ -5,7 +5,7 @@
 // Usage:
 //
 //	go run ./cmd/going-eval seed --database-url <url>
-//	go run ./cmd/going-eval answers --server <url> [--person <email>] [--tasks <ids>] [--parallel <n>] [--out <dir>]
+//	go run ./cmd/going-eval answers --server <url> [--person <email>] [--tasks <ids>] [--parallel <n>] [--timeout <duration>] [--out <dir>]
 //	go run ./cmd/going-eval answers --from <answers.jsonl> [--tasks <ids>] [--out <dir>]
 //	go run ./cmd/going-eval lines --out <tries.jsonl> [--sets dev,seen] [--tries 3] [--parallel 6] [--extra <questions.json>]
 //	go run ./cmd/going-eval run --database-url <url> --server-bin <path> --out <dir> [--tasks <ids or kinds>] [--tries <n>] [--parallel <n>] [--models real|fake] [--chat-tokens-per-minute <n>] [--control all-ask|unapproved-message]

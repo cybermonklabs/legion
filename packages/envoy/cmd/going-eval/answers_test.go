@@ -3,10 +3,13 @@ package main
 import (
 	"encoding/json"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/going/eval"
 )
@@ -133,5 +136,32 @@ func TestWhatATableShowsCountsAsSaidAndWhatItLeavesOutDoesNot(t *testing.T) {
 	}
 	if failures := grade(eval.Task{}, check, words, table("DEMO-14")); !slices.Equal(failures, []string{`says nothing of "DEMO-13"`}) {
 		t.Errorf("a table without DEMO-13 fails with %q, want only that it says nothing of DEMO-13", failures)
+	}
+}
+
+func TestAQuestionWhoseRunTheServerNeverStartsEndsByItsTimeout(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+	client := answerClient{server: server.URL, person: "ana@example.com", header: personHeader, http: server.Client(), timeout: time.Second}
+	done := make(chan answerRun, 1)
+	go func() { done <- client.ask(t.Context(), eval.Task{ID: "find-01", Kind: eval.KindFind}, answerCheck{}) }()
+	select {
+	case run := <-done:
+		if len(run.Failures) == 0 || !strings.HasPrefix(run.Failures[0], "the run did not end: ") {
+			t.Fatalf("asked %+v, want the question failed as a run that did not end", run)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("a question with a 1 s timeout still waits 15 s later on a server that never answers its start")
+	}
+}
+
+func TestAQuestionWhoseRunEndsInTimeIsRead(t *testing.T) {
+	_, p := newFakeDispatch(t, "ask")
+	client := answerClient{server: p.origin, person: "ana@example.com", header: personHeader, http: p.client, timeout: time.Minute}
+	run := client.ask(t.Context(), eval.Task{ID: "find-01", Kind: eval.KindFind}, answerCheck{})
+	if run.State != "done" || run.Answer != "The answer." || len(run.Blocks) != 1 {
+		t.Fatalf("asked %+v, want the ended run read with its answer and its block", run)
 	}
 }
