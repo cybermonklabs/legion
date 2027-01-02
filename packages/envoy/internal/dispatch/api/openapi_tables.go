@@ -147,6 +147,17 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(telemetry.IssueStage{}):   "IssueStageFigure",
 	reflect.TypeOf(telemetry.StageStat{}):    "StageStat",
 	reflect.TypeOf(telemetry.TypeSummary{}):  "IssueTypeSummary",
+
+	reflect.TypeOf(model.Version{}):                     "Version",
+	reflect.TypeOf(model.ArtifactBlock{}):               "ArtifactBlock",
+	reflect.TypeOf(model.ArtifactApproval{}):            "ArtifactApproval",
+	reflect.TypeOf(model.Event{}):                       "Event",
+	reflect.TypeOf(model.HandoffSummary{}):              "HandoffSummary",
+	reflect.TypeOf(documentkit.ArtifactV2{}):            "ArtifactV2",
+	reflect.TypeOf(documents.ArtifactReadV2{}):          "ArtifactReadV2",
+	reflect.TypeOf(core.Page[documentkit.ArtifactV2]{}): "PageOfArtifactV2",
+	reflect.TypeOf(core.Page[model.Version]{}):          "PageOfVersion",
+	reflect.TypeOf(core.LogPage[model.Event]{}):         "LogPageOfEvent",
 }
 
 type rawFieldKeyOf struct {

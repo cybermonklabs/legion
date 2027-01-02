@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "docbuild",
@@ -11,5 +11,15 @@ go_library(
         "//packages/envoy/internal/dispatch/api/humaserve",
         "//packages/envoy/internal/dispatch/app/humadoc",
         "//packages/envoy/internal/dispatch/platform/routing",
+    ],
+)
+
+go_test(
+    name = "docbuild_test",
+    srcs = ["components_test.go"],
+    data = ["//packages/contracts:api_documents"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/app",
+        "//packages/envoy/internal/dispatch/openapifiles",
     ],
 )
