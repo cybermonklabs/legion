@@ -16,7 +16,7 @@ import (
 // (lockEventOwner, store.QueueLockOwner) is then that transaction's first wait for the lock, and
 // another writer of the owner holds it to its commit. Request writers append so: a project's spec
 // and architecture sources (api/checks/spec_source.go putSpecSourceFrom and deleteSpecSource,
-// api/checks/architecture_source.go), a decision's keep on its issue (api/issues/decisions.go
+// api/checks/architecture_source.go), a decision's keep on its issue (api/issues/issuekit/decisions.go
 // WriteDecisionKeep), and the architecture importer's synced and failed events
 // (architecture/importer.go) (storetest.RequireLockWaitsPastTheRolesDefault).
 //

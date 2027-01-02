@@ -468,6 +468,12 @@ function restoreCallerOptions(nc: NatsConnection, timeout: number): void {
   delete opened.dialFailed;
 }
 
+export function onFailedRedial(nc: object, failed: (error: unknown) => void): void {
+  if (!(nc instanceof NatsConnectionImpl)) return;
+  const opened: ConnectionOptions & PatchedOptions = nc.options;
+  opened.dialFailed = failed;
+}
+
 interface PatchedOptions {
   abandonSignal?: AbortSignal;
   dialFailed?: (error: unknown) => void;

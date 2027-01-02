@@ -174,6 +174,7 @@ func beginStepsAgain(t *testing.T, database *Store) {
 func TestTheStepsThatBeginAgainCorrectWhatAnOlderServerLeft(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	messagesAlone(t, database)
 	seedContentProjects(t, database)
 	fillClock(t, database)
 	fill := func() {
@@ -255,6 +256,7 @@ func keysOwed(t *testing.T, database *Store, table string) (owed int) {
 func TestKeysOwedCountsWhatTheFillWouldChange(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	messagesAlone(t, database)
 	seedContentProjects(t, database)
 	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
@@ -320,6 +322,7 @@ func TestTheGuideNamesTheStepsThatBeginAgain(t *testing.T) {
 func TestAnUnrecordedAgentsWordsTakeTheProjectOfItsCredential(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	messagesAlone(t, database)
 	seedContentProjects(t, database)
 	fillClock(t, database)
 	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
