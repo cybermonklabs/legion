@@ -134,16 +134,26 @@ func operandError(cmd *cobra.Command, words []string, args []Argument) *CommandE
 		return nil
 	}
 	arg := args[0]
+	name, variadic := strings.CutSuffix(arg.Name, "...")
+	hasOperand := len(words) != 0
+	tooMany := !variadic && len(words) > 1
+	count := "one "
+	if variadic {
+		count = "at least one "
+	}
 	if arg.Selector != "" {
 		selected := false
 		if f := cmd.Flag(arg.Selector); f != nil {
 			selected = f.Changed && f.Value.String() != "false" && f.Value.String() != ""
 		}
-		if len(words) > 1 || (len(words) == 1) == selected {
-			return Usage("Name exactly one " + arg.Name + " or use --" + arg.Selector + ".")
+		if tooMany || hasOperand == selected {
+			if !variadic {
+				count = "exactly one "
+			}
+			return Usage("Name " + count + name + " or use --" + arg.Selector + ".")
 		}
-	} else if len(words) > 1 || arg.Required && len(words) != 1 {
-		return Usage("Name one " + arg.Name + ".")
+	} else if tooMany || arg.Required && !hasOperand {
+		return Usage("Name " + count + name + ".")
 	}
 	return nil
 }
