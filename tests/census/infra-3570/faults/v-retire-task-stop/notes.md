@@ -1,0 +1,1 @@
+- Fault 1 (a build that still stops a task accepts the former request): the mutant gives the retired route back its former local stop (read the request, authorize the architect, apply the owner's task stop fact); TestRetiredTaskStopLeavesNativeAttemptRunning detects the committed stop event, the recorded fact and the 200 answer.

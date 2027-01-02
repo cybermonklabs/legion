@@ -1,0 +1,17 @@
+Fault: the retired tasks/stop route still stops a task: it reads the former request and applies the owner's task stop for the architect
+Expect: task stop committed [0-9]+ intake events, want 0
+diff --git a/packages/daemon/internal/api/plan.go b/packages/daemon/internal/api/plan.go
+index 5e9aaa1e65ee..a2590731cda2 100644
+--- a/packages/daemon/internal/api/plan.go
++++ b/packages/daemon/internal/api/plan.go
+@@ -279,2 +279,10 @@ type TaskStopRequest struct {
+ func (s *server) removedTaskStopRoute(w http.ResponseWriter, r *http.Request) {
++	var req TaskStopRequest
++	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
++		return
++	}
++	if grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue); ok {
++		s.applyFact(w, r, requestFactID("tasks/stop"), intake.TaskStopped{Issue: req.Issue, Task: req.Task, By: grant.Claim, Generation: recorded.Generation}, EmptyResponse{})
++		return
++	}
+ 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "The stop_task operation is removed. "+
