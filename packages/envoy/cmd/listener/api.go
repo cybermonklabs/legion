@@ -2436,8 +2436,6 @@ type roleClaimAsk struct {
 	written                       string
 }
 
-// claimHere claims the role in this listener's own records, and answers the request unless its error is
-// store.ErrRoleMoved or that of a reading which has to come first.
 func (d *listenerDeps) claimHere(ctx context.Context, w http.ResponseWriter, r *http.Request, logger *logging.Logger, ask *roleClaimAsk) (landed bool, err error) {
 	previous := ""
 	if ask.Soft {

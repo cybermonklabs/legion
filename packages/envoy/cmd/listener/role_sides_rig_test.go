@@ -217,7 +217,6 @@ func (r *sidesRig) followSidesOn(t *testing.T, clk clock.Clock) {
 	r.rebuildRoutes()
 }
 
-// endWaitingCalls lets the time of each call pass as soon as it waits for the end of a stop, unless callsWait is set.
 func (r *sidesRig) endWaitingCalls(t *testing.T, sides *roleSides) {
 	t.Helper()
 	held, ended := r.deps.clk().(interface{ Advance(time.Duration) }), make(chan struct{})

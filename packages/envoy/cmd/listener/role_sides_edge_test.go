@@ -449,7 +449,7 @@ func TestAnEdgeListenerProcessPassesCallsOnAndTakesNoneOfTheRoleService(t *testi
 	if output := edge.Output.String(); !strings.Contains(output, "role question not subscribed") || strings.Contains(output, "role question refused") {
 		t.Errorf("the edge listener asked its hub for the role service's questions:\n%s", strings.Join(logLines(output, "role question"), ""))
 	}
-	if names := hub.mainConnections(t); len(names) != 1 || !strings.HasSuffix(names[0], "role-rules=1 role-keys=yes") {
+	if names := hub.mainConnections(t); len(names) != 1 || !strings.HasSuffix(names[0], "role-rules=2 role-keys=yes") {
 		t.Errorf("the hub lists the edge listener as %q, want one connection that says role-keys=yes", names)
 	}
 
@@ -542,7 +542,7 @@ func TestAListenerProcessWithAFixedKeyOfTheHubServesEveryRole(t *testing.T) {
 		}
 	}
 	hub.requireNoListenerIsAsked(t, "the listener with a fixed key")
-	if names := hub.mainConnections(t); len(names) != 1 || !strings.HasSuffix(names[0], "role-rules=1 role-keys=no") {
+	if names := hub.mainConnections(t); len(names) != 1 || !strings.HasSuffix(names[0], "role-rules=2 role-keys=no") {
 		t.Errorf("the hub lists the listener as %q, want one connection that says role-keys=no", names)
 	}
 	if _, text := callListener(t, listener.port, http.MethodGet, "/metrics", ""); strings.Contains(text, "envoy_listener_role_group_number{") {

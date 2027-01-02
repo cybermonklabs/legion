@@ -13,7 +13,8 @@ body: |-
   `envoy_listener_role_lane_messages_elsewhere_total` counts the messages that were published on the
   subject of a role that the other side serves. Nothing changes while no group is on the role
   service's side. The auth service gives a listener one right more, `$JS.API.DIRECT.GET.KV_envoy_roles`,
-  so deploy it before the listeners.
+  so deploy it before the listeners. The image's label `org.cybermonklabs.envoy.role-rules` is 2 now:
+  move no group while a listener of the stack says less.
 time: 2027-01-02T06:00:00Z
 custom:
   Issue: INFRA-8537
