@@ -923,7 +923,10 @@ _DISPATCH_TEST_PARTS = [
             size = "small",
             timeout = "short",
             of = "dispatch_test",
-            data = ["//packages/envoy:go_tree"],
+            data = [
+                "//dispatch/internal:go_tree",
+                "//packages/envoy:go_tree",
+            ],
             deadline = 60,
             services = [],
             shared = True,
