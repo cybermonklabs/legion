@@ -8,6 +8,7 @@ import {
   Button,
   ButtonLink,
   Checkbox,
+  ChipLink,
   ChoiceMark,
   Dialog,
   DialogClose,
@@ -88,6 +89,7 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
       Sign in
     </ButtonLink>,
   ],
+  ["ChipLink", <ChipLink href="/issues/CORE-1" key="chip link" label="CORE-1" tone="info" />],
   ["Skeleton", <Skeleton key="skeleton" />],
   ["EarlyPopoverPopup", <EarlyPopoverPopup key="early" />],
   [

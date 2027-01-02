@@ -1,9 +1,8 @@
 import type { LegionIssueResponse } from "@legion/contracts";
-import { ChipText, PaletteScope } from "@legion/design/ui";
+import { ChipLink, ChipText, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 import { pageStateText } from "../../theme/classes";
-import { pageQuietText } from "../../theme/shell-classes";
 import { useReadAgainFocus } from "../doc/read-again-focus";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, PHASE_WORDS } from "../issue-page/page-words";
@@ -42,42 +41,35 @@ export function PhaseTrack({
               const marked = track.marked === step;
               const tone = marked ? "current" : "label";
               const round = rounds[step];
-              if (round === undefined) {
-                return (
-                  <li
-                    aria-current={marked ? "step" : undefined}
-                    className="flex"
-                    data-track-step={step}
-                    key={step}
-                    {...pageChrome}
-                  >
-                    <ChipText label={PHASE_WORDS.steps[step]} tone={tone} />
-                  </li>
-                );
-              }
               return (
                 <li
                   aria-current={marked ? "step" : undefined}
-                  className="flex"
+                  className="flex items-center"
                   data-track-step={step}
                   key={step}
                 >
-                  <Link
-                    className="flex rounded-full"
-                    to={buildIssuePath({
-                      handoffId: round.latestId,
-                      key: issueKey,
-                      kind: "handoff",
-                    })}
-                    {...pageChrome}
-                  >
-                    <ChipText linked tone={tone}>
+                  {round === undefined ? (
+                    <ChipText label={PHASE_WORDS.steps[step]} marks={pageChrome} tone={tone} />
+                  ) : (
+                    <ChipLink
+                      render={
+                        <Link
+                          to={buildIssuePath({
+                            handoffId: round.latestId,
+                            key: issueKey,
+                            kind: "handoff",
+                          })}
+                        />
+                      }
+                      tone={tone}
+                      {...pageChrome}
+                    >
                       {PHASE_WORDS.steps[step]}{" "}
-                      <span className={`tabular-nums ${pageQuietText}`} {...authorText}>
+                      <span className="tabular-nums" {...authorText}>
                         {round.count}
                       </span>
-                    </ChipText>
-                  </Link>
+                    </ChipLink>
+                  )}
                 </li>
               );
             })}

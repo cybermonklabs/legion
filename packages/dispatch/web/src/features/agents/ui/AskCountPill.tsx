@@ -1,5 +1,5 @@
 import type { Agent } from "@legion/contracts";
-import { ChipText } from "@legion/design/ui";
+import { ChipLink } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { buildInboxPath } from "../../inbox/inbox-route";
@@ -28,12 +28,12 @@ export function AskCountPill({
   wording: string;
 }): ReactNode {
   return (
-    <Link
-      className="inline-flex min-h-11 items-center rounded-full md:min-h-8"
+    <ChipLink
+      amongControls
+      label={`${wording} ${count}`}
+      render={<Link to={buildInboxPath({ agent: agent.session_id, assignees })} />}
       title={title}
-      to={buildInboxPath({ agent: agent.session_id, assignees })}
-    >
-      <ChipText label={`${wording} ${count}`} tone={selected ? "neutral" : "label"} />
-    </Link>
+      tone={selected ? "neutral" : "label"}
+    />
   );
 }

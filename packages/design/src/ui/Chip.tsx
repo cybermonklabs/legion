@@ -1,4 +1,4 @@
-import type { ComponentPropsWithRef, ReactNode } from "react";
+import { type ComponentPropsWithRef, cloneElement, type ReactElement, type ReactNode } from "react";
 import {
   APP_FLOOR_OFF,
   BAR_FACE,
@@ -23,6 +23,7 @@ export type ChoiceTone = "danger" | "neutral" | "question";
 interface Look {
   readonly colours: string;
   readonly edge?: string;
+  readonly weight?: "font-semibold";
 }
 
 const QUIET = "bg-surface-hover text-ink-muted-strong";
@@ -56,14 +57,14 @@ const STATED: Readonly<Record<StatedTone, Look>> = {
 };
 const TEXT_LOOKS: Readonly<Record<TextTone, Look>> = {
   ...STATED,
-  current: { colours: "bg-transparent text-text", edge: "border-text" },
+  current: { colours: "bg-transparent text-text", edge: "border-text", weight: "font-semibold" },
   draft: {
     colours: "bg-transparent text-text-muted",
     edge: "border-dashed border-border-strong",
   },
   info: { colours: "bg-badge-info text-badge-info-ink", edge: "border-callout-info-line" },
   label: { colours: QUIET },
-  status: { colours: "bg-surface-hover text-status-pill-ink" },
+  status: { colours: "bg-surface-hover text-status-pill-ink", weight: "font-semibold" },
 };
 
 function coloursOf({ colours, edge = "border-transparent" }: Look): string {
@@ -78,8 +79,8 @@ const WRAPPING = `min-w-0 ${WRAPPED_WORDS}`;
 const WRAPPED = `min-h-9 py-1 md:min-h-7 ${WRAPPING}`;
 const CHOICE_WRAPPED = `min-h-9! min-w-0! py-0.5 ${WRAPPED_WORDS} md:min-h-7!`;
 const IN_LINE = `${BOX} rounded-xl`;
-const BOLD: ReadonlySet<TextTone> = new Set(["current", "status"]);
-const IN_A_LINK = "in-[a:hover]:underline";
+const IN_A_LINK =
+  "[@media(hover:hover)]:in-[a[href]:hover]:underline in-[a:focus-visible]:underline";
 const CHOICE_WORDS = "px-3 text-sm";
 const SMALL_ON_PHONE = "px-2 text-xs md:px-3 md:text-sm";
 const STATED_WORDS = "px-2 text-xs font-medium";
@@ -167,7 +168,6 @@ function Words({ label, title, value, wrap }: WordsProps) {
 }
 
 export type ChipTextProps = {
-  readonly linked?: boolean;
   readonly marks?: Readonly<Record<`data-${string}`, string>>;
   readonly title?: string | undefined;
   readonly tone?: TextTone;
@@ -185,7 +185,20 @@ export type ChipTextProps = {
     | { readonly children: ReactNode; readonly label?: never; readonly value?: never }
   );
 
-export function ChipText({
+interface TextFaceProps {
+  readonly children?: ReactNode;
+  readonly label?: string | undefined;
+  readonly linked?: boolean;
+  readonly marks?: ChipTextProps["marks"] | undefined;
+  readonly size?: ChipTextProps["size"] | undefined;
+  readonly tight?: boolean | undefined;
+  readonly title?: string | undefined;
+  readonly tone?: TextTone | undefined;
+  readonly value?: MarkedValue | undefined;
+  readonly wrap?: boolean | undefined;
+}
+
+function TextFace({
   children,
   label,
   linked = false,
@@ -196,14 +209,14 @@ export function ChipText({
   tone = "neutral",
   value,
   wrap = false,
-}: ChipTextProps) {
+}: TextFaceProps) {
   const palette = usePaletteMark();
   const tooltips = useTooltipsOn();
   const face =
     size === "line"
       ? `${lineBox(tone)} ${tight ? "" : "px-2"} ${wrap ? `py-1 ${WRAPPING}` : `min-h-6 min-w-0 ${ONE_LINE}`}`
       : `${SHAPE} px-2 ${pageFace(wrap)}`;
-  const weight = BOLD.has(tone) ? "font-semibold" : "font-medium";
+  const { weight = "font-medium" } = TEXT_LOOKS[tone];
   return (
     <span
       data-chip=""
@@ -219,6 +232,58 @@ export function ChipText({
       )}
     </span>
   );
+}
+
+export function ChipText(props: ChipTextProps) {
+  return <TextFace {...props} />;
+}
+
+export type ChipLinkProps = Omit<
+  ComponentPropsWithRef<"a">,
+  "children" | "className" | "style" | "title"
+> &
+  ChipTextProps & {
+    readonly amongControls?: boolean;
+    readonly render?: ReactElement<ComponentPropsWithRef<"a">>;
+  };
+
+export function ChipLink({
+  amongControls = false,
+  children,
+  label,
+  marks,
+  render,
+  size,
+  tight,
+  title,
+  tone,
+  value,
+  wrap,
+  ...props
+}: ChipLinkProps) {
+  const tooltips = useTooltipsOn();
+  const look = {
+    ...props,
+    ...usePaletteMark(),
+    className: `inline-flex max-w-full items-center rounded-full ${amongControls ? "min-h-11 md:min-h-8" : ""}`,
+    "data-design-focus": "",
+    title: tooltips ? title : undefined,
+  };
+  const face = (
+    <TextFace
+      label={label}
+      linked
+      marks={marks}
+      size={size}
+      tight={tight}
+      tone={tone}
+      value={value}
+      wrap={wrap}
+    >
+      {children}
+    </TextFace>
+  );
+  return render === undefined ? <a {...look}>{face}</a> : cloneElement(render, look, face);
 }
 
 export type ChipSizeProps = { readonly label: string } & (

@@ -228,8 +228,8 @@ const modernValues = declarations(css, true);
 const fallbackValues = declarations(css, false);
 
 const names = Object.keys(frozen);
-if (names.length !== 196)
-  throw new Error(`Expected 196 preserved colour roles, got ${names.length}`);
+if (names.length !== 195)
+  throw new Error(`Expected 195 preserved colour roles, got ${names.length}`);
 const differences = [
   ...strayColours(withoutComments(css)),
   ...paletteDifferences(withoutComments(css)),

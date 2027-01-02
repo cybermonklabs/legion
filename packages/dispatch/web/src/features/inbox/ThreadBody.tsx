@@ -396,7 +396,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
       data-inbox-thread-unread={unread ? "" : undefined}
     >
       <p
-        className={`mb-1 flex min-h-4 flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurfaceMuted}`}
+        className={`mb-1 flex min-h-4 flex-wrap items-center gap-x-2 gap-y-1 text-xs ${textMutedOnSurfaceMuted}`}
       >
         <span>
           {name()}

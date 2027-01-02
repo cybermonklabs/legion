@@ -1,6 +1,7 @@
 import {
   type BarSize,
   Chip,
+  ChipLink,
   ChipSize,
   ChipText,
   type ChipTone,
@@ -159,6 +160,10 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
         <ChipText label="2 unread replies" wrap />
         <ChipText tone="status">In progress</ChipText>
         <ChipText label="Read" tight tone="label" />
+      </div>
+      <div className={CONTROL_WRAP} data-row="links">
+        <ChipLink href="#chips" label="CORE-1" tone="info" />
+        <ChipLink label="A record that is gone" tone="info" />
       </div>
       <div className="flex w-48 flex-col items-start gap-2" data-row="lines">
         <ChipText label="Approved v1" tone="success" />

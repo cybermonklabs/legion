@@ -1,6 +1,6 @@
 import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { EmptyState } from "@legion/design/compositions";
-import { Button, ChipText, Field, Input, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { Button, ChipLink, Field, Input, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -83,12 +83,11 @@ function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
       </span>
       <span className="text-xs max-sm:empty:hidden">
         {document.issue_key === null ? null : (
-          <Link
-            className="inline-flex rounded-full"
-            to={buildIssuePath({ key: document.issue_key, kind: "issue" })}
-          >
-            <ChipText label={document.issue_key} linked tone="info" />
-          </Link>
+          <ChipLink
+            label={document.issue_key}
+            render={<Link to={buildIssuePath({ key: document.issue_key, kind: "issue" })} />}
+            tone="info"
+          />
         )}
       </span>
       <Timestamp
