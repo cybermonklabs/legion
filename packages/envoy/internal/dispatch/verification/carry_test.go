@@ -89,7 +89,7 @@ func TestDecideCarriesANamedAttestationFromItsReadHead(t *testing.T) {
 			t.Fatalf("Decide asked %v, a range from the record's SourceHead %s", call, other)
 		}
 	}
-	want := Record{Kind: KindAttestation, ID: "impl/impl.2", Commit: headC, Source: "session session-impl.2 (step step-impl.2)",
+	want := Record{Kind: KindAttestation, ID: "impl/impl.2", Commit: headC, Source: "session session-impl.2 (step step-impl.2, plan generation 1)",
 		Detail: "task impl, step 2 of task impl, pass", Carried: &Carry{From: headC, Answer: CarryBaseMergesOnly}}
 	if !slices.ContainsFunc(d.Counted, func(record Record) bool { return reflect.DeepEqual(record, want) }) {
 		t.Fatalf("Decide counted %+v; want %+v", d.Counted, want)
@@ -138,9 +138,9 @@ func TestDecideNamesTheEarlierCommitAndTheAnswerOfEachCarriedRecord(t *testing.T
 	want := []Record{
 		{Kind: KindDesignGate, ID: issue, Commit: headB, Source: "the design gate the daemon published", Detail: "open"},
 		{Kind: KindCheck, ID: "k1", Commit: headB, Source: "session s1 (tester)", Detail: "pass"},
-		{Kind: KindAttestation, ID: "base/base.2", Commit: headA, Source: "session session-base.2 (step step-base.2)", Detail: "task base, step 2 of task base, pass", Carried: carried},
-		{Kind: KindAttestation, ID: "impl/impl.2", Commit: headA, Source: "session session-impl.2 (step step-impl.2)", Detail: "task impl, step 2 of task impl, pass", Carried: carried},
-		{Kind: KindAcceptance, ID: "accept-1", Commit: headA, Source: "session legion-daemon:ACME, acting through session-accept", Detail: "role acceptance, passed", Carried: carried},
+		{Kind: KindAttestation, ID: "base/base.2", Commit: headA, Source: "session session-base.2 (step step-base.2, plan generation 1)", Detail: "task base, step 2 of task base, pass", Carried: carried},
+		{Kind: KindAttestation, ID: "impl/impl.2", Commit: headA, Source: "session session-impl.2 (step step-impl.2, plan generation 1)", Detail: "task impl, step 2 of task impl, pass", Carried: carried},
+		{Kind: KindAcceptance, ID: "accept-1", Commit: headA, Source: "session legion-daemon:ACME, acting through session-accept (task none, plan generation 1)", Detail: "role acceptance, passed", Carried: carried},
 	}
 	if !reflect.DeepEqual(d.Counted, want) {
 		t.Fatalf("Decide counted %+v\nwant %+v", d.Counted, want)

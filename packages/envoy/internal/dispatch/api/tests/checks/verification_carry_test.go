@@ -13,8 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -398,16 +400,15 @@ func (r taskVerificationRig) stackedPull(t *testing.T, number int, headRepositor
 // cleanMerge answers each pair as a clean merge of main.
 var cleanMerge = answering(map[string]any{"forward_merge_only": true, "base_merges_only": true, "conflict_merges": []string{}})
 
-// TestTheVerificationDecisionJudgesEachReportByItsOwnCarry passes every task of #70 at one head,
-// then has the fix attempt that a failed build opens report its fix at a new commit, and moves
-// #70's head there. The fix binds #70 at the head while review's attestation and accept's
-// acceptance stay at the earlier commit, so the decision judges each of those by the worker's
-// answer for its own range: where the worker reads the range as a clean merge of main both count,
-// carried from the earlier commit, and where it reads an ordinary commit neither counts and each
-// missing item names that its report does not reach the head.
+// TestTheVerificationDecisionJudgesEachReportByItsOwnCarry passes join and review of #70 at one
+// head, moves #70's head to a new commit, and has accept report its pass at the new head. Accept's
+// acceptance counts there with no carry, while the decision judges join's and review's reports by
+// the worker's answer for their range. Where it reads a clean merge of main, both count, carried
+// from the earlier commit, and the decision passes. Where it reads an ordinary commit, the decision
+// names each missing item (spec R25): join's report and review's, and still counts the acceptance.
+// The merge gate stops at join's report there: it answers that item alone and makes no read past it.
 func TestTheVerificationDecisionJudgesEachReportByItsOwnCarry(t *testing.T) {
 	t.Parallel()
-	noReach := "does not reach " + apitest.NewHeadCommit[:10] + " by merges of main alone"
 	for _, row := range []struct {
 		name    string
 		answer  func(conflicts.ForwardMergePair) map[string]any
@@ -419,37 +420,109 @@ func TestTheVerificationDecisionJudgesEachReportByItsOwnCarry(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r, worker := passEveryTaskAtTheHead(t, row.answer)
-			fix := r.fixJoinReportingAt(t, apitest.NewHeadCommit)
+			r := newTaskVerificationRig(t, ownerTaskPlan(t, apitest.JoinedTask(), reviewTask("review"), acceptTask()))
+			r.join(t)
+			r.review(t, "review")
+			r.holdTrunk(t, carryTrunk)
+			r.serveContentsToken(t)
+			worker := serveCarryWorker(t, api.ServerDepsForTest(r.Served), row.answer)
 			apitest.WriteHead(t, r.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.NewHeadCommit, "open", r.Issue.Key)
-			if evidence := r.evidenceAt(t, apitest.NewHeadCommit); evidence.Producer == nil || evidence.Producer.ID != fix ||
-				evidence.Producer.Report == nil || evidence.Producer.Report.Commit != apitest.NewHeadCommit {
-				t.Fatalf("the merge gate's producer at %s is %+v; want join's fix attempt %s, reported there", apitest.NewHeadCommit, evidence.Producer, fix)
-			}
+			owner := r.architect(t, "session-task-architect")
+			attempt := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "accept"))
+			accepted := r.ReportFor(t, attempt, r.ConfirmAt(t, attempt, owner, apitest.NewHeadCommit), owner,
+				report.Facts{Summary: "Accepted the work", Verdict: "pass", Commit: apitest.NewHeadCommit})
 			decided := r.decided(t)
 			worker.requireOneRead(t, carryTrunk, movedPair)
-			attested, accepted := countedKinds(decided, "attestation"), countedKinds(decided, "acceptance")
-			if !row.carried {
-				missingOf := func(kind string) bool {
-					return slices.ContainsFunc(decided.Missing, func(m verificationMissing) bool {
-						return m.Kind == kind && strings.Contains(m.Detail, noReach)
-					})
-				}
-				if decided.Pass || len(attested) != 0 || len(accepted) != 0 || !missingOf("attestation") || !missingOf("acceptance") {
-					t.Fatalf("at %s: the decision %+v; want a failure that counts neither review nor accept, with an attestation item and an acceptance item naming %q",
-						apitest.NewHeadCommit, decided, noReach)
+			attested, acceptances := countedKinds(decided, "attestation"), countedKinds(decided, "acceptance")
+			if len(acceptances) != 1 || acceptances[0].ID != accepted.ID || acceptances[0].Commit != apitest.NewHeadCommit || acceptances[0].Carried != nil {
+				t.Fatalf("at %s: the decision counts %+v; want accept's report %s counted there, not carried", apitest.NewHeadCommit, acceptances, accepted.ID)
+			}
+			if row.carried {
+				want := verificationCarried{From: taskVerificationHead, Answer: carryForwardMergeOnly}
+				if !decided.Pass || len(attested) != 1 || attested[0].Commit != taskVerificationHead || attested[0].Carried == nil || *attested[0].Carried != want {
+					t.Fatalf("at %s: the decision %+v; want a pass counting review's attestation carried as %+v", apitest.NewHeadCommit, decided, want)
 				}
 				return
 			}
-			want := verificationCarried{From: taskVerificationHead, Answer: carryForwardMergeOnly}
-			carriedAs := func(records []verificationCounted) bool {
-				return len(records) == 1 && records[0].Commit == taskVerificationHead && records[0].Carried != nil && *records[0].Carried == want
+			if decided.Pass || len(attested) != 0 || !missingHas(decided, "task_delivery_head: task join, needed at "+apitest.NewHeadCommit[:10]) ||
+				!missingHas(decided, "task review, needed at "+apitest.NewHeadCommit[:10]) {
+				t.Fatalf("at %s: the decision %+v; want join's and review's reports missing, each named", apitest.NewHeadCommit, decided)
 			}
-			if !decided.Pass || !carriedAs(attested) || !carriedAs(accepted) {
-				t.Fatalf("at %s: the decision %+v; want a pass counting review's attestation and accept's acceptance, each carried as %+v",
-					apitest.NewHeadCommit, decided, want)
+			gated, err := r.gate.ResultsAt(t.Context(), r.Issue.Key, apitest.NewHeadCommit, apitest.SettlementRepo, carryTrunk, apitest.SettlementPull)
+			if err != nil || !gated.Read || !slices.Equal(gated.Failing, []string{"task_delivery_head"}) {
+				t.Fatalf("the merge gate at %s answers %+v, %v; want it failing on join's report alone", apitest.NewHeadCommit, gated, err)
+			}
+			if taken := worker.taken(); len(taken) != 2 || !slices.Equal(taken[1].Pairs, []conflicts.ForwardMergePair{movedPair}) {
+				t.Fatalf("the conflict worker took %+v; want the decision's read, then the gate's one read of join's range alone", taken)
 			}
 		})
+	}
+}
+
+// TestTheVerificationDecisionCarriesNoCheckingTasksPass passes every task of #70 at one head under a
+// plan whose quality task, neither a testing nor a review task, attests join, and then moves #70's
+// head by a clean merge of main. Review's attestation and accept's acceptance count there, carried.
+// The merge gate carries quality's report as well, but the decision counts no check's pass from
+// another commit: it names quality's report missing (spec R41, R25 (1)).
+func TestTheVerificationDecisionCarriesNoCheckingTasksPass(t *testing.T) {
+	t.Parallel()
+	r := newTaskVerificationRig(t, func(f testserver.TaskSettlementFixture) {
+		f.SetPlan(t, apitest.JoinedTask(), reviewTask("review"), qualityTask(), acceptTask())
+	})
+	r.join(t)
+	r.review(t, "review")
+	r.accept(t)
+	attempt := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "quality"))
+	checker := r.Worker(t, "session-quality")
+	checked := r.ReportFor(t, attempt, r.ConfirmAt(t, attempt, checker, taskVerificationHead), checker,
+		report.Facts{Summary: "Checked the work", Verdict: "pass", Commit: taskVerificationHead})
+	r.holdTrunk(t, carryTrunk)
+	r.serveContentsToken(t)
+	worker := serveCarryWorker(t, api.ServerDepsForTest(r.Served), cleanMerge)
+	if decided := r.decided(t); !decided.Pass || !slices.ContainsFunc(countedKinds(decided, "check"), func(record verificationCounted) bool {
+		return record.ID == checked.ID
+	}) {
+		t.Fatalf("at the head: the decision %+v; want a pass that counts quality's report %s as a check", decided, checked.ID)
+	}
+	apitest.WriteHead(t, r.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.NewHeadCommit, "open", r.Issue.Key)
+	decided := r.decided(t)
+	worker.requireOneRead(t, carryTrunk, movedPair)
+	want := verificationMissing{Kind: "check", Detail: "task quality (quality): report " + checked.ID + " passed at " + taskVerificationHead[:10] +
+		", and a check's pass counts at " + apitest.NewHeadCommit[:10] + " only through a result recorded there"}
+	if decided.Pass || len(countedKinds(decided, "attestation")) != 1 || len(countedKinds(decided, "acceptance")) != 1 ||
+		slices.ContainsFunc(countedKinds(decided, "check"), func(record verificationCounted) bool { return record.ID == checked.ID }) ||
+		!slices.Contains(decided.Missing, want) {
+		t.Fatalf("at %s: the decision %+v; want review's attestation and accept's acceptance counted, carried, and quality's report missing as %+v",
+			apitest.NewHeadCommit, decided, want)
+	}
+}
+
+// TestTheVerificationDecisionCarriesNoAcceptanceThatNamesNoPullRequest decides #70 where accept's
+// report and its launch, confirmed as the daemon confirms an acceptance today, name no pull request.
+// At the head the decision counts it, as accept's attempt took join's work. After a clean merge of
+// main moves #70's head, review's attestation still counts, carried, and accept's acceptance does
+// not: only an acceptance that names the pull request carries to a later head (spec R24 (3)).
+func TestTheVerificationDecisionCarriesNoAcceptanceThatNamesNoPullRequest(t *testing.T) {
+	t.Parallel()
+	r := newTaskVerificationRig(t, ownerTaskPlan(t, apitest.JoinedTask(), reviewTask("review"), acceptTask()))
+	r.join(t)
+	r.review(t, "review")
+	_, receipt := r.acceptAsTheDaemonLaunchesIt(t)
+	r.holdTrunk(t, carryTrunk)
+	r.serveContentsToken(t)
+	worker := serveCarryWorker(t, api.ServerDepsForTest(r.Served), cleanMerge)
+	if decided := r.decided(t); !decided.Pass || len(countedKinds(decided, "acceptance")) != 1 {
+		t.Fatalf("at the head: the decision %+v; want a pass that counts accept's report", decided)
+	}
+	apitest.WriteHead(t, r.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.NewHeadCommit, "open", r.Issue.Key)
+	decided := r.decided(t)
+	worker.requireOneRead(t, carryTrunk, movedPair)
+	want := refusedAcceptance("accept", receipt.ID, "names no pull request, so it counts at "+taskVerificationHead[:10]+
+		" alone and does not carry to "+apitest.NewHeadCommit[:10])
+	if decided.Pass || len(countedKinds(decided, "attestation")) != 1 || len(countedKinds(decided, "acceptance")) != 0 ||
+		!slices.Contains(decided.Missing, want) {
+		t.Fatalf("at %s: the decision %+v; want review's attestation counted, no acceptance counted, and %+v missing",
+			apitest.NewHeadCommit, decided, want)
 	}
 }
 
