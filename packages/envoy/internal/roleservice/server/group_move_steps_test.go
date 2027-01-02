@@ -71,7 +71,7 @@ func movesAndComesBack(t *testing.T, group movedGroup) {
 		if goal == rolelease.SideListener {
 			b.leavesACopyThatWasRead(t)
 		}
-		b.away = []*agent{b.there}
+		b.away, b.slow = []*agent{b.there}, b.here
 		b.finishes(t, b.newMover(t, goal))
 		require.Equal(t, heard, b.holderAsHeard(t, hidden.role), "what each session hears of a holder on a private project, after the move to the %s", goal)
 		if goal == rolelease.SideService {
@@ -87,6 +87,11 @@ func movesAndComesBack(t *testing.T, group movedGroup) {
 	}
 	b.goesOn(t)
 	b.requireNothingLost(t)
+	require.Len(t, b.helper.openings, len(bothWays))
+	for i, o := range b.helper.openings {
+		again := b.here.reads(t, b.traffic.wanted(b.here), []opening{o}).Again
+		require.NotEmpty(t, again, "what %s got again after opening %d, which it had confirmed only then", b.here.identity, i+1)
+	}
 }
 
 func TestAMoveIsKilledAtEachStep(t *testing.T) {
@@ -140,7 +145,9 @@ type moveBench struct {
 	stores    *nats.Conn
 	helper    *groupMover
 	away      []*agent
+	slow      *agent
 	open      bool
+	confirmed map[string]uint64
 }
 
 type tokenText string
@@ -337,7 +344,9 @@ func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.De
 	t.Helper()
 	ctx, paced, stoppedAt := testwait.Context(t), uint64(0), time.Time{}
 	for {
+		confirmed := b.confirmedBefore(t, m)
 		d := m.Decide(ctx, time.Now)
+		b.noticesOpening(t, m, confirmed)
 		require.NoError(t, ctx.Err(), "the mover to the %s has not ended, and is at step %d", m.State.Goal, m.State.Step)
 		if d.End != "" {
 			b.open = false
@@ -368,6 +377,9 @@ func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.De
 		if wait = time.Until(d.Until); wait > 0 {
 			b.passes(t, m, wait)
 		}
+		if stop := m.State.Wants; b.slow != nil && stop != nil && stop.Side == roles.GroupMoving {
+			b.slow.waitsWithItsAnswers(t)
+		}
 		if len(d.Actions) > 0 {
 			m.Act(ctx)
 		}
@@ -382,6 +394,45 @@ func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.De
 		case !moving && !stoppedAt.IsZero():
 			t.Logf("the stop on the way to the %s lasted %s", m.State.Goal, time.Since(stoppedAt).Round(time.Millisecond))
 			stoppedAt = time.Time{}
+		}
+	}
+}
+
+func (b *moveBench) confirmedBefore(t *testing.T, m *rolemove.Mover) map[string]uint64 {
+	t.Helper()
+	if m.State.Own.Side != roles.GroupMoving {
+		return nil
+	}
+	confirmed := map[string]uint64{}
+	for _, a := range b.helper.agents {
+		confirmed[a.identity] = a.confirmed(t)
+	}
+	return confirmed
+}
+
+func (b *moveBench) noticesOpening(t *testing.T, m *rolemove.Mover, confirmed map[string]uint64) {
+	t.Helper()
+	own, wants, goal := m.State.Own, m.State.Wants, roles.GroupSide(m.State.Goal)
+	switch {
+	case own.Side == "" || own.Side == roles.GroupMoving && (wants == nil || wants.Side != goal):
+	case own.Side == roles.GroupMoving:
+		if b.confirmed == nil {
+			b.confirmed = confirmed
+		}
+	case own.Side != goal || b.confirmed == nil:
+		b.confirmed = nil
+	default:
+		b.helper.note = own
+		b.helper.awaitNoteRead(t)
+		heard := map[string]int{}
+		for _, a := range b.helper.agents {
+			heard[a.identity] = len(a.mail())
+		}
+		b.helper.openings = append(b.helper.openings, opening{confirmed: b.confirmed, heard: heard})
+		b.confirmed = nil
+		if b.slow != nil {
+			b.slow.answers()
+			b.slow = nil
 		}
 	}
 }

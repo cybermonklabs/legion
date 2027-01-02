@@ -116,8 +116,10 @@ type agent struct {
 	epoch uint64
 	heard *nats.Subscription
 
-	mu   sync.Mutex
-	kept []relayed
+	mu    sync.Mutex
+	kept  []relayed
+	waits bool
+	owed  []*nats.Msg
 }
 
 func (p *programs) newAgent(t *testing.T, sessionID string) *agent {
@@ -143,14 +145,46 @@ func (a *agent) listens(t *testing.T) {
 			if err := json.Unmarshal(message.Data, &frame.item); err != nil {
 				t.Errorf("%s was sent %s: %v", a.identity, message.Data, err)
 			}
-			a.mu.Lock()
-			a.kept = append(a.kept, frame)
-			a.mu.Unlock()
+			if a.keeps(frame, message) {
+				return
+			}
 		}
 		_ = message.Respond([]byte(bus.RelayReplyDone))
 	})
 	require.NoError(t, err)
 	require.NoError(t, a.conn.FlushWithContext(testnats.Context(t)))
+}
+
+func (a *agent) keeps(frame relayed, message *nats.Msg) (answersLater bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.kept = append(a.kept, frame)
+	if a.waits {
+		a.owed = append(a.owed, message)
+	}
+	return a.waits
+}
+
+func (a *agent) waitsWithItsAnswers(t *testing.T) {
+	t.Helper()
+	a.mu.Lock()
+	a.waits = true
+	a.mu.Unlock()
+	testwait.Eventually(t, a.identity+" to owe the answer to a message", func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return len(a.owed) > 0
+	})
+}
+
+func (a *agent) answers() {
+	a.mu.Lock()
+	owed := a.owed
+	a.owed, a.waits = nil, false
+	a.mu.Unlock()
+	for _, message := range owed {
+		_ = message.Respond([]byte(bus.RelayReplyDone))
+	}
 }
 
 func (a *agent) leaves(t *testing.T) {
@@ -194,10 +228,17 @@ func (a *agent) isHolder(t *testing.T, by *programs) {
 	by.requireHolder(t, a.role, a.session, a.epoch)
 }
 
-func (a *agent) awaitConfirmed(t *testing.T) uint64 {
+func (a *agent) confirmed(t *testing.T) uint64 {
 	t.Helper()
 	consumer, ok := bus.SessionConsumerName(a.identity)
 	require.True(t, ok)
+	info, err := a.by.stream.ConsumerInfo(bus.Stream, consumer)
+	require.NoError(t, err)
+	return info.AckFloor.Stream
+}
+
+func (a *agent) awaitConfirmed(t *testing.T) uint64 {
+	t.Helper()
 	return testwait.Until(t, "the log to count what "+a.identity+" got as read", func() (uint64, bool) {
 		last := uint64(0)
 		for _, frame := range a.mail() {
@@ -205,9 +246,8 @@ func (a *agent) awaitConfirmed(t *testing.T) uint64 {
 			require.NoError(t, err)
 			last = max(last, sequence)
 		}
-		info, err := a.by.stream.ConsumerInfo(bus.Stream, consumer)
-		require.NoError(t, err)
-		return info.AckFloor.Stream, info.AckFloor.Stream >= last
+		floor := a.confirmed(t)
+		return floor, floor >= last
 	})
 }
 
@@ -365,7 +405,7 @@ func (f *traffic) requireEachOnce(t *testing.T, m *groupMover) {
 	read := testwait.Until(t, "each agent to get each message to its role", func() (map[string]reading, bool) {
 		all, complete, wrong := map[string]reading{}, true, false
 		for _, a := range m.agents {
-			r := a.reads(t, f.wanted(a))
+			r := a.reads(t, f.wanted(a), m.openings)
 			all[a.identity], complete, wrong = r, complete && len(r.Missing) == 0, wrong || len(r.Twice)+len(r.Late)+len(r.Stray) > 0
 		}
 		return all, complete || wrong
@@ -373,7 +413,8 @@ func (f *traffic) requireEachOnce(t *testing.T, m *groupMover) {
 	requireOnceInOrder(t, read)
 	m.awaitNothingUnread(t)
 	for _, a := range m.agents {
-		read[a.identity] = a.reads(t, f.wanted(a))
+		read[a.identity] = a.reads(t, f.wanted(a), m.openings)
+		t.Logf("%s got again what it had not confirmed when the group changed sides: %q", a.identity, read[a.identity].Again)
 	}
 	requireOnceInOrder(t, read)
 	for _, a := range m.agents {
@@ -394,7 +435,27 @@ func (f *traffic) wanted(a *agent) map[string]bool {
 	return want
 }
 
-type reading struct{ Missing, Twice, Late, Stray []string }
+type reading struct{ Missing, Twice, Again, Late, Stray []string }
+
+type opening struct {
+	confirmed map[string]uint64
+	heard     map[string]int
+}
+
+type arrival struct {
+	at       int
+	sequence uint64
+	openings int
+}
+
+func (a *agent) unconfirmedAt(openings []opening, got arrival) (after int, unconfirmed bool) {
+	for i, o := range openings[got.openings:] {
+		if got.at < o.heard[a.identity] && got.sequence > o.confirmed[a.identity] {
+			return got.openings + i + 1, true
+		}
+	}
+	return 0, false
+}
 
 func (a *agent) heardSoFar() string {
 	var heard strings.Builder
@@ -404,11 +465,11 @@ func (a *agent) heardSoFar() string {
 	return heard.String()
 }
 
-func (a *agent) reads(t *testing.T, want map[string]bool) reading {
+func (a *agent) reads(t *testing.T, want map[string]bool, openings []opening) reading {
 	t.Helper()
-	places, newest := map[string]string{}, map[string]int{}
+	places, newest := map[string]arrival{}, map[string]int{}
 	var read reading
-	for _, frame := range a.mail() {
+	for at, frame := range a.mail() {
 		words := frame.item.PayloadSummary
 		if role := strings.TrimPrefix(frame.item.Topic, contracts.RoleTopicPrefix); role != a.role {
 			read.Stray = append(read.Stray, fmt.Sprintf("%q to %s", words, role))
@@ -416,13 +477,22 @@ func (a *agent) reads(t *testing.T, want map[string]bool) reading {
 		if !want[words] {
 			continue
 		}
-		if at, got := places[words]; got {
-			if at != frame.sequence {
-				read.Twice = append(read.Twice, fmt.Sprintf("%q on %s and %s", words, at, frame.sequence))
+		sequence, err := strconv.ParseUint(frame.sequence, 10, 64)
+		require.NoError(t, err)
+		if before, got := places[words]; got {
+			if before.sequence == sequence {
+				continue
 			}
+			twice := fmt.Sprintf("%q on %d and %d", words, before.sequence, sequence)
+			if after, unconfirmed := a.unconfirmedAt(openings, before); unconfirmed {
+				places[words] = arrival{at: at, sequence: sequence, openings: after}
+				read.Again = append(read.Again, twice)
+				continue
+			}
+			read.Twice = append(read.Twice, twice)
 			continue
 		}
-		places[words] = frame.sequence
+		places[words] = arrival{at: at, sequence: sequence}
 		sender, number, _ := strings.Cut(words, ": ")
 		n, err := strconv.Atoi(number)
 		require.NoError(t, err)
@@ -432,7 +502,7 @@ func (a *agent) reads(t *testing.T, want map[string]bool) reading {
 		newest[sender] = max(newest[sender], n)
 	}
 	for _, words := range slices.Sorted(maps.Keys(want)) {
-		if places[words] == "" {
+		if _, got := places[words]; !got {
 			read.Missing = append(read.Missing, words)
 		}
 	}

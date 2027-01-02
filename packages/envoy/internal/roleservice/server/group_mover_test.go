@@ -41,6 +41,7 @@ type groupMover struct {
 	inFlight  func() int64
 	note      roles.Group
 	first     uint64
+	openings  []opening
 }
 
 type letter struct {
