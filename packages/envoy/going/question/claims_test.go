@@ -35,6 +35,20 @@ func TestANumberThatAnItemGivesForSomethingElseIsRefused(t *testing.T) {
 	}
 }
 
+// TestATableThatTheWriterMakesHoldsOnlyNumbersThatDispatchComputed: a Markdown table that the
+// writer makes itself gives no number that only an item states, whatever the judgment of that
+// number: the table is refused and written again, here as a sentence that links the item.
+func TestATableThatTheWriterMakesHoldsOnlyNumbersThatDispatchComputed(t *testing.T) {
+	run := berthRun("What [FERRY-7](1) says:\n\n| Sailings a day |\n| --- |\n| 3 |", "[FERRY-7](1) has 3 sailings a day.")
+	outcome := ask(t, run, "how many sailings does FERRY-7 have")
+	if outcome.Answer != "[FERRY-7](dispatch://FERRY-7) has 3 sailings a day." || len(run.inputs) != 2 {
+		t.Fatalf("the answer is %q after %d drafts, want the table of a number that only a comment gives refused, and the sentence of the second draft", outcome.Answer, len(run.inputs))
+	}
+	if !strings.Contains(run.inputs[1], refusalOf([]claim{{Says: "| 3 |", tabled: true}})) {
+		t.Errorf("the second draft was not told that its table gives a number no fact gives:\n%s", run.inputs[1])
+	}
+}
+
 func TestAClaimWhoseNumberNothingSupportsNeverReachesTheReply(t *testing.T) {
 	run := berthRun("[FERRY-7](1) has 5 sailings a day.")
 	run.denied = "5 sailings"
