@@ -20,7 +20,6 @@ var sqlComments = regexp.MustCompile(`(?s)--[^\n]*|/\*.*?\*/`)
 
 var messageReadingObjects = map[string]string{
 	"meaning_vectors_owner": "release 2, the drop, which gives it a body that reads comments alone",
-	"graph_edges":           "release 2, the drop, which gives the view comment arms alone",
 }
 
 // TestReleaseOneSendsNoStatementThatNamesAMessageTable runs every writer of postWriters, every
