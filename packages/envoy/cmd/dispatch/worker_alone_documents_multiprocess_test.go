@@ -243,7 +243,7 @@ func (r *workerAloneRig) seedRefsForms() {
 	r.seedUpdates(r.refsForms, text)
 	r.exec(`delete from doc_settlements_pending where artifact_id = $1`, r.refsForms)
 	r.exec(`insert into refs_forms_owed (kind, id) values ('artifact', $1)
-		on conflict (kind, id) do update set enqueued_at = now()`, r.refsForms)
+		on conflict on constraint refs_forms_owed_pkey do update set enqueued_at = now()`, r.refsForms)
 }
 
 func (r *workerAloneRig) checkRefsForms() {

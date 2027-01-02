@@ -4,7 +4,6 @@ go_library(
     name = "textversionstest",
     srcs = [
         "fill.go",
-        "fleet.go",
         "rows.go",
         "shape.go",
         "textversionstest.go",
@@ -17,7 +16,6 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/logtest",

@@ -416,7 +416,6 @@ func TestEachKeyedWriteIsDealtToOneNumberedTest(t *testing.T) {
 	}
 }
 
-// Related searches refresh term statistics, which are no part of their answer.
 func TestEveryKeyedComputationLeavesTheRowsAsTheyWere(t *testing.T) {
 	t.Parallel()
 	table := productKeyedTable(t)
@@ -442,7 +441,7 @@ func TestEveryKeyedComputationLeavesTheRowsAsTheyWere(t *testing.T) {
 				if !call.succeeded(answer) {
 					t.Fatalf("%s answered %d %s, want %s", input.name, answer.Code, apitest.CutBody(answer.Body.String()), call.Want())
 				}
-				for _, problem := range call.refusedProblems(t, sent, before, call.State(t), "search_term_totals", "search_term_stats") {
+				for _, problem := range call.refusedProblems(t, sent, before, call.State(t)) {
 					t.Errorf("%s, sent once under a key, %s", input.name, problem)
 				}
 				held = true
@@ -1108,13 +1107,12 @@ func (call keyedCall) State(t *testing.T) keyedState {
 	}
 }
 
-func (call keyedCall) refusedProblems(t *testing.T, sent *http.Request, before, after keyedState, may ...string) []string {
+func (call keyedCall) refusedProblems(t *testing.T, sent *http.Request, before, after keyedState) []string {
 	t.Helper()
 	proof, carried := apitest.DpopProofOf(t, sent)
-	may = append(may, "request_keys")
 	judged := func(state keyedState) map[string]string {
 		tables := maps.Clone(state.tables)
-		maps.DeleteFunc(tables, func(table, _ string) bool { return slices.Contains(may, table) })
+		delete(tables, "request_keys")
 		return tables
 	}
 	tablesBefore, tablesAfter := judged(before), judged(after)
@@ -1590,7 +1588,7 @@ func (order keyedAskOrder) sharedBy(table string, row map[string]json.RawMessage
 		return order.writes[string(row["id"])]
 	case "graph_tuples":
 		return cmp.Or(order.writes[string(row["source_event"])], keyedGoneBlocks(row))
-	case "search_items_queue", "search_term_queue":
+	case "search_items_queue":
 		var ask string
 		if json.Unmarshal(row["item_id"], &ask) == nil {
 			return order.issues[ask]

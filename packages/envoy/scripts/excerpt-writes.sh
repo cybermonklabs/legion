@@ -3,7 +3,6 @@ set -euo pipefail
 
 usage() {
   printf 'usage: %s --base <commit> --head <commit> [--scale <f>] [--large | --repair]\n' "$0" >&2
-  printf '       %s --registration-check <database url>\n' "$0" >&2
   exit 2
 }
 
@@ -12,7 +11,6 @@ head=''
 scale=1
 large=0
 repair=0
-registration_url=''
 while (($# > 0)); do
   case "$1" in
     --base) base="${2:?--base takes a commit}"; shift 2 ;;
@@ -20,15 +18,10 @@ while (($# > 0)); do
     --scale) scale="${2:?--scale takes a number}"; shift 2 ;;
     --large) large=1; shift ;;
     --repair) repair=1; shift ;;
-    --registration-check) registration_url="${2:?--registration-check takes a database URL}"; shift 2 ;;
     *) usage ;;
   esac
 done
-if [[ -n "$registration_url" ]]; then
-  [[ -z "$base" && -z "$head" ]] && ((large == 0 && repair == 0)) || usage
-else
-  [[ -n "$base" && -n "$head" ]] || usage
-fi
+[[ -n "$base" && -n "$head" ]] || usage
 [[ "$scale" =~ ^[0-9]+([.][0-9]+)?$ ]] || usage
 if ((repair)); then
   ((large == 0)) && [[ "$scale" == 1 ]] || usage
@@ -115,38 +108,6 @@ function_present() {
     *) fail "to_regprocedure('public.$1') answered '$present'" ;;
   esac
 }
-
-fleet_check() {
-  local counts live unregistered status=0
-  counts="$(psql_batch -f - <<'PSQL'
-select to_regclass('public.server_process_excerpts_owed_by_document') is not null as present \gset
-\if :present
-select count(*) || ' ' || count(*) filter (where not exists (
-    select from server_process_excerpts_owed_by_document e where e.instance = p.instance))
-  from server_processes p where p.heartbeat_at > now() - make_interval(secs => 15);
-\else
-select 'absent';
-\endif
-PSQL
-)" || status=$?
-  ((status != 2)) || fail "to_regclass('public.server_process_excerpts_owed_by_document') answered '$counts'"
-  ((status == 0)) || exit 1
-  if [[ "$counts" == absent ]]; then
-    printf 'excerpt-writes: registration check skipped: the schema predates server_process_excerpts_owed_by_document\n'
-    return 0
-  fi
-  [[ "$counts" =~ ^[0-9]+\ [0-9]+$ ]] || fail "server_processes answered '$counts' for its live processes and those with no registration row"
-  read -r live unregistered <<<"$counts"
-  ((unregistered == 0)) || fail "registration check refused: $unregistered of the $live live server processes have no row in server_process_excerpts_owed_by_document, so a version too large to cut would also set every mention row null"
-  printf 'excerpt-writes: registration check passed: each of the %s live server processes has a row in server_process_excerpts_owed_by_document\n' "$live"
-}
-
-if [[ -n "$registration_url" ]]; then
-  command -v psql >/dev/null || fail "psql is required"
-  database_url=$registration_url
-  fleet_check
-  exit 0
-fi
 
 cd "$(dirname "$0")/.."
 root="$(cd ../.. && pwd)"
@@ -561,9 +522,6 @@ write_version() {
   document_text "$version" >"$dir/v$version.md"
   jq -n --arg name "$document_name" --rawfile content "$dir/v$version.md" --arg token "$token" \
     '{name: $name, content: $content, precondition: {document: $token}}' >"$dir/v$version.json"
-  if ((large)); then
-    fleet_check
-  fi
   mention_xmins "$dir/v$version.before"
   counters="$(refs_counters)"
   read -r upd hot dead <<<"$counters"
@@ -611,9 +569,8 @@ measure() {
     forms_table="$(table_present refs_forms_owed)"
     owed_table="$(table_present reference_excerpt_owed)"
     freshness_table="$(table_present reference_excerpt_freshness)"
-    registration_table="$(table_present server_process_excerpts_owed_by_document)"
-    printf 'excerpt-writes: the %s schema holds (1) or lacks (0): refs_forms_owed %s, reference_excerpt_owed %s, reference_excerpt_freshness %s, server_process_excerpts_owed_by_document %s\n' \
-      "$side" "$forms_table" "$owed_table" "$freshness_table" "$registration_table"
+    printf 'excerpt-writes: the %s schema holds (1) or lacks (0): refs_forms_owed %s, reference_excerpt_owed %s, reference_excerpt_freshness %s\n' \
+      "$side" "$forms_table" "$owed_table" "$freshness_table"
   fi
   step "measure $side: create $document_name on $issue through the API as $person"
   document_text 1 >"$dir/v1.md"
