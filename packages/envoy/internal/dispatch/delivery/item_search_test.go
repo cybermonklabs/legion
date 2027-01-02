@@ -204,8 +204,8 @@ func TestAMovedIssueFindsEveryPullRequestThatNamesItsSubtreeByAnIndex(t *testing
 }
 
 // TestAMovedIssueReachesAPullRequestThatOnlyACommitNames moves an issue that nothing but a commit names. A pull request with an
-// item is found by its stored claims, and one without by its row in delivery_pull_requests. Without that row too, nothing stores
-// its claims, so it is judged at each read.
+// item is found by its stored claims, one without by its row in delivery_pull_requests, and one without that row too by the
+// issue of its head row.
 func TestAMovedIssueReachesAPullRequestThatOnlyACommitNames(t *testing.T) {
 	t.Parallel()
 	rig := newItemProtectionRig(t)
@@ -229,13 +229,13 @@ func TestAMovedIssueReachesAPullRequestThatOnlyACommitNames(t *testing.T) {
 	requireHidden("before the moves")
 	for _, move := range []struct {
 		name, write string
-		marks       []int
+		delivered   bool
 	}{
-		{"another parent", `update issues set parent_key = 'HIDE-2' where key = $1`, []int{withItem, without}},
-		{"another repository", `update issues set repo = 'acme/elsewhere' where key = $1`, []int{withItem}},
+		{"another parent", `update issues set parent_key = 'HIDE-2' where key = $1`, true},
+		{"another repository", `update issues set repo = 'acme/elsewhere' where key = $1`, false},
 	} {
 		claimMarkExec(t, rig.pool, `delete from pull_request_items where repo = $1 and number = $2`, gadgetsRepo, without)
-		if !slices.Contains(move.marks, without) {
+		if !move.delivered {
 			claimMarkExec(t, rig.pool, `delete from delivery_pull_requests where repo = $1 and number = $2`, gadgetsRepo, without)
 		}
 		claimMarkExec(t, rig.pool, `delete from pull_request_item_claim_marks`)
@@ -245,8 +245,8 @@ func TestAMovedIssueReachesAPullRequestThatOnlyACommitNames(t *testing.T) {
 			t.Fatal(err)
 		}
 		slices.Sort(marked)
-		if !slices.Equal(marked, move.marks) {
-			t.Errorf("%s of %s marks the pull requests %v, want %v", move.name, hiddenIssue, marked, move.marks)
+		if !slices.Equal(marked, []int{withItem, without}) {
+			t.Errorf("%s of %s marks the pull requests %v, want %v", move.name, hiddenIssue, marked, []int{withItem, without})
 		}
 		requireHidden("after " + move.name)
 		rig.settle(t)
