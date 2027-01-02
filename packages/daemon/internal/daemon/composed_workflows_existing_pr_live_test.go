@@ -76,9 +76,9 @@ func composedExistingPullRequest(t *testing.T) {
 	work := composedOutsideTask("work")
 	work["repository"] = existingContributorRepo
 	check := composedTaskAs("review", "reviewer", "work")
-	check["attests"] = []string{"work"}
+	check["repository"], check["attests"] = existingContributorRepo, []string{"work"}
 	owned := composedTaskAs(composedReviewOwner, "acceptance", "review")
-	owned["agent"], owned["attests"] = "owner", []string{"review"}
+	owned["repository"], owned["agent"], owned["attests"] = existingContributorRepo, "owner", []string{"review"}
 	contributorStatus, contributorAnswer := r.selectOwnerPlan("contributor-plan", fix.Key, f.document(fix.Key, "work", "review", composedReviewOwner), work, check, owned)
 
 	second := r.botPull("deps/y")
