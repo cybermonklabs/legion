@@ -122,12 +122,15 @@ func TestTheConversationReadGivesACommentAndAQuestionTheRevisionOfTheirWords(t *
 	for _, route := range wordsRoutes {
 		address := route.under(rig)
 		before := rig.wordsRevision(route.name, address)
+		if before != "1" {
+			t.Errorf("%s: a new %s answers words_revision %s, want 1: the page takes a higher one for words that were edited", route.name, route.kind, before)
+		}
 		if node := rig.treeNode(address); node.Revision != nil {
 			t.Errorf("%s: the %s answers revision %s, which a move of today's page would send", route.name, route.kind, *node.Revision)
 		}
 		apitest.WantStatus(t, route.name, rig.patchWords(route, address, route.edit("Other words.")), http.StatusOK)
-		if after := rig.wordsRevision(route.name, address); after == before {
-			t.Errorf("%s: the edit left words_revision at %s", route.name, before)
+		if after := rig.wordsRevision(route.name, address); after != "2" {
+			t.Errorf("%s: the edit took words_revision from %s to %s, want 2", route.name, before, after)
 		}
 	}
 
