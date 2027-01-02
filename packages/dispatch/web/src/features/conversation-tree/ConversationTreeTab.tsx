@@ -54,6 +54,7 @@ import { IN_ANSWER } from "./TreeAnswer";
 import { TreeBlankLine } from "./TreeBlankLine";
 import type { BulletAct, BulletItem } from "./TreeBulletMenu";
 import { TreeCrumbs } from "./TreeCrumbs";
+import { TreeDropLine } from "./TreeDropLine";
 import { TreeFoot } from "./TreeFoot";
 import { TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
@@ -86,7 +87,7 @@ import {
   wordsOf,
 } from "./tree-lines";
 import { moveItems } from "./tree-move-items";
-import { type MoveWay, movePlaces as placesOfMove } from "./tree-move-places";
+import { type MovePlaces, type MoveWay, movePlaces as placesOfMove } from "./tree-move-places";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { type Opening, openingBefore } from "./tree-node-acts";
 import { OptionEditsContext } from "./tree-option-context";
@@ -99,6 +100,7 @@ import { keepStanding } from "./tree-standing";
 import { treeThreadMarks } from "./tree-thread-read";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
+import { useBulletDrag } from "./useBulletDrag";
 import { useClosedIssueLines } from "./useClosedIssueLines";
 import { treeReadError } from "./useConversationTree";
 import { useFieldThroughMove } from "./useFieldThroughMove";
@@ -795,10 +797,10 @@ function ReadersTree({
   );
 
   const moveRow = useCallback(
-    (id: string, way: MoveWay) => {
+    (id: string, way: MoveWay | MovePlaces) => {
       const row = treeNow.current.rows.get(id);
       if (row === undefined) return;
-      const places = movePlaces(row, way);
+      const places = typeof way === "string" ? movePlaces(row, way) : way;
       if (typeof places === "string" && (way === "up" || way === "down")) return;
       if (!through.writing()) select(id, false);
       if (typeof places === "string") {
@@ -1162,7 +1164,14 @@ function ReadersTree({
 
   const pressed = useRef<{ readonly selected: string | null; readonly touch: boolean }>(undefined);
   const pressedRow = useRef<string | null>(null);
+  const drag = useBulletDrag({
+    ground: { issueKey, mayWrite, reader, tree, zoom },
+    items,
+    list,
+    moveRow,
+  });
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    drag.press(event);
     pressed.current = {
       selected: pressedRow.current === selected ? selected : null,
       touch: event.pointerType === "touch",
@@ -1196,6 +1205,7 @@ function ReadersTree({
     if (id == null) return;
     const bullet = target.closest("[data-tree-bullet]");
     if (bullet !== null) {
+      if (drag.dragged()) return;
       setSelected(id);
       if (menuRow === id) (isLineKey(id) ? lineHands : hands).closeMenu(id);
       else if (!isLineKey(id) || lineHands.menuItems(id).length > 0) setMenuRow(id);
@@ -1369,7 +1379,7 @@ function ReadersTree({
                       onClick={onClick}
                       onFocus={onFocus}
                       onPointerDown={onPointerDown}
-                      className="[overflow-anchor:none]"
+                      className="relative [overflow-anchor:none]"
                       ref={setList}
                       role="tree"
                     >
@@ -1449,6 +1459,7 @@ function ReadersTree({
                           );
                         })}
                       </KeptSelection>
+                      <TreeDropLine line={drag.line} />
                     </div>
                     {mayPostLast ? <TreeBlankLine depth={blankDepth} onWrite={writeLast} /> : null}
                     <TreeFoot issueKey={issueKey} read={read} ref={room} zoomed={level !== null} />
