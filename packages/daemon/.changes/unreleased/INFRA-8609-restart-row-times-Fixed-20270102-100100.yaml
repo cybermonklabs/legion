@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  After the launcher starts Claude Code or Codex again, each earlier message, thought and tool call has its own time. Before, a client got a time only for the messages whose writer the launcher knew, and had to give all other lines the time of one of them.
+  A line that the program sends without an ID, or that is one of a subagent, has no time.
+time: 2027-01-02T10:01:00Z
+custom:
+  Issue: INFRA-8609

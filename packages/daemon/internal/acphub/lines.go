@@ -208,6 +208,11 @@ func number(params json.RawMessage, line int64, at time.Time) ([]byte, error) {
 	return withMeta(params, numbered)
 }
 
+// Saved gives the params of a session/update the time at which the program saved what they say (legionacp.KeyAt).
+func Saved(params json.RawMessage, at time.Time) (json.RawMessage, error) {
+	return withMeta(params, metaOf(legionacp.KeyAt, at.UnixMilli()))
+}
+
 func withMeta(object json.RawMessage, ours acp.Meta) ([]byte, error) {
 	var held fields
 	if err := json.Unmarshal(object, &held); err != nil {

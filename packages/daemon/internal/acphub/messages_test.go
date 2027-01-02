@@ -193,7 +193,7 @@ func TestALineOfTheSavedConversationKeepsTheTimeThatTheProgramGivesIt(t *testing
 				session, legionacp.KeyAt, saved, kind)
 		}
 		r.hub.Update(sent("agent_message_chunk"))
-		r.hub.Again(sent("user_message_chunk"), acphub.Message{ID: "m-81", Actor: ana}, time.Time{})
+		r.hub.Again(sent("user_message_chunk"), acphub.Message{ID: "m-81", Actor: ana}, time.UnixMilli(saved).Add(-time.Minute))
 		r.hub.Open(session, acp.InitializeResponse{}, nil, legionacp.Sources{})
 		r.hub.Update(sent("agent_message_chunk"))
 		c, _ := r.join("watch")

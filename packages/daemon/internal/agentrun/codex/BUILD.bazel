@@ -30,6 +30,7 @@ go_test(
         "codex_test.go",
         "disk_test.go",
         "jobs_test.go",
+        "times_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":codex"],
