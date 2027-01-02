@@ -153,7 +153,11 @@ func (r *Relay) connect(ctx context.Context, retry *reconnect) error {
 		if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
 			r.broker.Drop(token)
 		}
-		return &UpgradeError{Status: response.StatusCode}
+		refused := &UpgradeError{Status: response.StatusCode}
+		if response.StatusCode == http.StatusUnauthorized && uncodedRefusal(response) {
+			refused.ProvedFor = r.url
+		}
+		return refused
 	}
 	if conn.Subprotocol() != subprotocol {
 		_ = conn.CloseNow()

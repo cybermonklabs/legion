@@ -6,13 +6,17 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -538,4 +542,97 @@ func TestATradeTheBrokerNeverAnswersEndsAtTwentySecondsOnTheRelaysClock(t *testi
 	l.none(t, "after the unanswered trade")
 	c.Advance(5 * time.Second)
 	receive(t, asked)
+}
+
+func proofOrigin(t *testing.T, proof string) string {
+	t.Helper()
+	parts := strings.Split(proof, ".")
+	if len(parts) != 3 {
+		t.Errorf("the DPoP proof has %d parts, want 3", len(parts))
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	var claims struct {
+		HTU string `json:"htu"`
+	}
+	if err == nil {
+		err = json.Unmarshal(payload, &claims)
+	}
+	htu, parseErr := url.Parse(claims.HTU)
+	if err != nil || parseErr != nil {
+		t.Errorf("the DPoP proof names no URL: %v %v", err, parseErr)
+		return ""
+	}
+	return htu.Scheme + "://" + htu.Host
+}
+
+func originListener(t *testing.T, refusal string, origins *atomic.Pointer[[]string]) (*httptest.Server, <-chan struct{}) {
+	t.Helper()
+	behind := relayServer(t, false, func(conn *websocket.Conn, _ *http.Request) { serveControls(conn) })
+	target, err := url.Parse(behind.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	refused := make(chan struct{}, 8)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if !slices.Contains(*origins.Load(), proofOrigin(t, req.Header.Get("DPoP"))) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, refusal)
+			refused <- struct{}{}
+			return
+		}
+		proxy.ServeHTTP(w, req)
+	}))
+	t.Cleanup(listener.Close)
+	return listener, refused
+}
+
+func TestAnUpgradeRefusedForItsProofNamesTheListenersOriginSettingsAndTheURLItProvedFor(t *testing.T) {
+	t.Parallel()
+	var origins atomic.Pointer[[]string]
+	elsewhere := []string{"https://listener.example", "https://listener-internal.example"}
+	origins.Store(&elsewhere)
+	listener, refused := originListener(t, `{"error":"unauthorized"}`, &origins)
+	r := newRelay(t, listener)
+	c := fakeClock(r)
+	runRelay(t, r)
+	receive(t, refused)
+	onlyArmed(t, c, "the wait after the upgrade refused for its proof", time.Second)
+	err := r.Publish(testReply, []byte("done"))
+	var upgrade *UpgradeError
+	if !errors.As(err, &upgrade) || upgrade.Status != http.StatusUnauthorized {
+		t.Fatalf("Publish after the refused upgrade = %v, want the upgrade refused with HTTP 401", err)
+	}
+	provedFor := listener.URL + "/v1/sessions/" + testSession + "/relay"
+	for _, want := range []string{"ENVOY_PUBLIC_URL", "ENVOY_PROOF_ORIGINS", provedFor, "must be " + listener.URL + ","} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refused upgrade's error %q does not name %q", err, want)
+		}
+	}
+	here := append(slices.Clone(elsewhere), listener.URL)
+	origins.Store(&here)
+	c.Advance(time.Second)
+	settle(t, c)
+}
+
+func TestAnUpgradeRefusedForATokenNoLongerActiveDoesNotBlameTheProof(t *testing.T) {
+	t.Parallel()
+	var origins atomic.Pointer[[]string]
+	origins.Store(&[]string{})
+	listener, refused := originListener(t, `{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"unauthorized"}`, &origins)
+	r := newRelay(t, listener)
+	c := fakeClock(r)
+	runRelay(t, r)
+	receive(t, refused)
+	onlyArmed(t, c, "the wait after the upgrade refused for its token", time.Second)
+	err := r.Publish(testReply, []byte("done"))
+	var upgrade *UpgradeError
+	if !errors.As(err, &upgrade) || upgrade.Status != http.StatusUnauthorized {
+		t.Fatalf("Publish after the refused upgrade = %v, want the upgrade refused with HTTP 401", err)
+	}
+	if text := err.Error(); strings.Contains(text, "ENVOY_PROOF_ORIGINS") || strings.Contains(text, "ENVOY_PUBLIC_URL") {
+		t.Fatalf("the error of an upgrade refused for a token no longer active names the proof settings: %q", text)
+	}
 }
