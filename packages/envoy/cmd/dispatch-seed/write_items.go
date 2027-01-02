@@ -248,11 +248,10 @@ func (r *seedRun) repeatAskEndings(ctx context.Context, tx pgx.Tx, ended []model
 		ids[index] = ask.ID
 	}
 	if _, err := tx.Exec(ctx, `
-		update asks a set answer = given.answer, resolution = given.resolution,
-			state = case when given.answer is not null then 'answered' when given.resolution is not null then 'resolved' else 'open' end
+		update asks a set state = case when given.answer is not null then 'answered' when given.resolution is not null then 'resolved' else 'open' end
 		from ask_answers given where given.ask_id = a.id and a.id = any($1::uuid[])
 	`, ids); err != nil {
-		return fmt.Errorf("repeat the answers in the asks' rows: %w", err)
+		return fmt.Errorf("repeat the states in the asks' rows: %w", err)
 	}
 	return nil
 }

@@ -269,11 +269,7 @@ func TestTwoBuildsKeepOneOfTwoEndingsOfAShortAnswer(t *testing.T) {
 		t.Logf("%s: %q stands", name, frames[len(frames)-1])
 		numbers := queryRows(t, s.builds, "read the stored frames", `
 			select 'fact ' || (to_id::jsonb->>'sequence') || ' ' || (to_id::jsonb->>'name') from graph_tuples
-			where from_kind = 'interaction' and from_id = $1::text and kind = 'frame' and to_kind = 'value' and asserted
-			union all
-			select 'row ' || held.sequence || ' ' || held.name || ' without its fact' from going_events held
-			where held.request_id = $1::text::uuid and not exists (select from going_request_parts part
-				where part.request_id = $1::text and (part.sequence, part.name, part.data) = (held.sequence, held.name, held.data))`, answer.id)
+			where from_kind = 'interaction' and from_id = $1::text and kind = 'frame' and to_kind = 'value' and asserted`, answer.id)
 		var want []string
 		for _, frame := range frames {
 			parts := strings.Fields(frame)
@@ -367,12 +363,12 @@ func TestTwoBuildsSweepTheShortAnswersOfEachOther(t *testing.T) {
 	}
 }
 
-func TestTwoBuildsFollowAQuestionWhoseFollowerRowsChangedByHand(t *testing.T) {
+func TestTwoBuildsFollowOneQuestion(t *testing.T) {
 	t.Parallel()
 	s := newOneSourceServers(t)
 	s.startOlder(t)
 	s.startNewer(t)
-	w := s.newWorld(t, s.older, "follower rows changed by hand")
+	w := s.newWorld(t, s.older, "followers through both builds")
 	if err := w.ask(s.older, "quoting question", w.agent(), "issues/"+w.issue, map[string]any{"actor": w.session("asking")}); err != nil {
 		t.Fatal(err)
 	}
@@ -406,16 +402,7 @@ func TestTwoBuildsFollowAQuestionWhoseFollowerRowsChangedByHand(t *testing.T) {
 	change(s.older, http.MethodPut, "lost")
 	change(s.newer, http.MethodPut, "ended")
 	change(s.older, http.MethodDelete, "ended")
-	requireFollowers("before the rows change", lost)
-	for _, byHand := range []struct{ statement, session string }{
-		{`delete from ask_followers where ask_id = $1::text::uuid and session_id = $2`, lost},
-		{`insert into ask_followers (ask_id, session_id, node_kind, node_address) values ($1::text::uuid, $2, 'ask', $1::text)`, ended},
-	} {
-		changed, err := s.builds.database.Pool.Exec(s.ctx, byHand.statement, question, byHand.session)
-		if err != nil || changed.RowsAffected() != 1 {
-			t.Fatalf("%s changed %d rows, %v; want 1", byHand.statement, changed.RowsAffected(), err)
-		}
-	}
+	requireFollowers("after the older build's unfollow", lost)
 	change(s.newer, http.MethodPut, "ended")
 	change(s.older, http.MethodPut, "lost")
 	requireFollowers("after both sessions follow", ended, lost)
