@@ -66,7 +66,7 @@ async function preloadLists(
       /import\('\.\/([\w-]+)\.js'\),\s*true\s*\?\s*(?:__vite__mapDeps\(\[([\d,]*)\]\)|\[\])/g
     )) {
       const list = places ? places.split(",").map((place) => names[Number(place)] ?? "") : [];
-      lists[`${chunk.name} opens ${target}`] = list.toSorted();
+      lists[`${chunk.name} opens ${target}`] = list.sort();
     }
   }
   return lists;
