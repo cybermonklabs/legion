@@ -1034,9 +1034,10 @@ takes() {
   esac
 }
 with_role() {
-  jq -c --arg role "$1" --arg program "$program" --arg acp "$(setting '^acp_roles$')" --arg files "$(setting program)" --arg file "${2:-}" '
+  # acp_roles takes only the roles of Legion. A role of the project runs as the role of its type does.
+  jq -c --arg role "$1" --arg program "$program" --arg acp "$(setting '^acp_roles$')" --arg files "$(setting program)" --arg file "${2:-}" --argjson legion "$(jq -nc '$ARGS.positional' --args architect controller "${workers[@]}")" '
     .worker_backends[$role] = $program
-    | if $acp == "" then . else .acp_roles = ((.acp_roles // []) + [$role] | unique) end
+    | if $acp == "" or ($role | IN($legion[]) | not) then . else .acp_roles = ((.acp_roles // []) + [$role] | unique) end
     | if $file == "with" then .[$files][$program] = "@PROGRAM_FILE@" elif $file == "without" then del(.[$files][$program]) else . end' <<<"$config"
 }
 
