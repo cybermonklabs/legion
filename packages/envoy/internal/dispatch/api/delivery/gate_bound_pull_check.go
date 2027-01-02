@@ -60,6 +60,14 @@ func (g *GateReader) returnBoundPullChecks(ctx context.Context, issue string) (h
 	}
 	for _, c := range checks {
 		for _, slot := range w.Tasks {
+			if resumed := c.resumableCheck(w, slot.Key); resumed != nil {
+				moved, err := g.resumeBoundPullCheck(ctx, issue, c, w.Plan, resumed)
+				if err != nil {
+					return held, err
+				}
+				held = held || moved
+				continue
+			}
 			attempt, from := c.selectedCheck(w, slot.Key)
 			if attempt == nil {
 				continue
@@ -146,37 +154,81 @@ func (g *GateReader) ordinaryBoundPullCheck(ctx context.Context, c boundPullChec
 	return answer.DecidesBaseMergesOnly(), !answer.DecidesBaseMergesOnly(), nil
 }
 
-func (g *GateReader) staleBoundPullCheck(ctx context.Context, issue string, c boundPullCheck, plan *workflowstore.Plan,
-	prior *workflowstore.TaskAttempt, priorHead string) (moved bool, err error) {
-	tx, err := g.S.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+func (c boundPullCheck) resumableCheck(w *workflowstore.TaskWorkflow, key string) *workflowstore.TaskAttempt {
+	pull := w.Pull(c.pull.Repository, c.pull.Number)
+	if pull == nil || pull.State != "open" || pull.Head != c.head || !commitid.Valid(c.head) ||
+		pull.RepositoryID != c.pull.RepositoryID || pull.PullID != c.pull.PullID {
+		return nil
+	}
+	return w.ResumablePushStalePullCheck(key, pull)
+}
+
+func (g *GateReader) beginBoundPullCheck(ctx context.Context, issue string, c boundPullCheck) (pgx.Tx, error) {
+	return g.S.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := delivery.LockPullRequestHeadWrites(ctx, tx, []report.ResultPullRequest{c.pull}); err != nil {
 			return err
 		}
 		return store.LockOwners(ctx, tx, store.IssueOwner(issue))
 	})
+}
+
+func (g *GateReader) rereadBoundPullCheck(ctx context.Context, tx pgx.Tx, issue string, c boundPullCheck,
+	plan *workflowstore.Plan) (w *workflowstore.TaskWorkflow, moved bool, err error) {
+	stored, err := scanBoundPullCheck(tx.QueryRow(ctx, boundPullChecks+` and h.repo = $2 and h.number = $3`, issue, c.pull.Repository, c.pull.Number))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, true, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if stored != c {
+		return nil, true, nil
+	}
+	w, err = workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+	if err != nil || !w.Open || !w.Plan.TaskForm() {
+		return nil, false, err
+	}
+	if !workflowstore.SameSelectedTaskPlan(w.Plan, plan) {
+		return nil, true, nil
+	}
+	return w, false, nil
+}
+
+func (g *GateReader) resumeBoundPullCheck(ctx context.Context, issue string, c boundPullCheck, plan *workflowstore.Plan,
+	prior *workflowstore.TaskAttempt) (moved bool, err error) {
+	tx, err := g.beginBoundPullCheck(ctx, issue, c)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	stored, err := scanBoundPullCheck(tx.QueryRow(ctx, boundPullChecks+` and h.repo = $2 and h.number = $3`, issue, c.pull.Repository, c.pull.Number))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return true, nil
+	w, moved, err := g.rereadBoundPullCheck(ctx, tx, issue, c, plan)
+	if w == nil || err != nil {
+		return moved, err
 	}
+	current := c.resumableCheck(w, prior.TaskKey)
+	if current == nil || current.ID != prior.ID || current.Report.ID != prior.Report.ID {
+		return current != nil, nil
+	}
+	stale := workflowstore.EncodeStalePullCheckSerial(current.CheckSerial, workflowstore.PullCheckStaleOrdinaryHead)
+	tag, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = 'pass', check_serial = nullif($4, 0)
+		where issue_key = $1 and id = $2::uuid and run_id = $3::uuid and task_decision = 'stale' and check_serial = $5`,
+		issue, current.Report.ID, current.ID, current.CheckSerial, stale)
+	if err != nil || tag.RowsAffected() != 1 {
+		return false, err
+	}
+	return false, g.publishTaskCarry(ctx, tx, w, current.Task)
+}
+
+func (g *GateReader) staleBoundPullCheck(ctx context.Context, issue string, c boundPullCheck, plan *workflowstore.Plan,
+	prior *workflowstore.TaskAttempt, priorHead string) (moved bool, err error) {
+	tx, err := g.beginBoundPullCheck(ctx, issue, c)
 	if err != nil {
 		return false, err
 	}
-	if stored != c {
-		return true, nil
-	}
-	w, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
-	if err != nil {
-		return false, err
-	}
-	if !w.Open || !w.Plan.TaskForm() {
-		return false, nil
-	}
-	if !workflowstore.SameSelectedTaskPlan(w.Plan, plan) {
-		return true, nil
+	defer tx.Rollback(ctx)
+	w, moved, err := g.rereadBoundPullCheck(ctx, tx, issue, c, plan)
+	if w == nil || err != nil {
+		return moved, err
 	}
 	current, from := c.selectedCheck(w, prior.TaskKey)
 	if current == nil {

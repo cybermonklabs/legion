@@ -573,6 +573,22 @@ func (w *TaskWorkflow) staleBoundPullCheck(a *TaskAttempt) bool {
 	return w.stalePullCheckReason(a) != "" || w.reportedPullCheckPlacement(a) != nil
 }
 
+// ResumablePushStalePullCheck returns the result attempt of the slot whose bound pull check an
+// ordinary push made stale, once the open pull's head is again the commit that check decided.
+func (w *TaskWorkflow) ResumablePushStalePullCheck(key string, pull *TaskPull) *TaskAttempt {
+	a := w.TaskResultAttempt(w.Slot(key))
+	if a == nil || a.Delivered || a.Report == nil || w.byAttempt[a.ID].decision != report.TaskStale ||
+		w.stalePullCheckReason(a) != PullCheckStaleOrdinaryHead || pull == nil || pull.State != "open" {
+		return nil
+	}
+	p := w.boundPullCheckPlacement(a)
+	if p == nil || p.PullRequest != pull.Number || !strings.EqualFold(p.Repository, pull.Repository) ||
+		p.RepositoryID != pull.RepositoryID || p.PullID != pull.PullID || pull.Head != checkedCommit(a) {
+		return nil
+	}
+	return a
+}
+
 func (w *TaskWorkflow) resumableClosedPullCheck(a *TaskAttempt) *TaskPull {
 	if !a.Current || w.stalePullCheckReason(a) != PullCheckStaleClosed || !w.testingInputsMatchPlan(a) {
 		return nil
