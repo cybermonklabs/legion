@@ -189,7 +189,7 @@ test.each(UNSENT_V1_PROJECT_WRITES)(
 
 test("a message write at its old address names the command that sends it at /api/v2", () => {
   for (const [method, path, commands] of [
-    ["POST", "/api/v1/issues/CORE-1/messages", ["message", "issue-update"]],
+    ["POST", "/api/v1/issues/CORE-1/messages", ["message"]],
     ["POST", "/api/v1/agents/session-1/messages", ["send-to-agent"]],
     ["PATCH", "/api/v1/messages/m-1", ["edit-message"]],
     ["DELETE", "/api/v1/messages/m-1", ["delete-message"]],

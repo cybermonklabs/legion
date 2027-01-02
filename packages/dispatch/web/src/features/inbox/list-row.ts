@@ -5,7 +5,6 @@ import type {
   AskUrgency,
   InboxRow,
   InboxThreadKind,
-  InboxThreadType,
   MyAnswerRow,
   MyReplyRow,
   OpenAskOwner,
@@ -22,6 +21,7 @@ import {
   commentInDocument,
   type DispatchReferenceRoute,
   documentAddress,
+  type InboxRowType,
 } from "../refs/routes";
 import { isDecisionAsk } from "./ask-decision";
 import { askIssueKey } from "./ask-name";
@@ -135,7 +135,7 @@ export function answeredWaitingOn(answered: AnsweredAsk): string | null {
   return person === undefined || person === "" ? null : person;
 }
 
-export function rowType(row: InboxListRow): InboxThreadType {
+export function rowType(row: InboxListRow): InboxRowType {
   if (row.kind === "thread") return threadType(row.thread);
   if (row.kind === "answered") {
     const { thread } = row.answered;
@@ -149,11 +149,10 @@ export function rowType(row: InboxListRow): InboxThreadType {
   return row.ask.kind === "approval" ? "approval" : "question";
 }
 
-export function threadType(thread: MyReplyRow): InboxThreadType {
+export function threadType(thread: MyReplyRow): InboxRowType {
   const row = inboxThreadRow(thread);
   if (row.kind === "agent") return "agent";
   if (row.kind === "ask") return row.ask_type ?? "question";
-  if (row.kind === "message") return "message";
   return thread.check_in === undefined ? "comment" : "check-in";
 }
 

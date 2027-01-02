@@ -235,6 +235,8 @@ func (r *workerTakeoverRig) fillPending(row workerTakeover) bool {
 		return r.sqlBool(`select not done from text_tree_rebuild where version = $1`, pmdoc.DisplayTreeVersion)
 	case "key_fills":
 		return !r.sqlBool(row.doneSQL)
+	case "document_block_text_compaction":
+		return r.sqlBool(`select whole_due_at is null from document_block_text_compaction`)
 	}
 	return r.sqlBool("select not done from " + row.fill)
 }
@@ -444,6 +446,7 @@ func (r *workerTakeoverRig) seed(a *dispatchProcess) {
 	r.exec(tx, `insert into check_states_owed (issue_key) values ('TAKE-1')`)
 	r.exec(tx, `insert into text_tree_rebuild (version, through, done) values ($1, now(), false)
 		on conflict (version) do update set through = excluded.through, done = false`, pmdoc.DisplayTreeVersion)
+	seedPastBlockText(func(query string, args ...any) { r.exec(tx, query, args...) }, "TAKE-1")
 	if err := tx.Commit(testwait.Context(t)); err != nil {
 		t.Fatalf("commit the fill seeds: %v", err)
 	}

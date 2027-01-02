@@ -44,7 +44,7 @@ var (
 	AskDetailsStage     = slices.Concat(ReadStage{"openedEventIDsStatement", "asks.Rewordings"}, askCountsStage)
 	AskThreadStage      = ReadStage{"inboxsql.AskReplyChains", "asks.Edits", "asks.Followers", "asks.Reaches"}
 	AnsweredThreadStage = slices.Concat(AskThreadStage, ReadStage{"asks.Answers"})
-	ReadReplySides      = ReadStage{"scopedCommentSideTablesQuery", "failedAttemptTimesSQL(target)", "refs.ReplyBlocksStatement(ask)", "refs.ReplyBlocksStatement(comment)"}
+	ReadReplySides      = ReadStage{"scopedCommentSideTablesQuery", "failedAttemptTimesSQL", "refs.ReplyBlocksStatement(ask)", "refs.ReplyBlocksStatement(comment)"}
 )
 
 func V2InboxStages(filter string) []ReadStage {

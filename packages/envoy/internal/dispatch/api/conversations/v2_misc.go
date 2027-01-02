@@ -69,7 +69,7 @@ func (s *Server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		items, err = sessionanswers.List(r.Context(), s.Deps.Store.Pool, viewer, session, from, query.CommandOutcomes)
+		items, err = sessionanswers.List(r.Context(), s.Deps.Store.Pool, viewer, session, from, query.CommandOutcomes, true)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
