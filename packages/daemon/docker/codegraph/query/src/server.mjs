@@ -677,10 +677,17 @@ export function createService(settings, deps = {}) {
 
   const boundMs = (id) => 2 * fullBuildTime(id).ms;
 
-  // Whether commit was seen as the default branch's head no more than two full build times ago.
-  function withinBound(id, commit) {
-    const seen = store.defaultHeads(id).find((h) => h.commit === commit);
-    return seen !== undefined && now() - seen.seenAt <= boundMs(id);
+  // A request's cutoff for the default branch: the head sightings and the bound as they stand when the request has read
+  // the head, and the request's start time. The request decides its ancestor by this alone, so a build recorded or time
+  // passed while it fetches the head and searches the ancestors changes nothing for it.
+  function cutoffAt(id, startedAt) {
+    return { heads: store.defaultHeads(id), boundMs: boundMs(id), at: startedAt };
+  }
+
+  // Whether commit was seen as the default branch's head no more than two full build times before the request started.
+  function withinBound(cutoff, commit) {
+    const seen = cutoff.heads.find((h) => h.commit === commit);
+    return seen !== undefined && cutoff.at - seen.seenAt <= cutoff.boundMs;
   }
 
   function etaSeconds(prep) {
@@ -746,6 +753,8 @@ export function createService(settings, deps = {}) {
     }
     const requested = checked.commit;
     if (checked.refKind === "default") noteDefault(id, requested);
+    // The default branch's cutoff, fixed now for the whole request (R35).
+    const cutoff = checked.refKind === "default" ? cutoffAt(id, started) : null;
     const resolveStarted = now();
     let reason; // why the request has no answer yet beyond the head's preparation, for the log
     // A tree whose base generation is withdrawn before or after its run answers nothing: it is removed and the request
@@ -768,8 +777,9 @@ export function createService(settings, deps = {}) {
         const prepared = await prepare(info, requested, token, checked.refKind);
         if (store.readReady(id, requested)) commit = requested;
         // While its head is prepared, the default branch answers from the newest ready ancestor of its head when that
-        // ancestor was seen as its head no more than two full build times ago (spec v45 R35). Another branch's head, a
-        // pull request head and a commit answer only at the head.
+        // ancestor was seen as its head no more than two full build times before the request (spec v45 R35), by the
+        // cutoff taken when the request read the head. Another branch's head, a pull request head and a commit answer
+        // only at the head.
         else if (checked.refKind === "default" && (prepared.ok || prepared.status === 500)) {
           commit = await trees.newestReadyAncestor(
             id,
@@ -777,7 +787,7 @@ export function createService(settings, deps = {}) {
             store.listReady(id).map((r) => r.commit)
           );
           // Eviction may remove it during or after the search: the check after the marks read below sees that.
-          if (commit && checked.refKind === "default" && !withinBound(id, commit)) {
+          if (commit && cutoff && !withinBound(cutoff, commit)) {
             commit = null;
             reason ??= "ancestor-outside-bound";
           }

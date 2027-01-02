@@ -49,7 +49,14 @@ export async function sharedGitHub() {
   return { up, gh, close: () => gh.close() };
 }
 
-export async function quickService({ settings: extra = {}, gcs: withGcs = false, shared } = {}) {
+// gateGit: the service's git runs through a wrapper that, while gitGate.armed exists, makes each rev-list (the ancestor
+// search) write gitGate.waiting and wait for gitGate.go, so a test can act during a request's preparation.
+export async function quickService({
+  settings: extra = {},
+  gcs: withGcs = false,
+  shared,
+  gateGit = false,
+} = {}) {
   const own = shared ? null : await sharedGitHub();
   const { up, gh } = shared ?? own;
   const kube = await fakeKube();
@@ -68,6 +75,18 @@ export async function quickService({ settings: extra = {}, gcs: withGcs = false,
     `#!/bin/sh\nif [ -e '${gate.armed}' ]; then : > '${gate.waiting}'; while [ ! -e '${gate.go}' ]; do sleep 0.05; done; fi\ncat .codegraph/codegraph.db\n`,
     { mode: 0o755 }
   );
+  const gitGate = {
+    armed: path.join(gateDir, "git-armed"),
+    waiting: path.join(gateDir, "git-waiting"),
+    go: path.join(gateDir, "git-go"),
+  };
+  const gitWrapper = path.join(gateDir, "git");
+  if (gateGit)
+    fs.writeFileSync(
+      gitWrapper,
+      `#!/bin/sh\nif [ -e '${gitGate.armed}' ]; then case " $* " in *" rev-list "*) : > '${gitGate.waiting}'; while [ ! -e '${gitGate.go}' ]; do sleep 0.05; done ;; esac; fi\nexec git "$@"\n`,
+      { mode: 0o755 }
+    );
   const gcs = withGcs ? await fakeGcs({ token: "gcs-token" }) : null;
   const metadata = withGcs ? await fakeMetadata("gcs-token") : null;
   const clock = { offset: 0 };
@@ -79,6 +98,7 @@ export async function quickService({ settings: extra = {}, gcs: withGcs = false,
     port: 0,
     dataRoot: tmpdir("cgq-data."),
     gitBase: gh.base,
+    ...(gateGit ? { gitBinary: gitWrapper } : {}),
     engineRoot: STOCK_ROOT,
     cli,
     buckets: withGcs ? BUCKETS : [],
@@ -219,6 +239,7 @@ export async function quickService({ settings: extra = {}, gcs: withGcs = false,
     logs,
     lines,
     gate,
+    gitGate,
     ask,
     until,
     job,
