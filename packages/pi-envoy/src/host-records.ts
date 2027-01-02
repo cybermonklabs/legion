@@ -40,7 +40,7 @@ import {
 } from "@legion/pi-shared/dispatch-user-turn";
 import { LoopSlice } from "@legion/pi-shared/loop-slice";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
-import { storedFacts, storedTag, stringField } from "@legion/pi-shared/read-once";
+import { STORED_SOURCE, storedFacts, storedTag, stringField } from "@legion/pi-shared/read-once";
 import { confirmSessionSave } from "@legion/pi-shared/subagent-session";
 import { COMMAND_RECEIPT_ENTRY } from "./dispatch-command-receipts";
 import {
@@ -138,31 +138,33 @@ function entryTime(entry: unknown): number | undefined {
   return Number.isNaN(at) ? undefined : at;
 }
 
-function readCardIdentity(sessionId: string, card: object): HandledIdentity | undefined {
-  if (stringField(card, "customType") !== ENVOY_MESSAGE) return undefined;
-  const { details } = storedFacts(card);
-  const kept = HandledIdentitySchema.safeParse(details?.envoyIdentity);
-  if (kept.success) return kept.data;
-  if (details?.localNotice !== undefined) return undefined;
-  const content: unknown = "content" in card ? card.content : undefined;
-  const printed = identityFromCard({ sessionId, journalId: sessionId }, cardText(content));
+export function storedCardIdentity(
+  sessionId: string,
+  details: unknown,
+  content: () => unknown
+): HandledIdentity | undefined {
+  const kept = HandledIdentitySchema.safeParse(field(details, "envoyIdentity"));
+  if (kept.success) return { ...kept.data, sessionId };
+  if (field(details, "localNotice") !== undefined) return undefined;
+  const printed = identityFromCard({ sessionId, journalId: sessionId }, cardText(content()));
   if (printed === undefined) return undefined;
-  const dedupeKey = stringField(details, "dedupe_key");
-  return legacyCardIdentity(printed, dedupeKey);
+  return legacyCardIdentity(printed, stringField(details, "dedupe_key"));
 }
 
 const knownCardIdentities = new WeakMap<object, HandledIdentity | null>();
 
-/**
- * A stored card's identity, read from its entry once per process (pi-shared's read-once rule):
- * each walk of a long session asks again, and a card without a kept identity is a whole TOON
- * document to decode. The session only names the identity's `sessionId`, which each answer sets.
- */
 export function cardIdentity(sessionId: string, card: object): HandledIdentity | undefined {
-  let identity = knownCardIdentities.get(card);
+  const source: unknown = Reflect.get(card, STORED_SOURCE);
+  const stored = typeof source === "object" && source !== null ? source : card;
+  let identity = knownCardIdentities.get(stored);
   if (identity === undefined) {
-    identity = readCardIdentity(sessionId, card) ?? null;
-    knownCardIdentities.set(card, identity);
+    identity =
+      (stringField(stored, "customType") === ENVOY_MESSAGE
+        ? storedCardIdentity(sessionId, storedFacts(stored).details, () =>
+            Reflect.get(stored, "content")
+          )
+        : undefined) ?? null;
+    knownCardIdentities.set(stored, identity);
   }
   return identity === null ? undefined : { ...identity, sessionId };
 }

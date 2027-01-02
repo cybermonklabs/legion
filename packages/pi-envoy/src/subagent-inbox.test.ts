@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
+import { renderInbound } from "@legion/envoy-client/delivery";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import { identityFromCard } from "@legion/envoy-client/host/legacy-takeover";
+import { LOOP_SLICE_MS } from "@legion/pi-shared/loop-slice";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
-import { encode } from "@toon-format/toon";
 import { onPassClock, settle } from "../test/extension-harness";
 import { ChildRefusedError, childRefusalOf } from "./ended-subagent-mail";
 import { SubagentInbox } from "./subagent-inbox";
@@ -224,13 +225,20 @@ for (const [host, sends] of [
   });
 }
 
-function storedLine(fields: Record<string, unknown>, reads: Map<string, number>, name: string) {
+function storedLine(
+  fields: Record<string, unknown>,
+  reads: Map<string, number>,
+  name: string,
+  firstRead: () => void = () => undefined
+) {
   const entry = { type: "custom_message", customType: "envoy-message" };
   for (const [field, value] of Object.entries(fields)) {
     Object.defineProperty(entry, field, {
       enumerable: true,
       get: () => {
-        reads.set(`${name}.${field}`, (reads.get(`${name}.${field}`) ?? 0) + 1);
+        const read = `${name}.${field}`;
+        if (!reads.has(read)) firstRead();
+        reads.set(read, (reads.get(read) ?? 0) + 1);
         return value;
       },
     });
@@ -238,8 +246,47 @@ function storedLine(fields: Record<string, unknown>, reads: Map<string, number>,
   return entry;
 }
 
+function olderCard(eventId: string, words: string): string {
+  const raw = JSON.stringify({
+    event_id: eventId,
+    source: "agent",
+    source_session: "ses_peer",
+    topic: `notifications.agent.${identity.sessionId}`,
+    payload: words,
+  });
+  const { content } = renderInbound(
+    raw,
+    identity.sessionId,
+    `notifications.agent.${identity.sessionId}`
+  );
+  if (typeof content !== "string") throw new Error("an older card is text");
+  return content;
+}
+
+function currentLine(eventId: string, reads: Map<string, number>, firstRead?: () => void) {
+  const given = { ...identity, eventId, publicationDigest: eventId, wordsDigest: eventId };
+  return storedLine(
+    {
+      content: `envoy:\n  message: ${eventId}`,
+      details: { subagentDelivery: `stream:${eventId}`, subagentIdentity: given },
+    },
+    reads,
+    eventId,
+    firstRead
+  );
+}
+
+const spendSlice = () => Bun.sleepSync(LOOP_SLICE_MS + 10);
+
+const mail = (eventId: string) => ({
+  ...identity,
+  eventId,
+  publicationDigest: eventId,
+  wordsDigest: eventId,
+});
+
 test("a subagent reads each stored line once per process, however many mails it takes", async () => {
-  const older = encode({ envoy: { id: "mail-old", from: "ses_peer", message: "are you there?" } });
+  const older = olderCard("mail-old", "are you there?");
   const again = identityFromCard(
     { sessionId: identity.sessionId, journalId: identity.sessionId },
     older
@@ -249,28 +296,77 @@ test("a subagent reads each stored line once per process, however many mails it 
   const host = fixture(async () => undefined);
   host.entries.push(
     storedLine({ content: older, details: { subagentDelivery: "stream:1" } }, reads, "older"),
-    storedLine(
-      {
-        content: "envoy:\n  message: later",
-        details: {
-          subagentDelivery: "stream:2",
-          subagentIdentity: { ...identity, eventId: "mail-later", wordsDigest: "words-later" },
-        },
-      },
-      reads,
-      "later"
-    )
+    currentLine("mail-later", reads)
   );
 
   await host.inbox.deliver(again, "are you there?");
   const first = new Map(reads);
-  for (const eventId of ["mail-b", "mail-c"]) {
-    const next = { ...identity, eventId, publicationDigest: eventId, wordsDigest: eventId };
-    await host.inbox.deliver(next, eventId);
-  }
+  for (const eventId of ["mail-b", "mail-c"]) await host.inbox.deliver(mail(eventId), eventId);
 
   expect(host.sent).toEqual([`are you there?\n${MAY_BE_A_REPEAT}`, "mail-b", "mail-c"]);
-  expect(first.get("later.details")).toBe(1);
+  expect(first).toEqual(
+    new Map([
+      ["older.details", 1],
+      ["older.content", 1],
+      ["mail-later.details", 1],
+    ])
+  );
   expect(reads).toEqual(first);
   await host.inbox.close();
+});
+
+test("mail reaches a subagent in the order it came while the first reads a long conversation", async () => {
+  const reads = new Map<string, number>();
+  const host = fixture(async () => undefined);
+  host.entries.push(currentLine("slow", reads, spendSlice), currentLine("next", reads));
+
+  const first = host.inbox.deliver(mail("mail-a"), "mail-a");
+  const second = host.inbox.deliver(mail("mail-b"), "mail-b");
+  await Promise.all([first, second]);
+
+  expect(host.sent).toEqual(["mail-a", "mail-b"]);
+  await host.inbox.close();
+});
+
+test("a closed subagent reads no more of its conversation", async () => {
+  const reads = new Map<string, number>();
+  const host = fixture(async () => undefined);
+  host.entries.push(
+    currentLine("slow", reads, spendSlice),
+    ...["one", "two", "three"].map((eventId) => currentLine(eventId, reads))
+  );
+
+  const delivery = host.inbox.deliver(mail("mail-a"), "mail-a").catch((error: unknown) => error);
+  await host.inbox.close();
+  const turn = Promise.withResolvers<void>();
+  setTimeout(turn.resolve, 0);
+  await turn.promise;
+
+  expect(await delivery).toBeInstanceOf(Error);
+  expect(["one", "two", "three"].filter((eventId) => reads.has(`${eventId}.details`))).toEqual([]);
+  expect(host.sent).toEqual([]);
+});
+
+test("the subagents of a session read their conversations one after another", async () => {
+  const order: string[] = [];
+  const reads = new Map<string, number>();
+  const lines = (name: string, count: number, firstRead?: () => void) =>
+    Array.from({ length: count }, (_, index) =>
+      currentLine(`${name}-${index}`, reads, () => {
+        if (index === 0) firstRead?.();
+        order.push(`${name}-${index}`);
+      })
+    );
+  const first = fixture(async () => undefined);
+  const second = fixture(async () => undefined);
+  first.entries.push(...lines("first", 3, spendSlice));
+  second.entries.push(...lines("second", 3));
+
+  await Promise.all([
+    first.inbox.deliver(mail("mail-a"), "mail-a"),
+    second.inbox.deliver(mail("mail-b"), "mail-b"),
+  ]);
+
+  expect(order).toEqual(["first-0", "first-1", "first-2", "second-0", "second-1", "second-2"]);
+  await Promise.all([first.inbox.close(), second.inbox.close()]);
 });
