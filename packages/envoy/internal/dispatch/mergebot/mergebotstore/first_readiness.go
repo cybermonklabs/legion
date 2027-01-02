@@ -73,7 +73,9 @@ func (s *Store) FirstReadiness(ctx context.Context, repo string, numbers []int) 
 	return answer, err
 }
 
+// ActiveStagingsAt answers repo's stagings in flight at at, each with the members it held then: a
+// staging whose build, recorded after at, left members out holds the members it started with.
 func (s *Store) ActiveStagingsAt(ctx context.Context, repo string, at time.Time) ([]mergebot.Staging, error) {
-	return s.stagingList(ctx, stagingHistorySelect+`where s.repo=$1 and s.started_at <= $2
+	return s.stagingList(ctx, activeStagingSelect+`where s.repo=$1 and s.started_at <= $2
 		and (s.ended_at is null or s.ended_at > $2) order by s.started_at,s.id`, repo, at)
 }

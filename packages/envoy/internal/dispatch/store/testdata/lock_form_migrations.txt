@@ -87,3 +87,5 @@
 20270101230813_drop_event_delivery_rollout.up.sql
 20270102002800_comment_act_tables.up.sql
 20270102040756_search_write_tables_closed.up.sql
+20270102102640_merge_bot_stagings_build_history.up.sql
+20270102102641_merge_bot_staging_left_conflict_files.up.sql

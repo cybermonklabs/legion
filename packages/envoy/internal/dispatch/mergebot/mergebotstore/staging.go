@@ -25,10 +25,11 @@ var runVerdicts = []mergebot.StagingVerdict{mergebot.StagingPassed, mergebot.Sta
 
 // Every read returns the database clock in the statement that reads its state.
 // Pushes and cancellation counts are read in the same snapshot as their parent.
-const stagingSelectPrefix = `select now(), s.repo, s.id, s.group_id,
- coalesce(s.half_of, '00000000-0000-0000-0000-000000000000'::uuid), s.base_sha, s.members,
+const stagingSelectHead = `select now(), s.repo, s.id, s.group_id,
+ coalesce(s.half_of, '00000000-0000-0000-0000-000000000000'::uuid), s.base_sha, `
+const stagingSelectColumns = `
  coalesce(s.sha,''), coalesce(s.tree,''), s.commits, s.retried,
- coalesce(s.verdict,''), s.halves, s.started_at, coalesce(s.started_mode,''), s.ended_at, coalesce(s.ended_mode,''), ` + stagingPassedAtSQL + `, s.tested_at, s.refs_deleted_at, s.consumed_halves, s.tester,
+ coalesce(s.verdict,''), s.halves, s.started_at, coalesce(s.started_mode,''), s.ended_at, coalesce(s.ended_mode,''), ` + stagingPassedAtSQL + `, s.tested_at, s.refs_deleted_at, s.consumed_halves, s.tester, s.built_at,
  coalesce((select jsonb_agg(jsonb_build_object('N',p.n,'Ref',p.ref,'Reason',p.reason,
  'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'BuildReadAt',p.build_read_at,'Run',coalesce(p.run,0),'HasRetry',p.retry <> '[]'::jsonb,'TimedOut',p.timed_out,
  'Cancelled',(select jsonb_agg(c.work order by c.work) from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n),
@@ -40,16 +41,23 @@ const stagingSelectSuffix = `) order by p.n)
  (select work,count(*) as n from merge_bot_staging_cancels where repo=s.repo and staging=s.id group by work)c),'{}'::jsonb)
  from merge_bot_stagings s `
 
+const stagingSelectPrefix = stagingSelectHead + `s.members,` + stagingSelectColumns
+
 const stagingSelect = stagingSelectPrefix + stagingSelectSuffix
+
+const stagingHistoryPushes = `,'Retry',p.retry,'BaseRuns',coalesce(
+ (select c.base_runs from merge_bot_run_causes c where c.repo=p.repo and c.run=p.run and c.attempt=1 and c.group_sha=s.sha),'[]'::jsonb),
+ 'StoredCancelReason',p.cancel_reason,
+ 'CancelWorks',(select jsonb_agg(jsonb_build_object('Work',c.work,'Run',c.run,'ObservedAt',c.observed_at) order by c.work)
+ from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n)`
 
 // stagingHistorySelect also reads each push's retry pairs, its run's base runs, its stored cancel
 // reason as stored, and its lost work row by row, ordered by work: the work, the run it was lost
 // from and when the bot stored it.
-const stagingHistorySelect = stagingSelectPrefix + `,'Retry',p.retry,'BaseRuns',coalesce(
- (select c.base_runs from merge_bot_run_causes c where c.repo=p.repo and c.run=p.run and c.attempt=1 and c.group_sha=s.sha),'[]'::jsonb),
- 'StoredCancelReason',p.cancel_reason,
- 'CancelWorks',(select jsonb_agg(jsonb_build_object('Work',c.work,'Run',c.run,'ObservedAt',c.observed_at) order by c.work)
- from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n)` + stagingSelectSuffix
+const stagingHistorySelect = stagingSelectPrefix + stagingHistoryPushes + stagingSelectSuffix
+
+const activeStagingSelect = stagingSelectHead + `case when s.started_members is not null and s.built_at > $2 then s.started_members else s.members end,` +
+	stagingSelectColumns + stagingHistoryPushes + stagingSelectSuffix
 
 type stagingRead struct {
 	staging mergebot.Staging
@@ -58,10 +66,10 @@ type stagingRead struct {
 
 func scanStaging(row pgx.CollectableRow) (stagingRead, error) {
 	var r stagingRead
-	var ended, tested, recorded, deleted *time.Time
+	var ended, tested, recorded, deleted, built *time.Time
 	var members []memberRow
 	s := &r.staging
-	err := row.Scan(&r.now, &s.Repo, &s.ID, &s.Group, &s.HalfOf, &s.BaseSHA, &members, &s.SHA, &s.Tree, &s.Commits, &s.Retried, &s.Verdict, &s.Halves, &s.StartedAt, &s.StartedMode, &ended, &s.EndedMode, &tested, &recorded, &deleted, &s.ConsumedHalves, &s.Tester, &s.Pushes, &s.Cancels)
+	err := row.Scan(&r.now, &s.Repo, &s.ID, &s.Group, &s.HalfOf, &s.BaseSHA, &members, &s.SHA, &s.Tree, &s.Commits, &s.Retried, &s.Verdict, &s.Halves, &s.StartedAt, &s.StartedMode, &ended, &s.EndedMode, &tested, &recorded, &deleted, &s.ConsumedHalves, &s.Tester, &built, &s.Pushes, &s.Cancels)
 	s.Members = membersOf(members)
 	if ended != nil {
 		s.EndedAt = *ended
@@ -74,6 +82,9 @@ func scanStaging(row pgx.CollectableRow) (stagingRead, error) {
 	}
 	if deleted != nil {
 		s.RefsDeletedAt = *deleted
+	}
+	if built != nil {
+		s.BuiltAt = *built
 	}
 	return r, err
 }
@@ -292,7 +303,9 @@ func (s *Store) transition(ctx context.Context, repo string, id uuid.UUID, n int
 // RecordStagingBuild records the staging commit of staging id, which has none yet, with left, the
 // departures of the members that the build left out: in the same transaction each of them leaves
 // the staging's members and its departure is recorded, so the staging holds exactly the members of
-// its commit. It returns false if another writer already recorded the build.
+// its commit. The staging records when the build was recorded and, where left names a member, the
+// members it started with, and the merge window's journal records the end of each departed
+// member's group at that time. It returns false if another writer already recorded the build.
 func (s *Store) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUID, sha, tree string, commits []string, left ...mergebot.StagingLeft) (bool, error) {
 	if sha == "" || tree == "" || len(commits) == 0 {
 		return false, errors.New("empty staging build")
@@ -308,12 +321,14 @@ func (s *Store) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUI
 		}
 
 		numbers := make([]int, 0, len(left))
+		heads := make([]string, 0, len(left))
 		departed := make(map[int]bool, len(left))
 		for _, l := range left {
 			if departed[l.Number] || !matchesStagingDeparture(members, l) {
 				return false, fmt.Errorf("staging %s has an invalid build departure for #%d at %s", id, l.Number, l.Head)
 			}
 			numbers = append(numbers, l.Number)
+			heads = append(heads, l.Head)
 			departed[l.Number] = true
 		}
 		kept := 0
@@ -329,7 +344,8 @@ func (s *Store) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUI
 		if len(commits) != kept {
 			return false, fmt.Errorf("staging %s has %d build commits for %d kept members", id, len(commits), kept)
 		}
-		tag, err := tx.Exec(ctx, `update merge_bot_stagings set sha=$3,tree=$4,commits=$5,
+		tag, err := tx.Exec(ctx, `update merge_bot_stagings set sha=$3,tree=$4,commits=$5,built_at=now(),
+			started_members=case when cardinality($6::int[]) > 0 then members end,
 			members=(select coalesce(jsonb_agg(m order by ord),'[]'::jsonb) from jsonb_array_elements(members) with ordinality x(m,ord)
 				where (m->>'number')::int <> all($6::int[]))
 			where repo=$1 and id=$2 and sha is null`, repo, id, sha, tree, commits, numbers)
@@ -337,6 +353,11 @@ func (s *Store) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUI
 			return false, err
 		}
 		if err := insertStagingLeft(ctx, tx, repo, id, left); err != nil {
+			return false, err
+		}
+		if _, err := tx.Exec(ctx, `insert into merge_window_events (repo,number,head,kind,source,source_id,event_at)
+			select $1,l.number,l.head,'group_ended','dispatch',$2::text,now() from unnest($3::int[],$4::text[]) l(number,head)
+			on conflict do nothing`, repo, id.String(), numbers, heads); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -520,7 +541,8 @@ func stagingLeftRow(repo string, staging uuid.UUID, l mergebot.StagingLeft) []an
 
 func insertStagingLeft(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, left []mergebot.StagingLeft) error {
 	for _, l := range left {
-		if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, stagingLeftRow(repo, id, l)...); err != nil {
+		if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests,files,file_count)
+			values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,nullif($12::int,0))`, append(stagingLeftRow(repo, id, l), l.Files, l.FileCount)...); err != nil {
 			return err
 		}
 	}

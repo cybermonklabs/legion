@@ -52,18 +52,19 @@ select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,l.log,
    select 1 from merge_bot_build_journal j where (j.repo,j.staging,j.push)=(p.repo,p.staging,p.n)
    and j.kind='job_created' and j.job<>'' and j.payload->>'Name'<>'' and j.payload->>'UID'<>''
  ) then p.n end
- from merge_bot_staging_pushes p where p.repo=l.repo and p.staging=l.staging order by p.n desc limit 1),0) else 0 end
+ from merge_bot_staging_pushes p where p.repo=l.repo and p.staging=l.staging order by p.n desc limit 1),0) else 0 end,
+ l.files,coalesce(l.file_count,0)
 from(
  select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,l.log,''::text as detail,0 as unknown_count,
  case when l.reason='cancelled_three_times' then ` + stagingCooldownUntil("s.ended_at", memberCooldownLevel("s.repo", "l.number", "l.head", "s.ended_at", "s.id")) + ` else null end as retry_after,l.named_pull_requests,s.tester,
- coalesce(s.members @> jsonb_build_array(jsonb_build_object('number',l.number)),false) as in_commit
+ coalesce(s.members @> jsonb_build_array(jsonb_build_object('number',l.number)),false) as in_commit,l.files,l.file_count
  from departures l left join merge_bot_stagings s on s.repo=l.repo and s.id=l.staging
  union all
  select s.repo,s.id,(m->>'number')::int,m->>'head',coalesce(s.departure_issues->>(m->>'number'),m->'rank'->>'issue_key',''),s.verdict,
  coalesce((select p.run from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id order by p.n desc limit 1),0),
  '','',s.unknown_reason,s.hold_count,case when s.verdict='stalled' then ` + stagingCooldownUntil("s.ended_at", memberCooldownLevel("s.repo", "(m->>'number')::int", "m->>'head'", "s.ended_at", "s.id")) + ` else null end,
  case when s.verdict='stalled' or s.unknown_names_only_members then
- array(select (other->>'number')::int from jsonb_array_elements(s.members) other where other->>'number'<>m->>'number') end,s.tester,true
+ array(select (other->>'number')::int from jsonb_array_elements(s.members) other where other->>'number'<>m->>'number') end,s.tester,true,null::text[],null::int
  from units s cross join lateral jsonb_array_elements(s.members) m where not (m->>'number')::int=any(s.told_members)
 ) l order by l.staging,l.number limit $2`
 
@@ -75,7 +76,7 @@ func (s *Store) UntoldLeft(ctx context.Context, repo string, limit int) ([]merge
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.StagingLeft, error) {
 		var l mergebot.StagingLeft
 		var retryAfter *time.Time
-		err := row.Scan(&l.Repo, &l.Staging, &l.Number, &l.Head, &l.IssueKey, &l.Reason, &l.Run, &l.Test, &l.Log, &l.Detail, &l.UnknownCount, &retryAfter, &l.Named, &l.BuildPush)
+		err := row.Scan(&l.Repo, &l.Staging, &l.Number, &l.Head, &l.IssueKey, &l.Reason, &l.Run, &l.Test, &l.Log, &l.Detail, &l.UnknownCount, &retryAfter, &l.Named, &l.BuildPush, &l.Files, &l.FileCount)
 		if retryAfter != nil {
 			l.RetryAfter = *retryAfter
 		}

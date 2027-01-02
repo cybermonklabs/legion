@@ -251,7 +251,29 @@ type stagingSpan struct {
 	ID        string     `json:"id"`
 	StartedAt time.Time  `json:"started_at"`
 	EndedAt   *time.Time `json:"ended_at"`
+	BuiltAt   *time.Time `json:"built_at"`
 	Members   []pullHead `json:"members"`
+	Left      []pullHead `json:"left"`
+}
+
+func (s stagingSpan) buildLeft() []pullHead {
+	var left []pullHead
+	for _, l := range s.Left {
+		if !slices.Contains(s.Members, l) && !slices.Contains(left, l) {
+			left = append(left, l)
+		}
+	}
+	return left
+}
+
+func (r *verdictTimeRecord) builtStagings() []stagingSpan {
+	var built []stagingSpan
+	for _, staging := range slices.Concat(r.StagingsStarted, r.StagingsEnded) {
+		if len(staging.buildLeft()) > 0 && !slices.ContainsFunc(built, func(b stagingSpan) bool { return b.ID == staging.ID }) {
+			built = append(built, staging)
+		}
+	}
+	return built
 }
 
 type repoActivity struct {
@@ -717,6 +739,13 @@ func (r *verdictTimeRecord) unreadTimes() []string {
 		}
 		missing(ended, "the end of group %s", staging.ID)
 	}
+	for _, staging := range r.builtStagings() {
+		var built time.Time
+		if staging.BuiltAt != nil {
+			built = *staging.BuiltAt
+		}
+		missing(built, "the build of group %s", staging.ID)
+	}
 	return unread
 }
 
@@ -866,19 +895,24 @@ func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*da
 			on("result", change.Node, workflowShared(change.Node), numbers, change.ChangedAt)
 		}
 	}
-	group := func(kind string, staging stagingSpan, at time.Time) {
-		for _, member := range staging.Members {
-			events = append(events, sourceEvent{source: "dispatch", kind: kind, sourceID: staging.ID, head: member.Head, number: member.Number, at: at})
+	group := func(kind, id string, members []pullHead, at time.Time) {
+		for _, member := range members {
+			events = append(events, sourceEvent{source: "dispatch", kind: kind, sourceID: id, head: member.Head, number: member.Number, at: at})
 		}
 	}
 	for _, staging := range r.StagingsStarted {
 		if inDay(staging.StartedAt) {
-			group("group_started", staging, staging.StartedAt)
+			group("group_started", staging.ID, slices.Concat(staging.Members, staging.buildLeft()), staging.StartedAt)
 		}
 	}
 	for _, staging := range r.StagingsEnded {
 		if staging.EndedAt != nil && inDay(*staging.EndedAt) {
-			group("group_ended", staging, *staging.EndedAt)
+			group("group_ended", staging.ID, staging.Members, *staging.EndedAt)
+		}
+	}
+	for _, staging := range r.builtStagings() {
+		if staging.BuiltAt != nil && inDay(*staging.BuiltAt) {
+			group("group_ended", staging.ID, staging.buildLeft(), *staging.BuiltAt)
 		}
 	}
 	return events, nil

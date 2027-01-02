@@ -18,6 +18,7 @@ const report: MergeBotStagingsV2 = {
       started_at: "2026-12-07T00:00:00Z",
       ended_at: null,
       tested_at: null,
+      built_at: null,
       verdict: "",
       members: [
         {

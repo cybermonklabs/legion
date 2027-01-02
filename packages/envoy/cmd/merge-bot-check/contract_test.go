@@ -120,8 +120,8 @@ func TestMirrorShapesHoldDispatchsPublishedContract(t *testing.T) {
 // test of that head for build-shadow's pass.json stagings, reads clean through the closed mirror:
 // each field the producer emits is one the mirror holds, a build staging's main_runs sit on the
 // staging, and a GitHub staging carries none. The recording predates the members that the staging
-// route added later, each staging's tested_at and each push's completed_at, timed_out and cancel,
-// so the mirror finds exactly those absent and nothing else.
+// route added later, each staging's tested_at and built_at, and each push's completed_at,
+// timed_out and cancel, so the mirror finds exactly those absent and nothing else.
 func TestTheStagingAnswer5088277bGaveReadsCleanThroughTheMirror(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("testdata", "build-shadow", "staging-route-5088277b.json"))
@@ -138,7 +138,7 @@ func TestTheStagingAnswer5088277bGaveReadsCleanThroughTheMirror(t *testing.T) {
 	}
 	var later []string
 	for i, s := range recorded.Stagings {
-		later = append(later, fmt.Sprintf("stagings[%d].tested_at", i))
+		later = append(later, fmt.Sprintf("stagings[%d].tested_at", i), fmt.Sprintf("stagings[%d].built_at", i))
 		for j := range s.Pushes {
 			for _, member := range []string{"completed_at", "timed_out", "cancel"} {
 				later = append(later, fmt.Sprintf("stagings[%d].pushes[%d].%s", i, j, member))

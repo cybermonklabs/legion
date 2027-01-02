@@ -480,7 +480,8 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 
 func (b *Bot) leaveStagingConflicts(ctx context.Context, s Staging, answer conflicts.StageAnswer) (bool, error) {
 	found := answer.Conflicts
-	if len(found) == 0 && answer.Conflict != nil {
+	legacy := len(found) == 0 && answer.Conflict != nil
+	if legacy {
 		found = []conflicts.StageConflict{*answer.Conflict}
 	}
 	var left []StagingLeft
@@ -493,16 +494,21 @@ func (b *Bot) leaveStagingConflicts(ctx context.Context, s Staging, answer confl
 			continue
 		}
 		seen[c.Number] = true
-		left = append(left, stagingLeft(s, m, LeftConflict, 0, strings.Join(c.Files, ", "), nil))
+		departure := stagingLeft(s, m, LeftConflict, 0, strings.Join(c.Files, ", "), nil)
+		departure.Files, departure.FileCount = c.Files, c.FileCount
+		left = append(left, departure)
 	}
 	left = withLayersAbove(s, left, 0)
-	kept := len(s.Members) - len(left)
-	if kept == 0 || answer.Conflict != nil && len(answer.Conflicts) == 0 {
+	if legacy {
 		return b.endStaging(ctx, s, 0, 0, StagingConflict, left, nil)
 	}
-	if !valid || len(answer.Commits) != kept || answer.SHA == "" {
-		b.log().ErrorContext(ctx, "dispatch: merge bot: the staging worker's answer does not match the staging members",
+	kept := len(s.Members) - len(left)
+	if !valid || len(answer.Commits) != kept || kept > 0 && (answer.SHA == "" || answer.Tree == "") {
+		b.log().ErrorContext(ctx, "dispatch: merge bot: the staging worker's answer does not match the staging members; the staging records nothing from it",
 			"repo", s.Repo, "staging", s.ID, "commits", len(answer.Commits), "members", kept, "conflicts_valid", valid)
+		return false, nil
+	}
+	if kept == 0 {
 		return b.endStaging(ctx, s, 0, 0, StagingConflict, left, nil)
 	}
 	return stagingCAS(b.Stagings.RecordStagingBuild(ctx, s.Repo, s.ID, answer.SHA, answer.Tree, answer.Commits, b.departureIssues(s, left)...))

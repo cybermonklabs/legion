@@ -170,9 +170,10 @@ func TestMergeBotStagingRouteKeepsTheStagedReadersOfADepartureWithNoIssue(t *tes
 	}
 }
 
-// A member that the build of its staging left out is no member of the staging, so the rank that its
-// group recorded keeps the readers of its departure: a reader who does not see the project of its
-// staged issue reads no conflict files of it, also where the departure names no issue.
+// A member that the build of its staging left out is no member of the staging, so the rank that the
+// staging recorded for it among the members it started with keeps the readers of its departure: a
+// reader who does not see the project of its staged issue reads no conflict files of it, also
+// where the departure names no issue and no group row holds it.
 func TestMergeBotStagingRouteKeepsTheStagedReadersOfAMemberTheBuildLeftOut(t *testing.T) {
 	t.Parallel()
 	handler, db := testserver.NewTestHandlerWithStore(t)
@@ -189,10 +190,7 @@ func TestMergeBotStagingRouteKeepsTheStagedReadersOfAMemberTheBuildLeftOut(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	group := uuid.Must(uuid.NewV7())
-	apitest.SeedExec(t, db, "the staging's group, which holds the member the build left out", `insert into merge_bot_groups
-		(repo,id,pass_at,judgement,base_sha,members,size,left_out,mode) values ('acme/widgets',$1,$2,1,'base',$3,4,'[]','land')`, group, day, members)
-	apitest.SeedExec(t, db, "the staging of the group", `update merge_bot_stagings set group_id=$2 where id=$1`, id, group)
+	apitest.SeedExec(t, db, "the members the staging started with", `update merge_bot_stagings set started_members=$2, built_at=started_at where id=$1`, id, members)
 	apitest.SeedExec(t, db, "the build's departure, which names no issue", `insert into merge_bot_staging_left values
 		('acme/widgets',$1,7,'head-seven','','conflict',0,'private/secret.go')`, id)
 	for _, tc := range []struct{ login, files string }{

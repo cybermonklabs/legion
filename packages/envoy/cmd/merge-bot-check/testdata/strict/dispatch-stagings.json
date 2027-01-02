@@ -10,6 +10,7 @@
       "started_at": "2026-12-24T10:00:00Z",
       "ended_at": "2026-12-24T10:40:00Z",
       "tested_at": "2026-12-24T10:39:00Z",
+      "built_at": "2026-12-24T10:00:30Z",
       "verdict": "passed",
       "tester": "build",
       "members": [

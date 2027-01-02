@@ -127,6 +127,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270102051855_graph_tuples_moved_links_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
+		"20270102102640_merge_bot_stagings_build_history": {
+			"merge_bot_stagings": {"AccessExclusiveLock"},
+		},
+		"20270102102641_merge_bot_staging_left_conflict_files": {
+			"merge_bot_staging_left": {"AccessExclusiveLock"},
+		},
 	}
 
 	wantAboveAccessRead["20261230200008_comments_broadcast_id_fkey"] = map[string][]string{

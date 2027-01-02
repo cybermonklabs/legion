@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A pull request that a merge bot staging's build leaves out now leaves the staging's merge window group at the build: the journal records its group end then, so the merge window decides it again at once, and verdict-time times that end. The staging route reports when the build was recorded (`built_at`), the merge bot state route's active stagings at a time before the build hold the pull requests the staging started with, and the staging route reads the staged rank of a build departure from the staging itself, so a departure with no issue keeps the readers of its pull request's project. A conflict departure keeps the staging worker's file list and the count of files in conflict: its comment lists each file on one line, also a file name that holds ", ", and says how many files conflict where the worker named fewer. Before, the group end, the starting members and the count were lost, and the comment split file names at ", ".
+time: 2027-01-02T10:50:07Z
+custom:
+  Issue: INFRA-7964

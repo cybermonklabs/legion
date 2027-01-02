@@ -362,6 +362,8 @@ const (
 // Members are the pull requests the staging started with until its build is recorded, and from
 // then on exactly the members of its commit: the build takes out each member that did not merge
 // and each stack layer above one, with a departure for each (StagingStore.RecordStagingBuild).
+// BuiltAt is when the bot recorded the build, zero before it and for a build that a release before
+// this one recorded.
 //
 // TestRecordedAt is merge_bot_stagings.tested_at as stored: the database time at which the bot
 // stored a passed or lands verdict, zero where it stored none. TestedAt is when the run passed:
@@ -390,6 +392,7 @@ type Staging struct {
 	TestRecordedAt      time.Time
 	RefsDeletedAt       time.Time
 	Tester              string
+	BuiltAt             time.Time
 
 	// HeldJudgement is the window's judgment that the bot starting the staging holds, the one whose
 	// rules it compared with the rules GitHub applies now. With RequireCurrentGroup, the start needs
@@ -469,7 +472,10 @@ type RetryPair struct {
 // StagingLeft is one member's notice. Unknown notices come from staging members,
 // not departure rows, and carry Detail rather than a failed Test.
 // Named is each other pull request that Test, Log and Detail may name: nil where that is not
-// known, and empty where they name none.
+// known, and empty where they name none. Files are the files in conflict of a conflict departure
+// as the staging worker named them, and FileCount how many files conflict, more than it named
+// where its answer could hold no more: nil and 0 on every other departure, and on a conflict
+// departure that a release before this one recorded, whose Test holds the files joined with ", ".
 type StagingLeft struct {
 	Repo         string
 	Staging      uuid.UUID
@@ -485,12 +491,15 @@ type StagingLeft struct {
 	UnknownCount int
 	RetryAfter   time.Time
 	Named        []int
+	Files        []string
+	FileCount    int
 }
 
 // StagingLeftTold is a departure with its persisted report state. A tell can have
 // no comment when the pull request has no Dispatch issue. StagedRank is the rank that the
-// staging's group recorded for the departed member at its head, nil where the group records none:
-// a member that the build left out is no member of the staging, so it is where its rank stays.
+// staging recorded for a member that its build left out, from the members it started with, nil
+// for every other departure: such a member is no member of the staging, so it is where its rank
+// stays.
 type StagingLeftTold struct {
 	StagingLeft
 	Told         bool

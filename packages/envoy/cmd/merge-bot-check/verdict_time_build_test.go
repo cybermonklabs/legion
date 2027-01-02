@@ -72,14 +72,13 @@ func TestVerdictTimeTimesTheGroupOfAMemberTheBuildLeftOut(t *testing.T) {
 }
 
 // A staging that reports a build departure but no build time leaves the time of that departure's
-// group end unread.
-func TestVerdictTimeReadsABuildDepartureWithNoBuildTimeAsUnread(t *testing.T) {
+// group end unread, which fails the check as any unread time does.
+func TestVerdictTimeFailsABuildDepartureWithNoBuildTime(t *testing.T) {
 	t.Parallel()
 	r := verdictRecordWithBuildDeparture(t, nil)
 	out := checkVerdictTime(&r, options{})
-	if !slices.ContainsFunc(out.unknown, func(u string) bool {
-		return strings.Contains(u, "the build of group 0193a6f0-0000-7000-8000-000000000001")
-	}) {
-		t.Fatalf("a build departure with no build time: failures %v, unknown %v; want the build time unread", out.failures, out.unknown)
+	const want = "the time of the build of group 0193a6f0-0000-7000-8000-000000000001 cannot be read"
+	if !slices.Contains(out.failures, want) {
+		t.Fatalf("a build departure with no build time: failures %v, unknown %v; want %q", out.failures, out.unknown, want)
 	}
 }

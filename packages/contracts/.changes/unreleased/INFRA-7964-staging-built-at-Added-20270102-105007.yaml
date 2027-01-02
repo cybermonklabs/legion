@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  In the Dispatch `/api/v2` document and its internal copy, `MergeBotStagingV2` requires `built_at`,
+  a date-time or null: when the merge bot recorded the staging's build, null before it and where an
+  earlier build recorded it.
+time: 2027-01-02T10:50:07Z
+custom:
+  Issue: INFRA-7964

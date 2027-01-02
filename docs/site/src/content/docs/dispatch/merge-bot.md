@@ -435,15 +435,30 @@ the merge base.
 
 A member whose change does not merge onto the commit before it is left out of the chain, with
 each stack layer above it, and the members after them still go in. The worker names each member
-that did not merge, with its files. The bot records each of them as a `conflict` departure, and
-each layer above one as a `layer_below_left` departure, in the same transaction that records the
-build, and takes them out of the staging's members: the staging holds exactly the members of its
-commit, and goes on to its push and run. A `conflict` departure keeps that head out of later
-stagings until the head changes. The staging ends `conflict` where no member merges, and where the
-worker's answer does not match the staging's members: a count of commits that is not the count of
-the members that stay, or a departure of a number that is no member. A worker of the release before
-stops at the first member that does not merge and answers no staging commit; the bot then ends the
-staging `conflict` with that member, and the next staging takes the others.
+that did not merge, with its files in conflict: at most 100 names and 8 KiB of them, and the count
+of all of them. The bot records each of them as a `conflict` departure, with that list and count,
+and each layer above one as a `layer_below_left` departure, in the same transaction that records
+the build, and takes them out of the staging's members: the staging holds exactly the members of
+its commit, and goes on to its push and run. In that transaction the staging also records when the
+build was recorded (`built_at` in the staging route) and the members it started with, and the
+merge window's journal records the end of the group of each member that the build left out, at
+that time, so the window decides that member again at once. A read of the stagings active at a
+time before the build, as the merge bot state route's `active_stagings`, holds the members the
+staging started with, and the route reads a build departure's staged rank from them. A `conflict`
+departure keeps that head out of later stagings until the head changes. Its tell lists the files
+one to a line, and says how many files conflict where the worker named fewer.
+
+The staging ends `conflict` only where no member merges. An answer that does not match the
+staging's members (a count of commits that is not the count of the members that stay, a departure
+of a number that is no member or is named twice, or no staging commit while a member stays) is
+refused: the bot logs it, records nothing from it, and asks the worker again at its next step, so a
+staging whose answers stay wrong ends `stalled` at the 30-minute stall limit. A worker of the
+release before stops at the first member that does not merge and answers no staging commit; the
+bot then ends the staging `conflict` with that member, and the next staging takes the others.
+Where a stack layer does not hold its current lower layer, the worker refuses the whole staging as
+stale, also after a member that did not merge: the staging ends `leaves` with that layer's
+`stale_stack` departure and the layers above it, records no `conflict` departure, and the next
+staging finds the conflict again.
 
 The bot writes each numbered push intent before sending it. A contents-write installation token
 is used for the worker's fetch/build, push and later ref deletion; it is not persisted in staging
@@ -1261,6 +1276,8 @@ A build-service push never gets `completed_at`: its end is `build.result.recorde
 For a staging that holds a pull request the reader does not see, these works and jobs have empty names, as the staging's `cancels` do.
 Each staging gives `tested_at`, the database time at which the bot stored a `passed` or `lands` verdict (`merge_bot_stagings.tested_at`), as stored.
 It is null for a staging with any other verdict, and for a `passed` or `lands` staging that an earlier build ended before it stored this time.
+Each staging gives `built_at`, the database time at which the bot recorded its build (`merge_bot_stagings.built_at`), or null before the build and where an earlier build recorded it.
+A departure whose pull request at its head is not among the staging's `members` is one that the build left out: it left the staging's group at `built_at`.
 
 Each staging records the tester that started it, `github` or `build` (`merge_bot_stagings.tester`),
 and a restart tests the same commit under that tester.

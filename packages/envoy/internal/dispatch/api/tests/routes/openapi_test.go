@@ -640,8 +640,9 @@ func TestTheV2PushGivesItsEndItsTimeoutAndItsLostWork(t *testing.T) {
 	}
 }
 
-// A staging gives tested_at, the time the bot stored its passed verdict, or null. It is always
-// present, so a client tells "never passed" from a server that does not give it.
+// A staging gives tested_at, the time the bot stored its passed verdict, or null, and built_at,
+// the time the bot recorded its build, or null. Each is always present, so a client tells "never
+// passed" or "not built" from a server that does not give it.
 func TestTheV2StagingGivesWhenItsTestPassed(t *testing.T) {
 	t.Parallel()
 	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
@@ -650,12 +651,14 @@ func TestTheV2StagingGivesWhenItsTestPassed(t *testing.T) {
 	if len(properties) == 0 {
 		t.Fatal("the /api/v2 document declares no members of MergeBotStagingV2, so this test reads nothing")
 	}
-	if required := openAPIRequiredOf(t, "MergeBotStagingV2", staging); properties["tested_at"] == nil || !slices.Contains(required, "tested_at") {
-		t.Errorf("MergeBotStagingV2 holds %v and requires %v, want tested_at held and required", slices.Sorted(maps.Keys(properties)), required)
-	}
-	tested, _ := properties["tested_at"].(map[string]any)
-	if !openAPITypeHolds(tested["type"], "null") || !openAPITypeHolds(tested["type"], "string") || tested["format"] != "date-time" {
-		t.Errorf("a staging's tested_at = %v, want a date-time or null", tested)
+	for _, member := range []string{"tested_at", "built_at"} {
+		if required := openAPIRequiredOf(t, "MergeBotStagingV2", staging); properties[member] == nil || !slices.Contains(required, member) {
+			t.Errorf("MergeBotStagingV2 holds %v and requires %v, want %s held and required", slices.Sorted(maps.Keys(properties)), required, member)
+		}
+		at, _ := properties[member].(map[string]any)
+		if !openAPITypeHolds(at["type"], "null") || !openAPITypeHolds(at["type"], "string") || at["format"] != "date-time" {
+			t.Errorf("a staging's %s = %v, want a date-time or null", member, at)
+		}
 	}
 }
 

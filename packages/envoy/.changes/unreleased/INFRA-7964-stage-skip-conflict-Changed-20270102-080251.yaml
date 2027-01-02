@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  A merge bot staging no longer ends when one of its pull requests does not merge into the staging commit. The staging worker leaves that pull request out, with each stack layer above it, and builds the others. The merge bot tells each one that left, with the files of the conflict, and the staging runs with the others. It ends with verdict conflict only when no pull request merges. Before, one conflict ended the staging, and the next staging tested the others.
+  A merge bot staging no longer ends when one of its pull requests does not merge into the staging commit. The staging worker leaves that pull request out, with each stack layer above it, and builds the others. The merge bot tells each one that left, with the files of the conflict, and the staging runs with the others. It ends with verdict conflict only when no pull request merges. Before, one conflict ended the staging, and the next staging tested the others. A staging worker answer that does not match the staging's pull requests is refused: the merge bot records nothing from it and asks again, and the stall limit ends a staging whose answers stay wrong. Before, the merge bot recorded such an answer as the staging commit, or ended the staging with verdict conflict when it named a conflict.
 time: 2027-01-02T08:02:51Z
 custom:
   Issue: INFRA-7964

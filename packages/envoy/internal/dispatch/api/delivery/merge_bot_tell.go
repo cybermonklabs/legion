@@ -150,9 +150,17 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	}
 	body := fmt.Sprintf("#%d at %.12s left merge bot staging %s on %s.\nReason: %s.\n", left.Number, left.Head, left.Staging, left.Repo, reason)
 	evidence := left.Test
+	var items []string
 	switch left.Reason {
 	case mergebot.LeftConflict:
-		body += "Run: none (no staging commit holds it)\nFiles:\n"
+		body += "Run: none (no staging commit holds it)\n"
+		if left.Files != nil {
+			items = left.Files
+			if left.FileCount > len(left.Files) {
+				body += fmt.Sprintf("The worker named %d of the %d files that conflict.\n", len(left.Files), left.FileCount)
+			}
+		}
+		body += "Files:\n"
 	case mergebot.LeftUnknown, mergebot.LeftStalled:
 		body += mergeBotTellRunLine(left)
 		if left.Reason == mergebot.LeftUnknown && left.UnknownCount >= 3 {
@@ -203,7 +211,10 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		logLine = "\nLog line:\n" + mergeBotTellEvidence([]string{left.Log}, room/2)
 		room -= text.Units16(logLine)
 	}
-	return body + mergeBotTellEvidence(strings.Split(evidence, ", "), room) + logLine + suffix, nil
+	if items == nil {
+		items = strings.Split(evidence, ", ")
+	}
+	return body + mergeBotTellEvidence(items, room) + logLine + suffix, nil
 }
 
 func mergeBotTellRunLine(left mergebot.StagingLeft) string {

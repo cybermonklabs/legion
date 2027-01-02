@@ -4,6 +4,13 @@
     "base_sha": {
       "type": "string"
     },
+    "built_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "cancels": {
       "items": {
         "$ref": "#/components/schemas/MergeBotStagingCancelV2"
@@ -97,6 +104,7 @@
     "started_at",
     "ended_at",
     "tested_at",
+    "built_at",
     "verdict",
     "members",
     "pushes",
