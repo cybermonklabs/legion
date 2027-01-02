@@ -158,6 +158,9 @@ func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
 	attempt := w.Attempt(slot.Attempt)
 	if attempt != nil {
 		w.deriveHeldTaskSlot(slot, attempt)
+		if attempt.Report == nil && duty.role == generatedMerger && w.generatedMergerHeldElsewhere(w.MergerSource(attempt)) {
+			slot.ReleaseRequired = true
+		}
 	}
 	if duty.role == generatedProduction {
 		return true
@@ -272,8 +275,17 @@ func (w *TaskWorkflow) ProductionMerge(attempt *TaskAttempt) (pull *TaskPull, me
 	return pull, merge, production
 }
 
-// MergerLaunchPullIdentity ties a fresh merger to the producer's original open pull.
+// MergerLaunchPullIdentity gives a fresh launch the exact open pull the merger is allowed to work on.
 func (w *TaskWorkflow) MergerLaunchPullIdentity(attempt *TaskAttempt, placement *report.Placement) (ReportPullIdentity, bool) {
+	if w.ConvertedMerger(attempt) {
+		ref, disputed := w.retainedMergerPull(attempt)
+		current := w.Pull(placement.Repository, placement.PullRequest)
+		facts := w.pullFacts(current)
+		identity := ReportPullIdentity{RepositoryID: facts.repositoryID, PullID: facts.pullRequestID}
+		return identity, !disputed && current != nil && current.State == "open" && current.Head == placement.Revision &&
+			ref.Number == placement.PullRequest && identity.Known() && ref.MatchesIdentity(identity.RepositoryID, identity.PullID) &&
+			(strings.EqualFold(ref.Repository, placement.Repository) || ref.RepositoryID > 0 && ref.PullID > 0)
+	}
 	source := w.MergerSource(attempt)
 	if source == nil {
 		return ReportPullIdentity{}, false
@@ -354,12 +366,6 @@ func (w *TaskWorkflow) retroMayLaunch(a *TaskAttempt) bool {
 	return pull != nil && pull.State == "open" && w.pullHoldsReport(pull, source.Report)
 }
 
-func (w *TaskWorkflow) convertedMergerMayLaunch(a *TaskAttempt) bool {
-	repo, number := a.Definition.Repository, a.Definition.PullRequest
-	producer := w.MergeProducer(repo, number)
-	return (producer == nil || producer.PassStands) && !w.producerTakenAgain(repo, number)
-}
-
 // ConvertedMergerHeadApproved reports whether the present head of the pull request at place holds
 // the report of the producer whose result binds that pull request (MergeProducer): the head is the
 // reported commit, or a merge of main that carries the report. A converted merger launches at a
@@ -400,6 +406,9 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
 	}
 	if source.Delivered {
 		return inputs, duty.role == generatedRetro
+	}
+	if w.generatedMergerBlocked(duty) {
+		return nil, false
 	}
 	pull := w.ReportedPull(source)
 	if pull == nil && replayMerger {

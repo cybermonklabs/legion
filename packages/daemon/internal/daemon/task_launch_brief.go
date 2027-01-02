@@ -46,7 +46,11 @@ func taskLaunchDefinition(snapshot dispatch.WorkflowSnapshot, attempt dispatch.W
 		if key == attempt.TaskKey {
 			definition.Text = selected.Text
 			definition.Guidance = selected.Guidance
-			definition.RolePrompt = selected.RolePrompt
+			if definition.RolePrompt == nil && selected.Type == definition.Type && snapshot.Plan.ID == attempt.PlanID &&
+				snapshot.Plan.Version != nil && *snapshot.Plan.Version == attempt.PlanVersion {
+				definition.RolePrompt = selected.RolePrompt
+				definition.Model = cmp.Or(definition.Model, selected.Model)
+			}
 		}
 	}
 	return definition
@@ -164,10 +168,10 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	}
 
 	at := phase.Phase("step")
-	switch claim.Role(definition.Role) {
+	switch taskDefinitionRuntimeRole(definition, "") {
 	case claim.RolePlanner:
 		at = phase.Phase("planning")
-	case claim.RoleImplementer, "joiner":
+	case claim.RoleImplementer:
 		at = phase.Implementing
 	case claim.RoleTester:
 		at = phase.Testing

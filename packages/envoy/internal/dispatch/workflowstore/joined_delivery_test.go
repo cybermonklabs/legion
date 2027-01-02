@@ -673,3 +673,140 @@ func TestDuplicateBindingNamesTheCurrentTaskAfterTransfer(t *testing.T) {
 		})
 	}
 }
+
+func TestRetainedLegacyMergerOwnsItsPull(t *testing.T) {
+	const repo = "example-org/source"
+	const head = "2222222222222222222222222222222222222222"
+	for _, tc := range []struct {
+		name           string
+		session        string
+		otherPull      bool
+		released       bool
+		merged         bool
+		emptyPull      bool
+		ambiguous      bool
+		alias          bool
+		replaced       bool
+		wrongGen       bool
+		pending        bool
+		failed         bool
+		succeeded      bool
+		retryReady     bool
+		generatedReady bool
+		retainedReady  bool
+	}{
+		{name: "confirmed", session: "legacy-worker", retainedReady: true},
+		{name: "not yet assigned", retainedReady: true},
+		{name: "another pull", session: "legacy-worker", otherPull: true, generatedReady: true, retainedReady: true},
+		{name: "released", released: true, retryReady: true},
+		{name: "unsettled report", pending: true},
+		{name: "failed report", failed: true, retryReady: true},
+		{name: "protected delivery", session: "legacy-worker", merged: true},
+		{name: "successful predecessor", merged: true, succeeded: true},
+		{name: "different generation", wrongGen: true, generatedReady: true},
+		{name: "no pull identity", emptyPull: true, generatedReady: true},
+		{name: "ambiguous old name", ambiguous: true},
+		{name: "renamed pull", alias: true, retainedReady: true},
+		{name: "same name replaced by another pull", replaced: true, generatedReady: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, pull := joinedDeliveryWorkflow(repo, repo, head, head)
+			w.Plan.ID, w.Plan.Generation, w.Plan.Group = "selected-plan", 3, "owner-alone"
+			w.Plan.Tasks[0].Merges = new(false)
+			w.Plan.Tasks[1].Needs = new([]string{})
+			w.Plan.Tasks[1].Merges = new(true)
+			source := w.Attempt("top-run")
+			source.Definition = report.AttemptPlanTask(w.Plan.Tasks[1])
+			source.Delivered = tc.merged
+			w.setSlotResultAttempt(w.Slot(source.TaskKey), source.ID)
+			if !tc.merged {
+				pull.State, pull.Merge, pull.Protected = "open", "", false
+			}
+			pullNumber, pullID := pull.Number, int64(9001)
+			if tc.otherPull {
+				pullNumber, pullID = 18, 9002
+				w.addPull(TaskPull{Repository: repo, Number: pullNumber, Head: head, State: "open"}, taskPullState{
+					repositoryID: 501, pullRequestID: pullID, latest: true,
+				})
+			}
+			if tc.emptyPull {
+				pullNumber, pullID = 0, 0
+			}
+			legacyRepo, repositoryID := repo, int64(501)
+			if tc.alias || tc.ambiguous {
+				alias := *pull
+				alias.Repository = "example-org/former"
+				facts := w.pullFacts(pull)
+				if tc.alias {
+					legacyRepo = alias.Repository
+				} else {
+					alias.Repository = strings.ToUpper(repo)
+					facts.repositoryID, facts.pullRequestID = 502, 9003
+					repositoryID, pullID = 0, 0
+				}
+				w.otherPullObservations = append(w.otherPullObservations, alias)
+				w.pullState[taskPullID{alias.Repository, alias.Number}] = facts
+			}
+			if tc.replaced {
+				repositoryID, pullID = 502, 9003
+			}
+			legacy := PlanTask{ID: "legacy-merge", Role: "merger", Repository: legacyRepo, PullRequest: pullNumber, Merges: new(false)}
+			w.bySlug[legacy.ID] = len(w.Plan.Tasks)
+			w.Plan.Tasks = append(w.Plan.Tasks, legacy)
+			legacyKey := legacy.TaskKey()
+			w.byTaskKey[legacyKey] = taskSlotState{index: len(w.Tasks)}
+			w.Tasks = append(w.Tasks, TaskSlot{ID: legacy.ID, Key: legacyKey})
+			if !tc.released {
+				w.Slot(legacyKey).Attempt = "legacy-run"
+			} else {
+				w.Slot(legacyKey).ReleaseID = "release"
+			}
+			w.byAttempt["legacy-run"] = taskAttemptState{index: len(w.Attempts), imported: true}
+			w.Attempts = append(w.Attempts, TaskAttempt{ID: "legacy-run", Task: legacy.ID, TaskKey: legacyKey, PlanID: w.Plan.ID,
+				Current: !tc.released, Definition: report.AttemptPlanTask(legacy), Launches: []AttemptLaunch{{
+					Number: 1, Session: tc.session, Retired: tc.released,
+					Placement: &report.Placement{Repository: legacyRepo, PullRequest: pullNumber, Revision: head, RepositoryID: repositoryID, PullID: pullID},
+				}},
+			})
+			retained := w.Attempt("legacy-run")
+			if tc.wrongGen {
+				retained.PlanID = "earlier-generation"
+				w.byAttempt[retained.ID] = taskAttemptState{index: len(w.Attempts) - 1, imported: true, planGeneration: 2}
+			}
+			if tc.pending || tc.failed || tc.succeeded {
+				retained.Report = &report.Receipt{ID: "merger-receipt", Launch: 1}
+				switch {
+				case tc.pending:
+					retained.Decision = report.TaskWaiting
+				case tc.failed:
+					retained.Decision = report.TaskFail
+					retained.Launches[0].Retired = true
+				case tc.succeeded:
+					retained.Decision, retained.PassStands = report.TaskPass, true
+				}
+			}
+			if got := w.ReadyToTake(w.Slot(legacyKey), legacy); got != tc.retryReady {
+				t.Errorf("converted slot can take a new attempt = %t, want %t", got, tc.retryReady)
+			}
+			duty := generatedTask{role: generatedMerger, generation: w.Plan.Generation, serves: source.TaskKey}
+			w.byTaskKey[duty.key()] = taskSlotState{index: len(w.Tasks)}
+			w.Tasks = append(w.Tasks, TaskSlot{ID: duty.key(), Key: duty.key()})
+			generated := w.Slot(duty.key())
+			w.deriveGeneratedTaskSlot(generated)
+			if generated.Ready != tc.generatedReady {
+				t.Errorf("fresh merger for %s#17 ready = %t, want %t", repo, generated.Ready, tc.generatedReady)
+			}
+			generated.Attempt = "generated-run"
+			w.byAttempt[generated.Attempt] = taskAttemptState{index: len(w.Attempts)}
+			w.Attempts = append(w.Attempts, TaskAttempt{ID: generated.Attempt, TaskKey: generated.Key, PlanID: w.Plan.ID,
+				Current: true, Definition: report.AttemptPlanTask(*w.generatedPlanTask(generated.Key)), Inputs: []AttemptInput{{Attempt: "top-run"}},
+			})
+			if got := w.LaunchAllowed(w.Attempt(generated.Attempt)); got != tc.generatedReady {
+				t.Errorf("previously taken generated merger can launch = %t, want %t", got, tc.generatedReady)
+			}
+			if got := w.LaunchAllowed(w.Attempt("legacy-run")); got != tc.retainedReady {
+				t.Errorf("original merger can launch = %t, want %t", got, tc.retainedReady)
+			}
+		})
+	}
+}

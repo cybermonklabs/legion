@@ -233,6 +233,69 @@ func TestAConvertedMergersNextAttemptIsAConvertedMergerToo(t *testing.T) {
 	}
 }
 
+func TestConcurrentTakesKeepOneMergerAfterLegacyRelease(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewTaskSettlementFixture(t)
+	m := checkedSettlement(t, f)
+	m.work, m.merger, m.binding = uuid.NewString(), uuid.NewString(), uuid.NewString()
+	m.mergerWorker = f.Worker(t, "session-released-merger")
+	tasks, attempts := convertedSettlement(f, m.work, m.merger, m.binding, f.Worker(t, "session-released-work"), m.mergerWorker)
+	importID, planID := uuid.NewString(), uuid.NewString()
+	apitest.CheckImportReceipt(t, f.Call(t, http.MethodPut, "/workflow/import", f.Daemon, map[string]any{
+		"import_id": importID, "team_run": f.Team, "attempts": attempts,
+		"plan": map[string]any{"id": planID, "source": "default", "plan_group": "owner-alone", "generation": 1, "tasks": tasks},
+	}), importID, planID, 1)
+	m.publish("yes", "", "success")
+	m.closeAndOpenTask(t)
+
+	const generated = "generated/merger/1/default/work"
+	legacy := tasks[len(tasks)-1]["id"].(string)
+	legacyKey := "default/" + legacy
+	state, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generatedSlot := state.Slot(generated)
+	if generatedSlot == nil || generatedSlot.ReadinessRevision <= 0 {
+		t.Fatalf("no persisted readiness revision for %s", generated)
+	}
+	requests := []*http.Request{
+		f.RequestFor(t, http.MethodPost, "/tasks/"+url.PathEscape(legacyKey)+"/take", f.Daemon,
+			apitest.TakeTaskBody(f.Team, uuid.NewString(), f.Revision(t, legacy))),
+		f.RequestFor(t, http.MethodPost, "/tasks/"+url.PathEscape(legacyKey)+"/take", f.Daemon,
+			apitest.TakeTaskBody(f.Team, uuid.NewString(), f.Revision(t, legacy))),
+		f.RequestFor(t, http.MethodPost, "/tasks/"+url.PathEscape(generated)+"/take", f.Daemon,
+			apitest.TakeTaskBody(f.Team, uuid.NewString(), generatedSlot.ReadinessRevision)),
+	}
+	start := make(chan struct{})
+	replies := make([]chan *httptest.ResponseRecorder, len(requests))
+	for i, request := range requests {
+		replies[i] = make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			<-start
+			replies[i] <- f.Serve(request)
+		}()
+	}
+	close(start)
+	first, second, competing := <-replies[0], <-replies[1], <-replies[2]
+	if second.Code == http.StatusOK {
+		first, second = second, first
+	}
+	apitest.WantStatus(t, "one successor of the retained merger", first, http.StatusOK)
+	apitest.WantStatus(t, "a second take of the converted slot", second, http.StatusConflict)
+	apitest.WantStatus(t, "a take of the generated slot for the same pull", competing, http.StatusConflict)
+	id := apitest.DecodeBody[apitest.TaskTakeResult](t, first).Attempt
+	w := m.Workflow(t)
+	if next := apitest.TaskAttemptIn(t, w, id); next.Previous != m.merger || !next.Current {
+		t.Fatalf("successor %s is current=%t after %q, want one current successor of %s", id, next.Current, next.Previous, m.merger)
+	}
+	for _, slot := range w.Tasks {
+		if slot.Key == generated {
+			t.Fatalf("workflow shows another merger for the same pull: %+v", slot)
+		}
+	}
+}
+
 // TestAConvertedMergerReportsTheMergeCommitOfItsPullRequest imports a converted plan on the
 // settlement pull request at TaskWorkflowHead: an implementer whose pass at that head binds the
 // pull request, and a converted merger with live launch 1 there. GitHub merges the pull request on

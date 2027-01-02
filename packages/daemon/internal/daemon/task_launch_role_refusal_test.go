@@ -555,6 +555,7 @@ func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *test
 		roleModel string
 		reason    string
 		corrected dispatch.WorkflowTask
+		acp       bool
 	}{
 		{name: "a repository role whose model the deployment lists", roleModel: listed,
 			task: dispatch.WorkflowTask{ID: "check", Role: "checker"}},
@@ -566,6 +567,12 @@ func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *test
 			task:      dispatch.WorkflowTask{ID: "check", Role: "prober", Type: "testing", Model: unlisted, RolePrompt: &probe},
 			reason:    `task role "prober" uses unavailable model "` + unlisted + `"`,
 			corrected: definedProber},
+		{name: "an unavailable plan model with an ACP tester", roleModel: listed, acp: true,
+			task:      dispatch.WorkflowTask{ID: "check", Role: "prober", Type: "testing", Model: unlisted, RolePrompt: &probe},
+			reason:    `task role "prober" uses unavailable model "` + unlisted + `"`,
+			corrected: definedProber},
+		{name: "an authored joiner serves its plan role", roleModel: listed,
+			task: dispatch.WorkflowTask{ID: "check", Role: "joiner", Type: "testing", Model: listed, RolePrompt: &probe}},
 		{name: "a role neither the plan nor the repository defines", roleModel: listed,
 			task:      dispatch.WorkflowTask{ID: "check", Role: "prober"},
 			reason:    `task role "prober" is undefined for ` + custodyTestIssue,
@@ -595,6 +602,9 @@ func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *test
 			client := &roleLaunchDispatch{roleTypes: map[string][]string{}}
 			w := &workflowRuntime{bootStore: st, pool: taskImportGatedOutboxPool(t, st.Pool()), records: record.NewStore(), dispatch: client,
 				dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}, limits: r.sup.deps.Limits, log: quietLogger()}
+			if tc.acp {
+				w.agentProgramOf = agentPrograms(func(role claim.Role) bool { return role == claim.RoleTester }, onClaudeCode)
+			}
 			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true}
 			slots := map[string]dispatch.WorkflowTaskSlot{}
 			for key, attempt := range map[string]struct {
@@ -616,7 +626,8 @@ func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *test
 			launchErr := w.launchSelectedTask(ctx, snapshot, slots["check"])
 			spawned := r.rt.CallsOf("Spawn")
 			if tc.reason == "" {
-				if launchErr != nil || len(spawned) != 1 || spawned[0].Spec.Model != listed || spawned[0].Spec.RoleType != "testing" {
+				if launchErr != nil || len(spawned) != 1 || spawned[0].Spec.Role != claim.Role(tc.task.Role) ||
+					spawned[0].Spec.Model != listed || spawned[0].Spec.RoleType != "testing" {
 					t.Fatalf("the checker started %d processes (%+v), error %v; want one on %s with role type testing", len(spawned), spawned, launchErr, listed)
 				}
 				if sent := client.sent(checkAttempt); len(sent) == 0 || sent[len(sent)-1] != "testing" {

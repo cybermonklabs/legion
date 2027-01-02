@@ -51,6 +51,18 @@ func TestTheImportKeepsThePassOfAStepTheReleaseBeforeWalkedPast(t *testing.T) {
 	}{
 		{name: "a step run before starts were counted keeps the pass of its phase row", walked: uncounted, passed: true},
 		{name: "an ended counted run of the step keeps the pass of its phase row", edit: counted, walked: done, passed: true},
+		{name: "a counted phase completion survives while its task is merging", walked: done, passed: true,
+			edit: func(s *legacyTaskWorkflow) {
+				counted(s)
+				s.Tasks[0].RunningKind = "merge"
+			}},
+		{name: "an uncounted phase completion survives while its task is in retro", walked: uncounted, passed: true,
+			edit: func(s *legacyTaskWorkflow) { s.Tasks[0].RunningKind = "retro" }},
+		{name: "a counted phase completion survives after its task is delivered", walked: done, passed: true,
+			edit: func(s *legacyTaskWorkflow) {
+				counted(s)
+				s.Tasks[0].State, s.Tasks[0].RunningKind = "done", ""
+			}},
 		{name: "a step with no completed phase row keeps no result", walked: uncounted,
 			edit: func(s *legacyTaskWorkflow) { s.Phases = nil }},
 		{name: "a counted run's phase row with no handoff commit keeps no result", walked: done,
@@ -262,6 +274,62 @@ func TestTheImportDoesNotPassARejectedOrReenteredEarlierStep(t *testing.T) {
 					t.Fatalf("the next step received work from the earlier step despite %s: %+v", test.name, next)
 				}
 			})
+		}
+	}
+}
+
+func TestTaskWorkflowImportKeepsStoppedTaskBesideARunningTask(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-72"
+	stage := store.TaskWorkflowImportStage{
+		ID: "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab", Generation: 1,
+		Tasks: json.RawMessage(`[
+			{"id":"a.1","role":"implementer","generation":1,"legacy_task":"a","legacy_place":1},
+			{"id":"a.2","role":"tester","generation":1,"legacy_task":"a","legacy_place":2,"needs":["a.1"],"stopped":true},
+			{"id":"b","role":"implementer","generation":1,"legacy_task":"b","legacy_place":1}
+		]`),
+		Legacy: json.RawMessage(`{
+			"tasks":[
+				{"task":"a","generation":1,"state":"stopped","running_kind":"step","position":2},
+				{"task":"b","generation":1,"state":"running","running_kind":"step","position":1}],
+			"runs":[
+				{"task":"a","kind":"step","place":1,"generation":1,"starts":1,"run":"ended",
+					"role":"implementer","claim":"builder","started_at":"2026-12-30T08:00:00Z"},
+				{"task":"a","kind":"step","place":2,"generation":1,"starts":1,"run":"ended",
+					"role":"tester","claim":"checker","started_at":"2026-12-30T10:00:00Z","record":{"result":"stopped"}},
+				{"task":"b","kind":"step","place":1,"generation":1,"starts":1,"run":"open",
+					"role":"implementer","claim":"other","started_at":"2026-12-30T10:00:00Z"}],
+			"phases":[{"step_task":"a","step_place":1,"role":"implementer","claim":"builder",
+				"handoff_commit":"e322e40000000000000000000000000000000000","completed_at":"2026-12-30T09:00:00Z"}]
+		}`),
+	}
+	source, err := decodeTaskImportSource(issue, stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imported, err := convertTaskWorkflow(issue, stage, stage.ID, source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(imported.Stopped, []string{"a.1", "a.2"}) {
+		t.Errorf("closed task slots = %v; want every slot of a and no slot of b", imported.Stopped)
+	}
+	for _, run := range source.Runs {
+		attempt := findImportAttempt(imported.Attempts, run.ID(issue))
+		if attempt == nil {
+			t.Fatalf("lost the retained attempt for %s.%d", run.Task, run.Place)
+		}
+		switch {
+		case run.Task == "b":
+			if !attempt.Current || attempt.Report != nil {
+				t.Errorf("unrelated open attempt changed: %+v", attempt)
+			}
+		case run.Place == 1:
+			if attempt.Report == nil || attempt.Decision != "pass" {
+				t.Errorf("the earlier pass was not retained: %+v", attempt)
+			}
+		case attempt.Report != nil || attempt.Decision != "":
+			t.Errorf("the stopped latest run acquired a result: %+v", attempt)
 		}
 	}
 }

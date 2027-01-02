@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A merger retained during a Legion upgrade keeps its assignment. Dispatch does not start a second merger for the same pull request or restart a merger once that pull request has been delivered.
+time: 2027-01-02T07:49:01Z
+custom:
+  Issue: INFRA-3570
