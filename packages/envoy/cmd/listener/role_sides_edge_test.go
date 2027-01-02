@@ -147,6 +147,19 @@ func lastWrites(t *testing.T, conn *natsgo.Conn) map[string]uint64 {
 	return last
 }
 
+func lastInLogOf(t *testing.T, conn *natsgo.Conn, sequence uint64) string {
+	t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := js.GetMsg(bus.Stream, sequence)
+	if err != nil {
+		return err.Error()
+	}
+	return stored.Subject + ": " + string(stored.Data)
+}
+
 func sidesSend(t *testing.T, session, role, key string) native.RoleSendRequest {
 	t.Helper()
 	name, err := contracts.RoleClaimOf(role)
@@ -431,7 +444,7 @@ func TestAnEdgeListenerProcessPassesCallsOnAndTakesNoneOfTheRoleService(t *testi
 	requireTryAgain(t, edge.call(t, token, http.MethodPost, "/v1/interests/unsubscribe", fmt.Sprintf(`{"session_id":%q,"topics":[%q],"client_instance_id":"epoch-1"}`, sidesHolder, contracts.RoleTopicPrefix+sidesRole)),
 		"a release", listenerwire.CodeBusUnanswered, "", why)
 	if after := lastWrites(t, hub.admin); !maps.Equal(after, before) {
-		t.Errorf("the calls for a role that moves changed the stores from %v to %v", before, after)
+		t.Errorf("the calls for a role that moves changed the stores from %v to %v; the log's last message is %s", before, after, lastInLogOf(t, hub.admin, after[bus.Stream]))
 	}
 	if t.Failed() {
 		t.Logf("the edge listener:\n%s\nthe role service:\n%s", edge.Output.String(), hub.logs)

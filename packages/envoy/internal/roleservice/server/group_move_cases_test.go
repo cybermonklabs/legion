@@ -50,8 +50,8 @@ func TestEachRoleMessageReachesItsHolderOnceWhileItsGroupMovesThereAndBack(t *te
 		there.leaves(t)
 		mover.awaitNothingUnconfirmed(t)
 		traffic.goesOn(t, here)
+		mover.away = []*agent{there}
 		mover.moves(t, side)
-		there.listens(t)
 	}
 	traffic.goesOn(t, here, there)
 	traffic.ends()
@@ -214,6 +214,18 @@ func (a *agent) awaitConfirmed(t *testing.T) uint64 {
 	})
 }
 
+// awaitNothingPending returns once the listener has nothing left to do for the agent.
+func (a *agent) awaitNothingPending(t *testing.T) {
+	t.Helper()
+	consumer, ok := bus.SessionConsumerName(a.identity)
+	require.True(t, ok)
+	testwait.Until(t, "the listener to end each message to "+a.identity, func() (string, bool) {
+		info, err := a.by.stream.ConsumerInfo(bus.Stream, consumer)
+		require.NoError(t, err)
+		return fmt.Sprintf("%d not sent, %d not ended, read up to %d", info.NumPending, info.NumAckPending, info.AckFloor.Stream), info.NumPending == 0 && info.NumAckPending == 0
+	})
+}
+
 // awaitNothingUnconfirmed returns once both sides know of each message that an agent got.
 func (m *groupMover) awaitNothingUnconfirmed(t *testing.T) {
 	t.Helper()
@@ -347,6 +359,13 @@ func (f *traffic) ends() {
 // sender. It ends at the first wrong message, or once nothing is left in the log that an agent can still get.
 func (f *traffic) requireEachOnce(t *testing.T, m *groupMover) {
 	t.Helper()
+	defer func() {
+		for _, a := range m.agents {
+			if t.Failed() {
+				t.Logf("%s got, each with its place in the log: %s", a.identity, a.heardSoFar())
+			}
+		}
+	}()
 	sent := map[string]int64{}
 	for _, l := range f.lines {
 		sent[l.name] = l.accepted.Load()
@@ -365,6 +384,9 @@ func (f *traffic) requireEachOnce(t *testing.T, m *groupMover) {
 		read[a.identity] = a.reads(t, f.wanted(a))
 	}
 	requireOnceInOrder(t, read)
+	for _, a := range m.agents {
+		a.awaitNothingPending(t)
+	}
 	t.Logf("accepted by sender: %v, and %d answers were \"try again\"", sent, f.again.Load())
 }
 
@@ -383,6 +405,14 @@ func (f *traffic) wanted(a *agent) map[string]bool {
 
 // reading is what became of the messages that an agent had to get. Late are those behind a later one of their sender.
 type reading struct{ Missing, Twice, Late []string }
+
+func (a *agent) heardSoFar() string {
+	var heard strings.Builder
+	for _, frame := range a.mail() {
+		fmt.Fprintf(&heard, "%s@%s, ", strings.TrimPrefix(frame.item.PayloadSummary, "line "), frame.sequence)
+	}
+	return heard.String()
+}
 
 func (a *agent) reads(t *testing.T, want map[string]bool) reading {
 	t.Helper()

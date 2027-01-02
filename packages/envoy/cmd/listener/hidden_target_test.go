@@ -17,6 +17,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -68,6 +69,7 @@ func newHiddenTargetRig(t *testing.T) *hiddenTargetRig {
 	h := &hiddenTargetRig{}
 	rig := newPrivateRigWith(t, privateRigOptions{logs: &h.ruleLogs, now: func() time.Time { return time.Now().Add(time.Duration(h.offset.Load())) }})
 	h.privateRig = rig
+	followMovesOn(t, rig.sessionConsumerRig, clocktest.New(time.Now()))
 	agent := func(sessionID, project, issue string) legionagents.Entry {
 		entry := legionAgentEntry(sessionID, issue, "architect")
 		entry.LegionProject, entry.RoleToken = project, legionclaim.RoleToken(project, issue, "architect")
