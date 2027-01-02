@@ -14,9 +14,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_ACTIVITY_EXPERIMENTS": activityExperimentsSettingReachesTheRoute,
 })
 
-// activityExperimentsSettingReachesTheRoute reads by=experiment for a project that does not exist:
-// with the reader off the route finds no reader and answers NOT_FOUND before it looks at the
-// project, and with it on the reader is there and the project is what is missing.
 func activityExperimentsSettingReachesTheRoute(t *testing.T) {
 	for _, row := range []struct {
 		name      string

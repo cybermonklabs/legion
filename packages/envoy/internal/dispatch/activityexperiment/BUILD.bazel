@@ -21,13 +21,14 @@ go_library(
 
 go_test(
     name = "activityexperiment_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "numbers_test.go",
         "read_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":activityexperiment"],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/activity",

@@ -69,6 +69,16 @@
       },
       "type": "array"
     },
+    "read_short": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "roles": {
       "items": {
         "$ref": "#/components/schemas/RoleNumbers"
@@ -139,6 +149,7 @@
     "last_seen",
     "data_to",
     "data_to_unknown",
+    "read_short",
     "delivered",
     "cost",
     "open_ms",

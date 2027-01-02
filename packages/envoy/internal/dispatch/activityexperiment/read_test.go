@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -80,9 +81,6 @@ func word(t *testing.T, raw json.RawMessage) string {
 	return s
 }
 
-// sliced cuts each span of a fixture session into its pieces in each UTC hour, as the store's hour
-// rows hold them: a tool call's piece in the hour that holds its start begins it, and a model call
-// lies in the hour that holds its start.
 func sliced(t *testing.T, s fixtureSession) []activity.ExperimentHour {
 	t.Helper()
 	hours := map[time.Time]*activity.ExperimentHour{}
@@ -136,6 +134,7 @@ type fixtureStore struct {
 	drop  func(activity.ExperimentHour) bool
 	err   error
 	hides bool
+	limit time.Duration
 }
 
 func (f *fixtureStore) ExperimentHours(_ context.Context, _ activity.Scope, experiment string, issues []string,
@@ -143,6 +142,9 @@ func (f *fixtureStore) ExperimentHours(_ context.Context, _ activity.Scope, expe
 	f.reads = append(f.reads, storeRead{experiment: experiment, issues: issues, window: window})
 	if f.err != nil {
 		return activity.ExperimentHours{}, f.err
+	}
+	if f.limit > 0 && window.To.Sub(window.From) > f.limit {
+		return activity.ExperimentHours{}, errors.New("TOO_MANY_ROWS_OR_BYTES")
 	}
 	out := activity.ExperimentHours{DataFrom: new(f.fix.DataFrom), DataTo: new(f.fix.DataTo), HidesSessions: f.hides}
 	for _, s := range f.fix.Sessions {
@@ -276,7 +278,8 @@ func TestTheReaderAnswersEachContractDocument(t *testing.T) {
 	var fix fixture
 	loadJSON(t, "fixture.json", &fix)
 	database := seed(t, fix, "public")
-	for _, name := range []string{"list", "one-experiment", "two-experiments", "before-after", "no-store", "hidden-sessions"} {
+	for _, name := range []string{"list", "one-experiment", "two-experiments", "before-after", "no-store", "no-store-compared",
+		"hidden-sessions", "read-short"} {
 		t.Run(name, func(t *testing.T) {
 			var doc struct {
 				Request string          `json:"request"`
@@ -288,7 +291,7 @@ func TestTheReaderAnswersEachContractDocument(t *testing.T) {
 				t.Fatal(err)
 			}
 			var source activity.ExperimentStore = &fixtureStore{t: t, fix: fix, hides: name == "hidden-sessions"}
-			if name == "no-store" {
+			if strings.HasPrefix(name, "no-store") {
 				source = nil
 			}
 			page, err := Reader(source)(context.Background(), readOf(t, fix, database, doc.Request))
@@ -382,12 +385,64 @@ func TestAPrivateProjectOrARefusedReadGivesNoStoreFigure(t *testing.T) {
 				t.Errorf("telemetry %+v, sessions %+v beside %+v, want %s and null beside %s", page.Telemetry, n.Sessions,
 					n.SessionsUnknown, row.state, row.reason)
 			}
-			if n.Delivered.MergedPulls == nil || *n.Delivered.MergedPulls != 2 || n.Delivered.OpenPulls != 1 {
-				t.Errorf("delivered %+v, want the 2 merges and 1 open pull request of Dispatch's records", n.Delivered)
+			if n.Delivered.MergedPulls != nil || n.Delivered.MergedPullsUnknown == nil || n.Delivered.MergedPullsUnknown.Reason != reasonNotRead {
+				t.Errorf("delivered %+v, want null merges beside not_read", n.Delivered)
 			}
 			if reads := len(store.reads); (row.visibility == "private") != (reads == 0) {
 				t.Errorf("the store was read %d times", reads)
 			}
 		})
+	}
+}
+
+// TestARefusedReadIsMadeAgainInHalvesOnWholeHours reads the one-experiment document from a store
+// that refuses any window longer than an hour: the reader splits the window on whole hours until
+// each read is accepted, and the answer equals the contract. A store that refuses every read is
+// read at most maxStoreReads times and gives store_refused.
+func TestARefusedReadIsMadeAgainInHalvesOnWholeHours(t *testing.T) {
+	var fix fixture
+	loadJSON(t, "fixture.json", &fix)
+	database := seed(t, fix, "public")
+	request, want := contract(t, "one-experiment")
+	store := &fixtureStore{t: t, fix: fix, limit: hour}
+	page, err := Reader(store)(context.Background(), readOf(t, fix, database, request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := asJSON(t, page); !reflect.DeepEqual(got, want) {
+		t.Errorf("split reads differ from the contract first at %s", firstDifference("answer", got, want))
+	}
+	var windows []string
+	for _, r := range store.reads {
+		windows = append(windows, stamp(r.window.From)[11:16]+"-"+stamp(r.window.To)[11:16])
+	}
+	if want := []string{"00:00-04:00", "00:00-02:00", "00:00-01:00", "01:00-02:00", "02:00-04:00", "02:00-03:00", "03:00-04:00"}; !slices.Equal(windows, want) {
+		t.Errorf("the store was read over %v, want %v", windows, want)
+	}
+
+	always := &fixtureStore{t: t, fix: fix, err: errors.New("TOO_MANY_ROWS_OR_BYTES")}
+	week := readOf(t, fix, database, request)
+	week.Request.Window = activity.Window{From: fix.DataFrom, To: fix.DataFrom.Add(8 * 24 * hour)}
+	page, err = Reader(always)(context.Background(), week)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := page.Items[0].Experiment.Numbers; n.SessionsUnknown == nil || n.SessionsUnknown.Reason != activity.ReasonStoreRefused ||
+		len(always.reads) > maxStoreReads {
+		t.Errorf("a store that refuses every read: %d reads, sessions beside %+v; want at most %d reads and store_refused",
+			len(always.reads), n.SessionsUnknown, maxStoreReads)
+	}
+}
+
+func TestJoinedReadsKeepTheNarrowestMarks(t *testing.T) {
+	early, late := clock(0, 0), clock(1, 0)
+	a := activity.ExperimentHours{DataFrom: new(early), DataTo: new(late), Rows: []activity.ExperimentHour{{SessionID: "a"}}}
+	b := activity.ExperimentHours{DataFrom: new(late), DataTo: new(early), HidesSessions: true, Rows: []activity.ExperimentHour{{SessionID: "b"}}}
+	got := joinHours(a, b)
+	if !got.DataFrom.Equal(late) || !got.DataTo.Equal(early) || !got.HidesSessions || len(got.Rows) != 2 {
+		t.Errorf("joined %+v, want data from the later, data to the earlier, hides sessions, 2 rows", got)
+	}
+	if got := joinHours(a, activity.ExperimentHours{}); got.DataFrom != nil || got.DataTo != nil {
+		t.Errorf("a piece with no marks gives marks %v and %v, want none", got.DataFrom, got.DataTo)
 	}
 }

@@ -40,9 +40,6 @@
         }
       ]
     },
-    "open_pulls": {
-      "type": "integer"
-    },
     "points": {
       "type": [
         "null",
@@ -64,7 +61,6 @@
     "merged_pulls",
     "merged_pulls_unknown",
     "last_merged_at",
-    "open_pulls",
     "points",
     "points_unknown",
     "functions",

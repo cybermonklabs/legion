@@ -63,8 +63,8 @@ func TestTheExperimentReaderAnswersThroughTheRoute(t *testing.T) {
 		t.Fatalf("%s answers %s, want one row with numbers and telemetry not_configured", path, response.Body.String())
 	}
 	if n := one.Items[0].Experiment.Numbers; n.Sessions != nil || n.SessionsUnknown == nil || n.SessionsUnknown.Reason != activity.ReasonNotConfigured ||
-		n.Delivered.MergedPulls == nil || *n.Delivered.MergedPulls != 0 {
-		t.Errorf("%s answers the numbers %s, want sessions null beside not_configured and 0 merges", path, response.Body.String())
+		n.Delivered.MergedPulls != nil || n.Delivered.MergedPullsUnknown == nil || n.Delivered.MergedPullsUnknown.Reason != "not_read" {
+		t.Errorf("%s answers the numbers %s, want sessions null beside not_configured and merges null beside not_read", path, response.Body.String())
 	}
 
 	middle := from.Add(2 * time.Hour).Format(time.RFC3339)
