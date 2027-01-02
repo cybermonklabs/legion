@@ -156,39 +156,47 @@ func TestReadbackARetryingNoticeHoldsNoLaterUnrelatedAdmission(t *testing.T) {
 	forgedKey, held := r.key(1), r.key(2)
 	r.seedRoot(r.rootAt(forgedKey, phase.Implementing))
 	r.board.feed(forgedKey, 1)
+	queued := r.rootAt(held, phase.Admitted)
+	queued.Status, queued.DispatchStatus = "todo", "todo"
+	r.seedRoot(queued)
+	r.board.feed(held, 2)
 	r.board.listing()
 	forged := r.issueUpdated(forgedKey, "in_progress", 50)
-	holding := make(chan struct{})
-	var holdingOnce sync.Once
-	t.Cleanup(func() { holdingOnce.Do(func() { close(holding) }) })
+	listed, releaseListing := make(chan struct{}), make(chan struct{})
+	var listOnce, releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(releaseListing) }) })
 	var forgedReads atomic.Int64
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
-		if !readbackExactRead(req, forgedKey, forged.ID) {
-			return false
-		}
-		if forgedReads.Add(1) == 1 {
+		if req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues" && req.URL.Query().Get("parent") == "" {
+			listOnce.Do(func() { close(listed) })
 			select {
-			case <-holding:
-			case <-time.After(taskCutoverObservation):
+			case <-releaseListing:
 			case <-req.Context().Done():
 				return true
 			}
+			return false
+		}
+		if readbackExactRead(req, forgedKey, forged.ID) {
+			forgedReads.Add(1)
 		}
 		return false
 	})
-	r.boot()
-	var forgedStream uint64
-	r.restart(func() {
-		queued := r.rootAt(held, phase.Admitted)
-		queued.Status, queued.DispatchStatus = "todo", "todo"
-		r.seedRoot(queued)
-		r.board.feed(held, 2)
-		forgedStream = r.publish(forged)
+	_, cancel, done := runTo(t, r.cfg, r.bootOverrides(), r.logs)
+	t.Cleanup(func() { stopRun(t, cancel, done, r.logs, stopHangGuard(stopBudget)) })
+	testwait.ReceiveWithin(t, taskCutoverObservation, "the boot's roster listing", "the forged notice goes out while the listing is held", listed)
+	forgedStream := r.publish(forged)
+	testwait.WithinPolling(t, taskCutoverObservation, testwait.Poll, "JetStream to deliver the forged notice while the listing is held", func() bool {
+		return readbackConsumer(t, r).Delivered.Stream >= forgedStream
 	})
+	before := readbackConsumer(t, r)
+	releaseOnce.Do(func() { close(releaseListing) })
 	if !testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool { return len(r.lines(holdingMessage, nil)) > 0 }) {
-		t.Fatalf("the boot's admission held no root while the notice of absent event %d was unread, want %s held behind the stream", forged.ID, held)
+		info := readbackConsumer(t, r)
+		t.Fatalf("the boot's admission held no root while the notice of absent event %d at stream message %d was unread, want %s held behind the stream; "+
+			"%d reads of it; consumer before the listing: delivered %d, ack floor %d, pending %d, awaiting ack %d; now: delivered %d, ack floor %d, pending %d, awaiting ack %d",
+			forged.ID, forgedStream, held, forgedReads.Load(), before.Delivered.Stream, before.AckFloor.Stream, before.NumPending, before.NumAckPending,
+			info.Delivered.Stream, info.AckFloor.Stream, info.NumPending, info.NumAckPending)
 	}
-	holdingOnce.Do(func() { close(holding) })
 	if !testwait.Holds(2*taskCutoverObservation, testwait.Poll, func() bool { return len(r.lines(releaseMessage, nil)) > 0 }) {
 		t.Fatalf("the admission hold of %s did not release while the notice of absent event %d claiming sequence %d retried after %d reads",
 			held, forged.ID, forged.Seq, forgedReads.Load())
@@ -204,6 +212,9 @@ func TestReadbackARetryingNoticeHoldsNoLaterUnrelatedAdmission(t *testing.T) {
 	}
 	if forgedReads.Load() < 1 {
 		t.Errorf("the notice of absent event %d was never read before the hold released", forged.ID)
+	}
+	if !testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool { return len(r.lines(slotTakenMessage, map[string]any{"issue": held})) > 0 }) {
+		t.Errorf("%s took no admission slot after its hold released while the notice of absent event %d retried", held, forged.ID)
 	}
 	readbackRequireReceipts(t, r, forged.ID, 0)
 	if got := r.recorded(forgedKey).LastDispatchSeq; got >= forged.Seq {
