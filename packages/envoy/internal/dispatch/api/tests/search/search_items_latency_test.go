@@ -48,6 +48,7 @@ func insertSearchFile(id, slug, text string) []searchItemsStatement {
 
 func deleteSearchFile(id string) []searchItemsStatement {
 	return []searchItemsStatement{
+		searchItemsSQL(`delete from events where artifact_id = $1`, id),
 		searchItemsSQL(`delete from artifact_versions where artifact_id = $1`, id),
 		searchItemsSQL(`delete from artifacts where id = $1`, id),
 	}
