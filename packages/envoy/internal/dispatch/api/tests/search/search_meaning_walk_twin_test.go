@@ -258,7 +258,7 @@ func walkTwinServersOn(t *testing.T, side string, database *store.Store) *walkTw
 	exact, _, _, _ := testserver.NewRegisteredTestServer(t, exactOptions)
 	unmerged, _, _, unmergedServer := testserver.NewRegisteredTestServer(t, walkTwinServerOptions(t, database, nil))
 	served.Hooks.MeaningGraphTuning, loweredServer.Hooks.MeaningGraphTuning = walkTwinTuning, walkTwinTuning
-	loweredServer.Hooks.MeaningWalkSettings, unmergedServer.Hooks.MeaningWalkSettings = walkTwinWalkLowered, walkTwinWalkLowered
+	unmergedServer.Hooks.MeaningWalkSettings = walkTwinWalkLowered
 	unmergedServer.Hooks.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
 		kind = walkTwinTuning(kind)
 		kind.D = 2 * walkTwinWalkDepth
