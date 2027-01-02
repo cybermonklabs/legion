@@ -790,6 +790,55 @@ user (message d2) (user ana@example.com)
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(want)
 }
 
+func TestACommandOfAPerson(t *testing.T) {
+	t.Parallel()
+	started := `{"sessionUpdate":"_shell_started","messageId":"d2","command":"git status","_meta":{"dev.theorem.legion/actingFor":"person:ana@example.com"}}`
+	ended := `{"sessionUpdate":"_shell_ended","messageId":"d2","command":"git status","output":"clean\n","exitCode":1,"ended":"exit","_meta":{"dev.theorem.legion/actingFor":"person:ana@example.com"}}`
+	report := "!git status⏎⏎```⏎clean⏎```⏎⏎The command ended with exit status 1."
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"), said("m1", "One "), started)
+	v := watch(t, newSource(t, l, agentstream.NewMemory()))
+	page := newScreen(t).apply(v.replay().Frames)
+	page.want(`
+assistant
+  text: One 
+user (message d2) (user ana@example.com)
+  text: !git status`)
+	l.say(programSession, said("m1", "two."), said("m2", "And more."), ended, turnEnded("t1", "end_turn"))
+	want := `
+assistant
+  text: One two.
+assistant
+  text: And more.
+user (message d2) (user ana@example.com)
+  text: ` + report
+	v.waitFor("the command and the turn ended", page, func() bool {
+		return strings.Contains(page.text(), "exit status 1") && !strings.Contains(page.text(), "(streaming)")
+	})
+	page.want(want)
+	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(want)
+
+	restarted := startLauncher(t)
+	restarted.say(programSession, `{"sessionUpdate":"_shell_ended","messageId":"d2","command":"git status","ended":"unknown"}`)
+	newScreen(t).apply(watch(t, newSource(t, restarted, agentstream.NewMemory())).replay().Frames).want(`
+user (message d2) (system Unknown writer)
+  text: !git status⏎⏎The command printed nothing.⏎⏎The command was stopped.`)
+}
+
+func TestACommandThatEndsInALaterTurnHasItsOutputOnEveryPage(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	command := func(kind, id, more string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"_shell_%s","messageId":%q,"command":"make %s"%s,"_meta":{"dev.theorem.legion/actingFor":"person:ana@example.com"}}`, kind, id, id, more)
+	}
+	for i := range 6 {
+		turn, id := fmt.Sprint("t", i), fmt.Sprint("d", i)
+		l.say(programSession, turnStarted(turn), person("p"+turn, "Go on."), command("started", id, ""), said("m"+turn, "On it."), turnEnded(turn, "end_turn"),
+			turnStarted(turn+"b"), said("n"+turn, "Still on it."), command("ended", id, `,"output":"built","exitCode":0,"ended":"exit"`), said("o"+turn, "Done."), turnEnded(turn+"b", "end_turn"))
+	}
+	partsGiveTheWhole(t, l, 300)
+}
+
 func TestCorrectedWordsBelongToTheirMessage(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
