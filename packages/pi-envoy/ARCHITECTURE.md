@@ -435,6 +435,7 @@ claude-envoy is the same design for Claude Code.
   Oh My Pi writes no `session_exit` before a conversation's first answer, so a plain quit in that first turn brings no wake.
 
 - A `task` subagent's private address is an exact subject on its parent's consumer, so broker-bound pods do not need a new token or connection.
+  The plugin registers that subject in its old form, `notifications.agent.<address>`: the listener refuses the form it calls current, `notifications.agent.*.<address>`, for an address, and an edge listener refuses a project token that the access token does not name.
   The plugin advertises it only after the listener confirms support and accepts the subject.
   The host's roster or transcript ancestry identifies the owning relay.
   Worker-thread subagents use the main thread's relay through a process-local channel.

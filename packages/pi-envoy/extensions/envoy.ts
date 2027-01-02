@@ -13424,7 +13424,7 @@ function installEnvoyToolExecute(
           if (beside !== undefined) {
             const answer = await beside.subscribe(requested, signal);
             return subscribedTopics(
-              { ...answer, warnings: [...refusals, ...answer.warnings] },
+              { ...answer, warnings: [...refusals, ...warningsForNamedTopics(answer, named)] },
               saves
             );
           }

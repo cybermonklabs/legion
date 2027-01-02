@@ -522,6 +522,7 @@ Each host supplies the session identity, working directory and shell environment
   A start on the relay registers the open follows, saves the list, and releases at the listener what was ended.
   The listener warns of a topic that Envoy's native path refuses, and the relay leaves out one that reaches the inbox of another session, so the host tells the agent of both (`wishesOnRelay`).
   It tells them once, at the first registration, and a kill between the two leaves them untold.
+  It leaves out the listener's notice that a task subagent's address is in the old form, since the host registers that address itself (`isSubagentAddressOldFormNotice` in `src/stream-topics.ts`).
 
 - On the native path the first list that Envoy gives replaces the follows that Envoy was asked for and has answered, as each later one does.
   `native.list` keeps that list as Envoy gave it, and the follow fields of the same record hold it with the changes that have no answer yet: an older build, or a return to the relay, reads only those fields, and would otherwise follow a topic again that the agent has ended.
@@ -588,6 +589,8 @@ Each host supplies the session identity, working directory and shell environment
   The tests of Oh My Pi, Claude Code and Codex each run the whole table, so a host that leaves a case out fails.
   Oh My Pi also writes the answer as text.
   Where the session's records do not hold the change yet, Oh My Pi adds `saved: false`, and Claude Code and Codex say it in `warnings`.
+  The listener answers each registration with the warnings of every topic that the session follows, so `warnings` holds a listener warning that begins with a topic, or that names a GitHub repository, only where the call named that topic or a topic of that repository (`warningsForNamedTopics`).
+  A listener warning that names no topic, such as one about the session's consumer, stays.
   Claude Code's fallback server uses the same builders without `registration_error`: it keeps no follows and tries nothing again, so a registration that fails there undoes the change and throws.
   Its unsubscribe request names `<topic>` together with `<topic>.>`, unless it still follows `<topic>` in either spelling.
 

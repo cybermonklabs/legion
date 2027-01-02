@@ -1,12 +1,13 @@
 import {
   AGENT_TOPIC_PREFIX,
+  GITHUB_TOPIC_PREFIX,
   LEGION_NOTICE_TOPIC_PREFIX,
   legacyTwin,
   normalizeSubscriptionTopic,
   ROLE_TOPIC_PREFIX,
-  uncapturedTopicWarning,
+  topicForms,
 } from "@legion/contracts";
-import type { Interest } from "./transport";
+import { isTaskSubagentAddress } from "./task-subagent-address";
 
 export const EXCEPTION_TOPIC_PREFIX = "notifications.envoy.exceptions.";
 
@@ -149,16 +150,37 @@ export function refusingEmptyTopics(topics: readonly string[]): {
   return { named, refusals };
 }
 
+const UNWIRED_REPOSITORY_WARNING = /^no GitHub event for ([^/\s]+)\/(\S+) in /;
+
+function warnedTopic(warning: string): string | undefined {
+  const [word = ""] = warning.split(" ", 1);
+  const topic = word.endsWith(":") ? word.slice(0, -1) : word;
+  return topic.includes(".") ? topic : undefined;
+}
+
+export function isSubagentAddressOldFormNotice(warning: string): boolean {
+  const topic = warnedTopic(warning);
+  return (
+    topic?.startsWith(AGENT_TOPIC_PREFIX) === true &&
+    isTaskSubagentAddress(topic.slice(AGENT_TOPIC_PREFIX.length)) &&
+    warning.startsWith(`${topic} is the old form of `)
+  );
+}
+
 export function warningsForNamedTopics(
-  answer: Pick<Interest, "session_id" | "warnings">,
+  answer: { readonly warnings?: readonly string[] | undefined },
   named: readonly string[]
 ): string[] {
-  const canonical = new Set(named.map(normalizeSubscriptionTopic));
+  const asked = new Set(named.flatMap((topic) => topicForms(normalizeSubscriptionTopic(topic))));
   return (answer.warnings ?? []).filter((warning) => {
-    const space = warning.indexOf(" ");
-    if (space <= 0) return true;
-    const topic = warning.slice(0, space);
-    return canonical.has(topic) || warning !== uncapturedTopicWarning(topic, answer.session_id);
+    if (isSubagentAddressOldFormNotice(warning)) return false;
+    const repository = UNWIRED_REPOSITORY_WARNING.exec(warning);
+    if (repository !== null) {
+      const prefix = `${GITHUB_TOPIC_PREFIX}${repository[1]}.${repository[2]}.`;
+      return [...asked].some((topic) => topic.startsWith(prefix));
+    }
+    const topic = warnedTopic(warning);
+    return topic === undefined || asked.has(topic);
   });
 }
 

@@ -26873,6 +26873,67 @@ describe("envoy OMP extension", () => {
     }
   );
 
+  test("envoy_subscribe shows no listener warning of a topic that the call did not name: a task subagent's address, or a pull request an earlier call followed", async () => {
+    const fixture = transcriptFixture();
+    const standIn = rowFetch();
+    const alias = "subagent~c2VzX3BhcmVudA~ses_child";
+    const directTopic = `notifications.agent.${alias}`;
+    const pull = "notifications.github.acme.widgets.pr.7";
+    const team = "notifications.team.deploys";
+    const oldForm = `${directTopic} is the old form of notifications.agent.*.${alias}; register notifications.agent.*.${alias}`;
+    const lifecycle = `${pull} carries only the pull request's own events (opened, synchronize, closed and its other actions): subscribe to ${pull}.> for its reviews, comments, mentions and checks as well`;
+    const registered: string[][] = [];
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const result = await standIn(input, init);
+      if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") return result;
+      const { topics } = JSON.parse(init?.body?.toString() ?? "{}") as {
+        readonly topics: readonly string[];
+      };
+      registered.push([...topics]);
+      return response({
+        ...(await result.json()),
+        subagent_direct: true,
+        warnings: [
+          ...(topics.includes(directTopic) ? [oldForm] : []),
+          ...(topics.includes(pull) ? [lifecycle] : []),
+        ],
+      });
+    });
+    try {
+      const host = await subagentProcess(
+        "subscribe-warnings-of-the-call",
+        "ses_parent",
+        fixture.transcript
+      );
+      const child = await host.boot(
+        "ses_child",
+        fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+      );
+      try {
+        const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
+        const identity = await whoami?.execute("whoami", {}, undefined, undefined, child.context);
+        expect(identity?.details.sessionID).toBe(alias);
+        const subscribe = host.parent.tools.find((tool) => tool.name === "envoy_subscribe");
+        if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
+        const follow = (topic: string) =>
+          subscribe.execute("", { topics: [topic] }, undefined, undefined, host.parent.context);
+
+        const first = await follow(pull);
+        const later = await follow(team);
+
+        expect(first.details).toMatchObject({ added: [pull], warnings: [lifecycle] });
+        expect(later.details).toMatchObject({ added: [team], warnings: [] });
+        expect(later.content[0]?.text).not.toContain("Warnings:");
+        expect(registered.at(-1)).toEqual(expect.arrayContaining([directTopic, pull, team]));
+      } finally {
+        await child.handlers.get("session_shutdown")?.({}, child.context);
+        await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      }
+    } finally {
+      fixture.remove();
+    }
+  });
+
   test("a subagent reply copy cannot acknowledge an outstanding child write", async () => {
     const fixture = transcriptFixture();
     const standIn = rowFetch();

@@ -7,6 +7,7 @@ import {
 import type { SessionTopicGap } from "@legion/contracts/envoy-native";
 import type { LedgerState } from "../delivery-ledger";
 import type { ListAt, TopicChange } from "../native/session-news";
+import { isSubagentAddressOldFormNotice } from "../stream-topics";
 import { taskSubagentOwner } from "../task-subagent-address";
 import { isOwnSubject } from "./follows";
 import type { FollowPayload, HostRecordPayloads, RecordView } from "./records";
@@ -482,8 +483,10 @@ export function wishesOnRelay(
   warnings: readonly string[] = []
 ): { readonly keptBack: readonly string[]; readonly lines: readonly string[] } {
   const keptBack = topics.filter(isKeptBack);
-  const about = warnings.filter((warning) =>
-    topics.some((topic) => warning.startsWith(`${topic} `) || warning.startsWith(`${topic}: `))
+  const about = warnings.filter(
+    (warning) =>
+      !isSubagentAddressOldFormNotice(warning) &&
+      topics.some((topic) => warning.startsWith(`${topic} `) || warning.startsWith(`${topic}: `))
   );
   return { keptBack, lines: [...keptBack.map(keptBackWords), ...about] };
 }

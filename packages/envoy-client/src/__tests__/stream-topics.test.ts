@@ -6,6 +6,7 @@ import {
   legionControllerNoticeSubject,
   uncapturedTopicWarning,
 } from "@legion/contracts";
+import { wishesOnRelay } from "../host/session-mail-news";
 import {
   controllerNoticeRole,
   reachesPrivateStreamSubject,
@@ -15,6 +16,7 @@ import {
   STORED_TOPIC_KINDS,
   warningsForNamedTopics,
 } from "../stream-topics";
+import { taskSubagentAddress } from "../task-subagent-address";
 
 // If this test fails because it is brittle, delete it.
 test("each stored kind is a unique lowercase token", () => {
@@ -164,8 +166,13 @@ describe("the warnings a subscribe tool shows", () => {
   const followed = uncapturedTopicWarning("notifications.team", session);
   const privateSubject =
     "notifications.agent.ses-other was not registered: it reaches a private stream subject";
-  const wiring =
-    "no GitHub event for acme/site in the stream's retention window; is the App installed there?";
+  const pull = "notifications.github.acme.widgets.pr.7";
+  const lifecycle = `${pull} carries only the pull request's own events (opened, synchronize, closed and its other actions): subscribe to ${pull}.> for its reviews, comments, mentions and checks as well`;
+  const issue = "notifications.dispatch.issue.INFRA-12.>";
+  const oldIssue = `${issue} is the old form of notifications.dispatch.issue.INFRA.INFRA-12.>; register notifications.dispatch.issue.INFRA.INFRA-12.>`;
+  const unwired =
+    "no GitHub event for acme/widgets in the stream's retention window; is the App installed there?";
+  const starting = `consumer for ${session} is still starting: its create was sent and brought no answer yet. Its messages from stream sequence 9 on follow once the server has made it.`;
   const answered = (...warnings: string[]) => ({ session_id: session, warnings });
 
   test("leave out the uncaptured-topic warning of a topic the caller did not name", () => {
@@ -177,19 +184,37 @@ describe("the warnings a subscribe tool shows", () => {
     ).toEqual([named]);
   });
 
-  test("show the warning of a base the caller named itself, and every warning of another kind", () => {
+  test("show the warning of a base the caller named itself, and a warning that names no topic", () => {
     expect(warningsForNamedTopics(answered(base), ["notifications.y.z"])).toEqual([base]);
     expect(
-      warningsForNamedTopics(answered(privateSubject, wiring), ["notifications.y.z.>"])
-    ).toEqual([privateSubject, wiring]);
-    expect(warningsForNamedTopics({ session_id: session }, ["notifications.y.z.>"])).toEqual([]);
+      warningsForNamedTopics(answered(privateSubject, starting), ["notifications.agent.ses-other"])
+    ).toEqual([privateSubject, starting]);
+    expect(warningsForNamedTopics({}, ["notifications.y.z.>"])).toEqual([]);
   });
 
-  test("show a warning that is not the uncaptured-topic text for the answer's session, word for word", () => {
-    const otherSession = uncapturedTopicWarning("notifications.y.z", "ses-2");
-    const otherWords = "notifications.y.z is registered, but nothing captures it";
+  test("show no warning of a topic or a repository that only an earlier call named", () => {
     expect(
-      warningsForNamedTopics(answered(otherSession, otherWords), ["notifications.y.z.>"])
-    ).toEqual([otherSession, otherWords]);
+      warningsForNamedTopics(answered(lifecycle, oldIssue, unwired, followed, starting), [
+        "team.deploys",
+      ])
+    ).toEqual([starting]);
+  });
+
+  test("show each warning of a topic or a repository that the call named, in either spelling", () => {
+    const warned = answered(lifecycle, oldIssue, unwired);
+    expect(warningsForNamedTopics(warned, ["github.acme.widgets.pr.7"])).toEqual([
+      lifecycle,
+      unwired,
+    ]);
+    expect(warningsForNamedTopics(warned, [issue])).toEqual([oldIssue]);
+  });
+
+  test("never show the old-form notice of a task subagent's address, which the plugin registers itself", () => {
+    const address = taskSubagentAddress(session, "child");
+    if (address === undefined) throw new Error("the child has no address");
+    const child = `notifications.agent.${address}`;
+    const notice = `${child} is the old form of notifications.agent.*.${address}; register notifications.agent.*.${address}`;
+    expect(warningsForNamedTopics(answered(notice), [child])).toEqual([]);
+    expect(wishesOnRelay([child], () => false, [notice]).lines).toEqual([]);
   });
 });

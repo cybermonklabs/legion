@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `envoy_subscribe` shows only the listener's warnings about the topics that the call names. It no longer
+  repeats, in each answer, a warning for every topic that the session already follows, such as the notice
+  about each pull request topic that an earlier call followed.
+  The listener's notice that a task subagent's reply address is in the old form is not shown at all, in that
+  answer or in the topic warnings at a start on the relay: the plugin registers that address itself, and the
+  listener refuses the form that the notice names for an address.
+time: 2027-01-02T10:16:32Z
+custom:
+  Issue: INFRA-9191
