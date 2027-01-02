@@ -1,0 +1,17 @@
+//packages/claude-envoy:bun_test_channel
+//packages/claude-envoy:bun_test_codex_dispatch_tool_hook
+//packages/claude-envoy:bun_test_codex_dispatch_tool_rest
+//packages/claude-envoy:bun_test_codex_shared
+//packages/claude-envoy:typecheck
+//packages/contracts:typecheck
+//packages/envoy-client:bun_test
+//packages/envoy-client:bun_test_dispatch
+//packages/envoy-client:bun_test_dispatch_cli
+//packages/envoy-client:bun_test_dispatch_io
+//packages/envoy-client:bun_test_dispatch_proxy
+//packages/envoy-client:bun_test_dispatch_subcommands
+//packages/envoy-client:lint
+//packages/envoy-client:typecheck
+//packages/pi-envoy:typecheck
+//packages/pi-legion:bun_test_replay
+//packages/pi-legion:typecheck

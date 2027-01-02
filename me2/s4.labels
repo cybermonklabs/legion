@@ -1,0 +1,15 @@
+//packages/claude-envoy:typecheck
+//packages/contracts:bun_test
+//packages/contracts:typecheck
+//packages/contracts:typecheck_readers
+//packages/envoy-client:bun_test
+//packages/envoy-client:bun_test_dispatch
+//packages/envoy-client:bun_test_dispatch_cli
+//packages/envoy-client:bun_test_dispatch_config_cli
+//packages/envoy-client:bun_test_dispatch_config_shapes
+//packages/envoy-client:bun_test_dispatch_io
+//packages/envoy-client:bun_test_dispatch_proxy
+//packages/envoy-client:bun_test_dispatch_subcommands
+//packages/envoy-client:lint
+//packages/envoy-client:typecheck
+//packages/pi-envoy:typecheck

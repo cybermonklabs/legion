@@ -1,0 +1,19 @@
+# The movers of the /api/v1 calls, in the order in which they are joined onto main. One line each, columns with a tab:
+# name	ref (pull/<number>, a branch or a commit)	head when it was written down (may be empty)	team	base (empty: git finds it; a commit: join only what comes after it)
+#20579	pull/20579	b7d7c1f1cc2c	INFRA-10495	
+#22420	pull/22420	473f1e85ff0b	INFRA-10464	
+keep-Command5	legion/INFRA-10464-keep-Command5	fe2d3149d675	INFRA-10464	
+documents-past	c78f221a3da6	c78f221a3da6	INFRA-10464	
+#23730	pull/23730	e25f0d7e2550	INFRA-10464	
+#22712	pull/22712	39af1c71b637	INFRA-10462	
+command-as-of	INFRA-10462/command-as-of	be9645ade765	INFRA-10462	
+#22441	pull/22441	8c23e53edbd6	INFRA-10469	
+#22969	pull/22969	0d4394e3d9a5	INFRA-10469	
+#22577	pull/22577	f20219ddd7bf	INFRA-10471	
+command-past-reads	INFRA-10471/command-past-reads	f9a9ac50c4a5	INFRA-10471	
+#22842	pull/22842	6a182fde8e83	INFRA-10465	
+direct-replies	legion/INFRA-10465-checkpoint-delivery-callers-direct-replies	2c2aa84f6369	INFRA-10465	
+comment-reads-all	legion/INFRA-10465-checkpoint-comment-reads-all	691598a8041d	INFRA-10465	
+#22897	pull/22897	0db57d17cff9	INFRA-10465	
+#22375	pull/22375	5ac3edac7045	INFRA-10470	
+settings-and-help	scratch/command-settings-4-wip	46798ae4db10	INFRA-10470	
