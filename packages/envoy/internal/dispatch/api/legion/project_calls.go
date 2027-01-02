@@ -4,9 +4,12 @@ import (
 	"context"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/dispatchops/projectcalls"
 	wire "github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -43,31 +46,35 @@ func (s *Server) projectAdmissionBlock(ctx context.Context, key string) (wire.Pr
 	if err != nil {
 		return wire.ProjectAdmissionBlock{}, err
 	}
-	reader, err := s.RequestViewer(ctx)
-	if err != nil {
-		return wire.ProjectAdmissionBlock{}, err
-	}
-	if !reader.Reads(key) {
-		return wire.ProjectAdmissionBlock{}, core.ErrProjectNotFound()
-	}
-	if _, err := s.LoadProject(ctx, pool, key); err != nil {
-		return wire.ProjectAdmissionBlock{}, err
-	}
-	blocks, err := legion.ListAdmissionBlocks(ctx, pool)
-	if err != nil {
-		return wire.ProjectAdmissionBlock{}, err
-	}
-	blocks = slices.DeleteFunc(blocks, func(block legion.AdmissionBlock) bool { return block.Project != key || block.Admission == nil })
-	if blocks, err = admissionBlocksSeen(ctx, pool, reader, blocks); err != nil {
-		return wire.ProjectAdmissionBlock{}, err
-	}
-	if len(blocks) == 0 {
-		return wire.ProjectAdmissionBlock{}, core.Errorf(apicode.AdmissionBlockNotFound, "Dispatch holds no admission block of project %s", key)
-	}
-	return wire.ProjectAdmissionBlock{Project: key, Admission: wireAdmission(*blocks[0].Admission), ObservedAt: blocks[0].ObservedAt}, nil
+	var answer wire.ProjectAdmissionBlock
+	err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		ctx, reader, err := core.SnapshotViewerOf(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !access.SeesEveryRow(reader) && !reader.Reads(key) {
+			return core.ErrProjectNotFound()
+		}
+		if _, err := s.LoadProject(ctx, tx, key); err != nil {
+			return err
+		}
+		blocks, err := legion.ListAdmissionBlocks(ctx, tx)
+		if err != nil {
+			return err
+		}
+		blocks = slices.DeleteFunc(blocks, func(block legion.AdmissionBlock) bool { return block.Project != key || block.Admission == nil })
+		if blocks, err = admissionBlocksSeen(ctx, tx, reader, blocks); err != nil {
+			return err
+		}
+		if len(blocks) == 0 {
+			return core.Errorf(apicode.AdmissionBlockNotFound, "Dispatch holds no admission block of project %s", key)
+		}
+		answer = wire.ProjectAdmissionBlock{Project: key, Admission: wireAdmission(*blocks[0].Admission), ObservedAt: blocks[0].ObservedAt}
+		return nil
+	})
+	return answer, err
 }
 
-// wireAdmission leaves out Held, which Dispatch stores and serves to nobody.
 func wireAdmission(admission legion.Admission) wire.ProjectAdmission {
 	answer := wire.ProjectAdmission{
 		Active: admission.Active, Cap: admission.Cap, P0Holders: admission.P0Holders, Trees: admission.Trees, Waiting: admission.Waiting,
@@ -76,7 +83,7 @@ func wireAdmission(admission legion.Admission) wire.ProjectAdmission {
 		answer.Blocked = append(answer.Blocked, wire.ProjectIssueBlocked{BlockedBy: blocked.BlockedBy, Issue: blocked.Issue})
 	}
 	if rank := admission.Rank; rank != nil {
-		answer.Rank = &wire.ProjectAdmissionOrder{Order: slices.Concat([]string{}, rank.Order), ReadAt: rank.ReadAt, Setting: rank.Setting}
+		answer.Rank = &wire.ProjectAdmissionOrder{Order: append([]string{}, rank.Order...), ReadAt: rank.ReadAt, Setting: rank.Setting}
 		if rank.Unread != nil {
 			answer.Rank.Unread = &wire.ProjectAdmissionUnread{Reason: rank.Unread.Reason, Since: rank.Unread.Since}
 		}

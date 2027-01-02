@@ -42,7 +42,7 @@ var Work = routing.Declare(Operations, routing.Operation[ProjectInput, WorkAnswe
 			"keys names the issues whose status is not done, triage, icebox or backlog, and revision is the project's delivery-rank revision. " +
 			issues.DeliveryRankRule + " Where a cycle or too many dependencies leave no order that Dispatch can read, unread says why and keys is left out. " +
 			"ranks then holds each issue that is not done: order lists them as they start, each with its rank, 1 the highest, and of two at one rank the one that has started comes first. " +
-			"ranks.unread names the issues whose own rank cannot be read either.",
+			"ranks.unread names every other one and why Dispatch did not read its rank: Dispatch reads a refused list again in halves, and after a fixed number of reads it leaves the issues of each half that is still refused unread, with the refusal of that half.",
 	},
 	Policy: routing.Policy{
 		Resource: "work", Kind: routing.KindSingleton, Internal: calledBy(routing.LegionDaemon),

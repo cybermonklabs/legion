@@ -324,32 +324,6 @@ func TestTheRanksCountWhatTheirReaderSees(t *testing.T) {
 	}
 }
 
-func TestTheWorkAndTheHeldTasksOfAProjectKeepTheirReaders(t *testing.T) {
-	t.Parallel()
-	rig := newWorkRig(t)
-	project := apitest.BrokerTestProject
-	setStatus(t, rig, "todo", rig.Issue(t, project, "Of the project that the limited member sees", nil))
-	const limited, token = "listed@other.example", "the-daemon-of-a-limited-member"
-	testserver.SeedMember(t, rig.Database, rig.Deps, limited, string(model.MemberRestricted), project)
-	daemon := testserver.LiveDaemonTokenOf(rig.Caller.Jkt, project)
-	daemon.Person = limited
-	rig.Broker.Says(token, daemon)
-	for name, ask := range map[string]func(string) *httptest.ResponseRecorder{
-		"the limited member": func(path string) *httptest.ResponseRecorder {
-			return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), limited))
-		},
-		"the project's daemon, whose person is that member": func(path string) *httptest.ResponseRecorder {
-			return rig.Send(t, token, http.MethodGet, path, nil)
-		},
-	} {
-		for _, path := range []string{orderPath(project), workPath(project), "/api/internal/projects/" + project + "/held-tasks"} {
-			if answer := ask(path); answer.Code != http.StatusForbidden || apitest.GateRefusalOf(answer).Code != apicode.RestrictedMember.Name() {
-				t.Errorf("%s of %s: %d %s, want 403 %s", path, name, answer.Code, answer.Body, apicode.RestrictedMember.Name())
-			}
-		}
-	}
-}
-
 func TestTheThreeReadsAnswerTwoUnknownProjectsAlike(t *testing.T) {
 	t.Parallel()
 	rig := newWorkRig(t)

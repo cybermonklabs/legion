@@ -68,9 +68,10 @@ type ProjectWork struct {
 	Ranks    *OpenRanks  `json:"ranks,omitempty" description:"Without an order: the rank of each issue that is not done, for a caller that may ask for ranks."`
 }
 
-// OpenRanks is the delivery rank of each issue of a project that is not done, each read for itself.
-// Order holds the issues that have one, as they start, and Unread holds the others. ReadSet and
-// Revisions say what the ranks were read from, as they do in a DeliveryRankDecision.
+// OpenRanks is the delivery rank of each issue of a project that is not done. Order holds the issues
+// whose rank Dispatch read, as they start, and Unread holds the others, by key: each open issue stands
+// in one of the two, once. ReadSet and Revisions say what the ranks were read from, as they do in a
+// DeliveryRankDecision.
 type OpenRanks struct {
 	Order     []PlacedIssue `json:"order" nullable:"false"`
 	Unread    []UnreadIssue `json:"unread" nullable:"false"`
@@ -86,7 +87,8 @@ type PlacedIssue struct {
 	Rank  int    `json:"rank"`
 }
 
-// UnreadIssue is an issue of OpenRanks whose own rank cannot be read.
+// UnreadIssue is an issue of OpenRanks whose rank Dispatch did not read, and why: its own read was
+// refused, or that of the last group of issues that it was read with, where Dispatch stopped there.
 type UnreadIssue struct {
 	Issue      string `json:"issue"`
 	RankUnread `dispatch:"private"`
