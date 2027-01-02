@@ -40,6 +40,7 @@ import { StepReadNotice, TaskSection } from "../steps/StepsTab";
 import { useStepsCatchUp } from "../steps/steps-catch-up";
 import { type StepTaskRows, stepVariant } from "../steps/steps-model";
 import { useBlockWords } from "./block-words";
+import { ChildPlansLine } from "./ChildPlansLine";
 import { newestRun, planRuns } from "./plan-runs";
 import { usePlanSteps } from "./plan-steps";
 import { type PlanTask, planTaskKey, taskNeeds } from "./plan-tasks";
@@ -430,7 +431,8 @@ export default function PlanPanel({
     const shown = entry.rows.filter(keptTask);
     return shown.length === 0 ? [] : [shown];
   });
-  const shownLegion = kept === undefined ? legionRows : [];
+  const shownLegion =
+    kept === undefined ? legionRows : legionRows.filter((rows) => rows.task === addressed);
 
   const blocksHeld = plan === undefined || blocks.data !== undefined;
   const waiting = !blocksHeld || steps.pending;
@@ -442,7 +444,8 @@ export default function PlanPanel({
   const hasRows = hasTasks || (milestones.data?.length ?? 0) > 0;
   const milestonesAnswered = hasTasks || milestones.data !== undefined || milestones.isError;
   const runsAnswered = runs.data !== undefined || runs.isError;
-  const empty = !waiting && !hasRows && runsAnswered && milestonesAnswered;
+  const empty =
+    !waiting && !hasRows && runsAnswered && milestonesAnswered && !steps.childPlans.failed;
   const runsAgain = runs.isFetching && runs.data !== undefined;
   const drawsViews = !waiting && hasRows;
 
@@ -559,6 +562,7 @@ export default function PlanPanel({
           />
         </div>
       ) : null}
+      <ChildPlansLine read={steps.childPlans} />
       {empty ? (
         <p className={`py-1 text-sm ${textMutedOnCanvas}`} {...pageChrome}>
           {EMPTY_STATE_LINES.plan}
