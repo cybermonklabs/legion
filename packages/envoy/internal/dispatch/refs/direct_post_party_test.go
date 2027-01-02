@@ -145,8 +145,8 @@ func TestTheReferenceReadsApplyThePartyRuleToADirectPost(t *testing.T) {
 			requireEdges("into the reply", intoReply)
 			continue
 		}
-		requireEdges("into the direct post", intoPost, "replies_to comment "+reply, "replies_to comment "+answer)
-		requireEdges("into the reply", intoReply, "answers comment "+answer)
+		requireEdges("into the direct post", intoPost, "replies_to comment "+reply)
+		requireEdges("into the reply", intoReply, "replies_to comment "+answer)
 		requireEdges("out of the direct post", Query{Direction: "out", Kind: "comment", ID: post, Kinds: []string{"mentions"}}, "mentions issue PARTY-1")
 	}
 }

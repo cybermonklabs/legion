@@ -441,6 +441,9 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			if comment.RepliesTo >= 0 {
 				answers = &r.plan.comments[comment.RepliesTo].ID
 			}
+			if comment.WithoutAnswers {
+				answers = nil
+			}
 			if comment.Edited {
 				editedAt = new(comment.CreatedAt.Add(time.Hour))
 			}

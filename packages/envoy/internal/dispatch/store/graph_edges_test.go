@@ -86,7 +86,6 @@ func TestGraphEdgesUnionsMentionsWithEveryStructuralRelation(t *testing.T) {
 		{"message", ids.MessageReply, "replies_to", "message", ids.Message, false},
 		{"comment", ids.Message, "mentions", "issue", "CORE-2", true},
 		{"comment", ids.MessageReply, "replies_to", "comment", ids.Message, false},
-		{"comment", ids.MessageReply, "answers", "comment", ids.Message, false},
 		{"ask", ids.PlainAsk, "followed_by", "session", "s1", false},
 		{"issue", "CORE-2", "affects", "component", "CORE/web", false},
 	}

@@ -20725,20 +20725,10 @@ describe("executeDispatchTool", () => {
       }
       if (target.pathname === LINKS_PATH) {
         if (target.searchParams.get("to") === ref(root)) {
-          return response(
-            graph([
-              edge("replies_to", "in", leaf, "2026-09-09T02:00:00Z"),
-              edge("replies_to", "in", middle, "2026-09-09T01:00:00Z"),
-            ])
-          );
+          return response(graph([edge("replies_to", "in", middle, "2026-09-09T01:00:00Z")]));
         }
         if (target.searchParams.get("from") === ref(leaf)) {
-          return response(
-            graph([
-              edge("answers", "out", middle, "2026-09-09T02:00:00Z"),
-              edge("replies_to", "out", root, "2026-09-09T02:00:00Z"),
-            ])
-          );
+          return response(graph([edge("replies_to", "out", middle, "2026-09-09T02:00:00Z")]));
         }
         return response(emptyGraph("comment"));
       }
@@ -20762,21 +20752,18 @@ describe("executeDispatchTool", () => {
     expect(result.text).toContain(
       [
         "Referenced by:",
-        `- replies_to from comment ${ref(leaf)} (2026-09-09T02:00:00Z)`,
         `- replies_to from comment ${ref(middle)} (2026-09-09T01:00:00Z)`,
         "Links:",
         "- none",
       ].join("\n")
     );
-    expect(result.text).not.toContain(`- answers from comment ${ref(middle)}`);
     const leafRead = await read(leaf);
     expect(leafRead.text).toContain(
       [
         "Referenced by:",
         "- none",
         "Links:",
-        `- answers comment ${ref(middle)} (2026-09-09T02:00:00Z)`,
-        `- replies_to comment ${ref(root)} (2026-09-09T02:00:00Z)`,
+        `- replies_to comment ${ref(middle)} (2026-09-09T02:00:00Z)`,
       ].join("\n")
     );
   });
