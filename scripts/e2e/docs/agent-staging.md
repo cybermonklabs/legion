@@ -62,6 +62,13 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
   The first process of a container can be stopped from inside in gVisor alone, so the order fails in a pod on the node's own kernel.
   Nothing lets the processes go on.
 
+- `do ISSUE controller ORDER` acts on the controller of the project, so a run that uses it must be the only one in the project.
+  `delete-pod` and `retry` run `legion controller delete-pod` and `legion controller retry` for the issue, and `exec WORD...` runs the words in the issue's pod with `legion controller exec`.
+  They run in the controller's pod with the login of the controller's agent, and print what `legion` prints.
+  `hold` stops the agent program of the controller with SIGSTOP, so that it does nothing by itself, and `go-on` lets it go on.
+  A held program goes on by itself after 30 minutes.
+  `pause-pod` stops each process of the controller's pod, and `end-pod` deletes that pod.
+
 - `do ISSUE say TEXT [ROLE]` writes a comment on the issue that names the session of the role's agent, so Dispatch sends the text to it through Envoy, without the daemon.
   The author of the comment is the account of the run.
   A role without a launch in Dispatch, such as the architect, gets it in the session that the daemon has for it.
@@ -117,6 +124,8 @@ Times are in Unix seconds.
   `unready` is the time since which a container of the pod is not ready, and `ending` is the time of the order to delete the pod, or each is null.
 
 - `claims`: the daemon's record of each agent of the issue, as `agent`, `role`, `state`, `generation`, the UID of its `pod`, and the last reasons why it `died` and why its start `failed`.
+
+- `controller`: the daemon's record of the project's controller, in the form of `claims`.
 
 - `agents`: for each agent that runs, `role`, `agent`, `program`, `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
   `conversation` is its session in Envoy as Dispatch has it, or null.

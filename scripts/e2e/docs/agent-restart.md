@@ -13,23 +13,26 @@ It then does so for 3 minutes.
 Within 2 minutes after the first refusal, the architect of the issue must get one notice that names the agent and gives the word of the store.
 No second notice may come, and nobody else may be told.
 
-The case `frozen-pod` has three runs, each with an issue of its own, and `--run RUN` does one of them alone.
-In each run the pod must have a readiness probe that asks every 10 seconds and gives up after 30 failures, and nobody may be told.
+The case `frozen-pod` has five runs, each with an issue of its own, and `--run RUN` does one of them alone.
+In `paused`, `tool-call` and `no-daemon` the pod must have a readiness probe that asks every 10 seconds and gives up after 30 failures, and nobody may be told.
 
-In `paused`, each process of the pod is paused while a command of the agent runs, the launcher too.
-Kubernetes must mark the launcher's container as not ready within 6 minutes, and the daemon must end the pod within 30 seconds after that.
+In `paused`, each process of the launcher's container is paused while a command of the agent runs, the launcher too.
+Kubernetes must mark the launcher's container as not ready within 6 minutes, and the daemon must end the pod within 90 seconds after that.
 The new pod may not be there before the old one is gone.
 The agent must go on with the same task in the same conversation, and the first request to its model must say that a turn was interrupted and name the command that had no result.
 The daemon's record of the agent must say that the launcher did not answer.
-When no new pod comes within 15 minutes, the script judges the conversation that it read before the pause.
+Nobody may write to the agent, but for the one message with which the daemon announces each launch of a task.
+When no new pod comes within 30 minutes, the script judges the conversation that it read before the pause.
 
 In `tool-call`, one call of a tool takes 15 minutes, and in `no-daemon` the daemon is down for 7 minutes.
-The same agent process must work on in the same pod with the same launch.
+The same agent process must work on in the same pod with the same launch, and its command must get its result.
 The call of 15 minutes is a `Read` of a named pipe, because `Bash` of Claude Code ends a command after 10 minutes.
 Where `tool_call_limit_seconds` is below 960, the daemon cancels such a call, so `tool-call` exits 3.
 
-The script looks at the pod every 5 seconds, and says UNKNOWN when it saw nothing for more than a minute.
-The case does not show the other groups of the check `c-frozen-pod`: a sandbox that is frozen from outside, a launcher that never releases its lock, a pod or an agent that cannot start, a node that does not report, and a suspended pod.
+In `cannot-start` and `no-controller` the new pod of the issue freezes again each time, as [`lib/agent-restart-stop.sh`](lib/agent-restart-stop.md) says.
+
+The script looks at the pod about every 5 seconds, and says UNKNOWN when it saw nothing for more than a minute, when no message about the issue came through the door of Envoy, or when somebody else started the daemon.
+The case does not show the other groups of the check `c-frozen-pod`: a sandbox that is frozen from outside, a launcher that never releases its lock, an old pod that does not go away, a pod that Kubernetes cannot create, an agent that cannot start in a pod that answers, a node that does not report, and a suspended pod.
 
 The case `hung-call` has one run for each call that never ends and one for each call that only takes long.
 Each run has an issue of its own, and `--run RUN` does that run alone; the head of the script lists them.
@@ -57,9 +60,9 @@ The case does not show the other groups of the check `c-daemon-restart`: a daemo
 
 Every case but `save-failure` needs `--program claude-code`, because the script knows only the tools of that program.
 `AGENT_STAGING` is the absolute path of their staging side, `scripts/e2e/agent-staging.ts`, or of a stand-in.
-The runs `daemon-down`, `daemon-stops`, `daemon-rollout` and `no-daemon` end the daemon of the whole project, so run them alone.
-[`agent-restart.runs`](../agent-restart.runs) has the arguments of each run of these three cases, one run a line, and `alone` in front of those four.
-When the script ends early, it starts the daemon again and ends the fault.
+The runs `daemon-down`, `daemon-stops`, `daemon-rollout`, `no-daemon` and `cannot-start` end the daemon of the whole project, and `cannot-start` and `no-controller` hold its controller, so run them alone.
+[`agent-restart.runs`](../agent-restart.runs) has the arguments of each run of these three cases, one run a line, and `alone` in front of those six.
+When the script ends early, it starts the daemon again, lets the controller go on and ends the fault.
 
 For `save-failure`, `AGENT_RESTART_FAULT` is an absolute executable of the staging environment.
 It starts and ends the fault for one issue, and it reads what happened and who was told; the head of the script has its calls.
@@ -68,7 +71,7 @@ The script exits 0 when the case holds and 1 when it does not.
 It exits 2 when the run did not show the case, for example because the agent wrote nothing while the store refused writes.
 It exits 3 when the project cannot show the run, or any run of the case, and says why.
 At the end of a run of any other case than `save-failure` on staging, it prints the readings that the judge had, or the last ones of a run that ended before the judge.
-For `hung-call` it also prints the last messages that the daemon sent, each with the answer of Envoy: a notice that Envoy refused is not in the judge's readings.
+It also prints the last messages that the daemon sent, each with the answer of Envoy: a notice that Envoy refused is not in the judge's readings.
 `scripts/e2e/agent-restart.sh --self-test` gives the judge a good run and one run for each fault that it must name.
 Each run starts with the same check.
 

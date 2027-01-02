@@ -19,7 +19,7 @@ stop_reading() {
     def uids: [.[].pods[].uid] | unique;
     ([$looks[] | select($stop == null or .at <= $stop)] | uids - [$before[0].pod]) as $tried |
     ([$from] + [$looks[] | select($order == null or .at < $order) | .at] + [$order // empty]) as $at |
-    {limit: ($setting[0].launch_failure_limit // 3), before: $before[0], after: state($work[0]; $agents[0]; $pod[0]),
+    {messages: ($published[0] | length), limit: ($setting[0].launch_failure_limit // 3), before: $before[0], after: state($work[0]; $agents[0]; $pod[0]),
       paused: $paused, tried: ($tried | length), stop: $stop, held: $held, back: $back, order: $order, told: $told,
       unseen: ([range(1; $at | length) | $at[.] - $at[. - 1]] | max // 0 | floor),
       late: ([$looks[] | select($stop != null and .at > $stop and ($order == null or .at < $order)) |
@@ -36,6 +36,7 @@ stop_judge='
     [
       (if any($r.before.task, $r.before.conversation; . == null) then "UNKNOWN the agent before the fault is missing" else empty end),
       (if $r.unseen > 60 then "UNKNOWN nobody looked at the pods for \($r.unseen) seconds" else empty end),
+      (if $r.messages == 0 then "UNKNOWN nobody saw a message about the issue" else empty end),
       (if $r.stop == null and ($r.paused | length) < $r.limit then "UNKNOWN only \($r.paused | length) new pods froze, want \($r.limit)" else empty end),
       (if $run == "no-controller" and $r.told != [] and ($r.back == null or $r.told[0].at < $r.back)
         then "UNKNOWN a controller was there when the daemon stopped" else empty end),
@@ -63,7 +64,7 @@ self_test_stop() {
   jq -rn --arg runs "$stops" "$stop_judge"'
     def good($run):
       {task: "T", conversation: "C"} as $agent |
-      {limit: 3, before: ($agent + {pod: "O"}), after: ($agent + {pod: "S"}), tried: 3, unseen: 7, late: null, fresh: 3410, word: "w", ran: "w", goes_on: true,
+      {messages: 5, limit: 3, before: ($agent + {pod: "O"}), after: ($agent + {pod: "S"}), tried: 3, unseen: 7, late: null, fresh: 3410, word: "w", ran: "w", goes_on: true,
         paused: [{at: 1100, uid: "P", name: "p", node: "n"}, {at: 1500, uid: "Q", name: "p", node: "n"}, {at: 1900, uid: "R", name: "p", node: "node-m"}],
         stop: 2210, held: 2214, back: null, order: 3400,
         told: [{at: 2210, text: "The pod of X-1 failed 3 times in a row. Pod: p, UID R. Node: node-m. The last error: the launcher did not answer"}]} |
@@ -78,6 +79,7 @@ self_test_stop() {
       says("UNKNOWN only 2 new pods froze, want 3"; .; .stop = null | .told = [] | .paused |= .[:2]),
       says("the daemon started 4 pods that froze, want at most 3"; .; .tried = 4),
       says("the controller was not told"; .; .told = []),
+      says("UNKNOWN nobody saw a message about the issue"; .; .messages = 0 | .told = []),
       says("the controller was told 2 times"; .; .told += [.told[0]]),
       says("does not name the issue X-1"; .; .told[0].text |= sub("X-1"; "X-2")),
       says("does not name the UID R"; .; .told[0].text |= sub("UID R"; "UID Q")),

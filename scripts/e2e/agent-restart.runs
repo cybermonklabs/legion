@@ -12,3 +12,5 @@ agent-restart.sh --program claude-code --case daemon-restart --run pod-ends --sp
 agent-restart.sh --program claude-code --case frozen-pod --run paused --spec-file agent-restart-texts/paused.md
 agent-restart.sh --program claude-code --case frozen-pod --run tool-call --spec-file agent-restart-texts/tool-call.md
 alone agent-restart.sh --program claude-code --case frozen-pod --run no-daemon --spec-file agent-restart-texts/no-daemon.md
+alone agent-restart.sh --program claude-code --case frozen-pod --run cannot-start --spec-file agent-restart-texts/paused.md
+alone agent-restart.sh --program claude-code --case frozen-pod --run no-controller --spec-file agent-restart-texts/paused.md
