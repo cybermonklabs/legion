@@ -84,6 +84,7 @@ export async function keepsCards(session: NativeSession, then: "stop" | "kill"):
     await inTheMailbox(stores, late);
     await Bun.sleep(SILENCE_MS);
     const beforeThePerson = await where();
+    if (Number(beforeThePerson.read) > 0) throw new Refusal(`The agent read the next message before the person wrote, so the person's message proves nothing: ${JSON.stringify(beforeThePerson)}`);
     const saidBefore = lossesIn(ANY_LOSS, await told(session));
     const ofThePerson = marker("of-the-person-after-the-stop");
     const personAt = Date.now();
@@ -114,6 +115,7 @@ export async function keepsCards(session: NativeSession, then: "stop" | "kill"):
   assert.deepEqual(atTheEnd.rows, [1, 1], "A message that was kept during the turn does not show once");
   assert.deepEqual(atTheEnd.heldByTheProgram, [false, false], "A message that was kept during the turn waits a second time as the program's own note");
   assert.equal(await rowsWith(session, id, late), 1, "The next message does not show once");
+  assert(!((await session.heldLines?.(id)) ?? []).some((line) => line.includes(late)), "The next message waits a second time as the program's own note");
   assert.deepEqual(lossesIn(ofALoss, said), [], "The agent is told of a loss although nothing was lost");
 }
 
