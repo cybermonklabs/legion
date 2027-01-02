@@ -221,6 +221,7 @@ func newReadbackRig(t *testing.T, fault readbackFault) *readbackRig {
 	})
 	r.opts = tmuxOptions(r.cfg, r.project, map[runtime.Backend]tmux.Launcher{runtime.BackendOmp: tmux.NewOmpLauncher(nil, agent)},
 		"", "", tmuxReads{environ: r.environ, tmuxPath: r.tmuxPath}, quietLogger(), shim)
+	r.opts.DispatchURL, r.opts.DispatchTokenFile, r.opts.DispatchTokenBroker = "", "", false
 	r.token = mustProjectClaimToken(t, r.project, r.key, claim.RoleImplementer)
 	return r
 }
@@ -586,7 +587,7 @@ func testReadbackBacklogNotice(t *testing.T, fault readbackFault) {
 	r.recordIdentities(agent, writer)
 
 	moved := r.commitTheBacklogMove(2)
-	committed := time.Now()
+	committed := moved.At
 	r.applied(moved)
 	t.Logf("recovery trigger: the Backlog notice dispatch-%d, delivered and applied %s after the Dispatch commit",
 		moved.ID, time.Since(committed).Round(time.Millisecond))
@@ -633,7 +634,7 @@ func testReadbackWithheldBacklog(t *testing.T, fault readbackFault) {
 	r.holdReadsThatShowTheStop()
 	r.proxy.Cut()
 	withheld := r.commitTheBacklogMove(2)
-	committed := time.Now()
+	committed := withheld.At
 	r.awaitTheOriginalAtWork("while the connection is down")
 	r.proxy.Restore()
 	restored := time.Now()
