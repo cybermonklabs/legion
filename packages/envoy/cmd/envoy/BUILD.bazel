@@ -321,6 +321,7 @@ go_test(
         "messaging_test.go",
         "messaging_wait_test.go",
         "migration_test.go",
+        "noterminal_test.go",
         "ops_test.go",
         "reference_test.go",
         "scenarios_test.go",
