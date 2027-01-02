@@ -28,7 +28,7 @@ Checks: `dispatch results --issue INFRA-10519`, at the head `@@HEAD@@`.
 
 | Contract | Who uses it | What changes for them |
 |---|---|---|
-| the eleven tables | no server since #21562, and no program of `theorem-labs/agent-infra` (theorem-labs/agent-infra#28124 took out the last two names) | gone. A server of a release before #21562 fails without them, so the rollback floor rises to the release that carries #21562. |
+| the eleven tables | no server since #21562, and no program of `theorem-labs/agent-infra` (theorem-labs/agent-infra#28124 takes out the last two names there) | gone. A server of a release before #21562 fails without them, so the rollback floor rises to the release that carries #21562. |
 | the channel `dispatch_delivery_settings` | nobody listens since #21562 | its trigger goes with the table |
 | `seq` and `changed_at` in the snapshot and the delta of a Legion view | `packages/dispatch` (`web/src/api/live-socket.ts`) and `e2e/delivery-live-probe.ts` | gone there too. An older page only sends `seq` back, and the server takes it and does not read it. |
 | `key_fills` | the key fill, and the architect before the release | the rows of these tables have both times |
