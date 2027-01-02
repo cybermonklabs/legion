@@ -515,6 +515,7 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
         env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
         tags = tags,
         cacheable = cacheable,
+        command_case = True,
         **kwargs
     )
 

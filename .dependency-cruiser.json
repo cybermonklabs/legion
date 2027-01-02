@@ -138,14 +138,12 @@
           "^packages/dispatch/web/src/features/decision-card/StatementNamesError\\.tsx$",
           "^packages/dispatch/web/src/features/decision-card/WritableDecisionCard\\.tsx$",
           "^packages/dispatch/web/src/features/decision-card/adapters\\.ts$",
-          "^packages/dispatch/web/src/features/decision-card/block-words\\.ts$",
           "^packages/dispatch/web/src/features/decision-card/change-anchor\\.ts$",
           "^packages/dispatch/web/src/features/decision-card/decision-card-words\\.ts$",
           "^packages/dispatch/web/src/features/decision-card/stored-reading\\.ts$",
           "^packages/dispatch/web/src/features/decision-card/useChangeSend\\.ts$",
           "^packages/dispatch/web/src/features/decision-card/useStatementExcerpts\\.ts$",
           "^packages/dispatch/web/src/features/decision-card/useTextBelowHeading\\.ts$",
-          "^packages/dispatch/web/src/features/delivery/lib/rowWindow\\.ts$",
           "^packages/dispatch/web/src/features/doc/ApprovalChip\\.tsx$",
           "^packages/dispatch/web/src/features/doc/ChangeView\\.tsx$",
           "^packages/dispatch/web/src/features/doc/ConnectionDot\\.tsx$",
@@ -440,6 +438,7 @@
           "^packages/dispatch/web/src/features/shell/AppDialog\\.tsx$",
           "^packages/dispatch/web/src/features/shell/DeploymentResilience\\.tsx$",
           "^packages/dispatch/web/src/features/shell/ErrorBoundary\\.tsx$",
+          "^packages/dispatch/web/src/features/shell/FootNotice\\.tsx$",
           "^packages/dispatch/web/src/features/shell/KeyHints\\.tsx$",
           "^packages/dispatch/web/src/features/shell/ModalForm\\.tsx$",
           "^packages/dispatch/web/src/features/shell/NotFoundPage\\.tsx$",
@@ -557,7 +556,7 @@
           "^packages/dispatch/web/src/(.*/|)[^/]*Page(/|\\.[cm]?[jt]sx?$)"
         ],
         "pathNot": [
-          "^packages/dispatch/web/src/(.*/|)api/(paths|types)\\.ts$",
+          "^packages/dispatch/web/src/(.*/|)api/(paths|read-shapes)\\.ts$",
           "^packages/dispatch/web/src/(.*/|)writes/(LandedWithoutAnswer|StopTrying)\\.tsx$"
         ]
       }

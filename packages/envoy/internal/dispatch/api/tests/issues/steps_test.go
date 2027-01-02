@@ -367,10 +367,13 @@ func seedStepConversation(t *testing.T, database *store.Store, issue, session, b
 	t.Helper()
 	id := uuid.NewString()
 	apitest.SeedExec(t, database, "store the session's conversation root", `
-		insert into messages (id, issue_key, author, body, target)
-		values ($1, $2, '{"kind":"user","id":"alice"}', $3, $4)`, id, issue, body, "session:"+session)
+		insert into comments (id, issue_key, author, body, moved)
+		values ($1, $2, '{"kind":"user","id":"alice"}', $3, true)`, id, issue, body)
+	apitest.SeedExec(t, database, "store the root's mention", `
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, 'session:' || $2::text, 'btw', $2)`, id, session)
 	apitest.SeedExec(t, database, "store the root's first delivery", `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'btw', $2, 'sent')`, id, session)
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, queues_unknown_session)
+		values ($1, 'session:' || $2::text, 1, 'btw', $2, 'sent', true)`, id, session)
 	return id
 }
 

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The Steps tab of an issue's page says `running` again as the models that answered a run that has a
+  result and no end. It said `unknown`.
+time: 2027-01-02T06:30:00Z
+custom:
+  Issue: INFRA-10468

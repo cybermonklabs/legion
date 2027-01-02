@@ -1,4 +1,5 @@
 load("@legion_workspace_packages//:packages.bzl", "PACKAGES")
+load("//bazel/sh:command_result.bzl", "COMMAND_RESULT_ATTRS", "command_result")
 
 _LOCAL_GROUPS = {
     "all": ["all_files"],
@@ -46,13 +47,11 @@ export RUNFILES_DIR="$TEST_SRCDIR"
 export BUILD_WORKSPACE_DIRECTORY="$TEST_SRCDIR/gazelle_workspace"
 exec "$TEST_SRCDIR/%s/%s" -mode=diff
 """ % (ctx.workspace_name, gazelle.short_path), is_executable = True)
-    return [DefaultInfo(
-        executable = runner,
-        runfiles = ctx.runfiles(
-            files = [gazelle],
-            root_symlinks = {"gazelle_workspace/" + path: file for path, file in workspace.items()},
-        ).merge(ctx.attr.gazelle[DefaultInfo].default_runfiles),
-    )]
+    runfiles = ctx.runfiles(
+        files = [gazelle],
+        root_symlinks = {"gazelle_workspace/" + path: file for path, file in workspace.items()},
+    ).merge(ctx.attr.gazelle[DefaultInfo].default_runfiles)
+    return [command_result(ctx, runner, runfiles)]
 
 workspace_gazelle_test = rule(
     implementation = _gazelle_diff_test_impl,
@@ -60,6 +59,6 @@ workspace_gazelle_test = rule(
         "gazelle": attr.label(cfg = "target", executable = True, mandatory = True),
         "paths": attr.string_list(),
         "srcs": attr.label_list(allow_files = True),
-    },
+    } | COMMAND_RESULT_ATTRS,
     test = True,
 )

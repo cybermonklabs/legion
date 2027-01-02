@@ -107,17 +107,19 @@ func countingResolver(r *pacedRig, lookups *int, catalog func() []PullRequest) {
 	})
 }
 
-// mainFields are the JSON names of the fields of Record on main at 140a5d47, this branch's merge
-// base. A listener or reader of that version decodes a record into that type and writes back only
-// these.
+// mainFields are the JSON names of the fields of Record on main at 140a5d47, the release before the
+// incarnation field. A listener or reader of that release decodes a record into that type and writes
+// back only these. The tests of the incarnation check rewrite records as that release does.
 var mainFields = []string{
 	"owner", "repo", "number", "topic_only", "base", "owed", "owed_seq", "resolved", "next_read_at",
 	"unknown", "first", "told", "pending", "standing", "reached", "delivered", "observed", "queued",
 	"moved_to", "move_committed", "interest_until", "claim", "closed", "closed_at", "merged",
 }
 
-// fieldsBeyondMain lists, sorted, the JSON names of this version's Record fields that main's Record
-// lacks: the fields a main-version rewrite drops.
+var pinnedMainFields = append(slices.Clone(mainFields), "incarnation")
+
+// fieldsBeyondMain lists, sorted, the JSON names of this version's Record fields that the release
+// of mainFields lacks: the fields a rewrite by that release drops.
 func fieldsBeyondMain() []string {
 	var beyond []string
 	var walk func(reflect.Type)
@@ -139,9 +141,14 @@ func fieldsBeyondMain() []string {
 	return beyond
 }
 
-// rewriteAsMain rewrites p's record as a process of main's version does when it writes it: it keeps
-// only main's fields. It returns the names of the fields it dropped.
+// rewriteAsMain rewrites p's record as a process of the release of mainFields does when it writes it:
+// it keeps only that release's fields. It returns the names of the fields it dropped.
 func rewriteAsMain(t *testing.T, b Bucket, p PullRequest) []string {
+	t.Helper()
+	return rewriteKeeping(t, b, p, mainFields)
+}
+
+func rewriteKeeping(t *testing.T, b Bucket, p PullRequest, kept []string) []string {
 	t.Helper()
 	value, revision, err := b.Get(Key(p))
 	if err != nil {
@@ -153,7 +160,7 @@ func rewriteAsMain(t *testing.T, b Bucket, p PullRequest) []string {
 	}
 	var dropped []string
 	for name := range fields {
-		if !slices.Contains(mainFields, name) {
+		if !slices.Contains(kept, name) {
 			dropped = append(dropped, name)
 			delete(fields, name)
 		}
@@ -166,6 +173,11 @@ func rewriteAsMain(t *testing.T, b Bucket, p PullRequest) []string {
 	}
 	slices.Sort(dropped)
 	return dropped
+}
+
+func dropsIncarnation(dropped []string) bool {
+	beyond := fieldsBeyondMain()
+	return slices.Contains(dropped, "incarnation") && !slices.ContainsFunc(dropped, func(name string) bool { return !slices.Contains(beyond, name) })
 }
 
 // returnedTopic runs a session's return as the round-12 review's B2 schedule has it, on main's
@@ -229,8 +241,8 @@ func TestAMainRewriteDuringDiscoveryCostsOneMoreDiscoveryAndRead(t *testing.T) {
 		return []PullRequest{canonical}
 	})
 	r.scansUntil(listener, r.at()+2*time.Minute)
-	if beyond := fieldsBeyondMain(); !slices.Equal(dropped, beyond) {
-		t.Fatalf("control: the rewrite during discovery dropped %v, want the fields this version adds to main's, %v", dropped, beyond)
+	if !dropsIncarnation(dropped) {
+		t.Fatalf("control: the rewrite during discovery dropped %v, want the incarnation among the fields this version adds to the release before it, %v", dropped, fieldsBeyondMain())
 	}
 	if got, found := queriesNaming(r, canonical)-reads, lookups-discoveries; got != 2 || found != 2 {
 		t.Errorf("after a main-version rewrite during discovery, %s/%s#%s was read %d times and its topic looked up %d times, want 2 and 2",

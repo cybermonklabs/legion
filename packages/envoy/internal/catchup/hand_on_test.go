@@ -103,7 +103,7 @@ func TestAWordThatIsNoAnswerLeavesThePageAsItStands(t *testing.T) {
 		}
 		require.Equal(t, silent, b.metric(t, readerSilent), "after the word %q", row.word)
 	}
-	require.EqualValues(t, 7, b.metric(t, calledWith(native.SessionCallVerbMail, "page_waits_for_old")))
+	b.awaitMetric(t, calledWith(native.SessionCallVerbMail, "page_waits_for_old"), 7)
 }
 
 func TestAReaderThatAnswersLateIsNotWaitedFor(t *testing.T) {

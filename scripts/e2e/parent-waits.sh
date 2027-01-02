@@ -2,6 +2,7 @@
 set -euo pipefail
 
 case_matrix=(
+  'released-and-closed|startup-catch-up|startup catch-up|parent-waits-startup-catch-up|TestParentStartupCatchUpOnce|50s'
   'released-and-closed|released-child|released child|parent-waits|TestParentWaitsLive|50s'
   'released-and-closed|closed-root-child|closed root child|parent-waits-root-child|TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive|50s'
   'no-child-input|no-child-input|no child input|parent-waits-no-input|TestParentWaitsWithoutAChildInputLive|50s'
@@ -11,16 +12,21 @@ case_matrix=(
   'restart-orders|restart-orders|restart orders|parent-waits-restart-orders|TestTheParentsWorkThroughARestartAroundItsChildsCloseLive|50s'
   'listing-orders|listing-orders|listing orders|parent-waits-listing-orders|TestTheParentsWorkThroughABootListingAroundItsChildsCloseLive|50s'
 )
+part=${1:-}
+selected_case=${2-}
+case_valid=false
 parts=()
 declare -A seen_parts=()
 for row in "${case_matrix[@]}"; do
-  group=${row%%|*}
+  IFS='|' read -r group _ _ _ test _ <<<"$row"
+  if [[ $group == "$part" && $test == "$selected_case" ]]; then
+    case_valid=true
+  fi
   if [[ ! ${seen_parts[$group]+set} ]]; then
     seen_parts[$group]=1
     parts+=("$group")
   fi
 done
-part=${1:-}
 if [[ $# -eq 1 && $part == --list-parts ]]; then
   printf '%s\n' "${parts[@]}"
   exit 0
@@ -30,8 +36,8 @@ if (($#)); then
   for known in "${parts[@]}"; do
     if [[ $part == "$known" ]]; then valid=true; break; fi
   done
-  if [[ $# -ne 1 || $valid == false ]]; then
-    printf 'usage: %s [--list-parts | part]; parts: %s\n' "$0" "${parts[*]}" >&2
+  if [[ $# -gt 2 || $valid == false || ( $# -eq 2 && -z $selected_case ) || ( -n $selected_case && $case_valid == false ) ]]; then
+    printf 'usage: %s [--list-parts | part [case]]; parts: %s\n' "$0" "${parts[*]}" >&2
     exit 2
   fi
 fi
@@ -44,7 +50,7 @@ for_selected_case() {
   local visit=$1 row group step title slug test timeout
   for row in "${case_matrix[@]}"; do
     IFS='|' read -r group step title slug test timeout <<<"$row"
-    if [[ -z $part || $part == "$group" ]]; then
+    if [[ ( -z $part || $part == "$group" ) && ( -z $selected_case || $selected_case == "$test" ) ]]; then
       "$visit" "$step" "$title" "$slug" "$test" "$timeout"
     fi
   done
@@ -114,8 +120,9 @@ if [[ -z ${LEGION_E2E_PARENT_WAITS_SCRIPT:-} ]]; then
   case_status=0
   (
     unset TEST_TOTAL_SHARDS TEST_SHARD_INDEX TEST_SHARD_STATUS_FILE
-    LEGION_E2E_PARENT_WAITS_SCRIPT="$root/scripts/e2e/parent-waits.sh" \
+    env LEGION_E2E_PARENT_WAITS_SCRIPT="$root/scripts/e2e/parent-waits.sh" \
       LEGION_E2E_PARENT_WAITS_PART="$part" \
+      LEGION_E2E_PARENT_WAITS_CASE="$selected_case" \
       LEGION_E2E_PARENT_WAITS_WRAP_SET="${GO_TEST_WRAP+x}" \
       LEGION_E2E_PARENT_WAITS_WRAP="${GO_TEST_WRAP-}" \
       LEGION_E2E_PARENT_WAITS_REPORTS="$reports" \

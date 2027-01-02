@@ -425,6 +425,7 @@ export class ListenerRelay implements InboundConnection {
   #send(frame: { readonly op: string } & Readonly<Record<string, unknown>>): void {
     const socket = this.#socket;
     if (socket?.readyState !== WebSocket.OPEN) return;
+    // arch: sends id=listener-websocket-nats-relay in="Agents (their plugins and worker shim)" to="Envoy listener" via="WebSocket (ws or wss) bridge to NATS (Core)" crosses="Delivery subscriptions, messages, handling proofs, and receipts" direction="two-way" when="ENVOY_INBOUND=listener or envoy.inbound=listener"
     socket.send(JSON.stringify(frame));
     this.#sentSincePong.set(frame.op, this.#pingSeq);
   }
@@ -523,6 +524,7 @@ export class ListenerRelay implements InboundConnection {
     const target = relaySocketUrl(this.#options.url, session).replace(/^http/, "ws");
     let socket: Bun.WebSocket;
     try {
+      // arch: sends id=agent-envoy-relay in="Agents (their plugins and worker shim)" to="Envoy listener" via="WebSocket (ws or wss)" crosses="Relay subscriptions, publish requests, messages, and acknowledgements" direction="two-way" when="ENVOY_INBOUND=listener or envoy.inbound=listener"
       socket = new BunWebSocket(target, { headers, protocols: RELAY_SUBPROTOCOL });
     } catch (error) {
       const delay = this.#reopenAfter({ refused: undefined, after: this.#closedWith });
@@ -548,6 +550,7 @@ export class ListenerRelay implements InboundConnection {
     socket.addEventListener("error", (event: Event) => {
       if ("message" in event && typeof event.message === "string") failure = event.message;
     });
+    // arch: receives id=daemon-agent-role-notice at="Agents (their plugins and worker shim)"
     socket.addEventListener("message", (event: Event) => {
       if (generation !== this.#generation) return;
       this.#message(session, "data" in event ? event.data : undefined);

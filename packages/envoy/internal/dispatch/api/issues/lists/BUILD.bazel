@@ -45,7 +45,10 @@ go_library(
         "v2_issues.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/issues/lists",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",

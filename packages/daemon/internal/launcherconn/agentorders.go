@@ -49,6 +49,28 @@ func (a Agents) AgentCompact(ctx context.Context, token claim.Token, podUID stri
 	return *answer.Compacted, answer.Reason, nil
 }
 
+// AgentTaskWaits tells the launcher of that run that Envoy took the notice of launch for the agent's session. It
+// returns runtime.ErrAgentNotOpen when that run has no session open, and runtime.ErrOrderStale when it has another
+// session open.
+func (a Agents) AgentTaskWaits(ctx context.Context, token claim.Token, podUID string, generation uint64, session string, launch shimwire.LauncherTaskLaunch) error {
+	held, conversation, err := a.launchers.orderSession(token, podUID, generation, shimwire.LauncherOrderTaskWaits)
+	if err != nil {
+		return err
+	}
+	if conversation != session {
+		return fmt.Errorf("%w: the run has session %s open, and the launch is bound to %s", runtime.ErrOrderStale, conversation, session)
+	}
+	frame := shimwire.LauncherTaskWaits{ID: rand.Text(), Generation: generation, Session: conversation, Launch: launch}
+	answer, err := giveOrder[shimwire.LauncherTaskWaitsAnswer](ctx, a.launchers, held, frame, frame.ID, cancelBound)
+	switch {
+	case err != nil:
+		return err
+	case answer.Error != nil:
+		return answer.Error
+	}
+	return nil
+}
+
 func (d *Launchers) orderSession(token claim.Token, podUID string, generation uint64, order string) (*Session, string, error) {
 	session := d.agentSession(token, podUID, generation)
 	if session == nil {
