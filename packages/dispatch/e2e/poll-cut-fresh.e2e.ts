@@ -132,7 +132,7 @@ test("a drawn agent that goes unresponsive shows its new state within 25 s", asy
   const { issueKey, messageId } = await seedClaimed(worker, "Worker");
   const { alice, page, reads } = await openIssuePage(browser, `/issues/${issueKey}/conversation`);
   try {
-    const turn = agentIn(messageTurn(page, messageId), worker);
+    const turn = agentIn(await openedTurnThread(page, messageTurn(page, messageId)), worker);
     await expect(turn).toHaveAttribute("data-agent-state", "running");
     await reads.waitForAnswers(STATES, 1, 0, "step 2: the page's states reads");
     await reads.settle([STATES]);
