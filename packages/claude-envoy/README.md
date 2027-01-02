@@ -1496,7 +1496,9 @@ notice with a summary, and in a subagent's record also a prompt with the origin 
 notification. Words in a prompt that only quote a notice end nothing. This holds for the session's
 own subagents too: before, a person's prompt that quoted a notice ended one. A queue operation
 does not say who wrote it, so a prompt that is only a copy of one notice, also with other words
-inside one of its elements, still ends its subagent.
+inside one of its elements, still ends its subagent. A notice names its work only in the fields above
+its status. Claude Code escapes the text it puts into a notice, so an ID that stands in the summary
+or the result names nothing.
 
 The plugin keeps the 256 latest launches of nested rows, the 256 latest facts under each id and
 the 256 latest stops of all agents, latest by timestamp, so what it keeps does not depend on the
