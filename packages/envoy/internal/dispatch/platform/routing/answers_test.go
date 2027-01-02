@@ -65,6 +65,50 @@ func TestAnAnswerOfJSONOrBytesByRequestIsWrittenAndDecodedBothWays(t *testing.T)
 	}
 }
 
+type comparisonJSON struct {
+	Outcome string `json:"outcome"`
+}
+
+type versionOrComparison struct {
+	JSONOf[versionJSON]
+	Status int
+	Body   any
+}
+
+func TestAnAnswerDecodesIntoTheFormThatItsStatusStates(t *testing.T) {
+	op := Operation[versionInput, versionOrComparison]{
+		Huma:    huma.Operation{Method: http.MethodPost, Path: "/versions/{number}", DefaultStatus: http.StatusCreated},
+		Answers: AnswerForm{Also: []StatusBody{{Status: http.StatusOK, Body: comparisonJSON{}}}},
+	}
+	binding := Bind(op, func(_ context.Context, in *versionInput) (*versionOrComparison, error) {
+		if in.Format == "compared" {
+			return &versionOrComparison{Status: http.StatusOK, Body: comparisonJSON{Outcome: "passed"}}, nil
+		}
+		return &versionOrComparison{Status: http.StatusCreated, Body: versionJSON{Number: 3, Text: "v3 & text"}}, nil
+	}, Hooks{})
+	server := serve(t, nil, func(r *http.Request) *Request {
+		return &Request{Query: decodedQuery(t, op.Facts(), r), PathValue: r.PathValue, Version: 2}
+	}, binding)
+
+	for _, test := range []struct {
+		format string
+		status int
+		body   any
+		others string
+	}{
+		{"created", http.StatusCreated, versionJSON{Number: 3, Text: "v3 & text"}, `{"outcome":"passed"}`},
+		{"compared", http.StatusOK, comparisonJSON{Outcome: "passed"}, `{"number":3,"text":"v3 & text"}`},
+	} {
+		answer, err := op.Call(t.Context(), server.Client(), server.URL, versionInput{Number: "3", Format: test.format})
+		if err != nil || answer.Status != test.status || answer.Output.Body != test.body {
+			t.Errorf("the %s answer is %+v, %v, want %d with %+v", test.format, answer, err, test.status, test.body)
+		}
+		if _, err := op.Decode(test.status, http.Header{"Content-Type": {"application/json"}}, []byte(test.others)); err == nil {
+			t.Errorf("the strict decode took %s as the answer %d, which states another form", test.others, test.status)
+		}
+	}
+}
+
 func TestAStreamDecodesIntoItsFrames(t *testing.T) {
 	op := Operation[rawOperationInput, Stream]{Huma: huma.Operation{Method: http.MethodGet, Path: "/stream"}}
 	frames := []string{"id: 1\ndata: one\n\n", "id: 2\ndata: two & more\n\n", "data: last"}
