@@ -8,9 +8,6 @@ metadata:
     ${LABEL_DOMAIN}/omp-session: &omp-session "${OMP_SESSION}"
   annotations:
     ${LABEL_DOMAIN}/omp-session-title: &omp-session-title "${OMP_SESSION_TITLE}"
-    ${LABEL_DOMAIN}/cost-usd: "0.39"
-    ${LABEL_DOMAIN}/expected-cpu-hours: "6"
-    ${LABEL_DOMAIN}/expected-memory-gib-hours: "23"
     ${LABEL_DOMAIN}/branch: "legion/INFRA-5577"
     ${LABEL_DOMAIN}/head: "${BENCH}"
 spec:
