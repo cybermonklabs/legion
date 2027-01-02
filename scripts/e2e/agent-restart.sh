@@ -905,7 +905,9 @@ frozen_reading() {
 # shellcheck disable=SC2016
 state='
   def state($work; $agents; $pod): agent($agents; "implementer") as $agent |
-    {pod: $pod.uid, process: $agent.pids, launch: $agent.generation, task: task($work; "implementer"; null), conversation: $agent.conversation};'
+    ([$work.attempts[] | select(.definition.role == "implementer" and (.launches | length) > 0)] | last) as $attempt |
+    {pod: $pod.uid, process: $agent.pids, launch: $agent.generation, task: task($work; "implementer"; null), conversation: $agent.conversation,
+      attempt: $attempt.id, launches: [$attempt.launches[]? | objects | .number], report: ($attempt.report | if . == null then null else {launch, session, status} end)};'
 
 # shellcheck disable=SC2016
 pod_restart_judge='
@@ -913,21 +915,30 @@ pod_restart_judge='
   def still: ([.began] + .ticks + [.ended]) as $t | [range(1; $t | length) | $t[.] - $t[. - 1]] | max | floor;
   def wrong($run):
     . as $r | ([.calls[]? | select(open($r.from // 0))] | first) as $first | ([.calls[]? | select(open($r.to // 0))] | first) as $second |
-    (if $run == "pod-ends" then ["task", "conversation"] else ["pod", "process", "launch", "task", "conversation"] end) as $kept |
+    (if $run == "pod-ends" then ["attempt", "conversation"] else ["pod", "process", "launch", "task", "conversation"] end) as $kept |
     [
       (if any($kept[], "pod"; $r.before[.] == null) then "UNKNOWN the agent before the fault is missing" else empty end),
       (if $r.from == null or ($run != "pod-ends" and $r.to == null) then "UNKNOWN the fault did not begin or did not end" else empty end),
       (if $r.from != null and $first == null then "UNKNOWN no command of the agent ran when the fault began" else empty end),
       (if $run == "daemon-cut" and ($r.met // 0) < 1 then "UNKNOWN the cut met no connection of the pod" else empty end),
       (if ($run | IN("daemon-stops", "daemon-cut")) and $r.from != null and $r.to != null and $r.to - $r.from < 120
-        then "UNKNOWN the fault lasted \($r.to - $r.from) seconds, want at least 120" else empty end)
+        then "UNKNOWN the fault lasted \($r.to - $r.from) seconds, want at least 120" else empty end),
+      (if $run == "pod-ends" and ($r.before.launches // []) == [] then "UNKNOWN the launches of the task before the fault are missing" else empty end),
+      (if $run == "pod-ends" and $r.before.report != null then "UNKNOWN the agent reported before the fault" else empty end)
     ] as $missing |
     if $missing != [] then $missing[] else
     [
       ($kept[] | select($r.after[.] != $r.before[.]) | "the \(.) of the agent was \($r.before[.]) and is \($r.after[.])"),
       if $run == "pod-ends" then
         (if $r.after.pod == null or $r.after.pod == $r.before.pod then "the agent runs in no new pod" else empty end),
-        ($r | resumed)
+        ($r | resumed),
+        ($r.after.report as $report | ($r.before.launches | max) as $old | ($r.after.launches | max) as $newest |
+          if $report == null then "the report of the agent after the end of its pod is missing"
+          elif $report.status | IN("accepted", "applied") | not then "the report after the end of the pod was \($report.status)"
+          elif $report.launch <= $old then "the report counts for launch \($report.launch), not for a launch after launch \($old) of the pod that ended"
+          elif $report.launch != $newest then "the report counts for launch \($report.launch), not for the newest launch \($newest)"
+          elif $report.session != $r.before.conversation then "the report came from the session \($report.session), not from the conversation \($r.before.conversation)"
+          else empty end)
       else
         ([$first, $second] | map(select(. != null)) | unique[] |
           (if .ended == null or .broken then "the command that began at \(.began) got no result"
@@ -946,18 +957,29 @@ judge_pod_restart() { jq -r --arg run "$1" "$resumed$pod_restart_judge"' wrong($
 self_test_pod_restart() {
   jq -rn --arg runs "$restarts" "$resumed$pod_restart_judge"'
     def good($run):
-      {pod: "P", process: 7, launch: 1, task: "T", conversation: "C"} as $agent |
+      {pod: "P", process: 7, launch: 1, task: "T", conversation: "C", attempt: "T", launches: [1], report: null} as $agent |
       {from: 1150, to: 1300, heard: 1250, met: 3, before: $agent, after: $agent, goes_on: true, prompts: [],
         calls: [{began: 1000, ended: 1242, broken: false, ticks: [range(1001; 1241)]}, {began: 1255, ended: 1500, broken: false, ticks: [range(1256; 1496)]}]} |
-      if $run == "pod-ends" then . + {to: null, heard: null, met: null} | .after += {pod: "Q", process: 9, launch: 2} |
+      if $run == "pod-ends" then . + {to: null, heard: null, met: null} |
+        .after += {pod: "Q", process: 9, launch: 2, task: null, launches: [1, 2], report: {launch: 2, session: "C", status: "accepted"}} |
         .calls = [{began: 1000, ended: null, broken: false, ticks: []}] |
         .prompts = ["A turn of yours was interrupted: no answer for\n- `: agent-restart-call; for"] else . end;
     def says($want; $run; change):
       [good($run) | change | wrong($run)] | join("; ") |
       select(if $want == "" then . != "" else contains($want) | not end) | "\($run), want \"\($want)\", got \"\(.)\"";
-    ($runs / " " | .[] | says(""; .; .), says("UNKNOWN the agent before the fault"; .; .before.task = null),
+    ($runs / " " | .[] | says(""; .; .), says("UNKNOWN the agent before the fault"; .; .before.conversation = null),
       says("UNKNOWN the fault did not begin"; .; .from = null), says("UNKNOWN no command of the agent ran when the fault began"; .; .from = 999),
-      says("the conversation of the agent was C and is D"; .; .after.conversation = "D"), says("the task of the agent was T and is null"; .; .after.task = null)),
+      says("the conversation of the agent was C and is D"; .; .after.conversation = "D")),
+    ($runs / " " | .[:3][] | says("the task of the agent was T and is null"; .; .after.task = null)),
+    says("the attempt of the agent was T and is U"; "pod-ends"; .after.attempt = "U"),
+    says("UNKNOWN the launches of the task before the fault are missing"; "pod-ends"; .before.launches = []),
+    says("UNKNOWN the agent reported before the fault"; "pod-ends"; .before.report = .after.report),
+    says("the report of the agent after the end of its pod is missing"; "pod-ends"; .after.report = null),
+    says("the report after the end of the pod was returned"; "pod-ends"; .after.report.status = "returned"),
+    says(""; "pod-ends"; .after.report.status = "applied"),
+    says("counts for launch 1, not for a launch after launch 1 of the pod that ended"; "pod-ends"; .after.report.launch = 1 | .after.launches = [1]),
+    says("counts for launch 2, not for the newest launch 3"; "pod-ends"; .after.launches += [3]),
+    says("came from the session D, not from the conversation C"; "pod-ends"; .after.report.session = "D"),
     ($runs / " " | .[:3][] |
       says("the process of the agent was 7 and is 8"; .; .after.process = 8 | .calls |= .[:1]), says("the launch of the agent was 1 and is 2"; .; .after.launch = 2),
       says("the pod of the agent was P and is Q"; .; .after.pod = "Q"), says("the message did not reach the agent"; .; .heard = null),
@@ -1018,10 +1040,16 @@ self_test_readings() {
   hung_reading slow-model implementer X-1 "$work" >"$work/run.json" && judge_hung slow-model "$work/run.json"
   jq -cn '[{at: 1000, kind: "call", id: "1", name: "Bash", text: ": agent-restart-call; for"}, {at: 1051, kind: "result", id: "1", name: "Bash", text: "[Request interrupted by user for tool use]"},
     {at: 1099, kind: "answer", text: "No response requested."}, {at: 1100, kind: "message", text: "A turn of yours was interrupted\n- `: agent-restart-call; for`"}, {at: 1101, kind: "call", id: "3", name: "Bash", text: "dispatch task start"}, {at: 1102, kind: "message", text: "later"}]' >"$work/conversation.json"
-  printf '{"pod":"O","process":[5],"launch":1,"task":"T","conversation":"C"}' >"$work/before.json"
+  printf '{"pod":"O","process":[5],"launch":1,"task":"T","conversation":"C","attempt":"T","launches":[1],"report":null}' >"$work/before.json"
+  cp "$work/work.json" "$work/open-work.json"
+  printf '{"attempts":[{"id":"T","definition":{"role":"implementer"},"launches":[{"number":1},{"number":2}],"report":{"id":"R","launch":2,"session":"C","status":"accepted"}}]}' >"$work/work.json"
   up_at='' down_at=1050
   restart_reading "$work" >"$work/run.json" && judge_pod_restart pod-ends "$work/run.json"
   jq -r 'select((.prompts | length) != 1) | "the prompts of pod-ends are \(.prompts)"' "$work/run.json"
+  jq -c '.attempts[0].report.launch = 1' "$work/work.json" >"$work/old.json" && mv "$work/old.json" "$work/work.json"
+  restart_reading "$work" >"$work/run.json"
+  says "the report counts for launch 1, not for a launch after launch 1" "$(judge_pod_restart pod-ends "$work/run.json")"
+  jq -c '.attempts[0].report.launch = 2' "$work/work.json" >"$work/reported.json" && cp "$work/open-work.json" "$work/work.json"
   looks() {
     jq -cn --argjson from "$1" --argjson to "$2" --argjson change "$3" '
       range($from; $to; 5) | {at: ., pods: [{uid: "O", probe: {period: 10, failures: 30}, unready: null, ending: null}]} |
@@ -1097,7 +1125,8 @@ self_test_readings() {
   jq -cn '[{at: 1000, kind: "call", id: "1", name: "Bash", text: ": agent-restart-call; for"},
     {at: 1310, kind: "result", id: "1", name: "Bash", text: "[Command cancelled]\nis what the command printed"}]' >"$work/conversation.json"
   hung_reading own-deadline implementer X-1 "$work" >"$work/run.json" && judge_hung own-deadline "$work/run.json"
-  printf '{"task":"T","conversation":"C","pod":"P"}' >"$work/before.json"
+  printf '{"task":"T","conversation":"C","pod":"P","attempt":"T","launches":[1],"report":null}' >"$work/before.json"
+  cp "$work/reported.json" "$work/work.json"
   printf '{"uid":"Q"}' >"$work/pod.json"
   jq -cn '[{at: 1000, kind: "call", id: "1", name: "bash", text: ": agent-restart-call; for"}, {at: 1021, kind: "result", id: "1", name: "bash", text: "[cancelled]\n1001"},
     {at: 1030, kind: "message", name: "", text: "A turn of yours was interrupted"}, {at: 1031, kind: "call", id: "2", name: "bash", text: "for"}]' >"$work/conversation.json"
@@ -1333,6 +1362,16 @@ talks() {
   done
 }
 
+# reported SECONDS: reads the work of the issue until the task of the implementer has a report, and fails after SECONDS.
+reported() {
+  local end=$((SECONDS + $1))
+  until staging read work >"$dir/work.json" 2>/dev/null &&
+    jq -e 'any(.attempts[]; .definition.role == "implementer" and .report != null)' "$dir/work.json" >/dev/null; do
+    [ "$SECONDS" -lt "$end" ] || return 1
+    sleep 20
+  done
+}
+
 # order_daemon stop|start|restart: the exit of the script starts a daemon that is down.
 order_daemon() {
   [ "$1" = start ] || down=yes
@@ -1449,6 +1488,7 @@ restarts_daemon() {
     down_at=$(date +%s)
     staging "do" end-pod || unknown "the pod was not deleted"
     talks 1200 'any(.[]; .at > $from and acts)' || true
+    reported 2400 || true
     take conversation work agents pod
     restart_reading "$dir" >"$dir/run.json" || unknown "the readings cannot be joined"
     return
