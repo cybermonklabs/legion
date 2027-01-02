@@ -46,7 +46,7 @@ held_or_ended() { compgen -G "$LOADTEST_CLUSTER_ROOT/*/held" >/dev/null || ! kil
 held_until() {
   wait_for "tenfold to hold its copy or end" held_or_ended
   compgen -G "$LOADTEST_CLUSTER_ROOT/*/held" >/dev/null || fail "tenfold ended without a hold: $(tail -n 8 "$tmp/held-out")"
-  run=$(jq -r .data.run "$fake/lock.json")
+  run=$(jq -r .data.run "$fake/${LOADTEST_RUN_NAME:+$LOADTEST_RUN_NAME-}lock.json")
   run_dir=$LOADTEST_CLUSTER_ROOT/$run
 }
 
@@ -740,6 +740,44 @@ run_cluster snapshot --namespace "$ns" --delete other
 run_cluster snapshot --namespace "$ns" --delete "$name"
 { ((RC == 0)) && [ ! -f "$fake/snapshot.$name.json" ]; } || fail "snapshot --delete left $name: exit $RC: $(cat "$tmp/out")"
 pass "snapshot --delete deletes a snapshot that cluster.sh took and no other"
+}
+
+part_named_tenfold() {
+
+local HELD_FLAGS HELD_PID name other_lock first
+reset_fake
+rm -rf -- "$fake/pgdisk"
+export LOADTEST_CLUSTER_ROOT=$tmp/root-named-tenfold FAKE_FAST_SLEEP=$replay_fast_sleep FAKE_MIGRATE=carries
+export "${pod_dsn_env[@]}"
+write_lock "$other_run" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+other_lock=$(cat "$fake/lock.json")
+held_args
+export LOADTEST_RUN_NAME=own7 DSN_HOST=own7-postgres.$ns.svc
+run_cluster tenfold "${HELD_FLAGS[@]}" --snapshot-class example-delete
+((RC == 0)) || fail "tenfold of own7 with its database in the cluster, beside another run's lock, exited $RC: $(tail -n 8 "$tmp/out")"
+first=$(jq -r '.metadata.labels["dispatch-loadtest/copy"]' "$fake"/snapshot.copy-*.json) name=copy-$first
+jq -e '.spec.source.persistentVolumeClaimName == "own7-data-own7-postgres-0"' "$fake/snapshot.$name.json" >/dev/null || fail "the snapshot is not of own7's own claim: $(jq -c .spec "$fake/snapshot.$name.json")"
+named_postgres_holds own7 tenfold
+named_calls_hold tenfold
+{ [ "$(cat "$fake/lock.json")" = "$other_lock" ] && [ ! -f "$fake/own7-lock.json" ] && [ -f "$fake/own7-run-state.json" ] && [ ! -e "$fake/run-state.json" ]; } ||
+  fail "own7's tenfold changed the other run's lock, left its own, or kept its state under a name that every run shares"
+pass "a named tenfold on a dump loads, copies, takes the snapshot of its own claim, runs its window and goes down beside another run's lock, naming only its own Postgres"
+
+rm -rf -- "$fake/runner" "$fake/restore-runs" "$fake/runner-starts" "$fake/named.yaml"
+: >"$fake/applied.yaml"
+: >"$fake/kubectl.log"
+export LOADTEST_RUN_NAME=own8 DSN_HOST=own8-postgres.$ns.svc
+HELD_FLAGS=("${up_args[@]}" --dispatch-commit "$commit_ok" "${HELD_FLAGS[@]:$((${#up_args[@]} + 6))}")
+FAKE_PVCS="data-postgres-0 own7-data-own7-postgres-0" run_cluster tenfold "${HELD_FLAGS[@]}" --from-snapshot "$name"
+((RC == 0)) || fail "tenfold --from-snapshot of own8 beside the claims of two other copies exited $RC: $(tail -n 8 "$tmp/out")"
+grep -qF "dataSource: {apiGroup: snapshot.storage.k8s.io, kind: VolumeSnapshot, name: $name}" "$fake/named.yaml" || fail "own8's claim is not made from the snapshot"
+named_postgres_holds own8 "tenfold --from-snapshot"
+named_calls_hold "tenfold --from-snapshot" own8
+[ "$(cat "$fake/lock.json")" = "$other_lock" ] || fail "own8's tenfold changed the other run's lock"
+FAKE_PVCS="own8-data-own8-postgres-0" run_cluster tenfold "${HELD_FLAGS[@]}" --from-snapshot "$name"
+{ ((RC != 0)) && grep -qF 'still holds the claim own8-data-own8-postgres-0 of another copy' "$tmp/out"; } || fail "own8 started on a claim of its own name that an earlier copy left: exit $RC: $(tail -n 3 "$tmp/out")"
+unset LOADTEST_RUN_NAME
+pass "a second named tenfold starts from a clone of the first one's snapshot beside the claims of two other copies, naming only its own objects, and is still refused where a claim of its own name stands"
 }
 
 part_tenfold_copy_record() {
