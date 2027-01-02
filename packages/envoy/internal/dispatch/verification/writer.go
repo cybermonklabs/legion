@@ -671,7 +671,7 @@ func (w *Writer) settleMarks(ctx context.Context, q *pgxpool.Conn, works []*issu
 		if _, err := q.Exec(ctx, `
 			update verification_owed o set due_at = v.due, failures = o.failures + 1
 			from unnest($1::bigint[], $2::bigint[], $3::timestamptz[]) v (id, gen, due)
-			where (o.id, o.gen) = (v.id, v.gen)`, waitIDs, waitGens, waitDue); err != nil {
+			where o.id = v.id`, waitIDs, waitGens, waitDue); err != nil {
 			return fmt.Errorf("keep the failed marks: %w", err)
 		}
 	}
