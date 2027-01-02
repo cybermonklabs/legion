@@ -240,7 +240,7 @@ describe("a message that the session keeps", () => {
     expect(logged).toEqual([]);
   });
 
-  const failed = () => {
+  const failed = (): boolean => {
     throw new Error("the note was not written");
   };
   test.each([
