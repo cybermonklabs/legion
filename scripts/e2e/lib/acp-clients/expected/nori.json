@@ -16,7 +16,7 @@
   {"client":"nori","agent":"legion","item":"C16","result":"PASS"},
   {"client":"nori","agent":"legion","item":"C17","result":"PASS"},
   {"client":"nori","agent":"legion","item":"C18","result":"PASS"},
-  {"client":"nori","agent":"legion","item":"C19","result":"PASS"},
+  {"client":"nori","agent":"legion","item":"C19","result":"NA"},
   {"client":"nori","client_version":"0.34.0","agent":"legion-split","item":"C1","result":"PASS"},
   {"client":"nori","agent":"legion-split","item":"C2","result":"PASS"},
   {"client":"nori","agent":"legion-split","item":"C3","result":"PASS"},
@@ -34,5 +34,5 @@
   {"client":"nori","agent":"legion-split","item":"C16","result":"PASS"},
   {"client":"nori","agent":"legion-split","item":"C17","result":"PASS"},
   {"client":"nori","agent":"legion-split","item":"C18","result":"PASS"},
-  {"client":"nori","agent":"legion-split","item":"C19","result":"PASS"}
+  {"client":"nori","agent":"legion-split","item":"C19","result":"NA"}
 ]

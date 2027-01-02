@@ -76,8 +76,9 @@ A C18 result other than `PASS` fails the pair, so the kit exits 1 even without `
 `--expect FILE` compares the matrix with a subset of rows, and each difference makes the kit exit 1.
 The files in `scripts/e2e/lib/acp-clients/expected/` hold the rows of `nori` and `acp-tui` against both legion agents.
 They leave out C12, since CI does not build the history fixture.
-C14 needs `session/list` from E3, and C19 needs the live tool input of pull request #23238.
-Until main has each, its row is `FAIL` or `UNKNOWN` and the kit exits 1 with `--expect`.
+C14 needs `session/list` from E3; until main has it, C14 fails and the kit exits 1 with `--expect`.
+C19 is `NA` while the gateway sends no draft tool input, and both expected files say `NA` for now.
+The pull request that adds draft tool input (#23238) runs this kit, scores C19 `PASS` against the expected `NA` and fails, so that pull request, or the kit if it merges second, changes C19 to `PASS` in both files.
 A C19 failure prints the client, its version and the lines the pane showed.
 
 These controls show that the kit can fail.

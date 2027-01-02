@@ -132,7 +132,7 @@ def c19($harness):
   | if $harness | not then row("C19"; "NA"; {why: "requires the Legion harness"}; [])
     elif ran("s9") | not then row("C19"; "UNKNOWN"; {why: "S9 did not run", client: $who}; [])
     elif any($u[]; .sessionUpdate == "tool_call" and .status == "pending" and .rawInput != null) | not then
-      row("C19"; "UNKNOWN"; {why: "the gateway sent no draft tool_call (pending, with rawInput): needs #23238 on main", client: $who}; [pane_ref("s9")])
+      row("C19"; "NA"; {why: "this gateway sent no draft tool input", client: $who}; [pane_ref("s9")])
     else [($u | map(.toolCallId) | unique)[] as $id | [$u[] | select(.toolCallId == $id)] as $us
         | {id: $id, entries: ([$us[] | select(.sessionUpdate == "tool_call")] | length),
            updates: ([$us[] | select(.sessionUpdate == "tool_call_update")] | length),
