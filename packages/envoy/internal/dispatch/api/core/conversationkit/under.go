@@ -268,6 +268,13 @@ func afterKey(ctx context.Context, q store.Queryer, issue, under string, after *
 			return "", refused
 		}
 		place.AfterKind, place.AfterID = afterKind, afterID
+		_, top, beneath, err := conversationnodes.CriteriaAbove(ctx, q, parentKind, parentID, afterKind, afterID)
+		if err != nil {
+			return "", err
+		}
+		if beneath {
+			place.AfterKind, place.AfterID = graphstore.KindCriterion, top
+		}
 	}
 	key, found, err := graphstore.PlaceRank(ctx, q, place, kind, id, at)
 	if err != nil {

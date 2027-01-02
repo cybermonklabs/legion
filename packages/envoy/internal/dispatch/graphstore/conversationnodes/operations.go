@@ -51,7 +51,10 @@ const (
 // place, a rejected or withdrawn node included, since it stays on the page; a create without it
 // stands after every node under the parent made before it, and after each node an earlier op of the
 // same write placed under that parent, and a move without it after every node under the parent, but
-// a move to the parent the node already has, without it, changes nothing.
+// a move to the parent the node already has, without it, changes nothing. An after that names a node
+// standing right under a criterion that stands under under with only criteria between them, as the
+// conversation read without criteria lists it under under, puts the node under that criterion right
+// after it (CriteriaAbove), and every rule of a parent holds for that criterion.
 // Every op but create may take the node's revision, and a revision that is not the node's current
 // one refuses the write. A text or set by a writer without approve that names none, where no
 // earlier op of the write named the node's revision, is refused the same way when it would replace
@@ -385,6 +388,9 @@ func (b *batch) create(ctx context.Context, op NodeOperation) (nodeKey, error) {
 	if err != nil {
 		return key, err
 	}
+	if parent, err = b.criterionParent(ctx, parent, op.After); err != nil {
+		return key, err
+	}
 	if err := b.refuseHeldCriterionWrite(ctx, op.Kind, parent); err != nil {
 		return key, err
 	}
@@ -506,6 +512,9 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 		}
 		parent, err := b.parseSource(key, op.Under)
 		if err != nil {
+			return err
+		}
+		if parent, err = b.criterionParent(ctx, parent, op.After); err != nil {
 			return err
 		}
 		if err := b.refuseHeldCriterionWrite(ctx, key.kind, parent); err != nil {
