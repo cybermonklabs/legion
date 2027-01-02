@@ -42,6 +42,7 @@ func programsOnNewServers() []program {
 			right: natsgrant.Fanout(), describes: fanout, reads: fanout},
 		{kind: config.NATSFanoutAnswer, user: natscred.FanoutAnswerUser, account: "CLIENTS", inbox: "_INBOX_test", right: natsgrant.FanoutAnswer()},
 		{kind: config.NATSStepDown, user: "stepdown", account: "STEPDOWN", inbox: natsgrant.StepDownInbox, right: natsgrant.StepDown()},
+		{kind: config.NATSProbe, user: "service", account: "CLIENTS", inbox: "_INBOX_test"},
 		{kind: config.NATSOperator, user: "service", account: "CLIENTS", inbox: natsgrant.OperatorInbox,
 			right: operatorWithoutLeadMoves(), reads: []string{"ENVOY_MAILBOXES"}},
 	}
