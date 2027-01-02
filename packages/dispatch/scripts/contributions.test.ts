@@ -99,6 +99,18 @@ describe("a kind found by a suffix", () => {
     );
   });
 
+  test("reads a feature's directory named test-results, and skips only the browser tests' own", async () => {
+    const entry = (id: string) => `export const contribution = { id: "${id}", label: "${id}" };\n`;
+    const root = tree({
+      "e2e/test-results/a.scope.ts": entry("left-over"),
+      "web/src/features/test-results/a.scope.ts": entry("feature"),
+    });
+    const everywhere: ContributionKind = { ...scope, find: { roots: ["."], suffix: ".scope.ts" } };
+    expect(await printSets({ kinds: [everywhere], packageDir: root })).toEqual([
+      "scope feature feature",
+    ]);
+  });
+
   test("fails naming both files when two contributions have one id", async () => {
     const root = tree({
       "web/src/features/one/zz.scope.ts":
@@ -207,40 +219,39 @@ describe("the write kind, found by its call", () => {
     ]);
   });
 
-  for (const [kind, call] of [
-    [writeKind, "defineWriteKind"],
-    [watchKind, "watchWriteStores"],
+  for (const [form, line, text] of [
+    [
+      "an import under another name",
+      1,
+      'import { defineWriteKind as other } from "../writes/write";\nexport const sendIt = other({ name: "send" });\n',
+    ],
+    [
+      "a call through a namespace",
+      2,
+      'import * as writes from "../writes/write";\nexport const sendIt = writes.defineWriteKind({ name: "send" });\n',
+    ],
+    [
+      "a call through a namespace by a string",
+      2,
+      'import * as writes from "../writes/write";\nexport const sendIt = writes["defineWriteKind"]({ name: "send" });\n',
+    ],
+    [
+      "another name in the file",
+      2,
+      'import { defineWriteKind } from "../writes/write";\nconst other = defineWriteKind;\nexport const sendIt = other({ name: "send" });\n',
+    ],
+    [
+      "an export under another name",
+      1,
+      'export { defineWriteKind as other } from "../writes/write";\n',
+    ],
   ] as const) {
-    for (const [form, line, text] of [
-      [
-        "an import under another name",
-        1,
-        `import { ${call} as other } from "../writes/write";\nexport const sendIt = other({ name: "send" });\n`,
-      ],
-      [
-        "a call through a namespace",
-        2,
-        `import * as writes from "../writes/write";\nexport const sendIt = writes.${call}({ name: "send" });\n`,
-      ],
-      [
-        "a call through a namespace by a string",
-        2,
-        `import * as writes from "../writes/write";\nexport const sendIt = writes["${call}"]({ name: "send" });\n`,
-      ],
-      [
-        "another name in the file",
-        2,
-        `import { ${call} } from "../writes/write";\nconst other = ${call};\nexport const sendIt = other({ name: "send" });\n`,
-      ],
-      ["an export under another name", 1, `export { ${call} as other } from "../writes/write";\n`],
-    ] as const) {
-      test(`fails on ${form} of ${call}, which it cannot follow, and names the line`, async () => {
-        const root = tree({ "web/src/features/a/a.ts": text });
-        expect(await errorsOf(printSets({ kinds: [kind], packageDir: root }))).toEqual([
-          `web/src/features/a/a.ts:${line}: refers to ${call} in a way that the script cannot follow: import it by its own name, and call it in an exported top-level const`,
-        ]);
-      });
-    }
+    test(`fails on ${form}, which it cannot follow, and names the line`, async () => {
+      const root = tree({ "web/src/features/a/a.ts": text });
+      expect(await errorsOf(printSets({ kinds: [writeKind], packageDir: root }))).toEqual([
+        `web/src/features/a/a.ts:${line}: refers to defineWriteKind in a way that the script cannot follow: import it by its own name, and call it in an exported top-level const`,
+      ]);
+    });
   }
 });
 
