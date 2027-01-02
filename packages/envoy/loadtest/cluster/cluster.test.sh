@@ -1421,10 +1421,16 @@ case $verb in
         api=""
         [[ $sel != *dispatch-loadtest/api=true* ]] || api=true
         [[ $sel != *dispatch-loadtest/api=false* ]] || api=false
-        jq --arg d "$deployment" --arg n "$replicas" --arg api "$api" --arg p "$fake_p" '
+        stopped=""
+        [ ! -e "$FAKE_DIR/pods-follow-scale" ] ||
+          stopped=$(awk 'match($0, /scale deployment [^ ]+ --replicas [0-9]+/) { split(substr($0, RSTART, RLENGTH), w, " "); last[w[3]] = w[5] + 0 }
+            END { for (d in last) if (last[d] == 0) print d }' "$FAKE_DIR/kubectl.log")
+        jq --arg d "$deployment" --arg n "$replicas" --arg api "$api" --arg p "$fake_p" --arg stopped "$stopped" '
           .metadata.resourceVersion = "" |
           .items |= map(if .metadata.name == "postgres-0" then .metadata.name = $p + "postgres-0" else . end) |
           (if $api == "" then . else .items |= map(select(.metadata.labels["dispatch-loadtest/api"] == $api)) end) |
+          ($stopped | split("\n")) as $gone |
+          .items |= map((.metadata.labels["dispatch-loadtest/deployment"] // "") as $of | select($of == "" or ($gone | all(. != $of)))) |
           if $d == "" then . else
             .items |= map(select(.metadata.labels["dispatch-loadtest/deployment"] == $d and $n != "0"))
           end' "$file"
@@ -4875,7 +4881,7 @@ reset_fake() {
     "$fake/github-fake-admin" "$fake/listener-copies" "$fake/listener-verify" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
     "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json" "$fake/git-head" "$fake/git-main-ref" \
     "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/calibrate-handed" "$fake/round-trips" "$fake/probe-visibility" "$fake/copy-vectors-runs" "$fake/quits" "$fake/migrated" "$fake/hub-removed" \
-    "$fake/log-parameters-off"
+    "$fake/log-parameters-off" "$fake/pods-follow-scale"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore" "$fake"/recall-cm.* "$fake"/recall-work.* "$fake/graph-jobs" "$fake/window-end-files" "$fake/load-starts" "$fake"/job.migrate-* \
     "$fake/private-log" "$fake/pg-unclean" "$fake/rank-chart"
   write_pods
