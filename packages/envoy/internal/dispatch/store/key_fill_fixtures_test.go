@@ -124,7 +124,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 	case "session_titles":
 		fixture.row = map[string]string{"writer_actor": `jsonb_build_object('kind', 'user', 'id', 'carol', 'project', 'SEEDA')`}
 
-	case "artifact_deletions", "artifact_retirements", "artifact_version_counts", "file_text", "doc_checkpoints", "doc_closed_edit_sources", "doc_room_state",
+	case "artifact_deletions", "artifact_retirements", "artifact_version_counts", "artifact_version_sections", "file_text", "doc_checkpoints", "doc_closed_edit_sources", "doc_room_state",
 		"document_block_versions", "document_edit_notices", "document_search", "reference_excerpt_freshness", "reference_excerpt_owed":
 		fixture.row = map[string]string{"artifact_id": keyFillSource("artifacts", "n")}
 	case "agreements":

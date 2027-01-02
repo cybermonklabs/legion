@@ -6,6 +6,7 @@ go_library(
     name = "versions",
     srcs = [
         "delta.go",
+        "folded.go",
         "nohooks.go",
         "pass.go",
         "plan.go",

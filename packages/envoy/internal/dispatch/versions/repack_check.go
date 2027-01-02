@@ -19,8 +19,9 @@ import (
 // RepackCheckOptions bound the copy a repack check (RepackCheck) makes: of the Documents with the
 // most versions, each one whose text fits within MaxTextBytes beside the ones taken before it, the
 // others left out for their own size, holding at least MinVersions versions, read in batches of
-// version rows whose stored bytes stay within BatchBytes (one row larger than that is a batch of its
-// own). StopAfterCalls is the call of the pass after which the check stops it and starts it again.
+// version rows, and of sections of search words, whose stored bytes stay within BatchBytes (one row
+// or section larger than that is a batch of its own). StopAfterCalls is the call of the pass after
+// which the check stops it and starts it again.
 type RepackCheckOptions struct {
 	Documents, MinVersions   int
 	MaxTextBytes, BatchBytes int64
@@ -48,7 +49,7 @@ type RepackCheckReport struct {
 	LongestSourceStatement, ScratchWrites                                      time.Duration
 }
 
-var repackSourceTables = []string{"artifacts", "artifact_versions", "artifact_version_forms"}
+var repackSourceTables = []string{"artifacts", "artifact_versions", "artifact_version_forms", "artifact_version_sections"}
 
 const longestRunReads = 20
 
@@ -63,13 +64,13 @@ const manifestChunk = 64
 //     rows out of an answer without an error: PostgreSQL is asked before the first read and again
 //     after the last. Of the documents with the most versions each one whose text fits within
 //     MaxTextBytes beside those taken before it is chosen, the others left out for size; fewer
-//     than MinVersions versions, or a source without artifact_version_forms, is refused;
+//     than MinVersions versions, or a source without artifact_version_forms or artifact_version_sections,
+//     is refused;
 //  2. scratch drops the foreign keys of artifacts, and takes every column of those documents'
-//     rows of artifacts, artifact_versions and artifact_version_forms with its user triggers off,
-//     each document's versions up to the highest the selection read (copyRepackDocuments), and
-//     makes the search words of each version that waited for them in the source, since the pass
-//     leaves the document of such a version alone and nothing else makes them there; the source's
-//     connection closes once the copy ends;
+//     rows of repackSourceTables with its user triggers off, each document's versions up to the
+//     highest the selection read (copyRepackDocuments), and makes the search words of each version
+//     that waited for them in the source, since the pass leaves the document of such a version alone
+//     and nothing else makes them there; the source's connection closes once the copy ends;
 //  3. the manifest records each version as every route reads it (manifestOf), and a version it
 //     cannot read, a delta whose base the copy lacks or a corrupt row, is refused before any pass;
 //  4. Left is the rows the pass owes, and the longest run of equal versions is found;
@@ -170,6 +171,10 @@ const repackStoredBytes = `coalesce(pg_catalog.octet_length(v.markdown)::bigint,
 	+ coalesce(pg_catalog.octet_length(v.doc_update_row)::bigint, 0) + coalesce(pg_catalog.octet_length(v.document_token)::bigint, 0)
 	+ coalesce(pg_catalog.octet_length(f.text_sha256)::bigint, 0)`
 
+const repackSectionBytes = `pg_catalog.octet_length(s.word)::bigint + coalesce(pg_catalog.octet_length(s.ends), 0) + pg_catalog.pg_column_size(s.words) + pg_catalog.pg_column_size(s.spans)
+	+ pg_catalog.pg_column_size(s.starts) + pg_catalog.pg_column_size(s.places) + coalesce(pg_catalog.octet_length(s.project_key), 0)
+	+ coalesce(pg_catalog.octet_length(s.owner), 0) + coalesce(pg_catalog.pg_column_size(s.parties), 0)`
+
 func sourceRows[T any](ctx context.Context, source *repackSource, scan pgx.RowToFunc[T], sql string, args ...any) ([]T, error) {
 	began := time.Now()
 	rows, err := source.conn.Query(ctx, sql, args...)
@@ -236,6 +241,8 @@ func requireWholeRepackSource(ctx context.Context, source *repackSource) error {
 		switch {
 		case t.kind == nil && t.name == "artifact_version_forms":
 			return errors.New("the source has no table artifact_version_forms: run the check once the source has run migration 20261222010748_artifact_versions_text_form")
+		case t.kind == nil && t.name == "artifact_version_sections":
+			return errors.New("the source has no table artifact_version_sections: run the check once the source has run migration 20270102060001_artifact_version_sections")
 		case t.kind == nil:
 			return fmt.Errorf("the source has no table public.%s", t.name)
 		case *t.kind != "r" && *t.kind != "p":
@@ -321,6 +328,10 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 	if err != nil {
 		return err
 	}
+	sectionColumns, sectionList, err := copiedColumns(ctx, source, scratch, "artifact_version_sections", "s")
+	if err != nil {
+		return err
+	}
 	storedBytes := repackStoredBytes
 	for _, optional := range []struct {
 		held        []string
@@ -330,7 +341,7 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 		{versionColumns, "v", "octet_length", []string{"project_key", "owner", "writer_project", "writer_person", "writer_origin", "recipient_project"}},
 		{versionColumns, "v", "pg_column_size", []string{"parties"}},
 		{formColumns, "f", "octet_length", []string{"project_key", "owner", "schema_digest"}},
-		{formColumns, "f", "pg_column_size", []string{"task_run_starts", "parties"}},
+		{formColumns, "f", "pg_column_size", []string{"task_run_starts", "parties", "word_pieces", "word_starts"}},
 	} {
 		for _, name := range optional.columns {
 			if slices.Contains(optional.held, name) {
@@ -346,6 +357,12 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 		  from public.artifact_versions t left join public.artifact_version_forms f on f.version_id = t.id
 		 where t.artifact_id = $1::uuid and t.number between $2 and $3
 		 order by t.number`
+	sectionSizesStatement := `select s.section, pg_catalog.sum(` + repackSectionBytes + `)::bigint
+		  from public.artifact_version_sections s
+		 where s.artifact_id = $1::uuid and s.section <= $2 group by s.section order by s.section`
+	sectionsStatement := `select ` + sectionList + `
+		  from public.artifact_version_sections s
+		 where s.artifact_id = $1::uuid and s.section between $2 and $3`
 	for _, document := range documents {
 		artifact, err := sourceRows(ctx, source, rowValues, artifactStatement, document.id)
 		if err != nil {
@@ -354,33 +371,13 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 		if err := writeScratch(ctx, scratch, source.report, "artifacts", artifactColumns, artifact); err != nil {
 			return fmt.Errorf("copy the artifacts row of document %s: %w", document.id, err)
 		}
-		type size struct {
-			number int
-			bytes  int64
-		}
-		sizes, err := sourceRows(ctx, source, func(row pgx.CollectableRow) (size, error) {
-			var s size
-			err := row.Scan(&s.number, &s.bytes)
-			return s, err
-		}, sizesStatement, document.id, document.last)
+		batches, err := copyBatches(ctx, source, batchBytes, sizesStatement, document)
 		if err != nil {
 			return fmt.Errorf("read the sizes of the versions of document %s: %w", document.id, err)
 		}
-		var starts []int
-		var batch int64
-		for i, s := range sizes {
-			if i == 0 || batchBytes > 0 && batch+s.bytes > batchBytes {
-				starts = append(starts, s.number)
-				batch = 0
-			}
-			batch += s.bytes
-		}
-		for i, start := range starts {
-			last := sizes[len(sizes)-1].number
-			if i+1 < len(starts) {
-				last = starts[i+1] - 1
-			}
-			read, err := sourceRows(ctx, source, rowValues, batchStatement, document.id, start, last)
+		for _, batch := range batches {
+			start := batch.first
+			read, err := sourceRows(ctx, source, rowValues, batchStatement, document.id, start, batch.last)
 			if err != nil {
 				return fmt.Errorf("read the artifact_versions rows of document %s from version %d: %w", document.id, start, err)
 			}
@@ -400,6 +397,19 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 			}
 			source.report.Versions += len(versionRows)
 		}
+		batches, err = copyBatches(ctx, source, batchBytes, sectionSizesStatement, document)
+		if err != nil {
+			return fmt.Errorf("read the sizes of the sections of document %s: %w", document.id, err)
+		}
+		for _, batch := range batches {
+			sections, err := sourceRows(ctx, source, rowValues, sectionsStatement, document.id, batch.first, batch.last)
+			if err != nil {
+				return fmt.Errorf("read the artifact_version_sections rows of document %s from section %d: %w", document.id, batch.first, err)
+			}
+			if err := writeScratch(ctx, scratch, source.report, "artifact_version_sections", sectionColumns, sections); err != nil {
+				return fmt.Errorf("copy the artifact_version_sections rows of document %s from section %d: %w", document.id, batch.first, err)
+			}
+		}
 	}
 	if _, err := scratch.Exec(ctx, `
 		update public.artifact_versions set search = public.document_version_words(markdown)
@@ -412,6 +422,34 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 		}
 	}
 	return nil
+}
+
+type copyBatch struct{ first, last int }
+
+func copyBatches(ctx context.Context, source *repackSource, batchBytes int64, sizesStatement string, document repackDocument) ([]copyBatch, error) {
+	type size struct {
+		number int
+		bytes  int64
+	}
+	sizes, err := sourceRows(ctx, source, func(row pgx.CollectableRow) (size, error) {
+		var s size
+		err := row.Scan(&s.number, &s.bytes)
+		return s, err
+	}, sizesStatement, document.id, document.last)
+	if err != nil {
+		return nil, err
+	}
+	var batches []copyBatch
+	var held int64
+	for i, s := range sizes {
+		if i == 0 || batchBytes > 0 && held+s.bytes > batchBytes {
+			batches = append(batches, copyBatch{first: s.number})
+			held = 0
+		}
+		batches[len(batches)-1].last = s.number
+		held += s.bytes
+	}
+	return batches, nil
 }
 
 func writeScratch(ctx context.Context, scratch *pgx.Conn, report *RepackCheckReport, table string, columns []string, rows [][]any) error {

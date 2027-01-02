@@ -17,6 +17,7 @@ go_library(
         "fill.go",
         "fill_nohooks.go",
         "fill_testhooks.go",
+        "folded_specs.go",
         "loadsignal.go",
         "nohooks.go",
         "pause.go",
