@@ -189,7 +189,6 @@ func TestAWriteOwesTheChecksOfAnIssueItsWriterDoesNotSee(t *testing.T) {
 	}
 }
 
-// Each row of this seed answers for the repository of its branch in another way.
 const branchAnswers = `
 	create table branch_answers as
 	select 100 + row_number() over () as number, name, via, commit, event
