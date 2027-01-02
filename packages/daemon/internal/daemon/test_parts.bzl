@@ -176,6 +176,15 @@ _STOPPED_WAITS = {
     "daemon_wait_time_stopped_test": "TestAWaitWhoseTimeComesReachesAStoppedWorkerOnceItIsRetried",
 }
 
+_CONFLICT_MERGE_TEST = "TestAMergeOfMainKeepsThePlannedRunsAndAMergeOfAnotherTasksHeadRunsThemAgain"
+
+_CONFLICT_MERGE = {
+    "daemon_conflict_merge_case1_test": "case1_resolved",
+    "daemon_conflict_merge_case2_test": "case2_b_go_changed",
+    "daemon_conflict_merge_case3_test": "case3_c_go_left_out",
+    "daemon_conflict_merge_case4_test": "case4_task_b_head",
+}
+
 _CLOSE_READ = "TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt"
 
 PART_TESTS = (
@@ -206,7 +215,7 @@ PART_TESTS = (
     + sorted(_ATTESTATION.values())
     + sorted(_STOPPED_WAITS.values())
     + sorted(_MSGID_CLOSURE.values())
-    + [_CLOSE_READ]
+    + [_CLOSE_READ, _CONFLICT_MERGE_TEST]
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -730,6 +739,30 @@ def daemon_test_parts(daemon_test_env):
             args = [
                 "-test.run",
                 anchored([test]),
+            ],
+            deadline = 60,
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres_dispatch",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = ["jj"],
+        )
+
+    for name, case in _CONFLICT_MERGE.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = [
+                "-test.run",
+                anchored([_CONFLICT_MERGE_TEST]) + "/^" + case + "$$",
             ],
             deadline = 60,
             images = [],
