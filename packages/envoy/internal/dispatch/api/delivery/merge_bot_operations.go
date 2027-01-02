@@ -95,7 +95,6 @@ func (s *Server) mergeBotRecordDay(rawRepo, rawDay string) (repo string, day tim
 	return repo, day, nil
 }
 
-// readRecords gives read one snapshot, from which the caller's projects are read too.
 func (s *Server) readRecords(ctx context.Context, caller model.Actor, read func(context.Context, pgx.Tx, model.Viewer) error) error {
 	if _, err := s.ReadyPool(); err != nil {
 		return err
