@@ -348,15 +348,16 @@ func (s *obligationScenario) readRoleFailedEvents() ([]roleFailedEvent, bool) {
 		t.Logf("read the events of %s: %v", s.root, err)
 		return nil, false
 	}
-	var events []scratchEvent
-	if json.Unmarshal(raw, &events) != nil {
-		var page struct {
-			Events []scratchEvent `json:"events"`
-		}
-		if err := json.Unmarshal(raw, &page); err != nil {
-			t.Fatalf("decode the events of %s: %v: %s", s.root, err, raw)
-		}
-		events = page.Events
+	var page struct {
+		Items []scratchEvent `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &page); err != nil {
+		t.Fatalf("decode the events of %s: %v: %s", s.root, err, raw)
+	}
+	events := page.Items
+	if len(events) == 0 {
+		t.Logf("the read of the events of %s named none, so it saw nothing: %s", s.root, raw)
+		return nil, false
 	}
 	var failed []roleFailedEvent
 	for _, event := range events {
@@ -370,6 +371,38 @@ func (s *obligationScenario) readRoleFailedEvents() ([]roleFailedEvent, bool) {
 		failed = append(failed, payload)
 	}
 	return failed, true
+}
+
+func (s *obligationScenario) explainMissingFailure() {
+	t := s.t
+	t.Helper()
+	rows, err := s.observer.Query(context.Background(), `select id, attempts, coalesce(last_error, ''), next_at from outbox
+		where issue = $1 and kind = $2 order by id`, s.root, string(record.OutboxKindRoleFailure))
+	if err != nil {
+		t.Logf("read the role failure rows of %s: %v", s.root, err)
+	} else {
+		for rows.Next() {
+			var id int64
+			var attempts int
+			var last string
+			var next time.Time
+			if err := rows.Scan(&id, &attempts, &last, &next); err != nil {
+				t.Logf("scan a role failure row: %v", err)
+				break
+			}
+			t.Logf("outbox row %d of c's failure is still there: %d attempts, next at %s, last error %q", id, attempts, next, last)
+		}
+		rows.Close()
+	}
+	for line := range strings.Lines(s.r.logs.String()) {
+		if strings.Contains(line, "role") && (strings.Contains(line, "fail") || strings.Contains(line, "outbox")) {
+			t.Logf("daemon: %s", strings.TrimSpace(line))
+		}
+	}
+	f := s.failure.payload
+	probe := s.client.PostRoleFailure(context.Background(), s.root, dispatch.RoleFailure{Kind: f.Kind, Role: string(f.Role), Task: f.Task,
+		Session: f.Session, Cause: f.Cause, Detail: f.Detail, Launch: f.Launch + 100, At: f.At})
+	t.Logf("a direct post of the same failure as launch %d by the daemon's Dispatch client answered %v", f.Launch+100, probe)
 }
 
 func (s *obligationScenario) crashBeforeTheFailureIsSent() {
@@ -393,7 +426,7 @@ func (s *obligationScenario) crashBeforeTheFailureIsSent() {
 	}
 	want := s.failure.payload
 	var recovered []roleFailedEvent
-	testwait.Eventually(t, "Dispatch to hold the recovered failure of c", func() bool {
+	held := func() bool {
 		events, ok := s.readRoleFailedEvents()
 		recovered = nil
 		for _, event := range events {
@@ -402,7 +435,11 @@ func (s *obligationScenario) crashBeforeTheFailureIsSent() {
 			}
 		}
 		return ok && len(recovered) != 0
-	})
+	}
+	if !testwait.Holds(20*time.Second, 100*time.Millisecond, held) {
+		s.explainMissingFailure()
+		t.Fatalf("gave up waiting for Dispatch to hold the recovered failure of c: it holds %+v", s.roleFailedEvents())
+	}
 	got := recovered[0]
 	if len(recovered) != 1 || got.Key != s.root || got.Session != want.Session || got.Cause != want.Cause || got.Detail != want.Detail ||
 		got.At == nil || !got.At.Equal(want.At) {
@@ -557,8 +594,8 @@ func (s *obligationScenario) authorizeTheNextArchitects() {
 	}
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/agents/retry", api.ClaimRequest{
 		GrantID: (&handoffRow{t: t, d: r.d}).controllerGrant(), Issue: s.root, Role: string(claim.RoleArchitect),
-	}, false); status != http.StatusOK {
-		t.Fatalf("retry the architect of %s = %d %s, want 200", s.root, status, body)
+	}, false); status != http.StatusAccepted {
+		t.Fatalf("retry the architect of %s = %d %s, want 202", s.root, status, body)
 	}
 	s.attachNextArchitect(s.root)
 	for _, issue := range []string{s.backlog, s.icebox} {
