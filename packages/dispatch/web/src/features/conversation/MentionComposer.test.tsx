@@ -72,6 +72,7 @@ import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import type { AgentText } from "../refs/AgentName";
+import * as draftPartyReader from "../refs/draft-party-reader";
 import { loadDraftParties } from "../refs/draft-party-reader";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -79,6 +80,7 @@ import { stoppedRoleOptions } from "../refs/party-options";
 import { REF_PICKER_COMMENT_STOPPED_ROLE } from "../refs/ref-picker";
 import { refPickerFakeClockTest, settleRefPickerSearch } from "../refs/ref-picker-fixture";
 import { WHOLE_TEXT } from "../refs/task-comments";
+import { InHeldFoot } from "../threads/held-foot-context";
 import {
   KEYED_SEND_ATTEMPT_MS,
   leftOpenBy,
@@ -189,6 +191,8 @@ interface ComposerOptions {
   queryClient?: QueryClient;
   replyTo?: (Omit<ReplyTarget, "parentKind"> & { parentKind?: ReplyTarget["parentKind"] }) | null;
   replyParent?: ReplyParent;
+  standing?: boolean;
+  inHeldFoot?: boolean;
   inMain?: boolean;
   beside?: ReactNode;
 }
@@ -235,13 +239,16 @@ function renderComposer(options: ComposerOptions = {}) {
               ? undefined
               : { ...props.replyTo, parentKind: props.replyTo.parentKind ?? "comment" }
         }
+        standing={props.standing}
       />
     );
     return (
       <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
         <QueryClientProvider client={queryClient}>
           {props.beside}
-          {props.inMain ? <main>{field}</main> : field}
+          <InHeldFoot.Provider value={props.inHeldFoot === true}>
+            {props.inMain ? <main>{field}</main> : field}
+          </InHeldFoot.Provider>
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -1202,6 +1209,31 @@ test("a reply's quote gives no word of its parent until the host holds the paren
   }
 });
 
+test("a standing reply box leaves out its reply's quote in a held foot, and only there", () => {
+  const replyTo = {
+    actor: plannerAuthor,
+    excerpt: "Once the build is green.",
+    id: "comment-9",
+    parentKind: "comment",
+  } as const;
+  const { rerender, view } = renderComposer({ replyTo, standing: true });
+  const quoted = () => (view.container.textContent ?? "").includes("Replying to Planner");
+
+  try {
+    const elsewhere = quoted();
+    rerender({ inHeldFoot: true, replyTo, standing: true });
+    const inFoot = quoted();
+    rerender({ inHeldFoot: true, replyTo });
+    expect({ elsewhere, inFoot, notStanding: quoted() }).toEqual({
+      elsewhere: true,
+      inFoot: false,
+      notStanding: true,
+    });
+  } finally {
+    view.unmount();
+  }
+});
+
 interface SendRefusal {
   readonly description: string | null;
   readonly disabled: string | null;
@@ -1426,11 +1458,12 @@ test("a plain reply in a Send thread with a session that takes Aside alone goes 
 
 // If this test fails because it is brittle, delete it.
 test.each([
-  ["steer", "aside", 0],
-  ["btw", "btw", 1],
+  ["steer", "aside", 0, "Thread reply"],
+  ["btw", "btw", 1, "Thread reply"],
+  ["steer", "btw", 1, "/btw Thread reply"],
 ] as const)(
   "a reply sent at once in a thread whose mode is %s goes as %s, having waited for its session's state only where that state can change the mode",
-  async (mode, sent, sentBeforeAnswer) => {
+  async (mode, sent, sentBeforeAnswer, text) => {
     jest.useFakeTimers();
     const user = userOnFakeClock();
     const answer = Promise.withResolvers<AgentStateRow[]>();
@@ -1441,7 +1474,7 @@ test.each([
     });
     try {
       await user.click(screen.getByLabelText("Comment"));
-      await user.paste("Thread reply");
+      await user.paste(text);
       await user.click(screen.getByRole("button", { name: "Send" }));
       await act(settle);
       expect(createComment).toHaveBeenCalledTimes(sentBeforeAnswer);
@@ -1515,6 +1548,14 @@ test.each<{
     ],
     party: ["aside"],
     sent: "aside",
+  },
+  {
+    added: everyMode,
+    mode: "steer",
+    name: "goes as BTW, and says so, where the thread's agent takes BTW and Aside but not Send",
+    notices: ["Sending as BTW: Planner does not advertise Send."],
+    party: ["aside", "btw"],
+    sent: "btw",
   },
   {
     added: ["aside"],
@@ -3673,6 +3714,35 @@ test("a mount seeds the owner's mention and sends it", async () => {
   }
 });
 
+test("a thread's reply box names the reply's parties again after a send", async () => {
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const user = userEvent.setup();
+  const { view } = renderComposer({
+    box: "margin-thread-reply",
+    replyTo: {
+      actor: plannerAuthor,
+      excerpt: "Question",
+      id: "comment-1",
+      mentions: [plannerMention],
+      parentKind: "comment",
+    },
+  });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await waitFor(() => expect(field.value).toBe(`${plannerLink} `));
+    await user.click(field);
+    await user.paste("hello");
+    expect(field.value).toBe(`${plannerLink} hello`);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(field.value).toBe(`${plannerLink} `));
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
 test("a draft entering a channel that owes a mention is seeded in front of it", async () => {
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
   const user = userEvent.setup();
@@ -3705,6 +3775,92 @@ test("a draft entering a channel that owes a mention is seeded in front of it", 
   } finally {
     view.unmount();
     createComment.mockRestore();
+  }
+});
+
+test.each([
+  { afterSend: false, when: "as it opens" },
+  { afterSend: true, when: "after a send without them" },
+])(
+  "a draft carried off a reply in a thread leaves that reply's names behind, $when",
+  async ({ afterSend }) => {
+    const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+    const user = userEvent.setup();
+    const root = {
+      actor: plannerAuthor,
+      excerpt: "Question",
+      id: "comment-1",
+      mentions: [],
+      parentKind: "comment",
+    } as const;
+    const { rerender, view } = renderComposer({
+      box: "margin-thread-reply",
+      onCancelReply: () => rerender({ box: "margin-thread-reply", replyTo: root, standing: true }),
+      replyTo: { ...root, id: "comment-2", mentions: [plannerMention] },
+    });
+
+    try {
+      const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+      await waitFor(() => expect(field.value).toBe(`${plannerLink} `));
+      await user.click(field);
+      if (afterSend) {
+        await user.clear(field);
+        await user.paste("first");
+        await user.click(screen.getByRole("button", { name: "Send" }));
+        await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(field.value).toBe(`${plannerLink} `));
+        await user.click(field);
+      }
+      await user.paste("hello");
+      expect(field.value).toBe(`${plannerLink} hello`);
+      await user.click(screen.getByRole("button", { name: "Cancel reply" }));
+      await waitFor(() => expect(field.value).toBe("hello"));
+    } finally {
+      view.unmount();
+      createComment.mockRestore();
+    }
+  }
+);
+
+test("a Send pressed before the names are read puts the channel's mention in front of the draft", async () => {
+  const names = await loadDraftParties();
+  const loading = Promise.withResolvers<typeof names>();
+  const drawn = spyOn(draftPartyReader, "useDraftPartyReader").mockReturnValue(undefined);
+  const loaded = spyOn(draftPartyReader, "loadedDraftPartyReader").mockReturnValue(undefined);
+  const load = spyOn(draftPartyReader, "loadDraftParties").mockReturnValue(loading.promise);
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const user = userEvent.setup();
+  const { rerender, view } = renderComposer({
+    agents: [planner, worker],
+    seedMentions: [workerMention],
+  });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("hello");
+    rerender({ agents: [planner, worker], seedMentions: [plannerMention] });
+    expect(field.value).toBe(`${workerLink} hello`);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(createComment).not.toHaveBeenCalled();
+    await act(async () => {
+      loading.resolve(names);
+      await loading.promise;
+    });
+
+    await waitFor(() =>
+      expect(createComment).toHaveBeenCalledWith(
+        "CORE-1",
+        { body: `${plannerLink} ${workerLink} hello`, delivery: "steer" },
+        keyedAttempt
+      )
+    );
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+    load.mockRestore();
+    loaded.mockRestore();
+    drawn.mockRestore();
   }
 });
 

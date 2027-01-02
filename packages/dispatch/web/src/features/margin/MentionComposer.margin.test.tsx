@@ -15,7 +15,8 @@ import {
   type ComposerKind,
   hasUnsavedInput,
 } from "../conversation/composer-model";
-import { canSubmitComposer, MentionComposer } from "../conversation/MentionComposer";
+import { canSubmitComposer } from "../conversation/composer-send-reason";
+import { MentionComposer } from "../conversation/MentionComposer";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import type { RecordMarkPlacement } from "../doc/editor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

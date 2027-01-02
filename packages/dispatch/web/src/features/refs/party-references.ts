@@ -10,6 +10,11 @@ export function isPartyRoute(route: DispatchReferenceRoute): route is PartyRoute
 
 export type PartyReference = TextReference & { readonly route: PartyRoute };
 
+export interface DraftParties {
+  readonly targets: readonly string[];
+  readonly named: boolean;
+}
+
 export function partyReferenceCandidates(body: string): readonly PartyReference[] {
   return readTextReferences(body, {}, { wholeText: true }).references.filter(
     (ref): ref is PartyReference =>

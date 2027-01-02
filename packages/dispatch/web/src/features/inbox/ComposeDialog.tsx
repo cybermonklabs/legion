@@ -27,6 +27,7 @@ import { compositionDelivery, useBroadcastComposition } from "../agents/broadcas
 import { type BroadcastPlan, composedBroadcast } from "../agents/broadcast-plan";
 import { type BroadcastSend, broadcastWrite } from "../agents/broadcast-queue";
 import { COMPOSER_WORDS } from "../conversation/composer-words";
+import { DiscardDraftPrompt } from "../conversation/DiscardDraftPrompt";
 import { deliveryOutcomeState, failedSendWords, queuedWait } from "../conversation/delivery";
 import {
   composerSend,
@@ -35,7 +36,7 @@ import {
   useComposeAdditionalSends,
   useHeldSends,
 } from "../conversation/held-sends";
-import { DiscardDraftPrompt, type HostDraft } from "../conversation/MentionComposer";
+import type { HostDraft } from "../conversation/hosted-draft";
 import {
   type Address,
   commandWithoutTextRefusal,
@@ -52,7 +53,6 @@ import {
 } from "../conversation/send-request";
 import { AgentName, AgentUnresponsiveNote, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
-import type { DraftParties } from "../refs/draft-party-markdown";
 import {
   type DraftPartyReader,
   loadDraftParties,
@@ -60,6 +60,7 @@ import {
   useDraftPartyReader,
 } from "../refs/draft-party-reader";
 import { partyMention } from "../refs/party-mention";
+import type { DraftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
 import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
 import { doubtedNote, retryCanHelp, retryEffect, unseenOf } from "../writes/keyed-write";

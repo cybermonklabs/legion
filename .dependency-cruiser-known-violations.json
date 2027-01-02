@@ -43,18 +43,6 @@
   },
   {
     "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/conversation/MentionComposer.tsx",
-    "to": "packages/dispatch/web/src/features/refs/draft-party-markdown.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/conversation/composer-delivery.ts",
-    "to": "packages/dispatch/web/src/features/refs/draft-party-markdown.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-private",
     "from": "packages/dispatch/web/src/features/doc/document-quote.ts",
     "to": "packages/dispatch/web/src/features/threads/selection-markdown.ts",
     "owner": "INFRA-7732"
@@ -75,12 +63,6 @@
     "rule": "feature-private",
     "from": "packages/dispatch/web/src/features/document/FilePage.tsx",
     "to": "packages/dispatch/web/src/features/artifacts/VersionComparison.tsx",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-private",
-    "from": "packages/dispatch/web/src/features/inbox/ComposeDialog.tsx",
-    "to": "packages/dispatch/web/src/features/refs/draft-party-markdown.ts",
     "owner": "INFRA-7732"
   },
   {
