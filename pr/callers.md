@@ -43,7 +43,7 @@ Chain: this stands on #22664 (`legion/INFRA-10582.project-calls` at `0ee247d0253
 
 What ran on the build cluster:
 - **The callers' whole list:** the tests of `packages/daemon` that this change reaches and those of `packages/envoy` that read its files pass at `aaa7c195ac`, but for two groups.
-  - `cmd/legion:codex_child_shell_test` and `cmd/legion:codex_guard_routing_test` need user namespaces, which those machines do not give. They run at `1312523ae3` on a machine that gives them; the result follows here.
+  - `cmd/legion:codex_child_shell_test` and `cmd/legion:codex_guard_routing_test` need user namespaces, which those machines do not give. On a machine that gives them, all six of their parts pass at `1312523ae3`.
   - One new test of this change expected the wrong place. Its repaired form, `TestALineWithAnIssueWhoseRankIsUnreadKeepsItsPlaces`, passes three times of three at `1312523ae3`, and fails when the code ranks the unread issue last.
 - **The server's tests that the last changes reach:** every test of `packages/envoy/internal/dispatch/api/tests/legion`, `delivery`, `issues`, `routes` and `sight`, and the checks of `packages/envoy/checks`, pass at `caa24eaddd`, which has the same server as the head. 14 targets ran into their time limits on a machine that took about twice the usual time, and pass in a second run at `1312523ae3`. The test that the block comes from one snapshot fails when the read stands in none: it then gets the block of after the change.
 - **`go vet`,** with the tags `e2e` and `testhooks`, and `//:gazelle_test` pass.
