@@ -1,10 +1,9 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { createRequire } from "node:module";
 import { scrollIntoViewIfNeeded } from "@base-ui/react/internals/composite";
 
-const required: { scrollIntoViewIfNeeded: typeof scrollIntoViewIfNeeded } = createRequire(
-  import.meta.url
-)("@base-ui/react/internals/composite");
+const required: {
+  scrollIntoViewIfNeeded: typeof scrollIntoViewIfNeeded;
+} = require("@base-ui/react/internals/composite");
 
 type ScrollCase = {
   name: string;
