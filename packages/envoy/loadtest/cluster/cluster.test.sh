@@ -15262,8 +15262,8 @@ mkdir -p "$hub_df"
     and (.pods[2] | .size_bytes == null and .peak_used_bytes == null and .readings == 0 and .errors >= 2 and (.last_error | test("nats-2")))' \
     "$tmp/hub-store.json" >/dev/null ||
     fail "hub-store.json does not give the claims' sizing, each claim's size and peak, and the pod no read reached none: $(cat "$tmp/hub-store.json")"
-  for c in "10 10 1h 1h - 26327322000 31" "10 10 3h 1h - 52545402000 62" "10 10 15m 15m - 6663762000 20" \
-    "1 2 5m 10m - 447892200 20" "1 - - 5m - 120166200 20" "10 10 1h 1h 5m 27310500000 32" "10 - - 3h - 19718181000 23 0.5"; do
+  for c in "10 10 1h 1h - 31516509900 37" "10 10 3h 1h - 62902245900 74" "10 10 15m 15m - 7977207900 20" \
+    "1 2 5m 10m - 536172990 20" "1 - - 5m - 143851290 20" "10 10 1h 1h 5m 32693475000 39" "10 - - 3h - 23604688950 28 0.5"; do
     read -r r m t w warm bytes gi share <<<"$c"
     OPT=([rate-multiple]=$r [duration]=$w)
     [ -z "$share" ] || OPT+=([share]=$share)
