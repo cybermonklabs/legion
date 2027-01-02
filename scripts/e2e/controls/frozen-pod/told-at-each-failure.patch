@@ -1,0 +1,20 @@
+diff --git a/packages/daemon/internal/daemon/pod_cannot_start.go b/packages/daemon/internal/daemon/pod_cannot_start.go
+index 5a28a02bb325..67eea1dec1a2 100644
+--- a/packages/daemon/internal/daemon/pod_cannot_start.go
++++ b/packages/daemon/internal/daemon/pod_cannot_start.go
+@@ -117,6 +117,15 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
+ 	if err != nil {
+ 		return err
+ 	}
++	if count.inRow < limit {
++		slot, _ := f.Claim.Slot()
++		row, err := record.NewOutboxRow(f.Issue, record.ControllerNotice{Kind: "worker-died", Role: claim.Role(slot), Reason: fmt.Sprintf(
++			"The pod of %s failed %d times in a row. The last error: %s", f.Issue, count.inRow, storetext.FarSideError(f.Cause))}, w.clockNow())
++		if err != nil {
++			return err
++		}
++		return w.records.Enqueue(ctx, tx, row)
++	}
+ 	var notice string
+ 	unlessAfter := &ready
+ 	deleteAdvice := "You may delete that pod"

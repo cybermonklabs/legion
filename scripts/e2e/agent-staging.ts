@@ -604,24 +604,26 @@ type Workflow = {
   }[];
 };
 const onScratch = () => process.env.STAGING_RUN_TARGET === "scratch";
+const brokerSettings = [
+  "AGENT_SECRETS_URL",
+  "DISPATCH_BROKER_DPOP_KEY_FILE",
+  "DISPATCH_BROKER_TOKEN_FILE",
+  "DISPATCH_TOKEN_BROKER",
+  "DISPATCH_TOKEN_BROKER_AS_OF",
+  "DISPATCH_TOKEN_BROKER_READ",
+  "DISPATCH_TOKEN_FILE",
+  "STAGING_RUN_SCRATCH_TOKEN",
+];
 
 function dispatch(...args: string[]): Promise<string> {
-  const {
-    AGENT_SECRETS_URL: _secrets,
-    DISPATCH_BROKER_DPOP_KEY_FILE: _key,
-    DISPATCH_BROKER_TOKEN_FILE: _brokerFile,
-    DISPATCH_TOKEN: _token,
-    DISPATCH_TOKEN_BROKER: _broker,
-    DISPATCH_TOKEN_FILE: _file,
-    DISPATCH_URL: _url,
-    STAGING_RUN_SCRATCH_TOKEN: _scratch,
-    ...env
-  } = process.env;
+  const { DISPATCH_URL: _url, DISPATCH_TOKEN: _token, ...env } = process.env;
   const login = onScratch()
     ? {
+        ...Object.fromEntries(brokerSettings.map((name) => [name, undefined])),
         DISPATCH_TOKEN: required("STAGING_RUN_SCRATCH_TOKEN"),
         DISPATCH_SESSION_ID: "staging-run-probe",
         DISPATCH_HOST: "omp",
+        ENVOY_CONFIG_FILE: "/nonexistent/envoy.json",
       }
     : { AGENT_SECRETS_URL: required("STAGING_RUN_BROKER_URL") };
   return run([required("STAGING_RUN_DISPATCH_BIN"), ...args], {
@@ -2092,7 +2094,7 @@ async function selfTest() {
   const madeBy = join(copyFiles, "manifest.json");
   const printer = join(copyFiles, "dispatch");
   writeFileSync(madeBy, '{"issue":"T-1","target":{"mode":"scratch"}}');
-  writeFileSync(printer, '#!/bin/sh\necho "$DISPATCH_TOKEN|$AGENT_SECRETS_URL"\n', { mode: 0o755 });
+  writeFileSync(printer, '#!/bin/sh\necho "$DISPATCH_TOKEN|$AGENT_SECRETS_URL|$DISPATCH_TOKEN_FILE"\n', { mode: 0o755 });
   const before = { ...process.env };
   delete process.env.AGENT_STAGING_DISPATCH_HOST;
   const asTarget = async (target: string) => {
@@ -2103,6 +2105,7 @@ async function selfTest() {
   Object.assign(process.env, {
     DISPATCH_TOKEN: "own",
     AGENT_SECRETS_URL: "http://own",
+    DISPATCH_TOKEN_FILE: "file",
     STAGING_RUN_MANIFEST: madeBy,
     STAGING_RUN_DISPATCH_BIN: printer,
     STAGING_RUN_DISPATCH_URL: "http://d",
@@ -2111,11 +2114,11 @@ async function selfTest() {
   });
   same("a copy's issue on a copy", await asTarget("scratch"), [
     "set AGENT_STAGING_DISPATCH_HOST",
-    "scratch|",
+    "scratch||",
   ]);
   same("a copy's issue on staging", await asTarget("staging"), [
     "T-1 is not the issue of this run on staging",
-    "|http://b",
+    "|http://b|file",
   ]);
   for (const name of Object.keys(process.env)) if (!(name in before)) delete process.env[name];
   Object.assign(process.env, before);

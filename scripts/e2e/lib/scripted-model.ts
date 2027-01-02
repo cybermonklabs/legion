@@ -42,6 +42,7 @@ const fields: Record<keyof Step, "text" | "number" | "flag" | "map" | "step"> = 
   take: "map",
   save: "map",
 };
+const least: Record<string, number> = { times: 1, fail: 400 };
 const acts = ["bash", "tool", "say", "fail"] as const;
 
 function faultOf(step: unknown): string | undefined {
@@ -57,7 +58,11 @@ function faultOf(step: unknown): string | undefined {
         const inner = faultOf(value);
         if (inner) return `has an else that ${inner}`;
       }
+      if (key === "take" || key === "save")
+        for (const [name, pattern] of Object.entries(value))
+          if (typeof pattern !== "string") return `has no text as ${key}.${name}`;
     } else if (is !== want) return `has no ${want} as ${key}`;
+    if (want === "number" && !(Number(value) >= (least[key] ?? 0))) return `has ${value} as ${key}`;
   }
   const one = step as Step;
   if (acts.filter((act) => one[act] !== undefined).length !== 1)
@@ -155,58 +160,83 @@ function listFor(steps: Steps, { slot, role }: Who): [string, Step[]] | undefine
     if (name !== "" && Object.hasOwn(steps, name)) return [name, steps[name]];
 }
 
-const numberIn = (id: string) => Number(/^step_(\d+)_/.exec(id)?.[1] ?? 0);
-const lastSaid = (text: string) => Number(/\[step (\d+)\]$/.exec(text.trimEnd())?.[1] ?? 0);
+type Made = { number: number; branch: number };
+const markOf = ({ number, branch }: Made) => (branch === 0 ? `${number}` : `${number}-${branch}`);
+function madeIn(mark: string | undefined): Made | undefined {
+  const [, number, branch] = /^(\d+)(?:-(\d+))?$/.exec(mark ?? "") ?? [];
+  return number === undefined ? undefined : { number: Number(number), branch: Number(branch ?? 0) };
+}
+const calledAs = (id: string) => madeIn(/^step_([\d-]+)_/.exec(id)?.[1]);
+const saidAs = (text: string) => madeIn(/\[step ([\d-]+)\]$/.exec(text.trimEnd())?.[1]);
 
-const heardIn = (messages: Message[]) =>
-  messages.slice(messages.findLastIndex(({ from }) => from === "model") + 1);
+const spoke = ({ from, text, calls }: Message) =>
+  from === "model" && (calls.length > 0 || text.trim() !== "");
+const heardIn = (messages: Message[]) => messages.slice(messages.findLastIndex(spoke) + 1);
 const textOf = (messages: Message[]) =>
   messages.flatMap(({ text, results }) => [...results.map((each) => each.text), text]).join("\n");
 
 const branches = (step: Step): Step[] => (step.else ? [step, ...branches(step.else)] : [step]);
-function chosen(step: Step, heard: string): Step | undefined {
-  return branches(step).find(({ when }) => when === undefined || new RegExp(when).test(heard));
-}
+const branchFor = (step: Step, heard: string) =>
+  branches(step).findIndex(({ when }) => when === undefined || new RegExp(when).test(heard));
 
 function namesIn(list: Step[]): string[] {
   const all = list.flatMap(branches);
   return all.flatMap(({ take, save }) => Object.keys({ ...take, ...save }));
 }
 
-export type Next = { number: number; step: Step; values: Map<string, string> };
-export function nextOf(list: Step[], messages: Message[]): Next | undefined {
-  const values = new Map<string, string>();
-  const read = (patterns: Record<string, string> = {}, text: string) => {
-    for (const [name, pattern] of Object.entries(patterns)) {
-      const found = new RegExp(pattern, "m").exec(text);
-      if (found) values.set(name, found[1] ?? found[0]);
-    }
-  };
+type Place = { done: Made; times: number; values: Map<string, string> };
+const placeMark = ({ done, times, values }: Place) =>
+  `[steps so far: ${JSON.stringify({ step: markOf(done), times, values: [...values] })}]`;
+function placeFrom(text: string): Place | undefined {
+  const [, json] = /\[steps so far: (\{.*\})\]/.exec(text) ?? [];
+  if (!json) return;
+  const { step, times, values } = JSON.parse(json);
+  return { done: madeIn(step) ?? { number: 0, branch: 0 }, times, values: new Map(values) };
+}
+
+function readInto(values: Map<string, string>, patterns: Record<string, string>, text: string) {
+  for (const [name, pattern] of Object.entries(patterns)) {
+    const found = new RegExp(pattern, "m").exec(text);
+    if (found) values.set(name, found[1] ?? found[0]);
+  }
+}
+
+function placeIn(list: Step[], messages: Message[]): Place {
+  let place: Place = { done: { number: 0, branch: 0 }, times: 0, values: new Map() };
   const results = new Map(
     messages.flatMap((each) => each.results).map(({ id, text }) => [id, text])
   );
-  let done = 0;
-  let times = 0;
   messages.forEach((message, at) => {
-    if (message.from !== "model") return;
-    const made = message.calls.map((id) => [numberIn(id), results.get(id)] as const);
-    for (const [number, result] of [...made, [lastSaid(message.text), undefined] as const]) {
-      const step = list[number - 1];
+    if (message.from !== "model") {
+      place = placeFrom(message.text) ?? place;
+      return;
+    }
+    const calls = message.calls.map((id) => [calledAs(id), results.get(id)] as const);
+    for (const [made, result] of [...calls, [saidAs(message.text), undefined] as const]) {
+      const step = made && list[made.number - 1] && branches(list[made.number - 1])[made.branch];
       if (!step) continue;
-      times = number === done ? times + 1 : 1;
-      done = number;
-      const by = chosen(step, textOf(heardIn(messages.slice(0, at))));
-      read(by?.take, textOf(heardIn(messages.slice(0, at))));
-      if (result !== undefined) read(by?.save, result);
+      const { done, times, values } = place;
+      const again = made.number === done.number && made.branch === done.branch;
+      place = { done: made, times: again ? times + 1 : 1, values };
+      readInto(values, step.take ?? {}, textOf(heardIn(messages.slice(0, at))));
+      if (result !== undefined) readInto(values, step.save ?? {}, result);
     }
   });
+  return place;
+}
+
+export type Next = Made & { step: Step; values: Map<string, string> };
+export function nextOf(list: Step[], messages: Message[]): Next | undefined {
+  const { done, times, values } = placeIn(list, messages);
+  const last = done.number > 0 ? branches(list[done.number - 1])[done.branch] : undefined;
+  if (last && times < (last.times ?? 1)) return { ...done, step: last, values };
   const heard = textOf(heardIn(messages));
-  const again = done > 0 && times < (list[done - 1].times ?? 1);
-  for (let number = again ? done : done + 1; number <= list.length; number++) {
-    const step = chosen(list[number - 1], heard);
-    if (!step) continue;
-    read(step.take, heard);
-    return { number, step, values };
+  for (let number = done.number + 1; number <= list.length; number++) {
+    const branch = branchFor(list[number - 1], heard);
+    if (branch < 0) continue;
+    const step = branches(list[number - 1])[branch];
+    readInto(values, step.take ?? {}, heard);
+    return { number, branch, step, values };
   }
 }
 
@@ -242,10 +272,11 @@ function toolFor(tools: Tool[], ...wanted: string[]): Tool {
   throw new Error(`the request offers no tool ${wanted[0]}, only ${offered}`);
 }
 
-export function answerOf({ number, step, values }: Next, names: string[], tools: Tool[]): Answer {
+export function answerOf(next: Next, names: string[], tools: Tool[]): Answer {
+  const { number, step, values } = next;
   if (step.fail !== undefined) return { fail: step.fail };
   if (step.say !== undefined)
-    return { text: `${filled(step.say, names, values)}\n[step ${number}]` };
+    return { text: `${filled(step.say, names, values)}\n[step ${markOf(next)}]` };
   const tool =
     step.bash === undefined
       ? toolFor(tools, step.tool ?? "")
@@ -262,11 +293,12 @@ export function answerOf({ number, step, values }: Next, names: string[], tools:
 }
 
 const summaries = ["Write a handoff document for another instance of yourself.", "Summarize user"];
-export function asideOf(body: string, { messages, tools }: Asked): string | undefined {
-  if (summaries.some((each) => body.includes(each)))
-    return "The session so far: the task, what was done and what is still open.";
-  if (body.includes("Compress into one routing hint")) return "";
-  if (textOf(heardIn(messages)).includes("<btw>")) return "PROCEEDING";
+export function asideOf({ system, messages, tools }: Asked, list: Step[]): string | undefined {
+  const words = [system, ...heardIn(messages).map(({ text }) => text)].join("\n");
+  if (summaries.some((each) => words.includes(each)))
+    return `The session so far: the task, what was done and what is still open.\n${placeMark(placeIn(list, messages))}`;
+  if (words.includes("Compress into one routing hint")) return "";
+  if (words.includes("<btw>")) return "PROCEEDING";
   if (tools.length === 0) return "A scripted agent";
 }
 
@@ -286,10 +318,10 @@ function headOfAnthropic(model: string): Event[] {
   };
   return [{ type: "message_start", message }];
 }
-function restOfAnthropic({ text, call }: Answer, number: number): Event[] {
+function restOfAnthropic({ text, call }: Answer, mark: string): Event[] {
   const [block, delta] = call
     ? [
-        { type: "tool_use", id: `step_${number}_${unique()}`, name: call.name, input: {} },
+        { type: "tool_use", id: `step_${mark}_${unique()}`, name: call.name, input: {} },
         { type: "input_json_delta", partial_json: JSON.stringify(call.input) },
       ]
     : [
@@ -339,7 +371,10 @@ export function serve(listen: { hostname: string; port: number }, steps: string,
       const body = await request.text();
       const asked = askedOfAnthropic(body);
       const who = whoIs(asked.system);
-      const aside = asideOf(body, asked);
+      let list: [string, Step[]] | undefined;
+      let answer: Answer = { text: nothingLeft };
+      let mark = "";
+      let pause = 0;
       const line: Record<string, unknown> = {
         at: Date.now() / 1000,
         ...who,
@@ -353,28 +388,28 @@ export function serve(listen: { hostname: string; port: number }, steps: string,
           ...results.map((each) => each.text),
           ...(text === "" ? [] : [text]),
         ]),
-        aside: aside !== undefined,
+        aside: false,
         step: null,
       };
-      let answer: Answer = { text: aside ?? nothingLeft };
-      let number = 0;
-      let pause = 0;
-      if (aside === undefined)
-        try {
-          const list = listFor(stepsIn(readFileSync(steps, "utf8")), who);
-          const next = list && nextOf(list[1], asked.messages);
-          if (list && next) {
-            next.values.set("ISSUE", who.issue);
-            answer = answerOf(next, [...namesIn(list[1]), "ISSUE"], asked.tools);
-            ({ number } = next);
-            pause = next.step.pause ?? 0;
-            line.step = number;
-          }
-          line.list = list?.[0] ?? null;
-        } catch (error) {
-          line.wrong = (error as Error).message;
-          answer = { text: `The scripted model cannot answer: ${line.wrong}` };
+      try {
+        list = listFor(stepsIn(readFileSync(steps, "utf8")), who);
+        line.list = list?.[0] ?? null;
+        const aside = asideOf(asked, list?.[1] ?? []);
+        line.aside = aside !== undefined;
+        const next = aside === undefined && list ? nextOf(list[1], asked.messages) : undefined;
+        if (aside !== undefined) answer = { text: aside };
+        else if (!list) throw new Error(`there is no list for ${who.slot || who.role || "anyone"}`);
+        else if (next) {
+          next.values.set("ISSUE", who.issue);
+          answer = answerOf(next, [...namesIn(list[1]), "ISSUE"], asked.tools);
+          mark = markOf(next);
+          pause = next.step.pause ?? 0;
+          line.step = next.number;
         }
+      } catch (error) {
+        line.wrong = (error as Error).message;
+        answer = { text: `The scripted model cannot answer: ${line.wrong}` };
+      }
       appendFileSync(log, `${JSON.stringify(line)}\n`);
       if (answer.fail !== undefined) {
         await Bun.sleep(pause * 1000);
@@ -382,7 +417,7 @@ export function serve(listen: { hostname: string; port: number }, steps: string,
         return Response.json({ type: "error", error }, { status: answer.fail });
       }
       const head = headOfAnthropic(asked.model);
-      return streamed(head, restOfAnthropic(answer, number), pause, request.signal);
+      return streamed(head, restOfAnthropic(answer, mark), pause, request.signal);
     },
   });
 }

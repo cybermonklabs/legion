@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/frozen.go b/packages/daemon/internal/runtime/sandbox/frozen.go
+index 7bc128422524..2e451b5e708b 100644
+--- a/packages/daemon/internal/runtime/sandbox/frozen.go
++++ b/packages/daemon/internal/runtime/sandbox/frozen.go
+@@ -26,7 +26,8 @@ func unanswered(pod *corev1.Pod) bool {
+ 		return false
+ 	}
+ 	status := containerStatus(pod, runtime.IssuePodContainer)
+-	return status != nil && !status.Ready && status.State.Running != nil
++	ready := podCondition(pod, corev1.PodReady)
++	return status != nil && ready != nil && ready.Status != corev1.ConditionTrue && status.State.Running != nil
+ }
+ 
+ // frozen says that the launcher answered since its container started, and no longer does.

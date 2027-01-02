@@ -55,6 +55,8 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source=scripts/e2e/lib/agent-restart-stop.sh
 . "$root/scripts/e2e/lib/agent-restart-stop.sh"
+# shellcheck source=scripts/e2e/lib/agent-restart-kind.sh
+. "$root/scripts/e2e/lib/agent-restart-kind.sh"
 unknown() { printf 'UNKNOWN %s\n' "$*" >&2; exit 2; }
 
 runtime=pods config='' down='' turn_dir='' port='' before='' sender=''
@@ -1145,6 +1147,12 @@ self_test() {
     printf 'FAIL self-test of frozen-pod: %s\n' "$frozen" >&2
     faults=1
   fi
+  local kind
+  kind=$(self_test_kind) || kind='the judge of the runs on a kind copy does not run'
+  if [ -n "$kind" ]; then
+    printf 'FAIL self-test of the runs on a kind copy: %s\n' "$kind" >&2
+    faults=1
+  fi
   local stop
   stop=$(self_test_stop) || stop='the judge of a pod that cannot start does not run'
   if [ -n "$stop" ]; then
@@ -1191,7 +1199,7 @@ done
 on_staging=''
 case $runtime:$case in
   pods:save-failure | tmux:daemon-restart) each='' ;;
-  pods:frozen-pod) each="$runs $stops" on_staging=yes ;;
+  pods:frozen-pod) each="$runs $stops $kinds" on_staging=yes ;;
   pods:hung-call) each=$calls on_staging=yes ;;
   pods:daemon-restart) each=$restarts on_staging=yes ;;
   *) unknown "case '$case' with --runtime $runtime" ;;
@@ -1205,7 +1213,7 @@ if [ -n "$on_staging" ]; then
   [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
   if [ -z "$spec" ] && [ -n "$only" ]; then
     spec=$root/scripts/e2e/agent-restart-texts/$only.md
-    [[ " $stops " != *" $only "* ]] || spec=${spec%/*}/paused.md
+    [[ " $stops $kinds " != *" $only "* ]] || spec=${spec%/*}/paused.md
     [ "$program" != omp ] || spec=${spec%.md}-omp.md
   fi
 else
@@ -1237,6 +1245,11 @@ what=$case
 if [ -n "$each" ]; then
   what=$only
   [[ " $each " == *" $only "* ]] || unknown "run '$only'"
+fi
+
+if [[ " $kinds " == *" $what "* ]] && [ -z "${KIND_CASE_NODE:-}" ]; then
+  printf 'skipped %s %s: only a kind copy of the system has its fault\n' "$program" "$what" >&2
+  exit 3
 fi
 
 runner() { bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$dir" "${@:2}"; }
@@ -1496,6 +1509,7 @@ finish() {
   fi
   [ -z "$held" ] || staging "do" controller go-on || printf 'the controller of the project is still held\n' >&2
   [ -z "$silent" ] || staging "do" controller end-pod || printf 'the pod of the controller is still paused\n' >&2
+  kind_off
   if [ -n "$turn_dir" ]; then
     [ ! -d "$dir" ] || cp -- "$turn_dir/turn" "$dir/turn.txt" 2>/dev/null || true
     rm -rf -- "$turn_dir"
@@ -1542,7 +1556,10 @@ until works; do
   [ "$SECONDS" -lt "$end" ] || unknown "no implementer started"
   sleep 5
 done
-if [[ " $stops " == *" $what "* ]]; then
+if [[ " $kinds " == *" $what "* ]]; then
+  kind_run
+  wrong=$(judge_kind "$what" "$dir/run.json") || unknown "the observations cannot be read"
+elif [[ " $stops " == *" $what "* ]]; then
   stops_starting
   wrong=$(judge_stop "$what" "$issue" "$dir/run.json") || unknown "the observations cannot be read"
 elif [ "$case" = frozen-pod ]; then

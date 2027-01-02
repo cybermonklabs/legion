@@ -49,13 +49,13 @@ done
 
 script='' steps=''
 if [ "$case" != up ]; then
-  line=$(sed -n "s/^alone //; / --program $program / { / --case $case\( \|\$\)/p; }" "$root"/scripts/e2e/agent-*.runs |
+  line=$(sed -n "s/^\(alone\|kind\) //; / --program $program / { / --case $case\( \|\$\)/p; }" "$root"/scripts/e2e/agent-*.runs |
     { if [ -n "$run" ]; then grep -E -- " --run $run( |\$)"; else sed -n 1p; fi; } | sed -n 1p)
   [ -n "$line" ] || fail "no file scripts/e2e/agent-*.runs has the case $case${run:+ with the run $run} for $program"
   script=${line%% *}
   spec=$(sed -n 's/.* --spec-file \([^ ]*\).*/\1/p' <<<"$line")
   for steps in "$root/scripts/e2e/${script%.sh}-steps/${run:-$case}-$program.json" "$root/scripts/e2e/${script%.sh}-steps/${run:-$case}.json" \
-    "$root/scripts/e2e/${spec%.md}.model.json"; do
+    "$root/scripts/e2e/${spec%.md}.model.json" "$root/scripts/e2e/${script%.sh}-steps/$(basename "${spec%.md}").json"; do
     [ ! -r "$steps" ] || break
   done
   [ -r "$steps" ] || fail "no list of steps for the scripted model: $steps"
@@ -226,7 +226,7 @@ controller=legion-$token-controller
     printf 'BROKER_EXCHANGE_ISSUE_CREATE_PODS=system:serviceaccount:legion:legion-worker=%s\n' "$controller"
   } >"$work/broker.env"
 )
-kind_broker_start_cipherd "$root" "$work" "$worker" "$work/system/bin/cipherd" "$work/broker.env"
+kind_broker_start_cipherd "$root" "$work" "$worker" "$work/system/bin/broker" "$work/broker.env"
 
 note "Dispatch, Envoy and NATS"
 (umask 077 && openssl rand -hex 24 >"$work/webhook-secret")
@@ -289,6 +289,9 @@ esac
 if [ "$case" = hung-call ]; then
   printf 'tool_call_limit_seconds: 120\nmodel_call_limit_seconds: 240\nwait_call_limit_seconds: 480\n' >>"$work/legion.yaml"
 fi
+case $run in
+  create-refused | old-pod-stays) sed -i 's/^worker_boot_timeout_seconds: .*/worker_boot_timeout_seconds: 120/' "$work/legion.yaml" ;;
+esac
 cp "$work/legion.yaml" "$evidence/legion.yaml"
 kind_k_within 60 -n legion create configmap legion-config --from-file=legion.yaml="$work/legion.yaml" --dry-run=client -o yaml |
   kind_k_within 60 apply -f - >/dev/null
