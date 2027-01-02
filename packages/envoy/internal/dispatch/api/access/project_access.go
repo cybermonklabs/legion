@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -18,9 +19,18 @@ import (
 )
 
 type projectAccessInput struct {
-	Owner      *string `json:"owner,omitempty" description:"The email of the full member, signed in, to give the project to."`
-	Visibility *string `json:"visibility,omitempty" enum:"public,private" description:"public: every full member sees the project. private: its owner and the people its list names alone see it; refused 409 PRIVATE_SWITCH_UNAVAILABLE unless DISPATCH_PRIVATE_SWITCH names the project."`
+	Owner           *string `json:"owner,omitempty" description:"The email of the full member, signed in, to give the project to."`
+	Visibility      *string `json:"visibility,omitempty" enum:"public,private" description:"public: every full member sees the project. private: its owner and the people its list names alone see it."`
+	AddDaemonPerson *string `json:"add_daemon_person,omitempty" description:"With visibility private alone: the email of the person for whom the project's Legion daemon signs in, as 409 DAEMON_PERSON_NOT_LISTED names them. The same write then adds them to the list. It adds nobody else, nobody who sees the private project already, and nobody at all where the project is private already."`
 }
+
+type projectAccessRefusedBody struct {
+	Code   string `json:"code"`
+	Error  string `json:"error"`
+	Person string `json:"person,omitempty" description:"With DAEMON_PERSON_NOT_LISTED: the email of the person for whom the project's Legion daemon signs in, which add_daemon_person takes."`
+}
+
+const privateSwitchWait = 20 * time.Second
 
 func (s *Server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 	_, viewer, ok := s.ActingViewer(w, r)
@@ -72,6 +82,7 @@ func limitedAccessRecord(record model.ProjectAccess, person string) model.Projec
 }
 
 func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
+	until := time.Now().Add(privateSwitchWait)
 	by, ok := s.projectAccessWriter(w, r)
 	if !ok {
 		return
@@ -82,20 +93,34 @@ func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	private := input.Visibility != nil && *input.Visibility == model.ProjectPrivate
-	if private && !slices.Contains(s.Deps.PrivateSwitch, r.PathValue("key")) {
+	if private && (s.Deps.PrivateSwitchUnavailable || !slices.Contains(s.Deps.PrivateSwitch, r.PathValue("key"))) {
 		core.WriteError(w, r, apicode.PrivateSwitchUnavailable, "this Dispatch does not let the project be made private")
 		return
+	}
+	var addable string
+	if input.AddDaemonPerson != nil {
+		if !private {
+			core.WriteError(w, r, apicode.ProjectAccessInput, "add_daemon_person goes with visibility private alone")
+			return
+		}
+		person, err := access.PersonPrincipal(*input.AddDaemonPerson)
+		if err != nil {
+			s.writeAccessError(w, r, err)
+			return
+		}
+		addable = person
 	}
 	answer, ok := s.writeProjectAccess(w, r, by, "", func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
 		var answer model.ProjectAccess
 		var appended []model.Event
+		turned := false
 		if input.Visibility != nil {
 			written, event, err := access.SetVisibility(ctx, tx, s.Deps.Events, key, *input.Visibility, by)
 			if err != nil {
 				return model.ProjectAccess{}, nil, err
 			}
 			answer = written
-			if event.ID != 0 {
+			if turned = event.ID != 0; turned {
 				appended = append(appended, event)
 			}
 		}
@@ -109,24 +134,47 @@ func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 				appended = append(appended, event)
 			}
 		}
+		if turned && private {
+			written, event, err := access.AddDaemonPerson(ctx, tx, s.Deps.Events, key, addable, by)
+			if err != nil {
+				return model.ProjectAccess{}, nil, err
+			}
+			if event.ID != 0 {
+				answer, appended = written, append(appended, event)
+			}
+		}
 		return answer, appended, nil
 	})
 	if !ok {
 		return
 	}
-	if private && s.Deps.AwaitPrivateListed != nil {
-		visibility, err := s.Deps.AwaitPrivateListed(r.Context(), answer.Project)
-		if err != nil {
-			slog.WarnContext(r.Context(), "dispatch: a person made a project private, and Envoy's list of private projects does not hold it yet",
-				"project", answer.Project, "error", err)
-			core.WriteError(w, r, apicode.PrivateListBehind, "the project is private in Dispatch, but Envoy's list of private projects does not hold it yet; "+
-				"Dispatch goes on adding it, and the same request with a new Idempotency-Key waits again")
+	if private {
+		visibility := model.ProjectPrivate
+		var unlisted, unheld error
+		if s.Deps.AwaitPrivate != nil {
+			visibility, unlisted, unheld = s.Deps.AwaitPrivate(r.Context(), answer.Project, until)
+		}
+		if unlisted != nil || unheld != nil {
+			slog.WarnContext(r.Context(), "dispatch: a person made a project private, and Envoy's list or its session database does not hold it yet",
+				"project", answer.Project, "envoy", unlisted, "session_database", unheld)
+			writePrivateBehind(w, r, unlisted != nil, unheld != nil)
 			return
 		}
 		answer = s.accessAfterWait(r, answer)
 		answer.Visibility = visibility
 	}
 	routing.WriteJSON(w, http.StatusOK, answer)
+}
+
+func writePrivateBehind(w http.ResponseWriter, r *http.Request, unlisted, unheld bool) {
+	code, missing := apicode.PrivateListBehind, "Envoy's list of private projects does not hold it yet; Dispatch goes on adding it"
+	switch {
+	case unlisted && unheld:
+		code, missing = apicode.PrivateListAndStoreBehind, "neither Envoy's list of private projects nor its session database has confirmed it yet; both keep trying"
+	case unheld:
+		code, missing = apicode.PrivateStoreBehind, "its session database has not confirmed yet that it is closed to others; it keeps trying"
+	}
+	core.WriteError(w, r, code, "the project is private in Dispatch, but "+missing+", and the same request with a new Idempotency-Key waits again")
 }
 
 func (s *Server) accessAfterWait(r *http.Request, written model.ProjectAccess) model.ProjectAccess {
@@ -266,6 +314,14 @@ func (s *Server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 }
 
 func (s *Server) writeAccessError(w http.ResponseWriter, r *http.Request, err error) {
+	var leftOut *access.DaemonPersonNotListed
+	if errors.As(err, &leftOut) {
+		core.WriteBody(w, r, apicode.DaemonPersonNotListed, 0, func(name string) any {
+			return projectAccessRefusedBody{Code: name, Person: leftOut.Person, Error: "this project's Legion daemon signs in for " +
+				leftOut.Person + ", who is neither its owner nor on its list"}
+		})
+		return
+	}
 	for _, refusal := range []struct {
 		match error
 		code  apicode.Code

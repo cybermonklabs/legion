@@ -25,6 +25,7 @@ import { holdPageModal } from "./page-modal";
 const DialogContext = createContext<{
   modal: boolean;
   open: boolean;
+  pressOutsideStays?: boolean;
   finalFocus?: BaseDialog.Popup.Props["finalFocus"];
 }>({ modal: true, open: false });
 
@@ -35,6 +36,7 @@ export type DialogProps<Payload = unknown> = BaseDialog.Root.Props<Payload> & {
 export function Dialog<Payload = unknown>({
   open: controlledOpen,
   defaultOpen = false,
+  disablePointerDismissal = false,
   onOpenChange,
   modal = true,
   restoreFocusTo,
@@ -44,9 +46,17 @@ export function Dialog<Payload = unknown>({
   const open = controlledOpen ?? uncontrolledOpen;
   const finalFocus = usePopupFinalFocus(open, restoreFocusTo);
   return (
-    <DialogContext.Provider value={{ modal: modal === true, open, finalFocus }}>
+    <DialogContext.Provider
+      value={{
+        modal: modal === true,
+        open,
+        finalFocus,
+        pressOutsideStays: disablePointerDismissal,
+      }}
+    >
       <BaseDialog.Root
         {...props}
+        disablePointerDismissal={disablePointerDismissal}
         modal={modal}
         open={open}
         onOpenChange={(next, details) => {
@@ -78,7 +88,7 @@ export function AlertDialog<Payload = unknown>({
   const open = controlledOpen ?? uncontrolledOpen;
   const finalFocus = usePopupFinalFocus(open, restoreFocusTo);
   return (
-    <DialogContext.Provider value={{ modal: true, open, finalFocus }}>
+    <DialogContext.Provider value={{ modal: true, open, finalFocus, pressOutsideStays: true }}>
       <BaseAlertDialog.Root
         {...props}
         open={open}
@@ -161,13 +171,18 @@ export function DialogPopup({
   ref,
   ...props
 }: DialogPopupProps) {
-  const { modal, open, finalFocus } = useContext(DialogContext);
+  const { modal, open, finalFocus, pressOutsideStays } = useContext(DialogContext);
   const popupRef = useModalElement(modal && open, ref, holdPageModal);
   const palette = usePaletteMark();
   return (
     <BaseDialog.Portal container={container} keepMounted={keepMounted}>
       {modal && (
-        <BaseDialog.Backdrop {...palette} className={dialogBackdropLook(backdrop)} forceRender />
+        <BaseDialog.Backdrop
+          {...palette}
+          className={dialogBackdropLook(backdrop)}
+          forceRender
+          onMouseDown={pressOutsideStays ? (event) => event.preventDefault() : undefined}
+        />
       )}
       <BaseDialog.Popup
         {...props}

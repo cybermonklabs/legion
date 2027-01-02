@@ -141,7 +141,7 @@ func TestAnAcknowledgementRecordsOnlyItsOwnStoreAtTheOpenRevision(t *testing.T) 
 	}
 	first := ack("OPEN", "archive", "held", 8)
 	if first.Code != http.StatusConflict {
-		t.Fatalf("ack with no open preparation: %d %s, want 409", first.Code, first.Body.String())
+		t.Fatalf("ack with no switch to private: %d %s, want 409", first.Code, first.Body.String())
 	}
 	const stale = "PRIVACY_REVISION_STALE"
 	apitest.RequireRefused(t, first, http.StatusConflict, stale)
@@ -188,10 +188,12 @@ func TestAnAcknowledgementRecordsOnlyItsOwnStoreAtTheOpenRevision(t *testing.T) 
 	testserver.SeedPrivacyPreparation(t, f, "OPEN", "cancelled", 9)
 	privacyTestState(t, apitest.AgentRequest(t, f.Handler, http.MethodGet, "/api/v2/projects/OPEN/privacy-state", nil, listed), "OPEN", "public", 9)
 	apitest.RequireRefused(t, retry(), http.StatusConflict, stale)
-	testserver.SeedPrivacyPreparation(t, f, "OTHER", "committed", 10)
 	apitest.RequireRefused(t, ack("OPEN", "archive", "held", 9), http.StatusConflict, stale)
-	apitest.RequireRefused(t, ack("OTHER", "archive", "held", 10), http.StatusConflict, stale)
+	testserver.SeedPrivacyPreparation(t, f, "OTHER", "committed", 10)
+	apitest.RequireRefused(t, ack("OTHER", "archive", "held", 9), http.StatusConflict, stale)
 	wantRows(2)
+	apitest.WantAccess(t, "the store's hold of the newest switch to private", ack("OTHER", "archive", "held", 10), http.StatusOK, apicode.Code{})
+	wantRows(3)
 }
 
 func TestAnAcknowledgementAtEachAddressWritesTheStoresOneRecord(t *testing.T) {

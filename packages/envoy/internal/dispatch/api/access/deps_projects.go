@@ -1,8 +1,6 @@
 package access
 
 import (
-	"context"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -11,7 +9,8 @@ type ProjectsDepsInput struct {
 	AccessAccounts           []core.ServiceSubject
 	PrivacyStores            core.PrivacyStores
 	PrivateSwitch            []string
-	AwaitPrivateListed       func(ctx context.Context, project string) (visibility string, err error)
+	PrivateSwitchUnavailable bool
+	AwaitPrivate             core.AwaitPrivate
 	ProjectRepositoryReaders []core.ServiceSubject
 	SessionMoveConsumers     []core.ServiceSubject
 	SessionMoveLegacy        core.SessionMoveLegacy

@@ -222,6 +222,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_ACCESS_ACCOUNTS":                   {"invalid-secret=other", nil},
 	"DISPATCH_PRIVACY_STORES":                    {"archive/invalid-secret=other", nil},
 	"DISPATCH_PRIVATE_SWITCH":                    {"invalid-secret", nil},
+	"DISPATCH_PRIVATE_SWITCH_CONFIRMED_BY":       {"invalid-secret", nil},
 	"DISPATCH_ADMINS":                            {"invalid-secret", nil},
 	"DISPATCH_EXCLUSION_ROSTER_READERS":          {"invalid-secret", nil},
 	"DISPATCH_AGENT_SECRETS_URL":                 {"https://example.com/invalid-secret", nil},

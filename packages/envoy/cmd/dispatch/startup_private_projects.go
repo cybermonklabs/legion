@@ -7,7 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/privateprojects"
 )
 
@@ -17,7 +17,7 @@ func (state *startupState) startPrivateProjects() (closeBucket func()) {
 	if state.natsClient == nil {
 		return func() {}
 	}
-	if state.boot.NATSCredential.StaticUser() {
+	if state.cannotListPrivateProjects() {
 		slog.Info("dispatch: the private-projects bucket is not written: Dispatch connects as a static NATS user, whose grant holds none of the bucket's calls")
 		return func() {}
 	}
@@ -38,11 +38,19 @@ func (state *startupState) startPrivateProjects() (closeBucket func()) {
 	return func() { closeNATSOnExit(clock.Real(), natsExitClient{"private-projects", bucket.Close}) }
 }
 
-func (state *startupState) awaitPrivateListed(ctx context.Context, project string) (visibility string, err error) {
-	if state.natsClient == nil {
-		return model.ProjectPrivate, nil
+func (state *startupState) cannotListPrivateProjects() bool {
+	return state.natsClient != nil && state.boot.NATSCredential.StaticUser()
+}
+
+func (state *startupState) awaitPrivate() core.AwaitPrivate {
+	if state.natsClient == nil && !state.boot.SwitchWaitsForSessionDatabases {
+		return nil
 	}
-	return state.privateProjects.AwaitListed(ctx, project)
+	return func(ctx context.Context, project string, until time.Time) (visibility string, unlisted, unheld error) {
+		return privateprojects.Confirmations{
+			DB: state.database.Pool, List: state.privateProjects, SessionDatabases: state.boot.SwitchWaitsForSessionDatabases,
+		}.Await(ctx, project, until)
+	}
 }
 
 func (state *startupState) connectPrivateProjects() (*envoybus.PrivateProjects, error) {

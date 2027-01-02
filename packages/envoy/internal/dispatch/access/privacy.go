@@ -36,14 +36,18 @@ func (p ProjectPrivacy) Explained() bool {
 	return p.Exists && !p.Lost && p.Private == (p.NewestState == switchCommitted)
 }
 
-const projectPrivacySQL = `
+// NewestSwitchSQL is a query of the revision and the state of the newest switch of project, an expression in the
+// statement around it. A store confirms that switch alone.
+func NewestSwitchSQL(project string) string {
+	return `select revision, state from project_privacy_preparations where project_key = ` + project + ` order by revision desc limit 1`
+}
+
+var projectPrivacySQL = `
 	select p.key, p.visibility = 'private', coalesce(newest.revision, 0), coalesce(newest.state, ''),
 		coalesce(named.revision > 0, false) and held.revision is null
 	from projects p
 	left join unnest($1::text[], $2::bigint[]) as named (key, revision) on named.key = p.key
-	left join lateral (
-		select revision, state from project_privacy_preparations
-		where project_key = p.key order by revision desc limit 1) newest on true
+	left join lateral (` + NewestSwitchSQL("p.key") + `) newest on true
 	left join project_privacy_preparations held on held.project_key = p.key and held.revision = named.revision
 	where `
 

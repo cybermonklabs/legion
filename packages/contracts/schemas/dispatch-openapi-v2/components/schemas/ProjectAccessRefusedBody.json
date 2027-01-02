@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "person": {
+      "description": "With DAEMON_PERSON_NOT_LISTED: the email of the person for whom the project's Legion daemon signs in, which add_daemon_person takes.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "code",
+    "error"
+  ],
+  "type": "object"
+}
