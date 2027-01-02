@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -82,6 +83,7 @@ func (s *Server) listMyCredentialRequestsV2(w http.ResponseWriter, r *http.Reque
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	cipher.SortPending(list.Pending, page.OldestFirst)
 	requests := credentialRequestsPageV2{Items: list.Pending}
 	if requests.Items == nil {
 		requests.Items = []cipherwire.PendingEntry{}
@@ -95,7 +97,7 @@ func (s *Server) listMyCredentialRequestsV2(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) countMyCredentialRequestsV2(w http.ResponseWriter, r *http.Request, client *ciphercontrol.Approver, login, state string) {
-	answer, err := client.PendingCount(r.Context(), login, state)
+	answer, err := cipher.PendingCount(r.Context(), client, login, state)
 	if err != nil {
 		s.RelayBrokerRefusalV2(w, r, err, myPendingCountCall)
 		return

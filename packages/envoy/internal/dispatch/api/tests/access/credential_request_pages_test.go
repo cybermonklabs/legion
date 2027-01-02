@@ -222,17 +222,34 @@ func TestMyCredentialRequestsAreAskedForInTheCallersCanonicalLogin(t *testing.T)
 }
 
 // A broker from before pages answers every read with the whole list.
+// A release of the broker from before the pages ignores a page's limit and its order, and has no count.
 func TestABrokerThatKnowsNoPagesAnswersItsWholeList(t *testing.T) {
 	t.Parallel()
 	fake := cipherfake.New()
-	fake.SetPending(pendingRequests("alice", "pending", "pending", "pending")...)
+	fake.SetPending(pendingRequests("alice", "pending", "expired", "pending")...)
 	handler := credentialRequestHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/pending/count" {
+			http.NotFound(w, r)
+			return
+		}
 		query := r.URL.Query()
 		query.Del("limit")
+		query.Del("sort")
 		r.URL.RawQuery = query.Encode()
 		fake.ServeHTTP(w, r)
 	}))
-	page := readMyCredentialRequests(t, handler, myCredentialRequestsPath+"?limit=2", "alice")
-	require.Len(t, page.Items, 3)
-	require.Nil(t, page.Next)
+	for query, want := range map[string][]string{
+		"limit=2":                   {"alice-0", "alice-1", "alice-2"},
+		"limit=2&sort=requested_at": {"alice-2", "alice-1", "alice-0"},
+		"limit=2&state=pending":     {"alice-0", "alice-2"},
+	} {
+		page := readMyCredentialRequests(t, handler, myCredentialRequestsPath+"?"+query, "alice")
+		require.Equal(t, want, page.ids(), query)
+		require.Nil(t, page.Next, query)
+	}
+	for query, want := range map[string]int{"limit=0": 3, "limit=0&state=pending": 2, "limit=0&state=expired": 1} {
+		page := readMyCredentialRequests(t, handler, myCredentialRequestsPath+"?"+query, "alice")
+		require.Equal(t, &want, page.Total, query)
+		require.Empty(t, page.Items, query)
+	}
 }
