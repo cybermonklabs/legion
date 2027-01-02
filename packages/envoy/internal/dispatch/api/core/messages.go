@@ -15,8 +15,8 @@ import (
 
 var ErrMessageMissing = Errorf(apicode.MessageNotFound, "message not found")
 
-func HasLiveViewMessageSource(r *http.Request) bool {
-	return slices.Equal(r.Header.Values(contracts.DispatchMessageSourceHeader), []string{contracts.DispatchLiveViewMessageSource})
+func HasLiveViewMessageSource(headers http.Header) bool {
+	return slices.Equal(headers.Values(contracts.DispatchMessageSourceHeader), []string{contracts.DispatchLiveViewMessageSource})
 }
 
 func MessageListedSQL(row string) string {

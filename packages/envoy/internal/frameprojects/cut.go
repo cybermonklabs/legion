@@ -554,7 +554,7 @@ var writtenOfDelivery = []string{"comment_id", "message_id", "target", "attempt"
 // it. A member that it doesn't know is left out. It reports whether that changed delivery.
 func KeptForRole(delivery map[string]json.RawMessage, none string) bool {
 	waiting := map[string]string{
-		"state": `"queued"`, "session_id": none, "envelope_id": `null`, "duplicate": `false`, "error": `null`, "resolve_error": `null`,
+		"state": `"queued"`, "session_id": none, "agent": `null`, "envelope_id": `null`, "duplicate": `false`, "error": `null`, "resolve_error": `null`,
 		"reply_id": `null`,
 	}
 	if none != `null` {

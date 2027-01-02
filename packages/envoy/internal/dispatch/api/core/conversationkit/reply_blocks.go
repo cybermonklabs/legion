@@ -62,6 +62,13 @@ func AnsweredAsk(id string) AnsweredPost {
 	return AnsweredPost{kind: refs.ItemAsk, id: id}
 }
 
+// BlockMissing is the refusal of a reply to a block that the answered text does not have.
+type BlockMissing struct{ refused *apicode.Refused }
+
+func (missing *BlockMissing) Error() string { return missing.refused.Error() }
+
+func (missing *BlockMissing) Unwrap() error { return missing.refused }
+
 func (s *Server) PlanReplyBlock(
 	ctx context.Context, q core.Queryer, who model.Actor, post AnsweredPost, blockID, field string, code apicode.Code,
 	quote *string, occurrence *int,
@@ -82,7 +89,7 @@ func (s *Server) PlanReplyBlock(
 		if kind == refs.ItemComment && OnMessageRoute(ctx) {
 			field, noun = "in_reply_to_block", "message"
 		}
-		return refs.ItemRepair{}, nil, core.Errorf(code, "%s %s is not a block of %s %s", field, blockID, noun, itemID)
+		return refs.ItemRepair{}, nil, &BlockMissing{core.Errorf(code, "%s %s is not a block of %s %s", field, blockID, noun, itemID)}
 	}
 	block := &core.NamedBlock{Kind: kind, Node: node, Item: itemID, Id: blockID, Excerpt: excerpt}
 	if quote == nil {
