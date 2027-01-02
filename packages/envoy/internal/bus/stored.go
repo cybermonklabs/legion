@@ -225,7 +225,7 @@ func (c *Client) storedEndOnce(ctx context.Context, subject string) (storedEnd, 
 		return storedEnd{}, err
 	}
 	if err := RefuseOutside(subject, last.Subject); err != nil {
-		return storedEnd{}, err
+		return storedEnd{}, fmt.Errorf("bus: the stored-message answer from %s: %w", Stream, err)
 	}
 	if last.Sequence == 0 {
 		return storedEnd{}, fmt.Errorf("bus: the stored-message answer from %s holds no valid sequence", Stream)
@@ -390,8 +390,11 @@ func (c *Client) leaderStreamInfo(ctx context.Context, what string, request any)
 		eventline.APIErrorCode("Client.leaderStreamInfo", "STREAM.INFO", int(info.Error.ErrorCode))
 		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, info.Error)
 	}
-	if info.Type != "io.nats.jetstream.api.v1.stream_info_response" || info.Config == nil || info.Config.Name != Stream {
-		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w: it has another type or names another stream", what, Stream, ErrOtherAnswer)
+	if info.Type != "io.nats.jetstream.api.v1.stream_info_response" || info.Config == nil {
+		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w: it has another type or no config", what, Stream, ErrOtherAnswer)
+	}
+	if err := RefuseCrossed(Stream, info.Config.Name); err != nil {
+		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, err)
 	}
 	if err := answeredByLeader(info.Cluster, info.Config.Replicas); err != nil {
 		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, err)
@@ -1309,10 +1312,11 @@ func unlessHeard(ctx context.Context, err error) error {
 // RequestConfirmedMsgOnConn sends msg on conn and returns the first answer. It ends with ctx, or at
 // the loss of conn, even while nats.go holds its connection lock. A publish that waits for that lock
 // then can still go out, so the caller never changes msg. A refusal of msg's subject while it is open
-// makes it uncertain (ErrPublishUncertain); where a client owns conn and msg is safe to send twice, that
-// client sends it again on a connection of its own for the definite answer, and where msg is a
-// JetStream API write that is not, it sends the probe of msg's subject (requestedDefinitely). An error
-// without a word of the hub wraps ErrUnanswered.
+// makes it uncertain (ErrPublishUncertain). Where msg is safe to send twice, the bus then sends it again
+// on a connection of its own for the definite answer, and where msg is a JetStream API write that is
+// not, it sends the probe of msg's subject (requestedDefinitely). That connection takes the settings of
+// the client that owns or dialed conn, or else conn's own servers, login, TLS, inbox prefix and dialer.
+// An error without a word of the hub wraps ErrUnanswered.
 func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.Msg) (answer *nats.Msg, err error) {
 	defer func(asked context.Context) { err = unlessHeard(asked, err) }(ctx)
 	var unowned *Client
@@ -1337,7 +1341,7 @@ func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.M
 		if sentNothingWhileDown(ctx, err) {
 			continue
 		}
-		reply, err = requestedDefinitely(ctx, clientOwning(conn), msg, reply, err)
+		reply, err = requestedDefinitely(ctx, definiteOwner(clientOwning(conn), conn), msg, reply, err)
 		return reply, namedHeldOn(ctx, held, conn, err)
 	}
 }

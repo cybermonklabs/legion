@@ -51,7 +51,7 @@ index 3eaa6dccc08b63cf1244e7afdf4f05f0b86cd119..ce5e2bac2c3e0c445683312a96c62dbc
  
  /** The holder of a busy lock, read again until it names a live one or `by` passes. */
 diff --git a/src/help.ts b/src/help.ts
-index 29ca5e761976c7f7099f75f2fc4f10c156b5ba2b..81dab722b4984a2034afaf97cc5511afe1b9f110 100644
+index 8b0bc209e456db4f01cd9081dfced2b5ef3a1bc8..2b036602e078749f95ec224cba50aa9b64976e84 100644
 --- a/src/help.ts
 +++ b/src/help.ts
 @@ -8,6 +8,7 @@
@@ -110,7 +110,7 @@ index 29ca5e761976c7f7099f75f2fc4f10c156b5ba2b..81dab722b4984a2034afaf97cc5511af
  		'codegraph({ action: "affected", files: ["src/..."])  // Find test files',
  		"```",
  		"",
-@@ -175,6 +177,8 @@ export const render_help = (): string => {
+@@ -197,6 +199,8 @@ export const render_help = (): string => {
  	return [
  		"# CodeGraph Tool Help",
  		"",
@@ -119,8 +119,55 @@ index 29ca5e761976c7f7099f75f2fc4f10c156b5ba2b..81dab722b4984a2034afaf97cc5511af
  		"All `codegraph` calls require an `action` field.  This page helps you choose the right one.",
  		"",
  		decision_tree(),
+diff --git a/src/hosted.ts b/src/hosted.ts
+index d6fa3afd2863a134e469b225e858fcd7e93be8f4..6853371117a32a95f57efc2b719ae3508fbe1559 100644
+--- a/src/hosted.ts
++++ b/src/hosted.ts
+@@ -21,6 +21,7 @@ import {
+ 	parse_github_repo,
+ 	read_origin_repo,
+ } from "./hosted_git";
++import { filter_text } from "./legion";
+ import { format_output, type RunnerResult } from "./output";
+ 
+ /** The query service inside cluster theorem-us-central1. */
+@@ -314,10 +315,10 @@ const sentence = (text: string): AgentToolResult<Record<string, unknown>> => ({
+ });
+ 
+ /**
+- * Keeps a truncated answer's whole output, stdout then stderr as a local
+- * run's file holds both, in a new private temporary file. Returns its path,
+- * or "" when it cannot be written. It removes only a file it created: a file
+- * that already has the name stays as it was.
++ * Keeps a truncated answer's whole output, stdout then stderr, each filtered
++ * as a local run's saved output is, in a new private temporary file. Returns
++ * its path, or "" when it cannot be written. It removes only a file it
++ * created: a file that already has the name stays as it was.
+  */
+ const save_output = async (
+ 	action: string,
+@@ -327,7 +328,9 @@ const save_output = async (
+ 		tmpdir(),
+ 		`codegraph-hosted-${action}-${Date.now()}-${randomBytes(4).toString("hex")}.txt`,
+ 	);
+-	const stderr = runner.stderr ? `\n[stderr]\n${runner.stderr}` : "";
++	const stdout = filter_text(runner.stdout_head, "stdout", action);
++	const errors = filter_text(runner.stderr, "stderr", action);
++	const stderr = errors ? `\n[stderr]\n${errors}` : "";
+ 	let file: FileHandle;
+ 	try {
+ 		file = await open(path, "wx", 0o600);
+@@ -335,7 +338,7 @@ const save_output = async (
+ 		return "";
+ 	}
+ 	try {
+-		await file.writeFile(`${runner.stdout_head}${stderr}`);
++		await file.writeFile(`${stdout}${stderr}`);
+ 		return path;
+ 	} catch {
+ 		await unlink(path).catch(() => undefined);
 diff --git a/src/index.ts b/src/index.ts
-index 075bc8b36306d7edcbcb2559f926f1c5c213fe00..204f125f2e38ebcb32c7da00867816f8f7fa442b 100644
+index 29b230196c82f1cfe4744f6f07ddd52db6b96121..95882534cb17a846a35e0d91dc33ad9c9dbf2358 100644
 --- a/src/index.ts
 +++ b/src/index.ts
 @@ -4,6 +4,7 @@
@@ -170,7 +217,7 @@ index 075bc8b36306d7edcbcb2559f926f1c5c213fe00..204f125f2e38ebcb32c7da00867816f8
  		promptGuidelines: CODEGRAPH_GUIDELINES.split("\n"),
  		parameters: Type.Object({
  			action: Type.String({
-@@ -123,7 +121,8 @@ export default function register_codegraph_extension(pi: ExtensionAPI): void {
+@@ -135,7 +133,8 @@ export default function register_codegraph_extension(pi: ExtensionAPI): void {
  			),
  			force: Type.Optional(
  				Type.Boolean({
@@ -202,10 +249,10 @@ index fc0ff6cf3f6725624477c625eec12c24ab45507b..ec7d3159deef884e540ad2dee0482f65
  
  export const NATIVE_LOCK_REFUSAL =
 diff --git a/src/index_target.ts b/src/index_target.ts
-index 619a9e4ead877364d31404ac15d3bed6fb932c6c..9af5ca13097b00c73a27b12c740b4db147dda9a1 100644
+index ddf63db54ac23c06b4c7f558b5260803eb220d86..3fdd81fcb3ab847f24047e7c5ad38a1c280e7c34 100644
 --- a/src/index_target.ts
 +++ b/src/index_target.ts
-@@ -19,6 +19,7 @@ import {
+@@ -20,6 +20,7 @@ import {
  	resolve,
  } from "node:path";
  import { Worker } from "node:worker_threads";
@@ -213,7 +260,7 @@ index 619a9e4ead877364d31404ac15d3bed6fb932c6c..9af5ca13097b00c73a27b12c740b4db1
  
  const DATABASE = "codegraph.db";
  const DEFAULT_DIR = ".codegraph";
-@@ -310,7 +311,7 @@ export async function prepare_index_target(
+@@ -356,7 +357,7 @@ export async function prepare_index_target(
  				: candidates[0];
  		if (!selected && action !== "init") {
  			throw new Error(
@@ -224,7 +271,7 @@ index 619a9e4ead877364d31404ac15d3bed6fb932c6c..9af5ca13097b00c73a27b12c740b4db1
  		const directory = selected ?? reserved;
 diff --git a/src/legion.ts b/src/legion.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..2de3f51b8072173d34fe9a5396447831e403f7f6
+index 0000000000000000000000000000000000000000..64d50b04754caccd00fbb4f699355045aed7e5b8
 --- /dev/null
 +++ b/src/legion.ts
 @@ -0,0 +1,599 @@
@@ -232,7 +279,7 @@ index 0000000000000000000000000000000000000000..2de3f51b8072173d34fe9a5396447831
 +import { rm } from "node:fs/promises";
 +
 +export const LEGION_CODEGRAPH_RULE =
-+	"In a Legion issue pod only the launcher's warm-up builds and updates this CodeGraph index; a session never does. Before a query or a `status` call, run `find <project>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`: while it prints the path, the warm-up is building, so read the source and make no `codegraph` call. Read a file changed since the build, and any project with no index, from the source with your usual tools.";
++	"In a Legion issue pod only the launcher's warm-up builds and updates this CodeGraph index; a session never does. Before a local query or a `status` call, run `find <project>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`: while it prints the path, the warm-up is building, so read the source and make no local `codegraph` call. A call with a nonempty `repo` or `ref` asks the hosted CodeGraph service, not this index, so the warm-up does not stop it. Read a file changed since the build, and any project with no index, from the source with your usual tools.";
 +
 +export const MAINTENANCE_ACTIONS = new Set(["init", "index", "sync", "unlock"]);
 +
@@ -252,7 +299,7 @@ index 0000000000000000000000000000000000000000..2de3f51b8072173d34fe9a5396447831
 +const EMPTY_INDEX =
 +	"The index holds no file yet: read the source with your usual tools; only the launcher's warm-up fills the index.";
 +export const BUILD_RUNNING =
-+	"An index build is running in another process: read the source, and make no `codegraph` call until it ends.";
++	"An index build is running in another process: read the source, and make no local `codegraph` call until it ends.";
 +const INCOMPLETE_INDEX = "Read the source for what it lacks.";
 +export const MAINTENANCE_ONLY =
 +	"Only the launcher's warm-up builds and updates the index. Read the source with your usual tools.";
@@ -868,18 +915,18 @@ index 59a694e6dd12a654b32e005736c5b191b85ad4b2..7783541eb9cf8c993a9e0204b4880f04
  		maxBytes: DEFAULT_MAX_BYTES,
  		maxLines: DEFAULT_MAX_LINES,
 diff --git a/src/router.ts b/src/router.ts
-index 05b249f53fc2af97f392740635e0d6dd9f85d734..47fa3b4a4609b30b3f24d84f4b72b6d806350cd1 100644
+index c42263400e383a33d1bbf954629c05b8c58c274b..92b970db75164b72c837645d30d4d66e372132e9 100644
 --- a/src/router.ts
 +++ b/src/router.ts
-@@ -13,6 +13,7 @@ import { resolve } from "node:path";
- import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
+@@ -14,6 +14,7 @@ import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
  import { DESCRIPTORS } from "./descriptors";
  import { render_help } from "./help";
+ import { run_hosted, wants_hosted } from "./hosted";
 +import { MAINTENANCE_ACTIONS, MAINTENANCE_ONLY } from "./legion";
  import { format_output } from "./output";
  import { run_codegraph } from "./run";
  import { render_unsupported, UNSUPPORTED } from "./unsupported";
-@@ -91,30 +92,26 @@ const force_guard = (
+@@ -92,30 +93,26 @@ const force_guard = (
  		action === "init" &&
  		(project_path.length === 0 || is_home_or_root(project_path))
  	) {
@@ -917,7 +964,7 @@ index 05b249f53fc2af97f392740635e0d6dd9f85d734..47fa3b4a4609b30b3f24d84f4b72b6d8
  	const parts: Record<string, string> = {
  		query: 'query: "auth session"',
  		symbol: 'symbol: "main"',
-@@ -122,10 +119,7 @@ const missing_param_text = (action: string, name: string): string => {
+@@ -123,10 +120,7 @@ const missing_param_text = (action: string, name: string): string => {
  		file: 'file: "src/index.ts"',
  	};
  	const example = parts[name] ?? `${name}: "<value>"`;
@@ -929,7 +976,7 @@ index 05b249f53fc2af97f392740635e0d6dd9f85d734..47fa3b4a4609b30b3f24d84f4b72b6d8
  };
  
  /** Receives a partial result while a long action waits or works. */
-@@ -173,8 +167,11 @@ const execute_wired = async (
+@@ -174,8 +168,11 @@ const execute_wired = async (
  	if (typeof project_path === "string" && project_path) {
  		const refused = await path_refusal(action, project_path);
  		if (refused) {
@@ -1186,13 +1233,13 @@ index e764ae26f9ba171db86e411cd9b4c9a011747b77..417493af52894bb280ea1881664773b4
  		let keep = chunk ? Math.min(text.length, alias.temporary.length - 1) : 0;
  		while (keep > 0 && !text.endsWith(alias.temporary.slice(0, keep))) keep--;
 diff --git a/src/wal_flush.ts b/src/wal_flush.ts
-index d88b48e7bc20a89ea99da7a0a38aec149297167b..3a33c20cb75926d9ee0dd415d66aa7fa2aa52176 100644
+index 56c9bb93c2385a1a673be774d5ffaa0bfc6202bc..d3f47f2a22fa18404fc3ec57db39fa915f5ed765 100644
 --- a/src/wal_flush.ts
 +++ b/src/wal_flush.ts
-@@ -95,6 +95,17 @@ const write_run_holds = () =>
- 		const cli = argv.findIndex((arg) => arg.endsWith("/codegraph.js") || arg.endsWith("/codegraph"));
- 		return cli >= 0 && WRITE_ACTIONS.includes(argv[cli + 1]) && holds_database(pid);
- 	});
+@@ -130,6 +130,17 @@ const load_cgcow = () => {
+ 		loader.close();
+ 	}
+ };
 +// The lease is shared between pod roles, whose process namespaces are not.
 +// Keep this aligned with warmLeaseStale in internal/workspace/codegraph.go.
 +const WARM_LEASE_STALE_MS = 60000;
@@ -1207,8 +1254,8 @@ index d88b48e7bc20a89ea99da7a0a38aec149297167b..3a33c20cb75926d9ee0dd415d66aa7fa
  const main = async () => {
  	let st;
  	try {
-@@ -106,9 +117,9 @@ const main = async () => {
- 		return record({ flush: "skipped", why: "another file is at the database path now" });
+@@ -149,9 +160,9 @@ const main = async () => {
+ 		}
  	}
  	const wait_until = Date.now() + Number(hold_wait);
 -	while (write_run_holds()) {
@@ -1219,7 +1266,7 @@ index d88b48e7bc20a89ea99da7a0a38aec149297167b..3a33c20cb75926d9ee0dd415d66aa7fa
  		}
  		await require("node:timers/promises").setTimeout(1000);
  	}
-@@ -125,6 +136,9 @@ const main = async () => {
+@@ -168,6 +179,9 @@ const main = async () => {
  	if (String(st.dev) !== dev || String(st.ino) !== ino) {
  		return record({ flush: "skipped", why: "another file is at the database path now" });
  	}
@@ -1229,7 +1276,7 @@ index d88b48e7bc20a89ea99da7a0a38aec149297167b..3a33c20cb75926d9ee0dd415d66aa7fa
  	const { DatabaseSync } = require("node:sqlite");
  	const started = Date.now();
  	const con = new DatabaseSync(db);
-@@ -132,6 +146,10 @@ const main = async () => {
+@@ -175,6 +189,10 @@ const main = async () => {
  		// PASSIVE copies frames without waiting for the writer lock. Keep the subsequent
  		// TRUNCATE wait below CodeGraph's 5-second writer busy timeout.
  		const passive = con.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();

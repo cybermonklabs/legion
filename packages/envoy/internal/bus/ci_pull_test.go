@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -607,14 +608,39 @@ func TestANotificationPullWhoseNextTheServerRefusesEndsBeforeItsExpiry(t *testin
 	}
 }
 
+func TestANotificationPullCreateTheGrantRefusesIsDenied(t *testing.T) {
+	t.Parallel()
+	const name = "ci-pull-refused-create"
+	subject := consumerAPI("CREATE", name)
+	grant := testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: []string{">"}, Deny: []string{subject}},
+		Subscribe: testnats.GrantRules{Allow: []string{">"}},
+	}
+	client, err := ConnectOwningStream([]string{testnats.StartGrantedAnonymously(t, grant).URL()})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	_, err = client.CreateNotificationPull(testwait.Context(t), jetstream.ConsumerConfig{
+		Name: name, FilterSubject: "notifications.github.octo-org.octo-repo.pr.42.checks",
+		DeliverPolicy: jetstream.DeliverAllPolicy, AckPolicy: jetstream.AckNonePolicy, MemoryStorage: true, InactiveThreshold: time.Minute,
+	})
+	if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) {
+		t.Fatalf("the create of a notification consumer the grant refuses = %v, want ErrPublishDenied from its repeat on a connection of its own, and not ErrPublishUncertain", err)
+	}
+	if want := `Permissions Violation for Publish to "` + subject + `"`; !strings.Contains(err.Error(), want) {
+		t.Fatalf("the refused create = %v, want it to name %q", err, want)
+	}
+}
+
 func TestANotificationReplyQueuedWhenItsSendEndedIsRead(t *testing.T) {
 	t.Parallel()
 	for _, heartbeat := range []time.Duration{0, time.Hour} {
 		ctx, cancel := context.WithCancelCause(context.Background())
 		cancel(errors.New("the send's context ended"))
-		replies := &notificationReplies{added: make(chan struct{}, 1)}
-		replies.add(&nats.Msg{Subject: ciPullTestSubject, Header: nats.Header{"Status": {pullStatusHeartbeat}}})
-		replies.add(&nats.Msg{Subject: ciPullTestSubject, Data: []byte("notification")})
+		replies := &notificationReplies{arrived: make(chan *nats.Msg, 2), kept: func(*nats.Msg) bool { return true }}
+		replies.arrived <- &nats.Msg{Subject: ciPullTestSubject, Header: nats.Header{"Status": {pullStatusHeartbeat}}}
+		replies.arrived <- &nats.Msg{Subject: ciPullTestSubject, Data: []byte("notification")}
 		msg, err := nextNotificationReply(ctx, replies, heartbeat)
 		if err != nil || msg == nil || string(msg.Data) != "notification" {
 			t.Fatalf("a notification reply queued behind a heartbeat when its send's context ended (heartbeat %s) was read as %v, %v, want the queued notification", heartbeat, msg, err)
