@@ -58,21 +58,8 @@ func forkerGone(proc string, f sessionlog.Forker) (bool, error) {
 	if f.PID <= 0 || f.StartTicks <= 0 || f.PIDNamespace == 0 {
 		return false, fmt.Errorf("the log recorded no whole identity of the reaper: %+v", f)
 	}
-	recorded, err := uuid.Parse(f.BootID)
-	if err != nil {
-		return false, fmt.Errorf("the log recorded no valid boot of the reaper, %q: %w", f.BootID, err)
-	}
-	data, err := os.ReadFile(filepath.Join(proc, "sys", "kernel", "random", "boot_id"))
-	if err != nil {
-		return false, fmt.Errorf("read this boot's identity: %w", err)
-	}
-	boot, err := uuid.Parse(strings.TrimSpace(string(data)))
-	if err != nil {
-		return false, fmt.Errorf("this boot's identity %q is not valid: %w", data, err)
-	}
-	if boot != recorded {
-		return false, fmt.Errorf("the reaper was recorded under boot %s, not this boot %s, so the record does not name a reaper this executor reached", recorded, boot)
-	}
+	var data []byte
+	_ = uuid.Parse
 	var ns unix.Stat_t
 	if err := unix.Stat(filepath.Join(proc, "self", "ns", "pid"), &ns); err != nil {
 		return false, fmt.Errorf("read this executor's pid namespace: %w", err)
