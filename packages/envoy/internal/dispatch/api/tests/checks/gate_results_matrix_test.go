@@ -222,6 +222,8 @@ func TestReadinessDirectResultsMatrix(t *testing.T) {
 		requireMatrixGate(t, r, apitest.NewHeadCommit, 70, []displaymodel.CheckBlock{fromSnapshot}, notPassed, c1, nil)
 	})
 
+	// An issue Legion never ran: a pull request off the issue's Legion branch takes its assignee's
+	// acceptance, and one a proven daemon run names takes no acceptance at all.
 	for _, row := range []struct {
 		name                       string
 		ownCommit, wrongPR, legion bool
@@ -234,7 +236,7 @@ func TestReadinessDirectResultsMatrix(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r, h := newAcceptanceGateRig(t, true)
+			r, h := newUnplannedAcceptanceGateRig(t)
 			accepted := h.Origin.SHA("p11")
 			r.Head(t, 70, "b70", accepted, nil)
 			if row.legion {
@@ -258,44 +260,25 @@ func TestReadinessDirectResultsMatrix(t *testing.T) {
 			requireMatrixAcceptance(t, r, head, 70, row.want)
 		})
 	}
-	for _, row := range []struct {
-		name            string
-		legion, wrongPR bool
-	}{
-		{name: "no_steps_legion", legion: true},
-		{name: "no_steps_non_legion"},
-		{name: "no_steps_wrong_pr", wrongPR: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			r, h := newAcceptanceGateRig(t, false)
-			head := h.Origin.SHA("p11")
-			r.Head(t, 70, "b70", head, nil)
-			requireMatrixAcceptance(t, r, head, 70, false)
-			if row.legion {
-				recordMatrixAssigneeAcceptance(t, r, 70, head)
-				requireMatrixAcceptance(t, r, head, 70, true)
-				r.Head(t, 70, "legion/"+r.issue, head, nil)
-				requireMatrixAcceptance(t, r, head, 70, false)
-				recordGateDaemonRun(t, r, 70, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, head, h.Clock.Now())
-			} else {
-				if row.wrongPR {
-					r.Head(t, 71, "b71", head, nil)
-					recordMatrixAssigneeAcceptance(t, r, 71, head)
-					requireMatrixAcceptance(t, r, head, 71, true)
-					requireMatrixAcceptance(t, r, head, 70, false)
-				}
-				recordMatrixAssigneeAcceptance(t, r, 70, head)
-			}
+	// An issue Legion runs from a plan without an acceptance:owner step: the task's own pull request
+	// and a linked one each need no acceptance (INFRA-7964).
+	t.Run("no_steps", func(t *testing.T) {
+		t.Parallel()
+		r, h := newAcceptanceGateRig(t, false)
+		head := h.Origin.SHA("p11")
+		for _, branch := range []string{ownBranch(r), "b70"} {
+			r.Head(t, 70, branch, head, nil)
 			requireMatrixAcceptance(t, r, head, 70, true)
-		})
-	}
+		}
+		r.Head(t, 71, "b71", head, nil)
+		requireMatrixAcceptance(t, r, head, 71, true)
+	})
 	t.Run("plan_steps_passed_for_another_pr", func(t *testing.T) {
 		t.Parallel()
 		r, h := newAcceptanceGateRig(t, true)
 		head := h.Origin.SHA("p11")
 		r.Head(t, 70, "legion/"+r.issue, head, nil)
-		r.Head(t, 71, "legion/"+r.issue+".other", head, nil)
+		r.Head(t, 71, "b71", head, nil)
 		recordGateDaemonRun(t, r, 71, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, head, h.Clock.Now())
 		requireMatrixAcceptance(t, r, head, 71, true)
 		requireMatrixAcceptance(t, r, head, 70, false)

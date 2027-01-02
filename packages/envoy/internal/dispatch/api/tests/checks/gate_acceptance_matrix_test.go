@@ -130,22 +130,23 @@ func TestReadinessAcceptanceCarryMatrix(t *testing.T) {
 				t.Fatalf("commits new to both the accepted head and main: got %v, want %v", got, added)
 			}
 
-			const ref = "refs/heads/b70"
+			branch := ownBranch(r)
+			ref := "refs/heads/" + branch
 			o.Push(t, work, accepted, head)
 			o.Git(t, o.Repository(), "update-ref", ref, accepted)
-			r.Head(t, 70, "b70", accepted, nil)
+			r.Head(t, 70, branch, accepted, nil)
 			requireReady(accepted, false)
 			passOwnerAcceptance(t, r, accepted)
 			requireReady(accepted, true)
 			from := accepted
 			if cleanControl != "" {
 				o.Git(t, o.Repository(), "update-ref", ref, cleanControl, from)
-				r.Head(t, 70, "b70", cleanControl, nil)
+				r.Head(t, 70, branch, cleanControl, nil)
 				requireReady(cleanControl, true)
 				from = cleanControl
 			}
 			o.Git(t, o.Repository(), "update-ref", ref, head, from)
-			r.Head(t, 70, "b70", head, nil)
+			r.Head(t, 70, branch, head, nil)
 			t.Logf("main=%s accepted=%s current=%s commits new to both=%v", base, accepted, head, got)
 			requireReady(head, row.pass)
 		})

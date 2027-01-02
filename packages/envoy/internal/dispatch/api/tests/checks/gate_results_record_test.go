@@ -316,13 +316,15 @@ func TestTheRoutesReadsOfTwelveHeadsAskGitHubForNoCI(t *testing.T) {
 	r.github.requireNoCIRead(t, "the routes' reads of c1")
 }
 
-// TestTheGateAnswersALaterFailedReadWithAnErrorAlone: the owner acceptance's carry from a pass at
-// #71's head needs a conflict worker and a base head, and the rig gives the gate neither, so the
-// read after the gate's read at #70's head fails. The gate answers that error and nothing else.
+// TestTheGateAnswersALaterFailedReadWithAnErrorAlone: #70 is on the branch of the plan's one task,
+// so the task's acceptance applies to it, and the carry of that acceptance from a pass at #71's
+// head needs a conflict worker and a base head. The rig gives the gate neither, so the read after
+// the gate's read at #70's head fails. The gate answers that error and nothing else.
 func TestTheGateAnswersALaterFailedReadWithAnErrorAlone(t *testing.T) {
 	t.Parallel()
 	r := newTwelveHeadGateRig(t)
 	acceptancePlan(t, r, []string{"implementer", "acceptance:owner"}, 1)
+	r.Head(t, 70, ownBranch(r), apitest.HeadCommit, nil)
 	passOwnerAcceptance(t, r, gateHeadOf(71))
 	got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70)
 	if want := (mergebot.IssueResults{}); err == nil || !strings.Contains(err.Error(), "read acceptance carry") || !reflect.DeepEqual(got, want) {

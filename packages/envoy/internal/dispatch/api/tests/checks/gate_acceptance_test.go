@@ -38,7 +38,24 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+// newAcceptanceGateRig is a rig whose issue Legion runs from a plan of one task, a, whose steps are
+// implementer and, with acceptance, acceptance:owner. #70 is at p11 on a's branch, legion/<issue>,
+// so it is a's own pull request (INFRA-7964).
 func newAcceptanceGateRig(t *testing.T, acceptance bool) (gateRig, *mergewindowtest.Harness) {
+	t.Helper()
+	r, h := newUnplannedAcceptanceGateRig(t)
+	steps := []string{"implementer"}
+	if acceptance {
+		steps = append(steps, "acceptance:owner")
+	}
+	acceptancePlan(t, r, steps, 1)
+	r.Head(t, 70, ownBranch(r), h.Origin.SHA("p11"), nil)
+	return r, h
+}
+
+// newUnplannedAcceptanceGateRig is a rig whose issue Legion never ran: it has no plan, and #70 is
+// at p11 on legion/work.
+func newUnplannedAcceptanceGateRig(t *testing.T) (gateRig, *mergewindowtest.Harness) {
 	t.Helper()
 	handler, database, served := testserver.ResultsGitHubServed(t, map[string]bool{mergewindowtest.Repo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
@@ -48,21 +65,34 @@ func newAcceptanceGateRig(t *testing.T, acceptance bool) (gateRig, *mergewindowt
 	apitest.WriteHead(t, database, mergewindowtest.Repo, 70, h.Origin.SHA("p11"), "open", issue.Key)
 	deps := (*api.ServerDepsForTest(served))
 	deps.GitHub = h.GitHubClient()
-	r := gateRig{handler: handler, served: served, gate: delivery.NewGateReader(deps, h.Evaluator.Worker), issue: issue.Key,
-		repo: mergewindowtest.Repo, base: h.Origin.SHA("main")}
-	steps := []string{"implementer"}
-	if acceptance {
-		steps = append(steps, "acceptance:owner")
-	}
-	acceptancePlan(t, r, steps, 1)
-	return r, h
+	return gateRig{handler: handler, served: served, gate: delivery.NewGateReader(deps, h.Evaluator.Worker), issue: issue.Key,
+		repo: mergewindowtest.Repo, base: h.Origin.SHA("main")}, h
+}
+
+// ownBranch is the Legion branch of the one task of the rig's plan, or of its task default.
+func ownBranch(r gateRig) string {
+	return "legion/" + r.issue
 }
 
 func acceptancePlan(t *testing.T, r gateRig, steps []string, generation int) {
 	t.Helper()
+	acceptanceTasksPlan(t, r, generation, gatePlanTask{"a", steps})
+}
+
+// gatePlanTask is a task of a plan the daemon records on the rig's issue: its id and its steps.
+type gatePlanTask struct {
+	id    string
+	steps []string
+}
+
+func acceptanceTasksPlan(t *testing.T, r gateRig, generation int, tasks ...gatePlanTask) {
+	t.Helper()
+	var body []map[string]any
+	for _, task := range tasks {
+		body = append(body, map[string]any{"id": task.id, "steps": task.steps, "needs": []string{}})
+	}
 	apitest.PutPlanRecordOK(t, r.handler, r.issue, uuid.NewString(), map[string]any{
-		"actor": apitest.DaemonSessionOf("GATE"), "generation": generation, "source": "default",
-		"tasks": []map[string]any{{"id": "a", "steps": steps, "needs": []string{}}},
+		"actor": apitest.DaemonSessionOf("GATE"), "generation": generation, "source": "default", "tasks": body,
 	})
 }
 
@@ -73,25 +103,43 @@ func passOwnerAcceptance(t *testing.T, r gateRig, head string) string {
 
 func recordGateDaemonRun(t *testing.T, r gateRig, number, place int, role, result, head string, now time.Time) string {
 	t.Helper()
+	return recordGateTaskRun(t, r, gateTaskRun{task: "a", number: number, place: place, generation: 1,
+		role: role, result: result, head: head, now: now})
+}
+
+// gateTaskRun is a run the daemon records on the rig's issue: its task, the pull request it names,
+// its place and generation, its role, its result and end commit where it has them, and when it
+// started. An unproven run is written by a daemon session without proof.
+type gateTaskRun struct {
+	task               string
+	number, place      int
+	generation         int64
+	role, result, head string
+	now                time.Time
+	unproven           bool
+}
+
+func recordGateTaskRun(t *testing.T, r gateRig, run gateTaskRun) string {
+	t.Helper()
 	step := workflowstore.StepWrite{
-		ID: uuid.NewString(), Issue: r.issue, Task: new("a"), Place: new(place),
-		Kind: new(workflowstore.StepKindStep), Role: new(role), Generation: new(int64(1)),
-		StartedAt: new(now), PullRequest: &workflowstore.StepPullRequest{Repo: r.repo, Number: number},
+		ID: uuid.NewString(), Issue: r.issue, Task: new(run.task), Place: new(run.place),
+		Kind: new(workflowstore.StepKindStep), Role: new(run.role), Generation: new(run.generation),
+		StartedAt: new(run.now), PullRequest: &workflowstore.StepPullRequest{Repo: r.repo, Number: run.number},
 	}
-	if result != "" {
-		step.Result, step.EndedAt = new(result), new(now)
+	if run.result != "" {
+		step.Result, step.EndedAt = new(run.result), new(run.now)
 	}
-	if head != "" {
-		step.EndCommit = new(head)
+	if run.head != "" {
+		step.EndCommit = new(run.head)
 	}
 	ctx := t.Context()
 	if err := pgx.BeginFunc(ctx, api.ServerDepsForTest(r.served).Store.Pool, func(tx pgx.Tx) error {
 		_, _, err := workflowstore.PutStep(ctx, tx, step, model.Actor{
-			Kind: "session", ID: "legion-daemon:GATE", Proven: true,
-		}, now)
+			Kind: "session", ID: "legion-daemon:GATE", Proven: !run.unproven,
+		}, run.now)
 		return err
 	}); err != nil {
-		t.Fatalf("record proven daemon run on %s: %v", r.issue, err)
+		t.Fatalf("record daemon run of task %s on %s: %v", run.task, r.issue, err)
 	}
 	return step.ID
 }
@@ -104,6 +152,11 @@ func requireAcceptanceReadiness(t *testing.T, r gateRig, head string, ready bool
 	}
 }
 
+// testAssigneeAcceptanceAtAHead holds the assignee's acceptance rule of an issue Legion never ran,
+// which has no plan: the assignee's acceptance of the pull request at its head, or across a merge
+// of the base, passes, and no acceptance passes a pull request on the issue's Legion branch or one
+// a daemon's run names. The last row holds the rule of an issue Legion runs: only the planned step
+// of the pull request's own task counts, not the daemon's run of acceptance at another place.
 func testAssigneeAcceptanceAtAHead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -124,7 +177,7 @@ func testAssigneeAcceptanceAtAHead(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r, h := newAcceptanceGateRig(t, true)
+			r, h := newUnplannedAcceptanceGateRig(t)
 			accepted := h.Origin.SHA("p11")
 			head := accepted
 			switch row.movement {
@@ -219,20 +272,28 @@ func testOtherProjectsDaemonAcceptanceAtAHead(t *testing.T) {
 	if err != nil || !found || step.ID != id || !accepted || commit != apitest.HeadCommit {
 		t.Fatalf("per-pull-request acceptance: step=%+v, found=%t, err=%v; want run %s to accept %s", step, found, err, id, apitest.HeadCommit)
 	}
-	passed, err := delivery.GateReaderAcceptanceAtForTest(delivery.NewGateReader(rig.Deps, nil), t.Context(), issue, apitest.HeadCommit, repo, "", number, "")
+	passed, err := delivery.GateReaderAcceptanceAtForTest(delivery.NewGateReader(rig.Deps, nil), t.Context(), issue, apitest.HeadCommit, repo, "", number, "legion/"+issue)
 	if err != nil || !passed {
 		t.Fatalf("gate acceptance: passed=%t, err=%v; want both readers to accept the planned run by the INFRA daemon", passed, err)
 	}
 }
 
+// TestTheMergeBotRequiresAcceptanceAndAnOpenDesignGateOnALegionBranch: the pull request on a
+// task's branch, the task's own, needs that task's acceptance and the open design gate: the
+// issue's branch for the one task a, and legion/<issue>.compiler for the task compiler of two.
 func TestTheMergeBotRequiresAcceptanceAndAnOpenDesignGateOnALegionBranch(t *testing.T) {
 	t.Parallel()
-	for _, suffix := range []string{"", ".compiler"} {
-		t.Run("legion/KEY"+suffix, func(t *testing.T) {
+	for _, row := range []struct{ suffix, task string }{{"", "a"}, {".compiler", "compiler"}} {
+		t.Run("legion/KEY"+row.suffix, func(t *testing.T) {
 			t.Parallel()
-			r, h := newAcceptanceGateRig(t, false)
+			r, h := newUnplannedAcceptanceGateRig(t)
+			tasks := []gatePlanTask{{"a", []string{"implementer", "acceptance:owner"}}}
+			if row.task != "a" {
+				tasks = append(tasks, gatePlanTask{row.task, []string{"implementer", "acceptance:owner"}})
+			}
+			acceptanceTasksPlan(t, r, 1, tasks...)
 			head := h.Origin.SHA("p11")
-			branch := "legion/" + r.issue + suffix
+			branch := "legion/" + r.issue + row.suffix
 			r.Head(t, 70, branch, head, nil)
 			pr := gatePullRequest(r.issue, head, 70)
 			pr.HeadRef = branch
@@ -262,7 +323,8 @@ func TestTheMergeBotRequiresAcceptanceAndAnOpenDesignGateOnALegionBranch(t *test
 			setGate(true)
 			check("open gate without acceptance", false)
 			setGate(false)
-			passOwnerAcceptance(t, r, head)
+			recordGateTaskRun(t, r, gateTaskRun{task: row.task, number: 70, place: 2, generation: 1,
+				role: workflowstore.RoleAcceptance, result: workflowstore.ResultPassed, head: head, now: apitest.At(15)})
 			check("acceptance without open gate", false)
 			setGate(true)
 			check("both acceptance and open gate", true)
@@ -270,7 +332,12 @@ func TestTheMergeBotRequiresAcceptanceAndAnOpenDesignGateOnALegionBranch(t *test
 	}
 }
 
-func TestTheMergeBotRequiresPullRequestAcceptanceWithoutAPlannedStep(t *testing.T) {
+// TestTheMergeBotAsksNoAcceptanceOfAPullRequestWhoseTaskHasNoAcceptanceStep: on an issue Legion
+// runs, the own pull request of a task without an acceptance:owner step needs its approval and its
+// checks only, with neither the daemon's acceptance nor the assignee's (INFRA-7964). The control,
+// an issue Legion never ran, still needs the assignee's acceptance of the pull request, and a
+// person who is not the assignee cannot record it.
+func TestTheMergeBotAsksNoAcceptanceOfAPullRequestWhoseTaskHasNoAcceptanceStep(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
@@ -278,13 +345,20 @@ func TestTheMergeBotRequiresPullRequestAcceptanceWithoutAPlannedStep(t *testing.
 	}{{"Legion", true}, {"off Legion", false}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r, h := newAcceptanceGateRig(t, false)
-			head := h.Origin.SHA("p11")
+			var r gateRig
+			var h *mergewindowtest.Harness
 			if row.legion {
-				r.Head(t, 70, "legion/"+r.issue, head, nil)
+				r, h = newAcceptanceGateRig(t, false)
+			} else {
+				r, h = newUnplannedAcceptanceGateRig(t)
 			}
+			head := h.Origin.SHA("p11")
 			if _, err := api.ServerDepsForTest(r.served).Store.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.issue); err != nil {
 				t.Fatal(err)
+			}
+			if row.legion {
+				requireAcceptanceReadiness(t, r, head, true)
+				return
 			}
 			writePerson := func(name string) int {
 				id := workflowstore.AcceptanceStepID(r.issue, r.repo, 70, head)
@@ -294,20 +368,12 @@ func TestTheMergeBotRequiresPullRequestAcceptanceWithoutAPlannedStep(t *testing.
 				}, name).Code
 			}
 			requireAcceptanceReadiness(t, r, head, false)
-			if row.legion {
-				if code := writePerson("alice"); code != http.StatusOK {
-					t.Fatalf("record the assignee's acceptance: HTTP %d", code)
-				}
-				requireAcceptanceReadiness(t, r, head, false)
-				passOwnerAcceptance(t, r, head)
-			} else {
-				if code := writePerson("bob"); code != http.StatusForbidden {
-					t.Fatalf("write an acceptance as a person who is not the assignee: HTTP %d, want 403", code)
-				}
-				requireAcceptanceReadiness(t, r, head, false)
-				if code := writePerson("alice"); code != http.StatusOK {
-					t.Fatalf("record the assignee's acceptance: HTTP %d", code)
-				}
+			if code := writePerson("bob"); code != http.StatusForbidden {
+				t.Fatalf("write an acceptance as a person who is not the assignee: HTTP %d, want 403", code)
+			}
+			requireAcceptanceReadiness(t, r, head, false)
+			if code := writePerson("alice"); code != http.StatusOK {
+				t.Fatalf("record the assignee's acceptance: HTTP %d", code)
 			}
 			requireAcceptanceReadiness(t, r, head, true)
 		})
@@ -493,6 +559,10 @@ func TestTheMergeBotCarriesAcceptanceAcrossACleanMergeFromAnOlderWorker(t *testi
 	}
 }
 
+// TestTheMergeBotRequiresAnAcceptanceWithoutAPlanAndAfterAPlanChanges: an issue Legion never ran
+// needs an acceptance, and on an issue Legion runs the newest plan's own task decides. Task a of
+// the first plan has no acceptance:owner step, so #70 needs none; the second plan gives a that step,
+// which a pass in the first plan's generation does not fill, and a pass in the second plan's does.
 func TestTheMergeBotRequiresAnAcceptanceWithoutAPlanAndAfterAPlanChanges(t *testing.T) {
 	t.Parallel()
 	t.Run("no plan", func(t *testing.T) {
@@ -503,14 +573,17 @@ func TestTheMergeBotRequiresAnAcceptanceWithoutAPlanAndAfterAPlanChanges(t *test
 		}
 		requireAcceptanceReadiness(t, r, apitest.HeadCommit, false)
 	})
-	t.Run("default plan without acceptance", func(t *testing.T) {
+	t.Run("default plan without acceptance, then with it", func(t *testing.T) {
 		r, h := newAcceptanceGateRig(t, false)
 		head := h.Origin.SHA("p11")
-		requireAcceptanceReadiness(t, r, head, false)
-		passOwnerAcceptance(t, r, head)
 		requireAcceptanceReadiness(t, r, head, true)
 		acceptancePlan(t, r, []string{"implementer", "acceptance:owner"}, 2)
 		requireAcceptanceReadiness(t, r, head, false)
+		passOwnerAcceptance(t, r, head)
+		requireAcceptanceReadiness(t, r, head, false)
+		recordGateTaskRun(t, r, gateTaskRun{task: "a", number: 70, place: 2, generation: 2,
+			role: workflowstore.RoleAcceptance, result: workflowstore.ResultPassed, head: head, now: apitest.At(16)})
+		requireAcceptanceReadiness(t, r, head, true)
 	})
 }
 
