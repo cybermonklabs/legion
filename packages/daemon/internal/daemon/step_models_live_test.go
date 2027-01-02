@@ -2285,59 +2285,78 @@ func (r *stepModelsLive) stopOf(issue *stepModelsIssue, token claim.Token) (step
 
 const stepModelsRead = 10 * time.Second
 
+// stepModelsReadSpare is the part of the test's budget that the reads of the records leave for their last
+// read: one read is two workflow requests and one run of the dispatch CLI, under two seconds on a loaded runner.
+const stepModelsReadSpare = 3 * time.Second
+
 func (r *stepModelsLive) readSteps(issue *stepModelsIssue, before func()) {
 	r.t.Helper()
 	want := stepModelsRuns[issue.name]
 	// The last read starts while one read still fits the test's budget: a read that the budget cuts fails
-	// the test at its own HTTP error and hides what the reads before it found.
+	// the test at its own HTTP error and hides what the reads before it found. Each read that does not
+	// hold is printed when it differs from the one before, so a cut read hides none of them.
 	until := time.Now().Add(stepModelsWait)
-	if last := r.deadline.Add(-stepModelsRead); last.Before(until) {
+	if last := r.deadline.Add(-stepModelsReadSpare); last.Before(until) {
 		until = last
 	}
-	issue.readErr = fmt.Errorf("no read started: the test's budget of %s had less than one read's %s left", stepModelsBudget, stepModelsRead)
+	issue.readErr = fmt.Errorf("no read started: the test's budget of %s had less than %s left", stepModelsBudget, stepModelsReadSpare)
+	var shown string
 	read := func() bool {
 		if !time.Now().Before(until) {
 			return false
 		}
-		before()
-		call, cancel := context.WithTimeout(r.budget, stepModelsRead)
-		defer cancel()
-		shell := r.personsShell()
-		shell.bound = call
-		shell.cut = func(why string) {
-			r.fails("the read of the records", "%s; one read has %s, inside the test's budget of %s", why, stepModelsRead, stepModelsBudget)
+		if r.readStepsOnce(issue, want, before) {
+			return true
 		}
-		out, code := shell.bun(nil, dispatchCLI(r.root), "steps", "--issue", issue.key)
-		issue.printed = string(out.stdout)
-		if code != 0 {
-			issue.readErr = fmt.Errorf("exit %d: %s%s", code, out.stdout, out.stderr)
-			return false
+		if seen := fmt.Sprintf("%v\n%s", issue.readErr, issue.printed); seen != shown {
+			shown = seen
+			fmt.Printf("   a read of `dispatch steps --issue %s` at %s did not hold:\n%s\n", issue.key, time.Now().UTC().Format(time.RFC3339Nano), indentOutput(strings.TrimSpace(seen)))
 		}
-		printed, err := parseSteps(issue.key, issue.printed)
-		if err != nil {
-			issue.readErr = err
-			return false
-		}
-		issue.lines, issue.readErr = slices.DeleteFunc(slices.Clone(printed.lines), func(line stepLine) bool {
-			return line.role == string(claim.RolePlanner)
-		}), nil
-		if len(issue.lines) != want {
-			issue.readErr = fmt.Errorf("it holds %d records of the plan's tasks, want %d", len(issue.lines), want)
-			return false
-		}
-		for _, line := range printed.lines {
-			if line.ended == "running" {
-				issue.readErr = fmt.Errorf("the record %q is still running", line.text)
-				return false
-			}
-		}
-		return true
+		return false
 	}
 	if !testwait.Holds(time.Until(until), 2*time.Second, read) {
 		r.fails("the read of the records", "`dispatch steps --issue %s` did not hold its %d records, each ended, by %s: %v\n%s",
 			issue.key, want, until.UTC().Format(time.RFC3339Nano), issue.readErr, issue.printed)
 	}
 	r.note("`dispatch steps --issue %s` as the person:\n%s", issue.key, indentOutput(strings.TrimSpace(issue.printed)))
+}
+
+func (r *stepModelsLive) readStepsOnce(issue *stepModelsIssue, want int, before func()) bool {
+	r.t.Helper()
+	before()
+	call, cancel := context.WithTimeout(r.budget, stepModelsRead)
+	defer cancel()
+	shell := r.personsShell()
+	shell.bound = call
+	shell.cut = func(why string) {
+		r.fails("the read of the records", "%s; one read has %s, inside the test's budget of %s; the read before it: %v\n%s",
+			why, stepModelsRead, stepModelsBudget, issue.readErr, issue.printed)
+	}
+	out, code := shell.bun(nil, dispatchCLI(r.root), "steps", "--issue", issue.key)
+	issue.printed = string(out.stdout)
+	if code != 0 {
+		issue.readErr = fmt.Errorf("exit %d: %s%s", code, out.stdout, out.stderr)
+		return false
+	}
+	printed, err := parseSteps(issue.key, issue.printed)
+	if err != nil {
+		issue.readErr = err
+		return false
+	}
+	issue.lines, issue.readErr = slices.DeleteFunc(slices.Clone(printed.lines), func(line stepLine) bool {
+		return line.role == string(claim.RolePlanner)
+	}), nil
+	if len(issue.lines) != want {
+		issue.readErr = fmt.Errorf("it holds %d records of the plan's tasks, want %d", len(issue.lines), want)
+		return false
+	}
+	for _, line := range printed.lines {
+		if line.ended == "running" {
+			issue.readErr = fmt.Errorf("the record %q is still running", line.text)
+			return false
+		}
+	}
+	return true
 }
 
 func (r *stepModelsLive) keepEvidence() {
