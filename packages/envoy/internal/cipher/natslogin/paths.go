@@ -133,15 +133,13 @@ func (p Paths) Standing(ask func(context.Context, sessionpath.Rules, sessionpath
 
 // HoldList keeps the list of projects that a session signs in with, and answers its id and the projects that differ.
 func (p Paths) HoldList(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (string, []string, error) {
-	reading := p.reading(ctx, natscallout.ReadProjectList)
-	id, differs, err := p.Lists.Hold(ctx, session, list, lasts)
-	return id, differs, reading(err)
+	return p.Lists.Hold(ctx, session, list, lasts)
 }
 
 // ListDiffers answers the projects by which list differs from the one that the session's connections hold.
 func (p Paths) ListDiffers(ctx context.Context, session string, list sessionlist.List) ([]string, error) {
 	reading := p.reading(ctx, natscallout.ReadProjectList)
-	_, differs, err := p.Lists.Hold(ctx, session, list, 10*time.Minute)
+	differs, err := p.Lists.Differs(ctx, session, list)
 	return differs, reading(err)
 }
 
