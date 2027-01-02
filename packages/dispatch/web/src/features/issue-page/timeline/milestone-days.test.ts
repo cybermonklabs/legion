@@ -111,7 +111,7 @@ test("an open milestone with no listed work gives its forecast reason", () => {
   ]);
 });
 
-test("an owner's day that has passed has no colour while a due day is ahead, and without a due day it is red and counts as late", () => {
+test("an owner's missed expected day is red without a due day", () => {
   const passed = hoursFromNow(-5);
   expect(drawn({ due_date: AHEAD, expected_at: passed })).toEqual([
     `Due ${AHEAD}.`,
@@ -122,7 +122,7 @@ test("an owner's day that has passed has no colour while a due day is ahead, and
     "No due day.",
     `[failed:Expected ${DAYS.day(NOW - 5 * HOUR)}, not done.]`,
   ]);
-  expect(milestoneLateness(itemOf({ expected_at: passed }), NOW)).toBe("late");
+  expect(milestoneLateness(itemOf({ expected_at: passed }), NOW)).toBeUndefined();
 });
 
 test("the state comes first, then the due day, the owner's day and the forecast; a late milestone with a later owner's day and forecast is counted once, as late", () => {

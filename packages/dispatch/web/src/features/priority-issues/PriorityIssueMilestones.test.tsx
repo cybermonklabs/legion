@@ -34,7 +34,16 @@ function read(extra: Partial<MilestoneRead>): MilestoneRead {
     tasks: [],
     updated_at: "2027-01-01T00:00:00Z",
     updated_by: { id: "ann", kind: "user" } as MilestoneRead["updated_by"],
-    waits_for: { asks: [], issues: [], milestones: [], omitted_asks: 0, omitted_issues: 0 },
+    waits_for: {
+      asks: [],
+      issues: [],
+      milestone_details: [],
+      milestones: [],
+      omitted_asks: 0,
+      omitted_issues: 0,
+      omitted_milestones: 0,
+    },
+    waits_until: null,
     ...extra,
   };
 }

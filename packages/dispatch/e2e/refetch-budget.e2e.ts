@@ -10,6 +10,7 @@ import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry"
 import { plannerSession, setLiveSessions } from "./agents";
 import {
   baseUrl,
+  claimIssue,
   createAgentMessage,
   createAsk,
   createComment,
@@ -20,8 +21,11 @@ import {
   dashboardOrigin,
   getComment,
   getIssue,
+  mintAgentToken,
   patchIssue,
   putArchitectureSource,
+  putClaimPlan,
+  putClaimStepState,
   putIssueState,
   putProjectDefaultAssignee,
   syncArchitectureSource,
@@ -224,34 +228,62 @@ test("milestone forecast: the outline timeline and priority table agree without 
     project: "MNP",
     title: `Milestone member ${index + 1}`,
   }));
-  const [planned, unmeasured] = members;
-  if (planned === undefined || unmeasured === undefined)
-    throw new Error("The forecast fixture needs two member issues");
+  const [planned, unmeasured, claimed] = members;
+  if (planned === undefined || unmeasured === undefined || claimed === undefined)
+    throw new Error("The forecast fixture needs three member issues");
   const plan = planFixture("plan-tasks-two-of-ten-hours-one-needing-the-other", planned.key);
   const { artifact } = await createIssueArtifact(planned.key, {
     name: "plan.md",
-    content: plan.markdown.replaceAll('size="600"', 'size="1440"'),
+    content: plan.markdown,
   });
   await putPlan(
     planned.key,
     plan.tasks.map(({ id, needs }) => ({ id, needs: [...needs], steps: ["implementer"] })),
     artifact.id
   );
+
+  await setLiveSessions([plannerSession]);
+  const claimHolder = {
+    actor: { id: plannerSession.session_id, kind: "session" as const },
+    as: "agent" as const,
+    token: await mintAgentToken("milestone-forecast-holder", "alice"),
+  };
+  await claimIssue(claimed.key, claimHolder);
+  const completed = ["prepare", "build", "check"];
+  await putClaimPlan(
+    claimed.key,
+    {
+      id: crypto.randomUUID(),
+      previous_version: 0,
+      tasks: [...completed, "deliver"].map((id) => ({ id })),
+      version: 1,
+    },
+    { ...claimHolder, idempotencyKey: crypto.randomUUID() }
+  );
+  for (const task of completed) {
+    await putClaimStepState(claimed.key, task, { action: "start" }, claimHolder);
+    const done = await putClaimStepState(claimed.key, task, { action: "done" }, claimHolder);
+    expect(done.step.started_at).not.toBeNull();
+    expect(done.step.ended_at).not.toBeNull();
+  }
   const dayMS = 24 * 60 * 60 * 1_000;
   const now = new Date().setUTCHours(12, 0, 0, 0);
-  const due = new Date(now + dayMS).toISOString().slice(0, 10);
-  const finish = new Date(now + 2 * dayMS);
+  const due = new Date(now - dayMS).toISOString().slice(0, 10);
+  const finish = new Date(now);
   const dateStyle: Intl.DateTimeFormatOptions = {
     day: "numeric",
     month: "short",
     timeZone: "UTC",
-    year: finish.getUTCFullYear() === new Date(now).getUTCFullYear() ? undefined : "numeric",
   };
   const milestones = {
     ...Object.fromEntries(
       members.map(({ key }, index) => [
         `piece-${index + 1}`,
-        { name: `Piece ${index + 1}`, issues: [key], ...(index === 0 ? { due_date: due } : {}) },
+        {
+          name: `Piece ${index + 1}`,
+          issues: [key],
+          ...(key === claimed.key ? { due_date: due } : {}),
+        },
       ])
     ),
     empty: { name: "Piece without work" },
@@ -274,8 +306,12 @@ test("milestone forecast: the outline timeline and priority table agree without 
     }
     const emptyPlan = page.getByText("This issue has no plan tasks yet.", { exact: true });
     await expect(emptyPlan).toHaveCount(0);
+    const noSpeed = "No forecast: 0 of 3 steps finished so far.";
+    const plannedOnTimeline = timeline.locator('[data-timeline-milestone="piece-1"]');
+    await expect(plannedOnTimeline).toContainText(noSpeed);
+    await expect(plannedOnTimeline.getByText(/^At the speed so far:/u)).toHaveCount(0);
     const date = timeline
-      .locator('[data-timeline-milestone="piece-1"]')
+      .locator('[data-timeline-milestone="piece-3"]')
       .getByText(/^At the speed so far:/u);
     await expect(date).toHaveClass(/\btext-page-failed\b/u);
     await expect(date).toHaveText(
@@ -294,9 +330,14 @@ test("milestone forecast: the outline timeline and priority table agree without 
     const table = page.getByRole("region", { name: "Priority issues", exact: true });
     const priorityRow = table.getByRole("row").filter({ hasText: owner.key });
     await priorityRow.getByRole("button", { name: /^Show the milestones of /u }).click();
-    await expect(table.getByText("1 likely late", { exact: true })).toBeVisible();
-    const datedForecast = table.locator(
+    await expect(table.getByText("1 late", { exact: true })).toBeVisible();
+    const plannedInTable = table.locator(
       '[data-priority-issue-milestone="piece-1"] [data-priority-issue-forecast] > span'
+    );
+    await expect(plannedInTable).toHaveText(noSpeed);
+    await expect(plannedInTable).toHaveClass(/\btext-ink-muted\b/u);
+    const datedForecast = table.locator(
+      '[data-priority-issue-milestone="piece-3"] [data-priority-issue-forecast] > span'
     );
     const priorityDay = finish
       .toLocaleDateString("en-GB", { ...dateStyle, weekday: "short" })

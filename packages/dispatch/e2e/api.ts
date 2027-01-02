@@ -1181,6 +1181,27 @@ export function claimIssue(issue: string, options: ApiOptions = {}) {
   return post("/api/v1/issues/{key}/claim", { body: {}, params: { key: issue } }, options);
 }
 
+export function putClaimPlan(
+  issue: string,
+  body: Body<"/api/v2/issues/{key}/claim-plan", "put">,
+  options: ApiOptions
+) {
+  return put("/api/v2/issues/{key}/claim-plan", { body, params: { key: issue } }, options);
+}
+
+export function putClaimStepState(
+  issue: string,
+  task: string,
+  body: Body<"/api/v2/issues/{key}/claim-steps/{task}/state", "put">,
+  options: ApiOptions
+) {
+  return put(
+    "/api/v2/issues/{key}/claim-steps/{task}/state",
+    { body, params: { key: issue, task } },
+    options
+  );
+}
+
 export function releaseClaim(issue: string, options: ApiOptions = {}) {
   return del("/api/v1/issues/{key}/claim", { body: {}, params: { key: issue } }, options);
 }

@@ -48,6 +48,18 @@ export function timelineTask(key: string, extra: Partial<TimelineTask> = {}): Ti
   };
 }
 
+export function measuredTimelineTasks(durations: readonly number[]): TimelineTask[] {
+  let end = -1;
+  return durations.map((hours, index) => {
+    const done = end;
+    end -= hours;
+    return timelineTask(`finished-${index}`, {
+      done_at: hoursFromNow(done),
+      runs: [timelineRun("implement", end, done)],
+    });
+  });
+}
+
 export function childTask(
   issue: string,
   key: string,

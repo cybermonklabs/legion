@@ -236,8 +236,9 @@ export function milestoneRed(item: MilestoneItem, now: number): MilestoneRed {
 }
 
 export function milestoneLateness(item: MilestoneItem, now: number): MilestoneLateness | undefined {
+  if (item.standing.due === undefined) return undefined;
   const red = milestoneRed(item, now);
-  if (red.late || (red.expected && item.standing.due === undefined)) return "late";
+  if (red.late) return "late";
   return red.expected || red.forecast ? "likely_late" : undefined;
 }
 

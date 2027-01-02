@@ -21,6 +21,16 @@ const TOKYO = wallClock("Asia/Tokyo");
 const PACIFIC = wallClock("America/Los_Angeles");
 const DAY = (at: number) => new Date(at).toISOString().slice(0, 10);
 
+const NO_WAITS: MilestoneRead["waits_for"] = {
+  asks: [],
+  issues: [],
+  milestone_details: [],
+  milestones: [],
+  omitted_asks: 0,
+  omitted_issues: 0,
+  omitted_milestones: 0,
+};
+
 function milestone(id: string, extra: Partial<MilestoneRead> = {}): MilestoneRead {
   return {
     ask_details: [],
@@ -46,18 +56,16 @@ function milestone(id: string, extra: Partial<MilestoneRead> = {}): MilestoneRea
     tasks: [],
     updated_at: "2027-01-01T00:00:00Z",
     updated_by: ACTOR,
-    waits_for: { asks: [], issues: [], milestones: [], omitted_asks: 0, omitted_issues: 0 },
+    waits_for: NO_WAITS,
+    waits_until: null,
     ...extra,
   };
 }
 
 const at = (iso: string) => Date.parse(iso);
 const WAITS_ONE: MilestoneRead["waits_for"] = {
-  asks: [],
+  ...NO_WAITS,
   issues: ["CORE-1"],
-  milestones: [],
-  omitted_asks: 0,
-  omitted_issues: 0,
 };
 
 test("a day with no time is late only once that day has ended where the reader is, and Tokyo ends it before the Pacific", () => {
@@ -95,13 +103,7 @@ test("before its day a milestone that waits for open issues says so without red,
     [
       milestone("m1", {
         due_date: "2027-01-09",
-        waits_for: {
-          asks: [],
-          issues: ["CORE-1", "CORE-2", "CORE-3"],
-          milestones: [],
-          omitted_asks: 0,
-          omitted_issues: 0,
-        },
+        waits_for: { ...NO_WAITS, issues: ["CORE-1", "CORE-2", "CORE-3"] },
       }),
     ],
     undefined,
@@ -143,13 +145,7 @@ test("a question waits for the reader only while it is open and asked of them", 
           ask("a2", "bob", "open"),
           ask("a3", "ann", "answered"),
         ],
-        waits_for: {
-          asks: ["a1", "a2", "a3"],
-          issues: [],
-          milestones: [],
-          omitted_asks: 0,
-          omitted_issues: 0,
-        },
+        waits_for: { ...NO_WAITS, asks: ["a1", "a2", "a3"] },
       }),
     ],
     undefined,
@@ -267,7 +263,7 @@ test("a move places the issue where the one it lands on was", () => {
   expect(movedOrder(["A", "B"], "A", "Z")).toEqual(["A", "B"]);
 });
 
-test("the shared lateness rule distinguishes a future overrun from an expected day that passed", () => {
+test("a passed expected day without a due day is not late", () => {
   const now = at("2027-01-05T12:00:00Z");
   const lines = milestoneLines(
     [
@@ -280,7 +276,7 @@ test("the shared lateness rule distinguishes a future overrun from an expected d
     "ann",
     DAY
   );
-  expect(lines.map((line) => line.late)).toEqual([false, true]);
+  expect(lines.map((line) => line.late)).toEqual([false, false]);
   expect(lines.map((line) => line.likelyLate)).toEqual([true, false]);
   expect(lines.map((line) => line.day)).toEqual([
     [{ text: "Due 2027-01-05." }, { text: " Expected 2027-01-06.", tone: "late" }],
@@ -288,10 +284,10 @@ test("the shared lateness rule distinguishes a future overrun from an expected d
   ]);
   expect(statePieces({ kind: "read", lines })).toEqual([
     { text: "0 of 2 done" },
-    { text: "1 late", tone: "late" },
     { text: "1 likely late", tone: "late" },
   ]);
-  expect(stateFacets({ kind: "read", lines })).toEqual(["Late", "Likely late"]);
+  expect(stateFacets({ kind: "read", lines })).toEqual(["Likely late"]);
+  expect(stateFacets({ kind: "read", lines: lines.slice(1) })).toEqual(["Not late"]);
 });
 
 test("while the timeline read of a milestone's tasks has failed, its state is not known", () => {
@@ -327,7 +323,14 @@ test("a milestone names what it needs: issues outside it by key, open milestones
       milestone("m1"),
       milestone("m2", {
         issue_details: [
-          { closed_at: null, due_date: null, key: "CORE-121", status: "todo", title: "Own work" },
+          {
+            closed_at: null,
+            due_date: null,
+            key: "CORE-121",
+            started_at: null,
+            status: "todo",
+            title: "Own work",
+          },
         ],
         issues: ["CORE-121"],
         waits_for: {

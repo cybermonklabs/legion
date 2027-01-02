@@ -19,6 +19,7 @@ import { writesOf } from "../../writes/useWrites";
 import { laidOver, writeMilestoneDue } from "./milestone-due-write";
 import { Timeline } from "./Timeline";
 import {
+  measuredTimelineTasks,
   TIMELINE_KEY,
   TIMELINE_NOW,
   timelineRead,
@@ -109,7 +110,7 @@ const TASKS = [
 
 test("a milestone is a group row at the top that holds its tasks, says first that it is late once its due day has passed, and opens to its tasks, hours and who set its due day", async () => {
   const user = userEvent.setup();
-  const view = renderWith(timelineRead(TASKS), [
+  const view = renderWith(timelineRead([...TASKS, ...measuredTimelineTasks([10, 10, 10])]), [
     milestone({
       due_date: "2026-11-23",
       due_date_by: { id: "lead@example.test", kind: "user" },
@@ -409,7 +410,7 @@ test("a milestone says the owner's expected day: red when it is after the due da
     timelineTask("c", { estimate_minutes: 10 * 60 }),
   ];
   const at = (hours: number) => new Date(TIMELINE_NOW + hours * HOUR).toISOString();
-  const view = renderWith(timelineRead(tasks), [
+  const view = renderWith(timelineRead([...tasks, ...measuredTimelineTasks([24, 24, 24])]), [
     milestone({
       due_date: dueDate,
       expected_at: at(48),
@@ -951,13 +952,17 @@ test("a milestone whose tasks point past its due day for certain is likely late 
   const dueEnd = endOfLocalDay(TIMELINE_NOW);
   const expected = Math.round((TIMELINE_NOW + dueEnd) / 2);
   const minutes = Math.ceil((dueEnd - TIMELINE_NOW) / 60_000) + 10 * 60;
-  const view = renderWith(timelineRead([timelineTask("a", { estimate_minutes: minutes })]), [
-    milestone({
-      due_date: localDate(TIMELINE_NOW),
-      expected_at: new Date(expected).toISOString(),
-      tasks: ["a"],
-    }),
-  ]);
+  const history = measuredTimelineTasks([minutes / 60, minutes / 60, minutes / 60]);
+  const view = renderWith(
+    timelineRead([timelineTask("a", { estimate_minutes: minutes }), ...history]),
+    [
+      milestone({
+        due_date: localDate(TIMELINE_NOW),
+        expected_at: new Date(expected).toISOString(),
+        tasks: ["a"],
+      }),
+    ]
+  );
   try {
     const facts = view.container.querySelector("[data-timeline-milestone-facts]");
     const due = day(TIMELINE_NOW);
@@ -1392,6 +1397,7 @@ test("a milestone whose forecast may come sooner never shows that forecast in re
         runs: [timelineRun("implement", -6, null, { result: "passed" })],
       }),
       timelineTask("b", { estimate_minutes: 4 * 60, needs: ["a"] }),
+      ...measuredTimelineTasks([4, 4, 4]),
     ]),
     [milestone({ due_date: "2026-11-23", tasks: ["a", "b"] })]
   );

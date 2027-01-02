@@ -1,11 +1,21 @@
-import type { IssueTimeline, MilestoneRead, TimelineTask } from "@legion/contracts/dispatch-api-v2";
-import { useQueries, useQueryClient } from "@tanstack/react-query";
+import type {
+  ClaimStep,
+  IssueTimeline,
+  MilestoneRead,
+  MilestoneWaitDetail,
+  TimelineTask,
+} from "@legion/contracts/dispatch-api-v2";
+import { type Query, useQueries, useQueryClient } from "@tanstack/react-query";
+import { isReadRefusal, isRetryableQueryError } from "../../../api/client";
 import { issueMilestonesQuery, issueTimelineQuery } from "../../../api/queries";
+import { queryRetryDelay } from "../../../api/query-client";
 import { dayEnd, MINUTE, type WallClock, wallClock } from "../plan-filter/gantt-time";
+import { milestoneTaskId } from "./milestone-standing";
 import {
   countedRuns,
   finishOf,
   forecasts,
+  hoursUsed,
   instant,
   isChild,
   isDone,
@@ -26,42 +36,31 @@ interface ForecastReads {
   readonly milestones: (issue: string) => readonly MilestoneRead[] | null | undefined;
 }
 
-interface ClaimStep {
-  readonly started_at: string | null;
-  readonly ended_at: string | null;
-  readonly state: "not started" | "running" | "done" | "dropped";
-}
-
-type ForecastTask = TimelineTask & {
-  readonly claim?: {
-    readonly task_id: string;
-    readonly state: "not_started" | "under_way" | "done" | "dropped";
-    readonly steps: readonly ClaimStep[];
-  };
-};
-
-interface WaitedMilestone {
-  readonly ref: string;
-  readonly issue_closed_at: string | null;
-  readonly issue_status: string | null;
-  readonly done_at: string | null;
-  readonly missing: boolean;
-}
-
-type ForecastWaits = MilestoneRead["waits_for"] & {
-  readonly milestone_details?: readonly WaitedMilestone[];
-  readonly omitted_milestones?: number;
-};
-
 type ForecastPart = ForecastFinish | { readonly missing: string } | "pending" | undefined;
 
 const MIN_MEASURED_STEPS = 3;
 
-function measuredDuration(step: ClaimStep): number | undefined {
-  if (step.state !== "done") return undefined;
-  const start = instant(step.started_at);
-  const end = instant(step.ended_at);
+function elapsed(startedAt: string | null, endedAt: string | null): number | undefined {
+  const start = instant(startedAt);
+  const end = instant(endedAt);
   return start !== undefined && end !== undefined && start <= end ? end - start : undefined;
+}
+
+function measuredDurations(task: TimelineTask, now: number): readonly number[] {
+  if (task.claim !== undefined)
+    return task.claim.steps.flatMap((step) =>
+      step.state === "done" ? (elapsed(step.started_at, step.ended_at) ?? []) : []
+    );
+
+  if (!isDone(task)) return [];
+  const runs = task.runs.filter((run) => run.role !== "plan" && !run.retrospective);
+  if (runs.length === 0 || runs.some((run) => elapsed(run.started_at, run.ended_at) === undefined))
+    return [];
+  return [hoursUsed(task, now)];
+}
+
+function taskDone(task: TimelineTask): boolean {
+  return task.claim?.state === "done" || task.claim?.state === "dropped" || isDone(task);
 }
 
 function remainingStep(step: ClaimStep, median: number, now: number): number {
@@ -69,42 +68,6 @@ function remainingStep(step: ClaimStep, median: number, now: number): number {
   const start = step.state === "running" ? instant(step.started_at) : undefined;
   const elapsed = start === undefined ? 0 : Math.max(now - start, 0);
   return Math.max(median - elapsed, 0);
-}
-
-function claimWork(
-  tasks: readonly ForecastTask[],
-  targets: readonly ForecastTask[],
-  now: number
-): ForecastPart {
-  if (targets.length === 0) return undefined;
-  const measured = tasks
-    .flatMap((task) => task.claim?.steps.flatMap((step) => measuredDuration(step) ?? []) ?? [])
-    .sort((left, right) => left - right);
-  if (measured.length < MIN_MEASURED_STEPS) {
-    return { missing: `${measured.length} of ${MIN_MEASURED_STEPS} steps finished so far` };
-  }
-  const middle = Math.floor(measured.length / 2);
-  const right = measured[middle] as number;
-  const median = measured.length % 2 === 0 ? ((measured[middle - 1] ?? right) + right) / 2 : right;
-  const claimTasks = tasks
-    .filter((task) => task.claim !== undefined)
-    .map((task) => ({
-      ...task,
-      done: claimDone(task),
-      estimate_minutes:
-        (task.claim?.steps.reduce((sum, step) => sum + remainingStep(step, median, now), 0) ?? 0) /
-        MINUTE,
-      runs: [],
-    }));
-  const planned = forecasts(claimTasks, now);
-  const ends = targets.map((task) => planned.get(task.key)?.to);
-  if (ends.some((end) => end === undefined)) return { missing: "claim steps cannot be ordered" };
-  const at = Math.max(...ends.flatMap((end) => end ?? []));
-  return { at };
-}
-
-function claimDone(task: ForecastTask): boolean {
-  return task.claim?.state === "done" || task.claim?.state === "dropped" || isDone(task);
 }
 
 function latestPart(parts: readonly ForecastPart[]): ForecastPart {
@@ -125,7 +88,7 @@ function latestPart(parts: readonly ForecastPart[]): ForecastPart {
 
 function workOf(read: IssueTimeline, now: number, named?: readonly string[]): ForecastPart {
   if (read.closed_at !== null) return undefined;
-  const tasks: readonly ForecastTask[] = timelineTasks(read);
+  const tasks = timelineTasks(read);
   const own = tasks.filter((task) => !isChild(task) && task.in_plan);
   if (named === undefined && (read.omitted_tasks > 0 || read.omitted_child_issues > 0)) {
     return {
@@ -142,50 +105,41 @@ function workOf(read: IssueTimeline, now: number, named?: readonly string[]): Fo
       };
   }
   const targets =
-    named === undefined
-      ? own
-      : own.filter(
-          (task) => named.includes(task.key) || named.includes(task.claim?.task_id ?? task.key)
-        );
+    named === undefined ? own : own.filter((task) => named.includes(milestoneTaskId(task)));
   if (named !== undefined && targets.length < new Set(named).size) {
     return { missing: `${read.issue_key} does not show every task on the milestone` };
   }
-  const open = targets.filter((task) => !claimDone(task));
+  const open = targets.filter((task) => !taskDone(task));
   if (open.length === 0) {
     if (named !== undefined) return undefined;
     return { missing: `${read.issue_key} has no ${own.length > 0 ? "open steps" : "steps yet"}` };
   }
-  const claim = claimWork(
-    own,
-    open.filter((task) => task.claim !== undefined),
-    now
-  );
-  const native = open.filter((task) => task.claim === undefined);
-  if (native.length === 0) return claim;
+  const measured = own.flatMap((task) => measuredDurations(task, now)).sort((a, b) => a - b);
+  const middle = Math.floor(measured.length / 2);
+  const right = measured[middle];
+  if (measured.length < MIN_MEASURED_STEPS || right === undefined) {
+    return { missing: `${measured.length} of ${MIN_MEASURED_STEPS} steps finished so far` };
+  }
+  const median = ((measured[Math.floor((measured.length - 1) / 2)] ?? right) + right) / 2;
   const counted = countedRuns(
     read,
-    tasks.filter((task) => task.claim === undefined)
+    tasks.map((task) => {
+      if (isChild(task) || !task.in_plan) return task;
+      if (task.claim === undefined) return { ...task, estimate_minutes: median / MINUTE };
+      const remaining = task.claim.steps.reduce(
+        (sum, step) => sum + remainingStep(step, median, now),
+        0
+      );
+      return { ...task, done: taskDone(task), estimate_minutes: remaining / MINUTE, runs: [] };
+    })
   );
-  const planned = forecasts(counted.tasks, now, read.estimate_ratio);
-  if (native.some((task) => !planned.has(task.key)))
+  const planned = forecasts(counted.tasks, now);
+  const targetKeys = new Set(open.map((task) => task.key));
+  const scheduled = counted.tasks.filter((task) => targetKeys.has(task.key));
+  const finish = finishOf(counted.tasks, planned, undefined, now, null, counted.leftOut, scheduled);
+  if (finish === undefined)
     return { missing: `${read.issue_key} has unfinished tasks without a forecast` };
-  const finish = finishOf(
-    counted.tasks,
-    planned,
-    undefined,
-    now,
-    read.estimate_ratio,
-    counted.leftOut,
-    native
-  );
-  return latestPart([
-    claim,
-    finish === undefined
-      ? { missing: `${read.issue_key} has unfinished tasks without a forecast` }
-      : finish.sooner
-        ? { at: finish.at, sooner: true }
-        : { at: finish.at },
-  ]);
+  return finish.sooner ? { at: finish.at, sooner: true } : { at: finish.at };
 }
 
 function milestoneWait(ref: string, issue: string): readonly [string, string] {
@@ -227,7 +181,7 @@ export function milestoneForecasts(
     finished.set(address, answer);
     return answer;
   }
-  function waitedFor(key: string, ref: string, details?: WaitedMilestone): ForecastPart {
+  function waitedFor(key: string, ref: string, details?: MilestoneWaitDetail): ForecastPart {
     if (
       details &&
       (details.done_at !== null ||
@@ -245,7 +199,7 @@ export function milestoneForecasts(
     return visit(targetIssue, target);
   }
   function readMilestone(key: string, milestone: MilestoneRead): ForecastPart {
-    const waits: ForecastWaits | undefined = milestone.waits_for;
+    const waits = milestone.waits_for;
     const hidden =
       (milestone.omitted_issues ?? 0) +
       (waits?.omitted_issues ?? 0) +
@@ -323,12 +277,19 @@ export function milestoneForecastWords(
   return `At the speed so far: ${day}${forecast.sooner === true ? " or sooner" : ""}`;
 }
 
+function canRetryForecastRead(error: unknown): boolean {
+  return !isReadRefusal(error) && isRetryableQueryError(error);
+}
+
 const forecastReadOptions = {
   staleTime: Number.POSITIVE_INFINITY,
   refetchOnWindowFocus: false,
   refetchOnReconnect: false,
-  retry: false,
-  retryOnMount: false,
+  refetchOnMount: ({ state }: Pick<Query, "state">) =>
+    state.status === "error" && canRetryForecastRead(state.error) ? "always" : true,
+  retry: (failureCount: number, error: unknown) => failureCount < 2 && canRetryForecastRead(error),
+  retryDelay: queryRetryDelay,
+  retryOnMount: ({ state }: Pick<Query, "state">) => canRetryForecastRead(state.error),
   notifyOnChangeProps: "all",
 } as const;
 
