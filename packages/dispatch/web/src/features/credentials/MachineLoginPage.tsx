@@ -124,8 +124,7 @@ export function MachineLoginPage(): ReactNode {
   const approve = useKeyedWrite<RecordResponse, ApprovalPress>({
     request: ({ recordId, ...typed }) => credentialApprovalRequest(recordId, typed),
     target: () => undefined,
-    write: ({ recordId, ...typed }, bounds) =>
-      api.approveCredentialRecord(recordId, typed, bounds),
+    write: ({ recordId, ...typed }, bounds) => api.approveCredentialRecord(recordId, typed, bounds),
     inline: true,
     stored: false,
     label: () => "Approval of a machine login",

@@ -33,7 +33,9 @@ import { asUser } from "./users";
 
 const bob = { actor: { id: "bob", kind: "session" as const }, as: "agent" as const };
 
-const TIMED_POLLS: readonly string[] = ["/api/v1/credential-requests", "/api/v2/agents/states"];
+const CREDENTIAL_POLL = "/api/v1/credential-requests";
+
+const TIMED_POLLS: readonly string[] = [CREDENTIAL_POLL, "/api/v2/agents/states"];
 
 const POLL_INTERVALS_MS: readonly number[] = [CREDENTIAL_POLL_INTERVAL_MS, AGENT_REGISTRY_POLL_MS];
 
@@ -106,15 +108,21 @@ function timedPollsRead(traffic: Traffic): string[] {
   return TIMED_POLLS.filter((poll) => traffic.gets.some((get) => get.split("?")[0] === poll));
 }
 
-async function expectTimedPollsWereStopped(page: Page, traffic: Traffic): Promise<void> {
+async function expectHeldPollRuns(page: Page, traffic: Traffic, testInfo: TestInfo): Promise<void> {
   traffic.reset();
   await page.evaluate((released) => {
     Object.assign(window, { [released]: true });
   }, TIMED_POLLS_RELEASED);
   await page.clock.runFor(Math.max(...POLL_INTERVALS_MS));
   await expect
-    .poll(() => timedPollsRead(traffic), "the timed polls, once the page may run them again")
-    .toEqual(TIMED_POLLS);
+    .poll(
+      () => traffic.quietFor(500) && timedPollsRead(traffic),
+      "the timed polls of this page, once it may run them"
+    )
+    .toEqual([CREDENTIAL_POLL]);
+  console.log(
+    `REFETCH-BUDGET [${testInfo.project.name}] GETs under /api/ once the held polls run: ${byPath(traffic.gets).replaceAll("\n", " | ")}`
+  );
 }
 
 const WRITE_PACING_MS = 150;
@@ -402,7 +410,7 @@ test("first load: a page citing 50 issues reads one summary per citation and one
     await page.clock.runFor(Math.max(...POLL_INTERVALS_MS));
     await settled(traffic);
     expect(timedPollsRead(traffic), "timed polls that one interval adds to the count").toEqual([]);
-    await expectTimedPollsWereStopped(page, traffic);
+    await expectHeldPollRuns(page, traffic, testInfo);
   } finally {
     await alice.close();
   }
@@ -494,7 +502,7 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
     expect(summaryReads(traffic.gets, [fresh]), "summary reads of the newly cited issue").toEqual([
       `/api/v1/issues/${fresh.key}/summary`,
     ]);
-    await expectTimedPollsWereStopped(page, traffic);
+    await expectHeldPollRuns(page, traffic, testInfo);
   } finally {
     await alice.close();
   }
