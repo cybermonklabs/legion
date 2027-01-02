@@ -1,4 +1,4 @@
-package nodes
+package nodelist
 
 import (
 	"context"
@@ -146,7 +146,7 @@ func (read reading) item(ctx context.Context, r row) (item ops.Node, piece bool)
 		item.CreatedAt = &made
 	}
 	if len(node.MadeBy) > 0 {
-		made := core.VisibleActor(ctx, node.Project, node.MadeBy[0])
+		made := node.MadeBy[0]
 		item.Author = authorOf(made)
 		if slices.Contains(read.in.Include, includeMadeBy) {
 			item.MadeBy = &made

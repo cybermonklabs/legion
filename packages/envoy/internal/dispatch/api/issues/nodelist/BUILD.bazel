@@ -1,7 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
-    name = "nodes",
+    name = "nodelist",
     srcs = [
         "address.go",
         "decisions.go",
@@ -12,7 +12,7 @@ go_library(
         "place.go",
         "selection.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/nodes",
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/issues/nodelist",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/dispatchops/nodes",
@@ -38,7 +38,7 @@ go_library(
 )
 
 go_test(
-    name = "nodes_test",
+    name = "nodelist_test",
     srcs = ["place_test.go"],
-    embed = [":nodes"],
+    embed = [":nodelist"],
 )
