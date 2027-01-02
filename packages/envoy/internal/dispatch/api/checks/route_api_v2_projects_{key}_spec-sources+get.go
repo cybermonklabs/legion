@@ -18,9 +18,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler:  (&Server{Server: s}).listProjectSpecSourcesV2,
 		Resource: "spec-sources", Kind: routing.KindCollection, Key: "{owner}/{repo}",
-		Query:       specSourcesV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[model.SpecSource]{}},
-		Refusals:    core.ListRefusals(core.ProjectMissingRefusal),
-		RefusalForm: routing.RefusalProblem,
+		Query:    specSourcesV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[model.SpecSource]{}},
+		Refusals: core.ListRefusals(core.ProjectMissingRefusal),
 	}
 })
