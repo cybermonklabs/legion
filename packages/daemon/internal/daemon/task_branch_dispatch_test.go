@@ -31,14 +31,14 @@ import (
 // identity of its task and the branch the brief names, pushes to that branch and opens a pull
 // request on it. The first run starts a before b and the second b before a: the daemon reaches
 // Dispatch through the test, which answers the daemon's take of the second task as unavailable
-// until the daemon has started the first, and the test requires the processes to have started in
-// that order. The third run starts a; while a runs with its pull request open, the owner registers
-// a later version of the plan that adds c, the test reads that version back from Dispatch, c
-// starts from it, and then a's process ends and a starts again. Before each run the test writes
-// down the branch that the id of each task gives, legion/<K>.<id>, and it requires each agent to
-// resolve, push and open its pull request on that branch, the confirmed placement of each launch
-// to name no branch, the names to be the same in both orders, and a's branch and pull request to
-// stay as they were across the later version and a's next start.
+// until the brief of the first has named its branch, and the test requires the processes to have
+// started in that order. The third run starts a; while a runs with its pull request open, the
+// owner registers a later version of the plan that adds c, the test reads that version back from
+// Dispatch, c starts from it, and then a's process ends and a starts again. Before each run the
+// test writes down the branch that the id of each task gives, legion/<K>.<id>, and it requires
+// each agent to resolve, push and open its pull request on that branch, the confirmed placement of
+// each launch to name no branch, the names to be the same in both orders, and a's branch and pull
+// request to stay as they were across the later version and a's next start.
 func TestScriptedAgentsOnDispatchResolveTheBranchesOfTheirTaskIds(t *testing.T) {
 	if os.Getenv("LEGION_TEST_TASK_BRANCH_DISPATCH") == "" {
 		t.Skip("runs in //packages/daemon/internal/daemon:task_branch_dispatch_test")
@@ -136,11 +136,12 @@ func newTaskBranchScene(t *testing.T, project, issue string) *taskBranchScene {
 	if r.key != issue {
 		t.Fatalf("the run's issue is %s, want %s, the issue K of every run", r.key, issue)
 	}
+	takes := newTaskTakeGate(t, r, board.base)
+	board.acceptProofsAt(takes.url)
+	r.cfg.DispatchURL = takes.url
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""
 	client := typedPlanDispatchClient(t, r.cfg)
-	takes := newTaskTakeGate(t, r, r.cfg.DispatchURL)
-	r.cfg.DispatchURL = takes.url
 	r.boot()
 	r.registerArchitects()
 	return &taskBranchScene{t: t, r: r, client: client, takes: takes, keys: map[string]string{}, tokens: map[string]claim.Token{}}
@@ -426,8 +427,13 @@ func (s *taskBranchScene) requireOnBranch(id string, task attestationTask, work 
 		t.Fatalf("read the branches the briefs of %s named: %v", r.key, err)
 	}
 	for _, launch := range recorded {
-		if launch.TaskKey == s.keys[id] && (launch.Branch == nil || *launch.Branch != want) {
-			t.Errorf("the daemon records launch branch %v for task %s, want %s", launch.Branch, id, want)
+		if launch.TaskKey != s.keys[id] {
+			continue
+		}
+		if launch.Branch == nil {
+			t.Errorf("the daemon records no launch branch for task %s, want %s", id, want)
+		} else if *launch.Branch != want {
+			t.Errorf("the daemon records launch branch %s for task %s, want %s", *launch.Branch, id, want)
 		}
 	}
 }
